@@ -265,8 +265,10 @@ def test_stalled_lookups_for_one_name_do_not_starve_other_names(fake_dns):
         s.join()
     victim = _try("http://victim.example/", 5.0)
     assert "does not resolve" in victim and "busy" not in victim, victim
-    third = _try("http://stall.example/", 5.0)              # the stalled name's own slots stay full: bounded threads
-    assert "busy" in third, third
+    # Round 3 redesign (approved Dec 11 19:47 PT): callers that gave up free the name's slots; the stuck threads are
+    # bounded by HOST_GATES.max_abandoned instead (tests/test_guards_r3_deadline.py), so a third caller is not "busy".
+    assert dl.HOST_GATES.peek("stall.example") is None or dl.HOST_GATES.peek("stall.example").busy == 0
+    assert dl.HOST_GATES.abandoned <= dl.HOST_GATES.max_abandoned
 
 
 def test_host_gates_are_bounded_and_idle_gates_are_reused():

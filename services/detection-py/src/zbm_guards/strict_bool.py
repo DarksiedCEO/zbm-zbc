@@ -15,6 +15,11 @@ possible (``bool``, pydantic's ``StrictBool`` or an ``Annotated`` alias with a `
 
 The error text names the field and the refused value's type, never the value itself (it may be a secret).
 
+Cookie (red team on 758db69, p63): Starlette parses the Cookie header as RFC 6265 section 5.2 tells a user agent to,
+removing leading and trailing whitespace from each value, so ``flag= true`` reaches ``WireBool`` as ``"true"``. That
+trimmed string is the cookie's value; every other non-wire form is still refused
+(tests/test_guards_r3_strict_bool.py). Query strings, headers and bodies are not trimmed by anyone.
+
 Environment switches and numbers: ``zbm_guards.env`` (``env_switch``, ``env_number``), built on ``strict_bool``.
 """
 

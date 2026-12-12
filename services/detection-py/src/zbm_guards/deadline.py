@@ -41,10 +41,14 @@ content-coding layer is accepted (``gzip``/``x-gzip``/``deflate``; ``identity`` 
 unknown coding raises ``ResponseRefused`` before anything is decoded; a corrupt or truncated body raises
 ``ResponseDecodeError``. Requests advertise ``Accept-Encoding: gzip, deflate`` unless the caller sets it.
 
-DNS (rt-siphon p70): the default resolver takes a slot on a gate PER HOST NAME (``HOST_GATES``: 2 lookups per name,
-at most 16 names resolving at once). A lookup that stalls past its caller's deadline still holds its slot until
-``getaddrinfo`` returns (a thread cannot be cancelled), but it can only fill its own name's slots; the bound on
-stalled threads is per_host x max_hosts. ``InternalResolver`` has its own gate.
+DNS (rt-siphon p70, p71): the default resolver takes a slot on a gate PER HOST NAME (``HOST_GATES``: 2 lookups per
+name, at most 16 names with a caller waiting). Names are normalised first (case-folded, one trailing dot stripped,
+IDNA), so ``StallX.Example.`` and ``stallx.example`` share one gate. A caller that finds 16 names busy waits for a
+place inside its own deadline. A caller that gives up abandons its lookup: the name's slot and its place among the 16
+are freed at once. The abandoned lookup's thread keeps running until ``getaddrinfo`` returns (a thread cannot be
+cancelled) and counts toward ``max_abandoned`` (64) instead; past that, new lookups are refused at once (fail
+closed). So stuck threads stay bounded (64 + 2 x 16), and stalled names cannot starve other names until 64 are
+stuck at once. ``InternalResolver`` has its own gate.
 
 The backend is installed through httpx's private ``HTTPTransport._pool._network_backend`` (pinned httpx 0.28.1,
 httpcore 1.x), the seam ``ShopifySession`` already uses; a call fails closed (``RuntimeError``) if it is missing.
@@ -167,34 +171,146 @@ class StaticResolver:
         return list(addrs)
 
 
-class HostGates:
-    """One ``DnsGate`` per host name: ``per_host`` lookups per name, at most ``max_hosts`` names with a gate."""
+class _NameSlot:
+    """One lookup's hold on a name. ``release()``: the lookup ended. ``abandon()``: its caller gave up while the
+    lookup still runs; the name's slot is freed at once and the lookup counts only as abandoned until it ends."""
 
-    def __init__(self, *, per_host: int = 2, max_hosts: int = 16) -> None:
-        if per_host < 1 or max_hosts < 1:
-            raise ValueError("per_host and max_hosts must be at least 1")
-        self.per_host, self.max_hosts = per_host, max_hosts
-        self._lock = threading.Lock()
-        self._gates: dict[str, DnsGate] = {}
+    __slots__ = ("_gate", "_state")
 
-    def peek(self, host: str) -> DnsGate | None:
-        with self._lock:
-            return self._gates.get(host.lower())
+    def __init__(self, gate: _NameGate) -> None:
+        self._gate, self._state = gate, "held"
 
-    def for_host(self, host: str) -> DnsGate | None:
-        """The name's gate; None when ``max_hosts`` names are all busy resolving (fail closed)."""
-        key = host.lower()
-        with self._lock:
-            gate = self._gates.get(key)
-            if gate is not None:
-                return gate
-            if len(self._gates) >= self.max_hosts:
-                for name in [n for n, g in self._gates.items() if g.busy == 0]:
-                    del self._gates[name]
-            if len(self._gates) >= self.max_hosts:
+    def release(self) -> None:
+        owner = self._gate.owner
+        with owner.cond:
+            if self._state == "held":
+                self._gate.held -= 1
+            elif self._state == "abandoned":
+                owner.abandoned_n -= 1
+            self._state = "done"
+            owner.cond.notify_all()
+
+    def abandon(self) -> None:
+        owner = self._gate.owner
+        with owner.cond:
+            if self._state != "held":
+                return
+            self._gate.held -= 1
+            owner.abandoned_n += 1
+            self._state = "abandoned"
+            owner.cond.notify_all()
+
+
+class _NameGate:
+    """``per_host`` lookups at once for one (normalised) name; abandoned lookups do not count."""
+
+    __slots__ = ("held", "owner", "workers")
+
+    def __init__(self, owner: HostGates, workers: int) -> None:
+        self.owner, self.workers, self.held = owner, workers, 0
+
+    @property
+    def busy(self) -> int:
+        with self.owner.cond:
+            return self.held
+
+    def try_take(self) -> _NameSlot | None:
+        with self.owner.cond:
+            if self.held >= self.workers:
                 return None
-            gate = self._gates[key] = DnsGate(self.per_host)
+            self.held += 1
+            return _NameSlot(self)
+
+
+class HostGates:
+    """Per-name gates for the default resolver.
+
+    ``per_host`` lookups per name and at most ``max_hosts`` names with a caller still waiting. A caller that gives up
+    abandons its lookup: the name's slot and its place under ``max_hosts`` are freed at once, and the lookup counts
+    only toward ``max_abandoned`` until ``getaddrinfo`` returns (a thread cannot be cancelled), so stuck threads stay
+    bounded by ``max_abandoned + per_host * max_hosts``. Names are normalised (``key``) before gating.
+    """
+
+    def __init__(self, *, per_host: int = 2, max_hosts: int = 16, max_abandoned: int = 64) -> None:
+        if per_host < 1 or max_hosts < 1 or max_abandoned < 1:
+            raise ValueError("per_host, max_hosts and max_abandoned must be at least 1")
+        self.per_host, self.max_hosts, self.max_abandoned = per_host, max_hosts, max_abandoned
+        self.cond = threading.Condition(threading.Lock())
+        self.abandoned_n = 0
+        self._gates: dict[str, _NameGate] = {}
+
+    @staticmethod
+    def key(host: object) -> str:
+        """The gate key: case-folded, one trailing dot stripped, IDNA (ASCII). ``ValueError`` for a bad name."""
+        if type(host) is not str:
+            raise ValueError("a host name is a str")
+        name = host.casefold()
+        if name.endswith("."):
+            name = name[:-1]
+        if not name:
+            raise ValueError("an empty host name")
+        try:
+            ascii_name = name.encode("idna").decode("ascii")
+        except UnicodeError:
+            raise ValueError("not a valid host name") from None
+        if ascii_name.endswith(".") or not ascii_name:
+            raise ValueError("not a valid host name")
+        return ascii_name.lower()
+
+    @property
+    def abandoned(self) -> int:
+        with self.cond:
+            return self.abandoned_n
+
+    @property
+    def names_busy(self) -> int:
+        with self.cond:
+            return sum(1 for g in self._gates.values() if g.held)
+
+    def peek(self, host: str) -> _NameGate | None:
+        with self.cond:
+            return self._gates.get(self.key(host))
+
+    def _gate_locked(self, key: str) -> _NameGate | None:
+        gate = self._gates.get(key)
+        if gate is not None:
             return gate
+        if len(self._gates) >= self.max_hosts:
+            for name in [n for n, g in self._gates.items() if g.held == 0]:
+                del self._gates[name]
+        if len(self._gates) >= self.max_hosts:
+            return None
+        gate = self._gates[key] = _NameGate(self, self.per_host)
+        return gate
+
+    def for_host(self, host: str) -> _NameGate | None:
+        """The name's gate; None when ``max_hosts`` names all have a caller waiting (does not wait)."""
+        key = self.key(host)
+        with self.cond:
+            return self._gate_locked(key)
+
+    def take(self, host: str, timeout: float) -> _NameSlot:
+        """A slot for one lookup of ``host``. Waits (at most ``timeout`` s) while ``max_hosts`` names have callers
+        waiting; refuses at once when the name's own slots are taken or too many abandoned lookups still run."""
+        try:
+            key = self.key(host)
+        except ValueError:
+            raise httpcore.ConnectError("not a valid host name") from None
+        end = time.monotonic() + timeout
+        with self.cond:
+            while True:
+                if self.abandoned_n >= self.max_abandoned:
+                    raise httpcore.ConnectError("too many abandoned DNS lookups are still running")
+                gate = self._gate_locked(key)
+                if gate is not None:
+                    if gate.held >= gate.workers:
+                        raise httpcore.ConnectError("every DNS worker is busy")
+                    gate.held += 1
+                    return _NameSlot(gate)
+                left = end - time.monotonic()
+                if left <= 0:
+                    raise httpcore.ConnectError("too many host names are being resolved at once")
+                self.cond.wait(left)
 
 
 HOST_GATES: Final = HostGates()
@@ -205,14 +321,37 @@ def _extra_refused(ip: str) -> bool:
     return isinstance(addr, ipaddress.IPv6Address) and any(addr in n for n in _EXTRA_REFUSED_V6)
 
 
+class _OneSlot:
+    """Hands ``net.Resolver`` the slot already taken for this call (its ``try_take`` succeeds once)."""
+
+    def __init__(self, slot: _NameSlot) -> None:
+        self.slot: _NameSlot | None = slot
+
+    def try_take(self) -> _NameSlot | None:
+        slot, self.slot = self.slot, None
+        return slot
+
+
 class _DefaultResolver:
     """``net.Resolver`` (public addresses only, no literals) on this host's gate, plus the extra v6 refusals."""
 
     def __call__(self, host: str, port: int, timeout: float) -> list[str]:
-        gate = HOST_GATES.for_host(host)
-        if gate is None:
-            raise httpcore.ConnectError("too many host names are being resolved at once")
-        addrs = Resolver(gate=gate)(host, port, timeout)
+        if timeout <= 0:
+            raise httpcore.ConnectTimeout("the deadline has passed")
+        if ip_literal(host) is not None:
+            raise httpcore.ConnectError("an address literal is never connected to")
+        start = time.monotonic()
+        slot = HOST_GATES.take(host, timeout)
+        one = _OneSlot(slot)
+        left = timeout - (time.monotonic() - start)
+        try:
+            addrs = Resolver(gate=one)(host, port, left)      # type: ignore[arg-type]
+        except httpcore.ConnectTimeout:
+            slot.abandon()                    # the lookup may still be running: its caller has given up
+            raise
+        finally:
+            if one.slot is not None:          # the resolver never took it (deadline already gone)
+                slot.release()
         if any(_extra_refused(a) for a in addrs):
             raise httpcore.ConnectError("the host resolved to a non-public address")
         return addrs
@@ -298,12 +437,21 @@ def _coding(headers: httpx.Headers) -> str | None:
 
 
 class _Decoder:
-    """Decodes one content-coding layer, yielding at most DECODE_STEP bytes per piece."""
+    """Decodes one content-coding layer, yielding at most DECODE_STEP bytes per piece.
+
+    "deflate" is tried as a zlib stream first; if that fails before any output, the bytes seen so far (kept up to
+    ``_REPLAY_MAX``) are replayed as a raw deflate stream, so the choice does not depend on how the body was chunked
+    (red team on 758db69, p13: raw deflate sent one byte at a time).
+    """
+
+    _REPLAY_MAX: Final = 64 * 1024
 
     def __init__(self, coding: str | None) -> None:
         self._coding = coding
         self._raw_deflate = False
         self._started = False
+        self._produced = False
+        self._seen = bytearray()
         self._d = self._new() if coding else None
 
     def _new(self) -> Any:
@@ -312,15 +460,22 @@ class _Decoder:
         return zlib.decompressobj(-zlib.MAX_WBITS if self._raw_deflate else zlib.MAX_WBITS)
 
     def _step(self, buf: bytes) -> bytes:
+        undecided = self._coding == "deflate" and not self._raw_deflate and not self._produced
+        if undecided and len(self._seen) + len(buf) <= self._REPLAY_MAX:
+            self._seen += buf
         try:
             out = self._d.decompress(buf, DECODE_STEP)
         except zlib.error:
-            if self._coding == "deflate" and not self._started and not self._raw_deflate:
+            if undecided and len(self._seen) <= self._REPLAY_MAX and self._seen.endswith(buf):
                 self._raw_deflate = True                 # "deflate" sent as a raw stream (no zlib header)
                 self._d = self._new()
-                return self._step(buf)
+                replay, self._seen = bytes(self._seen), bytearray()
+                return self._step(replay)
             raise ResponseDecodeError("the compressed body does not decode") from None
         self._started = True
+        if out:
+            self._produced = True
+            self._seen = bytearray()
         return out
 
     def feed(self, data: bytes) -> Iterator[bytes]:

@@ -38,11 +38,30 @@ refuses a baseline whose scenario source has changed since it was recorded. Base
 (the writer is private). A hand-written fixture cannot be told from a real one without main's objects: that is
 what ``verify`` is for (p40 D).
 
-``record`` (p41, p50): the scenario runs in a child Python (``-I``) on COPIES only: main's tree from ``git archive``,
-a copy of this package and a copy of each scenario dir, with its own temp dir. An audit hook in the child refuses
-opening any file outside those copies, the Python installation and a few system dirs (/dev, /proc, /sys, /etc, locale
-and zoneinfo data), refuses writing outside its temp dir (and /dev/null), and refuses starting processes; a refusal
-refuses the recording even if the scenario caught the error. The repo's working tree is outside all of them.
+``record`` (p41, p50, p42; round 3 redesign approved Dec 11 2026): main's baseline is recorded in a child process
+that cannot reach the branch tree by path.
+- The child runs on copies in a fresh temp dir outside the repo (a temp dir inside the branch tree is refused):
+  ``git archive`` of main's commit, a copy of this package and of each scenario dir. Its cwd is main's archived
+  service dir; it runs ``python -I -B`` with every ``PYTHON*`` and ``LD_*`` variable removed and the switches unset.
+- Kernel layer (required by default): Landlock. From before the scenario is imported, the child (and anything it
+  starts) may read only the temp root, the Python installation and system dirs (/dev, /proc, /sys, /etc, /lib,
+  /usr/lib and locale/zoneinfo data), may write only its own temp and output dirs (not the archived copies), and may
+  execute nothing. This holds for every route into the kernel: Python's open, ctypes/libc, os.mkdir, os.rename,
+  ``_posixsubprocess``. Where ``unshare`` can make a private mount namespace (root, or unprivileged user namespaces
+  allowed), the branch tree (the repo, its top level, this package's source and the scenario dirs) is also covered
+  by an empty read-only tmpfs, so it is not even there to name. A branch tree under one of the readable dirs cannot
+  be isolated and is refused.
+- Checks: before the scenario runs, sys.path is cut to entries inside the temp root or the Python installation, and
+  every imported module's file must lie there (checked again after import and after the run); the audit hook
+  refuses, as a secondary check, reads outside the readable dirs, writes outside the temp/output dirs, ctypes and
+  process starts (``_posixsubprocess.fork_exec``, which raises no audit event, is replaced); any refusal, even one
+  the scenario caught, refuses the recording. After the run the copies' sha256 must be unchanged.
+- What it does NOT guarantee: Landlock does not limit network access or reads through file descriptors the child
+  inherited (it inherits none but stdio); the Python installation itself is trusted and readable (a venv inside the
+  repo is readable, though nothing else of the repo is); a kernel without Landlock gets no kernel layer at all.
+  There ``record`` refuses unless ``isolation="audit"`` is named: the audit hook, the sha256 check and, where strace
+  is installed, an ``strace -f`` log scanned for branch paths and process starts. That mode detects; it does not
+  physically prevent, and a determined scenario may get past an audit hook.
 
 Parity compares bytes, so a scenario must be deterministic (fix clocks, ids, temp paths). Both the check and the
 recorder run the first off form twice and refuse a scenario whose two runs differ, naming the channel.
@@ -69,13 +88,14 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any, Final
+from typing import Any, Final, NoReturn
 
 import httpx
 
-__all__ = ["CHANNELS", "MAIN_BASE", "MAIN_SERVICE_TREE", "ParityCapture", "ParityFixtureError", "ParityMismatch",
-           "ParityRecorder", "Scenario", "assert_switch_off_parity", "compare", "encode", "load_baseline",
-           "record_baseline", "run_scenario", "scenario_name", "scenario_source_sha256", "verify_baseline"]
+__all__ = ["CHANNELS", "ISOLATIONS", "MAIN_BASE", "MAIN_SERVICE_TREE", "ParityCapture", "ParityFixtureError",
+           "ParityMismatch", "ParityRecorder", "Scenario", "assert_switch_off_parity", "compare", "encode",
+           "landlock_abi", "load_baseline", "namespace_available", "record_baseline", "run_scenario", "scenario_name",
+           "scenario_source_sha256", "verify_baseline"]
 
 MAIN_BASE: Final = "87e98a58580932eef882660318f4117dfe7c4569"
 # git rev-parse MAIN_BASE:services/detection-py
@@ -379,7 +399,7 @@ def assert_switch_off_parity(scenario: Scenario, fixture: Path | str, *, switche
         compare(baseline, cap, label=label)
 
 
-# ---- recording from main, in a sandboxed child ----------------------------------------------------------------
+# ---- recording from main, in an isolated child ------------------------------------------------------------------
 
 def _git(repo: Path, *args: str) -> bytes:
     try:
@@ -396,58 +416,248 @@ from zbm_guards.parity import _child_main
 raise SystemExit(_child_main(cfg))
 """
 
+ISOLATIONS: Final = ("auto", "landlock", "audit")
+_SYSTEM_READ: Final = ("/dev", "/proc", "/sys", "/etc", "/usr/share/zoneinfo", "/usr/lib/locale", "/usr/share/locale",
+                       "/lib", "/lib64", "/usr/lib", "/usr/lib64")
+_STRIPPED_ENV: Final = ("PYTHON", "LD_")
+
+# Landlock (Linux >= 5.13): same syscall numbers on every architecture.
+_LL_CREATE, _LL_ADD, _LL_RESTRICT = 444, 445, 446
+_LL_EXECUTE, _LL_WRITE_FILE, _LL_READ_FILE, _LL_READ_DIR = 1 << 0, 1 << 1, 1 << 2, 1 << 3
+_LL_TRUNCATE, _LL_IOCTL_DEV = 1 << 14, 1 << 15
+
+
+def _libc() -> Any:
+    import ctypes
+    lib = ctypes.CDLL(None, use_errno=True)
+    lib.syscall.restype = ctypes.c_long
+    return lib
+
+
+def landlock_abi() -> int:
+    """The kernel's Landlock ABI version; 0 where Landlock is missing or disabled (or not Linux)."""
+    if not sys.platform.startswith("linux"):
+        return 0
+    try:
+        return max(int(_libc().syscall(_LL_CREATE, None, 0, 1)), 0)
+    except (OSError, AttributeError):
+        return 0
+
+
+def _ll_handled(abi: int) -> int:
+    bits = (1 << 13) - 1                         # ABI 1: execute .. make_sym
+    if abi >= 2:
+        bits |= 1 << 13                          # refer (rename/link across dirs)
+    if abi >= 3:
+        bits |= _LL_TRUNCATE
+    if abi >= 5:
+        bits |= _LL_IOCTL_DEV
+    return bits
+
+
+def _landlock(read: Sequence[str], write: Sequence[str]) -> int:
+    """Child only: from here on this process (and anything it starts) may read only under ``read`` and ``write``,
+    write only under ``write``, and execute nothing. Raises ``OSError`` if the kernel refuses."""
+    import ctypes
+
+    class _PathBeneath(ctypes.Structure):
+        _pack_ = 1
+        _fields_ = [("allowed_access", ctypes.c_uint64), ("parent_fd", ctypes.c_int32)]
+
+    abi = landlock_abi()
+    if abi < 1:
+        raise OSError("Landlock is not available")
+    libc = _libc()
+    handled = _ll_handled(abi)
+    file_bits = _LL_EXECUTE | _LL_WRITE_FILE | _LL_READ_FILE | _LL_TRUNCATE | _LL_IOCTL_DEV
+    attr = ctypes.c_uint64(handled)
+    rs = libc.syscall(_LL_CREATE, ctypes.byref(attr), ctypes.sizeof(attr), 0)
+    if rs < 0:
+        raise OSError(ctypes.get_errno(), "landlock_create_ruleset failed")
+    try:
+        rules = [(p, _LL_READ_FILE | _LL_READ_DIR) for p in read] + [(p, handled & ~_LL_EXECUTE) for p in write]
+        for path, access in rules:
+            try:
+                fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            except OSError:
+                continue                         # a listed dir this machine does not have
+            try:
+                if not os.path.isdir(path):
+                    access &= file_bits
+                rule = _PathBeneath(access & handled, fd)
+                if libc.syscall(_LL_ADD, rs, 1, ctypes.byref(rule), 0) < 0:
+                    raise OSError(ctypes.get_errno(), f"landlock_add_rule failed for {path}")
+            finally:
+                os.close(fd)
+        if libc.prctl(38, 1, 0, 0, 0) != 0:      # PR_SET_NO_NEW_PRIVS
+            raise OSError(ctypes.get_errno(), "prctl(PR_SET_NO_NEW_PRIVS) failed")
+        if libc.syscall(_LL_RESTRICT, rs, 0) < 0:
+            raise OSError(ctypes.get_errno(), "landlock_restrict_self failed")
+    finally:
+        os.close(rs)
+    return abi
+
+
+def _unshare_argv() -> list[str]:
+    argv = ["unshare", "--mount", "--propagation", "private"]
+    if os.geteuid() != 0:
+        argv += ["--user", "--map-root-user"]
+    return [*argv, "--"]
+
+
+def _hide(paths: Sequence[str]) -> int:
+    """Child only, inside a private mount namespace: cover each path with an empty read-only tmpfs. Returns how many
+    were covered (a refused mount is skipped; Landlock still stands behind it)."""
+    libc = _libc()
+    flags = 1 | 2 | 4 | 8                         # MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC
+    return sum(libc.mount(b"tmpfs", os.fsencode(p), b"tmpfs", flags, b"size=4k,mode=0555") == 0 for p in paths)
+
+
+_NS_CACHE: dict[str, bool] = {}
+
+
+def namespace_available() -> bool:
+    """True where ``unshare`` can make a private mount namespace in which this user may mount (cached)."""
+    if "ok" not in _NS_CACHE:
+        ok = False
+        if sys.platform.startswith("linux") and shutil.which("unshare"):
+            with tempfile.TemporaryDirectory(prefix="zbm-parity-ns-") as d:
+                code = (f"import sys\nsys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
+                        f"from zbm_guards.parity import _hide\nraise SystemExit(0 if _hide([{d!r}]) == 1 else 3)\n")
+                try:
+                    ok = subprocess.run([*_unshare_argv(), sys.executable, "-I", "-B", "-c", code],
+                                        capture_output=True, timeout=60).returncode == 0
+                except (OSError, subprocess.TimeoutExpired):
+                    ok = False
+        _NS_CACHE["ok"] = ok
+    return _NS_CACHE["ok"]
+
+
+def _tree_digest(path: str) -> str:
+    """sha256 over every file's relative path and bytes under ``path`` (symlinks by their target text)."""
+    h = hashlib.sha256()
+    for dirpath, dirnames, filenames in os.walk(path):
+        dirnames.sort()
+        for name in sorted(filenames):
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, path).encode("utf-8", "surrogateescape")
+            data = os.readlink(full).encode() if os.path.islink(full) else Path(full).read_bytes()
+            h.update(len(rel).to_bytes(8, "big") + rel + len(data).to_bytes(8, "big") + data)
+    return h.hexdigest()
+
+
+def _prefixes() -> list[str]:
+    return sorted({os.path.realpath(p) for p in (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix)})
+
+
+def _strace_findings(log: Path, hidden: Sequence[str], write: Sequence[str]) -> list[str]:
+    """Audit mode: paths under the branch tree, and any process started, in an ``strace -f`` log."""
+    found = []
+    execs = 0
+    for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+        if "execve(" in line and "= -1" not in line:
+            execs += 1
+            if execs > 1:
+                found.append("start a process (strace: execve)")
+        for path in re.findall(r'"(/[^"]*)"', line):
+            if _under(os.path.normpath(path), hidden) and not _under(os.path.normpath(path), write):
+                found.append(f"{path} (strace)")
+    return found
+
 
 def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: str, scenario_dirs: Iterable[Path | str],
                     out: Path | str, switches: Sequence[str], extra_paths: Sequence[str] = (),
-                    timeout_s: float = RECORD_TIMEOUT_S) -> str:
-    """Run ``scenario`` on ``ref``'s tree of ``service_dir`` (switches absent) in a sandboxed child; write ``out``.
+                    timeout_s: float = RECORD_TIMEOUT_S, isolation: str = "auto") -> str:
+    """Run ``scenario`` on ``ref``'s tree of ``service_dir`` (switches absent) in an isolated child; write ``out``.
 
-    Returns the full sha of ``ref``. Refused: a recording that tried to open a file outside the copies and the
-    Python installation, to write outside its temp dir, or to start a process; a non-deterministic scenario.
+    Returns the full sha of ``ref``. ``isolation``: ``"auto"`` (default: Landlock, plus a private mount namespace
+    where one can be made), ``"landlock"`` (Landlock only) or ``"audit"`` (no kernel layer: the audit hook, an
+    ``strace`` check where strace exists, and the copies' sha256; weak, and only when asked for by name). Refused:
+    no kernel layer outside audit mode; a temp dir inside the branch tree; a branch tree under a dir the child may
+    read; a recording that tried to read outside the copies and the Python installation, to write outside its temp
+    dir, to use ctypes or to start a process; one that changed the copies; a non-deterministic scenario.
     """
     names = _check_switches(switches)
+    if type(isolation) is not str or isolation not in ISOLATIONS:
+        raise ParityFixtureError(f"isolation must be one of {ISOLATIONS}")
     if scenario.count(":") != 1:
         raise ParityFixtureError("scenario must be 'module:qualname'")
+    if isolation != "audit" and landlock_abi() < 1:
+        raise ParityFixtureError("no kernel isolation (Landlock) on this platform: the branch tree would stay "
+                                 "reachable from the recording; isolation='audit' is the weak mode, by name only")
     repo_p = Path(repo).resolve()
     sha = _git(repo_p, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").decode().strip()
     tree_id = _git(repo_p, "rev-parse", "--verify", "--quiet", f"{sha}:{service_dir}").decode().strip()
+    top = os.path.realpath(_git(repo_p, "rev-parse", "--show-toplevel").decode().strip())
     archive = _git(repo_p, "archive", "--format=tar", sha, "--", service_dir, *extra_paths)
     scen_srcs = [Path(d).resolve() for d in scenario_dirs]
-    with tempfile.TemporaryDirectory(prefix="zbm-parity-") as tmp:
-        root = Path(tmp).resolve()
-        tree, guards, ctmp, child_out = root / "tree", root / "guards", root / "tmp", root / "out.json"
+    hidden = sorted({str(repo_p), top, str(Path(__file__).resolve().parent), *map(str, scen_srcs)})
+    root = os.path.realpath(tempfile.mkdtemp(prefix="zbm-parity-"))
+    try:
+        if _under(root, hidden):
+            raise ParityFixtureError(f"the temp dir {root} is inside the branch tree; set TMPDIR outside it")
+        readable = [*_prefixes(), *_SYSTEM_READ]
+        for h in hidden:
+            if _under(h, readable):
+                raise ParityFixtureError(f"the branch tree {h} is under a dir the recording child may read "
+                                         "(readable); it cannot be isolated")
+        rootp = Path(root)
+        tree, guards, ctmp, outd = rootp / "tree", rootp / "guards", rootp / "tmp", rootp / "out"
         ctmp.mkdir()
+        outd.mkdir()
         with tarfile.open(fileobj=io.BytesIO(archive)) as tf:
             tf.extractall(tree, filter="data")
         shutil.copytree(Path(__file__).resolve().parent, guards / "zbm_guards",
                         ignore=shutil.ignore_patterns("__pycache__"))
         scen_copies = []
         for i, d in enumerate(scen_srcs):
-            dest = root / "scen" / str(i)
+            dest = rootp / "scen" / str(i)
             shutil.copytree(d, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             scen_copies.append(str(dest))
-        boot = root / "boot.py"
+        boot = rootp / "boot.py"
         boot.write_text(_BOOT, encoding="utf-8")
+        copies = [str(tree), str(guards), *scen_copies, str(boot)]
+        before = [_tree_digest(c) if os.path.isdir(c) else hashlib.sha256(Path(c).read_bytes()).hexdigest()
+                  for c in copies]
+        use_ns = isolation == "auto" and namespace_available()
         cfg = {"path": [str(tree / service_dir / "src"), str(guards), *scen_copies], "scenario": scenario,
-               "out": str(child_out), "base": sha, "tree": tree_id, "root": str(root)}
-        env = {k: v for k, v in os.environ.items() if k not in names and not k.startswith("PYTHON")}
+               "out": str(outd / "baseline.json"), "base": sha, "tree": tree_id, "root": root,
+               "read": [root, *readable], "write": [str(ctmp), str(outd)], "imports": [root, *_prefixes()],
+               "landlock": isolation != "audit", "hide": hidden if use_ns else []}
+        env = {k: v for k, v in os.environ.items() if k not in names and not k.startswith(_STRIPPED_ENV)}
         env.update(TMPDIR=str(ctmp), TMP=str(ctmp), TEMP=str(ctmp))
+        argv = [sys.executable, "-I", "-B", str(boot), json.dumps(cfg)]
+        if use_ns:
+            argv = [*_unshare_argv(), *argv]
+        trace = rootp / "strace.log"
+        if isolation == "audit" and shutil.which("strace"):
+            argv = ["strace", "-f", "-qq", "-e", "trace=%file,%process", "-o", str(trace), *argv]
         try:
-            r = subprocess.run([sys.executable, "-I", "-B", str(boot), json.dumps(cfg)], cwd=tree / service_dir,
-                               env=env, capture_output=True, text=True, timeout=timeout_s)
+            r = subprocess.run(argv, cwd=tree / service_dir, env=env, capture_output=True, text=True,
+                               timeout=timeout_s)
         except subprocess.TimeoutExpired:
             raise ParityFixtureError(f"the recording run did not finish within {timeout_s:g}s") from None
         if r.returncode != 0:
             raise ParityFixtureError(f"the recording run failed (exit {r.returncode}): {r.stderr.strip()[-1500:]}")
+        after = [_tree_digest(c) if os.path.isdir(c) else hashlib.sha256(Path(c).read_bytes()).hexdigest()
+                 for c in copies]
+        if after != before:
+            raise ParityFixtureError("the recording run changed main's archived tree or the copies")
+        if trace.exists():
+            found = _strace_findings(trace, hidden, cfg["write"])
+            if found:
+                raise ParityFixtureError(f"the recording run tried to read outside main's archived tree ({found[0]})")
         out_p = Path(out)
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(child_out, out_p)
+        shutil.copyfile(outd / "baseline.json", out_p)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
     return sha
 
 
 def verify_baseline(fixture: Path | str, *, repo: Path | str, service_dir: str, scenario: str,
                     scenario_dirs: Iterable[Path | str], switches: Sequence[str], extra_paths: Sequence[str] = (),
-                    timeout_s: float = RECORD_TIMEOUT_S) -> None:
+                    timeout_s: float = RECORD_TIMEOUT_S, isolation: str = "auto") -> None:
     """Record again from the fixture's base and refuse a fixture that is not main's output (needs main's objects)."""
     cap, doc = _load_doc(fixture, scenario=scenario, expected_base=None)
     repo_p = Path(repo).resolve()
@@ -458,7 +668,7 @@ def verify_baseline(fixture: Path | str, *, repo: Path | str, service_dir: str, 
         fresh_path = Path(tmp) / "fresh.json"
         record_baseline(repo=repo_p, ref=doc["base"], service_dir=service_dir, scenario=scenario,
                         scenario_dirs=scenario_dirs, out=fresh_path, switches=switches, extra_paths=extra_paths,
-                        timeout_s=timeout_s)
+                        timeout_s=timeout_s, isolation=isolation)
         fresh, fresh_doc = _load_doc(fresh_path, scenario=scenario, expected_base=doc["base"])
     if fresh_doc["scenario_sha256"] != doc["scenario_sha256"]:
         raise ParityFixtureError("the scenario source changed since the fixture was recorded; record it again")
@@ -468,60 +678,139 @@ def verify_baseline(fixture: Path | str, *, repo: Path | str, service_dir: str, 
         raise ParityFixtureError(f"the fixture is not main's output: {e}") from None
 
 
-# ---- the child (runs inside the sandbox) ------------------------------------------------------------------------
+# ---- the child (runs inside the isolation) ------------------------------------------------------------------------
 
 _PROCESS_EVENTS: Final = frozenset({"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn",
                                     "os.fork", "os.forkpty", "pty.spawn", "os.startfile"})
+_CTYPES_EVENTS: Final = frozenset({"ctypes.dlopen", "ctypes.dlsym", "ctypes.dlsym/handle", "ctypes.call_function"})
+# event -> ((path index, dir_fd index or None), ...): where its paths are, and what a relative one is relative to
+_PATH_WRITE_EVENTS: Final = MappingProxyType({
+    "os.mkdir": ((0, 2),), "os.rename": ((0, 2), (1, 3)), "os.remove": ((0, 1),), "os.rmdir": ((0, 1),),
+    "os.link": ((0, 2), (1, 3)), "os.symlink": ((1, 2),), "os.chmod": ((0, 2),), "os.chown": ((0, 3),),
+    "os.truncate": ((0, None),), "os.utime": ((0, 3),), "os.chflags": ((0, None),), "os.lchflags": ((0, None),),
+    "os.mkfifo": ((0, 2),), "os.mknod": ((0, 3),), "os.lchmod": ((0, None),), "os.setxattr": ((0, None),),
+    "os.removexattr": ((0, None),)})
+_PATH_READ_EVENTS: Final = frozenset({"os.listdir", "os.scandir", "os.getxattr", "os.listxattr"})
 _WRITE_FLAGS: Final = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
-_SYSTEM_READ: Final = ("/dev", "/proc", "/sys", "/etc", "/usr/share/zoneinfo", "/usr/lib/locale", "/usr/share/locale")
 
 
 def _under(path: str, roots: Iterable[str]) -> bool:
     return any(path == r or path.startswith(r.rstrip(os.sep) + os.sep) for r in roots)
 
 
-def _install_sandbox(root: str, violations: list[str]) -> None:
-    """Reads: the recording's temp root (the copies), the Python installation, system dirs. Writes: the temp root
-    and /dev/null. Processes: none. Everything else (the repo's working tree included) is refused."""
-    root_real = os.path.realpath(root)
-    readable = [os.path.realpath(p) for p in (sys.prefix, sys.exec_prefix, sys.base_prefix, sys.base_exec_prefix)]
-    readable += list(_SYSTEM_READ)
+def _real(target: str | bytes | os.PathLike[Any], dir_fd: object = None) -> str:
+    raw = os.fsdecode(target)
+    if not os.path.isabs(raw):
+        base = os.getcwd()
+        if type(dir_fd) is int and dir_fd >= 0:
+            try:
+                base = os.readlink(f"/proc/self/fd/{dir_fd}")
+            except OSError:
+                pass
+        raw = os.path.join(base, raw)
+    return os.path.realpath(raw)
+
+
+def _refuse_spawn(violations: list[str]) -> None:
+    """``_posixsubprocess.fork_exec`` raises no audit event: replace it (and subprocess's own reference)."""
+    def refused(*_a: object, **_k: object) -> NoReturn:
+        violations.append("start a process (_posixsubprocess.fork_exec)")
+        raise PermissionError("zbm_guards record: starting a process is refused")
+    for name in ("_posixsubprocess", "subprocess"):
+        mod = sys.modules.get(name)
+        for attr in ("fork_exec", "_fork_exec"):
+            if mod is not None and hasattr(mod, attr):
+                setattr(mod, attr, refused)
+
+
+def _install_sandbox(cfg: Mapping[str, Any], violations: list[str]) -> None:
+    """Secondary check (the kernel layer is the primary one): reads under ``cfg["read"]``; writes under
+    ``cfg["write"]`` and /dev/null; no ctypes, no processes. Every refusal is kept and refuses the recording."""
+    write = [os.path.realpath(p) for p in cfg["write"]]
+    readable = [os.path.realpath(p) for p in cfg["read"]] + write
+
+    def refuse(what: str) -> NoReturn:
+        violations.append(what)
+        raise PermissionError(f"zbm_guards record: refused: {what}")
+
+    def write_paths(event: str, args: tuple[Any, ...]) -> list[str]:
+        out = []
+        for pi, fi in _PATH_WRITE_EVENTS[event]:
+            a = args[pi] if pi < len(args) else None
+            if isinstance(a, (str, bytes, os.PathLike)):
+                out.append(_real(a, args[fi] if fi is not None and fi < len(args) else None))
+        return out
 
     def hook(event: str, args: tuple[Any, ...]) -> None:
         if event in _PROCESS_EVENTS:
-            violations.append(f"start a process ({event})")
-            raise PermissionError("zbm_guards record: starting a process is refused")
-        if event != "open":
-            return
-        target, _mode, flags = args
-        if not isinstance(target, (str, bytes, os.PathLike)):
-            return                                       # an already-open file descriptor
-        raw = os.fsdecode(target)
-        path = os.path.realpath(raw if os.path.isabs(raw) else os.path.join(os.getcwd(), raw))
-        if _under(path, [root_real]):
-            return
-        if flags & _WRITE_FLAGS:
-            ok = path == "/dev/null"
-        else:
-            ok = _under(path, readable)
-        if not ok:
-            violations.append(path)
-            raise PermissionError(f"zbm_guards record: {path} is outside main's archived tree")
+            refuse(f"start a process ({event})")
+        if event in _CTYPES_EVENTS:
+            refuse(f"use ctypes ({event})")
+        if event in _PATH_WRITE_EVENTS:
+            for p in write_paths(event, args):
+                if not _under(p, write):
+                    refuse(f"write outside its temp dir ({p})")
+        elif event in _PATH_READ_EVENTS:
+            if args and isinstance(args[0], (str, bytes, os.PathLike)):
+                p = _real(args[0])
+                if not _under(p, readable):
+                    refuse(p)
+        elif event == "open":
+            target, _mode, flags = args
+            if not isinstance(target, (str, bytes, os.PathLike)):
+                return                                   # an already-open file descriptor
+            path = _real(target)
+            if flags & _WRITE_FLAGS:
+                if not (path == "/dev/null" or _under(path, write)):
+                    refuse(f"write outside its temp dir ({path})")
+            elif not _under(path, readable):
+                refuse(path)
     sys.addaudithook(hook)
+
+
+def _inside(path: str, allowed: Sequence[str], install: Sequence[str]) -> bool:
+    """``path`` resolves under ``allowed``, or lies (unresolved) in the Python installation, whose own symlinks are
+    trusted (Debian links ``sitecustomize.py`` to /etc)."""
+    return _under(os.path.realpath(path), allowed) or _under(os.path.abspath(path), install)
+
+
+def _check_imports(allowed: Sequence[str], install: Sequence[str], violations: list[str]) -> None:
+    """Every sys.path entry and every imported module's file must resolve under ``allowed`` (or the installation)."""
+    for entry in sys.path:
+        if entry and not _inside(entry, allowed, install):
+            violations.append(f"sys.path entry {entry}")
+    for mod in list(sys.modules.values()):
+        f = getattr(mod, "__file__", None)
+        if isinstance(f, str) and not _inside(f, allowed, install):
+            violations.append(f"module file {f}")
 
 
 def _violation(violations: list[str]) -> ParityFixtureError:
     what = violations[0]
-    if what.startswith("start a process"):
+    if what.startswith(("start a process", "use ctypes")):
         return ParityFixtureError(f"the recording run tried to {what}")
+    if what.startswith("write outside"):
+        return ParityFixtureError(f"the recording run tried to read outside main's archived tree or {what}")
     return ParityFixtureError(f"the recording run tried to read outside main's archived tree ({what})")
 
 
 def _child_main(cfg: dict[str, Any]) -> int:
     violations: list[str] = []
     try:
+        allowed = [os.path.realpath(p) for p in cfg["imports"]]
+        install = [p for p in allowed if p != os.path.realpath(cfg["root"])]
+        sys.path[:] = [p for p in sys.path if p and _inside(p, allowed, install)]
+        if cfg["hide"]:
+            _hide(cfg["hide"])
+        if cfg["landlock"]:
+            try:
+                _landlock(cfg["read"], [*cfg["write"], "/dev/null"])
+            except OSError as e:
+                raise ParityFixtureError(f"the kernel isolation could not be applied: {e}") from None
+        _refuse_spawn(violations)
+        _install_sandbox(cfg, violations)
+        _check_imports(allowed, install, violations)
         mod_name, _, qual = cfg["scenario"].partition(":")
-        _install_sandbox(cfg["root"], violations)
         try:
             target: object = importlib.import_module(mod_name)
             for part in qual.split("."):
@@ -535,6 +824,9 @@ def _child_main(cfg: dict[str, Any]) -> int:
         if not callable(target):
             raise ParityFixtureError(f"scenario {cfg['scenario']!r} is not callable")
         scenario: Scenario = target      # type: ignore[assignment]
+        _check_imports(allowed, install, violations)
+        if violations:
+            raise _violation(violations)
         try:
             cap = run_scenario(scenario, {})
             _deterministic(cap, scenario, {})
@@ -542,6 +834,7 @@ def _child_main(cfg: dict[str, Any]) -> int:
             if violations:
                 raise _violation(violations) from None
             raise
+        _check_imports(allowed, install, violations)
         if violations:                   # refused opens the scenario caught still refuse the recording
             raise _violation(violations)
         _write_baseline(cfg["out"], cap, base=cfg["base"], tree=cfg["tree"], scenario=cfg["scenario"],
@@ -564,6 +857,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         p.add_argument("--scenario-dir", action="append", required=True)
         p.add_argument("--switch", action="append", required=True)
         p.add_argument("--extra-path", action="append", default=[])
+        p.add_argument("--isolation", choices=ISOLATIONS, default="auto")
     rec.add_argument("--ref", default=MAIN_BASE)
     rec.add_argument("--out", required=True)
     ver.add_argument("--fixture", required=True)
@@ -572,11 +866,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         if a.cmd == "record":
             sha = record_baseline(repo=a.repo, ref=a.ref, service_dir=a.service_dir, scenario=a.scenario,
                                   scenario_dirs=a.scenario_dir, out=a.out, switches=a.switch,
-                                  extra_paths=a.extra_path)
+                                  extra_paths=a.extra_path, isolation=a.isolation)
             print(f"recorded {a.out} from {sha}")
         else:
             verify_baseline(a.fixture, repo=a.repo, service_dir=a.service_dir, scenario=a.scenario,
-                            scenario_dirs=a.scenario_dir, switches=a.switch, extra_paths=a.extra_path)
+                            scenario_dirs=a.scenario_dir, switches=a.switch, extra_paths=a.extra_path,
+                            isolation=a.isolation)
             print(f"verified {a.fixture}: it is the base commit's output")
     except ParityFixtureError as e:
         print(f"refused: {e}", file=sys.stderr)

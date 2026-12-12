@@ -54,9 +54,24 @@ def _try(url: str, deadline: float, out: list | None = None) -> str:
     return r
 
 
-def _run(targets: list[tuple[str, float]]) -> list[str]:
+def _resolve(host: str, timeout: float, out: list | None = None) -> str:
+    """The default resolver alone (building an httpx transport per call costs CPU time a short deadline may not
+    cover on a busy runner; the gate logic is what is under test)."""
+    try:
+        dl._DefaultResolver()(host, 80, timeout)
+        r = "returned"
+    except httpcore.ConnectTimeout:
+        r = "deadline"
+    except httpcore.ConnectError as e:
+        r = f"ConnectError:{e}"
+    if out is not None:
+        out.append(r)
+    return r
+
+
+def _run(targets: list[tuple[str, float]], fn=None) -> list[str]:
     out: list[str] = []
-    th = [threading.Thread(target=_try, args=(u, d, out)) for u, d in targets]
+    th = [threading.Thread(target=fn or _resolve, args=(u, d, out)) for u, d in targets]
     for t in th:
         t.start()
     for t in th:
@@ -67,7 +82,7 @@ def _run(targets: list[tuple[str, float]]) -> list[str]:
 # ---- p71: abandoned lookups release their slots ---------------------------------------------------------------
 
 def test_p71_victim_succeeds_after_16_stalled_names_were_abandoned(stalls):
-    got = _run([(f"http://stall{i}.example/", 0.5) for i in range(16)])
+    got = _run([(f"stall{i}.example", 0.5) for i in range(16)])
     assert set(got) == {"deadline"}, got
     assert dl.HOST_GATES.abandoned == 16 and dl.HOST_GATES.names_busy == 0
     t = time.monotonic()
@@ -77,13 +92,13 @@ def test_p71_victim_succeeds_after_16_stalled_names_were_abandoned(stalls):
 
 
 def test_p71_victim_succeeds_while_more_than_16_stalled_names_exist(stalls):
-    _run([(f"http://stall{i}.example/", 0.3) for i in range(24)])
+    _run([(f"stall{i}.example", 0.3) for i in range(24)])
     assert dl.HOST_GATES.abandoned == 24
     assert "does not resolve" in _try("http://victim.example/", 5.0)
 
 
 def test_a_full_name_cap_makes_a_caller_wait_inside_its_deadline_not_fail_at_once(stalls):
-    holders = [threading.Thread(target=_try, args=(f"http://stall{i}.example/", 1.0)) for i in range(16)]
+    holders = [threading.Thread(target=_resolve, args=(f"stall{i}.example", 1.0)) for i in range(16)]
     for h in holders:
         h.start()
     time.sleep(0.2)                                       # all 16 names busy, their callers still waiting
@@ -98,17 +113,17 @@ def test_a_full_name_cap_makes_a_caller_wait_inside_its_deadline_not_fail_at_onc
 
 
 def test_a_full_name_cap_still_fails_closed_at_the_callers_deadline(stalls):
-    holders = [threading.Thread(target=_try, args=(f"http://stall{i}.example/", 3.0)) for i in range(16)]
+    holders = [threading.Thread(target=_resolve, args=(f"stall{i}.example", 3.0)) for i in range(16)]
     for h in holders:
         h.start()
     time.sleep(0.2)
     t = time.monotonic()
-    victim = _try("http://victim.example/", 0.5)
+    victim = _resolve("victim.example", 0.5)
     took = time.monotonic() - t
     stalls.set()
     for h in holders:
         h.join()
-    assert ("too many host names" in victim or victim == "deadline"), victim
+    assert "too many host names" in victim, victim
     assert took < 1.5, took
 
 
@@ -122,10 +137,10 @@ def test_abandoned_lookups_are_bounded_separately(monkeypatch):
     gates = HostGates(per_host=1, max_hosts=4, max_abandoned=3)
     monkeypatch.setattr(dl, "HOST_GATES", gates)
     try:
-        assert set(_run([(f"http://s{i}.example/", 0.2) for i in range(3)])) == {"deadline"}
+        assert set(_run([(f"s{i}.example", 0.2) for i in range(3)])) == {"deadline"}
         assert gates.abandoned == 3
         t = time.monotonic()
-        refused = _try("http://s9.example/", 5.0)
+        refused = _resolve("s9.example", 5.0)
         assert "abandoned" in refused and time.monotonic() - t < 0.5, refused     # fail closed, bounded threads
     finally:
         release.set()
@@ -158,7 +173,7 @@ def test_slot_states_release_and_abandon_count_once():
 
 def test_a_caller_that_gives_up_frees_the_per_name_slot(stalls):
     gates = dl.HOST_GATES
-    _run([("http://stall.example/", 0.3)] * 2)
+    _run([("stall.example", 0.3)] * 2)
     assert gates.peek("stall.example") is None or gates.peek("stall.example").busy == 0
     assert gates.abandoned == 2
 
@@ -203,7 +218,7 @@ def test_p71_variants_of_one_name_share_its_per_name_limit(stalls):
             time.sleep(0.005)
     w = threading.Thread(target=watch)
     w.start()
-    got = _run([(f"http://{h}/", 0.6) for h in variants for _ in range(2)])
+    got = _run([(h, 0.6) for h in variants for _ in range(2)])
     stop.set()
     w.join()
     assert max(seen) <= gates.per_host, max(seen)
