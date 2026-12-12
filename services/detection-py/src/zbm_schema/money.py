@@ -250,15 +250,16 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 #     so it always round-trips through a double),
 #   - structure, whitespace, literals and a minus sign alone,
 # and then ends with ONE of: the next SUSPECT number (a number with a fraction or exponent, and an exponent or 16+
-# digits), whose parts are captured as offsets; a malformed number (text that is not JSON only), skipped; or the end
-# of the text. No match ever fails mid-text (no retry, no backtracking: every repeat is possessive), so the whole
-# body is read once, plus once more over each suspect number's digits. The scan stops after max_suspect + 1 suspect
-# numbers. Extra memory: an array of 7 offsets per suspect number, at most max_suspect + 1 of them; the body is never
-# copied, split, joined or decoded, and no match text is taken. No fast path, no fallback, no heuristic.
+# digits), whose start and end are kept; a malformed number (text that is not JSON only), skipped; or the end of
+# the text. No match ever fails mid-text (no retry, no backtracking: every repeat is possessive), so the body is read
+# once (a string with an escape, or a number that turns out suspect, twice). The scan stops after max_suspect + 1
+# suspect numbers. Extra memory: an array of 2 offsets per suspect number, at most max_suspect + 1 of them; the body
+# is never copied, split, joined or decoded, and no match text is taken. No fast path, no fallback, no heuristic.
 #
-# Each suspect number is then checked from its offsets (`_exact_number`): leading and trailing zeros are skipped in
-# place, at most 18 significant digits are copied, and the exponent is read only if it has at most
-# _MAX_EXPONENT_DIGITS digits, so a 36 MB number costs one C search, never a 36 MB Decimal.
+# Each suspect number is then checked in place from its offsets (`_exact_token`: its parts are read again with one C
+# match, then leading and trailing zeros are skipped in place, at most 18 significant digits are copied, and the
+# exponent is read only if it has at most _MAX_EXPONENT_DIGITS digits), so a 36 MB number costs a few C scans,
+# never a 36 MB Decimal.
 #
 # At most `max_suspect` suspect numbers are accepted (the most a LEGAL body can hold, from the schema: every int,
 # float and datetime field accepts a JSON number with a fraction or exponent, e.g. quantity 1e0; see
@@ -279,7 +280,7 @@ def _scanner(top: str) -> str:
     # Each alternative starts with a literal or a class where it can, so `re` rejects it on one character; the most
     # frequent come first. Every token takes the gap after it in the same step.
     skip = "|".join((
-        rf'"{in_string}*+"{gap}*+',                                                   # a string without escapes
+        rf'(?:"{in_string}*+"{gap}*+)++',                                             # strings without escapes
         rf"[0-9][0-9]*+(?![.eE]){gap}*+",                                             # an integer
         rf'"{in_string}*+(?:\\[\s\S]?+{in_string}*+)*+"?+{gap}*+',                    # any string (escapes)
         rf"-?+[0-9]{{1,15}}+\.[0-9]{{1,15}}+(?![.eE0-9])(?<![0-9.]{{17}}){gap}*+",     # a fraction, <= 15 digits
@@ -299,8 +300,9 @@ _SUSPECT_TEXT = re.compile(_SUSPECT_PARTS, re.ASCII)
 _SUSPECT_BYTES = re.compile(_SUSPECT_PARTS.encode("ascii"))
 _SUSPECT_NUMBER_TEXT, _SUSPECT_NUMBER_BYTES = _SUSPECT_TEXT, _SUSPECT_BYTES  # round-2 names (probe p61 reads them)
 
-# Any JSON number token, for _exact_json_float (same groups as the scanner's).
+# Any JSON number token, read again from the offsets of a suspect number when it is checked (same groups).
 _TOKEN_TEXT = re.compile(_NUMBER_PARTS, re.ASCII)
+_TOKEN_BYTES = re.compile(_NUMBER_PARTS.encode("ascii"))
 _NONZERO_TEXT = re.compile(r"[1-9]")
 _NONZERO_BYTES = re.compile(rb"[1-9]")
 
@@ -395,14 +397,18 @@ def _exact_number(raw, negative: int, i0: int, i1: int, f0: int, f1: int, exp_si
     return value
 
 
+def _exact_token(raw, start: int, end: int) -> float:
+    """The double of the JSON number token raw[start:end] (read in place), or InexactNumberError."""
+    m = (_TOKEN_TEXT if isinstance(raw, str) else _TOKEN_BYTES).fullmatch(raw, start, end)
+    if m is None:
+        raise _inexact()
+    return _exact_number(raw, *_parts(m), m.end(5))
+
+
 def _exact_json_float(token: str) -> float:
     """json.loads parse_float form of the check (probes and tests use it): the double of the JSON number `token`, or
     InexactNumberError."""
-    m = _TOKEN_TEXT.fullmatch(token)
-    if m is None:
-        raise _inexact()
-    e1 = m.end(5)
-    return _exact_number(token, *_parts(m), e1)
+    return _exact_token(token, 0, len(token))
 
 
 def refuse_inexact_json_numbers(raw: Any, max_suspect: int = DEFAULT_MAX_SUSPECT_NUMBERS,
@@ -417,22 +423,21 @@ def refuse_inexact_json_numbers(raw: Any, max_suspect: int = DEFAULT_MAX_SUSPECT
         scan = _SCAN_BYTES
     else:
         return
-    found = array("q")                                  # 8 offsets per suspect number (see _parts), nothing else
-    count = 0
+    found = array("q")                                  # start and end of each suspect number, nothing else
     for m in scan.finditer(raw):
-        if m.start(2) >= 0:                              # the match ended at a suspect number
-            found.extend(_parts(m))
-            found.append(m.end(5))
-            count += 1
-            if count > max_suspect:
+        start = m.start(1)
+        if start >= 0:                                   # the match ended at a suspect number (it ends the match)
+            found.append(start)
+            found.append(m.end())
+            if len(found) > 2 * max_suspect:
                 break
     try:
-        if count > max_suspect:
+        if len(found) > 2 * max_suspect:
             raise SuspectNumberLimitError(
                 f"the body holds more than {max_suspect} numbers with a fraction or exponent and an exponent or 16+ "
                 "digits, more than any valid request; refused without checking them")
-        for k in range(0, len(found), 8):
-            _exact_number(raw, *found[k:k + 8])
+        for k in range(0, len(found), 2):
+            _exact_token(raw, found[k], found[k + 1])
     except InexactNumberError:
         if not known_json:
             try:
