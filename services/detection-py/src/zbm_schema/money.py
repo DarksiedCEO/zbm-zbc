@@ -243,17 +243,21 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 
 # Bounded work (money lane round 4, rt-siphon p64). The old check re-parsed the whole body with json.loads and a
 # Python callback per float: a 36 MB body of 1.9M floats took ~1.2-4.5 s against ~0.1-0.4 s for the model parse.
-# Now the raw text is scanned with C-level `re` and bytes methods only, and Python touches only SUSPECT tokens:
+# Now the raw text is scanned with C-level `re` and bytes methods, and Python touches only suspect matches, at most
+# _PARITY_SCAN_FACTOR x (max_suspect + 1) of them:
 #
 #   A suspect token is a JSON float (it has a fraction or an exponent; integers are never checked) that has an
 #   exponent or 16+ digits. A float with at most 15 digits and no exponent always round-trips through a double
-#   (DBL_DIG = 15), so only a suspect token can be cut. `_SUSPECT` matches exactly the suspect tokens, from the
-#   token's first character: the first character is matched first (so `re` can skip ahead by character class) and
+#   (DBL_DIG = 15), so only a suspect token can be cut. `_SUSPECT_TEXT` / `_SUSPECT_BYTES` match exactly the
+#   suspect tokens of valid JSON, from the token's first character: the first character is matched first (so `re` can skip ahead by character class) and
 #   a fixed-width lookbehind refuses a start inside a token, so the scan is linear even for a 30 MB number.
 #
 #   Strings never hide numbers and never count: escapes are neutralised with two bytes.replace calls (`\\` pairs
 #   first, left to right as a JSON decoder pairs them, then every remaining `\"`), after which every `"` is a real
-#   string delimiter, so quote parity says whether a token is inside a string.
+#   string delimiter, so quote parity (a C count over the gap since the previous match) says whether a token is
+#   inside a string. That in-place scan is used only for a body with more than _FEW_QUOTES quotes and more quotes
+#   than digits; any other body (or one with more than _PARITY_SCAN_FACTOR x (max_suspect + 1) suspect matches,
+#   inside strings or not) has its strings removed with one C split on quotes and the rest scanned instead.
 #
 #   At most `max_suspect` suspect tokens outside strings are accepted (the most a LEGAL body can hold, from the
 #   schema: api.MAX_SUSPECT_NUMBERS = 1,000 orders x (10 percent_off + 1 commission_rate_percent) = 11,000); one
@@ -288,11 +292,57 @@ def _exact_json_float(token: str) -> float:
     return value
 
 
-def _outside_strings(raw, quote, backslash, space):
-    """`raw` with every JSON string removed (escape-aware); numbers outside strings keep their text."""
+def _neutralize_escapes(raw, quote, backslash):
+    """Remove every escaped backslash and escaped quote, so each remaining `"` is a real string delimiter."""
     if backslash in raw:
         raw = raw.replace(backslash + backslash, raw[:0]).replace(backslash + quote, raw[:0])
-    return space.join(raw.split(quote)[0::2])
+    return raw
+
+
+# How many suspect matches (inside or outside strings) the quote-parity pass classifies, per allowed suspect token,
+# before it gives up and removes the strings in one C pass instead.
+_PARITY_SCAN_FACTOR = 4
+_FEW_QUOTES = 100_000
+_DIGITS = b"0123456789"
+
+
+def _prefer_parity(raw, quote) -> bool:
+    """Pick the cheaper scan. Removing strings costs about one C step per quote (split); scanning text costs about
+    one `re` step per digit. A body with few quotes has its strings removed first (cheap); a body with many quotes
+    is scanned in place with quote parity if it has more quotes than digits (many strings, few digits)."""
+    quotes = raw.count(quote)
+    if quotes <= _FEW_QUOTES:
+        return False
+    data = raw.encode("utf-8", "surrogatepass") if isinstance(raw, str) else raw
+    return quotes > len(data) - len(data.translate(None, _DIGITS))
+
+
+def _suspects_outside_strings(raw, pattern, quote, space, max_suspect: int) -> list:
+    """Up to max_suspect + 1 suspect tokens outside strings in `raw` (escapes already neutralised), in order."""
+    if _prefer_parity(raw, quote):
+        budget = _PARITY_SCAN_FACTOR * (max_suspect + 1)
+        found: list = []
+        quotes = last = 0
+        for seen, m in enumerate(pattern.finditer(raw), 1):
+            if seen > budget:
+                break
+            quotes += raw.count(quote, last, m.start())   # a match never holds a quote, so parity is exact
+            last = m.start()
+            if quotes % 2 == 0:
+                found.append(m.group())
+                if len(found) > max_suspect:
+                    return found
+        else:
+            return found
+    pieces = raw.split(quote)[0::2]                     # the text between strings, in C
+    if len(pieces) > _FEW_QUOTES:
+        pieces = [space.join(pieces)]                   # many pieces: one C join, not a Python loop per piece
+    found = []
+    for piece in pieces:
+        found.extend(m.group() for m in islice(pattern.finditer(piece), max_suspect + 1 - len(found)))
+        if len(found) > max_suspect:
+            break
+    return found
 
 
 def _is_json(raw) -> bool:
@@ -318,15 +368,14 @@ def refuse_inexact_json_numbers(raw: Any, max_suspect: int = DEFAULT_MAX_SUSPECT
         return
     if pattern.search(raw) is None:  # fast path: no suspect token anywhere, not even inside a string
         return
-    text = _outside_strings(raw, quote, backslash, space)
-    suspects = list(islice(pattern.finditer(text), max_suspect + 1))
+    suspects = _suspects_outside_strings(_neutralize_escapes(raw, quote, backslash), pattern, quote, space,
+                                         max_suspect)
     try:
         if len(suspects) > max_suspect:
             raise SuspectNumberLimitError(
                 f"the body holds more than {max_suspect} numbers with an exponent or 16+ digits, more than any "
                 "valid request; refused without checking them")
-        for m in suspects:
-            token = m.group()
+        for token in suspects:
             _exact_json_float(token if isinstance(token, str) else token.decode("ascii"))
     except InexactNumberError:
         if known_json or _is_json(raw):

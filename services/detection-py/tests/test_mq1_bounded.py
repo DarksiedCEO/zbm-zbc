@@ -35,6 +35,18 @@ def client():
     return TestClient(api.app)
 
 
+@pytest.fixture(params=["parity", "parity-budget-0", "strip", "strip-joined"])
+def scan_path(request, monkeypatch):
+    """Run a test through every scan path: quote parity, parity giving up at once, removing strings first (pieces
+    scanned one by one), and removing strings first with the pieces joined into one text."""
+    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote: request.param.startswith("parity"))
+    if request.param == "parity-budget-0":
+        monkeypatch.setattr(zm, "_PARITY_SCAN_FACTOR", 0)
+    if request.param == "strip-joined":
+        monkeypatch.setattr(zm, "_FEW_QUOTES", 0)
+    return request.param
+
+
 # ---- B1 ------------------------------------------------------------------------------------------------------------
 
 def test_cap_is_derived_from_the_schema_list_limits():
@@ -73,7 +85,7 @@ def _body(n_suspect: int, token: str = EXACT_SUSPECT) -> str:
     return '{"client_id": "acme", "orders": [], "zz": [%s]}' % ", ".join([token] * n_suspect)
 
 
-def test_a_body_at_the_cap_is_accepted_and_one_more_is_refused_function():
+def test_a_body_at_the_cap_is_accepted_and_one_more_is_refused_function(scan_path):
     zm.refuse_inexact_json_numbers(_body(11_000))
     zm.refuse_inexact_json_numbers(_body(11_000).encode())
     with pytest.raises(zm.SuspectNumberLimitError) as e:
@@ -130,7 +142,7 @@ def test_work_is_bounded_by_the_cap(monkeypatch):
     assert 1 <= len(calls) <= 3
 
 
-def test_numbers_inside_strings_never_count_toward_the_cap():
+def test_numbers_inside_strings_never_count_toward_the_cap(scan_path):
     s = '{"zz": [%s], "r": %s}' % (", ".join(['"%s"' % EXACT_SUSPECT] * 300), EXACT_SUSPECT)
     zm.refuse_inexact_json_numbers(s, max_suspect=1)
     with pytest.raises(zm.SuspectNumberLimitError):
@@ -151,7 +163,7 @@ def test_numbers_inside_strings_never_count_toward_the_cap():
     '{"r": 1e400}',
     '{"r": [1, 2, 1E-400]}',
 ])
-def test_strings_never_hide_an_inexact_number(text):
+def test_strings_never_hide_an_inexact_number(text, scan_path):
     json.loads(text)  # each is valid JSON
     with pytest.raises(zm.InexactNumberError):
         zm.refuse_inexact_json_numbers(text)
@@ -166,12 +178,46 @@ def test_strings_never_hide_an_inexact_number(text):
     '{"n": 12345678901234567890123, "m": -99999999999999999}',   # integers are never checked (int fields keep them)
     '{"r": 0.1000000000000000, "s": 1.25e1, "t": 1e-05}',
 ])
-def test_strings_and_integers_and_exact_rates_are_never_refused(text):
+def test_strings_and_integers_and_exact_rates_are_never_refused(text, scan_path):
     json.loads(text)
     zm.refuse_inexact_json_numbers(text)
     zm.refuse_inexact_json_numbers(text.encode())
 
 
-def test_invalid_json_is_left_to_the_model_even_over_the_cap():
+def test_invalid_json_is_left_to_the_model_even_over_the_cap(scan_path):
     zm.refuse_inexact_json_numbers(b"not json " + b", ".join([INEXACT.encode()] * 20), max_suspect=5)
     zm.refuse_inexact_json_numbers('{"r": 49.9999999999999999,}')       # trailing comma: the model refuses it
+
+
+def test_the_cheaper_scan_is_chosen_by_quotes_against_digits(monkeypatch):
+    assert zm._prefer_parity(b'["a", "b"]' * 10_000, b'"') is False     # 40,000 quotes: few, strip is cheap
+    assert zm._prefer_parity('["a", "b", "c"]' * 16_667, '"') is True    # 100,002 quotes, no digits
+    assert zm._prefer_parity(b'"a"' * 50_000, b'"') is False            # exactly 100,000: few
+    assert zm._prefer_parity(b'"a"' * 50_001, b'"') is True
+    monkeypatch.setattr(zm, "_FEW_QUOTES", 0)
+    assert zm._prefer_parity(b'["a", "b", 1.5]', b'"') is True          # 6 quotes > 2 digits
+    assert zm._prefer_parity('["a", "b", 1.5]', '"') is True
+    assert zm._prefer_parity(b'["12345", 1.5]', b'"') is False          # 2 quotes < 7 digits
+    assert zm._prefer_parity(b'["ab", 1]', b'"') is True                # 2 > 1
+    assert zm._prefer_parity(b'["a", 12]', b'"') is False               # 2 == 2: strip
+    assert zm._prefer_parity('["\u00e9\u00e9", 1]', '"') is True
+
+
+def test_many_digit_strings_switch_to_one_strip_pass(monkeypatch):
+    monkeypatch.setattr(zm, "_prefer_parity", lambda raw, quote: True)
+    """Parity pass budget: past 4 x (cap + 1) matches it stops and strips the strings once (still exact)."""
+    seen = []
+    real = zm._exact_json_float
+    monkeypatch.setattr(zm, "_exact_json_float", lambda t: seen.append(t) or real(t))
+    s = '{"ids": [%s], "r": %s}' % (", ".join(['"%s"' % ("1" * 20)] * 100), INEXACT)
+    with pytest.raises(zm.InexactNumberError):
+        zm.refuse_inexact_json_numbers(s, max_suspect=3)      # budget 16 < 101 matches -> strip pass
+    assert seen == [INEXACT]
+    seen.clear()
+    zm.refuse_inexact_json_numbers(s.replace(INEXACT, EXACT_SUSPECT), max_suspect=3)
+    assert seen == [EXACT_SUSPECT]
+    assert zm._suspects_outside_strings(b'"a" 1.5e5 "b" 2.5e5 3.5e5', zm._SUSPECT_BYTES, b'"', b" ", 1) == \
+        [b"1.5e5", b"2.5e5"]
+    monkeypatch.setattr(zm, "_PARITY_SCAN_FACTOR", 1)
+    assert zm._suspects_outside_strings(b'"1.5e5" "2.5e5" 3.5e5 "4e1" 5e1', zm._SUSPECT_BYTES, b'"', b" ", 1) == \
+        [b"3.5e5", b"5e1"]
