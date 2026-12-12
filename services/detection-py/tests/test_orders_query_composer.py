@@ -135,6 +135,38 @@ def test_anchor_positions_refuse_a_text_where_an_anchor_is_missing_or_repeated()
     assert pos["order_head"] < pos["after_financial_status"] < pos["line_head"]
 
 
+def test_the_anchor_offsets_are_read_only_and_are_where_compose_splices():
+    """rt-mutagen round 2 (d2c7f71, orders_query.py:179 proxy-drop survived): ``_ANCHOR_AT`` is a MappingProxyType
+    (a write or delete raises TypeError), it equals main's anchor positions, and for every set of groups each
+    anchor's selections sit in the composed text exactly at that anchor's offset, shifted by the text spliced in at
+    earlier anchors, with main's bytes before and after."""
+    from types import MappingProxyType
+    assert type(oq._ANCHOR_AT) is MappingProxyType
+    assert dict(oq._ANCHOR_AT) == oq.anchor_positions(m.ORDERS_QUERY)
+    for name in oq.ANCHORS:
+        with pytest.raises(TypeError):
+            oq._ANCHOR_AT[name] = 0
+        with pytest.raises(TypeError):
+            del oq._ANCHOR_AT[name]
+    assert dict(oq._ANCHOR_AT) == oq.anchor_positions(m.ORDERS_QUERY)
+    for subset in ALL_SUBSETS:
+        text = oq.compose(subset)
+        by_anchor: dict = {}
+        for key in oq.selections_for(subset):
+            sel = oq.SELECTIONS[key]
+            by_anchor[sel.anchor] = by_anchor.get(sel.anchor, "") + sel.text
+        shift, last = 0, 0
+        for name in sorted(oq._ANCHOR_AT, key=oq._ANCHOR_AT.__getitem__):
+            at = oq._ANCHOR_AT[name]
+            assert text[last + shift:at + shift] == m.ORDERS_QUERY[last:at], (subset, name)
+            added = by_anchor.get(name, "")
+            assert text[at + shift:at + shift + len(added)] == added, (subset, name)
+            shift += len(added)
+            last = at
+        assert text[last + shift:] == m.ORDERS_QUERY[last:]
+        assert len(text) == len(m.ORDERS_QUERY) + shift
+
+
 # ---- determinism and refusals (C1) -----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("subset", ALL_SUBSETS, ids=_label)
@@ -396,6 +428,88 @@ def test_the_contract_names_every_group_switch_selection_open_item_and_cost_row(
     for row in _cost_rows():
         assert row in text, row
     assert MAIN_QUERY_SHA256 in text and MAIN_BODIES_SHA256 in text
+
+
+def _promise(n: int) -> str:
+    """The text of the contract's numbered promise ``n`` (from ``n. **`` up to the next numbered item or heading).
+    Fails if the promise is missing or appears more than once."""
+    import re
+    text = CONTRACT.read_text()
+    starts = [mt.start() for mt in re.finditer(rf"^{n}\. \*\*", text, flags=re.M)]
+    assert len(starts) == 1, f"contract promise {n} must appear exactly once, found {len(starts)}"
+    rest = text[starts[0]:]
+    end = re.search(r"^(\d+\. \*\*|#)", rest[1:], flags=re.M)
+    return rest[: end.start() + 1] if end else rest
+
+
+def _bool_switches_of_store_service() -> set[str]:
+    """Every keyword of ``StoreService.__init__`` annotated ``bool``: the switches promise 8 must list."""
+    import inspect
+    params = inspect.signature(StoreService.__init__).parameters
+    return {n for n, p in params.items() if p.annotation in (bool, "bool")}
+
+
+def test_contract_promise_8_lists_exactly_the_switches_store_service_checks():
+    """C5 (rt-counterfeit round 2, d2c7f71): promise 8's switch list is tied to the code. Dropping a switch from the
+    list, or adding one the code does not check, fails here; and every listed switch is really refused."""
+    import re
+    p8 = _promise(8)
+    assert "Switches are checked where they enter" in p8
+    head = p8.split(") that is not a real `bool`", 1)
+    assert len(head) == 2, "promise 8 must keep its '(<switch list>) that is not a real `bool`' sentence"
+    listed = re.findall(r"`([a-z_]+)`", head[0].rsplit("(", 1)[1])
+    assert len(listed) == len(set(listed))
+    want = _bool_switches_of_store_service()
+    assert "payment_customer_matching_enabled" in want and len(want) == 8
+    assert set(listed) == want
+    for name in listed:
+        with pytest.raises(TypeError, match=name):
+            StoreService(**{name: "false"})
+
+
+# Every module-level registry promise 9 names, with the object it names.
+FROZEN_REGISTRIES = {
+    "GROUPS": oq.GROUPS, "SELECTIONS": oq.SELECTIONS, "ANCHORS": oq.ANCHORS, "OPEN_ITEMS": oq.OPEN_ITEMS,
+    "_ANCHOR_AT": oq._ANCHOR_AT, "shopify_models._ORDERS_MODELS": m._ORDERS_MODELS,
+}
+
+
+def test_contract_promise_9_names_exactly_the_frozen_registries_and_their_member_types():
+    """C5 (rt-counterfeit round 2, d2c7f71): promise 9 is tied to the code. Removing it, dropping a registry from its
+    list, or claiming members of fewer field types than they hold fails here."""
+    import dataclasses
+    import re
+    from types import MappingProxyType
+    p9 = " ".join(_promise(9).split())
+    assert "The registry is read-only in-process" in p9
+    head = p9.split(" are `MappingProxyType`s", 1)
+    assert len(head) == 2, "promise 9 must keep its '<registries> are `MappingProxyType`s' sentence"
+    named = re.findall(r"`([A-Za-z_.]+)`", head[0])
+    assert len(named) == len(set(named)) and set(named) == set(FROZEN_REGISTRIES), named
+    # every module-level MappingProxyType in orders_query is in the list (none can be added and left out)
+    proxies = {k for k, v in vars(oq).items() if isinstance(v, MappingProxyType)}
+    assert proxies == {k for k in FROZEN_REGISTRIES if "." not in k}
+    for name, reg in FROZEN_REGISTRIES.items():
+        assert type(reg) is MappingProxyType, name
+        key = next(iter(reg))
+        with pytest.raises(TypeError):
+            reg[key] = reg[key]
+        with pytest.raises(TypeError):
+            del reg[key]
+    # the member claim: strings, ints, or frozen dataclasses whose fields are str, int, bool and tuple only
+    assert "frozen dataclass" in p9 and all(f"`{t}`" in p9 for t in ("str", "int", "bool", "tuple"))
+    assert "of tuples and strings" not in p9
+    field_types = set()
+    for name, reg in FROZEN_REGISTRIES.items():
+        if name == "shopify_models._ORDERS_MODELS":
+            continue                       # its members are pydantic model classes (named separately in the text)
+        for v in reg.values():
+            if dataclasses.is_dataclass(v):
+                assert type(v).__dataclass_params__.frozen, (name, v)
+                field_types |= {type(getattr(v, f.name)) for f in dataclasses.fields(v)}
+            else:
+                assert type(v) in (str, int), (name, v)
+    assert field_types == {str, int, bool, tuple}
 
 
 # ---- the service, over every combination of its switches -------------------------------------------------------
