@@ -190,7 +190,8 @@ class Fixture:
     def run(self, *extra: str, gitleaks: str = "none") -> tuple[int, dict]:
         code = pf.main(self.argv(*extra, gitleaks=gitleaks))
         report = json.loads((self.out / "preflight-report.json").read_text())
-        return code, report
+        assert bool(code & pf.EXIT_INCOMPLETE) == (not report["complete"]), (code, report["incomplete_reasons"])
+        return code & ~pf.EXIT_INCOMPLETE, report
 
 
 class TmpCase(unittest.TestCase):
@@ -323,8 +324,8 @@ class TestScore(unittest.TestCase):
                 "complete": complete, "target_unchanged": unchanged, "results": []}
 
     def test_raw_and_adjusted(self):
-        s = pf.score_module(self.rep(killed=7, survived=1, equivalent=2), harness_exit=0, bar=0.80)
-        self.assertEqual(s["score_raw"], 0.7)
+        s = pf.score_module(self.rep(killed=14, survived=2, equivalent=2), harness_exit=0, bar=0.80)
+        self.assertEqual(s["score_raw"], 0.7778)
         self.assertEqual(s["score_without_equivalents"], 0.875)
         self.assertEqual(s["status"], "pass")
 
@@ -338,7 +339,7 @@ class TestScore(unittest.TestCase):
         self.assertEqual(pf.score_module(self.rep(killed=7, survived=3), 0, 0.70)["status"], "pass")
 
     def test_raw_below_bar_but_adjusted_above_passes(self):
-        s = pf.score_module(self.rep(killed=6, survived=1, equivalent=3), 0, 0.80)
+        s = pf.score_module(self.rep(killed=12, survived=3, equivalent=3), 0, 0.80)
         self.assertLess(s["score_raw"], 0.80)
         self.assertEqual(s["status"], "pass")
 
@@ -683,7 +684,7 @@ class TestEndToEnd(TmpCase):
         fd = os.open(fx.lock, os.O_RDWR | os.O_CREAT, 0o644)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
-            code = pf.main(fx.argv("--lock-timeout", "1", "--only", "parity"))
+            code = pf.main(fx.argv("--lock-timeout", "1", "--only", "parity")) & ~pf.EXIT_INCOMPLETE
         finally:
             fcntl.flock(fd, fcntl.LOCK_UN)
             os.close(fd)
@@ -765,6 +766,64 @@ class TestEndToEnd(TmpCase):
         self.assertEqual(len(git(fx.repo, "worktree", "list").splitlines()), 1)
 
 
+class TestRound2(TmpCase):
+    def test_incomplete_report_never_exits_zero(self):
+        fx = Fixture(self.tmp)
+        code = pf.main(fx.argv())
+        rep = json.loads((fx.out / "preflight-report.json").read_text())
+        self.assertFalse(rep["complete"])
+        self.assertEqual(code, pf.EXIT_INCOMPLETE)
+        self.assertIn("gitleaks did not run locally (deferred to CI)", rep["incomplete_reasons"])
+
+    def test_no_mutants_on_changed_lines_is_incomplete(self):
+        fx = Fixture(self.tmp, fakemut={"statuses": {}})
+        _, rep = fx.run("--only", "mutation")
+        self.assertTrue(any("no mutant on them" in r for r in rep["incomplete_reasons"]), rep["incomplete_reasons"])
+
+    def test_equivalents_cap(self):
+        rep = {"counts": {"killed": 8, "survived": 1, "equivalent": 2}, "complete": True, "target_unchanged": True,
+               "results": [], "failures": []}
+        s = pf.score_module(rep, 0, 0.7)
+        self.assertEqual(s["status"], "fail")
+        self.assertIn("more than half", s["reasons"][-1])
+        rep["counts"] = {"killed": 8, "survived": 1, "equivalent": 1}
+        self.assertEqual(pf.score_module(rep, 0, 0.7)["status"], "pass")
+
+    def test_uncommitted_equivalents_are_incomplete(self):
+        fx = Fixture(self.tmp, fakemut={"statuses": {"killed": 9}})
+        eq = self.tmp / "eq.json"
+        eq.write_text(json.dumps({"equivalents": []}))
+        _, rep = fx.run("--equivalents", str(eq), "--only", "mutation")
+        self.assertIn("equivalents file is outside the repository (not committed)", rep["incomplete_reasons"])
+
+    def bars_doc(self, other):
+        return json.dumps({"schema": "zbm-preflight-bars/1", "money": [], "other": [
+            {"path": o, "reason": "probe: touches no dollar figure at all"} for o in other]})
+
+    def test_bars_come_from_head_and_cannot_be_lowered_by_the_diff(self):
+        """rt-counterfeit BARS_SELF_SERVED: working-tree or in-diff edits re-classified a money module."""
+        fx = Fixture(self.tmp, fakemut={"statuses": {"killed": 3, "survived": 1}},
+                     head_extra={"devtools/preflight_money_modules.json": self.bars_doc(["services/demo-py/*"])})
+        argv = [a for a in fx.argv("--only", "mutation")]
+        k = argv.index("--bars")
+        del argv[k:k + 2]
+        code = pf.main(argv) & ~pf.EXIT_INCOMPLETE
+        rep = json.loads((fx.out / "preflight-report.json").read_text())
+        mod = rep["checks"]["mutation"]["modules"]["services/demo-py/src/calc.py"]
+        self.assertEqual((mod["kind"], mod["bar"]), ("money", 0.80), mod["bar_reason"])
+        self.assertEqual(code, pf.EXIT_BITS["mutation"])
+        # an uncommitted edit is never read
+        (fx.repo / "devtools/preflight_money_modules.json").write_text(self.bars_doc(["services/*"]))
+        pf.main(argv)
+        rep = json.loads((fx.out / "preflight-report.json").read_text())
+        self.assertEqual(rep["checks"]["mutation"]["modules"]["services/demo-py/src/calc.py"]["kind"], "money")
+
+    def test_bars_override_is_incomplete(self):
+        fx = Fixture(self.tmp)
+        _, rep = fx.run("--only", "lint")
+        self.assertTrue(any("--bars override" in r for r in rep["incomplete_reasons"]))
+
+
 class TestRepros(TmpCase):
     def markers(self, entries):
         p = self.tmp / "markers.json"
@@ -792,6 +851,19 @@ class TestRepros(TmpCase):
         self.assertEqual(list(rep["checks"]["mutation"]["modules"]), ["services/demo-py/src/calc.py"])
         code, rep = fx.run("--only", "mutation")
         self.assertIn("rt/repros/r.py", rep["checks"]["mutation"]["modules"])
+
+    def test_repros_dir_holding_production_modules_refused(self):
+        """rt-counterfeit FAKE_GREEN_REPROS_DIR: --repros at the repo root hid every changed module."""
+        fx = Fixture(self.tmp, head_extra={"rt/r.py": "print('ok')\n"})
+        m = self.markers([{"id": "r", "cmd": [PY, "{repros}/rt/r.py"], "marker": "BREAK"}])
+        self.assertEqual(pf.main(fx.argv("--repros", str(fx.repo), "--markers", str(m))), pf.EXIT_USAGE)
+        self.assertEqual(pf.main(fx.argv("--repros", str(fx.repo / "services/demo-py/src"), "--markers", str(m))),
+                         pf.EXIT_USAGE)
+
+    def test_empty_markers_refused(self):
+        fx = Fixture(self.tmp)
+        m = self.markers([])
+        self.assertEqual(pf.main(fx.argv("--repros", str(self.tmp), "--markers", str(m))), pf.EXIT_USAGE)
 
     def test_repro_runs_against_head(self):
         fx = Fixture(self.tmp)
@@ -871,19 +943,21 @@ class TestClaims(TmpCase):
         self.assertEqual(code, pf.EXIT_BITS["claims"])
         self.assertEqual(rep["checks"]["claims"]["claims"][0]["proof"]["status"], "still holds (cannot fail)")
 
-    def test_fixture_proof(self):
-        write(self.tmp, {"fx/bad.txt": "5\n", "fx/good.txt": "3\n"})
-        cmd = [PY, "-c", "import sys; print(open(sys.argv[1]).read().strip())", "{fixture}"]
-        c = self.claims([{"id": "f", "cmd": [PY, "-c", "print(3)"], "expect": {"stdout": "3"},
-                          "can_fail": {"fixture": "fx/bad.txt", "cmd": cmd}}])
-        code, rep = self.fx.run("--claims", str(c), "--only", "claims")
-        self.assertEqual(code, 0, rep["checks"]["claims"])
-
-    def test_fixture_proof_must_use_the_fixture(self):
+    def test_fixture_proof_refused(self):
         write(self.tmp, {"fx/bad.txt": "5\n"})
         c = self.claims([{"id": "f", "cmd": [PY, "-c", "print(3)"], "expect": {"stdout": "3"},
-                          "can_fail": {"fixture": "fx/bad.txt", "cmd": [PY, "-c", "print(4)"]}}])
+                          "can_fail": {"fixture": "fx/bad.txt"}}])
         self.assertEqual(pf.main(self.fx.argv("--claims", str(c))), pf.EXIT_USAGE)
+
+    def test_proof_must_run_the_claims_own_command(self):
+        """rt-counterfeit VACUOUS_CLAIM_PROVEN: a different proof command 'fails' against any patch."""
+        c = self.claims([{"id": "v", "cmd": [PY, "-c", "print('ok')"], "expect": {"stdout": "ok"},
+                          "can_fail": {"planted": "planted-nocap.patch", "cmd": [PY, "-c", "print('nope')"]}}])
+        self.assertEqual(pf.main(self.fx.argv("--claims", str(c))), pf.EXIT_USAGE)
+        same = self.claims([{"id": "v", "cmd": self.cmd, "expect": {"stdout": "3"},
+                             "can_fail": {"planted": "planted-nocap.patch", "cmd": self.cmd}}], name="same.json")
+        code, rep = self.fx.run("--claims", str(same), "--only", "claims")
+        self.assertEqual(code, 0, rep["checks"]["claims"])
 
     def test_patch_that_does_not_apply_fails(self):
         (self.tmp / "junk.patch").write_text("--- a/nope.py\n+++ b/nope.py\n@@ -1 +1 @@\n-a\n+b\n")
@@ -975,7 +1049,7 @@ class TestLint(TmpCase):
         fx = Fixture(self.tmp)
         argv = fx.argv("--only", "lint")
         argv[argv.index("--ruff") + 1] = str(self.tmp / "no-such-ruff")
-        code = pf.main(argv)
+        code = pf.main(argv) & ~pf.EXIT_INCOMPLETE
         self.assertEqual(code, pf.EXIT_BITS["lint"])
 
 
@@ -1041,7 +1115,9 @@ class TestRemoteMutation(TmpCase):
         self.assertEqual(mod["score_raw"], round(2 / 3, 4))
         self.assertEqual(mod["score_without_equivalents"], 1.0)
         self.assertEqual(rep["checks"]["mutation"]["remote_run"], "4242")
-        self.assertEqual(code, 0)
+        # 1 of 1 survivors listed as equivalent: over the cap, so it fails for review
+        self.assertIn("more than half", json.dumps(mod["reasons"]))
+        self.assertEqual(code, pf.EXIT_BITS["mutation"])
 
     def test_remote_shards_never_zero(self):
         mods = {f"services/demo-py/src/m{i:02d}.py": f"X = {i}\n" for i in range(41)}
@@ -1084,7 +1160,7 @@ class TestRealHarness(TmpCase):
         argv = [a for a in fx.argv("--only", "mutation") if a != "--allow-unpinned"]
         argv[argv.index("--harness") + 1] = str(real)
         argv[argv.index("--code-harness-dir") + 1] = str(self.tmp / "unused")
-        code = pf.main(argv)
+        code = pf.main(argv) & ~pf.EXIT_INCOMPLETE
         rep = json.loads((fx.out / "preflight-report.json").read_text())
         mod = rep["checks"]["mutation"]["modules"]["services/demo-py/src/calc.py"]
         self.assertTrue(rep["checks"]["mutation"]["harness"]["pinned"])
