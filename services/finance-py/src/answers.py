@@ -285,8 +285,12 @@ class StripePaymentM(_S):
 
     @model_validator(mode="after")
     def _found_is_complete(self):
-        if self.found and any(getattr(self, f) is None for f in ('payment_intent', 'status', 'amount_received', 'currency')):
-            raise ValueError("a found Stripe object must carry payment_intent, status, amount_received, currency")
+        if self.found and any(getattr(self, f) is None for f in ('payment_intent', 'status', 'currency')):
+            raise ValueError("a found Stripe object must carry payment_intent, status, currency")
+        # money lane r3: the adapter's currency gate gives no amount for a payment not in USD (never foreign units read
+        # as cents); a USD payment must still carry it
+        if self.found and self.currency == "usd" and self.amount_received is None:
+            raise ValueError("a found USD payment must carry amount_received")
         return self
 
 
@@ -309,8 +313,10 @@ class StripeDisputeM(_S):
 
     @model_validator(mode="after")
     def _found_is_complete(self):
-        if self.found and any(getattr(self, f) is None for f in ('dispute_id', 'status', 'amount')):
-            raise ValueError("a found Stripe object must carry dispute_id, status, amount")
+        # money lane r3: ``amount`` is None for a dispute not in USD (the adapter's currency gate); Finance books a
+        # dispute only from its USD balance transactions and discloses the unknown amount
+        if self.found and any(getattr(self, f) is None for f in ('dispute_id', 'status')):
+            raise ValueError("a found Stripe object must carry dispute_id, status")
         return self
 
 

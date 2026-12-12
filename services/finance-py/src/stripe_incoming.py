@@ -120,11 +120,23 @@ def form_pairs(params: dict, prefix: str = "") -> list[tuple[str, str]]:
     return out
 
 
-def _usd_txn(t) -> bool:
-    """A balance transaction's figures are read only when it is in USD (money lane, Dec 11 2026): Stripe reports
-    ``amount``/``fee`` in the transaction's own currency, so a figure in another currency must never be read as USD
-    cents. Shared by the payment's balance transaction and its failure balance transaction."""
-    return isinstance(t, dict) and t.get("currency") == "usd"
+def _usd_cents(amount, *currencies) -> Optional[int]:
+    """THE currency gate (money lane r3, Dec 12 2026): every money figure this adapter hands Finance passes here, and
+    a test (tests/test_stripe_currency_gate_r3.py) fails if any figure bypasses it. Exact integer cents when every
+    currency named is ``"usd"``; None when any is not, or none is named: a figure in another currency is never read
+    as USD cents, whatever its units. A USD figure that is not a real JSON integer raises ValueError, so the answer
+    is "not understood" (never a guess)."""
+    if not currencies or any(c != "usd" for c in currencies):
+        return None
+    if type(amount) is not int:
+        raise ValueError("a USD figure must be integer cents")
+    return amount
+
+
+def _money(amount, *currencies) -> Optional[str]:
+    """The gate's figure as a canonical money string, or None."""
+    cents = _usd_cents(amount, *currencies)
+    return None if cents is None else from_cents(cents)
 
 
 def _iso(epoch: int) -> str:
@@ -299,19 +311,20 @@ class StripeIncoming:
             method = ptype if ptype in ("card", "us_bank_account") else ("other" if ptype else None)
             meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
             inv = meta.get("invoice_id")
-            usd_bt, usd_ft = _usd_txn(bt), _usd_txn(ft)
+            cur, bt_cur, ft_cur = doc.get("currency"), bt.get("currency"), ft.get("currency")
+            # amount_refunded is in the charge's currency (unverified: needs a docs check): read only when the charge
+            # AND the payment are USD, so it fails closed whichever of the two it really follows
+            refunded = _usd_cents(ch.get("amount_refunded"), ch.get("currency"), cur)
             return StripePayment(
                 True, found=True, payment_intent=doc.get("id"), status=doc.get("status"),
-                amount_received=from_cents(doc["amount_received"]), currency=doc.get("currency"),
+                amount_received=_money(doc.get("amount_received"), cur), currency=cur,
                 invoice_id=inv if isinstance(inv, str) and _FIN_ID.fullmatch(inv) else None, method=method,
                 charge=ch.get("id"), charge_status=ch.get("status"),
-                balance_txn=bt.get("id") if usd_bt else None,
-                gross=from_cents(bt["amount"]) if usd_bt else None, fee=from_cents(bt["fee"]) if usd_bt else None,
-                failure_txn=ft.get("id") if usd_ft else None,
-                failure_amount=from_cents(ft["amount"]) if usd_ft else None,
-                failure_fee=from_cents(ft["fee"]) if usd_ft else None,
-                amount_refunded=from_cents(ch["amount_refunded"]) if isinstance(ch.get("amount_refunded"), int)
-                and ch["amount_refunded"] >= 0 else None,
+                balance_txn=bt.get("id") if bt_cur == "usd" else None,
+                gross=_money(bt.get("amount"), bt_cur), fee=_money(bt.get("fee"), bt_cur),
+                failure_txn=ft.get("id") if ft_cur == "usd" else None,
+                failure_amount=_money(ft.get("amount"), ft_cur), failure_fee=_money(ft.get("fee"), ft_cur),
+                amount_refunded=from_cents(refunded) if refunded is not None and refunded >= 0 else None,
                 livemode=doc.get("livemode") is True)
         except (KeyError, TypeError, ValueError, AttributeError):
             return StripePayment(False, reason="stripe answer not understood")
@@ -331,9 +344,12 @@ class StripeIncoming:
             for t in doc.get("balance_transactions") or []:
                 if t.get("currency") != "usd":
                     return StripeDispute(False, reason="a dispute balance transaction is not in USD")
-                txns.append({"txn_id": t["id"], "amount": from_cents(t["amount"]), "fee": from_cents(t["fee"])})
+                txns.append({"txn_id": t["id"], "amount": _money(t.get("amount"), t.get("currency")),
+                             "fee": _money(t.get("fee"), t.get("currency"))})
+            # the dispute's own amount is in the dispute's currency (unverified: needs a docs check): None unless USD
             return StripeDispute(True, found=True, dispute_id=doc.get("id"), payment_intent=pi,
-                                 status=doc.get("status"), amount=from_cents(doc["amount"]), txns=tuple(txns),
+                                 status=doc.get("status"), amount=_money(doc.get("amount"), doc.get("currency")),
+                                 txns=tuple(txns),
                                  livemode=doc.get("livemode") is True)
         except (KeyError, TypeError, ValueError, AttributeError):
             return StripeDispute(False, reason="stripe answer not understood")
@@ -350,7 +366,8 @@ class StripeIncoming:
             if doc.get("currency") != "usd":
                 return StripePayout(False, reason="payout is not in USD")
             return StripePayout(True, found=True, payout_id=doc.get("id"), status=doc.get("status"),
-                                amount=from_cents(doc["amount"]), livemode=doc.get("livemode") is True)
+                                amount=_money(doc.get("amount"), doc.get("currency")),
+                                livemode=doc.get("livemode") is True)
         except (KeyError, TypeError, ValueError):
             return StripePayout(False, reason="stripe answer not understood")
 
@@ -362,10 +379,9 @@ class StripeIncoming:
             total = 0
             for part in ("available", "pending"):
                 for b in doc.get(part) or []:
-                    if b.get("currency") == "usd":
-                        if type(b["amount"]) is not int:
-                            raise ValueError
-                        total += b["amount"]
+                    cents = _usd_cents(b.get("amount"), b.get("currency"))   # other currencies: their own balances
+                    if cents is not None:
+                        total += cents
             now = self._clock.now() if self._clock else datetime.now(timezone.utc)
             return RailBalance(True, balance=from_cents(total), as_of=now.isoformat(),
                                source_sha256=hashlib.sha256(json.dumps(doc, sort_keys=True).encode()).hexdigest())

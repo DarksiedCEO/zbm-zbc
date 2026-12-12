@@ -689,13 +689,13 @@ class StripeMixin:
         bid = rid("brk", "stripe_dispute_refused", d.dispute_id)
         if bid not in self.db["breaks"]:
             op.put("breaks", bid, {"break_id": bid, "leg": "stripe_dispute", "subject": f"zbm:dispute:{d.dispute_id}",
-                                   "difference": d.amount, "opened_at": iso(self._now()),
+                                   "difference": d.amount or "0.00", "opened_at": iso(self._now()),
                                    "opened_on": self._today_la().isoformat(), "owner": "andre",
                                    "explanation_code": "unknown", "status": "open", "receipt_id": rct,
                                    "resolution": None})
             op.record(derived_id("brk", bid), "break_opened", "intel_07_reconciliation", bid,
-                      {"break_id": bid, "leg": "stripe_dispute", "difference": d.amount},
-                      f"Break opened: a Stripe dispute ({d.amount}) Finance could not book")
+                      {"break_id": bid, "leg": "stripe_dispute", "difference": d.amount or "0.00"},
+                      f"Break opened: a Stripe dispute ({d.amount or 'amount not in USD'}) Finance could not book")
         self._commit(op)
 
     # --- sessions ------------------------------------------------------------------------------------------------------
@@ -1439,6 +1439,9 @@ class StripeMixin:
         bid = rid("brk", "stripe_currency_mismatch", p.payment_intent)
         note = f"Stripe payment {p.payment_intent} is in {str(p.currency)[:8]}, not USD: not applied to any invoice"
         status = "currency_mismatch_break"
+        # money lane r3: the break's figure is the USD that settled (0.00 when unreadable), never the presented amount
+        # in another currency (the adapter's gate gives none: its units are not cents of a dollar)
+        difference = "0.00"
         if p.balance_txn is not None and p.gross is not None and p.fee is not None and M.D(p.gross) > 0:
             gross, fee = M.D(p.gross), M.D(p.fee)
             src = {"kind": "receipt", "id": rct}
@@ -1455,6 +1458,7 @@ class StripeMixin:
                                                 "balance_txn": p.balance_txn, "fee": M.sfmt(fee),
                                                 "currency": p.currency}})
             note += f"; booked as unapplied cash ({M.fmt(gross)} USD settled)"
+            difference = M.fmt(gross)
             status = "unapplied_currency_mismatch"
             inv = op.get("invoices", p.invoice_id) if p.invoice_id else None
             if inv is not None and getattr(op, "compliance_check", None):         # AEGIS r10 R10-4
@@ -1464,7 +1468,7 @@ class StripeMixin:
             note += "; its USD settlement is not readable: nothing booked, book it by hand"
         if op.get("breaks", bid) is None:
             op.put("breaks", bid, {"break_id": bid, "leg": "stripe_currency_mismatch", "subject": "zbm:1060",
-                                   "difference": p.amount_received or "0.00", "opened_at": iso(self._now()),
+                                   "difference": difference, "opened_at": iso(self._now()),
                                    "opened_on": self._today_la().isoformat(), "owner": "andre",
                                    "explanation_code": "unknown", "status": "open", "receipt_id": rct,
                                    "resolution": None, "note": note[:200]})
@@ -1477,11 +1481,19 @@ class StripeMixin:
         balance. The increase of the charge's ``amount_refunded`` over what Finance booked is posted once (F7r, keyed
         by the new cumulative total), like a lost dispute: the client owes it again until Andre settles it (a break
         tells him). Any refund on a media prepayment blocks vendor payments on that buy."""
-        if p.amount_refunded is None:
-            return None
         rc = op.get("receipts", rct)
         if rc is None:
             return None
+        if p.amount_refunded is None:
+            # money lane r3 (H1): Stripe's refunded figure is not readable in USD (the charge or payment is in another
+            # currency, or the figure is missing): fail closed, nothing booked or guessed, a break for Andre
+            self._stripe_note_break(
+                op, rid("brk", "stripe_refund_unreadable", p.payment_intent), "stripe_refund_unreadable",
+                f"zbm:1060:{rct}", "0.00", rct,
+                f"Stripe's refunded amount for {p.payment_intent} is not readable in USD (currency "
+                f"{str(p.currency)[:8]}; the refund's currency is unknown to Finance): any refund at Stripe is NOT "
+                f"booked; check the Dashboard and book it by hand")
+            return "refund_unreadable_break"
         total = M.D(p.amount_refunded)
         done = M.D((rc.get("stripe") or {}).get("refunded") or "0.00")
         if total == done:
@@ -1678,6 +1690,18 @@ class StripeMixin:
             v = inv.get("charged_back")
         return M.D(v or "0.00")
 
+    def _stripe_note_break(self, op: Op, bid: str, leg: str, subject: str, difference: str, rct: Optional[str],
+                           note: str) -> None:
+        """Money lane r3: open one break for Andre (once per id) whose note says what Finance did NOT book and why."""
+        if op.get("breaks", bid) is not None:
+            return
+        op.put("breaks", bid, {"break_id": bid, "leg": leg, "subject": subject[:160], "difference": difference,
+                               "opened_at": iso(self._now()), "opened_on": self._today_la().isoformat(),
+                               "owner": "andre", "explanation_code": "unknown", "status": "open", "receipt_id": rct,
+                               "resolution": None, "note": note[:200]})
+        op.record(derived_id("brk", bid), "break_opened", "intel_07_reconciliation", bid,
+                  {"break_id": bid, "leg": leg, "difference": difference}, f"Break opened: {note}"[:200])
+
     def _over_recovery_break(self, op: Op, rct: str, rc: dict, refunded: Decimal, charged: Decimal) -> None:
         """AEGIS c0869c4 L-N2: refunds plus lost chargebacks above the payment -- the client got more back than it
         paid. Booked as Stripe reports it (the money left the balance), and a break tells Andre (once per total)."""
@@ -1701,9 +1725,30 @@ class StripeMixin:
         balance; the client owes the invoice again."""
         if rc["status"] in ("returned", "charged_back"):
             return "payment_failure_already_booked"
-        amt = -M.D(p.failure_amount) if p.failure_amount is not None else M.D(rc["amount"])
-        if amt <= 0:
+        rct = rc["receipt_id"]
+        # money lane r3 (H2/R2): a reversal never exceeds what Finance still holds of this payment -- the receipt's
+        # recorded amount minus the refunds already booked from it. Stripe's USD failure amount is used when it is
+        # lower; above it, the excess is NOT booked and a break flags it (as RTM-08 does for refunds and disputes
+        # above the payment). A failure amount in another currency is unknown (None): the net is reversed.
+        net = M.q(M.D(rc["amount"]) - M.D((rc.get("stripe") or {}).get("refunded") or "0.00"))
+        if net <= 0:
+            self._stripe_note_break(
+                op, rid("brk", "stripe_failure_nothing_held", rct), "stripe_failure_nothing_held",
+                f"zbm:1060:{rct}", "0.00", rct,
+                f"Stripe says payment {p.payment_intent} failed after it was refunded in full: nothing is left to "
+                f"reverse, nothing booked; check the Dashboard (Stripe may cancel the refund)")
+            return "payment_failure_nothing_held"
+        reported = -M.D(p.failure_amount) if p.failure_amount is not None else None
+        if reported is not None and reported <= 0:
             raise Invalid("Stripe reported a payment failure that took no money back")
+        amt = net if reported is None else min(reported, net)
+        if reported is not None and reported > net:
+            self._stripe_note_break(
+                op, rid("brk", "stripe_failure_over_net", rct, M.fmt(reported)), "stripe_failure_over_net",
+                f"zbm:1060:{rct}", M.fmt(M.q(reported - net)), rct,
+                f"Stripe's failure of {p.payment_intent} took {M.fmt(reported)}, more than the {M.fmt(net)} Finance "
+                f"holds of it (payment less refunds): {M.fmt(net)} reversed, the excess NOT booked; check the "
+                f"Dashboard")
         inv = op.get("invoices", rc["invoice_id"]) if rc.get("invoice_id") else None
         src = {"kind": "receipt_return", "id": rc["receipt_id"]}
         live = rc["status"] in ("matched", "partially_refunded")      # AEGIS 5a56a3a L2: still the client's payment
@@ -1711,6 +1756,15 @@ class StripeMixin:
         e = self._post(op, "zbm", [debit, J.cr("1060", amt)], "F13x", src, f"F13x|{p.payment_intent}", actor=ACTOR,
                        fact=True)
         ff = M.D(p.failure_fee) if p.failure_fee is not None else M.ZERO
+        fee_unknown = p.failure_fee is None
+        if fee_unknown:
+            # money lane r3 (R3): Stripe's failure fee is unknown (no USD failure balance transaction): nothing is
+            # guessed into 5020; the receipt says so and a break tells reconciliation that 1060 may overstate cash
+            self._stripe_note_break(
+                op, rid("brk", "stripe_failure_fee_unknown", rct), "stripe_failure_fee_unknown", f"zbm:1060:{rct}",
+                "0.00", rct,
+                f"Stripe's fee on the failure of {p.payment_intent} is unknown (no USD failure balance transaction): "
+                f"no fee booked, so 1060 may overstate cash by that fee; book it by hand from the Dashboard")
         if ff > 0:
             self._post(op, "zbm", [J.dr("5020", ff), J.cr("1060", ff)], "F13x", src, f"F13xf|{p.payment_intent}",
                        actor=ACTOR, fact=True)
@@ -1719,7 +1773,7 @@ class StripeMixin:
                        actor=ACTOR, fact=True)
         op.put("receipts", rc["receipt_id"], {**rc, "status": "returned", "returned": {
             "cause": "stripe_payment_failed", "failure_txn": p.failure_txn, "entry_id": e["entry_id"],
-            "at": iso(self._now())}})
+            "amount": M.fmt(amt), "fee_unknown": fee_unknown, "at": iso(self._now())}})
         exposed = M.ZERO
         if inv and live and inv["status"] == "paid":
             op.put("invoices", inv["invoice_id"], {**inv, "status": "issued", "paid_at": None})
@@ -1749,19 +1803,29 @@ class StripeMixin:
         posted = list(rec["posted_txns"])
         new = [t for t in d.txns if t["txn_id"] not in posted]
         withdrawn = held + M.total(-M.D(t["amount"]) for t in new if M.D(t["amount"]) < 0)
+        if d.amount is None:
+            # money lane r3 (R1): the dispute's own amount is not in USD (the adapter's gate gives none): it is never
+            # read as dollars; only Stripe's USD balance transactions below are booked, and Andre is told
+            self._stripe_note_break(
+                op, rid("brk", "stripe_dispute_currency", did), "stripe_dispute_currency", f"zbm:1300:{did}", "0.00",
+                rct, f"dispute {did}: its amount is not in USD (currency unknown to Finance): only Stripe's USD "
+                     f"balance transactions are booked; check the disputed amount in the Dashboard")
         if rc is not None and (M.D(d.amount or "0.00") > M.D(rc["amount"]) or withdrawn > M.D(rc["amount"])):
             # RTM-08: a dispute larger than the payment it disputes: never booked silently; a break for Andre
             bid = rid("brk", "stripe_dispute_anomaly", did)
+            # money lane r3: a dispute amount not in USD is None; the break then shows the USD Stripe withdrew
+            shown = d.amount if d.amount is not None else M.fmt(withdrawn)
+            what = d.amount if d.amount is not None else f"{M.fmt(withdrawn)} USD withdrawn (amount not in USD)"
             if op.get("breaks", bid) is None:
                 op.put("breaks", bid, {"break_id": bid, "leg": "stripe_dispute_anomaly", "subject": f"zbm:1300:{did}",
-                                       "difference": d.amount or "0.00", "opened_at": iso(self._now()),
+                                       "difference": shown, "opened_at": iso(self._now()),
                                        "opened_on": self._today_la().isoformat(), "owner": "andre",
                                        "explanation_code": "unknown", "status": "open", "receipt_id": rct,
                                        "resolution": None,
-                                       "note": (f"dispute {did} of {d.amount} is larger than the payment "
+                                       "note": (f"dispute {did} of {what} is larger than the payment "
                                                 f"({rc['amount']}): not booked; check it in the Dashboard")[:200]})
                 op.record(derived_id("brk", bid), "break_opened", "intel_07_reconciliation", bid,
-                          {"break_id": bid, "leg": "stripe_dispute_anomaly", "difference": d.amount or "0.00"},
+                          {"break_id": bid, "leg": "stripe_dispute_anomaly", "difference": shown},
                           "Break opened: a dispute larger than its payment")
             if inv is not None and inv["kind"] == I2.MEDIA_KIND:
                 buy = op.get("media_buys", inv["media_buy_id"])
@@ -1861,7 +1925,8 @@ class StripeMixin:
         if first_seen:
             op.record(derived_id("sdsp", did), "dispute_opened", ACTOR, did,
                       {"dispute_id": did, "invoice_id": inv["invoice_id"] if inv else None, "amount": d.amount,
-                       "kind": "stripe_dispute"}, f"Stripe dispute on a client payment ({d.amount})")
+                       "kind": "stripe_dispute"},
+                      f"Stripe dispute on a client payment ({d.amount or 'amount not in USD'})")
         if closing:
             op.record(derived_id("sdspc", did), "dispute_closed", ACTOR, did, {"dispute_id": did, "outcome": d.status},
                       f"Stripe dispute closed: {d.status}")

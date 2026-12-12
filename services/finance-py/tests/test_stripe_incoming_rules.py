@@ -90,11 +90,13 @@ def test_r1_an_unreachable_stripe_is_unavailable_not_an_answer():
 
 
 def test_r1_an_answer_that_cannot_be_read_is_unavailable():
-    pi = {"id": "pi_1", "object": "payment_intent", "status": "succeeded", "amount_received": "100"}
+    pi = {"id": "pi_1", "object": "payment_intent", "status": "succeeded", "amount_received": "100",
+          "currency": "usd"}
     ad, _ = _adapter(handler=_answer(200, pi))
     p = ad.payment("pi_1")
     assert (p.available, p.found, p.reason) == (False, False, NOT_UNDERSTOOD)
-    du = {"id": "du_1", "object": "dispute", "status": "lost", "amount": 1.5, "balance_transactions": []}
+    du = {"id": "du_1", "object": "dispute", "status": "lost", "amount": 1.5, "currency": "usd",
+          "balance_transactions": []}
     ad, _ = _adapter(handler=_answer(200, du))
     assert ad.dispute("du_1") == StripeDispute(False, reason=NOT_UNDERSTOOD)
     po = {"id": "po_1", "object": "payout", "currency": "usd", "status": "paid"}             # no amount
@@ -307,7 +309,8 @@ def test_r5_the_product_name_is_cut_to_120_characters():
 def _pi_with_bt(bt_currency: str):
     return {"id": "pi_1", "object": "payment_intent", "status": "succeeded", "amount_received": 10000,
             "currency": "usd", "livemode": False, "metadata": {"invoice_id": "fin-inv-1"},
-            "latest_charge": {"id": "ch_1", "status": "succeeded", "payment_method_details": {"type": "card"},
+            "latest_charge": {"id": "ch_1", "status": "succeeded", "currency": "usd", "amount_refunded": 0,
+                              "payment_method_details": {"type": "card"},
                               "balance_transaction": {"id": "txn_1", "currency": bt_currency, "amount": 9000,
                                                       "fee": 300}}}
 
@@ -370,8 +373,7 @@ def test_r3_a_transport_failure_names_its_cause():
     assert ad._call("GET", "/v1/balance") == ("error", "ConnectError", None)
 
 
-@pytest.mark.parametrize("refunded,expected", [(0, "0.00"), (250, "2.50"), (-1, None), (-250, None), (1.0, None),
-                                               ("250", None)])
+@pytest.mark.parametrize("refunded,expected", [(0, "0.00"), (250, "2.50"), (-1, None), (-250, None)])
 def test_r6_amount_refunded_is_a_non_negative_integer_or_nothing(refunded, expected):
     pi = _pi_with_bt("usd")
     pi["latest_charge"]["amount_refunded"] = refunded
@@ -380,10 +382,11 @@ def test_r6_amount_refunded_is_a_non_negative_integer_or_nothing(refunded, expec
     assert p.available and p.amount_refunded == expected
 
 
-def test_r6_a_boolean_amount_refunded_makes_the_whole_answer_unreadable():
-    # C1: `True` passes isinstance(int) and `>= 0`; from_cents refuses it, so the payment read fails closed
+@pytest.mark.parametrize("refunded", [True, 1.0, "250", None])
+def test_r6_a_non_integer_amount_refunded_makes_the_whole_answer_unreadable(refunded):
+    # C1 / round 3: in USD, a refunded figure that is not integer cents fails the payment read closed (the gate)
     pi = _pi_with_bt("usd")
-    pi["latest_charge"]["amount_refunded"] = True
+    pi["latest_charge"]["amount_refunded"] = refunded
     ad, _ = _adapter(handler=_answer(200, pi))
     p = ad.payment("pi_1")
     assert (p.available, p.found, p.reason, p.amount_refunded) == (False, False, NOT_UNDERSTOOD, None)

@@ -31,6 +31,7 @@ SRC = pathlib.Path(__file__).resolve().parent.parent / "src" / "stripe_incoming.
 MONEY_KEYS = {"amount", "fee", "net", "amount_received", "amount_refunded"}
 MONEY_FIELDS = {"amount_received", "gross", "fee", "failure_amount", "failure_fee", "amount_refunded", "amount",
                 "balance"}
+GATE = {"_usd_cents", "_money"}            # _money only formats what _usd_cents returns
 PORT_TYPES = {"StripePayment", "StripeDispute", "StripePayout", "RailBalance"}
 
 
@@ -41,7 +42,7 @@ def _gate_violations(source: str) -> list[str]:
     out: list[str] = []
     gate_args: set[int] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_usd_cents" \
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in GATE \
                 and node.args:
             gate_args.add(id(node.args[0]))
     if not any(isinstance(n, ast.FunctionDef) and n.name == "_usd_cents" for n in ast.walk(tree)):
@@ -66,7 +67,7 @@ def _gate_violations(source: str) -> list[str]:
                 assigns.setdefault(n.target.id, []).append(n.value)
 
         def is_gate_call(v) -> bool:
-            return isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id == "_usd_cents"
+            return isinstance(v, ast.Call) and isinstance(v.func, ast.Name) and v.func.id in GATE
 
         for name, values in assigns.items():
             if all(is_gate_call(v) or (isinstance(v, ast.Constant) and v.value == 0) for v in values):
