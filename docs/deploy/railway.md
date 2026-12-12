@@ -1401,7 +1401,7 @@ same answer and records nothing twice.
 Clean up: close the tunnel (Ctrl-C) and `rm ~/zbm/legal-*.hdr`. The request bodies of steps 2 (seed), 3, 4, 6, 7
 and 8 ran end to end on Oct 30 2026 against a local stack: the real ledger-rust binary, plus legal-py and finance-py
 started through their production entrypoints. The LG-20 add (step 2) and the stop (step 10) are covered by legal-py's
-tests. The tunnel, the header files and these exact curl lines have not been run, and nothing here has been run
+tests. The tunnel, the header files and these exact `curl` lines have not been run, and nothing here has been run
 against Railway.
 
 ### Client acceptance page (ADR 0028)

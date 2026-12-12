@@ -47,7 +47,8 @@ ANCHOR = "Some prose before.\n\n"
 FORMS = {
     "fenced block (V3)": "```bash\ncurl -sS -X POST -H @$HOME/zbm/det.hdr -d @$HOME/zbm/r.json "
                          "http://127.0.0.1:18000/revenue-recovery/recheck\n```\n",
-    "env-var header file (V8)": "```bash\nDET_HDR=$HOME/zbm/det.hdr\ncurl -sS -X POST -H @$DET_HDR -d @$HOME/zbm/r.json "
+    "env-var header file (V8)": "```bash\nDET_HDR=$HOME/zbm/det.hdr\n"
+                                "curl -sS -X POST -H @$DET_HDR -d @$HOME/zbm/r.json "
                                 "http://127.0.0.1:18000/revenue-recovery/recheck\n```\n",
     "indented block (V9)": "Re-check:\n\n    curl -sS -X POST -H @$HOME/zbm/det.hdr -d @$HOME/zbm/r.json "
                            "http://127.0.0.1:18000/revenue-recovery/recheck\n\n",
@@ -123,7 +124,8 @@ def test_unexecutable_or_unresolvable_curl_fails_closed(app_table, case):
 def test_curl_to_another_service_is_not_a_detection_call(app_table):
     md = ("curl -sS -H @auth.hdr $C/compliance/v1/inbox > inbox.json\n"
           "curl -sS http://127.0.0.1:18410/health\n"
-          "curl -sS -X POST -H @$HOME/zbm/orch.hdr \"https://<orchestrator domain>/revenue-recovery/scan?client_id=pca\"\n")
+          "curl -sS -X POST -H @$HOME/zbm/orch.hdr "
+          "\"https://<orchestrator domain>/revenue-recovery/scan?client_id=pca\"\n")
     ev = _md_records(md, app_table)
     assert not ev.failures and not ev.records, (ev.failures, ev.records)
     assert ev.executed == 3
@@ -136,7 +138,8 @@ def test_a_detection_route_through_an_unknown_variable_counts_as_a_detection_cal
 
 def test_the_runbook_executor_runs_nothing_but_the_recording_curl(app_table, tmp_path):
     canary = tmp_path / "canary"
-    md = f"curl -sS http://127.0.0.1:18000/stores/pca/status ; touch {canary}\ncurl -sS http://x.example && touch {canary}\n"
+    md = (f"curl -sS http://127.0.0.1:18000/stores/pca/status ; touch {canary}\n"
+          f"curl -sS http://x.example && touch {canary}\n")
     ev = _md_records(md, app_table)
     assert not canary.exists()
     assert ev.executed == 2
@@ -235,7 +238,8 @@ def test_planted_transport_in_a_new_onboarding_module_fails_closed(app_table, tm
 def test_onboarding_client_building_its_own_transport_is_still_recorded(app_table, tmp_path):
     anchor = '        return self._post(CORRELATION_ROUTE, {"findings": findings})\n'
     root = _plant_onboarding(tmp_path, "", (anchor, anchor + "\n    def snap(self) -> Any:\n"
-                                            "        return httpx.post('http://detection.invalid/stores/snapshot', json={})\n"))
+                                            "        return httpx.post('http://detection.invalid/stores/snapshot',"
+                                            " json={})\n"))
     ev = E.onboarding_evidence(app_table, src_root=root)
     viol, _ = E.judge(ev.records, si.ROUTE_ALLOWLIST["onboarding"], app_table)
     assert [x.route for x in viol] == ["/stores/snapshot"], (ev.records, viol)
@@ -270,11 +274,16 @@ def test_transport_site_finder():
 
         def e(u):
             return httpx.request("GET", u)
+
+        def f(u):
+            from httpx import Client
+            s = Client()
+            return s.send(u)
         ''')
     sites = E.py_transport_sites(src)
     got = sorted((s.func, s.desc) for s in sites)
     assert got == [("C._post", "self._client.post"), ("C.a", "self._post"), ("b", "c.get"), ("d", "urlopen"),
-                   ("e", "httpx.request")], got
+                   ("e", "httpx.request"), ("f", "s.send")], got
 
 
 # --- the orchestrator half lives in Go: pin that it exists and is what ADR 0055 describes (C5) ---------------------

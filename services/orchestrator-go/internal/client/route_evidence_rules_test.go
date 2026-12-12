@@ -97,14 +97,14 @@ func TestTransportSiteFinderSeesEveryRedTeamShape(t *testing.T) {
 		sort.Strings(got[k])
 	}
 	want := map[string][]string{
-		"DC.doJSON":  {"http.NewRequestWithContext", "c.httpClient.Do"},
-		"Free":       {"c.doJSON"},
-		"DC.hidden":  {"c.doJSON"},
-		"DC.Joined":  {"c.httpClient.Post"},
-		"DC.Strs":    {"c.httpClient.Get"},
-		"Outside":    {"http.NewRequest", "http.DefaultClient.Do"},
-		"DC.Value":   {"c.httpClient.Do"},
-		"DC.Copied":  {"h.Head"},
+		"DC.doJSON": {"http.NewRequestWithContext", "c.httpClient.Do"},
+		"Free":      {"c.doJSON"},
+		"DC.hidden": {"c.doJSON"},
+		"DC.Joined": {"c.httpClient.Post"},
+		"DC.Strs":   {"c.httpClient.Get"},
+		"Outside":   {"http.NewRequest", "http.DefaultClient.Do"},
+		"DC.Value":  {"c.httpClient.Do"},
+		"DC.Copied": {"h.Head"},
 	}
 	for k := range want {
 		sort.Strings(want[k])

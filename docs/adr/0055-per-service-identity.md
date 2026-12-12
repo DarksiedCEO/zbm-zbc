@@ -101,20 +101,45 @@ which since Dec 11 includes the four store-snapshot agents `broken-store-flows`,
 `refund-anomalies` and `shipping-fee-leaks` (Q-I7-1: the first table, written from main's call sites, lacked them,
 so a signed scan on the integration branch would have been refused 403).
 
-Drift rule: for every caller, the allowlist equals the routes that caller's code calls, no more and no fewer.
-`services/detection-py/tests/test_svc_identity_route_drift.py` derives them from the call sites (orchestrator-go's
-`DetectionClient` transport calls in any func or method, read through a Go lexer; onboarding-py's
-`revenue_recovery.py`; the runbook's operator curl commands, inline or fenced), refuses a call it cannot read (a route
-that is not a constant, an unaccounted route-shaped string constant, a curl option of unknown method effect), and
-fails on any difference in either direction. Each refusal has a planted-bypass rule in
-`tests/test_svc_identity_route_bypasses.py` (red team on 6431e98: V1-V4, E2). The rendered inventory
-`docs/security/service-identity-routes.json` is what orchestrator-go's tests read: `route_inventory_test.go` (the
-routes its client really sends) and `svcid_scan_e2e_test.go` (a signed scan through the real binary reaches all
-four store agents). A route added to a caller therefore fails a test until it is added here, and a call removed
-fails until its route is removed. Each caller's set is also pinned literally in that test, so widening or narrowing needs an
-edit there too (sweep C7-01). The Go derivation reads any `DetectionClient` transport declared `(ctx, method, path
-string)` and literal-first concatenated routes, so Lane W's re-check calls (`GET /revenue-recovery/fix-plans/{plan_id}`,
-`POST /revenue-recovery/recheck`, open item C6-04) fail the test, by name, at W's merge.
+Drift rule: for every caller, the allowlist equals the routes that caller's code calls, no more and no fewer. Since
+Dec 11 (creds-4 redesign: two red-team rounds fooled a static reading of the call sites nine times, while the
+verifier's allowlist held every time) the check is **runtime evidence** of what each caller actually sends, judged in
+both directions: every recorded (caller, METHOD, route template) must be on that caller's allowlist or public, and
+every allowlisted route must be recorded at least once.
+
+- orchestrator: `services/orchestrator-go/internal/client/route_evidence_test.go`. `TestRecordedRouteEvidence` calls
+  every exported `DetectionClient` method (bearer and signed) and `LedgerClient` method against recording fake
+  upstreams and judges what reached the fake detection-py against the orchestrator's entry of
+  `docs/security/service-identity-routes.json`. `TestRouteEvidenceCoverageGate` reruns only the `TestRecorded*` tests
+  under `go test -coverprofile -coverpkg=./...`, finds every transport call site in the module's non-test code with
+  `go/types` (`http.NewRequest*`, `(*http.Client).Do/Get/Post/Head/PostForm`, `RoundTrip`, and any call or method value
+  of a module function that contains one, such as `doJSON` or `rrCall`), and fails closed, naming file:line, on any
+  site no recorded test ran. The Stripe gateway package is exempt only while it neither imports the client package nor
+  mentions detection. This half runs in the Go job (`remote_test.sh` with `GO=1`).
+- onboarding and operator: `services/detection-py/tests/test_svc_identity_route_evidence.py` (library
+  `tests/_svcid_evidence.py`). Onboarding's real client runs against a recording `httpx` transport (a request that
+  escapes to a real transport is recorded and refused); line coverage (stdlib `sys.monitoring`; coverage.py is not in
+  the pinned requirements) must show every transport call site in onboarding's code ran, except the named ledger and
+  compliance functions that reach other services. Every `curl ` in the runbook, in any markdown form (prose, inline
+  code, fenced or indented block, header in a variable), is executed by bash with a recording `curl` as the only
+  program on `PATH`; method and URL come from curl's own arguments. A curl that cannot be run, names no judgeable host,
+  or uses a feature that hides or rewrites the target (`-K`, `--connect-to`, `--resolve`, curl variables, a program run
+  by path in a substitution) fails closed with its file:line. A request to port 18000 (the operator's tunnel), a host
+  naming detection, or a detection route through an unset variable counts as a detection call. No other doc under
+  `docs/` may hold a detection call.
+
+What this does NOT check: code that no test exercises and that has no transport call site the gate recognises (for
+example a request sent through a third-party HTTP library added to orchestrator-go, or through `urllib` in onboarding),
+and runbook commands other than `curl `. Each caller's set is also pinned literally in
+`test_svc_identity_route_drift.py`, so widening or narrowing needs an edit there too (sweep C7-01).
+
+The static deriver (`tests/_svcid_routes.py`, run by `test_svc_identity_route_drift.py` and
+`test_svc_identity_route_bypasses.py`) stays as a **secondary check**: it still renders the inventory and refuses call
+sites it cannot read, but its passing alone no longer satisfies the drift rule. `route_inventory_test.go` and
+`svcid_scan_e2e_test.go` (a signed scan through the real binary reaches all four store agents) keep reading the
+rendered inventory. Lane W's re-check calls (`GET /revenue-recovery/fix-plans/{plan_id}`, `POST
+/revenue-recovery/recheck`, open item C6-04) will fail the evidence gate, by route, at W's merge unless the allowlist
+moves with them.
 
 ### Keys: issuance, storage, rotation, revocation
 
