@@ -94,6 +94,7 @@ def test_the_isolation_record_is_validated_field_by_field():
     assert par._check_isolation(good) == good
     audit = par._isolation_record("audit", ["digest", "hook", "imports", "strace"])
     assert audit["landlock_abi"] == 0 and audit["handled_access_fs"] == 0 and audit["seccomp"] is None
+    assert audit["old_landlock_allowed"] is False and good["old_landlock_allowed"] is False      # the default
     bad = [dict(good, mode="none"), dict(good, layers=["seccomp", "landlock"]), dict(good, layers=["landlock", "x"]),
            dict(good, landlock_abi=-1), dict(good, landlock_abi=True), dict(good, scoped=0),
            dict(good, restrict_flags=0),
@@ -300,3 +301,25 @@ def test_verify_refuses_a_fresh_recording_that_came_out_in_audit_mode(repo, tmp_
     rep = par.verify_baseline(good, repo=r, service_dir="services/svc", scenario="scn_honest:scenario",
                               scenario_dirs=[r / "services/svc/tests"], switches=("RR_X",), allow_audit=True)
     assert rep["fresh"]["mode"] == "audit" and rep["fixture"]["mode"] == "landlock"
+
+
+@needs_landlock
+def test_abi_6_is_not_an_old_abi(repo, tmp_path):
+    r, sha = repo
+    out = tmp_path / "o.json"
+    _rec(r, sha, "scn_honest:scenario", out, _max_abi=6)                  # no allowance needed at the scope ABI
+    iso = json.loads(out.read_text(encoding="utf-8"))["isolation"]
+    assert iso["landlock_abi"] == 6 and iso["scoped"] == 3 and iso["old_landlock_allowed"] is False
+
+
+def test_the_tree_digest_closes_every_file_it_opens(tmp_path):
+    d = tmp_path / "c"
+    d.mkdir()
+    for i in range(50):
+        (d / f"f{i}").write_text(str(i))
+
+    def nfds() -> int:
+        return len(os.listdir("/proc/self/fd"))
+    before = nfds()
+    par._tree_digest(str(d))
+    assert nfds() == before
