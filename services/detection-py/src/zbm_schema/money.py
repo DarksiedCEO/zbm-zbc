@@ -278,10 +278,11 @@ def _scanner(top: str) -> str:
     in_string = rf"[\x00-\x21\x23-\x5b\x5d-{top}]"              # anything but " and \
     gap = rf"[\x00-\x21\x23-\x2c\x2e\x2f\x3a-{top}]"            # anything but ", - and digits
     # Each alternative starts with a literal or a class where it can, so `re` rejects it on one character; the most
-    # frequent come first. Every token takes the gap after it in the same step.
+    # frequent come first, and runs of simple strings or integers loop inside one alternative. Every token takes the
+    # gap after it in the same step.
     skip = "|".join((
-        rf'(?:"{in_string}*+"{gap}*+)++',                                             # strings without escapes
-        rf"[0-9][0-9]*+(?![.eE]){gap}*+",                                             # an integer
+        rf'"{in_string}*+"{gap}*+(?:"{in_string}*+"{gap}*+)*+',                       # strings without escapes
+        rf"[0-9][0-9]*+(?![.eE]){gap}*+(?:[0-9][0-9]*+(?![.eE]){gap}*+)*+",           # integers
         rf'"{in_string}*+(?:\\[\s\S]?+{in_string}*+)*+"?+{gap}*+',                    # any string (escapes)
         rf"-?+[0-9]{{1,15}}+\.[0-9]{{1,15}}+(?![.eE0-9])(?<![0-9.]{{17}}){gap}*+",     # a fraction, <= 15 digits
         rf"{gap}++",                                                                  # a gap
