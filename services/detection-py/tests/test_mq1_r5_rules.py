@@ -153,14 +153,14 @@ def test_t1_check_costs_at_most_twice_the_model_parse(name):
 
 def test_t1_one_huge_fraction_costs_a_constant_number_of_c_passes():
     """The one shape that cannot meet 2x the parse (round 5, measured and reported, not hidden): pydantic reads a
-    36 MB number in ~0.02-0.03 s, while the check must read all its digits to know it is suspect (skip test, then
-    the capture) and once more to find its significant digits: about 3-4 C passes, ~6-15x the parse. The bound
-    pinned here is structural: at most 6 single C passes over the same body, so the cost is a constant number of
-    passes, never a function of the number's length beyond linear."""
+    36 MB number in ~0.02-0.03 s, while the check must read all its digits to know it is suspect (the capture) and
+    once more to read its parts in place: 2 C passes over the digits, ~3.5x the parse on GitHub's runners. The bound
+    pinned here is structural: at most 4 single C passes over the same digits (`[0-9.]*+`, the class the scanner
+    reads them with), so the cost is a constant number of passes, linear in the number's length."""
     raw = SHAPES["one_huge_fraction"](LIMIT)
-    one_pass = re.compile(rb"[^\x00]*+")
-    single, check = _interleaved_best(lambda: one_pass.match(raw), lambda: _check(raw))
-    assert check <= 6 * single, f"check {check:.3f}s vs one C pass {single:.3f}s (x{check / single:.2f})"
+    one_pass = re.compile(rb"[0-9.]*+")
+    single, check = _interleaved_best(lambda: one_pass.match(raw, len(HEAD)), lambda: _check(raw))
+    assert check <= 4 * single, f"check {check:.3f}s vs one C pass {single:.3f}s (x{check / single:.2f})"
 
 
 @pytest.mark.parametrize("name", sorted(SHAPES) + sorted(HOSTILE_INVALID))
@@ -409,3 +409,35 @@ def test_r2_a_legal_batch_with_every_numeric_leaf_suspect_is_accepted():
 def test_k1_a_number_straight_after_a_closing_quote_is_checked(raw):
     with pytest.raises(zm.InexactNumberError):
         zm.refuse_inexact_json_numbers(raw, 10, True)
+
+
+# ---- end to end: every POST /agents/* route that reads orders ------------------------------------------------------
+ORDER_ROUTES = [path for path, model in api.ROUTE_REQUEST_MODELS.items() if model is api.OrdersRequest]
+
+
+def _orders_body(rate: str, field: str) -> bytes:
+    order = {"order_id": "o1", "customer_id": "c1", "placed_at": "2026-12-01T00:00:00Z", "status": "completed",
+             "line_items": [{"sku": "A", "unit_price_usd": "400.00", "quantity": 1}],
+             "discounts": [{"code": "HALF", "percent_off": 10}], "source_platform": "shopify",
+             "affiliate": {"affiliate_id": "a1", "commission_rate_percent": 10,
+                           "click_timestamp": "2026-11-30T00:00:00Z", "order_timestamp": "2026-12-01T00:00:00Z",
+                           "attribution_window_hours": 48}}
+    if field == "percent_off":
+        order["discounts"][0]["percent_off"] = "__RATE__"
+    else:
+        order["affiliate"]["commission_rate_percent"] = "__RATE__"
+    return json.dumps({"client_id": "acme", "orders": [order]}).replace('"__RATE__"', rate).encode()
+
+
+@pytest.mark.parametrize("route", ORDER_ROUTES)
+@pytest.mark.parametrize("field", ["percent_off", "commission_rate_percent"])
+def test_e2e_every_orders_route_keeps_exact_rates_and_refuses_cut_or_string_ones(route, field):
+    assert len(ORDER_ROUTES) == 3
+    client = TestClient(api.app, raise_server_exceptions=False)
+    for rate in ("12.5", "1.25e1", "12.500000000000000"):                  # exact: accepted
+        r = client.post(route, content=_orders_body(rate, field), headers=AUTH)
+        assert r.status_code == 200, (rate, r.text[:200])
+    for rate in ('"12.5"', "49.9999999999999999", '"49.9999999999999999"', "0e-99999999999999999999"):
+        r = client.post(route, content=_orders_body(rate, field), headers=AUTH)
+        assert r.status_code == 422 and r.json()["detail"][0]["type"], (rate, r.status_code, r.text[:200])
+        assert rate.strip('"') not in r.text
