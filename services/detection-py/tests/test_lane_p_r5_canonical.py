@@ -532,6 +532,8 @@ def test_copies_of_founds_and_returns_still_subtract_and_copies_of_refunds_add_o
     # P2: 3 refunded (copies are one line) - 2 returned (copies subtract) = 1 x $20.00.
     assert figures(findings, P2) == {O1: Decimal("20.00")}
     assert left_out(cov, "refunds")["possible_duplicate_refund"] == 1
+    # The event is named by its lowest-record-id copy (D1, "RT-SKU"), never another copy's spelling (mutant 420).
+    assert "of SKU RT-SKU (" in cause(findings, P2, O1)
 
 
 # ---- span edges, window edges and consistent reversals (pins for the canonical layer's own boundaries) ---------------
