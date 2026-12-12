@@ -28,7 +28,6 @@ from fractions import Fraction
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import ValidationError
 
 import api
 from agents import refund_anomalies as ra
@@ -280,37 +279,41 @@ def _p101_store(adj: str | None, per_line: list | None) -> list[dict]:
 
 
 @pytest.mark.parametrize("adj,usd", [("999.00", "999.00"), (BIG, BIG), ("5.00", "5.01"), ("999.00", "5.01")])
-def test_p101_forged_pair_is_refused_by_the_per_line_bound(client, adj, usd):
+def test_p101_forged_pair_states_no_amount_and_the_store_is_answered(client, adj, usd):
     """A forged entry (with or without a forged record total) above what the line could have borne: HOT's line is
-    1 x $40.00 with $35.00 refunded on it, so at most $5.00 can have come off it. 422, never $9,990.00 stated."""
-    body = {"client_id": "acme", "refunds": _p101_store(adj, [{"line": 0, "usd": usd}])}
-    r = client.post(ROUTE, json=body, headers=AUTH)
-    assert r.status_code == 422
-    assert "above the line's quantity x unit_price_usd" in r.text
-    with pytest.raises(ValidationError, match="above the line's quantity x unit_price_usd"):
-        OrderRefundRecord.model_validate(_p101_store(adj, [{"line": 0, "usd": usd}])[0])
+    1 x $40.00 with $35.00 refunded on it, so at most $5.00 can have come off it. Round 5 (rt-revenant p106): never a
+    422 for the batch; the order is 'not recorded' (no amount, never $9,990.00) and every figure is the honest
+    store's (HOT $266.00, COMP $38.00). This closes the p101 repro only; p107 (a lifted price) is its own test."""
+    r = client.post(ROUTE, json={"client_id": "acme", "refunds": _p101_store(adj, [{"line": 0, "usd": usd}])},
+                    headers=AUTH)
+    assert r.status_code == 200
+    hot = r1(r.json()["findings"], "HOT")
+    assert amount(hot) == Decimal("266.00") and amount(r1(r.json()["findings"], "COMP")) == Decimal("38.00")
+    assert "were taken off" not in hot["cause_description"] and "was not recorded" in hot["cause_description"]
+
+
+def _adj_of(record: dict) -> tuple[dict, frozenset]:
+    return ra._adjusted_by_sku(OrderRefundRecord.model_validate(record))
 
 
 def test_p101_bound_is_inclusive_and_per_line():
-    """$5.00 on HOT ($35.00 + $5.00 = 1 x $40.00) and $5.00 on COMP ($5.00 + $5.00 = 1 x $10.00): accepted (each
-    line at its value exactly); $5.01 on COMP refused."""
+    """$5.00 on HOT ($35.00 + $5.00 = 1 x $40.00) and $5.00 on COMP ($5.00 + $5.00 = 1 x $10.00): stated (each line at
+    its value exactly); $5.01 on COMP: the order is 'not recorded'."""
     ok = _p101_store("5.00", [{"line": 0, "usd": "5.00"}, {"line": 1, "usd": "5.00"}])[0]
-    OrderRefundRecord.model_validate(ok)
+    assert _adj_of(ok) == ({"HOT": Fraction(5), "COMP": Fraction(5)}, frozenset())
     bad = _p101_store("5.00", [{"line": 0, "usd": "5.00"}, {"line": 1, "usd": "5.01"}])[0]
-    with pytest.raises(ValidationError, match="above the line's quantity x unit_price_usd"):
-        OrderRefundRecord.model_validate(bad)
+    assert _adj_of(bad) == ({}, frozenset({"HOT", "COMP"}))
 
 
-def test_p101_bound_uses_quantity_and_the_price_before_discounts():
-    """3 units at $10.00 with a $6.00 line discount ($24.00 paid), 2 refunded ($16.00 on the line): the bound is
-    3 x $10.00 = $30.00 (before discounts), so $14.00 is accepted and $14.01 refused."""
+def test_bound_uses_the_price_after_discounts():
+    """rt-gremlin p107: the price the connector reads is the price after the line's discounts. 3 units at $10.00 with
+    a $6.00 line discount ($24.00 paid), 2 refunded with $16.00 left on the line: at most $8.00 can have come off it,
+    so $8.00 is stated and $8.01 makes the order 'not recorded' (the pre-discount $30.00 would have allowed $14.00)."""
     def r(usd: str) -> dict:
-        x = rec("o", [dict(li("D", 3, 1, "10.00", "16.00"), line_discount_usd="6.00")], "16.00", adj="20.00",
-                per_line=[{"line": 0, "usd": usd}])
-        return x
-    OrderRefundRecord.model_validate(r("14.00"))
-    with pytest.raises(ValidationError, match="above the line's quantity x unit_price_usd"):
-        OrderRefundRecord.model_validate(r("14.01"))
+        return rec("o", [dict(li("D", 3, 1, "10.00", "16.00"), line_discount_usd="6.00")], "16.00", adj="20.00",
+                   per_line=[{"line": 0, "usd": usd}])
+    assert _adj_of(r("8.00")) == ({"D": Fraction(8)}, frozenset())
+    assert _adj_of(r("8.01")) == ({}, frozenset({"D"})) == _adj_of(r("14.00"))
 
 
 def _p104_nodes(seq: Seq) -> dict[str, dict]:
@@ -390,7 +393,7 @@ def test_property_the_connector_never_writes_a_record_the_per_line_bound_refuses
             recorded += 1
             for a in r.refund_adjustment_lines:
                 ln = r.lines[a.line]
-                assert a.usd + ln.refunded_subtotal_usd <= ln.unit_price_usd * ln.quantity
+                assert a.usd + ln.refunded_subtotal_usd <= ln.net_value_usd
         elif r.refund_adjustments_usd:
             unrecorded += 1
         OrderRefundRecord.model_validate(r.snapshot_json())          # the snapshot form round-trips
@@ -526,7 +529,8 @@ def test_property_stated_adjustments_never_exceed_what_the_lines_could_bear(clie
     """300 seeded stores of schema-legal records with forged adjustment fields (any record total, entries anywhere
     within the per-line bound, legacy records with no list): when the route answers 200, each SKU's stated
     adjustment amount is at most the sum, over its orders, of min(the record's adjustments, the money its own
-    refunded lines could have borne: quantity x unit price - refunded subtotal). Figures never depend on them."""
+    refunded lines could have borne: quantity x unit price - refunded subtotal, the order's refund total). Figures
+    never depend on them."""
     rng = random.Random(6767)
     checked = 0
     for s in range(300):
@@ -557,7 +561,7 @@ def test_property_stated_adjustments_never_exceed_what_the_lines_could_bear(clie
                 for sku in {x["sku"] for x in lines}:
                     room = sum(Decimal(x["unit_price_usd"]) * x["quantity"] - Decimal(x["refunded_subtotal_usd"])
                                for x in lines if x["sku"] == sku)
-                    bound[sku] += min(Decimal(adj), room)
+                    bound[sku] += min(Decimal(adj), room, Decimal(refunded))
         resp = client.post(ROUTE, json={"client_id": "acme", "refunds": raw + base_recs()}, headers=AUTH)
         assert resp.status_code == 200, (s, resp.text[:200])
         for f in resp.json()["findings"]:
@@ -567,19 +571,19 @@ def test_property_stated_adjustments_never_exceed_what_the_lines_could_bear(clie
                 usd = Decimal(m.group(2) or m.group(4))
                 assert usd <= bound[f["entity_id"]], (s, f["entity_id"], usd, bound[f["entity_id"]])
                 checked += 1
-    assert checked >= 80, checked                                          # seeded: 97
+    assert checked >= 60, checked                                          # seeded: 75 (round 5 caps)
 
 
 # ---- changed-line census survivors (remote run 48897748890 @a9baa17) ---------------------------------------------
 
 def test_census_bound_counts_a_zero_refunded_subtotal_as_zero_not_minus_one():
-    """Schema :194 survivor (`or 0` -> `or (-1)`: a $0.00 subtotal is falsy). A 1 x $10.00 line with units off and
-    $0.00 left on it: an entry of $10.00 is accepted, $10.01 refused (the mutant accepted up to $11.00)."""
+    """Census survivor (`or 0` -> `or (-1)`: a $0.00 subtotal is falsy), now in the agent's per-line rule. A 1 x $10.00
+    line with its unit off and $0.00 left on it (the order's $10.00 refund is elsewhere): an entry of $10.00 is
+    stated, $10.01 is 'not recorded' (the mutant would state up to $11.00)."""
     def r(usd: str) -> dict:
-        return rec("o", [li("Z", 1, 0, "10.00", "0.00")], "0.00", adj="20.00", per_line=[{"line": 0, "usd": usd}])
-    OrderRefundRecord.model_validate(r("10.00"))
-    with pytest.raises(ValidationError, match="above the line's quantity x unit_price_usd"):
-        OrderRefundRecord.model_validate(r("10.01"))
+        return rec("o", [li("Z", 1, 0, "10.00", "0.00")], "10.00", adj="20.00", per_line=[{"line": 0, "usd": usd}])
+    assert _adj_of(r("10.00")) == ({"Z": Fraction(10)}, frozenset())
+    assert _adj_of(r("10.01")) == ({}, frozenset({"Z"}))
 
 
 def test_census_a_figure_under_a_dollar_still_says_the_figure_leaves_the_customer_out():
@@ -591,3 +595,233 @@ def test_census_a_figure_under_a_dollar_still_says_the_figure_leaves_the_custome
     f = ra._sku_finding("HOT", t, 2, 100, "acme", one)
     assert f.recoverable_value.amount_usd == Decimal("0.95")
     assert "accounts for 2 of the 10 refunded units; the figure leaves them out." in f.cause_description
+
+
+# ---- round 5 (AEGIS @fdb03a6): p106 earlier-connector records, p107 price lift, the only remaining 422s ------------
+
+# rt-revenant p106: what the bd3bd3e connector wrote (verbatim, minus customer_key null; the d8dbb47 connector wrote the
+# same) for three Shopify shapes whose refund lines on one line sum above its value: a $50.00 refund line on a 1 x
+# $40.00 line ($5.00 adjustment); the line named again in a second refund; 3 x $3.33 refunded as three $3.34 lines.
+P106_RECORDS = [
+ {
+  "order_id": "shopify-order-5001",
+  "placed_at": "2026-11-19T12:00:00Z",
+  "financial_status": "refunded",
+  "cancelled": False,
+  "edited": False,
+  "refunded_usd": "45.00",
+  "lines_complete": True,
+  "lines": [
+   {
+    "sku": "HOT",
+    "quantity": 1,
+    "current_quantity": 0,
+    "unit_price_usd": "40.00",
+    "line_discount_usd": "0.00",
+    "refunded_subtotal_usd": "45.00"
+   }
+  ],
+  "codes_complete": True,
+  "codes": [],
+  "refund_lines_read": True,
+  "order_total_usd": "40.00",
+  "refund_adjustments_usd": "5.00",
+  "refund_adjustment_lines": [
+   {
+    "line": 0,
+    "usd": "5.00"
+   }
+  ]
+ },
+ {
+  "order_id": "shopify-order-5002",
+  "placed_at": "2026-11-19T12:00:00Z",
+  "financial_status": "refunded",
+  "cancelled": False,
+  "edited": False,
+  "refunded_usd": "75.00",
+  "lines_complete": True,
+  "lines": [
+   {
+    "sku": "HOT",
+    "quantity": 1,
+    "current_quantity": 0,
+    "unit_price_usd": "40.00",
+    "line_discount_usd": "0.00",
+    "refunded_subtotal_usd": "75.00"
+   }
+  ],
+  "codes_complete": True,
+  "codes": [],
+  "refund_lines_read": True,
+  "order_total_usd": "40.00",
+  "refund_adjustments_usd": "5.00",
+  "refund_adjustment_lines": [
+   {
+    "line": 0,
+    "usd": "5.00"
+   }
+  ]
+ },
+ {
+  "order_id": "shopify-order-5003",
+  "placed_at": "2026-11-19T12:00:00Z",
+  "financial_status": "partially_refunded",
+  "cancelled": False,
+  "edited": False,
+  "refunded_usd": "9.02",
+  "lines_complete": True,
+  "lines": [
+   {
+    "sku": "HOT",
+    "quantity": 3,
+    "current_quantity": 0,
+    "unit_price_usd": "3.33",
+    "line_discount_usd": "0.00",
+    "refunded_subtotal_usd": "9.02"
+   }
+  ],
+  "codes_complete": True,
+  "codes": [],
+  "refund_lines_read": True,
+  "order_total_usd": "9.99",
+  "refund_adjustments_usd": "1.00",
+  "refund_adjustment_lines": [
+   {
+    "line": 0,
+    "usd": "1.00"
+   }
+  ]
+ }
+]
+
+
+def _p106_nodes() -> list[dict]:
+    """The same three Shopify shapes, for THIS connector (orders 5001-5003)."""
+    seq = Seq()
+    n1 = seq()
+    s1 = node(n1, [line("HOT", 1, "40.00", kept=0)], refunded="45.00",
+              extra={"refunds": [refund([(gid_line(n1), "50.00")], adjustments("-5.00"))]})
+    n2 = seq()
+    s2 = node(n2, [line("HOT", 1, "40.00", kept=0)], refunded="75.00",
+              extra={"refunds": [refund([(gid_line(n2), "40.00")], adjustments("-5.00")),
+                                 refund([(gid_line(n2), "40.00")], adjustments())]})
+    n3 = seq()
+    s3 = node(n3, [line("HOT", 3, "3.33", kept=0)], refunded="9.02",
+              extra={"refunds": [refund([(gid_line(n3), "3.34")], adjustments("-1.00")),
+                                 refund([(gid_line(n3), "3.34")], adjustments()),
+                                 refund([(gid_line(n3), "3.34")], adjustments())]})
+    return [s1, s2, s3]
+
+
+def _findings_digest(client, records: list[dict]) -> tuple[int, list[str]]:
+    store = [_one(f"o-{i:02d}", "HOT", 1, 1 if i < 10 else 0, "40.00") for i in range(25)] + base_recs()
+    r = client.post(ROUTE, json={"client_id": "acme", "refunds": store + records}, headers=AUTH)
+    fs = r.json().get("findings", []) if r.status_code == 200 else []
+    return r.status_code, sorted(json.dumps({k: v for k, v in f.items() if k != "detected_at"}, sort_keys=True)
+                                 for f in fs)
+
+
+def test_p106_earlier_connector_records_above_a_lines_value_are_read_as_this_connector_writes_them(client):
+    """Each record alone and all three with the 125-order store: 200 (was a 422 for the whole batch), and findings
+    byte-identical to the same Shopify data written by this connector (no per-line list: 'not recorded')."""
+    recs, counts = translate_refunds(parsed(_p106_nodes()))
+    assert counts["left_out"] == {} and [r.refund_adjustment_lines for r in recs] == [None, None, None]
+    new = [r.snapshot_json() for r in recs]
+    for old_part, new_part in [([x], [y]) for x, y in zip(P106_RECORDS, new)] + [(P106_RECORDS, new)]:
+        st_old, d_old = _findings_digest(client, old_part)
+        st_new, d_new = _findings_digest(client, new_part)
+        assert st_old == st_new == 200 and d_old == d_new
+
+
+def _p107_store(price: str, adj: str | None = None, usd: str | None = None) -> list[dict]:
+    """rt-gremlin p107: the p101 store with the 10 hit orders' HOT unit price lifted (a field R1's figure does not
+    use: credit = min(refunded subtotal, net price x units off), and the subtotal stays $35.00)."""
+    out = []
+    for i in range(25):
+        hit = i < 10
+        p = price if hit else "40.00"
+        out.append(rec(f"o-{i:02d}", [li("HOT", 1, 0 if hit else 1, p, "35.00" if hit else "0.00"),
+                                      li("COMP", 1, 0 if hit else 1, "10.00", "5.00" if hit else "0.00")],
+                       "40.00" if hit else "0.00", adj=adj if hit else None,
+                       per_line=[{"line": 0, "usd": usd}] if hit and usd else None))
+    return out + base_recs()
+
+
+@pytest.mark.parametrize("price,adj,usd,stated", [
+    ("99999.00", "9999.00", "9999.00", None),                              # lift_9999: was $99,990.00 stated
+    ("10000000000000.00", "9999999999965.00", "9999999999965.00", None),   # lift_trillion
+    ("99999.00", "5.00", "9999.00", "$50.00"),                             # lift_entry_only: the record's $5.00 x 10
+])
+def test_p107_a_lifted_price_never_states_more_than_the_orders_refunds(client, price, adj, usd, stated):
+    """Each hit order refunded $40.00 ($400.00 in all). The SKU's amount from one order is capped at that order's
+    refund total: above it the order is 'not recorded'. Every finding equals the honest store's (same price $40.00,
+    no adjustment fields), figures included."""
+    def key(fs):
+        return sorted((f["methodology_id"], f["entity_id"], (f.get("recoverable_value") or {}).get("amount_usd"))
+                      for f in fs)
+    ref = client.post(ROUTE, json={"client_id": "acme", "refunds": _p107_store("40.00")}, headers=AUTH).json()
+    r = client.post(ROUTE, json={"client_id": "acme", "refunds": _p107_store(price, adj, usd)}, headers=AUTH)
+    assert r.status_code == 200 and key(r.json()["findings"]) == key(ref["findings"])
+    text = r1(r.json()["findings"], "HOT")["cause_description"]
+    if stated is None:
+        assert "were taken off" not in text and "was not recorded" in text
+    else:
+        assert f"on 10 of these orders' refunds, {stated}, were taken off" in text
+
+
+def test_statement_cap_uses_the_order_total_when_read():
+    """A $40.00 line refunded with $35.00 left and a $5.00 adjustment: stated. The same record whose order total
+    reads $4.99 (below the $5.00 kept): 'not recorded'. Exactly $5.00: stated."""
+    def r(total: str | None) -> dict:
+        x = rec("o", [li("H", 1, 0, "40.00", "35.00")], "35.00", adj="5.00", per_line=[{"line": 0, "usd": "5.00"}])
+        if total is not None:
+            x["order_total_usd"] = total
+        return x
+    assert _adj_of(r(None)) == ({"H": Fraction(5)}, frozenset()) == _adj_of(r("5.00"))
+    assert _adj_of(r("4.99")) == ({}, frozenset({"H"}))
+
+
+def test_statement_cap_uses_the_refund_total_and_a_fee_above_it_is_not_recorded():
+    """The refund-total cap is not a truth bound: a $30.00 fee on a $40.00 refund line leaves $10.00 given back and
+    $30.00 kept (the record says so truthfully). Such an order is 'not recorded' (no amount), never a clamped $10.00.
+    Exactly at the refund total ($10.00 kept on $10.00 back): stated."""
+    honest = rec("o", [li("H", 1, 0, "40.00", "10.00")], "10.00", adj="30.00", per_line=[{"line": 0, "usd": "30.00"}])
+    assert _adj_of(honest) == ({}, frozenset({"H"}))
+    edge = rec("o", [li("H", 1, 0, "40.00", "30.00")], "10.00", adj="10.00", per_line=[{"line": 0, "usd": "10.00"}])
+    assert _adj_of(edge) == ({"H": Fraction(10)}, frozenset())
+
+
+def _structural(kind: str) -> dict:
+    r = rec("o", [li("H", 1, 0, "40.00", "35.00"), li("C", 1, 0, "10.00", "5.00")], "40.00", adj="5.00",
+            per_line=[{"line": 0, "usd": "5.00"}, {"line": 1, "usd": "5.00"}])
+    if kind == "list_without_adjustments":
+        del r["refund_adjustments_usd"]
+    elif kind == "adjustments_without_refund_lines_read":
+        r = rec("o", [li("H", 1, 0, "40.00", None)], "40.00", adj="5.00", read=False)
+    elif kind == "index_past_lines":
+        r["refund_adjustment_lines"] = [{"line": 2, "usd": "5.00"}]
+    elif kind == "indexes_not_ascending":
+        r["refund_adjustment_lines"] = [{"line": 1, "usd": "5.00"}, {"line": 0, "usd": "5.00"}]
+    elif kind == "index_twice":
+        r["refund_adjustment_lines"] = [{"line": 0, "usd": "5.00"}, {"line": 0, "usd": "5.00"}]
+    elif kind == "amount_zero":
+        r["refund_adjustment_lines"] = [{"line": 0, "usd": "0.00"}]
+    elif kind == "more_than_four":
+        r["lines"] = [li(f"S{i}", 1, 0, "10.00", "5.00") for i in range(5)]
+        r["refund_adjustment_lines"] = [{"line": i, "usd": "5.00"} for i in range(5)]
+    return r
+
+
+@pytest.mark.parametrize("kind", ["list_without_adjustments", "adjustments_without_refund_lines_read",
+                                  "index_past_lines", "indexes_not_ascending", "index_twice", "amount_zero",
+                                  "more_than_four"])
+def test_the_only_422s_are_shapes_no_connector_version_wrote(client, kind):
+    """Every connector version that wrote refund_adjustment_lines (f1a450d, d8dbb47, bd3bd3e, leak-47) wrote
+    ascending distinct indexes of the order's lines, amounts above $0.00, at most 4 entries, only with
+    refund_adjustments_usd, which needs refund_lines_read. A record outside that is refused (422); every value
+    question is the agent's ('not recorded'), so no record any connector wrote turns the batch into a 422."""
+    r = client.post(ROUTE, json={"client_id": "acme", "refunds": [_structural(kind)]}, headers=AUTH)
+    assert r.status_code == 422
+    assert client.post(ROUTE, json={"client_id": "acme", "refunds": [_structural("valid")]},
+                       headers=AUTH).status_code == 200

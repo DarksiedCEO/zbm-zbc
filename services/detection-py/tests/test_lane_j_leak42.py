@@ -446,8 +446,12 @@ def test_p20_two_maximum_adjustments_on_one_sku_degrade_that_sku_not_the_store(c
     eng-leak-47: a record with no per-line list states no amount (AEGIS rt-revenant p67), so each of the two
     orders now carries its per-line entry (a 1 x $999,999,999,999,999.99 HOT line, all of it taken by the
     adjustment, $0.00 left: within the per-line bound); the assertions are unchanged."""
+    # eng-leak-47 round 5: a SKU's amount from one order is at most the order's refund total (AEGIS p107), so the two
+    # orders' refund totals are the maximum too (the adjustment kept and the money given back; no R2: below the
+    # item value plus the allowance).
     recs = [rec(f"h-{i:02d}", "HOT", hit=i < 10, price=BIG if i < 2 else "40.00", sub="0.00" if i < 2 else None,
-                adj=BIG if i < 2 else None, per_line=[{"line": 0, "usd": BIG}] if i < 2 else None)
+                adj=BIG if i < 2 else None, per_line=[{"line": 0, "usd": BIG}] if i < 2 else None,
+                refunded=BIG if i < 2 else None)
             for i in range(25)]
     r = client.post(ROUTE, json={"client_id": "acme", "refunds": recs + base_recs()}, headers=AUTH)
     assert r.status_code == 200, r.text[:300]

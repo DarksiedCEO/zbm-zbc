@@ -224,18 +224,16 @@ def _two_line(per_line: list | None, adj: str = "5.00") -> dict:
                adj=adj, per_line=per_line)
 
 
-def test_p64_entry_above_the_records_own_adjustments_is_refused(client):
-    """eng-leak-47 (AEGIS rt-gremlin p101 / rt-revenant p102): both forged entries are still refused, now by the
-    per-line bound (HOT is 1 x $40.00 with $35.00 refunded on it: at most $5.00 can have come off it). An entry
-    above the record's total but within the line's value is accepted and read as the record's amount
-    (test_lane_j_leak47.py)."""
-    with pytest.raises(ValidationError, match="above the line's quantity x unit_price_usd"):
-        OrderRefundRecord.model_validate(_two_line([{"line": 0, "usd": "999.00"}]))
-    with pytest.raises(ValidationError, match="above the line's quantity x unit_price_usd"):
-        OrderRefundRecord.model_validate(_two_line([{"line": 0, "usd": "5.01"}]))
+def test_p64_entry_above_what_the_line_could_bear_is_not_recorded(client):
+    """eng-leak-47 round 5 (AEGIS rt-revenant p106: a refused record turns the whole batch into a 422): both forged
+    entries (HOT is 1 x $40.00 with $35.00 refunded on it: at most $5.00 can have come off it) are accepted and the
+    order is 'not recorded' (no amount); the route answers 200. Was: 422 (leak-44, leak-47 round 4)."""
+    for usd in ("999.00", "5.01"):
+        r = OrderRefundRecord.model_validate(_two_line([{"line": 0, "usd": usd}]))
+        assert ra._adjusted_by_sku(r) == ({}, frozenset({"HOT", "COMP"}))
     r = client.post(ROUTE, json={"client_id": "acme", "refunds": [_two_line([{"line": 0, "usd": "999.00"}])]},
                     headers=AUTH)
-    assert r.status_code == 422 and "refund_adjustment_lines" in r.text
+    assert r.status_code == 200
 
 
 def test_p64_entry_equal_to_the_records_adjustments_is_accepted():
@@ -300,9 +298,12 @@ def test_p64_misattribution_to_an_unrefunded_line_and_inflation_are_refused_thro
                            "45.00" if hit else "0.00", adj="5.00" if hit else None,
                            per_line=per_line if hit else None))
         return out + base_recs()
+    # eng-leak-47 round 5: 'inflate' is accepted and not recorded (no amount), never a 422 for the batch
     bad = client.post(ROUTE, json={"client_id": "acme", "refunds": store([{"line": 0, "usd": "999.00"}])},
                       headers=AUTH)
-    assert bad.status_code == 422
+    assert bad.status_code == 200
+    assert "$9990.00" not in r1(bad.json()["findings"], "HOT")["cause_description"]
+    assert "was not recorded" in r1(bad.json()["findings"], "HOT")["cause_description"]
     fs = detect(client, store([{"line": 0, "usd": "5.00"}, {"line": 1, "usd": "5.00"}]))
     for sku in ("HOT", "COMP"):
         assert "refunds, $50.00, were taken off" in r1(fs, sku)["cause_description"]
