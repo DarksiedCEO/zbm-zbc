@@ -578,10 +578,11 @@ def test_property_stated_adjustments_never_exceed_what_the_lines_could_bear(clie
 
 def test_census_bound_counts_a_zero_refunded_subtotal_as_zero_not_minus_one():
     """Census survivor (`or 0` -> `or (-1)`: a $0.00 subtotal is falsy), now in the agent's per-line rule. A 1 x $10.00
-    line with its unit off and $0.00 left on it (the order's $10.00 refund is elsewhere): an entry of $10.00 is
-    stated, $10.01 is 'not recorded' (the mutant would state up to $11.00)."""
+    line with its unit off and $0.00 left on it (the order's $20.00 refund is elsewhere, so the refund-total cap does
+    not hide the line rule: round-5 census survivor at _entry_within_line): an entry of $10.00 is stated, $10.01 is
+    'not recorded' (the mutant would state up to $11.00)."""
     def r(usd: str) -> dict:
-        return rec("o", [li("Z", 1, 0, "10.00", "0.00")], "10.00", adj="20.00", per_line=[{"line": 0, "usd": usd}])
+        return rec("o", [li("Z", 1, 0, "10.00", "0.00")], "20.00", adj="20.00", per_line=[{"line": 0, "usd": usd}])
     assert _adj_of(r("10.00")) == ({"Z": Fraction(10)}, frozenset())
     assert _adj_of(r("10.01")) == ({}, frozenset({"Z"}))
 
@@ -825,3 +826,15 @@ def test_the_only_422s_are_shapes_no_connector_version_wrote(client, kind):
     assert r.status_code == 422
     assert client.post(ROUTE, json={"client_id": "acme", "refunds": [_structural("valid")]},
                        headers=AUTH).status_code == 200
+
+
+def test_census_a_refund_under_a_dollar_with_unread_lines_is_counted():
+    """Round-5 census (connector `r.refunded_usd > 0` -> `> 1`, not run there: shard 9 failed): a $0.50 refunded
+    order whose line page was cut is 'refunded, refund lines not read' like a $40.00 one."""
+    seq = Seq()
+    nodes = [node(seq(), [line("HOT", 1, "40.00", kept=0)], refunded="0.50"),
+             node(seq(), [line("HOT", 1, "40.00")], refunded="0.00")]
+    for nd in nodes:
+        nd["lineItems"]["pageInfo"]["hasNextPage"] = True
+    _recs, counts = translate_refunds(parsed(nodes))
+    assert counts["orders_refunded"] == 1 and counts["orders_refunded_lines_not_read"] == 1
