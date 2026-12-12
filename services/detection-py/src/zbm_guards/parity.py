@@ -43,8 +43,8 @@ main's baseline is recorded in a child process that cannot reach the branch tree
 child leaves behind.
 - The child runs on copies in a fresh temp dir outside the repo (a temp dir inside the branch tree is refused):
   ``git archive`` of main's commit, a copy of this package and of each scenario dir. Its cwd is main's archived
-  service dir; it runs ``python -I -B`` in its own session with every ``PYTHON*`` and ``LD_*`` variable removed and
-  the switches unset. When it ends, its whole process group is killed.
+  service dir; it runs ``python -I -B`` in its own session, stdin ``/dev/null``, with every ``PYTHON*`` and
+  ``LD_*`` variable removed and the switches unset. When it ends, its whole process group is killed.
 - Kernel layer 1, Landlock (required by default), applied before the scenario is imported, for the child and
   anything it starts. It handles every right the running ABI offers (``_ll_rights``; source: the kernel's
   ``include/uapi/linux/landlock.h`` and ``security/landlock/limits.h`` at v7.0, ABI 8): filesystem rights (ABI 1-5);
@@ -882,8 +882,8 @@ def record_baseline(*, repo: Path | str, ref: str, service_dir: str, scenario: s
         traced = "strace" in layers and shutil.which("strace") is not None
         if traced:
             argv = ["strace", "-f", "-qq", "-e", "trace=%file,%process", "-o", str(trace), *argv]
-        proc = subprocess.Popen(argv, cwd=tree / service_dir, env=env, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, start_new_session=True)
+        proc = subprocess.Popen(argv, cwd=tree / service_dir, env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             stdout, stderr = proc.communicate(timeout=timeout_s)
         except subprocess.TimeoutExpired:
@@ -1073,6 +1073,12 @@ def _inside(path: str, allowed: Sequence[str], install: Sequence[str]) -> bool:
     return _under(os.path.realpath(path), allowed) or _under(os.path.abspath(path), install)
 
 
+def _cut_sys_path(paths: Sequence[str], allowed: Sequence[str], install: Sequence[str]) -> list[str]:
+    """The sys.path entries kept before the scenario is imported: non-empty ones inside ``allowed`` or the
+    installation (a ``.pth`` file, e.g. an editable install of the branch, can add an entry outside)."""
+    return [p for p in paths if p and _inside(p, allowed, install)]
+
+
 def _import_checker(allowed: Sequence[str], install: Sequence[str],
                     violations: list[str]) -> Callable[[], None]:
     """Every sys.path entry and every imported module's file must resolve under ``allowed`` (or the installation).
@@ -1145,7 +1151,7 @@ def _child_main(cfg: dict[str, Any]) -> int:
     try:
         allowed = [os.path.realpath(p) for p in cfg["imports"]]
         install = [p for p in allowed if p != os.path.realpath(cfg["root"])]
-        sys.path[:] = [p for p in sys.path if p and _inside(p, allowed, install)]
+        sys.path[:] = _cut_sys_path(sys.path, allowed, install)
         if cfg["faults"]:
             globals()["_libc"] = _faulty_libc(cfg["faults"])
         applied: dict[str, Any] = {"landlock": None, "seccomp": None}
