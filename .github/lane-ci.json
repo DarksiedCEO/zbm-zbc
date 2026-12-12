@@ -1,0 +1,29 @@
+{
+ "go": false,
+ "mutation": {
+  "cap": 2000,
+  "copy": [
+   "docs"
+  ],
+  "deselect": [],
+  "lane_head": "fc6afd221d9de3c3bc234424ad66a2300026bf9e",
+  "min_timeout": 120,
+  "modules": [
+   "src/zbm_guards/parity.py"
+  ],
+  "seed": 1,
+  "shards": 20,
+  "tests": [
+   "tests/test_guards_r4_parity.py",
+   "tests/test_guards_r3_parity.py",
+   "tests/test_guards_r2_parity.py",
+   "tests/test_guards_parity.py",
+   "tests/test_guards_r4_runner_probe.py",
+   "tests/test_guards_worked_examples.py",
+   "tests/test_guards_contract.py"
+  ],
+  "timeout_factor": 5
+ },
+ "service": "detection-py",
+ "shards": 8
+}
