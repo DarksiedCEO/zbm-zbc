@@ -62,6 +62,8 @@ func PublicMessage(err error) string {
 		reason = ErrLedgerStateInvalid.Error()
 	case errors.Is(err, errRunDeadline):
 		reason = errRunDeadline.Error()
+	case errors.Is(err, errRunCancelled):
+		reason = errRunCancelled.Error()
 	case errors.Is(err, ErrBadFinding):
 		reason = "detection returned a finding that fails the scan contract (wrong client, agent or id, or a field out of contract)"
 	default:

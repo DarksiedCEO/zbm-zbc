@@ -281,6 +281,12 @@ func (o *Orchestrator) recheckAll(ctx context.Context, in *recheckInputs, view *
 	}
 	newLeft := len(pending)
 	stop := func() error {
+		if errors.Is(ctx.Err(), context.Canceled) { // the caller went away: not the orchestrator's own budget
+			o.abortRecheck(ctx, runID, in.tenant, "caller cancelled", errRunCancelled)
+			return &RequestError{Status: 503, Reason: "RUN_CANCELLED", Msg: fmt.Sprintf("the caller cancelled the "+
+				"run with %d of %d applied fixes decided; every outcome decided is on the ledger; run the step again "+
+				"to continue", decided, len(view.plans))}
+		}
 		o.abortRecheck(ctx, runID, in.tenant, "orchestrator deadline", errRunDeadline)
 		return deadlineStop(decided, len(view.plans), recordedBefore, newLeft)
 	}
@@ -529,6 +535,9 @@ func (o *Orchestrator) recheckSnapshot(ctx context.Context, tenant string) (*cli
 // (LEDGER_STATE_INVALID); the step cannot tell which fix it records, so it re-checks nothing (W2-2).
 var ErrLedgerStateInvalid = errors.New("the ledger holds an rr_fix applied record of this client whose event id " +
 	"is not rrx.<plan_id>.applied")
+
+// errRunCancelled is the abort reason of a run whose caller cancelled it (never told as the deadline).
+var errRunCancelled = errors.New("the caller cancelled the run; outcomes so far are recorded")
 
 // errRunDeadline is the abort reason of a run stopped by the orchestrator's own deadline (never "unreachable").
 var errRunDeadline = errors.New("the orchestrator's own time budget ran out; outcomes so far are recorded")

@@ -225,7 +225,8 @@ func TestW6_CallerCancelIsNotTheDeadline(t *testing.T) {
 		t.Fatalf("no abort recorded")
 	}
 	sum := w6Summary(ab[len(ab)-1])
-	if !strings.Contains(sum, "caller cancelled") || strings.Contains(sum, "deadline") {
+	if !strings.Contains(sum, "caller cancelled the run") || strings.Contains(sum, "deadline") ||
+		strings.Contains(sum, "internal error") {
 		t.Fatalf("abort reason %q, want the caller's cancel", sum)
 	}
 }
