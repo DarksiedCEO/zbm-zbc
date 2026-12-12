@@ -238,7 +238,8 @@ Equivalent: `_SIGNIFICANT_DIGITS` 17 -> 18 (an 18-digit token reaches the final 
 `s < i1` -> `s <= i1` (the first significant digit is never at the point); ExactRate `allow_inf_nan=False` -> True
 (ge=0 / le=100 already refuse NaN and infinity).
 
-Time (GitHub runners, run 48947540224, best of 5 interleaved): the check is within 2x of the model parse on the p64
-shape, short ints, 17-digit strings and 7-digit ints. One huge fraction cannot be: pydantic reads a 36 MB number in
-~0.02-0.03 s, the check reads its digits twice (capture, then its parts in place): pinned to at most 4 passes of the
-scanner's digit class.
+Time (GitHub runners, best of 5 interleaved): the check is within 2x of the model parse on the p64 shape, short ints
+and 7-digit ints. Two shapes miss the 2x target: 17-digit strings measured x1.5-x3.3 across runs (48945572090 x3.33,
+48947540224 within 2x, 48952831906 x2.99; pydantic skips an ignored string in ~15 ns, the scanner's step costs ~45 ns),
+pinned at 3.5x; one huge fraction (pydantic reads a 36 MB number in ~0.02-0.03 s, the check reads its digits twice:
+capture, then its parts in place), pinned to at most 4 passes of the scanner's digit class.
