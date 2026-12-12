@@ -382,3 +382,13 @@ def test_the_identity_contract_check_fails_on_a_wrong_copy(swap):
     assert swap[0] in text
     with pytest.raises(AssertionError):
         check_identity_contract(text.replace(swap[0], swap[1]))
+
+
+def test_the_client_report_discloses_conflicted_orders_for_both_money_checks():
+    """C6: the report renders what the snapshot now says (payments: a NOT COVERED line; shipping fee: left out)."""
+    import rr_report
+    pay = rr_report._payment_lines({"orders_checked": 3, "by_status": {"authorized": 3},
+                                    "left_out": {CONFLICT: 2}, "matched_to_paid": {}})
+    assert any(line.startswith("- NOT COVERED: 2 orders came back more than once") for line in pay)
+    assert not any("came back more than once" in line for line in rr_report._payment_lines(
+        {"orders_checked": 3, "by_status": {"authorized": 3}, "left_out": {}, "matched_to_paid": {}}))

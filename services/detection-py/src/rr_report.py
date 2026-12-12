@@ -755,6 +755,13 @@ def _payment_lines(pc: dict | None) -> list[str]:
         why = ", ".join(f"{v} {UNREAD_PAYMENT_REASONS[k]}" for k, v in unread.items())
         lines.append(f"- NOT COVERED: {sum(unread.values())} orders whose payment had not completed were excluded "
                      f"({why}); any failed payment among them is not in the findings.")
+    # Order identity (docs/rr/contracts/order-identity.md, Dec 11 2026): an order whose copies in one read disagree
+    # gives no figure from either copy; disclosed, never silently dropped.
+    conflicted = n(left_out.get("order_copies_conflict"))
+    if conflicted:
+        lines.append(f"- NOT COVERED: {conflicted} orders came back more than once in this read with copies that "
+                     "disagree (paged reads are not a transaction); no figure is taken from either copy, so any "
+                     "failed payment among them is not in the findings.")
     return lines
 
 
