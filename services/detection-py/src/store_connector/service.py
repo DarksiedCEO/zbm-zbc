@@ -223,6 +223,14 @@ def _canonical(obj) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
+def _strict_bools(**switches) -> None:
+    """C1: refuse (TypeError, naming the switch) any switch value that is not exactly True or False. Local copy: move
+    to zbm_guards.strict_bool when claude/rr-guards-1-20261211 merges."""
+    for name, value in switches.items():
+        if type(value) is not bool:
+            raise TypeError(f"StoreService switch {name} must be a bool (True or False), got {type(value).__name__}")
+
+
 class StoreService:
     def __init__(self, *, connections_file: Optional[str] = None, kill_file: Optional[str] = None,
                  disabled: bool = False, ledger: Optional[Ledger] = None,
@@ -238,6 +246,16 @@ class StoreService:
                  payment_customer_matching_enabled: bool = False):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
+        # C1 (round 2, rt-gremlin G2/G3): every switch must be a real bool, refused HERE with an error naming it. A
+        # falsy non-bool used to reach read_orders' own check mid-sync and be reported as STORE_RESPONSE_INVALID (a
+        # "bad Shopify answer"); a string meaning off ("0", "false") used to turn customer matching ON. Local strict
+        # check: move to zbm_guards.strict_bool when claude/rr-guards-1-20261211 merges.
+        _strict_bools(disabled=disabled, catalog_reads_enabled=catalog_reads_enabled,
+                      refund_checks_enabled=refund_checks_enabled, coupon_checks_enabled=coupon_checks_enabled,
+                      revenue_anomaly_checks_enabled=revenue_anomaly_checks_enabled,
+                      shipping_fee_checks_enabled=shipping_fee_checks_enabled,
+                      payment_checks_enabled=payment_checks_enabled,
+                      payment_customer_matching_enabled=payment_customer_matching_enabled)
         self._connections_file = connections_file
         self._kill_file = kill_file
         self._disabled = disabled
@@ -528,7 +546,8 @@ class StoreService:
                                    max_orders=conn.budget.max_orders,
                                    max_cost_points=conn.budget.max_cost_points,
                                    shipping_fee=ship_fee_on,
-                                   **({"with_customer": True} if self._customer_matching else {}))
+                                   # the decided bool itself, never a literal (rt-gremlin G3); off: the call is main's
+                                   **({"with_customer": self._customer_matching} if self._customer_matching else {}))
         orders, counts = translate(read.orders)
         catalog = catalog_counts = None
         if with_catalog:

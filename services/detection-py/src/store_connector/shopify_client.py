@@ -7,8 +7,9 @@ Rules:
   - host: only ``https://<handle>.myshopify.com`` (shop_domain.py); addresses must be public (net.py); no proxy from
     the environment, no redirects followed, ``Accept-Encoding: identity`` (a compressed answer is refused, so the
     size cap counts the bytes received);
-  - read-only: the only operations sent are the query constants in shopify_models.py (preflight, and the orders query
-    or, with the Lane N switch on, its shipping-fee form) and the token exchange;
+  - read-only: the only operations sent are the query constants in shopify_models.py (preflight, and the ONE composed
+    orders query of orders_query.py: main's text plus only the field groups whose switches are on) and the token
+    exchange;
     the granted scopes are checked before any order is read, and a credential with a write scope or any scope beyond
     ``read_orders`` / ``read_all_orders`` is refused. A session built with ``catalog_reads=True`` (the PROPOSED ADR
     0020 amendment, off by default) also allows, and then requires, ``read_products`` and
@@ -32,6 +33,7 @@ from urllib.parse import urlencode
 import httpx
 from pydantic import ValidationError
 
+from . import orders_query as oq
 from . import shopify_models as m
 from .config import Secret
 from .net import DNS_GATE, DeadlineBackend, DnsGate, Resolver, system_resolve
@@ -348,11 +350,15 @@ class ShopifySession:
         ``ORDERS_QUERY_SHIPPING_FEE`` when ``shipping_fee`` is on) and so is every later page, and
         ``customer_form_refused`` says why: the read never fails because of the customer field alone.
 
-        Both on (integration-7): ``ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER``, each switch adding only its own fields."""
-        forms = ({True: (m.ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER, m.OrdersDataShipFeeWithCustomer),
-                  False: (m.ORDERS_QUERY_SHIPPING_FEE, m.OrdersDataShipFee)} if shipping_fee else
-                 {True: (m.ORDERS_QUERY_WITH_CUSTOMER, m.OrdersDataWithCustomer),
-                  False: (m.ORDERS_QUERY, m.OrdersData)})
+        Both on (integration-7): ``ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER``, each switch adding only its own fields.
+
+        Every form is the ONE composed query (orders_query.compose; docs/rr/contracts/orders-query.md) for the groups
+        the switches turn on, so the bytes depend only on which switches are on. Both switches must be real booleans
+        (C1): anything else is a TypeError before any request."""
+        groups = oq.groups_for_switches(shipping_fee=shipping_fee, customer=with_customer)
+        # a refused form drops its SOFT groups (contract: only customer_id among the wired ones); hard groups stay
+        soft = frozenset(g for g in groups if oq.GROUPS[g].soft)
+        forms = {True: m.orders_form(groups), False: m.orders_form(groups - soft)}
         use_customer = with_customer
         customer_refused: Optional[str] = None
         limited = False
