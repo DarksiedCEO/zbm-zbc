@@ -115,7 +115,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from enum import Enum
-from typing import Annotated, Callable, Optional, Protocol
+from typing import Annotated, Callable, Iterator, Optional, Protocol
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
 
@@ -896,7 +896,7 @@ class _Ids:
 class _Flight:
     """One in-flight ledger read sequence shared by every overlapping _sync call (round 3, rt-siphon)."""
     done: threading.Event = field(default_factory=threading.Event)
-    final_tick: int = 0                        # the tick the flight's final (short) read was issued at
+    final_tick: Optional[int] = None           # the tick the flight's final (short) read was issued at
     error: Optional["RecheckError"] = None     # set when the flight failed; sharers raise it with their own tail
 
 
@@ -910,14 +910,6 @@ def _with_tail(message: str, tail: str) -> str:
         if message.endswith(t):
             return message[: -len(t)] + tail
     return f"the evidence ledger could not be read; {tail}"
-
-
-def _finite(value) -> bool:
-    """math.isfinite that answers False for an int too large for a float (rt-gremlin: never an OverflowError)."""
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
 
 
 def _code(result: dict) -> str:
@@ -944,8 +936,8 @@ class RecheckService:
     max_sync_pages: int = MAX_SYNC_PAGES
     monotonic: Callable[[], float] = field(default=time.monotonic, repr=False)
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
-    _flight: Optional["_Flight"] = field(default=None, repr=False)     # the in-flight ledger read, if any
-    _tick: int = field(default=0, repr=False)                          # orders sync arrivals and read issues
+    _flight: Optional["_Flight"] = None                                # the in-flight ledger read, if any
+    _ticks: Iterator[int] = field(default_factory=itertools.count)     # unique, increasing: arrivals and read issues
     _index: rl.Index = field(default_factory=rl.Index, repr=False)
     _cache: dict = field(default_factory=dict, repr=False)          # key40 -> (version event id, result JSON)
     _running: set = field(default_factory=set, repr=False)          # fix keys ((finding, fix) pairs) in flight
@@ -953,7 +945,11 @@ class RecheckService:
 
     def __post_init__(self) -> None:
         d, p = self.sync_deadline_s, self.max_sync_pages
-        if isinstance(d, bool) or not isinstance(d, (int, float)) or not _finite(d) or d <= 0:
+        try:
+            finite = isinstance(d, (int, float)) and math.isfinite(d)
+        except OverflowError:               # rt-gremlin: an int too large for a float is a ValueError, not Overflow
+            finite = False
+        if isinstance(d, bool) or not finite or d <= 0:
             raise ValueError("sync_deadline_s must be a finite number of seconds above 0")
         if isinstance(p, bool) or not isinstance(p, int) or p < 1:
             raise ValueError("max_sync_pages must be a whole number of pages, at least 1")
@@ -1076,8 +1072,7 @@ class RecheckService:
         # entry written before it began; otherwise it leads or joins the next flight.
         end = self.monotonic() + self.sync_deadline_s
         with self._lock:
-            self._tick += 1
-            arrived = self._tick
+            arrived = next(self._ticks)
         while True:
             with self._lock:
                 flight, lead = self._flight, self._flight is None
@@ -1097,8 +1092,7 @@ class RecheckService:
                         self._flight = None
                     flight.done.set()
                 return
-            left = end - self.monotonic()
-            if left <= 0 or not self._await_flight(flight, left):
+            if not self._await_flight(flight, end - self.monotonic()):
                 raise RecheckError(503, "LEDGER_UNAVAILABLE", "the evidence ledger was not read to its end within "
                                    f"this request's bounds (progress is kept; retry); {tail}")
             if flight.error is not None:
@@ -1109,7 +1103,8 @@ class RecheckService:
 
     @staticmethod
     def _await_flight(flight: "_Flight", timeout: float) -> bool:
-        """Wait for another call's flight to finish (True) or ``timeout`` seconds (False). No lock is held."""
+        """Wait for another call's flight to finish (True) or ``timeout`` seconds (False; at once when the timeout is
+        zero or less and the flight is still running). No lock is held."""
         return flight.done.wait(timeout)
 
     def _read_to_end(self, read, tail: str, end: float) -> int:
@@ -1119,8 +1114,7 @@ class RecheckService:
         while True:
             with self._lock:
                 after = self._index.cursor
-                self._tick += 1
-                issued = self._tick
+                issued = next(self._ticks)
             try:
                 page = read(after, READ_PAGE)
             except (LedgerUnreadable, LedgerNotRecorded):

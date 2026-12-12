@@ -201,9 +201,33 @@ def test_a_sharer_of_a_crashed_flight_is_refused_not_answered():
     a.start()
     time.sleep(0.05)
     with pytest.raises(rr_recheck.RecheckError) as e:
-        svc._sync()
+        svc._sync(after_write=True)
     a.join(5)
     assert (e.value.http_status, e.value.reason) == (503, "LEDGER_UNAVAILABLE")
+    assert e.value.message == ("the evidence ledger could not be read; the re-check may be recorded; no result is "
+                               "given, retry the same request")
+
+
+def test_a_sync_that_arrived_before_the_final_read_returns_without_reading_again(monkeypatch):
+    monkeypatch.setattr(rr_recheck, "READ_PAGE", 5)
+    led = Counting(7)                          # one full page, then a short one
+    svc = rr_recheck.RecheckService(ledger=led)
+    svc._index = CursorOnlyIndex()
+    waiting, done = threading.Event(), threading.Event()
+    orig_await = svc._await_flight
+    svc._await_flight = lambda fl, timeout: (waiting.set(), orig_await(fl, timeout))[1]
+    orig_read = led.read_events
+
+    def read(after, limit):
+        if after is None:                      # the leader's first read: a second sync joins before the final one
+            threading.Thread(target=lambda: (svc._sync(), done.set()), daemon=True).start()
+            assert waiting.wait(5)
+        return orig_read(after, limit)
+
+    led.read_events = read
+    svc._sync()
+    assert done.wait(5)
+    assert led.reads == 2 and svc._index.cursor == 6     # the final read was issued after it arrived: shared, no 3rd
 
 
 def test_the_flight_is_cleared_after_success():
