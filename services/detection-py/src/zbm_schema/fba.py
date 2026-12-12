@@ -17,7 +17,7 @@ Every field has a limit, so ``request_limits`` can size the route's body.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import Annotated
@@ -43,6 +43,10 @@ DATE_CELL_CHARS = 40
 NUMBER_CELL_CHARS = 24
 REASON_CELL_CHARS = 40
 CURRENCY_CELL_CHARS = 8
+# A report period must lie in these years (red team rt-gremlin, Dec 11 2026: a period in year 0001 made the rules'
+# date arithmetic overflow into a 500). Amazon FBA exports are well inside them; anything outside is a 422.
+EARLIEST_PERIOD = datetime(2000, 1, 1, tzinfo=timezone.utc)
+LATEST_PERIOD = datetime(2100, 1, 1, tzinfo=timezone.utc)
 
 IdCell = Annotated[str, StringConstraints(max_length=ID_CELL_CHARS)]
 DateCell = Annotated[str, StringConstraints(max_length=DATE_CELL_CHARS)]
@@ -85,6 +89,10 @@ class FbaReportHeader(BaseModel):
 
     @model_validator(mode="after")
     def _period_in_order(self) -> FbaReportHeader:
+        if self.period_start < EARLIEST_PERIOD:
+            raise ValueError("period_start must be on or after 2000-01-01T00:00:00Z")
+        if self.period_end >= LATEST_PERIOD:
+            raise ValueError("period_end must be before 2100-01-01T00:00:00Z")
         if self.period_end <= self.period_start:
             raise ValueError("period_end must be after period_start")
         return self

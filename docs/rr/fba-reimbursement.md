@@ -41,8 +41,10 @@ body to every route expecting 200. A 404 when off would fail that test, and its 
 - `rows`: at most 1,000 (the service's batch cap), every report together. Each row names its `report` and carries
   only the cells that report uses, as **text** (as in the exported TSV). Every cell is bounded.
 - `reports`: one header per report: the period the export covers and the number of rows the export held
-  (`row_count`, up to 10,000,000). Two headers for one report, a period that ends before it starts, or a period that
-  ends in the future (more than 60 s) is a 422.
+  (`row_count`, up to 10,000,000). Two headers for one report, a period that ends before it starts, a period that
+  starts before 2000-01-01T00:00:00Z or ends at or after 2100-01-01T00:00:00Z, or a period that ends in the future
+  (more than 60 s) is a 422. (Red team Dec 11, rt-gremlin: a period in year 0001 overflowed the rules' date
+  arithmetic into a 500. Behind the schema, a rule whose window cannot be computed is NOT COVERED, never a crash.)
 - **Strict envelope**: an unknown key anywhere (a `customer_comments`, `buyer_name`, `product_name` column, or an
   `as_of`) is a 422 naming it. No customer field can enter (the same rule ADR 0020 S11 sets for the Shopify
   connector). The converter must drop such columns before sending.
@@ -53,6 +55,20 @@ A report is **usable** only when it has a header, every one of its rows was read
 record id, two rows of `sku_values` do not give one SKU two values, and the rows received equal the header's
 `row_count`. Otherwise every rule that needs it is NOT COVERED, with that reason. An identical row sent twice is
 counted once (`left_out.duplicate_row`) and does not make the report unusable.
+
+**Re-keyed rows** (red team Dec 11, C8; rt-revenant `rekeyed_p3.py`, round 3 R2-DUP-REKEYED-ADJ): two rows alike in
+every money-relevant cell but the record id (FNSKU and SKU compared under the one SKU key) may be one event that an
+export or converter re-keyed; the file cannot tell. A row that can only **add** to a figure counts once:
+- a lost or damaged inventory adjustment (same date, FNSKU, SKU, units, kind): the copy is counted
+  `inventory_adjustments.left_out.possible_duplicate_loss` and not added to P1's units;
+- a reimbursement as a P3 entity (same date, FNSKU, SKU, order, cash and inventory units, amount, currency): the
+  copies give at most **one** P3 figure, the lowest any copy supports, under that copy's id (none when any copy
+  supports none); the others are counted `reimbursements.left_out.possible_duplicate_reimbursement`, and the
+  finding's text says so.
+A row that can only **subtract** (a found record, a customer return, units reimbursed in P1 and P2) still counts every
+copy: that can only hide a finding. **Disclosed limit:** two real events alike in every one of those cells (two equal
+losses of one FNSKU on one day, two equal payments on one day) are counted once: an accepted under-claim. Rows that
+differ in any of those cells count separately.
 
 ### Cells per report
 
@@ -109,6 +125,10 @@ How each cell is read:
   another currency nets the units only, and makes that reimbursement's money **unknown** (no P1 unit amount from it,
   no P3 figure; counted `left_out.reversal_currency_differs` per reversal row and
   `left_out.reimbursement_money_unknown` when P3 leaves it out). AEGIS round 1, FBA-T3 / NEW-1.
+- **Reversal larger than its original** (red team Dec 11, info): reversals that together take back more cash units,
+  inventory units or money than the original paid make that reimbursement's money **unknown** (counted
+  `left_out.reversal_exceeds_original`; no P1 amount per unit from it; P3 leaves it out as
+  `reimbursement_money_unknown`, never "kept $0.00"). Its units are netted down to zero, as before.
 - **Reversal of a reversal** (AEGIS round 2, review `fba_reimbursement.py:197`): a reversal whose original is itself
   a reversal is **not interpreted** (whether it re-pays or takes back again is unverified). Each such row is counted
   `left_out.reversal_of_reversal` (no longer mislabelled `reversal_without_original`). The money of the chain's
@@ -299,8 +319,9 @@ whose `covered` disagrees with them, a finding listed twice, or a scan whose cov
 
 - **AEGIS round 2 open states** (Dec 9 2026, recorded, not fixed): Q-P5 unchanged (P1 $7.00 + P2 $30.00 on a file
   where the lost unit may be the refunded unit; strict-xfail `tests/test_lane_p_aegis_r2.py::test_r2_q_p5_state_recorded`).
-  One loss written under two record ids (overlapping, re-keyed exports) is counted twice (P1 $24.00 = 3 x $8.00);
-  the file cannot tell it from two losses (strict xfail `test_r2_rekeyed_duplicate_adjustment_state_recorded`).
+  ~~One loss written under two record ids (overlapping, re-keyed exports) is counted twice (P1 $24.00 = 3 x $8.00).~~
+  Closed Dec 11 (red team round, C8): such a loss counts once (see "Re-keyed rows");
+  `test_r2_rekeyed_duplicate_adjustment_state_recorded` is no longer an xfail.
 
 ## Worked example (the planted file)
 

@@ -238,7 +238,9 @@ def test_new7_fnsku_case_is_one_key_for_p1_so_p1_and_p3_never_share_a_unit(on):
 def test_new7_fnsku_spellings_merge_and_the_finding_names_the_first_spelling(on):
     # Changed in AEGIS round 2 (review fba_reimbursement.py:263): was "8.00". The unit left is x00r1e's (X00R1E's
     # one lost unit is reimbursed); Amazon paid nothing for x00r1e, and X00R1E's $8.00 is never lent to it.
-    rows = [lost("a-1", "X00R1E", 1), lost("a-2", "x00r1e", 1), paid("T-1", "X00R1E", 1, 0, "8.00")]
+    # Input changed Dec 11 (red team round, C8): a-2 was dated like a-1; two losses alike in every cell but the record
+    # id (spelling under sku_key) are now one possible re-keyed loss. A second day keeps this test about spellings.
+    rows = [lost("a-1", "X00R1E", 1), lost("a-2", "x00r1e", 1, date="2026-09-02"), paid("T-1", "X00R1E", 1, 0, "8.00")]
     answer = post(rows)
     assert figures(answer, P1) == {"X00R1E": None}
     assert "another letter case" in cause(answer, P1, "X00R1E")

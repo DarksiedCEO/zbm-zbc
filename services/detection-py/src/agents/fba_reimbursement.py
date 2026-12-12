@@ -140,9 +140,9 @@ class NetReimbursement:
     cash: int
     inventory: int
     amount: Decimal
-    # False when a reversal of it is in another currency (AEGIS round 1, FBA-T3 / NEW-1) or a reversal of it was
-    # itself reversed (round 2): what Amazon kept paid is then not known, and ``amount`` (0) must never be used as
-    # money. Units are netted either way.
+    # False when a reversal of it is in another currency (AEGIS round 1, FBA-T3 / NEW-1), a reversal of it was
+    # itself reversed (round 2), or its reversals took back more units or money than it paid (red team Dec 11): what
+    # Amazon kept paid is then not known, and ``amount`` must never be used as money. Units are netted either way.
     money_known: bool = True
 
     @property
@@ -180,6 +180,17 @@ def _labeled(amount: Decimal) -> LabeledValue:
 
 def _day(at: datetime) -> str:
     return at.date().isoformat()
+
+
+def _shift(at: datetime, days: int) -> datetime | None:
+    """``at`` moved by ``days``, or None when that leaves the calendar (red team rt-gremlin, Dec 11 2026: a header
+    period in year 0001 made ``end - timedelta(days=...)`` raise OverflowError, a 500). The schema bounds periods to
+    2000-2099, so this is the defence behind it: a rule whose window cannot be computed is NOT COVERED, never a
+    crash."""
+    try:
+        return at + timedelta(days=days)
+    except OverflowError:
+        return None
 
 
 def _units(n: int) -> str:
@@ -257,10 +268,13 @@ def net_reimbursements(records: list[Reimbursement], counts: Counter) -> list[Ne
         else:
             with money_context():
                 amount = r.amount - sum((x.amount for x in rev), Decimal(0))
-        if cash < 0 or inventory < 0 or amount < 0:
+        exceeds = cash < 0 or inventory < 0 or amount < 0
+        if exceeds:
+            # Red team Dec 11 (info): reversals that take back more units or money than the original paid say the
+            # file is inconsistent; what Amazon kept paid is then not known (never "kept $0.00").
             counts["reversal_exceeds_original"] += 1
         out.append(NetReimbursement(record=r, cash=max(cash, 0), inventory=max(inventory, 0),
-                                    amount=max(amount, Decimal(0)), money_known=not foreign))
+                                    amount=max(amount, Decimal(0)), money_known=not foreign and not exceeds))
     return out
 
 
@@ -304,8 +318,8 @@ def lost_unreimbursed(reads: dict[FbaReport, ReportRead], nets: list[NetReimburs
     if missing:
         return RuleResult([], missing)
     start, end = _window(reads, METHOD_LOST)
-    cutoff = end - timedelta(days=rules.lost_wait_days)
-    if cutoff < start:
+    cutoff = _shift(end, -rules.lost_wait_days)
+    if cutoff is None or cutoff < start:
         return RuleResult([], FbaCheckCoverage(
             covered=False, why=f"the files cover {(end - start).days} days, less than the {rules.lost_wait_days}-day "
                                f"waiting period"))
@@ -318,12 +332,24 @@ def lost_unreimbursed(reads: dict[FbaReport, ReportRead], nets: list[NetReimburs
     shown: dict[str, str] = {}
     exact_lost: Counter = Counter()
     exact_found: Counter = Counter()
+    losses_seen: set[tuple] = set()
     for a in reads[FbaReport.INVENTORY_ADJUSTMENTS].records:
         key = sku_key(a.fnsku)
         if a.kind is AdjustmentKind.FOUND:
             found[key] += a.quantity
             exact_found[a.fnsku] += a.quantity
-        elif a.kind is not AdjustmentKind.OTHER and start <= a.at <= cutoff:
+            continue
+        if a.kind is AdjustmentKind.OTHER:
+            continue
+        # C8 (red team Dec 11, R2-DUP-REKEYED-ADJ): a loss can only ADD to the figure, so two loss rows alike in every
+        # cell but the record id (FNSKU and SKU under ``sku_key``, so a spelling never adds a copy back) count once,
+        # the copy counted as a possible duplicate. Found records and reimbursements only subtract: every copy counts.
+        content = (a.at, key, sku_key(a.sku) if a.sku is not None else None, a.quantity, a.kind)
+        if content in losses_seen:
+            reads[FbaReport.INVENTORY_ADJUSTMENTS].left_out["possible_duplicate_loss"] += 1
+            continue
+        losses_seen.add(content)
+        if start <= a.at <= cutoff:
             lost[key] += a.quantity
             exact_lost[a.fnsku] += a.quantity
             shown[key] = min(shown.get(key, a.fnsku), a.fnsku)
@@ -373,8 +399,8 @@ def _lost_finding(client_id: str, fnsku: str, left: int, tally: tuple[int, int, 
                       "case, which is never used as the amount for these units.")
         elif money_unknown:
             cause += (" No dollar figure: the money Amazon kept paid for a reimbursement of this FNSKU is not known "
-                      "(it was reversed in another currency, or a reversal of it was itself reversed), and no "
-                      "other USD cash payment for it is in the file.")
+                      "(it was reversed in another currency, a reversal of it was itself reversed, or a reversal "
+                      "took back more than it paid), and no other USD cash payment for it is in the file.")
         else:
             cause += " No dollar figure: Amazon paid no cash for this FNSKU in the file."
         return _finding(client_id, EntityType.FNSKU, fnsku, cause, None, METHOD_LOST, METHODOLOGY_LOST_NO_FIGURE,
@@ -477,13 +503,14 @@ def refund_not_returned(reads: dict[FbaReport, ReportRead], nets: list[NetReimbu
         return RuleResult([], missing)
     start, end = _window(reads, METHOD_REFUND)
     returns_start = reads[FbaReport.CUSTOMER_RETURNS].header.period_start
-    start = max(start, returns_start + timedelta(days=rules.return_before_refund_days))
-    cutoff = end - timedelta(days=rules.refund_return_wait_days)
-    if cutoff < start:
+    earliest = _shift(returns_start, rules.return_before_refund_days)
+    cutoff = _shift(end, -rules.refund_return_wait_days)
+    if earliest is None or cutoff is None or cutoff < max(start, earliest):
         return RuleResult([], FbaCheckCoverage(
             covered=False, why=(f"the files do not cover a refund at least {rules.return_before_refund_days} days "
                                 f"after the returns report starts and {rules.refund_return_wait_days} days before "
                                 f"they end")))
+    start = max(start, earliest)
     pairs = _refund_pairs(reads, nets, start, cutoff, reads[FbaReport.REFUNDS].left_out)
     by_order: dict[str, list[tuple[str, _Pair, int]]] = defaultdict(list)
     for (order, _key), p in sorted(pairs.items()):
@@ -555,32 +582,66 @@ def below_recorded_value(reads: dict[FbaReport, ReportRead], nets: list[NetReimb
         # which is never shown as a covered P3.
         return RuleResult([], FbaCheckCoverage(covered=False, why=NO_VALUE_BASES))
     values: dict[str, SkuValue] = {sku_key(v.sku): v for v in reads[FbaReport.SKU_VALUES].records}
-    findings = []
+    left_out = reads[FbaReport.REIMBURSEMENTS].left_out
+    # C8 (red team Dec 11, rt-revenant rekeyed_p3): reimbursements alike in every money-relevant cell (all but the
+    # record id and the informational reason) may be one payment re-keyed by an export or converter; the file cannot
+    # tell. They give at most ONE figure: the lowest any copy supports, under that copy's id, and none when any copy
+    # supports none. The other copies are counted as possible duplicates. Two real payments that alike are then
+    # under-claimed (accepted; spec). P1 and P2 still subtract every copy's units (that can only hide a finding).
+    groups: dict[tuple, list[NetReimbursement]] = defaultdict(list)
     for n in sorted(nets, key=lambda x: x.record.record_id):
-        if n.cash < 1:
+        groups[_payment_content(n.record)].append(n)
+    findings = []
+    for members in groups.values():
+        outcomes = [_shortfall(n, values, rules, left_out if i == 0 else None) for i, n in enumerate(members)]
+        if len(members) > 1:
+            left_out["possible_duplicate_reimbursement"] += len(members) - 1
+        if any(o is None for o in outcomes):
             continue
-        value = values.get(sku_key(n.record.sku)) if n.record.sku is not None else None
-        reason = _value_left_out(n, value, rules)
-        if reason is not None or value is None:
-            reads[FbaReport.REIMBURSEMENTS].left_out[reason or "no_recorded_value"] += 1
-            continue
-        with money_context():
-            owed = value.value * n.cash
-            shortfall = owed - n.amount
-        if owed > MAX_MONEY:
-            reads[FbaReport.REIMBURSEMENTS].left_out["beyond_money_range"] += 1
-            continue
-        if shortfall <= 0 or shortfall < rules.min_shortfall_usd:
-            continue
+        (shortfall, owed, value), n = min(zip(outcomes, members), key=lambda om: (om[0][0], om[1].record.record_id))
         cause = (f"Amazon reimbursement {n.record.record_id} ({_day(n.record.at)}, FNSKU {n.record.fnsku}, SKU "
                  f"{_sku_text(n.record.sku)}) kept ${format_money(n.amount)} paid for {_units(n.cash)} in cash; the "
                  f"merchant's recorded {value.basis.value.replace('_', ' ')} is ${format_money(value.value)} a unit, "
                  f"${format_money(owed)} for them. Estimated shortfall ${format_money(shortfall)}; assumes Amazon's "
                  f"policy pays that value.")
+        if len(members) > 1:
+            cause += (f" {len(members) - 1} other reimbursement row(s) alike in every cell but the record id are "
+                      f"counted once, as possible duplicates.")
         findings.append(_finding(client_id, EntityType.REIMBURSEMENT, n.record.record_id, cause, shortfall,
                                  METHOD_BELOW, METHODOLOGY_BELOW, CauseCertainty.NAMED))
     bases = ", ".join(b.value for b in rules.value_bases)
     return RuleResult(findings, FbaCheckCoverage(covered=True, why=f"compared with recorded values ({bases})"))
+
+
+def _payment_content(r: Reimbursement) -> tuple:
+    """Every money-relevant cell of a reimbursement: what two rows of one re-keyed payment share (FNSKU and SKU
+    under ``sku_key``: a merge can only lower a figure)."""
+    return (r.at, sku_key(r.fnsku), sku_key(r.sku) if r.sku is not None else None, r.order_id, r.quantity_cash,
+            r.quantity_inventory, r.amount, r.currency, r.original_id)
+
+
+def _shortfall(n: NetReimbursement, values: dict[str, SkuValue], rules: FbaReimbursementRules,
+               left_out: Counter | None) -> tuple[Decimal, Decimal, SkuValue] | None:
+    """P3's (shortfall, owed, recorded value) for one reimbursement, or None when it gives no figure. A reason it is
+    left out is counted in ``left_out`` (None: not counted, for a possible duplicate)."""
+    if n.cash < 1:
+        return None
+    value = values.get(sku_key(n.record.sku)) if n.record.sku is not None else None
+    reason = _value_left_out(n, value, rules)
+    if reason is not None or value is None:
+        if left_out is not None:
+            left_out[reason or "no_recorded_value"] += 1
+        return None
+    with money_context():
+        owed = value.value * n.cash
+        shortfall = owed - n.amount
+    if owed > MAX_MONEY:
+        if left_out is not None:
+            left_out["beyond_money_range"] += 1
+        return None
+    if shortfall <= 0 or shortfall < rules.min_shortfall_usd:
+        return None
+    return shortfall, owed, value
 
 
 def _value_left_out(n: NetReimbursement, value: SkuValue | None, rules: FbaReimbursementRules) -> str | None:

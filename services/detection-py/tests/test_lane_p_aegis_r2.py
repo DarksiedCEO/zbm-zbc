@@ -193,8 +193,10 @@ def test_r2_skukey_p1_control_alone_has_no_figure(on):
 
 def test_r2_skukey_every_open_spelling_paid_uses_the_lowest_under_the_key(on):
     # Both spellings have units left and their own amount: $5.00 (lowest of 5.00 and 100.00) x 2 left.
+    # Input changed Dec 11 (red team round, C8): a-2 was dated like a-1, making it a possible re-key of one loss under
+    # sku_key. A second day keeps this test about the per-spelling amount; the expected figure is unchanged.
     rows = [lost("a-1", "X00R2B", 2), paid("T-1", "X00R2B", 1, 0, "5.00"),
-            lost("a-2", "x00r2b", 2), paid("T-2", "x00r2b", 1, 0, "100.00")]
+            lost("a-2", "x00r2b", 2, date="2026-09-02"), paid("T-2", "x00r2b", 1, 0, "100.00")]
     assert figures(post(rows), P1) == {"X00R2B": "10.00"}
 
 
@@ -435,8 +437,8 @@ def test_r2_q_p5_state_recorded(on):
     assert total(answer, P1) + total(answer, P2) <= Decimal("30.00")
 
 
-@pytest.mark.xfail(strict=True, reason="info (AEGIS round 2): one loss re-keyed under two record ids in overlapping "
-                                       "exports is counted twice; the file cannot tell it from two losses")
+# Flipped Dec 11 (red team round on 91bf822, C8): was a strict xfail recording that one loss re-keyed under two record
+# ids was counted twice. Loss rows alike in every cell but the record id now count once; the assertion is unchanged.
 def test_r2_rekeyed_duplicate_adjustment_state_recorded(on):
     rows = [lost("a-1", "X00R2T", 2), lost("a-1b", "X00R2T", 2), paid("T-1", "X00R2T", 1, 0, "8.00")]
     assert total(post(rows), P1) <= Decimal("8.00")
