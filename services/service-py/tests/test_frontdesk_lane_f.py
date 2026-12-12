@@ -5,6 +5,7 @@ numbers); the SMS sender is a recording fake. The independent tests are the test
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import sys
@@ -131,7 +132,16 @@ def test_an_unreadable_number_is_refused_and_quarantined_by_hash(desk):
     r = event(desk, "ev-x", number="+44 20 7946 0000", text="STOP")
     assert (r.status_code, r.json()["detail"]) == (422, "FD_NUMBER_UNREADABLE")
     q = [x for x in desk.svc.frontdesk.log.records() if x["kind"] == "quarantine"]
-    assert len(q) == 1 and "7946" not in json.dumps(q[0])
+    assert len(q) == 1
+    # round 8 (lane-own edit, for red-team review): "7946" in json.dumps(record) also matched the 64-hex sha/prev and
+    # *_sha256 fields about 0.19% of the time. Assert on the fields instead: the number is kept only as its hash, no
+    # other field holds any of its digits, and none of its full forms appears anywhere in the record.
+    data = q[0]["data"]
+    assert data["number_sha256"] == hashlib.sha256("+44 20 7946 0000".encode()).hexdigest()
+    plain = {k: v for k, v in data.items() if not k.endswith("_sha256")}
+    assert "7946" not in json.dumps(plain)
+    for form in ("+44 20 7946 0000", "+442079460000", "442079460000", "2079460000"):
+        assert form not in json.dumps(q[0])
 
 
 @pytest.mark.parametrize("kind, caller", [("opt_in", "sms_gateway"), ("inbound_sms", "hub"),
