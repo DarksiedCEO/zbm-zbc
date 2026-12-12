@@ -1,0 +1,344 @@
+"""Rule tests: ONE owner of order identity within one orders read (orders-read fix 1, Dec 11 2026; contract:
+docs/rr/contracts/order-identity.md). Fake data only.
+
+A paged read is not a transaction: the same order can come back on a later page (a duplicate across pages, or a cursor
+reset partway), and the copies can disagree (AUTHORIZED on page 1, PAID on page 2; no refund, then a full refund).
+The money rule (Andre: airtight) is that no figure exceeds money that moved, so:
+
+  - identical copies collapse to one;
+  - copies that differ are CONFLICTED: no RR check takes a figure from either copy, and each check says so in its
+    counts (``left_out["order_copies_conflict"]``);
+  - every RR check consumes only that de-duplicated view, never the raw pages;
+  - main's own translate is untouched: with every switch off the output is main's, byte for byte.
+
+These rules were written before the code (Falcon doctrine 1) and fail on 7585e14 (the red-team base).
+"""
+
+from __future__ import annotations
+
+import ast
+import itertools
+import json
+import random
+from datetime import timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+import _shipfee_fixtures as sfx
+from _order_read_fakes import AnyFormShopify, repeat_on_page_two, run_sync
+from _store_fakes import NOW, code_app, money, order
+from agents import failed_payments as fp
+from agents import shipping_fee_leaks as sf
+try:
+    from store_connector import order_view as ov
+except ImportError:          # 7585e14 has no view: every test below must still run there, and fail
+    ov = None
+from store_connector import service as service_mod
+from store_connector import shopify_models as m
+from zbm_schema.payments import OrderPaymentState
+from zbm_schema.shipping_fee import ShipFeeOrderRecord, ShippingFeeRules
+
+CONFLICT = "order_copies_conflict"
+ALL_ON = dict(shipping_fee_checks_enabled=True, payment_checks_enabled=True, payment_customer_matching_enabled=True)
+SERVICE_SRC = Path(service_mod.__file__)
+
+
+def _node(raw: dict, model=m.OrderNode):
+    return model.model_validate_json(json.dumps(raw))
+
+
+def _full_refund(n: dict) -> dict:
+    n["displayFinancialStatus"] = "REFUNDED"
+    n["totalRefundedSet"] = {"shopMoney": dict(n["totalPriceSet"]["shopMoney"])}
+    return n
+
+
+def _ship_figures(snap) -> dict:
+    recs = [ShipFeeOrderRecord.model_validate(r) for r in snap["shipping_fee"]]
+    out: dict = {}
+    for f in sf.detect(recs, client_id="acme-fake", rules=ShippingFeeRules.model_validate(sfx.RULES)):
+        if f.recoverable_value is not None and f.recoverable_value.amount_usd > 0:
+            out[f.entity_id] = out.get(f.entity_id, Decimal("0")) + Decimal(f.recoverable_value.amount_usd)
+    return out
+
+
+def _pay_figures(snap) -> list:
+    recs = [OrderPaymentState.model_validate(r) for r in snap["payments"]]
+    return [(f.entity_id, getattr(f.evidence_class, "value", f.evidence_class), Decimal(f.recoverable_value.amount_usd))
+            for f in fp.detect(recs, client_id="acme-fake", as_of=NOW) if f.recoverable_value is not None]
+
+
+# ---- the view itself -------------------------------------------------------------------------------------------
+
+def test_identical_copies_collapse_to_one_in_first_copy_order():
+    a, b, c = order(1), order(2), order(3)
+    view = ov.build([_node(a), _node(b), _node(a), _node(c), _node(a)])
+    assert [n.legacyResourceId for n in view.orders] == ["5001", "5002", "5003"]
+    assert view.duplicates == 2 and view.conflicted == () and view.conflicted_ids == ()
+
+
+@pytest.mark.parametrize("field,value", [
+    ("displayFinancialStatus", "PAID"), ("totalRefundedSet", money("1.00")), ("cancelledAt", "2026-10-24T11:00:00Z"),
+    ("test", True), ("edited", True), ("createdAt", "2026-10-01T00:00:00Z"), ("currencyCode", "CAD"),
+    ("totalDiscountsSet", money("3.00")),
+])
+def test_copies_that_differ_in_any_field_are_conflicted_and_leave_the_view(field, value):
+    a = order(1, status="AUTHORIZED")
+    b = dict(json.loads(json.dumps(a)), **{field: value})
+    view = ov.build([_node(a), _node(order(2)), _node(b)])
+    assert [n.legacyResourceId for n in view.orders] == ["5002"]
+    assert view.conflicted_ids == ("5001",) and view.duplicates == 0
+    assert [len(g) for g in view.conflicted] == [2]
+
+
+def test_a_line_item_difference_is_a_conflict_too():
+    a = order(1)
+    b = json.loads(json.dumps(a))
+    b["lineItems"]["nodes"][0]["currentQuantity"] = 0
+    assert ov.build([_node(a), _node(b)]).conflicted_ids == ("5001",)
+
+
+def test_three_copies_one_differing_conflicts_all_of_them():
+    a = order(1)
+    b = dict(json.loads(json.dumps(a)), displayFinancialStatus="REFUNDED")
+    view = ov.build([_node(a), _node(a), _node(b)])
+    assert view.orders == () and view.conflicted_ids == ("5001",) and len(view.conflicted[0]) == 3
+
+
+def test_a_field_only_one_form_selects_is_not_a_difference():
+    """Customer form given up between the pages: the page-1 copy has ``customer``, the page-2 copy cannot."""
+    a = order(1)
+    with_customer = _node(dict(a, customer={"id": "gid://shopify/Customer/555010101"}), m.OrderNodeWithCustomer)
+    view = ov.build([with_customer, _node(a)])
+    assert view.conflicted == () and view.duplicates == 1 and len(view.orders) == 1
+
+
+def test_the_view_refuses_anything_but_a_list_or_tuple_of_order_nodes():
+    with pytest.raises(TypeError):
+        ov.build(iter([_node(order(1))]))
+    with pytest.raises(TypeError):
+        ov.build([order(1)])
+
+
+# ---- the red-team findings, through the store sync ---------------------------------------------------------------
+
+def test_shipping_fee_takes_no_figure_from_an_order_whose_later_copy_records_a_full_refund():
+    """rt-gremlin repro_dup_later_refund (shipping_fee.py:127): $28.89 for 4 orders on 7585e14."""
+    planted = sfx.planted()
+    fake = AnyFormShopify(planted, pager=repeat_on_page_two(_full_refund))
+    _, _, error, snap = run_sync(fake, rules=True, **ALL_ON)
+    assert error is None
+    repeated = {"shopify-order-" + n["legacyResourceId"] for n in planted[0:4]}
+    assert not repeated & set(_ship_figures(snap))
+    assert not repeated & {r["order_id"] for r in snap["shipping_fee"]}
+    assert snap["coverage"]["shipping_fee"]["left_out"][CONFLICT] == 4
+
+
+def test_failed_payments_takes_no_figure_from_an_order_read_authorized_then_paid():
+    """rt-gremlin repro_pay_later_paid (payments.py:142/:184, FP-T2): an OBSERVED $90 on 7585e14."""
+    ns = [order(i, status="PAID", created=NOW - timedelta(days=1, hours=i)) for i in range(1, 9)]
+    ns[0] = order(1, status="AUTHORIZED", created=NOW - timedelta(days=3),
+                  lines=[{"sku": "UNIQ-1", "quantity": 1, "originalUnitPriceSet": money("90.00")}])
+    fake = AnyFormShopify(ns, pager=repeat_on_page_two(lambda n: dict(n, displayFinancialStatus="PAID"), 0, 1))
+    _, _, error, snap = run_sync(fake, rules=True, **ALL_ON)
+    assert error is None
+    assert "shopify-order-5001" not in {e for e, _, _ in _pay_figures(snap)}
+    assert "shopify-order-5001" not in {r["order_id"] for r in snap["payments"]}
+    assert snap["coverage"]["payments"]["left_out"][CONFLICT] == 1
+
+
+def test_identical_repeats_change_no_figure_and_are_counted_as_before():
+    planted = sfx.planted()
+    clean = run_sync(AnyFormShopify(planted), rules=True, **ALL_ON)[3]
+    dup = run_sync(AnyFormShopify(planted, pager=repeat_on_page_two(lambda n: n)), rules=True, **ALL_ON)[3]
+    assert _ship_figures(dup) == _ship_figures(clean) and _pay_figures(dup) == _pay_figures(clean)
+    assert dup["shipping_fee"] == clean["shipping_fee"] and dup["payments"] == clean["payments"]
+    assert dup["coverage"]["shipping_fee"]["left_out"].get("duplicate_in_read") == 4
+    assert CONFLICT not in json.dumps(dup)
+
+
+def test_a_conflicted_paid_copy_still_completes_or_lowers_an_attempt_of_the_same_items():
+    """Under-claim only: the conflicted order X (PAID on one page, PARTIALLY_REFUNDED on the other: money moved either
+    way) is not dropped from the paid-order matching, so the earlier AUTHORIZED attempt of the same items never
+    becomes an OBSERVED figure because X left the read."""
+    lines = [{"sku": "MATCH-1", "quantity": 1, "originalUnitPriceSet": money("80.00")}]
+    ns = [order(1, status="PAID", created=NOW - timedelta(days=2), lines=lines)]
+    ns += [order(i, status="PAID", created=NOW - timedelta(hours=i)) for i in range(2, 9)]
+    ns[1] = order(2, status="AUTHORIZED", created=NOW - timedelta(days=3), lines=lines)
+    pager = repeat_on_page_two(lambda n: dict(n, displayFinancialStatus="PARTIALLY_REFUNDED"), 0, 1)
+    snap = run_sync(AnyFormShopify(ns, pager=pager), rules=True, **ALL_ON)[3]
+    assert snap["coverage"]["payments"]["left_out"][CONFLICT] == 1
+    assert ("shopify-order-5002", "OBSERVED") not in {(e, c) for e, c, _ in _pay_figures(snap)}
+
+
+# ---- randomised: across many reads, a conflicted read never claims more than ANY way of resolving it -------------
+
+def _resolutions(store: list, repeats: dict) -> list:
+    """Every clean store in which each repeated order is one of its copies (the truth is one of them)."""
+    ids = sorted(repeats)
+    out = []
+    for pick in itertools.product((0, 1), repeat=len(ids)):
+        s = [json.loads(json.dumps(n)) for n in store]
+        for oid, p in zip(ids, pick):
+            if p:
+                k = next(i for i, n in enumerate(s) if n["legacyResourceId"] == oid)
+                s[k] = repeats[oid]
+        out.append(s)
+    return out
+
+
+def _random_pager(repeats: dict):
+    def pager(fake, nodes, v, idx):
+        start = int(v["after"].split(":")[1]) if v["after"] else 0
+        page = nodes[start:start + 4]
+        if start == 4:
+            page = [{**n, **{k: val for k, val in repeats[n["legacyResourceId"]].items() if k in n}}
+                    for n in nodes[:4] if n["legacyResourceId"] in repeats] + page
+        return page[:v["first"]], start + 4 < len(nodes), f"c:{start + 4}"
+    return pager
+
+
+def test_random_ship_fee_reads_never_claim_more_than_any_resolution():
+    rng = random.Random(20261211)
+    planted = sfx.planted()
+    mutations = [_full_refund, lambda n: dict(n, displayFinancialStatus="PARTIALLY_REFUNDED"),
+                 lambda n: dict(n, cancelledAt="2026-10-24T11:00:00Z"), lambda n: n]
+    for case in range(12):
+        repeats = {}
+        for k in rng.sample(range(4), rng.randint(1, 3)):
+            n = json.loads(json.dumps(planted[k]))
+            repeats[n["legacyResourceId"]] = rng.choice(mutations)(n)
+        snap = run_sync(AnyFormShopify(planted, pager=_random_pager(repeats)), rules=True, **ALL_ON)[3]
+        got = _ship_figures(snap)
+        conflicted = {"shopify-order-" + oid for oid, r in repeats.items()
+                      if r != next(n for n in planted if n["legacyResourceId"] == oid)}
+        assert not conflicted & set(got), case
+        for res in _resolutions(planted, repeats):
+            want = _ship_figures(run_sync(AnyFormShopify(res), rules=True, **ALL_ON)[3])
+            for oid, amount in got.items():
+                assert amount <= want.get(oid, Decimal("0")), (case, oid)
+
+
+def _rank(cls: str) -> int:
+    return {"OBSERVED": 2, "ESTIMATED": 1}.get(cls, 0)
+
+
+def test_random_payment_reads_never_claim_more_than_any_resolution():
+    rng = random.Random(1211)
+    states = ["AUTHORIZED", "AUTHORIZED", "PENDING", "PAID", "PARTIALLY_REFUNDED", "EXPIRED", "VOIDED", "REFUNDED"]
+    for case in range(40):
+        size = rng.randint(5, 8)
+        store = []
+        for i in range(1, size + 1):
+            sku = rng.choice(["A", "B"])
+            store.append(order(i, status=rng.choice(states), created=NOW - timedelta(hours=rng.randint(26, 200)),
+                               lines=[{"sku": sku, "quantity": 1, "originalUnitPriceSet": money("40.00")}]))
+        repeats = {}
+        for k in rng.sample(range(4), rng.randint(1, 2)):
+            n = json.loads(json.dumps(store[k]))
+            n["displayFinancialStatus"] = rng.choice(states)
+            repeats[n["legacyResourceId"]] = n
+        snap = run_sync(AnyFormShopify(store, pager=_random_pager(repeats)), **ALL_ON)[3]
+        got = _pay_figures(snap)
+        conflicted = {"shopify-order-" + oid for oid, r in repeats.items()
+                      if r != next(n for n in store if n["legacyResourceId"] == oid)}
+        assert not conflicted & {e for e, _, _ in got}, case
+        observed = sum((a for _, c, a in got if c == "OBSERVED"), Decimal("0"))
+        for res in _resolutions(store, repeats):
+            want = _pay_figures(run_sync(AnyFormShopify(res), **ALL_ON)[3])
+            assert observed <= sum((a for _, c, a in want if c == "OBSERVED"), Decimal("0")), case
+
+
+# ---- the cross-order checks (baselines over many orders) fail closed on a conflict --------------------------------
+
+def test_refund_coupon_and_revenue_checks_are_not_covered_when_a_copy_conflicts():
+    """Their figures compare an order with the rest of the store (rates, baselines, day totals): leaving a conflicted
+    order out can RAISE another figure, and keeping either copy can be wrong, so no figure: NOT COVERED, with the
+    coded reason, and no records."""
+    ns = [order(i, codes=[code_app("SAVE10", pct=10.0)], created=NOW - timedelta(hours=i)) for i in range(1, 9)]
+    fake = AnyFormShopify(ns, pager=repeat_on_page_two(_full_refund_plain, 0, 1))
+    _, _, error, snap = run_sync(fake, refund_checks_enabled=True, coupon_checks_enabled=True,
+                                 revenue_anomaly_checks_enabled=True)
+    assert error is None
+    agents = snap["coverage"]["agents"]
+    for agent_id, part, records in (("refund-anomalies-v1", "refunds", "refunds"),
+                                    ("coupon-leaks-v1", "coupon_uses", "coupon_uses"),
+                                    ("revenue-anomalies-v1", "revenue", "revenue_orders")):
+        assert agents[agent_id]["covered"] is False, agent_id
+        assert CONFLICT in agents[agent_id]["why"], agent_id
+        assert snap["coverage"][part]["left_out"][CONFLICT] == 1, agent_id
+        assert snap[records] == [], agent_id
+
+
+def _full_refund_plain(n: dict) -> dict:
+    n["displayFinancialStatus"] = "REFUNDED"
+    n["totalRefundedSet"] = money("100.00")
+    return n
+
+
+def test_cross_order_checks_are_unchanged_by_identical_repeats():
+    ns = [order(i, codes=[code_app("SAVE10", pct=10.0)], created=NOW - timedelta(hours=i)) for i in range(1, 9)]
+    sw = dict(refund_checks_enabled=True, coupon_checks_enabled=True, revenue_anomaly_checks_enabled=True)
+    clean = run_sync(AnyFormShopify(ns), **sw)[3]
+    dup = run_sync(AnyFormShopify(ns, pager=repeat_on_page_two(lambda n: n, 0, 2)), **sw)[3]
+    for agent_id in ("refund-anomalies-v1", "coupon-leaks-v1", "revenue-anomalies-v1"):
+        assert dup["coverage"]["agents"][agent_id] == clean["coverage"]["agents"][agent_id]
+    for key in ("refunds", "coupon_uses", "revenue_orders"):
+        assert dup[key] == clean[key]
+
+
+# ---- every RR check consumes only the view -------------------------------------------------------------------
+
+RR_TRANSLATORS = ("translate_shipping_fee", "translate_payments", "translate_refunds", "translate_coupon_uses",
+                  "translate_revenue")
+
+
+def test_every_rr_check_receives_only_the_de_duplicated_view(monkeypatch):
+    """Fails if any RR check is handed the raw pages: each translator is wrapped and must see each order id once and
+    never a conflicted one."""
+    seen: dict = {}
+    for name in RR_TRANSLATORS:
+        real = getattr(service_mod, name)
+
+        def spy(nodes, *a, _real=real, _name=name, **kw):
+            seen[_name] = [n.legacyResourceId for n in nodes]
+            return _real(nodes, *a, **kw)
+        monkeypatch.setattr(service_mod, name, spy)
+    planted = sfx.planted()
+    pager = repeat_on_page_two(lambda n: _full_refund(n) if n["legacyResourceId"] == planted[0]["legacyResourceId"]
+                               else n)
+    run_sync(AnyFormShopify(planted, pager=pager), rules=True, refund_checks_enabled=True,
+             coupon_checks_enabled=True, revenue_anomaly_checks_enabled=True, **ALL_ON)
+    assert set(seen) == set(RR_TRANSLATORS)
+    for name, ids in seen.items():
+        assert len(ids) == len(set(ids)), name
+        assert planted[0]["legacyResourceId"] not in ids, name
+
+
+def test_the_service_never_hands_the_raw_read_to_an_rr_translator():
+    """Static twin of the test above: no call ``translate_*(read.orders ...)`` in service.py but main's translate."""
+    tree = ast.parse(SERVICE_SRC.read_text())
+    bad = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in RR_TRANSLATORS:
+            for arg in node.args:
+                if ast.unparse(arg).startswith("read."):
+                    bad.append(node.func.id)
+    assert bad == []
+
+
+# ---- main is untouched (C4) -------------------------------------------------------------------------------------
+
+def test_with_every_switch_off_the_view_is_never_built(monkeypatch):
+    """Main's translate keeps main's own first-copy rule (tests/test_store_connector.py pins it); with every switch
+    off the sync does not even build the view, so its output is main's by construction."""
+    def boom(nodes):
+        raise AssertionError("order view built with every switch off")
+    monkeypatch.setattr(ov, "build", boom)            # 7585e14: fails here (no view module)
+    planted = sfx.planted()
+    _, result, error, snap = run_sync(AnyFormShopify(planted, pager=repeat_on_page_two(_full_refund_plain)))
+    assert error is None and result is not None
+    assert CONFLICT not in json.dumps(snap)
+    assert snap["coverage"]["counts"]["orders_excluded"].get("duplicate_in_read") == 4
