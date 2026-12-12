@@ -36,6 +36,7 @@ from zbm_schema import (
     LabeledValue,
     LeakCategory,
     ValueClassification,
+    compute_finding_id,
     format_money,
     money_context,
     new_finding,
@@ -72,6 +73,26 @@ METHODOLOGY_NO_FIGURE = (
     "figure: no use in the episode is the only discount on an order whose discount Shopify recorded exactly, or the "
     "share above the earlier rate rounds to less than a cent."
 )
+
+
+METHODOLOGY_ID_CAPPED = "coupon_velocity_capped"
+METHODOLOGY_ID_CLAIMED = "coupon_velocity_claimed"
+METHODOLOGY_CAPPED = (
+    "Per code, UTC days: uses in the surge episode (k over L days) against the code's uses before the onset (b over "
+    "d days). The discount Shopify recorded on the episode's sole-code orders times (k*d - b*L)/(k*d), rounded down "
+    "to the cent, then capped by the evidence ledger (C8): at most that recorded discount minus what earlier "
+    "findings of this code already claim on any of those days, so no dollar is counted twice. ESTIMATED: holds "
+    "only under the assumption stated in the finding."
+)
+METHODOLOGY_CLAIMED = (
+    "Per code, UTC days: uses in the surge episode against the code's own daily rate before its onset. No dollar "
+    "figure: the evidence ledger shows the discount recorded on the episode's days already claimed by earlier "
+    "findings of this code (C8: no dollar is counted twice)."
+)
+CAPPED_NOTE = (" Capped: part of the discount recorded on these days is already claimed by an earlier finding of this "
+               "code, so only the rest is counted here.")
+CLAIMED_TAIL = (" No dollar figure: the discount recorded on these days is already claimed by an earlier finding of "
+                "this code, and no dollar is counted twice.")
 
 
 @dataclass(frozen=True)
@@ -383,22 +404,26 @@ def _episodes(per_day: dict[int, list[CouponUse]], as_of_day: date, rules: Coupo
     return out
 
 
+def recorded_cents(ep: Episode) -> int:
+    """Integer cents Shopify recorded on the episode's sole-code uses (each use once): the dollars on its days."""
+    with money_context():
+        return sum(int(u.sole_code_discount_usd.scaleb(2)) for u in ep.uses if u.sole_code_discount_usd is not None)
+
+
 def _figure(ep: Episode) -> tuple[Decimal | None, int]:
     """(the ESTIMATED amount or None, how many episode uses carried an exact sole-code amount).
 
     Exact: recorded cents (integers) times the share above the earlier rate as a Fraction, floored to whole cents,
     so the figure never rounds up past what the arithmetic gives. Each use is counted once (never summed across
     days or blocks)."""
-    amounts = [u.sole_code_discount_usd for u in ep.uses if u.sole_code_discount_usd is not None]
-    with money_context():
-        recorded_cents = sum(int(a.scaleb(2)) for a in amounts)
+    with_amount = sum(1 for u in ep.uses if u.sole_code_discount_usd is not None)
     k, d = ep.surge_uses, ep.baseline_days
     share = Fraction(k * d - ep.baseline_uses * ep.span_days, k * d)
-    cents = (recorded_cents * share.numerator) // share.denominator
+    cents = (recorded_cents(ep) * share.numerator) // share.denominator
     if cents <= 0:
-        return None, len(amounts)
+        return None, with_amount
     with money_context():
-        return Decimal(cents).scaleb(-2).quantize(CENT, rounding=ROUND_DOWN), len(amounts)
+        return Decimal(cents).scaleb(-2).quantize(CENT, rounding=ROUND_DOWN), with_amount
 
 
 def _rate_text(value: Fraction) -> str:
@@ -412,8 +437,10 @@ def _days(n: int) -> str:
     return f"{n} day" if n == 1 else f"{n} days"
 
 
-def _cause(display: str, entity_id: str, ep: Episode, amount: Decimal | None, with_amount: int) -> str:
-    """The client-facing reason. A '$' appears only in the claimed figure (hallucination_check)."""
+def _cause(display: str, entity_id: str, ep: Episode, amount: Decimal | None, with_amount: int,
+           capped: str | None = None) -> str:
+    """The client-facing reason. A '$' appears only in the claimed figure (hallucination_check). ``capped``: None
+    (the detector's own figure), "capped" (a smaller figure after the ledger cap) or "claimed" (nothing left)."""
     name = f"Code {display}" if "$" not in display else f"Code {entity_id} (its text contains a dollar sign)"
     expected = ep.expected
     ratio = _rate_text(Fraction(ep.surge_uses) / expected) if expected else "no earlier rate"
@@ -421,15 +448,20 @@ def _cause(display: str, entity_id: str, ep: Episode, amount: Decimal | None, wi
             f"{ep.end.isoformat()}, against {ep.baseline_uses} times in the {ep.baseline_days} days before; at that "
             f"earlier rate about {_rate_text(expected)} uses were expected ({ratio}x). "
             "A code shared beyond its intended audience (a coupon site, say) looks like this.")
-    if amount is None:
+    if capped == "claimed":
+        tail = CLAIMED_TAIL
+    elif amount is None:
         tail = " No dollar figure: the surge's uses carry no exact sole-code discount amount to estimate from."
     else:
         tail = (f" Estimated discount given on the uses above the earlier rate: ${format_money(amount)} "
                 f"({with_amount} of the {ep.surge_uses} uses were the order's only discount with an exact recorded "
-                f"amount). {ASSUMPTION}")
+                f"amount).{CAPPED_NOTE if capped == 'capped' else ''} {ASSUMPTION}")
     text = head + tail
     if len(text) > CAUSE_DESCRIPTION_MAX_CHARS:
         text = (f"Code {entity_id} was redeemed {ep.surge_uses} times in {_days(ep.span_days)} from "
+                f"{ep.start.isoformat()} to {ep.end.isoformat()}, against {ep.baseline_uses} in the "
+                f"{ep.baseline_days} days before." + tail) if capped else \
+               (f"Code {entity_id} was redeemed {ep.surge_uses} times in {_days(ep.span_days)} from "
                 f"{ep.start.isoformat()}, against {ep.baseline_uses} in the {ep.baseline_days} days before." + tail)
     return text
 
@@ -452,12 +484,47 @@ def _finding(client_id: str, entity_id: str, display: str, ep: Episode) -> Findi
                        methodology_id=METHODOLOGY_ID, methodology=METHODOLOGY)
 
 
-def detect(uses: list[CouponUse], *, client_id: str, as_of: datetime, rules: CouponLeakRules | None = None,
-           request_keys: frozenset[str] | None = None) -> list[Finding]:
-    """Findings for every surge episode of every code that broke its own earlier rate, in code-key order, then
-    onset order. ``as_of`` must be aware (the store read's time); uses after it are ignored. ``request_keys``: every
-    code key of the whole request when the caller passes one code's records at a time (the route), so entity ids
-    are kept distinct across codes; default: the keys of ``uses``."""
+def capped_finding(client_id: str, entity_id: str, display: str, ep: Episode, cents: int) -> Finding:
+    """The finding for ``ep`` with its figure lowered to ``cents`` by the claim book's ledger cap
+    (agents/coupon_claims.py). ``cents`` must be below the detector's own figure (else use ``_finding``); 0 gives a
+    finding with no dollar figure. Same id, same period: only the figure, the reason and the methodology change."""
+    amount, with_amount = _figure(ep)
+    if amount is None or type(cents) is not int or not 0 <= cents < int(amount.scaleb(2)):
+        raise ValueError("a capped figure must be a whole number of cents below the detector's figure")
+    common = {
+        "client_id": client_id, "agent_id": AGENT_ID, "leak_category": LeakCategory.COUPON_LEAK,
+        "entity_type": EntityType.DISCOUNT_CODE, "entity_id": entity_id, "period_label": ep.start.isoformat(),
+        "customer_id": "not-collected", "cause_certainty": CauseCertainty.UNCERTAIN,
+    }
+    if cents == 0:
+        return new_finding(**common, cause_description=_cause(display, entity_id, ep, None, with_amount, "claimed"),
+                           recoverable_value=None, evidence_class=EvidenceClass.UNKNOWN,
+                           methodology_id=METHODOLOGY_ID_CLAIMED, methodology=METHODOLOGY_CLAIMED)
+    with money_context():
+        capped = Decimal(cents).scaleb(-2).quantize(CENT, rounding=ROUND_DOWN)
+    value = LabeledValue(amount_usd=capped, classification=ValueClassification.ATTRIBUTED,
+                         confidence=DecisionConfidence.LOW)
+    return new_finding(**common, cause_description=_cause(display, entity_id, ep, capped, with_amount, "capped"),
+                       recoverable_value=value, evidence_class=EvidenceClass.ESTIMATED,
+                       methodology_id=METHODOLOGY_ID_CAPPED, methodology=METHODOLOGY_CAPPED)
+
+
+def new_finding_id(client_id: str, entity_id: str, ep: Episode) -> str:
+    """The id ``_finding`` gives ``ep`` (the claim book records it before the finding is built)."""
+    return compute_finding_id(client_id, AGENT_ID, EntityType.DISCOUNT_CODE.value, entity_id, ep.start.isoformat())
+
+
+def figure_cents(ep: Episode) -> int:
+    """The detector's own figure for ``ep`` in whole cents (0 when it has none)."""
+    amount, _n = _figure(ep)
+    return int(amount.scaleb(2)) if amount is not None else 0
+
+
+def episodes(uses: list[CouponUse], *, as_of: datetime, rules: CouponLeakRules | None = None,
+             request_keys: frozenset[str] | None = None) -> list[tuple[str, str, str, Episode]]:
+    """(code key, entity id, display text, episode) for every surge episode of every code that broke its own
+    earlier rate, in code-key order, then onset order: what ``detect`` turns into findings, and what the claim book
+    (agents/coupon_claims.py) caps against the evidence ledger before anything is reported."""
     if as_of.tzinfo is None or as_of.utcoffset() is None:
         raise ValueError("as_of must carry a UTC offset")
     rules = rules or CouponLeakRules()
@@ -476,8 +543,21 @@ def detect(uses: list[CouponUse], *, client_id: str, as_of: datetime, rules: Cou
         by_code[key][day_index].append(u)
         spellings[key].add(u.code.strip())
     ids = entity_ids_for(frozenset(by_code) | frozenset(k for k in (request_keys or ()) if k))
-    findings: list[Finding] = []
+    out: list[tuple[str, str, str, Episode]] = []
     for key in sorted(by_code):
         for ep in _episodes(by_code[key], as_of_day, rules):
-            findings.append(_finding(client_id, ids[key], min(spellings[key]), ep))
-    return findings
+            out.append((key, ids[key], min(spellings[key]), ep))
+    return out
+
+
+def detect(uses: list[CouponUse], *, client_id: str, as_of: datetime, rules: CouponLeakRules | None = None,
+           request_keys: frozenset[str] | None = None) -> list[Finding]:
+    """Findings for every surge episode of every code that broke its own earlier rate, in code-key order, then
+    onset order. ``as_of`` must be aware (the store read's time); uses after it are ignored. ``request_keys``: every
+    code key of the whole request when the caller passes one code's records at a time (the route), so entity ids
+    are kept distinct across codes; default: the keys of ``uses``.
+
+    Stateless: it does not know what earlier reads claimed, so its figures alone are NOT safe to report across
+    reads (C8). The route reports through ``coupon_claims.ClaimBook``, which caps them by the evidence ledger."""
+    return [_finding(client_id, eid, display, ep)
+            for _key, eid, display, ep in episodes(uses, as_of=as_of, rules=rules, request_keys=request_keys)]
