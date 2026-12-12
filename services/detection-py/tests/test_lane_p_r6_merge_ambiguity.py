@@ -334,3 +334,37 @@ def test_a_long_loop_costs_one_lookup_per_row():
     CountingDict.lookups = 0
     assert rows_mod._resolve(records[0], by_id)[0] is None
     assert CountingDict.lookups <= n + 1
+
+
+# ---- each rule says PARTLY only when an entity of its own was left unjudged ------------------------------------------
+
+def test_the_partly_note_is_given_only_by_the_rules_that_left_an_entity_unjudged():
+    findings, cov = run(_case1("2026-03-10T15:00:00Z"))       # a loss, no refund, no recorded value
+    assert fba.AMBIGUOUS_NOTE in cov.checks[P1].why
+    assert fba.AMBIGUOUS_NOTE not in cov.checks[P2].why       # the payments name no order
+    assert fba.AMBIGUOUS_NOTE in cov.checks[P3].why           # the reimbursement itself is not judged
+    _, cov2 = run(_p3_rows("2026-03-20T17:00:00Z"))           # no loss of that FNSKU: P1 left nothing unjudged
+    assert fba.AMBIGUOUS_NOTE not in cov2.checks[P1].why and fba.AMBIGUOUS_NOTE in cov2.checks[P3].why
+
+
+def test_a_reversal_of_a_reversal_of_a_merged_payment_is_ambiguous():
+    rows = [loss("L1", "2026-03-01T10:00:00Z", "X00DD", 4), pay("R1", "2026-03-05T10:00:00Z", "X00DD", 2, "20.00"),
+            pay("R1-K", "2026-03-05", "X00DD", 2, "20.00"),
+            pay("V1", "2026-03-20T10:00:00Z", "X00DD", 1, "10.00", of="R1"),
+            pay("V2", "2026-03-25T10:00:00Z", "X00DD", 1, "10.00", of="V1")]
+    findings, cov = run(rows)
+    assert figures(findings, P1) == {} and left_out(cov)[AMBIGUOUS] == 1
+
+
+def test_an_unjudged_order_never_stops_p2_for_the_orders_after_it():
+    # Mutation 48955675798 survivor (fba_reimbursement.py:438, continue -> break): the unjudged pair sorts first.
+    o1, o2 = "111-0000001-0000001", "111-0000002-0000002"
+    rows = [refund("RF-1", "2026-03-01T10:00:00Z", o1, "SKU-F1", 3, "90.00"),
+            refund("RF-2", "2026-03-01T10:00:00Z", o2, "SKU-F1", 1, "20.00"),
+            ret("RT-0", "2026-03-02T10:00:00Z", "111-0000009-0000009", "SKU-OTHER", 1),
+            pay("RMB-E", "2026-03-10T08:00:00Z", "X00F1AAAA", 3, "90.00", sku="SKU-F1", order=o1),
+            pay("RMB-F", "2026-03-10T15:00:00Z", "X00F1AAAA", 3, "90.00", sku="SKU-F1", order=o1),
+            pay("RMB-FR", "2026-03-20T09:00:00Z", "X00F1AAAA", 2, "60.00", of="RMB-F")]
+    findings, cov = run(rows)
+    assert figures(findings, P2) == {o2: Decimal("20.00")}
+    assert_partly(cov, P2)

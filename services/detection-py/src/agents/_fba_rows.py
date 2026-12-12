@@ -589,7 +589,8 @@ def _payments(records: list[Reimbursement], counts: Counter) -> list[Payment]:
         _copies(counts, "possible_duplicate_reimbursement", g)
     out = []
     for i, g in enumerate(groups):
-        if (reversals[i] or deep[i]) and (len(g) > 1 or any(len(v) > 1 for v in reversals[i])):
+        # (A reversal of a reversal always leads back through a direct reversal, so ``reversals[i]`` covers chains.)
+        if reversals[i] and (len(g) > 1 or any(len(v) > 1 for v in reversals[i])):
             # Round 6 (fail closed): a reversal meets a merge. Round 5 netted it once against the merged payment, so
             # in P1/P2 it took units back from every copy (F1), and alike reversals netted once raised P3 (F2, F3).
             # No reading is picked: the payment's money and units are unknown, and it never contributes a figure.
