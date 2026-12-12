@@ -289,26 +289,37 @@ class CallDesk:
         """End every open transfer whose deadline has passed without a report: the fallback, never a drop. Then
         send every fallback text-back still owed (this tick's, and any an earlier failure left unsent).
 
-        The clock is read once, inside the front-desk lock in which each outcome is recorded, and each transfer is
-        judged by ``past_deadline`` (the rule ``transfer_result`` uses). Each transfer and each text-back stands on
-        its own: one that fails is reported and left for the next tick, and the rest still run."""
+        Each late transfer is judged and recorded under its own hold of the front-desk lock (never one hold across
+        the list, so a STOP waits on at most one outcome append): the clock is read once inside it, and that reading
+        both judges it by ``past_deadline`` (the rule ``transfer_result`` uses) and stamps its outcome. Each transfer
+        and each text-back stands on its own: one that fails is reported and left for the next tick, and the rest
+        still run."""
         ended: list[str] = []
         errors: list[dict] = []
         with self.fd._lock:
-            now_dt = self.fd.clock.now()
-            now_us = instant_us(now_dt)
+            now_us = instant_us(self.fd.clock.now())
             late = sorted(c for c in self._open if past_deadline(now_us, self._transfers[c]))
-            for case_id in late:
-                try:
+        for case_id in late:
+            # the front-desk lock is taken per transfer (one outcome append, one fsync), never across the whole
+            # list: a STOP waits on at most one of these, not on the tick (rt-splitsecond). Under it the transfer is
+            # judged again from a fresh clock reading, the one that stamps its outcome (F-06)
+            try:
+                with self.fd._lock:
+                    if case_id not in self._open:
+                        continue                  # reported (or ended by another tick) since the scan
+                    now_dt = self.fd.clock.now()
+                    if not past_deadline(instant_us(now_dt), self._transfers[case_id]):
+                        continue                  # the clock stepped back: not late by this reading
                     self._record_outcome(case_id, {}, "outcome_not_reported_by_deadline", None, now_dt)
-                except FrontDeskError as exc:
-                    errors.append({"case_id": case_id, "step": "outcome", "code": exc.code})
-                    continue
-                except Exception:
-                    errors.append({"case_id": case_id, "step": "outcome", "code": "FD_INTERNAL_ERROR"})
-                    continue
-                ended.append(case_id)
-            now_s = epoch(now_dt)
+            except FrontDeskError as exc:
+                errors.append({"case_id": case_id, "step": "outcome", "code": exc.code})
+                continue
+            except Exception:
+                errors.append({"case_id": case_id, "step": "outcome", "code": "FD_INTERNAL_ERROR"})
+                continue
+            ended.append(case_id)
+        with self.fd._lock:
+            now_s = epoch(self.fd.clock.now())
             owed = sorted(c for c in self._fallback_due if self._fallback_retry_at.get(c, now_s) <= now_s)
         sent, settled = [], []
         for case_id in owed:
@@ -373,7 +384,11 @@ class CallDesk:
                 now_s = epoch(self.fd.clock.now())
             body = dict(opened["caller"], client_id=opened["client_id"], missed_call_id=mcid, transfer_case_id=case_id)
             try:
-                if retry and held is not None and held["action"] == "send_failed":
+                # only this transfer's own failed attempt is retried here; a record another owner holds in the slot
+                # (a legacy gateway send_failed has no owner key and no backoff) goes to textback_request, which
+                # answers 409 and so settles the case once, as for any other foreign record (contract section 6)
+                if (retry and held is not None and held["action"] == "send_failed"
+                        and held.get("transfer_case_id") == case_id):
                     if failures >= FALLBACK_MAX_SENDS or due_at is None or now_s < due_at:
                         return None
                     return self.fd.textback_retry(body, cfg, held["attempt"] + 1)

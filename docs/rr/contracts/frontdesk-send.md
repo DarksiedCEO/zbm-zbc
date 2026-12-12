@@ -37,6 +37,7 @@ owed text-back that is eventually sent or visibly settled (never silently lost, 
 | Overlapping ticks, gateway retries, transfer result + tick | decide one text-back twice | the text-back's own lock (per `missed_call_id`) plus the number's lock; the send id is used once; the fallback budget is checked under the text-back lock |
 | Clock stepping back, caller-supplied times | date a send before a STOP | every receipt and send is stamped by the front desk, never earlier than the latest stamp on file for the number |
 | Voice gateway ids in the transfers' space (`xfer-`) | steal or mask a transfer's text-back | refused 422 `FD_ID_RESERVED`; fallback records carry `transfer_case_id`; a slot held by another owner settles the case (409, section 6) instead of retrying forever |
+| Direct send ids or keys in the text-back's space (`tb-`) | stand in for, or be deduplicated against, a missed caller's text-back (recorded sent, 0 deliveries) | `send` refuses 422 `FD_ID_RESERVED`; a repeated send id counts as a duplicate only for the same client and number (else `id_conflict`); a missed-call id re-delivered with another caller is refused 409 `FD_TEXTBACK_ID_TAKEN` and recorded (`textback_conflict`, by hash) |
 | Hostile or unreadable input | crash a route, smuggle the owner key | strict route models; `missed_call` drops `transfer_case_id`; refusals are 4xx/503 with a code, never a 500 |
 
 Out of scope, stated so nobody assumes it: a STOP the person has sent that has not yet reached this service (it is in
@@ -78,13 +79,21 @@ The steps of one send, and the record that is on file after each:
   delivery when the adapter honours the key (section 7). When the sender has no `send_once`, an attempt whose outcome
   is unknown (dispatched, no result) is never resent: at most one delivery, at the cost of possibly none.
 - **G3 (STOP latency)**: a STOP is acknowledged without waiting on the provider. No lock a STOP takes (the number's,
-  the front-desk lock) is ever held across a provider call or the front desk's send deadline; the longest a STOP can
-  wait is one decision or final check already holding the number's lock (a keeper replay and one append, an fsync).
+  the front-desk lock) is ever held across a provider call or the front desk's send deadline. Before it takes any
+  lock, a STOP (any opt-out) marks its (client, number) as "opt-out arriving" (an in-memory mark under its own leaf
+  mutex); while the mark is set the decision blocks (`opt_out_arriving`), the final check answers `withdrawn` and the
+  fence answers False. An opt-out that cannot be filed (any error) leaves the mark set until one for the number is
+  filed (fail closed; counted in status as `opt_outs_unfiled`). The longest a STOP can wait: the work already holding
+  the number's lock (one send decision, one final check, or one text-back decision: a keeper replay and one append,
+  an fsync), then one append holding the front-desk lock. The transfer tick takes the front-desk lock per transfer
+  (one outcome append each), never across its list.
 - **G4 (liveness, fallback only)**: an owed transfer fallback is sent, refused by consent, deferred, or settled with a
   stated reason within FALLBACK_MAX_SENDS attempts; it is never retried forever. A fallback whose text-back id is held
   by another owner (409) is settled at once, durably, and disclosed (section 6).
-- **G5 (HELP)**: a non-suppressive event (HELP, an ordinary reply, an opt-in) landing at any step never withdraws a
-  send: the final check and the fence decide again and still allow.
+- **G5 (HELP)**: a HELP or an opt-in landing at any step never withdraws a send: the final check and the fence
+  decide again and still allow. An ordinary free-text reply is different: landing at S1 or S2 it DOES withdraw the
+  send (the keeper's re-decision holds sends while a reply is unread), which is the safe side: the person wrote
+  back, so no automatic text goes on top of it. At S3 and later it does not stop the message (section 4's window).
 
 ## 4. The window that remains, and why it cannot go lower
 
@@ -96,6 +105,10 @@ that one message; it is acknowledged at once and blocks every later send.
 For a sender with only `send(msg)` (the non-production file sender's legacy method; the test fakes) the window is
 from the front desk's last fence read, the statement before `send(msg)`, to the provider's acceptance: the whole
 provider call.
+
+A provider call that outlives the send deadline is answered `unknown` and its fence answers False, but its worker
+thread runs until the adapter returns: at most one thread per such send, alive no longer than the adapter's own call
+(the front desk does not cap their number; an adapter that never returns keeps its thread for the process's life).
 
 It cannot be made smaller from this side, because:
 1. The provider is another system. Once the submit has left, nothing here can recall it, and SMS cannot be unsent.

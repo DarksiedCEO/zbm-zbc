@@ -70,6 +70,10 @@ OPT_IN_SKEW_SECONDS = 60
 # ``transfer_case_id`` the call desk writes into its record, never by the shape of the id: a gateway record can never be
 # read as a transfer's, and a transfer's slot can never be taken by a gateway call (rt-labyrinth).
 TRANSFER_TEXTBACK_PREFIX = "xfer-"
+# The text-back's send ids (``tb-<missed_call_id>-<attempt>``) and its idempotency key (``tb-<missed_call_id>``) live in
+# a space only the text-back may use: a direct ``send`` whose send id or key starts with it is refused 422
+# FD_ID_RESERVED, so no other send can stand in for (or be deduplicated against) a missed caller's text-back.
+TEXTBACK_SEND_PREFIX = "tb-"
 # the provider's answer is accepted only when it is exactly one of these plain strings (rt-blackout); a send_once
 # adapter may also answer "fenced" (it read the fence as False and submitted nothing)
 SENDER_ANSWERS = ("sent", "failed", "not_wired")
@@ -89,13 +93,13 @@ def transfer_textback_id(case_id: str) -> str:
 
 def textback_send_id(mcid: str, attempt: int) -> str:
     """The send id of attempt ``attempt`` of text-back ``mcid`` (used once, ever)."""
-    return f"tb-{mcid}-{attempt}"
+    return f"{TEXTBACK_SEND_PREFIX}{mcid}-{attempt}"
 
 
 def textback_key(mcid: str) -> str:
     """The provider idempotency key of text-back ``mcid``: the same for every attempt, so a deduplicating adapter
     delivers it at most once whatever happened to an earlier attempt (rt-revenant)."""
-    return f"tb-{mcid}"
+    return f"{TEXTBACK_SEND_PREFIX}{mcid}"
 
 
 class FrontDeskError(Exception):
@@ -121,6 +125,11 @@ class SendResult:
 def epoch(dt: datetime) -> int:
     """Whole seconds since the epoch, UTC."""
     return int(dt.astimezone(timezone.utc).timestamp())
+
+
+@contextmanager
+def _nothing() -> Iterator[None]:
+    yield
 
 
 def _hash(text: str) -> str:
@@ -209,6 +218,13 @@ class FrontDesk:
         self._delivering: set[str] = set()                 # send ids decided allow here, delivery step not finished
         self._inflight: dict[str, object] = {}             # send id -> token of the fence that may still say True
         self._settled_fallbacks = 0
+        self._textback_conflicts = 0
+        # opt-outs on their way in, per (client, number): set by ``record_event`` before it takes any lock, under its
+        # own leaf mutex, and read by the decision, the final check and the fence, which refuse while it is set. An
+        # opt-out that could not be filed stays in ``_unfiled`` (fail closed) until one for the number is filed.
+        self._arriving_mu = threading.Lock()              # leaf: never held while waiting for anything else
+        self._arriving_n: dict[tuple[str, str], int] = {}
+        self._unfiled: set[tuple[str, str]] = set()
         # per (client, number): send id -> when it counts as a text (its allow decision, or its delivery)
         self._texts: dict[tuple[str, str], dict[str, int]] = {}
         self._textbacks: dict[str, dict] = {}
@@ -253,6 +269,8 @@ class FrontDesk:
             self._dispatched.add(d["send_id"])
         elif kind == "fallback_settled":
             self._settled_fallbacks += 1
+        elif kind == "textback_conflict":
+            self._textback_conflicts += 1
         elif kind == "send_result":
             self._results[d["send_id"]] = d
             if d["result"] == "sent":
@@ -330,16 +348,48 @@ class FrontDesk:
         except ValueError:
             raise FrontDeskError(422, "FD_EVENT_UNREADABLE") from None
         data = {"event": event, "event_id": body["event_id"], "actor": actor, "received_t": now}
-        with self.key_lock(client, number):
-            if kind != "opt_in":
-                event["t"] = data["stamped_t"] = self.stamp(client, number)
-            out = self._store_event(body["event_id"], event, data)
-            state = self._state(client, number, "informational", self.stamp(client, number))
+        suppressive = self._suppressive(event)
+        with self._arriving(client, number) if suppressive else _nothing():
+            try:
+                with self.key_lock(client, number):
+                    if kind != "opt_in":
+                        event["t"] = data["stamped_t"] = self.stamp(client, number)
+                    out = self._store_event(body["event_id"], event, data)
+                    # the log's answer (this event included), not the arriving mark this request itself set
+                    state = self._state(client, number, "informational", self.stamp(client, number), mark=False)
+            except BaseException:
+                if suppressive:
+                    with self._arriving_mu:
+                        self._unfiled.add((client, number))   # not on file: every send to the number stays refused
+                raise
+            if suppressive:
+                with self._arriving_mu:
+                    self._unfiled.discard((client, number))
         reading = ck.opt_out_reading(event["text"]) if kind == "inbound_sms" else None
         return {"event_id": body["event_id"], "duplicate": out.duplicate, "record_id": out.record["id"],
                 "effective_ms": round((time.monotonic() - started) * 1000, 3),
                 "reading": reading, "help_reply_due": kind == "inbound_sms" and self._is_help(event["text"]),
                 "informational_send_now": state}
+
+    @contextmanager
+    def _arriving(self, client: str, number: str) -> Iterator[None]:
+        """Mark an opt-out for (client, number) as arriving for the duration (counted, so overlapping ones nest)."""
+        key = (client, number)
+        with self._arriving_mu:
+            self._arriving_n[key] = self._arriving_n.get(key, 0) + 1
+        try:
+            yield
+        finally:
+            with self._arriving_mu:
+                self._arriving_n[key] -= 1
+                if self._arriving_n[key] == 0:
+                    del self._arriving_n[key]
+
+    def opt_out_arriving(self, client: str, number: str) -> bool:
+        """True while an opt-out for the number is being filed, or one could not be filed (fail closed)."""
+        key = (client, number)
+        with self._arriving_mu:
+            return key in self._arriving_n or key in self._unfiled
 
     @staticmethod
     def _client(raw: str) -> str:
@@ -428,16 +478,19 @@ class FrontDesk:
             pass                                         # the 422 still tells the gateway to keep the event
 
     # ------------------------------------------------------------------ the one consent check
-    def _state(self, client: str, number: str, message_class: str, t: int) -> dict:
+    def _state(self, client: str, number: str, message_class: str, t: int, mark: bool = True) -> dict:
         """The keeper's answer for a would-be send now: {"decision", "reason"}. Never raises."""
-        d = self._decide(client, number, message_class, "probe", t)
+        d = self._decide(client, number, message_class, "probe", t, mark)
         return {"decision": d[0], "reason": d[1]}
 
     def _decide(self, client: str, number: str, message_class: str, send_id: str,
-                t: int) -> tuple[str, Optional[str], list[str]]:
-        """(decision, reason, evidence record ids) from the log as it stands. Fails closed on anything."""
+                t: int, mark: bool = True) -> tuple[str, Optional[str], list[str]]:
+        """(decision, reason, evidence record ids) from the log as it stands, and ``block`` while an opt-out for the
+        number is arriving (``mark``; only a STOP's own receipt reads past it). Fails closed on anything."""
         if self.closed:
             return "block", "store_closed", []
+        if mark and self.opt_out_arriving(client, number):
+            return "block", "opt_out_arriving", []
         with self._lock:
             history = list(self._events.get((client, number), ()))
         events = [e for _rid, e in history] + [{"kind": "send_attempt", "t": t, "client_id": client,
@@ -490,8 +543,11 @@ class FrontDesk:
         gets ``idempotency_key`` (default: the send id) and a fence it reads as its last step before submitting, so a
         STOP on file before that read stops the message (``withdrawn``). An allow counts as a text from its decision
         on (F-05), whatever the provider later says."""
-        out = self._send_decide(client, number, message_class, text, send_id, sender_number, purpose,
-                                idempotency_key or send_id)
+        key = idempotency_key or send_id
+        if (not isinstance(send_id, str) or not isinstance(key, str) or send_id.startswith(TEXTBACK_SEND_PREFIX)
+                or key.startswith(TEXTBACK_SEND_PREFIX)):
+            raise FrontDeskError(422, "FD_ID_RESERVED")      # the text-back's space (or no usable id): refused
+        out = self._send_decide(client, number, message_class, text, send_id, sender_number, purpose, key)
         if isinstance(out, SendResult):
             return out
         return self._send_deliver(out)
@@ -505,6 +561,10 @@ class FrontDesk:
                 events_seen = len(self._events.get((client, number), ()))
                 outcome = self._send_outcome(send_id) if prior is not None else None
             if prior is not None:
+                if (prior["client_id"], prior["number"]) != (client, number):
+                    # a send id is one message to one number: another client's or number's repeat is never its
+                    # duplicate (a "duplicate:sent" here would claim a delivery that never reached this number)
+                    return SendResult(send_id, "block", "send_id_reused", "id_conflict")
                 return SendResult(send_id, prior["decision"], prior["reason"], "duplicate:" + outcome)
             t = self.stamp(client, number)
             decision, reason, evidence = self._decide(client, number, message_class, send_id, t)
@@ -574,6 +634,8 @@ class FrontDesk:
         with self.key_lock(h.client, h.number):
             with self._lock:
                 seen = len(self._events.get(key, ()))
+            if self.opt_out_arriving(h.client, h.number):
+                return "withdrawn"                    # an opt-out is on its way in: not sent
             if seen != h.events_seen and self._decide(h.client, h.number, h.message_class, h.send_id,
                                                       self.stamp(h.client, h.number))[0] != "allow":
                 return "withdrawn"                    # a consent event landed after the decision: not sent
@@ -604,7 +666,7 @@ class FrontDesk:
             with self._lock:
                 ok = self._inflight.get(h.send_id) is token
                 changed = len(self._events.get((h.client, h.number), ())) != seen
-            if not ok or self.closed:
+            if not ok or self.closed or self.opt_out_arriving(h.client, h.number):
                 return False
             if not changed:
                 return True
@@ -710,8 +772,13 @@ class FrontDesk:
                 held = self._textbacks.get(mcid)
             if held is not None:
                 _check_held_owner(held, transfer_case_id)
+                self._check_same_caller(mcid, client, number, held)
                 if held["attempt"] >= attempt:
                     return dict(self._public_textback(held), duplicate=True)
+            with self._lock:
+                prior = self._sends.get(textback_send_id(mcid, attempt))
+            if prior is not None:
+                self._check_same_caller(mcid, client, number, prior)
             if number is None:
                 step = self._textback_decide(client, mcid, body, cfg, attempt, transfer_case_id)
             else:
@@ -725,9 +792,29 @@ class FrontDesk:
                             "result": sent.result}
             # a send whose "sent" is already on file (read back after a restart) is this attempt's answer: sent,
             # never "failed" (which would be retried: a second delivery)
-            delivered = sent.result in ("sent", "duplicate:sent")
+            delivered = sent.result == "sent" or (sent.result == "duplicate:sent" and self._same_caller(
+                client, number, self._sends.get(sent.send_id)))
             action = "sent" if delivered else "send_refused" if sent.decision != "allow" else "send_failed"
             return self._textback_record(base, action, sent.reason or sent.result)
+
+    @staticmethod
+    def _same_caller(client: str, number: Optional[str], d: Optional[dict]) -> bool:
+        return d is not None and (d.get("client_id"), d.get("number")) == (client, number)
+
+    def _check_same_caller(self, mcid: str, client: str, number: Optional[str], held: dict) -> None:
+        """A missed-call id is one call from one caller: a re-delivery with another client or caller (readable or
+        not) is refused 409 and the conflict recorded (by hash, never the raw number); it is never answered with,
+        or counted as, the first caller's text-back."""
+        if self._same_caller(client, number, held):
+            return
+        data = {"missed_call_id": mcid, "client_id": client,
+                "number_sha256": _hash(number) if number is not None else None}
+        try:
+            self._append("textback_conflict", f"{mcid}#conflict-{_hash(json.dumps(data, sort_keys=True))[:16]}",
+                         data)
+        except (StoreClosed, IdConflict):
+            pass                                          # already recorded (or the log is closed): still refused
+        raise FrontDeskError(409, "FD_TEXTBACK_ID_TAKEN")
 
     def _textback_decide(self, client: str, mcid: str, body: dict, cfg: Optional[dict], attempt: int,
                          transfer_case_id: Optional[str]):
@@ -857,4 +944,6 @@ class FrontDesk:
                     "numbers": len(self._events), "sends": len(self._sends),
                     "deferred_textbacks": sum(1 for d in self._textbacks.values() if d["action"] == "defer_until"),
                     "fallbacks_settled": self._settled_fallbacks,
+                    "textback_conflicts": self._textback_conflicts,
+                    "opt_outs_unfiled": len(self._unfiled),
                     "torn_set_aside": list(self.log.torn_set_aside)}
