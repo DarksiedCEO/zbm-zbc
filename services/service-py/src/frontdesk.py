@@ -391,6 +391,11 @@ class FrontDesk:
         with self._arriving_mu:
             return key in self._arriving_n or key in self._unfiled
 
+    def any_opt_out_arriving(self) -> bool:
+        """True while any opt-out is being filed now (not counting unfiled ones): long loops yield to it."""
+        with self._arriving_mu:
+            return bool(self._arriving_n)
+
     @staticmethod
     def _client(raw: str) -> str:
         try:

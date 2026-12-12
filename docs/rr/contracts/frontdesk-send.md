@@ -86,7 +86,8 @@ The steps of one send, and the record that is on file after each:
   filed (fail closed; counted in status as `opt_outs_unfiled`). The longest a STOP can wait: the work already holding
   the number's lock (one send decision, one final check, or one text-back decision: a keeper replay and one append,
   an fsync), then one append holding the front-desk lock. The transfer tick takes the front-desk lock per transfer
-  (one outcome append each), never across its list.
+  (one outcome append each), never across its list, and before each transfer yields (at most
+  OPT_OUT_YIELD_SECONDS = 1 s) to an opt-out being filed, because a lock alone is not fair.
 - **G4 (liveness, fallback only)**: an owed transfer fallback is sent, refused by consent, deferred, or settled with a
   stated reason within FALLBACK_MAX_SENDS attempts; it is never retried forever. A fallback whose text-back id is held
   by another owner (409) is settled at once, durably, and disclosed (section 6).
