@@ -179,3 +179,44 @@ def test_o01_an_inventory_only_over_reversal_is_not_counted_as_cash_money_unknow
     answer = post(rows)
     assert figures(answer, P3) == {}
     assert left_out(answer) == {"reversal_exceeds_original": 1}
+
+
+# ---- C8 oracle plants for the duplicate rule (red team: the sequence oracle never generated a re-keyed copy) ---------
+
+def _rekey(rng: random.Random, row: dict, n: int) -> dict:
+    """A re-keyed copy: new record id, same UTC date at another time of day; a loss may gain or lose its SKU."""
+    cp = dict(row, record_id=f"{row['record_id']}-K{n}")
+    cp["date"] = row["date"].strip()[:10] + f"T{rng.randint(0, 23):02d}:{rng.randint(0, 59):02d}:00Z"
+    if row["report"] == "inventory_adjustments" and rng.random() < .5:
+        if "sku" in cp:
+            cp.pop("sku")
+        else:
+            cp["sku"] = "TST-Z"
+    return cp
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_c8_re_keyed_copies_never_raise_a_figure_above_the_originals_money(seed):
+    import test_lane_p_money_rules as m
+    rng = random.Random(seed)
+    for start, end in m.windows():
+        rows = m.scan_rows(m.world(seed), start, end)
+        copies, origin = [], {}
+        for r in rows:
+            reversal = r.get("original_reimbursement_id")
+            referenced = any(x.get("original_reimbursement_id") == r["record_id"] for x in rows)
+            if r["report"] == "inventory_adjustments" or (r["report"] == "reimbursements" and not reversal
+                                                         and not referenced):
+                for n in range(rng.choice([0, 0, 1, 2])):
+                    cp = _rekey(rng, r, n)
+                    copies.append(cp)
+                    origin[cp["record_id"]] = r["record_id"]
+        findings, _coverage = m.run(rows + copies, start, end)
+        renamed = []
+        for f in findings:
+            if f.entity_id in origin:
+                f = f.model_copy(update={"entity_id": origin[f.entity_id]})
+            renamed.append(f)
+        assert m.check_scan(rows, renamed) == [], (start, copies)
+        p3 = [f.entity_id for f in renamed if f.methodology_id == P3 and f.recoverable_value is not None]
+        assert len(p3) == len(set(p3)), "one payment re-keyed gave two P3 figures"
