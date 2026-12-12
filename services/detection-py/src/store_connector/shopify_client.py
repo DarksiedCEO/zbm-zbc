@@ -48,6 +48,7 @@ CATALOG_SCOPES = frozenset({"read_products", "read_online_store_navigation"})
 READ_ORDERS_WINDOW_DAYS = 60            # S10: read_orders alone covers orders created in the last 60 days
 MIN_THROTTLE_WAIT_S = 1.0               # S7: "The recommended backoff time is one second"
 MAX_THROTTLE_WAIT_S = 10.0
+MAX_SINGLE_QUERY_COST = 1000.0          # S6: a single query may not exceed 1,000 points
 RETRY_STATUSES = frozenset({500, 502, 503, 504})
 
 
@@ -62,7 +63,9 @@ class _Throttled(Exception):
 
 
 class _TooCostly(Exception):
-    pass
+    def __init__(self, requested: Optional[float] = None):
+        super().__init__("too costly")
+        self.requested = requested          # the requestedQueryCost Shopify reported, if any
 
 
 class _FormRefused(Exception):
@@ -309,7 +312,7 @@ class ShopifySession:
                 if "SHOP_INACTIVE" in codes:
                     raise StoreError("STORE_SHOP_UNAVAILABLE")
                 if "MAX_COST_EXCEEDED" in codes:
-                    raise _TooCostly()
+                    raise _TooCostly(cost.requestedQueryCost if cost is not None else None)
                 if "INTERNAL_SERVER_ERROR" in codes:
                     raise _Retry()
                 raise StoreError("STORE_RESPONSE_INVALID")       # never a partial answer
@@ -352,9 +355,13 @@ class ShopifySession:
         customer model refuses (a malformed customer node) and an answer over the size cap still fail it
         STORE_RESPONSE_INVALID, as any malformed answer does. After the fallback, every error answer is handled as
         without customer matching: it fails the read (H5, Dec 11 2026), it is never taken for another customer
-        refusal. The page size after a fallback never grows back past the last size Shopify accepted in this read
-        (one order per page if none was accepted): the plain form costs less than the customer form at the same
-        size, so it is never asked at a size already refused for being too costly (rt-siphon, Dec 11 2026).
+        refusal. Page sizes are remembered PER FORM (Q-ORF-1, coordinator Dec 12 2026): only the form Shopify refused
+        shrinks. After the fallback the plain form, never refused, starts at the normal page size and may be refused
+        for cost at most once; it then goes on at the size known safe for it (the size its superset, the customer
+        form, was last accepted at in this read, else one order). Exception (rt-siphon, Dec 11 2026): when Shopify
+        refused the customer form at one order per page with a requested cost at or under the documented 1,000-point
+        single-query cap, its limit in this read is lower than documented, so the plain form starts at the size known
+        safe and never above it. With the customer switch off the plain form halves on refusal exactly as before.
 
         Both on (integration-7): ``ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER``, each switch adding only its own fields.
 
@@ -374,8 +381,9 @@ class ShopifySession:
         q = f"created_at:>='{start.strftime('%Y-%m-%dT%H:%M:%SZ')}'"
         orders: list = []
         after: Optional[str] = None
-        size = m.ORDERS_PAGE_SIZE
-        accepted: Optional[int] = None                       # the last page size Shopify accepted in this read
+        size = m.ORDERS_PAGE_SIZE                            # the page size of the form in use
+        accepted: dict = {}                                  # form (True: customer) -> last size accepted, this read
+        drop_to: Optional[int] = None                        # plain form on its first, normal size: if refused, here
         truncated: Optional[str] = None
         if self.stats.cost_points >= max_cost_points:
             raise StoreError("STORE_COST_BUDGET_EXHAUSTED")
@@ -387,12 +395,18 @@ class ShopifySession:
                 data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model, soft=use_customer)
             except _FormRefused as e:
                 use_customer, customer_refused = False, e.reason
+                size, drop_to = self._plain_start(accepted, None)
+                self.stats.page_size_final = size
                 continue
-            except _TooCostly:
+            except _TooCostly as e:
                 if size == 1 and use_customer:
                     use_customer, customer_refused = False, "customer_query_too_costly"
-                    # never back past the last accepted size (rt-siphon): 1 if Shopify accepted no page yet
-                    size = accepted if accepted is not None else 1
+                    size, drop_to = self._plain_start(accepted, e.requested)
+                    self.stats.page_size_final = size
+                    continue
+                if drop_to is not None:                       # the plain form's one refusal at its normal size
+                    size = drop_to if drop_to < size else max(1, size // 2)
+                    drop_to = None
                     self.stats.page_size_final = size
                     continue
                 if size == 1:
@@ -401,7 +415,8 @@ class ShopifySession:
                 self.stats.page_size_final = size
                 continue
             self.stats.pages += 1
-            accepted = want
+            accepted[use_customer] = want
+            drop_to = None
             conn = data.orders
             if len(conn.nodes) > want:
                 raise StoreError("STORE_RESPONSE_INVALID")
@@ -426,6 +441,18 @@ class ShopifySession:
         return OrdersRead(orders=orders, truncated_by=truncated, window_start=start, lookback_days=lookback_days,
                           lookback_limited_by_scope=limited, stats=self.stats,
                           customer_form_refused=customer_refused if with_customer else None)
+
+    @staticmethod
+    def _plain_start(accepted: dict, refused_cost: Optional[float]) -> tuple[int, Optional[int]]:
+        """(page size, size to drop to on a cost refusal) for the plain form after the customer form is given up
+        (Q-ORF-1). Known safe: the size the customer form (a superset of the plain form) was last accepted at, else
+        1. A cost refusal of the customer form at or under the documented single-query cap means Shopify's limit here
+        is lower than documented: start at the known-safe size, never above (rt-siphon). Otherwise start at the normal
+        size, refused at most once before dropping to the known-safe size."""
+        safe = accepted.get(True) or 1
+        if refused_cost is not None and refused_cost <= MAX_SINGLE_QUERY_COST:
+            return safe, None
+        return m.ORDERS_PAGE_SIZE, safe
 
     # ---- catalog and navigation (PROPOSED amendment; only with catalog_reads) -------------------------------
 

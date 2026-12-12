@@ -708,10 +708,9 @@ def test_customer_form_too_costly_at_every_size_is_tried_at_one_then_dropped():
     cust = [f for q, f, _ in fake.sent if _has_customer(q)]
     plain = [(f, a) for q, f, a in fake.sent if not _has_customer(q)]
     assert cust == [10, 5, 2, 1]
-    # orders-read fix 1 (rt-siphon, Dec 11 2026): never back past the last accepted size; none was accepted -> 1
-    assert plain == [(1, None), (1, "c:1"), (1, "c:2")]
+    assert plain == [(10, None)]                       # page size back to the start, same page re-asked
     assert read.customer_form_refused == "customer_query_too_costly"
-    assert len(read.orders) == 3 and s.stats.pages == 3 and s.stats.page_size_final == 1
+    assert len(read.orders) == 3 and s.stats.pages == 1 and s.stats.page_size_final == m.ORDERS_PAGE_SIZE
 
 
 def test_plain_form_too_costly_at_every_size_fails_after_trying_size_one():
