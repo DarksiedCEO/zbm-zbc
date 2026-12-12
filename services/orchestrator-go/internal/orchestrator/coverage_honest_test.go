@@ -201,3 +201,23 @@ func TestHonestCoverage_PropertyNoUnrunCheckIsPassedOnCovered(t *testing.T) {
 		}
 	}
 }
+
+func TestHonestCoverage_RefusalsHoldEvenWithNothingToCorrect(t *testing.T) {
+	// every check ran, so an accepted note would pass through byte for byte: only the parse can refuse these
+	all := map[string]bool{"c-v1": true}
+	ran := []string{"c-v1"}
+	for _, raw := range []string{
+		`{}`, `{"z":1}`, // no agents object at all
+		`{"agents":{"c-v1":{"covered":true}}} trailing`,
+		`{"agents":{"c-v1":{"covered":true}}}{}`,
+		`{"agents":{"c-v1":["covered",true]}}`, // an entry that is not an object
+		`{"agents":["c-v1",{"covered":true}]}`,
+		`["agents",{"c-v1":{"covered":true}}]`,
+	} {
+		for _, covered := range []map[string]bool{all, {}} {
+			if out, err := honestCoverage(json.RawMessage(raw), covered, ran); err == nil {
+				t.Errorf("%s (client %v): passed on as %s, want a refusal", raw, covered, out)
+			}
+		}
+	}
+}

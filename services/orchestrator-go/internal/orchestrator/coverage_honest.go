@@ -44,14 +44,8 @@ func exactCovered(raw json.RawMessage) (map[string]bool, error) {
 			}
 			return skip(dec)
 		}
-		if out != nil {
-			return errAmbiguousCoverage
-		}
-		out = map[string]bool{}
+		out = map[string]bool{} // a second "agents" or a repeated id is refused by object()
 		return object(dec, func(id string) error {
-			if _, dup := out[id]; dup {
-				return errAmbiguousCoverage
-			}
 			var flag *bool
 			if err := object(dec, func(k string) error {
 				if k != "covered" {
