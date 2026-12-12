@@ -135,6 +135,16 @@ def _entity_text(r: dict) -> str:
     return f"order `{r['entity_id']}`"
 
 
+def _entity_fields(f: dict) -> dict:
+    """Extra report-row keys for a finding whose entity is not an order: its entity type and period. Integration-7:
+    Lane L's rule (C4) applied to every lane's non-order entity (Lane L's discount code, Lane J's SKU / discount code,
+    Lane A's product / variant / link, Lane M's store days), so each lane's Markdown still reads its own keys. Order
+    findings keep exactly main's keys, so with every switch off the report JSON is byte-for-byte main's."""
+    if f.get("entity_type") not in (None, "order"):
+        return {"entity_type": f["entity_type"], "period_label": f.get("period_label")}
+    return {}
+
+
 def _money(s: str) -> Decimal:
     d = Decimal(s)
     if d.as_tuple().exponent < -2:
@@ -403,7 +413,7 @@ def _build_scan_report(scan: dict) -> dict:
         if entity_type not in ENTITY_LABELS:
             raise ReportInputError("a finding names an unknown entity type")
         row = {"finding_id": f["finding_id"], "agent_id": f["agent_id"], "entity_id": f["entity_id"],
-               "entity_type": entity_type, "period_label": f.get("period_label"),
+               **_entity_fields(f),
                "evidence_class": ev, "amount_usd": str(amount) if amount is not None else None,
                "classification": rv["classification"] if rv else None,
                "confidence": rv["confidence"] if rv else None, "cause": f["cause_description"],

@@ -17,6 +17,7 @@ import functools
 import hmac
 import logging
 import os
+import threading
 
 from datetime import datetime, timedelta, timezone
 from typing import Callable, TypeVar
@@ -41,7 +42,7 @@ from agents import (
     affiliate_coupon_extension,
     broken_store_flows,
     contract_pricing_term_drift,
-    coupon_leaks,
+    coupon_claims,
     cross_channel_attribution,
     discount_misuse,
     failed_payments,
@@ -776,6 +777,10 @@ def _run_agent(detect: Callable[[list[_T]], list[Finding]], items: list[_T], fie
             msg = _agent_error_message(members[0], err)
             errors.extend({"type": "agent_value_error", "loc": ["body", field, i], "msg": msg} for i in indexes)
             continue
+        except coupon_claims.ClaimsUnavailable:
+            # integration-7: Lane L's claim-book refusal is not an agent bug; its route answers its own coded 503
+            # (COUPON_LEDGER_*), at the first refusal, so no later group records a claim (docs/rr/coupon-leaks.md s6)
+            raise
         except Exception as err:  # noqa: BLE001 - fail closed: an agent bug is a closed 503, never a 500
             kind = type(err).__name__
             _LOG.error("agent raised %s on %s; answered 503 agent_internal_error", kind, field)
@@ -830,18 +835,41 @@ def detect_refund_anomalies(req: RefundAnomaliesRequest = Depends(wire_body(Refu
     every record, so the whole list is one item to the agent runner (an error names every index)."""
     detect = functools.partial(refund_anomalies.detect, client_id=req.client_id, rules=req.rules)
     return _findings_json(_run_agent(detect, req.refunds, "refunds", group_by=lambda _r: "store"))
+# docs/rr/coupon-leaks.md section 6: coupon figures are reported only through the claim book, which caps each one by
+# the claims already on the evidence ledger (C8). One book per process (its cache of the ledger only grows); built on
+# first use from DETECTION_LEDGER_URL / DETECTION_LEDGER_TOKEN_FILE. No ledger configured: every request with a
+# finding is refused (503 COUPON_LEDGER_UNREADABLE), never answered with an uncapped figure.
+_COUPON_BOOK: coupon_claims.ClaimBook | None = None
+_COUPON_BOOK_LOCK = threading.Lock()
+COUPON_REFUSAL_MESSAGE = ("Coupon findings are not reported: the evidence ledger's earlier claims could not be read "
+                          "or this claim could not be recorded, and a figure is never reported uncapped.")
+
+
+def coupon_claim_book() -> coupon_claims.ClaimBook:
+    global _COUPON_BOOK
+    with _COUPON_BOOK_LOCK:
+        if _COUPON_BOOK is None:
+            _COUPON_BOOK = coupon_claims.ClaimBook(ledger_from_env(os.environ))
+        return _COUPON_BOOK
 
 
 @app.post("/agents/coupon-leaks/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
 def detect_coupon_leaks(req: CouponLeaksRequest = Depends(wire_body(CouponLeaksRequest))) -> Response:
     """docs/rr/coupon-leaks.md: discount codes redeemed far above their own earlier rate, from a snapshot's
-    ``coupon_uses`` records. Read-only; one finding per code per surge episode. Records are grouped per code (simple
-    case variants merged), so a refused group names its own rows; every code key of the request is passed along so
-    two codes never share an entity id (LL11-F2)."""
+    ``coupon_uses`` records. One finding per code per surge episode. Records are grouped per code (simple case
+    variants merged), so a refused group names its own rows; every code key of the request is passed along so two
+    codes never share an entity id (LL11-F2). Each priced finding is recorded on the evidence ledger as a claim and
+    its figure capped by earlier claims (agents/coupon_claims.py); the ledger unreadable or a claim not recorded:
+    503 with a reason code and no findings at all (fail closed)."""
     keys = frozenset(code_key(u.code) for u in req.coupon_uses)
-    detect = functools.partial(coupon_leaks.detect, client_id=req.client_id, as_of=req.as_of, rules=req.rules,
-                               request_keys=keys)
-    return _findings_json(_run_agent(detect, req.coupon_uses, "coupon_uses", group_by=lambda u: code_key(u.code)))
+    report = functools.partial(coupon_claim_book().report, client_id=req.client_id, as_of=req.as_of,
+                               rules=req.rules, request_keys=keys)
+    try:
+        findings = _run_agent(report, req.coupon_uses, "coupon_uses", group_by=lambda u: code_key(u.code))
+    except coupon_claims.ClaimsUnavailable as e:
+        return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                            content={"detail": {"reason": e.code, "message": COUPON_REFUSAL_MESSAGE}})
+    return _findings_json(findings)
 
 
 @app.post("/agents/revenue-anomalies/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

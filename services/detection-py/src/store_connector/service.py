@@ -34,8 +34,8 @@ checks keep their data). Off, the snapshot is exactly as before.
 Coupon checks (docs/rr/coupon-leaks.md): only when the service was built with ``coupon_checks_enabled`` (environment
 ``RR_STORE_COUPON_CHECKS_ENABLED=1``; default off). No new scope and no new query field: the orders already read are
 also turned into discount-code use records (``store_connector.coupons``); the snapshot gains a ``coupon_uses`` list,
-the coverage note a ``coupon_uses`` count object and ``coupon-leaks-v1`` (covered, or not with the reason). Off, the
-snapshot is exactly as before.
+the coverage note a ``coupon_uses`` count object and ``coupon-leaks-v1`` (covered, or not with the reason), and the
+status a ``coupon_checks: true`` key. Off, the snapshot and the status are exactly as before.
 
 Revenue-anomaly check (docs/rr/revenue-anomalies.md): only when the service was built with
 ``revenue_anomaly_checks_enabled`` (environment ``RR_STORE_REVENUE_ANOMALY_CHECKS_ENABLED=1``; default off). No new
@@ -362,9 +362,11 @@ class StoreService:
         # Lane A (9bef653): the catalog_reads key exists only with the global switch on, so switch-off status equals
         # main for it (integration X2); with the switch on it says whether THIS connection reads its catalog.
         catalog = {"catalog_reads": self._reads_catalog(conn)} if self._catalog_enabled else {}
+        # integration X2 (Lane L): the key exists only when the coupon switch is on, so a switch-OFF status is main's
+        coupons = {"coupon_checks": True} if self._coupons_enabled else {}
         result = {**out, "connected": True, "reason": None, "shop": conn.shop,
                   "credential_kind": conn.credential.kind, "budget": conn.budget.model_dump(),
-                  **catalog, "coupon_checks": self._coupons_enabled, **revenue,
+                  **catalog, **coupons, **revenue,
                   "snapshot_id": snap.snapshot_id if snap else None,
                   "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
         if self._refunds_enabled:

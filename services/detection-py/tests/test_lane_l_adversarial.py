@@ -27,6 +27,14 @@ from store_connector.translate import translate
 from test_lane_l_support import DAY0, at, floor_figure, oracle_breaks, spread, use, uses_by_day
 from zbm_schema.coupons import CouponUse
 
+
+@pytest.fixture(autouse=True)
+def _coupon_claim_ledger(monkeypatch):
+    """docs/rr/coupon-leaks.md section 6: the route reports only through the claim book; one in-memory ledger."""
+    from _coupon_ledger import use_memory_claim_book
+    return use_memory_claim_book(monkeypatch, api)
+
+
 AUTH = {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
 ROUTE = "/agents/coupon-leaks/detect"
 BASE5 = {34: 1, 28: 1, 22: 1, 16: 1, 10: 1}          # 5 uses, first use day 34 -> d = 28 for the newest block
@@ -60,9 +68,24 @@ def _clean(findings: list) -> list[dict]:
 
 # ---- exact threshold edges ------------------------------------------------------------------------------------
 
+def _breaks(records: list[CouponUse], as_of=NOW) -> set[str]:
+    """Entity ids with a breaking run in the decomposition (before the C8 cross-read check), one code per call."""
+    counts: dict[int, int] = {}
+    for r in records:
+        i = (as_of.date() - r.placed_at.astimezone(timezone.utc).date()).days
+        counts[i] = counts.get(i, 0) + 1
+    runs = cl._decompose([counts.get(i, 0) for i in range(max(counts) + 1)], cl.CouponLeakRules())[0]
+    return {records[0].code.upper()} if runs else set()
+
+
 def test_19_surge_uses_do_not_break_and_20_do():
     assert flagged(uses_by_day("EDGEK", {**BASE5, **spread(19, range(0, 7))})) == set()
-    assert flagged(uses_by_day("EDGEK", {**BASE5, **spread(20, range(0, 7))})) == {"EDGEK"}
+    twenty = uses_by_day("EDGEK", {**BASE5, **spread(20, range(0, 7))})
+    assert {k.upper() for k in oracle_breaks(twenty, NOW)} == _breaks(twenty) == {"EDGEK"}
+    # Re-pinned by eng-leak-45 (C8, Dec 11): the 20-use surge breaks but is withheld. It runs up to the as-of day,
+    # and a read of this code starting on day 28 judges no block; if the coming days break a block whose oldest hot
+    # day is the as-of day, that read opens it as its own id over a day this episode claims.
+    assert detect(twenty) == []
 
 
 def test_3_99x_does_not_break_and_exactly_4x_does():
@@ -274,9 +297,14 @@ def test_a_surge_still_running_keeps_its_finding_id_on_the_next_day():
     ids = []
     for shift in range(3):                                       # the surge began 2026-10-20 and is still going
         surge = [use("LIVE", d, hour=2) for d in range(-shift, 5) for _ in range(6)]
-        (f,) = detect(base + surge, as_of=NOW + timedelta(days=shift))
+        found = detect(base + surge, as_of=NOW + timedelta(days=shift))
+        # Re-pinned by eng-leak-45 (C8): withheld on the first day (see test_lane_l_fixes, scan 0).
+        if shift == 0:
+            assert found == []
+            continue
+        (f,) = found
         ids.append(f.finding_id)
-    assert len(set(ids)) == 1
+    assert len(ids) == 2 and len(set(ids)) == 1
 
 
 # ---- order independence, idempotence, scale ---------------------------------------------------------------------

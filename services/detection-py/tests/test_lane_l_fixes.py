@@ -19,6 +19,14 @@ from conftest import TEST_SERVICE_TOKEN
 from test_lane_l_support import DAY0, spread, use, uses_by_day
 from zbm_schema.coupons import CouponUse, code_key
 
+
+@pytest.fixture(autouse=True)
+def _coupon_claim_ledger(monkeypatch):
+    """docs/rr/coupon-leaks.md section 6: the route reports only through the claim book; one in-memory ledger."""
+    from _coupon_ledger import use_memory_claim_book
+    return use_memory_claim_book(monkeypatch, api)
+
+
 AUTH = {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
 ROUTE = "/agents/coupon-leaks/detect"
 BASE5 = {34: 1, 28: 1, 22: 1, 16: 1, 10: 1}
@@ -45,7 +53,18 @@ def _live(shift: int, *, days_running: int = 5) -> list[CouponUse]:
 def test_a_running_surge_keeps_one_id_for_twenty_days_and_its_figure_counts_each_use_once():
     seen = []
     for shift in range(20):
-        (f,) = detect(_live(shift), as_of=NOW + timedelta(days=shift))
+        found = detect(_live(shift), as_of=NOW + timedelta(days=shift))
+        # Re-pinned by eng-leak-45 (C8, Dec 11): scans 0 and 7..10 withhold the finding. A read of this code
+        # starting later (23 days back at scan 7) judges no block over the surge, yet the block of the as-of day
+        # (still partial) and the days after it could break later and open an id on the as-of day, which this
+        # episode claims. From scan 11 the episode no longer reaches the as-of day and is reported again under the
+        # same id.
+        if shift == 0 or 7 <= shift <= 10:
+            assert found == []
+            with pytest.MonkeyPatch.context() as m:            # the episode itself is unchanged: pin it below
+                m.setattr(cl, "_certified", lambda _p, _c, episodes, _r: set(episodes))
+                found = detect(_live(shift), as_of=NOW + timedelta(days=shift))
+        (f,) = found
         seen.append(f)
     assert {f.finding_id for f in seen} == {seen[0].finding_id}
     assert {f.period_label for f in seen} == {"2026-10-20"}                 # the onset, not a moving block
@@ -64,7 +83,10 @@ def test_a_running_surge_keeps_one_id_for_twenty_days_and_its_figure_counts_each
 
 
 def test_the_running_surge_figure_is_the_episode_figure_exactly():
-    (f,) = detect(_live(0))
+    assert detect(_live(0)) == []                     # re-pinned by eng-leak-45 (C8): withheld on scan 0 (above)
+    with pytest.MonkeyPatch.context() as m:           # the episode and its figure are unchanged: pinned here
+        m.setattr(cl, "_certified", lambda _p, _c, episodes, _r: set(episodes))
+        (f,) = detect(_live(0))
     # Onset day 4 (2026-10-20), as-of day 0: L = 5 days, k = 30; baseline days 5..38: b = 15 over d = 34.
     # 30 x $10.00 x (30*34 - 15*5)/(30*34) = 30000 x 945/1020 = 27794.1 cents -> $277.94.
     assert f.recoverable_value.amount_usd == Decimal("277.94")

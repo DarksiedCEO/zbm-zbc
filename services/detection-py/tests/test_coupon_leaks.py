@@ -27,6 +27,14 @@ from store_connector.translate import translate
 from zbm_schema import EntityType, EvidenceClass, LeakCategory
 from zbm_schema.coupons import CouponLeakRules, CouponUse
 
+
+@pytest.fixture(autouse=True)
+def _coupon_claim_ledger(monkeypatch):
+    """docs/rr/coupon-leaks.md section 6: the route reports only through the claim book; one in-memory ledger."""
+    from _coupon_ledger import use_memory_claim_book
+    return use_memory_claim_book(monkeypatch, api)
+
+
 AUTH = {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
 ROUTE = "/agents/coupon-leaks/detect"
 SEQ = iter(range(10**9))
@@ -263,7 +271,7 @@ def test_switch_off_keeps_the_snapshot_byte_for_byte(tmp_path):
     snap = json.loads(off.snapshot("acme"))
     assert set(snap) == {"client_id", "snapshot_id", "data_source", "orders", "coverage"}
     assert "coupon_uses" not in snap["coverage"] and cl.AGENT_ID not in snap["coverage"]["agents"]
-    assert off.status("acme")["coupon_checks"] is False
+    assert "coupon_checks" not in off.status("acme")            # switch off: main's status keys (integration X2)
 
 
 def test_switch_on_adds_records_counts_coverage_and_a_ledger_count(tmp_path):

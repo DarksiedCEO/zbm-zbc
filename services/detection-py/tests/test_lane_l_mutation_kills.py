@@ -31,6 +31,14 @@ from store_connector.service import StoreService
 from test_lane_l_support import Nodes, at, flat, pct, use
 from zbm_schema.coupons import CouponLeakRules, CouponUse
 
+
+@pytest.fixture(autouse=True)
+def _coupon_claim_ledger(monkeypatch):
+    """docs/rr/coupon-leaks.md section 6: the route reports only through the claim book; one in-memory ledger."""
+    from _coupon_ledger import use_memory_claim_book
+    return use_memory_claim_book(monkeypatch, api)
+
+
 AUTH = {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
 ROUTE = "/agents/coupon-leaks/detect"
 AGENT = "coupon-leaks-v1"
