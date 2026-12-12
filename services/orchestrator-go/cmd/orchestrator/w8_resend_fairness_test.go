@@ -9,12 +9,16 @@ package main
 // Fake data, loopback only; helpers are w8* so the red team's zz_ probe copies still compile next to this file.
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DarksiedCEO/zbm-zbc/services/orchestrator-go/internal/orchestrator"
 )
 
 // W8-1: S slow refusals at the head of the ledger, F fixes behind them that detection-py now answers at once. With the
@@ -158,5 +162,44 @@ func TestW8_EachRefusedReSendIsCountedOnTheLedger(t *testing.T) {
 		if attempts()[p] != 2 {
 			t.Errorf("a re-send answered with a result added a refused attempt for %s", p[:14])
 		}
+	}
+}
+
+// W8-3: a refused re-send whose count cannot be written (ledger 500, the run's context live) stops the run like any
+// failed ledger append: the answer and the abort record name the fix, and no completed event is written (the count is
+// what keeps the next run fair, so it is never dropped silently).
+func TestW8_AFailedCountWriteStopsTheRun(t *testing.T) {
+	rig := newW5Rig(t)
+	acme := rig.tenant(t, "acme", 2)
+	rig.det.mu.Lock()
+	rig.det.recheckStatus = http.StatusConflict
+	rig.det.mu.Unlock()
+	rig.mustRun(t, acme, "refused run")
+	aborted, completed := rig.count("rr_recheck_run_aborted"), rig.count("rr_recheck_run_completed")
+	rig.setLed(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.Method != http.MethodPost || r.URL.Path != "/ledger/events" {
+			return false
+		}
+		b, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(b))
+		if !bytes.Contains(b, []byte(`"rr_recheck_resend_refused"`)) {
+			return false
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"detail":"disk full"}`))
+		return true
+	})
+	_, err := rig.run(context.Background(), t, acme)
+	rig.setLed(nil)
+	if msg := orchestrator.PublicMessage(err); err == nil || !strings.Contains(msg, "ledger append for "+acme.plans[0]) {
+		t.Fatalf("answer %v (%q), want the failed ledger append of the first fix's count", err, msg)
+	}
+	if rig.count("rr_recheck_run_aborted") != aborted+1 || rig.count("rr_recheck_run_completed") != completed {
+		t.Fatalf("aborted %d -> %d, completed %d -> %d: want one abort, no completed", aborted,
+			rig.count("rr_recheck_run_aborted"), completed, rig.count("rr_recheck_run_completed"))
+	}
+	if sum := rig.lastSummary("rr_recheck_run_aborted"); !strings.Contains(sum, "ledger append for "+acme.plans[0]) {
+		t.Errorf("aborted record %q does not name the failed ledger append", sum)
 	}
 }
