@@ -113,7 +113,7 @@ func TestPortBoundsAndAParsedBaseKeepOnlySchemeAndHost(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"http://127.0.0.1:0", "http://127.0.0.1:65536", "http://h#", "http://h?", "http://:80",
-		"http://u@h", "ftp://h", "http:h"} {
+		"http://u@h", "ftp://h", "http:h", "http://h/x", "http://[::1", "http://h/%zz"} {
 		if u, err := parseBase(bad); err == nil || u != nil {
 			t.Fatalf("%q accepted: %#v", bad, u)
 		}
