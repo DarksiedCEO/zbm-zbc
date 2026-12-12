@@ -199,8 +199,8 @@ A truncated read (oldest orders not read) is fine: each code's baseline starts a
 
   Command: `python -I -B coverage.py <detection-py dir> <mode> <read> 0 300` (output e.g. `COVERAGE fixer r60 seeds
   0-300 seeds_with_findings=271 scans_with_findings=7798 scans=39768`). Surges are still found (seed counts within
-  two of c82f4da's), but on 16-17% fewer scans (34% under 30-day reads, where more episodes still reach the as-of
-  day).
+  two of c82f4da's), but on 16-17% fewer scans (34% under 30-day reads; the cause
+  of that larger drop was not measured).
 
   A surge is withheld on scans where a later-start read could give its days another id, mostly while it is still
   running at the as-of day; it comes back under the same id.
