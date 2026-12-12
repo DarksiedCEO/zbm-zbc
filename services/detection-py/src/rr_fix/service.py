@@ -181,7 +181,7 @@ class FixPlanService:
         """Read every rr_fix event after the cursor into ``_pending`` (fail closed), within the request's deadline.
 
         The ledger is read OFF every lock (AEGIS rt-blackout, Dec 11 2026: one client's slow ledger read held every
-        other client; integration-7 H1: and the same client's queued requests): each page is read from where this reader
+        other client; integration-7 H1: and the same client's queued calls): each page is read from where this reader
         is, checked for seq order on its own, and only then merged under ``_sync_lock``, which skips what another reader
         already merged (the ledger is append-only, so an entry's seq names it). Each page gets only what is left of the
         request's deadline and, with a client that cuts a page at its budget, is started only with at least as much time
