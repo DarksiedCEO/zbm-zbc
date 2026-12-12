@@ -31,9 +31,12 @@ Fail closed, everywhere:
 - A closed log, a keeper that raises, a sender that raises: no send.
 - Event times: an opt-in counts from OPT_IN_SKEW_SECONDS before when it was captured (``occurred_at``, never in
   the future); every other event, and every send, counts from when the front desk received or made it, stamped per
-  number never earlier than the last stamp on file (``stamp``). A late-delivered opt-in therefore never outranks a
-  STOP received after its capture, nothing a caller supplies can date an event ahead of a STOP, and a clock that
-  steps back cannot put a send before an opt-out already on file. Cost, fail closed: a STOP delivered late, after a
+  number never earlier than the latest time on file for it (``stamp``): every event's own time and the time it was
+  received, opt-ins included. So a STOP is ordered after every event received before it whatever the clock does (a
+  clock that steps back cannot put a STOP before an opt-in already on file, or a send before an opt-out); a
+  late-delivered opt-in never outranks a STOP received after its capture; and nothing a caller supplies can date an
+  event ahead of a STOP. Cost, fail closed: after a step back, new written consent restores texting only once its
+  capture time passes the latest time on file. Cost, fail closed: a STOP delivered late, after a
   newer written consent, still blocks.
 
 Nothing here writes legal wording: the text-back's words are textback.message (unchanged); the HELP reply is NOT
@@ -119,9 +122,12 @@ class FrontDeskError(Exception):
 @dataclass(frozen=True)
 class ConsentKey:
     """WHO a consent fact belongs to: one client business and one number, both in canonical form (the client id
-    trimmed and case-folded by ``consent_keeper.normalise_client``, the number in E.164 by
-    ``consent_keeper.normalise_number``). It cannot hold anything else: built from raw input it refuses (ValueError),
-    so two spellings of one person are always one key. Build one from raw input only with ``consent_key``."""
+    trimmed and case-folded by ``consent_keeper.normalise_client``, the number as ``consent_keeper.normalise_number``
+    writes it). Built through the constructor, it refuses anything not already in that form (ValueError; TypeError
+    for non-strings), so two spellings that the normalisers read as one person are one key. Reflection
+    (``object.__new__``, pickle, ``object.__setattr__``) can bypass the check; nothing in the front desk does that.
+    "One person" is only as exact as the normalisers: see consent_keeper.normalise_number on 10- and 11-digit input.
+    Build one from raw input only with ``consent_key``."""
 
     client: str
     number: str
@@ -169,8 +175,10 @@ def _need_key(key: object) -> ConsentKey:
 
 
 class _KeyIndex(dict):
-    """A consent index (history, stamps, texts, pending text-backs, opt-out marks): keyed by ConsentKey only. A raw
-    tuple or string raises TypeError on every read and write, so no lookup can split one person into two."""
+    """A consent index (history, stamps, texts, pending text-backs, opt-out marks). Item reads and writes through
+    ``[]``, ``in``, ``del``, ``get``, ``setdefault`` and ``pop`` (the only ones the front desk uses) raise TypeError
+    for anything but a ConsentKey. Other dict entry points (the constructor, ``update``, ``dict.__setitem__``) are
+    not guarded; nothing in the front desk calls them."""
 
     def __getitem__(self, key):
         return super().__getitem__(_need_key(key))
@@ -193,6 +201,12 @@ class _KeyIndex(dict):
     def pop(self, key, *default):
         return super().pop(_need_key(key), *default)
 
+
+# The longest reply text the front desk accepts (the route's own cap is this constant). A consent record carrying it,
+# written as ASCII JSON (12 bytes per astral character), always fits one log line (frontdesk_store.MAX_LINE_BYTES):
+# a STOP the route accepts is always filed. Longer text from an in-process caller is refused 422 FD_EVENT_TOO_LARGE
+# and quarantined (by hash).
+MAX_TEXT_CHARS = 10_000
 
 # Every FrontDesk method that reads or writes consent state, and the indexes it lives in. Each takes a ConsentKey as
 # its first argument; a raw value raises TypeError, from ``_need_key`` (key_lock, _decide) or from the _KeyIndex the
@@ -317,8 +331,10 @@ class FrontDesk:
         self._arriving_n: _KeyIndex = _KeyIndex()          # ConsentKey -> opt-outs being filed now
         # opt-outs that could not be filed, by identity: ConsentKey -> {event id: (receipt order, event fields sha)}.
         # The key stays marked (every send refused) until a STOP at least as new as the newest unfiled one is filed
-        # (``_clear_unfiled``). Receipt order is the order record_event takes the number's lock in (the order the log's
-        # seq records filed events in); never a clock reading. In memory only: a restart drops it (accepted).
+        # (``_clear_unfiled``). Receipt order is a counter taken under the person's lock when an opt-out first arrives;
+        # a re-delivery of an event id still unfiled keeps its first number. So it is NOT the log's seq: an unfiled
+        # event re-delivered and filed later keeps an order earlier than records filed in between. Never a clock
+        # reading. In memory only: a restart drops it (accepted).
         self._unfiled: _KeyIndex = _KeyIndex()
         self._receipts = 0
         # per ConsentKey: send id -> when it counts as a text (its allow decision, or its delivery)
@@ -354,8 +370,11 @@ class FrontDesk:
                 self.log.close("a consent record on file has no readable client and number")
                 return
             self._events.setdefault(key, []).append((rec["id"], e))
-            if e["kind"] != "opt_in":
-                self._watermark[key] = max(self._watermark.get(key, e["t"]), e["t"])
+            # every event, opt-ins included, holds the watermark at least at when it was received (an opt-in's own
+            # time is its capture time less the skew, always earlier): a later STOP is stamped after it whatever the
+            # clock does (round 9, rt-revenant clock_back)
+            seen_at = max(e["t"], d.get("received_t", e["t"]))
+            self._watermark[key] = max(self._watermark.get(key, seen_at), seen_at)
         elif kind == "send_decision":
             self._sends[d["send_id"]] = d
             key = _record_key(d)
@@ -452,10 +471,14 @@ class FrontDesk:
                     event["t"] = data["stamped_t"] = self.stamp(key)
                 order = self._receipt_order(key, body["event_id"]) if suppressive else None
                 try:
+                    if len(event.get("text") or "") > MAX_TEXT_CHARS:
+                        raise FrontDeskError(422, "FD_EVENT_TOO_LARGE")
                     out = self._store_event(body["event_id"], event, data)
-                except BaseException:
+                except BaseException as exc:
                     if suppressive:                      # not on file: every send to the person stays refused
                         self._mark_unfiled(key, body["event_id"], order, self._fields_sha(data))
+                    if isinstance(exc, FrontDeskError) and exc.code == "FD_EVENT_TOO_LARGE":
+                        self._quarantine(actor, body, now)   # kept by hash, never silently gone
                     raise
                 if suppressive and not out.duplicate:    # a duplicate of a filed event clears nothing
                     self._clear_unfiled(key, body["event_id"], order, self._fields_sha(data),
@@ -586,6 +609,8 @@ class FrontDesk:
                 raise
         except StoreClosed:
             raise FrontDeskError(503, "FD_STORE_CLOSED") from None
+        except ValueError:
+            raise FrontDeskError(422, "FD_EVENT_TOO_LARGE") from None   # the log refused the record's size
 
     @staticmethod
     def _event_fields(data: dict) -> dict:

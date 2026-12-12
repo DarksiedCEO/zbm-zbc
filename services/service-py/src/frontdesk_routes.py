@@ -34,7 +34,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, Strict
 
 import models as m
 from clock import parse_iso
-from frontdesk import FrontDesk, FrontDeskError
+from frontdesk import MAX_TEXT_CHARS, FrontDesk, FrontDeskError
 from frontdesk_calls import CallDesk
 
 ClientId = Annotated[StrictStr, Field(min_length=1, max_length=128)]
@@ -56,7 +56,7 @@ class ConsentEvent(Lenient):
     kind: Literal["opt_in", "inbound_sms", "carrier_opt_out", "number_reassigned", "staff_review"]
     client_id: ClientId
     number: RawNumber
-    text: Optional[Annotated[StrictStr, Field(max_length=10000)]] = None
+    text: Optional[Annotated[StrictStr, Field(max_length=MAX_TEXT_CHARS)]] = None
     occurred_at: Optional[m.Timestamp] = None
     consent: Optional[Annotated[StrictStr, Field(max_length=40)]] = None
     source: Optional[Annotated[StrictStr, Field(max_length=40)]] = None

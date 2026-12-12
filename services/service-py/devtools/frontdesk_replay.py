@@ -188,16 +188,41 @@ def run_consent(seed: str, threads: int = 4) -> dict:
     unsafe = [s["send_id"] for s, r in results
               if r.decision == "allow" and by_send[s["send_id"]]["decision"] == "block"]
     wrong = [s["send_id"] for s, r in results if r.decision != by_send[s["send_id"]]["decision"]]
+    # a mismatch the front desk's ordering rule explains (round 9): it blocks where the key (which orders by the
+    # events' own times) allows, because an opt-in dated after a STOP was RECEIVED before it. A STOP is ordered after
+    # everything received before it, whatever the clock does (the replay sets the clock back to each event's time,
+    # a clock step-back on every out-of-order delivery). Fail closed by design; any other mismatch is not explained.
+    explained = [s["send_id"] for s, r in results if s["send_id"] in set(wrong) and r.decision == "block"
+                 and _received_before_a_stop_it_postdates(fd, s)]
     unchecked = [m.message_id for m in sender.sent if decisions.get(m.message_id, {}).get("decision") != "allow"]
     allowed = sum(1 for _s, r in results if r.decision == "allow")
     return {"seed": seed, "events": len(events), "sends": len(results), "keyed_sends": len(key),
             "deliveries_duplicated": stats["duplicates"], "threads": threads, "restart": reopened,
             "decisions_changed_after_restart": changed_after_restart,
             "unsafe_sends": len(unsafe), "decision_mismatches": len(wrong), "mismatch_examples": wrong[:5],
+            "mismatches_fail_closed_by_receipt_order": len(explained),
             "sender_calls": len(sender.sent), "allowed": allowed, "sender_calls_without_allow": len(unchecked),
             "opt_outs_acknowledged": len(stats["opt_outs"]), "opt_out_ack_not_blocking": stats["ack_not_blocking"],
             "opt_out_effective_ms_max": round(max(stats["opt_outs"]), 3) if stats["opt_outs"] else None,
             "opt_out_effective_ms_p95": _p95(stats["opt_outs"])}
+
+
+def _received_before_a_stop_it_postdates(fd: FrontDesk, s: dict) -> bool:
+    """For send ``s``'s person: is some opt-in on file BEFORE (log order) a suppressive event although the opt-in's
+    own time is later than when that event happened (its receipt time, which the replay sets to its own time)?"""
+    history = fd._history(consent_key(s["client_id"], s["number"]))
+    for i, (_ri, a) in enumerate(history):
+        if a["kind"] != "opt_in":
+            continue
+        for _rj, b in history[i + 1:]:
+            if b["kind"] != "opt_in" and a["t"] > _received(fd, _rj):
+                return True
+    return False
+
+
+def _received(fd: FrontDesk, rid: str) -> int:
+    rec = fd.log.get("consent", rid)
+    return rec["data"]["received_t"] if rec is not None else 0
 
 
 def _p95(xs: list) -> float | None:

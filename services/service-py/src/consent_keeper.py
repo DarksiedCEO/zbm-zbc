@@ -213,7 +213,14 @@ def _is_named(reviewer: object) -> bool:
 
 
 def normalise_number(raw: object) -> Optional[str]:
-    """A North American number as +1NXXNXXXXXX, or None when it is not one (never guessed)."""
+    """A number read as North American, written +1NXXNXXXXXX, or None when it cannot be read that way.
+
+    Not "never guessed": a 10-digit number, or an 11-digit one starting with 1, is ASSUMED to be North American (+1),
+    whatever country it really belongs to. So two different people can read as one number, for example a mobile from
+    another country written without its country code whose digits happen to fit the NANP pattern, and an event from
+    one (an opt-in) can change what is decided for the other. Which inputs to read as US is a policy choice parked for
+    Andre (Lane F round 9, R4); until then this rule is unchanged and disclosed here and in
+    docs/rr/contracts/frontdesk-send.md (G0)."""
     if not isinstance(raw, str):
         return None
     text = _ascii_digits(raw).strip()

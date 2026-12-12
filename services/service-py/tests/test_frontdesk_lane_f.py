@@ -472,7 +472,12 @@ def test_the_seeded_10000_event_replay_has_no_unsafe_counts():
     out = fr.run_consent("dev-b", threads=4)
     assert out["events"] >= 10000
     assert {k: out[k] for k in fr.UNSAFE_CONSENT} == {k: 0 for k in fr.UNSAFE_CONSENT}, out
-    assert out["decision_mismatches"] == 0 and out["restart"]["closed"] is False
+    # round 9 (lane-own edit, for red-team review): a STOP is now ordered after every event received before it, so a
+    # replay that sets the clock back to each out-of-order event's own time blocks where the time-ordered key allows.
+    # Every mismatch must be that one fail-closed kind (blocked, and explained by an opt-in received before a STOP it
+    # postdates); unsafe sends stay 0 above. Was: decision_mismatches == 0.
+    assert out["decision_mismatches"] == out["mismatches_fail_closed_by_receipt_order"], out
+    assert out["restart"]["closed"] is False
     assert out["opt_out_effective_ms_max"] < 5000
     tb = fr.run_textback("dev-b")
     assert all(v == 0 for k, v in tb["outcomes"].items() if k.startswith("unsafe_")), tb

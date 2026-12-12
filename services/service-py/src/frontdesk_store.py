@@ -36,7 +36,9 @@ GENESIS = "0" * 64
 LOG_NAME = "frontdesk_log.jsonl"
 HWM_NAME = "hwm"
 SUBDIR = "frontdesk"
-MAX_LINE_BYTES = 64 * 1024
+# one line holds the largest consent record the front desk accepts (frontdesk.MAX_TEXT_CHARS astral characters at 12
+# bytes each in ASCII JSON, about 120 KB, plus its other fields), so a STOP the route accepts is always filed
+MAX_LINE_BYTES = 160 * 1024
 
 
 class StoreClosed(RuntimeError):

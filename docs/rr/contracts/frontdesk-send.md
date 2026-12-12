@@ -35,7 +35,7 @@ owed text-back that is eventually sent or visibly settled (never silently lost, 
 | A provider that took the message, then the process died | resend after restart = double text | idempotency key on every call; a `send_once` adapter must deduplicate on it; a sender without `send_once` never has an unknown outcome resent |
 | Crash / restart at any step | lose or repeat state | every step is a durable record before the next step begins; restart rebuilds from the log (section 5) |
 | Overlapping ticks, gateway retries, transfer result + tick | decide one text-back twice | the text-back's own lock (per `missed_call_id`) plus the number's lock; the send id is used once; the fallback budget is checked under the text-back lock |
-| Clock stepping back, caller-supplied times | date a send before a STOP | every receipt and send is stamped by the front desk, never earlier than the latest stamp on file for the number |
+| Clock stepping back, caller-supplied times | date a send before a STOP, or a STOP before an opt-in received earlier | every receipt and send is stamped by the front desk, never earlier than the latest time on file for the number: every event's own time and its receipt time, opt-ins included (round 9) |
 | Voice gateway ids in the transfers' space (`xfer-`) | steal or mask a transfer's text-back | refused 422 `FD_ID_RESERVED`; fallback records carry `transfer_case_id`; a slot held by another owner settles the case (409, section 6) instead of retrying forever |
 | Direct send ids or keys in the text-back's space (`tb-`) | stand in for, or be deduplicated against, a missed caller's text-back (recorded sent, 0 deliveries) | `send` refuses 422 `FD_ID_RESERVED`; a repeated send id counts as a duplicate only for the same client and number (else `id_conflict`); a missed-call id re-delivered with another caller is refused 409 `FD_TEXTBACK_ID_TAKEN` and recorded (`textback_conflict`, by hash) |
 | Hostile or unreadable input | crash a route, smuggle the owner key | strict route models; `missed_call` drops `transfer_case_id`; refusals are 4xx/503 with a code, never a 500 |
@@ -83,7 +83,11 @@ The steps of one send, and the record that is on file after each:
   `frontdesk.consent_key`; any spelling of one person is one key (decision, lock, mark, history, final check, fence,
   send id identity, the number handed to the provider). Unreadable input is refused: 422 `FD_CLIENT_UNREADABLE` /
   `FD_NUMBER_UNREADABLE` (a yes/no query such as `blocked` answers True). Every consent-store function takes a key,
-  never raw strings (checked by signature, at run time, and by an AST scan of every call site).
+  never raw strings (checked by signature, at run time, and by an AST scan of every call site). "One person" is only
+  as exact as the normaliser: a 10-digit number, or an 11-digit one starting with 1, is assumed to be +1 (North
+  American), so a number from another country written without its country code can share a key with a US number,
+  and an opt-in from one person can restore texting for the other. Which numbers count as US is parked for Andre
+  (round 9, R4); the rule is unchanged until he decides.
 - **G3 (STOP latency)**: a STOP is acknowledged without waiting on the provider. No lock a STOP takes (the number's,
   the front-desk lock) is ever held across a provider call or the front desk's send deadline. Before it takes any
   lock, a STOP (any opt-out) marks its consent key as "opt-out arriving" (an in-memory mark under its own leaf
@@ -94,8 +98,10 @@ The steps of one send, and the record that is on file after each:
   a STOP no review can clear (a carrier opt-out, a reassignment, a reviewer's opt_out ruling, a reply read as
   `opted_out`) at least as new as the newest unfiled one is filed (every entry). A duplicate of an event already on
   file clears nothing; a reply held for a person (`unrecognised_reply`, `possible_opt_out`) clears no other event's
-  entry. Receipt order is the order opt-outs take the key's lock in (the order the log's seq records filed events
-  in), never a clock reading. The mark lives in memory only: it holds until cleared as above or the process
+  entry. Receipt order is a counter taken under the key's lock when an opt-out first arrives; a re-delivery of an
+  event id still unfiled keeps its first number. It is therefore not the log's seq: an unfiled event re-delivered
+  and filed later keeps an order earlier than records filed in between (safe: it can only make the mark harder to
+  clear). Never a clock reading. The mark lives in memory only: it holds until cleared as above or the process
   restarts. After a restart the mark is gone and that STOP is not on
   file, so what restores the block is the gateway's retry of the STOP (it was answered with an error, so it retries);
   until then the number is not blocked by it. Accepted for now (coordinator, Dec 11 2026). The longest a STOP can wait: the work already holding
