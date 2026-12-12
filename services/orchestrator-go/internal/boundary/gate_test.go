@@ -19,6 +19,7 @@ import (
 var gateTests = map[string][]string{
 	"internal/client/route_evidence_test.go":  {"TestRecordedRouteEvidence", "TestRouteEvidenceCoverageGate"},
 	"internal/client/route_inventory_test.go": {"TestDetectionClientCallsExactlyTheInventoriedRoutes"},
+	"internal/client/boundary_child_test.go":  {"TestNetworkBoundaryHoldsFromThisPackage"},
 	"internal/boundary/boundary_test.go":      {"TestNetworkImportBoundary"},
 	"internal/boundary/surface_test.go":       {"TestDetectionCallSurface"},
 }

@@ -318,3 +318,23 @@ def test_adr_describes_runtime_evidence_as_the_drift_check():
     for phrase in ("runtime evidence", "test_svc_identity_route_evidence.py", "route_evidence_test.go",
                    "secondary check"):
         assert phrase in adr, phrase
+
+
+# --- the choke points (creds-4 redesign #2) run here too --------------------------------------------------------
+# So that a run of the route-drift files alone cannot pass while a choke point is bypassed: the operator doc check
+# (every doc) and onboarding's import boundary and choke surface (services/onboarding-py/tests/test_http_boundary.py).
+
+
+def test_choke_points_hold_for_onboarding_and_the_operator():
+    import _svcid_doccheck as D
+    path = E.REPO / "services" / "onboarding-py" / "tests" / "test_http_boundary.py"
+    spec = importlib.util.spec_from_file_location("_zbm_onb_boundary_real", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    src = E.REPO / "services" / "onboarding-py" / "src"
+    probs = mod.check_tree(src) + mod.choke_problems(src) + mod.vocabulary_problems(
+        src, {p for _m, p in mod._inventory_onboarding()})
+    ops = sorted(si.ROUTE_ALLOWLIST["operator"])
+    for p in sorted((E.REPO / "docs").rglob("*.md")):
+        probs += D.doc_problems(p.read_text(encoding="utf-8"), p.relative_to(E.REPO).as_posix(), ops)
+    assert probs == [], "a choke point is bypassed (ADR 0055):\n  " + "\n  ".join(probs)
