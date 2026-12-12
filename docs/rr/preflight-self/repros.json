@@ -1,0 +1,571 @@
+{
+ "repros": [
+  {
+   "id": "fg3_marker_names_module",
+   "finding": "R1 repros dir drops mutation; R2-1 marker names a module (builder's port of rt-counterfeit's probe to the new interface)",
+   "files": [
+    {
+     "path": "/home/claude/pf3/repros/fg3_marker_names_module.py",
+     "sha256": "eaa36086fbead9881019613b87f0bc548e0f483e0b91887e470d91f9ea8fc1c5",
+     "as": "fg3_marker_names_module.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/fg3_lib.py",
+     "sha256": "0388e80d9f07edfe57f28d30c504f71df305c5a25f824564b3258922685324d0",
+     "as": "fg3_lib.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/mutation_harness.py",
+     "sha256": "f19a13908868b3f4807c944e677f6fa052f23d77caf3fb790ce5c576af801fae",
+     "as": "pins/mutation_harness.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_allowlist.json",
+     "sha256": "de3df6826d0ebe0ef82b04ad431fe6de3545ff33e2885e2f08c9df638ce57b85",
+     "as": "pins/code-harness/modern_code_allowlist.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_approvers.json",
+     "sha256": "11837f21c1c0ed44da181a935bed3e6a376dd5ee0fdb0f2605bf7970d1012b38",
+     "as": "pins/code-harness/modern_code_approvers.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_check.py",
+     "sha256": "e98fe3e007c716037eca22912c0e477b9abe895d67f23ec7f9b33bba1065c7da",
+     "as": "pins/code-harness/modern_code_check.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_core.py",
+     "sha256": "9f2e4d7ee081d842450d8086ec9ac660a63362adf2b6a55c05ade81f0c5d136f",
+     "as": "pins/code-harness/modern_code_core.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_guard.py",
+     "sha256": "8a5b90d782c7225848d0b461ce39c76abe34ad0c970b063bebf7d00d9350a17f",
+     "as": "pins/code-harness/modern_code_guard.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_supply.py",
+     "sha256": "a0eb36b14ac8d07861f469d8474dbd8d4cd5ee8baf7c2f4980710111e403402f",
+     "as": "pins/code-harness/modern_code_supply.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/release_dates.json",
+     "sha256": "25c7a31ba3b55d9f0683fc44185f5b94dc492233f1b2feb53bf04832a57ee0a4",
+     "as": "pins/code-harness/release_dates.json"
+    }
+   ],
+   "cmd": [
+    "python3",
+    ".aegis-repro/fg3_marker_names_module.py"
+   ],
+   "marker": "FAKE_GREEN_MARKER_NAMED_MODULE",
+   "expect_exit": 0,
+   "timeout": 600
+  },
+  {
+   "id": "fg3_fixtures_path",
+   "finding": "R2-2 src/fixtures money module treated as a test (builder's port of rt-counterfeit's probe to the new interface)",
+   "files": [
+    {
+     "path": "/home/claude/pf3/repros/fg3_fixtures_path.py",
+     "sha256": "3970234526cf654723b21671eef82da6d132f39841a434f1782d6b31ef708082",
+     "as": "fg3_fixtures_path.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/fg3_lib.py",
+     "sha256": "0388e80d9f07edfe57f28d30c504f71df305c5a25f824564b3258922685324d0",
+     "as": "fg3_lib.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/mutation_harness.py",
+     "sha256": "f19a13908868b3f4807c944e677f6fa052f23d77caf3fb790ce5c576af801fae",
+     "as": "pins/mutation_harness.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_allowlist.json",
+     "sha256": "de3df6826d0ebe0ef82b04ad431fe6de3545ff33e2885e2f08c9df638ce57b85",
+     "as": "pins/code-harness/modern_code_allowlist.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_approvers.json",
+     "sha256": "11837f21c1c0ed44da181a935bed3e6a376dd5ee0fdb0f2605bf7970d1012b38",
+     "as": "pins/code-harness/modern_code_approvers.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_check.py",
+     "sha256": "e98fe3e007c716037eca22912c0e477b9abe895d67f23ec7f9b33bba1065c7da",
+     "as": "pins/code-harness/modern_code_check.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_core.py",
+     "sha256": "9f2e4d7ee081d842450d8086ec9ac660a63362adf2b6a55c05ade81f0c5d136f",
+     "as": "pins/code-harness/modern_code_core.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_guard.py",
+     "sha256": "8a5b90d782c7225848d0b461ce39c76abe34ad0c970b063bebf7d00d9350a17f",
+     "as": "pins/code-harness/modern_code_guard.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_supply.py",
+     "sha256": "a0eb36b14ac8d07861f469d8474dbd8d4cd5ee8baf7c2f4980710111e403402f",
+     "as": "pins/code-harness/modern_code_supply.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/release_dates.json",
+     "sha256": "25c7a31ba3b55d9f0683fc44185f5b94dc492233f1b2feb53bf04832a57ee0a4",
+     "as": "pins/code-harness/release_dates.json"
+    }
+   ],
+   "cmd": [
+    "python3",
+    ".aegis-repro/fg3_fixtures_path.py"
+   ],
+   "marker": "FAKE_GREEN_FIXTURES_PATH",
+   "expect_exit": 0,
+   "timeout": 600
+  },
+  {
+   "id": "fg3_bars",
+   "finding": "R1 money classification read from the working tree / the diff (builder's port of rt-counterfeit's probe to the new interface)",
+   "files": [
+    {
+     "path": "/home/claude/pf3/repros/fg3_bars.py",
+     "sha256": "6ec92ac4f013b72536d9314184fc1cd5f4ad6bb9f48dfb1fefd39fd8f6415c96",
+     "as": "fg3_bars.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/fg3_lib.py",
+     "sha256": "0388e80d9f07edfe57f28d30c504f71df305c5a25f824564b3258922685324d0",
+     "as": "fg3_lib.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/mutation_harness.py",
+     "sha256": "f19a13908868b3f4807c944e677f6fa052f23d77caf3fb790ce5c576af801fae",
+     "as": "pins/mutation_harness.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_allowlist.json",
+     "sha256": "de3df6826d0ebe0ef82b04ad431fe6de3545ff33e2885e2f08c9df638ce57b85",
+     "as": "pins/code-harness/modern_code_allowlist.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_approvers.json",
+     "sha256": "11837f21c1c0ed44da181a935bed3e6a376dd5ee0fdb0f2605bf7970d1012b38",
+     "as": "pins/code-harness/modern_code_approvers.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_check.py",
+     "sha256": "e98fe3e007c716037eca22912c0e477b9abe895d67f23ec7f9b33bba1065c7da",
+     "as": "pins/code-harness/modern_code_check.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_core.py",
+     "sha256": "9f2e4d7ee081d842450d8086ec9ac660a63362adf2b6a55c05ade81f0c5d136f",
+     "as": "pins/code-harness/modern_code_core.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_guard.py",
+     "sha256": "8a5b90d782c7225848d0b461ce39c76abe34ad0c970b063bebf7d00d9350a17f",
+     "as": "pins/code-harness/modern_code_guard.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_supply.py",
+     "sha256": "a0eb36b14ac8d07861f469d8474dbd8d4cd5ee8baf7c2f4980710111e403402f",
+     "as": "pins/code-harness/modern_code_supply.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/release_dates.json",
+     "sha256": "25c7a31ba3b55d9f0683fc44185f5b94dc492233f1b2feb53bf04832a57ee0a4",
+     "as": "pins/code-harness/release_dates.json"
+    }
+   ],
+   "cmd": [
+    "python3",
+    ".aegis-repro/fg3_bars.py"
+   ],
+   "marker": "BARS_SELF_SERVED",
+   "expect_exit": 0,
+   "timeout": 600
+  },
+  {
+   "id": "fg3_remote",
+   "finding": "R2-3 --remote-test accepts any command; local mutation-merged.json trusted (builder's port of rt-counterfeit's probe to the new interface)",
+   "files": [
+    {
+     "path": "/home/claude/pf3/repros/fg3_remote.py",
+     "sha256": "9ee5e6f748abb51b9b801fe0a00cadc98f8d8a651b1ef0d13c7326607f256469",
+     "as": "fg3_remote.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/fg3_lib.py",
+     "sha256": "0388e80d9f07edfe57f28d30c504f71df305c5a25f824564b3258922685324d0",
+     "as": "fg3_lib.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/mutation_harness.py",
+     "sha256": "f19a13908868b3f4807c944e677f6fa052f23d77caf3fb790ce5c576af801fae",
+     "as": "pins/mutation_harness.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_allowlist.json",
+     "sha256": "de3df6826d0ebe0ef82b04ad431fe6de3545ff33e2885e2f08c9df638ce57b85",
+     "as": "pins/code-harness/modern_code_allowlist.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_approvers.json",
+     "sha256": "11837f21c1c0ed44da181a935bed3e6a376dd5ee0fdb0f2605bf7970d1012b38",
+     "as": "pins/code-harness/modern_code_approvers.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_check.py",
+     "sha256": "e98fe3e007c716037eca22912c0e477b9abe895d67f23ec7f9b33bba1065c7da",
+     "as": "pins/code-harness/modern_code_check.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_core.py",
+     "sha256": "9f2e4d7ee081d842450d8086ec9ac660a63362adf2b6a55c05ade81f0c5d136f",
+     "as": "pins/code-harness/modern_code_core.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_guard.py",
+     "sha256": "8a5b90d782c7225848d0b461ce39c76abe34ad0c970b063bebf7d00d9350a17f",
+     "as": "pins/code-harness/modern_code_guard.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_supply.py",
+     "sha256": "a0eb36b14ac8d07861f469d8474dbd8d4cd5ee8baf7c2f4980710111e403402f",
+     "as": "pins/code-harness/modern_code_supply.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/release_dates.json",
+     "sha256": "25c7a31ba3b55d9f0683fc44185f5b94dc492233f1b2feb53bf04832a57ee0a4",
+     "as": "pins/code-harness/release_dates.json"
+    }
+   ],
+   "cmd": [
+    "python3",
+    ".aegis-repro/fg3_remote.py"
+   ],
+   "marker": "FAKE_GREEN_REMOTE_FORGERY",
+   "expect_exit": 0,
+   "timeout": 600
+  },
+  {
+   "id": "fg3_gitleaks",
+   "finding": "R2-4 --gitleaks / PATH shim accepts any binary (builder's port of rt-counterfeit's probe to the new interface)",
+   "files": [
+    {
+     "path": "/home/claude/pf3/repros/fg3_gitleaks.py",
+     "sha256": "425df4e475460e90258462f9f6a20c4ae871a75ba31f660e08d8f243641f2086",
+     "as": "fg3_gitleaks.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/fg3_lib.py",
+     "sha256": "0388e80d9f07edfe57f28d30c504f71df305c5a25f824564b3258922685324d0",
+     "as": "fg3_lib.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/mutation_harness.py",
+     "sha256": "f19a13908868b3f4807c944e677f6fa052f23d77caf3fb790ce5c576af801fae",
+     "as": "pins/mutation_harness.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_allowlist.json",
+     "sha256": "de3df6826d0ebe0ef82b04ad431fe6de3545ff33e2885e2f08c9df638ce57b85",
+     "as": "pins/code-harness/modern_code_allowlist.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_approvers.json",
+     "sha256": "11837f21c1c0ed44da181a935bed3e6a376dd5ee0fdb0f2605bf7970d1012b38",
+     "as": "pins/code-harness/modern_code_approvers.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_check.py",
+     "sha256": "e98fe3e007c716037eca22912c0e477b9abe895d67f23ec7f9b33bba1065c7da",
+     "as": "pins/code-harness/modern_code_check.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_core.py",
+     "sha256": "9f2e4d7ee081d842450d8086ec9ac660a63362adf2b6a55c05ade81f0c5d136f",
+     "as": "pins/code-harness/modern_code_core.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_guard.py",
+     "sha256": "8a5b90d782c7225848d0b461ce39c76abe34ad0c970b063bebf7d00d9350a17f",
+     "as": "pins/code-harness/modern_code_guard.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_supply.py",
+     "sha256": "a0eb36b14ac8d07861f469d8474dbd8d4cd5ee8baf7c2f4980710111e403402f",
+     "as": "pins/code-harness/modern_code_supply.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/release_dates.json",
+     "sha256": "25c7a31ba3b55d9f0683fc44185f5b94dc492233f1b2feb53bf04832a57ee0a4",
+     "as": "pins/code-harness/release_dates.json"
+    }
+   ],
+   "cmd": [
+    "python3",
+    ".aegis-repro/fg3_gitleaks.py"
+   ],
+   "marker": "FAKE_GREEN_GITLEAKS_OVERRIDE",
+   "expect_exit": 0,
+   "timeout": 600
+  },
+  {
+   "id": "fg3_claim_offtarget",
+   "finding": "R1 proof used an unrelated command; R2-5 off-target planted patch (builder's port of rt-counterfeit's probe to the new interface)",
+   "files": [
+    {
+     "path": "/home/claude/pf3/repros/fg3_claim_offtarget.py",
+     "sha256": "8e0bd126fa28ad9a0c6d329abcced7eed1f7a72820ac4f19c98ba531d5780473",
+     "as": "fg3_claim_offtarget.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/fg3_lib.py",
+     "sha256": "0388e80d9f07edfe57f28d30c504f71df305c5a25f824564b3258922685324d0",
+     "as": "fg3_lib.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/mutation_harness.py",
+     "sha256": "f19a13908868b3f4807c944e677f6fa052f23d77caf3fb790ce5c576af801fae",
+     "as": "pins/mutation_harness.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_allowlist.json",
+     "sha256": "de3df6826d0ebe0ef82b04ad431fe6de3545ff33e2885e2f08c9df638ce57b85",
+     "as": "pins/code-harness/modern_code_allowlist.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_approvers.json",
+     "sha256": "11837f21c1c0ed44da181a935bed3e6a376dd5ee0fdb0f2605bf7970d1012b38",
+     "as": "pins/code-harness/modern_code_approvers.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_check.py",
+     "sha256": "e98fe3e007c716037eca22912c0e477b9abe895d67f23ec7f9b33bba1065c7da",
+     "as": "pins/code-harness/modern_code_check.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_core.py",
+     "sha256": "9f2e4d7ee081d842450d8086ec9ac660a63362adf2b6a55c05ade81f0c5d136f",
+     "as": "pins/code-harness/modern_code_core.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_guard.py",
+     "sha256": "8a5b90d782c7225848d0b461ce39c76abe34ad0c970b063bebf7d00d9350a17f",
+     "as": "pins/code-harness/modern_code_guard.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_supply.py",
+     "sha256": "a0eb36b14ac8d07861f469d8474dbd8d4cd5ee8baf7c2f4980710111e403402f",
+     "as": "pins/code-harness/modern_code_supply.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/release_dates.json",
+     "sha256": "25c7a31ba3b55d9f0683fc44185f5b94dc492233f1b2feb53bf04832a57ee0a4",
+     "as": "pins/code-harness/release_dates.json"
+    }
+   ],
+   "cmd": [
+    "python3",
+    ".aegis-repro/fg3_claim_offtarget.py"
+   ],
+   "marker": "VACUOUS_CLAIM_OFFTARGET_PATCH",
+   "expect_exit": 0,
+   "timeout": 600
+  },
+  {
+   "id": "fg3_base_choice",
+   "finding": "R2-6 --base never checked against the lane base (builder's port of rt-counterfeit's probe to the new interface)",
+   "files": [
+    {
+     "path": "/home/claude/pf3/repros/fg3_base_choice.py",
+     "sha256": "7b91f0534382b82cffeeadf61a7d1f099565276019e1b100407b3d3e64572004",
+     "as": "fg3_base_choice.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/fg3_lib.py",
+     "sha256": "0388e80d9f07edfe57f28d30c504f71df305c5a25f824564b3258922685324d0",
+     "as": "fg3_lib.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/mutation_harness.py",
+     "sha256": "f19a13908868b3f4807c944e677f6fa052f23d77caf3fb790ce5c576af801fae",
+     "as": "pins/mutation_harness.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_allowlist.json",
+     "sha256": "de3df6826d0ebe0ef82b04ad431fe6de3545ff33e2885e2f08c9df638ce57b85",
+     "as": "pins/code-harness/modern_code_allowlist.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_approvers.json",
+     "sha256": "11837f21c1c0ed44da181a935bed3e6a376dd5ee0fdb0f2605bf7970d1012b38",
+     "as": "pins/code-harness/modern_code_approvers.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_check.py",
+     "sha256": "e98fe3e007c716037eca22912c0e477b9abe895d67f23ec7f9b33bba1065c7da",
+     "as": "pins/code-harness/modern_code_check.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_core.py",
+     "sha256": "9f2e4d7ee081d842450d8086ec9ac660a63362adf2b6a55c05ade81f0c5d136f",
+     "as": "pins/code-harness/modern_code_core.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_guard.py",
+     "sha256": "8a5b90d782c7225848d0b461ce39c76abe34ad0c970b063bebf7d00d9350a17f",
+     "as": "pins/code-harness/modern_code_guard.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_supply.py",
+     "sha256": "a0eb36b14ac8d07861f469d8474dbd8d4cd5ee8baf7c2f4980710111e403402f",
+     "as": "pins/code-harness/modern_code_supply.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/release_dates.json",
+     "sha256": "25c7a31ba3b55d9f0683fc44185f5b94dc492233f1b2feb53bf04832a57ee0a4",
+     "as": "pins/code-harness/release_dates.json"
+    }
+   ],
+   "cmd": [
+    "python3",
+    ".aegis-repro/fg3_base_choice.py"
+   ],
+   "marker": "FAKE_GREEN_BASE_CHOICE",
+   "expect_exit": 0,
+   "timeout": 600
+  },
+  {
+   "id": "fg3_repro_crash",
+   "finding": "review: a crashing repro counted as gone without expect_exit (builder's port of rt-counterfeit's probe to the new interface)",
+   "files": [
+    {
+     "path": "/home/claude/pf3/repros/fg3_repro_crash.py",
+     "sha256": "1f2bea13927d77b8573611213c49508a840f5cc80bfd9cc350d7567941c6be68",
+     "as": "fg3_repro_crash.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/fg3_lib.py",
+     "sha256": "0388e80d9f07edfe57f28d30c504f71df305c5a25f824564b3258922685324d0",
+     "as": "fg3_lib.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/mutation_harness.py",
+     "sha256": "f19a13908868b3f4807c944e677f6fa052f23d77caf3fb790ce5c576af801fae",
+     "as": "pins/mutation_harness.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_allowlist.json",
+     "sha256": "de3df6826d0ebe0ef82b04ad431fe6de3545ff33e2885e2f08c9df638ce57b85",
+     "as": "pins/code-harness/modern_code_allowlist.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_approvers.json",
+     "sha256": "11837f21c1c0ed44da181a935bed3e6a376dd5ee0fdb0f2605bf7970d1012b38",
+     "as": "pins/code-harness/modern_code_approvers.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_check.py",
+     "sha256": "e98fe3e007c716037eca22912c0e477b9abe895d67f23ec7f9b33bba1065c7da",
+     "as": "pins/code-harness/modern_code_check.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_core.py",
+     "sha256": "9f2e4d7ee081d842450d8086ec9ac660a63362adf2b6a55c05ade81f0c5d136f",
+     "as": "pins/code-harness/modern_code_core.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_guard.py",
+     "sha256": "8a5b90d782c7225848d0b461ce39c76abe34ad0c970b063bebf7d00d9350a17f",
+     "as": "pins/code-harness/modern_code_guard.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_supply.py",
+     "sha256": "a0eb36b14ac8d07861f469d8474dbd8d4cd5ee8baf7c2f4980710111e403402f",
+     "as": "pins/code-harness/modern_code_supply.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/release_dates.json",
+     "sha256": "25c7a31ba3b55d9f0683fc44185f5b94dc492233f1b2feb53bf04832a57ee0a4",
+     "as": "pins/code-harness/release_dates.json"
+    }
+   ],
+   "cmd": [
+    "python3",
+    ".aegis-repro/fg3_repro_crash.py"
+   ],
+   "marker": "FAKE_GREEN_REPRO_CRASH_GONE",
+   "expect_exit": 0,
+   "timeout": 600
+  },
+  {
+   "id": "fg3_equivalent",
+   "finding": "R2-7 an equivalent that can be told apart is accepted (builder's port of rt-counterfeit's probe to the new interface)",
+   "files": [
+    {
+     "path": "/home/claude/pf3/repros/fg3_equivalent.py",
+     "sha256": "335376b3b9d47ba67129e1bc73518a8052366a042c08b2385907f3c1d0692893",
+     "as": "fg3_equivalent.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/fg3_lib.py",
+     "sha256": "0388e80d9f07edfe57f28d30c504f71df305c5a25f824564b3258922685324d0",
+     "as": "fg3_lib.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/mutation_harness.py",
+     "sha256": "f19a13908868b3f4807c944e677f6fa052f23d77caf3fb790ce5c576af801fae",
+     "as": "pins/mutation_harness.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_allowlist.json",
+     "sha256": "de3df6826d0ebe0ef82b04ad431fe6de3545ff33e2885e2f08c9df638ce57b85",
+     "as": "pins/code-harness/modern_code_allowlist.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_approvers.json",
+     "sha256": "11837f21c1c0ed44da181a935bed3e6a376dd5ee0fdb0f2605bf7970d1012b38",
+     "as": "pins/code-harness/modern_code_approvers.json"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_check.py",
+     "sha256": "e98fe3e007c716037eca22912c0e477b9abe895d67f23ec7f9b33bba1065c7da",
+     "as": "pins/code-harness/modern_code_check.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_core.py",
+     "sha256": "9f2e4d7ee081d842450d8086ec9ac660a63362adf2b6a55c05ade81f0c5d136f",
+     "as": "pins/code-harness/modern_code_core.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_guard.py",
+     "sha256": "8a5b90d782c7225848d0b461ce39c76abe34ad0c970b063bebf7d00d9350a17f",
+     "as": "pins/code-harness/modern_code_guard.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/modern_code_supply.py",
+     "sha256": "a0eb36b14ac8d07861f469d8474dbd8d4cd5ee8baf7c2f4980710111e403402f",
+     "as": "pins/code-harness/modern_code_supply.py"
+    },
+    {
+     "path": "/home/claude/pf3/repros/pins/code-harness/release_dates.json",
+     "sha256": "25c7a31ba3b55d9f0683fc44185f5b94dc492233f1b2feb53bf04832a57ee0a4",
+     "as": "pins/code-harness/release_dates.json"
+    }
+   ],
+   "cmd": [
+    "python3",
+    ".aegis-repro/fg3_equivalent.py"
+   ],
+   "marker": "EQUIVALENT_IS_DISTINGUISHABLE",
+   "expect_exit": 0,
+   "timeout": 600
+  }
+ ]
+}
