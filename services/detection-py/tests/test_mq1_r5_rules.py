@@ -17,8 +17,9 @@ the red team on e6aaff91 (rt-siphon p87/p86, rt-gremlin p80/p84/p81, rt-inquisit
   R1 no 500 (C2): a suspect number Decimal cannot build (0e-99999999999999999999) is a coded 422 that never
      echoes it on the HTTP path, and a ValidationError on the model path; the check raises only
      InexactNumberError.
-  R2 legal bodies pass (C8 over-refusal): the cap counts every numeric leaf that can carry a fraction or
-     exponent (int, float and datetime fields accept 1e0 / 1.7e9), so rt-inquisitor p90's batch is accepted.
+  R2 legal bodies pass (C8 over-refusal): the cap counts every leaf that accepts a JSON number with a fraction or
+     exponent (round 6: found by probing each leaf; float and datetime fields accept 1e0 / 1.7e9, while ints and
+     bools are strict and refuse them), so rt-inquisitor p90's batch (with an integer quantity) is accepted.
   K1 survivor 2b42: a suspect token straight after a closing quote is checked (known_json=True).
 """
 from __future__ import annotations
@@ -32,12 +33,11 @@ import time
 import tracemalloc
 import types
 import typing
-from datetime import datetime
 from decimal import Decimal
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import AwareDatetime, BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, create_model
 
 from conftest import TEST_SERVICE_TOKEN  # noqa: F401  (sets ZBM_SERVICE_TOKEN before api reads it)
 import api
@@ -349,19 +349,30 @@ def test_r1_http_answers_a_coded_422_without_echoing_the_number(tok):
 
 # ---- R2 legal bodies pass ------------------------------------------------------------------------------------------
 def _numeric_leaves(tp, meta=()) -> int:
-    """Independent count of the JSON numbers a legal body can hold (int, float, datetime leaves at list limits)."""
+    """Independent count of the JSON numbers with an exponent a legal body can hold, at list limits. Round 6 (R-3):
+    each leaf is PROBED with JSON numbers that carry an exponent (a one-field model with the leaf's own annotation
+    and constraints); no leaf type is assumed to count, so a bool or int that accepts 1e0 is counted and a strict
+    one is not. (Round 5 hard-coded the code's own type set here, so it could not see the bool leaves.)"""
     origin = typing.get_origin(tp)
     if origin is typing.Annotated:
         base, *extra = typing.get_args(tp)
         return _numeric_leaves(base, (*meta, *extra))
     if origin in (typing.Union, types.UnionType):
-        return max(_numeric_leaves(a, meta) for a in typing.get_args(tp))
+        return max(_numeric_leaves(a, meta) for a in typing.get_args(tp) if a is not type(None))
     if origin is list:
         n = min(m.max_length for m in _meta_flat(meta) if hasattr(m, "max_length") and m.max_length is not None)
         return n * _numeric_leaves(typing.get_args(tp)[0])
     if isinstance(tp, type) and issubclass(tp, BaseModel):
         return sum(_numeric_leaves(f.annotation, (f,)) for f in tp.model_fields.values())
-    return 1 if tp in (int, float, datetime, AwareDatetime) else 0
+    flat = tuple(_meta_flat(meta))
+    probe = create_model("Probe", x=(typing.Annotated[(tp, *flat)] if flat else tp, ...))
+    for tok in ("1e0", "1E+1", "1.7648e9", "0e0"):
+        try:
+            probe.model_validate_json('{"x": %s}' % tok)
+            return 1
+        except ValidationError:
+            pass
+    return 0
 
 
 def _meta_flat(meta):
@@ -377,7 +388,7 @@ def test_r2_the_cap_counts_every_numeric_leaf_of_every_route():
     assert api.MAX_SUSPECT_NUMBERS == expected == zm.DEFAULT_MAX_SUSPECT_NUMBERS
 
 
-def _p90_body() -> str:
+def _p90_body(quantity: str = "1") -> str:
     order = {"order_id": "o-__N__", "customer_id": "c-1", "placed_at": "2026-12-01T00:00:00Z", "status": "paid",
              "line_items": [{"sku": "A", "unit_price_usd": "100.00", "quantity": "__Q__"}],
              "discounts": [{"code": "D%d" % k, "percent_off": "__R__"} for k in range(10)],
@@ -385,7 +396,7 @@ def _p90_body() -> str:
                            "click_timestamp": "2026-11-30T00:00:00Z", "order_timestamp": "2026-12-01T00:00:00Z",
                            "attribution_window_hours": 48},
              "source_platform": "shopify"}
-    one = json.dumps(order).replace('"__R__"', "12.500000000000000").replace('"__Q__"', "1e0")
+    one = json.dumps(order).replace('"__R__"', "12.500000000000000").replace('"__Q__"', quantity)
     return '{"client_id": "acme", "orders": [%s]}' % ", ".join(one.replace("__N__", str(n)) for n in range(1000))
 
 
@@ -394,19 +405,23 @@ def test_r2_p90_legal_batch_is_accepted_over_http():
     api.OrdersRequest.model_validate_json(body)
     r = TestClient(api.app).post(ROUTE, content=body.encode(), headers=AUTH)
     assert r.status_code == 200, r.text[:200]
+    # Round 6 (H-1): p90 wrote quantity as 1e0; a quantity is now a strict int, so that body is a coded 422 for the
+    # quantity itself (int_type), never the suspect-number cap.
+    r = TestClient(api.app).post(ROUTE, content=_p90_body("1e0").encode(), headers=AUTH)
+    assert r.status_code == 422 and r.json()["detail"][0]["type"] == "int_type", r.text[:200]
 
 
 def test_r2_a_legal_batch_with_every_numeric_leaf_suspect_is_accepted():
-    """Every line item (50 per order), timestamp and window written with an exponent: the cap must admit it."""
-    item = {"sku": "A", "unit_price_usd": "1.00", "quantity": "__Q__"}
+    """Every leaf that accepts a JSON number (timestamps, rates) written with an exponent, at list limits: the cap must
+    admit it. Round 6: ints and bools are strict (ExactInt / ExactBool), so quantity and the window are integers."""
+    item = {"sku": "A", "unit_price_usd": "1.00", "quantity": 1}
     order = {"order_id": "o-__N__", "customer_id": "c-1", "placed_at": "__TS__", "status": "paid",
              "line_items": [item] * 50,
              "discounts": [{"code": "D%d" % k, "percent_off": "__R__"} for k in range(10)],
              "affiliate": {"affiliate_id": "a1", "commission_rate_percent": "__R__", "click_timestamp": "__TS__",
-                           "order_timestamp": "__TS__", "attribution_window_hours": "__W__"},
+                           "order_timestamp": "__TS__", "attribution_window_hours": 48},
              "source_platform": "shopify"}
-    one = (json.dumps(order).replace('"__R__"', "1.25e1").replace('"__Q__"', "1e0")
-           .replace('"__TS__"', "1.7648e9").replace('"__W__"', "4.8e1"))
+    one = json.dumps(order).replace('"__R__"', "1.25e1").replace('"__TS__"', "1.7648e9")
     body = '{"client_id": "acme", "orders": [%s]}' % ", ".join(one.replace("__N__", str(n)) for n in range(1000))
     api.OrdersRequest.model_validate_json(body)
     assert _check(body.encode()) == "ok"

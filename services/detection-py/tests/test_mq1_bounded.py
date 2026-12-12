@@ -4,8 +4,9 @@ Rules, written before the fix:
   B1 cap from the schema: the most suspect numbers (JSON numbers with a fraction or exponent that a double may
      cut: an exponent, or 16+ digits) a LEGAL request body can hold is the count of numeric fields its schema admits
      at its list limits. Round 5 (rt-inquisitor p90): int, float and datetime fields all accept such a number
-     (quantity 1e0), so all count. For every route that is OrdersRequest: MAX_BATCH_ITEMS orders x (placed_at + 50
-     quantities + 10 percent_off + affiliate rate, 2 timestamps, window) = 1,000 x 65 = 65,000.
+     (quantity 1e0), so all count. Round 6 (H-1, R-1): every int and bool leaf of a route is strict (ExactInt /
+     ExactBool) and refuses one, so only float and datetime leaves count. For every route that is OrdersRequest:
+     MAX_BATCH_ITEMS orders x (placed_at + 10 percent_off + affiliate rate, 2 timestamps) = 1,000 x 14 = 14,000.
   B2 a body at the cap is checked exactly and accepted; one more suspect number is refused with a coded 422
      (type "suspect_number_limit"), and the 422 never echoes the input.
   B3 bounded work: the exact check runs on at most cap tokens, whatever the body holds; no Python callback per
@@ -43,7 +44,7 @@ def scan_path():
     return "single-pass"
 
 
-CAP = 65_000
+CAP = 14_000
 
 
 # ---- B1 ------------------------------------------------------------------------------------------------------------
@@ -51,7 +52,7 @@ CAP = 65_000
 def test_cap_is_derived_from_the_schema_list_limits():
     lim = zm_limits()
     assert request_limits.max_number_values(api.OrdersRequest) == api.MAX_BATCH_ITEMS * (
-        1 + lim.MAX_LINE_ITEMS_PER_ORDER + lim.MAX_DISCOUNTS_PER_ORDER + 4) == CAP
+        1 + lim.MAX_DISCOUNTS_PER_ORDER + 3) == CAP
     assert api.MAX_SUSPECT_NUMBERS == max(request_limits.max_number_values(m)
                                           for m in api.ROUTE_REQUEST_MODELS.values()) == CAP
     assert zm.DEFAULT_MAX_SUSPECT_NUMBERS == api.MAX_SUSPECT_NUMBERS
@@ -73,16 +74,18 @@ def test_number_counter_counts_lists_optionals_and_nesting():
         c: int = Field(ge=0, le=10)
         d: AwareDatetime
         e: Optional[datetime] = None
-        f: bool = False                 # bool, str and money refuse a JSON number: never counted
-        g: str = ""
+        f: bool = False                 # round 6: a lax bool accepts 1e0 (True), so it counts
+        g: str = ""                     # str and money refuse a JSON number: never counted
         h: zm.Money = None
+        i: zm.ExactInt = Field(ge=0, le=10)    # strict int and bool refuse a JSON number: never counted
+        j: zm.ExactBool = False
 
     class Root(BaseModel):
         x: float | None = None
         leaves: list[Leaf] = Field(max_length=7)
         one: Leaf
-    assert request_limits.max_number_values(Leaf) == 5
-    assert request_limits.max_number_values(Root) == 1 + 7 * 5 + 5
+    assert request_limits.max_number_values(Leaf) == 6
+    assert request_limits.max_number_values(Root) == 1 + 7 * 6 + 6
 
 
 # ---- B2 ------------------------------------------------------------------------------------------------------------
