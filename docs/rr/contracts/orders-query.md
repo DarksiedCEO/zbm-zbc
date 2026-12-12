@@ -10,7 +10,7 @@ Code: `services/detection-py/src/store_connector/orders_query.py` (the composer)
 code. Each group, switch, selection key, open item and cost row below must appear here exactly as the code has it.
 
 Status: built on `claude/rr-orders-query-1-20261211`, based on integration-7 @ 37c45bc; round-2 fixes on
-`claude/rr-orders-query-2-20261211` (red team at b8a0137). Not merged. The field names
+`claude/rr-orders-query-2-20261211` (red teams at b8a0137 and d2c7f71). Not merged. The field names
 are UNVERIFIED against Shopify's docs (see "Open items"). Nothing here was checked on the web (no web tools on Dec 11
 2026).
 
@@ -52,10 +52,13 @@ are UNVERIFIED against Shopify's docs (see "Open items"). Nothing here was check
    reach a sync, where it used to be reported as `STORE_RESPONSE_INVALID` (rt-gremlin G2), and `"0"` / `"false"` can
    never send `customer { id }` (rt-gremlin G3). The customer field is decided from those checked booleans only. The
    check is local; it moves to `zbm_guards.strict_bool` when `claude/rr-guards-1-20261211` merges.
-9. **The registry is read-only in-process (C7, round 2).** `GROUPS`, `SELECTIONS`, `ANCHORS`, `OPEN_ITEMS` and
-   `shopify_models._ORDERS_MODELS` are `MappingProxyType`s and every member is a frozen dataclass of tuples and
-   strings: an item write or delete raises `TypeError` and there is no `update` / `clear` / `pop` (rt-counterfeit C1:
-   they were plain dicts). Rebinding a module attribute is still possible in Python; no code does it.
+9. **The registry is read-only in-process (C7, round 2).** `GROUPS`, `SELECTIONS`, `ANCHORS`, `OPEN_ITEMS`,
+   `_ANCHOR_AT` and `shopify_models._ORDERS_MODELS` are `MappingProxyType`s: an item write or delete raises
+   `TypeError` and there is no `update` / `clear` / `pop` (rt-counterfeit C1: they were plain dicts; `_ANCHOR_AT`,
+   the splice offsets `compose` uses, round 3). In `orders_query`, every member is a `str`, an `int` (the offsets
+   in `_ANCHOR_AT`) or a frozen dataclass whose fields are `str`, `int`, `bool` and `tuple` values; the members of
+   `_ORDERS_MODELS` are response model classes. Rebinding a module attribute is still possible in Python; no code
+   does it.
 
 ## Which lane needs which fields, and which switch turns them on
 

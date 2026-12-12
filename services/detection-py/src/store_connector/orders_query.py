@@ -89,8 +89,8 @@ class FieldGroup:
     soft: bool               # a refusal of this group drops the group and re-asks the page (else the read fails)
 
 
-# The registry is READ-ONLY in-process (round 2, rt-counterfeit C1): every mapping below is a MappingProxyType over a
-# dict no other name holds, and every member is a frozen dataclass of tuples and strings. A write raises TypeError.
+# The registry is READ-ONLY in-process (round 2, rt-counterfeit C1): every mapping below (and _ANCHOR_AT) is a
+# MappingProxyType; members are str, int or frozen dataclasses of str/int/bool/tuple. A write raises TypeError.
 ANCHORS = MappingProxyType({
     "order_head": Anchor("nodes { legacyResourceId createdAt ", len("nodes { legacyResourceId createdAt ")),
     "after_financial_status": Anchor("displayFinancialStatus ", len("displayFinancialStatus ")),
