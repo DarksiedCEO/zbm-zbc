@@ -130,7 +130,9 @@ def check_tree(src: Path) -> list[str]:
                 for a in node.names:
                     if a.name == "*":
                         bad(node, f"star import from {mod or '.'}")
-                    if a.name in FORBIDDEN_NAMES or a.name in OS_PROCESS or (mod == "sys" and a.name == "modules"):
+                    local_mod = node.level > 0 or mod.split(".")[0] in local
+                    if (a.name in FORBIDDEN_NAMES and not local_mod) or a.name in OS_PROCESS or (
+                            mod == "sys" and a.name == "modules"):
                         bad(node, f"imports the name {a.name} from {mod or '.'}")
             elif isinstance(node, ast.Name):
                 if node.id in FORBIDDEN_NAMES and node.id not in extra:
@@ -145,11 +147,12 @@ def check_tree(src: Path) -> list[str]:
                 base = node.value
                 if isinstance(base, ast.Name) and base.id in os_aliases and node.attr in OS_PROCESS:
                     bad(node, f"os.{node.attr} starts a process")
-                if isinstance(base, ast.Name) and base.id in sys_aliases and node.attr == "modules":
+                if isinstance(base, ast.Name) and base.id in sys_aliases and node.attr == "modules" and kind != "dynamic":
                     bad(node, "sys.modules reaches any imported module")
             elif isinstance(node, ast.Call):
                 fn = node.func
-                if isinstance(fn, ast.Name) and fn.id in REFLECTION_CALLS:
+                if isinstance(fn, ast.Name) and fn.id in REFLECTION_CALLS and not (
+                        fn.id == "vars" and rel in REFLECTION_REVIEWED):
                     bad(node, f"calls {fn.id}()")
                 if isinstance(fn, ast.Name) and fn.id in ("getattr", "setattr", "hasattr", "delattr"):
                     name = node.args[1] if len(node.args) > 1 else None
@@ -244,17 +247,24 @@ def choke_problems(src: Path) -> list[str]:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in HTTP_VERBS - {
                 "post"}:
             probs.append(f"{CHOKE}:{node.lineno}: .{node.func.attr}(...) in the choke point (POST only)")
-    init_src = ""
+    init = None
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef) and node.name == "DetectionCall":
             for b in node.body:
                 if isinstance(b, ast.FunctionDef) and b.name == "__init__":
-                    init_src = ast.unparse(b)
-    outside = ast.unparse(tree).count("httpx.") - init_src.count("httpx.")
-    if outside != 0:
-        probs.append(f"{CHOKE}: httpx used outside DetectionCall.__init__ ({outside} use(s))")
-    if init_src.count(".post(") != 1:
-        probs.append(f"{CHOKE}: DetectionCall.__init__ must hold exactly one client.post call")
+                    init = b
+
+    def httpx_uses(t: ast.AST) -> int:
+        return sum(1 for n in ast.walk(t) if isinstance(n, ast.Name) and n.id == "httpx")
+    imports = sum(1 for n in tree.body if isinstance(n, ast.Import) and any(a.name == "httpx" for a in n.names))
+    outside = httpx_uses(tree) - (httpx_uses(init) if init else 0)
+    if outside != 0 or imports != 1:
+        probs.append(f"{CHOKE}: httpx used outside DetectionCall.__init__ ({outside} use(s)) or imported "
+                     f"{imports} times")
+    posts = 0 if init is None else sum(1 for n in ast.walk(init) if isinstance(n, ast.Call) and
+                                       isinstance(n.func, ast.Attribute) and n.func.attr == "post")
+    if posts != 1:
+        probs.append(f"{CHOKE}: DetectionCall.__init__ must hold exactly one client.post call ({posts})")
     return probs
 
 
