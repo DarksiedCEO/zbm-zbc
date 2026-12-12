@@ -314,7 +314,8 @@ def derive_go_calls(sources: dict[str, str], recognised: set[str] | None = None)
             # Every func and method is read (a package-level helper that calls c.doJSON is a call site too, V1);
             # only DetectionClient methods may also build a raw http.NewRequest to c.baseURL.
             if recv == "DetectionClient" and fn in transports:
-                if not re.search(r"\.baseURL\s*\+\s*path\b", body):
+                # GO-E (round 5): the choke point builds the URL as c.requestURL(path) (a validated url.URL).
+                if not re.search(r"\.baseURL\s*\+\s*path\b|\.requestURL\(\s*path\s*\)", body):
                     raise Underivable(f"{name}: transport {fn} does not build its URL from baseURL+path")
                 file_requests -= sum(body.count(t) for t in tokens)
                 continue  # the transport itself: takes the path as a parameter

@@ -336,6 +336,24 @@ func internalUseProblems(fset *token.FileSet, files []*ast.File) []string {
 						probs = append(probs, fmt.Sprintf("%s: %s calls or takes the transport %s (only route methods may)",
 							at(x), name, x.Sel.Name))
 					}
+				case *ast.BinaryExpr:
+					// GO-E: a request URL is the validated base with its path set (requestURL), never a concatenation.
+					if x.Op == token.ADD {
+						refersToBase := false
+						for _, side := range []ast.Expr{x.X, x.Y} {
+							ast.Inspect(side, func(m ast.Node) bool {
+								if sel, ok := m.(*ast.SelectorExpr); ok && (sel.Sel.Name == "base" ||
+									sel.Sel.Name == "baseURL") {
+									refersToBase = true
+								}
+								return true
+							})
+						}
+						if refersToBase {
+							probs = append(probs, fmt.Sprintf("%s: %s concatenates the base URL (use requestURL)",
+								at(x), name))
+						}
+					}
 				case *ast.GoStmt:
 					probs = append(probs, fmt.Sprintf("%s: %s starts a goroutine in the choke point", at(x), name))
 				}

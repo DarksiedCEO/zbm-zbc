@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -20,10 +24,11 @@ import (
 // that actually failed (fix wave 3, AEGIS D3: ledger failures used to be
 // labeled "detection-py").
 type DetectionClient struct {
-	service     string // "detection-py" or "ledger-rust"
-	baseURL     string
-	token       string  // bearer token sent as Authorization; empty means "send nothing"
-	signer      *Signer // ADR 0055: when set, every request is signed and token is not sent
+	service     string   // "detection-py" or "ledger-rust"
+	base        *url.URL // scheme and host only, validated once (parseBase); nil when baseErr is set
+	baseErr     error    // why the base was refused: every call then fails as request_build, sending nothing
+	token       string   // bearer token sent as Authorization; empty means "send nothing"
+	signer      *Signer  // ADR 0055: when set, every request is signed and token is not sent
 	httpClient  *http.Client
 	maxResponse int64 // largest response body accepted from this service
 }
@@ -100,9 +105,11 @@ func NewDetectionClient(baseURL, token string) *DetectionClient {
 }
 
 func newServiceClient(service, baseURL, token string, maxResponse int64) *DetectionClient {
+	base, baseErr := parseBase(baseURL)
 	return &DetectionClient{
 		service: service,
-		baseURL: baseURL,
+		base:    base,
+		baseErr: baseErr,
 		token:   token,
 		httpClient: &http.Client{
 			Timeout:   upstreamCallTimeout,
@@ -130,7 +137,11 @@ func (c *DetectionClient) doJSON(ctx context.Context, method, path string, body 
 		sent = b
 	}
 
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reqBody)
+	target, err := c.requestURL(path)
+	if err != nil {
+		return c.upstreamErr(UpstreamBadRequest, method, path, 0, err.Error())
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, reqBody)
 	if err != nil {
 		return c.upstreamErr(UpstreamBadRequest, method, path, 0, err.Error())
 	}
@@ -184,6 +195,48 @@ type wrappedUpstreamError struct {
 
 func (e *wrappedUpstreamError) Unwrap() []error { return []error{e.UpstreamError, e.cause} }
 
+// parseBase validates a service base URL once, at construction (rt-labyrinth GO-E, round 4: a base ending in
+// "<route>#" turned an allowlisted route method into a request for <route>). Accepted: http or https, a host, an
+// optional numeric port, an empty path (or "/"), no query, no fragment, no userinfo. Only scheme and host are kept.
+// The error never quotes the base (it may carry a token-like value in its userinfo).
+func parseBase(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return nil, errors.New("service base URL does not parse")
+	}
+	switch {
+	case u.Scheme != "http" && u.Scheme != "https":
+		return nil, errors.New("service base URL must be http or https")
+	case u.Opaque != "" || u.Host == "" || u.Hostname() == "":
+		return nil, errors.New("service base URL has no host")
+	case u.User != nil:
+		return nil, errors.New("service base URL must not carry userinfo")
+	case u.Path != "" && u.Path != "/", u.RawPath != "":
+		return nil, errors.New("service base URL must have no path")
+	case u.RawQuery != "" || u.ForceQuery || strings.Contains(raw, "?"):
+		return nil, errors.New("service base URL must have no query")
+	case u.Fragment != "" || strings.Contains(raw, "#"):
+		return nil, errors.New("service base URL must have no fragment")
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.Atoi(p); err != nil || n < 1 || n > 65535 {
+			return nil, errors.New("service base URL has a bad port")
+		}
+	}
+	return &url.URL{Scheme: u.Scheme, Host: u.Host}, nil
+}
+
+// requestURL is the base with its path set to the route literal, built as a url.URL (never by concatenating
+// strings, so nothing in the base can turn the route into a query or a fragment).
+func (c *DetectionClient) requestURL(path string) (string, error) {
+	if c.baseErr != nil {
+		return "", c.baseErr
+	}
+	u := *c.base
+	u.Path = path
+	return u.String(), nil
+}
+
 // exchange sends one request and returns its status and (bounded) body without judging the status: for the
 // callers that read a non-2xx answer as data (a store refusal, a ledger 409 verdict, a 201-vs-200 append). It is
 // the raw half of doJSON, with the same request, credential and limits: Content-Type is set when there is a body,
@@ -193,7 +246,11 @@ func (c *DetectionClient) exchange(ctx context.Context, method, path string, bod
 	if body != nil {
 		reqBody = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reqBody)
+	target, err := c.requestURL(path)
+	if err != nil {
+		return 0, nil, c.upstreamErr(UpstreamBadRequest, method, path, 0, err.Error())
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target, reqBody)
 	if err != nil {
 		return 0, nil, c.upstreamErr(UpstreamBadRequest, method, path, 0, err.Error())
 	}

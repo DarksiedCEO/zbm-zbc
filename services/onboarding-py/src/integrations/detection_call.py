@@ -4,7 +4,12 @@ By construction: every other onboarding module is refused an HTTP library, the n
 import (tests/test_http_boundary.py), so the requests onboarding can send to detection-py are exactly the functions
 here. DetectionCall holds its httpx client only inside a closure in __init__ (no attribute holds it) and has no
 attribute but one function per route of ROUTES, which must equal onboarding's entry in
-docs/security/service-identity-routes.json (TestChokeSurface). There is no function that takes a path.
+docs/security/service-identity-routes.json (TestChokeSurface). There is no function that takes a path. Its routes,
+the httpx names and the reply/error types are captured at import (FROZEN_ROUTES, _make_choke): rebinding a module
+attribute later changes nothing it sends.
+
+This is defence in depth, not a proof: Python code can still reach the closure (inspect.getclosurevars, PY-B) or
+open its own connection by other means; the guarantee is detection-py's verifier allowlist (ADR 0055).
 
 Each function posts its body as JSON exactly as HttpRevenueRecoveryClient did before this module existed (same
 client settings, same request), and returns the status and a way to read the JSON answer. A request that got no HTTP
@@ -13,7 +18,8 @@ answer raises DetectionUnreachable carrying only the httpx exception's class nam
 
 from __future__ import annotations
 
-from typing import Any, Callable, Optional
+from types import MappingProxyType
+from typing import Any, Callable, Mapping, Optional
 
 import httpx
 
@@ -55,23 +61,37 @@ def _bind(send: Callable[[str, dict], DetectionReply], path: str) -> Callable[[d
     return call
 
 
-class DetectionCall:
-    """One function per route of ROUTES, as attributes named in ROUTES; nothing else."""
+# Frozen at import (rt-labyrinth PY-D, round 4): function name -> (method, route). The class below is built by
+# _make_choke from these values and the httpx names, all captured in its closure now; rebinding ROUTES, httpx,
+# DetectionReply, DetectionUnreachable or _bind on this module later changes nothing that is sent.
+FROZEN_ROUTES: Mapping[str, tuple[str, str]] = MappingProxyType({name: (method, path) for method, path, name in ROUTES})
 
-    __slots__ = tuple(name for _method, _path, name in ROUTES)
 
-    def __init__(self, base_url: str, token: str, timeout_s: float = 10.0, transport: Optional[Any] = None):
-        client = httpx.Client(
-            base_url=base_url.rstrip("/"), headers={"Authorization": f"Bearer {token}"}, timeout=timeout_s,
-            transport=transport,
-        )
+def _make_choke(routes, client_cls, http_error, reply_cls, unreachable_cls, bind):  # noqa: ANN001 - import-time only
+    paths = tuple((name, path) for name, (_method, path) in routes.items())
 
-        def send(path: str, body: dict) -> DetectionReply:
-            try:
-                r = client.post(path, json=body)
-            except httpx.HTTPError as exc:
-                raise DetectionUnreachable(type(exc).__name__) from None
-            return DetectionReply(r.status_code, r.json)
+    class DetectionCall:
+        """One function per route of ROUTES, as attributes named in ROUTES; nothing else."""
 
-        for _method, path, name in ROUTES:
-            object.__setattr__(self, name, _bind(send, path))
+        __slots__ = tuple(name for name, _path in paths)
+
+        def __init__(self, base_url: str, token: str, timeout_s: float = 10.0, transport: Optional[Any] = None):
+            client = client_cls(
+                base_url=base_url.rstrip("/"), headers={"Authorization": f"Bearer {token}"}, timeout=timeout_s,
+                transport=transport,
+            )
+
+            def send(path: str, body: dict) -> Any:
+                try:
+                    r = client.post(path, json=body)
+                except http_error as exc:
+                    raise unreachable_cls(type(exc).__name__) from None
+                return reply_cls(r.status_code, r.json)
+
+            for name, path in paths:
+                object.__setattr__(self, name, bind(send, path))
+
+    return DetectionCall
+
+
+DetectionCall = _make_choke(FROZEN_ROUTES, httpx.Client, httpx.HTTPError, DetectionReply, DetectionUnreachable, _bind)

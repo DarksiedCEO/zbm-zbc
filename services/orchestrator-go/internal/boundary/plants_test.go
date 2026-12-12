@@ -247,6 +247,10 @@ func init() {
 	go func() { _, _ = http.Get("http://127.0.0.1:18000/agents/coupon-leaks/detect") }()
 }
 `,
+	"choke-concat-base": `package detectioncall
+
+func (c *DetectionClient) rtURL(path string) string { return c.base.String() + path }
+`,
 	"choke-package-var": `package detectioncall
 
 import "net/http"

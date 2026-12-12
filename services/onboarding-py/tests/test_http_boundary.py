@@ -147,7 +147,8 @@ def check_tree(src: Path) -> list[str]:
                 base = node.value
                 if isinstance(base, ast.Name) and base.id in os_aliases and node.attr in OS_PROCESS:
                     bad(node, f"os.{node.attr} starts a process")
-                if isinstance(base, ast.Name) and base.id in sys_aliases and node.attr == "modules" and kind != "dynamic":
+                if (isinstance(base, ast.Name) and base.id in sys_aliases and node.attr == "modules"
+                        and kind != "dynamic"):
                     bad(node, "sys.modules reaches any imported module")
             elif isinstance(node, ast.Call):
                 fn = node.func
@@ -223,23 +224,53 @@ def choke_problems(src: Path) -> list[str]:
             probs.append(f"{CHOKE}: {m} {p} is named {n}, want {route_function_name(m, p)}")
         if m != "POST":
             probs.append(f"{CHOKE}: {m} {p}: the choke point sends POST only (extend it, and this rule, first)")
-    allowed_top = {"ROUTES", "DetectionUnreachable", "DetectionReply", "DetectionCall", "_bind"}
+    allowed_top = {"ROUTES", "DetectionUnreachable", "DetectionReply", "_bind", "_make_choke"}
     for node in tree.body:
         name = getattr(node, "name", None)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and name not in allowed_top:
             probs.append(f"{CHOKE}:{node.lineno}: {name} is not on the choke point's fixed surface")
         if isinstance(node, ast.FunctionDef) and name == "_bind":
-            src_bind = ast.unparse(node)
-            if "httpx" in src_bind or len(node.body) != 2:
+            if "httpx" in ast.unparse(node) or len(node.body) != 2:
                 probs.append(f"{CHOKE}: _bind must only close over send and the route")
-        if isinstance(node, ast.ClassDef) and name == "DetectionCall":
-            methods = [b.name for b in node.body if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))]
-            if methods != ["__init__"]:
-                probs.append(f"{CHOKE}: DetectionCall defines {methods}; only __init__ (route functions are slots)")
-            slots = [b for b in node.body if isinstance(b, ast.Assign) and
-                     any(isinstance(t, ast.Name) and t.id == "__slots__" for t in b.targets)]
-            if len(slots) != 1:
-                probs.append(f"{CHOKE}: DetectionCall needs __slots__ (no attribute but the route functions)")
+    # PY-D (round 5): the class is built at import from frozen values; the module-level names it is built from are
+    # never read again. Exactly: FROZEN_ROUTES = MappingProxyType(...) and DetectionCall = _make_choke(FROZEN_ROUTES,
+    # httpx.Client, httpx.HTTPError, DetectionReply, DetectionUnreachable, _bind).
+    assigns = {t.id: n for n in tree.body if isinstance(n, (ast.Assign, ast.AnnAssign))
+               for t in ([n.target] if isinstance(n, ast.AnnAssign) else n.targets) if isinstance(t, ast.Name)}
+    frozen = assigns.get("FROZEN_ROUTES")
+    if frozen is None or not (isinstance(frozen.value, ast.Call) and ast.unparse(frozen.value.func) ==
+                              "MappingProxyType"):
+        probs.append(f"{CHOKE}: FROZEN_ROUTES must be a MappingProxyType built at import")
+    made = assigns.get("DetectionCall")
+    want_made = ("_make_choke(FROZEN_ROUTES, httpx.Client, httpx.HTTPError, DetectionReply, DetectionUnreachable, "
+                 "_bind)")
+    if made is None or ast.unparse(made.value) != want_made:
+        probs.append(f"{CHOKE}: DetectionCall must be {want_made}")
+    make = next((n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_make_choke"), None)
+    cls = None if make is None else next((n for n in ast.walk(make) if isinstance(n, ast.ClassDef)), None)
+    if cls is None or cls.name != "DetectionCall":
+        probs.append(f"{CHOKE}: _make_choke must define DetectionCall")
+    else:
+        methods = [b.name for b in cls.body if isinstance(b, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        if methods != ["__init__"]:
+            probs.append(f"{CHOKE}: DetectionCall defines {methods}; only __init__ (route functions are slots)")
+        if not any(isinstance(b, ast.Assign) and
+                   any(isinstance(t, ast.Name) and t.id == "__slots__" for t in b.targets) for b in cls.body):
+            probs.append(f"{CHOKE}: DetectionCall needs __slots__ (no attribute but the route functions)")
+        posts = sum(1 for n in ast.walk(cls) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and
+                    n.func.attr == "post")
+        if posts != 1:
+            probs.append(f"{CHOKE}: DetectionCall must hold exactly one client.post call ({posts})")
+        # Inside the factory, no module global is read but the factory's own parameters and builtins.
+        params = {a.arg for a in make.args.args}
+        local = params | {n.id for n in ast.walk(make) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} | {
+            a.arg for n in ast.walk(make) if isinstance(n, (ast.FunctionDef, ast.Lambda)) for a in n.args.args} | {
+            "DetectionCall", "tuple", "type", "object", "Any", "Optional", "str", "float", "dict"} | {
+            n.name for n in ast.walk(make) if isinstance(n, (ast.FunctionDef, ast.ExceptHandler)) and n.name}
+        for n in ast.walk(make):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local:
+                probs.append(f"{CHOKE}:{n.lineno}: _make_choke reads the module global {n.id} (freeze it as a "
+                             "parameter)")
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) and node.value.id == "httpx":
             if node.attr not in ("Client", "HTTPError"):
@@ -247,24 +278,11 @@ def choke_problems(src: Path) -> list[str]:
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in HTTP_VERBS - {
                 "post"}:
             probs.append(f"{CHOKE}:{node.lineno}: .{node.func.attr}(...) in the choke point (POST only)")
-    init = None
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ClassDef) and node.name == "DetectionCall":
-            for b in node.body:
-                if isinstance(b, ast.FunctionDef) and b.name == "__init__":
-                    init = b
-
-    def httpx_uses(t: ast.AST) -> int:
-        return sum(1 for n in ast.walk(t) if isinstance(n, ast.Name) and n.id == "httpx")
+    uses = sum(1 for n in ast.walk(tree) if isinstance(n, ast.Name) and n.id == "httpx")
     imports = sum(1 for n in tree.body if isinstance(n, ast.Import) and any(a.name == "httpx" for a in n.names))
-    outside = httpx_uses(tree) - (httpx_uses(init) if init else 0)
-    if outside != 0 or imports != 1:
-        probs.append(f"{CHOKE}: httpx used outside DetectionCall.__init__ ({outside} use(s)) or imported "
-                     f"{imports} times")
-    posts = 0 if init is None else sum(1 for n in ast.walk(init) if isinstance(n, ast.Call) and
-                                       isinstance(n.func, ast.Attribute) and n.func.attr == "post")
-    if posts != 1:
-        probs.append(f"{CHOKE}: DetectionCall.__init__ must hold exactly one client.post call ({posts})")
+    if uses != 2 or imports != 1:
+        probs.append(f"{CHOKE}: httpx must be imported once and used only in the DetectionCall = _make_choke(...) "
+                     f"line ({uses} use(s), {imports} import(s))")
     return probs
 
 
@@ -371,8 +389,10 @@ CHOKE_PLANTS = {
     "extra-route": lambda s: s.replace('ROUTES: tuple[tuple[str, str, str], ...] = (\n',
                                        'ROUTES: tuple[tuple[str, str, str], ...] = (\n    ("POST", '
                                        '"/revenue-recovery/recheck", "post_revenue_recovery_recheck"),\n'),
-    "generic-send-method": lambda s: s.replace("    def __init__(", "    def send(self, path, body):\n"
-                                               "        return None\n\n    def __init__("),
+    "generic-send-method": lambda s: s.replace("        def __init__(self, base_url",
+                                               "        def send(self, path, body):\n            return None\n\n"
+                                               "        def __init__(self, base_url"),
+    "reads-module-routes": lambda s: s.replace("    paths = tuple(", "    _r = ROUTES\n    paths = tuple("),
     "module-level-client": lambda s: s + "\n\ndef leak(u):\n    return httpx.Client().post(u)\n",
     "wrong-verb": lambda s: s.replace("client.post(", "client.request('POST', "),
 }
