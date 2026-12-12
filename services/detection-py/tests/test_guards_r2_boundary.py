@@ -219,12 +219,27 @@ def test_mounted_sub_apps_get_the_boundary_at_install():
     verify_error_boundary(app)
 
 
-def test_a_sub_app_mounted_after_install_stops_the_app_serving():
+def test_a_sub_app_mounted_after_install_is_covered_at_the_first_request():
+    """p20: the wiring note said "install right after app = FastAPI(...)"; a later mount must still be covered."""
     app = _base_app()
     install_error_boundary(app, detection_py_rules())
     app.mount("/late", _sub())
-    with pytest.raises(BoundaryMisuse, match="mounted"):
+    with pytest.raises(BoundaryMisuse, match="mounted"):          # before the first request it is not yet in force
         verify_error_boundary(app)
+    r = _client(app).get("/late/x")
+    assert r.status_code == 503 and r.json()["detail"]["reason"] == "STORE_UNAVAILABLE"
+    verify_error_boundary(app)
+
+
+def test_a_late_sub_app_that_cannot_take_the_boundary_stops_the_app_serving():
+    app = _base_app()
+    install_error_boundary(app, detection_py_rules())
+    sub = _sub()
+
+    async def leaky(request, exc):
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    sub.add_exception_handler(Exception, leaky)
+    app.mount("/late", sub)
     r = _client(app).get("/ok")
     assert r.status_code == 500 and r.text in ("", "Internal Server Error")      # TestClient sends an empty body
 

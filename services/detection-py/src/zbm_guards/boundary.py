@@ -12,7 +12,8 @@
   leaf's rule answers; otherwise the group is unknown);
 - anything else answers 500 ``{"detail": "internal error"}``: no traceback, type or message;
 - ``HTTPException``, request validation (422) and successful answers are untouched;
-- mounted Starlette/FastAPI sub-apps found at install get the same boundary (they have their own error handling).
+- mounted Starlette/FastAPI sub-apps get the same boundary (they have their own error handling): those mounted
+  before install at install, those mounted later when the app builds its middleware stack (first request).
 
 A rule's status must be 4xx or 503. The handlers log the exception's TYPE, the status, the method and the route
 TEMPLATE, never the message. Starlette re-raises an unknown error after the 500 is sent, so the server log keeps its
@@ -22,10 +23,10 @@ Install refuses a debug app, an app that has already served, a second install, d
 existing handler for a rule type, and an existing handler for a SUBCLASS of a rule type (it would shadow the rule).
 
 Staying in force (red team on 465b214, p30): Starlette reads ``debug`` and the handler table once, when it builds the
-middleware stack on the first request. Install wraps that build with ``verify_error_boundary``, so debug switched on
-later, a later catch-all, a replaced or removed rule handler, a later handler that shadows a rule, or a Starlette
-sub-app mounted later make the app refuse to serve (the server answers a plain 500, no traceback) instead of
-leaking. Call ``verify_error_boundary(app)`` in a startup check or a test to see the same verdict as an exception.
+middleware stack on the first request. Install wraps that build: it first gives the boundary to any Starlette sub-app
+mounted after install, then runs ``verify_error_boundary``, so debug switched on later, a later catch-all, a replaced
+or removed rule handler, a later handler that shadows a rule, or a late sub-app the boundary cannot be installed on
+make the app refuse to serve (the server answers a plain 500, no traceback) instead of leaking. Call ``verify_error_boundary(app)`` in a startup check or a test to see the same verdict as an exception.
 After the stack is built, Starlette ignores changes to ``debug`` and to the handler table.
 
 Not covered (the status line is already sent): an error in a background task (it runs after the answer) and an
@@ -243,6 +244,10 @@ def _install(app: Starlette, got: tuple[ErrorRule, ...]) -> None:
     original = app.build_middleware_stack
 
     def guarded_build() -> Any:
+        with _INSTALL_LOCK:                 # sub-apps mounted after install are covered now, before the first request
+            for sub in _mounted(app):
+                if sub not in _REGISTRY:
+                    _install(sub, got)
         verify_error_boundary(app)          # raises: the app refuses to serve rather than serve without the boundary
         return original()
 
