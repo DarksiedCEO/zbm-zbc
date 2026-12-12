@@ -243,6 +243,8 @@ var gatePlants = map[string]map[string]string{
 		"var rtFast, _ = syscall.Getenv(\"ZBM_RT_FAST\")\n"},
 	"lookupenv-outside-childenv": {"internal/boundary/zz_rt_ce_test.go": "package boundary\n\nimport \"os\"\n\n" +
 		"func notChildEnv() bool { _, ok := os.LookupEnv(\"ZBM_RT_FAST\"); return ok }\n"},
+	"testmain-only": {"internal/client/zz_rt_tm_test.go": "package client\n\nimport \"testing\"\n\n" +
+		"func TestMain(m *testing.M) { _ = m }\n"},
 	"xtest-package": {"internal/boundary/zz_rt_x_test.go": "package boundary_test\n\nimport \"testing\"\n\n" +
 		"func TestRTX(t *testing.T) {}\n"},
 }
