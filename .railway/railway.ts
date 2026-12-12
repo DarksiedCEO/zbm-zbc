@@ -14,11 +14,17 @@ import { defineRailway, github, preserve, project, service, volume } from "railw
 import type { ServiceNode, VolumeConfig, VolumeMount } from "railway/iac";
 
 const REPO = "DarksiedCEO/zbm-zbc";
-const BRANCH = "main"; // the branch Railway deploys from
+const BRANCH = "main"; // the branch Railway deploys from, for every service not listed under PRODUCTION_BRANCH
+// Gate 5 D07 (Andre, 2026-12-11): ledger, detection, orchestrator and stripe-gateway deploy from a `production` branch
+// pinned at 569b029 (the commit they run), so a merge to main never redeploys them. Live, this is the
+// production-branch-repoint step of deploy/gate5/sitting_runner.py, read back by commit. This file follows the live
+// switch; it does not perform it: never run `railway config apply` during a Gate 5 sitting (docs/deploy/railway.md).
+const PRODUCTION_BRANCH = "production";
 
 // Build from the repository root (every Dockerfile's build context) with one service's Dockerfile; wait for the
 // GitHub checks (CI) on the commit before deploying it.
 const source = () => github(REPO, { branch: BRANCH, checkSuites: true });
+const productionSource = () => github(REPO, { branch: PRODUCTION_BRANCH, checkSuites: true });
 const dockerfile = (path: string, watch: string[]) => ({
   builder: "DOCKERFILE" as const,
   dockerfilePath: path,
@@ -72,7 +78,7 @@ export default defineRailway(() => {
 
   // ------------------------------------------------------------------------------------------------ ledger (first)
   const ledger = withoutPlatformBackups(service("ledger", {
-    source: source(),
+    source: productionSource(),
     build: dockerfile("services/ledger-rust/Dockerfile", ["services/ledger-rust/**"]),
     deploy: deploy("/health", true),
     volumeMounts: { "/data": ledgerData },
@@ -155,7 +161,7 @@ export default defineRailway(() => {
   // root at start: RAILWAY_RUN_UID=0, the service itself still runs as uid 10001 (runbook, "Revenue Recovery:
   // connecting a real store"). Every one of them unset = the connector stays off (NOT_CONNECTED / LEDGER_UNAVAILABLE).
   const detection = service("detection", {
-    source: source(),
+    source: productionSource(),
     build: dockerfile("services/detection-py/Dockerfile", ["services/detection-py/**", "deploy/python/**", "fixtures/*.json"]),
     deploy: deploy("/health", false),
     env: {
@@ -221,7 +227,7 @@ export default defineRailway(() => {
   // ------------------------------------------------------------------------------------------------ orchestrator
   // Public: the dashboard (Vercel) calls GET /revenue-recovery/findings over its Railway domain.
   const orchestrator = service("orchestrator", {
-    source: source(),
+    source: productionSource(),
     build: dockerfile("services/orchestrator-go/Dockerfile.orchestrator", ["services/orchestrator-go/**"]),
     deploy: deploy("/health", false),
     env: {
@@ -245,7 +251,7 @@ export default defineRailway(() => {
   // ------------------------------------------------------------------------------------------------ stripe-gateway
   // Public: Stripe POSTs webhooks to https://<its Railway domain>/webhooks/stripe.
   const stripeGateway = service("stripe-gateway", {
-    source: source(),
+    source: productionSource(),
     build: dockerfile("services/orchestrator-go/Dockerfile.stripe-gateway", ["services/orchestrator-go/**"]),
     deploy: deploy("/health", false),
     env: {

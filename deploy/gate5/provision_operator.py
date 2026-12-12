@@ -181,12 +181,13 @@ def openssl():
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--apply',action='store_true');parser.add_argument('--binding');parser.add_argument('--state')
-    for flag in ('exclusive-sitting','auto-deploy-off','manual-sealing','presence-manifest-current'):
+    for flag in ('exclusive-sitting','production-branch-pinned','manual-sealing','presence-manifest-current'):
         parser.add_argument('--confirm-'+flag,action='store_true')
     args=parser.parse_args(argv)
     if not args.apply:
         print('HOLD: no CLI access, generation, prompt or writes. Apply requires separately authorized operator sitting.');return 0
-    need(all(getattr(args,'confirm_'+f) for f in ('exclusive_sitting','auto_deploy_off','manual_sealing','presence_manifest_current')))
+    need(all(getattr(args,'confirm_'+f) for f in
+             ('exclusive_sitting','production_branch_pinned','manual_sealing','presence_manifest_current')))
     need(args.binding and args.state)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
     binding=decode(Path(args.binding).read_text());cli=CLI(binding);cli.version()

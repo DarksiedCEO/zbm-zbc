@@ -6,6 +6,16 @@
 > below are superseded. A fresh reviewed plan and explicit approval are required before
 > any apply. Backup coordinator/observer/trigger and supervisor activation remain separate
 > deployment preparation; this correction does not enable them or migrate data.
+>
+> Gate 5 D07 (Andre, 2026-12-11): `ledger`, `detection`, `orchestrator` and `stripe-gateway` deploy from the
+> `production` branch, pinned at 569b029 (the commit they ran on 2026-12-11), not from `main`; every other
+> service in `.railway/railway.ts` still names `main`. Live, the switch is the `production-branch-repoint` step of
+> `deploy/gate5/sitting_runner.py`, done before the Gate 5 merge and read back by commit (branch `production`,
+> deployment commit 569b029, same image; for the ledger also the same `/data` volume and `LEDGER_LOG_PATH`). The IaC
+> only records that state. Never run `railway config apply` during a Gate 5 sitting: this file still gives
+> Compliance a GitHub source, `ON_FAILURE` restarts and `COMPLIANCE_LEGAL_URL`, which would let Compliance get past
+> `config.load` before it is commissioned and lock its store for good. A merge to `main` no longer deploys those four
+> services; moving `production` forward is a separate, reviewed step.
 
 # Deploying the first-revenue services on Railway
 
@@ -780,7 +790,8 @@ volume, no ledger, no `RAILWAY_RUN_UID`.
 
 Do these in order. Nothing in the repository creates anything; each step is yours.
 
-1. **Merge this branch first.** `.railway/railway.ts` deploys branch `main` (`BRANCH` at the top of the file) and waits
+1. **Merge this branch first.** `.railway/railway.ts` deploys branch `main` (`BRANCH` at the top of the file; since Gate 5
+   D07 the ledger, detection, orchestrator and stripe-gateway use `PRODUCTION_BRANCH`, see the note at the top) and waits
    for its CI checks. `golive-deploy` is a work-in-progress branch: it goes through review (and AEGIS review of the
    stripe-gateway change) before it is merged.
 2. **Tools.** Install the Railway CLI, version 5.42.1 or newer (`railway --version`), and Node 22. Railway plan:
@@ -893,7 +904,7 @@ python3 devtools/ledger_callers.py add compliance-py --current ~/zbm/ledger-call
 **C. Plan, check 0 destroy, apply.**
 
 ```bash
-git switch main && git pull                      # the merged commit; .railway/railway.ts deploys main
+git switch main && git pull                      # the merged commit; .railway/railway.ts deploys main (four services: production)
 cd .railway && npm ci && cd ..
 railway config plan 2>&1 | tee ~/zbm/plan-compliance.txt
 grep -inE "destroy|delete|remove|destructive" ~/zbm/plan-compliance.txt

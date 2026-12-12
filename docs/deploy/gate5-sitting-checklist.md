@@ -156,8 +156,9 @@ and blocks the writer.
 
 **Freeze.** `freeze_plan.py` fills existing project/environment/service IDs from
 the private baseline into the phase templates, checks the four `/data` volumes
-(us-west2, 5000 MB), records schedules as `UNKNOWN_NOT_EMPTY`, auto-deploy and
-restart policy as `UNKNOWN`, and hashes every input. It writes only to a new
+(us-west2, 5000 MB), records schedules as `UNKNOWN_NOT_EMPTY`, restart policy as
+`UNKNOWN` when not exposed, each service's source repo/branch/image (D07, 2026-12-11),
+and hashes every input. It writes only to a new
 0600 file under `~/.codex/private/` and prints names and status:
 
 ```sh
@@ -257,3 +258,27 @@ pinned SEO image has the robots.txt freeze bug. SEO still ships as one of the fi
 owners. /health shares the service lock with audits, so SEO audits stay off via a
 start-time kill switch, verified at owner-activation:seo, until the certified fix
 ships as a one-owner image update. That kill-switch variable is not yet in the plan.
+
+## D07 revision and Compliance guards (2026-12-11, DRAFT for Andre's approval)
+
+The 2026-11-07 D07 assumption was wrong: ledger, detection, orchestrator and
+stripe-gateway are sourced from `main` with watch patterns, all on commit 569b029.
+Andre approved a `production` branch pinned at 569b029 (Ledger added 20:35 PT).
+New runner step `production-branch-repoint`, between `decisions` and `merge`:
+stage source branch `production` for those four only, commit, and read back by
+commit (branch head and deployment commit 569b029, image digest unchanged; Ledger
+volume, `LEDGER_LOG_PATH` under `/data`, variable names and settings unchanged).
+The baseline step now compares each service's source with the frozen plan; merge
+and secret-commit read back production@569b029 by commit. The writer flag is now
+`--confirm-production-branch-pinned`.
+
+Compliance: commissioning needs `LEDGER_SERVICE_URL=http://ledger.railway.internal:8090`,
+which no phase set. The compliance-commission phase now stages it with the
+one-shot command, `begin compliance-commission` refuses unless the staged readback
+shows both and nothing else, and ledger-switch removes it again. `begin
+secret-commit` and `begin compliance-commission` need guard evidence: every
+Compliance deployment stopped at `config.load`, `COMPLIANCE_LEGAL_URL` absent,
+both Legal tokens present, no `railway config apply` (a deployment past
+`config.load` or a config apply writes STOP). Never run `railway config apply`
+during the sitting. The runner now has 25 steps. These change frozen inputs:
+re-freeze before the next sitting.

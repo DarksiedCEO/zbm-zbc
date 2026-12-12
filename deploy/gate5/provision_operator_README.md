@@ -7,7 +7,7 @@ The only accepted target is the pinned `zbm-zbc / production` project/environmen
 ## Sitting prerequisites
 
 - Explicit approval for this exact script and its production credential changes. It writes no URLs: URL cutover belongs to the staged routing phase (D02).
-- All target services exist, their identities are reconciled, and auto-deploy is confirmed off. Nobody else edits variables during the operation.
+- All target services exist and their identities are reconciled. `--confirm-production-branch-pinned` attests that detection, ledger, orchestrator and stripe-gateway deploy from the `production` branch at 569b029, read back by commit at the production-branch-repoint step (D07, 2026-12-11; this replaced the earlier attestation that automatic deploys were off, which was false for the repo-sourced services). Nobody else edits variables during the operation.
 - A current, complete name inventory for every service. It records existence, never values. Existing sealed values and whole caller maps must be available through the user's hidden prompt when CLI reads omit them. Only required credential-plan inputs are prompted when omitted or sealed; unrelated unchanged variables are never requested.
 - Exact CLI compatibility and credentials checked during the sitting. The local tests use fake transports; they do not certify live CLI behavior.
 - Approval for manual sealing afterwards. The script does not claim to set Sealed status.

@@ -71,11 +71,12 @@
       "status": "RESOLVED",
       "question": "orchestrator, stripe-gateway and detection stay connected to GitHub main and need a redeploy for URL/credential changes to take effect. When, from which exact commit, and is auto-deploy off for them? Auto-deploy state is UNKNOWN in the baseline; the planned merge at rollout start could deploy them.",
       "blocks": [
+        "production-branch-repoint",
         "merge",
         "routing"
       ],
-      "decided_by": "Claude Code recommendation; approved by Claude review 2026-11-07",
-      "resolution": "Re-check auto-deploy OFF for all 7 existing services at the baseline step (earlier notes say off; this baseline records UNKNOWN). orchestrator, stripe-gateway and detection take URL changes by redeploying their CURRENT deployment (build of 569b029), never a rebuild from main: orchestrator source changed since 569b029. With auto-deploy off, the merge deploys nothing."
+      "decided_by": "Claude Code recommendation; approved by Claude review 2026-11-07; revised by Andre 2026-12-11 (production branch approved for orchestrator, detection and stripe-gateway; Ledger added 20:35 PT)",
+      "resolution": "Revised 2026-12-11. The 2026-11-07 assumption was wrong: a read-only check on 2026-12-11 found orchestrator, detection, stripe-gateway and ledger sourced from DarksiedCEO/zbm-zbc branch main with watchPatterns (auto-deploy on), all running commit 569b029. A branch named production is pinned at 569b029. At the production-branch-repoint step, before the merge, the four services are repointed to production (source change only), with a readback by commit: source branch production, branch head and deployment commit 569b029, image digest unchanged; for the Ledger also the same /data volume, LEDGER_LOG_PATH under /data, and unchanged variable names, restart policy and settings. Only then may the merge happen, so main never reaches them. Later redeploys (secret-commit, routing) redeploy the CURRENT production@569b029 deployment and are read back by commit, not deployment ID. orchestrator source changed since 569b029, so nothing is rebuilt from main. railway config apply is forbidden during the sitting."
     },
     {
       "id": "D08-ingress-closed-meaning",

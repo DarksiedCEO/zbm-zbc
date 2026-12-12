@@ -244,7 +244,17 @@ class ProductionBranchPlan(Base):
         for name, p in self.frozen["preserve"].items():
             self.assertEqual(p["source_branch"], "main", name)
             self.assertNotIn("auto_deploy_observation", p)
+        # A re-freeze after the repoint must record what Railway reports, not a default.
+        moved = copy.deepcopy(self.baseline)
+        for s in moved["services"]:
+            if s["service"]["name"] in FOUR:
+                s["config"]["source"] = {"repo": "DarksiedCEO/zbm-zbc", "branch": "production"}
+        refrozen = fp.freeze(json.dumps(moved))["preserve"]
+        self.assertEqual({n: p["source_branch"] for n, p in refrozen.items()},
+                         {n: ("production" if n in FOUR else "main") for n in fp.EXISTING})
+        self.assertEqual(refrozen["ledger"]["source_repo"], "DarksiedCEO/zbm-zbc")
         self.assertEqual(
+
             self.frozen["production_branch"],
             {"branch": "production", "commit": COMMIT, "repo": "DarksiedCEO/zbm-zbc", "services": list(FOUR)},
         )

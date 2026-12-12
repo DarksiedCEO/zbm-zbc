@@ -7,6 +7,14 @@ import credential_plan as custody
 ROOT = Path(__file__).parent
 # D16: SEO capabilities killed at start until the certified robots.txt fix ships.
 SEO_KILLED_CAPABILITIES = 'audit,fetch,render,ai_probe'
+# D07 (Andre, 2026-12-11): the repo-sourced services deploy from a `production` branch pinned at the
+# commit they run today, never from main. Repointed and read back by commit before the merge.
+REPO = 'DarksiedCEO/zbm-zbc'
+PRODUCTION_BRANCH = 'production'
+PRODUCTION_COMMIT = '569b029'
+REPO_SOURCED = ('detection', 'ledger', 'orchestrator', 'stripe-gateway')
+# compliance_commission.py accepts only this Ledger URL (legacy Ledger, before ledger-switch).
+COMMISSION_LEDGER_URL = 'http://ledger.railway.internal:8090'
 
 def templates():
     topology = json.loads((ROOT / 'topology_plan.json').read_text())
@@ -66,6 +74,16 @@ def templates():
     # D01: empty portal service early; no source, domain or variables until the portal phase.
     resources.append(dict(tool='create_service', arguments=dict(projectId='<production-project-id>',
         environmentId='<production-environment-id>', name='client-portal', staged=True), result_slot='<service-id:client-portal>'))
+    # D07: source change only (repo + branch); no image, settings, variables or limits.
+    # Ledger included (Andre, 2026-12-11 20:35 PT).
+    repoint = [dict(tool='connect_service_source',
+                    arguments={**identity(role), 'repo': REPO, 'branch': PRODUCTION_BRANCH})
+               for role in REPO_SOURCED]
+    # Commissioning needs the legacy Ledger URL on Compliance; ledger-switch removes it again, because the
+    # supervised owner relay sets LEDGER_SERVICE_URL itself (owner_relay.py) and 8090 stops serving at the switch.
+    commission = [variables('compliance', {'LEDGER_SERVICE_URL': COMMISSION_LEDGER_URL})]
+    ledger_switch.append(dict(tool='delete_variables', arguments={**identity('compliance'), 'skipDeploys': True,
+                                                                  'names': ['LEDGER_SERVICE_URL']}))
     routes = [variables(role, {name: value}) for (role, name), value in sorted(custody.URLS.items())]
     dotted = lambda pair: '.'.join(pair)
     secrets = dict(
@@ -84,15 +102,43 @@ def templates():
           'Commission Compliance against still-live legacy Ledger before switching Ledger to owner',
           'Secure production variable writer qualified before sitting; never serialize secrets into this artifact',
           'Restart policy NEVER requires explicit outage-policy acceptance and independently proven crash notification; observer cannot alert on its own failure'],
+        production_branch=dict(repo=REPO, branch=PRODUCTION_BRANCH, commit=PRODUCTION_COMMIT,
+                               services=list(REPO_SOURCED)),
         phases=[
+          dict(name='production-branch-repoint', operations=repoint,
+               gate='Before the merge (D07). Branch production exists on DarksiedCEO/zbm-zbc with head 569b029. Stage '
+                    'exactly these four source changes, nothing else; approve; commit. If the commit starts a new '
+                    'build, redeploy each service\'s recorded pre-repoint deployment so the same image runs. Read '
+                    'back per service: source branch production, branch head and deployment commit 569b029, image '
+                    'digest unchanged. Ledger: same volume id mounted at /data, LEDGER_LOG_PATH present and under '
+                    '/data, variable names, restart policy and every other setting unchanged'),
           dict(name='new-empty-resources', operations=resources, gate='Explicit resource/cost approval; preserve all existing volumes'),
           dict(name='closed-configuration', operations=settings, gate='Per-role scoped stage/readback/approval; launch stays disabled'),
           dict(name='secret-custody', manifest=secrets, gate='Hidden input and memory only; preserve existing credentials; no secret references; the writer writes no URLs (D02)'),
-          dict(name='secret-commit', operations=[], gate='Assume CLI writes are staged (D04): staged diff must contain exactly the writer names and nothing else; approve; commit. Repo-connected services it touches must redeploy their current build; verify the deployed commit afterwards (D07)'),
-          dict(name='compliance-commission', operations=[], gate='Legacy Ledger must now run its unchanged build with the committed compliance-py grant (redeploy current deployment only if the commit did not); one-shot commission; restore normal command (D06, D11)'),
-          dict(name='ledger-switch', operations=ledger_switch, gate='After COMMISSIONED_CLOSED: stage Ledger owner change, compare readback, separate approval, commit'),
+          dict(name='secret-commit', operations=[], gate='Assume CLI writes are staged (D04): staged diff must '
+                                                         'contain exactly the writer names and nothing else; approve; '
+                                                         'commit. Read back by commit, not deployment ID: ledger, '
+                                                         'orchestrator, stripe-gateway and detection deploy '
+                                                         'production@569b029 (D07); record new rollback deployment '
+                                                         'IDs. Before begin: every Compliance deployment stopped at '
+                                                         'config.load, COMPLIANCE_LEGAL_URL absent, both Legal tokens '
+                                                         'present, no railway config apply'),
+          dict(name='compliance-commission', operations=commission, gate=(
+               'Stage LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and the one-shot start command on '
+               'Compliance; the runner refuses to begin unless the staged readback shows both and nothing else. '
+               'Legacy Ledger must now run production@569b029 with the committed compliance-py grant (redeploy '
+               'current deployment only if the commit did not); one-shot commission; restore normal command (D06, '
+               'D11)')),
+          dict(name='ledger-switch', operations=ledger_switch, gate='After COMMISSIONED_CLOSED: stage Ledger owner '
+                                                                    'change and remove LEDGER_SERVICE_URL from '
+                                                                    'Compliance, compare readback, separate approval, '
+                                                                    'commit'),
           dict(name='routing', operations=[r for r in routes if r['arguments']['serviceId']!='<service-id:client-portal>'],
-               gate='Sole owner of URL cutover (D02). Compare the raw staged diff; CLI list resolves references (D05). Existing public domains stay (D08). Approve old-to-new URL diff; preserve unrelated variables. orchestrator, stripe-gateway and detection take effect only by redeploying their CURRENT deployment, never a rebuild from main; auto-deploy must read back off (D07)'),
+               gate='Sole owner of URL cutover (D02). Compare the raw staged diff; CLI list resolves references '
+                    '(D05). Existing public domains stay (D08). Approve old-to-new URL diff; preserve unrelated '
+                    'variables. orchestrator, stripe-gateway and detection take effect only by redeploying their '
+                    'CURRENT deployment (production@569b029), never a rebuild from main; source branch must read back '
+                    'production and deployment commit 569b029 (D07)'),
           dict(name='owner-limits', operations=owner_limits,
                gate='Approved limits for the four existing owners; may apply to running deployments immediately; read back effective byte limits'),
           dict(name='owner-activation', operations=[variables(r, {'BACKUP_LAUNCH_ENABLED':'1'}) for r in topology['start_order']],

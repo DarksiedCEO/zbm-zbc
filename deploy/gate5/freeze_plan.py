@@ -70,18 +70,23 @@ def freeze(baseline_raw):
     for s in b['services']:
         name = s['service']['name']
         mounts = s['config'].get('volumeMounts') or {}
+        source = s['config'].get('source') or {}
         preserve[name] = {
             'variableNames': sorted(s['variableNames']), 'domains': s['domains'], 'tcpProxies': s['tcpProxies'],
             'volume': vols.get(name), 'source': s['config'].get('source'),
+            # D07: what each service deploys from, compared again at the baseline step. Auto-deploy is not
+            # observable here; the production branch replaces the old 'auto-deploy off' assumption.
+            'source_repo': source.get('repo'), 'source_branch': source.get('branch'),
+            'source_image': source.get('image'),
             'schedule_observation': 'EXPOSED' if any('backupSchedules' in m for m in mounts.values()) else 'UNKNOWN_NOT_EMPTY',
-            'restart_policy_observation': s['config'].get('deploy', {}).get('restartPolicyType') or 'UNKNOWN',
-            'auto_deploy_observation': 'UNKNOWN'}
+            'restart_policy_observation': s['config'].get('deploy', {}).get('restartPolicyType') or 'UNKNOWN'}
     return dict(
         schema='gate5-frozen-plan-v1', status='HOLD', executable=False, provider_calls=0,
         baseline_sha256=sha(baseline_raw.encode()), baseline_captured_at=b['captured_at'],
         input_sha256={n: sha((ROOT / n).read_bytes()) for n in INPUTS},
         open_decisions=[d['id'] for d in decisions['decisions'] if d['status'] != 'RESOLVED'],
         remaining_slots=remaining, preserve=preserve, untouched_services=sorted(set(EXISTING) - set(OWNERS)),
+        production_branch=plan['production_branch'],
         phases=plan['phases'], prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
         preservation=plan['preservation'], approved_decisions=plan['approved_decisions'])
 
