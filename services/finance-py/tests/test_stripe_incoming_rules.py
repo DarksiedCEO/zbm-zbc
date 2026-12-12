@@ -387,3 +387,37 @@ def test_r6_a_boolean_amount_refunded_makes_the_whole_answer_unreadable():
     ad, _ = _adapter(handler=_answer(200, pi))
     p = ad.payment("pi_1")
     assert (p.available, p.found, p.reason, p.amount_refunded) == (False, False, NOT_UNDERSTOOD, None)
+
+
+# ------------------------------------------------------------------------------------------------- R8 failure txn (C8)
+
+def _pi_failed_after_success(ft_currency):
+    pi = _pi_with_bt("usd")
+    pi["latest_charge"]["status"] = "failed"
+    pi["latest_charge"]["failure_balance_transaction"] = {"id": "txn_f1", "currency": ft_currency,
+                                                          "amount": -9000, "fee": 150}
+    return pi
+
+
+@pytest.mark.parametrize("currency", ["eur", "USD", None, ""])
+def test_r8_a_non_usd_failure_balance_transaction_yields_no_amount_or_fee(currency):
+    # same USD rule as the payment's own balance transaction: a figure in another currency is never read as USD cents
+    pi = _pi_failed_after_success(currency)
+    if currency is None:
+        del pi["latest_charge"]["failure_balance_transaction"]["currency"]
+    ad, _ = _adapter(handler=_answer(200, pi))
+    p = ad.payment("pi_1")
+    assert (p.available, p.found, p.charge_status) == (True, True, "failed")
+    assert (p.failure_txn, p.failure_amount, p.failure_fee) == (None, None, None)
+
+
+def test_r8_a_usd_failure_balance_transaction_is_read_exactly():
+    ad, _ = _adapter(handler=_answer(200, _pi_failed_after_success("usd")))
+    p = ad.payment("pi_1")
+    assert (p.failure_txn, p.failure_amount, p.failure_fee) == ("txn_f1", "-90.00", "1.50")
+
+
+def test_r8_no_failure_balance_transaction_yields_nothing():
+    ad, _ = _adapter(handler=_answer(200, _pi_with_bt("usd")))
+    p = ad.payment("pi_1")
+    assert (p.failure_txn, p.failure_amount, p.failure_fee) == (None, None, None)
