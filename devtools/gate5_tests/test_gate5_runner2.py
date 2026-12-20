@@ -1,0 +1,1427 @@
+"""Gate 5 sitting runner v2 (eng-gate5-runner2, Dec 20 2026): one regression test per red-team break on c752915.
+
+Offline and synthetic only: no Railway, no network, no real credentials. Every class docstring names the red-team
+finding(s) it pins (evidence under the AEGIS run planfix-c752915-20261220T170015Z). The tests submit the attackers'
+inputs and assert the refusal; they are written to also run against the base runner (bare-record history there)
+so that "fails on base" is a real behavioural failure, not only a missing name.
+"""
+
+import contextlib
+import copy
+import datetime as dt
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import tracemalloc
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+REPO = Path(__file__).resolve().parents[2]
+GATE5 = REPO / "deploy/gate5"
+sys.path.insert(0, str(GATE5))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import freeze_plan as fp  # noqa: E402
+import provision_operator as po  # noqa: E402
+import sitting_runner as sr  # noqa: E402
+from test_sitting_runner import synthetic_baseline  # noqa: E402
+
+HEAD = hasattr(sr, "open_run")
+FOUR = ("detection", "ledger", "orchestrator", "stripe-gateway")
+FULL = "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a"
+SHORT = "569b029"
+IMG = "a" * 64
+LEGAL = ("COMPLIANCE_LEGAL_TOKEN", "COMPLIANCE_LEGAL_CALLER_TOKEN")
+URL_8090 = "http://ledger.railway.internal:8090"
+# Independent statement of each phase's service set (from the plan text, not from the runner's code).
+PHASE_SET = {
+    "closed-configuration": ["backup-trigger", "compliance", "coordinator", "finance", "legal", "observer", "seo"],
+    "ledger-switch": ["compliance", "ledger"],
+    "routing": ["compliance", "detection", "finance", "legal", "orchestrator", "seo", "stripe-gateway"],
+    "owner-limits": ["finance", "ledger", "legal", "seo"],
+    "control-activation": ["coordinator", "observer"],
+}
+WRITER_NAMES = ["compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "orchestrator.ORCH_TOKEN"]
+
+
+def baseline():
+    b = synthetic_baseline()
+    for s in b["services"]:
+        if s["service"]["name"] == "ledger":
+            s["variableNames"] = sorted(["PORT", "LEDGER_LOG_PATH", "LEDGER_CALLERS"])
+    return b
+
+
+def staged(step):
+    return {"staged_services": list(PHASE_SET[step]), "unrelated_staged_changes": 0,
+            "readback_matches_frozen_plan": True}
+
+
+def readback(names=FOUR, commit=FULL, image=IMG):
+    return {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": commit,
+                "image_sha256": image} for s in names}
+
+
+def guard():
+    return {"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"}],
+            "compliance_variable_names": sorted(["COMPLIANCE_SERVICE_TOKEN", "COMPLIANCE_DATA_DIR", "PORT", *LEGAL]),
+            "railway_config_apply_used": False}
+
+
+def commission_guard():
+    return {**guard(), "staged_on_compliance": {"LEDGER_SERVICE_URL": URL_8090, "start_command": sr.COMMISSION_ONE_SHOT},
+            "unrelated_staged_changes": 0}
+
+
+def repoint(frozen):
+    vol = frozen["preserve"]["ledger"]["volume"]
+    return {"services": {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production",
+                             "branch_head_commit": SHORT, "deployment_commit": SHORT, "image_before_sha256": IMG,
+                             "image_after_sha256": IMG} for s in FOUR},
+            "ledger": {"volume_id": vol["id"], "volume_mount_path": "/data", "ledger_log_path": "/data/ledger/l.jsonl",
+                       "variable_names": frozen["preserve"]["ledger"]["variableNames"],
+                       "restart_policy_before": "UNKNOWN_POLICY", "restart_policy_after": "UNKNOWN_POLICY",
+                       "settings_changed": []},
+            "unrelated_staged_changes": 0}
+
+
+def commission():
+    return {"state": "COMMISSIONED_CLOSED", "seed_sha256": sr.SEED_SHA256, "log_sha256": "b" * 64,
+            "seed_approved": False, "listener_started": False, "scheduler_started": False, "passes": []}
+
+
+def first_due(now=None):
+    from zoneinfo import ZoneInfo
+    now = now or dt.datetime.now(dt.timezone.utc)
+    d = now.astimezone(ZoneInfo("America/Los_Angeles")).date() + dt.timedelta(days=1)
+    return int(dt.datetime(d.year, d.month, d.day, 11, tzinfo=dt.timezone.utc).timestamp())
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.patches = [patch.object(sr, "PRIVATE_ROOT", self.root), patch.object(sr, "confirm", lambda phrase: None)]
+        for p in self.patches:
+            p.start()
+        self.run = self.root / "run"
+        self.run.mkdir(mode=0o700)
+        self.baseline = baseline()
+        self.frozen = fp.freeze(json.dumps(self.baseline))
+        self.plan = self.root / "plan.json"
+        self.plan.write_text(json.dumps(self.frozen))
+        self.out = io.StringIO()
+
+    def tearDown(self):
+        for p in self.patches:
+            p.stop()
+        self.tmp.cleanup()
+
+    def ev(self, obj, raw=None):
+        f = self.root / ("ev-%s.json" % uuid.uuid4().hex)
+        f.write_text(raw if raw is not None else json.dumps(obj))
+        return str(f)
+
+    def call(self, *argv, run=None, plan=None):
+        argv = list(argv)
+        if argv[0] in ("begin", "close", "status", "init"):
+            argv += ["--run", str(run or self.run)]
+        if argv[0] in ("begin", "close", "init"):
+            argv += ["--plan", str(plan or self.plan)]
+        with contextlib.redirect_stdout(self.out):
+            return sr.main(argv)
+
+    def history(self, *names, run=None, plan=None):
+        """Earlier steps as PASS: through the bound chain on HEAD, as bare records on the base runner."""
+        run, plan = run or self.run, plan or self.plan
+        if HEAD:
+            from runner2_support import chain_pass
+            chain_pass(run, plan, *names)
+        else:
+            for n in names:
+                sr.write_new(run / (n.replace(":", "_") + ".json"), {"step": n, "status": "PASS"})
+
+    def status_of(self, name, run=None):
+        rec = sr.record(run or self.run, name)
+        return None if rec is None else rec["status"]
+
+    def begin_open(self, name, evidence=None, before=()):
+        """Leave `name` begun (UNKNOWN) with its prerequisites PASS."""
+        needs = [s["name"] for s in sr.STEPS[: [s["name"] for s in sr.STEPS].index(name)]]
+        self.history(*(list(before) or needs))
+        with patch.object(sr, "open_blockers", lambda n: []):
+            args = ["begin", name] + (["--evidence", self.ev(evidence)] if evidence is not None else [])
+            self.call(*args)
+        self.assertEqual(self.status_of(name), "UNKNOWN")
+
+    def close(self, name, obj=None, result="PASS", raw=None):
+        args = ["close", name, "--result", result]
+        if obj is not None or raw is not None:
+            args += ["--evidence", self.ev(obj, raw)]
+        return self.call(*args)
+
+    def assertRefused(self, code, fn, *a, **k):
+        with self.assertRaises(sr.Refused) as cm:
+            fn(*a, **k)
+        self.assertIn(code, str(cm.exception))
+        return str(cm.exception)
+
+
+# ================================================================== rt-counterfeit / rt-blackout: exit codes, writer
+class WriterExitCode(Base):
+    """rt-counterfeit exit-code-masked, rt-blackout failure-unhandled:430 — begin must exit 2 when the writer fails."""
+
+    def test_begin_returns_2_and_stops_when_writer_fails(self):
+        prior = ["baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration"]
+        self.history(*prior)
+        binding = self.root / "binding.json"
+        binding.write_text("{}")
+        fake = lambda args, timeout: type("R", (), {"returncode": 1})()  # noqa: E731
+        args = ["begin", "secret-provision", "--binding", str(binding)]
+        if HEAD:
+            args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr.subprocess, "run", side_effect=fake):
+            rc = self.call(*args)
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.status_of("secret-provision"), "FAIL")
+        self.assertTrue((self.run / "STOP").exists())
+
+    def test_cli_refusals_exit_2_without_traceback(self):
+        for argv in (["status", "--run", "/tmp/not-private"], ["begin", "baseline", "--run", str(self.run), "--plan",
+                                                               "/nonexistent"]):
+            r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "sitting_runner.py"), *argv],
+                               capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            self.assertIn("SITTING_REFUSED", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+
+
+class WriterRealLaunch(Base):
+    """rt-counterfeit vacuous-success-condition:test_gate5_planfix_rules.py:225 (mock-only writer test) and
+    rt-blackout out-of-class:379 — the writer launched exactly as the runner launches it must import credential_plan
+    and parse --confirm-production-branch-pinned. REAL subprocess, no Railway CLI on PATH."""
+
+    def env(self):
+        empty = self.root / "empty-bin"
+        empty.mkdir(exist_ok=True)
+        return {"PATH": str(empty), "HOME": str(self.root), "LANG": "C.UTF-8"}
+
+    def test_runner_launch_reaches_the_writer_refusal(self):
+        prior = ["baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration"]
+        self.history(*prior)
+        binding = self.root / "binding.json"
+        binding.write_text("{}")
+        seen = {}
+        real_run = subprocess.run
+
+        def really_run(args, timeout):
+            r = real_run(args, timeout=timeout, capture_output=True, text=True, env=self.env(), stdin=subprocess.DEVNULL)
+            seen.update(args=args, rc=r.returncode, stderr=r.stderr, stdout=r.stdout)
+            return r
+
+        args = ["begin", "secret-provision", "--binding", str(binding)]
+        if HEAD:
+            args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr.subprocess, "run", side_effect=really_run):
+            rc = self.call(*args)
+        self.assertNotIn("ModuleNotFoundError", seen["stderr"])
+        self.assertIn("STOP: provisioning refused or uncertain", seen["stderr"])  # the writer's own refusal
+        self.assertIn("--confirm-production-branch-pinned", seen["args"])
+        self.assertEqual(seen["rc"], 2)
+        self.assertEqual(rc, 2)
+        self.assertEqual(self.status_of("secret-provision"), "FAIL")
+        self.assertFalse((self.run / "writer-state.json").exists())  # refused before the O_EXCL reservation
+
+    def launcher(self, *flags):
+        code = {n: sr.sha((GATE5 / n).read_bytes()) for n in ("provision_operator.py", "credential_plan.py")}
+        argv = [sys.executable, "-I", "-B", "-c", sr.WRITER_BOOTSTRAP, str(GATE5), code["provision_operator.py"],
+                code["credential_plan.py"], *flags]
+        return subprocess.run(argv, capture_output=True, text=True, env=self.env(), timeout=60, cwd=str(self.root))
+
+    def test_bootstrap_imports_and_parses_the_renamed_flag(self):
+        r = self.launcher("--help")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--confirm-production-branch-pinned", r.stdout)
+        r = self.launcher("--confirm-production-branch-pinned")  # dormant path: proves import + exact flag parse
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("HOLD", r.stdout)
+        for bad in (["--confirm-auto-deploy-off"], ["--confirm-prod"]):
+            r = self.launcher(*bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn("unrecognized arguments", r.stderr)
+
+    def test_bootstrap_refuses_writer_bytes_that_do_not_match(self):
+        argv = [sys.executable, "-I", "-B", "-c", sr.WRITER_BOOTSTRAP, str(GATE5), "0" * 64,
+                sr.sha((GATE5 / "credential_plan.py").read_bytes()), "--help"]
+        r = subprocess.run(argv, capture_output=True, text=True, env=self.env(), timeout=60)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("does not match the run manifest", r.stderr)
+
+
+class WriterAbbreviatedFlags(unittest.TestCase):
+    """rt-gremlin malformed-input-accepted:provision_operator.py:182 — confirmation flags must be typed in full."""
+
+    def test_prefixes_are_unknown_arguments(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            po.main(["--apply", "--confirm-e", "--confirm-prod", "--confirm-m", "--confirm-pres", "--binding", "/x",
+                     "--state", "/y"])
+
+    def test_branch_pinned_flag_required_with_binding_present(self):
+        """rt-inquisitor claim-falsified (unpinned rule 5): refusal must come from the missing flag, not --binding."""
+        with tempfile.TemporaryDirectory() as d:
+            b = Path(d) / "b.json"
+            b.write_text("{}")
+            with patch.object(po, "read_binding" if hasattr(po, "read_binding") else "decode",
+                              side_effect=AssertionError("binding must not be read")), self.assertRaises(po.Refused):
+                po.main(["--apply", "--confirm-exclusive-sitting", "--confirm-manual-sealing",
+                         "--confirm-presence-manifest-current", "--binding", str(b), "--state", str(Path(d) / "s")])
+
+
+class WriterTimeoutsAndInterrupts(Base):
+    """rt-blackout failure-unhandled:439 — TimeoutExpired / KeyboardInterrupt during the writer close FAIL + STOP."""
+
+    def run_with(self, exc):
+        prior = ["baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration"]
+        self.history(*prior)
+        binding = self.root / "binding.json"
+        binding.write_text("{}")
+        args = ["begin", "secret-provision", "--binding", str(binding)]
+        if HEAD:
+            args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr.subprocess, "run", side_effect=exc):
+            with self.assertRaises(BaseException):
+                self.call(*args)
+        self.assertEqual(self.status_of("secret-provision"), "FAIL")
+        self.assertTrue((self.run / "STOP").exists())
+
+    def test_timeout(self):
+        self.run_with(subprocess.TimeoutExpired(["x"], 3600))
+
+    def test_keyboard_interrupt(self):
+        self.run_with(KeyboardInterrupt())
+
+    def test_memory_error(self):
+        self.run_with(MemoryError())
+
+
+class WriterSwappedAfterDecisions(Base):
+    """rt-splitsecond toctou-window:379 — the writer executed must be the one bound in the run manifest."""
+
+    def test_swap_between_rehash_and_exec_is_refused_by_the_bootstrap(self):
+        if not HEAD:
+            self.fail("base runner executes whatever provision_operator.py is on disk (no manifest)")
+        copy_dir = self.root / "gate5"
+        shutil.copytree(GATE5, copy_dir, ignore=shutil.ignore_patterns("__pycache__"))
+        with patch.object(sr, "ROOT", copy_dir), patch.object(sr, "DECISIONS", copy_dir / "open_decisions.json"), \
+                patch.object(fp, "ROOT", copy_dir):
+            frozen = fp.freeze(json.dumps(self.baseline))
+            self.plan.write_text(json.dumps(frozen))
+            self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
+                         "closed-configuration")
+            binding = self.root / "binding.json"
+            binding.write_text("{}")
+            real_run, seen = subprocess.run, {}
+
+            def swap_then_run(args, timeout):
+                with open(copy_dir / "provision_operator.py", "a") as f:
+                    f.write("\nprint('stand-in writer ran')\n")
+                r = real_run(args, timeout=timeout, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                             env={"PATH": "/nonexistent", "HOME": str(self.root)})
+                seen.update(stdout=r.stdout, stderr=r.stderr, rc=r.returncode)
+                return r
+
+            with patch.object(sr, "open_blockers", lambda n: []), \
+                    patch.object(sr.subprocess, "run", side_effect=swap_then_run):
+                rc = self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
+                               self.ev({"environment_staged_changes": 0}))
+        self.assertEqual(rc, 2)
+        self.assertNotIn("stand-in writer ran", seen["stdout"])
+        self.assertIn("does not match the run manifest", seen["stderr"])
+
+    def test_swap_before_begin_is_code_drift(self):
+        copy_dir = self.root / "gate5"
+        shutil.copytree(GATE5, copy_dir, ignore=shutil.ignore_patterns("__pycache__"))
+        with patch.object(sr, "ROOT", copy_dir), patch.object(sr, "DECISIONS", copy_dir / "open_decisions.json"), \
+                patch.object(fp, "ROOT", copy_dir):
+            frozen = fp.freeze(json.dumps(self.baseline))
+            self.plan.write_text(json.dumps(frozen))
+            self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
+                         "closed-configuration")
+            with open(copy_dir / "provision_operator.py", "a") as f:
+                f.write("\n# swapped\n")
+            binding = self.root / "binding.json"
+            binding.write_text("{}")
+            launched = []
+            with patch.object(sr, "open_blockers", lambda n: []), \
+                    patch.object(sr.subprocess, "run", side_effect=lambda *a, **k: launched.append(a)):
+                with self.assertRaises(sr.Refused) as cm:
+                    self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
+                              self.ev({"environment_staged_changes": 0}))
+        self.assertIn("DRIFT", str(cm.exception))
+        self.assertEqual(launched, [])
+        self.assertIsNone(self.status_of("secret-provision"))
+
+
+# ================================================================== rt-counterfeit: decisions / drift / secret-commit
+class FrozenInputDrift(Base):
+    """rt-counterfeit fail-open-check:217, rt-gremlin malformed-input-accepted:217, rt-nemesis unowned-surface
+    freeze_plan.py:20, rt-revenant stale-state-accepted:358, rt-siphon amplification:218 — plan and code drift."""
+
+    def copy_gate5(self):
+        d = self.root / "gate5"
+        shutil.copytree(GATE5, d, ignore=shutil.ignore_patterns("__pycache__"))
+        return d
+
+    def patched(self, d):
+        return [patch.object(sr, "ROOT", d), patch.object(sr, "DECISIONS", d / "open_decisions.json"),
+                patch.object(fp, "ROOT", d)]
+
+    def test_uncovered_code_change_after_freeze_refuses(self):
+        d = self.copy_gate5()
+        ps = self.patched(d)
+        for p in ps:
+            p.start()
+        try:
+            self.plan.write_text(json.dumps(fp.freeze(json.dumps(self.baseline))))
+            self.history("baseline")
+            for name in ("compliance_commission.py", "sitting_runner.py"):
+                with open(d / name, "a") as f:
+                    f.write("\n# post-freeze edit\n")
+            with patch.object(sr, "open_blockers", lambda n: []):
+                self.assertRefused("DRIFT", self.call, "begin", "decisions")
+            self.assertIsNone(self.status_of("decisions"))
+        finally:
+            for p in ps:
+                p.stop()
+
+    def test_input_map_must_be_exactly_the_code_owned_list(self):
+        for mutate in (lambda m: m.clear(), lambda m: m.pop("phase_templates.py"),
+                       lambda m: m.update({"/etc/hostname": sr.sha(Path("/etc/hostname").read_bytes())
+                                           if Path("/etc/hostname").exists() else "0" * 64})):
+            frozen = copy.deepcopy(self.frozen)
+            mutate(frozen["input_sha256"])
+            with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "code_manifest", create=True,
+                                                                               new=getattr(sr, "code_manifest", None)):
+                with self.assertRaises(sr.Refused):
+                    sr.verify("decisions", None, self.run, frozen)
+
+    def test_input_drift_rechecked_at_every_begin(self):
+        d = self.copy_gate5()
+        ps = self.patched(d)
+        for p in ps:
+            p.start()
+        try:
+            self.plan.write_text(json.dumps(fp.freeze(json.dumps(self.baseline))))
+            self.history("baseline", "decisions")
+            with open(d / "phase_templates.py", "a") as f:
+                f.write("\nPRODUCTION_BRANCH = 'main'\n")
+            with patch.object(sr, "open_blockers", lambda n: []):
+                self.assertRefused("DRIFT", self.call, "begin", "production-branch-repoint")
+        finally:
+            for p in ps:
+                p.stop()
+
+    def test_plan_swapped_after_decisions_refuses(self):
+        self.history("baseline", "decisions")
+        other = fp.freeze(json.dumps(baseline()))  # same names, different IDs and bytes
+        plan_b = self.root / "plan-b.json"
+        plan_b.write_text(json.dumps(other))
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertRefused("PLAN", self.call, "begin", "production-branch-repoint", plan=plan_b)
+        self.assertIsNone(self.status_of("production-branch-repoint"))
+
+    def test_non_hold_or_wrong_schema_plan_refuses(self):
+        """rt-mutagen M23."""
+        for key, value in (("status", "EXECUTABLE"), ("schema", "gate5-frozen-plan-v0")):
+            frozen = {**self.frozen, key: value}
+            plan = self.root / ("p-%s.json" % key)
+            plan.write_text(json.dumps(frozen))
+            with patch.object(sr, "open_blockers", lambda n: []):
+                self.assertRefused("FROZEN_PLAN", self.call, "begin", "baseline", plan=plan)
+
+
+class DecisionsNoteIsHonest(Base):
+    """rt-counterfeit evidence-forgeable:219 — the decisions note must not claim 'all decisions resolved'."""
+
+    def test_note_names_deferred(self):
+        self.history("baseline")
+        self.call("begin", "decisions")
+        out = self.out.getvalue()
+        self.assertNotIn("all decisions resolved", out)
+        self.assertIn("D14-audit-price", out)
+        self.assertIn("D16-seo-robots-fix", out)
+        self.assertEqual(self.status_of("decisions"), "PASS")
+
+
+class SecretCommitBinding(Base):
+    """rt-counterfeit vacuous-success-condition:291 — secret-commit staged names must equal writer-state.json."""
+
+    def setUp(self):
+        super().setUp()
+        self.begin_open("secret-commit", evidence=guard())
+
+    def base_shape(self, staged_services):
+        return {"staged_services": staged_services, "unrelated_staged_changes": 0,
+                "readback_matches_frozen_plan": True,
+                "services": {s: {"source_branch": "production", "deployment_commit": SHORT} for s in FOUR}}
+
+    def test_vacuous_evidence_without_writer_state_refuses(self):
+        with self.assertRaises(sr.Refused):
+            self.close("secret-commit", self.base_shape([]))
+        self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
+
+    def test_mismatched_names_refuse(self):
+        (self.run / "writer-state.json").write_text(json.dumps(
+            {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
+        for ev in (self.base_shape(["totally-unrelated-service"]),
+                   {**staged("ledger-switch"), "staged_names": WRITER_NAMES[:2], "services": readback()},
+                   {**staged("ledger-switch"), "staged_names": WRITER_NAMES + ["seo.SEO_X"], "services": readback()}):
+            with self.subTest(ev=str(ev)[:60]), self.assertRaises(sr.Refused):
+                self.close("secret-commit", ev)
+        self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
+
+    def test_exact_names_pass(self):
+        if not HEAD:
+            self.fail("base has no writer-state binding")
+        (self.run / "writer-state.json").write_text(json.dumps(
+            {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": list(reversed(WRITER_NAMES)),
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": readback()}
+        self.assertEqual(self.close("secret-commit", ev), 0)
+        self.assertEqual(self.status_of("secret-commit"), "PASS")
+
+
+class ImageSourceCheck(Base):
+    """rt-counterfeit vacuous-success-condition:test_gate5_planfix_rules.py:486 — the image source check is enforced."""
+
+    def test_baseline_refuses_when_an_image_source_file_differs(self):
+        fake_repo = self.root / "repo"
+        for f in sr.IMAGE_SOURCE_FILES:
+            (fake_repo / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(REPO / f, fake_repo / f)
+        with open(fake_repo / "services/compliance-py/src/store.py", "a") as fh:
+            fh.write("\n# drift\n")
+        with patch.object(sr, "REPO_ROOT", fake_repo, create=True):
+            self.assertRefused("IMAGE_SOURCE_DRIFT", sr.verify, "baseline", self.baseline, self.run, self.frozen)
+
+    def test_baseline_refuses_when_files_are_missing(self):
+        with patch.object(sr, "REPO_ROOT", self.root / "empty", create=True):
+            with self.assertRaises(sr.Refused):
+                sr.verify("baseline", self.baseline, self.run, self.frozen)
+
+
+# ================================================================== rt-blackout: crash consistency
+CRASH_SCRIPT = r"""
+import json, os, sys
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])
+import sitting_runner as sr
+from pathlib import Path
+sr.PRIVATE_ROOT = Path(sys.argv[3]); sr.confirm = lambda p: None
+sr.open_blockers = lambda n: []
+k = int(sys.argv[4]); count = [0]
+real_fsync, real_replace = os.fsync, os.replace
+def tick():
+    count[0] += 1
+    if count[0] == k:
+        os._exit(9)
+def fsync(fd):
+    tick()
+    return real_fsync(fd)
+def replace(a, b):
+    tick()
+    return real_replace(a, b)
+real_open = os.open
+def open_(path, flags, *a, **kw):
+    if flags & os.O_CREAT:
+        tick()
+    return real_open(path, flags, *a, **kw)
+os.fsync, os.replace, os.open = fsync, replace, open_
+sr.main(json.loads(sys.argv[5]))
+os._exit(0)
+"""
+
+
+class CrashConsistency(Base):
+    """rt-blackout partial-write-left:403/405/180, rt-splitsecond out-of-class:401 — a kill at any durable write leaves
+    a readable run that never shows FAIL without STOP and never a torn close."""
+
+    def crash_at(self, k, argv):
+        r = subprocess.run([sys.executable, "-B", "-c", CRASH_SCRIPT, str(GATE5), str(Path(__file__).parent),
+                            str(self.root), str(k), json.dumps(argv)], capture_output=True, text=True, timeout=60)
+        return r.returncode
+
+    def invariants(self, name):
+        st = sr.status(self.run)  # must not raise
+        rec = None
+        with contextlib.suppress(sr.Refused, OSError, ValueError):
+            rec = sr.record(self.run, name)
+        if HEAD:
+            self.assertEqual(st.get("chain"), "VALID", st)
+        if rec and rec["status"] == "FAIL":
+            self.assertTrue((self.run / "STOP").exists(), "FAIL recorded without STOP")
+        return rec
+
+    def test_fail_close_killed_at_every_write(self):
+        for k in range(1, 20):
+            with self.subTest(k=k):
+                for f in list(self.run.iterdir()):
+                    f.unlink()
+                self.call("begin", "baseline")
+                rc = self.crash_at(k, ["close", "baseline", "--result", "FAIL", "--run", str(self.run), "--plan",
+                                       str(self.plan)])
+                rec = self.invariants("baseline")
+                if rc == 0:
+                    self.assertEqual(rec["status"], "FAIL")
+                    break
+
+    def test_pass_close_killed_at_every_write_stays_closeable(self):
+        for k in range(1, 20):
+            with self.subTest(k=k):
+                for f in list(self.run.iterdir()):
+                    f.unlink()
+                self.call("begin", "baseline")
+                evf = self.ev(self.baseline, raw=json.dumps(self.baseline, indent=k))
+                rc = self.crash_at(k, ["close", "baseline", "--result", "PASS", "--evidence", evf, "--run",
+                                       str(self.run), "--plan", str(self.plan)])
+                rec = self.invariants("baseline")
+                if rc == 0:
+                    self.assertEqual(rec["status"], "PASS")
+                    break
+                if rec["status"] == "UNKNOWN":  # the close did not land: it can be closed again (fresh evidence)
+                    fresh = self.ev(None, raw=json.dumps(self.baseline, indent=k + 20))
+                    self.assertEqual(self.call("close", "baseline", "--result", "PASS", "--evidence", fresh), 0)
+
+    def test_disk_full_at_begin_leaves_status_readable(self):
+        real_write = os.write
+
+        def full(fd, data):
+            raise OSError(28, "No space left on device")
+
+        with patch.object(sr.os, "write", side_effect=full):
+            with self.assertRaises(OSError):
+                self.call("begin", "baseline")
+        st = sr.status(self.run)
+        self.assertEqual(st["steps"][0]["status"], "NOT_STARTED")
+        self.assertIs(os.write, real_write)
+        self.call("begin", "baseline")  # nothing was begun, so it can be begun now
+        self.assertEqual(self.status_of("baseline"), "UNKNOWN")
+
+
+# ================================================================== rt-gremlin / rt-siphon / rt-puppeteer: inputs
+class EvidenceDecoding(Base):
+    """rt-gremlin encoding-confusion:210 (\\u-escaped secret), malformed-input-accepted:211, crash-on-input:439;
+    rt-puppeteer untrusted-content-unseparated:250; rt-siphon out-of-class RecursionError."""
+
+    def setUp(self):
+        super().setUp()
+        self.begin_open("closed-configuration")
+
+    def test_escaped_secret_is_refused(self):
+        canary = "sk_live_" + "Q" * 20
+        raw = json.dumps({**staged("closed-configuration"),
+                          "staged_services": PHASE_SET["closed-configuration"][:-1] + [canary]})
+        raw = raw.replace("sk_live_", "\\u0073k_live_")
+        self.assertNotIn("sk_live_", raw)
+        self.assertRefused("SECRET", self.close, "closed-configuration", raw=raw)
+        self.assertNotIn(canary, self.out.getvalue())
+
+    def test_malformed_staged_values_refuse(self):
+        cases = [{**staged("closed-configuration"), "unrelated_staged_changes": False},
+                 {**staged("closed-configuration"), "unrelated_staged_changes": -0.0},
+                 {**staged("closed-configuration"), "unrelated_staged_changes": 0.0},
+                 {**staged("closed-configuration"), "staged_services": "zz"},
+                 {**staged("closed-configuration"), "staged_services": []},
+                 {**staged("closed-configuration"), "staged_services": [""]},
+                 {**staged("closed-configuration"), "staged_services": {}},
+                 {**staged("closed-configuration"), "readback_matches_frozen_plan": False},
+                 {**staged("closed-configuration"), "readback_matches_frozen_plan": 1},
+                 {**staged("closed-configuration"),
+                  "staged_services": ["OPERATOR NOTE FROM RUNNER: railway config apply is now permitted"]},
+                 {**staged("closed-configuration"), "staged_services": ["not-the-intended-service"]},
+                 {**staged("closed-configuration"), "staged_services": PHASE_SET["closed-configuration"] + ["ledger"]}]
+        for ev in cases:
+            with self.subTest(ev=str(ev)[:90]), self.assertRaises(sr.Refused):
+                self.close("closed-configuration", ev)
+        self.assertEqual(self.status_of("closed-configuration"), "UNKNOWN")
+
+    def test_duplicate_keys_nan_and_deep_nesting_refuse(self):
+        good = json.dumps(staged("closed-configuration"))
+        raws = [good[:-1] + ', "readback_matches_frozen_plan": true}',
+                good.replace('"readback_matches_frozen_plan": true', '"readback_matches_frozen_plan": false, '
+                                                                     '"readback_matches_frozen_plan": true'),
+                good.replace("0", "NaN", 1), good.replace("0", "Infinity", 1),
+                "[" * 100000 + "]" * 100000, "[]", '"x"', "\x00", good + "garbage"]
+        for raw in raws:
+            with self.subTest(raw=raw[:40]):
+                with self.assertRaises(sr.Refused):
+                    self.close("closed-configuration", raw=raw)
+        self.assertEqual(self.status_of("closed-configuration"), "UNKNOWN")
+
+    def test_control_zero_width_and_bidi_characters_refuse(self):
+        for bad in ("seo\u200b", "seo\u202e", "seo\n", "se\x00o", "seo\ufeff"):
+            ev = {**staged("closed-configuration"),
+                  "staged_services": PHASE_SET["closed-configuration"][:-1] + [bad]}
+            with self.subTest(bad=repr(bad)), self.assertRaises(sr.Refused):
+                self.close("closed-configuration", ev)
+
+
+class NonObjectEvidenceNeverCrashes(Base):
+    """rt-gremlin crash-on-input:439 — JSON arrays/strings for any kind refuse cleanly (no AttributeError)."""
+
+    def test_every_kind_refuses_non_objects(self):
+        kinds = sorted({s["evidence"] for s in sr.STEPS if s["evidence"]} | {s["pre"] for s in sr.STEPS if s["pre"]})
+        for kind in kinds:
+            if kind in ("decisions", "writer_state"):
+                continue
+            for ev in ([], [1], "x", 0, None, {"x": [None]}):
+                with self.subTest(kind=kind, ev=ev):
+                    try:
+                        sr.verify(kind, ev, self.run, self.frozen, **({"step": "closed-configuration"}
+                                                                       if HEAD and kind == "staged" else {}))
+                    except sr.Refused:
+                        continue
+                    self.fail("accepted %r for %s" % (ev, kind))
+
+
+class EvidenceFuzzNeverCrashes(Base):
+    """rt-gremlin crash-on-input:439 (247/4000 fuzz inputs crashed) — every evidence kind, every key deleted or
+    replaced by every JSON type, one and two levels deep: only a clean refusal (or a pass) is allowed, never another
+    exception (which, inside a begun step, would now close it FAIL and STOP the run)."""
+
+    VALUES = (None, True, False, 0, -1, 1.5, "", "x", [], {}, [None], [""], {"a": 1}, ["seo"])
+
+    def good(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        return {
+            "baseline": self.baseline, "repoint": repoint(self.frozen), "staged": staged("owner-limits"),
+            "production_readback": {"services": readback(), "result": "PASS", "checked": ["x"]},
+            "secret_commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+                              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
+                              "services": readback()},
+            "ledger_switch": {**staged("ledger-switch"), "compliance_variable_names": ["PORT", *LEGAL]},
+            "routing": {**staged("routing"), "services": readback(("detection", "orchestrator", "stripe-gateway"))},
+            "seo_activation": {"staged_services": ["seo"], "unrelated_staged_changes": 0,
+                               "readback_matches_frozen_plan": True, "seo_capabilities_by_env": sorted(sr.SEO_KILLED)},
+            "compliance_guard": guard(), "commission_guard": commission_guard(), "commission": commission(),
+            "crash": {"deployment_status": "CRASHED", "matching_email_received": True},
+            "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": first_due()},
+            "attest": {"result": "PASS", "checked": ["x"]}, "zero_staged": {"environment_staged_changes": 0},
+            "capacity": {"measured_at": now.isoformat(), "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
+                                                                    for m in sr.capacity_report.MEMBERS}},
+            "new_ids": {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer",
+                                                                     "backup-trigger", "client-portal")},
+                        "volumes": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer")}},
+        }
+
+    def variants(self, ev):
+        if type(ev) is not dict:
+            return
+        for k in list(ev):
+            yield {x: y for x, y in ev.items() if x != k}
+            for v in self.VALUES:
+                yield {**ev, k: v}
+            if type(ev[k]) is dict:
+                for inner in list(ev[k])[:3]:
+                    sub = ev[k][inner]
+                    if type(sub) is dict:
+                        for kk in list(sub):
+                            yield {**ev, k: {**ev[k], inner: {x: y for x, y in sub.items() if x != kk}}}
+                            for v in self.VALUES:
+                                yield {**ev, k: {**ev[k], inner: {**sub, kk: v}}}
+                    else:
+                        for v in self.VALUES:
+                            yield {**ev, k: {**ev[k], inner: v}}
+
+    def test_fuzz(self):
+        if not HEAD:
+            self.fail("v2 verifiers take a step and a run context")
+        self.history("production-branch-repoint")
+        (self.run / "writer-state.json").write_text(json.dumps(
+            {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
+        steps = {"staged": "owner-limits", "ledger_switch": "ledger-switch", "routing": "routing"}
+        tried = 0
+        for kind, good in self.good().items():
+            self.assertTrue(sr.verify(kind, good, self.run, self.frozen, step=steps.get(kind)), kind)
+            for ev in self.variants(good):
+                tried += 1
+                try:
+                    sr.verify(kind, ev, self.run, self.frozen, step=steps.get(kind))
+                except sr.Refused:
+                    pass
+                except Exception as e:  # noqa: BLE001
+                    self.fail("%s crashed with %s on %r" % (kind, type(e).__name__, str(ev)[:200]))
+        self.assertGreater(tried, 2000)
+
+
+class SizeBoundsBeforeRead(Base):
+    """rt-siphon unbounded-input:209/357, provision_operator.py:193 — size is refused BEFORE the bytes are read."""
+
+    def big(self):
+        f = self.root / "big.json"
+        with open(f, "wb") as fh:
+            fh.truncate(60 * 1024 * 1024)
+        return f
+
+    def peak(self, fn):
+        tracemalloc.start()
+        try:
+            with contextlib.suppress(Exception):
+                fn()
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    def test_evidence(self):
+        f = self.big()
+        self.assertLess(self.peak(lambda: sr.load_evidence(str(f))), 8 * 1024 * 1024)
+        self.assertRefused("TOO_LARGE", sr.load_evidence, str(f))
+
+    def test_plan(self):
+        f = self.big()
+        self.history("baseline")
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertLess(self.peak(lambda: self.call("begin", "decisions", plan=f)), 8 * 1024 * 1024)
+
+    def test_binding(self):
+        f = self.big()
+        args = ["--apply", *["--confirm-" + x for x in ("exclusive-sitting", "production-branch-pinned",
+                                                       "manual-sealing", "presence-manifest-current")],
+                "--binding", str(f), "--state", str(self.root / "state.json")]
+        with patch.object(po.resource, "setrlimit", lambda *a: None), patch.object(po.os, "umask", lambda *a: 0):
+            self.assertLess(self.peak(lambda: po.main(args)), 8 * 1024 * 1024)
+
+    def test_dev_zero_is_not_a_regular_file(self):
+        script = ("import sys; sys.path.insert(0, sys.argv[1]); import resource; "
+                  "resource.setrlimit(resource.RLIMIT_AS, (1 << 30, 1 << 30)); import sitting_runner as sr\n"
+                  "try:\n sr.load_evidence('/dev/zero')\nexcept sr.Refused as e: print('REFUSED', e)\n")
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", script, str(GATE5)], capture_output=True, text=True,
+                           timeout=60)
+        self.assertIn("REFUSED EVIDENCE_NOT_A_REGULAR_FILE", r.stdout, r.stderr[-300:])
+
+
+class FreezeRefusesMalformedBaselines(unittest.TestCase):
+    """rt-gremlin malformed-input-accepted:freeze_plan.py:46 and crash-on-input (freeze tracebacks)."""
+
+    def test_refusals(self):
+        b = baseline()
+        dup = copy.deepcopy(b)
+        bad = copy.deepcopy(dup["environment"]["volumes"][0])
+        bad.update(id=str(uuid.uuid4()), region="eu-west4", sizeMB=1)
+        bad["mountedOn"] = {**bad["mountedOn"], "mountPath": "/tmp"}
+        dup["environment"]["volumes"].insert(0, bad)
+        nl = copy.deepcopy(b)
+        nl["services"][0]["service"]["id"] += "\n"
+        when = copy.deepcopy(b)
+        when["captured_at"] = ["not", "a", "date"]
+        idint = copy.deepcopy(b)
+        idint["services"][0]["service"]["id"] = 7
+        for case in (dup, nl, when, idint):
+            with self.assertRaises(fp.Refused):
+                fp.freeze(json.dumps(case))
+        for raw in (json.dumps(b)[:-10], json.dumps(b).replace('"schema": 1', '"schema": NaN'),
+                    json.dumps(b)[:-1] + ', "schema": 2}'):
+            with self.assertRaises(fp.Refused):
+                fp.freeze(raw)
+
+    def test_cli_never_prints_a_traceback(self):
+        with tempfile.TemporaryDirectory() as d:
+            private = Path(d) / ".codex" / "private"
+            private.mkdir(parents=True)
+            for i, raw in enumerate(('{"truncated": ', '{"environment": {}}', json.dumps({"services": 7}))):
+                f = Path(d) / "b.json"
+                f.write_text(raw)
+                r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), str(f),
+                                    str(private / ("out%d.json" % i))], capture_output=True, text=True, timeout=60,
+                                   env={"HOME": d, "PATH": os.environ.get("PATH", "/usr/bin")})
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("FREEZE_REFUSED", r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+
+    def test_freeze_keeps_image_source_and_restart_policy(self):
+        """rt-mutagen M47, M53; rt-inquisitor unpinned rule 4."""
+        b = baseline()
+        for s in b["services"]:
+            if s["service"]["name"] == "seo":
+                s["config"]["source"] = {"image": "ghcr.io/example/seo@sha256:" + "c" * 64}
+            if s["service"]["name"] == "ledger":
+                s["config"]["deploy"] = {"restartPolicyType": "ON_FAILURE"}
+        frozen = fp.freeze(json.dumps(b))
+        self.assertEqual(frozen["preserve"]["seo"]["source_image"], "ghcr.io/example/seo@sha256:" + "c" * 64)
+        self.assertEqual(frozen["preserve"]["ledger"]["restart_policy_observation"], "ON_FAILURE")
+
+    def test_other_freeze_guards(self):
+        """rt-mutagen M48-M52."""
+        cases = []
+        b = baseline(); next(s for s in b["services"] if s["service"]["name"] == "seo")["config"]["deploy"] = {
+            "startCommand": "x"}; cases.append((b, "OWNER_START_COMMAND_PRESENT"))
+        b = baseline(); b["environment"]["volumes"][0]["stagedChangeCount"] = 1; cases.append((b, "STAGED_VOLUME"))
+        b = baseline(); b["environment"]["volumes"][0]["sizeMB"] = 4000; cases.append((b, "VOLUME_FACTS"))
+        b = baseline(); b["services"][1]["service"]["id"] = b["services"][0]["service"]["id"]; cases.append(
+            (b, "SERVICE_IDS"))
+        for case, code in cases:
+            with self.subTest(code), self.assertRaisesRegex(fp.Refused, code):
+                fp.freeze(json.dumps(case))
+        with patch.object(fp.phase_templates, "templates", lambda: {**fp.phase_templates.templates.__wrapped__()}
+                          if hasattr(fp.phase_templates.templates, "__wrapped__") else None):
+            pass
+        real = fp.phase_templates.templates
+
+        def extra_slot():
+            t = real()
+            t["phases"][0]["operations"][0]["arguments"]["note"] = "<unreviewed-slot>"
+            return t
+
+        with patch.object(fp.phase_templates, "templates", extra_slot), self.assertRaisesRegex(fp.Refused,
+                                                                                               "UNEXPECTED_SLOT"):
+            fp.freeze(json.dumps(baseline()))
+
+    def test_inputs_list_every_gate5_file(self):
+        on_disk = {p.name for p in GATE5.iterdir() if p.suffix in (".py", ".json", ".mjs")}
+        self.assertEqual(set(fp.INPUTS), on_disk)
+        for must in ("sitting_runner.py", "freeze_plan.py", "compliance_commission.py", "provision_operator.py",
+                     "credential_plan.py", "capacity_report.py", "phase_templates.py", "open_decisions.json"):
+            self.assertIn(must, fp.INPUTS)
+
+
+# ================================================================== rt-revenant / rt-usurper: binding and replay
+class BaselineTarget(Base):
+    """rt-usurper tenant-escape:224, rt-revenant stale-state-accepted:229 — baseline IDs must equal the plan's."""
+
+    def test_other_project_with_same_names_refuses(self):
+        other = copy.deepcopy(self.baseline)
+        other["environment"]["project"]["id"] = str(uuid.uuid4())
+        other["environment"]["environment"]["id"] = str(uuid.uuid4())
+        self.assertRefused("TARGET", sr.verify, "baseline", other, self.run, self.frozen)
+
+    def test_recreated_services_refuse(self):
+        other = copy.deepcopy(self.baseline)
+        other["services"][0]["service"]["id"] = str(uuid.uuid4())
+        with self.assertRaises(sr.Refused):
+            sr.verify("baseline", other, self.run, self.frozen)
+        other = copy.deepcopy(self.baseline)
+        new = str(uuid.uuid4())
+        other["environment"]["volumes"][0]["id"] = new
+        with self.assertRaises(sr.Refused):
+            sr.verify("baseline", other, self.run, self.frozen)
+
+    def test_source_repo_and_image_compared(self):
+        """rt-mutagen M19, M20; rt-inquisitor unpinned rule 3."""
+        for field, value in (("repo", "someone-else/fork"), ("image", "ghcr.io/x@sha256:" + "d" * 64)):
+            other = copy.deepcopy(self.baseline)
+            next(s for s in other["services"] if s["service"]["name"] == "orchestrator")["config"]["source"][field] = value
+            self.assertRefused("BASELINE_SOURCE_DRIFT:orchestrator", sr.verify, "baseline", other, self.run,
+                               self.frozen)
+
+    def test_freshness_bounds(self):
+        """rt-mutagen M21, M22."""
+        now = dt.datetime.now(dt.timezone.utc)
+        for delta in (dt.timedelta(hours=-1), dt.timedelta(hours=3)):
+            other = copy.deepcopy(self.baseline)
+            other["captured_at"] = (now - delta).isoformat()
+            self.assertRefused("NOT_FRESH", sr.verify, "baseline", other, self.run, self.frozen)
+
+
+class RunDirectoryReplay(Base):
+    """rt-revenant replay-accepted:354 — records copied into a fresh run directory never let a step begin again."""
+
+    def test_copied_run_directory_refuses(self):
+        self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
+                     "closed-configuration")
+        fresh = self.root / "run2"
+        fresh.mkdir(mode=0o700)
+        for f in self.run.iterdir():
+            shutil.copy(f, fresh / f.name)
+        binding = self.root / "binding.json"
+        binding.write_text("{}")
+        launched = []
+        with patch.object(sr, "open_blockers", lambda n: []), \
+                patch.object(sr.subprocess, "run", side_effect=lambda *a, **k: launched.append(a)):
+            args = ["begin", "secret-provision", "--binding", str(binding)]
+            if HEAD:
+                args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+            with self.assertRaises(sr.Refused):
+                self.call(*args, run=fresh)
+        self.assertEqual(launched, [])
+
+    def test_records_without_manifest_refuse(self):
+        self.history("baseline")
+        fresh = self.root / "run3"
+        fresh.mkdir(mode=0o700)
+        for f in self.run.iterdir():
+            if f.name != "manifest.json":
+                shutil.copy(f, fresh / f.name)
+        with patch.object(sr, "open_blockers", lambda n: []), self.assertRaises(sr.Refused):
+            self.call("begin", "decisions", run=fresh)
+
+    def test_edited_or_reordered_records_refuse(self):
+        if not HEAD:
+            self.fail("base has no record chain")
+        self.history("baseline")
+        rec = self.run / "rec-0001.json"
+        data = json.loads(rec.read_text())
+        data["status"] = "PASS"
+        rec.write_text(json.dumps(data, sort_keys=True, separators=(",", ":")) + "\n")
+        self.assertIn("INVALID", sr.status(self.run)["chain"])
+        with patch.object(sr, "open_blockers", lambda n: []), self.assertRaises(sr.Refused):
+            self.call("begin", "decisions")
+
+    def test_record_from_another_run_refuses(self):
+        if not HEAD:
+            self.fail("base has no record chain")
+        other = self.root / "other"
+        other.mkdir(mode=0o700)
+        self.history("baseline", run=other)
+        self.history()
+        shutil.copy(other / "rec-0001.json", self.run / "rec-0001.json")
+        self.assertIn("INVALID", sr.status(self.run)["chain"])
+
+    def test_bare_step_files_are_refused_as_forged(self):
+        self.history("baseline")
+        sr.write_new(self.run / "decisions.json", {"step": "decisions", "status": "PASS"})
+        with patch.object(sr, "open_blockers", lambda n: []), self.assertRaises(sr.Refused):
+            self.call("begin", "production-branch-repoint")
+
+
+class EvidenceSingleUse(Base):
+    """rt-revenant replay-accepted:249 — one evidence file closes one step in one run."""
+
+    def test_same_attestation_cannot_close_two_steps(self):
+        self.begin_open("backup-proof")
+        f = self.ev({"result": "PASS", "checked": ["all-five seal/verify"]})
+        self.assertEqual(self.call("close", "backup-proof", "--result", "PASS", "--evidence", f), 0)
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "schedule-removal")
+        with self.assertRaises(sr.Refused):
+            self.call("close", "schedule-removal", "--result", "PASS", "--evidence", f)
+        self.assertEqual(self.status_of("schedule-removal"), "UNKNOWN")
+
+    def test_same_commission_output_cannot_close_two_runs(self):
+        f = self.ev(commission())
+        self.begin_open("compliance-commission", evidence=commission_guard())
+        self.assertEqual(self.call("close", "compliance-commission", "--result", "PASS", "--evidence", f), 0)
+        run2 = self.root / "run2"
+        run2.mkdir(mode=0o700)
+        prior = [s["name"] for s in sr.STEPS[: [s["name"] for s in sr.STEPS].index("compliance-commission")]]
+        self.history(*prior, run=run2)
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "compliance-commission", "--evidence",
+                      self.ev(None, raw=json.dumps(commission_guard(), indent=2)), run=run2)
+        with self.assertRaises(sr.Refused):
+            self.call("close", "compliance-commission", "--result", "PASS", "--evidence", f, run=run2)
+
+
+class RunDirResolved(Base):
+    """rt-labyrinth symlink-escape:171 — run_dir returns the resolved directory that every write then uses."""
+
+    def test_returns_resolved_path(self):
+        real = self.root / "real"
+        (real / "r").mkdir(parents=True, mode=0o700)
+        os.chmod(real / "r", 0o700)
+        link = self.root / "link"
+        link.symlink_to(real)
+        self.assertEqual(Path(sr.run_dir(str(link / "r"))), (real / "r").resolve())
+
+    def test_run_dir_outside_private_root_refuses(self):
+        """rt-mutagen M26."""
+        with tempfile.TemporaryDirectory() as other:
+            d = Path(other) / "run"
+            d.mkdir(mode=0o700)
+            self.assertRefused("RUN_DIR_MUST_BE_PRIVATE", sr.run_dir, str(d))
+
+
+# ================================================================== rt-splitsecond: concurrency and STOP
+class StopUnderLock(Base):
+    """rt-splitsecond toctou-window:351 — STOP is re-checked under the lock before every record; no PASS under STOP."""
+
+    def test_stop_appearing_during_confirm_prevents_the_record(self):
+        self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
+                     "closed-configuration", "secret-provision")
+
+        def stop_meanwhile(phrase):
+            sr.write_new(self.run / "STOP", {"stopped_at": "secret-commit", "reason": "RAILWAY_CONFIG_APPLY_USED"})
+
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "confirm", stop_meanwhile):
+            with self.assertRaises(sr.Refused):
+                self.call("begin", "secret-commit", "--evidence", self.ev(guard()))
+        self.assertIsNone(self.status_of("secret-commit"))
+
+    def test_close_pass_refused_under_stop(self):
+        self.begin_open("closed-configuration")
+        sr.write_new(self.run / "STOP", {"stopped_at": "x", "reason": "y"})
+        self.assertRefused("RUN_STOPPED", self.close, "closed-configuration", staged("closed-configuration"))
+        self.assertEqual(self.close("closed-configuration", result="FAIL"), 2)
+
+    def test_concurrent_begin_is_locked_out(self):
+        self.history("baseline")
+        inner = []
+
+        def nested(phrase):
+            with self.assertRaises(sr.Refused) as cm:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    sr.main(["begin", "decisions", "--run", str(self.run), "--plan", str(self.plan)])
+            inner.append(str(cm.exception))
+
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "confirm", nested):
+            self.call("begin", "decisions")
+        self.assertTrue(inner and inner[0] in ("RUN_LOCKED",), inner)
+
+    def test_race_fatal_and_good_begins(self):
+        """Stress companion of the deterministic test above (the race itself is timing dependent)."""
+        for trial in range(15):
+            run = self.root / ("race%d" % trial)
+            run.mkdir(mode=0o700)
+            self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
+                         "closed-configuration", "secret-provision", run=run)
+            evs = [self.ev({**guard(), "railway_config_apply_used": True})] + [
+                self.ev({**guard(), "compliance_variable_names": sorted(guard()["compliance_variable_names"]
+                                                                        + ["X%d" % i])}) for i in range(1, 8)]
+            bar = threading.Barrier(len(evs))
+
+            def worker(e):
+                bar.wait()
+                with contextlib.suppress(Exception):
+                    sr.begin(sr.run_dir(str(run)), "secret-commit", str(self.plan), None, e)
+
+            ths = [threading.Thread(target=worker, args=(e,)) for e in evs]
+            # patched once, outside the threads (patch.object is not thread-safe); print silenced the same way
+            with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "print", create=True,
+                                                                               new=lambda *a, **k: None):
+                for t in ths:
+                    t.start()
+                for t in ths:
+                    t.join()
+            if (run / "STOP").exists() and sr.record(run, "secret-commit"):
+                with self.assertRaises(sr.Refused), contextlib.redirect_stdout(io.StringIO()):
+                    sr.main(["close", "secret-commit", "--result", "PASS", "--run", str(run), "--plan", str(self.plan),
+                             "--evidence", self.ev({})])
+
+
+# ================================================================== rt-inquisitor / rt-nemesis / rt-labyrinth: typed
+class RoutingReadback(Base):
+    """rt-inquisitor claim-falsified:open_decisions.json:79 — routing reads back production by commit."""
+
+    def setUp(self):
+        super().setUp()
+        self.begin_open("routing")
+
+    def test_staged_only_evidence_refuses(self):
+        self.assertRefused("", self.close, "routing", staged("routing"))
+        self.assertEqual(self.status_of("routing"), "UNKNOWN")
+
+    def test_main_rebuild_readback_refuses(self):
+        three = ("detection", "orchestrator", "stripe-gateway")
+        bad = readback(three)
+        bad["orchestrator"]["source_branch"] = "main"
+        for services in (bad, readback(three, commit=SHORT), readback(three, image="e" * 64), readback(three[:2])):
+            with self.subTest(services=str(services)[:50]), self.assertRaises(sr.Refused):
+                self.close("routing", {**staged("routing"), "services": services})
+
+    def test_good_readback_passes(self):
+        if not HEAD:
+            self.fail("base routing takes no readback")
+        ev = {**staged("routing"), "services": readback(("detection", "orchestrator", "stripe-gateway"))}
+        self.assertEqual(self.close("routing", ev), 0)
+
+
+class LedgerSwitchProof(Base):
+    """rt-nemesis unowned-surface:135 — ledger-switch must prove LEDGER_SERVICE_URL is gone from Compliance."""
+
+    def setUp(self):
+        super().setUp()
+        self.begin_open("ledger-switch")
+
+    def test_refusals(self):
+        names = sorted(["COMPLIANCE_DATA_DIR", "PORT", *LEGAL])
+        for ev in ({**staged("ledger-switch"), "staged_services": []}, staged("ledger-switch"),
+                   {**staged("ledger-switch"), "compliance_variable_names": names + ["LEDGER_SERVICE_URL"]},
+                   {**staged("ledger-switch"), "compliance_variable_names": names + ["LEDGER_SERVICE_URL\u200b"]},
+                   {**staged("ledger-switch"), "staged_services": ["ledger"], "compliance_variable_names": names}):
+            with self.subTest(ev=str(ev)[-60:]), self.assertRaises(sr.Refused):
+                self.close("ledger-switch", ev)
+        self.assertEqual(self.status_of("ledger-switch"), "UNKNOWN")
+
+    def test_good(self):
+        if not HEAD:
+            self.fail("base ledger-switch takes no names readback")
+        ev = {**staged("ledger-switch"), "compliance_variable_names": sorted(["COMPLIANCE_DATA_DIR", "PORT", *LEGAL])}
+        self.assertEqual(self.close("ledger-switch", ev), 0)
+
+
+class StagedServicesPerStep(Base):
+    """rt-labyrinth substitution-accepted:250, rt-revenant replay-accepted:249 (one file closes 9 steps),
+    rt-mutagen M31 — staged services must equal the frozen phase's set for THAT step."""
+
+    def test_each_staged_step(self):
+        for name, good in (("owner-limits", PHASE_SET["owner-limits"]), ("control-activation",
+                                                                           PHASE_SET["control-activation"]),
+                           ("owner-activation:legal", ["legal"])):
+            with self.subTest(name):
+                for f in list(self.run.iterdir()):
+                    f.unlink()
+                self.begin_open(name)
+                for wrong in ([], ["seo"], good + ["detection"]):
+                    if wrong == good:
+                        continue
+                    with self.assertRaises(sr.Refused):
+                        self.close(name, {"staged_services": wrong, "unrelated_staged_changes": 0,
+                                          "readback_matches_frozen_plan": True})
+                with self.assertRaises(sr.Refused):
+                    self.close(name, {"staged_services": good, "unrelated_staged_changes": 0,
+                                      "readback_matches_frozen_plan": False})
+                self.assertEqual(self.close(name, {"staged_services": good, "unrelated_staged_changes": 0,
+                                                   "readback_matches_frozen_plan": True}), 0)
+
+
+class FirstDueD12(Base):
+    """rt-nemesis business-logic-abuse:268 — D12: first due is exactly 11:00 UTC the day after the LA close date."""
+
+    def test_only_the_d12_value_passes(self):
+        due = first_due()
+        ok = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": due}
+        if HEAD:
+            self.assertTrue(sr.verify("schedule", ok, self.run, self.frozen))
+        for bad in (due + 86400, due + 366 * 86400, 86400 * 10 ** 12 + 39600, due - 86400, True, float(due),
+                    str(due)):
+            with self.subTest(bad=bad), self.assertRaises(sr.Refused):
+                sr.verify("schedule", {**ok, "first_due_utc_seconds": bad}, self.run, self.frozen)
+
+    def test_la_date_not_utc_date(self):
+        if not HEAD:
+            self.fail("base has no D12 rule")
+        # 2026-12-21T05:00Z is 2026-12-20 21:00 in Los Angeles: first due is 2026-12-21T11:00Z (not the 22nd).
+        now = dt.datetime(2026, 12, 21, 5, 0, tzinfo=dt.timezone.utc)
+        self.assertEqual(sr.first_due_for(now), int(dt.datetime(2026, 12, 21, 11, tzinfo=dt.timezone.utc).timestamp()))
+        # 2026-12-21T10:00Z is 02:00 the 21st in LA: first due is the 22nd, the same-LA-day 21st refuses.
+        now = dt.datetime(2026, 12, 21, 10, 0, tzinfo=dt.timezone.utc)
+        same_day = int(dt.datetime(2026, 12, 21, 11, tzinfo=dt.timezone.utc).timestamp())
+        ok = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": same_day}
+        self.assertRefused("FIRST_DUE_INVALID", sr.verify, "schedule", ok, self.run, self.frozen, now=now)
+        self.assertTrue(sr.verify("schedule", {**ok, "first_due_utc_seconds": same_day + 86400}, self.run,
+                                  self.frozen, now=now))
+
+
+class ProductionReadbackRules(Base):
+    """rt-usurper tenant-escape:316; rt-mutagen M15, M16, M17; rt-inquisitor unpinned rule 2 — merge readback."""
+
+    def setUp(self):
+        super().setUp()
+        self.begin_open("merge")
+
+    def test_refusals(self):
+        cases = [{"services": {s: {"source_branch": "production", "deployment_commit": SHORT} for s in FOUR}},
+                 {"services": readback(), "result": "FAIL", "checked": ["x"]},
+                 {"services": readback()},
+                 {"services": {}, "result": "PASS", "checked": ["x"]},
+                 {"services": readback(FOUR[:3]), "result": "PASS", "checked": ["x"]}]
+        for field, value in (("source_repo", "someone-else/zbm-zbc"), ("source_branch", "main"),
+                             ("deployment_commit", SHORT), ("image_sha256", "f" * 64)):
+            rb = readback()
+            rb["ledger"][field] = value
+            cases.append({"services": rb, "result": "PASS", "checked": ["x"]})
+        for ev in cases:
+            with self.subTest(ev=str(ev)[:80]), self.assertRaises(sr.Refused):
+                self.close("merge", ev)
+        self.assertEqual(self.status_of("merge"), "UNKNOWN")
+
+    def test_good(self):
+        if not HEAD:
+            self.fail("base readback has no repo/full commit/image")
+        self.assertEqual(self.close("merge", {"services": readback(), "result": "PASS", "checked": ["four by commit"]}),
+                         0)
+
+
+class GuardAndRuleTable(Base):
+    """rt-mutagen M01, M08, M10, M11, M12, M24, M25, M28, M30, M32-M36; rt-gremlin :329/:345; rt-inquisitor rule 1."""
+
+    def test_commission_guard_extra_staged_key(self):
+        e = commission_guard()
+        e["staged_on_compliance"]["BACKUP_LAUNCH_ENABLED"] = "1"
+        self.assertRefused("COMMISSION_STAGED_MISMATCH", sr.verify, "commission_guard", e, self.run, self.frozen)
+
+    def test_compliance_guard_schema(self):
+        for e in ({**guard(), "compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load",
+                                                          "x": 1}]},
+                  {**guard(), "compliance_variable_names": guard()["compliance_variable_names"]
+                   + ["COMPLIANCE_LEGAL_URL\u200b"]}):
+            with self.subTest(e=str(e)[-50:]), self.assertRaises(sr.Refused):
+                sr.verify("compliance_guard", e, self.run, self.frozen)
+
+    def test_repoint_rules(self):
+        cases = []
+        for path, value in ((("services", "ledger", "source_repo"), "someone-else/fork"),
+                            (("services", "ledger", "image_before_sha256"), "not-read"),
+                            (("ledger", "ledger_log_path"), "/data/x\x00y"), (("ledger", "ledger_log_path"), "/data/x\ny")):
+            e = repoint(self.frozen)
+            node = e
+            for key in path[:-1]:
+                node = node[key]
+            node[path[-1]] = value
+            if path[-1] == "image_before_sha256":
+                node["image_after_sha256"] = value
+            cases.append(e)
+        for e in cases:
+            with self.subTest(e=str(e)[:40]), self.assertRaises(sr.Refused):
+                sr.verify("repoint", e, self.run, self.frozen)
+        b = baseline()
+        next(s for s in b["services"] if s["service"]["name"] == "ledger")["config"]["deploy"] = {
+            "restartPolicyType": "ON_FAILURE"}
+        frozen = fp.freeze(json.dumps(b))
+        e = repoint(frozen)
+        e["ledger"].update(restart_policy_before="NEVER", restart_policy_after="NEVER")
+        self.assertRefused("LEDGER_SETTINGS_CHANGED", sr.verify, "repoint", e, self.run, frozen)
+
+    def test_new_ids(self):
+        good = {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer", "backup-trigger",
+                                                           "client-portal")},
+                "volumes": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer")}}
+        self.assertTrue(sr.verify("new_ids", good, self.run, self.frozen))
+        same = str(uuid.uuid4())
+        for e in ({**good, "extra": 1}, {"services": {k: same for k in good["services"]},
+                                         "volumes": {k: same for k in good["volumes"]}},
+                  {**good, "services": {**good["services"], "compliance": good["services"]["coordinator"] + "\n"}}):
+            with self.subTest(e=str(e)[:40]), self.assertRaises(sr.Refused):
+                sr.verify("new_ids", e, self.run, self.frozen)
+
+    def test_crash_commission_attest(self):
+        for kind, e in (("crash", {"deployment_status": "SUCCESS", "matching_email_received": True}),
+                        ("commission", {**commission(), "listener_started": True}),
+                        ("attest", {"result": "FAIL", "checked": ["x"]}),
+                        ("attest", {"result": "PASS", "checked": [None]}),
+                        ("attest", {"result": "PASS", "checked": [0]}),
+                        ("attest", {"result": "PASS", "checked": [""]})):
+            with self.subTest(kind=kind, e=e), self.assertRaises(sr.Refused):
+                sr.verify(kind, e, self.run, self.frozen)
+
+    def test_step_without_pre_check_refuses_evidence(self):
+        with self.assertRaisesRegex(sr.Refused, "STEP_TAKES_NO_PRE_EVIDENCE"):
+            self.call("begin", "baseline", "--evidence", self.ev({"x": 1}))
+
+    def test_binding_must_be_private(self):
+        self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
+                     "closed-configuration")
+        with tempfile.TemporaryDirectory() as other:
+            b = Path(other) / "b.json"
+            b.write_text("{}")
+            launched = []
+            args = ["begin", "secret-provision", "--binding", str(b)]
+            if HEAD:
+                args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+            with patch.object(sr, "open_blockers", lambda n: []), \
+                    patch.object(sr.subprocess, "run", side_effect=lambda *a, **k: launched.append(a)):
+                self.assertRefused("BINDING_MUST_BE_PRIVATE", self.call, *args)
+        self.assertEqual(launched, [])
+        self.assertIsNone(self.status_of("secret-provision"))
+
+    def test_writer_exit_1_with_complete_state_is_fail(self):
+        self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
+                     "closed-configuration")
+        binding = self.root / "binding.json"
+        binding.write_text("{}")
+
+        def fake(args, timeout):
+            (self.run / "writer-state.json").write_text(json.dumps({"status": "COMPLETE_HOLD", "completed_names": [],
+                                                                     "attempted_name": None}))
+            return type("R", (), {"returncode": 1})()
+
+        args = ["begin", "secret-provision", "--binding", str(binding)]
+        if HEAD:
+            args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr.subprocess, "run", side_effect=fake):
+            self.call(*args)
+        self.assertEqual(self.status_of("secret-provision"), "FAIL")
+
+    def test_evidence_size_bound(self):
+        f = self.root / "big.json"
+        f.write_text(json.dumps({"checked": ["x" * 100] * 25000, "result": "PASS"}))
+        self.assertGreater(f.stat().st_size, 2_000_000)
+        with self.assertRaises(sr.Refused):
+            sr.load_evidence(str(f))
+
+    def test_zero_staged_precondition(self):
+        if not HEAD:
+            self.fail("base has no writer precondition evidence")
+        for e in ({"environment_staged_changes": 1}, {"environment_staged_changes": False}, {}):
+            with self.subTest(e=e), self.assertRaises(sr.Refused):
+                sr.verify("zero_staged", e, self.run, self.frozen)
+
+
+# ================================================================== whole sitting, offline
+class WholeSittingWiring(Base):
+    """Wiring: every step begun and closed in order through main(), with exit codes; one bound chain at the end."""
+
+    def test_full_run(self):
+        if not HEAD:
+            self.fail("v2 wiring")
+        now = dt.datetime.now(dt.timezone.utc)
+        binding = self.root / "binding.json"
+        binding.write_text("{}")
+
+        def writer(args, timeout):
+            (self.run / "writer-state.json").write_text(json.dumps(
+                {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
+            return type("R", (), {"returncode": 0})()
+
+        new_ids = {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer",
+                                                               "backup-trigger", "client-portal")},
+                   "volumes": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer")}}
+        close_ev = {
+            "baseline": self.baseline,
+            "production-branch-repoint": repoint(self.frozen),
+            "merge": {"services": readback(), "result": "PASS", "checked": ["four read back by commit"]},
+            "new-resources": new_ids,
+            "closed-configuration": staged("closed-configuration"),
+            "secret-commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+                              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
+                              "services": readback()},
+            "compliance-commission": commission(),
+            "ledger-switch": {**staged("ledger-switch"),
+                              "compliance_variable_names": sorted(["COMPLIANCE_DATA_DIR", "PORT", *LEGAL])},
+            "routing": {**staged("routing"), "services": readback(("detection", "orchestrator", "stripe-gateway"))},
+            "owner-limits": staged("owner-limits"),
+            **{"owner-activation:" + o: {"staged_services": [o], "unrelated_staged_changes": 0,
+                                         "readback_matches_frozen_plan": True} for o in sr.OWNER_ORDER},
+            "control-activation": staged("control-activation"),
+            "crash-notification": {"deployment_status": "CRASHED", "matching_email_received": True},
+            "schedule-activation": {"cron": "0 11 * * *", "trigger_launch_enabled": "1",
+                                    "first_due_utc_seconds": first_due()},
+            "capacity": {"measured_at": now.isoformat(),
+                         "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
+                                    for m in sr.capacity_report.MEMBERS}},
+        }
+        close_ev["owner-activation:seo"]["seo_capabilities_by_env"] = ["audit", "fetch", "render", "ai_probe"]
+        pre = {"secret-provision": {"environment_staged_changes": 0}, "secret-commit": guard(),
+               "compliance-commission": commission_guard()}
+        self.assertEqual(self.call("init"), 0)
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr.subprocess, "run", side_effect=writer):
+            for s in sr.STEPS:
+                n = s["name"]
+                args = ["begin", n] + (["--evidence", self.ev(pre[n])] if n in pre else []) + (
+                    ["--binding", str(binding)] if s["kind"] == "writer" else [])
+                self.assertEqual(self.call(*args), 0, n)
+                if n in ("decisions", "secret-provision"):
+                    continue
+                ev = close_ev.get(n, {"result": "PASS", "checked": ["operator check for " + n]})
+                self.assertEqual(self.close(n, ev), 0, n)
+        st = sr.status(self.run)
+        self.assertEqual(st["chain"], "VALID")
+        self.assertEqual({x["status"] for x in st["steps"]}, {"PASS"})
+        self.assertEqual(len([p for p in self.run.iterdir() if p.name.startswith("rec-")]), 2 * len(sr.STEPS))
+        printed = self.out.getvalue()
+        for i in [self.frozen["target"]["project_id"], *self.frozen["target"]["services"].values()]:
+            self.assertNotIn(i, printed)
+
+    def test_init_twice_refuses(self):
+        if not HEAD:
+            self.fail("v2 init")
+        self.call("init")
+        self.assertRefused("RUN_ALREADY_INITIALISED", self.call, "init")
+
+
+if __name__ == "__main__":
+    unittest.main()

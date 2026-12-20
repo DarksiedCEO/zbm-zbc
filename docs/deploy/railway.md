@@ -15,7 +15,12 @@
 > only records that state. Never run `railway config apply` during a Gate 5 sitting: this file still gives
 > Compliance a GitHub source, `ON_FAILURE` restarts and `COMPLIANCE_LEGAL_URL`, which would let Compliance get past
 > `config.load` before it is commissioned and lock its store for good. A merge to `main` no longer deploys those four
-> services; moving `production` forward is a separate, reviewed step.
+> services; moving `production` forward is a separate, reviewed step. After the repoint, the runner's merge and
+> secret-commit steps read back all four, and its routing step detection, orchestrator and stripe-gateway, as repo
+> `DarksiedCEO/zbm-zbc`, branch `production`, full commit `569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a` and the image
+> digest the runner recorded at the repoint (runner v2, 2026-12-20, DRAFT). Open question for Andre (not changed
+> here): after the sitting the plan leaves the ledger on the owner image, while this file still sources it from
+> `production`; a later `railway config apply` would re-source it.
 
 # Deploying the first-revenue services on Railway
 

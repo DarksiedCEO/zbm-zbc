@@ -7,7 +7,7 @@ New-role IDs, first-due time, portal digest and portal domain stay as slots.
 Prints names and status only; never IDs. The output is a review artifact, not
 an API payload, and stays outside this public repository.
 """
-import argparse, hashlib, json, os, re, sys
+import argparse, datetime as dt, hashlib, json, os, re, stat, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -17,9 +17,15 @@ import phase_templates
 EXISTING = ('detection', 'finance', 'ledger', 'legal', 'orchestrator', 'seo', 'stripe-gateway')
 OWNERS = ('finance', 'ledger', 'legal', 'seo')
 NEW = ('backup-trigger', 'client-portal', 'compliance', 'coordinator', 'observer')
-INPUTS = ('release_images.json', 'approved_decisions.json', 'topology_plan.json', 'capacity_profile.json',
-          'open_decisions.json', 'phase_templates.py', 'credential_plan.py', 'provision_operator.py', 'apply_plan.mjs')
-UUID = re.compile('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+# Code-owned list of EVERY .py, .json and .mjs file under deploy/gate5: the frozen plan pins each one's sha256 and
+# the sitting runner's run manifest pins the same list. A file on disk that is not listed here refuses at the sitting.
+INPUTS = ('apply_plan.mjs', 'approved_decisions.json', 'binding_proposal.py', 'binding_sdk.mjs', 'capacity_profile.json',
+          'capacity_report.py', 'compliance_commission.py', 'credential_plan.py', 'freeze_plan.py', 'open_decisions.json',
+          'phase_templates.py', 'project_assembly.mjs', 'provision_operator.py', 'provisioning_session.py',
+          'release_images.json', 'report_cli.py', 'report_delivery.py', 'report_transport.py', 'rollout_manifest.json',
+          'sitting_runner.py', 'topology_plan.json', 'topology_validator.py', 'writer_binding.py')
+UUID = re.compile('[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')  # always used with fullmatch
+BASELINE_LIMIT = 4_000_000
 
 class Refused(ValueError):
     pass
@@ -31,30 +37,76 @@ def need(ok, code):
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
+def uuid_ok(v):
+    return type(v) is str and UUID.fullmatch(v) is not None
+
 def check_baseline(b):
+    need(type(b) is dict and type(b.get('environment')) is dict and type(b.get('services')) is list, 'BASELINE_SCHEMA')
+    try:
+        captured = dt.datetime.fromisoformat(b['captured_at'].replace('Z', '+00:00'))
+    except (KeyError, AttributeError, TypeError, ValueError):
+        raise Refused('CAPTURED_AT') from None
+    need(captured.tzinfo is not None, 'CAPTURED_AT')
     env = b['environment']
-    need(env['project']['name'] == 'zbm-zbc' and env['environment']['name'] == 'production', 'TARGET_NAMES')
-    need(UUID.match(env['project']['id']) and UUID.match(env['environment']['id']), 'TARGET_IDS')
-    names = sorted(s['service']['name'] for s in b['services'])
+    need(type(env.get('project')) is dict and type(env.get('environment')) is dict
+         and type(env.get('volumes')) is list, 'BASELINE_SCHEMA')
+    need(env['project'].get('name') == 'zbm-zbc' and env['environment'].get('name') == 'production', 'TARGET_NAMES')
+    need(uuid_ok(env['project'].get('id')) and uuid_ok(env['environment'].get('id')), 'TARGET_IDS')
+    for s in b['services']:
+        need(type(s) is dict and type(s.get('service')) is dict and type(s.get('config')) is dict
+             and type(s.get('variableNames')) is list and all(type(n) is str for n in s['variableNames'])
+             and type(s.get('stagedChanges')) is list and type(s['config'].get('deploy') or {}) is dict
+             and type(s['config'].get('source') or {}) is dict and type(s['config'].get('volumeMounts') or {}) is dict,
+             'BASELINE_SCHEMA')
+        need(uuid_ok(s['service'].get('id')), 'SERVICE_IDS')
+    names = sorted(s['service'].get('name') for s in b['services'] if type(s['service'].get('name')) is str)
     need(names == sorted(EXISTING), 'EXISTING_SERVICE_SET')
     need(all(s['stagedChanges'] == [] for s in b['services']), 'STAGED_CHANGES_PRESENT')
-    need(all(v['stagedChangeCount'] == 0 for v in env['volumes']), 'STAGED_VOLUME_CHANGES')
+    need(all(type(v) is dict and type(v.get('mountedOn')) is dict and uuid_ok(v.get('id')) for v in env['volumes']),
+         'BASELINE_SCHEMA')
+    need(all(v.get('stagedChangeCount') == 0 and type(v.get('stagedChangeCount')) is int for v in env['volumes']),
+         'STAGED_VOLUME_CHANGES')
     for s in b['services']:
         # D03: an inherited start command would survive the image switch; stop instead.
         if s['service']['name'] in OWNERS:
             need('startCommand' not in (s['config'].get('deploy') or {}), 'OWNER_START_COMMAND_PRESENT:' + s['service']['name'])
+    owners = [v['mountedOn'].get('serviceName') for v in env['volumes']]
+    # Exactly one volume per owner: a second volume mounted on an owner must not silently replace the first.
+    need(len(owners) == len(set(owners)) and sorted(owners) == sorted(OWNERS), 'VOLUME_OWNERS')
     vols = {v['mountedOn']['serviceName']: v for v in env['volumes']}
-    need(sorted(vols) == sorted(OWNERS), 'VOLUME_OWNERS')
+    need(len({v['id'] for v in env['volumes']}) == len(env['volumes']), 'VOLUME_IDS')
     for name, v in vols.items():
-        need(v['region'] == 'us-west2' and v['sizeMB'] == 5000 and v['mountedOn']['mountPath'] == '/data', 'VOLUME_FACTS:' + name)
+        need(v.get('region') == 'us-west2' and v.get('sizeMB') == 5000 and type(v.get('sizeMB')) is int
+             and v['mountedOn'].get('mountPath') == '/data', 'VOLUME_FACTS:' + name)
     return vols
 
+def _no_dupes(pairs):
+    out = {}
+    for k, v in pairs:
+        need(k not in out, 'BASELINE_DUPLICATE_KEY')
+        out[k] = v
+    return out
+
+def _no_constants(name):
+    raise Refused('BASELINE_NON_FINITE_NUMBER')
+
+def decode_baseline(raw):
+    need(type(raw) is str and len(raw) <= BASELINE_LIMIT, 'BASELINE_TOO_LARGE')
+    try:
+        b = json.loads(raw, object_pairs_hook=_no_dupes, parse_constant=_no_constants)
+    except (ValueError, RecursionError) as e:
+        if isinstance(e, Refused):
+            raise
+        raise Refused('BASELINE_MALFORMED') from None
+    need(type(b) is dict, 'BASELINE_SCHEMA')
+    return b
+
 def freeze(baseline_raw):
-    b = json.loads(baseline_raw)
+    b = decode_baseline(baseline_raw)
     vols = check_baseline(b)
     env = b['environment']
     ids = {s['service']['name']: s['service']['id'] for s in b['services']}
-    need(all(UUID.match(i) for i in ids.values()) and len(set(ids.values())) == len(ids), 'SERVICE_IDS')
+    need(all(uuid_ok(i) for i in ids.values()) and len(set(ids.values())) == len(ids), 'SERVICE_IDS')
     fill = {'<production-project-id>': env['project']['id'], '<production-environment-id>': env['environment']['id'],
             **{f'<service-id:{n}>': i for n, i in ids.items()}}
     text = json.dumps(phase_templates.templates(), sort_keys=True)
@@ -84,19 +136,46 @@ def freeze(baseline_raw):
         schema='gate5-frozen-plan-v1', status='HOLD', executable=False, provider_calls=0,
         baseline_sha256=sha(baseline_raw.encode()), baseline_captured_at=b['captured_at'],
         input_sha256={n: sha((ROOT / n).read_bytes()) for n in INPUTS},
+        # The exact target the sitting must act on; the runner binds the run to it and compares the baseline to it.
+        target={'project_id': env['project']['id'], 'environment_id': env['environment']['id'], 'services': ids,
+                'volumes': {n: v['id'] for n, v in vols.items()}},
         open_decisions=[d['id'] for d in decisions['decisions'] if d['status'] != 'RESOLVED'],
         remaining_slots=remaining, preserve=preserve, untouched_services=sorted(set(EXISTING) - set(OWNERS)),
         production_branch=plan['production_branch'],
         phases=plan['phases'], prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
         preservation=plan['preservation'], approved_decisions=plan['approved_decisions'])
 
+def read_baseline(path):
+    """Regular file only; size checked before reading; UTF-8."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
+    except OSError:
+        raise Refused('BASELINE_UNREADABLE') from None
+    try:
+        st = os.fstat(fd)
+        need(stat.S_ISREG(st.st_mode) and st.st_size <= BASELINE_LIMIT, 'BASELINE_TOO_LARGE')
+        chunks, left = [], BASELINE_LIMIT + 1
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk); left -= len(chunk)
+        data = b''.join(chunks)
+        need(len(data) <= BASELINE_LIMIT, 'BASELINE_TOO_LARGE')
+    finally:
+        os.close(fd)
+    try:
+        return data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise Refused('BASELINE_NOT_UTF8') from None
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument('baseline'); ap.add_argument('out')
     a = ap.parse_args(argv)
     out = Path(a.out)
     need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
-    frozen = freeze(Path(a.baseline).read_text())
+    frozen = freeze(read_baseline(a.baseline))
     data = (json.dumps(frozen, indent=1, sort_keys=True) + '\n').encode()
     fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
@@ -113,5 +192,9 @@ def main(argv=None):
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
+    except SystemExit:
+        raise
     except Refused as e:
         print('FREEZE_REFUSED: ' + str(e), file=sys.stderr); raise SystemExit(2)
+    except BaseException as e:  # noqa: BLE001 - no traceback paths
+        print('FREEZE_REFUSED: unexpected ' + type(e).__name__, file=sys.stderr); raise SystemExit(2)

@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import resource
+import stat
 import subprocess
 import sys
 import uuid
@@ -178,8 +179,23 @@ def openssl():
     except (OSError,subprocess.TimeoutExpired):raise Refused('generation refused') from None
     need(r.returncode==0 and re.fullmatch('[0-9a-f]{64}\n?',r.stdout));return r.stdout.strip()
 
+def read_binding(path):
+    """Regular file only; size checked by fstat before a bounded read."""
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|getattr(os,'O_NONBLOCK',0))
+    try:
+        st=os.fstat(fd);need(stat.S_ISREG(st.st_mode) and st.st_size<=2_000_000)
+        chunks,left=[],2_000_001
+        while left>0:
+            chunk=os.read(fd,min(left,1<<20))
+            if not chunk:break
+            chunks.append(chunk);left-=len(chunk)
+        data=b''.join(chunks);need(len(data)<=2_000_000)
+    finally:os.close(fd)
+    return data.decode('utf-8')
+
 def main(argv=None):
-    parser=argparse.ArgumentParser(description=__doc__)
+    # allow_abbrev=False: every --confirm-* flag must be typed in full; a prefix is an unknown argument.
+    parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     parser.add_argument('--apply',action='store_true');parser.add_argument('--binding');parser.add_argument('--state')
     for flag in ('exclusive-sitting','production-branch-pinned','manual-sealing','presence-manifest-current'):
         parser.add_argument('--confirm-'+flag,action='store_true')
@@ -190,7 +206,7 @@ def main(argv=None):
              ('exclusive_sitting','production_branch_pinned','manual_sealing','presence_manifest_current')))
     need(args.binding and args.state)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
-    binding=decode(Path(args.binding).read_text());cli=CLI(binding);cli.version()
+    binding=decode(read_binding(args.binding));cli=CLI(binding);cli.version()
     result=execute(binding,args.state,cli.read,cli.write,hidden,openssl)
     print(json.dumps(result));return 0
 

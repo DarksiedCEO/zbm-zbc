@@ -25,6 +25,7 @@ import phase_templates as pt  # noqa: E402
 import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 from test_sitting_runner import synthetic_baseline  # noqa: E402
+from runner2_support import chain_pass  # noqa: E402
 
 FOUR = ("detection", "ledger", "orchestrator", "stripe-gateway")
 COMMIT = "569b029"
@@ -78,8 +79,9 @@ class Base(unittest.TestCase):
             return sr.main(list(argv))
 
     def pass_steps(self, *names):
-        for n in names:
-            sr.write_new(self.run / (n.replace(":", "_") + ".json"), {"step": n, "status": "PASS"})
+        # eng-gate5-runner2: earlier steps are now recorded through the runner's bound hash chain; a bare
+        # <step>.json file is refused as forged state (red team rt-revenant, Dec 20).
+        chain_pass(self.run, self.plan, *names)
 
 
 # ---------------------------------------------------------------- 1. BLOCKER: commissioning Ledger URL
@@ -223,8 +225,10 @@ class ProductionBranchPlan(Base):
             return type("R", (), {"returncode": 2})()
 
         with patch.object(sr, "open_blockers", lambda name: []), patch.object(sr.subprocess, "run", side_effect=fake):
+            # eng-gate5-runner2: the D04 zero-staged precondition is now checked evidence, not action text.
             self.call(
-                "begin", "secret-provision", "--run", str(self.run), "--plan", str(self.plan), "--binding", str(binding)
+                "begin", "secret-provision", "--run", str(self.run), "--plan", str(self.plan), "--binding", str(binding),
+                "--evidence", self.evidence({"environment_staged_changes": 0}),
             )
         self.assertIn("--confirm-production-branch-pinned", seen[0])
         self.assertNotIn("--confirm-auto-deploy-off", seen[0])
@@ -352,17 +356,28 @@ class RepointEvidence(Base):
             sr.verify("repoint", good_repoint(frozen), self.run, frozen)
 
     def test_readbacks_by_commit_after_merge_and_secret_commit(self):
-        rb = {"services": {s: {"source_branch": "production", "deployment_commit": COMMIT} for s in FOUR}}
+        # eng-gate5-runner2 (brief item 7): readbacks now carry repo, the full 40-hex commit and the image digest
+        # recorded at the repoint; merge needs an attestation PASS; secret-commit names must equal writer-state.json.
+        self.pass_steps("production-branch-repoint")
+        full = sr.PRODUCTION_COMMIT_FULL
+        svc = {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": full,
+                   "image_sha256": "a" * 64} for s in FOUR}
+        rb = {"services": svc, "result": "PASS", "checked": ["four services read back by commit"]}
         self.assertTrue(sr.verify("production_readback", rb, self.run, self.frozen))
+        (self.run / "writer-state.json").write_text(json.dumps(
+            {"status": "COMPLETE_HOLD", "completed_names": ["compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS"],
+             "attempted_name": None}))
         staged = {
             "staged_services": ["compliance", "ledger"],
+            "staged_names": ["compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS"],
             "unrelated_staged_changes": 0,
             "readback_matches_frozen_plan": True,
         }
-        self.assertTrue(sr.verify("secret_commit", {**staged, **rb}, self.run, self.frozen))
-        bad = copy.deepcopy(rb)
-        bad["services"]["ledger"]["deployment_commit"] = "f00ba44"
-        for kind, ev in (("production_readback", bad), ("secret_commit", {**staged, **bad}), ("secret_commit", staged)):
+        self.assertTrue(sr.verify("secret_commit", {**staged, "services": svc}, self.run, self.frozen))
+        bad = copy.deepcopy(svc)
+        bad["ledger"]["deployment_commit"] = COMMIT  # the short form is no longer enough after the repoint
+        for kind, ev in (("production_readback", {**rb, "services": bad}), ("secret_commit", {**staged, "services": bad}),
+                         ("secret_commit", staged)):
             with self.subTest(kind), self.assertRaises(sr.Refused):
                 sr.verify(kind, ev, self.run, self.frozen)
 

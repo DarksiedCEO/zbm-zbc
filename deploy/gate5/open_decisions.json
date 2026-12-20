@@ -76,7 +76,7 @@
         "routing"
       ],
       "decided_by": "Claude Code recommendation; approved by Claude review 2026-11-07; revised by Andre 2026-12-11 (production branch approved for orchestrator, detection and stripe-gateway; Ledger added 20:35 PT)",
-      "resolution": "Revised 2026-12-11. The 2026-11-07 assumption was wrong: a read-only check on 2026-12-11 found orchestrator, detection, stripe-gateway and ledger sourced from DarksiedCEO/zbm-zbc branch main with watchPatterns (auto-deploy on), all running commit 569b029. A branch named production is pinned at 569b029. At the production-branch-repoint step, before the merge, the four services are repointed to production (source change only), with a readback by commit: source branch production, branch head and deployment commit 569b029, image digest unchanged; for the Ledger also the same /data volume, LEDGER_LOG_PATH under /data, and unchanged variable names, restart policy and settings. Only then may the merge happen, so main never reaches them. Later redeploys (secret-commit, routing) redeploy the CURRENT production@569b029 deployment and are read back by commit, not deployment ID. orchestrator source changed since 569b029, so nothing is rebuilt from main. railway config apply is forbidden during the sitting."
+      "resolution": "Revised 2026-12-11. The 2026-11-07 assumption was wrong: a read-only check on 2026-12-11 found orchestrator, detection, stripe-gateway and ledger sourced from DarksiedCEO/zbm-zbc branch main with watchPatterns (auto-deploy on), all running commit 569b029. A branch named production is pinned at 569b029. At the production-branch-repoint step, before the merge, the four services are repointed to production (source change only), with a readback by commit: source branch production, branch head and deployment commit 569b029, image digest unchanged; for the Ledger also the same /data volume, LEDGER_LOG_PATH under /data, and unchanged variable names, restart policy and settings. Only then may the merge happen, so main never reaches them. Later redeploys (secret-commit, routing) redeploy the CURRENT production@569b029 deployment and are read back by commit, not deployment ID: the runner requires repo DarksiedCEO/zbm-zbc, branch production, the full commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image digest it recorded at the repoint (merge and secret-commit: all four; routing: detection, orchestrator and stripe-gateway, which it redeploys). orchestrator source changed since 569b029, so nothing is rebuilt from main. railway config apply is forbidden during the sitting."
     },
     {
       "id": "D08-ingress-closed-meaning",
@@ -127,7 +127,7 @@
         "schedule-activation"
       ],
       "decided_by": "Andre, 2026-11-18",
-      "resolution": "The 2026-11-07 date is void (no production write happened). Sitting resumed Wednesday 2026-11-18 (America/Los_Angeles); part 1 stops before closed-configuration. The no-pause block (closed-configuration through owner-activation) runs in a morning session, together with a fresh baseline and re-freeze. First due is 11:00 UTC on the calendar day after the America/Los_Angeles date on which schedule-activation completes; the runner re-checks it is in the future."
+      "resolution": "The 2026-11-07 date is void (no production write happened). Sitting resumed Wednesday 2026-11-18 (America/Los_Angeles); part 1 stops before closed-configuration. The no-pause block (closed-configuration through owner-activation) runs in a morning session, together with a fresh baseline and re-freeze. First due is 11:00 UTC on the calendar day after the America/Los_Angeles date on which schedule-activation completes; the runner accepts exactly that value (computed with the America/Los_Angeles date at close time) and nothing else."
     },
     {
       "id": "D13-backup-schedule-observation",
@@ -167,7 +167,7 @@
         "admission"
       ],
       "decided_by": "Andre, 2026-11-18",
-      "resolution": "SEO ships in the five-owner release on the pinned image. Startup and /health do not fetch robots.txt, but /health shares the service lock with audits, so a stuck audit could hang /health. SEO audits stay switched off by a start-time (sticky) kill switch until this entry is RESOLVED; the switch must be verified engaged at owner-activation:seo. Admission stays closed until the certified SEO fix is merged, re-pinned and deployed as a one-owner image update, and this entry is recorded RESOLVED. The kill-switch variable is not yet in the plan; adding it is a separate approved plan change."
+      "resolution": "SEO ships in the five-owner release on the pinned image. Startup and /health do not fetch robots.txt, but /health shares the service lock with audits, so a stuck audit could hang /health. SEO audits stay switched off by a start-time (sticky) kill switch until this entry is RESOLVED; the switch must be verified engaged at owner-activation:seo. Admission stays closed until the certified SEO fix is merged, re-pinned and deployed as a one-owner image update, and this entry is recorded RESOLVED. The plan stages SEO_KILLED_CAPABILITIES=audit,fetch,render,ai_probe on seo in closed-configuration (phase_templates.py), and the runner's owner-activation:seo close requires all four engaged in the authenticated status readback."
     }
   ]
 }
