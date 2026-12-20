@@ -219,7 +219,8 @@ STEPS = [
     step('routing', 'operator', ['ledger-switch'], ['Staged routing phase is the only URL writer (D02); existing public domains stay (D08); compare the raw staged diff, not CLI list output (D05); approve; commit',
         'Redeploy CURRENT deployments of orchestrator, stripe-gateway, detection (production@569b029); never rebuild '
         'from main; read back repo DarksiedCEO/zbm-zbc, branch production, deployment commit '
-        + PRODUCTION_COMMIT_FULL + ' and the image digest recorded at the repoint (D07)'],
+        + PRODUCTION_COMMIT_FULL + ' and the image digest recorded at the repoint (D07)',
+        'Read back the Ledger: image-sourced, digest equal to the owner image the ledger-switch phase set'],
         'Restore recorded URL names to their pre-sitting references; redeploy affected services.', 'routing'),
     step('owner-limits', 'operator', ['routing'], ['Stage approved limits on ledger, legal, finance, seo; read back effective byte limits; approve; commit'],
         'Restore pre-sitting limit settings (recorded at baseline as UNKNOWN unless exposed).', 'staged'),
@@ -765,8 +766,14 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
     if kind == 'routing':
         need(type(ev) is dict and set(ev) == STAGED_KEYS | {'services'}, 'STAGED_SCHEMA')
         note = staged_check({k: v for k, v in ev.items() if k != 'services'}, 'routing')
-        production_readback(ev['services'], run_of(d, ctx), ROUTING_REDEPLOYED)
-        return note + '; ' + ','.join(ROUTING_REDEPLOYED) + ' read back production@' + PRODUCTION_COMMIT_FULL, None
+        services = ev['services']
+        need(type(services) is dict and set(services) == set(ROUTING_REDEPLOYED) | {'ledger'}, 'READBACK_SERVICE_SET')
+        production_readback({k: v for k, v in services.items() if k != 'ledger'}, run_of(d, ctx), ROUTING_REDEPLOYED)
+        led = services['ledger']
+        need(type(led) is dict and set(led) == {'source', 'image_sha256'} and led['source'] == 'image'
+             and led['image_sha256'] == ledger_owner_digest(), 'READBACK_LEDGER_NOT_OWNER_IMAGE')
+        return (note + '; ' + ','.join(ROUTING_REDEPLOYED) + ' read back production@' + PRODUCTION_COMMIT_FULL
+                + '; ledger on the owner image set at ledger-switch'), None
     if kind == 'commission':
         need(type(ev) is dict, 'COMMISSION_NOT_CLOSED')
         need('deployment_status' not in ev, 'DEPLOYMENT_STATUS_IS_NOT_PROOF')
@@ -815,6 +822,16 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
 
 # Routing redeploys these three (D07); the Ledger is image-sourced after ledger-switch (see questions file).
 ROUTING_REDEPLOYED = ('detection', 'orchestrator', 'stripe-gateway')
+# Q3 (Andre, 2026-12-20): routing also reads back the Ledger, which ledger-switch moved to the owner image.
+
+def ledger_owner_digest():
+    """sha256 digest of the image the ledger-switch phase sets on the Ledger (phase_templates, pinned by the manifest)."""
+    phase = next(p for p in pt.templates()['phases'] if p['name'] == 'ledger-switch')
+    images = [o['arguments'].get('image') for o in phase['operations'] if o['tool'] == 'connect_service_source'
+              and o['arguments'].get('serviceId') == '<service-id:ledger>']
+    need(len(images) == 1 and type(images[0]) is str and re.fullmatch(r'[^@\s]+@sha256:[0-9a-f]{64}', images[0]),
+         'LEDGER_OWNER_IMAGE_NOT_IN_PLAN')
+    return images[0].rsplit(':', 1)[1]
 
 def attest(ev):
     need(type(ev) is dict and set(ev) == {'result', 'checked'} and ev['result'] == 'PASS'

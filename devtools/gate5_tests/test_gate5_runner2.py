@@ -68,6 +68,15 @@ def readback(names=FOUR, commit=FULL, image=IMG):
                 "image_sha256": image} for s in names}
 
 
+LEDGER_OWNER_SHA = "61bd908be485600b06aa2b54bdeb12521eedda9571dea0c10d9fa1379ed00f89"  # release_images.json ledger
+
+
+def routing_rb(ledger=None):
+    """Routing readback (Q3): three production@569b029 services plus the Ledger on its owner image."""
+    return {**readback(("detection", "orchestrator", "stripe-gateway")),
+            "ledger": ledger if ledger is not None else {"source": "image", "image_sha256": LEDGER_OWNER_SHA}}
+
+
 def guard():
     return {"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"}],
             "compliance_variable_names": sorted(["COMPLIANCE_SERVICE_TOKEN", "COMPLIANCE_DATA_DIR", "PORT", *LEGAL]),
@@ -705,7 +714,7 @@ class EvidenceFuzzNeverCrashes(Base):
                               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
                               "services": readback()},
             "ledger_switch": {**staged("ledger-switch"), "compliance_variable_names": ["PORT", *LEGAL]},
-            "routing": {**staged("routing"), "services": readback(("detection", "orchestrator", "stripe-gateway"))},
+            "routing": {**staged("routing"), "services": routing_rb()},
             "seo_activation": {"staged_services": ["seo"], "unrelated_staged_changes": 0,
                                "readback_matches_frozen_plan": True, "seo_capabilities_by_env": sorted(sr.SEO_KILLED)},
             "compliance_guard": guard(), "commission_guard": commission_guard(), "commission": commission(),
@@ -1231,8 +1240,20 @@ class RoutingReadback(Base):
     def test_good_readback_passes(self):
         if not HEAD:
             self.fail("base routing takes no readback")
-        ev = {**staged("routing"), "services": readback(("detection", "orchestrator", "stripe-gateway"))}
-        self.assertEqual(self.close("routing", ev), 0)
+        self.assertEqual(self.close("routing", {**staged("routing"), "services": routing_rb()}), 0)
+
+    def test_ledger_must_read_back_the_owner_image(self):
+        """Q3 (Andre, 2026-12-20): the Ledger is read back at routing against the ledger-switch owner image."""
+        cases = [readback(("detection", "orchestrator", "stripe-gateway")),  # ledger missing
+                 routing_rb({"source": "image", "image_sha256": "e" * 64}),
+                 routing_rb({"source": "repo", "image_sha256": LEDGER_OWNER_SHA}),
+                 routing_rb(readback(("ledger",))["ledger"]),  # still production@569b029, not switched
+                 routing_rb({"source": "image", "image_sha256": LEDGER_OWNER_SHA, "extra": 1})]
+        for services in cases:
+            with self.subTest(services=str(services.get("ledger"))[:60]), self.assertRaises(sr.Refused):
+                self.close("routing", {**staged("routing"), "services": services})
+        self.assertEqual(self.status_of("routing"), "UNKNOWN")
+        self.assertEqual(sr.ledger_owner_digest(), LEDGER_OWNER_SHA)
 
 
 class LedgerSwitchProof(Base):
@@ -1621,7 +1642,7 @@ class WholeSittingWiring(Base):
             "compliance-commission": commission(),
             "ledger-switch": {**staged("ledger-switch"),
                               "compliance_variable_names": sorted(["COMPLIANCE_DATA_DIR", "PORT", *LEGAL])},
-            "routing": {**staged("routing"), "services": readback(("detection", "orchestrator", "stripe-gateway"))},
+            "routing": {**staged("routing"), "services": routing_rb()},
             "owner-limits": staged("owner-limits"),
             **{"owner-activation:" + o: {"staged_services": [o], "unrelated_staged_changes": 0,
                                          "readback_matches_frozen_plan": True} for o in sr.OWNER_ORDER},

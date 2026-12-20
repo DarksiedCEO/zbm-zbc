@@ -172,22 +172,46 @@ class Runner(unittest.TestCase):
                 sr.verify('baseline', ev, self.run, json.loads(self.plan.read_text()))
 
     def test_writer_step_argv_and_proof(self):
-        prior = ['baseline', 'decisions', 'merge', 'new-resources', 'closed-configuration']
-        for n in prior:
-            sr.write_new(self.run / (n + '.json'), {'step': n, 'status': 'PASS'})
+        # Replaced 2026-12-20 (runner v2, Andre approved Q1): earlier steps are recorded through the run's bound hash
+        # chain; bare <step>.json PASS files are refused as forged; a writer that exits 0 without a COMPLETE_HOLD
+        # writer-state.json closes the step FAIL and writes STOP.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from runner2_support import chain_pass
+        prior = ['baseline', 'decisions', 'production-branch-repoint', 'merge', 'new-resources', 'closed-configuration']
         binding = Path(self.tmp.name) / 'binding.json'; binding.write_text('{}')
         seen = []
         def fake(args, timeout):
             seen.append(args); return type('R', (), {'returncode': 0})()
+        def begin(run):
+            ev = Path(self.tmp.name) / ('zero-%s.json' % run.name)  # evidence is single-use: distinct bytes per run
+            ev.write_text(json.dumps({'environment_staged_changes': 0}) + ' ' * len(run.name))
+            return self.call('begin', 'secret-provision', '--run', str(run), '--plan', str(self.plan), '--binding',
+                             str(binding), '--evidence', str(ev))
+        forged = Path(self.tmp.name) / 'forged'; forged.mkdir(mode=0o700)
+        for n in prior:
+            sr.write_new(forged / (n + '.json'), {'step': n, 'status': 'PASS'})
         with patch.object(sr, 'open_blockers', lambda name: []), patch.object(sr.subprocess, 'run', side_effect=fake):
-            with self.assertRaisesRegex(sr.Refused, 'WRITER_NOT_COMPLETE'):
-                self.call('begin', 'secret-provision', '--run', str(self.run), '--plan', str(self.plan), '--binding', str(binding))
-        self.assertEqual(sr.record(self.run, 'secret-provision')['status'], 'UNKNOWN')  # rc 0 without state is not PASS
+            with self.assertRaisesRegex(sr.Refused, 'RUN_DIR_UNEXPECTED_ENTRY'):
+                begin(forged)
+            self.assertEqual(seen, [])  # forged history never launches the writer
+            chain_pass(self.run, self.plan, *prior)
+            self.assertEqual(begin(self.run), 2)  # rc 0 without state is not PASS
+        self.assertEqual(sr.record(self.run, 'secret-provision')['status'], 'FAIL')
+        self.assertTrue((self.run / 'STOP').exists())
         args = seen[0]
         self.assertIn('--apply', args); self.assertEqual(sum(a.startswith('--confirm-') for a in args), 4)
-        (self.run / 'writer-state.json').write_text(json.dumps({'status': 'COMPLETE_HOLD'}))
-        self.call('close', 'secret-provision', '--run', str(self.run), '--plan', str(self.plan), '--result', 'PASS')
-        self.assertEqual(sr.record(self.run, 'secret-provision')['status'], 'PASS')
+        self.assertIn('--confirm-production-branch-pinned', args)
+        self.assertEqual(args[args.index('--state') + 1], str(self.run / 'writer-state.json'))
+        # With a COMPLETE_HOLD writer-state the same launch closes PASS.
+        run2 = Path(self.tmp.name) / 'run2'; run2.mkdir(mode=0o700)
+        chain_pass(run2, self.plan, *prior)
+        def writer(args, timeout):
+            (run2 / 'writer-state.json').write_text(json.dumps(
+                {'status': 'COMPLETE_HOLD', 'completed_names': ['ledger.LEDGER_CALLERS'], 'attempted_name': None}))
+            return type('R', (), {'returncode': 0})()
+        with patch.object(sr, 'open_blockers', lambda name: []), patch.object(sr.subprocess, 'run', side_effect=writer):
+            self.assertEqual(begin(run2), 0)
+        self.assertEqual(sr.record(run2, 'secret-provision')['status'], 'PASS')
 
     def test_evidence_verifiers(self):
         frozen = json.loads(self.plan.read_text()); now = dt.datetime.now(dt.timezone.utc)
@@ -197,7 +221,7 @@ class Runner(unittest.TestCase):
         self.assertFalse(sr.SECRETISH.search(sr.DIGEST.sub('', json.dumps(good_commission))))
         for bad in ({**good_commission, 'seed_approved': True}, {**good_commission, 'state': 'DRY_RUN'}, {**good_commission, 'seed_sha256': 'c' * 64}):
             with self.assertRaises(sr.Refused): sr.verify('commission', bad, self.run, frozen)
-        tomorrow = (now + dt.timedelta(days=1)).replace(hour=11, minute=0, second=0, microsecond=0)
+        tomorrow = dt.datetime.fromtimestamp(sr.first_due_for(now), dt.timezone.utc)  # D12: day after the LA date
         ok = {'cron': '0 11 * * *', 'trigger_launch_enabled': '1', 'first_due_utc_seconds': int(tomorrow.timestamp())}
         self.assertTrue(sr.verify('schedule', ok, self.run, frozen))
         for bad in ({**ok, 'first_due_utc_seconds': int(tomorrow.timestamp()) - 2 * 86400}, {**ok, 'first_due_utc_seconds': int(tomorrow.timestamp()) + 60}, {**ok, 'cron': '0 2 * * *'}):

@@ -327,7 +327,7 @@ Close evidence per step (names and status only):
 | secret-commit | begin: Compliance guard. close: `staged_names` exactly writer-state.json's names, `staged_services` their services, readback of the four as for merge |
 | compliance-commission | begin: commission guard. close: COMMISSIONED_CLOSED output as before |
 | ledger-switch | staged ledger and compliance, plus `compliance_variable_names` (after the commit) without `LEDGER_SERVICE_URL` |
-| routing | staged routing services plus readback of detection, orchestrator, stripe-gateway as for merge |
+| routing | staged routing services plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>}` |
 | schedule-activation | cron `0 11 * * *`, launch `1`, first due exactly 11:00 UTC on the day after the America/Los_Angeles date at close (D12) |
 | backup-proof, schedule-removal, portal, admission | attestation `result` PASS with a non-empty list of distinct checks |
 
@@ -339,4 +339,4 @@ python3 -B deploy/gate5/sitting_runner.py status --run /absolute/private/run-dir
 ```
 
 Every gate5 file changed: re-freeze from a fresh baseline and start a new run directory. Open questions for Andre are
-in the coordinator's questions file (routing readback of the Ledger, railway.ts Ledger end state, two main tests).
+in the coordinator's questions file (railway.ts Ledger end state needs a main deploy-config test change).
