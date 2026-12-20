@@ -889,6 +889,112 @@ class FreezeRefusesMalformedBaselines(unittest.TestCase):
             self.assertIn(must, fp.INPUTS)
 
 
+class FreezeInputsAndOutput(unittest.TestCase):
+    """Lane M harness survivors on freeze_plan.py (round 1): structural baseline checks, bounded read, CLI output."""
+
+    def refuse(self, b, code=""):
+        with self.assertRaisesRegex(fp.Refused, code):
+            fp.freeze(b if type(b) is str else json.dumps(b))
+
+    def test_shapes(self):
+        def svc(f):
+            b = baseline()
+            f(b)
+            return b
+        cases = [
+            [], {"environment": [], "services": []}, {**baseline(), "services": {}},
+            svc(lambda b: b["environment"].update(project=[])), svc(lambda b: b["environment"].update(volumes={})),
+            svc(lambda b: b["services"].__setitem__(0, [])), svc(lambda b: b["services"][0].update(service=[])),
+            svc(lambda b: b["services"][0].update(config=[])), svc(lambda b: b["services"][0].update(variableNames="P")),
+            svc(lambda b: b["services"][0].update(variableNames=[1])),
+            svc(lambda b: b["services"][0].update(stagedChanges=None)),
+            svc(lambda b: b["services"][0]["config"].update(deploy="x")),
+            svc(lambda b: b["services"][0]["config"].update(source="x")),
+            svc(lambda b: b["services"][0]["config"].update(volumeMounts="x")),
+            svc(lambda b: b["services"][0]["service"].pop("id")),
+            svc(lambda b: b["services"][0]["service"].update(name="intruder")),
+            svc(lambda b: b["services"][0]["service"].pop("name")),
+            svc(lambda b: b["environment"]["volumes"].__setitem__(0, [])),
+            svc(lambda b: b["environment"]["volumes"][0].update(mountedOn=None)),
+            svc(lambda b: b["environment"]["volumes"][0].update(id="v1")),
+            svc(lambda b: b["environment"]["volumes"][0].update(stagedChangeCount=False)),
+            svc(lambda b: b["environment"]["volumes"][0].update(sizeMB=5000.0)),
+        ]
+        for b in cases:
+            with self.subTest(b=str(b)[:60]):
+                self.refuse(b)
+
+    def test_volume_on_wrong_service_and_duplicate_ids(self):
+        b = baseline()
+        b["environment"]["volumes"][0]["mountedOn"]["serviceName"] = "detection"
+        self.refuse(b, "VOLUME_OWNERS")
+        b = baseline()
+        b["environment"]["volumes"][1]["id"] = b["environment"]["volumes"][0]["id"]
+        self.refuse(b, "VOLUME_IDS")
+
+    def test_raw_text_limits(self):
+        self.refuse("[]", "BASELINE_SCHEMA")
+        self.refuse(" " * (fp.BASELINE_LIMIT + 1), "BASELINE_TOO_LARGE")
+        with self.assertRaisesRegex(fp.Refused, "BASELINE_TOO_LARGE"):
+            fp.decode_baseline(b"{}")
+        exact = json.dumps(baseline())
+        exact += " " * (fp.BASELINE_LIMIT - len(exact))
+        self.assertEqual(len(exact), fp.BASELINE_LIMIT)
+        self.assertEqual(fp.freeze(exact)["schema"], "gate5-frozen-plan-v1")
+
+    def test_read_baseline(self):
+        with tempfile.TemporaryDirectory() as d:
+            ok = Path(d) / "ok.json"
+            body = json.dumps(baseline())
+            ok.write_text(body + " " * (fp.BASELINE_LIMIT - len(body)))
+            self.assertEqual(len(fp.read_baseline(str(ok))), fp.BASELINE_LIMIT)
+            big = Path(d) / "big.json"
+            big.write_text(" " * (fp.BASELINE_LIMIT + 1))
+            for path, code in ((big, "TOO_LARGE"), (Path(d) / "missing.json", "UNREADABLE"), (Path(d), "")):
+                with self.subTest(code=code), self.assertRaisesRegex(fp.Refused, code):
+                    fp.read_baseline(str(path))
+            bad = Path(d) / "bad.json"
+            bad.write_bytes(b'{"a": "' + bytes([0xFF, 0xFE]) + b'"}')
+            with self.assertRaisesRegex(fp.Refused, "NOT_UTF8"):
+                fp.read_baseline(str(bad))
+            small = Path(d) / "small.json"
+            small.write_text(body)
+            self.assertEqual(fp.read_baseline(str(small)), body)
+
+    def test_cli_writes_a_private_plan_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            private = Path(d) / ".codex" / "private"
+            private.mkdir(parents=True)
+            src = Path(d) / "b.json"
+            src.write_text(json.dumps(baseline()))
+            out = private / "plan.json"
+            env = {"HOME": d, "PATH": os.environ.get("PATH", "/usr/bin")}
+            r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), str(src), str(out)],
+                               capture_output=True, text=True, timeout=60, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            shown = json.loads(r.stdout)
+            self.assertEqual(shown["plan_sha256"], fp.sha(out.read_bytes()))
+            self.assertEqual(shown["status"], "HOLD")
+            self.assertEqual(shown["open_decisions"], ["D14-audit-price", "D16-seo-robots-fix"])
+            self.assertEqual(out.stat().st_mode & 0o777, 0o600)
+            plan = json.loads(out.read_text())
+            self.assertEqual(plan["open_decisions"], ["D14-audit-price", "D16-seo-robots-fix"])
+            self.assertEqual(out.read_text(), json.dumps(plan, indent=1, sort_keys=True) + "\n")
+            r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), str(src), str(out)],
+                               capture_output=True, text=True, timeout=60, env=env)
+            self.assertEqual(r.returncode, 2)  # never overwrites
+            r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), "--bas", str(src),
+                                str(private / "x.json")], capture_output=True, text=True, timeout=60, env=env)
+            self.assertEqual(r.returncode, 2)
+
+    def test_schedule_observation_exposed(self):
+        b = baseline()
+        ledger = next(s for s in b["services"] if s["service"]["name"] == "ledger")
+        vid = next(iter(ledger["config"]["volumeMounts"]))
+        ledger["config"]["volumeMounts"][vid]["backupSchedules"] = ["DAILY"]
+        self.assertEqual(fp.freeze(json.dumps(b))["preserve"]["ledger"]["schedule_observation"], "EXPOSED")
+
+
 # ================================================================== rt-revenant / rt-usurper: binding and replay
 class BaselineTarget(Base):
     """rt-usurper tenant-escape:224, rt-revenant stale-state-accepted:229 — baseline IDs must equal the plan's."""
@@ -1349,6 +1455,139 @@ class GuardAndRuleTable(Base):
         for e in ({"environment_staged_changes": 1}, {"environment_staged_changes": False}, {}):
             with self.subTest(e=e), self.assertRaises(sr.Refused):
                 sr.verify("zero_staged", e, self.run, self.frozen)
+
+
+# ================================================================== mutation round 2 (Lane M harness survivors)
+class ChainAndManifestRules(Base):
+    """Survivors of the Lane M harness on sitting_runner.py (round 1, seed 1): forged-but-linked records, transitions,
+    manifest schema, registry, CLI exactness, secret-commit names vs services, decisions re-check, writer re-hash."""
+
+    def setUp(self):
+        super().setUp()
+        if not HEAD:
+            self.fail("v2 chain")
+
+    def relink(self, mutate):
+        """Rewrite the chain after `mutate(records)` with correct prev hashes (a forger with the code)."""
+        m, m_sha = sr.load_manifest(self.run)
+        recs = [json.loads((self.run / ("rec-%04d.json" % i)).read_text()) for i in
+                range(1, len([p for p in self.run.iterdir() if p.name.startswith("rec-")]) + 1)]
+        for p in self.run.iterdir():
+            if p.name.startswith("rec-"):
+                p.unlink()
+        recs = mutate(recs)
+        prev = m_sha
+        for i, r in enumerate(recs, 1):
+            r["seq"], r["prev_record_sha256"] = i, prev
+            data = sr.canonical(r)
+            (self.run / ("rec-%04d.json" % i)).write_bytes(data)
+            prev = sr.sha(data)
+
+    def test_linked_record_with_foreign_run_id_refuses(self):
+        self.history("baseline")
+        self.relink(lambda recs: [{**r, "run_id": str(uuid.uuid4())} for r in recs])
+        self.assertIn("RECORD_NOT_BOUND_TO_RUN", sr.status(self.run)["chain"])
+
+    def test_linked_pass_without_begin_refuses(self):
+        self.history("baseline")
+        self.relink(lambda recs: [r for r in recs if r["status"] != "UNKNOWN"])
+        self.assertIn("RECORD_TRANSITION", sr.status(self.run)["chain"])
+
+    def test_linked_double_close_refuses(self):
+        self.history("baseline")
+        self.relink(lambda recs: recs + [{**recs[-1], "status": "FAIL"}])
+        self.assertIn("RECORD_TRANSITION", sr.status(self.run)["chain"])
+
+    def test_manifest_with_extra_key_refuses(self):
+        self.call("init")
+        f = self.run / "manifest.json"
+        m = json.loads(f.read_text())
+        m["extra"] = 1
+        f.write_text(json.dumps(m))
+        self.assertRefused("MANIFEST_SCHEMA", self.call, "begin", "baseline")
+
+    def test_files_are_private(self):
+        self.history("baseline")
+        for p in self.run.iterdir():
+            self.assertEqual(p.stat().st_mode & 0o777, 0o600, p.name)
+
+    def test_evidence_registry_symlink_refuses(self):
+        other = self.root / "elsewhere"
+        other.mkdir()
+        (self.root / ".gate5-evidence-used").symlink_to(other)
+        self.begin_open("backup-proof")
+        self.assertRefused("EVIDENCE_REGISTRY", self.close, "backup-proof", {"result": "PASS", "checked": ["x"]})
+
+    def test_close_on_uninitialised_run_refuses_cleanly(self):
+        self.assertRefused("RUN_NOT_INITIALISED", self.close, "baseline", self.baseline)
+
+    def test_unknown_step_refuses_cleanly(self):
+        self.assertRefused("UNKNOWN_STEP", self.call, "begin", "no-such-step")
+
+    def test_plan_without_preserve_refuses_at_begin(self):
+        plan = self.root / "p.json"
+        plan.write_text(json.dumps({k: v for k, v in self.frozen.items() if k != "preserve"}))
+        self.assertRefused("FROZEN_PLAN", self.call, "begin", "baseline", plan=plan)
+        bad = copy.deepcopy(self.frozen)
+        bad["preserve"]["ledger"] = {"variableNames": "PORT"}
+        plan.write_text(json.dumps(bad))
+        self.assertRefused("FROZEN_PLAN", self.call, "begin", "baseline", plan=plan)
+
+    def test_cli_options_are_exact(self):
+        self.call("begin", "baseline")
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            sr.main(["close", "baseline", "--run", str(self.run), "--plan", str(self.plan), "--res", "FAIL"])
+        self.assertEqual(self.status_of("baseline"), "UNKNOWN")
+
+    def test_status_and_dormant_exit_0(self):
+        self.history("baseline")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(sr.main(["status", "--run", str(self.run)]), 0)
+            self.assertEqual(sr.main([]), 0)
+        self.assertIn('"chain": "VALID"', out.getvalue())
+        self.assertIn("HOLD: sitting runner is dormant", out.getvalue())
+
+    def test_raw_text_scan_catches_long_numbers(self):
+        f = self.ev(None, raw='{"result": "PASS", "checked": ["x"], "n": 1234567890123456789012345678901234567890}')
+        self.assertRefused("SECRET", sr.load_evidence, f)
+
+    def test_decisions_verify_rechecks_open_entries(self):
+        f = self.root / "d.json"
+        f.write_text(json.dumps({"decisions": [{"id": "DX", "status": "OPEN", "blocks": ["admission"]}]}))
+        with patch.object(sr, "DECISIONS", f):
+            self.assertRefused("OPEN_DECISIONS:DX", sr.verify, "decisions", None, self.run, self.frozen)
+
+    def test_secret_commit_names_and_services_each_checked(self):
+        self.history("production-branch-repoint")
+        (self.run / "writer-state.json").write_text(json.dumps(
+            {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
+        good = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": readback()}
+        self.assertTrue(sr.verify("secret_commit", good, self.run, self.frozen))
+        for ev, code in (({**good, "staged_names": WRITER_NAMES[:2] + ["orchestrator.OTHER_NAME"]},
+                          "SECRET_COMMIT_NAMES_NOT_WRITER_STATE"),
+                         ({**good, "staged_services": ["compliance", "ledger"]},
+                          "SECRET_COMMIT_SERVICES_NOT_WRITER_STATE"),
+                         ({**good, "unrelated_staged_changes": False}, "SECRET_COMMIT_SCHEMA"),
+                         ({**good, "readback_matches_frozen_plan": 1}, "SECRET_COMMIT_SCHEMA")):
+            with self.subTest(code):
+                self.assertRefused(code, sr.verify, "secret_commit", ev, self.run, self.frozen)
+
+    def test_writer_rehash_against_manifest(self):
+        self.history("baseline")
+        run = sr.open_run(self.run, self.plan)[0]
+        run.m = {**run.m, "code": {**run.m["code"], "provision_operator.py": "0" * 64}}
+        self.assertRefused("WRITER_CODE_DRIFT:provision_operator.py", sr.writer_argv, run, str(self.root / "b.json"))
+
+    def test_baseline_freshness_inside_the_window(self):
+        for minutes in (0, 90, 119):
+            other = copy.deepcopy(self.baseline)
+            other["captured_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)).isoformat()
+            with self.subTest(minutes=minutes):
+                self.assertTrue(sr.verify("baseline", other, self.run, self.frozen,
+                                          now=dt.datetime.fromisoformat(other["captured_at"])
+                                          + dt.timedelta(minutes=minutes)))
 
 
 # ================================================================== whole sitting, offline
