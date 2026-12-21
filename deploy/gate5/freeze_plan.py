@@ -153,19 +153,6 @@ def decode_baseline(raw):
     need(type(b) is dict, 'BASELINE_SCHEMA')
     return b
 
-def strings(obj):
-    stack = [obj]
-    while stack:
-        o = stack.pop()
-        if type(o) is str:
-            yield o
-        elif type(o) is dict:
-            for k, v in o.items():
-                yield k
-                stack.append(v)
-        elif type(o) is list:
-            stack.extend(o)
-
 def freeze(baseline_raw):
     b = decode_baseline(baseline_raw)
     check_plan_values(b, 'BASELINE')

@@ -1054,6 +1054,71 @@ class LaneMSurvivorsRound4(R3Base):
             sr.main(["init", "--run", str(self.run)])
 
 
+class LaneMSurvivorsFreezeRound4(unittest.TestCase):
+    """Lane M harness (seed 1, 100 of 206) on the round-4 freeze_plan.py @97b72952: killing tests for the
+    non-equivalent survivors (the equivalent ones are listed in the lane notes)."""
+
+    def base(self):
+        from test_sitting_runner import synthetic_baseline
+        return synthetic_baseline()
+
+    def nested(self, n):
+        b = self.base()
+        b["environment"]["volumes"][0]["extra"] = json.loads("[" * n + "1" + "]" * n)
+        return json.dumps(b)
+
+    def test_depth_limit_is_exactly_the_runners(self):
+        frozen = fp.freeze(self.nested(60))  # deepest value at depth 64: accepted, and the runner reads it
+        self.assertEqual(frozen["provider_calls"], 0)
+        with self.assertRaisesRegex(fp.Refused, "TOO_DEEP"):
+            fp.freeze(self.nested(61))
+
+    def test_characters_in_keys_and_values(self):
+        b = self.base()
+        b["environment"]["volumes"][0]["note\u202e"] = "x"
+        with self.assertRaisesRegex(fp.Refused, "BASELINE_BAD_CHARACTER"):
+            fp.freeze(json.dumps(b))
+        b = self.base()
+        b["environment"]["volumes"][0]["note"] = "soft\u00adhyphen"
+        with self.assertRaisesRegex(fp.Refused, "BASELINE_BAD_CHARACTER"):
+            fp.freeze(json.dumps(b))
+        b = self.base()
+        b["environment"]["volumes"][0]["note"] = "caf\u00e9"  # non-ASCII but not a format character
+        self.assertTrue(fp.freeze(json.dumps(b)))
+
+    def test_volume_attachment_refuses_at_freeze(self):
+        b = self.base()
+        seo = next(s["service"]["id"] for s in b["services"] if s["service"]["name"] == "seo")
+        for v in b["environment"]["volumes"]:
+            if v["mountedOn"]["serviceName"] == "ledger":
+                v["mountedOn"]["serviceId"] = seo
+        with self.assertRaisesRegex(fp.Refused, "VOLUME_ATTACHMENT"):
+            fp.freeze(json.dumps(b))
+
+    def test_baseline_shape_refusals(self):
+        with self.assertRaisesRegex(fp.Refused, "BASELINE_SCHEMA"):
+            fp.check_baseline([])
+        with self.assertRaisesRegex(fp.Refused, "BASELINE_SCHEMA"):
+            fp.decode_baseline("[]")
+        with self.assertRaisesRegex(fp.Refused, "DUPLICATE_KEY"):
+            fp.decode_baseline('{"a": 1, "a": 2}')
+        b = self.base()
+        b["captured_at"] = "2026-12-20T10:00:00"
+        with self.assertRaisesRegex(fp.Refused, "CAPTURED_AT"):
+            fp.check_baseline(b)
+        b = self.base()
+        b["environment"]["environment"]["id"] = "not-a-uuid"
+        with self.assertRaisesRegex(fp.Refused, "TARGET_IDS"):
+            fp.check_baseline(b)
+
+    def test_non_isolated_launch_stops_at_the_guard(self):
+        r = subprocess.run([sys.executable, "-B", str(GATE5 / "freeze_plan.py")], capture_output=True, text=True,
+                           timeout=60)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.stderr.strip().splitlines(), [r.stderr.strip()])  # one line: the guard, nothing after
+        self.assertNotIn("usage", r.stderr)
+
+
 # =========================================================================== wiring: the real CLI entrypoint
 DRIVER = r"""
 import json, os, runpy, sys
