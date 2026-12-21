@@ -252,6 +252,93 @@ class ProvisionOperatorSurvivors(unittest.TestCase):
             self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith(".tmp-")], [])
 
 
+class ProvisionOperatorSurvivorsChunks(unittest.TestCase):
+    """Lane M chunks (round 4b, seeds 11+) on provision_operator.py: killing tests for further survivors."""
+
+    def setUp(self):
+        import provision_operator as po
+        from test_provision_operator import Fake
+        self.po, self.f = po, Fake()
+        self.tmp = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
+
+    def fds(self):
+        return len(os.listdir("/proc/self/fd"))
+
+    def test_decode_refuses_duplicate_keys(self):
+        with self.assertRaises(self.po.Refused):
+            self.po.decode('{"a": 1, "a": 2}')
+
+    def test_checked_read_value_length_bound(self):
+        b, svc = self.f.binding, sorted(self.f.binding["services"])[0]
+        base = self.f.read(svc)
+        self.assertTrue(self.po.checked_read(b, svc, lambda s: {**base, "BIG": "v" * 65536}))
+        with self.assertRaises(self.po.Refused):
+            self.po.checked_read(b, svc, lambda s: {**base, "BIG": "v" * 65537})
+
+    def test_checkpoint_refuses_a_write_that_makes_no_progress_and_closes_its_fd(self):
+        before = self.fds()
+        with patch.object(self.po.os, "write", lambda fd, data: 0), self.assertRaises(self.po.Refused):
+            self.po.checkpoint(self.tmp / "state.json", {"status": "PREFLIGHT"})
+        self.assertEqual(self.fds(), before)
+
+    def test_read_binding_bound_is_exact_and_closes_its_fd(self):
+        f = self.tmp / "b.json"
+        f.write_text("x" * 2_000_000)
+        before = self.fds()
+        self.assertEqual(len(self.po.read_binding(str(f))), 2_000_000)
+        self.assertEqual(self.fds(), before)
+        f.write_text("x" * 2_000_001)
+        with self.assertRaises(self.po.Refused):
+            self.po.read_binding(str(f))
+        self.assertEqual(self.fds(), before)
+
+    def test_openssl_output_is_checked(self):
+        import subprocess
+        for out in ("nothex\n", "ab" * 31 + "\n"):
+            with self.subTest(out=out), patch.object(self.po.subprocess, "run",
+                                                     lambda *a, **k: subprocess.CompletedProcess(a, 0, out, "")):
+                with self.assertRaises(self.po.Refused):
+                    self.po.openssl()
+
+    def test_cli_call_timeout_and_pid_pipe_never_blocks(self):
+        import subprocess
+        seen = {}
+
+        def fake(args, **kw):
+            seen.update(kw)
+            raise subprocess.TimeoutExpired(args, kw["timeout"])  # the child never reported its pid
+
+        cli = self.po.CLI(self.f.binding)
+        with patch.object(self.po.subprocess, "run", fake), self.assertRaises(self.po.Refused):
+            cli.call(["railway", "--version"])
+        self.assertEqual(seen["timeout"], 90)
+
+    def test_main_prints_the_result_and_disables_core_dumps(self):
+        import io
+        import resource
+
+        class CLI:
+            def __init__(self, binding):
+                pass
+
+            def version(self):
+                pass
+
+            read = write = None
+
+        out = io.StringIO()
+        with patch.object(self.po, "read_binding", lambda p: "{}"), patch.object(self.po, "decode", lambda r: {}), \
+                patch.object(self.po, "CLI", CLI), \
+                patch.object(self.po, "execute", lambda *a: {"status": "COMPLETE_HOLD", "written_names": ()}), \
+                contextlib.redirect_stdout(out):
+            rc = self.po.main(["--apply", "--binding", "b", "--state", "s", "--confirm-exclusive-sitting",
+                               "--confirm-production-branch-pinned", "--confirm-manual-sealing",
+                               "--confirm-presence-manifest-current"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out.getvalue())["status"], "COMPLETE_HOLD")
+        self.assertEqual(resource.getrlimit(resource.RLIMIT_CORE)[0], 0)
+
+
 class ChecklistRound4b(unittest.TestCase):
     """R4-Q2, Q3, Q5, Q6: the checklist says what Andre approved."""
 
