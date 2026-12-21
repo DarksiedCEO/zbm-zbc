@@ -327,6 +327,10 @@ class ProvisionOperatorSurvivorsChunks(unittest.TestCase):
             read = write = None
 
         out = io.StringIO()
+        saved = resource.getrlimit(resource.RLIMIT_CORE)
+        if saved[1] == resource.RLIM_INFINITY or saved[1] > 0:
+            resource.setrlimit(resource.RLIMIT_CORE, (min(1 << 20, saved[1]) if saved[1] > 0 else 1 << 20, saved[1]))
+        # main lowers the hard limit to 0 for this process (as it does in the writer); nothing to restore above it.
         with patch.object(self.po, "read_binding", lambda p: "{}"), patch.object(self.po, "decode", lambda r: {}), \
                 patch.object(self.po, "CLI", CLI), \
                 patch.object(self.po, "execute", lambda *a: {"status": "COMPLETE_HOLD", "written_names": ()}), \
