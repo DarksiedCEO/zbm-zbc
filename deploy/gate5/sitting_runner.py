@@ -27,7 +27,7 @@ with open(_SELF_PATH, 'rb') as _self_file:
     _SELF_BYTES = _self_file.read(4_000_001)
 # The imports follow the self-hash on purpose (E402).
 import argparse, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re  # noqa: E402
-import secrets, signal, stat, subprocess, sys, types, uuid  # noqa: E402
+import importlib.abc, importlib.util, secrets, signal, stat, subprocess, sys, types, uuid  # noqa: E402
 import posixpath  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -221,18 +221,29 @@ def _reset_snapshot():
 
 _reset_snapshot()
 
+class _SnapshotLoader(importlib.abc.SourceLoader):
+    """importlib source loader that serves exactly one file's snapshot bytes: no other read, no bytecode cache."""
+    def __init__(self, path, data):
+        self.path, self.data = path, data
+    def get_filename(self, fullname):
+        return self.path
+    def get_data(self, path):
+        need(path == self.path, 'CODE_FILE_UNREADABLE')  # e.g. a __pycache__ .pyc is never read
+        return self.data
+    def path_stats(self, path):
+        raise OSError('no bytecode cache for snapshot modules')
+
 def _module_from_bytes(name, deps):
-    """Execute deploy/gate5/<name>.py from its snapshot bytes as a private module object (deps are the modules it
+    """Build deploy/gate5/<name>.py from its snapshot bytes as a private module object (deps are the modules it
     imports, themselves built from snapshot bytes); sys.modules is restored afterwards."""
     path = ROOT / (name + '.py')
-    data = snap(path)
-    m = types.ModuleType(name)
-    m.__file__ = str(path)
+    loader = _SnapshotLoader(str(path), snap(path))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_file_location(name, str(path), loader=loader))
     saved = {k: sys.modules.get(k) for k in (*deps, name)}
     try:
         sys.modules.update(deps)
         sys.modules[name] = m
-        exec(compile(data, str(path), 'exec'), m.__dict__)
+        loader.exec_module(m)
     finally:
         for k, old in saved.items():
             if old is None:
