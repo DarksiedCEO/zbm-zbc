@@ -1176,7 +1176,8 @@ class Round3MutationKills(Base):
         last = len(shas) - 1
         for head, ok in ((sr.head_value(last, shas[last]), True), (sr.head_value(last - 1, shas[last - 1]), True),
                          (sr.head_value(last, "f" * 64), False), (sr.head_value(last - 1, "f" * 64), False),
-                         (sr.head_value(last - 2, shas[last - 2]), False), (sr.head_value(last + 1, shas[last]), False)):
+                         (sr.head_value(last - 2, shas[last - 2]), False),
+                         (sr.head_value(last + 1, shas[last]), False)):
             with self.subTest(head=head[:12]):
                 self.ks.set_head(m["run_id"], head)
                 st = sr.status(self.run)
