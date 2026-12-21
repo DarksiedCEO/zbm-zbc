@@ -150,8 +150,25 @@ def approval_date_ok(v):
 def _words(text):
     return ' '.join(text.split())
 
+QUOTE_MIN = 12
+QUOTED = re.compile('"([^"]+)"')
+
+def founder_quotes(text):
+    """Round 6b: the founder quotes an approval source holds: text inside double quotation marks on a line that
+    names Andre, or on a line marked verbatim or voice inside a section whose Markdown heading names Andre (the
+    logs' attribution convention). Assistant text (questions, recommendations, 'Reading:' lines) is not quoted on
+    such a line, so it never counts. Whitespace collapsed."""
+    out, heading = set(), ''
+    for line in text.splitlines():
+        if line.lstrip().startswith('#'):
+            heading = line
+        attributed = 'Andre' in line or (('verbatim' in line or '(voice' in line) and 'Andre' in heading)
+        if attributed:
+            out.update(_words(q) for q in QUOTED.findall(line))
+    return out
+
 def approval_source_text(path):
-    """The approval source's text (whitespace collapsed), or None if the file is not present on this machine."""
+    """The approval source's founder quotes (see founder_quotes), or None if the file is not present here."""
     try:
         with open(path, 'rb') as f:
             data = f.read(APPROVAL_SOURCE_LIMIT + 1)
@@ -160,7 +177,7 @@ def approval_source_text(path):
     except OSError:
         raise Refused('DECISIONS_APPROVAL_SOURCE_UNREADABLE') from None
     need(len(data) <= APPROVAL_SOURCE_LIMIT, 'DECISIONS_APPROVAL_SOURCE_UNREADABLE')
-    return _words(data.decode('utf-8', 'replace'))
+    return founder_quotes(data.decode('utf-8', 'replace'))
 
 def approval_sources_missing(rows):
     """Sources named by founder_approval entries that are not present on this machine (accepted residual: the
@@ -185,15 +202,91 @@ def check_decisions(obj):
             continue
         fa = r.get('founder_approval')
         need(type(fa) is list and fa and all(
-            type(a) is dict and set(a) == APPROVAL_KEYS and type(a['quote']) is str and a['quote'].strip()
+            type(a) is dict and set(a) == APPROVAL_KEYS and type(a['quote']) is str
+            and len(_words(a['quote'])) >= QUOTE_MIN
             and approval_date_ok(a['date']) and a['source'] in APPROVAL_SOURCES for a in fa),
             'DECISIONS_FOUNDER_APPROVAL_MISSING:' + r['id'][:40])
         for a in fa:
             if a['source'] not in sources:
                 sources[a['source']] = approval_source_text(a['source'])
             text = sources[a['source']]
-            need(text is None or _words(a['quote']) in text, 'DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE:' + r['id'][:40])
+            # Round 6b: the whole quote is one attributed founder quote (or a part of one) in the source.
+            q = _words(a['quote'])
+            need(text is None or any(q in t for t in text), 'DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE:' + r['id'][:40])
     return rows
+
+# Round 6b: every baseline VALUE has an exact type and an allowed set or grammar (third round on this: strict).
+CANONICAL_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})')
+HOSTNAME = re.compile(r'(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
+SERVICE_NAME = re.compile('[a-z][a-z0-9-]{0,63}')
+LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._'-]{0,63}")
+STATE = re.compile('[A-Za-z_]{1,32}')
+REPO_NAME = re.compile(r'[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}')
+BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,127}')
+IMAGE = re.compile(r'[a-z0-9][a-z0-9._/:@-]{0,254}')
+LIMITATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.;:()_/'-]{0,299}")  # no '=', '@', quotes or braces
+RESTART_POLICIES = ('ON_FAILURE', 'ALWAYS', 'NEVER')
+BACKUP_SCHEDULES = ('DAILY', 'WEEKLY', 'MONTHLY')
+REGIONS = re.compile('[a-z]{2,10}-[a-z]{2,12}[0-9]{0,2}')
+
+def _str(v, pattern):
+    return type(v) is str and pattern.fullmatch(v) is not None
+
+def _port(v):
+    return type(v) is int and 1 <= v <= 65535
+
+def check_baseline_values(b):
+    """Round 6b: values of the closed schema (after check_baseline_shape's keys and container types)."""
+    need(b.get('schema', 1) == 1 and type(b.get('schema', 1)) is int, 'BASELINE_VALUE:schema')
+    need(_str(b['captured_at'], CANONICAL_INSTANT), 'CAPTURED_AT_NOT_CANONICAL')
+    need('authority' not in b or _str(b['authority'], LABEL), 'BASELINE_VALUE:authority')
+    need(type(b.get('limitations', [])) is list and all(_str(x, LIMITATION) for x in b.get('limitations', [])),
+         'BASELINE_VALUE:limitations')
+    env = b['environment']
+    need(env.get('staged', False) is False, 'BASELINE_STAGED')
+    need('region' not in env or _str(env['region'], REGIONS), 'BASELINE_VALUE:region')
+    need(all(type(x) is dict and set(x) == {'id', 'name'} and uuid_ok(x['id']) and _str(x['name'], SERVICE_NAME)
+             for x in env.get('services', [])), 'BASELINE_VALUE:environment.services')
+    need(all(type(x) is dict and set(x) == {'id', 'name'} and uuid_ok(x['id']) and _str(x['name'], LABEL)
+             for x in env.get('buckets', [])), 'BASELINE_VALUE:buckets')
+    need(all(_str(n, VARIABLE_NAME) for n in env.get('sharedVariableNames', [])), 'BASELINE_VARIABLE_NAME')
+    need('workspaceName' not in env['project'] or _str(env['project']['workspaceName'], LABEL),
+         'BASELINE_VALUE:workspaceName')
+    need(env['environment'].get('isEphemeral', False) is False, 'BASELINE_EPHEMERAL')
+    for v in env['volumes']:
+        need(_str(v.get('name', 'x'), LABEL) and _str(v.get('state', 'x'), STATE) and type(v['sizeMB']) is int
+             and type(v['stagedChangeCount']) is int and _str(v['region'], REGIONS), 'BASELINE_VALUE:volume')
+        m = v['mountedOn']
+        need(uuid_ok(m['serviceId']) and _str(m['serviceName'], SERVICE_NAME) and m['mountPath'] == '/data',
+             'BASELINE_VALUE:mountedOn')
+    for s in b['services']:
+        need(s.get('staged', False) is False, 'BASELINE_STAGED')
+        need(_str(s['service']['name'], SERVICE_NAME) and _str(s['service'].get('state', 'x'), STATE),
+             'BASELINE_VALUE:service')
+        cfg = s['config']
+        src = cfg.get('source') or {}
+        need(all(type(src.get(k)) in (str, type(None)) for k in SOURCE_KEYS[1])
+             and (src.get('repo') is None or _str(src['repo'], REPO_NAME))
+             and (src.get('branch') is None or _str(src['branch'], BRANCH))
+             and (src.get('image') is None or _str(src['image'], IMAGE)), 'BASELINE_VALUE:source')
+        dep = cfg.get('deploy') or {}
+        need(dep.get('restartPolicyType') in (None, *RESTART_POLICIES), 'BASELINE_VALUE:restartPolicyType')
+        need(dep.get('startCommand') is None or (type(dep['startCommand']) is str and len(dep['startCommand']) <= 500),
+             'BASELINE_VALUE:startCommand')
+        for vid, m in (cfg.get('volumeMounts') or {}).items():
+            need(uuid_ok(vid) and type(m) is dict and set(m) <= {'mountPath', 'backupSchedules'}
+                 and m.get('mountPath') == '/data'
+                 and (type(m.get('backupSchedules', [])) is list
+                      and all(x in BACKUP_SCHEDULES for x in m.get('backupSchedules', []))),
+                 'BASELINE_VALUE:volumeMounts')
+        need(all(type(x) is dict and set(x) == {'id', 'mountPath'} and uuid_ok(x['id']) and x['mountPath'] == '/data'
+                 for x in s.get('volumes', [])), 'BASELINE_VALUE:volumes')
+        d = s['domains']
+        need(set(d) == {'serviceDomains', 'customDomains'}
+             and all(type(d[k]) is list and all(_str(h, HOSTNAME) for h in d[k]) for k in d), 'BASELINE_VALUE:domains')
+        need(all(type(x) is dict and set(x) == {'domain', 'proxyPort', 'applicationPort'} and _str(x['domain'], HOSTNAME)
+                 and _port(x['proxyPort']) and _port(x['applicationPort']) for x in s['tcpProxies']),
+             'BASELINE_VALUE:tcpProxies')
 
 def check_baseline_shape(b):
     """The closed schema above, with types, before any value is used (named refusals only, never a crash)."""
@@ -227,6 +320,7 @@ def check_baseline_shape(b):
         need(type(s['variableNames']) is list
              and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in s['variableNames']),
              'BASELINE_VARIABLE_NAME')
+    check_baseline_values(b)
 
 def check_baseline(b):
     need(type(b) is dict and type(b.get('environment')) is dict and type(b.get('services')) is list, 'BASELINE_SCHEMA')

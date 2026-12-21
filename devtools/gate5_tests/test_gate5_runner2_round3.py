@@ -491,10 +491,11 @@ class FrozenInputsTheRunnerAccepts(Base):
         self.assertEqual(self.close_same_bytes(image), 0)
 
     def test_deployment_commit_hash_baseline_closes(self):
-        def commit(b):
-            # Round 6: latestDeployment is closed; the commit hash sits in domains (still an open object).
-            b["services"][1]["domains"]["meta"] = {"commitHash": "0123456789abcdef0123456789abcdef01234567"}
-        self.assertEqual(self.close_same_bytes(commit), 0)
+        # Round 6b: the baseline has no free-form slot left for deployment metadata; a commit hash there refuses.
+        b = baseline()
+        b["services"][1]["domains"]["meta"] = {"commitHash": "0123456789abcdef0123456789abcdef01234567"}
+        with self.assertRaises(fp.Refused):
+            fp.freeze(json.dumps(b))
 
     def test_freeze_refuses_a_bidi_override(self):
         b = baseline()
@@ -1029,7 +1030,7 @@ class MutationSurvivors(Base):
         b["environment"]["volumes"][0]["mountedOn"]["mountPath"] = "/mnt/elsewhere"
         with self.assertRaises(fp.Refused) as cm:
             fp.check_baseline(b)
-        self.assertIn("VOLUME_FACTS", str(cm.exception))
+        self.assertRegex(str(cm.exception), "VOLUME_FACTS|BASELINE_VALUE:mountedOn")  # round 6b: value check first
 
 
 class WriterMutationSurvivors(unittest.TestCase):

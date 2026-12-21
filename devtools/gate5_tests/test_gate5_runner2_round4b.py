@@ -309,6 +309,8 @@ class ProvisionOperatorSurvivorsChunks(unittest.TestCase):
             raise subprocess.TimeoutExpired(args, kw["timeout"])  # the child never reported its pid
 
         cli = self.po.CLI(self.f.binding)
+        if hasattr(self.po, "STOPPING"):
+            self.po.STOPPING[0] = False  # round 6b: an earlier test's direct _on_signal call must not leak here
         with patch.object(self.po.subprocess, "run", fake), self.assertRaises(self.po.Refused):
             cli.call(["railway", "--version"])
         self.assertEqual(seen["timeout"], 90)

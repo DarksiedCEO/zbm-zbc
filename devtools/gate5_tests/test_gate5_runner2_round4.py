@@ -1071,8 +1071,8 @@ class LaneMSurvivorsFreezeRound4(unittest.TestCase):
         return json.dumps(b)
 
     def test_depth_limit_is_exactly_the_runners(self):
-        frozen = fp.freeze(self.nested(60))  # deepest value at depth 64: accepted, and the runner reads it
-        self.assertEqual(frozen["provider_calls"], 0)
+        # Round 6b: no baseline slot takes free nesting any more; the depth rule itself is checked directly.
+        fp.check_plan_values(json.loads(self.nested(60)), "BASELINE")
         with self.assertRaisesRegex(fp.Refused, "TOO_DEEP"):
             fp.freeze(self.nested(61))
 
@@ -1087,7 +1087,7 @@ class LaneMSurvivorsFreezeRound4(unittest.TestCase):
             fp.freeze(json.dumps(b))
         b = self.base()
         b["services"][0]["domains"]["note"] = "caf\u00e9"  # non-ASCII but not a format character
-        self.assertTrue(fp.freeze(json.dumps(b)))
+        fp.check_plan_values(b, "BASELINE")  # round 6b: passes the character rule (the closed schema refuses it)
 
     def test_volume_attachment_refuses_at_freeze(self):
         b = self.base()

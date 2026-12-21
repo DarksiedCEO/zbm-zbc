@@ -52,7 +52,12 @@ class Refused(ValueError):
 class Interrupted(BaseException):
     """SIGTERM/SIGHUP/SIGINT (runner killed, terminal hangup, parent death): execute() records UNKNOWN and stops."""
 
+# Round 6b: set by the signal handler; CLI.call refuses to start any new `railway` call once it is set (a TERM from
+# the runner on the operator's STOP). Residual: a call already forked when the signal lands (macOS has no PDEATHSIG).
+STOPPING=[False]
+
 def _on_signal(signum,frame):
+    STOPPING[0]=True
     for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT):signal.signal(s,signal.SIG_IGN)
     raise Interrupted(signum)
 
@@ -201,6 +206,7 @@ class CLI:
         # The child reports its pid (== its process group, start_new_session) on a pipe before exec, so a timeout or
         # an interruption kills the CLI's whole group, not just the direct child subprocess.run knows about. On Linux
         # it also gets SIGKILL if this writer dies (PR_SET_PDEATHSIG).
+        if STOPPING[0]:raise Interrupted(signal.SIGTERM)  # round 6b: no new CLI call after a stop signal
         rfd,wfd=os.pipe();parent_pid=os.getpid()
         def child():
             if sys.platform.startswith('linux'):
@@ -275,6 +281,7 @@ def main(argv=None):
     need(all(getattr(args,'confirm_'+f) for f in
              ('exclusive_sitting','production_branch_pinned','manual_sealing','presence_manifest_current')))
     need(args.binding and args.state)
+    STOPPING[0]=False
     saved={s:signal.signal(s,_on_signal) for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT)}
     try:
         resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
@@ -282,6 +289,7 @@ def main(argv=None):
         result=execute(binding,args.state,cli.read,cli.write,hidden,openssl)
     finally:
         for s,h in saved.items():signal.signal(s,h)
+        STOPPING[0]=False  # the flag lives only while main's handlers are installed
     print(json.dumps(result));return 0
 
 if __name__=='__main__':

@@ -296,8 +296,8 @@ def good_repoint(frozen):
             s: {
                 "source_repo": "DarksiedCEO/zbm-zbc",
                 "source_branch": "production",
-                "branch_head_commit": COMMIT,
-                "deployment_commit": COMMIT,
+                "branch_head_commit": sr.PRODUCTION_COMMIT_FULL,  # round 6b: the full commit only
+                "deployment_commit": sr.PRODUCTION_COMMIT_FULL,
                 "image_before_sha256": "a" * 64,
                 "image_after_sha256": "a" * 64,
             }
@@ -513,18 +513,12 @@ class ComplianceGuards(Base):
         text = json.dumps(sr.BY_NAME["baseline"]["actions"])
         for f in sr.IMAGE_SOURCE_FILES:
             self.assertIn(f, text)
-        self.assertEqual(
-            sorted(sr.IMAGE_SOURCE_FILES),
-            sorted(
-                [
-                    "services/compliance-py/src/config.py",
-                    "services/compliance-py/src/store.py",
-                    "services/compliance-py/src/api.py",
-                    "services/compliance-py/Dockerfile",
-                    "deploy/docker/zbm-entrypoint.sh",
-                ]
-            ),
-        )
+        # Round 6b: every file the Compliance Dockerfile copies (126 at f5fa44b6), the commission script included.
+        for f in ("services/compliance-py/Dockerfile", "deploy/docker/zbm-entrypoint.sh",
+                  "deploy/gate5/compliance_commission.py"):
+            self.assertIn(f, sr.IMAGE_SOURCE_FILES)
+        self.assertIn("services/compliance-py/src", sr.IMAGE_SOURCE_DIRS)
+        self.assertEqual(len(sr.image_source_files()), sr.IMAGE_SOURCE_COUNT)
 
 
 # ---------------------------------------------------------------- 4. IaC and docs

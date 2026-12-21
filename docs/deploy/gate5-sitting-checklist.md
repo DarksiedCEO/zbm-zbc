@@ -479,7 +479,8 @@ Red team #4 (91ac2a14). What changed (not run against Railway):
 - **Evidence registry.** Evidence is checked before the record and claimed only AFTER the record is committed: a
   refused or crashed close never burns evidence (the same capture can close the step on retry). The registry
   (`~/.codex/private/.gate5-evidence-used/`) is a chain anchored in the key store: deleting or rolling it back
-  refuses every command `EVIDENCE_REGISTRY_MISSING`. A claim missing after a crash is written at the next command.
+  refuses every command `EVIDENCE_REGISTRY_MISSING`. (Round 6b replaces the old repair-at-next-command rule: a claim
+  that cannot be written after the commit halts the run at once; see the round-6b section.)
   Key-store paths (run directory, registry) are NFC-normalised and case-folded (APFS spells one directory many ways).
 - **Double fault.** If neither a STOP file, a STOP record nor an anchor can be written (key store down AND run
   directory read-only), a marker under `~/.codex/private/.gate5-stops/` keeps the operator's FAIL: every command but
@@ -531,7 +532,8 @@ So: run nothing else as Andre during the sitting; keep HOME and the environment 
   If both the latch and the file fail, the double-fault marker is written and every command but `status` refuses until
   `stop` succeeds; if nothing durable can be written the refusal says `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED`.
 - **STOP during a transition.** A begin or close that sees a STOP file appear while its record is written now exits
-  non-zero (`RUN_STOPPED_DURING_RECORD`): it never prints "perform actions" or PASS, and a begun step is FAIL.
+  non-zero (`RUN_STOPPED_DURING_RECORD`): it never prints "perform actions" or PASS, and the step is FAIL (round 6b:
+  a PASS record that was being written is revoked by a FAIL record after the STOP record).
 - **Guard evidence (secret-commit, compliance-commission).** Parsed strictly first: any schema or type failure is fatal
   (`GUARD_EVIDENCE_MALFORMED`, STOP), like `railway_config_apply_used` true. Only the JSON boolean `false` passes.
   Fix a malformed export BEFORE `begin`: the run stops on it.
@@ -544,12 +546,12 @@ So: run nothing else as Andre during the sitting; keep HOME and the environment 
 - **Baseline.** Provider objects are closed to the keys the freeze/runner read: `config.deploy` only
   `restartPolicyType`/`startCommand`; `config.build`, `latestDeployment`, `tracing` and the service `environment`
   empty (or absent). Strip them from the export. Every `variableNames` entry must be a variable name
-  (`BASELINE_VARIABLE_NAME`). Evidence identity normalises every ISO timestamp string by value, whatever its key.
+  (`BASELINE_VARIABLE_NAME`). Round 6b tightens values and timestamps further (see below).
 - **Writer step closed by hand.** `close secret-provision --result PASS` with no writer-state.json at all is FAIL +
   STOP (`WRITER_STATE_ABSENT`), never PASS.
-- **Evidence registry.** One marker with no key-store anchor yet (a crash or refusal at the very first claim) no longer
-  wedges the run; `stop` works whatever state the registry is in; the registry lock waits at most 5 s
-  (`EVIDENCE_REGISTRY_BUSY`, the step stays open: retry).
+- **Evidence registry.** One marker with no key-store anchor yet no longer wedges the run; `stop` works whatever
+  state the registry is in; the registry lock waits at most 5 s (`EVIDENCE_REGISTRY_BUSY`; before the record the step
+  stays open: retry; after the record see round 6b).
 - **control-activation.** Begin and close refuse unless the recorded first due is at least 60 minutes ahead
   (`FIRST_DUE_IN_PAST`, `FIRST_DUE_TOO_SOON`): the observer arms it at its first start and it cannot change later.
 - **URL credentials.** Any userinfo in `scheme://...@host` refuses (`user:password@`, `:password@`, `token@`), with a
@@ -559,7 +561,7 @@ So: run nothing else as Andre during the sitting; keep HOME and the environment 
   compared with its source file when the file is on this machine (`DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE`); on the
   Mac the sources under /home/claude are not present, and the decisions note records "source not present" (accepted
   residual).
-- **compliance_commission.py** refuses abbreviated flags (every `--confirm-*` typed in full).
+- **compliance_commission.py** refused abbreviated flags in round 6; round 6b withdrew this (see below).
 
 ### Not in this round (waiting on Andre: R6-Q1, R6-Q2 in the questions file)
 
@@ -567,4 +569,52 @@ So: run nothing else as Andre during the sitting; keep HOME and the environment 
   an edit to the main test `test_writer_step_argv_and_proof`; they are prepared but not applied. Until then the writer
   is protected across runs only by the evidence registry (same private root), and writer-state.json is not
   authenticated (both reachable only by changing HOME or by a same-user program: accepted limits above).
+
+## Round 6b (2026-12-21, within Andre's 12:44 PT round-6 approval)
+
+The threat model above is unchanged. These close the honest-failure cases red team #6 found.
+
+- **Evidence never crashes a command.** An instant outside the date range refuses `EVIDENCE_TIMESTAMP_INVALID`; any
+  other unexpected error in close evidence refuses `EVIDENCE_MALFORMED` and leaves the step open (fix the file, close
+  again). Guard evidence (secret-commit, compliance-commission) is read and its fatal facts checked FIRST; a fatal
+  fact, a schema failure or any unexpected error in it stops the run (`GUARD_EVIDENCE_MALFORMED`).
+- **One timestamp spelling.** Every instant in evidence (the baseline's `captured_at` included) must be written
+  `YYYY-MM-DDTHH:MM:SS[.ffffff]` plus `Z` or `+HH:MM`. Any other spelling Python reads as an instant (hour-only
+  offset, comma decimal, basic format, space separator) refuses `EVIDENCE_TIMESTAMP_NOT_CANONICAL` /
+  `CAPTURED_AT_NOT_CANONICAL`.
+- **Evidence registry is crash-proof.** Markers are written like records (temporary file, fsync, link), so a crash or
+  a full disk never leaves a torn marker. ANY failure to claim evidence after its record is committed (full disk,
+  registry busy, key-store refusal, evidence claimed by another run) halts the run through the one STOP function, and a
+  PASS just written is revoked (FAIL). An unreadable or broken registry is a STOP condition: `status` shows
+  `"registry": "BROKEN:..."` with `stopped: true`, and the next begin or close of a run stops that run
+  (`EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED`). `stop` still works. Run `stop`, then investigate the registry.
+- **An observed STOP is durable.** When begin or close sees the plain STOP file, the run is halted (key-store latch,
+  STOP record, every open step FAIL) before the command refuses, so deleting the STOP file afterwards changes nothing.
+- **Writer and STOP.** After the runner TERMs the writer (operator STOP), the writer starts no new `railway` call.
+  Residual: a call already started (forked) when the signal lands is not guaranteed to be killed on macOS (no parent-
+  death signal). Check the variable state after any STOP during secret-provision.
+- **Baseline values.** Every baseline value has an exact type and allowed set: `staged` false everywhere,
+  `isEphemeral` false, volume mounts `{mountPath: "/data"}` (optional `backupSchedules` of DAILY/WEEKLY/MONTHLY),
+  service volumes `{id, mountPath: "/data"}`, `domains` exactly `{serviceDomains, customDomains}` of host names,
+  `tcpProxies` items `{domain, proxyPort, applicationPort}`, `limitations` plain text without `=`/`@`/quotes,
+  `sharedVariableNames` variable names, names/states/regions/repos/branches/images by grammar, `restartPolicyType` one
+  of ON_FAILURE/ALWAYS/NEVER. Shape your export to this; anything else refuses `BASELINE_VALUE:<field>`,
+  `BASELINE_STAGED` or `BASELINE_EPHEMERAL`.
+- **Commit spelling.** production-branch-repoint evidence must give the full 40-hex production commit.
+- **schedule-activation** has the same 60-minute first-due margin as control-activation, at begin (before and after
+  the confirmation) and at close.
+- **Founder quotes.** At least 12 characters, and found in the source between double quotation marks on a line that
+  names Andre, or on a line marked `verbatim` or `(voice` inside a section whose heading names Andre. Questions,
+  recommendations and "Reading:" lines never count. (This adapts the brief's "same line names Andre" rule to the
+  approval logs as written: their answer lines carry the attribution in the section heading.)
+- **Image source.** The baseline close compares, byte for byte (one digest), EVERY file the Compliance Dockerfile copies
+  into the image at f5fa44b6, plus the Dockerfile: src/ and seed/, the commission script, the entrypoint, the
+  requirements lock and the maintenance package (126 files; the vendored restic binary is pinned by the Dockerfile
+  itself). Any added, removed or changed file refuses `IMAGE_SOURCE_DRIFT`. Use a clean checkout. To make this hold,
+  `deploy/gate5/compliance_commission.py` is back to its f5fa44b6 bytes (the image runs those): its round-6
+  `allow_abbrev=False` is withdrawn and needs a new image to come back. Type every commission flag in full.
+- **Residual: Compliance Ledger deadline.** The commission's Ledger client (image code in services/compliance-py)
+  applies a 5 s timeout per read, not a total deadline: a Ledger that drips bytes can hold the one-shot open. Not
+  changed: the client is image code, and compliance_commission.py (which builds it) must stay byte-identical to
+  the image. If COMMISSIONED_CLOSED has not printed within a few minutes, stop Compliance and STOP the run.
 

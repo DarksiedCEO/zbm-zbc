@@ -134,16 +134,19 @@ GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_
 # Sitting-start image source check, enforced at baseline close: these files in the checkout the runner runs from
 # must be byte-identical to their f5fa44b6 versions (the pinned Compliance image's source commit). The image
 # filesystem itself is not inspected offline.
-IMAGE_SOURCE_FILES = ('services/compliance-py/src/config.py', 'services/compliance-py/src/store.py',
-                      'services/compliance-py/src/api.py', 'services/compliance-py/Dockerfile',
-                      'deploy/docker/zbm-entrypoint.sh')
-# sha256 of each file above at f5fa44b6, in the same order (public file digests).
-IMAGE_SOURCE_SHA256 = dict(zip(IMAGE_SOURCE_FILES, (
-    '771e273e31656c233da60a377ab14976b8bff90f50257d99ef2671bfb405e1c9',
-    'eaca5234cbda289c3bbc6bd725ffc474e1f38c067d54b936ebafced03a7b0d69',
-    'b6aeb5c1f8acee523b8ccdd5bea0ceb6c6b75b084d66feaa9c952299b1e2f5ab',
-    '838ed6a5f76d217a3f31e900a5eb152cea815ccbaa08a6117f450fc5e73ebfec',
-    '1dcb288f475cf6c734527e62bafafad00c72851864680e894354408388309657')))
+# Round 6b: EVERY file the Compliance Dockerfile COPYs into the image (as at f5fa44b6), plus the Dockerfile itself:
+# these files, and every file under these directories (__pycache__ ignored). The one exception is the vendored
+# restic binary (deploy/docker/maintenance/vendor): the Dockerfile pins its sha256 and the build checks it.
+IMAGE_SOURCE_FILES = ('services/compliance-py/Dockerfile', 'deploy/python/requirements.lock.txt',
+                      'deploy/docker/zbm-entrypoint.sh', 'deploy/docker/maintenance/launcher.py',
+                      'deploy/docker/maintenance/backup_config.py', 'deploy/docker/maintenance/app_env_names.json',
+                      'deploy/docker/maintenance/cold_config.py',
+                      'deploy/docker/maintenance/application-prerequisites.json',
+                      'deploy/docker/maintenance/binary-manifest.json', 'deploy/gate5/compliance_commission.py')
+IMAGE_SOURCE_DIRS = ('deploy/docker/maintenance/cold', 'services/compliance-py/src', 'services/compliance-py/seed')
+# sha256 of the canonical JSON {path: sha256 of the file} for all 126 files at f5fa44b6 (public digests).
+IMAGE_SOURCE_COUNT = 126
+IMAGE_SOURCE_DIGEST = '8c0d147b5b42c54651e78ca39f9440884215d2723808fdcd3a1e55a8e02eb243'
 REPO_ROOT = ROOT.parent.parent
 FORBIDDEN_DURING_SITTING = ('railway config apply', 'accept-deploy beyond the current step\'s reviewed staged diff',
                             'deploying detection, ledger, orchestrator or stripe-gateway from main')
@@ -348,9 +351,10 @@ STEPS = [
         'Close evidence is the raw baseline export: project, environment, service and volume IDs must equal the '
         'frozen plan\'s; variable names, domains and source repo/branch/image per service must equal it; captured '
         'within 2 hours',
-        'Sitting-start image source check (runner, at close): in this checkout '
-        + ', '.join(IMAGE_SOURCE_FILES) + ' are byte-identical to their f5fa44b6 versions (sha256 pinned in the '
-        'runner); the image filesystem itself is not inspected'],
+        'Sitting-start image source check (runner, at close): in this checkout every file the Compliance '
+        'Dockerfile copies into the image (' + ', '.join(IMAGE_SOURCE_FILES + IMAGE_SOURCE_DIRS) + ') plus the '
+        'Dockerfile is byte-identical to f5fa44b6 (one digest pinned in the runner; the vendored restic binary is '
+        'pinned by the Dockerfile); the image filesystem itself is not inspected'],
         'None: read-only.', 'baseline'),
     step('decisions', 'local', ['baseline'], ['No open_decisions.json entry is OPEN or RECOMMENDED; DEFERRED entries do not block this step but still block '
                                               'every step they list (named in the closing note); frozen plan bytes, '
@@ -553,18 +557,34 @@ def secret_scan(text, obj, code='EVIDENCE_MAY_CONTAIN_SECRET'):
                  or not secretish(o.replace(PRODUCTION_COMMIT_FULL, '')), code)
     need(not secretish(JSON_STRING.sub('""', text)), code)
 
-ISO_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?'
-                         r'([Zz]|[+-][0-9]{2}:?[0-9]{2})')
+# Round 6b: ONE canonical instant spelling is accepted anywhere in evidence (YYYY-MM-DDTHH:MM:SS[.f]Z or +HH:MM);
+# any other string Python reads as an instant (hour-only offset, comma decimal, basic format, space separator...)
+# refuses EVIDENCE_TIMESTAMP_NOT_CANONICAL, so one capture has one spelling. An instant outside datetime's range
+# refuses EVIDENCE_TIMESTAMP_INVALID (never an OverflowError).
+ISO_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})')
+INSTANT_PREFIX = re.compile(r'[0-9]{4}-?[0-9]{2}')
 
 def canonical_instant(value):
-    """Round 5: an ISO-8601 instant with an offset (or Z) in one canonical UTC form; anything else unchanged."""
+    """An instant in canonical form -> one UTC spelling; Refused if it does not parse or leaves datetime's range."""
     try:
-        t = dt.datetime.fromisoformat(value.replace('Z', '+00:00').replace('z', '+00:00'))
-    except ValueError:
-        return value
-    if t.tzinfo is None:
-        return value
-    return t.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+        t = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
+        need(t.tzinfo is not None, 'EVIDENCE_TIMESTAMP_INVALID')
+        return t.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    except (ValueError, OverflowError):
+        raise Refused('EVIDENCE_TIMESTAMP_INVALID') from None
+
+def instant_or_none(o):
+    """Normal form of a string that is an instant, None if it is not one; a non-canonical instant refuses."""
+    if ISO_INSTANT.fullmatch(o) is not None:
+        return canonical_instant(o)
+    if len(o) <= 64 and INSTANT_PREFIX.match(o) is not None:
+        try:
+            t = dt.datetime.fromisoformat(o)
+        except (ValueError, OverflowError):
+            return None
+        if t.tzinfo is not None:
+            raise Refused('EVIDENCE_TIMESTAMP_NOT_CANONICAL')
+    return None
 
 def _identity(o, key=None):
     """Typed normal form for evidence identity (round 4): strings and keys NFC, integral floats as ints (bools stay
@@ -583,10 +603,9 @@ def _identity(o, key=None):
         return [items[k] for k in sorted(items)]
     if type(o) is str:
         o = unicodedata.normalize('NFC', o)
-        # Round 6: by value type, not key name: any ISO-8601 date-time string with an offset (or Z).
-        if ISO_INSTANT.fullmatch(o) is not None:
-            return canonical_instant(o)
-        return o
+        # Round 6: by value type, not key name. Round 6b: only the canonical spelling (see ISO_INSTANT).
+        t = instant_or_none(o)
+        return o if t is None else t
     if type(o) is float and o.is_integer():
         return int(o)
     return o
@@ -597,11 +616,16 @@ def evidence_identity(obj):
 def load_evidence_full(path):
     """Returns (decoded object, identity sha256, sha256 of the exact bytes). Single use is keyed by the identity
     sha256 (typed normal form, see _identity), so re-encoding, list order, duplicates or Unicode normalisation
-    cannot replay evidence."""
+    cannot replay evidence. Round 6b: any unexpected error is the refusal EVIDENCE_MALFORMED, never a crash."""
     data = bounded_read(path, EVIDENCE_LIMIT, 'EVIDENCE')
-    text, obj = strict_json(data, 'EVIDENCE')
-    secret_scan(text, obj)
-    return obj, evidence_identity(obj), sha(data)
+    try:
+        text, obj = strict_json(data, 'EVIDENCE')
+        secret_scan(text, obj)
+        return obj, evidence_identity(obj), sha(data)
+    except Refused:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise Refused('EVIDENCE_MALFORMED:' + type(e).__name__) from None
 
 def load_evidence(path):
     obj, canon, _ = load_evidence_full(path)
@@ -1104,8 +1128,9 @@ def load_chain(d, m, m_sha, key=None, head=None, ks=None):
             need(not stopped and r['evidence_sha256'] is None, 'RECORD_TRANSITION')
             stopped = True
         else:
-            need((before is None and r['status'] == 'UNKNOWN') or (before == 'UNKNOWN' and r['status'] != 'UNKNOWN'),
-                 'RECORD_TRANSITION')
+            # Round 6b: a PASS can be revoked by FAIL after the STOP record (STOP during its record, failed claim).
+            need((before is None and r['status'] == 'UNKNOWN') or (before == 'UNKNOWN' and r['status'] != 'UNKNOWN')
+                 or (before == 'PASS' and r['status'] == 'FAIL' and stopped), 'RECORD_TRANSITION')
             # FAIL only after the STOP record; nothing but FAIL after it.
             need((r['status'] == 'FAIL') == stopped, 'RECORD_TRANSITION')
             state[r['step']] = r['status']
@@ -1192,7 +1217,7 @@ class Run:
             if status not in ('FAIL', 'STOP') and stop_present(self.d):
                 # Round 6: a STOP that arrived while this record was written ends the command non-zero (never
                 # 'perform actions' or PASS); the halt (latch, STOP record, FAIL of a begun step) goes through halt.
-                halt(self, name, 'STOP_FILE_DURING_RECORD')
+                halt(self, name, 'STOP_FILE_DURING_RECORD', revoke=status == 'PASS')
                 raise Refused('RUN_STOPPED_DURING_RECORD')
             return r
     def _append(self, name, status, evidence_sha, note, facts):
@@ -1250,14 +1275,17 @@ class Run:
             os.unlink(tmp)
         fsync_dir(self.d)
         if evidence_sha is not None:
+            # Round 6b: ANY failure to claim after the commit (claimed by another run, disk, lock timeout, key store,
+            # anchor) halts the run through halt, and a PASS that was just committed is revoked (FAIL after STOP).
             try:
                 claim_evidence(evidence_sha, self.m['run_id'], name, self.ks)
-            except Refused as e:
-                if str(e) == 'EVIDENCE_ALREADY_USED':  # claimed by another run between check and commit
-                    self._append(name, 'STOP', None, 'EVIDENCE_CLAIMED_ELSEWHERE', None)
-                    raise Refused('EVIDENCE_ALREADY_USED_RUN_STOPPED') from None
-            except OSError:
-                pass  # committed; the missing claim is written by the next open_run (repair_claims)
+            except (Refused, OSError) as e:
+                code = str(e) if isinstance(e, Refused) else type(e).__name__
+                elsewhere = code == 'EVIDENCE_ALREADY_USED'
+                halt(self, name, 'EVIDENCE_CLAIMED_ELSEWHERE' if elsewhere else 'EVIDENCE_CLAIM_FAILED:' + code,
+                     revoke=status == 'PASS')
+                raise Refused('EVIDENCE_ALREADY_USED_RUN_STOPPED' if elsewhere
+                              else 'EVIDENCE_CLAIM_FAILED_RUN_STOPPED:' + safe_text(code)[:80]) from None
         return r
 
     ANCHOR_RETRY_SECONDS = (0.2, 0.5, 1.0, 2.0, 4.0)
@@ -1327,6 +1355,8 @@ def registry_state(ks):
     need(reg.is_dir() and not reg.is_symlink(), 'EVIDENCE_REGISTRY')
     markers, by_n = {}, {}
     for e in os.listdir(reg):
+        if e.startswith('.tmp-'):
+            continue  # round 6b: a marker write that crashed before its link (never a marker)
         need(HEX64.fullmatch(e) is not None, 'EVIDENCE_REGISTRY_ENTRY')
         _, mk = strict_json(bounded_read(reg / e, RECORD_LIMIT, 'EVIDENCE_MARKER'), 'EVIDENCE_MARKER')
         need(set(mk) == MARKER_KEYS and is_int(mk['n']) and mk['n'] >= 1 and mk['n'] not in by_n, 'EVIDENCE_REGISTRY_BROKEN')
@@ -1360,10 +1390,18 @@ def claim_evidence(evidence_sha, run_id, name, ks=None):
     with RegistryLock():
         markers, total, h = registry_state(ks)
         need(evidence_sha not in markers, 'EVIDENCE_ALREADY_USED')
+        # Round 6b: written like a record (tmp, fsync, link, directory fsync): a crash or a full disk never leaves a
+        # torn marker at its final name.
+        reg = registry_dir()
+        tmp = _tmp_with(reg, (json.dumps({'run_id': run_id, 'step': name, 'n': total + 1, 'prev': h},
+                                         sort_keys=True) + '\n').encode())
         try:
-            write_new(registry_dir() / evidence_sha, {'run_id': run_id, 'step': name, 'n': total + 1, 'prev': h})
+            os.link(tmp, reg / evidence_sha)
         except FileExistsError:
             raise Refused('EVIDENCE_ALREADY_USED') from None
+        finally:
+            os.unlink(tmp)
+        fsync_dir(reg)
         ks.set_registry(registry_id(), '%d:%s' % (total + 1, registry_link(h, evidence_sha)))
 
 def repair_claims(run):
@@ -1426,10 +1464,17 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
     run.latched = ks.get_stop(m['run_id']) is not None
     try:
         repair_claims(run)
-    except Refused:
+    except Refused as e:
         # Round 6: `stop` must always be able to record a STOP, whatever state the shared registry is in.
+        # Round 6b: for every other command a broken registry (unreadable or torn marker, missing anchor, conflict)
+        # is a STOP condition of this run, reported clearly; a lock timeout is a plain retryable refusal.
         if not allow_unanchored:
-            raise
+            if str(e) == 'EVIDENCE_REGISTRY_BUSY':
+                raise
+            open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
+            halt(run, open_steps[0] if open_steps else (run.chain[-1]['step'] if run.chain else 'baseline'),
+                 'EVIDENCE_REGISTRY_BROKEN:' + str(e))
+            raise Refused('EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:' + safe_text(e)[:100]) from None
     return run, frozen, plan_sha, code
 
 def record(d, name):
@@ -1499,7 +1544,15 @@ def status(d):
                 chain_ok += ':STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST'
         except Refused as e:
             state, chain_ok = {}, 'INVALID:' + safe_text(e)[:200]
-        return {'stopped': stop, 'chain': chain_ok, 'tail': tail, 'steps': steps(state)}
+        try:  # round 6b: the shared evidence registry's health; a broken registry is a STOP condition
+            registry_state(keystore())
+            registry = 'VALID'
+        except Refused as e:
+            registry = 'BROKEN:' + safe_text(e)[:100]
+            stop = stop or not str(e).startswith('KEYSTORE_')
+        except OSError as e:
+            registry, stop = 'BROKEN:' + type(e).__name__, True
+        return {'stopped': stop, 'chain': chain_ok, 'tail': tail, 'steps': steps(state), 'registry': registry}
     finally:
         lock.__exit__()
 
@@ -1555,6 +1608,7 @@ def first_due_for(now):
     return int(dt.datetime(nxt.year, nxt.month, nxt.day, 11, tzinfo=dt.timezone.utc).timestamp())
 
 FIRST_DUE_MARGIN = dt.timedelta(minutes=60)
+FIRST_DUE_STEPS = ('control-activation', 'schedule-activation')  # round 6b: both arm or enable the first due
 
 def first_due_ahead(run, now):
     """Round 6 (rt-nemesis): the observer arms the D12 first due when it first starts, at control-activation, and
@@ -1566,10 +1620,25 @@ def first_due_ahead(run, now):
     need(left > 0, 'FIRST_DUE_IN_PAST')
     need(left >= FIRST_DUE_MARGIN.total_seconds(), 'FIRST_DUE_TOO_SOON')
 
+def image_source_files():
+    out = list(IMAGE_SOURCE_FILES)
+    for d in IMAGE_SOURCE_DIRS:
+        need((REPO_ROOT / d).is_dir() and not (REPO_ROOT / d).is_symlink(), 'IMAGE_SOURCE_MISSING:' + d)
+        for dirpath, dirnames, filenames in os.walk(REPO_ROOT / d):
+            dirnames[:] = sorted(n for n in dirnames if n != '__pycache__')
+            for n in filenames:
+                out.append(str((Path(dirpath) / n).relative_to(REPO_ROOT)))
+    return sorted(out)
+
 def image_source_check():
-    for f in IMAGE_SOURCE_FILES:
-        need(sha(snap(REPO_ROOT / f, CODE_LIMIT, 'IMAGE_SOURCE')) == IMAGE_SOURCE_SHA256[f],
-             'IMAGE_SOURCE_DRIFT:' + f)
+    """Round 6b: the checkout holds exactly the image's source files, byte for byte (one digest over all of them);
+    any added, removed or changed file refuses IMAGE_SOURCE_DRIFT (see git diff f5fa44b6 -- <those paths>)."""
+    files = image_source_files()
+    need(len(files) == IMAGE_SOURCE_COUNT, 'IMAGE_SOURCE_DRIFT:FILE_SET')
+    for f in files:
+        need((REPO_ROOT / f).is_file() and not (REPO_ROOT / f).is_symlink(), 'IMAGE_SOURCE_DRIFT:' + f[:120])
+    digest = sha(canonical({f: sha(snap(REPO_ROOT / f, CODE_LIMIT, 'IMAGE_SOURCE')) for f in files}))
+    need(digest == IMAGE_SOURCE_DIGEST, 'IMAGE_SOURCE_DRIFT')
 
 def run_of(d, ctx):
     if ctx is not None:
@@ -1703,7 +1772,8 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         need(is_int(recorded), 'FIRST_DUE_NOT_RECORDED')
         need(is_int(due) and due == recorded, 'FIRST_DUE_INVALID')
         # Round 4: and it must still be ahead (a past first due would make the trigger submit a backup at once).
-        need(due > int(now.timestamp()), 'FIRST_DUE_IN_PAST')
+        # Round 6b: with the same 60-minute margin as control-activation.
+        first_due_ahead(run_of(d, ctx), now)
         return 'schedule read back; first due equals the value recorded at closed-configuration (D12)', None
     if kind == 'repoint':
         return repoint_check(ev, frozen)
@@ -1923,8 +1993,9 @@ def repoint_check(ev, frozen):
         need(type(r) is dict and set(r) == REPOINT_FIELDS and all(type(v) is str for v in r.values()),
              'REPOINT_SCHEMA:' + name)
         need(r['source_repo'] == pt.REPO and r['source_branch'] == pt.PRODUCTION_BRANCH, 'REPOINT_SOURCE:' + name)
-        need(r['branch_head_commit'] in (pt.PRODUCTION_COMMIT, PRODUCTION_COMMIT_FULL)
-             and r['deployment_commit'] in (pt.PRODUCTION_COMMIT, PRODUCTION_COMMIT_FULL), 'REPOINT_COMMIT:' + name)
+        # Round 6b: the full 40-hex commit only (one spelling, one evidence identity).
+        need(r['branch_head_commit'] == PRODUCTION_COMMIT_FULL and r['deployment_commit'] == PRODUCTION_COMMIT_FULL,
+             'REPOINT_COMMIT:' + name)
         before, after = r['image_before_sha256'], r['image_after_sha256']
         need(HEX64.fullmatch(before) is not None and before == after, 'REPOINT_IMAGE_CHANGED:' + name)
         images[name] = after
@@ -2039,7 +2110,7 @@ def latch_stop(run):
                 return False
             time.sleep(delay)
 
-def halt(run, name, reason):
+def halt(run, name, reason, revoke=False):
     """Round 6: the ONE function every STOP decision goes through (fail_step, a fatal guard fact at begin, close
     FAIL, a signal, a STOP file seen during a record). Order, with signals blocked: the key-store STOP latch first,
     then the plain STOP file, then the chained STOP record and the FAIL of a begun step. If neither the latch nor
@@ -2052,8 +2123,10 @@ def halt(run, name, reason):
         try:
             if not run.chain.stop_recorded:
                 run.append(name, 'STOP', note=safe_text(reason)[:200])
-            if run.status(name) == 'UNKNOWN':
-                run.append(name, 'FAIL', note=safe_text(reason)[:200])
+            # Round 6b: every open (UNKNOWN) step is FAIL, and a just-committed PASS of `name` when revoke is set.
+            for n in [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN' or (revoke and n == name
+                                                                                          and st == 'PASS')]:
+                run.append(n, 'FAIL', note=safe_text(reason)[:200])
         except (Refused, OSError) as e:
             code = str(e) if isinstance(e, Refused) else type(e).__name__
             raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_RECORD_UNWRITTEN:' + safe_text(code)[:80]
@@ -2064,6 +2137,39 @@ def halt(run, name, reason):
 def fail_step(run, name, reason):
     """FAIL + STOP of a step (or STOP only, if the step is not begun): see halt."""
     halt(run, name, reason)
+
+GUARD_KINDS = {'compliance_guard': frozenset(), 'commission_guard': COMMISSION_GUARD_EXTRA}
+
+def guard_first(run, name, evidence, kind):
+    """Round 6b, at begin of a guarded step: the guard evidence is decoded and its fatal facts and schema checked
+    before anything else (identity, secret scan, timestamps). A fatal finding, or ANY unexpected error while
+    reading it, halts the run. File-level refusals (missing, too large, not JSON) leave the run open."""
+    data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
+    _, obj = strict_json(data, 'EVIDENCE')
+    try:
+        guard_fatal_first(obj, GUARD_KINDS[kind])
+    except Refused as e:
+        if str(e) in GUARD_FATAL:
+            halt(run, name, str(e))
+        raise
+    except Exception as e:  # noqa: BLE001
+        halt(run, name, 'GUARD_EVIDENCE_MALFORMED:' + type(e).__name__)
+        raise Refused('GUARD_EVIDENCE_MALFORMED') from None
+
+def verify_pre(run, name, kind, ev, d, frozen, ev_sha):
+    """verify() of pre-evidence at begin: a fatal guard finding halts; an unexpected error halts for a guard kind
+    and is a plain refusal (step not begun) for any other kind (round 6b)."""
+    try:
+        return verify(kind, ev, d, frozen, step=name, ctx=run, evidence_sha=ev_sha)
+    except Refused as e:
+        if str(e) in GUARD_FATAL:
+            halt(run, name, str(e))
+        raise
+    except Exception as e:  # noqa: BLE001
+        if kind in GUARD_KINDS:
+            halt(run, name, 'GUARD_EVIDENCE_MALFORMED:' + type(e).__name__)
+            raise Refused('GUARD_EVIDENCE_MALFORMED') from None
+        raise Refused('EVIDENCE_MALFORMED:' + type(e).__name__) from None
 
 def _begun(run, name):
     """A step counts as begun once its UNKNOWN record landed or an intent for it is anchored."""
@@ -2115,6 +2221,8 @@ def _begin(d, name, frozen_path, binding, evidence):
     blockers = open_blockers(name)
     need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
     run, frozen, plan_sha, code = open_run(d, frozen_path, create=True)  # STOP_NOT_ANCHORED is reported first
+    if stop_present(d) and run is not None:
+        halt(run, name, 'STOP_FILE_SEEN_AT_BEGIN')  # round 6b: an observed STOP is made durable before refusing
     need(not stop_present(d), 'RUN_STOPPED')
     chain = run.chain if run is not None else Chain([], ZERO, False, COMMITTED)
     need(not chain.stopped, 'RUN_STOPPED')
@@ -2124,20 +2232,15 @@ def _begin(d, name, frozen_path, binding, evidence):
     if name == 'closed-configuration':
         # The no-pause block starts here: the baseline must be fresh (record time is HMAC'd with the chain).
         baseline_fresh(run)
-    if name == 'control-activation':
-        first_due_ahead(run, dt.datetime.now(dt.timezone.utc))  # round 6: before and after the confirmation
+    if name in FIRST_DUE_STEPS:
+        first_due_ahead(run, dt.datetime.now(dt.timezone.utc))  # round 6/6b: before and after the confirmation
     pre, pre_sha, pre_ev = None, None, None
     if s['pre']:
         need(evidence is not None, 'PRE_EVIDENCE_REQUIRED')
+        if s['pre'] in GUARD_KINDS:
+            guard_first(run, name, evidence, s['pre'])  # round 6b: fatal facts before identity or anything else
         pre_ev, pre_sha = load_evidence(evidence)
-        try:
-            pre = verify(s['pre'], pre_ev, d, frozen, step=name, ctx=run, evidence_sha=pre_sha)
-        except Refused as e:
-            if str(e) in GUARD_FATAL:
-                # Every step with pre-evidence has prerequisites, so the run is bound here and not yet stopped
-                # (both were checked above). Round 6: through halt (latch, STOP file, STOP record, or the marker).
-                halt(run, name, str(e))
-            raise
+        pre = verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
     else:
         need(evidence is None, 'STEP_TAKES_NO_PRE_EVIDENCE')
     if s['kind'] == 'writer':
@@ -2158,10 +2261,10 @@ def _begin(d, name, frozen_path, binding, evidence):
     # on a file the operator could change is repeated now, immediately before the record.
     if name == 'closed-configuration':
         baseline_fresh(run)
-    if name == 'control-activation':
+    if name in FIRST_DUE_STEPS:
         first_due_ahead(run, dt.datetime.now(dt.timezone.utc))
     if s['pre']:
-        verify(s['pre'], pre_ev, d, frozen, step=name, ctx=run, evidence_sha=pre_sha)
+        verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
     if s['kind'] == 'writer':
         writer_target_check(run, Path(binding))
     # One guarded region (round 4): from the UNKNOWN intent on, ANY exception or signal closes the step FAIL and
@@ -2350,6 +2453,9 @@ def close(d, name, result, evidence, frozen_path, confirmed=False):
                 # is FAIL + STOP, never PASS and never left open.
                 fail_step(run, name, 'WRITER_STATE_ABSENT')
                 raise Refused('STEP_FAILED_STOPPED:' + name + ':WRITER_STATE_ABSENT')
+            if result == 'PASS' and stop_present(d):
+                halt(run, name, 'STOP_FILE_SEEN_AT_CLOSE')  # round 6b: durable before refusing
+                raise Refused('RUN_STOPPED')
             if result == 'PASS':
                 need(not run.stopped, 'RUN_STOPPED')
                 # Blockers are re-checked at close, from the same snapshot bytes the manifest check just hashed.
@@ -2372,6 +2478,16 @@ def close(d, name, result, evidence, frozen_path, confirmed=False):
                 raise Refused('INTERRUPTED_STEP_NOT_OPEN') from None
             raise
 
+def verify_close(kind, ev, run, frozen, name, raw_sha):
+    """Round 6b: malformed close evidence is a refusal that leaves the step open (EVIDENCE_MALFORMED), never an
+    exception that the close turns into FAIL + STOP (close evidence is never a guard kind)."""
+    try:
+        return verify_facts(kind, ev, run.d, frozen, step=name, ctx=run, evidence_sha=raw_sha)
+    except Refused:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise Refused('EVIDENCE_MALFORMED:' + type(e).__name__) from None
+
 def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None):
     s = BY_NAME[name]
     note, facts, ev_sha = reason, None, None
@@ -2382,7 +2498,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None):
         else:
             need(evidence is not None, 'EVIDENCE_REQUIRED')
             ev, ev_sha, raw_sha = load_evidence_full(evidence)
-            note, facts = verify_facts(s['evidence'], ev, run.d, frozen, step=name, ctx=run, evidence_sha=raw_sha)
+            note, facts = verify_close(s['evidence'], ev, run, frozen, name, raw_sha)
     if result == 'PASS' and name == 'closed-configuration':
         baseline_fresh(run)
     if not confirmed:
@@ -2394,7 +2510,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None):
         if s['evidence'] in ('decisions', 'writer_state'):
             again = verify_facts(s['evidence'], None, run.d, frozen, step=name, ctx=run)
         elif s['evidence']:
-            again = verify_facts(s['evidence'], ev, run.d, frozen, step=name, ctx=run, evidence_sha=raw_sha)
+            again = verify_close(s['evidence'], ev, run, frozen, name, raw_sha)
         else:
             again = (note, facts)
         need(again[1] == facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')

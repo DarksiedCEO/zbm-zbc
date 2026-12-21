@@ -93,8 +93,7 @@ def commission(path, ledger):
 
 
 def main(argv=None):
-    # Round 6: no abbreviations, so every --confirm-* acknowledgment must be typed in full (as in the runner).
-    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--store', required=True, help='Existing, owned, canonical empty data directory')
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--ledger-phase', choices=['legacy-pre-supervisor'],

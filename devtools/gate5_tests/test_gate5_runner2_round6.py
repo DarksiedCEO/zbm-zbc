@@ -22,7 +22,6 @@ TESTS = Path(__file__).resolve().parent
 GATE5 = TESTS.parents[1] / "deploy/gate5"
 sys.path.insert(0, str(GATE5))
 sys.path.insert(0, str(TESTS))
-import compliance_commission as cc  # noqa: E402
 import freeze_plan as fp  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
@@ -144,12 +143,18 @@ class RegistryWedgeAndLock(r4.Base):
             return real(rid, value)
 
         self.ks.set_registry = refuse_once
-        self.assertEqual(self.close("baseline", self.baseline), 0)  # committed; the first anchor write refused
+        # Round 6b: the refused anchor after the commit halts this run (PASS revoked); the registry is not wedged.
+        r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
+        self.assertIn("EVIDENCE_CLAIM_FAILED_RUN_STOPPED", str(r))
+        self.assertEqual(self.status_of("baseline"), "FAIL")
         self.assertIsNone(self.ks.get_registry(sr.registry_id()))
-        self.assertEqual(len(os.listdir(self.root / sr.REGISTRY_NAME)), 1)
-        self.assertEqual(sr.status(self.run)["chain"], "VALID")
+        self.assertEqual(len([e for e in os.listdir(self.root / sr.REGISTRY_NAME) if not e.startswith(".")]), 1)
+        run2 = self.root / "run2"
+        run2.mkdir(mode=0o700)
+        other = dict(self.baseline, captured_at=real_dt.datetime.now(U).isoformat())
         with patch.object(sr, "open_blockers", lambda n: []):
-            self.assertEqual(self.call("begin", "decisions"), 0)  # not wedged (open_run, repair_claims)
+            self.call("begin", "baseline", run=run2)
+            self.assertEqual(self.close("baseline", other, run=run2), 0)  # not wedged
 
     def test_stop_works_whatever_the_registry_state(self):
         self.begin_open("baseline")
@@ -394,7 +399,7 @@ class Decisions(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as t:
             src = Path(t) / "log.md"
-            src.write_text("Andre said:\n  I give the\n thumbs up.\n")
+            src.write_text('## Andre (voice)\nAnswer, verbatim: "I give the   thumbs up."\n')
             d = {"decisions": [{"id": "DY", "status": "RESOLVED", "blocks": ["admission"],
                                 "founder_approval": [{"date": "2026-12-21T10:45-08:00", "quote": "I give the thumbs up.",
                                                       "source": str(src)}]}]}
@@ -407,12 +412,8 @@ class Decisions(unittest.TestCase):
                 self.assertTrue(fp.check_decisions(d))  # source not present: accepted residual, recorded
                 self.assertEqual(fp.approval_sources_missing(d["decisions"]), [str(src)])
 
-    def test_commission_cli_refuses_abbreviations(self):
-        for argv in (["--store", "/x", "--exec"], ["--store", "/x", "--confirm-emp"]):
-            with self.subTest(argv=argv), contextlib.redirect_stderr(open(os.devnull, "w")):
-                with self.assertRaises(SystemExit) as cm:
-                    cc.main(argv)
-                self.assertEqual(cm.exception.code, 2)
+    # Round 6b: compliance_commission.py is back to its f5fa44b6 bytes (the image runs those), so the round-6
+    # allow_abbrev change and its test are withdrawn; see NOTES (needs a new image to come back).
 
 
 # =========================================================================== B5/B6. mutation survivors (rt-mutagen #5)

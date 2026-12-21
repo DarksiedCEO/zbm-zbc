@@ -478,7 +478,8 @@ class MutagenR4(r4.Base):
 
     def test_M45_tcp_proxy_drift_refuses(self):
         b = copy.deepcopy(self.baseline)
-        b["services"][0]["tcpProxies"] = [{"port": 5432}]
+        b["services"][0]["tcpProxies"] = [{"domain": "x.proxy.example.net", "proxyPort": 5432,
+                                           "applicationPort": 5432}]  # round 6b: a well-formed proxy
         self.assertRefused("BASELINE_TCP_PROXY_DRIFT", sr.verify, "baseline", b, self.run, self.frozen)
 
     def test_M43_baseline_older_than_two_hours_refuses(self):

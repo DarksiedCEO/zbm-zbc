@@ -108,7 +108,7 @@ def commission_guard():
 def repoint(frozen):
     vol = frozen["preserve"]["ledger"]["volume"]
     return {"services": {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production",
-                             "branch_head_commit": SHORT, "deployment_commit": SHORT, "image_before_sha256": IMG,
+                             "branch_head_commit": FULL, "deployment_commit": FULL, "image_before_sha256": IMG,
                              "image_after_sha256": IMG} for s in FOUR},
             "ledger": {"volume_id": vol["id"], "volume_mount_path": "/data", "ledger_log_path": "/data/ledger/l.jsonl",
                        "variable_names": frozen["preserve"]["ledger"]["variableNames"],
@@ -560,9 +560,12 @@ class ImageSourceCheck(Base):
 
     def test_baseline_refuses_when_an_image_source_file_differs(self):
         fake_repo = self.root / "repo"
-        for f in sr.IMAGE_SOURCE_FILES:
+        for f in sr.image_source_files():  # round 6b: every file the Dockerfile copies
             (fake_repo / f).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(REPO / f, fake_repo / f)
+        with patch.object(sr, "REPO_ROOT", fake_repo, create=True):
+            self.assertTrue(sr.verify("baseline", self.baseline, self.run, self.frozen))  # the exact copy passes
+        sr._reset_snapshot()  # one CLI process = one snapshot
         with open(fake_repo / "services/compliance-py/src/store.py", "a") as fh:
             fh.write("\n# drift\n")
         with patch.object(sr, "REPO_ROOT", fake_repo, create=True):
@@ -1260,7 +1263,8 @@ class StopUnderLock(Base):
         self.begin_open("closed-configuration")
         sr.write_new(self.run / "STOP", {"stopped_at": "x", "reason": "y"})
         self.assertRefused("RUN_STOPPED", self.close, "closed-configuration", staged("closed-configuration"))
-        self.assertEqual(self.close("closed-configuration", result="FAIL"), 2)
+        # Round 6b: the observed STOP is made durable at once (latch, STOP record, FAIL of the open step).
+        self.assertEqual(self.status_of("closed-configuration"), "FAIL")
 
     def test_concurrent_begin_is_locked_out(self):
         self.history("baseline")
