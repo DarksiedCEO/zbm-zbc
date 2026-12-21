@@ -936,6 +936,124 @@ class MutagenSurvivorsFreezeAndWriter(unittest.TestCase):
             self.fail("the CLI call's group survived the interrupt")
 
 
+class LaneMSurvivorsRound4(R3Base):
+    """Lane M harness (seed 1, 150 of 1518) on the round-4 sitting_runner.py @97b72952: killing tests for the
+    non-equivalent survivors in round-4 code. The equivalent ones are listed in the lane notes."""
+
+    def test_mac_ok_rejects_a_wrong_hmac(self):
+        key = os.urandom(32)
+        r = {"seq": 1, "status": "PASS"}
+        self.assertTrue(sr.mac_ok(key, {**r, "hmac": sr.mac(key, r)}))
+        self.assertFalse(sr.mac_ok(key, {**r, "hmac": "f" * 64}))
+
+    def test_manifest_with_an_extra_code_entry_refuses(self):
+        self.call("begin", "baseline")
+        m = json.loads((self.run / "manifest.json").read_text())
+        m["code"]["extra.py"] = "0" * 64
+        m["hmac"] = sr.mac(self.ks.get_key(m["run_id"]), m)
+        data = sr.canonical(m)
+        (self.run / "manifest.json").write_bytes(data)
+        self.ks.dirs[sr.dir_id(self.run)] = sr.dir_anchor_value(m, sr.sha(data))
+        self.assertRefused("CODE_DRIFT:MANIFEST_FILE_SET", sr.open_run, self.run, self.plan)
+
+    def test_keychain_value_grammar_and_not_found_semantics(self):
+        calls = []
+
+        def fake(rc, out=""):
+            def run(args, **kw):
+                calls.append(args)
+                return subprocess.CompletedProcess(args, rc, out, "")
+            return run
+
+        k = sr.MacKeychain()
+        with patch.object(sr.subprocess, "run", side_effect=fake(0)):
+            self.assertRefused("KEYSTORE_VALUE", k.set_head, str(uuid.uuid4()), "1:abc -w x")
+        self.assertEqual(calls, [])
+        did = "a" * 64
+        with patch.object(sr.subprocess, "run", side_effect=fake(44)):
+            self.assertIsNone(k.get_dir(did))
+            self.assertRefused("KEYSTORE_ITEM_MISSING", k.get_head, str(uuid.uuid4()))
+        with patch.object(sr.subprocess, "run", side_effect=fake(1)):
+            self.assertRefused("KEYSTORE_READ_FAILED", k.get_dir, did)
+        with patch.object(sr.subprocess, "run", side_effect=fake(0, "x:y\n")):
+            self.assertEqual(k.get_dir(did), "x:y")
+
+    def test_no_keychain_off_macos_even_if_security_exists(self):
+        with patch.object(sr, "KEYSTORE", None), patch.object(sr.sys, "platform", "linux"), \
+                patch.object(sr.os.path, "exists", lambda p: True):
+            self.assertRefused("KEYSTORE_UNAVAILABLE", sr.keystore)
+
+    def test_signal_outside_a_window_is_held_and_windows_close(self):
+        with sr.signals_trapped():
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, [])
+            sr._on_signal(signal.SIGTERM, None)  # as Python would run it outside a window
+            self.assertEqual(sr.take_pending(), signal.SIGTERM)
+            with sr.interruptible():
+                pass
+            self.assertFalse(sr._WINDOW[0])
+        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, []), mask - set(sr.TRAP))
+
+    def test_status_reads_beside_another_shared_lock(self):
+        self.history("baseline")
+        fd = os.open(self.run, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            __import__("fcntl").flock(fd, __import__("fcntl").LOCK_SH)
+            t = time.monotonic()
+            self.assertEqual(sr.status(self.run)["chain"], "VALID")
+            self.assertLess(time.monotonic() - t, 0.5)
+            __import__("fcntl").flock(fd, __import__("fcntl").LOCK_UN)
+            __import__("fcntl").flock(fd, __import__("fcntl").LOCK_EX)
+            with patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.1), \
+                    contextlib.redirect_stdout(__import__("io").StringIO()):
+                self.assertEqual(sr.main(["status", "--run", str(self.run)]), 3)
+        finally:
+            os.close(fd)
+
+    def test_commission_pass_with_an_extra_key_refuses(self):
+        ev = commission()
+        ev["passes"][1] = {**ev["passes"][1], "extra": 1}
+        self.assertRefused("COMMISSION_RESTART_PROOF", sr.verify, "commission", ev, self.run, self.frozen)
+
+    def test_signal_held_during_the_begin_confirmation_begins_nothing(self):
+        def confirm(phrase):
+            sr._HELD.append(signal.SIGTERM)
+
+        with patch.object(sr, "confirm", confirm), patch.object(sr, "open_blockers", lambda n: []):
+            self.assertRefused("INTERRUPTED_NOTHING_BEGUN", self.call, "begin", "baseline")
+        self.assertIsNone(self.status_of("baseline") if (self.run / "manifest.json").exists() else None)
+
+    def test_error_after_a_committed_pass_says_so(self):
+        self.begin_open("baseline")
+        real = sr.fsync_dir
+        armed = []
+
+        def fsync_dir(d):
+            if any(p.name.startswith("rec-") for p in Path(d).iterdir()) and len(armed) == 0 and \
+                    sum(1 for p in Path(d).iterdir() if p.name.startswith("rec-")) == 2:
+                armed.append(1)
+                raise OSError(5, "synthetic")
+            return real(d)
+
+        with patch.object(sr, "fsync_dir", fsync_dir):
+            self.assertRefused("PASS_COMMITTED_THEN_OSError", self.close, "baseline", self.baseline)
+        self.assertEqual(self.status_of("baseline"), "PASS")
+
+    def test_identity_treats_integral_floats_as_integers(self):
+        self.assertEqual(sr.evidence_identity({"a": 1.0, "b": [2.0]}), sr.evidence_identity({"a": 1, "b": [2]}))
+        self.assertNotEqual(sr.evidence_identity({"a": True}), sr.evidence_identity({"a": 1}))
+
+    def test_writer_state_limit_is_exact(self):
+        body = json.dumps({"status": "COMPLETE_HOLD", "completed_names": ["ledger.LEDGER_CALLERS"],
+                           "attempted_name": None})
+        f = self.run / "writer-state.json"
+        f.write_text(body + " " * (256_001 - len(body)))  # the documented cap is 256 000 bytes
+        self.assertRefused("WRITER_STATE_TOO_LARGE", sr.writer_state_check, self.run)
+
+    def test_plan_is_required_on_the_command_line(self):
+        with contextlib.redirect_stderr(__import__("io").StringIO()), self.assertRaises(SystemExit):
+            sr.main(["init", "--run", str(self.run)])
+
+
 # =========================================================================== wiring: the real CLI entrypoint
 DRIVER = r"""
 import json, os, runpy, sys
