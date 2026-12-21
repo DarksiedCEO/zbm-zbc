@@ -1196,6 +1196,12 @@ class Run:
             write_atomic(f, data)
             raise Refused('STOP_NOT_ANCHORED:' + name) from None
         self.chain.pending = (seq, status)
+        if live:
+            # Round 5: a signal that arrived up to and during the anchor is acted on now, before the record exists:
+            # the anchored intent is replaced by STOP (and FAIL) by the caller's guarded region.
+            sig = take_pending()
+            if sig is not None:
+                raise Interrupted(sig)
         if live and stop_present(self.d):
             # STOP appeared after the anchor: the intent is replaced by a chained STOP record.
             self.chain.pending = None
@@ -2122,6 +2128,22 @@ def _kill_group(p):
         except subprocess.TimeoutExpired:
             continue
 
+WRITER_STOP_POLL_SECONDS = 0.1
+
+def _wait_watching_stop(p, timeout, stop_dir):
+    """Round 5: while the writer runs, a plain STOP file in the run directory (out of band, unlocked) ends it: the
+    group is killed and the runner fails the step. Without a run directory this is a plain wait."""
+    if stop_dir is None:
+        return p.wait(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        need(not stop_present(stop_dir), 'STOP_DURING_WRITER')
+        try:
+            return p.wait(timeout=min(WRITER_STOP_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise
+
 def run_writer_process(args, timeout):
     """Start the writer in its OWN process group (setpgid), made the terminal's foreground group when there is a
     terminal so its hidden prompts still work (a new session would lose the controlling terminal). Round 4: TERM/HUP/
@@ -2141,12 +2163,14 @@ def run_writer_process(args, timeout):
                 os.tcsetpgrp(tty, os.getpgrp())
             finally:
                 signal.signal(signal.SIGTTOU, old)
+    # The run directory is the parent of the writer's --state file (the seam's signature stays (args, timeout)).
+    stop_dir = Path(args[args.index('--state') + 1]).parent if '--state' in args[:-1] else None
     old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, TRAP)
     p = None
     try:
         p = subprocess.Popen(args, preexec_fn=child)
         with interruptible():
-            rc = p.wait(timeout=timeout)
+            rc = _wait_watching_stop(p, timeout, stop_dir)
     except BaseException:
         if p is not None:
             _kill_group(p)

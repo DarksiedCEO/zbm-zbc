@@ -94,7 +94,7 @@ def uuid_ok(v):
 # Round 5: the baseline export has a CLOSED schema at every level the plan or the runner reads (an unknown key
 # refuses, so per-service variable VALUES can never enter a baseline); the provider's free-form setting objects
 # (config.build/deploy, latestDeployment, tracing, the service's environment) stay open but must be objects.
-TOP_KEYS = ({'schema', 'captured_at', 'environment', 'services'}, {'authority', 'limitations'})
+TOP_KEYS = ({'captured_at', 'environment', 'services'}, {'schema', 'authority', 'limitations'})
 ENV_KEYS = ({'project', 'environment', 'volumes'}, {'staged', 'region', 'services', 'buckets', 'sharedVariableNames'})
 PROJECT_KEYS = ({'id', 'name'}, {'workspaceName'})
 ENVIRONMENT_KEYS = ({'id', 'name'}, {'isEphemeral'})
