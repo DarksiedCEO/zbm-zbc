@@ -258,8 +258,9 @@ class DoubleFaultFail(r4.Base):
 
         self.ks.faults = ["fail"] * 50
         with patch.object(sr.os, "open", ro_open):
-            self.try_call("close", "baseline", "--result", "FAIL")
+            self._last = self.try_call("close", "baseline", "--result", "FAIL")
         self.ks.faults = []
+        self.assertNotIn("NOTHING_DURABLE", str(getattr(self, "_last", "")))
         self.assertTrue(sr.status(self.run)["stopped"])
         self.assertNotEqual(self.try_call("close", "baseline", "--result", "PASS", "--evidence",
                                           self.ev(self.baseline)), 0)
@@ -313,16 +314,20 @@ class MergeIsProven(r4.Base):
                 "reviewed_head_commit": self.reviewed, **kw}
 
     def test_vacuous_and_unproven_merges_refuse(self):
-        cases = [{"services": T.readback(), "result": "PASS", "checked": ["merge not performed; CI not checked"]},
-                 {k: v for k, v in self.good().items() if k not in ("main_merge_commit", "reviewed_head_commit")},
-                 self.good(checked=self.named[:-1]),
-                 self.good(main_merge_commit=self.base_c),
-                 self.good(main_merge_commit=self.other),
-                 self.good(main_merge_commit="0" * 40)]
-        for i, ev in enumerate(cases):
+        cases = [({"services": T.readback(), "result": "PASS", "checked": ["merge not performed; CI not checked"]},
+                  "READBACK_SCHEMA"),
+                 ({k: v for k, v in self.good().items() if k not in ("main_merge_commit", "reviewed_head_commit")},
+                  "READBACK_SCHEMA"),
+                 (self.good(checked=self.named[:-1]), "ATTESTATION_CHECKS_NOT_STEP"),
+                 (self.good(main_merge_commit=self.base_c), "MERGE_COMMIT_NOT_AFTER_BASE"),
+                 (self.good(main_merge_commit=self.other), "MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD"),
+                 (self.good(main_merge_commit="0" * 40), "MERGE_COMMIT_UNVERIFIABLE")]
+        for i, (ev, code) in enumerate(cases):
             with self.subTest(i):
-                self.assertNotEqual(self.try_call("close", "merge", "--result", "PASS", "--evidence",
-                                                  self.ev(ev)), 0)
+                r = self.try_call("close", "merge", "--result", "PASS", "--evidence", self.ev(ev))
+                self.assertNotEqual(r, 0)
+                if hasattr(sr, "merge_commit_check"):
+                    self.assertIn(code, str(r))
         self.assertEqual(self.status_of("merge"), "UNKNOWN")
         self.assertEqual(self.close("merge", self.good()), 0)
 
@@ -599,6 +604,86 @@ class MutagenR4(r4.Base):
         with self.assertRaises(po.Refused):
             po.execute(f.binding, self.root / "state", f.read, f.write, f.prompt, f.generate)
         self.assertEqual(f.writes, [])
+
+
+class LaneMRound5(r4.Base):
+    """Lane M chunks (seeds 51-53) on the round-5 lines: killing tests for the non-equivalent survivors."""
+
+    def shape(self, mutate):
+        from test_sitting_runner import synthetic_baseline
+        b = synthetic_baseline()
+        mutate(b)
+        with self.assertRaises(fp.Refused):
+            fp.check_baseline(b)
+
+    def test_freeze_shape_refusals(self):
+        self.shape(lambda b: b["environment"]["project"].update(extra=1))
+        self.shape(lambda b: b["environment"].update(volumes={}))
+        self.shape(lambda b: b["environment"].update(sharedVariableNames=[1]))
+        self.shape(lambda b: b["services"][0]["config"]["source"].update(extra="x"))
+        self.shape(lambda b: b["services"][0].update(domains=[]))
+
+    def test_registry_chain_break_refuses(self):
+        self.begin_open("baseline")
+        self.assertEqual(self.close("baseline", self.baseline), 0)
+        reg = self.root / ".gate5-evidence-used"
+        f = next(reg.iterdir())
+        mk = json.loads(f.read_text())
+        mk["prev"] = "f" * 64
+        f.write_text(json.dumps(mk))
+        self.assertRefused("EVIDENCE_REGISTRY_BROKEN", sr.evidence_claim, "e" * 64, self.ks)
+
+    def test_different_instants_are_different_evidence(self):
+        a = sr.evidence_identity({"captured_at": "2026-12-21T10:00:00+00:00"})
+        self.assertNotEqual(a, sr.evidence_identity({"captured_at": "2026-12-21T10:00:01+00:00"}))
+        self.assertEqual(a, sr.evidence_identity({"captured_at": "2026-12-21T02:00:00-08:00"}))
+
+    def test_fatal_guard_rows_with_one_field(self):
+        for row in ({"stopped_at": "store.open", "extra": 1}, {"deployment_status": "SUCCESS", "x": 1},
+                    {"stopped_at": "config.load", "deployment_status": "SUCCESS", "x": 1}):
+            with self.subTest(row=row):
+                g = {**T.guard(), "compliance_deployments": [row]}
+                self.assertRefused("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", sr.verify, "compliance_guard", g, self.run,
+                                   self.frozen)
+
+    def test_signal_pending_at_the_writer_launch_fails_without_launch(self):
+        self.history(*before("secret-provision"))
+        b = self.root / "binding.json"
+        b.write_text(json.dumps(T.binding_for(self.baseline)))
+        launched = []
+        real = sr.writer_argv
+
+        def argv(run, binding):
+            sr._HELD.append(signal.SIGTERM)
+            return real(run, binding)
+
+        with patch.object(sr, "writer_argv", argv), patch.object(sr, "open_blockers", lambda n: []), \
+                patch.object(sr, "run_writer_process", lambda a, timeout: launched.append(1)):
+            self.try_call("begin", "secret-provision", "--binding", str(b), "--evidence",
+                          self.ev({"environment_staged_changes": 0}))
+        self.assertEqual(launched, [])
+        self.assertEqual(self.status_of("secret-provision"), "FAIL")
+
+    def test_capacity_needs_every_store_non_empty(self):
+        now = real_dt.datetime.now(U)
+        stores = {m: {"source_bytes": 10, "one_client_growth_bytes": 1} for m in sr.capacity_report.MEMBERS}
+        stores["ledger"]["source_bytes"] = 0
+        self.assertRefused("CAPACITY_EMPTY_MEASUREMENT", sr.verify, "capacity",
+                           {"measured_at": now.isoformat(), "stores": stores}, self.run, self.frozen)
+
+    def test_keychain_registry_items(self):
+        calls = []
+
+        def run(args, **kw):
+            calls.append((args, kw.get("input")))
+            return subprocess.CompletedProcess(args, 0, "3:" + "a" * 64 + "\n", "")
+
+        k = sr.MacKeychain()
+        with patch.object(sr.subprocess, "run", side_effect=run):
+            self.assertEqual(k.get_registry("b" * 64), "3:" + "a" * 64)
+            k.set_registry("b" * 64, "4:" + "c" * 64)
+            self.assertRefused("KEYSTORE_REGISTRY_ID", k.get_registry, None)
+        self.assertIn(" -U ", calls[-1][1])  # the registry anchor is updated in place
 
 
 class Round5EndToEnd(r4.CliEndToEnd):
