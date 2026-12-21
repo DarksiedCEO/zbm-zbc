@@ -364,7 +364,7 @@ STEPS = [
     *[step('owner-activation:' + o, 'operator', ['owner-limits'] if i == 0 else ['owner-activation:' + OWNER_ORDER[i - 1]],
            [f'Set BACKUP_LAUNCH_ENABLED=1 on {o}; deploy; native health and control authentication pass before next owner',
             'Close evidence: staged service ' + o + ' only, plus native_health "healthy" and control_authentication '
-            '"PASS"' + (' (seo: see questions file R3-Q2)' if o == 'seo' else '')]
+            '"PASS"']
            + (['D16: authenticated /seo/v1/status kill_switches.capabilities_by_env includes audit, fetch, render, ai_probe'] if o == 'seo' else []),
            f'Set BACKUP_LAUNCH_ENABLED=0 on {o}; redeploy; stop activation order.',
            'seo_activation' if o == 'seo' else 'staged') for i, o in enumerate(OWNER_ORDER)],
@@ -1071,12 +1071,15 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             return note + '; native health and control authentication PASS', None
         return note, None
     if kind == 'seo_activation':
-        need(type(ev) is dict and set(ev) == STAGED_KEYS | {'seo_capabilities_by_env'}, 'STAGED_SCHEMA')
+        # R3-Q2 (Andre, 2026-12-20 19:07 PT): seo also needs native health and control authentication.
+        need(type(ev) is dict and set(ev) == STAGED_KEYS | {'seo_capabilities_by_env'} | OWNER_HEALTH_KEYS,
+             'STAGED_SCHEMA')
         caps = ev['seo_capabilities_by_env']
         need(type(caps) is list and all(type(c) is str for c in caps) and SEO_KILLED <= set(caps),
              'SEO_KILL_SWITCH_NOT_ENGAGED')
-        note = staged_check({k: v for k, v in ev.items() if k != 'seo_capabilities_by_env'}, 'owner-activation:seo')
-        return note + '; seo audits killed by env (D16)', None
+        note = staged_check({k: v for k, v in ev.items() if k in STAGED_KEYS}, 'owner-activation:seo')
+        need(ev['native_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'OWNER_NOT_HEALTHY')
+        return note + '; native health and control authentication PASS; seo audits killed by env (D16)', None
     if kind == 'ledger_switch':
         need(type(ev) is dict and set(ev) == STAGED_KEYS | {'compliance_variable_names'}, 'STAGED_SCHEMA')
         note = staged_check({k: v for k, v in ev.items() if k != 'compliance_variable_names'}, 'ledger-switch')
@@ -1394,8 +1397,9 @@ def _begin(d, name, frozen_path, binding, evidence):
         except Refused as e:
             if str(e) in GUARD_FATAL:
                 write_stop(d, name, str(e))
-                if run is not None and not run.chain.stopped:
-                    run.append(name, 'STOP', note=str(e))
+                # Every step with pre-evidence has prerequisites, so the run is bound here and not yet stopped
+                # (both were checked above); the STOP record is written unconditionally.
+                run.append(name, 'STOP', note=str(e))
             raise
     else:
         need(evidence is None, 'STEP_TAKES_NO_PRE_EVIDENCE')

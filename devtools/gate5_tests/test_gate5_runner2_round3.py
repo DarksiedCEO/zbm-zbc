@@ -276,6 +276,17 @@ class ActivationHealthEvidence(Base):
         self.assertEqual(self.status_of("owner-activation:ledger"), "UNKNOWN")
         self.assertEqual(self.close("owner-activation:ledger", {**bare, **OWNER_OK}), 0)
 
+    def test_seo_activation_needs_health_and_auth(self):
+        """R3-Q2 (Andre, 2026-12-20 19:07 PT): seo too."""
+        self.begin_open("owner-activation:seo")
+        bare = {"staged_services": ["seo"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
+                "seo_capabilities_by_env": ["audit", "fetch", "render", "ai_probe"]}
+        for bad in (bare, {**bare, **OWNER_OK, "control_authentication": "FAIL"}):
+            with self.subTest(bad=sorted(bad)), self.assertRaises(sr.Refused):
+                self.close("owner-activation:seo", bad)
+        self.assertEqual(self.status_of("owner-activation:seo"), "UNKNOWN")
+        self.assertEqual(self.close("owner-activation:seo", {**bare, **OWNER_OK}), 0)
+
     def test_control_activation_needs_alert_receipt(self):
         self.begin_open("control-activation")
         bare = staged("control-activation")

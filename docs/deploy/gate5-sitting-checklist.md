@@ -340,6 +340,9 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
   every decoded string and in the raw text; only `*sha256` keys (64 hex), `image` (`<ref>@sha256:<64 hex>`) and
   `commitHash`/`deployment_commit`/`branch_head_commit` (40 hex) may carry long hex. The frozen plan is not
   secret-scanned (it holds IDs and digests); it is character-checked and bound by sha256.
+- **No re-closing in a continuation run (R3-Q3, Andre 2026-12-20).** Evidence single use stays strict across runs:
+  a separately approved continuation run cannot re-close a step whose evidence (canonical JSON) was already used,
+  and in particular cannot rerun secret-provision. Earlier steps are not re-closed in a continuation run.
 - **Time bounds.** `begin closed-configuration` refuses `BASELINE_STALE` if the baseline PASS is more than 6 hours
   old: start a new run with a fresh baseline.
 
@@ -352,7 +355,7 @@ Close evidence per step (names and status only):
 | production-branch-repoint | as before; the image digests are recorded for later readbacks |
 | merge | `services` (four: repo, branch `production`, full commit, image digest = repoint), `result` PASS, `checked` |
 | new-resources | new service and volume UUIDs, unique, none equal to an existing ID |
-| closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true. closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. seo: the four kill switches (health fields: questions file R3-Q2) |
+| closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true. closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20) |
 | secret-commit | begin: Compliance guard. close: `staged_names` exactly the names the secret-provision PASS recorded (writer-state.json must still have the recorded sha256), `staged_services` their services, readback of the four as for merge |
 | compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) |
 | ledger-switch | staged ledger and compliance, plus `compliance_variable_names` (after the commit) without `LEDGER_SERVICE_URL` |

@@ -115,7 +115,8 @@ class Runner(unittest.TestCase):
         self.assertEqual(sr.BY_NAME['owner-activation:seo']['evidence'], 'seo_activation')
         self.assertEqual(sr.BY_NAME['owner-activation:ledger']['evidence'], 'staged')
         frozen = json.loads(self.plan.read_text())
-        base = {'staged_services': ['seo'], 'unrelated_staged_changes': 0, 'readback_matches_frozen_plan': True}
+        base = {'staged_services': ['seo'], 'unrelated_staged_changes': 0, 'readback_matches_frozen_plan': True,
+                'native_health': 'healthy', 'control_authentication': 'PASS'}  # R3-Q2 (Andre, 2026-12-20)
         good = {**base, 'seo_capabilities_by_env': ['audit', 'fetch', 'render', 'ai_probe']}
         self.assertTrue(sr.verify('seo_activation', good, self.run, frozen))
         for bad, code in (({**base, 'seo_capabilities_by_env': ['audit', 'fetch', 'render']}, 'SEO_KILL_SWITCH_NOT_ENGAGED'),

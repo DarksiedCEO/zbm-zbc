@@ -776,7 +776,8 @@ class EvidenceFuzzNeverCrashes(Base):
             "ledger_switch": {**staged("ledger-switch"), "compliance_variable_names": ["PORT", *LEGAL]},
             "routing": {**staged("routing"), "services": routing_rb()},
             "seo_activation": {"staged_services": ["seo"], "unrelated_staged_changes": 0,
-                               "readback_matches_frozen_plan": True, "seo_capabilities_by_env": sorted(sr.SEO_KILLED)},
+                               "readback_matches_frozen_plan": True, "seo_capabilities_by_env": sorted(sr.SEO_KILLED),
+                               **OWNER_OK},
             "compliance_guard": guard(), "commission_guard": commission_guard(), "commission": commission(),
             "crash": {"deployment_status": "CRASHED", "matching_email_received": True},
             "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": first_due()},
@@ -1714,7 +1715,7 @@ class WholeSittingWiring(Base):
             "routing": {**staged("routing"), "services": routing_rb()},
             "owner-limits": staged("owner-limits"),
             **{"owner-activation:" + o: {"staged_services": [o], "unrelated_staged_changes": 0,
-                                         "readback_matches_frozen_plan": True, **(OWNER_OK if o != "seo" else {})}
+                                         "readback_matches_frozen_plan": True, **OWNER_OK}
                for o in sr.OWNER_ORDER},
             "control-activation": {**staged("control-activation"), **CONTROL_OK},
             "crash-notification": {"deployment_status": "CRASHED", "matching_email_received": True},
