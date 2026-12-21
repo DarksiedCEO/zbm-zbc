@@ -5,21 +5,38 @@ Apply is non-atomic and requires a separately authorized exclusive sitting.
 A names-only run file blocks every repeat, including after uncertain interruption.
 Never remove it to retry: reconcile remote state and prepare a newly approved run.
 """
-import argparse
-import getpass
-import hmac
-import json
-import os
-from pathlib import Path
-import re
-import resource
-import signal
-import stat
-import subprocess
 import sys
-import uuid
-import warnings
-import credential_plan as c
+# Launch isolation (round 4): the writer runs only under `python3 -I -B ...` (the sitting runner's bootstrap); any
+# other launch is refused before an import that could be shadowed (sys is built in).
+if __name__=='__main__' and not (sys.flags.isolated and getattr(sys.flags,'safe_path',False) and sys.flags.dont_write_bytecode):
+    sys.stderr.write('STOP: LAUNCH_NOT_ISOLATED; provisioning refused; rollout HOLD.\n');raise SystemExit(2)
+import argparse  # noqa: E402
+import getpass  # noqa: E402
+import hmac  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+from pathlib import Path  # noqa: E402
+import re  # noqa: E402
+import resource  # noqa: E402
+import signal  # noqa: E402
+import stat  # noqa: E402
+import subprocess  # noqa: E402
+import uuid  # noqa: E402
+import warnings  # noqa: E402
+import ctypes  # noqa: E402,F401 - imported up front: the CLI child's prctl must not import after fork
+
+def _credential_plan():
+    """The bootstrap injects credential_plan from its hash-checked bytes; otherwise load it by explicit path, never
+    through sys.path (round 4)."""
+    if 'credential_plan' in sys.modules:
+        return sys.modules['credential_plan']
+    path=Path(__file__).resolve().parent/'credential_plan.py'
+    spec=importlib.util.spec_from_file_location('credential_plan',str(path))
+    module=importlib.util.module_from_spec(spec);sys.modules['credential_plan']=module;spec.loader.exec_module(module)
+    return module
+
+c=_credential_plan()
 
 AUTHORIZED_TARGET = {
     'project_id': '36763540-f7ab-45fb-a4e0-0947ce5a4baa',
@@ -90,13 +107,27 @@ def materialize(value):
     if type(value) is list:return [materialize(v) for v in value]
     return value
 
-def checkpoint(fd,state):
-    data=(json.dumps(state,sort_keys=True)+'\n').encode()
-    os.lseek(fd,0,os.SEEK_SET)
-    view=memoryview(data)
-    while view:
-        count=os.write(fd,view);need(count>0);view=view[count:]
-    os.ftruncate(fd,len(data));os.fsync(fd)
+def checkpoint(path,state):
+    """Atomic (round 4): a new temp file in the same directory (O_EXCL, 0600), fsync, rename over the state file,
+    directory fsync. A kill at any instant leaves either the previous complete state or the new one, never a torn
+    file; a stray temp file from a crash makes the sitting runner's run directory refuse (fail closed)."""
+    path=Path(path);data=(json.dumps(state,sort_keys=True)+'\n').encode()
+    tmp=path.parent/('.tmp-writer-'+os.urandom(8).hex())
+    fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    try:
+        view=memoryview(data)
+        while view:
+            count=os.write(fd,view);need(count>0);view=view[count:]
+        os.fsync(fd)
+    except BaseException:
+        os.close(fd);os.unlink(tmp);raise
+    os.close(fd)
+    try:os.replace(tmp,path)
+    except BaseException:
+        os.unlink(tmp);raise
+    parent=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(parent)
+    finally:os.close(parent)
 
 def execute(binding,state_path,read,write,prompt,generate):
     """Only main wires real transports. Injected functions are offline test seams."""
@@ -105,12 +136,10 @@ def execute(binding,state_path,read,write,prompt,generate):
     # Exclusive, never-overwritten reservation precedes all remote writes.
     try:fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     except OSError:raise Refused('existing or unavailable run record; no retry') from None
+    os.close(fd)  # the O_EXCL creation is the reservation; every state write below is an atomic replace
     state={'status':'PREFLIGHT','completed_names':[],'attempted_name':None}
     try:
-        checkpoint(fd,state)
-        parent=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
-        try:os.fsync(parent)
-        finally:os.close(parent)
+        checkpoint(path,state)
         snapshots={s:checked_read(binding,s,read) for s in sorted(binding['services'])}
         inventory={}
         for s,data in snapshots.items():
@@ -147,22 +176,21 @@ def execute(binding,state_path,read,write,prompt,generate):
         for s in snapshots:need(checked_read(binding,s,read)==snapshots[s])
         for (s,n),value in sorted(changes.items()):
             for other in snapshots:need(checked_read(binding,other,read)==snapshots[other])
-            state.update(status='UNKNOWN',attempted_name=s+'.'+n);checkpoint(fd,state)
+            state.update(status='UNKNOWN',attempted_name=s+'.'+n);checkpoint(path,state)
             write(s,n,value)
             expected={**snapshots[s],n:value}
             for other in snapshots:
                 actual=checked_read(binding,other,read)
                 need(actual==(expected if other==s else snapshots[other]))
             snapshots[s]=expected
-            state['completed_names'].append(s+'.'+n);state.update(status='IN_PROGRESS',attempted_name=None);checkpoint(fd,state)
-        state['status']='COMPLETE_HOLD';checkpoint(fd,state)
+            state['completed_names'].append(s+'.'+n);state.update(status='IN_PROGRESS',attempted_name=None);checkpoint(path,state)
+        state['status']='COMPLETE_HOLD';checkpoint(path,state)
         return {'status':'COMPLETE_HOLD','written_names':tuple(state['completed_names'])}
     except BaseException:
         state['status']='UNKNOWN' if state['attempted_name'] or state['completed_names'] else 'REFUSED_NO_WRITES'
-        try:checkpoint(fd,state)
+        try:checkpoint(path,state)
         except BaseException:pass # surviving record still forbids automatic retry
         raise Refused('provisioning stopped; inspect names-only record; no automatic retry') from None
-    finally:os.close(fd)
 
 class CLI:
     def __init__(self,binding):
@@ -172,11 +200,13 @@ class CLI:
         # The child reports its pid (== its process group, start_new_session) on a pipe before exec, so a timeout or
         # an interruption kills the CLI's whole group, not just the direct child subprocess.run knows about. On Linux
         # it also gets SIGKILL if this writer dies (PR_SET_PDEATHSIG).
-        rfd,wfd=os.pipe()
+        rfd,wfd=os.pipe();parent_pid=os.getpid()
         def child():
             if sys.platform.startswith('linux'):
-                import ctypes
                 ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)
+            # Round 4: a writer that died between fork and prctl never gets its CLI child killed by PDEATHSIG; the
+            # child re-checks its parent after arming it and exits at once if the writer is already gone.
+            if os.getppid()!=parent_pid:os._exit(125)
             os.write(wfd,str(os.getpid()).encode());os.close(wfd)
         def pid():
             os.set_blocking(rfd,False)

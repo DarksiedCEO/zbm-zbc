@@ -51,6 +51,21 @@ PHASE_SET = {
 WRITER_NAMES = ["compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "orchestrator.ORCH_TOKEN"]
 
 
+def compliance_names(written=WRITER_NAMES):
+    """Round 4 (rt-counterfeit/rt-gremlin ledger-switch): Compliance's names after ledger-switch, worked out here
+    from the plan text (not the runner): closed-configuration's Compliance variables, the writer's Compliance names
+    and the commission URL, minus LEDGER_SERVICE_URL; every RAILWAY_* name left out."""
+    out = set()
+    for p in fp.phase_templates.templates()["phases"]:
+        if p["name"] in ("closed-configuration", "compliance-commission"):
+            for o in p.get("operations", []):
+                a = o["arguments"]
+                if o["tool"] == "set_variables" and a.get("serviceId") == "<service-id:compliance>":
+                    out |= set(a["variables"])
+    out |= {n.split(".", 1)[1] for n in written if n.startswith("compliance.")}
+    return sorted(n for n in out - {"LEDGER_SERVICE_URL"} if not n.startswith("RAILWAY_"))
+
+
 def baseline():
     b = synthetic_baseline()
     for s in b["services"]:
@@ -610,42 +625,48 @@ class CrashConsistency(Base):
         return any(p.name.startswith(".tmp-") for p in self.run.iterdir())
 
     def invariants(self, name):
-        """Round 3: a kill inside an atomic write may leave a stray .tmp-* file; the run then refuses (fail closed,
-        a new run directory is needed). Otherwise the chain is VALID and FAIL never appears without STOP."""
+        """Round 4 (intent-then-commit): a kill inside a write may leave a stray .tmp-* file (the run then refuses,
+        fail closed, a new run directory is needed). Otherwise status never raises, the chain is VALID or an
+        uncommitted tail that loads as STOPPED, and FAIL never appears without STOP."""
         st = sr.status(self.run)  # must not raise
         rec = None
         with contextlib.suppress(sr.Refused, OSError, ValueError):
             rec = sr.record(self.run, name)
         if self.stray_tmp():
-            self.assertIn("RUN_DIR_UNEXPECTED_ENTRY:.tmp-", st.get("chain"), st)
+            self.assertEqual("INVALID:RUN_DIR_UNEXPECTED_ENTRY", st.get("chain"), st)
             return "STRAY_TMP"
-        if HEAD:
+        if st.get("chain", "").startswith("UNCOMMITTED_TAIL:"):
+            self.assertTrue(st["stopped"], st)  # an anchored intent without its record is binding
+        else:
             self.assertEqual(st.get("chain"), "VALID", st)
         if rec and rec["status"] == "FAIL":
             self.assertTrue((self.run / "STOP").exists(), "FAIL recorded without STOP")
             self.assertTrue(st["stopped"])
         return rec
 
+    def fresh_run(self, k):
+        self.run = self.root / ("run-k%02d" % k)  # each k is a separate sitting in its own directory
+        self.run.mkdir(mode=0o700)
+
     def test_fail_close_killed_at_every_write(self):
         for k in range(1, 20):
             with self.subTest(k=k):
-                for f in list(self.run.iterdir()):
-                    f.unlink()
+                self.fresh_run(k)
                 self.call("begin", "baseline")
                 rc = self.crash_at(k, ["close", "baseline", "--result", "FAIL", "--run", str(self.run), "--plan",
                                        str(self.plan)])
                 rec = self.invariants("baseline")
                 if rec == "STRAY_TMP":
                     continue
+                self.assertTrue(sr.status(self.run)["stopped"] or rc != 0)
                 if rc == 0:
                     self.assertEqual(rec["status"], "FAIL")
                     break
 
-    def test_pass_close_killed_at_every_write_stays_closeable(self):
+    def test_pass_close_killed_at_every_write_is_closeable_or_stopped(self):
         for k in range(1, 20):
             with self.subTest(k=k):
-                for f in list(self.run.iterdir()):
-                    f.unlink()
+                self.fresh_run(k)
                 shutil.rmtree(self.root / ".gate5-evidence-used", ignore_errors=True)  # each k is a separate sitting
                 self.call("begin", "baseline")
                 evf = self.ev(self.baseline, raw=json.dumps(self.baseline, indent=k))
@@ -660,10 +681,13 @@ class CrashConsistency(Base):
                 if rc == 0:
                     self.assertEqual(rec["status"], "PASS")
                     break
-                if rec["status"] == "UNKNOWN":  # the close did not land: it can be closed again (fresh evidence)
-                    # Round 3: "fresh" means a fresh capture (canonical single use), not the same export re-indented.
-                    again = {**self.baseline, "captured_at": dt.datetime.now(dt.timezone.utc).isoformat()}
-                    fresh = self.ev(None, raw=json.dumps(again, indent=k + 20))
+                again = {**self.baseline, "captured_at": dt.datetime.now(dt.timezone.utc).isoformat()}
+                fresh = self.ev(None, raw=json.dumps(again, indent=k + 20))
+                if sr.status(self.run)["stopped"]:  # killed after the PASS intent was anchored: binding, stopped
+                    self.assertEqual(rec["status"], "UNKNOWN")
+                    self.assertRefused("RUN_STOPPED", self.call, "close", "baseline", "--result", "PASS",
+                                       "--evidence", fresh)
+                elif rec["status"] == "UNKNOWN":  # killed before the anchor: nothing committed, close again
                     self.assertEqual(self.call("close", "baseline", "--result", "PASS", "--evidence", fresh), 0)
 
     def test_disk_full_at_begin_leaves_status_readable(self):
@@ -773,7 +797,7 @@ class EvidenceFuzzNeverCrashes(Base):
             "secret_commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
                               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
                               "services": readback()},
-            "ledger_switch": {**staged("ledger-switch"), "compliance_variable_names": ["PORT", *LEGAL]},
+            "ledger_switch": {**staged("ledger-switch"), "compliance_variable_names": compliance_names()},
             "routing": {**staged("routing"), "services": routing_rb()},
             "seo_activation": {"staged_services": ["seo"], "unrelated_staged_changes": 0,
                                "readback_matches_frozen_plan": True, "seo_capabilities_by_env": sorted(sr.SEO_KILLED),
@@ -950,7 +974,8 @@ class FreezeRefusesMalformedBaselines(unittest.TestCase):
             fp.freeze(json.dumps(baseline()))
 
     def test_inputs_list_every_gate5_file(self):
-        on_disk = {p.name for p in GATE5.iterdir() if p.suffix in (".py", ".json", ".mjs")}
+        # Round 4: every entry under deploy/gate5 (documentation included, no __pycache__ in a clean checkout).
+        on_disk = {p.name for p in GATE5.iterdir() if p.name not in ("__pycache__", ".ruff_cache")}
         self.assertEqual(set(fp.INPUTS), on_disk)
         for must in ("sitting_runner.py", "freeze_plan.py", "compliance_commission.py", "provision_operator.py",
                      "credential_plan.py", "capacity_report.py", "phase_templates.py", "open_decisions.json"):
@@ -1186,7 +1211,9 @@ class EvidenceSingleUse(Base):
         # Round 3: single use is keyed by canonical JSON, so the second run needs a semantically different guard
         # readback (a re-indented copy of the first is refused as reused evidence).
         g2 = commission_guard()
-        g2["compliance_deployments"] = g2["compliance_deployments"] * 2
+        # Round 4: duplicates or reordering are the same evidence; a second deployment record is a different one.
+        g2["compliance_deployments"] = g2["compliance_deployments"] + [{"deployment_status": "REMOVED",
+                                                                        "stopped_at": "config.load"}]
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "compliance-commission", "--evidence", self.ev(g2), run=run2)
         with self.assertRaises(sr.Refused):
@@ -1326,7 +1353,7 @@ class LedgerSwitchProof(Base):
         self.begin_open("ledger-switch")
 
     def test_refusals(self):
-        names = sorted(["COMPLIANCE_DATA_DIR", "PORT", *LEGAL])
+        names = compliance_names()
         for ev in ({**staged("ledger-switch"), "staged_services": []}, staged("ledger-switch"),
                    {**staged("ledger-switch"), "compliance_variable_names": names + ["LEDGER_SERVICE_URL"]},
                    {**staged("ledger-switch"), "compliance_variable_names": names + ["LEDGER_SERVICE_URL\u200b"]},
@@ -1338,7 +1365,7 @@ class LedgerSwitchProof(Base):
     def test_good(self):
         if not HEAD:
             self.fail("base ledger-switch takes no names readback")
-        ev = {**staged("ledger-switch"), "compliance_variable_names": sorted(["COMPLIANCE_DATA_DIR", "PORT", *LEGAL])}
+        ev = {**staged("ledger-switch"), "compliance_variable_names": compliance_names() + ["RAILWAY_SERVICE_ID"]}
         self.assertEqual(self.close("ledger-switch", ev), 0)
 
 
@@ -1352,8 +1379,8 @@ class StagedServicesPerStep(Base):
                                                                            PHASE_SET["control-activation"]),
                            ("owner-activation:legal", ["legal"])):
             with self.subTest(name):
-                for f in list(self.run.iterdir()):
-                    f.unlink()
+                self.run = self.root / ("run-" + name.replace(":", "-"))  # round 4: a fresh directory per sitting
+                self.run.mkdir(mode=0o700)
                 shutil.rmtree(self.root / ".gate5-evidence-used", ignore_errors=True)
                 self.begin_open(name)
                 x = extras[name]
@@ -1710,8 +1737,7 @@ class WholeSittingWiring(Base):
                               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
                               "services": readback()},
             "compliance-commission": commission(),
-            "ledger-switch": {**staged("ledger-switch"),
-                              "compliance_variable_names": sorted(["COMPLIANCE_DATA_DIR", "PORT", *LEGAL])},
+            "ledger-switch": {**staged("ledger-switch"), "compliance_variable_names": compliance_names()},
             "routing": {**staged("routing"), "services": routing_rb()},
             "owner-limits": staged("owner-limits"),
             **{"owner-activation:" + o: {"staged_services": [o], "unrelated_staged_changes": 0,

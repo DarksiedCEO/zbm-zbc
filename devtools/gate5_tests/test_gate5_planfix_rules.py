@@ -457,10 +457,11 @@ class ComplianceGuards(Base):
             ),
             ({**good_guard(), "railway_config_apply_used": True}, "RAILWAY_CONFIG_APPLY_USED"),
         ]
-        for ev, code in cases:
+        for i, (ev, code) in enumerate(cases):
             with self.subTest(code):
-                for f in self.run.iterdir():
-                    f.unlink()
+                # Round 4: a wiped, re-used run directory refuses RUN_DIR_MISSING; each case is its own directory.
+                self.run = self.run.parent / ("run-fatal-%d" % i)
+                self.run.mkdir(mode=0o700)
                 self.pass_steps("secret-provision")
                 with self.assertRaisesRegex(sr.Refused, code):
                     self.begin_secret_commit(ev)

@@ -7,23 +7,46 @@ New-role IDs, first-due time, portal digest and portal domain stay as slots.
 Prints names and status only; never IDs. The output is a review artifact, not
 an API payload, and stays outside this public repository.
 """
-import argparse, datetime as dt, hashlib, json, os, re, stat, sys
-from pathlib import Path
+import sys
+# Launch isolation (round 4): `python3 -I -B -P deploy/gate5/freeze_plan.py ...` only; refused before any import that
+# could be shadowed by a file next to this one (sys is built in).
+if __name__ == '__main__' and not (sys.flags.isolated and getattr(sys.flags, 'safe_path', False)
+                                   and sys.flags.dont_write_bytecode):
+    sys.stderr.write('FREEZE_REFUSED: LAUNCH_NOT_ISOLATED (launch: python3 -I -B -P deploy/gate5/freeze_plan.py)\n')
+    raise SystemExit(2)
+import argparse, datetime as dt, hashlib, importlib.util, json, math, os, re, stat, unicodedata  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
-import phase_templates
+
+def _sibling(name):
+    """A gate5 module this file needs, never through sys.path (round 4: no sys.path.insert): the one the sitting
+    runner injected from its hashed snapshot if present, else deploy/gate5/<name>.py loaded by explicit path."""
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, str(ROOT / (name + '.py')))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+_sibling('credential_plan')
+phase_templates = _sibling('phase_templates')
 
 EXISTING = ('detection', 'finance', 'ledger', 'legal', 'orchestrator', 'seo', 'stripe-gateway')
 OWNERS = ('finance', 'ledger', 'legal', 'seo')
 NEW = ('backup-trigger', 'client-portal', 'compliance', 'coordinator', 'observer')
 # Code-owned list of EVERY .py, .json and .mjs file under deploy/gate5: the frozen plan pins each one's sha256 and
 # the sitting runner's run manifest pins the same list. A file on disk that is not listed here refuses at the sitting.
-INPUTS = ('apply_plan.mjs', 'approved_decisions.json', 'binding_proposal.py', 'binding_sdk.mjs', 'capacity_profile.json',
-          'capacity_report.py', 'compliance_commission.py', 'credential_plan.py', 'freeze_plan.py', 'open_decisions.json',
-          'phase_templates.py', 'project_assembly.mjs', 'provision_operator.py', 'provisioning_session.py',
-          'release_images.json', 'report_cli.py', 'report_delivery.py', 'report_transport.py', 'rollout_manifest.json',
-          'sitting_runner.py', 'topology_plan.json', 'topology_validator.py', 'writer_binding.py')
+# Round 4: EVERY entry under deploy/gate5 (documentation included); the runner enumerates the directory recursively
+# and refuses any entry that is not one of these regular files (a directory such as __pycache__ included).
+INPUTS = ('apply_plan.mjs', 'approved_decisions.json', 'binding_README.md', 'binding_proposal.py', 'binding_sdk.mjs',
+          'capacity_profile.json', 'capacity_report.py', 'compliance_README.md', 'compliance_commission.py',
+          'credential_plan.py', 'freeze_plan.py', 'open_decisions.json', 'phase_templates.py', 'project_assembly.mjs',
+          'project_assembly_README.md', 'provision_operator.py', 'provision_operator_README.md',
+          'provisioning_inventory.md', 'provisioning_session.py', 'release_images.json', 'report_README.md',
+          'report_cli.py', 'report_delivery.py', 'report_transport.py', 'rollout_manifest.json', 'sitting_runner.py',
+          'topology_README.md', 'topology_plan.json', 'topology_validator.py', 'writer_binding.py')
 UUID = re.compile('[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')  # always used with fullmatch
 BASELINE_LIMIT = 4_000_000
 # Same refusal set as sitting_runner.BAD_CHARS: C0/C1 controls (tab, newline, CR excepted), every Unicode Bidi_Control
@@ -31,6 +54,29 @@ BASELINE_LIMIT = 4_000_000
 # characters. A plan the runner would refuse is never written.
 BAD_CHARS = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069'
                        '\ufeff\ud800-\udfff\U000e0000-\U000e007f]')
+JSON_DEPTH_LIMIT = 64  # sitting_runner.leaves refuses deeper JSON
+
+def bad_text(s):
+    """Same rule as sitting_runner.bad_text: BAD_CHARS plus every Unicode format (Cf) character."""
+    return BAD_CHARS.search(s) is not None or (not s.isascii() and any(unicodedata.category(c) == 'Cf' for c in s))
+
+def check_plan_values(obj, code):
+    """A plan the runner would refuse is never written (round 4): no bad character, no non-finite number, no JSON
+    deeper than the runner reads."""
+    stack = [(obj, 0)]
+    while stack:
+        o, depth = stack.pop()
+        need(depth <= JSON_DEPTH_LIMIT, code + '_TOO_DEEP')
+        if type(o) is dict:
+            for k, v in o.items():
+                need(not bad_text(k), code + '_BAD_CHARACTER')
+                stack.append((v, depth + 1))
+        elif type(o) is list:
+            stack.extend((v, depth + 1) for v in o)
+        elif type(o) is str:
+            need(not bad_text(o), code + '_BAD_CHARACTER')
+        elif type(o) is float:
+            need(math.isfinite(o), code + '_NON_FINITE_NUMBER')
 
 class Refused(ValueError):
     pass
@@ -122,11 +168,13 @@ def strings(obj):
 
 def freeze(baseline_raw):
     b = decode_baseline(baseline_raw)
-    need(not any(BAD_CHARS.search(s) for s in strings(b)), 'BASELINE_BAD_CHARACTER')
+    check_plan_values(b, 'BASELINE')
     vols = check_baseline(b)
     env = b['environment']
     ids = {s['service']['name']: s['service']['id'] for s in b['services']}
     need(all(uuid_ok(i) for i in ids.values()) and len(set(ids.values())) == len(ids), 'SERVICE_IDS')
+    # Round 4: each owner volume is attached to that owner's service id (mountedOn.serviceId), not only by name.
+    need(all(v['mountedOn'].get('serviceId') == ids.get(name) for name, v in vols.items()), 'VOLUME_ATTACHMENT')
     fill = {'<production-project-id>': env['project']['id'], '<production-environment-id>': env['environment']['id'],
             **{f'<service-id:{n}>': i for n, i in ids.items()}}
     text = json.dumps(phase_templates.templates(), sort_keys=True)
@@ -196,7 +244,7 @@ def main(argv=None):
     out = Path(a.out)
     need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
     frozen = freeze(read_baseline(a.baseline))
-    need(not any(BAD_CHARS.search(s) for s in strings(frozen)), 'PLAN_BAD_CHARACTER')
+    check_plan_values(frozen, 'PLAN')
     data = (json.dumps(frozen, indent=1, sort_keys=True) + '\n').encode()
     need(not out.exists() and not out.is_symlink(), 'OUT_EXISTS')
     # tmp (O_EXCL) + fsync + link: the plan appears at its final path complete or not at all (a full disk leaves no

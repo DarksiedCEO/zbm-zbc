@@ -11,7 +11,7 @@ class MemoryKeyStore:
     Keys are random per test process and never written anywhere."""
 
     def __init__(self):
-        self.keys, self.heads = {}, {}
+        self.keys, self.heads, self.dirs = {}, {}, {}
 
     def create_key(self, run_id):
         if run_id in self.keys:
@@ -31,6 +31,14 @@ class MemoryKeyStore:
         if run_id not in self.heads:
             raise sr.Refused('KEYSTORE_ITEM_MISSING')
         return self.heads[run_id]
+
+    def get_dir(self, dir_id):
+        return self.dirs.get(dir_id)
+
+    def create_dir(self, dir_id, value):
+        if dir_id in self.dirs:
+            raise sr.Refused('KEYSTORE_WRITE_FAILED')
+        self.dirs[dir_id] = value
 
 
 def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
@@ -68,6 +76,7 @@ class PipeKeyStore:
         os.close(rfd)
         import json
         data = json.loads(b''.join(chunks).decode())
+        self.dirs = data.pop('__dirs__', {})
         self.keys = {k: bytes.fromhex(v[0]) for k, v in data.items()}
         self.heads = {k: v[1] for k, v in data.items()}
         self.wfd = wfd
@@ -96,13 +105,24 @@ class PipeKeyStore:
             raise sr.Refused('KEYSTORE_ITEM_MISSING')
         return self.heads[run_id]
 
+    def get_dir(self, dir_id):
+        return self.dirs.get(dir_id)
+
+    def create_dir(self, dir_id, value):
+        if dir_id in self.dirs:
+            raise sr.Refused('KEYSTORE_WRITE_FAILED')
+        self.dirs[dir_id] = value
+        self._send('D', dir_id, value)
+
 
 def share_keystore(store):
     """Parent side for PipeKeyStore: returns (fds to pass to the child, collect). Call collect() after the child is
     gone: it closes the parent's ends and applies the child's key/head changes to `store`."""
     import json
     r1, w1 = os.pipe()
-    os.write(w1, json.dumps({k: [v.hex(), store.heads.get(k, '')] for k, v in store.keys.items()}).encode())
+    state = {k: [v.hex(), store.heads.get(k, '')] for k, v in store.keys.items()}
+    state['__dirs__'] = dict(getattr(store, 'dirs', {}))
+    os.write(w1, json.dumps(state).encode())
     os.close(w1)
     r2, w2 = os.pipe()
 
@@ -120,6 +140,8 @@ def share_keystore(store):
             kind, run_id, value = line.split(' ')
             if kind == 'K':
                 store.keys[run_id] = bytes.fromhex(value)
+            elif kind == 'D':
+                store.dirs[run_id] = value
             else:
                 store.heads[run_id] = value
 

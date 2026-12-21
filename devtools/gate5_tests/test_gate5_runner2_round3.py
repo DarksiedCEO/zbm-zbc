@@ -367,7 +367,9 @@ class CanonicalSingleUse(Base):
         run2.mkdir(mode=0o700)
         self.history(*before("compliance-commission"), run=run2)
         g2 = commission_guard()
-        g2["compliance_deployments"] = g2["compliance_deployments"] * 2
+        # Round 4: a duplicated list entry is the same evidence (identity treats lists as sets); add a real one.
+        g2["compliance_deployments"] = g2["compliance_deployments"] + [{"deployment_status": "REMOVED",
+                                                                        "stopped_at": "config.load"}]
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "compliance-commission", "--evidence", self.ev(g2), run=run2)
         with self.assertRaises(sr.Refused):
@@ -455,10 +457,10 @@ class MalformedBaselineLeavesStepOpen(Base):
         return null_name, no_domains
 
     def test_refused_and_still_open(self):
-        for bad in self.cases():
+        for i, bad in enumerate(self.cases()):
             with self.subTest():
-                for p in list(self.run.iterdir()):
-                    p.unlink()
+                self.run = self.root / ("run-bad-%d" % i)  # round 4: a wiped, re-used directory refuses
+                self.run.mkdir(mode=0o700)
                 self.call("begin", "baseline")
                 with self.assertRaises(sr.Refused):
                     self.close("baseline", bad)
@@ -948,7 +950,7 @@ class MutationSurvivors(Base):
         with patch.object(sr, "ROOT", d), patch.object(sr, "DECISIONS", d / "open_decisions.json"):
             if hasattr(sr, "_reset_snapshot"):
                 sr._reset_snapshot()
-            self.assertRefused("UNLISTED_CODE_FILE:planted.py", sr.code_manifest)
+            self.assertRefused("CODE_UNLISTED:planted.py", sr.code_manifest)  # round 4 code name
 
     def test_S08_replaced_run_directory_refuses(self):
         self.call("begin", "baseline")
@@ -1141,11 +1143,12 @@ class Round3MutationKills(Base):
         self.assertEqual(len(os.listdir("/proc/self/fd")), before_fds)
         self.assertTrue((self.root / "w0.json").read_bytes().endswith(b"}\n"))
 
-    def test_unexpected_entry_names_are_cut_at_64_characters(self):
+    def test_unexpected_entry_names_are_never_echoed(self):
+        # Round 4 (rt-puppeteer :712, run-dir channel): the refusal carries no part of the planted name at all.
         self.call("begin", "baseline")
         (self.run / ("z" * 70)).write_text("")
         msg = self.assertRefused("RUN_DIR_UNEXPECTED_ENTRY", self.close, "baseline", self.baseline)
-        self.assertTrue(msg.endswith(":" + "z" * 64), msg)
+        self.assertEqual(msg, "RUN_DIR_UNEXPECTED_ENTRY")
 
     def test_keychain_calls_are_bounded_and_scoped(self):
         if not R3:
@@ -1178,14 +1181,16 @@ class Round3MutationKills(Base):
                 self.forge(lambda rs: mutate([dict(r) for r in recs]), with_key=True)
                 self.assertIn("RECORD_TRANSITION", sr.status(self.run)["chain"])
 
-    def test_chain_head_must_name_the_last_record_or_the_one_before(self):
+    def test_chain_head_must_name_the_last_record(self):
+        # Round 4 (intent-then-commit) supersedes round 3's "or the one before": a head one behind a PASS record is
+        # no longer a tolerated lag (only a STOP/FAIL/UNKNOWN tail loads, and then as stopped).
         if not R3:
             self.fail("round 3")
         self.history("baseline", "decisions")
         m, m_sha = sr.load_manifest(self.run)
         shas = [m_sha] + [sr.sha(p.read_bytes()) for p in self.records()]
         last = len(shas) - 1
-        for head, ok in ((sr.head_value(last, shas[last]), True), (sr.head_value(last - 1, shas[last - 1]), True),
+        for head, ok in ((sr.head_value(last, shas[last]), True), (sr.head_value(last - 1, shas[last - 1]), False),
                          (sr.head_value(last, "f" * 64), False), (sr.head_value(last - 1, "f" * 64), False),
                          (sr.head_value(last - 2, shas[last - 2]), False),
                          (sr.head_value(last + 1, shas[last]), False)):
@@ -1194,18 +1199,19 @@ class Round3MutationKills(Base):
                 st = sr.status(self.run)
                 self.assertEqual(st["chain"] == "VALID", ok, st["chain"])
 
-    def test_lagging_head_is_reanchored_under_the_lock(self):
+    def test_head_behind_a_pass_record_refuses_and_is_never_reanchored(self):
+        # Round 4 supersedes round 3's re-anchoring: an unanchored PASS record is never accepted or repaired.
         if not R3:
             self.fail("round 3")
         self.history("baseline", "decisions")
         m, m_sha = sr.load_manifest(self.run)
         shas = [m_sha] + [sr.sha(p.read_bytes()) for p in self.records()]
         last = len(shas) - 1
-        self.ks.set_head(m["run_id"], sr.head_value(last - 1, shas[last - 1]))  # crash between record and head
+        lag = sr.head_value(last - 1, shas[last - 1])
+        self.ks.set_head(m["run_id"], lag)
         with patch.object(sr, "open_blockers", lambda n: []):
-            with self.assertRaises(sr.Refused):
-                self.call("close", "decisions", "--result", "PASS")  # opens the run under the lock, then refuses
-        self.assertEqual(self.ks.get_head(m["run_id"]), sr.head_value(last, shas[last]))
+            self.assertRefused("CHAIN_HEAD_MISMATCH", self.call, "close", "decisions", "--result", "PASS")
+        self.assertEqual(self.ks.get_head(m["run_id"]), lag)
 
     def test_evidence_registry_is_private(self):
         att = {"result": "PASS", "checked": ["registry mode"]}
