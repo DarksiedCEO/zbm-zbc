@@ -869,6 +869,58 @@ class FreezeDiskFull(unittest.TestCase):
             json.loads(out.read_text())
 
 
+# =========================================================================== round-3 design pins (brief item 1)
+class KeyStoreAndConfirmation(Base):
+    """Brief item 1: the key is passed to `security` on stdin, never in argv; the typed phrases carry the chain-head
+    short code; a run without a key store refuses on a non-macOS host."""
+
+    def test_keychain_key_never_in_argv(self):
+        if not R3:
+            self.fail("no key store on 10cada66")
+        seen = []
+
+        def fake_run(args, **kw):
+            seen.append((list(args), kw.get("input"), kw.get("env")))
+            if "find-generic-password" in args:
+                return subprocess.CompletedProcess(args, 0, "ab" * 32 + "\n", "")
+            return subprocess.CompletedProcess(args, 0, "", "")
+
+        run_id = str(uuid.uuid4())
+        with patch.object(sr.subprocess, "run", side_effect=fake_run):
+            key = sr.MacKeychain().create_key(run_id)
+            sr.MacKeychain().set_head(run_id, sr.head_value(0, "0" * 64))
+            self.assertEqual(sr.MacKeychain().get_key(run_id), bytes.fromhex("ab" * 32))
+        for args, stdin, env in seen:
+            self.assertNotIn(key.hex(), " ".join(args))
+            self.assertEqual(env, {"PATH": "/usr/bin:/bin"})
+        self.assertIn(key.hex(), seen[0][1])
+        self.assertEqual(seen[0][0], [sr.MacKeychain.SECURITY, "-i"])
+        with self.assertRaises(sr.Refused):  # a run id that is not a UUID never reaches the security command line
+            sr.MacKeychain().create_key("x\ndelete-keychain")
+
+    def test_no_key_store_refuses_off_macos(self):
+        if not R3:
+            self.fail("no key store on 10cada66")
+        with patch.object(sr, "KEYSTORE", None), patch.object(sr.sys, "platform", "linux"):
+            self.assertRefused("KEYSTORE_UNAVAILABLE", self.call, "begin", "baseline")
+        self.assertEqual(list(self.run.iterdir()), [])
+
+    def test_phrases_carry_the_chain_head_code(self):
+        if not R3:
+            self.fail("no chain-head code on 10cada66")
+        phrases = []
+        self.call("begin", "baseline")
+        head = sr.sha(self.records()[-1].read_bytes())[:8]
+        with patch.object(sr, "confirm", phrases.append), patch.object(sr, "open_blockers", lambda n: []):
+            self.call("close", "baseline", "--result", "FAIL")
+        self.assertEqual(phrases, ["CLOSE baseline FAIL " + head])
+        run2 = self.root / "run2"
+        run2.mkdir(mode=0o700)
+        with patch.object(sr, "confirm", phrases.append), patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "baseline", run=run2)
+        self.assertEqual(phrases[-1], "BEGIN baseline 00000000")
+
+
 # =========================================================================== rt-mutagen: the 15 high survivors
 class MutationSurvivors(Base):
     """rt-mutagen mutant-survived (high): S02 S05 S08 S09 S14 S25 S40 S70 S71 S72 S80 F08. Each test fails on the
