@@ -668,17 +668,20 @@ def run_dir(path):
     return r
 
 STATUS_LOCK_WAIT_SECONDS = 3.0
+WRITER_LOCK_WAIT_SECONDS = 1.0
 
 class RunLock:
-    """flock on the run directory: exclusive and non-blocking for a whole begin or close (a second one refuses
-    RUN_LOCKED); shared for status (round 4), waiting up to STATUS_LOCK_WAIT_SECONDS for a writer to finish, so a
-    reader never sees a transition half written."""
+    """flock on the run directory: exclusive for a whole begin or close (a second one refuses RUN_LOCKED after
+    WRITER_LOCK_WAIT_SECONDS, which also rides out a status reader's brief shared lock); shared for status (round 4),
+    waiting up to STATUS_LOCK_WAIT_SECONDS for a writer to finish, so a reader never sees a transition half
+    written."""
     def __init__(self, d, shared=False):
         self.d, self.shared = d, shared
     def __enter__(self):
         self.fd = os.open(self.d, os.O_RDONLY | os.O_DIRECTORY)
         mode = (fcntl.LOCK_SH if self.shared else fcntl.LOCK_EX) | fcntl.LOCK_NB
-        deadline = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=STATUS_LOCK_WAIT_SECONDS)
+        wait = STATUS_LOCK_WAIT_SECONDS if self.shared else WRITER_LOCK_WAIT_SECONDS
+        deadline = time.monotonic() + wait
         while True:
             try:
                 fcntl.flock(self.fd, mode)
@@ -687,7 +690,7 @@ class RunLock:
                 if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
                     os.close(self.fd)
                     raise
-                if not self.shared or dt.datetime.now(dt.timezone.utc) >= deadline:
+                if time.monotonic() >= deadline:
                     os.close(self.fd)
                     raise Refused('RUN_LOCKED') from None
                 time.sleep(0.05)
@@ -856,10 +859,19 @@ TRAP = (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)
 class Interrupted(BaseException):
     """SIGTERM/SIGHUP/SIGINT during a begin or close: becomes FAIL + STOP if a step is begun."""
 
+# Handler-side guard: Python runs signal handlers in the main thread whichever thread the kernel delivered the
+# signal to, so the mask alone is not enough if another thread exists. Outside an interruptible window the handler
+# only records the signal (_HELD); take_pending and interruptible pick it up at the decision points.
+_HELD = []
+_WINDOW = [False]
+
 def _on_signal(signum, frame):
     # One signal is enough: later ones are ignored so the FAIL + STOP write cannot itself be interrupted.
     for s in TRAP:
         signal.signal(s, signal.SIG_IGN)
+    if not _WINDOW[0]:
+        _HELD.append(signum)
+        return
     raise Interrupted(signum)
 
 class signals_blocked:
@@ -876,13 +888,18 @@ class interruptible:
     """Inside a blocked begin/close: the only windows where TERM/HUP/INT are delivered (the typed confirmation and
     the writer's run). A signal pending from the blocked part is delivered on entry and raises Interrupted."""
     def __enter__(self):
+        _WINDOW[0] = True
         try:
+            if _HELD:
+                raise Interrupted(_HELD.pop(0))
             signal.pthread_sigmask(signal.SIG_UNBLOCK, TRAP)
         except BaseException:
+            _WINDOW[0] = False
             signal.pthread_sigmask(signal.SIG_BLOCK, TRAP)
             raise
         return self
     def __exit__(self, *exc):
+        _WINDOW[0] = False
         signal.pthread_sigmask(signal.SIG_BLOCK, TRAP)
         return False
 
@@ -891,14 +908,16 @@ def take_pending():
     pending = signal.sigpending() & set(TRAP)
     for s in sorted(pending):
         signal.sigwait({s})
-    return min(pending) if pending else None
+    held, _HELD[:] = list(_HELD), []
+    got = sorted(pending) + held
+    return got[0] if got else None
 
 class signals_trapped:
     """For a whole begin or close (round 4): TERM/HUP/INT handlers installed (main thread) AND the signals blocked;
     they are delivered only inside `interruptible` windows, or found by take_pending at the decision points. At the
     end a still-pending signal is consumed (the command's transition is complete) and everything is restored."""
     def __enter__(self):
-        self.saved = {}
+        self.saved, _HELD[:], _WINDOW[0] = {}, [], False
         try:
             for s in TRAP:
                 self.saved[s] = signal.signal(s, _on_signal)
@@ -913,6 +932,7 @@ class signals_trapped:
         signal.pthread_sigmask(signal.SIG_SETMASK, self.old)
         for s, h in self.saved.items():
             signal.signal(s, h)
+        _HELD[:], _WINDOW[0] = [], False
         return False
 
 # ------------------------------------------------------------------------------------------------ manifest and chain
@@ -1122,14 +1142,22 @@ class Run:
             if live:
                 need(not self.stopped, 'RUN_STOPPED')  # STOP written out of band during the claim
         rsha = sha(data)
-        self.ks.set_head(self.m['run_id'], head_value(seq, rsha, status))  # intent first
+        f = self.d / ('rec-%04d.json' % seq)
+        try:
+            self._anchor(seq, rsha, status)  # intent first
+        except Refused:
+            if live:
+                raise  # nothing anchored, nothing written: the transition did not happen
+            # A STOP/FAIL whose anchor cannot be written even after retries: the record is still written, unanchored
+            # (it loads as stopped), next to the plain STOP file; the refusal says the halt is not key-store backed.
+            write_atomic(f, data)
+            raise Refused('STOP_NOT_ANCHORED:' + name) from None
         self.chain.pending = (seq, status)
         if live and stop_present(self.d):
             # STOP appeared after the anchor: the intent is replaced by a chained STOP record.
             self.chain.pending = None
             self._append(name, 'STOP', None, 'STOP_FILE_BEFORE_COMMIT', None)
             raise Refused('RUN_STOPPED')
-        f = self.d / ('rec-%04d.json' % seq)
         tmp = _tmp_with(self.d, data)
         try:
             try:
@@ -1144,6 +1172,21 @@ class Run:
             os.unlink(tmp)
         fsync_dir(self.d)
         return r
+
+    ANCHOR_RETRY_SECONDS = (0.2, 0.5, 1.0, 2.0, 4.0)
+
+    def _anchor(self, seq, rsha, status):
+        """Write the head intent. A STOP or FAIL anchor is retried (about 8 s in all: a locked keychain can be
+        unlocked at its prompt) because only an anchored halt survives deletion of the run directory's files."""
+        delays = () if status not in ('FAIL', 'STOP') else self.ANCHOR_RETRY_SECONDS
+        for delay in (*delays, None):
+            try:
+                self.ks.set_head(self.m['run_id'], head_value(seq, rsha, status))
+                return
+            except Refused:
+                if delay is None:
+                    raise
+                time.sleep(delay)
 
 def claim_evidence(evidence_sha, run_id, name):
     """Single use across runs: an O_EXCL marker per evidence identity sha256 under the private root."""
