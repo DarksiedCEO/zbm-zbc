@@ -48,7 +48,8 @@
       "name": "approve-exact-delta",
       "writes": false,
       "checks": [
-        "Claude approves exact wiring diff and CI",
+        "Claude reviews the exact wiring diff and CI (advisory only, never the approver of record)",
+        "Andre (founder) approves the exact wiring diff and CI, quoted in the approvals log",
         "pinned image manifest unchanged",
         "CPU/RAM and monthly cost approved",
         "PID policy resolved",

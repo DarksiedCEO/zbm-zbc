@@ -1418,8 +1418,10 @@ def decisions():
 
 def open_blockers(name):
     # DEFERRED never blocks starting the sitting, only the steps it lists.
+    # Round 5 (governance, Andre 2026-12-21 09:22 PT): FOUNDER_CONFIRMATION_REQUIRED behaves like DEFERRED: it
+    # blocks the steps it lists, not the decisions step.
     return sorted(d['id'] for d in decisions() if d['status'] != 'RESOLVED' and (name.split(':')[0] in d['blocks']
-                  or (name == 'decisions' and d['status'] != 'DEFERRED')))
+                  or (name == 'decisions' and d['status'] not in ('DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED'))))
 
 def status(d):
     """Round 4: taken under a SHARED lock, so it never reads a transition half written (no false INVALID while a
