@@ -16,11 +16,14 @@ REPO_SOURCED = ('detection', 'ledger', 'orchestrator', 'stripe-gateway')
 # compliance_commission.py accepts only this Ledger URL (legacy Ledger, before ledger-switch).
 COMMISSION_LEDGER_URL = 'http://ledger.railway.internal:8090'
 
-def templates():
-    topology = json.loads((ROOT / 'topology_plan.json').read_text())
-    images = json.loads((ROOT / 'release_images.json').read_text())
-    decisions = json.loads((ROOT / 'approved_decisions.json').read_text())
-    capacity = json.loads((ROOT / 'capacity_profile.json').read_text())['policy']
+def templates(read_text=None):
+    # read_text(name) -> str: the sitting runner passes the exact bytes it hashed into its run manifest, so the
+    # templates it checks against are built from those bytes and never from a second read of the disk.
+    read_text = read_text or (lambda name: (ROOT / name).read_text())
+    topology = json.loads(read_text('topology_plan.json'))
+    images = json.loads(read_text('release_images.json'))
+    decisions = json.loads(read_text('approved_decisions.json'))
+    capacity = json.loads(read_text('capacity_profile.json'))['policy']
     def identity(role):
         return dict(projectId='<production-project-id>', environmentId='<production-environment-id>',
                     serviceId=f'<service-id:{role}>', staged=True)

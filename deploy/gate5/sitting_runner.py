@@ -19,13 +19,19 @@ The only Railway-touching path it can start is the reviewed provision_operator.p
 re-hashed against the manifest immediately before launch, which prompts for
 secrets itself. Output is step names, service names and status.
 """
-import argparse, datetime as dt, errno, fcntl, hashlib, json, os, re, stat, subprocess, sys, uuid
+import os
+# TOCTOU (round 3): this file hashes its own source first thing, before anything else runs; the run manifest pins
+# the same sha256, so a runner whose source differs from the bound one refuses with CODE_DRIFT.
+_SELF_PATH = os.path.realpath(__file__)
+with open(_SELF_PATH, 'rb') as _self_file:
+    _SELF_BYTES = _self_file.read(4_000_001)
+import argparse, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re, secrets, signal, stat, subprocess, sys
+import types, uuid
 import posixpath
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
-sys.path.insert(0, str(ROOT))
-import freeze_plan, capacity_report
+ROOT = Path(_SELF_PATH).parent
+SELF_SHA256 = hashlib.sha256(_SELF_BYTES).hexdigest()
 
 PRIVATE_ROOT = Path.home() / '.codex' / 'private'
 DECISIONS = ROOT / 'open_decisions.json'
@@ -36,11 +42,9 @@ DIGEST = re.compile(r'"[a-z_]*sha256"\s*:\s*"[0-9a-f]{64}"|sha256:[0-9a-f]{64}')
 SEED_SHA256 = 'bc6d371aa2703a231e03180b1c09907fc25a20dc09f44cdeb5a82f854df070f5'
 # D16: owner-activation:seo must show these engaged by env in authenticated /seo/v1/status.
 SEO_KILLED = frozenset({'audit', 'fetch', 'render', 'ai_probe'})
-pt = freeze_plan.phase_templates
 # D07: the production branch head, in full. Readbacks after the repoint (merge, secret-commit, routing) must show
 # this exact 40-hex commit; it is public and is the only 40-hex string the secret filter lets through.
 PRODUCTION_COMMIT_FULL = '569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a'
-assert PRODUCTION_COMMIT_FULL.startswith(pt.PRODUCTION_COMMIT)
 HEX64 = re.compile('[0-9a-f]{64}')
 SERVICE_NAME = re.compile('[a-z][a-z0-9-]{0,63}')
 VARIABLE_NAME = re.compile('[A-Z][A-Z0-9_]{0,127}')
@@ -48,7 +52,10 @@ WRITER_NAME = re.compile('[a-z][a-z0-9-]{0,63}\\.[A-Z][A-Z0-9_]{0,127}')
 LEDGER_PATH = re.compile('/data/[A-Za-z0-9._/-]{1,255}')
 # NUL, other C0/C1 controls (tab, newline and carriage return excepted), zero-width, bidi and BOM characters are
 # refused anywhere in plan or evidence; names, variables and paths must also match their own grammar.
-BAD_CHARS = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]')
+# Bidi: every Unicode Bidi_Control character (U+061C, U+200E/F, U+202A-E, U+2066-9). Also lone surrogates and tag
+# characters.
+BAD_CHARS = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff'
+                       '\ud800-\udfff\U000e0000-\U000e007f]')
 PLAN_LIMIT = 4_000_000
 EVIDENCE_LIMIT = 2_000_000
 RECORD_LIMIT = 1_000_000
@@ -91,21 +98,55 @@ FORBIDDEN_DURING_SITTING = ('railway config apply', 'accept-deploy beyond the cu
                             'deploying detection, ledger, orchestrator or stripe-gateway from main')
 MANIFEST = 'manifest.json'
 RECORD_FILE = re.compile(r'rec-([0-9]{4})\.json')
-RUN_DIR_FIXED = frozenset({MANIFEST, 'STOP', 'writer-state.json', 'evidence'})
-MANIFEST_SCHEMA = 'gate5-run-manifest-v2'
-RECORD_SCHEMA = 'gate5-run-record-v2'
+# Nothing else may exist in a run directory: no stray .tmp-* file, no sub-directory.
+RUN_DIR_FIXED = frozenset({MANIFEST, 'STOP', 'writer-state.json'})
+MANIFEST_SCHEMA = 'gate5-run-manifest-v3'
+RECORD_SCHEMA = 'gate5-run-record-v3'
 RECORD_KEYS = frozenset({'schema', 'run_id', 'plan_sha256', 'code_sha256', 'seq', 'step', 'status', 'evidence_sha256',
-                         'note', 'facts', 'at', 'prev_record_sha256'})
+                         'note', 'facts', 'at', 'prev_record_sha256', 'hmac'})
 MANIFEST_KEYS = frozenset({'schema', 'run_id', 'created_at', 'run_dir', 'run_dir_dev', 'run_dir_ino', 'plan_sha256',
-                           'code', 'target'})
+                           'code', 'target', 'hmac'})
+RECORD_STATUSES = ('UNKNOWN', 'PASS', 'FAIL', 'STOP')
 ZERO = '0' * 64
+# Chain-end anchor (round 3): the manifest and every record carry an HMAC-SHA256 over their canonical bytes under a
+# per-sitting key generated at init and kept ONLY in the OS key store (macOS keychain), never on disk, in logs, the
+# environment, argv or stdout. The key store also holds the chain head (seq and record sha256), so a deleted or
+# rolled-back tail refuses. On any OS without a supported key store the runner refuses unless a backend is injected.
+KEYSTORE = None
+# D12/D16 round 3: at most this long between the baseline PASS and the begin of closed-configuration (the start of
+# the no-pause block); later refuses BASELINE_STALE and needs a fresh run with a fresh baseline.
+BASELINE_MAX_GAP = dt.timedelta(hours=6)
+COMMISSION_KEYS = frozenset({'state', 'seed_sha256', 'passes', 'log_sha256', 'seed_approved', 'listener_started',
+                             'scheduler_started'})
+PASS_KEYS = frozenset({'existing_store', 'proposal_id', 'log_records'})
+PROPOSAL_ID = re.compile('[A-Za-z0-9][A-Za-z0-9:._-]{0,127}')
+RECEIPT_ID = re.compile('[A-Za-z0-9][A-Za-z0-9:._@-]{7,127}')
+OWNER_HEALTH_KEYS = frozenset({'native_health', 'control_authentication'})
+CONTROL_KEYS = frozenset({'control_health', 'control_authentication', 'alert_delivery_receipt_id'})
+# Keys whose values may legitimately carry public digests or commit hashes in evidence (exactly these, by key):
+# *_sha256 / *sha256 -> 64 hex; image -> <registry ref>@sha256:<64 hex>; commitHash / deployment_commit /
+# branch_head_commit -> 40 hex.
+IMAGE_REF = re.compile(r'[a-z0-9][a-z0-9._/:-]{0,254}@sha256:[0-9a-f]{64}')
+COMMIT_KEYS = frozenset({'commitHash', 'deployment_commit', 'branch_head_commit'})
+CAPACITY_CODES = frozenset({'MEASUREMENT_SCHEMA', 'FRESH_MEASUREMENT_REQUIRED', 'ALL_FIVE_STORES_REQUIRED',
+                            'STORE_MEASUREMENT_SCHEMA', 'NONNEGATIVE_BYTE_COUNTS_REQUIRED'})
 # The writer is started by a tiny bootstrap under `python -I -B`: -I ignores PYTHON* variables, the user site and
 # the current directory; -B writes no bytecode. The bootstrap reads provision_operator.py and credential_plan.py
 # ONCE, checks each against the sha256 the runner passes (the run manifest's), loads credential_plan from those
 # exact bytes and executes provision_operator from those exact bytes. Nothing is imported from disk by path.
+# Supervision (round 3): the bootstrap first arranges to die with its parent (Linux: PR_SET_PDEATHSIG=SIGTERM via
+# prctl; elsewhere a SIGALRM poll of the parent pid every 0.5 s), and exits at once if the runner is already gone.
+# SIGTERM reaches provision_operator's handler, which kills its in-flight CLI call's process group and stops.
 WRITER_BOOTSTRAP = (
-    "import hashlib,sys,types\n"
-    "d,ws,cs=sys.argv[1:4]\n"
+    "import hashlib,os,signal,sys,types\n"
+    "d,ws,cs,pp=sys.argv[1:5];pp=int(pp)\n"
+    "if sys.platform.startswith('linux'):\n"
+    " import ctypes\n"
+    " if ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGTERM,0,0,0)!=0:raise SystemExit(2)\n"
+    "else:\n"
+    " signal.signal(signal.SIGALRM,lambda s,f:os.getppid()!=pp and os.kill(os.getpid(),signal.SIGTERM))\n"
+    " signal.setitimer(signal.ITIMER_REAL,0.5,0.5)\n"
+    "if os.getppid()!=pp:raise SystemExit(2)\n"
     "def load(n,h):\n"
     " p=d+'/'+n\n"
     " with open(p,'rb') as f:b=f.read(4000001)\n"
@@ -117,7 +158,7 @@ WRITER_BOOTSTRAP = (
     "m=types.ModuleType('credential_plan');m.__file__=cp\n"
     "sys.modules['credential_plan']=m\n"
     "exec(compile(cb,cp,'exec'),m.__dict__)\n"
-    "sys.argv=[wp]+sys.argv[4:]\n"
+    "sys.argv=[wp]+sys.argv[5:]\n"
     "g={'__name__':'__main__','__file__':wp,'__builtins__':__builtins__}\n"
     "exec(compile(wb,wp,'exec'),g)\n")
 WRITER_FLAGS = ('exclusive-sitting', 'production-branch-pinned', 'manual-sealing', 'presence-manifest-current')
@@ -134,6 +175,82 @@ def sha(data):
 
 def canonical(obj):
     return (json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=True) + '\n').encode()
+
+def bounded_read(path, limit, code):
+    """Regular file only, size checked by fstat BEFORE reading, then at most limit+1 bytes read."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
+    except (OSError, TypeError, ValueError):
+        raise Refused(code + '_UNREADABLE') from None
+    try:
+        st = os.fstat(fd)
+        need(stat.S_ISREG(st.st_mode), code + '_NOT_A_REGULAR_FILE')
+        need(st.st_size <= limit, code + '_TOO_LARGE')
+        chunks, left = [], limit + 1
+        while left > 0:
+            b = os.read(fd, min(left, 1 << 20))
+            if not b:
+                break
+            chunks.append(b); left -= len(b)
+        data = b''.join(chunks)
+        need(len(data) <= limit, code + '_TOO_LARGE')
+        return data
+    except OSError:
+        raise Refused(code + '_UNREADABLE') from None
+    finally:
+        os.close(fd)
+
+# ------------------------------------------------------------------------------------------------ code snapshot
+# TOCTOU (round 3): every gate5 code and data file is read exactly ONCE per process, into memory. The run manifest's
+# hashes, every decision (open decisions, phase templates, release images, capacity profile) and the modules this
+# runner executes (credential_plan, phase_templates, freeze_plan, capacity_report) all come from those same bytes.
+# Nothing is imported from deploy/gate5 by path and nothing is re-read from disk later in the process.
+_SNAP = {}
+
+def snap(path, limit=CODE_LIMIT, code='CODE_FILE'):
+    key = str(path)
+    if key not in _SNAP:
+        _SNAP[key] = bounded_read(path, limit, code)
+    return _SNAP[key]
+
+def _reset_snapshot():
+    """Test seam only: forget the per-process snapshot, as a new CLI process would (own source stays seeded)."""
+    _SNAP.clear()
+    _SNAP[str(Path(_SELF_PATH))] = _SELF_BYTES
+
+_reset_snapshot()
+
+def _module_from_bytes(name, deps):
+    """Execute deploy/gate5/<name>.py from its snapshot bytes as a private module object (deps are the modules it
+    imports, themselves built from snapshot bytes); sys.modules is restored afterwards."""
+    path = ROOT / (name + '.py')
+    data = snap(path)
+    m = types.ModuleType(name)
+    m.__file__ = str(path)
+    saved = {k: sys.modules.get(k) for k in (*deps, name)}
+    try:
+        sys.modules.update(deps)
+        sys.modules[name] = m
+        exec(compile(data, str(path), 'exec'), m.__dict__)
+    finally:
+        for k, old in saved.items():
+            if old is None:
+                sys.modules.pop(k, None)
+            else:
+                sys.modules[k] = old
+    return m
+
+if len(_SELF_BYTES) > CODE_LIMIT:
+    raise SystemExit('SITTING_REFUSED: CODE_FILE_TOO_LARGE')
+credential_plan = _module_from_bytes('credential_plan', {})
+pt = _module_from_bytes('phase_templates', {'credential_plan': credential_plan})
+freeze_plan = _module_from_bytes('freeze_plan', {'phase_templates': pt, 'credential_plan': credential_plan})
+capacity_report = _module_from_bytes('capacity_report', {})
+assert PRODUCTION_COMMIT_FULL.startswith(pt.PRODUCTION_COMMIT)
+
+def gate5_text(name):
+    """A gate5 data file's text, from the snapshot (the bytes the run manifest hashes)."""
+    return snap(code_file(name)).decode('utf-8')
 
 def step(name, kind, needs, actions, rollback, evidence=None, pre=None):
     # pre: evidence checked at 'begin', before anything is recorded; a refusal begins nothing.
@@ -180,8 +297,13 @@ STEPS = [
     step('new-resources', 'operator', ['merge'], ['Staged create: compliance, coordinator, observer, backup-trigger and EMPTY client-portal services (D01: no source, domain or variables); compliance/coordinator/observer volumes (us-west2, 5000 MB)',
         'Review staged diff contains only these; separate approval; commit'],
         'Delete only the newly created empty services/volumes, after founder inspection. Never touch existing volumes.', 'new_ids'),
-    step('closed-configuration', 'operator', ['new-resources'], ['Stage per-role source/settings/disabled variables (BACKUP_LAUNCH_ENABLED=0); Ledger is NOT staged (D06)',
-        'Compare staged diff to frozen plan; separate approval; commit'],
+    step('closed-configuration', 'operator', ['new-resources'], ['Begin refuses if the baseline PASS is more than 6 hours old '
+                                                                 '(BASELINE_STALE): start a fresh run with a fresh baseline',
+        'Stage per-role source/settings/disabled variables (BACKUP_LAUNCH_ENABLED=0); Ledger is NOT staged (D06); '
+        'observer BACKUP_FIRST_DUE_UTC_SECONDS = 11:00 UTC on the day after the America/Los_Angeles date of this '
+        'close (D12)',
+        'Compare staged diff to frozen plan; separate approval; commit; close evidence carries the chosen '
+        'backup_first_due_utc_seconds, which the runner checks and records'],
         'Discard staged changes; redeploy recorded rollback deployments for touched owners.', 'staged'),
     step('secret-provision', 'writer', ['closed-configuration'], ['Begin needs evidence of zero staged changes environment-wide (D04)',
         'provision_operator.py --apply with four confirmations; hidden input on this terminal only'],
@@ -207,12 +329,15 @@ STEPS = [
         'Compliance: commit the staged one-shot and URL; deploy once (restart NEVER); capture COMMISSIONED_CLOSED '
         'output; stage start command back to none; commit without deploying (D11). LEDGER_SERVICE_URL stays until '
         'ledger-switch',
-        'Evidence is the COMMISSIONED_CLOSED output line only; Railway deployment status is never proof'],
+        'Close evidence is the COMMISSIONED_CLOSED output object exactly as compliance_commission.py prints it (both '
+        'passes, same proposal id, log_sha256) plus start_command_readback: null (D11 restored); Railway '
+        'deployment status is never proof'],
         'Stop Compliance; leave store untouched for inspection; legacy Ledger unchanged.', 'commission',
         'commission_guard'),
-    step('ledger-switch', 'operator', ['compliance-commission'], ['Review the still-staged Ledger owner change and '
-                                                                  'the removal of LEDGER_SERVICE_URL from Compliance '
-                                                                  'against frozen plan; separate approval; commit',
+    step('ledger-switch', 'operator', ['compliance-commission'], ['After COMMISSIONED_CLOSED: stage the Ledger owner '
+                                                                  'change and the removal of LEDGER_SERVICE_URL from '
+                                                                  'Compliance; compare against frozen plan; separate '
+                                                                  'approval; commit',
         'Close evidence: staged services exactly ledger and compliance, plus the names-only Compliance variable '
         'readback after the commit; LEDGER_SERVICE_URL must be absent'],
         'Redeploy recorded legacy Ledger rollback deployment.', 'ledger_switch'),
@@ -225,16 +350,21 @@ STEPS = [
     step('owner-limits', 'operator', ['routing'], ['Stage approved limits on ledger, legal, finance, seo; read back effective byte limits; approve; commit'],
         'Restore pre-sitting limit settings (recorded at baseline as UNKNOWN unless exposed).', 'staged'),
     *[step('owner-activation:' + o, 'operator', ['owner-limits'] if i == 0 else ['owner-activation:' + OWNER_ORDER[i - 1]],
-           [f'Set BACKUP_LAUNCH_ENABLED=1 on {o}; deploy; native health and control authentication pass before next owner']
+           [f'Set BACKUP_LAUNCH_ENABLED=1 on {o}; deploy; native health and control authentication pass before next owner',
+            'Close evidence: staged service ' + o + ' only, plus native_health "healthy" and control_authentication '
+            '"PASS"' + (' (seo: see questions file R3-Q2)' if o == 'seo' else '')]
            + (['D16: authenticated /seo/v1/status kill_switches.capabilities_by_env includes audit, fetch, render, ai_probe'] if o == 'seo' else []),
            f'Set BACKUP_LAUNCH_ENABLED=0 on {o}; redeploy; stop activation order.',
            'seo_activation' if o == 'seo' else 'staged') for i, o in enumerate(OWNER_ORDER)],
-    step('control-activation', 'operator', ['owner-activation:seo'], ['Enable coordinator, then observer and alerts; authenticated control health; alert delivery receipt'],
+    step('control-activation', 'operator', ['owner-activation:seo'], ['Enable coordinator, then observer and alerts; authenticated control health; alert delivery receipt',
+        'Close evidence: staged coordinator and observer, control_health "healthy", control_authentication "PASS", '
+        'alert_delivery_receipt_id of the delivered test alert'],
         'Disable observer alerts and coordinator launch; redeploy.', 'staged'),
     step('crash-notification', 'operator', ['control-activation'], ['Founder confirms effective notification settings; approved synthetic crash on approved target; matching email received'],
         'Redeploy the recorded healthy deployment of the crash target.', 'crash'),
-    step('schedule-activation', 'operator', ['crash-notification'], ['Set trigger launch, cron 0 11 * * *, observer first due; read back all three; first due must be exactly 11:00 '
-        'UTC on the calendar day after the America/Los_Angeles date at close (D12)'],
+    step('schedule-activation', 'operator', ['crash-notification'], ['Set trigger launch, cron 0 11 * * *; read back trigger launch, cron and the observer first due; first due must equal '
+        'the value recorded at closed-configuration (D12: 11:00 UTC on the day after the America/Los_Angeles date of '
+        'that close)'],
         'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.', 'schedule'),
     step('backup-proof', 'operator', ['schedule-activation'], ['All-five seal/verify/restart/reopen; B2 snapshots and catalog; restore to approved empty isolated targets; reconcile; delete targets; report cost'],
         'Keep platform backup schedules; delete only approved restore targets; preservation repository untouched.', 'attest'),
@@ -254,30 +384,6 @@ BY_NAME = {s['name']: s for s in STEPS}
 STEP_INDEX = {s['name']: i for i, s in enumerate(STEPS)}
 
 # ------------------------------------------------------------------------------------------------ bounded input
-def bounded_read(path, limit, code):
-    """Regular file only, size checked by fstat BEFORE reading, then at most limit+1 bytes read."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
-    except (OSError, TypeError, ValueError):
-        raise Refused(code + '_UNREADABLE') from None
-    try:
-        st = os.fstat(fd)
-        need(stat.S_ISREG(st.st_mode), code + '_NOT_A_REGULAR_FILE')
-        need(st.st_size <= limit, code + '_TOO_LARGE')
-        chunks, left = [], limit + 1
-        while left > 0:
-            b = os.read(fd, min(left, 1 << 20))
-            if not b:
-                break
-            chunks.append(b); left -= len(b)
-        data = b''.join(chunks)
-        need(len(data) <= limit, code + '_TOO_LARGE')
-        return data
-    except OSError:
-        raise Refused(code + '_UNREADABLE') from None
-    finally:
-        os.close(fd)
-
 def _no_dupes(pairs):
     out = {}
     for k, v in pairs:
@@ -289,7 +395,8 @@ def _no_constants(name):
     raise Refused('NON_FINITE_NUMBER')
 
 def strict_json(data, code):
-    """UTF-8 JSON object; duplicate keys, NaN/Infinity, bad characters and deep nesting refuse."""
+    """UTF-8 JSON object; duplicate keys, NaN/Infinity (also by overflow, e.g. 1e999), bad characters and deep
+    nesting refuse."""
     try:
         text = data.decode('utf-8')
     except UnicodeDecodeError:
@@ -301,32 +408,44 @@ def strict_json(data, code):
     except (ValueError, RecursionError, MemoryError):
         raise Refused(code + '_MALFORMED') from None
     need(type(obj) is dict, code + '_NOT_AN_OBJECT')
-    for s in strings(obj):
-        need(not BAD_CHARS.search(s), code + '_BAD_CHARACTER')
+    for s in leaves(obj):
+        if type(s) is str:
+            need(not BAD_CHARS.search(s), code + '_BAD_CHARACTER')
+        elif type(s) is float:
+            need(math.isfinite(s), code + '_NON_FINITE_NUMBER')
     return text, obj
 
-def strings(obj, depth=0):
-    """Every key and string value of decoded JSON (iterative bound on depth)."""
+def leaves(obj):
+    """Every key and scalar value of decoded JSON (iterative, depth bounded)."""
     stack = [(obj, 0)]
     while stack:
         o, d = stack.pop()
         need(d <= 64, 'JSON_TOO_DEEP')
-        if type(o) is str:
-            yield o
-        elif type(o) is dict:
+        if type(o) is dict:
             for k, v in o.items():
                 yield k
                 stack.append((v, d + 1))
         elif type(o) is list:
             stack.extend((v, d + 1) for v in o)
+        else:
+            yield o
+
+def strings(obj, depth=0):
+    """Every key and string value of decoded JSON."""
+    return (s for s in leaves(obj) if type(s) is str)
 
 def _allowed_digest(key, value):
+    """Exactly the known digest/commit keys may carry long hex: *sha256 -> 64 hex, image -> ref@sha256:<64 hex>,
+    commit keys -> 40 hex (or the production commit), anything -> sha256:<64 hex>."""
     return ((key.endswith('sha256') and HEX64.fullmatch(value) is not None)
+            or (key == 'image' and IMAGE_REF.fullmatch(value) is not None)
+            or (key in COMMIT_KEYS and re.fullmatch('[0-9a-f]{40}', value) is not None)
             or re.fullmatch('sha256:[0-9a-f]{64}', value) is not None or value == PRODUCTION_COMMIT_FULL)
 
 def secret_scan(text, obj, code='EVIDENCE_MAY_CONTAIN_SECRET'):
-    """Raw text (public digests removed) AND every decoded string: \\u escapes cannot hide a secret."""
-    need(not SECRETISH.search(DIGEST.sub('', text).replace(PRODUCTION_COMMIT_FULL, '')), code)
+    """Every decoded key and string (\\u escapes cannot hide a secret) AND the raw text with exactly the exempt
+    keyed values removed (catches long numeric runs)."""
+    exempt = []
     stack = [(None, obj)]
     while stack:
         key, o = stack.pop()
@@ -336,15 +455,27 @@ def secret_scan(text, obj, code='EVIDENCE_MAY_CONTAIN_SECRET'):
                 stack.append((k, v))
         elif type(o) is list:
             stack.extend((key, v) for v in o)
-        elif type(o) is str and not (key is not None and _allowed_digest(key, o)):
-            need(not SECRETISH.search(o), code)
+        elif type(o) is str:
+            if key is not None and _allowed_digest(key, o):
+                exempt.append(o)
+            else:
+                need(not SECRETISH.search(o), code)
+    raw = text
+    for v in sorted(set(exempt), key=len, reverse=True):
+        raw = raw.replace(v, '')
+    need(not SECRETISH.search(raw), code)
 
-def load_evidence(path):
-    """Returns (decoded object, sha256 of the exact bytes)."""
+def load_evidence_full(path):
+    """Returns (decoded object, sha256 of its canonical JSON, sha256 of the exact bytes). Single use is keyed by the
+    canonical hash, so re-encoding (whitespace, key order, escapes) cannot replay evidence."""
     data = bounded_read(path, EVIDENCE_LIMIT, 'EVIDENCE')
     text, obj = strict_json(data, 'EVIDENCE')
     secret_scan(text, obj)
-    return obj, sha(data)
+    return obj, sha(canonical(obj)), sha(data)
+
+def load_evidence(path):
+    obj, canon, _ = load_evidence_full(path)
+    return obj, canon
 
 def is_int(x):
     return type(x) is int
@@ -363,8 +494,11 @@ def code_manifest():
     listed = set(freeze_plan.INPUTS)
     need(listed and len(listed) == len(freeze_plan.INPUTS), 'CODE_LIST_INVALID')
     on_disk = {p.name for p in ROOT.iterdir() if p.suffix in ('.py', '.json', '.mjs')}
-    need(on_disk <= listed, 'UNLISTED_CODE_FILE:' + ','.join(sorted(on_disk - listed)))
-    return {n: sha(bounded_read(code_file(n), CODE_LIMIT, 'CODE_FILE')) for n in sorted(listed)}
+    need(on_disk <= listed, 'UNLISTED_CODE_FILE:' + safe_text(','.join(sorted(on_disk - listed)))[:200])
+    code = {n: sha(snap(code_file(n))) for n in sorted(listed)}
+    # The runner executing now must be the bound one: its own source, hashed at process start.
+    need(code.get('sitting_runner.py') == SELF_SHA256, 'CODE_DRIFT:sitting_runner.py')
+    return code
 
 def load_plan(path):
     data = bounded_read(path, PLAN_LIMIT, 'PLAN')
@@ -397,6 +531,10 @@ def check_inputs(frozen, code):
         need(inputs[n] == code[n], 'INPUT_DRIFT:' + n)
 
 # ------------------------------------------------------------------------------------------------ run directory
+def safe_text(s):
+    """Terminal-safe: printable ASCII kept, everything else (newline, controls, non-ASCII) backslash-escaped."""
+    return str(s).encode('unicode_escape').decode('ascii')
+
 def run_dir(path):
     p = Path(path)
     need(p.is_absolute(), 'RUN_DIR_MUST_BE_PRIVATE')
@@ -442,31 +580,105 @@ def write_new(f, obj):
     fsync_dir(f.parent)
 
 def write_atomic(f, data):
-    """tmp (O_EXCL) + fsync + os.replace + directory fsync; a crash leaves the old state or the new one, never a
-    partial record (an orphan .tmp-* file is ignored)."""
+    """tmp (O_EXCL) + fsync + link + directory fsync: the file appears complete or not at all and never replaces an
+    existing one. The tmp file is removed in every non-crash path; a crash can leave a stray .tmp-* entry, which
+    makes the run directory refuse (fail closed)."""
     need(not f.exists(), 'RECORD_EXISTS')
     tmp = f.parent / ('.tmp-' + uuid.uuid4().hex)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
-        os.fsync(fd)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(tmp, f)
+        except FileExistsError:
+            raise Refused('RECORD_EXISTS') from None
     finally:
-        os.close(fd)
-    os.replace(tmp, f)
+        os.unlink(tmp)
     fsync_dir(f.parent)
 
 def entries(d):
     names = []
     for e in os.listdir(d):
-        if e.startswith('.tmp-'):
-            continue
-        need(e in RUN_DIR_FIXED or RECORD_FILE.fullmatch(e), 'RUN_DIR_UNEXPECTED_ENTRY:' + e[:64].encode(
-            'ascii', 'backslashreplace').decode())
+        need(e in RUN_DIR_FIXED or RECORD_FILE.fullmatch(e), 'RUN_DIR_UNEXPECTED_ENTRY:' + safe_text(e[:64]))
         names.append(e)
     return names
 
+# ------------------------------------------------------------------------------------------------ key store
+class MacKeychain:
+    """Per-sitting HMAC key and chain head as generic passwords in the user's default macOS keychain, through
+    /usr/bin/security. Item names are scoped to the run id. Values never travel in argv: writes go through
+    `security -i`, which reads the command line from stdin; reads print the value to a pipe we hold."""
+    SECURITY = '/usr/bin/security'
+    ACCOUNT = 'zbm-gate5-sitting'
+
+    def _service(self, run_id, kind):
+        need(type(run_id) is str and freeze_plan.UUID.fullmatch(run_id) is not None, 'KEYSTORE_RUN_ID')
+        return 'zbm-gate5-sitting.' + run_id + '.' + kind
+
+    def _write(self, service, value, update):
+        need(re.fullmatch('[0-9a-f:]{1,200}', value) is not None, 'KEYSTORE_VALUE')
+        line = 'add-generic-password ' + ('-U ' if update else '') + '-a ' + self.ACCOUNT + ' -s ' + service + ' -w ' + value
+        try:
+            r = subprocess.run([self.SECURITY, '-i'], input=line + '\n', capture_output=True, text=True, timeout=30,
+                               env={'PATH': '/usr/bin:/bin'})
+        except (OSError, subprocess.TimeoutExpired):
+            raise Refused('KEYSTORE_WRITE_FAILED') from None
+        need(r.returncode == 0 and not r.stderr.strip(), 'KEYSTORE_WRITE_FAILED')
+
+    def _read(self, service):
+        try:
+            r = subprocess.run([self.SECURITY, 'find-generic-password', '-a', self.ACCOUNT, '-s', service, '-w'],
+                               capture_output=True, text=True, timeout=30, env={'PATH': '/usr/bin:/bin'})
+        except (OSError, subprocess.TimeoutExpired):
+            raise Refused('KEYSTORE_READ_FAILED') from None
+        need(r.returncode == 0, 'KEYSTORE_ITEM_MISSING')
+        return r.stdout.strip()
+
+    def create_key(self, run_id):
+        key = secrets.token_hex(32)
+        self._write(self._service(run_id, 'key'), key, update=False)  # no -U: an existing item refuses
+        return bytes.fromhex(key)
+
+    def get_key(self, run_id):
+        v = self._read(self._service(run_id, 'key'))
+        need(re.fullmatch('[0-9a-f]{64}', v) is not None, 'KEYSTORE_KEY_INVALID')
+        return bytes.fromhex(v)
+
+    def set_head(self, run_id, head):
+        self._write(self._service(run_id, 'head'), head, update=True)
+
+    def get_head(self, run_id):
+        return self._read(self._service(run_id, 'head'))
+
+def keystore():
+    if KEYSTORE is not None:
+        return KEYSTORE
+    if sys.platform == 'darwin' and os.path.exists(MacKeychain.SECURITY):
+        return MacKeychain()
+    raise Refused('KEYSTORE_UNAVAILABLE')
+
+def mac(key, obj):
+    """HMAC-SHA256 over the canonical bytes of obj without its 'hmac' field."""
+    return hmac.new(key, canonical({k: v for k, v in obj.items() if k != 'hmac'}), hashlib.sha256).hexdigest()
+
+def mac_ok(key, obj):
+    return type(obj.get('hmac')) is str and hmac.compare_digest(obj['hmac'], mac(key, obj))
+
+def head_value(seq, record_sha):
+    return '%d:%s' % (seq, record_sha)
+
+def parse_head(v):
+    m = re.fullmatch('([0-9]{1,6}):([0-9a-f]{64})', v or '')
+    need(m is not None, 'CHAIN_HEAD_INVALID')
+    return int(m.group(1)), m.group(2)
+
+# ------------------------------------------------------------------------------------------------ manifest and chain
 def load_manifest(d):
     f = d / MANIFEST
     if not f.exists():
@@ -474,6 +686,7 @@ def load_manifest(d):
     data = bounded_read(f, RECORD_LIMIT, 'MANIFEST')
     _, m = strict_json(data, 'MANIFEST')
     need(set(m) == MANIFEST_KEYS and m['schema'] == MANIFEST_SCHEMA and type(m['run_id']) is str
+         and freeze_plan.UUID.fullmatch(m['run_id']) is not None
          and type(m['code']) is dict and type(m['target']) is dict, 'MANIFEST_SCHEMA')
     return m, sha(data)
 
@@ -494,61 +707,95 @@ def create_manifest(d, plan_sha, frozen, code):
     m = {'schema': MANIFEST_SCHEMA, 'run_id': str(uuid.uuid4()),
          'created_at': dt.datetime.now(dt.timezone.utc).isoformat(), 'run_dir': str(d), 'run_dir_dev': st.st_dev,
          'run_dir_ino': st.st_ino, 'plan_sha256': plan_sha, 'code': code, 'target': plan_target(frozen)}
+    ks = keystore()
+    key = ks.create_key(m['run_id'])
+    m['hmac'] = mac(key, m)
     data = canonical(m)
+    # The head anchor is set before the manifest appears: a crash in between leaves an unused key-store item, never
+    # a manifest without an anchor.
+    ks.set_head(m['run_id'], head_value(0, sha(data)))
     # tmp + fsync + link: the manifest appears complete or not at all, and link() never replaces an existing one.
     tmp = d / ('.tmp-' + uuid.uuid4().hex)
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    try:
-        os.link(tmp, d / MANIFEST)
-    except FileExistsError:
-        raise Refused('RUN_ALREADY_INITIALISED') from None
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(tmp, d / MANIFEST)
+        except FileExistsError:
+            raise Refused('RUN_ALREADY_INITIALISED') from None
     finally:
         os.unlink(tmp)
     fsync_dir(d)
     return m, sha(data)
 
-def load_chain(d, m, m_sha):
-    """Verify the whole record chain: contiguous, linked by sha256, bound to this run and plan, legal
-    transitions (UNKNOWN once, then exactly one PASS or FAIL), evidence never reused."""
+def load_chain(d, m, m_sha, key=None, head=None):
+    """Verify the whole record chain: contiguous, linked by sha256, every record (and the manifest) HMAC'd with this
+    run's key, the last record equal to the key store's head anchor (a removed tail refuses), bound to this run and
+    plan, legal transitions (UNKNOWN once, then exactly one PASS or FAIL; a STOP record ends the run: afterwards only
+    FAIL records), evidence never reused. Returns the chain; key/head are looked up in the key store when omitted."""
     names = entries(d)
     recs = sorted(n for n in names if RECORD_FILE.fullmatch(n))
     if m is None:
         need(not recs and MANIFEST not in names, 'RUN_DIR_NOT_EMPTY')
-        return []
-    chain, prev, used, state = [], m_sha, set(), {}
+        return Chain([], ZERO, False, False)
+    if key is None:
+        ks = keystore()
+        key = ks.get_key(m['run_id'])
+        head = ks.get_head(m['run_id'])
+    need(mac_ok(key, m), 'MANIFEST_HMAC_INVALID')
+    h_seq, h_sha = parse_head(head)
+    chain, prev, used, state, stopped, shas = [], m_sha, set(), {}, False, [m_sha]
     for i, n in enumerate(recs, 1):
         need(n == 'rec-%04d.json' % i, 'CHAIN_GAP')
         data = bounded_read(d / n, RECORD_LIMIT, 'RECORD')
         _, r = strict_json(data, 'RECORD')
-        need(set(r) == RECORD_KEYS and r['schema'] == RECORD_SCHEMA and r['seq'] == i and is_int(r['seq']),
+        need(set(r) == RECORD_KEYS and r['schema'] == RECORD_SCHEMA and is_int(r['seq']) and r['seq'] == i,
              'RECORD_SCHEMA')
+        need(mac_ok(key, r), 'RECORD_HMAC_INVALID')
         need(r['run_id'] == m['run_id'] and r['plan_sha256'] == m['plan_sha256']
              and r['code_sha256'] == sha(canonical(m['code'])), 'RECORD_NOT_BOUND_TO_RUN')
         need(r['prev_record_sha256'] == prev, 'CHAIN_BROKEN')
-        need(r['step'] in BY_NAME and r['status'] in ('UNKNOWN', 'PASS', 'FAIL'), 'RECORD_SCHEMA')
+        need(type(r['step']) is str and r['step'] in BY_NAME and r['status'] in RECORD_STATUSES, 'RECORD_SCHEMA')
         before = state.get(r['step'])
-        need((before is None and r['status'] == 'UNKNOWN') or (before == 'UNKNOWN' and r['status'] != 'UNKNOWN'),
-             'RECORD_TRANSITION')
+        if r['status'] == 'STOP':
+            need(not stopped and r['evidence_sha256'] is None, 'RECORD_TRANSITION')
+            stopped = True
+        else:
+            need((before is None and r['status'] == 'UNKNOWN') or (before == 'UNKNOWN' and r['status'] != 'UNKNOWN'),
+                 'RECORD_TRANSITION')
+            # FAIL only after the STOP record; nothing but FAIL after it.
+            need((r['status'] == 'FAIL') == stopped, 'RECORD_TRANSITION')
+            state[r['step']] = r['status']
         ev = r['evidence_sha256']
         if ev is not None:
             need(type(ev) is str and HEX64.fullmatch(ev) is not None and ev not in used, 'EVIDENCE_REUSED_IN_CHAIN')
             used.add(ev)
-        state[r['step']] = r['status']
         chain.append(r)
         prev = sha(data)
-    return chain
+        shas.append(prev)
+    # Chain-end anchor: the head names the last record, or (a crash between the record write and the head update)
+    # the one before it, in which case the extra record is HMAC-valid and the head is re-anchored under the lock.
+    last = len(chain)
+    need((h_seq == last and h_sha == prev) or (h_seq == last - 1 and h_seq >= 0 and h_sha == shas[h_seq]),
+         'CHAIN_HEAD_MISMATCH')
+    return Chain(chain, prev, stopped, h_seq != last)
+
+class Chain(list):
+    def __init__(self, records, head_sha, stopped, head_lag):
+        super().__init__(records)
+        self.head_sha, self.stopped, self.head_lag = head_sha, stopped, head_lag
 
 def chain_state(chain):
     out = {}
     for r in chain:
-        out[r['step']] = r['status']
+        if r['status'] != 'STOP':
+            out[r['step']] = r['status']
     return out
 
 def chain_facts(chain, name):
@@ -557,31 +804,57 @@ def chain_facts(chain, name):
             return r['facts']
     return None
 
+def chain_record(chain, name, status):
+    for r in chain:
+        if r['step'] == name and r['status'] == status:
+            return r
+    return None
+
 class Run:
     """A verified view of a bound run directory (taken under the lock)."""
-    def __init__(self, d, m, m_sha, chain):
+    def __init__(self, d, m, m_sha, chain, key=None, ks=None):
+        if not isinstance(chain, Chain):
+            chain = Chain(chain, sha(canonical(chain[-1])) if chain else m_sha, False, False)
         self.d, self.m, self.m_sha, self.chain = d, m, m_sha, chain
+        self.ks = ks or (keystore() if m is not None else None)
+        self.key = key if key is not None or m is None else self.ks.get_key(m['run_id'])
+        if m is not None and chain.head_lag:
+            self.ks.set_head(m['run_id'], head_value(len(chain), chain.head_sha))
+            chain.head_lag = False
+    @property
+    def stopped(self):
+        return self.chain.stopped or (self.d / 'STOP').exists()
+    def head_code(self):
+        return (self.chain.head_sha if self.m is not None else ZERO)[:8]
     def status(self, name):
         return chain_state(self.chain).get(name)
     def append(self, name, status, evidence_sha=None, note=None, facts=None):
-        # STOP is re-checked under the lock immediately before every record: no PASS (and no new begin) under STOP.
-        if status != 'FAIL':
-            need(not (self.d / 'STOP').exists(), 'RUN_STOPPED')
+        # STOP is re-checked under the lock immediately before every record: no PASS (and no new begin) under STOP,
+        # whether STOP is the chained STOP record or a plain STOP file (a plain file is not trusted to clear, only
+        # to halt).
+        if status not in ('FAIL', 'STOP'):
+            need(not self.stopped, 'RUN_STOPPED')
         if evidence_sha is not None:
             need(all(r['evidence_sha256'] != evidence_sha for r in self.chain), 'EVIDENCE_ALREADY_USED')
             claim_evidence(evidence_sha, self.m['run_id'], name)
-        prev = sha(bounded_read(self.d / ('rec-%04d.json' % len(self.chain)), RECORD_LIMIT, 'RECORD')) \
-            if self.chain else self.m_sha
+            if status not in ('FAIL', 'STOP'):
+                need(not self.stopped, 'RUN_STOPPED')  # STOP written out of band during the claim
         r = {'schema': RECORD_SCHEMA, 'run_id': self.m['run_id'], 'plan_sha256': self.m['plan_sha256'],
              'code_sha256': sha(canonical(self.m['code'])), 'seq': len(self.chain) + 1, 'step': name,
              'status': status, 'evidence_sha256': evidence_sha, 'note': note, 'facts': facts,
-             'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'prev_record_sha256': prev}
-        write_atomic(self.d / ('rec-%04d.json' % r['seq']), canonical(r))
+             'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'prev_record_sha256': self.chain.head_sha}
+        r['hmac'] = mac(self.key, r)
+        data = canonical(r)
+        write_atomic(self.d / ('rec-%04d.json' % r['seq']), data)
         self.chain.append(r)
+        self.chain.head_sha = sha(data)
+        if status == 'STOP':
+            self.chain.stopped = True
+        self.ks.set_head(self.m['run_id'], head_value(r['seq'], self.chain.head_sha))
         return r
 
 def claim_evidence(evidence_sha, run_id, name):
-    """Single use across runs: an O_EXCL marker per evidence sha256 under the private root."""
+    """Single use across runs: an O_EXCL marker per canonical evidence sha256 under the private root."""
     reg = PRIVATE_ROOT.resolve() / '.gate5-evidence-used'
     try:
         os.mkdir(reg, 0o700)
@@ -605,7 +878,10 @@ def open_run(d, plan_path, create=False):
         load_chain(d, None, None)
         return None, frozen, plan_sha, code
     verify_binding(d, m, plan_sha, frozen, code)
-    return Run(d, m, m_sha, load_chain(d, m, m_sha)), frozen, plan_sha, code
+    ks = keystore()
+    key = ks.get_key(m['run_id'])
+    chain = load_chain(d, m, m_sha, key, ks.get_head(m['run_id']))
+    return Run(d, m, m_sha, chain, key, ks), frozen, plan_sha, code
 
 def record(d, name):
     """Latest status of a step from the verified chain ({'step', 'status'}), or None if never begun."""
@@ -615,20 +891,20 @@ def record(d, name):
 
 def write_stop(d, name, reason):
     try:
-        write_new(d / 'STOP', {'stopped_at': name, 'reason': reason})
+        write_new(d / 'STOP', {'stopped_at': name, 'reason': safe_text(reason)[:200]})
     except FileExistsError:
         pass
 
 def confirm(phrase):
     need(sys.stdin.isatty(), 'TERMINAL_REQUIRED')
     try:
-        typed = input(f'Type exactly "{phrase}" to continue: ')
+        typed = input(f'Chain head {phrase.rsplit(" ", 1)[-1]}. Type exactly "{phrase}" to continue: ')
     except EOFError:
         raise Refused('NOT_APPROVED') from None
     need(typed == phrase, 'NOT_APPROVED')
 
 def decisions():
-    data = bounded_read(DECISIONS, CODE_LIMIT, 'DECISIONS')
+    data = snap(DECISIONS, CODE_LIMIT, 'DECISIONS')
     _, obj = strict_json(data, 'DECISIONS')
     rows = obj.get('decisions')
     need(type(rows) is list and all(type(r) is dict and type(r.get('id')) is str and type(r.get('status')) is str
@@ -645,17 +921,21 @@ def status(d):
     try:
         m, m_sha = load_manifest(d)
         chain = load_chain(d, m, m_sha)
-        state, chain_ok = chain_state(chain), 'VALID'
+        state, chain_ok, stop = chain_state(chain), 'VALID', stop or chain.stopped
     except Refused as e:
-        state, chain_ok = {}, 'INVALID:' + str(e)
+        state, chain_ok = {}, 'INVALID:' + safe_text(e)[:200]
     return {'stopped': stop, 'chain': chain_ok,
             'steps': [{'step': s['name'], 'status': state.get(s['name'], 'NOT_STARTED')} for s in STEPS]}
 
 # ------------------------------------------------------------------------------------------------ expected sets
+def templates():
+    """phase_templates built from the snapshot bytes the run manifest pins (no second read of the disk)."""
+    return pt.templates(read_text=gate5_text)
+
 def phase_roles():
     """Service roles each phase touches, derived from phase_templates (pinned by the code manifest)."""
     out = {}
-    for p in pt.templates()['phases']:
+    for p in templates()['phases']:
         roles = set()
         for o in p.get('operations', []):
             a = o['arguments']
@@ -676,6 +956,12 @@ def expected_staged(step_name):
     return roles[phase]
 
 # ------------------------------------------------------------------------------------------------ verifiers
+# Per-step evidence beyond the staged-change readback (round 3). owner-activation:seo keeps its own kind (see the
+# questions file, R3-Q2).
+STAGED_EXTRA = {'closed-configuration': frozenset({'backup_first_due_utc_seconds'}),
+                'control-activation': CONTROL_KEYS,
+                **{'owner-activation:' + o: OWNER_HEALTH_KEYS for o in OWNER_ORDER if o != 'seo'}}
+
 def staged_check(ev, step_name, extra=frozenset()):
     need(type(ev) is dict and set(ev) == STAGED_KEYS | set(extra), 'STAGED_SCHEMA')
     staged = name_list(ev['staged_services'], SERVICE_NAME, 'STAGED_SCHEMA')
@@ -697,7 +983,7 @@ def first_due_for(now):
 
 def image_source_check():
     for f in IMAGE_SOURCE_FILES:
-        need(sha(bounded_read(REPO_ROOT / f, CODE_LIMIT, 'IMAGE_SOURCE')) == IMAGE_SOURCE_SHA256[f],
+        need(sha(snap(REPO_ROOT / f, CODE_LIMIT, 'IMAGE_SOURCE')) == IMAGE_SOURCE_SHA256[f],
              'IMAGE_SOURCE_DRIFT:' + f)
 
 def run_of(d, ctx):
@@ -721,7 +1007,9 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         return ('no OPEN or RECOMMENDED decisions; DEFERRED (still block the steps they list): '
                 + (','.join(deferred) or 'none') + '; frozen inputs match'), None
     if kind == 'writer_state':
-        return writer_state_check(d)[0], None
+        note, names, state_sha = writer_state_check(d)
+        return note + ' (' + str(len(names)) + ' names)', {'writer_state_sha256': state_sha,
+                                                         'completed_names': sorted(names)}
     if kind == 'zero_staged':
         need(type(ev) is dict and set(ev) == {'environment_staged_changes'}
              and is_int(ev['environment_staged_changes']), 'ZERO_STAGED_SCHEMA')
@@ -732,9 +1020,12 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
     if kind == 'capacity':
         need(type(ev) is dict, 'CAPACITY_SCHEMA')
         try:
-            result = capacity_report.report(ev, now)
+            result = capacity_report.report(ev, now, profile=json.loads(gate5_text('capacity_profile.json')))
         except (ValueError, TypeError, AttributeError, KeyError) as e:
-            raise Refused('CAPACITY_' + (str(e) if isinstance(e, ValueError) else 'SCHEMA')[:64]) from None
+            # Only capacity_report's own codes are shown; any other message (e.g. a fromisoformat error that repeats
+            # the evidence value) is never echoed to the operator.
+            code = str(e) if isinstance(e, ValueError) and str(e) in CAPACITY_CODES else 'SCHEMA'
+            raise Refused('CAPACITY_' + code) from None
         need(result['status'] == 'CAPACITY_ONLY_PASS', 'CAPACITY_HOLD')
         return 'capacity below manual threshold for all five stores', None
     if kind == 'new_ids':
@@ -749,7 +1040,23 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         need(not known & set(ids), 'NEW_IDS_INVALID')
         return 'new identities recorded (names only shown)', None
     if kind == 'staged':
-        return staged_check(ev, step), None
+        extra = STAGED_EXTRA.get(step, frozenset())
+        note = staged_check({k: v for k, v in ev.items() if k not in extra} if type(ev) is dict and extra <= set(ev)
+                            else ev, step)
+        if step == 'closed-configuration':
+            due = ev['backup_first_due_utc_seconds']
+            need(is_int(due) and due == first_due_for(now), 'FIRST_DUE_INVALID')
+            return (note + '; observer first due 11:00 UTC the day after the Los Angeles close date (D12), recorded',
+                    {'first_due_utc_seconds': due})
+        if step == 'control-activation':
+            need(ev['control_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'CONTROL_NOT_HEALTHY')
+            rid = ev['alert_delivery_receipt_id']
+            need(type(rid) is str and RECEIPT_ID.fullmatch(rid) is not None, 'ALERT_RECEIPT_INVALID')
+            return note + '; control health and authentication PASS; alert delivery receipt recorded', None
+        if extra == OWNER_HEALTH_KEYS:
+            need(ev['native_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'OWNER_NOT_HEALTHY')
+            return note + '; native health and control authentication PASS', None
+        return note, None
     if kind == 'seo_activation':
         need(type(ev) is dict and set(ev) == STAGED_KEYS | {'seo_capabilities_by_env'}, 'STAGED_SCHEMA')
         caps = ev['seo_capabilities_by_env']
@@ -775,12 +1082,7 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         return (note + '; ' + ','.join(ROUTING_REDEPLOYED) + ' read back production@' + PRODUCTION_COMMIT_FULL
                 + '; ledger on the owner image set at ledger-switch'), None
     if kind == 'commission':
-        need(type(ev) is dict, 'COMMISSION_NOT_CLOSED')
-        need('deployment_status' not in ev, 'DEPLOYMENT_STATUS_IS_NOT_PROOF')
-        need(ev.get('state') == 'COMMISSIONED_CLOSED' and ev.get('seed_sha256') == SEED_SHA256
-             and ev.get('seed_approved') is False and ev.get('listener_started') is False
-             and ev.get('scheduler_started') is False, 'COMMISSION_NOT_CLOSED')
-        return 'compliance commissioned closed; seed not approved', None
+        return commission_check(ev), None
     if kind == 'crash':
         need(type(ev) is dict and set(ev) == {'deployment_status', 'matching_email_received'}
              and ev['deployment_status'] == 'CRASHED' and ev['matching_email_received'] is True,
@@ -791,8 +1093,12 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
              'SCHEDULE_READBACK')
         need(ev['cron'] == '0 11 * * *' and ev['trigger_launch_enabled'] == '1', 'SCHEDULE_READBACK')
         due = ev['first_due_utc_seconds']
-        need(is_int(due) and due == first_due_for(now) and due > now.timestamp(), 'FIRST_DUE_INVALID')
-        return 'schedule read back; first due 11:00 UTC the day after the Los Angeles close date (D12)', None
+        # D12 round 3: the value is chosen and checked once, at closed-configuration (the observer arms it at its
+        # first start); this readback must equal that recorded value, whatever the clock says now.
+        recorded = (chain_facts(run_of(d, ctx).chain, 'closed-configuration') or {}).get('first_due_utc_seconds')
+        need(is_int(recorded), 'FIRST_DUE_NOT_RECORDED')
+        need(is_int(due) and due == recorded, 'FIRST_DUE_INVALID')
+        return 'schedule read back; first due equals the value recorded at closed-configuration (D12)', None
     if kind == 'repoint':
         return repoint_check(ev, frozen)
     if kind == 'production_readback':
@@ -826,12 +1132,32 @@ ROUTING_REDEPLOYED = ('detection', 'orchestrator', 'stripe-gateway')
 
 def ledger_owner_digest():
     """sha256 digest of the image the ledger-switch phase sets on the Ledger (phase_templates, pinned by the manifest)."""
-    phase = next(p for p in pt.templates()['phases'] if p['name'] == 'ledger-switch')
+    phase = next(p for p in templates()['phases'] if p['name'] == 'ledger-switch')
     images = [o['arguments'].get('image') for o in phase['operations'] if o['tool'] == 'connect_service_source'
               and o['arguments'].get('serviceId') == '<service-id:ledger>']
     need(len(images) == 1 and type(images[0]) is str and re.fullmatch(r'[^@\s]+@sha256:[0-9a-f]{64}', images[0]),
          'LEDGER_OWNER_IMAGE_NOT_IN_PLAN')
     return images[0].rsplit(':', 1)[1]
+
+def commission_check(ev):
+    """compliance_commission.py's COMMISSIONED_CLOSED object, exact key set, plus the D11 readback."""
+    need(type(ev) is dict, 'COMMISSION_NOT_CLOSED')
+    need('deployment_status' not in ev, 'DEPLOYMENT_STATUS_IS_NOT_PROOF')
+    need(set(ev) == COMMISSION_KEYS | {'start_command_readback'}, 'COMMISSION_SCHEMA')
+    need(ev['state'] == 'COMMISSIONED_CLOSED' and ev['seed_sha256'] == SEED_SHA256 and ev['seed_approved'] is False
+         and ev['listener_started'] is False and ev['scheduler_started'] is False
+         and type(ev['log_sha256']) is str and HEX64.fullmatch(ev['log_sha256']) is not None, 'COMMISSION_NOT_CLOSED')
+    passes = ev['passes']
+    need(type(passes) is list and len(passes) == 2 and all(type(p) is dict and set(p) == PASS_KEYS for p in passes),
+         'COMMISSION_RESTART_PROOF')
+    need([p['existing_store'] for p in passes] == [False, True]
+         and all(type(p['proposal_id']) is str and PROPOSAL_ID.fullmatch(p['proposal_id']) for p in passes)
+         and passes[0]['proposal_id'] == passes[1]['proposal_id']
+         and all(is_int(p['log_records']) for p in passes) and 1 <= passes[0]['log_records'] <= passes[1]['log_records'],
+         'COMMISSION_RESTART_PROOF')
+    # D11: the one-shot start command is gone again (readback null = no start command) before anything else deploys.
+    need(ev['start_command_readback'] is None, 'COMMISSION_START_COMMAND_NOT_RESTORED')
+    return 'compliance commissioned closed; seed not approved; restart proof consistent; start command back to none'
 
 def attest(ev):
     need(type(ev) is dict and set(ev) == {'result', 'checked'} and ev['result'] == 'PASS'
@@ -841,13 +1167,20 @@ def attest(ev):
     return 'operator attested ' + str(len(ev['checked'])) + ' checks'
 
 def baseline_check(ev, frozen, evidence_sha, now):
+    """A malformed export (missing keys, null names, wrong types) is a refusal that leaves the step open, never a
+    crash that ends the run."""
     need(type(ev) is dict, 'BASELINE_SCHEMA')
     try:
-        freeze_plan.check_baseline(ev)
+        return _baseline_check(ev, frozen, evidence_sha, now)
+    except Refused:
+        raise
     except freeze_plan.Refused as e:
         raise Refused(str(e)) from None
-    except (KeyError, TypeError, AttributeError, ValueError):
+    except (KeyError, TypeError, AttributeError, ValueError, IndexError):
         raise Refused('BASELINE_SCHEMA') from None
+
+def _baseline_check(ev, frozen, evidence_sha, now):
+    freeze_plan.check_baseline(ev)
     captured = dt.datetime.fromisoformat(ev['captured_at'].replace('Z', '+00:00'))
     need(captured.tzinfo is not None, 'BASELINE_NOT_FRESH')
     age = now - captured
@@ -860,9 +1193,11 @@ def baseline_check(ev, frozen, evidence_sha, now):
         need(target['volumes'].get(v['mountedOn']['serviceName']) == v['id'], 'BASELINE_VOLUME_ID_DRIFT')
     for s in ev['services']:
         n = s['service']['name']
+        need(type(n) is str and n in frozen['preserve'], 'BASELINE_SCHEMA')
         need(target['services'].get(n) == s['service']['id'], 'BASELINE_SERVICE_ID_DRIFT:' + n)
         p = frozen['preserve'][n]
         need(sorted(s['variableNames']) == p['variableNames'] and s['domains'] == p['domains'], 'BASELINE_DRIFT:' + n)
+        need(s['tcpProxies'] == p.get('tcpProxies'), 'BASELINE_TCP_PROXY_DRIFT:' + n)
         src = s['config'].get('source') or {}
         need(type(src) is dict, 'BASELINE_SCHEMA')
         seen = (src.get('repo'), src.get('branch'), src.get('image'))
@@ -870,7 +1205,7 @@ def baseline_check(ev, frozen, evidence_sha, now):
              'BASELINE_SOURCE_DRIFT:' + n)
     image_source_check()
     same = evidence_sha is not None and evidence_sha == frozen.get('baseline_sha256')
-    return ('baseline matches frozen plan (IDs, names, sources' + ('; same bytes as frozen' if same else '')
+    return ('baseline matches frozen plan (IDs, names, sources, TCP proxies' + ('; same bytes as frozen' if same else '')
             + '); image source files match f5fa44b6')
 
 def repoint_check(ev, frozen):
@@ -905,16 +1240,27 @@ def production_readback(services, run, names):
              'READBACK_IMAGE_NOT_REPOINT_IMAGE:' + name)
 
 def writer_state_check(d):
+    """(note, completed names, sha256 of the exact writer-state.json bytes). Zero names refuse."""
     f = d / 'writer-state.json'
-    need(f.exists(), 'WRITER_NOT_COMPLETE')
-    _, st = strict_json(bounded_read(f, RECORD_LIMIT, 'WRITER_STATE'), 'WRITER_STATE')
+    need(f.exists() or f.is_symlink(), 'WRITER_NOT_COMPLETE')
+    data = bounded_read(f, RECORD_LIMIT, 'WRITER_STATE')
+    text, st = strict_json(data, 'WRITER_STATE')
+    secret_scan(text, st, 'WRITER_STATE_MAY_CONTAIN_SECRET')
     need(st.get('status') == 'COMPLETE_HOLD', 'WRITER_NOT_COMPLETE')
     names = name_list(st.get('completed_names'), WRITER_NAME, 'WRITER_STATE_SCHEMA')
-    return 'writer COMPLETE_HOLD', names
+    need(len(names) > 0, 'WRITER_STATE_NO_NAMES')
+    return 'writer COMPLETE_HOLD', names, sha(data)
 
 def secret_commit_check(ev, d, ctx):
     need(type(ev) is dict and set(ev) == STAGED_KEYS | {'staged_names', 'services'}, 'SECRET_COMMIT_SCHEMA')
-    _, written = writer_state_check(d)
+    # The names come from the secret-provision PASS record (HMAC'd), not from whatever writer-state.json holds now;
+    # the file must still be byte-identical to the one that step recorded.
+    facts = chain_facts(run_of(d, ctx).chain, 'secret-provision') or {}
+    written = facts.get('completed_names')
+    need(type(written) is list and written and type(facts.get('writer_state_sha256')) is str,
+         'WRITER_STATE_NOT_RECORDED')
+    _, on_disk, state_sha = writer_state_check(d)
+    need(state_sha == facts['writer_state_sha256'] and sorted(on_disk) == written, 'WRITER_STATE_CHANGED')
     staged_names = name_list(ev['staged_names'], WRITER_NAME, 'SECRET_COMMIT_SCHEMA')
     need(sorted(staged_names) == sorted(written), 'SECRET_COMMIT_NAMES_NOT_WRITER_STATE')
     staged = name_list(ev['staged_services'], SERVICE_NAME, 'SECRET_COMMIT_SCHEMA')
@@ -960,11 +1306,38 @@ def compliance_guard(ev):
             'no config apply')
 
 # ------------------------------------------------------------------------------------------------ transitions
+class Interrupted(BaseException):
+    """SIGTERM/SIGHUP/SIGINT while a begin or close holds the lock: becomes FAIL + STOP if a step is begun."""
+
+def _on_signal(signum, frame):
+    # One signal is enough: later ones are ignored so the FAIL + STOP write cannot itself be interrupted.
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, signal.SIG_IGN)
+    raise Interrupted(signum)
+
+class signals_trapped:
+    """TERM/HUP/INT handlers for the whole begin/close (main thread only; restored afterwards)."""
+    def __enter__(self):
+        self.saved = {}
+        try:
+            for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+                self.saved[s] = signal.signal(s, _on_signal)
+        except ValueError:  # not the main thread (embedded use): leave the defaults
+            self.saved = {}
+        return self
+    def __exit__(self, *exc):
+        for s, h in self.saved.items():
+            signal.signal(s, h)
+        return False
+
 def fail_step(run, name, reason):
-    """STOP first, then the FAIL record: a crash between them leaves STOP (fail closed), never a PASS path."""
+    """STOP file first, then the chained STOP record, then the FAIL record: a crash between them leaves STOP (fail
+    closed), never a PASS path."""
     write_stop(run.d, name, reason)
+    if not run.chain.stopped:
+        run.append(name, 'STOP', note=safe_text(reason)[:200])
     if run.status(name) == 'UNKNOWN':
-        run.append(name, 'FAIL', note=reason[:200])
+        run.append(name, 'FAIL', note=safe_text(reason)[:200])
 
 def init(d, plan_path):
     with RunLock(d):
@@ -975,7 +1348,7 @@ def init(d, plan_path):
     return m['run_id']
 
 def begin(d, name, frozen_path, binding=None, evidence=None):
-    with RunLock(d):
+    with RunLock(d), signals_trapped():
         return _begin(d, name, frozen_path, binding, evidence)
 
 def _begin(d, name, frozen_path, binding, evidence):
@@ -983,12 +1356,20 @@ def _begin(d, name, frozen_path, binding, evidence):
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
     m, m_sha = load_manifest(d)
     chain = load_chain(d, m, m_sha) if m is not None else load_chain(d, None, None)
+    need(not chain.stopped, 'RUN_STOPPED')
     state = chain_state(chain)
     need(name not in state, 'STEP_ALREADY_BEGUN_NO_RETRY')
     need(all(state.get(n) == 'PASS' for n in s['needs']), 'PREVIOUS_STEP_NOT_PASS')
+    # open_decisions.json is parsed from the same snapshot bytes the code manifest hashes (no check/use window).
     blockers = open_blockers(name)
     need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
     run, frozen, plan_sha, code = open_run(d, frozen_path, create=True)
+    if name == 'closed-configuration':
+        # The no-pause block starts here: the baseline must be fresh (record time is HMAC'd with the chain).
+        b = chain_record(run.chain, 'baseline', 'PASS')
+        need(b is not None, 'PREVIOUS_STEP_NOT_PASS')
+        at = dt.datetime.fromisoformat(b['at'])
+        need(dt.timedelta(0) <= dt.datetime.now(dt.timezone.utc) - at <= BASELINE_MAX_GAP, 'BASELINE_STALE')
     pre, pre_sha, pre_ev = None, None, None
     if s['pre']:
         need(evidence is not None, 'PRE_EVIDENCE_REQUIRED')
@@ -998,6 +1379,8 @@ def _begin(d, name, frozen_path, binding, evidence):
         except Refused as e:
             if str(e) in GUARD_FATAL:
                 write_stop(d, name, str(e))
+                if run is not None and not run.chain.stopped:
+                    run.append(name, 'STOP', note=str(e))
             raise
     else:
         need(evidence is None, 'STEP_TAKES_NO_PRE_EVIDENCE')
@@ -1007,14 +1390,16 @@ def _begin(d, name, frozen_path, binding, evidence):
         need(b.is_absolute() and str(b.resolve()).startswith(str(PRIVATE_ROOT.resolve()) + '/') and b.is_file()
              and not b.is_symlink(), 'BINDING_MUST_BE_PRIVATE')
         need(not (d / 'writer-state.json').exists(), 'WRITER_STATE_ALREADY_PRESENT')
-    print(json.dumps({'step': name, 'actions': s['actions'], 'rollback': s['rollback'], 'pre_check': pre,
-                      'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}, indent=1))
-    confirm('BEGIN ' + name)
+    head = run.head_code() if run is not None else ZERO[:8]
+    print(json.dumps({'step': name, 'chain_head': head, 'actions': s['actions'], 'rollback': s['rollback'],
+                      'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}, indent=1))
+    confirm('BEGIN ' + name + ' ' + head)
     if run is None:
         m, m_sha = create_manifest(d, plan_sha, frozen, code)
         run = Run(d, m, m_sha, [])
     run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre)
-    # From here the step is begun: ANY exception closes it FAIL and writes STOP under this same lock.
+    # From here the step is begun: ANY exception (incl. a trapped SIGTERM/SIGHUP/SIGINT) closes it FAIL and writes
+    # STOP under this same lock.
     try:
         if name == 'decisions':
             return _close_locked(run, frozen, name, 'PASS', None, confirmed=True)
@@ -1030,12 +1415,60 @@ def writer_argv(run, binding):
     for n in ('provision_operator.py', 'credential_plan.py'):
         need(sha(bounded_read(ROOT / n, CODE_LIMIT, 'CODE_FILE')) == run.m['code'][n], 'WRITER_CODE_DRIFT:' + n)
     return [sys.executable, '-I', '-B', '-c', WRITER_BOOTSTRAP, str(ROOT), run.m['code']['provision_operator.py'],
-            run.m['code']['credential_plan.py'], '--apply', '--binding', binding,
+            run.m['code']['credential_plan.py'], str(os.getpid()), '--apply', '--binding', binding,
             '--state', str(run.d / 'writer-state.json'), *['--confirm-' + f for f in WRITER_FLAGS]]
+
+WRITER_GRACE_SECONDS = 5
+
+def _kill_group(p):
+    """SIGTERM the writer's whole process group (its handler kills its in-flight CLI call's group), then SIGKILL."""
+    for sig, grace in ((signal.SIGTERM, WRITER_GRACE_SECONDS), (signal.SIGKILL, None)):
+        try:
+            os.killpg(p.pid, sig)
+        except (ProcessLookupError, PermissionError):
+            pass
+        try:
+            p.wait(timeout=grace)
+            return
+        except subprocess.TimeoutExpired:
+            continue
+
+def run_writer_process(args, timeout):
+    """Start the writer in its OWN process group (setpgid), made the terminal's foreground group when there is a
+    terminal so its hidden prompts still work (a new session would lose the controlling terminal). Wait with a
+    deadline; on timeout or on any exception (a trapped signal included) kill the whole group before returning."""
+    try:
+        tty = sys.stdin.fileno() if sys.stdin is not None and sys.stdin.isatty() else None
+    except (ValueError, OSError):
+        tty = None
+    def child():
+        os.setpgid(0, 0)
+        if tty is not None:
+            old = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+            try:
+                os.tcsetpgrp(tty, os.getpgrp())
+            finally:
+                signal.signal(signal.SIGTTOU, old)
+    p = subprocess.Popen(args, preexec_fn=child)
+    try:
+        rc = p.wait(timeout=timeout)
+    except BaseException:
+        _kill_group(p)
+        raise
+    finally:
+        if tty is not None:
+            old = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
+            try:
+                os.tcsetpgrp(tty, os.getpgrp())
+            except OSError:
+                pass
+            finally:
+                signal.signal(signal.SIGTTOU, old)
+    return types.SimpleNamespace(returncode=rc)
 
 def _run_writer(run, frozen, name, binding):
     args = writer_argv(run, binding)
-    rc = subprocess.run(args, timeout=WRITER_TIMEOUT_SECONDS).returncode  # inherits this terminal for hidden prompts
+    rc = run_writer_process(args, timeout=WRITER_TIMEOUT_SECONDS).returncode  # this terminal, for hidden prompts
     if rc != 0:
         return _close_locked(run, frozen, name, 'FAIL', None, confirmed=True, reason='WRITER_EXIT_' + str(rc))
     try:
@@ -1045,13 +1478,16 @@ def _run_writer(run, frozen, name, binding):
     return _close_locked(run, frozen, name, 'PASS', None, confirmed=True)
 
 def close(d, name, result, evidence, frozen_path, confirmed=False):
-    with RunLock(d):
+    with RunLock(d), signals_trapped():
         s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
         run, frozen, _, _ = open_run(d, frozen_path)
         need(run.status(name) == 'UNKNOWN', 'STEP_NOT_OPEN')
         need(result in ('PASS', 'FAIL'), 'RESULT')
         if result == 'PASS':
-            need(not (d / 'STOP').exists(), 'RUN_STOPPED')
+            need(not run.stopped, 'RUN_STOPPED')
+            # Blockers are re-checked at close, from the same snapshot bytes the manifest check just hashed.
+            blockers = open_blockers(name)
+            need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
         try:
             return _close_locked(run, frozen, name, result, evidence, confirmed)
         except Refused:
@@ -1069,10 +1505,10 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None):
             note, facts = verify_facts(s['evidence'], None, run.d, frozen, step=name, ctx=run)
         else:
             need(evidence is not None, 'EVIDENCE_REQUIRED')
-            ev, ev_sha = load_evidence(evidence)
-            note, facts = verify_facts(s['evidence'], ev, run.d, frozen, step=name, ctx=run, evidence_sha=ev_sha)
+            ev, ev_sha, raw_sha = load_evidence_full(evidence)
+            note, facts = verify_facts(s['evidence'], ev, run.d, frozen, step=name, ctx=run, evidence_sha=raw_sha)
     if not confirmed:
-        confirm(f'CLOSE {name} {result}')
+        confirm(f'CLOSE {name} {result} {run.head_code()}')
     if result == 'FAIL':
         fail_step(run, name, note or 'OPERATOR_FAIL')
         print(json.dumps({'step': name, 'status': 'FAIL', 'stop': True, 'rollback': s['rollback']}, indent=1))
@@ -1102,7 +1538,9 @@ def main(argv=None):
         print('HOLD: sitting runner is dormant. Steps: ' + ', '.join(s['name'] for s in STEPS)); return 0
     d = run_dir(a.run)
     if a.cmd == 'status':
-        print(json.dumps(status(d), indent=1)); return 0
+        st = status(d)
+        print(json.dumps(st, indent=1))
+        return 2 if st['stopped'] or st['chain'] != 'VALID' else 0
     if a.cmd == 'init':
         init(d, a.plan); return 0
     if a.cmd == 'begin':
@@ -1115,7 +1553,8 @@ if __name__ == '__main__':
     except SystemExit:
         raise
     except Refused as e:
-        print('SITTING_REFUSED: ' + str(e), file=sys.stderr); raise SystemExit(2)
+        # Refusal text is escaped: no newline or control character from a file name or evidence reaches the terminal.
+        print('SITTING_REFUSED: ' + safe_text(e)[:300], file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths, ever
         print('SITTING_REFUSED: unexpected ' + type(e).__name__ + '; no retry', file=sys.stderr)
         raise SystemExit(2)

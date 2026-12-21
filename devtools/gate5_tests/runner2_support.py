@@ -1,23 +1,150 @@
 """Shared offline helpers for the Gate 5 sitting-runner tests (no TestCase here). Synthetic data only."""
+import os
+
 import sitting_runner as sr
 
 IMAGE = 'a' * 64
 
 
-def chain_pass(run_dir, plan_path, *names, images=None):
+class MemoryKeyStore:
+    """In-memory stand-in for the macOS keychain backend (tests only; never used by the runner unless injected).
+    Keys are random per test process and never written anywhere."""
+
+    def __init__(self):
+        self.keys, self.heads = {}, {}
+
+    def create_key(self, run_id):
+        if run_id in self.keys:
+            raise sr.Refused('KEYSTORE_WRITE_FAILED')
+        self.keys[run_id] = os.urandom(32)
+        return self.keys[run_id]
+
+    def get_key(self, run_id):
+        if run_id not in self.keys:
+            raise sr.Refused('KEYSTORE_ITEM_MISSING')
+        return self.keys[run_id]
+
+    def set_head(self, run_id, head):
+        self.heads[run_id] = head
+
+    def get_head(self, run_id):
+        if run_id not in self.heads:
+            raise sr.Refused('KEYSTORE_ITEM_MISSING')
+        return self.heads[run_id]
+
+
+def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
     """Record a legitimate begun-and-passed history for `names` in a bound run (creating the manifest if needed).
 
-    This stands in for earlier steps a test does not exercise; it goes through the runner's own chained,
+    This stands in for earlier steps a test does not exercise; it goes through the runner's own chained, HMAC'd,
     run-bound record writer, so the result is indistinguishable from a real history of this run and nothing else.
     """
+    facts = dict(facts or {})
     run, frozen, plan_sha, code = sr.open_run(run_dir, plan_path, create=True)
     if run is None:
         m, m_sha = sr.create_manifest(run_dir, plan_sha, frozen, code)
         run = sr.Run(run_dir, m, m_sha, [])
     for n in names:
         run.append(n, 'UNKNOWN')
-        facts = None
-        if n == 'production-branch-repoint':
-            facts = {'images': images or {s: IMAGE for s in sr.pt.REPO_SOURCED}}
-        run.append(n, 'PASS', facts=facts)
+        f = facts.get(n)
+        if n == 'production-branch-repoint' and f is None:
+            f = {'images': images or {s: IMAGE for s in sr.pt.REPO_SOURCED}}
+        run.append(n, 'PASS', facts=f)
     return run
+
+
+class PipeKeyStore:
+    """Key store for a child process in a test: keys and heads arrive on an inherited pipe (never argv, env or
+    disk) and every change goes back to the parent on a second pipe, so the parent can verify the chain after the
+    child exits (or is killed)."""
+
+    def __init__(self, rfd, wfd):
+        chunks = []
+        while True:
+            b = os.read(rfd, 65536)
+            if not b:
+                break
+            chunks.append(b)
+        os.close(rfd)
+        import json
+        data = json.loads(b''.join(chunks).decode())
+        self.keys = {k: bytes.fromhex(v[0]) for k, v in data.items()}
+        self.heads = {k: v[1] for k, v in data.items()}
+        self.wfd = wfd
+
+    def _send(self, *parts):
+        os.write(self.wfd, (' '.join(parts) + '\n').encode())
+
+    def create_key(self, run_id):
+        if run_id in self.keys:
+            raise sr.Refused('KEYSTORE_WRITE_FAILED')
+        self.keys[run_id] = os.urandom(32)
+        self._send('K', run_id, self.keys[run_id].hex())
+        return self.keys[run_id]
+
+    def get_key(self, run_id):
+        if run_id not in self.keys:
+            raise sr.Refused('KEYSTORE_ITEM_MISSING')
+        return self.keys[run_id]
+
+    def set_head(self, run_id, head):
+        self.heads[run_id] = head
+        self._send('H', run_id, head)
+
+    def get_head(self, run_id):
+        if run_id not in self.heads:
+            raise sr.Refused('KEYSTORE_ITEM_MISSING')
+        return self.heads[run_id]
+
+
+def share_keystore(store):
+    """Parent side for PipeKeyStore: returns (fds to pass to the child, collect). Call collect() after the child is
+    gone: it closes the parent's ends and applies the child's key/head changes to `store`."""
+    import json
+    r1, w1 = os.pipe()
+    os.write(w1, json.dumps({k: [v.hex(), store.heads.get(k, '')] for k, v in store.keys.items()}).encode())
+    os.close(w1)
+    r2, w2 = os.pipe()
+
+    def collect():
+        os.close(r1) if _is_open(r1) else None
+        os.close(w2) if _is_open(w2) else None
+        chunks = []
+        while True:
+            b = os.read(r2, 65536)
+            if not b:
+                break
+            chunks.append(b)
+        os.close(r2)
+        for line in b''.join(chunks).decode().splitlines():
+            kind, run_id, value = line.split(' ')
+            if kind == 'K':
+                store.keys[run_id] = bytes.fromhex(value)
+            else:
+                store.heads[run_id] = value
+
+    def close_parent_ends():
+        for fd in (r1, w2):
+            if _is_open(fd):
+                os.close(fd)
+    collect.close_parent_ends = close_parent_ends
+    return (r1, w2), collect
+
+
+def _is_open(fd):
+    try:
+        os.fstat(fd)
+        return True
+    except OSError:
+        return False
+
+
+CHILD_PRELUDE = r"""
+import os, sys
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])
+import sitting_runner as sr
+from runner2_support import PipeKeyStore
+from pathlib import Path
+sr.KEYSTORE = PipeKeyStore(int(sys.argv[3]), int(sys.argv[4]))
+sr.PRIVATE_ROOT = Path(sys.argv[5]); sr.confirm = lambda p: None
+"""

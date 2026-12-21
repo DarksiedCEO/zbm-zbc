@@ -12,7 +12,8 @@ PROFILE = Path(__file__).with_name('capacity_profile.json')
 MEMBERS = {'ledger', 'legal', 'compliance', 'finance', 'seo'}
 
 
-def report(observation, now):
+def report(observation, now, profile=None):
+    # profile: the parsed capacity_profile.json; the sitting runner passes the bytes it hashed (no second read).
     if type(observation) is not dict or set(observation) != {'measured_at', 'stores'}:
         raise ValueError('MEASUREMENT_SCHEMA')
     stamp = dt.datetime.fromisoformat(observation['measured_at'].replace('Z', '+00:00'))
@@ -21,7 +22,7 @@ def report(observation, now):
     stores = observation['stores']
     if type(stores) is not dict or set(stores) != MEMBERS:
         raise ValueError('ALL_FIVE_STORES_REQUIRED')
-    caps = json.loads(PROFILE.read_text())['policy']['sources']
+    caps = (profile if profile is not None else json.loads(PROFILE.read_text()))['policy']['sources']
     rows = []
     for name in sorted(MEMBERS):
         item = stores[name]

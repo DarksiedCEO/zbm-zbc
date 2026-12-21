@@ -53,7 +53,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
-        self.patches = [patch.object(sr, "PRIVATE_ROOT", root), patch.object(sr, "confirm", lambda phrase: None)]
+        from runner2_support import MemoryKeyStore
+        self.patches = [patch.object(sr, "PRIVATE_ROOT", root), patch.object(sr, "confirm", lambda phrase: None),
+                        patch.object(sr, "KEYSTORE", MemoryKeyStore())]
         for p in self.patches:
             p.start()
         self.run = root / "run"
@@ -224,7 +226,7 @@ class ProductionBranchPlan(Base):
             seen.append(args)
             return type("R", (), {"returncode": 2})()
 
-        with patch.object(sr, "open_blockers", lambda name: []), patch.object(sr.subprocess, "run", side_effect=fake):
+        with patch.object(sr, "open_blockers", lambda name: []), patch.object(sr, "run_writer_process", side_effect=fake):
             # eng-gate5-runner2: the D04 zero-staged precondition is now checked evidence, not action text.
             self.call(
                 "begin", "secret-provision", "--run", str(self.run), "--plan", str(self.plan), "--binding", str(binding),
@@ -364,9 +366,14 @@ class RepointEvidence(Base):
                    "image_sha256": "a" * 64} for s in FOUR}
         rb = {"services": svc, "result": "PASS", "checked": ["four services read back by commit"]}
         self.assertTrue(sr.verify("production_readback", rb, self.run, self.frozen))
-        (self.run / "writer-state.json").write_text(json.dumps(
+        ws = self.run / "writer-state.json"
+        ws.write_text(json.dumps(
             {"status": "COMPLETE_HOLD", "completed_names": ["compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS"],
              "attempted_name": None}))
+        # Round 3: secret-commit compares with the names and file digest the secret-provision PASS recorded.
+        chain_pass(self.run, self.plan, "secret-provision", facts={"secret-provision": {
+            "writer_state_sha256": sr.sha(ws.read_bytes()),
+            "completed_names": ["compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS"]}})
         staged = {
             "staged_services": ["compliance", "ledger"],
             "staged_names": ["compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS"],

@@ -26,6 +26,11 @@ INPUTS = ('apply_plan.mjs', 'approved_decisions.json', 'binding_proposal.py', 'b
           'sitting_runner.py', 'topology_plan.json', 'topology_validator.py', 'writer_binding.py')
 UUID = re.compile('[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')  # always used with fullmatch
 BASELINE_LIMIT = 4_000_000
+# Same refusal set as sitting_runner.BAD_CHARS: C0/C1 controls (tab, newline, CR excepted), every Unicode Bidi_Control
+# (U+061C, U+200E/F, U+202A-E, U+2066-9), zero-width, line/paragraph separators, BOM, lone surrogates and tag
+# characters. A plan the runner would refuse is never written.
+BAD_CHARS = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028-\u202e\u2060-\u2069'
+                       '\ufeff\ud800-\udfff\U000e0000-\U000e007f]')
 
 class Refused(ValueError):
     pass
@@ -59,7 +64,8 @@ def check_baseline(b):
              and type(s['config'].get('source') or {}) is dict and type(s['config'].get('volumeMounts') or {}) is dict,
              'BASELINE_SCHEMA')
         need(uuid_ok(s['service'].get('id')), 'SERVICE_IDS')
-    names = sorted(s['service'].get('name') for s in b['services'] if type(s['service'].get('name')) is str)
+    need(all(type(s['service'].get('name')) is str for s in b['services']), 'BASELINE_SCHEMA')
+    names = sorted(s['service']['name'] for s in b['services'])
     need(names == sorted(EXISTING), 'EXISTING_SERVICE_SET')
     need(all(s['stagedChanges'] == [] for s in b['services']), 'STAGED_CHANGES_PRESENT')
     need(all(type(v) is dict and type(v.get('mountedOn')) is dict and uuid_ok(v.get('id')) for v in env['volumes']),
@@ -101,8 +107,22 @@ def decode_baseline(raw):
     need(type(b) is dict, 'BASELINE_SCHEMA')
     return b
 
+def strings(obj):
+    stack = [obj]
+    while stack:
+        o = stack.pop()
+        if type(o) is str:
+            yield o
+        elif type(o) is dict:
+            for k, v in o.items():
+                yield k
+                stack.append(v)
+        elif type(o) is list:
+            stack.extend(o)
+
 def freeze(baseline_raw):
     b = decode_baseline(baseline_raw)
+    need(not any(BAD_CHARS.search(s) for s in strings(b)), 'BASELINE_BAD_CHARACTER')
     vols = check_baseline(b)
     env = b['environment']
     ids = {s['service']['name']: s['service']['id'] for s in b['services']}
@@ -176,15 +196,32 @@ def main(argv=None):
     out = Path(a.out)
     need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
     frozen = freeze(read_baseline(a.baseline))
+    need(not any(BAD_CHARS.search(s) for s in strings(frozen)), 'PLAN_BAD_CHARACTER')
     data = (json.dumps(frozen, indent=1, sort_keys=True) + '\n').encode()
-    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    need(not out.exists() and not out.is_symlink(), 'OUT_EXISTS')
+    # tmp (O_EXCL) + fsync + link: the plan appears at its final path complete or not at all (a full disk leaves no
+    # torn plan there), and link() never replaces an existing file.
+    tmp = out.parent / ('.tmp-freeze-' + os.urandom(8).hex())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        view = memoryview(data)
-        while view:
-            view = view[os.write(fd, view):]
-        os.fsync(fd)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(tmp, out)
+        except FileExistsError:
+            raise Refused('OUT_EXISTS') from None
     finally:
-        os.close(fd)
+        os.unlink(tmp)
+    dfd = os.open(out.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
     print(json.dumps({'status': frozen['status'], 'plan_sha256': sha(data), 'phases': [p['name'] for p in frozen['phases']],
                       'remaining_slots': len(frozen['remaining_slots']), 'open_decisions': frozen['open_decisions']}))
     return 0

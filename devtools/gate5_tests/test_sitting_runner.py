@@ -58,7 +58,12 @@ class Freeze(unittest.TestCase):
 class Runner(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory(); root = Path(self.tmp.name)
-        self.patches = [patch.object(sr, 'PRIVATE_ROOT', root), patch.object(sr, 'confirm', lambda phrase: None)]
+        # Round 3 fixture (no assertion changed): the runner refuses without a key store on non-macOS, so the tests
+        # inject the in-memory one, as the approved design says (see the questions file, R3-Q1).
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from runner2_support import MemoryKeyStore
+        self.patches = [patch.object(sr, 'PRIVATE_ROOT', root), patch.object(sr, 'confirm', lambda phrase: None),
+                        patch.object(sr, 'KEYSTORE', MemoryKeyStore())]
         for p in self.patches: p.start()
         self.run = root / 'run'; self.run.mkdir(mode=0o700)
         self.baseline = synthetic_baseline()
@@ -190,7 +195,7 @@ class Runner(unittest.TestCase):
         forged = Path(self.tmp.name) / 'forged'; forged.mkdir(mode=0o700)
         for n in prior:
             sr.write_new(forged / (n + '.json'), {'step': n, 'status': 'PASS'})
-        with patch.object(sr, 'open_blockers', lambda name: []), patch.object(sr.subprocess, 'run', side_effect=fake):
+        with patch.object(sr, 'open_blockers', lambda name: []), patch.object(sr, 'run_writer_process', side_effect=fake):
             with self.assertRaisesRegex(sr.Refused, 'RUN_DIR_UNEXPECTED_ENTRY'):
                 begin(forged)
             self.assertEqual(seen, [])  # forged history never launches the writer
@@ -202,27 +207,40 @@ class Runner(unittest.TestCase):
         self.assertIn('--apply', args); self.assertEqual(sum(a.startswith('--confirm-') for a in args), 4)
         self.assertIn('--confirm-production-branch-pinned', args)
         self.assertEqual(args[args.index('--state') + 1], str(self.run / 'writer-state.json'))
-        # With a COMPLETE_HOLD writer-state the same launch closes PASS.
-        run2 = Path(self.tmp.name) / 'run2'; run2.mkdir(mode=0o700)
+        # With a COMPLETE_HOLD writer-state the same launch closes PASS. Round 3: evidence single use is keyed by the
+        # canonical JSON across runs, so this second sitting uses its own private root (its own evidence registry).
+        root2 = Path(self.tmp.name) / 'root2'; root2.mkdir(mode=0o700)
+        p2 = patch.object(sr, 'PRIVATE_ROOT', root2); p2.start(); self.addCleanup(p2.stop)
+        binding = root2 / 'binding.json'; binding.write_text('{}')
+        run2 = root2 / 'run2'; run2.mkdir(mode=0o700)
         chain_pass(run2, self.plan, *prior)
         def writer(args, timeout):
             (run2 / 'writer-state.json').write_text(json.dumps(
                 {'status': 'COMPLETE_HOLD', 'completed_names': ['ledger.LEDGER_CALLERS'], 'attempted_name': None}))
             return type('R', (), {'returncode': 0})()
-        with patch.object(sr, 'open_blockers', lambda name: []), patch.object(sr.subprocess, 'run', side_effect=writer):
+        with patch.object(sr, 'open_blockers', lambda name: []), patch.object(sr, 'run_writer_process', side_effect=writer):
             self.assertEqual(begin(run2), 0)
         self.assertEqual(sr.record(run2, 'secret-provision')['status'], 'PASS')
 
     def test_evidence_verifiers(self):
         frozen = json.loads(self.plan.read_text()); now = dt.datetime.now(dt.timezone.utc)
+        # Round 3: the exact compliance_commission.py output (both passes, same proposal id) plus the D11 readback.
+        passes = [{'existing_store': False, 'proposal_id': 'prop-synthetic-1', 'log_records': 3},
+                  {'existing_store': True, 'proposal_id': 'prop-synthetic-1', 'log_records': 4}]
         good_commission = {'state': 'COMMISSIONED_CLOSED', 'seed_sha256': sr.SEED_SHA256, 'log_sha256': 'b' * 64,
-                           'seed_approved': False, 'listener_started': False, 'scheduler_started': False, 'passes': []}
+                           'seed_approved': False, 'listener_started': False, 'scheduler_started': False,
+                           'passes': passes, 'start_command_readback': None}
         self.assertTrue(sr.verify('commission', good_commission, self.run, frozen))
         self.assertFalse(sr.SECRETISH.search(sr.DIGEST.sub('', json.dumps(good_commission))))
         for bad in ({**good_commission, 'seed_approved': True}, {**good_commission, 'state': 'DRY_RUN'}, {**good_commission, 'seed_sha256': 'c' * 64}):
             with self.assertRaises(sr.Refused): sr.verify('commission', bad, self.run, frozen)
         tomorrow = dt.datetime.fromtimestamp(sr.first_due_for(now), dt.timezone.utc)  # D12: day after the LA date
         ok = {'cron': '0 11 * * *', 'trigger_launch_enabled': '1', 'first_due_utc_seconds': int(tomorrow.timestamp())}
+        # Round 3 (D12): schedule-activation compares to the value recorded at closed-configuration.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from runner2_support import chain_pass
+        chain_pass(self.run, self.plan, 'closed-configuration',
+                   facts={'closed-configuration': {'first_due_utc_seconds': int(tomorrow.timestamp())}})
         self.assertTrue(sr.verify('schedule', ok, self.run, frozen))
         for bad in ({**ok, 'first_due_utc_seconds': int(tomorrow.timestamp()) - 2 * 86400}, {**ok, 'first_due_utc_seconds': int(tomorrow.timestamp()) + 60}, {**ok, 'cron': '0 2 * * *'}):
             with self.assertRaises(sr.Refused): sr.verify('schedule', bad, self.run, frozen)

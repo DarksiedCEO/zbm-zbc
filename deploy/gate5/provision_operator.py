@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import resource
+import signal
 import stat
 import subprocess
 import sys
@@ -29,6 +30,19 @@ AUTHORIZED_TARGET = {
 
 class Refused(ValueError):
     pass
+
+class Interrupted(BaseException):
+    """SIGTERM/SIGHUP/SIGINT (runner killed, terminal hangup, parent death): execute() records UNKNOWN and stops."""
+
+def _on_signal(signum,frame):
+    for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT):signal.signal(s,signal.SIG_IGN)
+    raise Interrupted(signum)
+
+def _kill_group(pid):
+    # Each CLI call is its own session/process group (start_new_session): killing the group also kills anything the
+    # CLI started, so no write lands after the writer has stopped.
+    try:os.killpg(pid,signal.SIGKILL)
+    except (ProcessLookupError,PermissionError):pass
 
 def need(ok):
     if not ok:
@@ -155,8 +169,33 @@ class CLI:
         validate(binding);self.binding=binding
         self.env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','USER','LANG','LC_ALL')}
     def call(self,args,value=None):
-        try:r=subprocess.run(args,input=value,text=True,capture_output=True,env=self.env,timeout=90)
-        except (OSError,subprocess.TimeoutExpired):raise Refused('CLI outcome unavailable') from None
+        # The child reports its pid (== its process group, start_new_session) on a pipe before exec, so a timeout or
+        # an interruption kills the CLI's whole group, not just the direct child subprocess.run knows about. On Linux
+        # it also gets SIGKILL if this writer dies (PR_SET_PDEATHSIG).
+        rfd,wfd=os.pipe()
+        def child():
+            if sys.platform.startswith('linux'):
+                import ctypes
+                ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGKILL,0,0,0)
+            os.write(wfd,str(os.getpid()).encode());os.close(wfd)
+        def pid():
+            os.set_blocking(rfd,False)
+            try:data=os.read(rfd,32)
+            except OSError:data=b''
+            return int(data) if data.isdigit() else None
+        try:
+            try:r=subprocess.run(args,input=value,text=True,capture_output=True,env=self.env,timeout=90,
+                                 start_new_session=True,preexec_fn=child,pass_fds=(wfd,))
+            except (OSError,subprocess.TimeoutExpired):
+                p=pid()
+                if p:_kill_group(p)
+                raise Refused('CLI outcome unavailable') from None
+            except BaseException:
+                p=pid()
+                if p:_kill_group(p)
+                raise
+        finally:
+            os.close(rfd);os.close(wfd)
         need(r.returncode==0);return r.stdout
     def command(self,s,action):
         return ['railway','variable',action,'--project',self.binding['project_id'],'--environment',self.binding['environment_id'],'--service',self.binding['services'][s]['id']]
@@ -205,9 +244,13 @@ def main(argv=None):
     need(all(getattr(args,'confirm_'+f) for f in
              ('exclusive_sitting','production_branch_pinned','manual_sealing','presence_manifest_current')))
     need(args.binding and args.state)
-    resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
-    binding=decode(read_binding(args.binding));cli=CLI(binding);cli.version()
-    result=execute(binding,args.state,cli.read,cli.write,hidden,openssl)
+    saved={s:signal.signal(s,_on_signal) for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT)}
+    try:
+        resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
+        binding=decode(read_binding(args.binding));cli=CLI(binding);cli.version()
+        result=execute(binding,args.state,cli.read,cli.write,hidden,openssl)
+    finally:
+        for s,h in saved.items():signal.signal(s,h)
     print(json.dumps(result));return 0
 
 if __name__=='__main__':
