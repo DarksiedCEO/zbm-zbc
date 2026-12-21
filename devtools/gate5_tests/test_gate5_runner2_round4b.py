@@ -181,6 +181,77 @@ class NamedAttestations(r4.Base):
         self.assertEqual(self.close("backup-proof", named("backup-proof")), 0)
 
 
+class ProvisionOperatorSurvivors(unittest.TestCase):
+    """Lane M harness partial run (round 4, 35 of 100) on provision_operator.py: killing tests for the 16 survivors
+    (each verified by applying its mutation). These pin existing behaviour; they pass on fb160c79 too."""
+
+    def setUp(self):
+        import provision_operator as po
+        from test_provision_operator import Fake
+        self.po, self.f = po, Fake()
+        self.tmp = Path(self.enterContext(__import__("tempfile").TemporaryDirectory()))
+
+    def test_handler_ignores_further_signals(self):
+        import signal
+        saved = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)}
+        try:
+            with self.assertRaises(self.po.Interrupted):
+                self.po._on_signal(signal.SIGTERM, None)
+            self.assertTrue(all(signal.getsignal(s) == signal.SIG_IGN for s in saved))
+        finally:
+            for s, h in saved.items():
+                signal.signal(s, h)
+
+    def test_decode_size_bound_is_exact(self):
+        ok = '{"a": "' + "x" * (2_000_000 - 9) + '"}'
+        self.assertEqual(len(ok), 2_000_000)
+        self.assertTrue(self.po.decode(ok))
+        with self.assertRaises(self.po.Refused):
+            self.po.decode(ok + " ")
+
+    def test_validate_refusals(self):
+        import copy
+        b = self.f.binding
+        self.po.validate(b)
+        cases = [{**b, "extra": 1}]
+        c = copy.deepcopy(b); c["services"].pop(sorted(c["services"])[0]); cases.append(c)
+        c = copy.deepcopy(b); c["services"][sorted(c["services"])[0]]["names"] = ["lower"]; cases.append(c)
+        for c in cases:
+            with self.subTest(), self.assertRaises(self.po.Refused):
+                self.po.validate(c)
+
+    def test_checked_read_bounds_and_key_grammar(self):
+        b, svc = self.f.binding, sorted(self.f.binding["services"])[0]
+        base = self.f.read(svc)
+        full = dict(base)
+        i = 0
+        while len(full) < 2048:
+            full["PAD_%d" % i] = "v"
+            i += 1
+        self.assertEqual(len(self.po.checked_read(b, svc, lambda s: full)), 2048)
+        with self.assertRaises(self.po.Refused):
+            self.po.checked_read(b, svc, lambda s: {**full, "PAD_X": "v"})
+        with self.assertRaises(self.po.Refused):
+            self.po.checked_read(b, svc, lambda s: {**base, "lower": "v"})
+
+    def test_checkpoint_mode_and_short_writes(self):
+        state = self.tmp / "writer-state.json"
+        real = os.write
+        with patch.object(self.po.os, "write", lambda fd, data: real(fd, bytes(data[:1]))):
+            self.po.checkpoint(state, {"status": "PREFLIGHT", "completed_names": [], "attempted_name": None})
+        self.assertEqual(json.loads(state.read_text())["status"], "PREFLIGHT")
+        self.assertEqual(state.stat().st_mode & 0o777, 0o600)
+
+    def test_checkpoint_failures_leave_no_temp_file_and_raise(self):
+        state = self.tmp / "writer-state.json"
+        st = {"status": "PREFLIGHT", "completed_names": [], "attempted_name": None}
+        for target in ("write", "replace"):
+            with self.subTest(target), patch.object(self.po.os, target, side_effect=OSError(28, "full")):
+                with self.assertRaises(OSError):
+                    self.po.checkpoint(state, st)
+            self.assertEqual([p.name for p in self.tmp.iterdir() if p.name.startswith(".tmp-")], [])
+
+
 class ChecklistRound4b(unittest.TestCase):
     """R4-Q2, Q3, Q5, Q6: the checklist says what Andre approved."""
 
