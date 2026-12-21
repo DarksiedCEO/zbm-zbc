@@ -353,8 +353,8 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
   names, variable names and paths must match their grammar. Evidence and writer-state.json are secret-scanned in
   every decoded string and in the raw text outside string literals (one linear pass); only keys ending in `sha256`,
   `digest` or `Digest` (64 hex, or `sha256:` + 64 hex), `image` (`<ref>@sha256:<64 hex>`) and
-  `commitHash`/`deployment_commit`/`branch_head_commit` (40 hex) may carry long hex, plus the public production
-  commit under any key; `sha256:<hex>` under any other key refuses (round 4). Every Unicode format character
+  `commitHash`/`deployment_commit`/`branch_head_commit`/`main_merge_commit`/`reviewed_head_commit` (40 hex) may
+  carry long hex, plus the public production commit under any key (also inside text); `sha256:<hex>` under any other key refuses (round 4). Every Unicode format character
   (category Cf, e.g. U+00AD) refuses too. writer-state.json is capped at 256 000 bytes and 1000 names, and no record
   larger than the record limit is ever written (`RECORD_TOO_LARGE`). The frozen plan is not secret-scanned (it holds
   IDs and digests); it is character-checked and bound by sha256.
@@ -397,8 +397,10 @@ in the coordinator's questions file (railway.ts Ledger end state needs a main de
 Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what changed (not run against Railway):
 
 - **Launch.** Only `python3 -I -B -P deploy/gate5/sitting_runner.py ...` (and the same flags for `freeze_plan.py`;
-  the writer is launched by the runner under `-I -B`). Any other launch refuses `LAUNCH_NOT_ISOLATED` before an
-  import that a file next to the runner could shadow. Python 3.11 or newer is needed (`-P`). Run from a clean
+  the writer is launched by the runner under `-I -B`). On Python 3.11+ `-I` already implies `-P`, so `-I -B` is
+  accepted too (the guard checks the isolated, safe-path and no-bytecode flags, not the spelling); a launch without
+  `-I` or `-B` refuses `LAUNCH_NOT_ISOLATED` before an import that a file next to the runner could shadow. Python
+  3.11 or newer is needed. Run from a clean
   checkout: any entry under `deploy/gate5/` that is not one of the listed files refuses `CODE_UNLISTED:<name>`.
 - **Intent then commit.** For every record the key-store head (number, sha256, status) is written FIRST, then the
   record file. A crash or a key-store/disk failure in between leaves an anchored intent without its record; the run
@@ -436,9 +438,11 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
 About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a throwaway frozen plan:
 1. `python3 --version` is 3.11 or newer, and `python3 -I -B -P deploy/gate5/sitting_runner.py` prints HOLD (an older
    Python refuses `-P`).
-2. `init` on the throwaway directory succeeds (keychain items are created through `security -i`); `status` on a
-   never-used directory path reports nothing anchored, i.e. `security find-generic-password` returned exit status 44
-   ("not found") and the runner read that as missing, not as a failure.
+2. Create a NEW, EMPTY directory with mode 0700 under `~/.codex/private/` and run `status` on it BEFORE `init`: it
+   must report chain `VALID`, exit 0 (the key store answered "not found", `security` exit status 44). Exit 2 with
+   `INVALID:KEYSTORE_READ_FAILED` means the keychain refused (e.g. exit status 36, locked): fix that first. (A path
+   that does not exist cannot tell the two apart: it refuses `RUN_DIR_MODE_0700` either way.) Then `init` on that
+   directory succeeds (keychain items are created through `security -i`).
 3. `begin baseline`, then Ctrl-C at the typed confirmation: refused `INTERRUPTED_NOTHING_BEGUN`, nothing begun;
    `begin baseline` again and confirm; `close baseline --result FAIL`; `status` shows stopped and exit 2.
 4. Delete the throwaway run directory and its keychain items (`zbm-gate5-sitting.*` for that run id and directory).
@@ -454,3 +458,44 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
 - (d) `freeze_plan.INPUTS` lists the seven `deploy/gate5/*.md` files: editing any of them requires a re-freeze.
 - (e) A stray `.ruff_cache/` or `__pycache__/` (or any other unlisted entry) under `deploy/gate5/` refuses the sitting
   (`CODE_UNLISTED`): run from a clean checkout.
+
+## Sitting runner round 5 (2026-12-21, DRAFT; Andre 09:13 PT "I will go with all recommendations that you have here")
+
+Red team #4 (91ac2a14). What changed (not run against Railway):
+
+- **Check, confirm, check again.** The typed confirmation has no time limit, so after it every check runs again at
+  the commit instant: `BASELINE_STALE` (begin and close of closed-configuration), the D12 first due (recomputed for
+  the LA date of the commit; a value staged for the previous day refuses `FIRST_DUE_INVALID`), freshness windows,
+  the writer target and binding, and every evidence verifier. A different outcome refuses and leaves the step open.
+  A signal that arrives after the confirmation, up to and during the head anchor, ends the step FAIL + STOP on
+  every PASS path (operator close, decisions, the writer's PASS).
+- **Writer launch.** Immediately before the writer starts: a 0.3 s settle window, then the run must not be stopped
+  (chained STOP, plain STOP file, stop marker), the key-store head must still be this process's last record, and no
+  signal may be pending; otherwise FAIL + STOP and no launch. While the writer runs, a plain STOP file ends it within
+  0.1 s (its group is killed, FAIL + STOP).
+- **Evidence registry.** Evidence is checked before the record and claimed only AFTER the record is committed: a
+  refused or crashed close never burns evidence (the same capture can close the step on retry). The registry
+  (`~/.codex/private/.gate5-evidence-used/`) is a chain anchored in the key store: deleting or rolling it back
+  refuses every command `EVIDENCE_REGISTRY_MISSING`. A claim missing after a crash is written at the next command.
+  Key-store paths (run directory, registry) are NFC-normalised and case-folded (APFS spells one directory many ways).
+- **Double fault.** If neither a STOP file, a STOP record nor an anchor can be written (key store down AND run
+  directory read-only), a marker under `~/.codex/private/.gate5-stops/` keeps the operator's FAIL: every command but
+  `status` refuses `STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST` until `stop` succeeds. If even that marker cannot be
+  written, the refusal ends `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED`: do not run any further command on that run.
+- **Closed schemas.** The baseline export has a closed key set at every level the runner reads (top, environment,
+  project, volumes, services, config, source); an unknown key refuses `BASELINE_UNKNOWN_KEY`, so variable values can
+  never be in a baseline. Provider setting objects (build, deploy, latestDeployment, tracing) stay open objects and
+  are secret-scanned; credentials inside a URL (`scheme://user:password@host`) refuse anywhere in evidence.
+  freeze_plan and the runner share this check (named refusals, no crash). Timestamps are compared as one UTC instant
+  for evidence identity (`Z`, `+00:00` and `-08:00` spellings of one capture are the same evidence).
+- **Merge.** Close evidence also needs merge's exact named checks, `main_merge_commit` and `reviewed_head_commit`
+  (40 hex). The runner asks the local checkout's git: both commits exist, the merge commit descends from the lane
+  base 87e98a58 and contains the reviewed head (ancestor, or a squash with the same tree). Limit: offline it cannot
+  prove the commit is the remote main's tip; that is the operator's readback. Fetch main before the close, or it
+  refuses `MERGE_COMMIT_UNVERIFIABLE`.
+- **Guard.** A fatal Compliance guard fact (`railway_config_apply_used` true, a deployment past `config.load`) stops
+  the run even if the rest of the evidence is malformed.
+- **Capacity.** An all-zero or zero-growth measurement refuses `CAPACITY_EMPTY_MEASUREMENT`.
+- **Governance.** rollout_manifest: Claude's review is advisory; Andre approves the exact wiring diff and CI. A
+  decision with status `FOUNDER_CONFIRMATION_REQUIRED` blocks the steps it lists (like DEFERRED). Requiring a quoted
+  founder approval on every RESOLVED decision waits on R5-Q1 (it changes main test `test_live_decisions_state`).

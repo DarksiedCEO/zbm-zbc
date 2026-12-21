@@ -1152,6 +1152,8 @@ class Store:
         global fault
         if fault == 'sigterm-once':
             fault = ''; os.kill(os.getpid(), 15)
+        if fault == 'sigterm-at-pass' and h.endswith(':PASS'):
+            fault = ''; os.kill(os.getpid(), 15)
         if fault == 'fail-stop-anchors' and h.endswith((':STOP', ':FAIL')):
             raise self.refused('KEYSTORE_WRITE_FAILED')
         self.heads[r] = h; self.send('H', r, h)

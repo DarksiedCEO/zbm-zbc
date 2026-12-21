@@ -431,5 +431,206 @@ class FreezeAndRunnerAgree(unittest.TestCase):
         self.assertEqual(crashes, [])
 
 
+# =========================================================================== 9. rt-mutagen (red team #4) survivors
+class MutagenR4(r4.Base):
+    """rt-mutagen mutant-survived (red team #4, 91ac2a14 line numbers): one killing test each, confirmed by applying
+    the mutation to the current code (lane notes). M12 is moot: the re-check after the claim is gone because the
+    claim now happens after commit. These pin behaviour; most pass on 91ac2a14 too."""
+
+    def test_M13_stop_between_anchor_and_link_is_honoured(self):
+        self.begin_open("baseline")
+        run_dir, store = self.run, self.ks
+
+        def set_head(run_id, head):
+            type(store).set_head(store, run_id, head)
+            if head.endswith(":PASS"):
+                (run_dir / "STOP").write_text("{}")
+
+        with patch.object(store, "set_head", set_head):
+            r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
+        self.assertNotEqual(r, 0)
+        self.assertNotEqual(self.status_of("baseline"), "PASS")
+        self.assertTrue(self.stopped())
+
+    def test_M28_signal_killed_writer_is_fail(self):
+        self.history(*before("secret-provision"))
+        b = self.root / "binding.json"
+        b.write_text(json.dumps(T.binding_for(self.baseline)))
+
+        def killed(args, timeout):
+            self.writer_state(T.WRITER_NAMES)
+            return type("R", (), {"returncode": -9})()
+
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", killed):
+            self.try_call("begin", "secret-provision", "--binding", str(b), "--evidence",
+                          self.ev({"environment_staged_changes": 0}))
+        self.assertEqual(self.status_of("secret-provision"), "FAIL")
+
+    def test_M45_tcp_proxy_drift_refuses(self):
+        b = copy.deepcopy(self.baseline)
+        b["services"][0]["tcpProxies"] = [{"port": 5432}]
+        self.assertRefused("BASELINE_TCP_PROXY_DRIFT", sr.verify, "baseline", b, self.run, self.frozen)
+
+    def test_M43_baseline_older_than_two_hours_refuses(self):
+        old = {**self.baseline, "captured_at": (real_dt.datetime.now(U) - real_dt.timedelta(hours=2, minutes=30))
+               .isoformat()}
+        self.assertRefused("BASELINE_NOT_FRESH", sr.verify, "baseline", old, self.run, self.frozen)
+
+    def test_M05_unanchored_record_with_a_bad_hmac_is_invalid(self):
+        self.call("begin", "baseline")
+        recs = self.records()
+        r = json.loads(recs[-1].read_text())
+        m, _ = sr.load_manifest(self.run)
+        stop = dict(r, seq=r["seq"] + 1, status="STOP", step="baseline", evidence_sha256=None, note="forged",
+                    prev_record_sha256=sr.sha(recs[-1].read_bytes()), hmac="0" * 64)
+        (self.run / ("rec-%04d.json" % stop["seq"])).write_bytes(sr.canonical(stop))
+        self.assertIn("RECORD_HMAC_INVALID", sr.status(self.run)["chain"])
+
+    def test_M82_identity_normalises_values(self):
+        self.assertEqual(sr.evidence_identity({"checked": ["caf\u00e9"]}),
+                         sr.evidence_identity({"checked": ["cafe\u0301"]}))
+
+    def test_M06_run_dir_anchor_mismatch_refuses(self):
+        self.call("begin", "baseline")
+        self.ks.dirs[sr.dir_id(self.run)] = str(uuid.uuid4()) + ":" + "0" * 64
+        self.assertRefused("RUN_DIR_ANCHOR_MISMATCH", sr.open_run, self.run, self.plan)
+
+    def test_M09_head_two_past_the_files_refuses(self):
+        self.history("baseline", "decisions")
+        for p in self.records()[-2:]:
+            p.unlink()
+        self.assertIn("CHAIN_HEAD_MISMATCH", sr.status(self.run)["chain"])
+
+    def test_M21_plain_stop_refuses_begin_before_the_confirmation(self):
+        self.history("baseline")
+        (self.run / "STOP").write_text("{}")
+        asked = []
+        with patch.object(sr, "confirm", lambda p: asked.append(p)), patch.object(sr, "open_blockers", lambda n: []):
+            self.assertRefused("RUN_STOPPED", self.call, "begin", "decisions")
+        self.assertEqual(asked, [])
+
+    def test_M25_existing_writer_state_refuses_before_begin(self):
+        self.history(*before("secret-provision"))
+        (self.run / "writer-state.json").write_text("{}")
+        b = self.root / "binding.json"
+        b.write_text(json.dumps(T.binding_for(self.baseline)))
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertRefused("WRITER_STATE_ALREADY_PRESENT", self.call, "begin", "secret-provision", "--binding",
+                               str(b), "--evidence", self.ev({"environment_staged_changes": 0}))
+        self.assertIsNone(self.status_of("secret-provision"))
+
+    def test_M31_refusal_with_a_pending_signal_is_fail_and_stop(self):
+        self.begin_open("baseline")
+
+        def refusing(*a, **k):
+            sr._HELD.append(signal.SIGTERM)
+            raise sr.Refused("SYNTHETIC_REFUSAL")
+
+        with patch.object(sr, "load_evidence_full", refusing):
+            r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
+        self.assertIn("STEP_FAILED_STOPPED", str(r))
+        self.assertEqual(self.status_of("baseline"), "FAIL")
+
+    def test_M35_first_due_now_is_already_past(self):
+        now = real_dt.datetime.now(U).replace(microsecond=0)
+        self.history("closed-configuration", facts={"closed-configuration": {"first_due_utc_seconds":
+                                                                              int(now.timestamp())}})
+        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": int(now.timestamp())}
+        self.assertRefused("FIRST_DUE_IN_PAST", sr.verify, "schedule", ev, self.run, self.frozen, now=now)
+
+    def test_M42_duplicate_checks_refuse(self):
+        self.assertRefused("ATTESTATION_INCOMPLETE", sr.attest, {"result": "PASS", "checked": ["a", "a"]})
+
+    def test_M52_writer_names_limit_is_exact(self):
+        names = ["svc.N_%d" % i for i in range(sr.WRITER_NAMES_LIMIT + 1)]
+        (self.run / "writer-state.json").write_text(json.dumps({"status": "COMPLETE_HOLD", "completed_names": names,
+                                                                "attempted_name": None}))
+        self.assertRefused("WRITER_STATE_TOO_MANY_NAMES", sr.writer_state_check, self.run)
+
+    def test_M67_stop_anchors_an_unanchored_final_fail(self):
+        self.begin_open("merge")
+        self.ks.faults = [None] + ["fail"] * 10  # the STOP anchors; the FAIL anchor keeps failing
+        self.try_call("close", "merge", "--result", "FAIL")
+        self.ks.faults = []
+        self.assertEqual(sr.status(self.run)["tail"], "UNANCHORED_RECORD")
+        with contextlib.redirect_stdout(self.out):
+            sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])
+        st = sr.status(self.run)
+        self.assertEqual((st["chain"], st["tail"]), ("VALID", "COMMITTED"))
+
+    def test_M70_failure_after_the_unknown_intent_writes_stop(self):
+        self.history("baseline")
+        real_link = os.link
+
+        def link(a, b, *k, **kw):
+            if str(b).endswith("rec-0003.json"):
+                raise OSError(5, "synthetic")
+            return real_link(a, b, *k, **kw)
+
+        with patch.object(sr.os, "link", link), patch.object(sr, "open_blockers", lambda n: []):
+            r = self.try_call("begin", "decisions")
+        self.assertIn("STEP_FAILED_STOPPED", str(r))
+        self.assertTrue((self.run / "STOP").exists())
+
+    def test_M75_renamed_record_is_a_chain_gap(self):
+        self.history("baseline")
+        recs = self.records()
+        recs[0].rename(self.run / "rec-0009.json")
+        self.assertIn("CHAIN_GAP", sr.status(self.run)["chain"])
+
+    def test_M77_listed_name_that_is_a_directory_is_unlisted(self):
+        d = self.root / "g"
+        shutil.copytree(GATE5, d, ignore=shutil.ignore_patterns("__pycache__", ".ruff_cache"))
+        (d / "report_README.md").unlink()
+        (d / "report_README.md").mkdir()
+        with patch.object(sr, "ROOT", d), patch.object(sr, "DECISIONS", d / "open_decisions.json"):
+            sr._reset_snapshot()
+            self.assertRefused("CODE_UNLISTED:report_README.md", sr.code_manifest)
+
+    def test_M79_secret_shaped_key_refuses(self):
+        self.assertRefused("SECRET", sr.load_evidence, self.ev({"sk_live_" + "Q" * 20: "x"}))
+
+    def test_M95_writer_refuses_a_reference_value(self):
+        import provision_operator as po
+        from test_provision_operator import Fake
+        f = Fake()
+        role = next(r for r in sorted(f.data) if "LEGAL_SERVICE_TOKEN" in f.data[r])
+        f.data[role]["LEGAL_SERVICE_TOKEN"] = "${{shared.SECRET}}"
+        with self.assertRaises(po.Refused):
+            po.execute(f.binding, self.root / "state", f.read, f.write, f.prompt, f.generate)
+        self.assertEqual(f.writes, [])
+
+
+class Round5EndToEnd(r4.CliEndToEnd):
+    """Wiring (round 5) through the runner's own __main__ (python3 -I -B -P, pty confirmations): a SIGTERM at the PASS
+    anchor ends the step FAIL + STOP (rt-inquisitor checklist:413); a deleted evidence registry refuses
+    (rt-revenant :1208)."""
+
+    test_init_begin_close_status = test_sigterm_at_the_head_anchor_fails_and_stops = None
+    test_wiped_directory_refuses_in_the_cli = test_reordered_evidence_replay_refused_in_the_cli = None
+
+    def test_sigterm_at_the_pass_anchor(self):
+        self.assertEqual(self.cli(*self.args("begin", "baseline"))[0], 0)
+        evf = self.priv / "baseline.json"
+        evf.write_text(json.dumps(self.baseline))
+        rc, _, err = self.cli(*self.args("close", "baseline", "--result", "PASS", "--evidence", str(evf)),
+                              fault="sigterm-at-pass")
+        self.assertEqual(rc, 2, err)
+        self.assertIn("STEP_FAILED_STOPPED", err)
+        rc, out, _ = self.cli(*self.args("status"))
+        st = json.loads(out)
+        self.assertEqual((rc, st["stopped"], st["steps"][0]["status"]), (2, True, "FAIL"))
+
+    def test_deleted_registry_refuses(self):
+        self.assertEqual(self.cli(*self.args("begin", "baseline"))[0], 0)
+        evf = self.priv / "baseline.json"
+        evf.write_text(json.dumps(self.baseline))
+        self.assertEqual(self.cli(*self.args("close", "baseline", "--result", "PASS", "--evidence", str(evf)))[0], 0)
+        shutil.rmtree(self.priv / ".gate5-evidence-used")
+        rc, _, err = self.cli(*self.args("begin", "decisions"))
+        self.assertEqual(rc, 2)
+        self.assertIn("EVIDENCE_REGISTRY_MISSING", err)
+
+
 if __name__ == "__main__":
     unittest.main()
