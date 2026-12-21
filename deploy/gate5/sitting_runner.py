@@ -2187,10 +2187,15 @@ def run_writer_process(args, timeout):
                 signal.signal(signal.SIGTTOU, old)
     return types.SimpleNamespace(returncode=rc)
 
+WRITER_SETTLE_SECONDS = 0.3
+
 def launch_guard(run):
     """Round 5, immediately before the writer (the only external action after a committed record): the run must not
     be stopped (chained STOP, plain STOP file, stop marker), the key-store head must still be this process's last
     record, and no signal may be pending; otherwise the caller ends the step FAIL + STOP without a launch."""
+    # Settle window: an out-of-band STOP issued as the begin record lands (the plain STOP file takes no lock) is
+    # seen before the launch; a STOP after this point is caught by the 0.1 s watch while the writer runs.
+    time.sleep(WRITER_SETTLE_SECONDS)
     need(not run.stopped and not os.path.lexists(stop_marker_path(run.d)), 'RUN_STOPPED_BEFORE_WRITER')
     last = run.chain[-1]
     need(run.ks.get_head(run.m['run_id']) == head_value(len(run.chain), run.chain.head_sha, last['status']),
