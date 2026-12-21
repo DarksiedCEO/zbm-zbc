@@ -34,6 +34,9 @@ def build(original, new_ids, inventory):
     need(env['project']['id'] == original['environment']['project']['id']
          and env['environment']['id'] == original['environment']['environment']['id'], 'TARGET_CHANGED')
     pinned = {s['service']['name']: s['service']['id'] for s in original['services']}
+    # Round 7 (rt-usurper mass-assignment:37): new_ids name only NEW roles; an existing role pinned by the baseline
+    # can never be repointed through them.
+    need(type(new_ids.get('services')) is dict and not set(new_ids['services']) & set(pinned), 'NEW_IDS_OVERLAP_BASELINE')
     pinned.update(new_ids['services'])
     roles = {s for s, n in op.c.REQUIRED | set(op.c.URLS)}
     need(set(pinned) == roles, 'ROLE_SET')

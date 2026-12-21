@@ -881,7 +881,8 @@ class MutagenSurvivorsFreezeAndWriter(unittest.TestCase):
         with patch.object(po, "read_binding", lambda p: "{}"), patch.object(po, "decode", lambda raw: {}), \
                 patch.object(po, "CLI", CLI), patch.object(po, "execute", execute), \
                 contextlib.redirect_stdout(__import__("io").StringIO()):
-            po.main(["--apply", "--binding", "b", "--state", "s", "--confirm-exclusive-sitting",
+            po.main(["--apply", "--binding", "b", "--binding-sha256", __import__("hashlib").sha256(b"{}").hexdigest(),  # round 7
+                     "--state", "s", "--confirm-exclusive-sitting",
                      "--confirm-production-branch-pinned", "--confirm-manual-sealing",
                      "--confirm-presence-manifest-current"])
         self.assertTrue(seen and all(h is po._on_signal for h in seen.values()), seen)

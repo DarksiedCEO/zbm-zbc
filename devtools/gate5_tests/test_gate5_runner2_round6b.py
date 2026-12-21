@@ -342,13 +342,14 @@ class FounderQuote(Refuses, unittest.TestCase):
             with patch.object(fp, "APPROVAL_SOURCES", (str(src),)):
                 return fp.check_decisions(d)
 
+    # Round 7: rewritten for the redesigned rule (only `Andre:` / `Andre (...):` at line start, whole quote).
     LOG = ('## 2026-12-21 10:45 PT - Andre (voice)\n'
            'Question asked (typed): "Do you confirm all of the decisions above?"\n'
-           'Answer, verbatim: "Yes, I confirm all of them as written."\n'
+           'Andre (voice, verbatim): "Yes, I confirm all of them as written."\n'
            'Reading: confirms all of them.\n'
            '## Coordinator notes\n'
            '- note (voice): "We recommend approving every decision."\n'
-           'Andre said "Go ahead with the plan today."\n')
+           'Andre: "Go ahead with the plan today."\n')
 
     def test_attributed_quotes_pass(self):
         self.assertTrue(self.check(self.LOG, "Yes, I confirm all of them as written."))

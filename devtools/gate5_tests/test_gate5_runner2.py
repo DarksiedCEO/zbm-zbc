@@ -81,8 +81,10 @@ def staged(step):
 
 
 def readback(names=FOUR, commit=FULL, image=IMG):
+    # Round 7: every row carries a fresh deployment id and captured_at (see runner2_support.captured_at).
+    from runner2_support import captured_at, deployment_id
     return {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": commit,
-                "image_sha256": image} for s in names}
+                "image_sha256": image, "deployment_id": deployment_id(), "captured_at": captured_at()} for s in names}
 
 
 LEDGER_OWNER_SHA = "61bd908be485600b06aa2b54bdeb12521eedda9571dea0c10d9fa1379ed00f89"  # release_images.json ledger
@@ -95,9 +97,10 @@ def routing_rb(ledger=None):
 
 
 def guard():
+    from runner2_support import captured_at
     return {"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"}],
             "compliance_variable_names": sorted(["COMPLIANCE_SERVICE_TOKEN", "COMPLIANCE_DATA_DIR", "PORT", *LEGAL]),
-            "railway_config_apply_used": False}
+            "railway_config_apply_used": False, "captured_at": captured_at()}
 
 
 def commission_guard():
@@ -229,6 +232,12 @@ class Base(unittest.TestCase):
             fn(*a, **k)
         self.assertIn(code, str(cm.exception))
         return str(cm.exception)
+
+    def assertExactRefusal(self, code, fn, *a, **k):
+        """Round 7: the refusal is exactly `code` (no other check may produce it by accident)."""
+        with self.assertRaises(sr.Refused) as cm:
+            fn(*a, **k)
+        self.assertEqual(str(cm.exception), code)
 
 
 # ================================================================== rt-counterfeit / rt-blackout: exit codes, writer
@@ -530,8 +539,16 @@ class SecretCommitBinding(Base):
                 "services": {s: {"source_branch": "production", "deployment_commit": SHORT} for s in FOUR}}
 
     def test_vacuous_evidence_without_writer_state_refuses(self):
-        with self.assertRaises(sr.Refused):
-            self.close("secret-commit", self.base_shape([]))
+        # Round 7 (rt-counterfeit vacuous-success-condition:1456): well-formed evidence, so the refusal comes from the
+        # writer-state binding itself (exact codes), not from the schema.
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": readback()}
+        ws = self.run / "writer-state.json"
+        kept = ws.read_bytes()
+        ws.unlink()
+        self.assertExactRefusal("WRITER_NOT_COMPLETE", self.close, "secret-commit", ev)
+        ws.write_bytes(kept.replace(b'"attempted_name": null', b'"attempted_name":  null'))  # other bytes, same names
+        self.assertExactRefusal("WRITER_STATE_CHANGED", self.close, "secret-commit", {**ev, "services": readback()})
         self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
 
     def test_mismatched_names_refuse(self):
@@ -629,15 +646,17 @@ class CrashConsistency(Base):
         return any(p.name.startswith(".tmp-") for p in self.run.iterdir())
 
     def invariants(self, name):
-        """Round 4 (intent-then-commit): a kill inside a write may leave a stray .tmp-* file (the run then refuses,
-        fail closed, a new run directory is needed). Otherwise status never raises, the chain is VALID or an
-        uncommitted tail that loads as STOPPED, and FAIL never appears without STOP."""
+        """Round 4 (intent-then-commit): status never raises, the chain is VALID or an uncommitted tail that loads
+        as STOPPED, and FAIL never appears without STOP. Round 7 (rt-blackout partial-write-left:1264): a kill inside
+        a write that leaves a stray .tmp-* file is an uncommitted tail too: status stopped (exit 2), and `stop`
+        works with the file present."""
         st = sr.status(self.run)  # must not raise
         rec = None
         with contextlib.suppress(sr.Refused, OSError, ValueError):
             rec = sr.record(self.run, name)
         if self.stray_tmp():
-            self.assertEqual("INVALID:RUN_DIR_UNEXPECTED_ENTRY", st.get("chain"), st)
+            self.assertTrue(st.get("chain", "").startswith("UNCOMMITTED_TAIL:"), st)
+            self.assertTrue(st["stopped"], st)
             return "STRAY_TMP"
         if st.get("chain", "").startswith("UNCOMMITTED_TAIL:"):
             self.assertTrue(st["stopped"], st)  # an anchored intent without its record is binding
@@ -679,7 +698,7 @@ class CrashConsistency(Base):
                 rec = self.invariants("baseline")
                 if rec == "STRAY_TMP":
                     fresh = self.ev(None, raw=json.dumps(self.baseline, indent=k + 20))
-                    self.assertRefused("RUN_DIR_UNEXPECTED_ENTRY", self.call, "close", "baseline", "--result", "PASS",
+                    self.assertRefused("RUN_STOPPED", self.call, "close", "baseline", "--result", "PASS",
                                        "--evidence", fresh)
                     continue
                 if rc == 0:
@@ -840,6 +859,8 @@ class EvidenceFuzzNeverCrashes(Base):
         if not HEAD:
             self.fail("v2 verifiers take a step and a run context")
         self.history("production-branch-repoint", "closed-configuration", "secret-provision")
+        from runner2_support import chain_begin
+        chain_begin(self.run, self.plan, "merge", "secret-commit", "routing")  # round 7: readbacks after the begin
         steps = {"staged": "owner-limits", "ledger_switch": "ledger-switch", "routing": "routing", "attest": "backup-proof"}
         tried = 0
         for kind, good in self.good().items():
@@ -888,7 +909,8 @@ class SizeBoundsBeforeRead(Base):
         f = self.big()
         args = ["--apply", *["--confirm-" + x for x in ("exclusive-sitting", "production-branch-pinned",
                                                        "manual-sealing", "presence-manifest-current")],
-                "--binding", str(f), "--state", str(self.root / "state.json")]
+                "--binding", str(f), "--binding-sha256", "0" * 64,  # round 7: reach the bounded read
+                "--state", str(self.root / "state.json")]
         with patch.object(po.resource, "setrlimit", lambda *a: None), patch.object(po.os, "umask", lambda *a: 0):
             self.assertLess(self.peak(lambda: po.main(args)), 8 * 1024 * 1024)
 
@@ -1324,12 +1346,20 @@ class RoutingReadback(Base):
         self.assertEqual(self.status_of("routing"), "UNKNOWN")
 
     def test_main_rebuild_readback_refuses(self):
+        # Round 7 (rt-counterfeit vacuous-success-condition:1330): every case carries the owner-image Ledger row, so
+        # it reaches the readback check it names; exact refusal codes.
         three = ("detection", "orchestrator", "stripe-gateway")
+        owner = {"source": "image", "image_sha256": LEDGER_OWNER_SHA}
         bad = readback(three)
         bad["orchestrator"]["source_branch"] = "main"
-        for services in (bad, readback(three, commit=SHORT), readback(three, image="e" * 64), readback(three[:2])):
-            with self.subTest(services=str(services)[:50]), self.assertRaises(sr.Refused):
-                self.close("routing", {**staged("routing"), "services": services})
+        prod = "READBACK_NOT_PRODUCTION_" + sr.pt.PRODUCTION_COMMIT
+        for services, code in ((bad, prod + ":orchestrator"), (readback(three, commit=SHORT), prod + ":detection"),
+                               (readback(three, image="e" * 64), "READBACK_IMAGE_NOT_REPOINT_IMAGE:detection"),
+                               (readback(three[:2]), "READBACK_SERVICE_SET")):
+            with self.subTest(code):
+                self.assertExactRefusal(code, self.close, "routing",
+                                        {**staged("routing"), "services": {**services, "ledger": owner}})
+        self.assertEqual(self.status_of("routing"), "UNKNOWN")
 
     def test_good_readback_passes(self):
         if not HEAD:
@@ -1442,19 +1472,23 @@ class ProductionReadbackRules(Base):
         self.begin_open("merge")
 
     def test_refusals(self):
-        cases = [{"services": {s: {"source_branch": "production", "deployment_commit": SHORT} for s in FOUR}},
-                 {"services": readback(), "result": "FAIL", "checked": ["x"]},
-                 {"services": readback()},
-                 {"services": {}, "result": "PASS", "checked": ["x"]},
-                 {"services": readback(FOUR[:3]), "result": "PASS", "checked": ["x"]}]
-        for field, value in (("source_repo", "someone-else/zbm-zbc"), ("source_branch", "main"),
-                             ("deployment_commit", SHORT), ("image_sha256", "f" * 64)):
+        # Round 7 (rt-counterfeit vacuous-success-condition:1456): complete merge evidence (named checks, merge and
+        # reviewed commits), so each case reaches the check it names; exact refusal codes.
+        prod = "READBACK_NOT_PRODUCTION_" + sr.pt.PRODUCTION_COMMIT
+        cases = [({"services": readback()}, "READBACK_SCHEMA"),
+                 ({**merge_evidence(readback()), "result": "FAIL"}, "ATTESTATION_INCOMPLETE"),
+                 (merge_evidence({}), "READBACK_SERVICE_SET"),
+                 (merge_evidence(readback(FOUR[:3])), "READBACK_SERVICE_SET")]
+        for field, value, code in (("source_repo", "someone-else/zbm-zbc", prod), ("source_branch", "main", prod),
+                                   ("deployment_commit", SHORT, prod),
+                                   ("image_sha256", "f" * 64, "READBACK_IMAGE_NOT_REPOINT_IMAGE"),
+                                   ("deployment_id", "not-a-uuid", "READBACK_DEPLOYMENT_ID")):
             rb = readback()
             rb["ledger"][field] = value
-            cases.append({"services": rb, "result": "PASS", "checked": ["x"]})
-        for ev in cases:
-            with self.subTest(ev=str(ev)[:80]), self.assertRaises(sr.Refused):
-                self.close("merge", ev)
+            cases.append((merge_evidence(rb), code + ":ledger"))
+        for ev, code in cases:
+            with self.subTest(code):
+                self.assertExactRefusal(code, self.close, "merge", ev)
         self.assertEqual(self.status_of("merge"), "UNKNOWN")
 
     def test_good(self):
@@ -1637,11 +1671,17 @@ class ChainAndManifestRules(Base):
             self.assertEqual(p.stat().st_mode & 0o777, 0o600, p.name)
 
     def test_evidence_registry_symlink_refuses(self):
-        other = self.root / "elsewhere"
-        other.mkdir()
-        (self.root / ".gate5-evidence-used").symlink_to(other)
+        # Round 7: a registry that is not a real directory is a broken registry: the next close halts the run.
         self.begin_open("backup-proof")
-        self.assertRefused("EVIDENCE_REGISTRY", self.close, "backup-proof", att("backup-proof"))
+        other, reg = self.root / "elsewhere", self.root / ".gate5-evidence-used"
+        if reg.exists():
+            reg.rename(other)
+        else:
+            other.mkdir()
+        reg.symlink_to(other)
+        self.assertRefused("EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:EVIDENCE_REGISTRY", self.close, "backup-proof",
+                           att("backup-proof"))
+        self.assertEqual(self.status_of("backup-proof"), "FAIL")
 
     def test_close_on_uninitialised_run_refuses_cleanly(self):
         self.assertRefused("RUN_NOT_INITIALISED", self.close, "baseline", self.baseline)
@@ -1685,6 +1725,8 @@ class ChainAndManifestRules(Base):
 
     def test_secret_commit_names_and_services_each_checked(self):
         self.history("production-branch-repoint", "secret-provision")
+        from runner2_support import chain_begin
+        chain_begin(self.run, self.plan, "secret-commit")  # round 7: the readback is captured after the begin
         good = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
                 "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": readback()}
         self.assertTrue(sr.verify("secret_commit", good, self.run, self.frozen))
@@ -1701,7 +1743,8 @@ class ChainAndManifestRules(Base):
         self.history("baseline")
         run = sr.open_run(self.run, self.plan)[0]
         run.m = {**run.m, "code": {**run.m["code"], "provision_operator.py": "0" * 64}}
-        self.assertRefused("WRITER_CODE_DRIFT:provision_operator.py", sr.writer_argv, run, str(self.root / "b.json"))
+        self.assertRefused("WRITER_CODE_DRIFT:provision_operator.py", sr.writer_argv, run, str(self.root / "b.json"),
+                           "0" * 64)
 
     def test_baseline_freshness_inside_the_window(self):
         for minutes in (0, 90, 119):

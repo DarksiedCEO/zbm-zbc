@@ -1022,7 +1022,7 @@ class MutationSurvivors(Base):
     def test_S80_writer_launch_is_isolated(self):
         self.history("baseline")
         run = sr.open_run(self.run, self.plan)[0]
-        argv = sr.writer_argv(run, str(self.root / "b.json"))
+        argv = sr.writer_argv(run, str(self.root / "b.json"), "0" * 64)
         self.assertEqual(argv[1:4], ["-I", "-B", "-c"])
 
     def test_F08_owner_volume_must_be_mounted_at_data(self):

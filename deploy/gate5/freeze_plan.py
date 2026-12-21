@@ -137,34 +137,43 @@ DECISION_STATUSES = ('RESOLVED', 'DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED', 'R
 APPROVAL_DATE = re.compile('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?[+-][0-9]{2}:[0-9]{2}')
 
 APPROVAL_SOURCE_LIMIT = 4_000_000
+# Round 7: an approval is dated on or after the start of this work and never in the future.
+APPROVAL_EARLIEST = dt.datetime(2026, 7, 1, tzinfo=dt.timezone.utc)
 
-def approval_date_ok(v):
-    """Round 6: the shape AND a real date-time (datetime parse; month 13 or an offset of +99:99 refuses)."""
+def approval_date_ok(v, now=None):
+    """Round 6: the shape AND a real date-time (datetime parse; month 13 or an offset of +99:99 refuses). Round 7:
+    not before 2026-07-01 and not after now."""
     if type(v) is not str or APPROVAL_DATE.fullmatch(v) is None:
         return False
     try:
-        return dt.datetime.fromisoformat(v).tzinfo is not None
-    except ValueError:
+        t = dt.datetime.fromisoformat(v)
+        if t.tzinfo is None:
+            return False
+        return APPROVAL_EARLIEST <= t <= (now or dt.datetime.now(dt.timezone.utc))
+    except (ValueError, OverflowError):
         return False
 
 def _words(text):
     return ' '.join(text.split())
 
 QUOTE_MIN = 12
-QUOTED = re.compile('"([^"]+)"')
+# Round 7 (redesign): a founder quote is ONLY the double-quoted text that immediately follows an attribution at the
+# start of a line: `Andre:` or `Andre (<note>):` (e.g. `Andre (voice, verbatim): "..."`). Leading whitespace is the
+# only thing allowed before it; "Andre" is a whole word; the note has no parentheses or quotes. Exactly one quote
+# per attribution line (the first after the colon). Anything else on any line never counts: text before the
+# attribution, questions (a quote ending in '?'), recommendations, 'Reading:'/'Asked:' lines, headings.
+ATTRIBUTED_QUOTE = re.compile(r'[ \t]*Andre(?: \([^()"\n]{1,80}\))?:[ \t]*"([^"\n]+)"')
 
 def founder_quotes(text):
-    """Round 6b: the founder quotes an approval source holds: text inside double quotation marks on a line that
-    names Andre, or on a line marked verbatim or voice inside a section whose Markdown heading names Andre (the
-    logs' attribution convention). Assistant text (questions, recommendations, 'Reading:' lines) is not quoted on
-    such a line, so it never counts. Whitespace collapsed."""
-    out, heading = set(), ''
+    """The founder quotes an approval source holds (see ATTRIBUTED_QUOTE), whitespace collapsed."""
+    out = set()
     for line in text.splitlines():
-        if line.lstrip().startswith('#'):
-            heading = line
-        attributed = 'Andre' in line or (('verbatim' in line or '(voice' in line) and 'Andre' in heading)
-        if attributed:
-            out.update(_words(q) for q in QUOTED.findall(line))
+        m = ATTRIBUTED_QUOTE.match(line)
+        if m is None:
+            continue
+        q = _words(m.group(1))
+        if q and not q.endswith('?'):
+            out.add(q)
     return out
 
 def approval_source_text(path):
@@ -188,8 +197,9 @@ def approval_sources_missing(rows):
 def check_decisions(obj):
     """open_decisions.json: every entry well formed; every `blocks` entry a real step name or step prefix (round 6);
     every RESOLVED entry carries founder_approval, a non-empty list of {date, quote, source} (a real date-time with
-    offset, non-empty quote, source one of APPROVAL_SOURCES) and, where the source file is present, the quote must
-    appear in it (whitespace collapsed). Refuses DECISIONS_SCHEMA, DECISIONS_BLOCKS_NOT_A_STEP,
+    offset between 2026-07-01 and now, a quote of at least 12 characters, source one of APPROVAL_SOURCES) and, where
+    the source file is present, the quote must EQUAL one founder quote in it (see founder_quotes; whitespace
+    collapsed). Refuses DECISIONS_SCHEMA, DECISIONS_BLOCKS_NOT_A_STEP,
     DECISIONS_FOUNDER_APPROVAL_MISSING or DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE."""
     rows = obj.get('decisions') if type(obj) is dict else None
     need(type(rows) is list and all(type(r) is dict and type(r.get('id')) is str and r.get('status') in DECISION_STATUSES
@@ -210,9 +220,8 @@ def check_decisions(obj):
             if a['source'] not in sources:
                 sources[a['source']] = approval_source_text(a['source'])
             text = sources[a['source']]
-            # Round 6b: the whole quote is one attributed founder quote (or a part of one) in the source.
-            q = _words(a['quote'])
-            need(text is None or any(q in t for t in text), 'DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE:' + r['id'][:40])
+            # Round 7: the whole quote EQUALS one attributed founder quote in the source (never a part of one).
+            need(text is None or _words(a['quote']) in text, 'DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE:' + r['id'][:40])
     return rows
 
 # Round 6b: every baseline VALUE has an exact type and an allowed set or grammar (third round on this: strict).
@@ -224,7 +233,10 @@ STATE = re.compile('[A-Za-z_]{1,32}')
 REPO_NAME = re.compile(r'[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}')
 BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,127}')
 IMAGE = re.compile(r'[a-z0-9][a-z0-9._/:@-]{0,254}')
-LIMITATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.;:()_/'-]{0,299}")  # no '=', '@', quotes or braces
+LIMITATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.;:()_/-]{0,299}")  # no '=', '@', quotes (round 7: nor ') or braces
+# Round 7: a non-owner service's startCommand (strings only) has the same plain grammar as a limitation; a real
+# start command with '=', '@', quotes or braces refuses at freeze (fails closed: hand the founder the readback).
+START_COMMAND = LIMITATION
 RESTART_POLICIES = ('ON_FAILURE', 'ALWAYS', 'NEVER')
 BACKUP_SCHEDULES = ('DAILY', 'WEEKLY', 'MONTHLY')
 REGIONS = re.compile('[a-z]{2,10}-[a-z]{2,12}[0-9]{0,2}')
@@ -271,8 +283,7 @@ def check_baseline_values(b):
              and (src.get('image') is None or _str(src['image'], IMAGE)), 'BASELINE_VALUE:source')
         dep = cfg.get('deploy') or {}
         need(dep.get('restartPolicyType') in (None, *RESTART_POLICIES), 'BASELINE_VALUE:restartPolicyType')
-        need(dep.get('startCommand') is None or (type(dep['startCommand']) is str and len(dep['startCommand']) <= 500),
-             'BASELINE_VALUE:startCommand')
+        need(dep.get('startCommand') is None or _str(dep['startCommand'], START_COMMAND), 'BASELINE_VALUE:startCommand')
         for vid, m in (cfg.get('volumeMounts') or {}).items():
             need(uuid_ok(vid) and type(m) is dict and set(m) <= {'mountPath', 'backupSchedules'}
                  and m.get('mountPath') == '/data'

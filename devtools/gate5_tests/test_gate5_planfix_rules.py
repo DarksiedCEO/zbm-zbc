@@ -89,10 +89,12 @@ class Base(unittest.TestCase):
 
 # ---------------------------------------------------------------- 1. BLOCKER: commissioning Ledger URL
 def good_guard():
+    from runner2_support import captured_at
     return {
         "compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"}],
         "compliance_variable_names": sorted(["COMPLIANCE_SERVICE_TOKEN", "COMPLIANCE_DATA_DIR", "PORT", *LEGAL_TOKENS]),
         "railway_config_apply_used": False,
+        "captured_at": captured_at(),  # round 7: guard pre-checks are point-in-time readbacks (freshness)
     }
 
 
@@ -363,8 +365,11 @@ class RepointEvidence(Base):
         # recorded at the repoint; merge needs an attestation PASS; secret-commit names must equal writer-state.json.
         self.pass_steps("production-branch-repoint")
         full = sr.PRODUCTION_COMMIT_FULL
+        from runner2_support import captured_at, chain_begin, deployment_id
+        chain_begin(self.run, self.plan, "merge", "secret-commit")  # round 7: readbacks are captured after begin
         svc = {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": full,
-                   "image_sha256": "a" * 64} for s in FOUR}
+                   "image_sha256": "a" * 64, "deployment_id": deployment_id(), "captured_at": captured_at()}
+               for s in FOUR}
         from runner2_support import merge_evidence
         rb = merge_evidence(svc)
         self.assertTrue(sr.verify("production_readback", rb, self.run, self.frozen))

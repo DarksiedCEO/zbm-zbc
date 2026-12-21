@@ -13,6 +13,7 @@ if __name__=='__main__' and not (sys.flags.isolated and getattr(sys.flags,'safe_
     sys.stderr.write('STOP: LAUNCH_NOT_ISOLATED; provisioning refused; rollout HOLD.\n');raise SystemExit(2)
 import argparse  # noqa: E402
 import getpass  # noqa: E402
+import hashlib  # noqa: E402
 import hmac  # noqa: E402
 import importlib.util  # noqa: E402
 import json  # noqa: E402
@@ -238,7 +239,8 @@ class CLI:
         return ['railway','variable',action,'--project',self.binding['project_id'],'--environment',self.binding['environment_id'],'--service',self.binding['services'][s]['id']]
     def read(self,s):return decode(self.call(self.command(s,'list')+['--json']))
     def write(self,s,n,v):self.call(self.command(s,'set')+[n,'--stdin','--skip-deploys'],v)
-    def version(self):need(re.search(r'\b5\.71\.0\b',self.call(['railway','--version'])) is not None)
+    # Round 7: the whole --version output is exactly the 5.71.0 line (one trailing newline at most).
+    def version(self):need(re.fullmatch(r'railway 5\.71\.0\n?',self.call(['railway','--version'])) is not None)
 
 def hidden(label):
     """Two matching hidden entries. Catches typos, not a consistently wrong source."""
@@ -273,6 +275,7 @@ def main(argv=None):
     # allow_abbrev=False: every --confirm-* flag must be typed in full; a prefix is an unknown argument.
     parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     parser.add_argument('--apply',action='store_true');parser.add_argument('--binding');parser.add_argument('--state')
+    parser.add_argument('--binding-sha256')  # round 7: sha256 of the exact bytes the runner validated
     for flag in ('exclusive-sitting','production-branch-pinned','manual-sealing','presence-manifest-current'):
         parser.add_argument('--confirm-'+flag,action='store_true')
     args=parser.parse_args(argv)
@@ -280,12 +283,18 @@ def main(argv=None):
         print('HOLD: no CLI access, generation, prompt or writes. Apply requires separately authorized operator sitting.');return 0
     need(all(getattr(args,'confirm_'+f) for f in
              ('exclusive_sitting','production_branch_pinned','manual_sealing','presence_manifest_current')))
-    need(args.binding and args.state)
+    need(args.binding and args.state and type(args.binding_sha256) is str
+         and re.fullmatch('[0-9a-f]{64}',args.binding_sha256) is not None)
     STOPPING[0]=False
     saved={s:signal.signal(s,_on_signal) for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT)}
     try:
         resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
-        binding=decode(read_binding(args.binding));cli=CLI(binding);cli.version()
+        raw=read_binding(args.binding)
+        # Round 7: the bytes read now must be the bytes the runner validated after the typed confirmation (and bound
+        # in the step's UNKNOWN record); a binding changed in between refuses before any CLI call.
+        if not hmac.compare_digest(hashlib.sha256(raw.encode('utf-8')).hexdigest(),args.binding_sha256):
+            raise Refused('BINDING_SHA_MISMATCH')
+        binding=decode(raw);cli=CLI(binding);cli.version()
         result=execute(binding,args.state,cli.read,cli.write,hidden,openssl)
     finally:
         for s,h in saved.items():signal.signal(s,h)
@@ -296,5 +305,6 @@ if __name__=='__main__':
     try:raise SystemExit(main())
     except BaseException as exc:
         if isinstance(exc,SystemExit):raise
-        print('STOP: provisioning refused or uncertain; rollout HOLD; no automatic retry.',file=sys.stderr)
+        why=' (BINDING_SHA_MISMATCH)' if isinstance(exc,Refused) and str(exc)=='BINDING_SHA_MISMATCH' else ''
+        print('STOP: provisioning refused or uncertain'+why+'; rollout HOLD; no automatic retry.',file=sys.stderr)
         raise SystemExit(2) from None

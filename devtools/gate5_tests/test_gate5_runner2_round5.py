@@ -290,7 +290,8 @@ def git_fixture(root):
     reviewed = git("rev-parse", "HEAD")
     git("checkout", "-q", "main"); (repo / "f").write_text("lane\n"); git("commit", "-qam", "squash")
     squash = git("rev-parse", "HEAD")
-    (repo / "f").write_text("other\n"); git("commit", "-qam", "other")
+    # Round 7: the later main commit touches another file (main's tip must still hold the lane's change).
+    (repo / "g").write_text("other\n"); git("add", "g"); git("commit", "-qm", "other")
     other = git("rev-parse", "HEAD")
     return repo, base, reviewed, squash, other
 

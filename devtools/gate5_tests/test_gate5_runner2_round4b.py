@@ -337,7 +337,9 @@ class ProvisionOperatorSurvivorsChunks(unittest.TestCase):
                 patch.object(self.po, "CLI", CLI), \
                 patch.object(self.po, "execute", lambda *a: {"status": "COMPLETE_HOLD", "written_names": ()}), \
                 contextlib.redirect_stdout(out):
-            rc = self.po.main(["--apply", "--binding", "b", "--state", "s", "--confirm-exclusive-sitting",
+            rc = self.po.main(["--apply", "--binding", "b", "--binding-sha256",
+                               __import__("hashlib").sha256(b"{}").hexdigest(),  # round 7
+                               "--state", "s", "--confirm-exclusive-sitting",
                                "--confirm-production-branch-pinned", "--confirm-manual-sealing",
                                "--confirm-presence-manifest-current"])
         self.assertEqual(rc, 0)

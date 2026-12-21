@@ -423,8 +423,8 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
 - **status** takes a shared lock: it never reports INVALID because a write is in progress; if a `begin`/`close` holds
   the directory longer than 3 s (e.g. at its typed confirmation) it reports `BUSY` and exits 3.
 - **Writer state** is written atomically (temp file, fsync, rename) by `provision_operator.py`; a crash can leave a
-  `.tmp-writer-*` file, which makes the run directory refuse (fail closed). Its CLI child exits at once if the
-  writer is already gone.
+  `.tmp-writer-*` file; round 7: the run then loads as stopped (`UNCOMMITTED_TAIL`, see round 7), and `stop` works.
+  Its CLI child exits at once if the writer is already gone.
 - **Writer target and binding (R4-Q1, Andre 2026-12-21).** Before `begin secret-provision` records anything, the
   writer's hard-coded target (project and environment) must be the run's bound target
   (`WRITER_TARGET_NOT_RUN_TARGET`), and the binding must pass the writer's own validator (`BINDING_INVALID`), name
@@ -587,7 +587,8 @@ The threat model above is unchanged. These close the honest-failure cases red te
   registry busy, key-store refusal, evidence claimed by another run) halts the run through the one STOP function, and a
   PASS just written is revoked (FAIL). An unreadable or broken registry is a STOP condition: `status` shows
   `"registry": "BROKEN:..."` with `stopped: true`, and the next begin or close of a run stops that run
-  (`EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED`). `stop` still works. Run `stop`, then investigate the registry.
+  (`EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED`). `stop` still works. Run `stop`, then investigate the registry. (Round 7:
+  now true for EVERY run and every break, see below.)
 - **An observed STOP is durable.** When begin or close sees the plain STOP file, the run is halted (key-store latch,
   STOP record, every open step FAIL) before the command refuses, so deleting the STOP file afterwards changes nothing.
 - **Writer and STOP.** After the runner TERMs the writer (operator STOP), the writer starts no new `railway` call.
@@ -596,17 +597,15 @@ The threat model above is unchanged. These close the honest-failure cases red te
 - **Baseline values.** Every baseline value has an exact type and allowed set: `staged` false everywhere,
   `isEphemeral` false, volume mounts `{mountPath: "/data"}` (optional `backupSchedules` of DAILY/WEEKLY/MONTHLY),
   service volumes `{id, mountPath: "/data"}`, `domains` exactly `{serviceDomains, customDomains}` of host names,
-  `tcpProxies` items `{domain, proxyPort, applicationPort}`, `limitations` plain text without `=`/`@`/quotes,
+  `tcpProxies` items `{domain, proxyPort, applicationPort}`, `limitations` plain text without `=`/`@`/quotes
+  (round 7: the single quote too; a non-owner `startCommand` has the same grammar),
   `sharedVariableNames` variable names, names/states/regions/repos/branches/images by grammar, `restartPolicyType` one
   of ON_FAILURE/ALWAYS/NEVER. Shape your export to this; anything else refuses `BASELINE_VALUE:<field>`,
   `BASELINE_STAGED` or `BASELINE_EPHEMERAL`.
 - **Commit spelling.** production-branch-repoint evidence must give the full 40-hex production commit.
 - **schedule-activation** has the same 60-minute first-due margin as control-activation, at begin (before and after
   the confirmation) and at close.
-- **Founder quotes.** At least 12 characters, and found in the source between double quotation marks on a line that
-  names Andre, or on a line marked `verbatim` or `(voice` inside a section whose heading names Andre. Questions,
-  recommendations and "Reading:" lines never count. (This adapts the brief's "same line names Andre" rule to the
-  approval logs as written: their answer lines carry the attribution in the section heading.)
+- **Founder quotes.** [Replaced in round 7, see below: the 6b rule counted any quoted text on a line naming Andre.]
 - **Image source.** The baseline close compares, byte for byte (one digest), EVERY file the Compliance Dockerfile copies
   into the image at f5fa44b6, plus the Dockerfile: src/ and seed/, the commission script, the entrypoint, the
   requirements lock and the maintenance package (126 files; the vendored restic binary is pinned by the Dockerfile
@@ -618,3 +617,66 @@ The threat model above is unchanged. These close the honest-failure cases red te
   changed: the client is image code, and compliance_commission.py (which builds it) must stay byte-identical to
   the image. If COMMISSIONED_CLOSED has not printed within a few minutes, stop Compliance and STOP the run.
 
+## Round 7 (2026-12-21, coordinator brief round 7; red team #7 of 3135403d)
+
+The threat model above is unchanged. What changed, exactly as the code does it (not run against Railway):
+
+- **Founder quotes (redesigned).** A founder quote is ONLY the double-quoted text right after an attribution at the
+  start of a line: `Andre: "..."` or `Andre (<note>): "..."` (for example `Andre (voice, verbatim): "..."`). Only
+  spaces or tabs may come before `Andre`; `Andre` is a whole word (`Andrea:` is not it); the note has no parentheses
+  or double quotes; only the first quote after the colon counts, and it must be on that line. A quote that ends in
+  `?` is a question, never an approval. Nothing else counts: text before the attribution on the line (so
+  `Asked: "..." Andre: "..."` counts nothing), questions, recommendations, `Reading:`/`Asked:` lines, headings.
+  A decision's `founder_approval.quote` must EQUAL one counted quote (whitespace collapsed), never a part of one.
+  Approval dates must be on or after 2026-07-01 and not after now. Sources not present on the machine are still
+  only reported (accepted residual). The two real approval logs must be written in this form: see the round-7 notes
+  for the lines that do not meet it yet.
+- **Broken registry = STOP, for every run.** Every `begin`/`close` (not `status`, not `stop`) verifies the shared
+  evidence registry under its lock, whether or not the run used evidence yet, right after the run itself is loaded
+  (the open-decisions gate of `begin` stays first). Any refusal except `EVIDENCE_REGISTRY_BUSY` (an unreadable or
+  torn marker, a missing, rolled-back or invalid anchor, a conflict, a `KEYSTORE_*` refusal, an OS error) halts the
+  run (latch, STOP file, STOP record, FAIL of every open step) and refuses `EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED`.
+  The same holds for the check just before a record that uses evidence. `status` reads the registry under the same
+  lock (so another run's claim is never seen half done); any break, `KEYSTORE_*` included, shows `BROKEN:...` with
+  `stopped: true` and exit 2; a lock still held after 5 s shows `"registry": "BUSY"` (exit 3: run status again).
+- **Crash leftovers.** A stray `.tmp-<32 hex>` (a record or marker write killed before its link) or
+  `.tmp-writer-<16 hex>` (a killed writer checkpoint) in the run directory makes the run load as STOPPED:
+  `status` shows `UNCOMMITTED_TAIL:INTENT_WITHOUT_RECORD` (the head moved) or `UNCOMMITTED_TAIL:UNCOMMITTED_WRITE`,
+  `stopped: true`, exit 2. `stop` works with the file present: latch, STOP file, a chained STOP record (written over
+  an anchored intent whose record never landed) and FAIL of the open step. Any other unexpected entry still refuses
+  `RUN_DIR_UNEXPECTED_ENTRY`.
+- **Binding bytes.** After the typed confirmation of `begin secret-provision` the runner validates the binding and
+  hashes the exact bytes it validated; the sha256 goes into the step's UNKNOWN record (`facts.binding_sha256`) and to
+  the writer as `--binding-sha256`. The writer hashes the bytes it reads and refuses `BINDING_SHA_MISMATCH` before
+  any `railway` call (it then exits 2 and the runner closes the step FAIL + STOP). `writer_binding.py` refuses
+  `NEW_IDS_OVERLAP_BASELINE` if new_ids name an existing (baseline-pinned) role.
+- **Merge proof: still on main.** The merge commit must be an ancestor of the fetched main's tip, and for every path
+  the reviewed lane changed against its base (`git merge-base <reviewed> 87e98a58`), main's tip must hold exactly the
+  reviewed head's file (or lack it where the lane deleted it): a later revert refuses `MERGE_REVERTED_ON_MAIN`. A
+  true merge (two or more parents) must have exactly two, the second being the reviewed head
+  (`MERGE_SECOND_PARENT_NOT_REVIEWED_HEAD`); a squash must have the reviewed head's tree. Fetch main right before
+  the merge close.
+- **Readbacks carry a deployment id and a capture time.** Each production readback row (merge, secret-commit,
+  routing) is `{source_repo, source_branch, deployment_commit, image_sha256, deployment_id, captured_at}`:
+  `deployment_id` is the Railway deployment's UUID; `captured_at` (canonical spelling) must be after the step's
+  UNKNOWN record, at most 30 minutes old and not more than 60 s in the future (`READBACK_NOT_FRESH`). Each PASS
+  records its rows' deployment ids. Per step, from its action text: merge redeploys nothing (a squash on main; the
+  four services follow the production branch), so it only records; secret-commit ("record new rollback deployment
+  IDs") and routing ("Redeploy CURRENT deployments") redeploy, so a row set equal to one an earlier readback step
+  recorded refuses `READBACK_REPLAYED:<step>`. Take every readback fresh after the step's own actions.
+- **Guard pre-checks are fresh.** The Compliance guard and commission guard evidence carry `captured_at` (canonical):
+  after the run's last record (the previous step's close), at most 30 minutes old, not more than 60 s ahead
+  (`GUARD_NOT_FRESH`, the step is not begun). A guard without a valid `captured_at` is malformed guard evidence
+  (fatal, STOP).
+- **NOT done, needs Andre (R7-Q1): zero-staged freshness.** secret-provision's `{"environment_staged_changes": 0}`
+  still has no capture time: adding `captured_at` there changes the fixture of the main test
+  `test_sitting_runner.Runner.test_writer_step_argv_and_proof`. The patch is prepared, not applied.
+- **Timestamps.** Every string in evidence that Python reads as an aware instant must be written in the canonical
+  grammar, whatever its length (no length limit any more); capacity `measured_at` must match it too
+  (`CAPACITY_MEASURED_AT_NOT_CANONICAL`).
+- **Image source.** A `__pycache__` entry, a symlinked directory or an empty directory under the image source
+  directories refuses `IMAGE_SOURCE_DRIFT:PYCACHE` / `:SYMLINKED_DIR` / `:EMPTY_DIR` (Docker's COPY would copy them).
+- **Small items.** The writer accepts only the whole `railway --version` output `railway 5.71.0` (one trailing
+  newline at most). Commission `log_records` at most 16 (a fresh seed commission with the f5fa44b6 code writes 2,
+  then 3). Report delivery lowercases the recipient's domain and drops one trailing dot before the single-send
+  identity and the wire `to`.

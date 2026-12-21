@@ -1,5 +1,7 @@
 """Shared offline helpers for the Gate 5 sitting-runner tests (no TestCase here). Synthetic data only."""
+import datetime as _dt
 import os
+import uuid as _uuid
 
 import sitting_runner as sr
 
@@ -74,6 +76,15 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
         if n == 'production-branch-repoint' and f is None:
             f = {'images': images or {s: IMAGE for s in sr.pt.REPO_SOURCED}}
         run.append(n, 'PASS', facts=f)
+    return run
+
+
+def chain_begin(run_dir, plan_path, *names):
+    """Round 7: leave `names` begun (an UNKNOWN record each) in a bound run, for tests that call a close verifier
+    directly: a point-in-time readback must be captured after its step's UNKNOWN record."""
+    run, _, _, _ = sr.open_run(run_dir, plan_path)
+    for n in names:
+        run.append(n, 'UNKNOWN')
     return run
 
 
@@ -269,8 +280,10 @@ def git_repo(path):
     (path / "f").write_text("lane\n")
     git("commit", "-qam", "squash")
     squash = git("rev-parse", "HEAD")
-    (path / "f").write_text("other\n")
-    git("commit", "-qam", "unrelated")
+    # Round 7: the later main commit touches another file, so main's tip still holds the lane's change (a revert of
+    # f is MERGE_REVERTED_ON_MAIN, tested separately).
+    (path / "g").write_text("other\n")
+    git("add", "g"); git("commit", "-qm", "unrelated")
     unrelated = git("rev-parse", "HEAD")
     return path, base, reviewed, squash, unrelated
 
@@ -310,3 +323,16 @@ def merge_evidence(services):
     _, _, reviewed, squash, _ = merge_fixture()
     return {"services": services, "result": "PASS", "checked": list(sr.attest_checks("merge")),
             "main_merge_commit": squash, "reviewed_head_commit": reviewed}
+
+
+def captured_at(ahead=20):
+    """Round 7: a canonical captured_at for point-in-time readbacks. Fixtures are built before the step's begin (or
+    before its predecessor's close) in many tests, so they are stamped `ahead` seconds from now: after those records
+    and inside the runner's 60 s clock-skew allowance (sr.CAPTURE_SKEW)."""
+    t = _dt.datetime.now(_dt.timezone.utc) + _dt.timedelta(seconds=ahead)
+    return t.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+
+def deployment_id():
+    """Round 7: a fresh synthetic Railway deployment id (UUID) per readback row."""
+    return str(_uuid.uuid4())

@@ -121,11 +121,13 @@ COMMISSION_ONE_SHOT = ('/usr/local/bin/zbm-entrypoint --port-var COMPLIANCE_PORT
 # Until commissioning, a normal Compliance start must stop in config.load, before the flock: the Legal triple is
 # incomplete (tokens written, COMPLIANCE_LEGAL_URL only at routing). Keep it that way and prove it.
 LEGAL_TOKENS = ('COMPLIANCE_LEGAL_TOKEN', 'COMPLIANCE_LEGAL_CALLER_TOKEN')
-GUARD_KEYS = frozenset({'compliance_deployments', 'compliance_variable_names', 'railway_config_apply_used'})
+GUARD_KEYS = frozenset({'compliance_deployments', 'compliance_variable_names', 'railway_config_apply_used',
+                        'captured_at'})  # round 7: captured_at (freshness, see fresh_capture)
 STAGED_KEYS = frozenset({'staged_services', 'unrelated_staged_changes', 'readback_matches_frozen_plan'})
 REPOINT_FIELDS = frozenset({'source_repo', 'source_branch', 'branch_head_commit', 'deployment_commit',
                             'image_before_sha256', 'image_after_sha256'})
-READBACK_FIELDS = frozenset({'source_repo', 'source_branch', 'deployment_commit', 'image_sha256'})
+READBACK_FIELDS = frozenset({'source_repo', 'source_branch', 'deployment_commit', 'image_sha256', 'deployment_id',
+                             'captured_at'})  # round 7: deployment_id and captured_at (replay and freshness)
 LEDGER_FIELDS = frozenset({'volume_id', 'volume_mount_path', 'ledger_log_path', 'variable_names',
                            'restart_policy_before', 'restart_policy_after', 'settings_changed'})
 STOPPED_STATUSES = frozenset({'CRASHED', 'FAILED', 'REMOVED'})
@@ -152,7 +154,7 @@ FORBIDDEN_DURING_SITTING = ('railway config apply', 'accept-deploy beyond the cu
                             'deploying detection, ledger, orchestrator or stripe-gateway from main')
 MANIFEST = 'manifest.json'
 RECORD_FILE = re.compile(r'rec-([0-9]{4})\.json')
-# Nothing else may exist in a run directory: no stray .tmp-* file, no sub-directory.
+# Nothing else may exist in a run directory (no sub-directory); a crash leftover .tmp-* is a stop condition (round 7).
 RUN_DIR_FIXED = frozenset({MANIFEST, 'STOP', 'writer-state.json'})
 MANIFEST_SCHEMA = 'gate5-run-manifest-v3'
 RECORD_SCHEMA = 'gate5-run-record-v3'
@@ -574,10 +576,12 @@ def canonical_instant(value):
         raise Refused('EVIDENCE_TIMESTAMP_INVALID') from None
 
 def instant_or_none(o):
-    """Normal form of a string that is an instant, None if it is not one; a non-canonical instant refuses."""
+    """Normal form of a string that is an instant, None if it is not one; a non-canonical instant refuses. Round 7
+    (rt-gremlin encoding-confusion:580): no length gate: ANY string Python reads as an aware instant must fullmatch
+    ISO_INSTANT, whatever its length."""
     if ISO_INSTANT.fullmatch(o) is not None:
         return canonical_instant(o)
-    if len(o) <= 64 and INSTANT_PREFIX.match(o) is not None:
+    if INSTANT_PREFIX.match(o) is not None:
         try:
             t = dt.datetime.fromisoformat(o)
         except (ValueError, OverflowError):
@@ -825,12 +829,17 @@ def write_atomic(f, data):
         os.unlink(tmp)
     fsync_dir(f.parent)
 
+# Round 7: the exact names _tmp_with and the writer's checkpoint give a temporary file. One left behind is a write
+# that crashed before its link: the run loads as STOPPED (UNCOMMITTED_TAIL), never as unreadable, so `stop` works.
+STRAY_TMP = re.compile(r'\.tmp-(?:[0-9a-f]{32}|writer-[0-9a-f]{16})')
+
 def entries(d):
     """Round 4: the refusal never echoes a run-directory entry name (an attacker who can write the directory but
-    holds no key could otherwise put text in front of the operator)."""
+    holds no key could otherwise put text in front of the operator). Round 7: a crash leftover (STRAY_TMP) is
+    listed, not refused; load_chain makes it a stop condition."""
     names = []
     for e in os.listdir(d):
-        need(e in RUN_DIR_FIXED or RECORD_FILE.fullmatch(e), 'RUN_DIR_UNEXPECTED_ENTRY')
+        need(e in RUN_DIR_FIXED or RECORD_FILE.fullmatch(e) or STRAY_TMP.fullmatch(e), 'RUN_DIR_UNEXPECTED_ENTRY')
         names.append(e)
     return names
 
@@ -1084,6 +1093,7 @@ def create_manifest(d, plan_sha, frozen, code):
     return m, sha(data)
 
 COMMITTED, UNANCHORED_RECORD, INTENT_WITHOUT_RECORD = 'COMMITTED', 'UNANCHORED_RECORD', 'INTENT_WITHOUT_RECORD'
+UNCOMMITTED_WRITE = 'UNCOMMITTED_WRITE'  # round 7: a stray temporary file of a crashed write, head unchanged
 
 def load_chain(d, m, m_sha, key=None, head=None, ks=None):
     """Verify the whole record chain: contiguous, linked by sha256, every record (and the manifest) HMAC'd with this
@@ -1095,8 +1105,10 @@ def load_chain(d, m, m_sha, key=None, head=None, ks=None):
     shapes are binding, never erasable: the head names a record that is not on disk (INTENT_WITHOUT_RECORD, the
     record write did not happen or the record was removed), or the last record on disk is one past the head
     (UNANCHORED_RECORD, only for a STOP, FAIL or UNKNOWN record). Both load as STOPPED: only STOP and FAIL records
-    can follow. Anything else refuses CHAIN_HEAD_MISMATCH."""
+    can follow. Anything else refuses CHAIN_HEAD_MISMATCH. Round 7: a stray temporary file (a write that crashed
+    before its link) also loads as STOPPED: the head shape above if the head moved, otherwise UNCOMMITTED_WRITE."""
     names = entries(d)
+    stray = any(STRAY_TMP.fullmatch(n) for n in names)
     recs = sorted(n for n in names if RECORD_FILE.fullmatch(n))
     ks = ks or keystore()
     anchor = ks.get_dir(dir_id(d))
@@ -1152,11 +1164,13 @@ def load_chain(d, m, m_sha, key=None, head=None, ks=None):
         tail = INTENT_WITHOUT_RECORD
     else:
         raise Refused('CHAIN_HEAD_MISMATCH')
+    if stray and tail == COMMITTED:
+        tail = UNCOMMITTED_WRITE
     return Chain(chain, prev, stopped, tail)
 
 class Chain(list):
     """Verified records plus the chain-end state. stop_recorded: a chained STOP record exists. tail: COMMITTED,
-    UNANCHORED_RECORD or INTENT_WITHOUT_RECORD (the last two are binding: the run is stopped). pending: an intent
+    UNANCHORED_RECORD, INTENT_WITHOUT_RECORD or UNCOMMITTED_WRITE (all but COMMITTED: the run is stopped). pending: an intent
     anchored by this process whose record has not landed yet."""
     def __init__(self, records, head_sha, stop_recorded, tail=COMMITTED):
         super().__init__(records)
@@ -1235,9 +1249,12 @@ class Run:
         need(len(data) <= RECORD_LIMIT, 'RECORD_TOO_LARGE')
         if evidence_sha is not None:
             # Round 5: checked here, claimed only AFTER the record is committed (a refused or crashed transition
-            # never burns evidence); a claim that could not be written is repaired at the next open_run.
+            # never burns evidence). Round 6b: a claim that fails after the commit halts the run (below); open_run
+            # repairs only a claim lost to a crash between commit and claim. Round 7: a registry that breaks here
+            # halts the run like at open_run (only a lock timeout is a plain refusal).
             need(all(x['evidence_sha256'] != evidence_sha for x in self.chain), 'EVIDENCE_ALREADY_USED')
-            need(evidence_claim(evidence_sha, self.ks) is None, 'EVIDENCE_ALREADY_USED')
+            claimed = registry_guard(self, lambda: evidence_claim(evidence_sha, self.ks), name)
+            need(claimed is None, 'EVIDENCE_ALREADY_USED')
         rsha = sha(data)
         f = self.d / ('rec-%04d.json' % seq)
         try:
@@ -1321,12 +1338,18 @@ class RegistryLock:
     """Exclusive flock on the evidence-used registry directory (created 0700 if missing): one claim at a time across
     runs that share the private root. Round 6: waits at most REGISTRY_LOCK_WAIT_SECONDS, then refuses
     EVIDENCE_REGISTRY_BUSY (never an unbounded wait with signals blocked)."""
+    def __init__(self, create=True):
+        self.create = create
     def __enter__(self):
         reg = registry_dir()
-        try:
-            os.mkdir(reg, 0o700)
-        except FileExistsError:
-            pass
+        self.fd = None
+        if self.create:
+            try:
+                os.mkdir(reg, 0o700)
+            except FileExistsError:
+                pass
+        elif not os.path.lexists(reg):
+            return self  # round 7 (status): nothing to lock and nothing created; registry_state reads the anchor
         need(reg.is_dir() and not reg.is_symlink(), 'EVIDENCE_REGISTRY')
         self.fd = os.open(reg, os.O_RDONLY | os.O_DIRECTORY)
         deadline = time.monotonic() + REGISTRY_LOCK_WAIT_SECONDS
@@ -1340,8 +1363,27 @@ class RegistryLock:
                     raise Refused('EVIDENCE_REGISTRY_BUSY') from None
                 time.sleep(0.05)
     def __exit__(self, *exc):
-        os.close(self.fd)
+        if self.fd is not None:
+            os.close(self.fd)
         return False
+
+def registry_check(ks, create=True):
+    """Round 7: the registry verified under RegistryLock, so a legitimate claim by another run is never seen half
+    done (anchor read before a claim, listing after it). Refusals as registry_state, plus EVIDENCE_REGISTRY_BUSY.
+    create=False (status) creates nothing: with no registry directory there is nothing to lock, and if one appears
+    while it is read (another run's first claim) it is read once more, under its lock."""
+    for _ in range(2):
+        lock = RegistryLock(create=create)
+        with lock:
+            if lock.fd is not None:
+                return registry_state(ks)
+            try:
+                return registry_state(ks)
+            except Refused:
+                if not os.path.lexists(registry_dir()):
+                    raise
+    with RegistryLock(create=create):
+        return registry_state(ks)
 
 def registry_state(ks):
     """Round 5: the registry verified against its key-store anchor ('<count>:<chain hash>'). Every marker carries
@@ -1462,20 +1504,28 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
     need(allow_unanchored or not os.path.lexists(stop_marker_path(d)), 'STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST')
     run = Run(d, m, m_sha, chain, key, ks)
     run.latched = ks.get_stop(m['run_id']) is not None
-    try:
-        repair_claims(run)
-    except Refused as e:
+    if not allow_unanchored:
         # Round 6: `stop` must always be able to record a STOP, whatever state the shared registry is in.
-        # Round 6b: for every other command a broken registry (unreadable or torn marker, missing anchor, conflict)
-        # is a STOP condition of this run, reported clearly; a lock timeout is a plain retryable refusal.
-        if not allow_unanchored:
-            if str(e) == 'EVIDENCE_REGISTRY_BUSY':
-                raise
-            open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
-            halt(run, open_steps[0] if open_steps else (run.chain[-1]['step'] if run.chain else 'baseline'),
-                 'EVIDENCE_REGISTRY_BROKEN:' + str(e))
-            raise Refused('EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:' + safe_text(e)[:100]) from None
+        # Round 7: for every other command the shared registry is verified for EVERY run (not only runs with
+        # evidence), and any break but a lock timeout (unreadable or torn marker, missing or invalid anchor,
+        # conflict, a KEYSTORE_ refusal or an OSError reading it) is a STOP condition: halt, then refuse.
+        registry_guard(run, lambda: (registry_check(ks), repair_claims(run)))
     return run, frozen, plan_sha, code
+
+def registry_guard(run, fn, name=None):
+    """Round 7: run fn; a broken registry (anything but EVIDENCE_REGISTRY_BUSY) halts the run, then refuses
+    EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED. BUSY is a plain retryable refusal."""
+    try:
+        return fn()
+    except (Refused, OSError) as e:
+        code = str(e) if isinstance(e, Refused) else type(e).__name__
+        if code == 'EVIDENCE_REGISTRY_BUSY':
+            raise
+        if name is None:
+            open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
+            name = open_steps[0] if open_steps else (run.chain[-1]['step'] if run.chain else 'baseline')
+        halt(run, name, 'EVIDENCE_REGISTRY_BROKEN:' + code)
+        raise Refused('EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:' + safe_text(code)[:100]) from None
 
 def record(d, name):
     """Latest status of a step from the verified chain ({'step', 'status'}), or None if never begun."""
@@ -1544,12 +1594,14 @@ def status(d):
                 chain_ok += ':STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST'
         except Refused as e:
             state, chain_ok = {}, 'INVALID:' + safe_text(e)[:200]
-        try:  # round 6b: the shared evidence registry's health; a broken registry is a STOP condition
-            registry_state(keystore())
+        try:  # round 6b/7: the shared evidence registry's health, read under RegistryLock (never mid-claim)
+            registry_check(keystore(), create=False)
             registry = 'VALID'
         except Refused as e:
-            registry = 'BROKEN:' + safe_text(e)[:100]
-            stop = stop or not str(e).startswith('KEYSTORE_')
+            if str(e) == 'EVIDENCE_REGISTRY_BUSY':
+                registry = 'BUSY'  # another run holds it longer than the lock wait: retry status (exit 3)
+            else:  # round 7: any break, KEYSTORE_ refusals included, is a STOP condition (the next command halts)
+                registry, stop = 'BROKEN:' + safe_text(e)[:100], True
         except OSError as e:
             registry, stop = 'BROKEN:' + type(e).__name__, True
         return {'stopped': stop, 'chain': chain_ok, 'tail': tail, 'steps': steps(state), 'registry': registry}
@@ -1625,7 +1677,12 @@ def image_source_files():
     for d in IMAGE_SOURCE_DIRS:
         need((REPO_ROOT / d).is_dir() and not (REPO_ROOT / d).is_symlink(), 'IMAGE_SOURCE_MISSING:' + d)
         for dirpath, dirnames, filenames in os.walk(REPO_ROOT / d):
-            dirnames[:] = sorted(n for n in dirnames if n != '__pycache__')
+            # Round 7 (rt-inquisitor/rt-counterfeit): Docker's COPY would copy all of these, so none may be there: a
+            # __pycache__ entry, a symlinked directory, or an empty directory refuses (clean checkout only).
+            need('__pycache__' not in dirnames and '__pycache__' not in filenames, 'IMAGE_SOURCE_DRIFT:PYCACHE')
+            need(not any((Path(dirpath) / n).is_symlink() for n in dirnames), 'IMAGE_SOURCE_DRIFT:SYMLINKED_DIR')
+            need(dirnames or filenames, 'IMAGE_SOURCE_DRIFT:EMPTY_DIR')
+            dirnames.sort()
             for n in filenames:
                 out.append(str((Path(dirpath) / n).relative_to(REPO_ROOT)))
     return sorted(out)
@@ -1678,6 +1735,9 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         return baseline_check(ev, frozen, evidence_sha, now), None
     if kind == 'capacity':
         need(type(ev) is dict, 'CAPACITY_SCHEMA')
+        # Round 7: measured_at is one canonical instant (never only what fromisoformat happens to read).
+        need(type(ev.get('measured_at')) is str and ISO_INSTANT.fullmatch(ev['measured_at']) is not None,
+             'CAPACITY_MEASURED_AT_NOT_CANONICAL')
         try:
             result = capacity_report.report(ev, now, profile=json.loads(gate5_text('capacity_profile.json')))
         except (ValueError, TypeError, AttributeError, KeyError) as e:
@@ -1748,12 +1808,13 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         note = staged_check({k: v for k, v in ev.items() if k != 'services'}, 'routing')
         services = ev['services']
         need(type(services) is dict and set(services) == set(ROUTING_REDEPLOYED) | {'ledger'}, 'READBACK_SERVICE_SET')
-        production_readback({k: v for k, v in services.items() if k != 'ledger'}, run_of(d, ctx), ROUTING_REDEPLOYED)
+        facts = production_readback({k: v for k, v in services.items() if k != 'ledger'}, run_of(d, ctx),
+                                    ROUTING_REDEPLOYED, 'routing', now)
         led = services['ledger']
         need(type(led) is dict and set(led) == {'source', 'image_sha256'} and led['source'] == 'image'
              and led['image_sha256'] == ledger_owner_digest(), 'READBACK_LEDGER_NOT_OWNER_IMAGE')
         return (note + '; ' + ','.join(ROUTING_REDEPLOYED) + ' read back production@' + PRODUCTION_COMMIT_FULL
-                + '; ledger on the owner image set at ledger-switch'), None
+                + ' (fresh, new deployments); ledger on the owner image set at ledger-switch'), facts
     if kind == 'commission':
         return commission_check(ev), None
     if kind == 'crash':
@@ -1787,15 +1848,18 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         need(type(pinned) is str and COMMIT.fullmatch(pinned) is not None, 'MERGE_REVIEWED_HEAD_NOT_PINNED')
         need(ev['reviewed_head_commit'] == pinned, 'MERGE_REVIEWED_HEAD_NOT_PLAN')
         note += '; ' + merge_commit_check(ev['main_merge_commit'], ev['reviewed_head_commit'])
-        production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED)
-        return note + '; production@' + PRODUCTION_COMMIT_FULL + ' read back: ' + ','.join(sorted(ev['services'])), None
+        facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'merge', now)
+        return (note + '; production@' + PRODUCTION_COMMIT_FULL + ' read back: ' + ','.join(sorted(ev['services'])),
+                facts)
     if kind == 'secret_commit':
-        return secret_commit_check(ev, d, ctx), None
+        return secret_commit_check(ev, d, ctx, now)
     if kind == 'compliance_guard':
         guard_fatal_first(ev)
+        fresh_capture(ev['captured_at'], last_record_at(run_of(d, ctx)), now, 'GUARD')
         return compliance_guard(ev), None
     if kind == 'commission_guard':
         guard_fatal_first(ev, COMMISSION_GUARD_EXTRA)
+        fresh_capture(ev['captured_at'], last_record_at(run_of(d, ctx)), now, 'GUARD')
         note = compliance_guard(ev)
         staged = ev['staged_on_compliance']
         need(staged.get('LEDGER_SERVICE_URL') == pt.COMMISSION_LEDGER_URL, 'COMMISSION_LEDGER_URL_NOT_STAGED')
@@ -1844,6 +1908,11 @@ def expected_compliance_names(run):
     need(names, 'LEDGER_SWITCH_COMPLIANCE_NAMES')
     return names
 
+# Round 7 (rt-gremlin info :1863): a fresh seed commission with the f5fa44b6 image code writes 2 log records in
+# the first pass and 3 after the restart (measured with compliance_commission.commission and the compliance-py test
+# Ledger fake). 16 leaves room for a Ledger-side difference and still refuses an implausible count.
+COMMISSION_LOG_RECORDS_MAX = 16
+
 def commission_check(ev):
     """compliance_commission.py's COMMISSIONED_CLOSED object, exact key set, plus the D11 readback."""
     need(type(ev) is dict, 'COMMISSION_NOT_CLOSED')
@@ -1860,7 +1929,7 @@ def commission_check(ev):
          and all(type(p['proposal_id']) is str and PROPOSAL_ID.fullmatch(p['proposal_id']) for p in passes)
          and passes[0]['proposal_id'] == passes[1]['proposal_id']
          and all(is_int(p['log_records']) for p in passes)
-         and 1 <= passes[0]['log_records'] <= passes[1]['log_records'],
+         and 1 <= passes[0]['log_records'] <= passes[1]['log_records'] <= COMMISSION_LOG_RECORDS_MAX,
          'COMMISSION_RESTART_PROOF')
     # D11: the one-shot start command is gone again (readback null = no start command) before anything else deploys.
     need(ev['start_command_readback'] is None, 'COMMISSION_START_COMMAND_NOT_RESTORED')
@@ -1894,13 +1963,29 @@ MAIN_LINE_LIMIT = 100_000
 def is_ancestor(a, b):
     return git_ok('merge-base', '--is-ancestor', a, b)[0]
 
+def tree_blobs(commit):
+    """{path: (mode, blob)} of a commit's whole tree (local git); MERGE_COMMIT_UNVERIFIABLE if git cannot list it."""
+    ok, out = git_ok('ls-tree', '-r', '-z', '--full-tree', commit)
+    need(ok, 'MERGE_COMMIT_UNVERIFIABLE')
+    blobs = {}
+    for line in filter(None, out.split('\0')):
+        meta, _, path = line.partition('\t')
+        parts = meta.split()
+        need(len(parts) == 3 and path, 'MERGE_COMMIT_UNVERIFIABLE')
+        blobs[path] = (parts[0], parts[2])
+    return blobs
+
 def merge_commit_check(main, reviewed):
-    """Round 6, offline with the local checkout's git: main_merge_commit is on the fetched main's first-parent line
+    """Round 6/7, offline with the local checkout's git. main_merge_commit is on the fetched main's first-parent line
     (after MERGE_BASE_COMMIT), is not the reviewed head, and is THE commit that brought the lane in: its first parent
-    descends from (or is) MERGE_BASE_COMMIT and does not contain the reviewed head; the commit itself contains it
-    (a merge: the reviewed head is an ancestor; a squash: the same tree). Main not fetched, or a commit the checkout
-    lacks, refuses MERGE_COMMIT_UNVERIFIABLE. Accepted residual: that the fetched main is the remote's current tip
-    (the operator's readback)."""
+    descends from (or is) MERGE_BASE_COMMIT and does not contain the reviewed head. Round 7: a true merge (two or more
+    parents) must have exactly two, the second being the reviewed head itself; a single-parent (squash) commit must
+    have the reviewed head's tree. AND the merge's effect must still be on main's fetched tip: the merge commit is an
+    ancestor of the tip and, for every path the reviewed lane changed against its base (the merge base of the
+    reviewed head and MERGE_BASE_COMMIT), the tip holds exactly the reviewed head's blob (or lacks the path where the
+    lane deleted it); a later revert of any of it refuses MERGE_REVERTED_ON_MAIN. Main not fetched, or a commit the
+    checkout lacks, refuses MERGE_COMMIT_UNVERIFIABLE. Accepted residual: that the fetched main is the remote's
+    current tip (the operator's readback)."""
     need(type(main) is str and COMMIT.fullmatch(main) is not None and type(reviewed) is str
          and COMMIT.fullmatch(reviewed) is not None, 'READBACK_SCHEMA')
     for c in (main, reviewed, MERGE_BASE_COMMIT):
@@ -1910,16 +1995,30 @@ def merge_commit_check(main, reviewed):
     need(main != reviewed, 'MERGE_COMMIT_IS_REVIEWED_HEAD')
     ok, line = git_ok('rev-list', '--first-parent', '--max-count=%d' % MAIN_LINE_LIMIT, tip, '^' + MERGE_BASE_COMMIT)
     need(ok and main in line.split(), 'MERGE_COMMIT_NOT_ON_MAIN')
-    ok, p1 = git_ok('rev-parse', '--verify', '-q', main + '^1')
-    need(ok and COMMIT.fullmatch(p1) is not None and (p1 == MERGE_BASE_COMMIT or is_ancestor(MERGE_BASE_COMMIT, p1)),
-         'MERGE_COMMIT_NOT_AFTER_BASE')
+    need(main == tip or is_ancestor(main, tip), 'MERGE_COMMIT_NOT_ON_MAIN')
+    ok, out = git_ok('rev-list', '--parents', '-n', '1', main)
+    parents = out.split()[1:] if ok else []
+    need(ok and out.split()[:1] == [main] and parents and all(COMMIT.fullmatch(x) for x in parents),
+         'MERGE_COMMIT_UNVERIFIABLE')
+    p1 = parents[0]
+    need(p1 == MERGE_BASE_COMMIT or is_ancestor(MERGE_BASE_COMMIT, p1), 'MERGE_COMMIT_NOT_AFTER_BASE')
     need(not is_ancestor(reviewed, p1), 'MERGE_COMMIT_NOT_THE_MERGE')
-    contains = is_ancestor(reviewed, main)
-    if not contains:
+    if len(parents) > 1:
+        need(parents == [p1, reviewed], 'MERGE_SECOND_PARENT_NOT_REVIEWED_HEAD')
+    else:
         t1, t2 = git_ok('rev-parse', main + '^{tree}'), git_ok('rev-parse', reviewed + '^{tree}')
-        contains = t1[0] and t2[0] and t1[1] == t2[1]
-    need(contains, 'MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD')
-    return 'merge commit is on main\'s first-parent line and brings in exactly the pinned reviewed head (local git)'
+        need(t1[0] and t2[0] and t1[1] == t2[1], 'MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD')
+    # The tree effect is still on the tip.
+    ok, base = git_ok('merge-base', reviewed, MERGE_BASE_COMMIT)
+    need(ok and COMMIT.fullmatch(base) is not None, 'MERGE_COMMIT_UNVERIFIABLE')
+    ok, changed = git_ok('diff', '--name-only', '--no-renames', '-z', base, reviewed)
+    need(ok, 'MERGE_COMMIT_UNVERIFIABLE')
+    paths = [x for x in changed.split('\0') if x]
+    need(paths, 'MERGE_LANE_EMPTY')
+    at_tip, at_head = tree_blobs(tip), tree_blobs(reviewed)
+    need(all(at_tip.get(x) == at_head.get(x) for x in paths), 'MERGE_REVERTED_ON_MAIN')
+    return ('merge commit is on main\'s first-parent line, brings in exactly the pinned reviewed head, and main\'s '
+            'tip still holds every file the lane changed (local git)')
 
 def attest_step(ev, step_name):
     """attest() plus R4-Q4: `checked` must be exactly the step's named checks; a missing, extra or other check
@@ -2004,10 +2103,41 @@ def repoint_check(ev, frozen):
     return ('repointed to production@' + pt.PRODUCTION_COMMIT + ', same image: ' + ','.join(sorted(ev['services'])),
             {'images': images})
 
-def production_readback(services, run, names):
+CAPTURE_WINDOW = dt.timedelta(minutes=30)
+CAPTURE_SKEW = dt.timedelta(seconds=60)
+
+def fresh_capture(value, after, now, code):
+    """Round 7: a point-in-time readback's captured_at is one canonical instant, strictly after `after` (the step's
+    UNKNOWN record for a close readback; the run's last record for a begin pre-check), at most CAPTURE_WINDOW before
+    now and not in the future (CAPTURE_SKEW of clock difference allowed). Refuses <code>_NOT_FRESH."""
+    need(type(value) is str and ISO_INSTANT.fullmatch(value) is not None, code + '_CAPTURED_AT_INVALID')
+    t = dt.datetime.fromisoformat(canonical_instant(value).replace('Z', '+00:00'))
+    need(after is None or t > dt.datetime.fromisoformat(after), code + '_NOT_FRESH')
+    need(now - CAPTURE_WINDOW <= t <= now + CAPTURE_SKEW, code + '_NOT_FRESH')
+    return t
+
+def last_record_at(run):
+    return run.chain[-1]['at'] if run is not None and run.chain else None
+
+# Round 7 (rt-revenant replay-accepted:2012): which readback steps redeploy the services they read back, decided
+# from each step's action text. merge: a squash merge on main; the four services deploy the production branch, so
+# NOTHING redeploys (its deployment ids are the first recorded). secret-commit: committing the writer's variables
+# redeploys the services they touch ('record new rollback deployment IDs'). routing: 'Redeploy CURRENT deployments of
+# orchestrator, stripe-gateway, detection'. A step that redeploys refuses READBACK_REPLAYED when its row set
+# (service -> deployment id) was already recorded, whole, by an earlier readback step.
+READBACK_STEPS = ('merge', 'secret-commit', 'routing')
+READBACK_REDEPLOYS = {'merge': False, 'secret-commit': True, 'routing': True}
+
+def production_readback(services, run, names, step, now):
+    """Per service: repo, production branch, full production commit, the repoint image digest, a deployment id (a
+    UUID) and a fresh captured_at (see fresh_capture). Returns the facts to record: {'readback_deployments':
+    {service: deployment id}}."""
     need(type(services) is dict and set(services) == set(names), 'READBACK_SERVICE_SET')
     images = (chain_facts(run.chain, 'production-branch-repoint') or {}).get('images')
     need(type(images) is dict, 'REPOINT_IMAGES_NOT_RECORDED')
+    begun = chain_record(run.chain, step, 'UNKNOWN')
+    need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
+    ids = {}
     for name, r in sorted(services.items()):
         need(type(r) is dict and set(r) == READBACK_FIELDS, 'READBACK_SCHEMA:' + name)
         need(r['source_repo'] == pt.REPO and r['source_branch'] == pt.PRODUCTION_BRANCH
@@ -2015,6 +2145,15 @@ def production_readback(services, run, names):
              'READBACK_NOT_PRODUCTION_' + pt.PRODUCTION_COMMIT + ':' + name)
         need(type(r['image_sha256']) is str and r['image_sha256'] == images.get(name),
              'READBACK_IMAGE_NOT_REPOINT_IMAGE:' + name)
+        need(type(r['deployment_id']) is str and freeze_plan.UUID.fullmatch(r['deployment_id']) is not None,
+             'READBACK_DEPLOYMENT_ID:' + name)
+        fresh_capture(r['captured_at'], begun['at'], now, 'READBACK')
+        ids[name] = r['deployment_id']
+    if READBACK_REDEPLOYS[step]:
+        for earlier in READBACK_STEPS[:READBACK_STEPS.index(step)]:
+            seen = (chain_facts(run.chain, earlier) or {}).get('readback_deployments') or {}
+            need(not all(seen.get(n) == i for n, i in ids.items()), 'READBACK_REPLAYED:' + earlier)
+    return {'readback_deployments': ids}
 
 def writer_state_check(d):
     """(note, completed names, sha256 of the exact writer-state.json bytes). Zero names refuse."""
@@ -2029,7 +2168,7 @@ def writer_state_check(d):
     need(len(names) <= WRITER_NAMES_LIMIT, 'WRITER_STATE_TOO_MANY_NAMES')
     return 'writer COMPLETE_HOLD', names, sha(data)
 
-def secret_commit_check(ev, d, ctx):
+def secret_commit_check(ev, d, ctx, now):
     need(type(ev) is dict and set(ev) == STAGED_KEYS | {'staged_names', 'services'}, 'SECRET_COMMIT_SCHEMA')
     # The names come from the secret-provision PASS record (HMAC'd), not from whatever writer-state.json holds now;
     # the file must still be byte-identical to the one that step recorded.
@@ -2046,9 +2185,9 @@ def secret_commit_check(ev, d, ctx):
          'SECRET_COMMIT_SCHEMA')
     need(ev['unrelated_staged_changes'] == 0 and ev['readback_matches_frozen_plan'] is True, 'STAGED_MISMATCH')
     need(set(staged) == {n.split('.', 1)[0] for n in written}, 'SECRET_COMMIT_SERVICES_NOT_WRITER_STATE')
-    production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED)
+    facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'secret-commit', now)
     return (str(len(written)) + ' writer names committed, exactly writer-state.json; production@'
-            + PRODUCTION_COMMIT_FULL + ' read back by commit')
+            + PRODUCTION_COMMIT_FULL + ' read back by commit (fresh, new deployments)'), facts
 
 def ledger_unchanged(led, p):
     """The Ledger holds the permanent records on /data: the repoint changes its source branch and nothing else."""
@@ -2081,6 +2220,8 @@ def guard_fatal_first(ev, extra=frozenset()):
               and all(type(x) is dict and set(x) == {'deployment_status', 'stopped_at'}
                       and all(type(v) is str for v in x.values()) for x in deps)
               and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in names) and len(names) == len(set(names)))
+    if ok:
+        ok = type(ev['captured_at']) is str and ISO_INSTANT.fullmatch(ev['captured_at']) is not None
     if ok and extra:
         ok = is_int(ev['unrelated_staged_changes']) and type(ev['staged_on_compliance']) is dict
     need(ok, 'GUARD_EVIDENCE_MALFORMED')
@@ -2183,8 +2324,10 @@ def stop(d, plan_path):
         run, _, _, _ = open_run(d, plan_path, allow_unanchored=True)
         unanchored = run.chain.tail == UNANCHORED_RECORD
         marker = os.path.lexists(stop_marker_path(d))
-        need(unanchored or marker or ((stop_present(d) or run.latched) and not run.chain.stop_recorded),
-             'NOTHING_TO_ANCHOR')
+        # Round 7: an uncommitted tail (intent without record, stray temporary file) can always be stopped.
+        uncommitted = run.chain.tail in (INTENT_WITHOUT_RECORD, UNCOMMITTED_WRITE) and not run.chain.stop_recorded
+        need(unanchored or marker or uncommitted
+             or ((stop_present(d) or run.latched) and not run.chain.stop_recorded), 'NOTHING_TO_ANCHOR')
         with interruptible():
             confirm('STOP ' + run.head_code())
         need(take_pending() is None, 'INTERRUPTED_NOTHING_ANCHORED')
@@ -2193,7 +2336,7 @@ def stop(d, plan_path):
             run._anchor(len(run.chain), run.chain.head_sha, last['status'])
             run.chain.tail = COMMITTED
         open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
-        name = open_steps[0] if open_steps else run.chain[-1]['step']
+        name = open_steps[0] if open_steps else (run.chain[-1]['step'] if run.chain else 'baseline')
         fail_step(run, name, 'STOP_COMMAND')
         if marker:
             os.unlink(stop_marker_path(d))  # the FAIL and the STOP are now chained and anchored
@@ -2218,8 +2361,10 @@ def begin(d, name, frozen_path, binding=None, evidence=None):
 def _begin(d, name, frozen_path, binding, evidence):
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
     # open_decisions.json is parsed from the same snapshot bytes the code manifest hashes (no check/use window).
+    # (This gate stays first: main test test_open_and_recommended_decisions_block_begin pins OPEN_DECISIONS.)
     blockers = open_blockers(name)
     need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
+    # Round 7: open_run verifies the run and the shared evidence registry (a STOP condition) before any step check.
     run, frozen, plan_sha, code = open_run(d, frozen_path, create=True)  # STOP_NOT_ANCHORED is reported first
     if stop_present(d) and run is not None:
         halt(run, name, 'STOP_FILE_SEEN_AT_BEGIN')  # round 6b: an observed STOP is made durable before refusing
@@ -2265,22 +2410,26 @@ def _begin(d, name, frozen_path, binding, evidence):
         first_due_ahead(run, dt.datetime.now(dt.timezone.utc))
     if s['pre']:
         verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
+    binding_sha = None
     if s['kind'] == 'writer':
-        writer_target_check(run, Path(binding))
+        # Round 7 (rt-splitsecond toctou-window:2283): the sha256 of the exact bytes validated now is bound in the
+        # UNKNOWN record and handed to the writer, which refuses BINDING_SHA_MISMATCH before any call.
+        binding_sha = writer_target_check(run, Path(binding))
     # One guarded region (round 4): from the UNKNOWN intent on, ANY exception or signal closes the step FAIL and
     # writes STOP (a plain STOP file if the key store is down). Signals stay blocked except in interruptible windows.
     try:
         if run is None:
             m, m_sha = create_manifest(d, plan_sha, frozen, code)
             run = Run(d, m, m_sha, [])
-        run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre)
+        run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre,
+                   facts=None if binding_sha is None else {'binding_sha256': binding_sha})
         sig = take_pending()
         if sig is not None:
             raise Interrupted(sig)
         if name == 'decisions':
             return _close_locked(run, frozen, name, 'PASS', None, confirmed=True)
         if s['kind'] == 'writer':
-            return _run_writer(run, frozen, name, str(Path(binding).resolve()))
+            return _run_writer(run, frozen, name, str(Path(binding).resolve()), binding_sha)
     except BaseException as e:
         if _begun(run, name):
             fail_step(run, name, 'EXCEPTION:' + type(e).__name__)
@@ -2295,7 +2444,8 @@ def writer_target_check(run, binding_path):
     """R4-Q1 (Andre, 2026-12-21), before anything is begun: (B4) the writer's hard-coded AUTHORIZED_TARGET must be
     the run's bound target (project and environment); the binding must pass the writer's own validator (from the
     hashed snapshot) and name, for every existing service, exactly the run's bound service id; for the new roles,
-    exactly the ids recorded at new-resources when that close recorded them."""
+    exactly the ids recorded at new-resources when that close recorded them. Returns the sha256 of the exact
+    binding bytes it validated (round 7)."""
     target = run.m['target']
     auth = provision_operator.AUTHORIZED_TARGET
     need(auth.get('project_id') == target['project_id'] and auth.get('environment_id') == target['environment_id'],
@@ -2312,6 +2462,7 @@ def writer_target_check(run, binding_path):
     if recorded is not None:
         need(type(recorded) is dict and all(rows.get(n, {}).get('id') == i for n, i in recorded.items()),
              'BINDING_NOT_NEW_RESOURCES')
+    return sha(data)
 
 def baseline_fresh(run):
     """BASELINE_STALE: at most BASELINE_MAX_GAP between the baseline PASS and now (begin AND close of
@@ -2321,14 +2472,15 @@ def baseline_fresh(run):
     at = dt.datetime.fromisoformat(b['at'])
     need(dt.timedelta(0) <= dt.datetime.now(dt.timezone.utc) - at <= BASELINE_MAX_GAP, 'BASELINE_STALE')
 
-def writer_argv(run, binding):
+def writer_argv(run, binding, binding_sha):
     # From the per-process snapshot (the bytes the manifest check hashed): no second read in this process. The
     # bootstrap, a separate process, reads both files once more and checks them against the manifest itself.
     for n in ('provision_operator.py', 'credential_plan.py'):
         need(sha(snap(ROOT / n)) == run.m['code'][n], 'WRITER_CODE_DRIFT:' + n)
     return [sys.executable, '-I', '-B', '-c', WRITER_BOOTSTRAP, str(ROOT), run.m['code']['provision_operator.py'],
             run.m['code']['credential_plan.py'], str(os.getpid()), '--apply', '--binding', binding,
-            '--state', str(run.d / 'writer-state.json'), *['--confirm-' + f for f in WRITER_FLAGS]]
+            '--binding-sha256', binding_sha, '--state', str(run.d / 'writer-state.json'),
+            *['--confirm-' + f for f in WRITER_FLAGS]]
 
 WRITER_GRACE_SECONDS = 5
 
@@ -2421,8 +2573,9 @@ def launch_guard(run):
     if sig is not None:
         raise Interrupted(sig)
 
-def _run_writer(run, frozen, name, binding):
-    args = writer_argv(run, binding)
+def _run_writer(run, frozen, name, binding, binding_sha):
+    need(type(binding_sha) is str and HEX64.fullmatch(binding_sha) is not None, 'BINDING_SHA_MISSING')
+    args = writer_argv(run, binding, binding_sha)
     launch_guard(run)
     rc = run_writer_process(args, timeout=WRITER_TIMEOUT_SECONDS).returncode  # this terminal, for hidden prompts
     if rc != 0:
@@ -2553,7 +2706,9 @@ def main(argv=None):
         print(json.dumps(st, indent=1))
         if st['chain'] == 'BUSY':
             return 3
-        return 2 if st['stopped'] or st['chain'] != 'VALID' else 0
+        if st['stopped'] or st['chain'] != 'VALID':
+            return 2
+        return 3 if st.get('registry') == 'BUSY' else 0
     if a.cmd == 'init':
         init(d, a.plan); return 0
     if a.cmd == 'stop':

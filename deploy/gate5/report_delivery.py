@@ -11,6 +11,14 @@ class Refused(RuntimeError):pass
 
 def sha(data):return hashlib.sha256(data).hexdigest()
 def encode(value):return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+def mailbox(address):
+ # Round 7 (rt-nemesis business-logic-abuse:24): one mailbox, one identity. The domain part is case-insensitive and a
+ # trailing root dot names the same host, so both are normalised before the identity hash AND the wire 'to'.
+ local,_,domain=address.rpartition('@')
+ domain=domain.lower()
+ if domain.endswith('.'):domain=domain[:-1]
+ if not local or not re.fullmatch('[a-z0-9-]+(\\.[a-z0-9-]+)*',domain):raise Refused('INVALID_MAILBOX')
+ return local+'@'+domain
 def freeze(binding,report,sender,recipient):
  fields={'client_id','invoice_id','audit_id','audit_report_sha256','document_sha256','document_bytes','tenant_id','report_id'}
  if type(binding)is not dict or set(binding)!=fields:raise Refused('INVALID_BINDING')
@@ -21,6 +29,7 @@ def freeze(binding,report,sender,recipient):
  if type(report)is not bytes or not 0<len(report)<=MAX_REPORT or type(binding['document_bytes'])is not int or binding['document_bytes']!=len(report) or sha(report)!=binding['document_sha256']:raise Refused('REPORT_MISMATCH')
  for address in (sender,recipient):
   if type(address)is not str or not re.fullmatch('[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9.-]{1,189}',address):raise Refused('INVALID_MAILBOX')
+ recipient=mailbox(recipient)
  identity='report/'+sha(encode({'client':binding['client_id'],'invoice':binding['invoice_id'],'audit':binding['audit_id'],'recipient':recipient,'tenant':binding['tenant_id']}))
  body=encode(dict(version='gate5-approved-report-v1',**binding,sender=sender,recipient=recipient,subject='Your SEO audit report',attachment_name='seo-report.html',attachment_base64=base64.b64encode(report).decode()))
  return identity,body

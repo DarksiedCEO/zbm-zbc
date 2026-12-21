@@ -225,7 +225,11 @@ class MergeProofPinned(r4.Base):
                 "main_merge_commit": self.squash, "reviewed_head_commit": self.reviewed, **kw}
 
     def verify(self, ev, frozen=None):
-        self.history(*before("merge"))
+        if not getattr(self, "_merge_begun", False):  # round 7: history once, then merge begun (readback after it)
+            self.history(*before("merge"))
+            from runner2_support import chain_begin
+            chain_begin(self.run, self.plan, "merge")
+            self._merge_begun = True
         return sr.verify("production_readback", ev, self.run, frozen or self.frozen)
 
     def test_good_squash(self):
@@ -399,7 +403,8 @@ class Decisions(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as t:
             src = Path(t) / "log.md"
-            src.write_text('## Andre (voice)\nAnswer, verbatim: "I give the   thumbs up."\n')
+            # Round 7: only the quote right after a line-start `Andre (...):` attribution counts.
+            src.write_text('## 10:45 PT\nAndre (voice, verbatim): "I give the   thumbs up."\n')
             d = {"decisions": [{"id": "DY", "status": "RESOLVED", "blocks": ["admission"],
                                 "founder_approval": [{"date": "2026-12-21T10:45-08:00", "quote": "I give the thumbs up.",
                                                       "source": str(src)}]}]}
