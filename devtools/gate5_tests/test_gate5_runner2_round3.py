@@ -1057,5 +1057,263 @@ class WriterMutationSurvivors(unittest.TestCase):
         self.assertLessEqual(set(cli.env), {"PATH", "HOME", "USER", "LANG", "LC_ALL"})
 
 
+class Round3MutationKills(Base):
+    """Lane M harness re-run on the round-3 runner (seed 1, 150 sampled): tests for the survivors in the new code
+    (bounded reads, snapshot module isolation, JSON depth, fd hygiene, refusal truncation, key store, chain head,
+    STOP record transitions, baseline-gap record choice, head repair)."""
+
+    def test_plan_and_evidence_size_limits_are_exact(self):
+        if not R3:
+            self.fail("round 3")
+        for limit, loader, code in ((sr.PLAN_LIMIT, sr.load_plan, "PLAN_TOO_LARGE"),
+                                    (sr.EVIDENCE_LIMIT, sr.load_evidence, "EVIDENCE_TOO_LARGE")):
+            with self.subTest(code=code):
+                body = json.dumps({"result": "PASS", "checked": ["x"]}).encode()
+                f = self.root / ("limit-%s.json" % code)
+                f.write_bytes(body + b" " * (limit - len(body)))
+                try:
+                    loader(str(f))
+                except sr.Refused as e:
+                    self.assertNotIn("TOO_LARGE", str(e))  # exactly at the limit is not too large
+                f.write_bytes(body + b" " * (limit + 1 - len(body)))
+                self.assertRefused(code, loader, str(f))
+        self.assertEqual((sr.PLAN_LIMIT, sr.EVIDENCE_LIMIT, sr.RECORD_LIMIT), (4_000_000, 2_000_000, 1_000_000))
+
+    def test_a_file_that_grows_after_fstat_is_refused(self):
+        f = self.root / "grow.json"
+        f.write_bytes(b"x" * 101)
+        real = os.fstat
+
+        def small(fd):
+            st = real(fd)
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid, st.st_gid, 50,
+                                   st.st_atime, st.st_mtime, st.st_ctime))
+
+        with patch.object(sr.os, "fstat", small):
+            self.assertRefused("T_TOO_LARGE", sr.bounded_read, f, 100, "T")
+            self.assertEqual(sr.bounded_read(self.ev(None, raw="y" * 100), 100, "T"), b"y" * 100)
+
+    def test_writer_timeout_is_one_hour(self):
+        self.assertEqual(sr.WRITER_TIMEOUT_SECONDS, 3600)
+        self.history(*before("secret-provision"))
+        binding = self.root / "binding.json"
+        binding.write_text("{}")
+        seen = []
+
+        def fake(args, timeout):
+            seen.append(timeout)
+            return type("R", (), {"returncode": 1})()
+
+        with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(fake):
+            self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
+                      self.ev({"environment_staged_changes": 0}))
+        self.assertEqual(seen, [3600])
+
+    def test_snapshot_modules_do_not_leak_into_sys_modules(self):
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import sitting_runner as sr; "
+                "print(sorted(m for m in ('credential_plan', 'phase_templates', 'freeze_plan', 'capacity_report') "
+                "if m in sys.modules)); print(sr.pt.__file__)")
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(GATE5)], capture_output=True, text=True,
+                           timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": str(self.root)})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines()[0], "[]")
+        self.assertEqual(r.stdout.splitlines()[1], str(GATE5 / "phase_templates.py"))
+
+    def test_deep_json_refuses_before_recursion_limit(self):
+        raw = '{"result": "PASS", "checked": ["x"], "d": ' + "[" * 100 + "]" * 100 + "}"
+        self.assertRefused("JSON_TOO_DEEP", sr.load_evidence, self.ev(None, raw=raw))
+
+    def test_write_new_closes_its_descriptors_and_ends_with_newline(self):
+        before_fds = len(os.listdir("/proc/self/fd"))
+        for i in range(5):
+            sr.write_new(self.root / ("w%d.json" % i), {"i": i})
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before_fds)
+        self.assertTrue((self.root / "w0.json").read_bytes().endswith(b"}\n"))
+
+    def test_unexpected_entry_names_are_cut_at_64_characters(self):
+        self.call("begin", "baseline")
+        (self.run / ("z" * 70)).write_text("")
+        msg = self.assertRefused("RUN_DIR_UNEXPECTED_ENTRY", self.close, "baseline", self.baseline)
+        self.assertTrue(msg.endswith(":" + "z" * 64), msg)
+
+    def test_keychain_calls_are_bounded_and_scoped(self):
+        if not R3:
+            self.fail("round 3")
+        seen = []
+
+        def fake_run(args, **kw):
+            seen.append(kw)
+            return subprocess.CompletedProcess(args, 0, "cd" * 32 + "\n", "")
+
+        with patch.object(sr.subprocess, "run", side_effect=fake_run):
+            k = sr.MacKeychain()
+            k.get_head(str(uuid.uuid4()))
+            k.set_head(str(uuid.uuid4()), sr.head_value(1, "0" * 64))
+        self.assertEqual([s["timeout"] for s in seen], [30, 30])
+        self.assertTrue(all(s["env"] == {"PATH": "/usr/bin:/bin"} for s in seen))
+        with self.assertRaises(sr.Refused):
+            sr.MacKeychain()._service(None, "key")
+
+    def test_second_stop_record_or_stop_with_evidence_refuses(self):
+        if not R3:
+            self.fail("round 3")
+        self.call("begin", "baseline")
+        self.close("baseline", result="FAIL")
+        recs = [json.loads(p.read_text()) for p in self.records()]
+        stop = next(r for r in recs if r["status"] == "STOP")
+        for mutate in (lambda rs: rs + [dict(stop)], lambda rs: [dict(r, evidence_sha256="e" * 64)
+                                                                  if r["status"] == "STOP" else r for r in rs]):
+            with self.subTest():
+                self.forge(lambda rs: mutate([dict(r) for r in recs]), with_key=True)
+                self.assertIn("RECORD_TRANSITION", sr.status(self.run)["chain"])
+
+    def test_chain_head_must_name_the_last_record_or_the_one_before(self):
+        if not R3:
+            self.fail("round 3")
+        self.history("baseline", "decisions")
+        m, m_sha = sr.load_manifest(self.run)
+        shas = [m_sha] + [sr.sha(p.read_bytes()) for p in self.records()]
+        last = len(shas) - 1
+        for head, ok in ((sr.head_value(last, shas[last]), True), (sr.head_value(last - 1, shas[last - 1]), True),
+                         (sr.head_value(last, "f" * 64), False), (sr.head_value(last - 1, "f" * 64), False),
+                         (sr.head_value(last - 2, shas[last - 2]), False), (sr.head_value(last + 1, shas[last]), False)):
+            with self.subTest(head=head[:12]):
+                self.ks.set_head(m["run_id"], head)
+                st = sr.status(self.run)
+                self.assertEqual(st["chain"] == "VALID", ok, st["chain"])
+
+    def test_lagging_head_is_reanchored_under_the_lock(self):
+        if not R3:
+            self.fail("round 3")
+        self.history("baseline", "decisions")
+        m, m_sha = sr.load_manifest(self.run)
+        shas = [m_sha] + [sr.sha(p.read_bytes()) for p in self.records()]
+        last = len(shas) - 1
+        self.ks.set_head(m["run_id"], sr.head_value(last - 1, shas[last - 1]))  # crash between record and head
+        with patch.object(sr, "open_blockers", lambda n: []):
+            with self.assertRaises(sr.Refused):
+                self.call("close", "decisions", "--result", "PASS")  # opens the run under the lock, then refuses
+        self.assertEqual(self.ks.get_head(m["run_id"]), sr.head_value(last, shas[last]))
+
+    def test_evidence_registry_is_private(self):
+        att = {"result": "PASS", "checked": ["registry mode"]}
+        self.begin_open("backup-proof")
+        self.assertEqual(self.close("backup-proof", att), 0)
+        reg = self.root / ".gate5-evidence-used"
+        self.assertEqual(reg.stat().st_mode & 0o777, 0o700)
+        self.assertTrue(all(p.stat().st_mode & 0o777 == 0o600 for p in reg.iterdir()))
+
+    def test_typed_confirmation_must_match_exactly(self):
+        real_confirm = self.patches[1].temp_original  # the runner's own confirm (setUp patched it out)
+        for typed, ok in (("BEGIN merge 0123abcd", True), ("BEGIN merge 0123abce", False),
+                          ("begin merge 0123abcd", False), ("BEGIN merge 0123abcd ", False)):
+            with self.subTest(typed=typed), patch.object(sr.sys.stdin, "isatty", return_value=True), \
+                    patch("builtins.input", return_value=typed):
+                if ok:
+                    real_confirm("BEGIN merge 0123abcd")
+                else:
+                    self.assertRefused("NOT_APPROVED", real_confirm, "BEGIN merge 0123abcd")
+        with patch.object(sr.sys.stdin, "isatty", return_value=False):
+            self.assertRefused("TERMINAL_REQUIRED", real_confirm, "BEGIN merge 0123abcd")
+
+    def test_schedule_without_a_recorded_first_due_names_the_cause(self):
+        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": first_due()}
+        self.assertRefused("FIRST_DUE_NOT_RECORDED", sr.verify, "schedule", ev, self.run, self.frozen)
+
+    def test_owner_image_must_be_a_digest_pinned_reference(self):
+        real = sr.templates()
+
+        def with_image(image):
+            t2 = copy.deepcopy(real)
+            for ph in t2["phases"]:
+                if ph["name"] == "ledger-switch":
+                    for o in ph["operations"]:
+                        if o["tool"] == "connect_service_source" and o["arguments"].get("serviceId") == \
+                                "<service-id:ledger>":
+                            o["arguments"]["image"] = image
+            return t2
+
+        for image in ("ghcr.io/example/ledger:latest", None):
+            with self.subTest(image=image), patch.object(sr, "templates", lambda img=image: with_image(img)):
+                self.assertRefused("LEDGER_OWNER_IMAGE_NOT_IN_PLAN", sr.ledger_owner_digest)
+
+    def test_readback_without_recorded_repoint_images_is_a_refusal(self):
+        self.history("baseline")
+        rb = {"services": readback(), "result": "PASS", "checked": ["four read back"]}
+        self.assertRefused("REPOINT_IMAGES_NOT_RECORDED", sr.verify, "production_readback", rb, self.run, self.frozen)
+
+    def test_secret_commit_with_unrelated_staged_changes_refuses(self):
+        self.history("production-branch-repoint", "secret-provision")
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+              "unrelated_staged_changes": 1, "readback_matches_frozen_plan": True, "services": readback()}
+        self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit", ev, self.run, self.frozen)
+        self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit",
+                           {**ev, "unrelated_staged_changes": 0, "readback_matches_frozen_plan": False},
+                           self.run, self.frozen)
+
+    def test_stop_note_is_capped_at_200_characters(self):
+        if not R3:
+            self.fail("round 3")
+        self.call("begin", "baseline")
+        run = sr.open_run(self.run, self.plan)[0]
+        sr.fail_step(run, "baseline", "R" * 300)
+        recs = [json.loads(p.read_text()) for p in self.records()]
+        self.assertEqual([r["status"] for r in recs], ["UNKNOWN", "STOP", "FAIL"])
+        self.assertEqual(recs[1]["note"], "R" * 200)
+        self.assertEqual(recs[2]["note"], "R" * 200)
+
+    def test_guard_fatal_at_begin_writes_a_chained_stop(self):
+        if not R3:
+            self.fail("round 3")
+        self.history(*before("compliance-commission"))
+        bad = commission_guard()
+        bad["compliance_deployments"] = [{"deployment_status": "SUCCESS", "stopped_at": "listening"}]
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertRefused("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", self.call, "begin", "compliance-commission",
+                               "--evidence", self.ev(bad))
+        (self.run / "STOP").unlink()
+        st = sr.status(self.run)
+        self.assertTrue(st["stopped"], st)
+        self.assertEqual(json.loads(self.records()[-1].read_text())["status"], "STOP")
+        self.assertIsNone(self.status_of("compliance-commission"))
+
+    def test_begin_output_lists_actions_and_next_step(self):
+        self.call("begin", "baseline")
+        out = self.out.getvalue()
+        self.assertIn('{\n "step": "baseline",', out)
+        self.assertIn('"status": "UNKNOWN", "next": "perform actions, then close with evidence"', out)
+
+    def test_writer_exit_code_is_the_fail_note(self):
+        self.history(*before("secret-provision"))
+        binding = self.root / "binding.json"
+        binding.write_text("{}")
+        with patch.object(sr, "open_blockers", lambda n: []), \
+                self.writer_patch(lambda args, timeout: type("R", (), {"returncode": 3})()):
+            self.assertEqual(self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
+                                       self.ev({"environment_staged_changes": 0})), 2)
+        fail = [json.loads(p.read_text()) for p in self.records()][-1]
+        self.assertEqual((fail["status"], fail["note"]), ("FAIL", "WRITER_EXIT_3"))
+
+    def test_close_rechecks_blockers(self):
+        self.begin_open("admission")  # begun with blockers patched out, as if D14/D16 were RESOLVED then
+        with contextlib.redirect_stdout(self.out):
+            self.assertRefused("OPEN_DECISIONS:D14-audit-price,D16-seo-robots-fix", self.call, "close", "admission",
+                               "--result", "PASS", "--evidence", self.ev({"result": "PASS", "checked": ["go"]}))
+        self.assertEqual(self.status_of("admission"), "UNKNOWN")
+
+    def test_fail_output_is_indented_json(self):
+        self.call("begin", "baseline")
+        self.close("baseline", result="FAIL")
+        self.assertIn('{\n "step": "baseline",\n "status": "FAIL",\n "stop": true', self.out.getvalue())
+
+    def test_baseline_gap_uses_the_pass_record_time(self):
+        self.history(*before("closed-configuration"))
+        old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=7)).isoformat()
+        self.forge(lambda rs: [{**r, "at": old} if r["step"] == "baseline" and r["status"] == "UNKNOWN" else r
+                               for r in rs], with_key=True)
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(self.call("begin", "closed-configuration"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
