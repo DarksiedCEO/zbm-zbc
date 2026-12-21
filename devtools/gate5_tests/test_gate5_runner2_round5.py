@@ -686,6 +686,92 @@ class LaneMRound5(r4.Base):
         self.assertIn(" -U ", calls[-1][1])  # the registry anchor is updated in place
 
 
+class FounderApproval(unittest.TestCase):
+    """Governance (brief section 10; Andre 2026-12-21 09:22 PT, confirmations 10:45 PT): every RESOLVED decision
+    carries the founder's verbatim approval; freeze_plan and the runner refuse one without it; a Claude review is
+    advisory; FOUNDER_CONFIRMATION_REQUIRED blocks like DEFERRED."""
+
+    def live(self):
+        return json.loads((GATE5 / "open_decisions.json").read_text())
+
+    def test_live_file(self):
+        d = self.live()
+        fp.check_decisions(d)
+        status = {r["id"]: r["status"] for r in d["decisions"]}
+        self.assertEqual(sorted(k for k, v in status.items() if v != "RESOLVED"), ["D14-audit-price",
+                                                                                   "D16-seo-robots-fix"])
+        self.assertEqual(sum(v == "RESOLVED" for v in status.values()), 14)
+        for r in d["decisions"]:
+            if r["status"] == "RESOLVED":
+                for a in r["founder_approval"]:
+                    src = Path(a["source"])
+                    if src.exists():  # the approval logs live outside the repository (lane machine only)
+                        self.assertIn(a["quote"], src.read_text(), r["id"])
+        d07 = next(r for r in d["decisions"] if r["id"].startswith("D07"))
+        self.assertEqual(len(d07["founder_approval"]), 2)
+        manifest = (GATE5 / "rollout_manifest.json").read_text()
+        self.assertNotIn("Claude approves", manifest)
+        self.assertIn("advisory", manifest)
+
+    def bad_variants(self):
+        good = self.live()
+        out = []
+        for change in ("drop", "empty", "no_quote", "bad_source", "bad_date", "extra_key"):
+            d = copy.deepcopy(good)
+            r = next(x for x in d["decisions"] if x["status"] == "RESOLVED")
+            a = r["founder_approval"][0]
+            if change == "drop":
+                del r["founder_approval"]
+            elif change == "empty":
+                r["founder_approval"] = []
+            elif change == "no_quote":
+                a["quote"] = " "
+            elif change == "bad_source":
+                a["source"] = "claude review"
+            elif change == "bad_date":
+                a["date"] = "2026-12-21"
+            else:
+                a["approved_by"] = "Claude"
+            out.append((change, d))
+        return out
+
+    def test_freeze_and_runner_refuse_a_resolved_decision_without_founder_approval(self):
+        for change, d in self.bad_variants():
+            with self.subTest(change):
+                with self.assertRaisesRegex(fp.Refused, "DECISIONS_FOUNDER_APPROVAL_MISSING"):
+                    fp.check_decisions(d)
+                with tempfile.TemporaryDirectory() as t:
+                    g = Path(t) / "gate5"
+                    shutil.copytree(GATE5, g, ignore=shutil.ignore_patterns("__pycache__", ".ruff_cache"))
+                    (g / "open_decisions.json").write_text(json.dumps(d))
+                    from test_sitting_runner import synthetic_baseline
+                    with patch.object(fp, "ROOT", g), self.assertRaisesRegex(fp.Refused, "FOUNDER_APPROVAL_MISSING"):
+                        fp.freeze(json.dumps(synthetic_baseline()))
+                    with patch.object(sr, "DECISIONS", g / "open_decisions.json"):
+                        sr._reset_snapshot()
+                        try:
+                            with self.assertRaisesRegex(sr.Refused, "DECISIONS_FOUNDER_APPROVAL_MISSING"):
+                                sr.open_blockers("baseline")
+                        finally:
+                            sr._reset_snapshot()
+
+    def test_founder_confirmation_required_blocks_like_deferred(self):
+        d = self.live()
+        r = next(x for x in d["decisions"] if x["id"].startswith("D13"))
+        r["status"] = "FOUNDER_CONFIRMATION_REQUIRED"
+        del r["founder_approval"]
+        with tempfile.TemporaryDirectory() as t:
+            f = Path(t) / "open_decisions.json"
+            f.write_text(json.dumps(d))
+            with patch.object(sr, "DECISIONS", f):
+                sr._reset_snapshot()
+                try:
+                    self.assertIn(r["id"], sr.open_blockers("baseline"))
+                    self.assertNotIn(r["id"], sr.open_blockers("decisions"))
+                finally:
+                    sr._reset_snapshot()
+
+
 class Round5EndToEnd(r4.CliEndToEnd):
     """Wiring (round 5) through the runner's own __main__ (python3 -I -B -P, pty confirmations): a SIGTERM at the PASS
     anchor ends the step FAIL + STOP (rt-inquisitor checklist:413); a deleted evidence registry refuses

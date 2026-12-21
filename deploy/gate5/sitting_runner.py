@@ -1411,10 +1411,10 @@ def confirm(phrase):
 def decisions():
     data = snap(DECISIONS, CODE_LIMIT, 'DECISIONS')
     _, obj = strict_json(data, 'DECISIONS')
-    rows = obj.get('decisions')
-    need(type(rows) is list and all(type(r) is dict and type(r.get('id')) is str and type(r.get('status')) is str
-                                    and type(r.get('blocks')) is list for r in rows), 'DECISIONS_SCHEMA')
-    return rows
+    try:
+        return freeze_plan.check_decisions(obj)  # round 5: founder_approval required on every RESOLVED decision
+    except freeze_plan.Refused as e:
+        raise Refused(str(e)) from None
 
 def open_blockers(name):
     # DEFERRED never blocks starting the sitting, only the steps it lists.

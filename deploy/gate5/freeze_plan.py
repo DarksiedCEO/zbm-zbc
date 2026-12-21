@@ -113,6 +113,32 @@ def closed(obj, keys, code='BASELINE_SCHEMA'):
     need(set(obj) <= required | optional, 'BASELINE_UNKNOWN_KEY')
     return obj
 
+# Governance (round 5, Andre 2026-12-21 09:22 PT and 10:45 PT): a RESOLVED decision is only resolved with the
+# founder's own words, quoted verbatim from a named approval source. A Claude review is advisory only.
+APPROVAL_SOURCES = ('/home/claude/notes/decision-2026-12-09-1021-rr-round-approvals.md',
+                    '/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md',
+                    '/home/claude/briefs/gate5-runner2-questions.md')
+APPROVAL_KEYS = {'date', 'quote', 'source'}
+DECISION_STATUSES = ('RESOLVED', 'DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED', 'RECOMMENDED', 'OPEN')
+APPROVAL_DATE = re.compile('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?[+-][0-9]{2}:[0-9]{2}')
+
+def check_decisions(obj):
+    """open_decisions.json: every entry well formed; every RESOLVED entry carries founder_approval, a non-empty list
+    of {date, quote, source} (date with offset, non-empty quote, source one of APPROVAL_SOURCES). Refuses
+    DECISIONS_SCHEMA or DECISIONS_FOUNDER_APPROVAL_MISSING."""
+    rows = obj.get('decisions') if type(obj) is dict else None
+    need(type(rows) is list and all(type(r) is dict and type(r.get('id')) is str and r.get('status') in DECISION_STATUSES
+                                    and type(r.get('blocks')) is list for r in rows), 'DECISIONS_SCHEMA')
+    for r in rows:
+        if r['status'] != 'RESOLVED':
+            continue
+        fa = r.get('founder_approval')
+        need(type(fa) is list and fa and all(
+            type(a) is dict and set(a) == APPROVAL_KEYS and type(a['quote']) is str and a['quote'].strip()
+            and type(a['date']) is str and APPROVAL_DATE.fullmatch(a['date']) is not None
+            and a['source'] in APPROVAL_SOURCES for a in fa), 'DECISIONS_FOUNDER_APPROVAL_MISSING:' + r['id'][:40])
+    return rows
+
 def check_baseline_shape(b):
     """The closed schema above, with types, before any value is used (named refusals only, never a crash)."""
     closed(b, TOP_KEYS)
@@ -221,6 +247,7 @@ def freeze(baseline_raw):
         '<approved-first-due-unix-seconds>', '<approved-public-portal-digest>', '<Railway-returned-portal-domain>'}
     need(set(remaining) <= allowed, 'UNEXPECTED_SLOT')
     decisions = json.loads((ROOT / 'open_decisions.json').read_text())
+    check_decisions(decisions)
     preserve = {}
     for s in b['services']:
         name = s['service']['name']

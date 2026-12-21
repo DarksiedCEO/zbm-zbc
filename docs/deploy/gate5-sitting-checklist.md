@@ -496,6 +496,11 @@ Red team #4 (91ac2a14). What changed (not run against Railway):
 - **Guard.** A fatal Compliance guard fact (`railway_config_apply_used` true, a deployment past `config.load`) stops
   the run even if the rest of the evidence is malformed.
 - **Capacity.** An all-zero or zero-growth measurement refuses `CAPACITY_EMPTY_MEASUREMENT`.
-- **Governance.** rollout_manifest: Claude's review is advisory; Andre approves the exact wiring diff and CI. A
-  decision with status `FOUNDER_CONFIRMATION_REQUIRED` blocks the steps it lists (like DEFERRED). Requiring a quoted
-  founder approval on every RESOLVED decision waits on R5-Q1 (it changes main test `test_live_decisions_state`).
+- **Governance (Andre 2026-12-21 09:22 PT; decisions confirmed by name 10:45 PT).** rollout_manifest: Claude's review
+  is advisory; Andre approves the exact wiring diff and CI. Every RESOLVED entry of `open_decisions.json` carries
+  `founder_approval`, a list of `{date, quote, source}` with Andre's words quoted verbatim from a named approval log;
+  freeze_plan and the runner refuse a RESOLVED entry without it (`DECISIONS_FOUNDER_APPROVAL_MISSING`). The 14
+  RESOLVED decisions (D01-D13, D15) carry the 2026-12-21 10:45 PT confirmation (D07 also its 2026-12-11 quote); each
+  keeps its existing conditions (D09: recovery steps and cost still need Andre's yes at the sitting; D10: only the
+  exact seed hash). D14 and D16 stay DEFERRED. A `FOUNDER_CONFIRMATION_REQUIRED` entry blocks the steps it lists,
+  like DEFERRED.
