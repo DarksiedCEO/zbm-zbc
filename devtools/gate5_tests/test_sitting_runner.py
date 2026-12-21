@@ -182,9 +182,13 @@ class Runner(unittest.TestCase):
         # chain; bare <step>.json PASS files are refused as forged; a writer that exits 0 without a COMPLETE_HOLD
         # writer-state.json closes the step FAIL and writes STOP.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from runner2_support import chain_pass
+        from runner2_support import chain_pass, authorized, binding_for
         prior = ['baseline', 'decisions', 'production-branch-repoint', 'merge', 'new-resources', 'closed-configuration']
-        binding = Path(self.tmp.name) / 'binding.json'; binding.write_text('{}')
+        # R4-Q1 (Andre, 2026-12-21): the plan is frozen from a baseline on the writer's AUTHORIZED_TARGET and the
+        # binding is a valid synthetic binding for that target (the runner checks both before begin).
+        wbase = authorized(synthetic_baseline())
+        self.plan = Path(self.tmp.name) / 'plan-writer.json'; self.plan.write_text(json.dumps(fp.freeze(json.dumps(wbase))))
+        binding = Path(self.tmp.name) / 'binding.json'; binding.write_text(json.dumps(binding_for(wbase)))
         seen = []
         def fake(args, timeout):
             seen.append(args); return type('R', (), {'returncode': 0})()
@@ -212,7 +216,7 @@ class Runner(unittest.TestCase):
         # canonical JSON across runs, so this second sitting uses its own private root (its own evidence registry).
         root2 = Path(self.tmp.name) / 'root2'; root2.mkdir(mode=0o700)
         p2 = patch.object(sr, 'PRIVATE_ROOT', root2); p2.start(); self.addCleanup(p2.stop)
-        binding = root2 / 'binding.json'; binding.write_text('{}')
+        binding = root2 / 'binding.json'; binding.write_text(json.dumps(binding_for(wbase)))  # R4-Q1 (Andre, 2026-12-21)
         run2 = root2 / 'run2'; run2.mkdir(mode=0o700)
         chain_pass(run2, self.plan, *prior)
         def writer(args, timeout):

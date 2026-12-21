@@ -32,7 +32,7 @@ sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
-from runner2_support import MemoryKeyStore  # noqa: E402
+from runner2_support import MemoryKeyStore, att as att_for, binding_for  # noqa: E402
 from test_gate5_runner2 import WRITER_NAMES, commission, readback, staged  # noqa: E402
 from test_gate5_runner2_round3 import Base as R3Base  # noqa: E402
 from test_gate5_runner2_round3 import CONTROL_OK, before, first_due  # noqa: E402
@@ -90,7 +90,7 @@ class Base(R3Base):
         self.history(*before("secret-provision"))
         self.ks.faults = list(faults)  # armed only after the earlier history is recorded
         binding = self.root / "binding.json"
-        binding.write_text("{}")
+        binding.write_text(json.dumps(binding_for(self.baseline)))
         ev = self.ev({"environment_staged_changes": 0})
 
         def fake(args, timeout):
@@ -479,7 +479,7 @@ class EvidenceIdentity(R3Base):
         self.assertEqual(self.status_of("baseline", run=run2), "UNKNOWN")
 
     def test_reordered_attestation_cannot_close_a_second_step(self):
-        att = {"result": "PASS", "checked": ["all five sealed", "restore verified", "cost reported"]}
+        att = att_for("backup-proof")
         self.begin_open("backup-proof")
         self.assertEqual(self.close("backup-proof", att), 0)
         with patch.object(sr, "open_blockers", lambda n: []):
@@ -1150,6 +1150,8 @@ class Store:
         global fault
         if fault == 'sigterm-once':
             fault = ''; os.kill(os.getpid(), 15)
+        if fault == 'fail-stop-anchors' and h.endswith((':STOP', ':FAIL')):
+            raise self.refused('KEYSTORE_WRITE_FAILED')
         self.heads[r] = h; self.send('H', r, h)
     def get_head(self, r):
         if r not in self.heads: raise self.refused('KEYSTORE_ITEM_MISSING')

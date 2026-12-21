@@ -170,3 +170,28 @@ from pathlib import Path
 sr.KEYSTORE = PipeKeyStore(int(sys.argv[3]), int(sys.argv[4]))
 sr.PRIVATE_ROOT = Path(sys.argv[5]); sr.confirm = lambda p: None
 """
+
+
+def authorized(baseline):
+    """R4-Q1: the synthetic baseline with the writer's AUTHORIZED_TARGET project and environment ids (the runner
+    refuses a writer whose target is not the run's)."""
+    baseline["environment"]["project"]["id"] = sr.provision_operator.AUTHORIZED_TARGET["project_id"]
+    baseline["environment"]["environment"]["id"] = sr.provision_operator.AUTHORIZED_TARGET["environment_id"]
+    return baseline
+
+
+def binding_for(baseline, new_ids=None):
+    """A valid synthetic writer binding for the run frozen from `baseline` (existing ids from it; new roles from
+    new_ids, else fresh UUIDs), as the runner validates it before begin (R4-Q1)."""
+    import uuid
+    roles = sorted({s for s, n in sr.credential_plan.REQUIRED | set(sr.credential_plan.URLS)})
+    ids = {s["service"]["name"]: s["service"]["id"] for s in baseline["services"]}
+    ids.update((new_ids or {}).get("services", {}))
+    return {**sr.provision_operator.AUTHORIZED_TARGET,
+            "services": {r: {"id": ids.get(r) or str(uuid.uuid4()), "complete_names": True, "names": []}
+                         for r in roles}}
+
+
+def att(step):
+    """R4-Q4: the exact named attestation for an attestation step (its action text split into checks)."""
+    return {"result": "PASS", "checked": list(sr.attest_checks(step))}

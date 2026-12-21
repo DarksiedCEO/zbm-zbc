@@ -380,7 +380,7 @@ Close evidence per step (names and status only):
 | ledger-switch | staged ledger and compliance, plus `compliance_variable_names` (after the commit): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
 | routing | staged routing services plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>}` |
 | schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used) |
-| backup-proof, schedule-removal, portal, admission | attestation `result` PASS with a non-empty list of checks distinct after NFC normalisation (the runner records the operator's typing; nothing ties a check to the step's actions: see R4 questions) |
+| backup-proof, schedule-removal, portal, admission | attestation `result` PASS with exactly the step's named checks, taken from its action text (each action split at `; `, admission's at `, `; order free; a missing, extra or other check refuses `ATTESTATION_CHECKS_NOT_STEP`; R4-Q4, Andre 2026-12-21). The runner still records the operator's typing, not a probe |
 
 ```sh
 python3 -I -B -P deploy/gate5/sitting_runner.py init   --run /absolute/private/run-dir --plan /absolute/private/frozen-plan.json
@@ -420,6 +420,37 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
 - **Writer state** is written atomically (temp file, fsync, rename) by `provision_operator.py`; a crash can leave a
   `.tmp-writer-*` file, which makes the run directory refuse (fail closed). Its CLI child exits at once if the
   writer is already gone.
-- Not changed (needs Andre): the writer's hard-coded target is not yet compared with the run's target, and the
-  writer binding is not parsed before begin (both would change main test `test_writer_step_argv_and_proof`); see the
-  R4 questions.
+- **Writer target and binding (R4-Q1, Andre 2026-12-21).** Before `begin secret-provision` records anything, the
+  writer's hard-coded target (project and environment) must be the run's bound target
+  (`WRITER_TARGET_NOT_RUN_TARGET`), and the binding must pass the writer's own validator (`BINDING_INVALID`), name
+  every existing service by its bound ID (`BINDING_NOT_RUN_TARGET`) and the new roles by the IDs new-resources
+  recorded (`BINDING_NOT_NEW_RESOURCES`). new-resources now records those IDs in its PASS record.
+- **STOP_NOT_ANCHORED lock (R4-Q2, Andre 2026-12-21).** After `STOP_NOT_ANCHORED` every command except `status`
+  refuses (`STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST`); `status` reports it. Once the keychain works again, run
+  `python3 -I -B -P deploy/gate5/sitting_runner.py stop --run <run-dir> --plan <plan>`: it anchors the STOP (typed
+  confirmation `STOP <head>`), chains a STOP record if missing and closes any begun step FAIL; it exits 2 (stopped).
+  Only then is the halt key-store backed. `stop` also chains a plain STOP file that has no STOP record.
+
+### Dry run on the sitting Mac (R4-Q3, mandatory, before the first real begin)
+
+About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a throwaway frozen plan:
+1. `python3 --version` is 3.11 or newer, and `python3 -I -B -P deploy/gate5/sitting_runner.py` prints HOLD (an older
+   Python refuses `-P`).
+2. `init` on the throwaway directory succeeds (keychain items are created through `security -i`); `status` on a
+   never-used directory path reports nothing anchored, i.e. `security find-generic-password` returned exit status 44
+   ("not found") and the runner read that as missing, not as a failure.
+3. `begin baseline`, then Ctrl-C at the typed confirmation: refused `INTERRUPTED_NOTHING_BEGUN`, nothing begun;
+   `begin baseline` again and confirm; `close baseline --result FAIL`; `status` shows stopped and exit 2.
+4. Delete the throwaway run directory and its keychain items (`zbm-gate5-sitting.*` for that run id and directory).
+
+### Approved operating notes (R4-Q5, R4-Q6, Andre 2026-12-21)
+
+- Do not start the closed-configuration close near LA midnight: the first due is fixed by the America/Los_Angeles
+  date of that close; a value staged before 00:00 is refused at a close after 00:00 (fail closed: re-stage).
+- (a) Any crash, signal or key-store/disk failure inside a record write leaves the run STOPPED (no repair, no
+  re-anchoring): a new run directory and a separately approved continuation are needed.
+- (b) Every new run needs a new run directory; a used directory is anchored for good.
+- (c) `status` exits 3 with chain `BUSY` while a begin/close holds the run directory (e.g. at its confirmation).
+- (d) `freeze_plan.INPUTS` lists the seven `deploy/gate5/*.md` files: editing any of them requires a re-freeze.
+- (e) A stray `.ruff_cache/` or `__pycache__/` (or any other unlisted entry) under `deploy/gate5/` refuses the sitting
+  (`CODE_UNLISTED`): run from a clean checkout.

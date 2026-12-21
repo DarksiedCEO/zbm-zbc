@@ -31,7 +31,7 @@ import freeze_plan as fp  # noqa: E402
 import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 from test_sitting_runner import synthetic_baseline  # noqa: E402
-from runner2_support import MemoryKeyStore  # noqa: E402
+from runner2_support import att, binding_for, MemoryKeyStore  # noqa: E402
 
 HEAD = hasattr(sr, "open_run")
 FOUR = ("detection", "ledger", "orchestrator", "stripe-gateway")
@@ -67,7 +67,8 @@ def compliance_names(written=WRITER_NAMES):
 
 
 def baseline():
-    b = synthetic_baseline()
+    from runner2_support import authorized
+    b = authorized(synthetic_baseline())  # R4-Q1: the writer's target is the run's target
     for s in b["services"]:
         if s["service"]["name"] == "ledger":
             s["variableNames"] = sorted(["PORT", "LEDGER_LOG_PATH", "LEDGER_CALLERS"])
@@ -238,7 +239,7 @@ class WriterExitCode(Base):
         prior = ["baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration"]
         self.history(*prior)
         binding = self.root / "binding.json"
-        binding.write_text("{}")
+        binding.write_text(json.dumps(binding_for(self.baseline)))
         fake = lambda args, timeout: type("R", (), {"returncode": 1})()  # noqa: E731
         args = ["begin", "secret-provision", "--binding", str(binding)]
         if HEAD:
@@ -273,7 +274,7 @@ class WriterRealLaunch(Base):
         prior = ["baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration"]
         self.history(*prior)
         binding = self.root / "binding.json"
-        binding.write_text("{}")
+        binding.write_text(json.dumps(binding_for(self.baseline)))
         seen = {}
         real_run = subprocess.run
 
@@ -347,7 +348,7 @@ class WriterTimeoutsAndInterrupts(Base):
         prior = ["baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration"]
         self.history(*prior)
         binding = self.root / "binding.json"
-        binding.write_text("{}")
+        binding.write_text(json.dumps(binding_for(self.baseline)))
         args = ["begin", "secret-provision", "--binding", str(binding)]
         if HEAD:
             args += ["--evidence", self.ev({"environment_staged_changes": 0})]
@@ -382,7 +383,7 @@ class WriterSwappedAfterDecisions(Base):
             self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
                          "closed-configuration")
             binding = self.root / "binding.json"
-            binding.write_text("{}")
+            binding.write_text(json.dumps(binding_for(self.baseline)))
             real_run, seen = subprocess.run, {}
 
             def swap_then_run(args, timeout):
@@ -413,7 +414,7 @@ class WriterSwappedAfterDecisions(Base):
             with open(copy_dir / "provision_operator.py", "a") as f:
                 f.write("\n# swapped\n")
             binding = self.root / "binding.json"
-            binding.write_text("{}")
+            binding.write_text(json.dumps(binding_for(self.baseline)))
             launched = []
             with patch.object(sr, "open_blockers", lambda n: []), \
                     patch.object(sr, "run_writer_process", side_effect=lambda *a, **k: launched.append(a)):
@@ -805,7 +806,7 @@ class EvidenceFuzzNeverCrashes(Base):
             "compliance_guard": guard(), "commission_guard": commission_guard(), "commission": commission(),
             "crash": {"deployment_status": "CRASHED", "matching_email_received": True},
             "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": first_due()},
-            "attest": {"result": "PASS", "checked": ["x"]}, "zero_staged": {"environment_staged_changes": 0},
+            "attest": att("backup-proof"), "zero_staged": {"environment_staged_changes": 0},
             "capacity": {"measured_at": now.isoformat(), "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
                                                                     for m in sr.capacity_report.MEMBERS}},
             "new_ids": {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer",
@@ -836,7 +837,7 @@ class EvidenceFuzzNeverCrashes(Base):
         if not HEAD:
             self.fail("v2 verifiers take a step and a run context")
         self.history("production-branch-repoint", "closed-configuration", "secret-provision")
-        steps = {"staged": "owner-limits", "ledger_switch": "ledger-switch", "routing": "routing"}
+        steps = {"staged": "owner-limits", "ledger_switch": "ledger-switch", "routing": "routing", "attest": "backup-proof"}
         tried = 0
         for kind, good in self.good().items():
             self.assertTrue(sr.verify(kind, good, self.run, self.frozen, step=steps.get(kind)), kind)
@@ -1137,7 +1138,7 @@ class RunDirectoryReplay(Base):
         for f in self.run.iterdir():
             shutil.copy(f, fresh / f.name)
         binding = self.root / "binding.json"
-        binding.write_text("{}")
+        binding.write_text(json.dumps(binding_for(self.baseline)))
         launched = []
         with patch.object(sr, "open_blockers", lambda n: []), \
                 patch.object(sr, "run_writer_process", side_effect=lambda *a, **k: launched.append(a)):
@@ -1192,7 +1193,7 @@ class EvidenceSingleUse(Base):
 
     def test_same_attestation_cannot_close_two_steps(self):
         self.begin_open("backup-proof")
-        f = self.ev({"result": "PASS", "checked": ["all-five seal/verify"]})
+        f = self.ev(att("backup-proof"))
         self.assertEqual(self.call("close", "backup-proof", "--result", "PASS", "--evidence", f), 0)
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "schedule-removal")
@@ -1545,7 +1546,7 @@ class GuardAndRuleTable(Base):
         self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
                      "closed-configuration")
         binding = self.root / "binding.json"
-        binding.write_text("{}")
+        binding.write_text(json.dumps(binding_for(self.baseline)))
 
         def fake(args, timeout):
             (self.run / "writer-state.json").write_text(json.dumps({"status": "COMPLETE_HOLD", "completed_names": [],
@@ -1636,7 +1637,7 @@ class ChainAndManifestRules(Base):
         other.mkdir()
         (self.root / ".gate5-evidence-used").symlink_to(other)
         self.begin_open("backup-proof")
-        self.assertRefused("EVIDENCE_REGISTRY", self.close, "backup-proof", {"result": "PASS", "checked": ["x"]})
+        self.assertRefused("EVIDENCE_REGISTRY", self.close, "backup-proof", att("backup-proof"))
 
     def test_close_on_uninitialised_run_refuses_cleanly(self):
         self.assertRefused("RUN_NOT_INITIALISED", self.close, "baseline", self.baseline)
@@ -1717,7 +1718,6 @@ class WholeSittingWiring(Base):
             self.fail("v2 wiring")
         now = dt.datetime.now(dt.timezone.utc)
         binding = self.root / "binding.json"
-        binding.write_text("{}")
 
         def writer(args, timeout):
             (self.run / "writer-state.json").write_text(json.dumps(
@@ -1727,6 +1727,7 @@ class WholeSittingWiring(Base):
         new_ids = {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer",
                                                                "backup-trigger", "client-portal")},
                    "volumes": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer")}}
+        binding.write_text(json.dumps(binding_for(self.baseline, new_ids)))  # R4-Q1: the recorded new ids
         close_ev = {
             "baseline": self.baseline,
             "production-branch-repoint": repoint(self.frozen),
@@ -1763,7 +1764,7 @@ class WholeSittingWiring(Base):
                 self.assertEqual(self.call(*args), 0, n)
                 if n in ("decisions", "secret-provision"):
                     continue
-                ev = close_ev.get(n, {"result": "PASS", "checked": ["operator check for " + n]})
+                ev = close_ev.get(n, att(n))
                 self.assertEqual(self.close(n, ev), 0, n)
         st = sr.status(self.run)
         self.assertEqual(st["chain"], "VALID")

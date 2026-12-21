@@ -42,7 +42,8 @@ def ops_on(phase, role):
 
 
 def baseline_with_ledger_log_path():
-    b = synthetic_baseline()
+    from runner2_support import authorized
+    b = authorized(synthetic_baseline())  # R4-Q1: the writer's target is the run's target
     for s in b["services"]:
         if s["service"]["name"] == "ledger":
             s["variableNames"] = sorted(["PORT", "LEDGER_LOG_PATH", "LEDGER_CALLERS"])
@@ -219,7 +220,8 @@ class ProductionBranchPlan(Base):
             "baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration"
         )
         binding = Path(self.tmp.name) / "binding.json"
-        binding.write_text("{}")
+        from runner2_support import binding_for
+        binding.write_text(json.dumps(binding_for(self.baseline)))  # R4-Q1: a valid binding for the run
         seen = []
 
         def fake(args, timeout):

@@ -32,7 +32,7 @@ sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
-from runner2_support import MemoryKeyStore, chain_pass, share_keystore  # noqa: E402
+from runner2_support import att as att_for, MemoryKeyStore, binding_for, chain_pass, share_keystore  # noqa: E402
 from test_gate5_runner2 import (FOUR, IMG, WRITER_NAMES, baseline, commission, commission_guard, guard,  # noqa: E402
                                 readback, routing_rb, staged)
 from test_provision_operator import Fake  # noqa: E402
@@ -204,7 +204,7 @@ class WriterStateBinding(Base):
     def provision(self, names=WRITER_NAMES):
         self.history(*before("secret-provision"))
         binding = self.root / "binding.json"
-        binding.write_text("{}")
+        binding.write_text(json.dumps(binding_for(self.baseline)))
 
         def writer(args, timeout):
             (self.run / "writer-state.json").write_text(json.dumps(
@@ -241,7 +241,7 @@ class WriterStateBinding(Base):
     def test_zero_names_never_pass_secret_provision(self):
         self.history(*before("secret-provision"))
         binding = self.root / "binding.json"
-        binding.write_text("{}")
+        binding.write_text(json.dumps(binding_for(self.baseline)))
 
         def writer(args, timeout):
             (self.run / "writer-state.json").write_text(json.dumps(
@@ -351,7 +351,7 @@ class CanonicalSingleUse(Base):
     """rt-revenant replay-accepted:571 — the same evidence re-encoded (indent, newline) closes several steps / runs."""
 
     def test_reencoded_attestation_cannot_close_a_second_step(self):
-        att = {"result": "PASS", "checked": ["all five sealed and verified"]}
+        att = att_for("backup-proof")
         self.begin_open("backup-proof")
         self.assertEqual(self.close("backup-proof", raw=json.dumps(att)), 0)
         with patch.object(sr, "open_blockers", lambda n: []):
@@ -718,7 +718,7 @@ class OutOfBandStop(Base):
     write does not stop the PASS record."""
 
     def test_stop_during_evidence_claim_prevents_the_pass(self):
-        att = {"result": "PASS", "checked": ["portal accepted"]}
+        att = att_for("portal")
         self.begin_open("backup-proof")
         real = sr.claim_evidence
 
@@ -759,6 +759,11 @@ class WriterSupervision(Base):
     def setUp(self):
         super().setUp()
         f = Fake()
+        # R4-Q1: the binding must name the run's bound service ids; move Fake's existing roles onto them.
+        bound = {sv["service"]["name"]: sv["service"]["id"] for sv in self.baseline["services"]}
+        for role, row in f.binding["services"].items():
+            if role in bound:
+                row["id"] = f.data[role]["RAILWAY_SERVICE_ID"] = bound[role]
         self.binding = self.root / "binding.json"
         self.binding.write_text(json.dumps(f.binding))
         self.data = self.root / "railway-data.json"
@@ -1110,7 +1115,7 @@ class Round3MutationKills(Base):
         self.assertEqual(sr.WRITER_TIMEOUT_SECONDS, 3600)
         self.history(*before("secret-provision"))
         binding = self.root / "binding.json"
-        binding.write_text("{}")
+        binding.write_text(json.dumps(binding_for(self.baseline)))
         seen = []
 
         def fake(args, timeout):
@@ -1214,7 +1219,7 @@ class Round3MutationKills(Base):
         self.assertEqual(self.ks.get_head(m["run_id"]), lag)
 
     def test_evidence_registry_is_private(self):
-        att = {"result": "PASS", "checked": ["registry mode"]}
+        att = att_for("backup-proof")
         self.begin_open("backup-proof")
         self.assertEqual(self.close("backup-proof", att), 0)
         reg = self.root / ".gate5-evidence-used"
@@ -1304,7 +1309,7 @@ class Round3MutationKills(Base):
     def test_writer_exit_code_is_the_fail_note(self):
         self.history(*before("secret-provision"))
         binding = self.root / "binding.json"
-        binding.write_text("{}")
+        binding.write_text(json.dumps(binding_for(self.baseline)))
         with patch.object(sr, "open_blockers", lambda n: []), \
                 self.writer_patch(lambda args, timeout: type("R", (), {"returncode": 3})()):
             self.assertEqual(self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
@@ -1316,7 +1321,7 @@ class Round3MutationKills(Base):
         self.begin_open("admission")  # begun with blockers patched out, as if D14/D16 were RESOLVED then
         with contextlib.redirect_stdout(self.out):
             self.assertRefused("OPEN_DECISIONS:D14-audit-price,D16-seo-robots-fix", self.call, "close", "admission",
-                               "--result", "PASS", "--evidence", self.ev({"result": "PASS", "checked": ["go"]}))
+                               "--result", "PASS", "--evidence", self.ev(att_for("admission")))
         self.assertEqual(self.status_of("admission"), "UNKNOWN")
 
     def test_fail_output_is_indented_json(self):

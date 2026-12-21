@@ -293,13 +293,15 @@ def _load_snapshot_modules():
     templates_module = _module_from_bytes('phase_templates', {'credential_plan': cp})
     fp = _module_from_bytes('freeze_plan', {'phase_templates': templates_module, 'credential_plan': cp})
     cr = _module_from_bytes('capacity_report', {})
+    # R4-Q1 (Andre, 2026-12-21): the writer's own target and binding validator, from the same hashed bytes.
+    po = _module_from_bytes('provision_operator', {'credential_plan': cp})
     need(PRODUCTION_COMMIT_FULL.startswith(templates_module.PRODUCTION_COMMIT), 'PRODUCTION_COMMIT_MISMATCH')
-    return cp, templates_module, fp, cr
+    return cp, templates_module, fp, cr, po
 
 # Round 4: a module-load refusal (unreadable, oversize, non-regular or syntactically broken gate5 file) goes through
 # the same SITTING_REFUSED / exit 2 path as every other refusal: no traceback.
 try:
-    credential_plan, pt, freeze_plan, capacity_report = _load_snapshot_modules()
+    credential_plan, pt, freeze_plan, capacity_report, provision_operator = _load_snapshot_modules()
 except BaseException as _load_error:  # noqa: BLE001
     if __name__ != '__main__':
         raise
@@ -1207,7 +1209,7 @@ def claim_evidence(evidence_sha, run_id, name):
     except FileExistsError:
         raise Refused('EVIDENCE_ALREADY_USED') from None
 
-def open_run(d, plan_path, create=False):
+def open_run(d, plan_path, create=False, allow_unanchored=False):
     """Load and verify everything bound to the run. create=True allows an empty directory with no manifest. Round 4:
     the manifest HMAC is verified before any manifest field is compared or could be echoed."""
     frozen, plan_sha = load_plan(plan_path)
@@ -1224,6 +1226,9 @@ def open_run(d, plan_path, create=False):
     need(mac_ok(key, m), 'MANIFEST_HMAC_INVALID')
     verify_binding(d, m, plan_sha, frozen, code)
     chain = load_chain(d, m, m_sha, key, ks.get_head(m['run_id']), ks)
+    # R4-Q2 (Andre, 2026-12-21): a record past the key-store head (a STOP the key store refused to anchor) locks
+    # every command but status until `stop` anchors it.
+    need(allow_unanchored or chain.tail != UNANCHORED_RECORD, 'STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST')
     return Run(d, m, m_sha, chain, key, ks), frozen, plan_sha, code
 
 def record(d, name):
@@ -1280,6 +1285,8 @@ def status(d):
             chain = load_chain(d, m, m_sha)
             state, stop, tail = chain_state(chain), stop or chain.stopped, chain.tail
             chain_ok = 'VALID' if tail == COMMITTED else 'UNCOMMITTED_TAIL:' + tail
+            if tail == UNANCHORED_RECORD:
+                chain_ok += ':STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST'
         except Refused as e:
             state, chain_ok = {}, 'INVALID:' + safe_text(e)[:200]
         return {'stopped': stop, 'chain': chain_ok, 'tail': tail, 'steps': steps(state)}
@@ -1394,7 +1401,8 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         need(all(type(i) is str and uid.fullmatch(i) for i in ids) and len(set(ids)) == len(ids), 'NEW_IDS_INVALID')
         known = set(plan_target(frozen)['services'].values()) | set(plan_target(frozen)['volumes'].values())
         need(not known & set(ids), 'NEW_IDS_INVALID')
-        return 'new identities recorded (names only shown)', None
+        return 'new identities recorded (names only shown)', {'services': dict(ev['services']),
+                                                              'volumes': dict(ev['volumes'])}
     if kind == 'staged':
         extra = STAGED_EXTRA.get(step, frozenset())
         need(type(ev) is dict and set(ev) == STAGED_KEYS | extra, 'STAGED_SCHEMA')
@@ -1489,7 +1497,7 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
              'COMMISSION_STAGED_MISMATCH')
         return note + '; legacy Ledger URL and one-shot staged on Compliance, nothing else', None
     if kind == 'attest':
-        return attest(ev), None
+        return attest_step(ev, step), None
     raise Refused('UNKNOWN_EVIDENCE_KIND')
 
 # Routing redeploys these three (D07); the Ledger is image-sourced after ledger-switch (see questions file).
@@ -1550,6 +1558,23 @@ def commission_check(ev):
     # D11: the one-shot start command is gone again (readback null = no start command) before anything else deploys.
     need(ev['start_command_readback'] is None, 'COMMISSION_START_COMMAND_NOT_RESTORED')
     return 'compliance commissioned closed; seed not approved; restart proof consistent; start command back to none'
+
+def attest_checks(step_name):
+    """R4-Q4 (Andre, 2026-12-21): an attestation step's exact named checks, taken from its own action text (each
+    action split at '; ', admission's single action at ', ')."""
+    sep = ', ' if step_name == 'admission' else '; '
+    return tuple(c for a in BY_NAME[step_name]['actions'] for c in a.split(sep))
+
+ATTEST_STEPS = ('backup-proof', 'schedule-removal', 'portal', 'admission')
+
+def attest_step(ev, step_name):
+    """attest() plus R4-Q4: `checked` must be exactly the step's named checks; a missing, extra or other check
+    refuses ATTESTATION_CHECKS_NOT_STEP."""
+    note = attest(ev)
+    need(step_name in ATTEST_STEPS, 'ATTESTATION_STEP_UNKNOWN')
+    expected = {unicodedata.normalize('NFC', c) for c in attest_checks(step_name)}
+    need({unicodedata.normalize('NFC', c) for c in ev['checked']} == expected, 'ATTESTATION_CHECKS_NOT_STEP')
+    return note + ' (exactly the step\'s ' + str(len(expected)) + ' named checks)'
 
 def attest(ev):
     need(type(ev) is dict and set(ev) == {'result', 'checked'} and ev['result'] == 'PASS'
@@ -1723,6 +1748,27 @@ def _begun(run, name):
     """A step counts as begun once its UNKNOWN record landed or an intent for it is anchored."""
     return run is not None and (run.status(name) == 'UNKNOWN' or run.chain.pending is not None)
 
+def stop(d, plan_path):
+    """R4-Q2: the dedicated `stop` command. Under the lock, once the key store works again: anchor a record that is
+    past the head (STOP_NOT_ANCHORED), then make sure a chained STOP record exists and any begun step is FAIL. Also
+    usable to chain a plain STOP file. Typed confirmation `STOP <head>`."""
+    with RunLock(d), signals_trapped():
+        run, _, _, _ = open_run(d, plan_path, allow_unanchored=True)
+        unanchored = run.chain.tail == UNANCHORED_RECORD
+        need(unanchored or (stop_present(d) and not run.chain.stop_recorded), 'NOTHING_TO_ANCHOR')
+        with interruptible():
+            confirm('STOP ' + run.head_code())
+        need(take_pending() is None, 'INTERRUPTED_NOTHING_ANCHORED')
+        if unanchored:
+            last = run.chain[-1]
+            run._anchor(len(run.chain), run.chain.head_sha, last['status'])
+            run.chain.tail = COMMITTED
+        open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
+        name = open_steps[0] if open_steps else run.chain[-1]['step']
+        fail_step(run, name, 'STOP_COMMAND')
+    print(json.dumps({'run': 'STOPPED', 'anchored': True, 'step': name}))
+    return 'FAIL'
+
 def init(d, plan_path):
     with RunLock(d), signals_trapped():
         run, frozen, plan_sha, code = open_run(d, plan_path, create=True)
@@ -1739,12 +1785,12 @@ def begin(d, name, frozen_path, binding=None, evidence=None):
             raise Refused('INTERRUPTED_NOTHING_BEGUN') from None
 
 def _begin(d, name, frozen_path, binding, evidence):
-    need(not stop_present(d), 'RUN_STOPPED')
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
     # open_decisions.json is parsed from the same snapshot bytes the code manifest hashes (no check/use window).
     blockers = open_blockers(name)
     need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
-    run, frozen, plan_sha, code = open_run(d, frozen_path, create=True)
+    run, frozen, plan_sha, code = open_run(d, frozen_path, create=True)  # STOP_NOT_ANCHORED is reported first
+    need(not stop_present(d), 'RUN_STOPPED')
     chain = run.chain if run is not None else Chain([], ZERO, False, COMMITTED)
     need(not chain.stopped, 'RUN_STOPPED')
     state = chain_state(chain)
@@ -1774,6 +1820,7 @@ def _begin(d, name, frozen_path, binding, evidence):
         need(b.is_absolute() and str(b.resolve()).startswith(str(PRIVATE_ROOT.resolve()) + '/') and b.is_file()
              and not b.is_symlink(), 'BINDING_MUST_BE_PRIVATE')
         need(not os.path.lexists(d / 'writer-state.json'), 'WRITER_STATE_ALREADY_PRESENT')
+        writer_target_check(run, b)
     head = run.head_code() if run is not None else ZERO[:8]
     print(json.dumps({'step': name, 'chain_head': head, 'actions': s['actions'], 'rollback': s['rollback'],
                       'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}, indent=1),
@@ -1802,6 +1849,30 @@ def _begin(d, name, frozen_path, binding, evidence):
         raise
     print(json.dumps({'step': name, 'status': 'UNKNOWN', 'next': 'perform actions, then close with evidence'}))
     return 'UNKNOWN'
+
+BINDING_LIMIT = 2_000_000
+
+def writer_target_check(run, binding_path):
+    """R4-Q1 (Andre, 2026-12-21), before anything is begun: (B4) the writer's hard-coded AUTHORIZED_TARGET must be
+    the run's bound target (project and environment); the binding must pass the writer's own validator (from the
+    hashed snapshot) and name, for every existing service, exactly the run's bound service id; for the new roles,
+    exactly the ids recorded at new-resources when that close recorded them."""
+    target = run.m['target']
+    auth = provision_operator.AUTHORIZED_TARGET
+    need(auth.get('project_id') == target['project_id'] and auth.get('environment_id') == target['environment_id'],
+         'WRITER_TARGET_NOT_RUN_TARGET')
+    data = bounded_read(binding_path, BINDING_LIMIT, 'BINDING')
+    _, binding = strict_json(data, 'BINDING')
+    try:
+        provision_operator.validate(binding)
+    except (provision_operator.Refused, ValueError, TypeError, KeyError, AttributeError):
+        raise Refused('BINDING_INVALID') from None
+    rows = binding['services']
+    need(all(rows[n]['id'] == i for n, i in target['services'].items() if n in rows), 'BINDING_NOT_RUN_TARGET')
+    recorded = (chain_facts(run.chain, 'new-resources') or {}).get('services')
+    if recorded is not None:
+        need(type(recorded) is dict and all(rows.get(n, {}).get('id') == i for n, i in recorded.items()),
+             'BINDING_NOT_NEW_RESOURCES')
 
 def baseline_fresh(run):
     """BASELINE_STALE: at most BASELINE_MAX_GAP between the baseline PASS and now (begin AND close of
@@ -1953,9 +2024,9 @@ EXIT = {'PASS': 0, 'UNKNOWN': 0, 'FAIL': 2}
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     sub = ap.add_subparsers(dest='cmd')
-    for c in ('status', 'init', 'begin', 'close'):
+    for c in ('status', 'init', 'begin', 'close', 'stop'):
         p = sub.add_parser(c, allow_abbrev=False); p.add_argument('--run', required=True)
-        if c == 'init':
+        if c in ('init', 'stop'):
             p.add_argument('--plan', required=True)
         if c in ('begin', 'close'):
             p.add_argument('step'); p.add_argument('--plan', required=True)
@@ -1976,6 +2047,8 @@ def main(argv=None):
         return 2 if st['stopped'] or st['chain'] != 'VALID' else 0
     if a.cmd == 'init':
         init(d, a.plan); return 0
+    if a.cmd == 'stop':
+        stop(d, a.plan); return 2
     if a.cmd == 'begin':
         return EXIT[begin(d, a.step, a.plan, a.binding, a.evidence)]
     return EXIT[close(d, a.step, a.result, a.evidence, a.plan)]
