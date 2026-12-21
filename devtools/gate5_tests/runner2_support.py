@@ -11,7 +11,7 @@ class MemoryKeyStore:
     Keys are random per test process and never written anywhere."""
 
     def __init__(self):
-        self.keys, self.heads, self.dirs = {}, {}, {}
+        self.keys, self.heads, self.dirs, self.registry = {}, {}, {}, {}
 
     def create_key(self, run_id):
         if run_id in self.keys:
@@ -39,6 +39,14 @@ class MemoryKeyStore:
         if dir_id in self.dirs:
             raise sr.Refused('KEYSTORE_WRITE_FAILED')
         self.dirs[dir_id] = value
+
+    def get_registry(self, rid):
+        return getattr(self, 'registry', {}).get(rid)
+
+    def set_registry(self, rid, value):
+        if not hasattr(self, 'registry'):
+            self.registry = {}
+        self.registry[rid] = value
 
 
 def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
@@ -77,6 +85,7 @@ class PipeKeyStore:
         import json
         data = json.loads(b''.join(chunks).decode())
         self.dirs = data.pop('__dirs__', {})
+        self.registry = data.pop('__registry__', {})
         self.keys = {k: bytes.fromhex(v[0]) for k, v in data.items()}
         self.heads = {k: v[1] for k, v in data.items()}
         self.wfd = wfd
@@ -114,6 +123,13 @@ class PipeKeyStore:
         self.dirs[dir_id] = value
         self._send('D', dir_id, value)
 
+    def get_registry(self, rid):
+        return self.registry.get(rid)
+
+    def set_registry(self, rid, value):
+        self.registry[rid] = value
+        self._send('R', rid, value)
+
 
 def share_keystore(store):
     """Parent side for PipeKeyStore: returns (fds to pass to the child, collect). Call collect() after the child is
@@ -122,6 +138,7 @@ def share_keystore(store):
     r1, w1 = os.pipe()
     state = {k: [v.hex(), store.heads.get(k, '')] for k, v in store.keys.items()}
     state['__dirs__'] = dict(getattr(store, 'dirs', {}))
+    state['__registry__'] = dict(getattr(store, 'registry', {}))
     os.write(w1, json.dumps(state).encode())
     os.close(w1)
     r2, w2 = os.pipe()
@@ -142,6 +159,8 @@ def share_keystore(store):
                 store.keys[run_id] = bytes.fromhex(value)
             elif kind == 'D':
                 store.dirs[run_id] = value
+            elif kind == 'R':
+                store.registry[run_id] = value
             else:
                 store.heads[run_id] = value
 
@@ -195,3 +214,71 @@ def binding_for(baseline, new_ids=None):
 def att(step):
     """R4-Q4: the exact named attestation for an attestation step (its action text split into checks)."""
     return {"result": "PASS", "checked": list(sr.attest_checks(step))}
+
+
+def fresh_registry(store, root):
+    """Test helper for 'a separate sitting': remove the private root's evidence registry AND its key-store anchor
+    together (deleting only the directory now refuses EVIDENCE_REGISTRY_MISSING, as it must)."""
+    import shutil
+    shutil.rmtree(root / ".gate5-evidence-used", ignore_errors=True)
+    getattr(store, "registry", {}).clear()
+
+
+def git_repo(path):
+    """A tiny local git repository (offline) for the merge proof: base -> reviewed lane head -> a squash merge with
+    the reviewed tree. Returns (repo path, base, reviewed, squash, unrelated) commit ids."""
+    import subprocess
+    env = {"PATH": "/usr/bin:/bin:/usr/local/bin", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "HOME": str(path), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+
+    def git(*a):
+        return subprocess.run(["git", "-C", str(path), *a], capture_output=True, text=True, env=env,
+                              check=True).stdout.strip()
+    path.mkdir(parents=True, exist_ok=True)
+    git("init", "-q", "-b", "main")
+    (path / "f").write_text("base\n")
+    git("add", "f"); git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    git("checkout", "-qb", "lane")
+    (path / "f").write_text("lane\n")
+    git("commit", "-qam", "lane")
+    reviewed = git("rev-parse", "HEAD")
+    git("checkout", "-q", "main")
+    (path / "f").write_text("lane\n")
+    git("commit", "-qam", "squash")
+    squash = git("rev-parse", "HEAD")
+    (path / "f").write_text("other\n")
+    git("commit", "-qam", "unrelated")
+    unrelated = git("rev-parse", "HEAD")
+    return path, base, reviewed, squash, unrelated
+
+
+_MERGE_FIXTURE = []
+
+
+def merge_fixture():
+    """One shared offline git fixture per test process (removed at exit)."""
+    if not _MERGE_FIXTURE:
+        import atexit
+        import shutil
+        import tempfile
+        from pathlib import Path
+        d = Path(tempfile.mkdtemp(prefix="g5-merge-git-"))
+        atexit.register(shutil.rmtree, d, True)
+        _MERGE_FIXTURE.append(git_repo(d / "repo"))
+    return _MERGE_FIXTURE[0]
+
+
+def merge_patches():
+    """Patches pointing the runner's merge proof at the fixture repo and its base commit (start them in setUp)."""
+    from unittest.mock import patch
+    repo, base, _, _, _ = merge_fixture()
+    return [patch.object(sr, "GIT_REPO", repo, create=True), patch.object(sr, "MERGE_BASE_COMMIT", base, create=True)]
+
+
+def merge_evidence(services):
+    """Round 5 merge close evidence: the readback, merge's exact named checks and the fixture's squash commit."""
+    _, _, reviewed, squash, _ = merge_fixture()
+    return {"services": services, "result": "PASS", "checked": list(sr.attest_checks("merge")),
+            "main_merge_commit": squash, "reviewed_head_commit": reviewed}

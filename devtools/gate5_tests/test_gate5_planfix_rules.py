@@ -54,9 +54,9 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)
-        from runner2_support import MemoryKeyStore
+        from runner2_support import MemoryKeyStore, merge_patches
         self.patches = [patch.object(sr, "PRIVATE_ROOT", root), patch.object(sr, "confirm", lambda phrase: None),
-                        patch.object(sr, "KEYSTORE", MemoryKeyStore())]
+                        patch.object(sr, "KEYSTORE", MemoryKeyStore()), *merge_patches()]
         for p in self.patches:
             p.start()
         self.run = root / "run"
@@ -366,7 +366,8 @@ class RepointEvidence(Base):
         full = sr.PRODUCTION_COMMIT_FULL
         svc = {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": full,
                    "image_sha256": "a" * 64} for s in FOUR}
-        rb = {"services": svc, "result": "PASS", "checked": ["four services read back by commit"]}
+        from runner2_support import merge_evidence
+        rb = merge_evidence(svc)
         self.assertTrue(sr.verify("production_readback", rb, self.run, self.frozen))
         ws = self.run / "writer-state.json"
         ws.write_text(json.dumps(

@@ -31,7 +31,7 @@ import freeze_plan as fp  # noqa: E402
 import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 from test_sitting_runner import synthetic_baseline  # noqa: E402
-from runner2_support import att, binding_for, MemoryKeyStore  # noqa: E402
+from runner2_support import att, binding_for, fresh_registry, MemoryKeyStore, merge_evidence, merge_patches  # noqa: E402
 
 HEAD = hasattr(sr, "open_run")
 FOUR = ("detection", "ledger", "orchestrator", "stripe-gateway")
@@ -143,7 +143,7 @@ class Base(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.patches = [patch.object(sr, "PRIVATE_ROOT", self.root), patch.object(sr, "confirm", lambda phrase: None),
-                        patch.object(sr, "KEYSTORE", MemoryKeyStore())]
+                        patch.object(sr, "KEYSTORE", MemoryKeyStore()), *merge_patches()]
         for p in self.patches:
             p.start()
         if hasattr(sr, "_reset_snapshot"):
@@ -668,7 +668,7 @@ class CrashConsistency(Base):
         for k in range(1, 20):
             with self.subTest(k=k):
                 self.fresh_run(k)
-                shutil.rmtree(self.root / ".gate5-evidence-used", ignore_errors=True)  # each k is a separate sitting
+                fresh_registry(sr.KEYSTORE, self.root)  # each k is a separate sitting (registry and its anchor)
                 self.call("begin", "baseline")
                 evf = self.ev(self.baseline, raw=json.dumps(self.baseline, indent=k))
                 rc = self.crash_at(k, ["close", "baseline", "--result", "PASS", "--evidence", evf, "--run",
@@ -794,7 +794,7 @@ class EvidenceFuzzNeverCrashes(Base):
         now = dt.datetime.now(dt.timezone.utc)
         return {
             "baseline": self.baseline, "repoint": repoint(self.frozen), "staged": staged("owner-limits"),
-            "production_readback": {"services": readback(), "result": "PASS", "checked": ["x"]},
+            "production_readback": merge_evidence(readback()),
             "secret_commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
                               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
                               "services": readback()},
@@ -1382,7 +1382,7 @@ class StagedServicesPerStep(Base):
             with self.subTest(name):
                 self.run = self.root / ("run-" + name.replace(":", "-"))  # round 4: a fresh directory per sitting
                 self.run.mkdir(mode=0o700)
-                shutil.rmtree(self.root / ".gate5-evidence-used", ignore_errors=True)
+                fresh_registry(sr.KEYSTORE, self.root)
                 self.begin_open(name)
                 x = extras[name]
                 for wrong in ([], ["seo"], good + ["detection"]):
@@ -1456,7 +1456,7 @@ class ProductionReadbackRules(Base):
     def test_good(self):
         if not HEAD:
             self.fail("base readback has no repo/full commit/image")
-        self.assertEqual(self.close("merge", {"services": readback(), "result": "PASS", "checked": ["four by commit"]}),
+        self.assertEqual(self.close("merge", merge_evidence(readback())),
                          0)
 
 
@@ -1731,7 +1731,7 @@ class WholeSittingWiring(Base):
         close_ev = {
             "baseline": self.baseline,
             "production-branch-repoint": repoint(self.frozen),
-            "merge": {"services": readback(), "result": "PASS", "checked": ["four read back by commit"]},
+            "merge": merge_evidence(readback()),
             "new-resources": new_ids,
             "closed-configuration": {**staged("closed-configuration"), "backup_first_due_utc_seconds": first_due()},
             "secret-commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,

@@ -32,7 +32,7 @@ sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
-from runner2_support import MemoryKeyStore, att as att_for, binding_for  # noqa: E402
+from runner2_support import MemoryKeyStore, att as att_for, binding_for, fresh_registry  # noqa: E402
 from test_gate5_runner2 import WRITER_NAMES, commission, readback, staged  # noqa: E402
 from test_gate5_runner2_round3 import Base as R3Base  # noqa: E402
 from test_gate5_runner2_round3 import CONTROL_OK, before, first_due  # noqa: E402
@@ -162,7 +162,8 @@ class ChainedStopNotErasable(Base):
         self.ks.faults = ["fail", "fail"]  # the keychain refuses twice, then works (e.g. unlocked at its prompt)
         self.try_call("close", "merge", "--result", "FAIL")
         self.attack()
-        rb = {"services": readback(), "result": "PASS", "checked": ["four read back by commit"]}
+        from runner2_support import merge_evidence
+        rb = merge_evidence(readback())
         self.assertNotEqual(self.try_call("close", "merge", "--result", "PASS", "--evidence", self.ev(rb)), 0)
         with contextlib.suppress(sr.Refused):  # the chain may now refuse outright (CHAIN_HEAD_MISMATCH): fine
             self.assertNotEqual(self.status_of("merge"), "PASS")
@@ -655,9 +656,9 @@ class FreezeWritesOnlyAcceptedPlans(unittest.TestCase):
     def test_overflow_and_depth_refuse_at_freeze(self):
         from test_sitting_runner import synthetic_baseline
         b = synthetic_baseline()
-        raw = json.dumps(b).replace('"sizeMB": 5000, "mountedOn"', '"sizeMB": 5000, "extra": 1e999, "mountedOn"', 1)
+        raw = json.dumps(b).replace('"latestDeployment": {}', '"latestDeployment": {"extra": 1e999}', 1)
         deep = copy.deepcopy(b)
-        deep["environment"]["volumes"][0]["extra"] = json.loads("[" * 70 + "]" * 70)
+        deep["services"][0]["latestDeployment"] = {"extra": json.loads("[" * 70 + "]" * 70)}
         for case in (raw, json.dumps(deep)):
             with self.subTest(), self.assertRaises(fp.Refused):
                 fp.freeze(case)
@@ -1064,7 +1065,7 @@ class LaneMSurvivorsFreezeRound4(unittest.TestCase):
 
     def nested(self, n):
         b = self.base()
-        b["environment"]["volumes"][0]["extra"] = json.loads("[" * n + "1" + "]" * n)
+        b["services"][0]["latestDeployment"] = {"extra": json.loads("[" * n + "1" + "]" * n)}  # an open object
         return json.dumps(b)
 
     def test_depth_limit_is_exactly_the_runners(self):
@@ -1075,15 +1076,15 @@ class LaneMSurvivorsFreezeRound4(unittest.TestCase):
 
     def test_characters_in_keys_and_values(self):
         b = self.base()
-        b["environment"]["volumes"][0]["note\u202e"] = "x"
+        b["services"][0]["latestDeployment"] = {"note\u202e": "x"}
         with self.assertRaisesRegex(fp.Refused, "BASELINE_BAD_CHARACTER"):
             fp.freeze(json.dumps(b))
         b = self.base()
-        b["environment"]["volumes"][0]["note"] = "soft\u00adhyphen"
+        b["services"][0]["latestDeployment"] = {"note": "soft\u00adhyphen"}
         with self.assertRaisesRegex(fp.Refused, "BASELINE_BAD_CHARACTER"):
             fp.freeze(json.dumps(b))
         b = self.base()
-        b["environment"]["volumes"][0]["note"] = "caf\u00e9"  # non-ASCII but not a format character
+        b["services"][0]["latestDeployment"] = {"note": "caf\u00e9"}  # non-ASCII but not a format character
         self.assertTrue(fp.freeze(json.dumps(b)))
 
     def test_volume_attachment_refuses_at_freeze(self):
@@ -1135,6 +1136,7 @@ state = json.loads(b''.join(chunks).decode() or '{}')
 class Store:
     def __init__(self):
         self.dirs = state.pop('__dirs__', {})
+        self.registry = state.pop('__registry__', {})
         self.keys = {k: bytes.fromhex(v[0]) for k, v in state.items()}
         self.heads = {k: v[1] for k, v in state.items()}
     def refused(self, code):
@@ -1161,6 +1163,10 @@ class Store:
     def create_dir(self, d, v):
         if d in self.dirs: raise self.refused('KEYSTORE_WRITE_FAILED')
         self.dirs[d] = v; self.send('D', d, v)
+    def get_registry(self, r):
+        return self.registry.get(r)
+    def set_registry(self, r, v):
+        self.registry[r] = v; self.send('R', r, v)
 sys.argv = [runner, *argv]
 runpy.run_path(runner, init_globals={'KEYSTORE': Store()}, run_name='__main__')
 """

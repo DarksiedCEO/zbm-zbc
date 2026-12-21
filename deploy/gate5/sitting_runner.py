@@ -55,7 +55,9 @@ SELF_SHA256 = hashlib.sha256(_SELF_BYTES).hexdigest()
 PRIVATE_ROOT = Path.home() / '.codex' / 'private'
 DECISIONS = ROOT / 'open_decisions.json'
 OWNER_ORDER = ('ledger', 'legal', 'compliance', 'finance', 'seo')
-SECRETISH = re.compile(r'[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\$\{\{')
+SECRETISH = re.compile(r'[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\$\{\{'
+                       # Round 5: credentials embedded in a URL (scheme://user:password@host).
+                       r'|[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@')
 # Public digests: only under the documented digest keys (see _allowed_digest). DIGEST is the raw-text form of the
 # same rule, kept for tests and reviewers.
 DIGEST = re.compile(r'"[A-Za-z_]*(?:sha256|[Dd]igest)"\s*:\s*"(?:sha256:)?[0-9a-f]{64}"')
@@ -163,7 +165,8 @@ CONTROL_KEYS = frozenset({'control_health', 'control_authentication', 'alert_del
 # *_sha256 / *sha256 -> 64 hex; image -> <registry ref>@sha256:<64 hex>; commitHash / deployment_commit /
 # branch_head_commit -> 40 hex.
 IMAGE_REF = re.compile(r'[a-z0-9][a-z0-9._/:-]{0,254}@sha256:[0-9a-f]{64}')
-COMMIT_KEYS = frozenset({'commitHash', 'deployment_commit', 'branch_head_commit'})
+COMMIT_KEYS = frozenset({'commitHash', 'deployment_commit', 'branch_head_commit', 'main_merge_commit',
+                         'reviewed_head_commit'})
 CAPACITY_CODES = frozenset({'MEASUREMENT_SCHEMA', 'FRESH_MEASUREMENT_REQUIRED', 'ALL_FIVE_STORES_REQUIRED',
                             'STORE_MEASUREMENT_SCHEMA', 'NONNEGATIVE_BYTE_COUNTS_REQUIRED'})
 # The writer is started by a tiny bootstrap under `python -I -B`: -I ignores PYTHON* variables, the user site and
@@ -530,25 +533,41 @@ def secret_scan(text, obj, code='EVIDENCE_MAY_CONTAIN_SECRET'):
         elif type(o) is list:
             stack.extend((key, v) for v in o)
         elif type(o) is str:
-            need((key is not None and _allowed_digest(key, o)) or not SECRETISH.search(o), code)
+            # The public production commit may appear inside text (e.g. merge's named checks quote it).
+            need((key is not None and _allowed_digest(key, o))
+                 or not SECRETISH.search(o.replace(PRODUCTION_COMMIT_FULL, '')), code)
     need(not SECRETISH.search(JSON_STRING.sub('""', text)), code)
 
-def _identity(o):
+def canonical_instant(value):
+    """Round 5: an ISO-8601 instant with an offset (or Z) in one canonical UTC form; anything else unchanged."""
+    try:
+        t = dt.datetime.fromisoformat(value.replace('Z', '+00:00').replace('z', '+00:00'))
+    except ValueError:
+        return value
+    if t.tzinfo is None:
+        return value
+    return t.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+def _identity(o, key=None):
     """Typed normal form for evidence identity (round 4): strings and keys NFC, integral floats as ints (bools stay
-    bools), and EVERY list treated as a set (deduplicated, sorted by canonical form). Two inputs that differ only
-    in list order, duplicates, Unicode normalisation or 1 vs 1.0 are the same evidence."""
+    bools), and EVERY list treated as a set (deduplicated, sorted by canonical form). Round 5: every timestamp field
+    (a key ending in _at or At) in one canonical UTC form, so one instant gives one identity whatever its offset or
+    spelling. Two inputs that differ only in these ways are the same evidence."""
     if type(o) is dict:
         out = {}
         for k, v in o.items():
             nk = unicodedata.normalize('NFC', k)
             need(nk not in out, 'EVIDENCE_KEY_COLLISION')
-            out[nk] = _identity(v)
+            out[nk] = _identity(v, nk)
         return out
     if type(o) is list:
-        items = {canonical(x): x for x in (_identity(v) for v in o)}
+        items = {canonical(x): x for x in (_identity(v, key) for v in o)}
         return [items[k] for k in sorted(items)]
     if type(o) is str:
-        return unicodedata.normalize('NFC', o)
+        o = unicodedata.normalize('NFC', o)
+        if key is not None and (key.endswith('_at') or key.endswith('At')):
+            return canonical_instant(o)
+        return o
     if type(o) is float and o.is_integer():
         return int(o)
     return o
@@ -656,9 +675,17 @@ def safe_text(s):
     """Terminal-safe: printable ASCII kept, everything else (newline, controls, non-ASCII) backslash-escaped."""
     return str(s).encode('unicode_escape').decode('ascii')
 
+def path_key(path):
+    """Round 5: a path as the key store names it: NFC-normalised and case-folded, so that on a case- and
+    normalisation-insensitive file system (APFS default on the sitting Mac) every spelling of one directory gives one
+    key. On a case-sensitive file system two directories differing only in case share a key: the second refuses
+    (fail closed). Device and inode were not chosen because a removed and recreated directory gets a new inode, which
+    would hide RUN_DIR_MISSING."""
+    return sha(unicodedata.normalize('NFC', str(path)).casefold().encode())
+
 def dir_id(d):
-    """Key-store name of a run directory (round 4 run-dir anchor): sha256 of its resolved absolute path."""
-    return sha(str(d).encode())
+    """Key-store name of a run directory (run-dir anchor): path_key of its resolved absolute path."""
+    return path_key(d)
 
 def run_dir(path):
     p = Path(path)
@@ -832,6 +859,14 @@ class MacKeychain:
 
     def create_dir(self, did, value):
         self._write(self._dir_service(did), value, update=False)  # no -U: a directory is anchored once
+
+    def get_registry(self, rid):
+        need(type(rid) is str and HEX64.fullmatch(rid) is not None, 'KEYSTORE_REGISTRY_ID')
+        return self._read('zbm-gate5-sitting.registry.' + rid, missing_ok=True)
+
+    def set_registry(self, rid, value):
+        need(type(rid) is str and HEX64.fullmatch(rid) is not None, 'KEYSTORE_REGISTRY_ID')
+        self._write('zbm-gate5-sitting.registry.' + rid, value, update=True)
 
 def keystore():
     if KEYSTORE is not None:
@@ -1145,10 +1180,10 @@ class Run:
         # Every input is bounded so that the record stays readable (load_chain reads records up to RECORD_LIMIT).
         need(len(data) <= RECORD_LIMIT, 'RECORD_TOO_LARGE')
         if evidence_sha is not None:
+            # Round 5: checked here, claimed only AFTER the record is committed (a refused or crashed transition
+            # never burns evidence); a claim that could not be written is repaired at the next open_run.
             need(all(x['evidence_sha256'] != evidence_sha for x in self.chain), 'EVIDENCE_ALREADY_USED')
-            claim_evidence(evidence_sha, self.m['run_id'], name)
-            if live:
-                need(not self.stopped, 'RUN_STOPPED')  # STOP written out of band during the claim
+            need(evidence_claim(evidence_sha, self.ks) is None, 'EVIDENCE_ALREADY_USED')
         rsha = sha(data)
         f = self.d / ('rec-%04d.json' % seq)
         try:
@@ -1179,6 +1214,15 @@ class Run:
         finally:
             os.unlink(tmp)
         fsync_dir(self.d)
+        if evidence_sha is not None:
+            try:
+                claim_evidence(evidence_sha, self.m['run_id'], name, self.ks)
+            except Refused as e:
+                if str(e) == 'EVIDENCE_ALREADY_USED':  # claimed by another run between check and commit
+                    self._append(name, 'STOP', None, 'EVIDENCE_CLAIMED_ELSEWHERE', None)
+                    raise Refused('EVIDENCE_ALREADY_USED_RUN_STOPPED') from None
+            except OSError:
+                pass  # committed; the missing claim is written by the next open_run (repair_claims)
         return r
 
     ANCHOR_RETRY_SECONDS = (0.2, 0.5, 1.0, 2.0, 4.0)
@@ -1196,18 +1240,118 @@ class Run:
                     raise
                 time.sleep(delay)
 
-def claim_evidence(evidence_sha, run_id, name):
-    """Single use across runs: an O_EXCL marker per evidence identity sha256 under the private root."""
-    reg = PRIVATE_ROOT.resolve() / '.gate5-evidence-used'
-    try:
-        os.mkdir(reg, 0o700)
-    except FileExistsError:
-        pass
+REGISTRY_NAME = '.gate5-evidence-used'
+MARKER_KEYS = frozenset({'run_id', 'step', 'n', 'prev'})
+
+def registry_dir():
+    return PRIVATE_ROOT.resolve() / REGISTRY_NAME
+
+def registry_id():
+    return path_key(PRIVATE_ROOT.resolve())
+
+def registry_link(prev, evidence_sha):
+    return sha((prev + ':' + evidence_sha).encode())
+
+class RegistryLock:
+    """Exclusive flock on the evidence-used registry directory (created 0700 if missing): one claim at a time across
+    runs that share the private root."""
+    def __enter__(self):
+        reg = registry_dir()
+        try:
+            os.mkdir(reg, 0o700)
+        except FileExistsError:
+            pass
+        need(reg.is_dir() and not reg.is_symlink(), 'EVIDENCE_REGISTRY')
+        self.fd = os.open(reg, os.O_RDONLY | os.O_DIRECTORY)
+        fcntl.flock(self.fd, fcntl.LOCK_EX)
+        return self
+    def __exit__(self, *exc):
+        os.close(self.fd)
+        return False
+
+def registry_state(ks):
+    """Round 5: the registry verified against its key-store anchor ('<count>:<chain hash>'). Every marker carries
+    its number and the previous chain hash; markers 1..N must be contiguous and chained. The anchor names N, or N-1
+    after a crash between the marker and the anchor update (an extra marker only marks more evidence used). A
+    removed, emptied or rolled-back registry refuses EVIDENCE_REGISTRY_MISSING. Returns {evidence sha: marker}."""
+    reg, anchor = registry_dir(), ks.get_registry(registry_id())
+    if not os.path.lexists(reg):
+        need(anchor is None, 'EVIDENCE_REGISTRY_MISSING')
+        return {}, 0, ZERO
     need(reg.is_dir() and not reg.is_symlink(), 'EVIDENCE_REGISTRY')
+    markers, by_n = {}, {}
+    for e in os.listdir(reg):
+        need(HEX64.fullmatch(e) is not None, 'EVIDENCE_REGISTRY_ENTRY')
+        _, mk = strict_json(bounded_read(reg / e, RECORD_LIMIT, 'EVIDENCE_MARKER'), 'EVIDENCE_MARKER')
+        need(set(mk) == MARKER_KEYS and is_int(mk['n']) and mk['n'] >= 1 and mk['n'] not in by_n, 'EVIDENCE_REGISTRY_BROKEN')
+        markers[e], by_n[mk['n']] = mk, e
+    total, h, hashes = len(by_n), ZERO, [ZERO]
+    for n in range(1, total + 1):
+        need(n in by_n and markers[by_n[n]]['prev'] == h, 'EVIDENCE_REGISTRY_BROKEN')
+        h = registry_link(h, by_n[n])
+        hashes.append(h)
+    if anchor is None:
+        need(total == 0, 'EVIDENCE_REGISTRY_UNANCHORED')
+        return markers, 0, ZERO
+    m = re.fullmatch('([0-9]{1,9}):([0-9a-f]{64})', anchor)
+    need(m is not None, 'EVIDENCE_REGISTRY_ANCHOR_INVALID')
+    a_n, a_h = int(m.group(1)), m.group(2)
+    need(a_n <= total <= a_n + 1 and hashes[a_n] == a_h, 'EVIDENCE_REGISTRY_MISSING')
+    return markers, total, h
+
+def evidence_claim(evidence_sha, ks):
+    """The marker that already claims this evidence, or None (registry verified against its anchor)."""
+    with RegistryLock():
+        markers, _, _ = registry_state(ks)
+    return markers.get(evidence_sha)
+
+def claim_evidence(evidence_sha, run_id, name, ks=None):
+    """Single use across runs: an O_EXCL marker per evidence identity sha256 under the private root, chained and
+    anchored in the key store (round 5). Called only after the record that uses the evidence is committed."""
+    ks = ks or keystore()
+    with RegistryLock():
+        markers, total, h = registry_state(ks)
+        need(evidence_sha not in markers, 'EVIDENCE_ALREADY_USED')
+        try:
+            write_new(registry_dir() / evidence_sha, {'run_id': run_id, 'step': name, 'n': total + 1, 'prev': h})
+        except FileExistsError:
+            raise Refused('EVIDENCE_ALREADY_USED') from None
+        ks.set_registry(registry_id(), '%d:%s' % (total + 1, registry_link(h, evidence_sha)))
+
+def repair_claims(run):
+    """Round 5, at every open_run under the run lock: each committed record's evidence must be claimed by this run
+    and step; a claim missing after a crash between commit and claim is written now (it only marks evidence used).
+    Evidence claimed by another run or step refuses EVIDENCE_REGISTRY_CONFLICT."""
+    for r in run.chain:
+        ev = r['evidence_sha256']
+        if ev is None:
+            continue
+        mk = evidence_claim(ev, run.ks)
+        if mk is None:
+            claim_evidence(ev, run.m['run_id'], r['step'], run.ks)
+        else:
+            need(mk['run_id'] == run.m['run_id'] and mk['step'] == r['step'], 'EVIDENCE_REGISTRY_CONFLICT')
+
+# Round 5 (double fault): when neither a STOP file, nor a STOP record, nor an anchor could be written, fail_step
+# leaves this marker outside the run directory (private root); every command but status refuses until `stop`.
+STOP_MARKERS = '.gate5-stops'
+
+def stop_marker_path(d):
+    return PRIVATE_ROOT.resolve() / STOP_MARKERS / dir_id(d)
+
+def write_stop_marker(d, name, reason):
     try:
-        write_new(reg / evidence_sha, {'run_id': run_id, 'step': name})
+        base = PRIVATE_ROOT.resolve() / STOP_MARKERS
+        try:
+            os.mkdir(base, 0o700)
+        except FileExistsError:
+            pass
+        write_new(stop_marker_path(d), {'stopped_at': name, 'reason': safe_text(reason)[:200]})
+        return True
     except FileExistsError:
-        raise Refused('EVIDENCE_ALREADY_USED') from None
+        return True
+    except OSError:
+        return os.path.lexists(stop_marker_path(d))
 
 def open_run(d, plan_path, create=False, allow_unanchored=False):
     """Load and verify everything bound to the run. create=True allows an empty directory with no manifest. Round 4:
@@ -1229,7 +1373,10 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
     # R4-Q2 (Andre, 2026-12-21): a record past the key-store head (a STOP the key store refused to anchor) locks
     # every command but status until `stop` anchors it.
     need(allow_unanchored or chain.tail != UNANCHORED_RECORD, 'STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST')
-    return Run(d, m, m_sha, chain, key, ks), frozen, plan_sha, code
+    need(allow_unanchored or not os.path.lexists(stop_marker_path(d)), 'STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST')
+    run = Run(d, m, m_sha, chain, key, ks)
+    repair_claims(run)
+    return run, frozen, plan_sha, code
 
 def record(d, name):
     """Latest status of a step from the verified chain ({'step', 'status'}), or None if never begun."""
@@ -1279,7 +1426,7 @@ def status(d):
     except Refused:
         return {'stopped': stop_present(d), 'chain': 'BUSY', 'tail': None, 'steps': steps({})}
     try:
-        stop, tail = stop_present(d), None
+        stop, tail = stop_present(d) or os.path.lexists(stop_marker_path(d)), None
         try:
             m, m_sha = load_manifest(d)
             chain = load_chain(d, m, m_sha)
@@ -1389,6 +1536,10 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             # the evidence value) is never echoed to the operator.
             code = str(e) if isinstance(e, ValueError) and str(e) in CAPACITY_CODES else 'SCHEMA'
             raise Refused('CAPACITY_' + code) from None
+        # Round 5: at this step all five stores hold data; an all-zero or zero-store measurement is an empty export.
+        stores = ev['stores']
+        need(all(stores[m]['source_bytes'] > 0 for m in stores)
+             and any((stores[m]['one_client_growth_bytes'] or 0) > 0 for m in stores), 'CAPACITY_EMPTY_MEASUREMENT')
         need(result['status'] == 'CAPACITY_ONLY_PASS', 'CAPACITY_HOLD')
         return 'capacity below manual threshold for all five stores', None
     if kind == 'new_ids':
@@ -1476,16 +1627,21 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
     if kind == 'repoint':
         return repoint_check(ev, frozen)
     if kind == 'production_readback':
-        need(type(ev) is dict and set(ev) == {'services', 'result', 'checked'}, 'READBACK_SCHEMA')
-        note = attest({k: ev[k] for k in ('result', 'checked')})
+        # Round 5 (merge): the step's own named checks, plus merge-only data the runner verifies with git.
+        need(type(ev) is dict and set(ev) == {'services', 'result', 'checked', 'main_merge_commit',
+                                              'reviewed_head_commit'}, 'READBACK_SCHEMA')
+        note = attest_step({k: ev[k] for k in ('result', 'checked')}, 'merge')
+        note += '; ' + merge_commit_check(ev['main_merge_commit'], ev['reviewed_head_commit'])
         production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED)
         return note + '; production@' + PRODUCTION_COMMIT_FULL + ' read back: ' + ','.join(sorted(ev['services'])), None
     if kind == 'secret_commit':
         return secret_commit_check(ev, d, ctx), None
     if kind == 'compliance_guard':
+        guard_fatal_first(ev)
         need(type(ev) is dict and set(ev) == GUARD_KEYS, 'GUARD_SCHEMA')
         return compliance_guard(ev), None
     if kind == 'commission_guard':
+        guard_fatal_first(ev)
         need(type(ev) is dict and set(ev) == GUARD_KEYS | {'staged_on_compliance', 'unrelated_staged_changes'}
              and is_int(ev['unrelated_staged_changes']) and type(ev['staged_on_compliance']) is dict,
              'COMMISSION_STAGED_SCHEMA')
@@ -1565,7 +1721,39 @@ def attest_checks(step_name):
     sep = ', ' if step_name == 'admission' else '; '
     return tuple(c for a in BY_NAME[step_name]['actions'] for c in a.split(sep))
 
-ATTEST_STEPS = ('backup-proof', 'schedule-removal', 'portal', 'admission')
+ATTEST_STEPS = ('merge', 'backup-proof', 'schedule-removal', 'portal', 'admission')
+
+# Round 5 (merge proof): the base the lane was cut from, and the checkout git is asked about (test seams).
+MERGE_BASE_COMMIT = '87e98a58580932eef882660318f4117dfe7c4569'
+GIT_REPO = REPO_ROOT
+COMMIT = re.compile('[0-9a-f]{40}')
+
+def git_ok(*args):
+    try:
+        r = subprocess.run(['git', '-C', str(GIT_REPO), *args], capture_output=True, text=True, timeout=30,
+                           env={'PATH': '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin', 'GIT_CONFIG_NOSYSTEM': '1',
+                                'GIT_CONFIG_GLOBAL': os.devnull, 'HOME': str(Path.home()), 'LC_ALL': 'C'})
+    except (OSError, subprocess.TimeoutExpired):
+        raise Refused('MERGE_COMMIT_UNVERIFIABLE') from None
+    return r.returncode == 0, r.stdout.strip()
+
+def merge_commit_check(main, reviewed):
+    """Offline, with the local checkout's git: both commits exist, the merge commit descends from MERGE_BASE_COMMIT,
+    and it contains the reviewed head (an ancestor, or a squash with the same tree). What this cannot prove offline:
+    that the commit is the remote main's tip; that comes from the operator's readback (main_merge_commit). A commit
+    the checkout does not have refuses MERGE_COMMIT_UNVERIFIABLE (fetch main first)."""
+    need(type(main) is str and COMMIT.fullmatch(main) is not None and type(reviewed) is str
+         and COMMIT.fullmatch(reviewed) is not None, 'READBACK_SCHEMA')
+    for c in (main, reviewed, MERGE_BASE_COMMIT):
+        need(git_ok('cat-file', '-e', c + '^{commit}')[0], 'MERGE_COMMIT_UNVERIFIABLE')
+    need(main != MERGE_BASE_COMMIT and git_ok('merge-base', '--is-ancestor', MERGE_BASE_COMMIT, main)[0],
+         'MERGE_COMMIT_NOT_AFTER_BASE')
+    contains = git_ok('merge-base', '--is-ancestor', reviewed, main)[0]
+    if not contains:
+        t1, t2 = git_ok('rev-parse', main + '^{tree}'), git_ok('rev-parse', reviewed + '^{tree}')
+        contains = t1[0] and t2[0] and t1[1] == t2[1]
+    need(contains, 'MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD')
+    return 'merge commit descends from the lane base and contains the reviewed head (local git)'
 
 def attest_step(ev, step_name):
     """attest() plus R4-Q4: `checked` must be exactly the step's named checks; a missing, extra or other check
@@ -1712,6 +1900,20 @@ def ledger_unchanged(led, p):
     need(type(before) is str and before and before == after and p['restart_policy_observation'] in ('UNKNOWN', before)
          and type(led['settings_changed']) is list and led['settings_changed'] == [], 'LEDGER_SETTINGS_CHANGED')
 
+def guard_fatal_first(ev):
+    """Round 5: a fatal Compliance guard fact ends the run whatever else in the evidence is malformed: checked before
+    any schema check (railway_config_apply_used true; any deployment row whose stop point is not config.load or
+    whose status is not a stopped status)."""
+    if type(ev) is not dict:
+        return
+    need(ev.get('railway_config_apply_used') is not True, 'RAILWAY_CONFIG_APPLY_USED')
+    deps = ev.get('compliance_deployments')
+    if type(deps) is list:
+        for x in deps:
+            if type(x) is dict and ('stopped_at' in x or 'deployment_status' in x):
+                need(x.get('stopped_at') == 'config.load' and x.get('deployment_status') in STOPPED_STATUSES,
+                     'COMPLIANCE_STARTED_PAST_CONFIG_LOAD')
+
 def compliance_guard(ev):
     deps, names = ev['compliance_deployments'], ev['compliance_variable_names']
     applied = ev['railway_config_apply_used']
@@ -1742,7 +1944,10 @@ def fail_step(run, name, reason):
                 run.append(name, 'FAIL', note=safe_text(reason)[:200])
         except (Refused, OSError) as e:
             code = str(e) if isinstance(e, Refused) else type(e).__name__
-            raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_RECORD_UNWRITTEN:' + safe_text(code)[:80]) from None
+            # Round 5: if not even the plain STOP file exists, keep the operator's FAIL outside the run directory.
+            durable = stop_present(run.d) or write_stop_marker(run.d, name, reason)
+            raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_RECORD_UNWRITTEN:' + safe_text(code)[:80]
+                          + ('' if durable else ':NOTHING_DURABLE_TREAT_RUN_AS_STOPPED')) from None
 
 def _begun(run, name):
     """A step counts as begun once its UNKNOWN record landed or an intent for it is anchored."""
@@ -1755,7 +1960,8 @@ def stop(d, plan_path):
     with RunLock(d), signals_trapped():
         run, _, _, _ = open_run(d, plan_path, allow_unanchored=True)
         unanchored = run.chain.tail == UNANCHORED_RECORD
-        need(unanchored or (stop_present(d) and not run.chain.stop_recorded), 'NOTHING_TO_ANCHOR')
+        marker = os.path.lexists(stop_marker_path(d))
+        need(unanchored or marker or (stop_present(d) and not run.chain.stop_recorded), 'NOTHING_TO_ANCHOR')
         with interruptible():
             confirm('STOP ' + run.head_code())
         need(take_pending() is None, 'INTERRUPTED_NOTHING_ANCHORED')
@@ -1766,6 +1972,8 @@ def stop(d, plan_path):
         open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
         name = open_steps[0] if open_steps else run.chain[-1]['step']
         fail_step(run, name, 'STOP_COMMAND')
+        if marker:
+            os.unlink(stop_marker_path(d))  # the FAIL and the STOP are now chained and anchored
     print(json.dumps({'run': 'STOPPED', 'anchored': True, 'step': name}))
     return 'FAIL'
 
@@ -1828,6 +2036,14 @@ def _begin(d, name, frozen_path, binding, evidence):
     with interruptible():
         confirm('BEGIN ' + name + ' ' + head)
     need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
+    # Round 5 (check-then-confirm): the confirmation has no time limit, so every check that depends on the clock or
+    # on a file the operator could change is repeated now, immediately before the record.
+    if name == 'closed-configuration':
+        baseline_fresh(run)
+    if s['pre']:
+        verify(s['pre'], pre_ev, d, frozen, step=name, ctx=run, evidence_sha=pre_sha)
+    if s['kind'] == 'writer':
+        writer_target_check(run, Path(binding))
     # One guarded region (round 4): from the UNKNOWN intent on, ANY exception or signal closes the step FAIL and
     # writes STOP (a plain STOP file if the key store is down). Signals stay blocked except in interruptible windows.
     try:
@@ -1947,8 +2163,21 @@ def run_writer_process(args, timeout):
                 signal.signal(signal.SIGTTOU, old)
     return types.SimpleNamespace(returncode=rc)
 
+def launch_guard(run):
+    """Round 5, immediately before the writer (the only external action after a committed record): the run must not
+    be stopped (chained STOP, plain STOP file, stop marker), the key-store head must still be this process's last
+    record, and no signal may be pending; otherwise the caller ends the step FAIL + STOP without a launch."""
+    need(not run.stopped and not os.path.lexists(stop_marker_path(run.d)), 'RUN_STOPPED_BEFORE_WRITER')
+    last = run.chain[-1]
+    need(run.ks.get_head(run.m['run_id']) == head_value(len(run.chain), run.chain.head_sha, last['status']),
+         'CHAIN_HEAD_MOVED_BEFORE_WRITER')
+    sig = take_pending()
+    if sig is not None:
+        raise Interrupted(sig)
+
 def _run_writer(run, frozen, name, binding):
     args = writer_argv(run, binding)
+    launch_guard(run)
     rc = run_writer_process(args, timeout=WRITER_TIMEOUT_SECONDS).returncode  # this terminal, for hidden prompts
     if rc != 0:
         return _close_locked(run, frozen, name, 'FAIL', None, confirmed=True, reason='WRITER_EXIT_' + str(rc))
@@ -2011,6 +2240,22 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None):
     if not confirmed:
         with interruptible():
             confirm(f'CLOSE {name} {result} {run.head_code()}')
+    if result == 'PASS':
+        # Round 5 (check-then-confirm): every verifier runs again with the clock at the commit instant (D12 first
+        # due, BASELINE_STALE, freshness windows, files on disk); a different outcome refuses and leaves the step open.
+        if s['evidence'] in ('decisions', 'writer_state'):
+            again = verify_facts(s['evidence'], None, run.d, frozen, step=name, ctx=run)
+        elif s['evidence']:
+            again = verify_facts(s['evidence'], ev, run.d, frozen, step=name, ctx=run, evidence_sha=raw_sha)
+        else:
+            again = (note, facts)
+        need(again[1] == facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')
+        if name == 'closed-configuration':
+            baseline_fresh(run)
+    # A signal held since the confirmation is a signal (FAIL + STOP through the caller), on every PASS path.
+    sig = take_pending()
+    if sig is not None:
+        raise Interrupted(sig)
     if result == 'FAIL':
         fail_step(run, name, note or 'OPERATOR_FAIL')
         print(json.dumps({'step': name, 'status': 'FAIL', 'stop': True, 'rollback': s['rollback']}, indent=1))

@@ -62,6 +62,9 @@ class Base(unittest.TestCase):
         self.ks = MemoryKeyStore()
         self.patches = [patch.object(sr, "PRIVATE_ROOT", self.root), patch.object(sr, "confirm", lambda phrase: None),
                         patch.object(sr, "KEYSTORE", self.ks, create=True)]
+        if hasattr(sr, "GIT_REPO"):
+            from runner2_support import merge_patches
+            self.patches += merge_patches()
         for p in self.patches:
             p.start()
         if hasattr(sr, "_reset_snapshot"):
@@ -1262,7 +1265,8 @@ class Round3MutationKills(Base):
 
     def test_readback_without_recorded_repoint_images_is_a_refusal(self):
         self.history("baseline")
-        rb = {"services": readback(), "result": "PASS", "checked": ["four read back"]}
+        from runner2_support import merge_evidence
+        rb = merge_evidence(readback())
         self.assertRefused("REPOINT_IMAGES_NOT_RECORDED", sr.verify, "production_readback", rb, self.run, self.frozen)
 
     def test_secret_commit_with_unrelated_staged_changes_refuses(self):

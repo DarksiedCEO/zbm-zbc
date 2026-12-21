@@ -91,8 +91,56 @@ def sha(data):
 def uuid_ok(v):
     return type(v) is str and UUID.fullmatch(v) is not None
 
+# Round 5: the baseline export has a CLOSED schema at every level the plan or the runner reads (an unknown key
+# refuses, so per-service variable VALUES can never enter a baseline); the provider's free-form setting objects
+# (config.build/deploy, latestDeployment, tracing, the service's environment) stay open but must be objects.
+TOP_KEYS = ({'schema', 'captured_at', 'environment', 'services'}, {'authority', 'limitations'})
+ENV_KEYS = ({'project', 'environment', 'volumes'}, {'staged', 'region', 'services', 'buckets', 'sharedVariableNames'})
+PROJECT_KEYS = ({'id', 'name'}, {'workspaceName'})
+ENVIRONMENT_KEYS = ({'id', 'name'}, {'isEphemeral'})
+VOLUME_KEYS = ({'id', 'mountedOn', 'region', 'sizeMB', 'stagedChangeCount'}, {'name', 'state'})
+MOUNTED_KEYS = ({'serviceId', 'serviceName', 'mountPath'}, set())
+SERVICE_KEYS = ({'service', 'config', 'variableNames', 'stagedChanges', 'domains', 'tcpProxies'},
+                {'environment', 'staged', 'volumes', 'latestDeployment', 'tracing'})
+SERVICE_ID_KEYS = ({'id', 'name'}, {'state'})
+CONFIG_KEYS = (set(), {'source', 'build', 'deploy', 'volumeMounts'})
+SOURCE_KEYS = (set(), {'repo', 'branch', 'image'})
+OPEN_OBJECTS = ('environment', 'latestDeployment', 'tracing')
+
+def closed(obj, keys, code='BASELINE_SCHEMA'):
+    required, optional = keys
+    need(type(obj) is dict and required <= set(obj), code)
+    need(set(obj) <= required | optional, 'BASELINE_UNKNOWN_KEY')
+    return obj
+
+def check_baseline_shape(b):
+    """The closed schema above, with types, before any value is used (named refusals only, never a crash)."""
+    closed(b, TOP_KEYS)
+    env = closed(b['environment'], ENV_KEYS)
+    closed(env['project'], PROJECT_KEYS)
+    closed(env['environment'], ENVIRONMENT_KEYS)
+    need(type(env['volumes']) is list and type(b['services']) is list, 'BASELINE_SCHEMA')
+    for k in ('services', 'buckets', 'sharedVariableNames'):
+        need(type(env.get(k, [])) is list, 'BASELINE_SCHEMA')
+    need(all(type(n) is str for n in env.get('sharedVariableNames', [])), 'BASELINE_SCHEMA')
+    for v in env['volumes']:
+        closed(v, VOLUME_KEYS)
+        m = closed(v['mountedOn'], MOUNTED_KEYS)
+        need(all(type(m[k]) is str for k in MOUNTED_KEYS[0]), 'BASELINE_SCHEMA')
+    for s in b['services']:
+        closed(s, SERVICE_KEYS)
+        closed(s['service'], SERVICE_ID_KEYS)
+        need(type(s['service']['name']) is str, 'BASELINE_SCHEMA')
+        cfg = closed(s['config'], CONFIG_KEYS)
+        need(all(type(cfg.get(k)) in (dict, type(None)) for k in CONFIG_KEYS[1]), 'BASELINE_SCHEMA')
+        closed(cfg.get('source') or {}, SOURCE_KEYS)
+        need(all(type(x) is dict for x in (cfg.get('volumeMounts') or {}).values()), 'BASELINE_SCHEMA')
+        need(all(type(s.get(k, {})) is dict for k in OPEN_OBJECTS) and type(s['domains']) is dict
+             and type(s['tcpProxies']) is list and type(s.get('volumes', [])) is list, 'BASELINE_SCHEMA')
+
 def check_baseline(b):
     need(type(b) is dict and type(b.get('environment')) is dict and type(b.get('services')) is list, 'BASELINE_SCHEMA')
+    check_baseline_shape(b)
     try:
         captured = dt.datetime.fromisoformat(b['captured_at'].replace('Z', '+00:00'))
     except (KeyError, AttributeError, TypeError, ValueError):
@@ -186,7 +234,7 @@ def freeze(baseline_raw):
             'source_repo': source.get('repo'), 'source_branch': source.get('branch'),
             'source_image': source.get('image'),
             'schedule_observation': 'EXPOSED' if any('backupSchedules' in m for m in mounts.values()) else 'UNKNOWN_NOT_EMPTY',
-            'restart_policy_observation': s['config'].get('deploy', {}).get('restartPolicyType') or 'UNKNOWN'}
+            'restart_policy_observation': (s['config'].get('deploy') or {}).get('restartPolicyType') or 'UNKNOWN'}
     return dict(
         schema='gate5-frozen-plan-v1', status='HOLD', executable=False, provider_calls=0,
         baseline_sha256=sha(baseline_raw.encode()), baseline_captured_at=b['captured_at'],
