@@ -789,8 +789,9 @@ class MutagenSurvivorsRunner(R3Base):
 
     def test_1065_control_health_must_be_healthy(self):
         ev = {**staged("control-activation"), **CONTROL_OK, "control_health": "degraded"}
-        self.assertRefused("CONTROL_NOT_HEALTHY", sr.verify, "staged", ev, self.run, self.frozen,
-                           step="control-activation")
+        with patch.object(sr, "first_due_ahead", lambda run, now: None, create=True):  # round 6 check, not this one
+            self.assertRefused("CONTROL_NOT_HEALTHY", sr.verify, "staged", ev, self.run, self.frozen,
+                               step="control-activation")
 
     def test_150_bootstrap_exits_when_its_runner_is_already_gone(self):
         code = sr.code_manifest()
@@ -1065,7 +1066,8 @@ class LaneMSurvivorsFreezeRound4(unittest.TestCase):
 
     def nested(self, n):
         b = self.base()
-        b["services"][0]["latestDeployment"] = {"extra": json.loads("[" * n + "1" + "]" * n)}  # an open object
+        # Round 6: latestDeployment is closed now; domains is still an open object the freeze copies.
+        b["services"][0]["domains"]["extra"] = json.loads("[" * n + "1" + "]" * n)
         return json.dumps(b)
 
     def test_depth_limit_is_exactly_the_runners(self):
@@ -1076,15 +1078,15 @@ class LaneMSurvivorsFreezeRound4(unittest.TestCase):
 
     def test_characters_in_keys_and_values(self):
         b = self.base()
-        b["services"][0]["latestDeployment"] = {"note\u202e": "x"}
+        b["services"][0]["domains"]["note\u202e"] = "x"
         with self.assertRaisesRegex(fp.Refused, "BASELINE_BAD_CHARACTER"):
             fp.freeze(json.dumps(b))
         b = self.base()
-        b["services"][0]["latestDeployment"] = {"note": "soft\u00adhyphen"}
+        b["services"][0]["domains"]["note"] = "soft\u00adhyphen"
         with self.assertRaisesRegex(fp.Refused, "BASELINE_BAD_CHARACTER"):
             fp.freeze(json.dumps(b))
         b = self.base()
-        b["services"][0]["latestDeployment"] = {"note": "caf\u00e9"}  # non-ASCII but not a format character
+        b["services"][0]["domains"]["note"] = "caf\u00e9"  # non-ASCII but not a format character
         self.assertTrue(fp.freeze(json.dumps(b)))
 
     def test_volume_attachment_refuses_at_freeze(self):
@@ -1137,6 +1139,7 @@ class Store:
     def __init__(self):
         self.dirs = state.pop('__dirs__', {})
         self.registry = state.pop('__registry__', {})
+        self.stops = state.pop('__stops__', {})
         self.keys = {k: bytes.fromhex(v[0]) for k, v in state.items()}
         self.heads = {k: v[1] for k, v in state.items()}
     def refused(self, code):
@@ -1169,6 +1172,12 @@ class Store:
         return self.registry.get(r)
     def set_registry(self, r, v):
         self.registry[r] = v; self.send('R', r, v)
+    def get_stop(self, r):
+        return self.stops.get(r)
+    def set_stop(self, r):
+        if fault in ('fail-stop-anchors', 'fail-stop-latch'):
+            raise self.refused('KEYSTORE_WRITE_FAILED')
+        self.stops[r] = 'STOP'; self.send('S', r, 'STOP')
 sys.argv = [runner, *argv]
 runpy.run_path(runner, init_globals={'KEYSTORE': Store()}, run_name='__main__')
 """

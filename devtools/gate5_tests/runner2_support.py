@@ -48,6 +48,14 @@ class MemoryKeyStore:
             self.registry = {}
         self.registry[rid] = value
 
+    def get_stop(self, run_id):
+        return getattr(self, 'stops', {}).get(run_id)
+
+    def set_stop(self, run_id):
+        if not hasattr(self, 'stops'):
+            self.stops = {}
+        self.stops[run_id] = 'STOP'
+
 
 def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
     """Record a legitimate begun-and-passed history for `names` in a bound run (creating the manifest if needed).
@@ -86,6 +94,7 @@ class PipeKeyStore:
         data = json.loads(b''.join(chunks).decode())
         self.dirs = data.pop('__dirs__', {})
         self.registry = data.pop('__registry__', {})
+        self.stops = data.pop('__stops__', {})
         self.keys = {k: bytes.fromhex(v[0]) for k, v in data.items()}
         self.heads = {k: v[1] for k, v in data.items()}
         self.wfd = wfd
@@ -130,6 +139,13 @@ class PipeKeyStore:
         self.registry[rid] = value
         self._send('R', rid, value)
 
+    def get_stop(self, run_id):
+        return self.stops.get(run_id)
+
+    def set_stop(self, run_id):
+        self.stops[run_id] = 'STOP'
+        self._send('S', run_id, 'STOP')
+
 
 def share_keystore(store):
     """Parent side for PipeKeyStore: returns (fds to pass to the child, collect). Call collect() after the child is
@@ -139,6 +155,7 @@ def share_keystore(store):
     state = {k: [v.hex(), store.heads.get(k, '')] for k, v in store.keys.items()}
     state['__dirs__'] = dict(getattr(store, 'dirs', {}))
     state['__registry__'] = dict(getattr(store, 'registry', {}))
+    state['__stops__'] = dict(getattr(store, 'stops', {}))
     os.write(w1, json.dumps(state).encode())
     os.close(w1)
     r2, w2 = os.pipe()
@@ -161,6 +178,10 @@ def share_keystore(store):
                 store.dirs[run_id] = value
             elif kind == 'R':
                 store.registry[run_id] = value
+            elif kind == 'S':
+                if not hasattr(store, 'stops'):
+                    store.stops = {}
+                store.stops[run_id] = value
             else:
                 store.heads[run_id] = value
 
@@ -274,7 +295,14 @@ def merge_patches():
     """Patches pointing the runner's merge proof at the fixture repo and its base commit (start them in setUp)."""
     from unittest.mock import patch
     repo, base, _, _, _ = merge_fixture()
-    return [patch.object(sr, "GIT_REPO", repo, create=True), patch.object(sr, "MERGE_BASE_COMMIT", base, create=True)]
+    # Round 6: the fixture's local main stands for the fetched origin/main.
+    return [patch.object(sr, "GIT_REPO", repo, create=True), patch.object(sr, "MERGE_BASE_COMMIT", base, create=True),
+            patch.object(sr, "MAIN_REF", "refs/heads/main", create=True)]
+
+
+def reviewed_head():
+    """Round 6: the fixture's reviewed lane head, pinned in test plans (freeze_plan.freeze(raw, reviewed_head()))."""
+    return merge_fixture()[2]
 
 
 def merge_evidence(services):

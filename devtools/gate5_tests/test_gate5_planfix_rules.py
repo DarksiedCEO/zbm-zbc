@@ -62,7 +62,7 @@ class Base(unittest.TestCase):
         self.run = root / "run"
         self.run.mkdir(mode=0o700)
         self.baseline = baseline_with_ledger_log_path()
-        self.frozen = fp.freeze(json.dumps(self.baseline))
+        self.frozen = fp.freeze(json.dumps(self.baseline), __import__("runner2_support").reviewed_head())  # round 6: pinned
         self.plan = root / "plan.json"
         self.plan.write_text(json.dumps(self.frozen))
         self.out = io.StringIO()
@@ -145,9 +145,8 @@ class CommissionLedgerUrl(Base):
         e = good_commission_guard()
         e["staged_on_compliance"]["start_command"] = sr.COMMISSION_ONE_SHOT + " --dry"
         bad.append((e, "COMMISSION_START_COMMAND_NOT_STAGED"))
-        e = good_commission_guard()
-        e["unrelated_staged_changes"] = False
-        bad.append((e, "COMMISSION_STAGED_SCHEMA"))
+        # Round 6 (A3): a type failure in guard evidence is fatal (GUARD_EVIDENCE_MALFORMED, STOP); see
+        # test_gate5_runner2_round6.GuardEvidenceStrict for unrelated_staged_changes=False.
         e = good_commission_guard()
         e["unrelated_staged_changes"] = 1
         bad.append((e, "COMMISSION_STAGED_MISMATCH"))
@@ -432,9 +431,6 @@ class ComplianceGuards(Base):
                 {**good_guard(), "compliance_variable_names": ["COMPLIANCE_LEGAL_TOKEN"]},
                 "COMPLIANCE_LEGAL_TOKENS_ABSENT",
             ),
-            ({**good_guard(), "railway_config_apply_used": "false"}, "GUARD_SCHEMA"),
-            ({**good_guard(), "compliance_deployments": "none"}, "GUARD_SCHEMA"),
-            ({k: v for k, v in good_guard().items() if k != "railway_config_apply_used"}, "GUARD_SCHEMA"),
         ]
         for ev, code in cases:
             with self.subTest(code), self.assertRaisesRegex(sr.Refused, code):
@@ -459,6 +455,10 @@ class ComplianceGuards(Base):
                 "COMPLIANCE_STARTED_PAST_CONFIG_LOAD",
             ),
             ({**good_guard(), "railway_config_apply_used": True}, "RAILWAY_CONFIG_APPLY_USED"),
+            # Round 6 (A3, red team #5 rt-gremlin): any schema or type failure in guard evidence is fatal too.
+            ({**good_guard(), "railway_config_apply_used": "false"}, "GUARD_EVIDENCE_MALFORMED"),
+            ({**good_guard(), "compliance_deployments": "none"}, "GUARD_EVIDENCE_MALFORMED"),
+            ({k: v for k, v in good_guard().items() if k != "railway_config_apply_used"}, "GUARD_EVIDENCE_MALFORMED"),
         ]
         for i, (ev, code) in enumerate(cases):
             with self.subTest(code):

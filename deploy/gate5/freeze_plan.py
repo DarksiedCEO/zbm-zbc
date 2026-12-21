@@ -48,6 +48,16 @@ INPUTS = ('apply_plan.mjs', 'approved_decisions.json', 'binding_README.md', 'bin
           'report_cli.py', 'report_delivery.py', 'report_transport.py', 'rollout_manifest.json', 'sitting_runner.py',
           'topology_README.md', 'topology_plan.json', 'topology_validator.py', 'writer_binding.py')
 UUID = re.compile('[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')  # always used with fullmatch
+COMMIT = re.compile('[0-9a-f]{40}')
+VARIABLE_NAME = re.compile('[A-Z][A-Z0-9_]{0,127}')  # same grammar as sitting_runner.VARIABLE_NAME
+# Round 6 (decision `blocks`): the sitting runner's step names, in order (a test pins this equal to
+# sitting_runner.STEPS). A `blocks` entry is a full step name or the prefix before ':'.
+STEP_NAMES = ('baseline', 'decisions', 'production-branch-repoint', 'merge', 'new-resources', 'closed-configuration',
+              'secret-provision', 'secret-commit', 'compliance-commission', 'ledger-switch', 'routing', 'owner-limits',
+              'owner-activation:ledger', 'owner-activation:legal', 'owner-activation:compliance',
+              'owner-activation:finance', 'owner-activation:seo', 'control-activation', 'crash-notification',
+              'schedule-activation', 'backup-proof', 'schedule-removal', 'portal', 'capacity', 'admission')
+BLOCK_NAMES = frozenset(STEP_NAMES) | frozenset(n.split(':', 1)[0] for n in STEP_NAMES)
 BASELINE_LIMIT = 4_000_000
 # Same refusal set as sitting_runner.BAD_CHARS: C0/C1 controls (tab, newline, CR excepted), every Unicode Bidi_Control
 # (U+061C, U+200E/F, U+202A-E, U+2066-9), zero-width, line/paragraph separators, BOM, lone surrogates and tag
@@ -92,8 +102,10 @@ def uuid_ok(v):
     return type(v) is str and UUID.fullmatch(v) is not None
 
 # Round 5: the baseline export has a CLOSED schema at every level the plan or the runner reads (an unknown key
-# refuses, so per-service variable VALUES can never enter a baseline); the provider's free-form setting objects
-# (config.build/deploy, latestDeployment, tracing, the service's environment) stay open but must be objects.
+# refuses). Round 6: the provider's setting objects are closed too, to the keys the freeze or the runner reads:
+# config.deploy to restartPolicyType and startCommand (strings or null); config.build, latestDeployment, tracing
+# and the service's environment to nothing (empty objects, or absent). Every variableNames entry must match the
+# variable-name grammar. So no value (variable or other) has anywhere to go in a baseline.
 TOP_KEYS = ({'captured_at', 'environment', 'services'}, {'schema', 'authority', 'limitations'})
 ENV_KEYS = ({'project', 'environment', 'volumes'}, {'staged', 'region', 'services', 'buckets', 'sharedVariableNames'})
 PROJECT_KEYS = ({'id', 'name'}, {'workspaceName'})
@@ -105,7 +117,9 @@ SERVICE_KEYS = ({'service', 'config', 'variableNames', 'stagedChanges', 'domains
 SERVICE_ID_KEYS = ({'id', 'name'}, {'state'})
 CONFIG_KEYS = (set(), {'source', 'build', 'deploy', 'volumeMounts'})
 SOURCE_KEYS = (set(), {'repo', 'branch', 'image'})
-OPEN_OBJECTS = ('environment', 'latestDeployment', 'tracing')
+OPEN_OBJECTS = ('environment', 'latestDeployment', 'tracing')  # closed to no keys (round 6)
+DEPLOY_KEYS = (set(), {'restartPolicyType', 'startCommand'})
+EMPTY_KEYS = (set(), set())
 
 def closed(obj, keys, code='BASELINE_SCHEMA'):
     required, optional = keys
@@ -122,21 +136,63 @@ APPROVAL_KEYS = {'date', 'quote', 'source'}
 DECISION_STATUSES = ('RESOLVED', 'DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED', 'RECOMMENDED', 'OPEN')
 APPROVAL_DATE = re.compile('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?[+-][0-9]{2}:[0-9]{2}')
 
+APPROVAL_SOURCE_LIMIT = 4_000_000
+
+def approval_date_ok(v):
+    """Round 6: the shape AND a real date-time (datetime parse; month 13 or an offset of +99:99 refuses)."""
+    if type(v) is not str or APPROVAL_DATE.fullmatch(v) is None:
+        return False
+    try:
+        return dt.datetime.fromisoformat(v).tzinfo is not None
+    except ValueError:
+        return False
+
+def _words(text):
+    return ' '.join(text.split())
+
+def approval_source_text(path):
+    """The approval source's text (whitespace collapsed), or None if the file is not present on this machine."""
+    try:
+        with open(path, 'rb') as f:
+            data = f.read(APPROVAL_SOURCE_LIMIT + 1)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Refused('DECISIONS_APPROVAL_SOURCE_UNREADABLE') from None
+    need(len(data) <= APPROVAL_SOURCE_LIMIT, 'DECISIONS_APPROVAL_SOURCE_UNREADABLE')
+    return _words(data.decode('utf-8', 'replace'))
+
+def approval_sources_missing(rows):
+    """Sources named by founder_approval entries that are not present on this machine (accepted residual: the
+    quote could not be compared; the runner's decisions note says so)."""
+    return sorted({a['source'] for r in rows if r['status'] == 'RESOLVED' for a in r['founder_approval']
+                   if approval_source_text(a['source']) is None})
+
 def check_decisions(obj):
-    """open_decisions.json: every entry well formed; every RESOLVED entry carries founder_approval, a non-empty list
-    of {date, quote, source} (date with offset, non-empty quote, source one of APPROVAL_SOURCES). Refuses
-    DECISIONS_SCHEMA or DECISIONS_FOUNDER_APPROVAL_MISSING."""
+    """open_decisions.json: every entry well formed; every `blocks` entry a real step name or step prefix (round 6);
+    every RESOLVED entry carries founder_approval, a non-empty list of {date, quote, source} (a real date-time with
+    offset, non-empty quote, source one of APPROVAL_SOURCES) and, where the source file is present, the quote must
+    appear in it (whitespace collapsed). Refuses DECISIONS_SCHEMA, DECISIONS_BLOCKS_NOT_A_STEP,
+    DECISIONS_FOUNDER_APPROVAL_MISSING or DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE."""
     rows = obj.get('decisions') if type(obj) is dict else None
     need(type(rows) is list and all(type(r) is dict and type(r.get('id')) is str and r.get('status') in DECISION_STATUSES
                                     and type(r.get('blocks')) is list for r in rows), 'DECISIONS_SCHEMA')
+    for r in rows:
+        need(all(type(b) is str and b in BLOCK_NAMES for b in r['blocks']), 'DECISIONS_BLOCKS_NOT_A_STEP:' + r['id'][:40])
+    sources = {}
     for r in rows:
         if r['status'] != 'RESOLVED':
             continue
         fa = r.get('founder_approval')
         need(type(fa) is list and fa and all(
             type(a) is dict and set(a) == APPROVAL_KEYS and type(a['quote']) is str and a['quote'].strip()
-            and type(a['date']) is str and APPROVAL_DATE.fullmatch(a['date']) is not None
-            and a['source'] in APPROVAL_SOURCES for a in fa), 'DECISIONS_FOUNDER_APPROVAL_MISSING:' + r['id'][:40])
+            and approval_date_ok(a['date']) and a['source'] in APPROVAL_SOURCES for a in fa),
+            'DECISIONS_FOUNDER_APPROVAL_MISSING:' + r['id'][:40])
+        for a in fa:
+            if a['source'] not in sources:
+                sources[a['source']] = approval_source_text(a['source'])
+            text = sources[a['source']]
+            need(text is None or _words(a['quote']) in text, 'DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE:' + r['id'][:40])
     return rows
 
 def check_baseline_shape(b):
@@ -163,6 +219,14 @@ def check_baseline_shape(b):
         need(all(type(x) is dict for x in (cfg.get('volumeMounts') or {}).values()), 'BASELINE_SCHEMA')
         need(all(type(s.get(k, {})) is dict for k in OPEN_OBJECTS) and type(s['domains']) is dict
              and type(s['tcpProxies']) is list and type(s.get('volumes', [])) is list, 'BASELINE_SCHEMA')
+        for k in OPEN_OBJECTS:
+            closed(s.get(k, {}), EMPTY_KEYS)
+        closed(cfg.get('build') or {}, EMPTY_KEYS)
+        dep = closed(cfg.get('deploy') or {}, DEPLOY_KEYS)
+        need(all(type(v) in (str, type(None)) for v in dep.values()), 'BASELINE_SCHEMA')
+        need(type(s['variableNames']) is list
+             and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in s['variableNames']),
+             'BASELINE_VARIABLE_NAME')
 
 def check_baseline(b):
     need(type(b) is dict and type(b.get('environment')) is dict and type(b.get('services')) is list, 'BASELINE_SCHEMA')
@@ -227,7 +291,11 @@ def decode_baseline(raw):
     need(type(b) is dict, 'BASELINE_SCHEMA')
     return b
 
-def freeze(baseline_raw):
+def freeze(baseline_raw, reviewed_head=None):
+    """reviewed_head (round 6): the exact lane head the review approved (40 hex); pinned in the plan as
+    reviewed_head_commit, and the merge step accepts only that commit. Without it the merge step refuses."""
+    need(reviewed_head is None or (type(reviewed_head) is str and COMMIT.fullmatch(reviewed_head) is not None),
+         'REVIEWED_HEAD_COMMIT')
     b = decode_baseline(baseline_raw)
     check_plan_values(b, 'BASELINE')
     vols = check_baseline(b)
@@ -271,7 +339,7 @@ def freeze(baseline_raw):
                 'volumes': {n: v['id'] for n, v in vols.items()}},
         open_decisions=[d['id'] for d in decisions['decisions'] if d['status'] != 'RESOLVED'],
         remaining_slots=remaining, preserve=preserve, untouched_services=sorted(set(EXISTING) - set(OWNERS)),
-        production_branch=plan['production_branch'],
+        production_branch=plan['production_branch'], reviewed_head_commit=reviewed_head,
         phases=plan['phases'], prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
         preservation=plan['preservation'], approved_decisions=plan['approved_decisions'])
 
@@ -302,10 +370,11 @@ def read_baseline(path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument('baseline'); ap.add_argument('out')
+    ap.add_argument('--reviewed-head', help='the 40-hex lane head the review approved (pinned for the merge step)')
     a = ap.parse_args(argv)
     out = Path(a.out)
     need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
-    frozen = freeze(read_baseline(a.baseline))
+    frozen = freeze(read_baseline(a.baseline), a.reviewed_head)
     check_plan_values(frozen, 'PLAN')
     data = (json.dumps(frozen, indent=1, sort_keys=True) + '\n').encode()
     need(not out.exists() and not out.is_symlink(), 'OUT_EXISTS')

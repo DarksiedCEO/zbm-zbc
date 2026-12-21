@@ -30,7 +30,7 @@ import sys
 # -I ignores PYTHON* variables and the user site and (with -P) never puts deploy/gate5 or the current directory on
 # sys.path, so no file planted next to this one can stand in for a stdlib module; -B writes no bytecode (a
 # __pycache__ entry under deploy/gate5 refuses as unlisted code). This check runs before any import that could be
-# shadowed (sys is built in) and refuses every other launch.
+# shadowed (sys is built in) and refuses any launch that is not isolated with -B (`-I -B` passes too: -I implies -P).
 if __name__ == '__main__' and not (sys.flags.isolated and getattr(sys.flags, 'safe_path', False)
                                    and sys.flags.dont_write_bytecode):
     sys.stderr.write('SITTING_REFUSED: LAUNCH_NOT_ISOLATED (launch: python3 -I -B -P deploy/gate5/sitting_runner.py)\n')
@@ -55,9 +55,24 @@ SELF_SHA256 = hashlib.sha256(_SELF_BYTES).hexdigest()
 PRIVATE_ROOT = Path.home() / '.codex' / 'private'
 DECISIONS = ROOT / 'open_decisions.json'
 OWNER_ORDER = ('ledger', 'legal', 'compliance', 'finance', 'seo')
-SECRETISH = re.compile(r'[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\$\{\{'
-                       # Round 5: credentials embedded in a URL (scheme://user:password@host).
-                       r'|[A-Za-z][A-Za-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@')
+SECRETISH = re.compile(r'[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\$\{\{')
+# Round 6: credentials embedded in a URL are found by url_credential (linear; the round-5 regex alternative was
+# quadratic): ANY userinfo in a scheme://authority (user:password@, :password@, token@) refuses.
+URL_AUTHORITY = re.compile(r'[^/\s?#]*')
+URL_SCHEME_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-')
+
+def url_credential(s):
+    """True if s holds scheme://<userinfo>@host anywhere. Linear: each authority ends at the next '/', so the
+    authorities scanned after successive '://' never overlap."""
+    i = s.find('://')
+    while i != -1:
+        if i > 0 and s[i - 1] in URL_SCHEME_CHARS and '@' in URL_AUTHORITY.match(s, i + 3).group():
+            return True
+        i = s.find('://', i + 3)
+    return False
+
+def secretish(s):
+    return SECRETISH.search(s) is not None or url_credential(s)
 # Public digests: only under the documented digest keys (see _allowed_digest). DIGEST is the raw-text form of the
 # same rule, kept for tests and reviewers.
 DIGEST = re.compile(r'"[A-Za-z_]*(?:sha256|[Dd]igest)"\s*:\s*"(?:sha256:)?[0-9a-f]{64}"')
@@ -115,7 +130,7 @@ LEDGER_FIELDS = frozenset({'volume_id', 'volume_mount_path', 'ledger_log_path', 
                            'restart_policy_before', 'restart_policy_after', 'settings_changed'})
 STOPPED_STATUSES = frozenset({'CRASHED', 'FAILED', 'REMOVED'})
 # A pre-check finding that the store may already be dirty, or that the IaC was applied, ends the run.
-GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED'})
+GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED', 'GUARD_EVIDENCE_MALFORMED'})
 # Sitting-start image source check, enforced at baseline close: these files in the checkout the runner runs from
 # must be byte-identical to their f5fa44b6 versions (the pinned Compliance image's source commit). The image
 # filesystem itself is not inspected offline.
@@ -528,15 +543,18 @@ def secret_scan(text, obj, code='EVIDENCE_MAY_CONTAIN_SECRET'):
         key, o = stack.pop()
         if type(o) is dict:
             for k, v in o.items():
-                need(not SECRETISH.search(k), code)
+                need(not secretish(k), code)
                 stack.append((k, v))
         elif type(o) is list:
             stack.extend((key, v) for v in o)
         elif type(o) is str:
             # The public production commit may appear inside text (e.g. merge's named checks quote it).
             need((key is not None and _allowed_digest(key, o))
-                 or not SECRETISH.search(o.replace(PRODUCTION_COMMIT_FULL, '')), code)
-    need(not SECRETISH.search(JSON_STRING.sub('""', text)), code)
+                 or not secretish(o.replace(PRODUCTION_COMMIT_FULL, '')), code)
+    need(not secretish(JSON_STRING.sub('""', text)), code)
+
+ISO_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]{1,9})?)?'
+                         r'([Zz]|[+-][0-9]{2}:?[0-9]{2})')
 
 def canonical_instant(value):
     """Round 5: an ISO-8601 instant with an offset (or Z) in one canonical UTC form; anything else unchanged."""
@@ -565,7 +583,8 @@ def _identity(o, key=None):
         return [items[k] for k in sorted(items)]
     if type(o) is str:
         o = unicodedata.normalize('NFC', o)
-        if key is not None and (key.endswith('_at') or key.endswith('At')):
+        # Round 6: by value type, not key name: any ISO-8601 date-time string with an offset (or Z).
+        if ISO_INSTANT.fullmatch(o) is not None:
             return canonical_instant(o)
         return o
     if type(o) is float and o.is_integer():
@@ -868,6 +887,12 @@ class MacKeychain:
         need(type(rid) is str and HEX64.fullmatch(rid) is not None, 'KEYSTORE_REGISTRY_ID')
         self._write('zbm-gate5-sitting.registry.' + rid, value, update=True)
 
+    def get_stop(self, run_id):
+        return self._read(self._service(run_id, 'stop'), missing_ok=True)
+
+    def set_stop(self, run_id):
+        self._write(self._service(run_id, 'stop'), 'STOP', update=True)
+
 def keystore():
     if KEYSTORE is not None:
         return KEYSTORE
@@ -1147,9 +1172,10 @@ class Run:
         self.d, self.m, self.m_sha, self.chain = d, m, m_sha, chain
         self.ks = ks or (keystore() if m is not None else None)
         self.key = key if key is not None or m is None else self.ks.get_key(m['run_id'])
+        self.latched = False  # round 6: the key-store STOP latch (read by open_run, set by halt)
     @property
     def stopped(self):
-        return self.chain.stopped or stop_present(self.d)
+        return self.chain.stopped or self.latched or stop_present(self.d)
     def head_code(self):
         return (self.chain.head_sha if self.m is not None else ZERO)[:8]
     def status(self, name):
@@ -1163,8 +1189,11 @@ class Run:
         record is written is chained as a STOP record right after it."""
         with signals_blocked():
             r = self._append(name, status, evidence_sha, note, facts)
-            if status not in ('FAIL', 'STOP') and stop_present(self.d) and not self.chain.stop_recorded:
-                self._append(name, 'STOP', None, 'STOP_FILE_DURING_RECORD', None)
+            if status not in ('FAIL', 'STOP') and stop_present(self.d):
+                # Round 6: a STOP that arrived while this record was written ends the command non-zero (never
+                # 'perform actions' or PASS); the halt (latch, STOP record, FAIL of a begun step) goes through halt.
+                halt(self, name, 'STOP_FILE_DURING_RECORD')
+                raise Refused('RUN_STOPPED_DURING_RECORD')
             return r
     def _append(self, name, status, evidence_sha, note, facts):
         live = status not in ('FAIL', 'STOP')
@@ -1203,9 +1232,9 @@ class Run:
             if sig is not None:
                 raise Interrupted(sig)
         if live and stop_present(self.d):
-            # STOP appeared after the anchor: the intent is replaced by a chained STOP record.
+            # STOP appeared after the anchor: the intent is replaced by a chained STOP record (through halt).
             self.chain.pending = None
-            self._append(name, 'STOP', None, 'STOP_FILE_BEFORE_COMMIT', None)
+            halt(self, name, 'STOP_FILE_BEFORE_COMMIT')
             raise Refused('RUN_STOPPED')
         tmp = _tmp_with(self.d, data)
         try:
@@ -1258,9 +1287,12 @@ def registry_id():
 def registry_link(prev, evidence_sha):
     return sha((prev + ':' + evidence_sha).encode())
 
+REGISTRY_LOCK_WAIT_SECONDS = 5.0
+
 class RegistryLock:
     """Exclusive flock on the evidence-used registry directory (created 0700 if missing): one claim at a time across
-    runs that share the private root."""
+    runs that share the private root. Round 6: waits at most REGISTRY_LOCK_WAIT_SECONDS, then refuses
+    EVIDENCE_REGISTRY_BUSY (never an unbounded wait with signals blocked)."""
     def __enter__(self):
         reg = registry_dir()
         try:
@@ -1269,8 +1301,16 @@ class RegistryLock:
             pass
         need(reg.is_dir() and not reg.is_symlink(), 'EVIDENCE_REGISTRY')
         self.fd = os.open(reg, os.O_RDONLY | os.O_DIRECTORY)
-        fcntl.flock(self.fd, fcntl.LOCK_EX)
-        return self
+        deadline = time.monotonic() + REGISTRY_LOCK_WAIT_SECONDS
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return self
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    os.close(self.fd)
+                    raise Refused('EVIDENCE_REGISTRY_BUSY') from None
+                time.sleep(0.05)
     def __exit__(self, *exc):
         os.close(self.fd)
         return False
@@ -1297,8 +1337,10 @@ def registry_state(ks):
         h = registry_link(h, by_n[n])
         hashes.append(h)
     if anchor is None:
-        need(total == 0, 'EVIDENCE_REGISTRY_UNANCHORED')
-        return markers, 0, ZERO
+        # Round 6 (first-claim wedge): one marker with no anchor yet is the crash or key-store refusal between the
+        # first marker and the first anchor write; like the N-1 case below it only marks more evidence used.
+        need(total <= 1, 'EVIDENCE_REGISTRY_UNANCHORED')
+        return markers, total, h
     m = re.fullmatch('([0-9]{1,9}):([0-9a-f]{64})', anchor)
     need(m is not None, 'EVIDENCE_REGISTRY_ANCHOR_INVALID')
     a_n, a_h = int(m.group(1)), m.group(2)
@@ -1381,7 +1423,13 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
     need(allow_unanchored or chain.tail != UNANCHORED_RECORD, 'STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST')
     need(allow_unanchored or not os.path.lexists(stop_marker_path(d)), 'STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST')
     run = Run(d, m, m_sha, chain, key, ks)
-    repair_claims(run)
+    run.latched = ks.get_stop(m['run_id']) is not None
+    try:
+        repair_claims(run)
+    except Refused:
+        # Round 6: `stop` must always be able to record a STOP, whatever state the shared registry is in.
+        if not allow_unanchored:
+            raise
     return run, frozen, plan_sha, code
 
 def record(d, name):
@@ -1420,8 +1468,10 @@ def open_blockers(name):
     # DEFERRED never blocks starting the sitting, only the steps it lists.
     # Round 5 (governance, Andre 2026-12-21 09:22 PT): FOUNDER_CONFIRMATION_REQUIRED behaves like DEFERRED: it
     # blocks the steps it lists, not the decisions step.
-    return sorted(d['id'] for d in decisions() if d['status'] != 'RESOLVED' and (name.split(':')[0] in d['blocks']
-                  or (name == 'decisions' and d['status'] not in ('DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED'))))
+    # Round 6: an entry blocks its exact step name or every step with that prefix (both validated by check_decisions).
+    return sorted(d['id'] for d in decisions() if d['status'] != 'RESOLVED'
+                  and (name in d['blocks'] or name.split(':')[0] in d['blocks']
+                       or (name == 'decisions' and d['status'] not in ('DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED'))))
 
 def status(d):
     """Round 4: taken under a SHARED lock, so it never reads a transition half written (no false INVALID while a
@@ -1439,6 +1489,11 @@ def status(d):
             m, m_sha = load_manifest(d)
             chain = load_chain(d, m, m_sha)
             state, stop, tail = chain_state(chain), stop or chain.stopped, chain.tail
+            if m is not None and not stop:
+                try:  # round 6: the key-store STOP latch, best effort (status works with the key store down)
+                    stop = keystore().get_stop(m['run_id']) is not None
+                except Refused:
+                    pass
             chain_ok = 'VALID' if tail == COMMITTED else 'UNCOMMITTED_TAIL:' + tail
             if tail == UNANCHORED_RECORD:
                 chain_ok += ':STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST'
@@ -1499,6 +1554,18 @@ def first_due_for(now):
     nxt = la_date + dt.timedelta(days=1)
     return int(dt.datetime(nxt.year, nxt.month, nxt.day, 11, tzinfo=dt.timezone.utc).timestamp())
 
+FIRST_DUE_MARGIN = dt.timedelta(minutes=60)
+
+def first_due_ahead(run, now):
+    """Round 6 (rt-nemesis): the observer arms the D12 first due when it first starts, at control-activation, and
+    it cannot be changed after that. So at control-activation begin AND close the recorded first due must still be
+    at least FIRST_DUE_MARGIN ahead: FIRST_DUE_IN_PAST, or FIRST_DUE_TOO_SOON inside the margin."""
+    due = (chain_facts(run.chain, 'closed-configuration') or {}).get('first_due_utc_seconds')
+    need(is_int(due), 'FIRST_DUE_NOT_RECORDED')
+    left = due - int(now.timestamp())
+    need(left > 0, 'FIRST_DUE_IN_PAST')
+    need(left >= FIRST_DUE_MARGIN.total_seconds(), 'FIRST_DUE_TOO_SOON')
+
 def image_source_check():
     for f in IMAGE_SOURCE_FILES:
         need(sha(snap(REPO_ROOT / f, CODE_LIMIT, 'IMAGE_SOURCE')) == IMAGE_SOURCE_SHA256[f],
@@ -1521,9 +1588,14 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         blockers = open_blockers('decisions')
         need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
         check_inputs(frozen, code_manifest())
-        deferred = sorted(r['id'] for r in decisions() if r['status'] == 'DEFERRED')
+        rows = decisions()
+        deferred = sorted(r['id'] for r in rows if r['status'] == 'DEFERRED')
+        # Round 6: founder quotes were compared with every approval source present on this machine; a source that
+        # is not present is recorded here (accepted residual).
+        missing = freeze_plan.approval_sources_missing(rows)
         return ('no OPEN or RECOMMENDED decisions; DEFERRED (still block the steps they list): '
-                + (','.join(deferred) or 'none') + '; frozen inputs match'), None
+                + (','.join(deferred) or 'none') + '; frozen inputs match; founder quotes checked against sources'
+                + ('; source not present: ' + ','.join(Path(m).name for m in missing) if missing else '')), None
     if kind == 'writer_state':
         note, names, state_sha = writer_state_check(d)
         return note + ' (' + str(len(names)) + ' names)', {'writer_state_sha256': state_sha,
@@ -1572,6 +1644,7 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             return (note + '; observer first due 11:00 UTC the day after the Los Angeles close date (D12), recorded',
                     {'first_due_utc_seconds': due})
         if step == 'control-activation':
+            first_due_ahead(run_of(d, ctx), now)
             need(ev['control_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'CONTROL_NOT_HEALTHY')
             rid = ev['alert_delivery_receipt_id']
             need(type(rid) is str and RECEIPT_ID.fullmatch(rid) is not None, 'ALERT_RECEIPT_INVALID')
@@ -1639,6 +1712,10 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         need(type(ev) is dict and set(ev) == {'services', 'result', 'checked', 'main_merge_commit',
                                               'reviewed_head_commit'}, 'READBACK_SCHEMA')
         note = attest_step({k: ev[k] for k in ('result', 'checked')}, 'merge')
+        # Round 6: the reviewed head is the one pinned in the frozen plan (freeze_plan --reviewed-head), exactly.
+        pinned = frozen.get('reviewed_head_commit')
+        need(type(pinned) is str and COMMIT.fullmatch(pinned) is not None, 'MERGE_REVIEWED_HEAD_NOT_PINNED')
+        need(ev['reviewed_head_commit'] == pinned, 'MERGE_REVIEWED_HEAD_NOT_PLAN')
         note += '; ' + merge_commit_check(ev['main_merge_commit'], ev['reviewed_head_commit'])
         production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED)
         return note + '; production@' + PRODUCTION_COMMIT_FULL + ' read back: ' + ','.join(sorted(ev['services'])), None
@@ -1646,14 +1723,10 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         return secret_commit_check(ev, d, ctx), None
     if kind == 'compliance_guard':
         guard_fatal_first(ev)
-        need(type(ev) is dict and set(ev) == GUARD_KEYS, 'GUARD_SCHEMA')
         return compliance_guard(ev), None
     if kind == 'commission_guard':
-        guard_fatal_first(ev)
-        need(type(ev) is dict and set(ev) == GUARD_KEYS | {'staged_on_compliance', 'unrelated_staged_changes'}
-             and is_int(ev['unrelated_staged_changes']) and type(ev['staged_on_compliance']) is dict,
-             'COMMISSION_STAGED_SCHEMA')
-        note = compliance_guard({k: ev[k] for k in GUARD_KEYS})
+        guard_fatal_first(ev, COMMISSION_GUARD_EXTRA)
+        note = compliance_guard(ev)
         staged = ev['staged_on_compliance']
         need(staged.get('LEDGER_SERVICE_URL') == pt.COMMISSION_LEDGER_URL, 'COMMISSION_LEDGER_URL_NOT_STAGED')
         need(staged.get('start_command') == COMMISSION_ONE_SHOT, 'COMMISSION_START_COMMAND_NOT_STAGED')
@@ -1745,23 +1818,38 @@ def git_ok(*args):
         raise Refused('MERGE_COMMIT_UNVERIFIABLE') from None
     return r.returncode == 0, r.stdout.strip()
 
+MAIN_REF = 'refs/remotes/origin/main'  # the fetched main (test seam)
+MAIN_LINE_LIMIT = 100_000
+
+def is_ancestor(a, b):
+    return git_ok('merge-base', '--is-ancestor', a, b)[0]
+
 def merge_commit_check(main, reviewed):
-    """Offline, with the local checkout's git: both commits exist, the merge commit descends from MERGE_BASE_COMMIT,
-    and it contains the reviewed head (an ancestor, or a squash with the same tree). What this cannot prove offline:
-    that the commit is the remote main's tip; that comes from the operator's readback (main_merge_commit). A commit
-    the checkout does not have refuses MERGE_COMMIT_UNVERIFIABLE (fetch main first)."""
+    """Round 6, offline with the local checkout's git: main_merge_commit is on the fetched main's first-parent line
+    (after MERGE_BASE_COMMIT), is not the reviewed head, and is THE commit that brought the lane in: its first parent
+    descends from (or is) MERGE_BASE_COMMIT and does not contain the reviewed head; the commit itself contains it
+    (a merge: the reviewed head is an ancestor; a squash: the same tree). Main not fetched, or a commit the checkout
+    lacks, refuses MERGE_COMMIT_UNVERIFIABLE. Accepted residual: that the fetched main is the remote's current tip
+    (the operator's readback)."""
     need(type(main) is str and COMMIT.fullmatch(main) is not None and type(reviewed) is str
          and COMMIT.fullmatch(reviewed) is not None, 'READBACK_SCHEMA')
     for c in (main, reviewed, MERGE_BASE_COMMIT):
         need(git_ok('cat-file', '-e', c + '^{commit}')[0], 'MERGE_COMMIT_UNVERIFIABLE')
-    need(main != MERGE_BASE_COMMIT and git_ok('merge-base', '--is-ancestor', MERGE_BASE_COMMIT, main)[0],
+    ok, tip = git_ok('rev-parse', '--verify', '-q', MAIN_REF + '^{commit}')
+    need(ok and COMMIT.fullmatch(tip) is not None, 'MERGE_COMMIT_UNVERIFIABLE')
+    need(main != reviewed, 'MERGE_COMMIT_IS_REVIEWED_HEAD')
+    ok, line = git_ok('rev-list', '--first-parent', '--max-count=%d' % MAIN_LINE_LIMIT, tip, '^' + MERGE_BASE_COMMIT)
+    need(ok and main in line.split(), 'MERGE_COMMIT_NOT_ON_MAIN')
+    ok, p1 = git_ok('rev-parse', '--verify', '-q', main + '^1')
+    need(ok and COMMIT.fullmatch(p1) is not None and (p1 == MERGE_BASE_COMMIT or is_ancestor(MERGE_BASE_COMMIT, p1)),
          'MERGE_COMMIT_NOT_AFTER_BASE')
-    contains = git_ok('merge-base', '--is-ancestor', reviewed, main)[0]
+    need(not is_ancestor(reviewed, p1), 'MERGE_COMMIT_NOT_THE_MERGE')
+    contains = is_ancestor(reviewed, main)
     if not contains:
         t1, t2 = git_ok('rev-parse', main + '^{tree}'), git_ok('rev-parse', reviewed + '^{tree}')
         contains = t1[0] and t2[0] and t1[1] == t2[1]
     need(contains, 'MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD')
-    return 'merge commit descends from the lane base and contains the reviewed head (local git)'
+    return 'merge commit is on main\'s first-parent line and brings in exactly the pinned reviewed head (local git)'
 
 def attest_step(ev, step_name):
     """attest() plus R4-Q4: `checked` must be exactly the step's named checks; a missing, extra or other check
@@ -1908,43 +1996,59 @@ def ledger_unchanged(led, p):
     need(type(before) is str and before and before == after and p['restart_policy_observation'] in ('UNKNOWN', before)
          and type(led['settings_changed']) is list and led['settings_changed'] == [], 'LEDGER_SETTINGS_CHANGED')
 
-def guard_fatal_first(ev):
-    """Round 5: a fatal Compliance guard fact ends the run whatever else in the evidence is malformed: checked before
-    any schema check (railway_config_apply_used true; any deployment row whose stop point is not config.load or
-    whose status is not a stopped status)."""
-    if type(ev) is not dict:
-        return
-    need(ev.get('railway_config_apply_used') is not True, 'RAILWAY_CONFIG_APPLY_USED')
-    deps = ev.get('compliance_deployments')
-    if type(deps) is list:
-        for x in deps:
-            if type(x) is dict and ('stopped_at' in x or 'deployment_status' in x):
-                need(x.get('stopped_at') == 'config.load' and x.get('deployment_status') in STOPPED_STATUSES,
-                     'COMPLIANCE_STARTED_PAST_CONFIG_LOAD')
+COMMISSION_GUARD_EXTRA = frozenset({'staged_on_compliance', 'unrelated_staged_changes'})
+
+def guard_fatal_first(ev, extra=frozenset()):
+    """Round 6: the guard evidence of secret-commit and compliance-commission is parsed strictly FIRST, and any
+    schema or type failure is itself fatal (GUARD_EVIDENCE_MALFORMED: STOP), like the fatal facts that follow
+    (railway_config_apply_used must be the JSON boolean false; every deployment row stopped at config.load with a
+    stopped status). A truthy non-boolean config-apply value is malformed, hence fatal."""
+    ok = type(ev) is dict and set(ev) == GUARD_KEYS | extra
+    if ok:
+        deps, names, applied = ev['compliance_deployments'], ev['compliance_variable_names'], ev['railway_config_apply_used']
+        ok = (type(applied) is bool and type(deps) is list and type(names) is list
+              and all(type(x) is dict and set(x) == {'deployment_status', 'stopped_at'}
+                      and all(type(v) is str for v in x.values()) for x in deps)
+              and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in names) and len(names) == len(set(names)))
+    if ok and extra:
+        ok = is_int(ev['unrelated_staged_changes']) and type(ev['staged_on_compliance']) is dict
+    need(ok, 'GUARD_EVIDENCE_MALFORMED')
+    need(ev['railway_config_apply_used'] is False, 'RAILWAY_CONFIG_APPLY_USED')
+    need(all(x['stopped_at'] == 'config.load' and x['deployment_status'] in STOPPED_STATUSES
+             for x in ev['compliance_deployments']), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD')
 
 def compliance_guard(ev):
+    """Content checks of guard evidence already parsed by guard_fatal_first (these refusals leave the step open)."""
     deps, names = ev['compliance_deployments'], ev['compliance_variable_names']
-    applied = ev['railway_config_apply_used']
-    need(type(applied) is bool and type(deps) is list and type(names) is list
-         and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in names) and len(names) == len(set(names)),
-         'GUARD_SCHEMA')
-    need(all(type(x) is dict and set(x) == {'deployment_status', 'stopped_at'}
-             and all(type(v) is str for v in x.values()) for x in deps), 'GUARD_SCHEMA')
-    need(applied is False, 'RAILWAY_CONFIG_APPLY_USED')
-    need(all(x['stopped_at'] == 'config.load' and x['deployment_status'] in STOPPED_STATUSES for x in deps),
-         'COMPLIANCE_STARTED_PAST_CONFIG_LOAD')
     need('COMPLIANCE_LEGAL_URL' not in names, 'COMPLIANCE_LEGAL_URL_PRESENT')
     need(all(n in names for n in LEGAL_TOKENS), 'COMPLIANCE_LEGAL_TOKENS_ABSENT')
     return (f'compliance guard: {len(deps)} deployment(s), each stopped at config.load; Legal triple incomplete; '
             'no config apply')
 
 # ------------------------------------------------------------------------------------------------ transitions
-def fail_step(run, name, reason):
-    """STOP file first, then the chained STOP record, then the FAIL record, all with signals blocked: a crash
-    between them leaves STOP (fail closed), never a PASS path. If the key store or the disk refuses the records, the
-    plain STOP file stays and every later begin and PASS refuses (STOP_RECORD_UNWRITTEN)."""
+def latch_stop(run):
+    """Round 6: the key-store STOP latch of this run (one item, never cleared), retried like a STOP anchor. Returns
+    whether it is set."""
+    for delay in (*Run.ANCHOR_RETRY_SECONDS, None):
+        try:
+            run.ks.set_stop(run.m['run_id'])
+            run.latched = True
+            return True
+        except (Refused, OSError):
+            if delay is None:
+                return False
+            time.sleep(delay)
+
+def halt(run, name, reason):
+    """Round 6: the ONE function every STOP decision goes through (fail_step, a fatal guard fact at begin, close
+    FAIL, a signal, a STOP file seen during a record). Order, with signals blocked: the key-store STOP latch first,
+    then the plain STOP file, then the chained STOP record and the FAIL of a begun step. If neither the latch nor
+    the file could be written, the double-fault marker is written (every command but status refuses until `stop`);
+    if nothing durable at all could be written the refusal says so. A crash between the writes leaves a halt."""
     with signals_blocked():
-        write_stop(run.d, name, reason)
+        latched = latch_stop(run)
+        filed = write_stop(run.d, name, reason)
+        marked = latched or filed or write_stop_marker(run.d, name, reason)
         try:
             if not run.chain.stop_recorded:
                 run.append(name, 'STOP', note=safe_text(reason)[:200])
@@ -1952,10 +2056,14 @@ def fail_step(run, name, reason):
                 run.append(name, 'FAIL', note=safe_text(reason)[:200])
         except (Refused, OSError) as e:
             code = str(e) if isinstance(e, Refused) else type(e).__name__
-            # Round 5: if not even the plain STOP file exists, keep the operator's FAIL outside the run directory.
-            durable = stop_present(run.d) or write_stop_marker(run.d, name, reason)
             raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_RECORD_UNWRITTEN:' + safe_text(code)[:80]
-                          + ('' if durable else ':NOTHING_DURABLE_TREAT_RUN_AS_STOPPED')) from None
+                          + ('' if marked else ':NOTHING_DURABLE_TREAT_RUN_AS_STOPPED')) from None
+        if not (latched or filed):
+            raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST')
+
+def fail_step(run, name, reason):
+    """FAIL + STOP of a step (or STOP only, if the step is not begun): see halt."""
+    halt(run, name, reason)
 
 def _begun(run, name):
     """A step counts as begun once its UNKNOWN record landed or an intent for it is anchored."""
@@ -1969,7 +2077,8 @@ def stop(d, plan_path):
         run, _, _, _ = open_run(d, plan_path, allow_unanchored=True)
         unanchored = run.chain.tail == UNANCHORED_RECORD
         marker = os.path.lexists(stop_marker_path(d))
-        need(unanchored or marker or (stop_present(d) and not run.chain.stop_recorded), 'NOTHING_TO_ANCHOR')
+        need(unanchored or marker or ((stop_present(d) or run.latched) and not run.chain.stop_recorded),
+             'NOTHING_TO_ANCHOR')
         with interruptible():
             confirm('STOP ' + run.head_code())
         need(take_pending() is None, 'INTERRUPTED_NOTHING_ANCHORED')
@@ -2015,6 +2124,8 @@ def _begin(d, name, frozen_path, binding, evidence):
     if name == 'closed-configuration':
         # The no-pause block starts here: the baseline must be fresh (record time is HMAC'd with the chain).
         baseline_fresh(run)
+    if name == 'control-activation':
+        first_due_ahead(run, dt.datetime.now(dt.timezone.utc))  # round 6: before and after the confirmation
     pre, pre_sha, pre_ev = None, None, None
     if s['pre']:
         need(evidence is not None, 'PRE_EVIDENCE_REQUIRED')
@@ -2023,10 +2134,9 @@ def _begin(d, name, frozen_path, binding, evidence):
             pre = verify(s['pre'], pre_ev, d, frozen, step=name, ctx=run, evidence_sha=pre_sha)
         except Refused as e:
             if str(e) in GUARD_FATAL:
-                write_stop(d, name, str(e))
                 # Every step with pre-evidence has prerequisites, so the run is bound here and not yet stopped
-                # (both were checked above); the STOP record is written unconditionally.
-                run.append(name, 'STOP', note=str(e))
+                # (both were checked above). Round 6: through halt (latch, STOP file, STOP record, or the marker).
+                halt(run, name, str(e))
             raise
     else:
         need(evidence is None, 'STEP_TAKES_NO_PRE_EVIDENCE')
@@ -2048,6 +2158,8 @@ def _begin(d, name, frozen_path, binding, evidence):
     # on a file the operator could change is repeated now, immediately before the record.
     if name == 'closed-configuration':
         baseline_fresh(run)
+    if name == 'control-activation':
+        first_due_ahead(run, dt.datetime.now(dt.timezone.utc))
     if s['pre']:
         verify(s['pre'], pre_ev, d, frozen, step=name, ctx=run, evidence_sha=pre_sha)
     if s['kind'] == 'writer':
@@ -2233,6 +2345,11 @@ def close(d, name, result, evidence, frozen_path, confirmed=False):
             if sig is not None:
                 raise Interrupted(sig)
             need(result in ('PASS', 'FAIL'), 'RESULT')
+            if result == 'PASS' and s['kind'] == 'writer' and not os.path.lexists(d / 'writer-state.json'):
+                # Round 6 (A5): a writer step closed by hand (e.g. after a runner crash) with no writer-state at all
+                # is FAIL + STOP, never PASS and never left open.
+                fail_step(run, name, 'WRITER_STATE_ABSENT')
+                raise Refused('STEP_FAILED_STOPPED:' + name + ':WRITER_STATE_ABSENT')
             if result == 'PASS':
                 need(not run.stopped, 'RUN_STOPPED')
                 # Blockers are re-checked at close, from the same snapshot bytes the manifest check just hashed.

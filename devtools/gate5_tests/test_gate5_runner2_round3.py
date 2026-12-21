@@ -73,7 +73,7 @@ class Base(unittest.TestCase):
         self.run = self.root / "run"
         self.run.mkdir(mode=0o700)
         self.baseline = baseline()
-        self.frozen = fp.freeze(json.dumps(self.baseline))
+        self.frozen = fp.freeze(json.dumps(self.baseline), __import__("runner2_support").reviewed_head())  # round 6: pinned
         self.plan = self.root / "plan.json"
         self.plan.write_text(json.dumps(self.frozen))
         self.out = io.StringIO()
@@ -492,7 +492,8 @@ class FrozenInputsTheRunnerAccepts(Base):
 
     def test_deployment_commit_hash_baseline_closes(self):
         def commit(b):
-            b["services"][1]["latestDeployment"] = {"meta": {"commitHash": "0123456789abcdef0123456789abcdef01234567"}}
+            # Round 6: latestDeployment is closed; the commit hash sits in domains (still an open object).
+            b["services"][1]["domains"]["meta"] = {"commitHash": "0123456789abcdef0123456789abcdef01234567"}
         self.assertEqual(self.close_same_bytes(commit), 0)
 
     def test_freeze_refuses_a_bidi_override(self):

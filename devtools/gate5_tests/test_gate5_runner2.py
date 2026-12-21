@@ -152,7 +152,7 @@ class Base(unittest.TestCase):
         self.run = self.root / "run"
         self.run.mkdir(mode=0o700)
         self.baseline = baseline()
-        self.frozen = fp.freeze(json.dumps(self.baseline))
+        self.frozen = fp.freeze(json.dumps(self.baseline), __import__("runner2_support").reviewed_head())  # round 6: pinned
         self.plan = self.root / "plan.json"
         self.plan.write_text(json.dumps(self.frozen))
         self.out = io.StringIO()

@@ -303,9 +303,13 @@ class MergeIsProven(r4.Base):
         super().setUp()
         self.repo, self.base_c, self.reviewed, self.squash, self.other = git_fixture(self.root)
         for p in (patch.object(sr, "GIT_REPO", self.repo, create=True),
-                  patch.object(sr, "MERGE_BASE_COMMIT", self.base_c, create=True)):
+                  patch.object(sr, "MERGE_BASE_COMMIT", self.base_c, create=True),
+                  patch.object(sr, "MAIN_REF", "refs/heads/main", create=True)):
             p.start()
             self.addCleanup(p.stop)
+        # Round 6 (A4): the reviewed head is pinned in the frozen plan.
+        self.frozen = fp.freeze(json.dumps(self.baseline), self.reviewed)
+        self.plan.write_text(json.dumps(self.frozen))
         self.begin_open("merge")
         self.named = [c for a in sr.BY_NAME["merge"]["actions"] for c in a.split("; ")]
 
@@ -319,7 +323,7 @@ class MergeIsProven(r4.Base):
                  ({k: v for k, v in self.good().items() if k not in ("main_merge_commit", "reviewed_head_commit")},
                   "READBACK_SCHEMA"),
                  (self.good(checked=self.named[:-1]), "ATTESTATION_CHECKS_NOT_STEP"),
-                 (self.good(main_merge_commit=self.base_c), "MERGE_COMMIT_NOT_AFTER_BASE"),
+                 (self.good(main_merge_commit=self.base_c), "MERGE_COMMIT_NOT_ON_MAIN"),  # round 6 rule
                  (self.good(main_merge_commit=self.other), "MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD"),
                  (self.good(main_merge_commit="0" * 40), "MERGE_COMMIT_UNVERIFIABLE")]
         for i, (ev, code) in enumerate(cases):
@@ -367,7 +371,8 @@ class FatalGuardFactFirst(r4.Base):
         g["compliance_deployments"][0]["extra"] = "x"
         with patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", self.ev(g))
-        self.assertIn("RAILWAY_CONFIG_APPLY_USED", str(r))
+        # Round 6 (A3): parsed strictly first, so the malformed row is itself the fatal finding; either way STOP.
+        self.assertRegex(str(r), "GUARD_EVIDENCE_MALFORMED|RAILWAY_CONFIG_APPLY_USED")
         self.assertTrue(self.stopped())
 
 
@@ -643,7 +648,8 @@ class LaneMRound5(r4.Base):
                     {"stopped_at": "config.load", "deployment_status": "SUCCESS", "x": 1}):
             with self.subTest(row=row):
                 g = {**T.guard(), "compliance_deployments": [row]}
-                self.assertRefused("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", sr.verify, "compliance_guard", g, self.run,
+                # Round 6 (A3): a row with an unknown key is malformed guard evidence, itself fatal.
+                self.assertRefused("GUARD_EVIDENCE_MALFORMED", sr.verify, "compliance_guard", g, self.run,
                                    self.frozen)
 
     def test_signal_pending_at_the_writer_launch_fails_without_launch(self):

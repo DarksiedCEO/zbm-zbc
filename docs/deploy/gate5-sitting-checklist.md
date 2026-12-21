@@ -191,8 +191,9 @@ it can start is the reviewed writer. Run directory: a 0700 folder under
 python3 -I -B -P deploy/gate5/sitting_runner.py status --run /absolute/private/run-dir
 ```
 
-(Round 4: the runner, `freeze_plan.py` and the writer refuse any launch other than `python3 -I -B -P`; see the
-round-4 section at the end.)
+(Round 4, wording corrected in round 6: the runner, `freeze_plan.py` and the writer refuse any launch that is not
+isolated with `-I` and `-B`. `python3 -I -B -P` is the documented launch; `python3 -I -B` is accepted too, because
+`-I` implies `-P`. See the round-4 section at the end.)
 
 ### Decision update (2026-11-07)
 
@@ -224,7 +225,9 @@ immediately after (deletion is scheduled); re-check before the sitting.
 
 ### Review outcome (2026-11-07)
 
-Claude review approved d24dcc2 and D02, D03, D06, D07, D11 (now RESOLVED).
+A Claude review (advisory only, never the approver of record) recommended d24dcc2 and D02, D03, D06, D07, D11.
+They are RESOLVED only through Andre's own words in each entry's founder_approval (2026-12-21 10:45 PT; see
+open_decisions.json).
 D11 condition: commissioning is proven only by the COMMISSIONED_CLOSED output,
 never by Railway deployment status; the runner refuses deployment status as
 evidence. D12 (updated 2026-11-07 15:26 PST): sitting today, 2026-11-07 Pacific; first due 2026-11-08 11:00 UTC if completed today. D10 (seed) and D14
@@ -483,11 +486,9 @@ Red team #4 (91ac2a14). What changed (not run against Railway):
   `status` refuses `STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST` until `stop` succeeds. If even that marker cannot be
   written, the refusal ends `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED`: do not run any further command on that run.
 - **Closed schemas.** The baseline export has a closed key set at every level the runner reads (top, environment,
-  project, volumes, services, config, source); an unknown key refuses `BASELINE_UNKNOWN_KEY`, so variable values can
-  never be in a baseline. Provider setting objects (build, deploy, latestDeployment, tracing) stay open objects and
-  are secret-scanned; credentials inside a URL (`scheme://user:password@host`) refuse anywhere in evidence.
-  freeze_plan and the runner share this check (named refusals, no crash). Timestamps are compared as one UTC instant
-  for evidence identity (`Z`, `+00:00` and `-08:00` spellings of one capture are the same evidence).
+  project, volumes, services, config, source); an unknown key refuses `BASELINE_UNKNOWN_KEY`. (Round 6 corrects the
+  round-5 wording: the provider setting objects were still open then; they are closed now, see the round-6
+  section.) freeze_plan and the runner share this check (named refusals, no crash).
 - **Merge.** Close evidence also needs merge's exact named checks, `main_merge_commit` and `reviewed_head_commit`
   (40 hex). The runner asks the local checkout's git: both commits exist, the merge commit descends from the lane
   base 87e98a58 and contains the reviewed head (ancestor, or a squash with the same tree). Limit: offline it cannot
@@ -504,3 +505,66 @@ Red team #4 (91ac2a14). What changed (not run against Railway):
   keeps its existing conditions (D09: recovery steps and cost still need Andre's yes at the sitting; D10: only the
   exact seed hash). D14 and D16 stay DEFERRED. A `FOUNDER_CONFIRMATION_REQUIRED` entry blocks the steps it lists,
   like DEFERRED.
+
+## Round 6 (2026-12-21, Andre approved 12:44 PT: "Yes to both")
+
+### Threat model (founder-approved)
+
+Andre's own macOS user account is TRUSTED. The runner is built to survive honest operator mistakes (wrong input, a
+mistyped or misremembered value, running a command twice), crashes (SIGKILL from power loss or OOM, Ctrl-C), key-store
+or disk outages, bad or unexpected provider/Railway data, the operator's own STOP file arriving at any moment, and
+plain bugs. It is NOT built to resist these, which are ACCEPTED LIMITS:
+
+- a malicious program running as Andre that edits files under his HOME (run records, writer-state.json, the evidence
+  registry, approval logs);
+- changing HOME or the environment between commands;
+- killing processes at chosen instants;
+- racing writes into the private root (`~/.codex/private`).
+
+So: run nothing else as Andre during the sitting; keep HOME and the environment unchanged; one terminal per run.
+
+### What changed
+
+- **One STOP function.** Every STOP decision (fail_step, a fatal guard fact at begin, close FAIL, a signal, a STOP file
+  seen while a record is written) goes through one function: the run's key-store STOP latch first, then the plain
+  STOP file, then the chained STOP record (and FAIL of a begun step). The latch alone stops the run (status shows it).
+  If both the latch and the file fail, the double-fault marker is written and every command but `status` refuses until
+  `stop` succeeds; if nothing durable can be written the refusal says `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED`.
+- **STOP during a transition.** A begin or close that sees a STOP file appear while its record is written now exits
+  non-zero (`RUN_STOPPED_DURING_RECORD`): it never prints "perform actions" or PASS, and a begun step is FAIL.
+- **Guard evidence (secret-commit, compliance-commission).** Parsed strictly first: any schema or type failure is fatal
+  (`GUARD_EVIDENCE_MALFORMED`, STOP), like `railway_config_apply_used` true. Only the JSON boolean `false` passes.
+  Fix a malformed export BEFORE `begin`: the run stops on it.
+- **Merge.** Freeze with `--reviewed-head <40 hex>`: the plan pins the reviewed lane head, and the merge evidence must
+  name exactly it (`MERGE_REVIEWED_HEAD_NOT_PLAN`; a plan without it refuses `MERGE_REVIEWED_HEAD_NOT_PINNED`).
+  `main_merge_commit` must be on the fetched `origin/main` first-parent line after 87e98a58, not the reviewed head,
+  and be the commit that brought the lane in: its first parent does not contain the reviewed head; it contains it (a
+  merge) or has its tree (a squash). `git fetch origin main` first, or it refuses `MERGE_COMMIT_UNVERIFIABLE`.
+  Accepted residual: that the fetched main is the remote's current tip (the operator's readback).
+- **Baseline.** Provider objects are closed to the keys the freeze/runner read: `config.deploy` only
+  `restartPolicyType`/`startCommand`; `config.build`, `latestDeployment`, `tracing` and the service `environment`
+  empty (or absent). Strip them from the export. Every `variableNames` entry must be a variable name
+  (`BASELINE_VARIABLE_NAME`). Evidence identity normalises every ISO timestamp string by value, whatever its key.
+- **Writer step closed by hand.** `close secret-provision --result PASS` with no writer-state.json at all is FAIL +
+  STOP (`WRITER_STATE_ABSENT`), never PASS.
+- **Evidence registry.** One marker with no key-store anchor yet (a crash or refusal at the very first claim) no longer
+  wedges the run; `stop` works whatever state the registry is in; the registry lock waits at most 5 s
+  (`EVIDENCE_REGISTRY_BUSY`, the step stays open: retry).
+- **control-activation.** Begin and close refuse unless the recorded first due is at least 60 minutes ahead
+  (`FIRST_DUE_IN_PAST`, `FIRST_DUE_TOO_SOON`): the observer arms it at its first start and it cannot change later.
+- **URL credentials.** Any userinfo in `scheme://...@host` refuses (`user:password@`, `:password@`, `token@`), with a
+  linear check (the round-5 regex was quadratic on long strings).
+- **Decisions.** Every `blocks` entry must be a runner step name or prefix (`DECISIONS_BLOCKS_NOT_A_STEP`); an exact
+  name such as `owner-activation:seo` blocks that step. Approval dates are real date-times. Each founder quote is
+  compared with its source file when the file is on this machine (`DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE`); on the
+  Mac the sources under /home/claude are not present, and the decisions note records "source not present" (accepted
+  residual).
+- **compliance_commission.py** refuses abbreviated flags (every `--confirm-*` typed in full).
+
+### Not in this round (waiting on Andre: R6-Q1, R6-Q2 in the questions file)
+
+- The one-time key-store latch for secret-provision and compliance-commission, and the writer-state HMAC, both need
+  an edit to the main test `test_writer_step_argv_and_proof`; they are prepared but not applied. Until then the writer
+  is protected across runs only by the evidence registry (same private root), and writer-state.json is not
+  authenticated (both reachable only by changing HOME or by a same-user program: accepted limits above).
+
