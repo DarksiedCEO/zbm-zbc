@@ -117,7 +117,7 @@
         "compliance-commission"
       ],
       "decided_by": "Claude Code recommendation; approved by Claude review 2026-11-07",
-      "resolution": "On the new Compliance service (restart NEVER, BACKUP_LAUNCH_ENABLED=0, COMPLIANCE_DATA_DIR=/data/compliance; COMPLIANCE_PORT is derived from PORT by zbm-entrypoint): stage start command = the exact compliance_README one-shot command, deploy once, capture COMMISSIONED_CLOSED, then stage the start command back to none and commit without deploying. Unproven on Railway: how an exited one-shot is reported, and that the override replaces rather than wraps the image entrypoint. Review condition: commissioning success is proven only by the COMMISSIONED_CLOSED output line, never by Railway deployment status."
+      "resolution": "On the new Compliance service (restart NEVER, BACKUP_LAUNCH_ENABLED=0, COMPLIANCE_DATA_DIR=/data/compliance; COMPLIANCE_PORT is derived from PORT by zbm-entrypoint): stage start command = the exact compliance_README one-shot command, deploy once, capture COMMISSIONED_CLOSED, then stage the start command back to none and commit without deploying. Unproven on Railway: how an exited one-shot is reported, and that the override replaces rather than wraps the image entrypoint. Review condition: commissioning success is proven only by the COMMISSIONED_CLOSED output (exact object, both restart passes with the same proposal id), never by Railway deployment status; the runner also requires the readback that the start command is back to none (round 3)."
     },
     {
       "id": "D12-sitting-date",
@@ -127,7 +127,7 @@
         "schedule-activation"
       ],
       "decided_by": "Andre, 2026-11-18",
-      "resolution": "The 2026-11-07 date is void (no production write happened). Sitting resumed Wednesday 2026-11-18 (America/Los_Angeles); part 1 stops before closed-configuration. The no-pause block (closed-configuration through owner-activation) runs in a morning session, together with a fresh baseline and re-freeze. First due is 11:00 UTC on the calendar day after the America/Los_Angeles date on which schedule-activation completes; the runner accepts exactly that value (computed with the America/Los_Angeles date at close time) and nothing else."
+      "resolution": "The 2026-11-07 date is void (no production write happened). Sitting resumed Wednesday 2026-11-18 (America/Los_Angeles); part 1 stops before closed-configuration. The no-pause block (closed-configuration through owner-activation) runs in a morning session, together with a fresh baseline and re-freeze. First due (round 3, 2026-12-20): the observer arms BACKUP_FIRST_DUE_UTC_SECONDS at its first start and refuses any later change, so the value is chosen at closed-configuration: 11:00 UTC on the calendar day after the America/Los_Angeles date of the closed-configuration close. The runner accepts exactly that value there (America/Los_Angeles date at that close) and records it; schedule-activation must read back the recorded value."
     },
     {
       "id": "D13-backup-schedule-observation",

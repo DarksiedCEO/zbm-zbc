@@ -130,6 +130,9 @@ class Base(unittest.TestCase):
                         patch.object(sr, "KEYSTORE", MemoryKeyStore())]
         for p in self.patches:
             p.start()
+        if hasattr(sr, "_reset_snapshot"):
+            sr._reset_snapshot()  # no snapshot leaks from one test into the next
+            self.addCleanup(sr._reset_snapshot)
         self.run = self.root / "run"
         self.run.mkdir(mode=0o700)
         self.baseline = baseline()

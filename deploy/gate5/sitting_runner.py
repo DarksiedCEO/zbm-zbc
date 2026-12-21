@@ -25,10 +25,11 @@ import os
 _SELF_PATH = os.path.realpath(__file__)
 with open(_SELF_PATH, 'rb') as _self_file:
     _SELF_BYTES = _self_file.read(4_000_001)
-import argparse, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re, secrets, signal, stat, subprocess, sys
-import types, uuid
-import posixpath
-from pathlib import Path
+# The imports follow the self-hash on purpose (E402).
+import argparse, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re  # noqa: E402
+import secrets, signal, stat, subprocess, sys, types, uuid  # noqa: E402
+import posixpath  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 ROOT = Path(_SELF_PATH).parent
 SELF_SHA256 = hashlib.sha256(_SELF_BYTES).hexdigest()
@@ -623,7 +624,8 @@ class MacKeychain:
 
     def _write(self, service, value, update):
         need(re.fullmatch('[0-9a-f:]{1,200}', value) is not None, 'KEYSTORE_VALUE')
-        line = 'add-generic-password ' + ('-U ' if update else '') + '-a ' + self.ACCOUNT + ' -s ' + service + ' -w ' + value
+        line = ('add-generic-password ' + ('-U ' if update else '') + '-a ' + self.ACCOUNT + ' -s ' + service
+                + ' -w ' + value)
         try:
             r = subprocess.run([self.SECURITY, '-i'], input=line + '\n', capture_output=True, text=True, timeout=30,
                                env={'PATH': '/usr/bin:/bin'})
@@ -1041,8 +1043,8 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         return 'new identities recorded (names only shown)', None
     if kind == 'staged':
         extra = STAGED_EXTRA.get(step, frozenset())
-        note = staged_check({k: v for k, v in ev.items() if k not in extra} if type(ev) is dict and extra <= set(ev)
-                            else ev, step)
+        need(type(ev) is dict and set(ev) == STAGED_KEYS | extra, 'STAGED_SCHEMA')
+        note = staged_check({k: v for k, v in ev.items() if k not in extra}, step)
         if step == 'closed-configuration':
             due = ev['backup_first_due_utc_seconds']
             need(is_int(due) and due == first_due_for(now), 'FIRST_DUE_INVALID')
@@ -1131,7 +1133,7 @@ ROUTING_REDEPLOYED = ('detection', 'orchestrator', 'stripe-gateway')
 # Q3 (Andre, 2026-12-20): routing also reads back the Ledger, which ledger-switch moved to the owner image.
 
 def ledger_owner_digest():
-    """sha256 digest of the image the ledger-switch phase sets on the Ledger (phase_templates, pinned by the manifest)."""
+    """sha256 digest of the image the ledger-switch phase sets on the Ledger (phase_templates, manifest-pinned)."""
     phase = next(p for p in templates()['phases'] if p['name'] == 'ledger-switch')
     images = [o['arguments'].get('image') for o in phase['operations'] if o['tool'] == 'connect_service_source'
               and o['arguments'].get('serviceId') == '<service-id:ledger>']
@@ -1153,7 +1155,8 @@ def commission_check(ev):
     need([p['existing_store'] for p in passes] == [False, True]
          and all(type(p['proposal_id']) is str and PROPOSAL_ID.fullmatch(p['proposal_id']) for p in passes)
          and passes[0]['proposal_id'] == passes[1]['proposal_id']
-         and all(is_int(p['log_records']) for p in passes) and 1 <= passes[0]['log_records'] <= passes[1]['log_records'],
+         and all(is_int(p['log_records']) for p in passes)
+         and 1 <= passes[0]['log_records'] <= passes[1]['log_records'],
          'COMMISSION_RESTART_PROOF')
     # D11: the one-shot start command is gone again (readback null = no start command) before anything else deploys.
     need(ev['start_command_readback'] is None, 'COMMISSION_START_COMMAND_NOT_RESTORED')
@@ -1205,7 +1208,8 @@ def _baseline_check(ev, frozen, evidence_sha, now):
              'BASELINE_SOURCE_DRIFT:' + n)
     image_source_check()
     same = evidence_sha is not None and evidence_sha == frozen.get('baseline_sha256')
-    return ('baseline matches frozen plan (IDs, names, sources, TCP proxies' + ('; same bytes as frozen' if same else '')
+    return ('baseline matches frozen plan (IDs, names, sources, TCP proxies'
+            + ('; same bytes as frozen' if same else '')
             + '); image source files match f5fa44b6')
 
 def repoint_check(ev, frozen):

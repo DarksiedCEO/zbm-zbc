@@ -251,13 +251,14 @@ else. Begin the step only with that evidence in hand: a FAIL close stops the run
 No production write happened on 2026-11-07; that sitting date is void.
 D12: sitting resumed 2026-11-18 Pacific; part 1 stops before closed-configuration.
 The no-pause block runs in a morning session, with a fresh baseline and re-freeze.
-First due is derived when schedule-activation completes. D10 RESOLVED as a
+First due is derived when schedule-activation completes (superseded 2026-12-20: chosen and checked at closed-configuration, see below). D10 RESOLVED as a
 conditional approval: only if COMMISSIONED_CLOSED reports seed bc6d371a… with a
 clean assessment. D14 stays DEFERRED. New D16 (DEFERRED, blocks admission): the
 pinned SEO image has the robots.txt freeze bug. SEO still ships as one of the five
 owners. /health shares the service lock with audits, so SEO audits stay off via a
 start-time kill switch, verified at owner-activation:seo, until the certified fix
-ships as a one-owner image update. That kill-switch variable is not yet in the plan.
+ships as a one-owner image update. (2026-12: the kill switch is now in the plan: closed-configuration stages
+`SEO_KILLED_CAPABILITIES=audit,fetch,render,ai_probe` on seo.)
 
 ## D07 revision and Compliance guards (2026-12-11, DRAFT for Andre's approval)
 
@@ -294,41 +295,69 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
   frozen target project, environment, service and volume IDs, and the run directory's path and inode. Every
   `begin` and `close` re-checks all of it: another plan file, a changed gate5 file, an input map that is not
   exactly `freeze_plan.INPUTS`, or a copied run directory refuses.
-- **Records.** Each transition (begin = UNKNOWN, close = PASS or FAIL) is one atomic file `rec-NNNN.json` (tmp,
-  fsync, rename, directory fsync) carrying run id, plan sha256, step, status, evidence sha256 and the sha256 of the
-  previous record. A record that is edited, reordered, missing or copied from another run, or any other file in
-  the run directory, refuses. An evidence file's sha256 closes one step in one run only (also across runs, through
+- **Records.** Each transition (begin = UNKNOWN, close = PASS or FAIL, and STOP) is one atomic file `rec-NNNN.json`
+  (tmp, fsync, link, directory fsync) carrying run id, plan sha256, step, status, evidence sha256, the sha256 of the
+  previous record and an HMAC-SHA256 over its canonical bytes. A record that is edited, reordered, missing or
+  copied from another run, or any other entry in the run directory (a stray `.tmp-*` file or a sub-directory
+  included), refuses. Evidence single use is keyed by the sha256 of its canonical JSON, so a re-encoded copy
+  (indent, key order, escapes) is the same evidence: it closes one step in one run only (also across runs, through
   `~/.codex/private/.gate5-evidence-used/`); if a close is interrupted after that marker, capture fresh evidence.
+- **Key and chain head (round 3).** `init` (or the first `begin`) generates a per-sitting key and stores it only in
+  the macOS login keychain (`security`, item `zbm-gate5-sitting.<run id>.key`; written through `security -i` so the
+  key is never in argv), together with the chain head (`...head`: last record number and sha256). The manifest and
+  every record carry an HMAC under that key, and every `begin`, `close` and `status` checks all of them and that the
+  last record is the head: editing, forging or deleting any record, the last one included, refuses. On any other
+  OS the runner refuses (`KEYSTORE_UNAVAILABLE`); tests inject an in-memory store. Every typed confirmation shows
+  the chain head's short code (first 8 hex of the last record's sha256) and the phrase includes it, e.g.
+  `BEGIN merge 3f1c09ab`, `CLOSE merge PASS 3f1c09ab`.
 - **Lock and STOP.** `begin` and `close` hold an exclusive lock on the run directory from start to finish (a second
-  one refuses `RUN_LOCKED`). STOP is re-checked immediately before every record: nothing is begun and nothing is
-  closed PASS while STOP exists. A FAIL writes STOP first, then the FAIL record.
+  one refuses `RUN_LOCKED`). A FAIL writes the STOP file, then a chained STOP record, then the FAIL record. STOP
+  (the chained record, or a plain STOP file) is re-checked immediately before every record: nothing is begun and
+  nothing is closed PASS while either exists. Deleting the plain file does not clear a chained STOP.
 - **Exit codes.** `begin` exits 0 when the step is begun (or PASSes), 2 when it FAILs or is refused; `close` exits 0
-  on PASS, 2 on FAIL or refusal. A refused close leaves the step open (fix the evidence, close again). Any other
-  error after a step is begun (including a writer timeout or Ctrl-C) closes it FAIL and writes STOP. No tracebacks.
+  on PASS, 2 on FAIL or refusal; `status` exits 2 when the run is stopped or the chain is invalid. A refused close
+  leaves the step open (fix the evidence, close again); a malformed baseline export is such a refusal. Any other
+  error after a step is begun (a writer timeout, Ctrl-C, SIGTERM or SIGHUP to the runner included) closes it FAIL
+  and writes STOP. No tracebacks; refusal text is escaped (no newline or control character reaches the terminal)
+  and never repeats evidence text.
 - **Writer.** secret-provision needs `--evidence` `{"environment_staged_changes": 0}` (D04) and a private binding.
   The runner re-hashes `provision_operator.py` and `credential_plan.py` against the manifest, then starts
   `python -I -B -c <bootstrap>`, which reads both files once, checks their sha256 again and runs those exact bytes.
-  The writer's confirmation flags must be typed in full.
+  The writer runs in its own process group (the terminal's foreground group, for its hidden prompts). On SIGTERM,
+  SIGHUP or SIGINT, or at the 1 h timeout, the runner kills the writer's whole group and writes FAIL and STOP. The
+  writer dies with its runner (Linux: `PR_SET_PDEATHSIG`; macOS: parent-pid check every 0.5 s), and on its own
+  SIGTERM it kills its in-flight `railway` call's process group before stopping, so no write lands after FAIL.
+  If the runner itself is SIGKILLed, no STOP can be written: the step stays UNKNOWN and writer-state.json blocks a
+  rerun. The writer's confirmation flags must be typed in full. Its PASS record keeps the sha256 of
+  writer-state.json and its sorted names (at least one name); secret-commit compares against those.
+- **Code and data read once.** Each process reads every gate5 code and data file once into memory; the manifest
+  hashes, the decisions, the phase templates (release images, topology, capacity profile) and the modules the
+  runner executes all come from those bytes. `sitting_runner.py` hashes its own source when it starts.
 - **Inputs.** Plan, evidence, writer state and binding are size-checked before they are read (regular files only);
-  JSON must be an object without duplicate keys, NaN or Infinity; NUL, control, zero-width and bidi characters
-  refuse; service names, variable names and paths must match their grammar; secrets are scanned in the raw text and
-  in every decoded string.
+  JSON must be an object without duplicate keys, NaN or Infinity (also by overflow, e.g. `1e999`); NUL, control,
+  zero-width, every Unicode Bidi_Control (U+061C included), lone surrogate and tag characters refuse; service
+  names, variable names and paths must match their grammar. Evidence and writer-state.json are secret-scanned in
+  every decoded string and in the raw text; only `*sha256` keys (64 hex), `image` (`<ref>@sha256:<64 hex>`) and
+  `commitHash`/`deployment_commit`/`branch_head_commit` (40 hex) may carry long hex. The frozen plan is not
+  secret-scanned (it holds IDs and digests); it is character-checked and bound by sha256.
+- **Time bounds.** `begin closed-configuration` refuses `BASELINE_STALE` if the baseline PASS is more than 6 hours
+  old: start a new run with a fresh baseline.
 
 Close evidence per step (names and status only):
 
 | Step | Evidence the runner checks |
 |---|---|
-| baseline | the raw baseline export: IDs equal the frozen target, names/domains/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the five Compliance image source files in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
+| baseline | the raw baseline export: IDs equal the frozen target, names/domains/TCP proxies/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the five Compliance image source files in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
 | decisions | none; no OPEN/RECOMMENDED entry; the note names the DEFERRED ones (D14, D16), which still block admission |
 | production-branch-repoint | as before; the image digests are recorded for later readbacks |
 | merge | `services` (four: repo, branch `production`, full commit, image digest = repoint), `result` PASS, `checked` |
 | new-resources | new service and volume UUIDs, unique, none equal to an existing ID |
-| closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true; seo also the four kill switches |
-| secret-commit | begin: Compliance guard. close: `staged_names` exactly writer-state.json's names, `staged_services` their services, readback of the four as for merge |
-| compliance-commission | begin: commission guard. close: COMMISSIONED_CLOSED output as before |
+| closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true. closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. seo: the four kill switches (health fields: questions file R3-Q2) |
+| secret-commit | begin: Compliance guard. close: `staged_names` exactly the names the secret-provision PASS recorded (writer-state.json must still have the recorded sha256), `staged_services` their services, readback of the four as for merge |
+| compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) |
 | ledger-switch | staged ledger and compliance, plus `compliance_variable_names` (after the commit) without `LEDGER_SERVICE_URL` |
 | routing | staged routing services plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>}` |
-| schedule-activation | cron `0 11 * * *`, launch `1`, first due exactly 11:00 UTC on the day after the America/Los_Angeles date at close (D12) |
+| schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used) |
 | backup-proof, schedule-removal, portal, admission | attestation `result` PASS with a non-empty list of distinct checks |
 
 ```sh
