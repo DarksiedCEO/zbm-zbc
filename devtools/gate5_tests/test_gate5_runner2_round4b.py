@@ -372,6 +372,59 @@ class ProvisionOperatorValidateMore(unittest.TestCase):
         self.assertEqual(self.f.writes, [])
 
 
+class LaneMRound4bRunner(r4.Base):
+    """Lane M re-check of the round-4b runner code (seed 31, 40 of 69 mutants in the new lines): killing tests."""
+
+    def stop(self):
+        with contextlib.redirect_stdout(self.out):
+            return sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])
+
+    def test_stop_with_nothing_to_anchor_refuses_and_writes_nothing(self):
+        self.history("baseline")
+        n = len(self.records())
+        self.assertRefused("NOTHING_TO_ANCHOR", self.stop)
+        self.assertEqual(len(self.records()), n)
+
+    def test_stop_on_a_chained_stop_refuses(self):
+        self.call("begin", "baseline")
+        self.close("baseline", result="FAIL")
+        self.assertTrue((self.run / "STOP").exists())
+        n = len(self.records())
+        self.assertRefused("NOTHING_TO_ANCHOR", self.stop)
+        self.assertEqual(len(self.records()), n)
+
+    def test_signal_held_at_the_stop_confirmation_anchors_nothing(self):
+        self.call("begin", "baseline")
+        (self.run / "STOP").write_text("{}")  # a plain STOP with no chained record
+        n = len(self.records())
+
+        def confirm(phrase):
+            sr._HELD.append(15)
+
+        with patch.object(sr, "confirm", confirm):
+            self.assertRefused("INTERRUPTED_NOTHING_ANCHORED", self.stop)
+        self.assertEqual(len(self.records()), n)
+
+    def test_writer_target_needs_project_and_environment(self):
+        run = self.history(*before("secret-provision"))
+        for key in ("project_id", "environment_id"):
+            with self.subTest(key), patch.dict(sr.provision_operator.AUTHORIZED_TARGET, {key: str(uuid.uuid4())}):
+                self.assertRefused("WRITER_TARGET_NOT_RUN_TARGET", sr.writer_target_check, run, self.root / "none")
+
+    def test_binding_size_bound_is_exact(self):
+        run = self.history(*before("secret-provision"))
+        raw = json.dumps(binding(self.baseline))
+        f = self.root / "binding-big.json"
+        f.write_text(raw + " " * (2_000_000 - len(raw)))
+        sr.writer_target_check(run, f)
+        f.write_text(raw + " " * (2_000_001 - len(raw)))
+        self.assertRefused("BINDING_TOO_LARGE", sr.writer_target_check, run, f)
+
+    def test_run_is_required_on_the_command_line(self):
+        with contextlib.redirect_stderr(__import__("io").StringIO()), self.assertRaises(SystemExit):
+            sr.main(["status"])
+
+
 class ChecklistRound4b(unittest.TestCase):
     """R4-Q2, Q3, Q5, Q6: the checklist says what Andre approved."""
 
