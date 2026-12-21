@@ -390,7 +390,7 @@ class ShadowedImports(unittest.TestCase):
 
 
 class CodeManifestEveryEntry(R3Base):
-    """rt-labyrinth substitution-accepted:freeze_plan.py:14 (high, zoneinfo) and rt-inquisitor P1 — code_manifest lists
+    """rt-labyrinth substitution-accepted:freeze_plan.py:14 (high, zoneinfo), rt-inquisitor P1 — code_manifest lists
     only top-level *.py/*.json/*.mjs, so a package directory, a sourceless .pyc, a symlink or __pycache__ is never
     seen."""
 
@@ -419,8 +419,8 @@ class CodeManifestEveryEntry(R3Base):
 
 
 class ModuleLoadRefusal(unittest.TestCase):
-    """rt-inquisitor claim-falsified checklist:321 (review, P4) — a gate5 module the snapshot refuses at import gives a
-    raw traceback and exit 1 instead of SITTING_REFUSED and exit 2."""
+    """rt-inquisitor claim-falsified checklist:321 (review, P4) — a gate5 module the snapshot refuses at import gives
+    a raw traceback and exit 1 instead of SITTING_REFUSED and exit 2."""
 
     def test_symlinked_module_is_a_clean_refusal(self):
         with __import__("tempfile").TemporaryDirectory() as t:
@@ -613,7 +613,7 @@ class CliChildParentCheck(unittest.TestCase):
 
 
 class FirstDueAndNoPause(R3Base):
-    """rt-nemesis unowned-surface:sitting_runner.py:1116 (review) — schedule-activation accepts a first due in the past;
+    """rt-nemesis unowned-surface:sitting_runner.py:1116 (review) — schedule-activation accepts a past first due;
     :1390 (review) — the closed-configuration close is not time bounded (26 h after the baseline passes)."""
 
     def test_past_first_due_refuses(self):
@@ -649,7 +649,7 @@ class DanglingStopSymlink(R3Base):
 
 
 class FreezeWritesOnlyAcceptedPlans(unittest.TestCase):
-    """rt-gremlin validation-inconsistent:freeze_plan.py:102 (review) — freeze writes plans holding Infinity (1e999) or
+    """rt-gremlin validation-inconsistent:freeze_plan.py:102 (review) — freeze writes plans holding Infinity or
     deeper nesting than the runner reads."""
 
     def test_overflow_and_depth_refuse_at_freeze(self):
@@ -678,6 +678,43 @@ class ChecklistRound4(unittest.TestCase):
         self.assertNotIn("an unlisted file on disk refuses), the", doc)
         self.assertIn("`sha256:<hex>` under any other key refuses", doc)
         self.assertIn("not checked by the runner", " ".join(sr.BY_NAME["owner-limits"]["actions"]))
+
+
+IMPORT_PROBE = r"""
+import contextlib, io, json, sys, tempfile
+from pathlib import Path
+sys.path.insert(0, sys.argv[1]); sys.path.insert(0, sys.argv[2])
+import sitting_runner as sr
+import freeze_plan as fp
+from runner2_support import MemoryKeyStore
+from test_gate5_runner2 import baseline
+t = Path(tempfile.mkdtemp())
+sr.KEYSTORE = MemoryKeyStore(); sr.PRIVATE_ROOT = t; sr.confirm = lambda p: None; sr.open_blockers = lambda n: []
+b = baseline(); plan = t / "plan.json"; plan.write_text(json.dumps(fp.freeze(json.dumps(b))))
+run = t / "run"; run.mkdir(mode=0o700); ev = t / "ev.json"; ev.write_text(json.dumps(b))
+before = set(sys.modules)
+with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+    sr.main(["begin", "baseline", "--run", str(run), "--plan", str(plan)])
+    sr.main(["close", "baseline", "--result", "PASS", "--evidence", str(ev), "--run", str(run), "--plan", str(plan)])
+    sr.main(["status", "--run", str(run)])
+    for argv in (["close", "baseline", "--result", "BOGUS", "--run", str(run), "--plan", str(plan)], ["nonsense"]):
+        try:
+            sr.main(argv)
+        except (sr.Refused, SystemExit):
+            pass
+print(json.dumps(sorted(set(sys.modules) - before)))
+"""
+
+
+class NoImportAfterParse(unittest.TestCase):
+    """Brief B2 (rt-labyrinth freeze_plan:14 lazy zoneinfo): no module is imported once arguments are parsed (begin,
+    close, status, a refusal and an argparse error), so nothing can be resolved after the code manifest check."""
+
+    def test_no_new_modules(self):
+        r = subprocess.run([sys.executable, "-B", "-c", IMPORT_PROBE, str(GATE5), str(TESTS)], capture_output=True,
+                           text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-500:])
+        self.assertEqual(json.loads(r.stdout.strip().splitlines()[-1]), [])
 
 
 # =========================================================================== D9. rt-mutagen survivors (17)
@@ -739,8 +776,8 @@ class MutagenSurvivorsRunner(R3Base):
     def test_1165_commission_log_sha256_must_be_64_hex(self):
         for bad in (12345, "abc", "B" * 64):
             with self.subTest(bad=bad):
-                self.assertRefused("COMMISSION_NOT_CLOSED", sr.verify, "commission", {**commission(), "log_sha256": bad},
-                                   self.run, self.frozen)
+                self.assertRefused("COMMISSION_NOT_CLOSED", sr.verify, "commission",
+                                   {**commission(), "log_sha256": bad}, self.run, self.frozen)
 
     def test_1173_commission_log_records_bounds(self):
         for counts in ((0, 0), (0, 3), (4, 3)):

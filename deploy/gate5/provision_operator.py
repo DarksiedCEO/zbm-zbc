@@ -8,7 +8,8 @@ Never remove it to retry: reconcile remote state and prepare a newly approved ru
 import sys
 # Launch isolation (round 4): the writer runs only under `python3 -I -B ...` (the sitting runner's bootstrap); any
 # other launch is refused before an import that could be shadowed (sys is built in).
-if __name__=='__main__' and not (sys.flags.isolated and getattr(sys.flags,'safe_path',False) and sys.flags.dont_write_bytecode):
+if __name__=='__main__' and not (sys.flags.isolated and getattr(sys.flags,'safe_path',False)
+                                 and sys.flags.dont_write_bytecode):
     sys.stderr.write('STOP: LAUNCH_NOT_ISOLATED; provisioning refused; rollout HOLD.\n');raise SystemExit(2)
 import argparse  # noqa: E402
 import getpass  # noqa: E402

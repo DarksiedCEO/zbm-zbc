@@ -46,6 +46,8 @@ import importlib.abc, importlib.util, secrets, signal, stat, subprocess, time, t
 import posixpath  # noqa: E402
 from pathlib import Path  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
+# Codec lookups import encodings.* lazily: resolve the one safe_text uses now, before arguments are parsed.
+'\n'.encode('unicode_escape').decode('ascii')
 
 ROOT = Path(_SELF_PATH).parent
 SELF_SHA256 = hashlib.sha256(_SELF_BYTES).hexdigest()
@@ -301,7 +303,8 @@ try:
 except BaseException as _load_error:  # noqa: BLE001
     if __name__ != '__main__':
         raise
-    _code = str(_load_error) if isinstance(_load_error, Refused) else 'CODE_MODULE_LOAD_FAILED:' + type(_load_error).__name__
+    _code = (str(_load_error) if isinstance(_load_error, Refused)
+             else 'CODE_MODULE_LOAD_FAILED:' + type(_load_error).__name__)
     sys.stderr.write('SITTING_REFUSED: ' + _code.encode('unicode_escape').decode('ascii')[:300] + '\n')
     raise SystemExit(2) from None
 
@@ -1537,7 +1540,8 @@ def commission_check(ev):
     passes = ev['passes']
     need(type(passes) is list and len(passes) == 2 and all(type(p) is dict and set(p) == PASS_KEYS for p in passes),
          'COMMISSION_RESTART_PROOF')
-    need(all(type(p['existing_store']) is bool for p in passes) and [p['existing_store'] for p in passes] == [False, True]
+    need(all(type(p['existing_store']) is bool for p in passes)
+         and [p['existing_store'] for p in passes] == [False, True]
          and all(type(p['proposal_id']) is str and PROPOSAL_ID.fullmatch(p['proposal_id']) for p in passes)
          and passes[0]['proposal_id'] == passes[1]['proposal_id']
          and all(is_int(p['log_records']) for p in passes)
