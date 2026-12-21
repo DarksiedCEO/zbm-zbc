@@ -404,7 +404,10 @@ STEPS = [
         + PRODUCTION_COMMIT_FULL + ' and the image digest recorded at the repoint (D07)',
         'Read back the Ledger: image-sourced, digest equal to the owner image the ledger-switch phase set'],
         'Restore recorded URL names to their pre-sitting references; redeploy affected services.', 'routing'),
-    step('owner-limits', 'operator', ['routing'], ['Stage approved limits on ledger, legal, finance, seo; read back effective byte limits; approve; commit'],
+    step('owner-limits', 'operator', ['routing'], ['Stage approved limits on ledger, legal, finance, seo; the operator '
+                                                   'reads back effective byte limits (not checked by the runner: '
+                                                   'close evidence is the staged-services readback only); approve; '
+                                                   'commit'],
         'Restore pre-sitting limit settings (recorded at baseline as UNKNOWN unless exposed).', 'staged'),
     *[step('owner-activation:' + o, 'operator', ['owner-limits'] if i == 0 else ['owner-activation:' + OWNER_ORDER[i - 1]],
            [f'Set BACKUP_LAUNCH_ENABLED=1 on {o}; deploy; native health and control authentication pass before next owner',

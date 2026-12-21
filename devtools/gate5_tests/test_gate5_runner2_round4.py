@@ -663,6 +663,242 @@ class FreezeWritesOnlyAcceptedPlans(unittest.TestCase):
                 fp.freeze(case)
 
 
+class ChecklistRound4(unittest.TestCase):
+    """D8 doc fixes: the documented launch lines (rt-labyrinth :30, rt-inquisitor checklist:294), the 'read once'
+    sentence (rt-inquisitor checklist:333), the digest-key rule (checklist:340) and the owner-limits action text
+    (rt-counterfeit :362) say what the code does."""
+
+    def test_doc_claims(self):
+        doc = (REPO / "docs/deploy/gate5-sitting-checklist.md").read_text()
+        self.assertNotIn("python3 -B deploy/gate5/sitting_runner.py", doc)
+        self.assertNotIn("python3 -B deploy/gate5/freeze_plan.py", doc)
+        self.assertIn("python3 -I -B -P deploy/gate5/sitting_runner.py init", doc)
+        self.assertIn("python3 -I -B -P deploy/gate5/freeze_plan.py", doc)
+        self.assertNotIn("Each process reads every gate5 code and data file once", doc)
+        self.assertNotIn("an unlisted file on disk refuses), the", doc)
+        self.assertIn("`sha256:<hex>` under any other key refuses", doc)
+        self.assertIn("not checked by the runner", " ".join(sr.BY_NAME["owner-limits"]["actions"]))
+
+
+# =========================================================================== D9. rt-mutagen survivors (17)
+class MutagenSurvivorsRunner(R3Base):
+    """rt-mutagen mutant-survived in sitting_runner.py (red team #3): one killing test per non-equivalent survivor.
+    These pin behaviour c006fc94 already had, so they pass there too (they are mutation kills, not regressions)."""
+
+    def forged_chain(self, mutate):
+        """Re-MAC and re-anchor records after mutate (a forger WITH the key, to reach the checks behind the HMAC)."""
+        self.forge(mutate, with_key=True)
+        return sr.status(self.run)["chain"]
+
+    def test_681_facts_are_covered_by_the_record_hmac(self):
+        key = os.urandom(32)
+        r = {"seq": 1, "facts": {"images": {"ledger": "a" * 64}}, "hmac": None}
+        self.assertNotEqual(sr.mac(key, r), sr.mac(key, {**r, "facts": {"images": {"ledger": "b" * 64}}}))
+
+    def test_786_fail_without_a_preceding_stop_refuses(self):
+        self.call("begin", "baseline")
+        recs = [json.loads(p.read_text()) for p in self.records()]
+        fail = dict(recs[0], status="FAIL", note="forged")
+        self.assertIn("RECORD_TRANSITION", self.forged_chain(lambda rs: [dict(recs[0]), fail]))
+
+    def test_790_evidence_reused_inside_the_chain_refuses(self):
+        self.history("baseline")
+        recs = [json.loads(p.read_text()) for p in self.records()]
+        ev = "e" * 64
+        out = self.forged_chain(lambda rs: [dict(recs[0], evidence_sha256=ev), dict(recs[1], evidence_sha256=ev)])
+        self.assertIn("EVIDENCE_REUSED_IN_CHAIN", out)
+
+    def test_849_stop_refuses_an_evidence_free_record(self):
+        run = self.history("baseline")
+        (self.run / "STOP").write_text("{}")
+        self.assertRefused("RUN_STOPPED", run.append, "decisions", "UNKNOWN")
+        self.assertRefused("RUN_STOPPED", run.append, "baseline", "PASS")
+        d2 = self.root / "run-b"
+        d2.mkdir(mode=0o700)
+        run2 = self.history("baseline", run=d2)
+        run2.append("baseline", "STOP", note="chained only")  # a chained STOP record, no plain file
+        self.assertFalse((d2 / "STOP").exists())
+        n = len(self.records(d2))
+        self.assertRefused("RUN_STOPPED", run2.append, "decisions", "UNKNOWN")
+        self.assertEqual(len(self.records(d2)), n)
+
+    def test_1281_writer_state_bytes_are_bound(self):
+        self.begin_open("secret-commit", evidence=__import__("test_gate5_runner2").guard())
+        f = self.run / "writer-state.json"
+        f.write_text(json.dumps(json.loads(f.read_text()), indent=2))  # same names, different bytes
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": readback()}
+        self.assertRefused("WRITER_STATE_CHANGED", self.close, "secret-commit", ev)
+
+    def test_1283_staged_names_must_be_all_writer_names(self):
+        self.begin_open("secret-commit", evidence=__import__("test_gate5_runner2").guard())
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES[:-1],
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": readback()}
+        self.assertRefused("SECRET_COMMIT_NAMES_NOT_WRITER_STATE", self.close, "secret-commit", ev)
+
+    def test_1165_commission_log_sha256_must_be_64_hex(self):
+        for bad in (12345, "abc", "B" * 64):
+            with self.subTest(bad=bad):
+                self.assertRefused("COMMISSION_NOT_CLOSED", sr.verify, "commission", {**commission(), "log_sha256": bad},
+                                   self.run, self.frozen)
+
+    def test_1173_commission_log_records_bounds(self):
+        for counts in ((0, 0), (0, 3), (4, 3)):
+            ev = commission()
+            ev["passes"][0]["log_records"], ev["passes"][1]["log_records"] = counts
+            with self.subTest(counts=counts):
+                self.assertRefused("COMMISSION_RESTART_PROOF", sr.verify, "commission", ev, self.run, self.frozen)
+
+    def test_1065_control_health_must_be_healthy(self):
+        ev = {**staged("control-activation"), **CONTROL_OK, "control_health": "degraded"}
+        self.assertRefused("CONTROL_NOT_HEALTHY", sr.verify, "staged", ev, self.run, self.frozen,
+                           step="control-activation")
+
+    def test_150_bootstrap_exits_when_its_runner_is_already_gone(self):
+        code = sr.code_manifest()
+        r = subprocess.run([sys.executable, "-I", "-B", "-c", sr.WRITER_BOOTSTRAP, str(GATE5),
+                            code["provision_operator.py"], code["credential_plan.py"], str(os.getpid() + 7)],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 2)
+        self.assertNotIn("HOLD", r.stdout)  # the dormant writer never started
+
+    def test_1475_the_writer_group_is_killed_on_an_exception(self):
+        pidfile = self.root / "w.pid"
+        args = [sys.executable, "-c", "import os,sys,time; open(sys.argv[1],'w').write(str(os.getpid())); "
+                "time.sleep(30)", str(pidfile)]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            sr.run_writer_process(args, timeout=1.5)
+        pid = int(pidfile.read_text())
+        with self.assertRaises(ProcessLookupError):
+            os.kill(pid, 0)
+
+    def test_1514_interrupt_during_close_fails_and_stops(self):
+        self.begin_open("baseline")
+
+        def interrupted(phrase):
+            raise sr.Interrupted(signal.SIGTERM)
+
+        with patch.object(sr, "confirm", interrupted):
+            with self.assertRaises(sr.Refused):
+                self.call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
+        self.assertEqual(self.status_of("baseline"), "FAIL")
+        self.assertTrue(sr.status(self.run)["stopped"])
+
+
+class MutagenSurvivorsFreezeAndWriter(unittest.TestCase):
+    """rt-mutagen mutant-survived in freeze_plan.py:69 and provision_operator.py:44/161/195/247 (red team #3)."""
+
+    def test_fp69_duplicate_service_entry_refuses(self):
+        from test_sitting_runner import synthetic_baseline
+        b = synthetic_baseline()
+        seo = next(s for s in b["services"] if s["service"]["name"] == "seo")
+        dup = copy.deepcopy(next(s for s in b["services"] if s["service"]["name"] == "detection"))
+        dup["service"]["id"] = str(uuid.uuid4())
+        b["services"][b["services"].index(seo)] = dup
+        with self.assertRaisesRegex(fp.Refused, "EXISTING_SERVICE_SET"):
+            fp.check_baseline(b)
+
+    def test_po161_failure_after_a_completed_write_is_unknown(self):
+        f = Fake()
+        state = {"written": False, "reads": 0}
+        real_read, real_write = f.read, f.write
+        services = len(f.binding["services"])
+
+        def write(s, n, v):
+            real_write(s, n, v)
+            state["written"] = True
+
+        def read(s):
+            if state["written"]:
+                state["reads"] += 1
+                if state["reads"] > services:  # the post-write readback passes; the next pre-write check fails
+                    raise po.Refused("synthetic read failure")
+            return real_read(s)
+
+        with __import__("tempfile").TemporaryDirectory() as d:
+            with self.assertRaises(po.Refused):
+                po.execute(f.binding, Path(d) / "state", read, write, f.prompt, f.generate)
+            st = json.loads((Path(d) / "state").read_text())
+        self.assertTrue(st["completed_names"])
+        self.assertIsNone(st["attempted_name"])
+        self.assertEqual(st["status"], "UNKNOWN")
+
+    def test_po247_main_installs_the_signal_handlers(self):
+        seen = {}
+
+        def execute(*a, **k):
+            seen.update({s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)})
+            return {"status": "COMPLETE_HOLD", "written_names": ()}
+
+        class CLI:
+            def __init__(self, binding):
+                pass
+
+            def version(self):
+                pass
+
+            read = write = None
+
+        with patch.object(po, "read_binding", lambda p: "{}"), patch.object(po, "decode", lambda raw: {}), \
+                patch.object(po, "CLI", CLI), patch.object(po, "execute", execute), \
+                contextlib.redirect_stdout(__import__("io").StringIO()):
+            po.main(["--apply", "--binding", "b", "--state", "s", "--confirm-exclusive-sitting",
+                     "--confirm-production-branch-pinned", "--confirm-manual-sealing",
+                     "--confirm-presence-manifest-current"])
+        self.assertTrue(seen and all(h is po._on_signal for h in seen.values()), seen)
+
+    def spawn_group(self, d):
+        """A session leader that starts a grandchild; returns (leader pid, grandchild pid)."""
+        gpid = Path(d) / "g.pid"
+        leader = subprocess.Popen(["/bin/sh", "-c", "sleep 30 & echo $! > " + str(gpid) + "; wait"],
+                                  start_new_session=True)
+        for _ in range(100):
+            if gpid.exists() and gpid.read_text().strip():
+                break
+            time.sleep(0.05)
+        return leader, int(gpid.read_text())
+
+    def gone(self, pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        with open("/proc/%d/stat" % pid) as f:
+            return f.read().split()[2] == "Z"
+
+    def test_po44_kill_reaches_the_whole_cli_group(self):
+        with __import__("tempfile").TemporaryDirectory() as d:
+            leader, grandchild = self.spawn_group(d)
+            po._kill_group(leader.pid)
+            leader.wait(timeout=10)
+            time.sleep(0.2)
+            alive = not self.gone(grandchild)
+            if alive:
+                os.kill(grandchild, signal.SIGKILL)
+        self.assertFalse(alive, "a child of the CLI outlived the kill")
+
+    def test_po195_interrupt_during_a_cli_call_kills_its_group(self):
+        cli = po.CLI(Fake().binding)
+        started = {}
+
+        def fake_run(args, **kw):
+            started["p"] = subprocess.Popen(["/bin/sleep", "30"], start_new_session=True,
+                                            preexec_fn=kw["preexec_fn"], pass_fds=kw["pass_fds"])
+            time.sleep(0.2)
+            raise po.Interrupted(signal.SIGTERM)
+
+        with patch.object(po.subprocess, "run", fake_run):
+            with self.assertRaises(po.Interrupted):
+                cli.call(["railway", "--version"])
+        p = started["p"]
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
+            self.fail("the CLI call's group survived the interrupt")
+
+
 # =========================================================================== wiring: the real CLI entrypoint
 DRIVER = r"""
 import json, os, runpy, sys
