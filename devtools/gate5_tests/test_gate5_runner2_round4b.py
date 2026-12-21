@@ -343,6 +343,35 @@ class ProvisionOperatorSurvivorsChunks(unittest.TestCase):
         self.assertEqual(resource.getrlimit(resource.RLIMIT_CORE)[0], 0)
 
 
+class ProvisionOperatorValidateMore(unittest.TestCase):
+    """Lane M chunks (seeds 21-25) survivors in validate()/execute(): duplicate names, duplicate ids, and execute's
+    own validate call."""
+
+    def setUp(self):
+        import provision_operator as po
+        from test_provision_operator import Fake
+        self.po, self.f = po, Fake()
+
+    def test_duplicates_refuse(self):
+        import copy
+        a, b = sorted(self.f.binding["services"])[:2]
+        c = copy.deepcopy(self.f.binding)
+        c["services"][a]["names"] = ["SAME", "SAME"]
+        d = copy.deepcopy(self.f.binding)
+        d["services"][b]["id"] = d["services"][a]["id"]
+        for case in (c, d):
+            with self.subTest(), self.assertRaises(self.po.Refused):
+                self.po.validate(case)
+
+    def test_execute_validates_before_touching_anything(self):
+        with __import__("tempfile").TemporaryDirectory() as t:
+            state = Path(t) / "state"
+            with self.assertRaises(self.po.Refused):
+                self.po.execute({}, state, self.f.read, self.f.write, self.f.prompt, self.f.generate)
+            self.assertFalse(state.exists())
+        self.assertEqual(self.f.writes, [])
+
+
 class ChecklistRound4b(unittest.TestCase):
     """R4-Q2, Q3, Q5, Q6: the checklist says what Andre approved."""
 
