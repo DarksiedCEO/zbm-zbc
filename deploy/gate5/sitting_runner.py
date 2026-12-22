@@ -817,7 +817,7 @@ def _tmp_with(d, data):
 def write_atomic(f, data):
     """tmp (O_EXCL) + fsync + link + directory fsync: the file appears complete or not at all and never replaces an
     existing one. The tmp file is removed in every non-crash path; a crash can leave a stray .tmp-* entry, which
-    makes the run directory refuse (fail closed)."""
+    makes the run load as stopped (round 7, STRAY_TMP)."""
     need(not f.exists(), 'RECORD_EXISTS')
     tmp = _tmp_with(f.parent, data)
     try:

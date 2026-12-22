@@ -307,8 +307,8 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
 - **Records.** Each transition (begin = UNKNOWN, close = PASS or FAIL, and STOP) is one atomic file `rec-NNNN.json`
   (tmp, fsync, link, directory fsync) carrying run id, plan sha256, step, status, evidence sha256, the sha256 of the
   previous record and an HMAC-SHA256 over its canonical bytes. A record that is edited, reordered, missing or
-  copied from another run, or any other entry in the run directory (a stray `.tmp-*` file or a sub-directory
-  included), refuses. Evidence single use is keyed by the sha256 of its typed normal form (round 4: keys and strings
+  copied from another run, or any other entry in the run directory (a sub-directory included), refuses (round 7: a
+  crash leftover `.tmp-*` of the runner's or the writer's own name pattern instead loads as stopped). Evidence single use is keyed by the sha256 of its typed normal form (round 4: keys and strings
   NFC, integral numbers as integers, booleans kept apart from numbers, and every list treated as a set, sorted and
   deduplicated), so a re-encoded copy (indent, key order, escapes, list order, duplicates, Unicode normalisation) is
   the same evidence: it closes one step in one run only (also across runs, through

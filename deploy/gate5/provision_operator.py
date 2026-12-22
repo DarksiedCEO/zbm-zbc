@@ -117,7 +117,7 @@ def materialize(value):
 def checkpoint(path,state):
     """Atomic (round 4): a new temp file in the same directory (O_EXCL, 0600), fsync, rename over the state file,
     directory fsync. A kill at any instant leaves either the previous complete state or the new one, never a torn
-    file; a stray temp file from a crash makes the sitting runner's run directory refuse (fail closed)."""
+    file; a stray temp file from a crash makes the sitting runner's run load as stopped (round 7)."""
     path=Path(path);data=(json.dumps(state,sort_keys=True)+'\n').encode()
     tmp=path.parent/('.tmp-writer-'+os.urandom(8).hex())
     fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
