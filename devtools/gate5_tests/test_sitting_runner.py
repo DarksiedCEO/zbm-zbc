@@ -115,8 +115,12 @@ class Runner(unittest.TestCase):
         self.assertEqual(sr.BY_NAME['owner-activation:seo']['evidence'], 'seo_activation')
         self.assertEqual(sr.BY_NAME['owner-activation:ledger']['evidence'], 'staged')
         frozen = json.loads(self.plan.read_text())
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from runner2_support import chain_pass, chain_begin  # R10-Q2: the readback is captured after the step's begin
+        chain_pass(self.run, self.plan); chain_begin(self.run, self.plan, 'owner-activation:seo')
         base = {'staged_services': ['seo'], 'unrelated_staged_changes': 0, 'readback_matches_frozen_plan': True,
-                'native_health': 'healthy', 'control_authentication': 'PASS'}  # R3-Q2 (Andre, 2026-12-20)
+                'native_health': 'healthy', 'control_authentication': 'PASS',  # R3-Q2 (Andre, 2026-12-20)
+                'captured_at': dt.datetime.now(dt.timezone.utc).isoformat()}  # R10-Q2
         good = {**base, 'seo_capabilities_by_env': ['audit', 'fetch', 'render', 'ai_probe']}
         self.assertTrue(sr.verify('seo_activation', good, self.run, frozen))
         for bad, code in (({**base, 'seo_capabilities_by_env': ['audit', 'fetch', 'render']}, 'SEO_KILL_SWITCH_NOT_ENGAGED'),
@@ -165,7 +169,8 @@ class Runner(unittest.TestCase):
     def test_baseline_pass_prints_no_ids(self):
         with patch.object(sr, 'open_blockers', lambda name: []):
             self.call('begin', 'baseline', '--run', str(self.run), '--plan', str(self.plan))
-            self.call('close', 'baseline', '--run', str(self.run), '--plan', str(self.plan), '--result', 'PASS', '--evidence', self.evidence(self.baseline))
+            fresh = {**self.baseline, 'captured_at': dt.datetime.now(dt.timezone.utc).isoformat()}  # R10-Q1: after begin
+            self.call('close', 'baseline', '--run', str(self.run), '--plan', str(self.plan), '--result', 'PASS', '--evidence', self.evidence(fresh))
         self.assertEqual(sr.record(self.run, 'baseline')['status'], 'PASS')
         ids = [s['service']['id'] for s in self.baseline['services']] + [self.baseline['environment']['project']['id']]
         self.assertFalse(any(i in self.out.getvalue() for i in ids))

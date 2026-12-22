@@ -354,7 +354,7 @@ STEPS = [
         're-source services',
         'Close evidence is the raw baseline export: project, environment, service and volume IDs must equal the '
         'frozen plan\'s; variable names, domains and source repo/branch/image per service must equal it; captured '
-        'within 2 hours',
+        'within 2 hours AND after this begin (round 10b: export after `begin baseline`, close within 30 minutes)',
         'Sitting-start image source check (runner, at close): in this checkout every file the Compliance '
         'Dockerfile copies into the image (' + ', '.join(IMAGE_SOURCE_FILES + IMAGE_SOURCE_DIRS) + ') plus the '
         'Dockerfile is byte-identical to f5fa44b6 (one digest pinned in the runner; the vendored restic binary is '
@@ -2068,14 +2068,15 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         return note, None
     if kind == 'seo_activation':
         # R3-Q2 (Andre, 2026-12-20 19:07 PT): seo also needs native health and control authentication.
-        need(type(ev) is dict and set(ev) == STAGED_KEYS | {'seo_capabilities_by_env'} | OWNER_HEALTH_KEYS,
-             'STAGED_SCHEMA')
+        need(type(ev) is dict and set(ev) == STAGED_KEYS | {'seo_capabilities_by_env', 'captured_at'}  # R10-Q2
+             | OWNER_HEALTH_KEYS, 'STAGED_SCHEMA')
         caps = ev['seo_capabilities_by_env']
         need(type(caps) is list and all(type(c) is str for c in caps) and SEO_KILLED <= set(caps),
              'SEO_KILL_SWITCH_NOT_ENGAGED')
         note = staged_check({k: v for k, v in ev.items() if k in STAGED_KEYS}, 'owner-activation:seo')
         need(ev['native_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'OWNER_NOT_HEALTHY')
-        return note + '; native health and control authentication PASS; seo audits killed by env (D16)', None
+        health_fresh(ev, d, ctx, 'owner-activation:seo', now)  # R10-Q2
+        return note + '; native health and control authentication PASS (fresh); seo audits killed by env (D16)', None
     if kind == 'ledger_switch':
         need(type(ev) is dict and set(ev) == STAGED_KEYS | {'compliance_variable_names'}, 'STAGED_SCHEMA')
         note = staged_check({k: v for k, v in ev.items() if k != 'compliance_variable_names'}, 'ledger-switch')
@@ -2334,7 +2335,7 @@ def attest(ev):
 # admission run for now: for a sitting run it conflicts with main test test_sitting_runner.py
 # Runner.test_baseline_pass_prints_no_ids (its export is captured in setUp, before begin); the prepared patch adds
 # 'sitting' here together with that main-test change (R10-Q1, waiting for Andre).
-BASELINE_AFTER_BEGIN_KINDS = ('admission',)
+BASELINE_AFTER_BEGIN_KINDS = ('sitting', 'admission')  # R10-Q1
 
 def baseline_check(ev, frozen, evidence_sha, now):
     """A malformed export (missing keys, null names, wrong types) is a refusal that leaves the step open, never a
@@ -2354,7 +2355,9 @@ def _baseline_check(ev, frozen, evidence_sha, now):
     captured = dt.datetime.fromisoformat(ev['captured_at'].replace('Z', '+00:00'))
     need(captured.tzinfo is not None, 'BASELINE_NOT_FRESH')
     age = now - captured
-    need(dt.timedelta(0) <= age <= dt.timedelta(hours=2), 'BASELINE_NOT_FRESH')
+    # Round 10b: the same 60 s clock-skew allowance as every other point-in-time readback (fresh_capture, which the
+    # baseline now also passes: captured after the step's UNKNOWN record, at most 30 minutes old).
+    need(-CAPTURE_SKEW <= age <= dt.timedelta(hours=2), 'BASELINE_NOT_FRESH')
     target = plan_target(frozen)
     env = ev['environment']
     need(env['project']['id'] == target['project_id'] and env['environment']['id'] == target['environment_id'],

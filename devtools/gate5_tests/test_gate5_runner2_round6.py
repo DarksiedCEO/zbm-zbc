@@ -151,9 +151,9 @@ class RegistryWedgeAndLock(r4.Base):
         self.assertEqual(len([e for e in os.listdir(self.root / sr.REGISTRY_NAME) if not e.startswith(".")]), 1)
         run2 = self.root / "run2"
         run2.mkdir(mode=0o700)
-        other = dict(self.baseline, captured_at=real_dt.datetime.now(U).isoformat())
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "baseline", run=run2)
+            other = dict(self.baseline, captured_at=real_dt.datetime.now(U).isoformat())  # R10-Q1: after begin
             self.assertEqual(self.close("baseline", other, run=run2), 0)  # not wedged
 
     def test_stop_works_whatever_the_registry_state(self):

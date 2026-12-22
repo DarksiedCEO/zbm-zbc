@@ -383,6 +383,14 @@ def captured_at(ahead=20):
     return t.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 
 
+def begun_before(step, instant):
+    """R10-Q1 (round 10b): a stand-in run context for a verifier called directly: `step` begun (an UNKNOWN record) one
+    second before `instant` (the evidence's capture time), so the evidence is captured after the step's begin."""
+    import types
+    t = _dt.datetime.fromisoformat(instant.replace('Z', '+00:00')) - _dt.timedelta(seconds=1)
+    return types.SimpleNamespace(chain=[{'step': step, 'status': 'UNKNOWN', 'at': t.isoformat()}])
+
+
 def deployment_id():
     """Round 7: a fresh synthetic Railway deployment id (UUID) per readback row."""
     return str(_uuid.uuid4())

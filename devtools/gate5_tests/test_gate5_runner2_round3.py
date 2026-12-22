@@ -298,11 +298,11 @@ class ActivationHealthEvidence(Base):
         self.begin_open("owner-activation:seo")
         bare = {"staged_services": ["seo"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
                 "seo_capabilities_by_env": ["audit", "fetch", "render", "ai_probe"]}
-        for bad in (bare, {**bare, **OWNER_OK, "control_authentication": "FAIL"}):
+        for bad in (bare, fresh({**bare, **OWNER_OK, "control_authentication": "FAIL"})):
             with self.subTest(bad=sorted(bad)), self.assertRaises(sr.Refused):
                 self.close("owner-activation:seo", bad)
         self.assertEqual(self.status_of("owner-activation:seo"), "UNKNOWN")
-        self.assertEqual(self.close("owner-activation:seo", {**bare, **OWNER_OK}), 0)
+        self.assertEqual(self.close("owner-activation:seo", fresh({**bare, **OWNER_OK})), 0)  # R10-Q2
 
     def test_control_activation_needs_alert_receipt(self):
         self.begin_open("control-activation")

@@ -513,5 +513,31 @@ class MutagenRT10(Exact, r4.Base):
                 self.assertEqual(sr.guard_text(data), text)
 
 
+# =========================================================================== round 10b: R10-Q1, R10-Q2 applied
+class Round10b(Exact, r4.Base):
+    """R10-Q1 (baseline captured after begin, sitting run; rt-revenant stale-state-accepted:2217) and R10-Q2
+    (owner-activation:seo health captured after begin). Both fail on 3fa06c7a and on 5b9c6703 (round 10)."""
+
+    def test_sitting_baseline_captured_before_begin_refuses(self):
+        early = dict(self.baseline, captured_at=(dt.datetime.now(U) - dt.timedelta(minutes=5))
+                     .strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "baseline")
+            self.assertExact("BASELINE_NOT_FRESH", self.close, "baseline", early)
+            self.assertEqual(self.close("baseline", dict(self.baseline, captured_at=now_canonical())), 0)
+
+    def test_seo_health_needs_a_fresh_capture(self):
+        self.history(*before("owner-activation:seo"))
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "owner-activation:seo")
+        bare = {"staged_services": ["seo"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
+                "seo_capabilities_by_env": sorted(sr.SEO_KILLED), "native_health": "healthy",
+                "control_authentication": "PASS"}
+        self.assertExact("STAGED_SCHEMA", self.close, "owner-activation:seo", bare)
+        early = (dt.datetime.now(U) - dt.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        self.assertExact("HEALTH_NOT_FRESH", self.close, "owner-activation:seo", {**bare, "captured_at": early})
+        self.assertEqual(self.close("owner-activation:seo", {**bare, "captured_at": captured_at()}), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

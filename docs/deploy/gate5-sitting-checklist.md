@@ -384,12 +384,12 @@ Close evidence per step (names and status only):
 
 | Step | Evidence the runner checks |
 |---|---|
-| baseline | the raw baseline export: IDs equal the frozen target (round 4: each owner volume's `mountedOn.serviceId` equals that owner's bound service ID), names/domains/TCP proxies/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the five Compliance image source files in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
+| baseline | (round 10b: captured after `begin baseline`, at most 30 minutes old) the raw baseline export: IDs equal the frozen target (round 4: each owner volume's `mountedOn.serviceId` equals that owner's bound service ID), names/domains/TCP proxies/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the five Compliance image source files in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
 | decisions | none; no OPEN/RECOMMENDED entry. Round 9: every entry is printed (id, status, blocks, fp). Round 10: Andre types the fp of EVERY entry, whatever its status; zero entries refuse `DECISIONS_EMPTY`; the note names every entry with its status and what each unresolved one still blocks (today DEFERRED D14, D16: admission). In an admission run, no entry may still block admission (`ADMISSION_BLOCKED_BY_DECISIONS:<ids>`, before anything is begun) |
 | production-branch-repoint | as before; the image digests are recorded for later readbacks |
 | merge | `services` (four: repo, branch `production`, full commit, image digest = repoint), `result` PASS, `checked` |
 | new-resources | new service and volume UUIDs, unique, none equal to an existing ID |
-| closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true. closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. Round 10: both also `captured_at`, after the step's UNKNOWN record, at most 30 minutes old (`HEALTH_NOT_FRESH`). owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20) |
+| closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true. closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. Round 10: both also `captured_at`, after the step's UNKNOWN record, at most 30 minutes old (`HEALTH_NOT_FRESH`). owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20), and (round 10b, R10-Q2) `captured_at` like the other owners |
 | secret-commit | begin: Compliance guard. close: `staged_names` exactly the names the secret-provision PASS recorded (writer-state.json must still have the recorded sha256), `staged_services` their services, readback of the four as for merge |
 | compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) |
 | ledger-switch | staged ledger and compliance, plus `compliance_variable_names` (after the commit): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
@@ -923,20 +923,18 @@ python3 -I -B -P deploy/gate5/sitting_runner.py begin baseline --run /absolute/p
   (id, status, blocks and these texts). The live file already complies (no entry, hence no fp, changed).
 - **Capacity fresh (B3; rt-revenant stale-state-accepted:1889).** `measured_at` must be after capacity's UNKNOWN
   record, at most 30 minutes before now and at most 60 s ahead (`CAPACITY_NOT_FRESH`; checked after the HOLD checks).
-- **Baseline captured after begin (B4; rt-revenant stale-state-accepted:2217): admission run only, for now.** In
-  the admission run the export's `captured_at` must be after the baseline step's UNKNOWN record (fresh_capture, 30
-  minutes). For the SITTING run this is NOT enforced yet: it conflicts with main test
-  `test_sitting_runner.py Runner.test_baseline_pass_prints_no_ids` (its export is captured in setUp, before begin).
-  The prepared patch (R10-Q1, waiting for Andre) adds `sitting` to `BASELINE_AFTER_BEGIN_KINDS` and changes that
-  test. Until then a new sitting run still accepts an export up to 2 h old, taken before its begin.
+- **Baseline captured after begin (B4; rt-revenant stale-state-accepted:2217).** In both run kinds the export's
+  `captured_at` must be after the baseline step's UNKNOWN record, at most 30 minutes before now and at most 60 s
+  ahead (fresh_capture: `BASELINE_NOT_FRESH`), besides the 2-hour age check (which now allows the same 60 s of
+  clock skew). So a new run never checks production as it was before an earlier run's writes. Round 10b: applied to
+  the sitting run with R10-Q1 (Andre approved 2026-12-21 21:26 PT); take the export AFTER `begin baseline`.
 - **freeze_plan refusals escaped (B5; rt-gremlin malformed-input-accepted:547).** `FREEZE_REFUSED:` text goes
   through the same escaping as the runner (`safe_text`: no newline, carriage return or other non-printable character
   reaches the terminal).
 - **Health readbacks fresh (B7; rt-revenant stale-state-accepted:1932, info).** owner-activation for ledger, legal,
   compliance, finance and control-activation close evidence now carries `captured_at` (after the step's UNKNOWN
   record, 30 minutes: `HEALTH_NOT_FRESH`): those fields are a point-in-time readback taken after the step's deploy.
-  owner-activation:seo is the same kind of readback, but adding the field conflicts with main test
-  `test_sitting_runner.py Runner.test_seo_activation_requires_kill_switch`: prepared patch R10-Q2, waiting for Andre.
+  owner-activation:seo too (round 10b, R10-Q2, Andre approved 2026-12-21 21:26 PT).
   The COMMISSIONED_CLOSED object is NOT given a capture time: it is the output of the one-shot commission program
   itself (the action, latched once per target by R6-Q1), not a readback of a state that could be read earlier; its
   `start_command_readback: null` is a readback, but a capture time there would also change main test
@@ -952,8 +950,9 @@ python3 -I -B -P deploy/gate5/sitting_runner.py begin baseline --run /absolute/p
   freeze command now shows `--reviewed-head`; the secret-provision example shows `captured_at`; the R6-Q1 one-time
   latch is described in the Writer bullet.
 
-### Waiting for Andre (main tests; prepared patches in /home/claude/notes/gate5-runner2/r10/)
+### Round 10b (Andre approved R10-Q1 and R10-Q2, typed, 2026-12-21 21:26 PT)
 
-- **R10-Q1:** baseline captured after begin for the sitting run too (one line in sitting_runner.py plus
-  `test_baseline_pass_prints_no_ids` capturing its export after begin).
-- **R10-Q2:** `captured_at` on owner-activation:seo (sitting_runner.py plus `test_seo_activation_requires_kill_switch`).
+Both prepared patches applied unchanged (main test `test_sitting_runner.py`: `test_baseline_pass_prints_no_ids` closes
+a copy of its export captured after begin; `test_seo_activation_requires_kill_switch` begins owner-activation:seo
+first and gives its evidence `captured_at`). Operator consequence: export the baseline after `begin baseline`, and
+read back seo health after `begin owner-activation:seo`, then close within 30 minutes.

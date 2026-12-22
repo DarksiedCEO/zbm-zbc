@@ -75,8 +75,10 @@ def compliance_names(written=WRITER_NAMES):
 
 
 def baseline():
-    from runner2_support import authorized
-    b = authorized(synthetic_baseline())  # R4-Q1: the writer's target is the run's target
+    from runner2_support import authorized, captured_at
+    # R10-Q1 (round 10b): a sitting baseline is captured after the step's begin; the fixture is built in setUp, so it
+    # is stamped 40 s ahead (inside the runner's 60 s clock-skew allowance), as runner2_support.captured_at does.
+    b = authorized(synthetic_baseline(captured_at(40) if hasattr(sr, "BASELINE_AFTER_BEGIN_KINDS") else None))
     for s in b["services"]:
         if s["service"]["name"] == "ledger":
             s["variableNames"] = sorted(["PORT", "LEDGER_LOG_PATH", "LEDGER_CALLERS"])
@@ -607,7 +609,9 @@ class ImageSourceCheck(Base):
             (fake_repo / f).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(REPO / f, fake_repo / f)
         with patch.object(sr, "REPO_ROOT", fake_repo, create=True):
-            self.assertTrue(sr.verify("baseline", self.baseline, self.run, self.frozen))  # the exact copy passes
+            self.assertTrue(sr.verify("baseline", self.baseline, self.run, self.frozen,  # the exact copy passes
+                                      ctx=__import__("runner2_support").begun_before("baseline",
+                                                                                     self.baseline["captured_at"])))
         sr._reset_snapshot()  # one CLI process = one snapshot
         with open(fake_repo / "services/compliance-py/src/store.py", "a") as fh:
             fh.write("\n# drift\n")
@@ -850,7 +854,7 @@ class EvidenceFuzzNeverCrashes(Base):
             "routing": {**staged("routing"), "services": routing_rb()},
             "seo_activation": {"staged_services": ["seo"], "unrelated_staged_changes": 0,
                                "readback_matches_frozen_plan": True, "seo_capabilities_by_env": sorted(sr.SEO_KILLED),
-                               **OWNER_OK},
+                               **owner_ok()},  # R10-Q2
             "compliance_guard": guard(), "commission_guard": commission_guard(), "commission": commission(),
             "crash": {"deployment_status": "CRASHED", "matching_email_received": True},
             "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": first_due()},
@@ -887,7 +891,8 @@ class EvidenceFuzzNeverCrashes(Base):
         self.history("production-branch-repoint", "closed-configuration", "secret-provision")
         from runner2_support import chain_begin
         chain_begin(self.run, self.plan, "merge", "secret-commit", "routing",  # round 7: readbacks after the begin
-                    "capacity")  # round 10 (B3): capacity is measured after its begin
+                    "capacity",  # round 10 (B3): capacity is measured after its begin
+                    "baseline", "owner-activation:seo")  # R10-Q1/Q2: baseline and seo readbacks after their begin
         steps = {"staged": "owner-limits", "ledger_switch": "ledger-switch", "routing": "routing", "attest": "backup-proof"}
         tried = 0
         for kind, good in self.good().items():
@@ -1780,13 +1785,17 @@ class ChainAndManifestRules(Base):
                            "0" * 64)
 
     def test_baseline_freshness_inside_the_window(self):
-        for minutes in (0, 90, 119):
+        # R10-Q1 (round 10b): the export is captured after the baseline step's begin and passes fresh_capture, whose
+        # 30-minute window is now the binding one (was 0, 90, 119 minutes against the 2 h window).
+        for minutes in (0, 20, 29):
             other = copy.deepcopy(self.baseline)
             other["captured_at"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)).isoformat()
             with self.subTest(minutes=minutes):
                 self.assertTrue(sr.verify("baseline", other, self.run, self.frozen,
                                           now=dt.datetime.fromisoformat(other["captured_at"])
-                                          + dt.timedelta(minutes=minutes)))
+                                          + dt.timedelta(minutes=minutes),
+                                          ctx=__import__("runner2_support").begun_before("baseline",
+                                                                                         other["captured_at"])))
 
 
 # ================================================================== whole sitting, offline
@@ -1822,7 +1831,7 @@ class WholeSittingWiring(Base):
             "owner-limits": staged("owner-limits"),
             **{"owner-activation:" + o: {"staged_services": [o], "unrelated_staged_changes": 0,
                                          "readback_matches_frozen_plan": True,
-                                         **(OWNER_OK if o == "seo" else owner_ok())}
+                                         **owner_ok()}  # R10-Q2: seo too
                for o in sr.OWNER_ORDER},
             "control-activation": {**staged("control-activation"), **control_ok()},
             "crash-notification": {"deployment_status": "CRASHED", "matching_email_received": True},

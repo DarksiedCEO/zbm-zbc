@@ -282,7 +282,9 @@ class ProductionBranchPlan(Base):
         )
         with self.assertRaisesRegex(sr.Refused, "BASELINE_SOURCE_DRIFT:orchestrator"):
             sr.verify("baseline", drift, self.run, self.frozen)
-        self.assertTrue(sr.verify("baseline", self.baseline, self.run, self.frozen))
+        from runner2_support import begun_before  # R10-Q1: captured after the baseline step's begin
+        self.assertTrue(sr.verify("baseline", self.baseline, self.run, self.frozen,
+                                  ctx=begun_before("baseline", self.baseline["captured_at"])))
 
     def test_repoint_phase_operations(self):
         ph = pt.templates()["phases"]
