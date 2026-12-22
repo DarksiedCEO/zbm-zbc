@@ -397,32 +397,62 @@ class MutagenRT10(Exact, r4.Base):
     def stop_record(self):
         return [r for r in sr.load_chain(self.run, *sr.load_manifest(self.run)) if r["status"] == "STOP"][-1]
 
-    def test_m24_halt_names_the_pass_it_revokes(self):
-        self.history("baseline")
-        run = self.run_obj()
-        try:
-            sr.halt(run, "baseline", "TEST", revoke=True)
-        except sr.Refused:
-            pass  # the records are what matters here
+    def baseline_pass(self):
+        """baseline begun and closed PASS through main() (its evidence claimed in the registry)."""
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(self.call("begin", "baseline"), 0)
+            self.assertEqual(self.close("baseline", self.baseline), 0)
+        self.assertEqual(self.status_of("baseline"), "PASS")
+
+    def stop_cmd(self):
+        return self.try_call("stop", "--run", str(self.run), "--plan", str(self.plan))
+
+    def failing(self, status):
+        """Run.append whose record writes of `status` fail (a full disk for those records only)."""
+        real = sr.Run.append
+
+        def append(run, name, st, *a, **k):
+            if st == status:
+                raise OSError(28, "No space left on device")
+            return real(run, name, st, *a, **k)
+        return patch.object(sr.Run, "append", append)
+
+    def test_m24_halt_names_the_pass_it_revokes_and_stop_fails_it(self):
+        """M24: the real halt(revoke=True) after a committed, claimed PASS, its FAIL write failing; `stop` later
+        finds the revoke only through the STOP record's facts.revoke."""
+        self.baseline_pass()
+        with self.failing("FAIL"):
+            self.assertRaises(sr.Refused, sr.halt, self.run_obj(), "baseline", "STOP_FILE_DURING_RECORD", revoke=True)
+        self.assertEqual(self.stop_record()["facts"], {"revoke": ["baseline"]})
+        self.assertEqual(self.status_of("baseline"), "PASS")
+        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.status_of("baseline"), "FAIL")
+
+    def unclaimed_pass_without_stop_record(self):
+        """A PASS committed, its evidence claim failed, and the halt's STOP and FAIL records could not be written
+        (latch and STOP file only): the real close path with the claim and the record writes failing."""
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(self.call("begin", "baseline"), 0)
+        with patch.object(sr, "claim_evidence", side_effect=OSError(5, "I/O error")), self.failing("STOP"), \
+                patch.object(sr, "open_blockers", lambda n: []):
+            self.assertIsInstance(self.try_call("close", "baseline", "--result", "PASS", "--evidence",
+                                                self.ev(self.baseline)), BaseException)
+        self.assertEqual(self.status_of("baseline"), "PASS")
+        self.assertTrue(self.stopped())
+
+    def test_m23_stop_writes_its_revoke_steps_into_the_stop_record(self):
+        """M23: `stop` finds the unclaimed PASS (registry path) and halt must name it in the STOP record it writes."""
+        self.unclaimed_pass_without_stop_record()
+        self.assertEqual(self.stop_cmd(), 2)
         self.assertEqual(self.stop_record()["facts"], {"revoke": ["baseline"]})
         self.assertEqual(self.status_of("baseline"), "FAIL")
 
-    def test_m23_halt_names_the_revoke_steps_of_stop(self):
-        self.history("baseline", "decisions")
-        run = self.run_obj()
-        try:
-            sr.halt(run, "decisions", "TEST", revoke_steps={"baseline"})
-        except sr.Refused:
-            pass
-        self.assertEqual(self.stop_record()["facts"], {"revoke": ["baseline"]})
-
-    def test_m36_unreadable_registry_revokes_the_last_pass_with_evidence(self):
-        from runner2_support import chain_begin, chain_pass
-        chain_pass(self.run, self.plan)  # the manifest only
-        run = chain_begin(self.run, self.plan, "baseline")
-        run.append("baseline", "PASS", evidence_sha="ab" * 32)
+    def test_m36_stop_with_the_registry_unreadable_revokes_the_last_pass_with_evidence(self):
+        """M36: the same state, but the registry cannot be read during `stop`: the last PASS-with-evidence is revoked."""
+        self.unclaimed_pass_without_stop_record()
         with patch.object(sr, "evidence_claim_anchored", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
-            self.assertEqual(sr.revoke_due(self.run_obj()), {"baseline"})
+            self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.status_of("baseline"), "FAIL")
 
     def test_m02_a_fail_at_the_seq_of_a_lost_intent_refuses(self):
         from runner2_support import chain_begin, chain_pass
@@ -437,7 +467,8 @@ class MutagenRT10(Exact, r4.Base):
     def test_m11_m17_fp_must_match_exactly(self):
         rows = live()["decisions"]
         right = fp_of(rows[0])
-        for typed in (right[:4], "", right.upper() if right.upper() != right else right + " ", right + "0"):
+        upper = right.upper() if right.upper() != right else right + " "
+        for typed in (right[:7], right[:4], "", upper, right + "0"):
             with self.subTest(typed=typed), patch.object(sr, "read_fingerprint", lambda i, st=None: typed):
                 self.assertExact("NOT_APPROVED", sr.confirm_decisions, rows[:1])
         self.history("baseline")
