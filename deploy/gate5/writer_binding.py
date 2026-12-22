@@ -34,7 +34,16 @@ def need(ok, code):
 def build(original, new_ids, inventory):
     # Round 8 (rt-gremlin crash-on-input:39): a wrong file (a JSON array, a string...) refuses by name.
     need(type(original) is dict and type(new_ids) is dict and type(inventory) is dict, 'INPUT_NOT_AN_OBJECT')
-    fp.check_baseline(original)
+    base = fp.check_baseline(original)
+    if 'environment' in new_ids:
+        # Round 13 (rt-nemesis out-of-class:249): the new-resources (ADOPT) evidence itself, a production export, is
+        # accepted: the adopted ids are read from it through the one export model.
+        try:
+            adopted = fp.check_baseline(new_ids)
+        except fp.Refused as e:
+            raise Refused('NEW_IDS_' + str(e)) from None
+        new_ids = {'services': {n: adopted['services'][n]['id'] for n in fp.NEW},
+                   'volumes': {n: adopted['volumes'][n]['id'] for n in fp.NEW_VOLUMES}}
     env = inventory['environment']
     need(env['project']['id'] == op.AUTHORIZED_TARGET['project_id'] and env['environment']['id'] == op.AUTHORIZED_TARGET['environment_id']
          and env['project']['name'] == 'zbm-zbc' and env['environment']['name'] == 'production', 'TARGET')
@@ -46,6 +55,8 @@ def build(original, new_ids, inventory):
     # (round 7's rt-usurper mass-assignment:37 rule, now an equality).
     need(type(new_ids.get('services')) is dict
          and new_ids['services'] == {n: pinned.get(n) for n in fp.NEW}, 'NEW_IDS_NOT_ADOPTED')
+    # Round 13 (rt-labyrinth substitution-accepted:48): the adopted volume ids are the baseline's too.
+    need(new_ids.get('volumes') == {n: base['volumes'][n]['id'] for n in fp.NEW_VOLUMES}, 'NEW_IDS_NOT_ADOPTED')
     roles = {s for s, n in op.c.REQUIRED | set(op.c.URLS)}
     need(set(pinned) == roles, 'ROLE_SET')
     rows = {}
@@ -63,6 +74,15 @@ def build(original, new_ids, inventory):
         op.validate(binding)
     except op.Refused:
         raise Refused('BINDING_INVALID') from None
+    # Round 13 (rt-inquisitor claim-falsified:writer_binding.py:7): the inventory is read through the ONE export model
+    # too (after the named checks above): its repeated views must agree and its ids must be the baseline's.
+    try:
+        model = fp.check_baseline(inventory)
+    except fp.Refused as e:
+        raise Refused('INVENTORY_' + str(e)) from None
+    need({n: x['id'] for n, x in model['services'].items()} == pinned
+         and {n: v['id'] for n, v in model['volumes'].items()} == {n: v['id'] for n, v in base['volumes'].items()},
+         'ID_MISMATCH')
     return binding
 
 def main(argv=None):

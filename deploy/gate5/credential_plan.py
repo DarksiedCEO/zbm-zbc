@@ -157,3 +157,37 @@ new complete preflight after future authorized generation supplies their values.
  if digest not in ledger:
   updated={k:dict(v,departments=list(v['departments'])) for k,v in ledger.items()};updated[digest]=grant(*LEDGER[role]);deltas[LEDGER_MAP]=updated
  return Plan(deltas,(),URLS)
+
+# Round 13 (Andre 05:39 PT "Fix all issues with the absolute best fix"; coordinator chose option A): the four backup and
+# alert credentials are OPERATOR-ENTERED. When no slot of the role (itself or a direct copy) exists, the writer asks for
+# the value with hidden Terminal input (typed from the password manager, twice), checks its format with token() (as
+# for an existing value: printable ASCII, restic 32-128 characters, Resend at least 32) and creates the names. Their
+# absence before the writer is the only absence of a non-generated role that names_precheck accepts; plan() itself is
+# unchanged (an operator-entered role still absent at plan() refuses).
+OPERATOR_ENTERED=frozenset({('coordinator','BACKUP_RESTIC_PASSWORD'),('coordinator','BACKUP_B2_KEY_ID'),('coordinator','BACKUP_B2_APPLICATION_KEY'),('observer','BACKUP_RESEND_API_KEY')})
+
+def slots(role):return {role,*DIRECT.get(role,())}
+
+def operator_entry(names):
+ """The operator-entered roles with no present slot in {service: [names]}: the writer asks for exactly these."""
+ have={(s,n) for s,ns in names.items() for n in ns}
+ return sorted(r for r in OPERATOR_ENTERED if not (slots(r)&have))
+
+def names_precheck(names):
+ """Round 13 (rt-nemesis unowned-surface:3202): the refusals plan() and the writer make that NAMES alone decide,
+ checked on {service: [variable names]} before anything is consumed. Returns problem labels (empty: no names-level
+ refusal; values are still checked by the writer). forbidden:<s.n> a FORBIDDEN name present; trigger-extra:<n> a
+ backup-trigger name other than RAILWAY_*/BACKUP_COORD_TOKEN/BACKUP_LAUNCH_ENABLED; map-missing:<s.n> a caller map
+ (other than COMPLIANCE_CALLER_TOKENS) or LEDGER_CALLERS absent; missing:<s.n> a role that is not generated and has
+ no present slot (itself or a direct copy) and is no source of a present caller map, EXCEPT the four OPERATOR_ENTERED
+ roles (the writer asks for them; round 13 option A)."""
+ have={(s,n) for s,ns in names.items() for n in ns}
+ out=[]
+ out+=['forbidden:'+'.'.join(k) for k in sorted(FORBIDDEN&have)]
+ out+=['trigger-extra:'+n for s,n in sorted(have) if s=='backup-trigger' and not (n.startswith('RAILWAY_') or n in ('BACKUP_COORD_TOKEN','BACKUP_LAUNCH_ENABLED'))]
+ out+=['map-missing:'+'.'.join(k) for k in sorted(set(CALLERS)|{LEDGER_MAP}) if k not in have and k!=('compliance','COMPLIANCE_CALLER_TOKENS')]
+ for role in sorted(ROLES):
+  if role in GENERATED or role in OPERATOR_ENTERED:continue
+  in_map=any(source==role and mk in have for mk,b in CALLERS.items() for source in b.values())
+  if not (slots(role)&have) and not in_map:out.append('missing:'+'.'.join(role))
+ return out

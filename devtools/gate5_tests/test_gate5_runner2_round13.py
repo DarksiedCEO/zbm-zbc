@@ -1,0 +1,623 @@
+"""Gate 5 sitting runner, round 13 (eng-gate5-runner2, Dec 22 2026): CONVERGE/ADOPT as a full comparison,
+secret-provision precheck, real-shape schema, review items. Brief gate5-runner2-round13.md; red team #13 =
+runner13-ff14299-20261222T124452Z.
+
+Claims, worded exactly: the tests in this file fail or error on ff142996, EXCEPT the tests whose names start with
+`test_positive_control_` (they pass there too). Per-test results: /home/claude/notes/gate5-runner2/r13/
+round13-tests-on-ff142996.log. Offline and synthetic only (ids fresh; production's real shape from the corrected
+read-only pull; the writer is provision_operator.execute itself, with fake read/write/prompt/generate transports).
+"""
+
+import copy
+import datetime as dt
+import hashlib
+import json
+import sys
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+REPO = TESTS.parents[1]
+sys.path.insert(0, str(REPO / "deploy/gate5"))
+sys.path.insert(0, str(TESTS))
+import freeze_plan as fp  # noqa: E402
+import sitting_runner as sr  # noqa: E402
+import test_gate5_runner2 as T  # noqa: E402
+import test_gate5_runner2_round10 as r10  # noqa: E402
+import test_gate5_runner2_round11 as r11  # noqa: E402
+import writer_binding as wb  # noqa: E402
+from runner2_support import (begun_at, captured_at, chain_pass, closed_configuration_close, converged_values,  # noqa
+                             live_shape_export, plan_export, reviewed_head)
+
+U = dt.timezone.utc
+
+
+def refused(fn, *a, **k):
+    try:
+        fn(*a, **k)
+    except (sr.Refused, fp.Refused, wb.Refused) as e:
+        return str(e)
+    return None
+
+
+def svc(export, name):
+    return next(s for s in export["services"] if s["service"]["name"] == name)
+
+
+class LiveBase(r11.Admission):
+    """A sitting run frozen from production's real shape (live_shape_export('sitting'))."""
+
+    def setUp(self):
+        super().setUp()
+        self.baseline, _ = live_shape_export("sitting", captured=captured_at(40))
+        self.frozen = fp.freeze(json.dumps(self.baseline), reviewed_head())
+        self.plan.write_text(json.dumps(self.frozen))
+
+    def adopt_ready(self):
+        begun_at(self.run, self.plan, "new-resources")
+        return plan_export(self.frozen)
+
+    def fresh_run(self):
+        self.run = self.root / ("run-" + uuid.uuid4().hex[:8])
+        self.run.mkdir(mode=0o700)
+
+    def converge_ready(self):
+        """closed-configuration begun (its begin record about 61 s in the past, so a converged export stamped now is
+        more than CAPTURE_SKEW after it)."""
+        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        chain_pass(self.run, self.plan, *names[:names.index("closed-configuration")])
+        past = dt.datetime.now(U) - dt.timedelta(seconds=61)
+        real = sr.dt.datetime
+
+        class Clock(real):
+            @classmethod
+            def now(cls, tz=None):
+                return past
+        with patch.object(sr.dt, "datetime", Clock):
+            run = sr.open_run(self.run, self.plan)[0]
+            run.append("closed-configuration", "UNKNOWN", evidence_sha=hashlib.sha256(uuid.uuid4().bytes).hexdigest())
+        return plan_export(self.frozen, converged=True)
+
+    def close_cc(self, converged, values=None, due=None):
+        due = due or T.first_due()
+        ev = closed_configuration_close(self.frozen, due, converged)
+        if values is not None:
+            ev["converged_values"] = values
+        return sr.verify("staged", ev, self.run, self.frozen, step="closed-configuration")
+
+
+# =========================================================================== 1. CONVERGE / ADOPT full comparison
+class ConvergeFullComparison(LiveBase):
+    """rt-gremlin validation-inconsistent:2239, rt-counterfeit fail-open-check:1991, rt-blackout partial-write-left:2052,
+    rt-puppeteer, rt-revenant stale-state-accepted:1993/2609/2235; RT13 mutants M31, M32, M35, M36."""
+
+    def test_converged_happy_path(self):
+        ev = self.converge_ready()
+        self.assertIn("field by field", self.close_cc(ev))
+
+    def mutate_and_expect(self, mutate, want_prefix):
+        self.fresh_run()
+        ev = self.converge_ready()
+        mutate(ev)
+        msg = refused(self.close_cc, ev)
+        self.assertIsNotNone(msg)
+        self.assertTrue(msg.startswith("CONVERGE_INCOMPLETE:") and want_prefix in msg, msg)
+
+    def test_every_field_class_refuses(self):
+        cases = [
+            ("finance:names-missing:FIN_STRIPE_SECRET_KEY",
+             lambda e: svc(e, "finance")["variableNames"].remove("FIN_STRIPE_SECRET_KEY")),
+            ("observer:names-missing:BACKUP_ALERTS_ENABLED",
+             lambda e: svc(e, "observer")["variableNames"].remove("BACKUP_ALERTS_ENABLED")),
+            ("compliance:names-extra:LEDGER_SERVICE_URL",
+             lambda e: svc(e, "compliance")["variableNames"].append("LEDGER_SERVICE_URL")),
+            ("finance:names-extra:LEFTOVER_EXTRA_NAME",
+             lambda e: svc(e, "finance")["variableNames"].append("LEFTOVER_EXTRA_NAME")),
+            ("finance:names-extra:FINANCE_DATA_DIR",
+             lambda e: svc(e, "finance")["variableNames"].append("FINANCE_DATA_DIR")),
+            ("observer:deploy:restartPolicyType",
+             lambda e: svc(e, "observer")["config"]["deploy"].update(restartPolicyType="ALWAYS")),
+            ("coordinator:deploy:memoryBytes",
+             lambda e: svc(e, "coordinator")["config"]["deploy"].update(memoryBytes=16000000000)),
+            ("coordinator:deploy:cpu", lambda e: svc(e, "coordinator")["config"]["deploy"].update(cpu=8)),
+            ("backup-trigger:deploy:cronSchedule",
+             lambda e: svc(e, "backup-trigger")["config"]["deploy"].update(cronSchedule="0 11 * * *")),
+            ("legal:deploy:requiredMountPath",
+             lambda e: svc(e, "legal")["config"]["deploy"].update(requiredMountPath="/volume")),
+            ("orchestrator:deploy:healthcheckPath",
+             lambda e: svc(e, "orchestrator")["config"]["deploy"].update(healthcheckPath="/other")),
+            ("observer:deploy:startCommand", lambda e: svc(e, "observer")["config"]["deploy"].pop("startCommand")),
+            ("detection:source", lambda e: svc(e, "detection")["config"].update(
+                source={"repo": "DarksiedCEO/zbm-zbc", "branch": "some-feature"})),
+            ("ledger:source", lambda e: svc(e, "ledger")["config"].update(
+                source={"repo": "DarksiedCEO/zbm-zbc", "branch": "main"})),
+            ("seo:source", lambda e: svc(e, "seo")["config"].update(
+                source={"image": "ghcr.io/example/seo@sha256:" + "e" * 64})),
+            ("legal:domains", lambda e: svc(e, "legal")["domains"].update(serviceDomains=["legal.example.com"])),
+            ("legal:tcp", lambda e: svc(e, "legal").update(
+                tcpProxies=[{"domain": "x.proxy.rlwy.net", "proxyPort": 1234, "applicationPort": 8420}])),
+            ("orchestrator:names-extra:NEW_NAME",
+             lambda e: svc(e, "orchestrator")["variableNames"].append("NEW_NAME")),
+            ("client-portal:source", lambda e: svc(e, "client-portal")["config"].update(
+                source={"image": "ghcr.io/example/portal@sha256:" + "f" * 64})),
+            ("client-portal:names-extra:PORT", lambda e: svc(e, "client-portal")["variableNames"].append("PORT")),
+            ("client-portal:deploy:cpu", lambda e: svc(e, "client-portal")["config"]["deploy"].update(cpu=8)),
+        ]
+        for want, mutate in cases:
+            with self.subTest(want):
+                self.mutate_and_expect(mutate, want)
+
+    def test_values_must_be_the_plan_values(self):
+        ev = self.converge_ready()
+        due = T.first_due()
+        good = converged_values(due)
+        self.assertIn("field by field", self.close_cc(ev, good, due))
+        bad = copy.deepcopy(good)
+        bad["finance"]["FIN_DATA_DIR"] = "/data/other"
+        self.assertEqual(refused(self.close_cc, ev, bad, due), "CONVERGE_VALUE:finance:FIN_DATA_DIR")
+        bad = copy.deepcopy(good)
+        bad["observer"]["BACKUP_FIRST_DUE_UTC_SECONDS"] = "1795000000"  # the Nov 22 value survived
+        self.assertEqual(refused(self.close_cc, ev, bad, due), "CONVERGE_FIRST_DUE_NOT_READ_BACK")
+        bad = copy.deepcopy(good)
+        bad["coordinator"]["BACKUP_RESTIC_PASSWORD"] = "x"
+        self.assertEqual(refused(self.close_cc, ev, bad, due), "CONVERGE_VALUES_SCHEMA:coordinator")
+        bad = copy.deepcopy(good)
+        del bad["seo"]
+        self.assertEqual(refused(self.close_cc, ev, bad, due), "CONVERGE_VALUES_SCHEMA")
+
+    def test_values_target_names_are_not_credentials(self):
+        secrets = {n for _, n in sr.credential_plan.REQUIRED | set(sr.credential_plan.URLS)}
+        self.assertFalse({n for tt in sr.converge_target().values() for n in tt["set"]} & secrets)
+
+    def test_converged_export_must_be_after_the_commit(self):
+        ev = self.converge_ready()
+        run = sr.open_run(self.run, self.plan)[0]
+        begun = sr.chain_record(run.chain, "closed-configuration", "UNKNOWN")
+        # the same identity as the begin export: refused
+        with patch.object(sr, "evidence_identity", lambda o: begun["evidence_sha256"]):
+            self.assertEqual(refused(self.close_cc, ev), "CONVERGED_SAME_AS_BEGIN")
+        # captured right after the begin record (inside the skew): refused
+        at = dt.datetime.fromisoformat(begun["at"]) + dt.timedelta(seconds=30)
+        early = dict(ev, captured_at=at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+        self.assertEqual(refused(self.close_cc, early), "CONVERGED_NOT_AFTER_BEGIN")
+        old = dict(ev, captured_at=(dt.datetime.fromisoformat(begun["at"]) - dt.timedelta(seconds=5)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ"))
+        self.assertEqual(refused(self.close_cc, old), "CONVERGED_NOT_FRESH")
+
+    def test_volume_id_mismatch_refuses(self):
+        ev = self.converge_ready()
+        v = next(x for x in ev["environment"]["volumes"] if x["mountedOn"]["serviceName"] == "observer")
+        new = str(uuid.uuid4())
+        o = svc(ev, "observer")
+        o["config"]["volumeMounts"] = {new: {"mountPath": "/volume"}}
+        o["volumes"] = [{"id": new, "mountPath": "/volume"}]
+        v["id"] = new
+        self.assertEqual(refused(self.close_cc, ev), "CONVERGED_NOT_PLAN_TARGET")
+
+    def test_begin_prints_a_readable_table(self):
+        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        chain_pass(self.run, self.plan, *names[:names.index("closed-configuration")])
+        pre = dict(self.baseline, captured_at=captured_at(20))
+        for s in pre["services"]:  # the 4 repo services as the recorded repoint left them
+            if s["service"]["name"] in sr.pt.REPO_SOURCED:
+                s["config"]["source"] = {"repo": "DarksiedCEO/zbm-zbc", "branch": "production"}
+        self.out.truncate(0)
+        self.out.seek(0)
+        self.assertEqual(self.call("begin", "closed-configuration", "--evidence", self.ev(pre)), 0)
+        text = self.out.getvalue()
+        import re
+        self.assertRegex(text, r"(?m)^service +\| field +\| current +\| target$")
+        self.assertRegex(text, r"(?m)^finance +\| variable FINANCE_DATA_DIR +\| present +\| DELETE$")
+
+    def test_stale_first_at_close(self):
+        ev = self.converge_ready()
+        svc(ev, "finance")["variableNames"].append("FINANCE_DATA_DIR")  # not converged
+        run = sr.open_run(self.run, self.plan)[0]
+        b = sr.chain_record(run.chain, "baseline", "PASS")
+        later = dt.datetime.fromisoformat(b["at"]) + dt.timedelta(hours=6, minutes=10)
+        real = sr.dt.datetime
+
+        class Clock(real):
+            @classmethod
+            def now(cls, tz=None):
+                return later
+        with patch.object(sr.dt, "datetime", Clock):
+            msg = refused(self.call, "close", "closed-configuration", "--result", "PASS", "--evidence",
+                          self.ev(closed_configuration_close(self.frozen, T.first_due(later), ev)))
+        self.assertEqual(msg, sr.BASELINE_STALE)
+
+
+class AdoptFullComparison(LiveBase):
+    """rt-gremlin malformed-input-accepted:2218, rt-revenant stale-state-accepted:1993; mutants M29, M31, M37, M38."""
+
+    def test_adopt_happy_path(self):
+        ev = self.adopt_ready()
+        self.assertIn("field by field", sr.verify("adopt", ev, self.run, self.frozen))
+
+    def test_portal_not_empty_refuses_for_every_field(self):
+        cases = {"source": lambda p: p["config"].update(source={"image": "ghcr.io/x/p@sha256:" + "a" * 64}),
+                 "variables": lambda p: p.update(variableNames=["PORT"]),
+                 "domains": lambda p: p["domains"].update(serviceDomains=["p.up.railway.app"]),
+                 "tcp": lambda p: p.update(tcpProxies=[{"domain": "a.proxy.rlwy.net", "proxyPort": 1,
+                                                        "applicationPort": 2}]),
+                 "deploy": lambda p: p["config"].update(deploy={"cpu": 8, "startCommand": "python3 x"})}
+        for name, mutate in cases.items():
+            with self.subTest(name):
+                self.fresh_run()
+                ev = self.adopt_ready()
+                mutate(svc(ev, "client-portal"))
+                self.assertEqual(refused(sr.verify, "adopt", ev, self.run, self.frozen), "ADOPT_PORTAL_NOT_EMPTY")
+        ev = plan_export(self.frozen)
+        vid = str(uuid.uuid4())
+        p = svc(ev, "client-portal")
+        p["config"]["volumeMounts"] = {vid: {"mountPath": "/data"}}
+        p["volumes"] = [{"id": vid, "mountPath": "/data"}]
+        self.assertIsNotNone(refused(sr.verify, "adopt", ev, self.run, self.frozen))  # a mount: never adopted
+
+    def test_pre_repoint_export_refuses(self):
+        ev = self.adopt_ready()
+        pre = plan_export(self.frozen, repointed=False)
+        self.assertTrue(refused(sr.verify, "adopt", pre, self.run, self.frozen).startswith("ADOPT_INCOMPLETE:"))
+        self.assertIn("field by field", sr.verify("adopt", ev, self.run, self.frozen))
+
+    def test_adopt_freshness_and_volume_ids(self):
+        ev = self.adopt_ready()
+        run = sr.open_run(self.run, self.plan)[0]
+        begun = sr.chain_record(run.chain, "new-resources", "UNKNOWN")
+        old = dict(ev, captured_at=(dt.datetime.fromisoformat(begun["at"]) - dt.timedelta(minutes=5)).strftime(
+            "%Y-%m-%dT%H:%M:%S.%fZ"))
+        self.assertEqual(refused(sr.verify, "adopt", old, self.run, self.frozen), "ADOPT_NOT_FRESH")
+        bad = copy.deepcopy(ev)
+        v = next(x for x in bad["environment"]["volumes"] if x["mountedOn"]["serviceName"] == "ledger")
+        new = str(uuid.uuid4())
+        led = svc(bad, "ledger")
+        led["config"]["volumeMounts"] = {new: {"mountPath": "/data"}}
+        led["volumes"] = [{"id": new, "mountPath": "/data"}]
+        v["id"] = new
+        self.assertEqual(refused(sr.verify, "adopt", bad, self.run, self.frozen), "ADOPT_NOT_PLAN_TARGET")
+
+    def test_converge_begin_freshness(self):
+        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        chain_pass(self.run, self.plan, *names[:names.index("closed-configuration")])
+        run = sr.open_run(self.run, self.plan)[0]
+        last = dt.datetime.fromisoformat(run.chain[-1]["at"])
+        old = plan_export(self.frozen, captured=(last - dt.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+        self.assertEqual(refused(sr.verify, "converge", old, self.run, self.frozen), "CONVERGE_NOT_FRESH")
+
+
+# =========================================================================== deploy value checks (M04-M07)
+class DeployValues(unittest.TestCase):
+    """RT13 mutants M04 (requiredMountPath), M05 (draining/overlap bound), M06 (cpu finite), M07 (memoryBytes)."""
+
+    def setUp(self):
+        self.b, _ = live_shape_export("sitting")
+
+    def refuses(self, mutate, code="BASELINE_VALUE:deploy"):
+        b = copy.deepcopy(self.b)
+        mutate(svc(b, "coordinator")["config"]["deploy"])
+        self.assertEqual(refused(fp.check_baseline, b), code)
+
+    def test_every_deploy_value_rule(self):
+        self.refuses(lambda d: d.update(requiredMountPath="/srv"))
+        self.refuses(lambda d: d.update(drainingSeconds=3601))
+        self.refuses(lambda d: d.update(overlapSeconds=36000))
+        self.refuses(lambda d: d.update(cpu=float("inf")))
+        self.refuses(lambda d: d.update(cpu=0))
+        self.refuses(lambda d: d.update(memoryBytes=0))
+        self.refuses(lambda d: d.update(memoryBytes=2 ** 41))
+        self.refuses(lambda d: d.update(cronSchedule="every day"))
+        self.refuses(lambda d: d.update(healthcheckPath="health"))
+
+    def test_positive_control_real_values_pass(self):
+        """Positive control (holds on ff142996 too): the real coordinator settings are accepted."""
+        b = copy.deepcopy(self.b)
+        for s in b["services"]:
+            s.pop("latestDeployment", None)
+            s["domains"] = {"serviceDomains": [h.split(":")[0] for h in s["domains"]["serviceDomains"]],
+                            "customDomains": []}
+        self.assertTrue(fp.check_baseline(b))
+
+
+# =========================================================================== 3. schema and review items
+class RealShapeAndReview(LiveBase):
+
+    def test_raw_live_export_freezes_with_latest_deployment_and_ports(self):
+        b, _ = live_shape_export("sitting")
+        self.assertTrue(any("latestDeployment" in s for s in b["services"]))
+        self.assertTrue(any(":" in h for s in b["services"] for h in s["domains"]["serviceDomains"]))
+        self.assertEqual(fp.freeze(json.dumps(b), reviewed_head())["kind"], "sitting")
+        bad = copy.deepcopy(b)
+        svc(bad, "legal")["latestDeployment"] = {"id": "x", "at": "y"}
+        self.assertEqual(refused(fp.freeze, json.dumps(bad), reviewed_head()), "BASELINE_VALUE:latestDeployment")
+        bad = copy.deepcopy(b)
+        svc(bad, "orchestrator")["domains"]["serviceDomains"] = ["orchestrator.up.railway.app:99999"]
+        self.assertEqual(refused(fp.freeze, json.dumps(bad), reviewed_head()), "BASELINE_VALUE:domains")
+
+    def test_null_start_command_on_an_owner_is_absent(self):
+        b, _ = live_shape_export("sitting")
+        svc(b, "legal")["config"]["deploy"]["startCommand"] = None
+        svc(b, "ledger")["config"]["deploy"]["restartPolicyType"] = None
+        self.assertEqual(fp.freeze(json.dumps(b), reviewed_head())["kind"], "sitting")
+
+    def test_sitting_admin_start_command_absent_or_plan(self):
+        for cmd in ("sleep 999999", "python -I -B /opt/zbm-maintenance/admin_launcher.py observer"):
+            with self.subTest(cmd):
+                b, _ = live_shape_export("sitting")
+                svc(b, "coordinator")["config"]["deploy"]["startCommand"] = cmd
+                self.assertEqual(refused(fp.freeze, json.dumps(b), reviewed_head()),
+                                 "START_COMMAND_NOT_PLAN:coordinator")
+        b, _ = live_shape_export("sitting")
+        del svc(b, "coordinator")["config"]["deploy"]["startCommand"]
+        self.assertEqual(fp.freeze(json.dumps(b), reviewed_head())["kind"], "sitting")
+
+    def test_frozen_plan_has_no_create_operation(self):
+        ops = [o for p in self.frozen["phases"] for o in p.get("operations", [])]
+        self.assertFalse([o for o in ops if o["tool"] in ("create_service", "create_volume")])
+        adopt = next(p for p in self.frozen["phases"] if p["name"] == "new-resources-adopt")
+        self.assertEqual(adopt["operations"], [])
+
+    def test_untouched_deploy_settings_are_pinned(self):
+        self.assertEqual(self.frozen["preserve"]["orchestrator"]["deploy"],
+                         {"healthcheckPath": "/health", "drainingSeconds": 15})
+        self.begin_open("baseline")
+        drift = copy.deepcopy(self.baseline)
+        drift["captured_at"] = captured_at(20)
+        svc(drift, "orchestrator")["config"]["deploy"]["startCommand"] = "python3 other"
+        self.assertEqual(refused(self.close, "baseline", drift), "BASELINE_DEPLOY_DRIFT:orchestrator")
+
+    def test_unhashable_mount_path_is_named(self):
+        b, _ = live_shape_export("sitting")
+        svc(b, "legal")["volumes"][0]["mountPath"] = ["/data"]
+        self.assertEqual(refused(fp.check_baseline, b), "BASELINE_VALUE:volumes")
+        b, _ = live_shape_export("sitting")
+        led = svc(b, "ledger")
+        vid = next(iter(led["config"]["volumeMounts"]))
+        led["config"]["volumeMounts"][vid]["mountPath"] = ["/data"]
+        self.assertEqual(refused(fp.check_baseline, b), "BASELINE_VALUE:volumeMounts")
+
+    def test_writer_binding_reads_inventory_through_the_model_and_accepts_the_adopt_export(self):
+        original = self.baseline
+        adopt = plan_export(self.frozen)  # the new-resources evidence itself
+        inventory = copy.deepcopy(original)
+        self.assertEqual(len(wb.build(original, adopt, inventory)["services"]), 12)
+        bad = copy.deepcopy(inventory)
+        bad["environment"]["services"] = bad["environment"]["services"][:-1]
+        self.assertEqual(refused(wb.build, original, adopt, bad), "INVENTORY_BASELINE_INCONSISTENT:ENVIRONMENT_SERVICES")
+        swapped = copy.deepcopy(adopt)
+        a = next(v for v in swapped["environment"]["volumes"] if v["mountedOn"]["serviceName"] == "coordinator")
+        self.assertTrue(a)
+        ids = {"services": {n: s["service"]["id"] for n, s in ((x["service"]["name"], x) for x in original["services"])
+                            if n in fp.NEW},
+               "volumes": {}}
+        self.assertEqual(refused(wb.build, original, ids, inventory), "NEW_IDS_NOT_ADOPTED")
+
+
+# =========================================================================== 2. secret-provision: no dead end
+OPERATOR = ["coordinator.BACKUP_B2_APPLICATION_KEY", "coordinator.BACKUP_B2_KEY_ID", "coordinator.BACKUP_RESTIC_PASSWORD",
+            "observer.BACKUP_RESEND_API_KEY"]
+DETECTION = ("detection", "DETECTION_LEDGER_TOKEN")
+# what production's real names give the precheck, before (ff142996 names_precheck) and after option A
+LIVE_PRECHECK = ["missing:detection.DETECTION_LEDGER_TOKEN"]
+# operator-entered values typed at the hidden prompts (synthetic; format as token() demands)
+TYPED = {"coordinator.BACKUP_RESTIC_PASSWORD (new)": "R" * 40, "coordinator.BACKUP_B2_KEY_ID (new)": "k" * 25,
+         "coordinator.BACKUP_B2_APPLICATION_KEY (new)": "A" * 31, "observer.BACKUP_RESEND_API_KEY (new)": "re_" + "x" * 33}
+
+
+class FakeProduction:
+    """Production's variables for the real writer: the names of an export, with synthetic values (one value per
+    credential role, its direct copies equal; caller maps and LEDGER_CALLERS built from the present roles; the
+    plan's non-secret values for the rest). prompt() serves `typed` and records each label."""
+
+    def __init__(self, export, binding, typed=None):
+        c = sr.credential_plan
+        role_of = {}
+        for role in c.ROLES:
+            role_of[role] = role
+            for dest in c.DIRECT.get(role, ()):
+                role_of[dest] = role
+        value = lambda role: hashlib.sha256(("r13-" + ".".join(role)).encode()).hexdigest()
+        plain = converged_values(T.first_due())
+        self.data = {}
+        for s in export["services"]:
+            n = s["service"]["name"]
+            row = binding["services"][n]
+            d = {"RAILWAY_PROJECT_ID": binding["project_id"], "RAILWAY_ENVIRONMENT_ID": binding["environment_id"],
+                 "RAILWAY_PROJECT_NAME": binding["project_name"],
+                 "RAILWAY_ENVIRONMENT_NAME": binding["environment_name"], "RAILWAY_SERVICE_ID": row["id"],
+                 "RAILWAY_SERVICE_NAME": n}
+            for v in s["variableNames"]:
+                d[v] = value(role_of[(n, v)]) if (n, v) in role_of else plain.get(n, {}).get(v, "plain")
+            if n == "backup-trigger" and "BACKUP_LAUNCH_ENABLED" in d:
+                d["BACKUP_LAUNCH_ENABLED"] = "0"
+            self.data[n] = d
+        present = {(n, v) for n, d in self.data.items() for v in d}
+        for mk, bindings in c.CALLERS.items():
+            if mk in present:
+                self.data[mk[0]][mk[1]] = json.dumps({k: value(src) for k, src in bindings.items() if src in present})
+        ledger = {hashlib.sha256(value(r).encode()).hexdigest(): c.grant(*g) for r, g in c.LEDGER.items()
+                  if r in present}
+        self.data[c.LEDGER_MAP[0]][c.LEDGER_MAP[1]] = json.dumps(ledger)
+        self.writes, self.n, self.asked, self.typed = [], 0, [], dict(typed or {})
+
+    def read(self, s):
+        return copy.deepcopy(self.data[s])
+
+    def write(self, s, n, v):
+        self.writes.append((s, n))
+        self.data[s][n] = v
+
+    def prompt(self, label):
+        self.asked.append(label)
+        if label not in self.typed:
+            raise AssertionError("unexpected hidden prompt " + label)
+        return self.typed[label]
+
+    def generate(self):
+        self.n += 1
+        return hashlib.sha256(("gen-%d" % self.n).encode()).hexdigest()
+
+
+class RealWriterWalk(T.Base):
+    """rt-nemesis unowned-surface:3202 (high), rt-nemesis/rt-counterfeit out-of-class:1864, and the round-13 decision
+    (option A, coordinator after Andre's 05:39 PT "Fix all issues with the absolute best fix"): secret-provision on
+    production's real names, with provision_operator.execute itself (fake transports), never a stub."""
+
+    def setUp(self):
+        super().setUp()
+        self.baseline, _ = live_shape_export("sitting", captured=captured_at(40))
+        self.frozen = fp.freeze(json.dumps(self.baseline), reviewed_head())
+        self.plan.write_text(json.dumps(self.frozen))
+
+    def inventory(self, add=()):
+        """The converged production's names (truthful today: none of the four operator values, no detection ledger
+        token), plus `add`."""
+        inv = plan_export(self.frozen, converged=True)
+        for s, n in add:
+            svc(inv, s)["variableNames"].append(n)
+        return inv
+
+    def walk_to_writer(self, add=(), typed=None):
+        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        self.history(*names[:names.index("secret-provision")])
+        inv = self.inventory(add)
+        binding = wb.build(self.baseline, plan_export(self.frozen), inv)
+        bpath = self.root / "binding.json"
+        bpath.write_text(json.dumps(binding))
+        self.prod = FakeProduction(inv, binding, typed)
+
+        def real_writer(args, timeout):
+            state = args[args.index("--state") + 1]
+            b = json.loads(Path(args[args.index("--binding") + 1]).read_text())
+            try:
+                sr.provision_operator.execute(b, state, self.prod.read, self.prod.write, self.prod.prompt,
+                                              self.prod.generate)
+                rc = 0
+            except sr.provision_operator.Refused:
+                rc = 2
+            return type("R", (), {"returncode": rc})()
+        ev = self.ev({"environment_staged_changes": 0, "captured_at": captured_at()})
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", real_writer):
+            return refused(self.call, "begin", "secret-provision", "--binding", str(bpath), "--evidence", ev)
+
+    def shown(self):
+        text = self.out.getvalue()
+        start = text.index('{\n "step": "secret-provision"')
+        return json.JSONDecoder().raw_decode(text[start:])[0]
+
+    def latch_free(self):
+        run = sr.open_run(self.run, self.plan)[0]
+        return sr.KEYSTORE.get_onetime(sr.onetime_id(run, "secret-provision")) is None
+
+    def test_truthful_live_names_refuse_at_begin_only_for_detection(self):
+        """Today's production: the four operator values are accepted as absent (the writer asks for them); the
+        detection ledger token is not (D-a or D-b, see NOTES-r13): WRITER_PRECHECK before anything is consumed."""
+        self.assertEqual(self.walk_to_writer(), "WRITER_PRECHECK:" + ",".join(LIVE_PRECHECK))
+        self.assertIsNone(self.status_of("secret-provision"))
+        self.assertTrue(self.latch_free())
+        self.assertEqual(self.prod.writes, [])
+        self.assertEqual(self.prod.asked, [])
+
+    def test_option_a_writer_asks_for_the_four_and_creates_them(self):
+        """Production with the detection ledger token present (D-b done before the sitting), none of the four: the
+        real writer asks for exactly the four (hidden, labelled NEW), creates them with their direct copies, and the
+        step PASSes; no typed value is in the state file, the run directory or the output."""
+        self.assertIsNone(self.walk_to_writer(add=[DETECTION], typed=TYPED))
+        self.assertEqual(self.shown()["writer_will_ask_for"], OPERATOR)
+        self.assertEqual(sorted(self.prod.asked), sorted(TYPED))
+        self.assertEqual(self.status_of("secret-provision"), "PASS")
+        state = json.loads((self.run / "writer-state.json").read_text())
+        self.assertEqual(state["status"], "COMPLETE_HOLD")
+        written = set(state["completed_names"])
+        for name in ("BACKUP_RESTIC_PASSWORD", "BACKUP_B2_KEY_ID", "BACKUP_B2_APPLICATION_KEY"):
+            self.assertLessEqual({s + "." + name for s in ("coordinator",) + sr.credential_plan.OWNERS}, written)
+        self.assertIn("observer.BACKUP_RESEND_API_KEY", written)
+        self.assertEqual(self.prod.data["observer"]["BACKUP_RESEND_API_KEY"], TYPED["observer.BACKUP_RESEND_API_KEY (new)"])
+        self.assertEqual(sorted(self.prod.writes), sorted(tuple(x.split(".", 1)) for x in written))
+        blobs = [f.read_bytes() for f in self.run.rglob("*") if f.is_file()] + [self.out.getvalue().encode()]
+        for v in TYPED.values():
+            self.assertFalse(any(v.encode() in b for b in blobs), "a typed value leaked")
+
+    def test_all_five_present_no_prompt(self):
+        add = [DETECTION] + [tuple(x.split(".")) for x in OPERATOR]
+        self.assertIsNone(self.walk_to_writer(add=add))
+        self.assertEqual(self.shown()["writer_will_ask_for"], [])
+        self.assertEqual(self.prod.asked, [])
+        self.assertEqual(self.status_of("secret-provision"), "PASS")
+
+    def test_owner_copy_present_is_adopted_not_asked(self):
+        """An owner already holding a copy of a backup value: the writer adopts it (as plan() always did), no prompt."""
+        typed = {k: v for k, v in TYPED.items() if not k.startswith("coordinator.BACKUP_RESTIC_PASSWORD")}
+        self.assertIsNone(self.walk_to_writer(add=[DETECTION, ("ledger", "BACKUP_RESTIC_PASSWORD")], typed=typed))
+        self.assertNotIn("coordinator.BACKUP_RESTIC_PASSWORD", self.shown()["writer_will_ask_for"])
+        self.assertEqual(sorted(self.prod.asked), sorted(typed))
+        self.assertEqual(self.status_of("secret-provision"), "PASS")
+
+    def test_wrong_format_refuses_with_no_writes(self):
+        cases = {"coordinator.BACKUP_RESTIC_PASSWORD (new)": "R" * 31,
+                 "observer.BACKUP_RESEND_API_KEY (new)": "re_" + "x" * 28,
+                 "coordinator.BACKUP_B2_KEY_ID (new)": "has space",
+                 "coordinator.BACKUP_B2_APPLICATION_KEY (new)": ""}
+        for label, bad in cases.items():
+            with self.subTest(label):
+                self.tearDown()
+                self.setUp()
+                self.walk_to_writer(add=[DETECTION], typed=dict(TYPED, **{label: bad}))
+                self.assertEqual(self.status_of("secret-provision"), "FAIL")
+                state = json.loads((self.run / "writer-state.json").read_text())
+                self.assertEqual(state["status"], "REFUSED_NO_WRITES")
+                self.assertEqual(self.prod.writes, [])
+                if bad:
+                    self.assertNotIn(bad, (self.run / "writer-state.json").read_text())
+
+    def test_precheck_refuses_every_other_absence(self):
+        """Only the four are excused: a non-generated role with no slot, a forbidden name, a trigger extra, a missing
+        caller map all still refuse at begin, latch free."""
+        c = sr.credential_plan
+        names = {s["service"]["name"]: list(s["variableNames"]) for s in self.inventory([DETECTION])["services"]}
+        self.assertEqual(c.names_precheck(names), [])
+        cases = []
+        n = copy.deepcopy(names)
+        for s, v in c.slots(("legal", "LEGAL_SERVICE_TOKEN")):
+            if v in n[s]:
+                n[s].remove(v)
+        cases.append((n, "missing:legal.LEGAL_SERVICE_TOKEN"))
+        n = copy.deepcopy(names)
+        n["observer"].append("BACKUP_RESTIC_PASSWORD")
+        cases.append((n, "forbidden:observer.BACKUP_RESTIC_PASSWORD"))
+        n = copy.deepcopy(names)
+        n["backup-trigger"].append("BACKUP_RESEND_API_KEY")
+        cases.append((n, "forbidden:backup-trigger.BACKUP_RESEND_API_KEY"))
+        n = copy.deepcopy(names)
+        n["ledger"].remove("LEDGER_CALLERS")
+        cases.append((n, "map-missing:ledger.LEDGER_CALLERS"))
+        for n, want in cases:
+            with self.subTest(want):
+                self.assertIn(want, c.names_precheck(n))
+        self.assertEqual(c.operator_entry(names), [tuple(x.split(".")) for x in OPERATOR])
+
+    def test_precheck_is_also_the_writers_own_refusal(self):
+        """The writer refuses the same names by itself (defence in depth): REFUSED_NO_WRITES, no prompt."""
+        inv = self.inventory()
+        binding = wb.build(self.baseline, plan_export(self.frozen), inv)
+        prod = FakeProduction(inv, binding, TYPED)
+        state = self.root / "w-state.json"
+        with self.assertRaises(sr.provision_operator.Refused):
+            sr.provision_operator.execute(binding, str(state), prod.read, prod.write, prod.prompt, prod.generate)
+        self.assertEqual(json.loads(state.read_text())["status"], "REFUSED_NO_WRITES")
+        self.assertEqual((prod.writes, prod.asked), ([], []))
+
+    def test_hidden_prompt_text_for_a_new_value(self):
+        po = sr.provision_operator
+        seen = []
+        with patch.object(po.sys.stdin, "isatty", return_value=True), \
+                patch.object(po.getpass, "getpass", lambda t: (seen.append(t), "v" * 40)[1]):
+            self.assertEqual(po.hidden("coordinator.BACKUP_RESTIC_PASSWORD" + po.NEW_ENTRY), "v" * 40)
+            po.hidden("client-portal.PORTAL_EVIDENCE_KEY")
+        self.assertEqual(seen[0], "coordinator.BACKUP_RESTIC_PASSWORD NEW value from the password manager (hidden): ")
+        self.assertEqual(seen[2], "client-portal.PORTAL_EVIDENCE_KEY existing value (hidden): ")
+
+
+if __name__ == "__main__":
+    unittest.main()

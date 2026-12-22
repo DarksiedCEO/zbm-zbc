@@ -1501,7 +1501,7 @@ class FirstDueD12(Base):
         same_day = int(dt.datetime(2026, 12, 21, 11, tzinfo=dt.timezone.utc).timestamp())
         # Round 12 (CONVERGE): the close evidence also carries converged_export, captured after the step's begin.
         from runner2_support import begun_at, closed_configuration_close, plan_export
-        stamp = (now + dt.timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        stamp = (now + dt.timedelta(seconds=55)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")  # round 13: > begin + 60 s
         with patch.object(sr, "dt", type("D", (), {"datetime": type("T", (dt.datetime,), {
                 "now": staticmethod(lambda tz=None: now - dt.timedelta(seconds=10))}), "timezone": dt.timezone,
                 "timedelta": dt.timedelta, "date": dt.date})):
@@ -1509,7 +1509,9 @@ class FirstDueD12(Base):
         ok = closed_configuration_close(self.frozen, same_day, plan_export(self.frozen, True, stamp))
         self.assertRefused("FIRST_DUE_INVALID", sr.verify, "staged", ok, self.run, self.frozen,
                            step="closed-configuration", now=now)
-        self.assertTrue(sr.verify("staged", {**ok, "backup_first_due_utc_seconds": same_day + 86400}, self.run,
+        from runner2_support import converged_values  # round 13: the observer's value is read back too
+        self.assertTrue(sr.verify("staged", {**ok, "backup_first_due_utc_seconds": same_day + 86400,
+                                             "converged_values": converged_values(same_day + 86400)}, self.run,
                                   self.frozen, step="closed-configuration", now=now))
 
 

@@ -38,8 +38,10 @@ def roles():
 def binding(baseline, new_ids=None):
     ids = {s["service"]["name"]: s["service"]["id"] for s in baseline["services"]}
     ids.update((new_ids or {}).get("services", {}))
-    return {**AUTH, "services": {r: {"id": ids.get(r) or str(uuid.uuid4()), "complete_names": True, "names": []}
-                                 for r in roles()}}
+    from runner2_support import precheck_names  # round 13: a manifest the names precheck accepts
+    names = precheck_names()
+    return {**AUTH, "services": {r: {"id": ids.get(r) or str(uuid.uuid4()), "complete_names": True,
+                                     "names": sorted(names.get(r, ()))} for r in roles()}}
 
 
 def named(step):

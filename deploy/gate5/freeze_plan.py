@@ -140,12 +140,15 @@ SERVICE_KEYS = ({'service', 'config', 'variableNames', 'stagedChanges', 'domains
 SERVICE_ID_KEYS = ({'id', 'name'}, {'state'})
 CONFIG_KEYS = (set(), {'source', 'build', 'deploy', 'volumeMounts'})
 SOURCE_KEYS = (set(), {'repo', 'branch', 'image'})
-OPEN_OBJECTS = ('environment', 'latestDeployment', 'tracing')  # closed to no keys (round 6)
+OPEN_OBJECTS = ('environment', 'tracing')  # closed to no keys (round 6)
+# Round 13 (rt-inquisitor/rt-counterfeit/rt-gremlin real shape): Railway reports a service's latest deployment as
+# {id, at}; accepted exactly so (or absent, or {}), typed, and never compared (it changes with every deploy).
+LATEST_DEPLOYMENT_KEYS = ({'id', 'at'}, set())
 # Round 12 (B2): the optional deploy settings production really shows (Railway get-service-config, read-only pull
 # 2026-12-22), each with an exact type (check_baseline_values): health check path, required mount path, draining and
 # overlap seconds, cpu and memory. Still closed: any other key refuses.
 DEPLOY_KEYS = (set(), {'restartPolicyType', 'startCommand', 'healthcheckPath', 'requiredMountPath', 'drainingSeconds',
-                       'overlapSeconds', 'cpu', 'memoryBytes'})
+                       'overlapSeconds', 'cpu', 'memoryBytes', 'cronSchedule'})  # round 13: cronSchedule (a cron job)
 EMPTY_KEYS = (set(), set())
 
 def closed(obj, keys, code='BASELINE_SCHEMA'):
@@ -292,6 +295,15 @@ def check_decision_ids(rows):
 # Round 6b: every baseline VALUE has an exact type and an allowed set or grammar (third round on this: strict).
 CANONICAL_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})')
 HOSTNAME = re.compile(r'(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
+# Round 13: Railway lists a service domain with its target port ('<host>:8080'); a domain is a hostname, optionally
+# ':<port>' (1..65535), nothing else.
+DOMAIN_PORT = re.compile(r'([^:]+)(?::([0-9]{1,5}))?')
+CRON = re.compile(r'[0-9*/,-]{1,20}( [0-9*/,-]{1,20}){4}')
+
+def _domain(v):
+    m = DOMAIN_PORT.fullmatch(v) if type(v) is str else None
+    return (m is not None and HOSTNAME.fullmatch(m.group(1)) is not None
+            and (m.group(2) is None or 1 <= int(m.group(2)) <= 65535))
 SERVICE_NAME = re.compile('[a-z][a-z0-9-]{0,63}')
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._'-]{0,63}")
 STATE = re.compile('[A-Za-z_]{1,32}')
@@ -373,6 +385,7 @@ def check_baseline_values(b, expect):
              'BASELINE_VALUE:startCommand')
         need(dep.get('healthcheckPath') is None or _str(dep['healthcheckPath'], DEPLOY_PATH), 'BASELINE_VALUE:deploy')
         need(dep.get('requiredMountPath') is None or dep['requiredMountPath'] in mounts, 'BASELINE_VALUE:deploy')
+        need(dep.get('cronSchedule') is None or _str(dep['cronSchedule'], CRON), 'BASELINE_VALUE:deploy')
         need(all(k not in dep or (type(dep[k]) is int and 0 <= dep[k] <= 3600) for k in ('drainingSeconds',
                                                                                          'overlapSeconds')),
              'BASELINE_VALUE:deploy')
@@ -382,15 +395,17 @@ def check_baseline_values(b, expect):
              'BASELINE_VALUE:deploy')
         for vid, m in (cfg.get('volumeMounts') or {}).items():
             need(uuid_ok(vid) and type(m) is dict and set(m) <= {'mountPath', 'backupSchedules'}
-                 and m.get('mountPath') in mounts
+                 and type(m.get('mountPath')) is str and m.get('mountPath') in mounts
                  and (type(m.get('backupSchedules', [])) is list
                       and all(x in BACKUP_SCHEDULES for x in m.get('backupSchedules', []))),
                  'BASELINE_VALUE:volumeMounts')
-        need(all(type(x) is dict and set(x) == {'id', 'mountPath'} and uuid_ok(x['id']) and x['mountPath'] in mounts
-                 for x in s.get('volumes', [])), 'BASELINE_VALUE:volumes')
+        need(all(type(x) is dict and set(x) == {'id', 'mountPath'} and uuid_ok(x['id']) and type(x['mountPath']) is str
+                 and x['mountPath'] in mounts for x in s.get('volumes', [])), 'BASELINE_VALUE:volumes')
+        ld = s.get('latestDeployment') or {}
+        need(ld == {} or (uuid_ok(ld.get('id')) and _str(ld.get('at'), CANONICAL_INSTANT)), 'BASELINE_VALUE:latestDeployment')
         d = s['domains']
         need(set(d) == {'serviceDomains', 'customDomains'}
-             and all(type(d[k]) is list and all(_str(h, HOSTNAME) for h in d[k]) for k in d), 'BASELINE_VALUE:domains')
+             and all(type(d[k]) is list and all(_domain(h) for h in d[k]) for k in d), 'BASELINE_VALUE:domains')
         need(all(type(x) is dict and set(x) == {'domain', 'proxyPort', 'applicationPort'} and _str(x['domain'], HOSTNAME)
                  and _port(x['proxyPort']) and _port(x['applicationPort']) for x in s['tcpProxies']),
              'BASELINE_VALUE:tcpProxies')
@@ -421,10 +436,14 @@ def check_baseline_shape(b, expect):
              and type(s['tcpProxies']) is list and type(s.get('volumes', [])) is list, 'BASELINE_SCHEMA')
         for k in OPEN_OBJECTS:
             closed(s.get(k, {}), EMPTY_KEYS)
+        need(type(s.get('latestDeployment') or {}) is dict, 'BASELINE_SCHEMA')
+        if s.get('latestDeployment'):
+            need(set(s['latestDeployment']) <= LATEST_DEPLOYMENT_KEYS[0], 'BASELINE_UNKNOWN_KEY')
+            need(set(s['latestDeployment']) == LATEST_DEPLOYMENT_KEYS[0], 'BASELINE_SCHEMA')
         closed(cfg.get('build') or {}, EMPTY_KEYS)
         dep = closed(cfg.get('deploy') or {}, DEPLOY_KEYS)
         need(all(type(dep.get(k)) in (str, type(None)) for k in ('restartPolicyType', 'startCommand', 'healthcheckPath',
-                                                                 'requiredMountPath')), 'BASELINE_SCHEMA')
+                                                                 'requiredMountPath', 'cronSchedule')), 'BASELINE_SCHEMA')
         need(type(s['variableNames']) is list
              and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in s['variableNames']),
              'BASELINE_VARIABLE_NAME')
@@ -451,7 +470,10 @@ def export_model(b):
         listed = {x['id']: x['mountPath'] for x in s.get('volumes', [])}
         need(len(listed) == len(s.get('volumes', [])) and listed == mounts, 'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n)
         services[n] = {'id': s['service']['id'], 'source': dict(cfg.get('source') or {}),
-                       'deploy': dict(cfg.get('deploy') or {}), 'variableNames': sorted(s['variableNames']),
+                       # Round 13 (rt-gremlin encoding-confusion:509): a setting reported as null is the same as an
+                       # absent one (Railway omits unset keys); the model keeps only set values.
+                       'deploy': {k: v for k, v in (cfg.get('deploy') or {}).items() if v is not None},
+                       'variableNames': sorted(s['variableNames']),
                        'domains': s['domains'], 'tcpProxies': s['tcpProxies'], 'stagedChanges': s['stagedChanges'],
                        'mounts': mounts}
     by_id = {v['id']: n for n, v in services.items()}
@@ -507,9 +529,11 @@ def check_baseline(b, kind='sitting', topology=None):
         # D03: an inherited start command would survive the image switch; stop instead.
         if kind == 'sitting' and name in OWNERS:
             need('startCommand' not in s['deploy'], 'OWNER_START_COMMAND_PRESENT:' + name)
-        # Round 12 (B2): after sitting 1 the admin roles run exactly the plan's start command.
-        if kind == 'admission' and name in expect['start_command']:
-            need(start == expect['start_command'][name], 'START_COMMAND_NOT_PLAN:' + name)
+        # Round 12 (B2): after sitting 1 the admin roles run exactly the plan's start command. Round 13 (rt-inquisitor
+        # claim-falsified:1050, rt-labyrinth substitution-accepted:513): before it, absent or exactly the plan's.
+        if name in expect['start_command']:
+            need(start == expect['start_command'][name] or (kind == 'sitting' and start is None),
+                 'START_COMMAND_NOT_PLAN:' + name)
         need(start not in expect['start_command'].values() or expect['start_command'].get(name) == start,
              'START_COMMAND_NOT_PLAN:' + name)
     # Exactly one volume per owner: a second volume mounted on an owner must not silently replace the first.
@@ -594,6 +618,7 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
         source = s['source']
         preserve[name] = {
             'variableNames': s['variableNames'], 'domains': s['domains'], 'tcpProxies': s['tcpProxies'],
+            'deploy': s['deploy'],  # round 13: every deploy setting pinned (None == absent)
             'volume': vols.get(name), 'source': raw_source[name],
             # D07: what each service deploys from, compared again at the baseline step. Auto-deploy is not
             # observable here; the production branch replaces the old 'auto-deploy off' assumption.
@@ -621,8 +646,20 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
         open_decisions=[d['id'] for d in decision_rows if d['status'] != 'RESOLVED'],
         remaining_slots=remaining, preserve=preserve, untouched_services=sorted(set(EXISTING) - set(OWNERS)),
         production_branch=plan['production_branch'], reviewed_head_commit=reviewed_head,
-        phases=plan['phases'], prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
+        phases=adopt_phases(plan['phases']), prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
         preservation=plan['preservation'], approved_decisions=plan['approved_decisions'])
+
+ADOPT_PHASE = {'name': 'new-resources-adopt', 'operations': [],
+               'gate': 'Path A (round 12/13): the 5 services and 3 volumes the first sitting created are ADOPTED: '
+                       'create nothing, delete nothing, stage nothing; the runner checks a fresh export against the '
+                       'plan (every id, attachment, mount, size, region; client-portal empty, D01)'}
+
+def adopt_phases(phases):
+    """Round 13 (rt-inquisitor claim-falsified:1052): the frozen sitting plan carries no create operation. The
+    template's 'new-empty-resources' phase (its create_service/create_volume operations stay in phase_templates as the
+    spec of what must exist) is replaced by the operation-less adopt phase."""
+    need([p['name'] for p in phases].count('new-empty-resources') == 1, 'PLAN_TEMPLATE')
+    return [ADOPT_PHASE if p['name'] == 'new-empty-resources' else p for p in phases]
 
 def read_baseline(path):
     """Regular file only; size checked before reading; UTF-8."""

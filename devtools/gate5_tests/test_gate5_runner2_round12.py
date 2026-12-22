@@ -216,7 +216,8 @@ class WalkThroughLiveShape(T.WholeSittingWiring):
         match; compliance needs no start command."""
         export, _ = live_shape_export("sitting")
         model = fp.check_baseline(export, "sitting")
-        diff = sr.converge_plan(model)
+        frozen = fp.freeze(json.dumps(export), reviewed_head())
+        diff = sr.converge_plan(model, frozen, {"production-branch-repoint": None})
         self.assertEqual(diff["finance"]["delete"], ["FINANCE_DATA_DIR"])
         self.assertIn("FIN_DATA_DIR", diff["finance"]["set"])
         self.assertEqual({r for r, x in diff.items() if x["delete"]}, {"finance"})
@@ -224,7 +225,8 @@ class WalkThroughLiveShape(T.WholeSittingWiring):
         self.assertNotIn("startCommand", diff["compliance"]["settings"])
         self.assertEqual(set(diff), {"legal", "compliance", "finance", "seo", "coordinator", "observer",
                                      "backup-trigger"})
-        self.assertIn("finance:retired:FINANCE_DATA_DIR", sr.converge_diff(model))
+        left = sr.compare(model, sr.expected_after("closed-configuration", frozen, {"production-branch-repoint": None}))
+        self.assertEqual(left, ["finance:names-extra:FINANCE_DATA_DIR"])  # round 13: the full comparison
 
 
 # =========================================================================== B5. smaller

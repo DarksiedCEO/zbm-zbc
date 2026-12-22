@@ -173,8 +173,12 @@ def execute(binding,state_path,read,write,prompt,generate):
     state={'status':'PREFLIGHT','completed_names':[],'attempted_name':None}
     try:
         checkpoint(path,state)
+        # Round 13: the names-level refusals first, before any read or prompt (the runner runs the same check before
+        # its one-time latch); a refusal here leaves REFUSED_NO_WRITES.
+        need(not c.names_precheck({s:row['names'] for s,row in binding['services'].items()}))
         snapshots={s:checked_read(binding,s,read) for s in sorted(binding['services'])}
-        inventory={}
+        entry=c.operator_entry({s:row['names'] for s,row in binding['services'].items()})
+        inventory={};entered={}
         for s,data in snapshots.items():
             names=set(binding['services'][s]['names'])
             # Sealed omission is present according to the complete external manifest.
@@ -193,6 +197,14 @@ def execute(binding,state_path,read,write,prompt,generate):
                 if value is None:value=prompt(s+'.'+n)
                 need(type(value) is str and bool(value))
                 inventory[(s,n)]=c.Cell.supplied(value)
+            # Round 13 (option A): an operator-entered role with no slot anywhere is asked for here (hidden input,
+            # typed from the password manager), format-checked, and created by the plan's deltas below. Never echoed,
+            # never in the state file (names only).
+            for role in entry:
+                if role[0]!=s:continue
+                value=prompt(s+'.'+role[1]+NEW_ENTRY)
+                need(type(value) is str and bool(value));c.token(value,role)
+                inventory[role]=c.Cell.supplied(value);entered[role]=value
             for role in c.REQUIRED:
                 if role[0]==s and role not in inventory:inventory[role]=c.Cell.absent()
         planned=c.plan(inventory)
@@ -201,7 +213,9 @@ def execute(binding,state_path,read,write,prompt,generate):
             need(role in c.GENERATED and role[1] not in binding['services'][role[0]]['names'])
             value=generate();c.token(value,role);generated[role]=value;inventory[role]=c.Cell.supplied(value)
         planned=c.plan(inventory);need(not planned._generation)
-        changes={k:materialize(v) for k,v in planned._deltas.items()};changes.update(generated)
+        # As for a generated value, the entered role's own slot is a write the plan does not list (it was supplied).
+        need(not set(entered)&set(planned._deltas))
+        changes={k:materialize(v) for k,v in planned._deltas.items()};changes.update(generated);changes.update(entered)
         # D02: URL cutover belongs to the staged routing phase, never to this writer.
         changes={k:json.dumps(v,separators=(',',':')) if type(v) is dict else v for k,v in changes.items()}
         need(all(type(v) is str and v and '${{' not in v for k,v in changes.items()))
@@ -281,12 +295,17 @@ class CLI:
     # Round 7: the whole --version output is exactly the 5.71.0 line (one trailing newline at most).
     def version(self):need(re.fullmatch(r'railway 5\.71\.0\n?',self.call(['railway','--version'])) is not None)
 
+NEW_ENTRY=' (new)'  # round 13: the label suffix of an operator-entered value the writer creates
+
 def hidden(label):
     """Two matching hidden entries. Catches typos, not a consistently wrong source."""
     need(sys.stdin.isatty())
     with warnings.catch_warnings():
         warnings.simplefilter('error',getpass.GetPassWarning)
-        first=getpass.getpass(label+' existing value (hidden): ')
+        if label.endswith(NEW_ENTRY):
+            first=getpass.getpass(label[:-len(NEW_ENTRY)]+' NEW value from the password manager (hidden): ')
+        else:
+            first=getpass.getpass(label+' existing value (hidden): ')
         second=getpass.getpass(label+' repeat (hidden): ')
     need(hmac.compare_digest(first.encode(),second.encode()))
     return first

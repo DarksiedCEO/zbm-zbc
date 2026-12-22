@@ -427,7 +427,8 @@ class MutagenR5(r4.Base):
         mk = json.loads(marker.read_text())
         mk["run_id"] = "00000000-0000-4000-8000-000000000000"
         marker.write_text(json.dumps(mk))
-        with self.assertRaisesRegex(sr.Refused, "EVIDENCE_REGISTRY_CONFLICT"):
+        # Round 13: a claim held by another run is named as such (it was EVIDENCE_REGISTRY_BROKEN_..._CONFLICT)
+        with self.assertRaisesRegex(sr.Refused, "EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED"):
             sr.open_run(self.run, self.plan)
 
     def guard_run(self):
