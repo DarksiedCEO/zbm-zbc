@@ -67,7 +67,7 @@ class WriterBeginChecks(r4.Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(fake):
             r = self.try_call("begin", "secret-provision", "--binding", str(f), "--evidence",
-                              self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}), plan=plan)
+                              self.ev(__import__("runner2_support").inventory_export(self.frozen)), plan=plan)
         return r, launches
 
     def assert_nothing_begun(self, r, launches, code):

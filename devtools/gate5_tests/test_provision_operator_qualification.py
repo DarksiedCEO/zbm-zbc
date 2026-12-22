@@ -90,7 +90,8 @@ class Qualification(unittest.TestCase):
   self.assertEqual(run(f)[0],'COMPLETE_HOLD');seq=''.join(log)
   self.assertLess(seq.rindex('P'),seq.index('W'))
   services=len(f.binding['services'])
-  self.assertEqual(seq[:seq.index('W')].count('R'),3*services) # snapshot, preflight re-read, pre-write
+  # R14-Q2 (Andre, pending): snapshot, the full re-read before the first write, then the written service only
+  self.assertEqual(seq[:seq.index('W')].count('R'),2*services+1)
 
  def test_q7_cli_failure_after_unknown_checkpoint_blocks_rerun(self):
   # Real CLI.write wrapper over a synthetic subprocess that fails; reads stay fake.

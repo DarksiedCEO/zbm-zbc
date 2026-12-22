@@ -91,7 +91,7 @@ class Base(R3Base):
         self.ks.faults = list(faults)  # armed only after the earlier history is recorded
         binding = self.root / "binding.json"
         binding.write_text(json.dumps(binding_for(self.baseline)))
-        ev = self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})
+        ev = self.ev(__import__("runner2_support").inventory_export(self.frozen))
 
         def fake(args, timeout):
             launches.append(args)
@@ -850,7 +850,7 @@ class MutagenSurvivorsFreezeAndWriter(unittest.TestCase):
         def read(s):
             if state["written"]:
                 state["reads"] += 1
-                if state["reads"] > services:  # the post-write readback passes; the next pre-write check fails
+                if state["reads"] > 1:  # R14-Q2: the post-write readback (1 read) passes; the next pre-write check fails
                     raise po.Refused("synthetic read failure")
             return real_read(s)
 

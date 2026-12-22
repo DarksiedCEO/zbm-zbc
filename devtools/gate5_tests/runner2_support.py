@@ -691,3 +691,28 @@ def begun_at(run_dir, plan_path, name):
     names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
     chain_pass(run_dir, plan_path, *names[:names.index(name)])
     return chain_begin(run_dir, plan_path, name)
+
+
+def inventory_export(frozen, binding=None, captured=None):
+    """R14-Q1: secret-provision's pre-evidence: production after closed-configuration (independent_export,
+    converged), nothing staged, with each service's variable names exactly the binding's (binding_for's names when no
+    binding is given), captured now."""
+    e = independent_export(frozen, converged=True, captured=captured)
+    if binding is None:
+        names = {r: sorted(n) for r, n in precheck_names().items()}
+    else:
+        names = {r: sorted(row["names"]) for r, row in binding["services"].items()}
+    for x in e["services"]:
+        x["variableNames"] = list(names.get(x["service"]["name"], []))
+    return e
+
+
+def began(fake, writes=1):
+    """R14-Q1 test seam: a fake writer launch that first reports READY (the runner records UNKNOWN and takes the
+    latch: on_ready), then behaves as `fake(args, timeout)` did before R14-Q1."""
+    def run(args, timeout, on_ready=None):
+        if on_ready is not None:
+            on_ready(writes)
+        return fake(args, timeout)
+    return run
+

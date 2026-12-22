@@ -196,7 +196,7 @@ class BindingBytes(Exact, r4.Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(fake):
             self.try_call("begin", "secret-provision", "--binding", str(f), "--evidence",
-                          self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
+                          self.ev(__import__("runner2_support").inventory_export(self.frozen)))
         return f, launches
 
     def test_validated_bytes_are_bound_and_handed_to_the_writer(self):
@@ -207,7 +207,7 @@ class BindingBytes(Exact, r4.Base):
         self.assertEqual(args[args.index("--binding-sha256") + 1], want)
         unknown = next(json.loads(p.read_text()) for p in self.records()
                        if '"secret-provision"' in p.read_text() and '"UNKNOWN"' in p.read_text())
-        self.assertEqual(unknown["facts"], {"binding_sha256": want})
+        self.assertEqual(unknown["facts"]["binding_sha256"], want)  # R14-Q1: plus planned_writes
 
     def test_writer_refuses_a_binding_changed_after_validation(self):
         outcome, calls = [], []
@@ -413,8 +413,11 @@ class ZeroStagedFresh(Exact, r4.Base):
         self.history(*before("secret-provision"))
         f = self.root / "binding.json"
         f.write_text(json.dumps(binding(self.baseline)))
-        for ev, code in (({"environment_staged_changes": 0, "captured_at": stamp(-3600)}, "ZERO_STAGED_NOT_FRESH"),
-                         ({"environment_staged_changes": 0}, "ZERO_STAGED_SCHEMA")):
+        # R14-Q1: the pre-evidence is the inventory export (an export captured after the last record, fresh).
+        from runner2_support import inventory_export
+        stale = inventory_export(self.frozen, json.loads(f.read_text()), captured=stamp(-3600))
+        for ev, code in ((stale, "INVENTORY_NOT_FRESH"),
+                         ({"environment_staged_changes": 0}, "BASELINE_SCHEMA")):
             with self.subTest(code), patch.object(sr, "open_blockers", lambda n: []):
                 self.assertExact(code, self.call, "begin", "secret-provision", "--binding", str(f), "--evidence",
                                  self.ev(ev))

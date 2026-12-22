@@ -124,9 +124,9 @@ class StopBeforeWriter(r4.Base):
             self.launched.append(os.path.lexists(self.run / "STOP"))
             return type("R", (), {"returncode": 1})()
 
-        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", recorder):
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", __import__("runner2_support").began(recorder)):
             return self.try_call("begin", "secret-provision", "--binding", str(self.binding), "--evidence",
-                                 self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
+                                 self.ev(__import__("runner2_support").inventory_export(self.frozen)))
 
     def test_stop_during_the_unknown_record_prevents_the_launch(self):
         real_link = os.link
@@ -153,7 +153,8 @@ class StopBeforeWriter(r4.Base):
         with patch.object(sr, "writer_argv", argv):
             self.begin()
         self.assertEqual(self.launched, [])
-        self.assertEqual(self.status_of("secret-provision"), "FAIL")
+        # R14-Q1: nothing is recorded before the writer's READY, so a STOP before the launch begins nothing.
+        self.assertIsNone(self.status_of("secret-provision"))
 
     def test_stop_while_the_writer_runs_ends_it(self):
         if not hasattr(sr, "WRITER_STOP_POLL_SECONDS"):
@@ -474,9 +475,9 @@ class MutagenR4(r4.Base):
             self.writer_state(T.WRITER_NAMES)
             return type("R", (), {"returncode": -9})()
 
-        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", killed):
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", __import__("runner2_support").began(killed)):
             self.try_call("begin", "secret-provision", "--binding", str(b), "--evidence",
-                          self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
+                          self.ev(__import__("runner2_support").inventory_export(self.frozen)))
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
 
     def test_M45_tcp_proxy_drift_refuses(self):
@@ -530,7 +531,7 @@ class MutagenR4(r4.Base):
         b.write_text(json.dumps(T.binding_for(self.baseline)))
         with patch.object(sr, "open_blockers", lambda n: []):
             self.assertRefused("WRITER_STATE_ALREADY_PRESENT", self.call, "begin", "secret-provision", "--binding",
-                               str(b), "--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
+                               str(b), "--evidence", self.ev(__import__("runner2_support").inventory_export(self.frozen)))
         self.assertIsNone(self.status_of("secret-provision"))
 
     def test_M31_refusal_with_a_pending_signal_is_fail_and_stop(self):
@@ -668,11 +669,11 @@ class LaneMRound5(r4.Base):
             return real(run, binding)
 
         with patch.object(sr, "writer_argv", argv), patch.object(sr, "open_blockers", lambda n: []), \
-                patch.object(sr, "run_writer_process", lambda a, timeout: launched.append(1)):
+                patch.object(sr, "run_writer_process", lambda a, timeout, on_ready=None: launched.append(1)):
             self.try_call("begin", "secret-provision", "--binding", str(b), "--evidence",
-                          self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
+                          self.ev(__import__("runner2_support").inventory_export(self.frozen)))
         self.assertEqual(launched, [])
-        self.assertEqual(self.status_of("secret-provision"), "FAIL")
+        self.assertIsNone(self.status_of("secret-provision"))  # R14-Q1: nothing begun before READY
 
     def test_capacity_needs_every_store_non_empty(self):
         now = real_dt.datetime.now(U)

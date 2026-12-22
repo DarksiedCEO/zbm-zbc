@@ -1,0 +1,147 @@
+"""R14-Q1 (prepared; needs Andre's approval of the main-test edit to test_sitting_runner.test_writer_step_argv_and_proof):
+the one-time latch is taken only after the writer's read-only preflight reports READY, and secret-provision's
+pre-evidence is the fresh inventory export the binding was built from. rt-splitsecond toctou-window:3396 (high),
+rt-revenant stale-state-accepted:writer_binding.py:7, rt-nemesis/rt-inquisitor latch on honest mistakes."""
+
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parents[1] / "deploy/gate5"))
+sys.path.insert(0, str(TESTS))
+import sitting_runner as sr  # noqa: E402
+import test_gate5_runner2_round13 as r13  # noqa: E402
+import writer_binding as wb  # noqa: E402
+from runner2_support import independent_export, inventory_export  # noqa: E402
+
+
+class LatchAfterPreflight(r13.RealWriterWalk):
+
+    def test_a_name_appearing_before_the_writer_reads_costs_nothing(self):
+        """rt-splitsecond's race: a variable name appears in production after the binding was built. The writer's
+        preflight refuses it (a name not in the binding), BEFORE READY: nothing is recorded, the latch stays free, no
+        write; a fresh inventory + binding then begins and completes."""
+        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        self.history(*names[:names.index("secret-provision")])
+        inv = self.inventory()
+        binding = wb.build(self.baseline, independent_export(self.frozen), inv)
+        bpath = self.root / "binding.json"
+        bpath.write_text(json.dumps(binding))
+        prod = r13.FakeProduction(inv, binding, r13.TYPED)
+        prod.data["coordinator"]["BACKUP_RESTIC_PASSWORD"] = "R" * 40  # the dashboard entry, after the binding
+
+        def writer(args, timeout, on_ready=None):
+            return r13.latched_writer(args, on_ready, prod)
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", writer):
+            msg = r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath), "--evidence",
+                              self.ev(inventory_export(self.frozen, binding)))
+        self.assertEqual(msg, "WRITER_PREFLIGHT_NOTHING_BEGUN:2")
+        self.assertIsNone(self.status_of("secret-provision"))
+        self.assertTrue(self.latch_free())
+        self.assertFalse((self.run / "writer-state.json").exists())
+        self.assertEqual(prod.writes, [])
+        # retry: a fresh inventory (with the new name) and binding; the writer adopts the value, step PASS
+        svc = r13.svc(inv, "coordinator")
+        svc["variableNames"].append("BACKUP_RESTIC_PASSWORD")
+        binding2 = wb.build(self.baseline, independent_export(self.frozen), inv)
+        bpath.write_text(json.dumps(binding2))
+        typed = {k: v for k, v in r13.TYPED.items() if not k.startswith("coordinator.BACKUP_RESTIC_PASSWORD")}
+        prod2 = r13.FakeProduction(inv, binding2, typed)
+        prod2.data["coordinator"]["BACKUP_RESTIC_PASSWORD"] = "R" * 40
+
+        def writer2(args, timeout, on_ready=None):
+            return r13.latched_writer(args, on_ready, prod2)
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", writer2):
+            self.assertIsNone(r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath),
+                                          "--evidence", self.ev(inventory_export(self.frozen, binding2))))
+        self.assertEqual(self.status_of("secret-provision"), "PASS")
+        self.assertFalse(self.latch_free())
+
+    def begin_with(self, writer):
+        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        self.history(*names[:names.index("secret-provision")])
+        inv = self.inventory()
+        binding = wb.build(self.baseline, independent_export(self.frozen), inv)
+        bpath = self.root / "binding.json"
+        bpath.write_text(json.dumps(binding))
+        self.binding_obj = binding
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", writer):
+            return r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath), "--evidence",
+                               self.ev(inventory_export(self.frozen, binding)))
+
+    def test_a_writer_that_writes_state_without_ready_stops_the_run(self):
+        def rogue(args, timeout, on_ready=None):
+            (self.run / "writer-state.json").write_text(json.dumps({"status": "COMPLETE_HOLD",
+                                                                     "completed_names": ["ledger.LEDGER_CALLERS"],
+                                                                     "attempted_name": None}))
+            return type("R", (), {"returncode": 0})()
+        self.assertEqual(self.begin_with(rogue), "WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED")
+        self.assertTrue(sr.open_run(self.run, self.plan)[0].stopped or (self.run / "STOP").exists()
+                        or os.path.lexists(sr.stop_marker_path(self.run)))
+        self.assertTrue(self.latch_free())
+
+    def test_a_stop_landing_with_the_record_takes_no_latch(self):
+        def writer(args, timeout, on_ready=None):
+            real = sr.Run.append
+
+            def append(run, *a, **k):
+                out = real(run, *a, **k)
+                (self.run / "STOP").write_text("{}")
+                return out
+            with patch.object(sr.Run, "append", append):
+                on_ready(3)
+            return type("R", (), {"returncode": 0})()
+        msg = self.begin_with(writer)
+        self.assertTrue(msg.startswith("STEP_FAILED_STOPPED:secret-provision"), msg)
+        self.assertEqual(self.status_of("secret-provision"), "FAIL")
+        self.assertTrue(self.latch_free())
+
+    def test_planned_writes_are_recorded_and_bounded(self):
+        def writer(args, timeout, on_ready=None):
+            on_ready(sr.provision_operator.call_budget()["max_writes"] + 1)
+            return type("R", (), {"returncode": 0})()
+        self.assertEqual(self.begin_with(writer), "WRITER_READY_INVALID")
+        self.assertIsNone(self.status_of("secret-provision"))
+        self.assertTrue(self.latch_free())
+
+    def test_the_binding_must_be_the_inventory(self):
+        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        self.history(*names[:names.index("secret-provision")])
+        inv = self.inventory()
+        binding = wb.build(self.baseline, independent_export(self.frozen), inv)
+        bpath = self.root / "binding.json"
+        bpath.write_text(json.dumps(binding))
+        other = inventory_export(self.frozen, binding)
+        r13.svc(other, "legal")["variableNames"].append("NEW_NAME")
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath), "--evidence",
+                                         self.ev(other)), "BINDING_NOT_INVENTORY:legal")
+        import datetime as dt
+        hour_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        stale = inventory_export(self.frozen, binding, captured=hour_ago)
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath), "--evidence",
+                                         self.ev(stale)), "INVENTORY_NOT_FRESH")
+
+    def test_no_go_means_no_write_and_no_state(self):
+        inv = self.inventory()
+        binding = wb.build(self.baseline, independent_export(self.frozen), inv)
+        prod = r13.FakeProduction(inv, binding, r13.TYPED)
+        ready_r, ready_w = os.pipe()
+        go_r, go_w = os.pipe()
+        os.close(go_w)  # the runner refused: EOF instead of GO
+        state = self.root / "w-state.json"
+        with self.assertRaises(sr.provision_operator.Refused):
+            sr.provision_operator.execute_latched(binding, str(state), prod.read, prod.write, prod.prompt,
+                                                  prod.generate, ready_fd=ready_w, go_fd=go_r)
+        self.assertTrue(os.read(ready_r, 32).startswith(b"READY "))
+        self.assertFalse(state.exists())
+        self.assertEqual(prod.writes, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

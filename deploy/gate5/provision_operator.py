@@ -181,6 +181,36 @@ def execute(binding,state_path,read,write,prompt,generate,say=None):
         except BaseException:pass # surviving record still forbids automatic retry
         raise Refused('provisioning stopped; inspect names-only record; no automatic retry') from None
 
+def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd,say=None):
+    """R14-Q1: the read-only preflight FIRST (no state file, no write): a refusal, three wrong entries or a stop
+    signal here ends the writer with nothing reserved, so the runner records nothing and takes no latch. Then READY
+    <planned writes> on ready_fd; only after the runner answers GO on go_fd (it has recorded UNKNOWN and taken the
+    one-time latch) is the state file reserved (O_EXCL) and the write phase run, which starts with a full re-read that
+    must equal the preflight. EOF or anything but GO: no write."""
+    validate(binding)
+    snapshots,changes=preflight(binding,read,prompt,generate,say=say)
+    os.write(ready_fd,('READY %d\n'%len(changes)).encode());os.close(ready_fd)
+    got=b''
+    while len(got)<3:
+        chunk=os.read(go_fd,3-len(got))
+        if not chunk:break
+        got+=chunk
+    os.close(go_fd)
+    need(got==b'GO\n')
+    path=Path(state_path)
+    try:fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
+    except OSError:raise Refused('existing or unavailable run record; no retry') from None
+    os.close(fd)
+    state={'status':'PREFLIGHT','completed_names':[],'attempted_name':None}
+    try:
+        checkpoint(path,state)
+        return write_phase(binding,read,write,path,state,snapshots,changes)
+    except BaseException:
+        state['status']='UNKNOWN' if state['attempted_name'] or state['completed_names'] else 'REFUSED_NO_WRITES'
+        try:checkpoint(path,state)
+        except BaseException:pass
+        raise Refused('provisioning stopped; inspect names-only record; no automatic retry') from None
+
 def _label(slot,new):
     return slot[0]+'.'+slot[1]+(NEW_ENTRY if new else '')
 
@@ -251,29 +281,29 @@ def preflight(binding,read,prompt,generate,say=None):
     return snapshots,changes
 
 def write_phase(binding,read,write,path,state,snapshots,changes):
-    """Full preflight completes before the first mutation; no bulk replacement. Every write is preceded and followed by
-    a read of every service (pinned by main tests test_provision_operator.test_unrelated_snapshot_drift_still_refuses
-    and q6; the brief's lighter per-service reads are the prepared R14-Q2)."""
+    """R14-Q2 (rt-nemesis unowned-surface:110, call volume; brief item 3): one full re-read of every service must equal
+    the preflight; then for each write only the written service is read before (it must be unchanged) and after (it
+    must be exactly the snapshot plus the written name); one full re-read at the end must equal the expected state of
+    every service (a change to another service is detected there, at the latest, and ends the run UNKNOWN)."""
     for s in snapshots:need(checked_read(binding,s,read)==snapshots[s])
     for (s,n),value in sorted(changes.items()):
-        for other in snapshots:need(checked_read(binding,other,read)==snapshots[other])
+        need(checked_read(binding,s,read)==snapshots[s])
         state.update(status='UNKNOWN',attempted_name=s+'.'+n);checkpoint(path,state)
         write(s,n,value)
         expected={**snapshots[s],n:value}
-        for other in snapshots:
-            actual=checked_read(binding,other,read)
-            need(actual==(expected if other==s else snapshots[other]))
+        need(checked_read(binding,s,read)==expected)
         snapshots[s]=expected
         state['completed_names'].append(s+'.'+n);state.update(status='IN_PROGRESS',attempted_name=None);checkpoint(path,state)
+    for s in snapshots:need(checked_read(binding,s,read)==snapshots[s])
     state['status']='COMPLETE_HOLD';checkpoint(path,state)
     return {'status':'COMPLETE_HOLD','written_names':tuple(state['completed_names'])}
 
 def call_budget(services=12):
-    """Round 14: the writer's worst case today: writes <= every non-forbidden REQUIRED slot; CLI calls <= 1 version
-    + the preflight read of every service + the full re-read before the first write + 2 full reads and 1 write per
-    write (R14-Q2 would make it 3 per write + 1 final full read)."""
+    """R14-Q2: the writer's worst case: writes <= every non-forbidden REQUIRED slot; CLI calls <= 1 version + the
+    preflight read of every service + the full re-read before the first write + 3 per write (read, write, read of the
+    written service) + the final full re-read."""
     writes=len(c.REQUIRED-c.FORBIDDEN)
-    return {'max_writes':writes,'max_cli_calls':1+2*services+writes*(2*services+1)}
+    return {'max_writes':writes,'max_cli_calls':1+3*services+3*writes}
 
 class CLI:
     def __init__(self,binding):
@@ -390,6 +420,8 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     parser.add_argument('--apply',action='store_true');parser.add_argument('--binding');parser.add_argument('--state')
     parser.add_argument('--binding-sha256')  # round 7: sha256 of the exact bytes the runner validated
+    # R14-Q1: the runner's latch pipes (the writer reports READY after its preflight and writes only after GO).
+    parser.add_argument('--ready-fd',type=int);parser.add_argument('--go-fd',type=int)
     for flag in ('exclusive-sitting','production-branch-pinned','manual-sealing','presence-manifest-current'):
         parser.add_argument('--confirm-'+flag,action='store_true')
     args=parser.parse_args(argv)
@@ -409,7 +441,12 @@ def main(argv=None):
         if not hmac.compare_digest(hashlib.sha256(raw.encode('utf-8')).hexdigest(),args.binding_sha256):
             raise Refused('BINDING_SHA_MISMATCH')
         binding=decode(raw);cli=CLI(binding);cli.version()
-        result=execute(binding,args.state,cli.read,cli.write,hidden,openssl,say=announce)
+        if args.ready_fd is None and args.go_fd is None:
+            result=execute(binding,args.state,cli.read,cli.write,hidden,openssl,say=announce)
+        else:
+            need(args.ready_fd is not None and args.go_fd is not None)
+            result=execute_latched(binding,args.state,cli.read,cli.write,hidden,openssl,
+                                   ready_fd=args.ready_fd,go_fd=args.go_fd,say=announce)
     finally:
         for s,h in saved.items():signal.signal(s,h)
         STOPPING[0]=False  # the flag lives only while main's handlers are installed

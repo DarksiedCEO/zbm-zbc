@@ -287,8 +287,8 @@ class WriterExitCode(Base):
         fake = lambda args, timeout: type("R", (), {"returncode": 1})()  # noqa: E731
         args = ["begin", "secret-provision", "--binding", str(binding)]
         if HEAD:
-            args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
-        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=fake):
+            args += ["--evidence", self.ev(__import__("runner2_support").inventory_export(self.frozen))]
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=__import__("runner2_support").began(fake)):
             rc = self.call(*args)
         self.assertEqual(rc, 2)
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
@@ -329,8 +329,8 @@ class WriterRealLaunch(Base):
 
         args = ["begin", "secret-provision", "--binding", str(binding)]
         if HEAD:
-            args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
-        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=really_run):
+            args += ["--evidence", self.ev(__import__("runner2_support").inventory_export(self.frozen))]
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=__import__("runner2_support").began(really_run)):
             rc = self.call(*args)
         self.assertNotIn("ModuleNotFoundError", seen["stderr"])
         self.assertIn("STOP: provisioning refused or uncertain", seen["stderr"])  # the writer's own refusal
@@ -395,8 +395,8 @@ class WriterTimeoutsAndInterrupts(Base):
         binding.write_text(json.dumps(binding_for(self.baseline)))
         args = ["begin", "secret-provision", "--binding", str(binding)]
         if HEAD:
-            args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
-        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=exc):
+            args += ["--evidence", self.ev(__import__("runner2_support").inventory_export(self.frozen))]
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=__import__("runner2_support").began(exc)):
             with self.assertRaises(BaseException):
                 self.call(*args)
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
@@ -439,9 +439,9 @@ class WriterSwappedAfterDecisions(Base):
                 return r
 
             with patch.object(sr, "open_blockers", lambda n: []), \
-                    patch.object(sr, "run_writer_process", side_effect=swap_then_run):
+                    patch.object(sr, "run_writer_process", side_effect=__import__("runner2_support").began(swap_then_run)):
                 rc = self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                               self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
+                               self.ev(__import__("runner2_support").inventory_export(self.frozen)))
         self.assertEqual(rc, 2)
         self.assertNotIn("stand-in writer ran", seen["stdout"])
         self.assertIn("does not match the run manifest", seen["stderr"])
@@ -464,7 +464,7 @@ class WriterSwappedAfterDecisions(Base):
                     patch.object(sr, "run_writer_process", side_effect=lambda *a, **k: launched.append(a)):
                 with self.assertRaises(sr.Refused) as cm:
                     self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                              self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
+                              self.ev(__import__("runner2_support").inventory_export(self.frozen)))
         self.assertIn("DRIFT", str(cm.exception))
         self.assertEqual(launched, [])
         self.assertIsNone(self.status_of("secret-provision"))
@@ -865,7 +865,7 @@ class EvidenceFuzzNeverCrashes(Base):
             "compliance_guard": guard(), "commission_guard": commission_guard(), "commission": commission(),
             "crash": {"deployment_status": "CRASHED", "matching_email_received": True},
             "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": first_due()},
-            "attest": att("backup-proof"), "zero_staged": {"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()},
+            "attest": att("backup-proof"), "inventory": __import__("runner2_support").inventory_export(self.frozen),
             "capacity": {"measured_at": now.isoformat(), "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
                                                                     for m in sr.capacity_report.MEMBERS}},
             # Round 12 (path A): ADOPT and the CONVERGE pre-evidence are production exports on the plan's target.
@@ -1214,7 +1214,7 @@ class RunDirectoryReplay(Base):
                 patch.object(sr, "run_writer_process", side_effect=lambda *a, **k: launched.append(a)):
             args = ["begin", "secret-provision", "--binding", str(binding)]
             if HEAD:
-                args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
+                args += ["--evidence", self.ev(__import__("runner2_support").inventory_export(self.frozen))]
             with self.assertRaises(sr.Refused):
                 self.call(*args, run=fresh)
         self.assertEqual(launched, [])
@@ -1634,7 +1634,7 @@ class GuardAndRuleTable(Base):
             launched = []
             args = ["begin", "secret-provision", "--binding", str(b)]
             if HEAD:
-                args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
+                args += ["--evidence", self.ev(__import__("runner2_support").inventory_export(self.frozen))]
             with patch.object(sr, "open_blockers", lambda n: []), \
                     patch.object(sr, "run_writer_process", side_effect=lambda *a, **k: launched.append(a)):
                 self.assertRefused("BINDING_MUST_BE_PRIVATE", self.call, *args)
@@ -1654,8 +1654,8 @@ class GuardAndRuleTable(Base):
 
         args = ["begin", "secret-provision", "--binding", str(binding)]
         if HEAD:
-            args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
-        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=fake):
+            args += ["--evidence", self.ev(__import__("runner2_support").inventory_export(self.frozen))]
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=__import__("runner2_support").began(fake)):
             self.call(*args)
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
 
@@ -1669,9 +1669,14 @@ class GuardAndRuleTable(Base):
     def test_zero_staged_precondition(self):
         if not HEAD:
             self.fail("base has no writer precondition evidence")
-        for e in ({"environment_staged_changes": 1}, {"environment_staged_changes": False}, {}):
-            with self.subTest(e=e), self.assertRaises(sr.Refused):
-                sr.verify("zero_staged", e, self.run, self.frozen)
+        # R14-Q1: the pre-evidence is the inventory export; anything staged, a stale capture or a non-export refuses.
+        from runner2_support import inventory_export
+        staged = inventory_export(self.frozen)
+        staged["services"][0]["stagedChanges"] = [{"x": 1}]
+        for e, code in ((staged, "STAGED_CHANGES_PRESENT"), ({"environment_staged_changes": 0}, "BASELINE_SCHEMA"),
+                        ({}, "BASELINE_SCHEMA")):
+            with self.subTest(code=code):
+                self.assertRefused(code, sr.verify, "inventory", e, self.run, self.frozen)
 
 
 # ================================================================== mutation round 2 (Lane M harness survivors)
@@ -1826,7 +1831,9 @@ class WholeSittingWiring(Base):
     # Round 13 hooks (the real-writer walk in test_gate5_runner2_round13 overrides them): the writer launch seam, the
     # binding and the names the writer wrote (secret-commit's staged names and services, ledger-switch's Compliance).
     def writer_seam(self):
-        def writer(args, timeout):
+        def writer(args, timeout, on_ready=None):
+            if on_ready is not None:
+                on_ready(len(WRITER_NAMES))  # R14-Q1: READY, then the runner records UNKNOWN and takes the latch
             (self.run / "writer-state.json").write_text(json.dumps(
                 {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
             return type("R", (), {"returncode": 0})()
@@ -1878,14 +1885,15 @@ class WholeSittingWiring(Base):
                                             for m in sr.capacity_report.MEMBERS}},
         }
         close_ev["owner-activation:seo"]["seo_capabilities_by_env"] = ["audit", "fetch", "render", "ai_probe"]
-        pre = {"secret-provision": {"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}, "secret-commit": guard(),
+        pre = {"secret-provision": lambda: __import__("runner2_support").inventory_export(self.frozen, self.binding_obj()),
+               "secret-commit": guard(),
                "compliance-commission": commission_guard()}
         self.assertEqual(self.call("init"), 0)
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=writer):
             # Round 10: a sitting run is every step but admission (admission is a separate admission run).
             for s in [x for x in sr.STEPS if x["name"] in getattr(sr, "SITTING_STEPS", [y["name"] for y in sr.STEPS])]:
                 n = s["name"]
-                args = ["begin", n] + (["--evidence", self.ev(pre[n])] if n in pre else []) + (
+                args = ["begin", n] + (["--evidence", self.ev(pre[n]() if callable(pre[n]) else pre[n])] if n in pre else []) + (
                     ["--binding", str(binding)] if s["kind"] == "writer" else [])
                 self.assertEqual(self.call(*args), 0, n)
                 if n in ("decisions", "secret-provision"):

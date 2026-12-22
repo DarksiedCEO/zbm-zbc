@@ -238,11 +238,11 @@ class ProductionBranchPlan(Base):
             seen.append(args)
             return type("R", (), {"returncode": 2})()
 
-        with patch.object(sr, "open_blockers", lambda name: []), patch.object(sr, "run_writer_process", side_effect=fake):
+        with patch.object(sr, "open_blockers", lambda name: []), patch.object(sr, "run_writer_process", side_effect=__import__("runner2_support").began(fake)):
             # eng-gate5-runner2: the D04 zero-staged precondition is now checked evidence, not action text.
             self.call(
                 "begin", "secret-provision", "--run", str(self.run), "--plan", str(self.plan), "--binding", str(binding),
-                "--evidence", self.evidence({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}),
+                "--evidence", self.evidence(__import__("runner2_support").inventory_export(self.frozen)),
             )
         self.assertIn("--confirm-production-branch-pinned", seen[0])
         self.assertNotIn("--confirm-auto-deploy-off", seen[0])

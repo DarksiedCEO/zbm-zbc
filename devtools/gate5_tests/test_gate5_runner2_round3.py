@@ -185,7 +185,7 @@ class Base(unittest.TestCase):
     def writer_patch(self, fake):
         """Patch the writer launch seam (round 3: run_writer_process; 10cada66: subprocess.run)."""
         if hasattr(sr, "run_writer_process"):
-            return patch.object(sr, "run_writer_process", side_effect=fake)
+            return patch.object(sr, "run_writer_process", side_effect=__import__("runner2_support").began(fake))
         return patch.object(sr.subprocess, "run", side_effect=fake)
 
 
@@ -232,7 +232,7 @@ class WriterStateBinding(Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(writer):
             self.assertEqual(self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                                       self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})), 0)
+                                       self.ev(__import__("runner2_support").inventory_export(self.frozen))), 0)
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "secret-commit", "--evidence", self.ev(guard()))
 
@@ -269,7 +269,7 @@ class WriterStateBinding(Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(writer):
             rc = self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                           self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
+                           self.ev(__import__("runner2_support").inventory_export(self.frozen)))
         self.assertEqual(rc, 2)
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
 
@@ -813,7 +813,7 @@ open(L,'a').write(role+'.'+n+chr(10))
 
     def start(self, timeout=3600):
         fds, self.collect = share_keystore(self.ks)
-        ev = self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})
+        ev = self.ev(__import__("runner2_support").inventory_export(self.frozen, json.loads(self.binding.read_text())))
         p = subprocess.Popen([sys.executable, "-B", "-c", DRIVER, str(GATE5), str(TESTS), *map(str, fds),
                               str(self.root), str(timeout), "begin", "secret-provision", "--run", str(self.run),
                               "--plan", str(self.plan), "--binding", str(self.binding), "--evidence", ev],
@@ -1156,7 +1156,7 @@ class Round3MutationKills(Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(fake):
             self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                      self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
+                      self.ev(__import__("runner2_support").inventory_export(self.frozen)))
         self.assertEqual(seen, [b["timeout_seconds"]])
 
     def test_snapshot_modules_do_not_leak_into_sys_modules(self):
@@ -1346,7 +1346,7 @@ class Round3MutationKills(Base):
         with patch.object(sr, "open_blockers", lambda n: []), \
                 self.writer_patch(lambda args, timeout: type("R", (), {"returncode": 3})()):
             self.assertEqual(self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                                       self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})), 2)
+                                       self.ev(__import__("runner2_support").inventory_export(self.frozen))), 2)
         fail = [json.loads(p.read_text()) for p in self.records()][-1]
         self.assertEqual((fail["status"], fail["note"]), ("FAIL", "WRITER_EXIT_3"))
 

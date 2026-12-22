@@ -33,7 +33,7 @@ import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round10 as r10  # noqa: E402
 import test_gate5_runner2_round11 as r11  # noqa: E402
 import writer_binding as wb  # noqa: E402
-from runner2_support import (begin_facts, begun_at, captured_at, chain_pass, closed_configuration_close, converged_values,  # noqa
+from runner2_support import (begin_facts, begun_at, captured_at, chain_pass, closed_configuration_close, converged_values, inventory_export,  # noqa
                              live_shape_export, plan_export, reviewed_head)
 
 U = dt.timezone.utc
@@ -479,6 +479,49 @@ TYPED = {"coordinator.BACKUP_RESTIC_PASSWORD (new)": "R" * 40, "coordinator.BACK
          "coordinator.BACKUP_B2_APPLICATION_KEY (new)": "A" * 31, "observer.BACKUP_RESEND_API_KEY (new)": "re_" + "x" * 33}
 
 
+def latched_writer(args, on_ready, prod):
+    """R14-Q1: provision_operator.execute_latched itself (its real READY/GO pipe protocol) in a thread, with the fake
+    transports; this thread plays the runner's side: it reads READY, calls on_ready (the runner records UNKNOWN and
+    takes the latch) and answers GO. Returns the writer's exit code (0, or 2 on a refusal)."""
+    import os
+    import threading
+    state = args[args.index("--state") + 1]
+    b = json.loads(Path(args[args.index("--binding") + 1]).read_text())
+    ready_r, ready_w = os.pipe()
+    go_r, go_w = os.pipe()
+    out = {}
+
+    def run():
+        try:
+            sr.provision_operator.execute_latched(b, state, prod.read, prod.write, prod.prompt, prod.generate,
+                                                  ready_fd=ready_w, go_fd=go_r)
+            out["rc"] = 0
+        except BaseException:  # noqa: BLE001 - the writer's refusal (or a test assertion) is an exit code here
+            out["rc"] = 2
+            for fd in (ready_w, go_r):
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+    t = threading.Thread(target=run)
+    t.start()
+    line = b""
+    while not line.endswith(b"\n"):
+        chunk = os.read(ready_r, 32)
+        if not chunk:
+            break
+        line += chunk
+    os.close(ready_r)
+    try:
+        if line.startswith(b"READY ") and on_ready is not None:
+            on_ready(int(line.split()[1]))
+            os.write(go_w, b"GO\n")
+    finally:
+        os.close(go_w)
+        t.join()
+    return type("R", (), {"returncode": out["rc"]})()
+
+
 class FakeProduction:
     """Production's variables for the real writer: the names of an export, with synthetic values (one value per
     credential role, its direct copies equal; caller maps and LEDGER_CALLERS built from the present roles; the
@@ -573,17 +616,9 @@ class RealWriterWalk(T.Base):
         for sv, n in self.sealed:  # a Sealed value: the name is listed, the value cannot be read
             self.prod.data[sv][n] = None
 
-        def real_writer(args, timeout):
-            state = args[args.index("--state") + 1]
-            b = json.loads(Path(args[args.index("--binding") + 1]).read_text())
-            try:
-                sr.provision_operator.execute(b, state, self.prod.read, self.prod.write, self.prod.prompt,
-                                              self.prod.generate)
-                rc = 0
-            except sr.provision_operator.Refused:
-                rc = 2
-            return type("R", (), {"returncode": rc})()
-        ev = self.ev({"environment_staged_changes": 0, "captured_at": captured_at()})
+        def real_writer(args, timeout, on_ready=None):
+            return latched_writer(args, on_ready, self.prod)
+        ev = self.ev(inventory_export(self.frozen, binding))
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", real_writer):
             return refused(self.call, "begin", "secret-provision", "--binding", str(bpath), "--evidence", ev)
 
@@ -678,13 +713,14 @@ class RealWriterWalk(T.Base):
             with self.subTest(label):
                 self.tearDown()
                 self.setUp()
-                self.walk_to_writer(add=[DETECTION], typed=dict(TYPED, **{label: bad}))
-                self.assertEqual(self.status_of("secret-provision"), "FAIL")
-                state = json.loads((self.run / "writer-state.json").read_text())
-                self.assertEqual(state["status"], "REFUSED_NO_WRITES")
+                msg = self.walk_to_writer(add=[DETECTION], typed=dict(TYPED, **{label: bad}))
+                # R14-Q1: three wrong entries end the writer in its preflight: nothing begun, no writer state, the
+                # one-time latch free, no write; the step can be begun again.
+                self.assertEqual(msg, "WRITER_PREFLIGHT_NOTHING_BEGUN:2")
+                self.assertIsNone(self.status_of("secret-provision"))
+                self.assertFalse((self.run / "writer-state.json").exists())
+                self.assertTrue(self.latch_free())
                 self.assertEqual(self.prod.writes, [])
-                if bad:
-                    self.assertNotIn(bad, (self.run / "writer-state.json").read_text())
 
     def test_a_mistyped_entry_is_asked_again_not_a_dead_end(self):
         """Option A without a dead end: a wrong-format entry (or two hidden entries that differ) is asked again, up to
@@ -790,16 +826,10 @@ class RealWriterWholeSitting(T.WholeSittingWiring):
         return wb.build(self.baseline, plan_export(self.frozen), self.inv)
 
     def writer_seam(self):
-        def real_writer(args, timeout):
+        def real_writer(args, timeout, on_ready=None):
             b = json.loads(Path(args[args.index("--binding") + 1]).read_text())
             self.prod = FakeProduction(self.inv, b, TYPED)
-            try:
-                sr.provision_operator.execute(b, args[args.index("--state") + 1], self.prod.read, self.prod.write,
-                                              self.prod.prompt, self.prod.generate)
-                rc = 0
-            except sr.provision_operator.Refused:
-                rc = 2
-            return type("R", (), {"returncode": rc})()
+            return latched_writer(args, on_ready, self.prod)
         return real_writer
 
     def written_names(self):

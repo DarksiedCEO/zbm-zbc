@@ -440,14 +440,20 @@ STEPS = [
         'state, backup schedules where the export reports them, volumes, environment) and converged_values (written '
         'by deploy/gate5/converged_values_readback.py after the commit: the plan\'s non-secret values, read back)'],
         'Discard staged changes; redeploy recorded rollback deployments for touched owners.', 'staged', 'converge'),
-    step('secret-provision', 'writer', ['closed-configuration'], ['Begin needs evidence of zero staged changes environment-wide (D04)',
+    step('secret-provision', 'writer', ['closed-configuration'], ['Begin needs the inventory export (R14-Q1): a fresh '
+        'production export captured after the closed-configuration PASS, with nothing staged anywhere (D04); the '
+        'binding (writer_binding.py, built from that same export) must list exactly its variable names per service',
         'provision_operator.py --apply with four confirmations; hidden input on this terminal only',
+        'R14-Q1: the writer first runs a read-only preflight (reads, every names check, every hidden entry, the plan); '
+        'nothing is recorded and no one-time latch is taken until it reports READY. If it stops before READY '
+        '(refusal, a wrong entry three times, Ctrl-C), begin refuses WRITER_PREFLIGHT_NOTHING_BEGUN and the step can be '
+        'begun again',
         'Round 13 (option A): when production has none of a backup/alert value, the writer asks for it and creates '
         'it: coordinator BACKUP_RESTIC_PASSWORD (32-128 characters), BACKUP_B2_KEY_ID, BACKUP_B2_APPLICATION_KEY and '
         'observer BACKUP_RESEND_API_KEY (at least 32 characters); begin lists them under writer_will_ask_for. Type '
         'each from the password manager, twice, hidden; never paste it anywhere else; evidence carries names only'],
         'Reconcile names-only state against fresh remote names; never rerun; prepare separately approved continuation.', 'writer_state',
-        'zero_staged'),
+        'inventory'),
     step('secret-commit', 'operator', ['secret-provision'], ['Begin needs Compliance guard evidence: every Compliance '
                                                              'deployment stopped at config.load; COMPLIANCE_LEGAL_URL '
                                                              'absent and both Legal tokens present; no railway config '
@@ -2350,13 +2356,13 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         note, names, state_sha = writer_state_check(d)
         return note + ' (' + str(len(names)) + ' names)', {'writer_state_sha256': state_sha,
                                                          'completed_names': sorted(names)}
-    if kind == 'zero_staged':
-        # R7-Q1 (applied in round 9, Andre approved 2026-12-21 19:21 PT): a point-in-time readback with a capture time.
-        need(type(ev) is dict and set(ev) == {'environment_staged_changes', 'captured_at'}
-             and is_int(ev['environment_staged_changes']), 'ZERO_STAGED_SCHEMA')
-        need(ev['environment_staged_changes'] == 0, 'STAGED_CHANGES_PRESENT')
-        fresh_capture(ev['captured_at'], last_record_at(run_of(d, ctx)), now, 'ZERO_STAGED')
-        return 'zero staged changes environment-wide (D04)', None
+    if kind == 'inventory':
+        # R14-Q1 (rt-revenant stale-state-accepted:writer_binding.py:7; brief item 3): the writer binding's names come
+        # from this export, which the runner checks itself: the one export model on the plan's target, captured after
+        # the run's last record (the closed-configuration PASS) and fresh, nothing staged anywhere (check_baseline:
+        # STAGED_CHANGES_PRESENT / STAGED_VOLUME_CHANGES / BASELINE_STAGED). It replaces R7-Q1's typed staged count.
+        export_for(ev, frozen, last_record_at(run_of(d, ctx)), now, 'INVENTORY')
+        return 'inventory export fresh, nothing staged environment-wide (D04)', None
     if kind == 'baseline':
         note = baseline_check(ev, frozen, evidence_sha, now)
         if frozen.get('kind') in BASELINE_AFTER_BEGIN_KINDS:
@@ -3381,7 +3387,7 @@ def _begin(d, name, frozen_path, binding, evidence):
              and not b.is_symlink(), 'BINDING_MUST_BE_PRIVATE')
         need(not os.path.lexists(d / 'writer-state.json'), 'WRITER_STATE_ALREADY_PRESENT')
         asks = []
-        writer_target_check(run, b, asks)
+        writer_target_check(run, b, asks, inventory=pre_ev)
     head = run.head_code() if run is not None else ZERO[:8]
     actions = s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ())
     shown = {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': actions, 'rollback': s['rollback'],
@@ -3424,7 +3430,7 @@ def _begin(d, name, frozen_path, binding, evidence):
     if s['kind'] == 'writer':
         # Round 7 (rt-splitsecond toctou-window:2283): the sha256 of the exact bytes validated now is bound in the
         # UNKNOWN record and handed to the writer, which refuses BINDING_SHA_MISMATCH before any call.
-        binding_sha = writer_target_check(run, Path(binding))
+        binding_sha = writer_target_check(run, Path(binding), inventory=pre_ev)
     if run is not None:
         onetime_free(run, name)
     # One guarded region (round 4): from the UNKNOWN intent on, ANY exception or signal closes the step FAIL and
@@ -3433,6 +3439,9 @@ def _begin(d, name, frozen_path, binding, evidence):
         if run is None:
             m, m_sha = create_manifest(d, plan_sha, frozen, code)
             run = Run(d, m, m_sha, [])
+        if s['kind'] == 'writer':
+            # R14-Q1: the UNKNOWN record and the one-time latch come only when the writer's preflight reports READY.
+            return _run_writer(run, frozen, name, str(Path(binding).resolve()), binding_sha, pre_sha, pre)
         run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre,
                    facts=begin_facts if binding_sha is None else {'binding_sha256': binding_sha})
         sig = take_pending()
@@ -3442,8 +3451,6 @@ def _begin(d, name, frozen_path, binding, evidence):
             run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])  # before the action; failure: FAIL + STOP
         if name == 'decisions':
             return _close_locked(run, frozen, name, 'PASS', None, confirmed=True, typed=typed)
-        if s['kind'] == 'writer':
-            return _run_writer(run, frozen, name, str(Path(binding).resolve()), binding_sha)
     except BaseException as e:
         if (isinstance(e, Refused) and str(e) == 'SITTING1_LOCKED' and run is not None and run.chain.pending is None
                 and run.status(name) == 'UNKNOWN' and take_pending() is None):
@@ -3464,7 +3471,7 @@ def _begin(d, name, frozen_path, binding, evidence):
 
 BINDING_LIMIT = 2_000_000
 
-def writer_target_check(run, binding_path, asks=None):
+def writer_target_check(run, binding_path, asks=None, inventory=None):
     """R4-Q1 (Andre, 2026-12-21), before anything is begun: (B4) the writer's hard-coded AUTHORIZED_TARGET must be
     the run's bound target (project and environment); the binding must pass the writer's own validator (from the
     hashed snapshot) and name, for every existing service, exactly the run's bound service id; for the new roles,
@@ -3490,6 +3497,15 @@ def writer_target_check(run, binding_path, asks=None):
     # refused here, before the UNKNOWN record and the one-time latch (this check runs before and after the typed
     # confirmation): a dead end costs nothing.
     names = {n: r['names'] for n, r in rows.items()}
+    if inventory is not None:
+        # R14-Q1: the binding lists exactly the inventory export's names, service by service.
+        try:
+            model = freeze_plan.check_baseline(inventory, 'sitting', json.loads(gate5_text('topology_plan.json')))
+        except freeze_plan.Refused as e:
+            raise Refused('INVENTORY_' + str(e)) from None
+        for n, r in sorted(rows.items()):
+            need(n in model['services'] and sorted(r['names']) == model['services'][n]['variableNames'],
+                 'BINDING_NOT_INVENTORY:' + n)
     problems = credential_plan.names_precheck(names)
     need(not problems, 'WRITER_PRECHECK:' + ','.join(problems)[:240])
     if asks is not None:
@@ -3546,12 +3562,17 @@ def _wait_watching_stop(p, timeout, stop_dir):
             if time.monotonic() >= deadline:
                 raise
 
-def run_writer_process(args, timeout):
+READY_LINE = re.compile(rb'READY (0|[1-9][0-9]{0,3})\n')
+
+def run_writer_process(args, timeout, on_ready=None):
     """Start the writer in its OWN process group (setpgid), made the terminal's foreground group when there is a
     terminal so its hidden prompts still work (a new session would lose the controlling terminal). Round 4: TERM/HUP/
     INT are blocked while the child is created, so a signal can only arrive once the Popen object exists; the child
     unblocks them before exec. Wait with a deadline; on timeout or on any exception (a trapped signal included) kill
-    the whole group before returning."""
+    the whole group before returning. R14-Q1: with on_ready, the writer gets two pipes (--ready-fd it writes
+    `READY <n>` to after its preflight, --go-fd it reads `GO` from); on_ready(n) runs with signals blocked and, when it
+    returns True, GO is written; if on_ready raises, the pipe is closed (the writer exits without writing) and the
+    group is killed."""
     try:
         tty = sys.stdin.fileno() if sys.stdin is not None and sys.stdin.isatty() else None
     except (ValueError, OSError):
@@ -3567,17 +3588,32 @@ def run_writer_process(args, timeout):
                 signal.signal(signal.SIGTTOU, old)
     # The run directory is the parent of the writer's --state file (the seam's signature stays (args, timeout)).
     stop_dir = Path(args[args.index('--state') + 1]).parent if '--state' in args[:-1] else None
+    fds = []
+    if on_ready is not None:
+        ready_r, ready_w = os.pipe()
+        go_r, go_w = os.pipe()
+        fds = [ready_r, ready_w, go_r, go_w]
+        args = list(args) + ['--ready-fd', str(ready_w), '--go-fd', str(go_r)]
     old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, TRAP)
     p = None
     try:
-        p = subprocess.Popen(args, preexec_fn=child)
-        with interruptible():
-            rc = _wait_watching_stop(p, timeout, stop_dir)
+        p = subprocess.Popen(args, preexec_fn=child, pass_fds=tuple(fds[1:3]) if fds else ())
+        if fds:
+            os.close(ready_w); os.close(go_r)
+            rc = _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready)
+        else:
+            with interruptible():
+                rc = _wait_watching_stop(p, timeout, stop_dir)
     except BaseException:
         if p is not None:
             _kill_group(p)
         raise
     finally:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
         if tty is not None:
             old = signal.signal(signal.SIGTTOU, signal.SIG_IGN)
@@ -3588,6 +3624,32 @@ def run_writer_process(args, timeout):
             finally:
                 signal.signal(signal.SIGTTOU, old)
     return types.SimpleNamespace(returncode=rc)
+
+def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready):
+    """R14-Q1: wait for the writer, watching the STOP file and the deadline (interruptible windows of at most
+    WRITER_STOP_POLL_SECONDS); the first complete `READY <n>` line runs on_ready (signals blocked) and answers GO.
+    Anything else on the pipe refuses WRITER_READY_INVALID (the caller kills the group)."""
+    import select
+    deadline = time.monotonic() + timeout
+    buf, answered = b'', False
+    while True:
+        need(stop_dir is None or not stop_present(stop_dir), 'STOP_DURING_WRITER')
+        need(time.monotonic() < deadline, 'WRITER_TIMEOUT')
+        with interruptible():
+            readable = select.select([ready_r] if not answered else [], [], [], WRITER_STOP_POLL_SECONDS)[0]
+        if readable:
+            chunk = os.read(ready_r, 64)
+            buf += chunk
+            need(len(buf) <= 32, 'WRITER_READY_INVALID')
+            if chunk and buf.endswith(b'\n'):
+                m = READY_LINE.fullmatch(buf)
+                need(m is not None, 'WRITER_READY_INVALID')
+                need(on_ready(int(m.group(1))) is True, 'WRITER_NOT_RELEASED')
+                os.write(go_w, b'GO\n')
+                answered = True
+        rc = p.poll()
+        if rc is not None:
+            return rc
 
 WRITER_SETTLE_SECONDS = 0.3
 
@@ -3606,11 +3668,41 @@ def launch_guard(run):
     if sig is not None:
         raise Interrupted(sig)
 
-def _run_writer(run, frozen, name, binding, binding_sha):
+def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre):
+    """R14-Q1 (brief item 3; rt-splitsecond toctou-window:3396): the writer is launched BEFORE anything is recorded.
+    It runs its read-only preflight (every read, names check, hidden entry and the plan) and then reports
+    `READY <planned writes>` on a pipe. Only then does the runner, in on_ready: check the run is not stopped and its
+    head has not moved, append the UNKNOWN record (binding sha, planned writes), take the one-time latch, and answer
+    GO. A writer that ends without READY has begun nothing: no record, no latch, no writer-state.json; begin refuses
+    WRITER_PREFLIGHT_NOTHING_BEGUN:<rc> and the step can be begun again."""
     need(type(binding_sha) is str and HEX64.fullmatch(binding_sha) is not None, 'BINDING_SHA_MISSING')
     args = writer_argv(run, binding, binding_sha)
     launch_guard(run)
-    rc = run_writer_process(args, timeout=writer_budget()['timeout_seconds']).returncode  # this terminal (prompts)
+    budget = provision_operator.call_budget()
+    begun = []
+
+    def on_ready(writes):
+        need(is_int(writes) and 0 <= writes <= budget['max_writes'], 'WRITER_READY_INVALID')
+        launch_guard(run)  # not stopped, head unchanged, no signal pending: before anything is recorded
+        run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre,
+                   facts={'binding_sha256': binding_sha, 'planned_writes': writes})
+        begun.append(writes)
+        sig = take_pending()
+        if sig is not None:
+            raise Interrupted(sig)
+        # An out-of-band STOP that landed with the record: no latch, no GO (the step then fails FAIL + STOP).
+        need(not stop_present(run.d) and not os.path.lexists(stop_marker_path(run.d)), 'RUN_STOPPED_AT_LATCH')
+        run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])  # before GO; failure: FAIL + STOP
+        print(json.dumps({'step': name, 'status': 'UNKNOWN', 'latch': 'taken', 'planned_writes': writes}), flush=True)
+        return True
+
+    rc = run_writer_process(args, timeout=writer_budget()['timeout_seconds'], on_ready=on_ready).returncode
+    if not begun:
+        if os.path.lexists(run.d / 'writer-state.json'):
+            # Only a writer that ignored the protocol could leave a state file without GO: stop, never retry.
+            halt(run, name, 'WRITER_STATE_WITHOUT_LATCH')
+            raise Refused('WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED')
+        raise Refused('WRITER_PREFLIGHT_NOTHING_BEGUN:' + str(rc))
     if rc != 0:
         return _close_locked(run, frozen, name, 'FAIL', None, confirmed=True, reason='WRITER_EXIT_' + str(rc))
     try:

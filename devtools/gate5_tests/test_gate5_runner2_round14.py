@@ -535,7 +535,7 @@ class WriterEntries(r13.RealWriterWalk):
         self.assertIsNone(self.walk_to_writer(typed=r13.TYPED))
         b = self.shown()["writer_budget"]
         self.assertEqual(b, sr.writer_budget())
-        self.assertEqual(b["max_cli_calls"], 1 + 2 * 12 + b["max_writes"] * (2 * 12 + 1))
+        self.assertEqual(b["max_cli_calls"], 1 + 3 * 12 + 3 * b["max_writes"])  # R14-Q2
         self.assertIn("plus any existing Sealed value", self.shown()["writer_will_ask_for_note"])
 
     def test_repeat_prompt_has_no_internal_suffix(self):

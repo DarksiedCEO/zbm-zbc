@@ -1204,10 +1204,28 @@ Two things are NOT compared, and each PASS note says so:
 - `begin` prints `writer_budget`: the most writes, the most CLI calls, the assumed seconds per call and the timeout.
   The assumed 5 s per `railway` call is to be measured at the dry run.
 
-**secret-provision (prepared, needs Andre's approval of main-test edits; NOT built).**
-- R14-Q1: the one-time latch is taken only after the writer's read-only preflight, and secret-provision's
-  pre-evidence becomes the fresh inventory export.
-- R14-Q2: the writer reads only the written service around each write, plus one full re-read at the end.
-Until they are approved, a refusal inside the writer still takes the latch, and the writer still re-reads every
-service before and after each write. The worst case is in `writer_budget`.
+**secret-provision: latch after the writer's preflight (R14-Q1, Andre's named yes 08:35 PT; main-test edit to
+test_sitting_runner.test_writer_step_argv_and_proof).**
+- `begin secret-provision` needs the **inventory export** as `--evidence`. This is the production export the binding
+  was built from (`writer_binding.py`), captured after the closed-configuration PASS, at most 30 minutes old, with
+  nothing staged anywhere. Its variable names must equal the binding's, service by service
+  (`BINDING_NOT_INVENTORY:<service>`, `INVENTORY_NOT_FRESH`). It replaces the typed
+  `{"environment_staged_changes": 0}`.
+- The writer starts before anything is recorded and runs its read-only preflight: every read, every names check,
+  every hidden entry and the plan. Then it reports READY. Only then does the runner record the step (UNKNOWN, with
+  the binding sha and the planned number of writes) and take the one-time latch.
+- If the writer stops before READY (a refusal, a third wrong entry, Ctrl-C, a name that appeared in production after
+  the binding), begin refuses `WRITER_PREFLIGHT_NOTHING_BEGUN:<rc>`. Nothing is recorded, no latch, no
+  writer-state.json. Build a fresh inventory and binding and begin again.
+- After READY, a refusal or a stop still ends the step FAIL with the latch taken. Two cases: the full re-read before
+  the first write shows a change, or a write fails.
 
+**secret-provision: fewer writer calls (R14-Q2, same yes; main-test edits to test_provision_operator and
+test_provision_operator_qualification).**
+- Around each write the writer reads only the written service.
+- One full re-read of every service comes before the first write, and one at the end. A change to another service is
+  caught at the end at the latest, and ends the run UNKNOWN.
+- Worst case, shown at begin as `writer_budget`: at most 66 writes and 235 `railway` calls (1 version + 3x12 reads
+  + 3 per write). For today's production names: 47 writes, 1 + 36 + 141 = 178 calls (before R14-Q2: about 1199).
+- The timeout is 1800 s for the hidden entries + 235 calls x 5 s + 600 s = 3575 s. Time one `railway variable list
+  --json` call at the dry run; if it averages more than 5 s, the timeout must grow.

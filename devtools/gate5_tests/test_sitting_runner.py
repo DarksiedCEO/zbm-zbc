@@ -189,7 +189,7 @@ class Runner(unittest.TestCase):
         # chain; bare <step>.json PASS files are refused as forged; a writer that exits 0 without a COMPLETE_HOLD
         # writer-state.json closes the step FAIL and writes STOP.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from runner2_support import chain_pass, authorized, binding_for
+        from runner2_support import chain_pass, authorized, binding_for, inventory_export
         prior = ['baseline', 'decisions', 'production-branch-repoint', 'merge', 'new-resources', 'closed-configuration']
         # R4-Q1 (Andre, 2026-12-21): the plan is frozen from a baseline on the writer's AUTHORIZED_TARGET and the
         # binding is a valid synthetic binding for that target (the runner checks both before begin).
@@ -197,11 +197,15 @@ class Runner(unittest.TestCase):
         self.plan = Path(self.tmp.name) / 'plan-writer.json'; self.plan.write_text(json.dumps(fp.freeze(json.dumps(wbase), 'ab' * 20)))  # R8-Q1: pinned
         binding = Path(self.tmp.name) / 'binding.json'; binding.write_text(json.dumps(binding_for(wbase)))
         seen = []
-        def fake(args, timeout):
-            seen.append(args); return type('R', (), {'returncode': 0})()
+        # R14-Q1 (Andre, pending): the runner records UNKNOWN and takes the one-time latch only when the writer's
+        # preflight reports READY (on_ready); a writer that never does has begun nothing.
+        def fake(args, timeout, on_ready=None):
+            seen.append(args); on_ready(0); return type('R', (), {'returncode': 0})()
         def begin(run):
             ev = Path(self.tmp.name) / ('zero-%s.json' % run.name)  # evidence is single-use: distinct bytes per run
-            ev.write_text(json.dumps({'environment_staged_changes': 0, 'captured_at': __import__('runner2_support').captured_at()}) + ' ' * len(run.name))
+            # R14-Q1: the pre-evidence is the inventory export the binding was built from (fresh, nothing staged).
+            ev.write_text(json.dumps(inventory_export(json.loads(self.plan.read_text()), json.loads(binding.read_text())))
+                          + ' ' * len(run.name))
             return self.call('begin', 'secret-provision', '--run', str(run), '--plan', str(self.plan), '--binding',
                              str(binding), '--evidence', str(ev))
         forged = Path(self.tmp.name) / 'forged'; forged.mkdir(mode=0o700)
@@ -228,10 +232,20 @@ class Runner(unittest.TestCase):
         binding = root2 / 'binding.json'; binding.write_text(json.dumps(binding_for(wbase)))  # R4-Q1 (Andre, 2026-12-21)
         run2 = root2 / 'run2'; run2.mkdir(mode=0o700)
         chain_pass(run2, self.plan, *prior)
-        def writer(args, timeout):
+        def writer(args, timeout, on_ready=None):
+            on_ready(1)
             (run2 / 'writer-state.json').write_text(json.dumps(
                 {'status': 'COMPLETE_HOLD', 'completed_names': ['ledger.LEDGER_CALLERS'], 'attempted_name': None}))
             return type('R', (), {'returncode': 0})()
+        # R14-Q1: a writer that stops in its preflight (never READY) leaves nothing begun and the latch free.
+        def never_ready(args, timeout, on_ready=None):
+            return type('R', (), {'returncode': 2})()
+        with patch.object(sr, 'open_blockers', lambda name: []), patch.object(sr, 'run_writer_process', side_effect=never_ready):
+            with self.assertRaisesRegex(sr.Refused, 'WRITER_PREFLIGHT_NOTHING_BEGUN:2'):
+                begin(run2)
+        self.assertIsNone(sr.record(run2, 'secret-provision'))
+        run = sr.open_run(run2, self.plan)[0]
+        self.assertIsNone(run.ks.get_onetime(sr.onetime_id(run, 'secret-provision')))
         with patch.object(sr, 'open_blockers', lambda name: []), patch.object(sr, 'run_writer_process', side_effect=writer):
             self.assertEqual(begin(run2), 0)
         self.assertEqual(sr.record(run2, 'secret-provision')['status'], 'PASS')

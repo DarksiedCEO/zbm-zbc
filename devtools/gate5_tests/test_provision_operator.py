@@ -132,8 +132,12 @@ class Tests(unittest.TestCase):
   def changed(s,n,v):original(s,n,v);f.data['legal']['UNRELATED_VISIBLE']='new'
   f.write=changed
   with tempfile.TemporaryDirectory() as d:
-   with self.assertRaises(p.Refused):self.execute(f,Path(d)/'state')
-  self.assertEqual(len(f.writes),1)
+   path=Path(d)/'state'
+   with self.assertRaises(p.Refused):self.execute(f,path)
+   # R14-Q2 (Andre, pending): a change to another service is caught by the final full re-read at the latest
+   # (each write re-reads only its own service); the run ends UNKNOWN, never COMPLETE_HOLD.
+   self.assertEqual(json.loads(path.read_text())['status'],'UNKNOWN')
+  self.assertGreaterEqual(len(f.writes),1)
  def test_trigger_disabled_control_preserved_without_prompt(self):
   f=Fake();f.binding['services']['backup-trigger']['names'].append('BACKUP_LAUNCH_ENABLED');f.data['backup-trigger']['BACKUP_LAUNCH_ENABLED']='0'
   f.prompt=lambda label:(_ for _ in ()).throw(AssertionError('control must not prompt'))
