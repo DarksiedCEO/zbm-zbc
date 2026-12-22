@@ -577,7 +577,8 @@ defended.
 - **Baseline.** Provider objects are closed to the keys the freeze/runner read: `config.deploy` only
   `restartPolicyType`/`startCommand`; `config.build`, `latestDeployment`, `tracing` and the service `environment`
   empty (or absent). Strip them from the export. Every `variableNames` entry must be a variable name
-  (`BASELINE_VARIABLE_NAME`). Round 6b tightens values and timestamps further (see below).
+  (`BASELINE_VARIABLE_NAME`). Round 6b tightens values and timestamps further (see below). [Superseded for deploy
+  keys, `latestDeployment` and `config.build`: see Round 14 "Export shape" and Round 15.]
 - **Writer step closed by hand.** `close secret-provision --result PASS` with no writer-state.json at all is FAIL +
   STOP (`WRITER_STATE_ABSENT`), never PASS.
 - **Evidence registry.** One marker with no key-store anchor yet no longer wedges the run; `stop` works whatever
@@ -1087,11 +1088,11 @@ How to enter them:
   chat.
 - Printable characters only, no spaces. If the two entries differ or the length or a character is wrong, the writer
   says so (naming the variable, never the value) and asks again, up to 3 tries. Nothing is written before every
-  value is known. A third failure refuses before any write (`REFUSED_NO_WRITES`); the one-time latch is then taken,
-  so take care at the third try. The same 3 tries now apply to an existing Sealed value the writer asks for.
-  [Round 15 correction (rt-inquisitor claim-falsified:1090): since R14-Q1 this is not true. Every hidden entry comes in
-  the writer's preflight, before READY: a third failure ends the writer before anything is recorded, begin refuses
-  `WRITER_PREFLIGHT_NOTHING_BEGUN:2`, the one-time latch stays free, and the step can be begun again.]
+  value is known. A third failure ends the writer in its preflight, before READY: nothing is recorded, no
+  writer-state.json is written, the one-time latch stays free, begin refuses `WRITER_PREFLIGHT_NOTHING_BEGUN:2`, and
+  the step can be begun again. The same 3 tries apply to an existing Sealed value the writer asks for.
+  [Round 15 correction (rt-inquisitor claim-falsified:1090): this line said a third failure took the one-time latch;
+  that stopped being true with R14-Q1.]
   [Round 14 correction (rt-inquisitor claim-falsified:1088): in round 13 an existing Sealed value was asked again only
   when its two entries differed or it was empty, not for a wrong format. Since round 14 every entry, Sealed ones
   included, is checked for its format and against the other known values at the prompt, and asked again.]
@@ -1117,12 +1118,11 @@ This is option A, chosen by the coordinator after Andre's 05:39 PT "Fix all issu
 
 **secret-provision has no dead end.** Before the UNKNOWN record and the one-time latch, `begin` runs every refusal the
 writer can make from names alone (`WRITER_PRECHECK:<what>`); nothing is consumed by such a refusal. Values-level
-refusals (a malformed caller map or ledger grant, a wrongly typed value) can only be seen by the writer, after the
-latch: they end the step FAIL with `REFUSED_NO_WRITES`, and the latch stays taken. [Round 15 correction
-(rt-inquisitor claim-falsified:1115): since R14-Q1 every values-level refusal of the preflight (a malformed map or
-grant, a wrongly typed value after 3 tries) comes before READY: nothing is recorded and the latch stays free. Only a
-refusal after READY (the full re-read before the first write shows a change, or a write fails) ends the step FAIL
-with the latch taken.]
+refusals (a malformed caller map or ledger grant, a wrongly typed value after 3 tries) are made by the writer in its
+preflight, before READY: nothing is recorded and the latch stays free. Only a refusal after READY (the full re-read
+before the first write shows a change, or a write fails) ends the step FAIL with the latch taken. [Round 15 correction
+(rt-inquisitor claim-falsified:1115): this paragraph said values-level refusals came after the latch; that stopped
+being true with R14-Q1.]
 
 **new-resources (ADOPT) and closed-configuration (CONVERGE) compare everything.** [Round 14 correction (rt-inquisitor
 claim-falsified:1109, rt-counterfeit/rt-gremlin high): in round 13 this was not true: volume backup schedules,
@@ -1177,7 +1177,8 @@ the plan's expected state in every one of these:
   state; and backup schedules (rule below);
 - per volume: id, attachment, mount path, size, region, name and state;
 - the environment: region, buckets, shared variable names, workspace name, ephemeral flag.
-No staged change may remain anywhere. client-portal must be empty, with no deployment.
+No staged change may remain anywhere. client-portal must be empty, with no deployment [Round 15: no deployment is
+checked only when the export reports the portal's latest deployment; see Round 15].
 
 Two things are NOT compared, and each PASS note says so [Round 15 correction (rt-counterfeit high :2417): three; see
 Round 15]:
@@ -1188,12 +1189,11 @@ Round 15]:
 
 **Export values.**
 - A variable name listed twice refuses.
-- Every deploy setting is checked for its type and value. The accepted settings are the ones the plan stages, plus
-  `requiredMountPath`, plus Railway's documented scalar deploy settings. `registryCredentials` is never accepted.
-  [Round 15 correction (rt-inquisitor claim-falsified:1181, info): not only scalar ones. The accepted keys are the
-  plan's staged settings, Railway's documented deploy fields, including the objects `multiRegionConfig` and
-  `limitOverride`, and two keys production shows that the documented schema does not list (`useLegacyStacker`,
-  `runtime`). Each has its own type and value check.]
+- Every deploy setting is checked for its type and value. The accepted settings are: the ones the plan stages,
+  `requiredMountPath`, Railway's documented deploy fields (the objects `multiRegionConfig` and `limitOverride`
+  included), and two keys production shows that the documented schema does not list (`useLegacyStacker`, `runtime`).
+  `registryCredentials` is never accepted. [Round 15 correction (rt-inquisitor claim-falsified:1181, info): this line
+  said "documented scalar deploy settings"; the accepted documented fields include two objects.]
 - `latestDeployment` is absent, null, `{}` or exactly `{id, at}`, with `at` a real instant.
 - The cron schedule is a valid 5-field expression.
 - A domain port has one spelling (no leading zero).
@@ -1243,7 +1243,8 @@ test_provision_operator_qualification).**
 - Worst case, shown at begin as `writer_budget`: at most 66 writes and 235 `railway` calls (1 version + 3x12 reads
   + 3 per write). For today's production names: 47 writes, 1 + 36 + 141 = 178 calls (before R14-Q2: about 1199).
 - The timeout is 1800 s for the hidden entries + 235 calls x 5 s + 600 s = 3575 s. Time one `railway variable list
-  --json` call at the dry run; if it averages more than 5 s, the timeout must grow.
+  --json` call at the dry run; if it averages more than 5 s, the timeout must grow. [Round 15: this timeout now runs
+  only until READY; the write phase gets its own deadline from GO; see Round 15.]
 
 **Export shape (Railway read-only check 2026-12-22 08:40 PT; replaces the round-6 "Baseline" line on deploy keys).**
 Build each export from Railway's service config as it is, with exactly these changes:
@@ -1253,11 +1254,11 @@ Build each export from Railway's service config as it is, with exactly these cha
   `ipv6EgressEnabled`, `useLegacyStacker`, `runtime`, `multiRegionConfig` and `limitOverride` (`{"containers":
   {"cpu", "memoryBytes"}}`, as Railway reports it; there is no flat `cpu`/`memoryBytes`).
 - `registryCredentials` never goes into an export (it carries a password); it refuses.
-- Strip `config.build` (builder, dockerfilePath, watchPatterns, buildEnvironment...), `tracing` and the service
-  `environment`. A non-empty `config.build` refuses `BASELINE_UNKNOWN_KEY`. [Round 15 (facts addendum: the live
-  client-portal reports `build {"builder": "RAILPACK", "buildEnvironment": "V3"}`): a build block that is EXACTLY
-  Railway's default `{"builder": "RAILPACK", "buildEnvironment": "V3"}` is kept as reported; strip every other build
-  block. Any other build content refuses (`BASELINE_UNKNOWN_KEY` or `BASELINE_VALUE:build`).]
+- Strip `tracing` and the service `environment`. Keep `config.build` only when it is EXACTLY Railway's default
+  `{"builder": "RAILPACK", "buildEnvironment": "V3"}` (the live client-portal's); strip every other build block
+  (builder DOCKERFILE, dockerfilePath, watchPatterns...). Any other build content refuses (`BASELINE_UNKNOWN_KEY` or
+  `BASELINE_VALUE:build`). [Round 15 correction (facts addendum sha256 1028a5aa...): this line said to strip every
+  build block and that any build content refuses.]
 - Domains: `networking.serviceDomains {"<host>": {"port": N}}` becomes `domains.serviceDomains ["<host>:N"]`.
 - volumeMounts: copy as reported. Railway showed only `mountPath` on 2026-12-22, so the PASS notes say "backup
   schedules not reported by the export; not checked".

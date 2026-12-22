@@ -549,8 +549,12 @@ class TextsSayWhatIsChecked(unittest.TestCase):
 
     def test_checklist_corrections_present(self):
         text = (REPO / "docs/deploy/gate5-sitting-checklist.md").read_text()
+        flat = " ".join(text.split())
+        self.assertNotIn("the one-time latch is then taken, so take care at the third try", flat)
+        self.assertNotIn("can only be seen by the writer, after the latch", flat)
+        self.assertNotIn("Railway's documented scalar deploy settings", flat)
         for marker in ("Round 15 correction (rt-inquisitor claim-falsified:1090)",
-                       "claim-falsified:1115): since R14-Q1 every values-level refusal",
+                       "(rt-inquisitor claim-falsified:1115)",
                        "Round 15 correction (rt-inquisitor claim-falsified:1181, info)",
                        "Round 15 (rt-nemesis/rt-inquisitor :1095)",
                        "**D07's fp changes from `1ce4f2e5` to `f391adba`**",
