@@ -386,5 +386,97 @@ class FreezeRefusalEscaped(unittest.TestCase):
         self.assertNotIn(b"\r", r.stderr)
 
 
+# =========================================================================== rt-mutagen #10 survivors
+class MutagenRT10(Exact, r4.Base):
+    """rt-mutagen (runner10) survivors M24 (high), M23, M36, M02, M11, M17, M40, M09, M16, M13, M26, M28: each test
+    names the mutant it kills (checked by applying the mutant to the head: notes r10/mutants-r10.log)."""
+
+    def run_obj(self):
+        return sr.open_run(self.run, self.plan)[0]
+
+    def stop_record(self):
+        return [r for r in sr.load_chain(self.run, *sr.load_manifest(self.run)) if r["status"] == "STOP"][-1]
+
+    def test_m24_halt_names_the_pass_it_revokes(self):
+        self.history("baseline")
+        run = self.run_obj()
+        try:
+            sr.halt(run, "baseline", "TEST", revoke=True)
+        except sr.Refused:
+            pass  # the records are what matters here
+        self.assertEqual(self.stop_record()["facts"], {"revoke": ["baseline"]})
+        self.assertEqual(self.status_of("baseline"), "FAIL")
+
+    def test_m23_halt_names_the_revoke_steps_of_stop(self):
+        self.history("baseline", "decisions")
+        run = self.run_obj()
+        try:
+            sr.halt(run, "decisions", "TEST", revoke_steps={"baseline"})
+        except sr.Refused:
+            pass
+        self.assertEqual(self.stop_record()["facts"], {"revoke": ["baseline"]})
+
+    def test_m36_unreadable_registry_revokes_the_last_pass_with_evidence(self):
+        from runner2_support import chain_begin, chain_pass
+        chain_pass(self.run, self.plan)  # the manifest only
+        run = chain_begin(self.run, self.plan, "baseline")
+        run.append("baseline", "PASS", evidence_sha="ab" * 32)
+        with patch.object(sr, "evidence_claim_anchored", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
+            self.assertEqual(sr.revoke_due(self.run_obj()), {"baseline"})
+
+    def test_m02_a_fail_at_the_seq_of_a_lost_intent_refuses(self):
+        from runner2_support import chain_begin, chain_pass
+        chain_pass(self.run, self.plan)  # the manifest only
+        run = chain_begin(self.run, self.plan, "baseline")
+        run.append("baseline", "STOP")
+        run.append("baseline", "FAIL")
+        m, m_sha = sr.load_manifest(self.run)
+        self.ks.set_head(m["run_id"], sr.head_value(3, "f" * 64, "PASS"))
+        self.assertExact("CHAIN_HEAD_MISMATCH", sr.load_chain, self.run, m, m_sha)
+
+    def test_m11_m17_fp_must_match_exactly(self):
+        rows = live()["decisions"]
+        right = fp_of(rows[0])
+        for typed in (right[:4], "", right.upper() if right.upper() != right else right + " ", right + "0"):
+            with self.subTest(typed=typed), patch.object(sr, "read_fingerprint", lambda i, st=None: typed):
+                self.assertExact("NOT_APPROVED", sr.confirm_decisions, rows[:1])
+        self.history("baseline")
+        wrong = {r["id"]: "0" * 8 for r in rows}
+        self.assertExact("DECISIONS_NOT_CONFIRMED", sr.verify, "decisions", wrong, self.run, self.frozen)
+
+    def test_m40_duplicate_blocks_refuse(self):
+        rows = {"decisions": [{"id": "D01-x", "status": "RESOLVED", "blocks": ["baseline", "baseline"]}]}
+        self.assertExact("DECISIONS_BLOCKS_NOT_A_STEP:D01-x", fp.check_decisions, rows)
+
+    def test_m09_m16_ids_checked_before_the_screen_and_at_verify(self):
+        rows = [{"id": "DX", "status": "RESOLVED", "blocks": ["baseline"]}]
+        out = __import__("io").StringIO()
+        with __import__("contextlib").redirect_stdout(out):
+            self.assertExact("DECISIONS_ID:DX", sr.confirm_decisions, rows)
+        self.assertEqual(out.getvalue(), "")
+        f = self.root / "open_decisions.json"
+        self.history("baseline")
+        f.write_text(json.dumps({"decisions": rows}))
+        with patch.object(sr, "DECISIONS", f), patch.object(sr, "check_inputs", lambda fr, c: None):
+            sr._reset_snapshot()
+            self.assertExact("DECISIONS_ID:DX", sr.verify, "decisions", {"DX": fp_of(rows[0])}, self.run,
+                             self.frozen)
+
+    def test_m13_decisions_pin_checks_the_plan_input_hash(self):
+        self.history("baseline", "decisions")
+        frozen = copy.deepcopy(self.frozen)
+        frozen["input_sha256"]["open_decisions.json"] = "0" * 64
+        self.assertExact("DECISIONS_CHANGED", sr.decisions_pinned, self.run_obj(), frozen)
+
+    def test_m26_m28_guard_text_decodes_byte_order_marks(self):
+        import codecs
+        text = '{"railway_config_apply_used": true}'
+        for data in (codecs.BOM_UTF16_LE + text.encode("utf-16-le"), codecs.BOM_UTF16_BE + text.encode("utf-16-be"),
+                     codecs.BOM_UTF32_LE + text.encode("utf-32-le"), codecs.BOM_UTF32_BE + text.encode("utf-32-be"),
+                     codecs.BOM_UTF8 + text.encode()):
+            with self.subTest(data=data[:4]):
+                self.assertEqual(sr.guard_text(data), text)
+
+
 if __name__ == "__main__":
     unittest.main()
