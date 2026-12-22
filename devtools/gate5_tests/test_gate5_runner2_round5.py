@@ -709,14 +709,12 @@ class FounderApproval(unittest.TestCase):
         self.assertEqual(sorted(k for k, v in status.items() if v != "RESOLVED"), ["D14-audit-price",
                                                                                    "D16-seo-robots-fix"])
         self.assertEqual(sum(v == "RESOLVED" for v in status.values()), 14)
+        # Round 8: founder approvals are founder-ledger ids (redesign A); the ledger itself is checked in round 8 tests.
         for r in d["decisions"]:
             if r["status"] == "RESOLVED":
-                for a in r["founder_approval"]:
-                    src = Path(a["source"])
-                    if src.exists():  # the approval logs live outside the repository (lane machine only)
-                        self.assertIn(a["quote"], src.read_text(), r["id"])
+                self.assertEqual([set(a) for a in r["founder_approval"]], [{"ledger_id"}] * len(r["founder_approval"]))
         d07 = next(r for r in d["decisions"] if r["id"].startswith("D07"))
-        self.assertEqual(len(d07["founder_approval"]), 2)
+        self.assertEqual([a["ledger_id"] for a in d07["founder_approval"]], ["FA-20261221-1045-1", "FA-20261211-2035-1"])
         manifest = (GATE5 / "rollout_manifest.json").read_text()
         self.assertNotIn("Claude approves", manifest)
         self.assertIn("advisory", manifest)
@@ -724,7 +722,8 @@ class FounderApproval(unittest.TestCase):
     def bad_variants(self):
         good = self.live()
         out = []
-        for change in ("drop", "empty", "no_quote", "bad_source", "bad_date", "extra_key"):
+        # Round 8: the ledger-id form (redesign A).
+        for change in ("drop", "empty", "bad_id", "not_a_list", "duplicate_id", "extra_key"):
             d = copy.deepcopy(good)
             r = next(x for x in d["decisions"] if x["status"] == "RESOLVED")
             a = r["founder_approval"][0]
@@ -732,12 +731,12 @@ class FounderApproval(unittest.TestCase):
                 del r["founder_approval"]
             elif change == "empty":
                 r["founder_approval"] = []
-            elif change == "no_quote":
-                a["quote"] = " "
-            elif change == "bad_source":
-                a["source"] = "claude review"
-            elif change == "bad_date":
-                a["date"] = "2026-12-21"
+            elif change == "bad_id":
+                a["ledger_id"] = "claude review"
+            elif change == "not_a_list":
+                r["founder_approval"] = a
+            elif change == "duplicate_id":
+                r["founder_approval"] = [a, dict(a)]
             else:
                 a["approved_by"] = "Claude"
             out.append((change, d))

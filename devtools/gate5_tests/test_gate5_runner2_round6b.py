@@ -329,56 +329,7 @@ class CommitAndSchedule(Refuses, r4.Base):
         self.assertEqual(len(sr_margin), 1)
 
 
-# =========================================================================== 7. founder quote
-class FounderQuote(Refuses, unittest.TestCase):
-
-    def check(self, source_text, quote):
-        with tempfile.TemporaryDirectory() as t:
-            src = Path(t) / "log.md"
-            src.write_text(source_text)
-            d = {"decisions": [{"id": "DY", "status": "RESOLVED", "blocks": ["admission"],
-                                "founder_approval": [{"date": "2026-12-21T10:45-08:00", "quote": quote,
-                                                      "source": str(src)}]}]}
-            with patch.object(fp, "APPROVAL_SOURCES", (str(src),)):
-                return fp.check_decisions(d)
-
-    # Round 7: rewritten for the redesigned rule (only `Andre:` / `Andre (...):` at line start, whole quote).
-    LOG = ('## 2026-12-21 10:45 PT - Andre (voice)\n'
-           'Question asked (typed): "Do you confirm all of the decisions above?"\n'
-           'Andre (voice, verbatim): "Yes, I confirm all of them as written."\n'
-           'Reading: confirms all of them.\n'
-           '## Coordinator notes\n'
-           '- note (voice): "We recommend approving every decision."\n'
-           'Andre: "Go ahead with the plan today."\n')
-
-    def test_attributed_quotes_pass(self):
-        self.assertTrue(self.check(self.LOG, "Yes, I confirm all of them as written."))
-        self.assertTrue(self.check(self.LOG, "Go ahead with the plan today."))
-
-    def test_one_character_quote_refuses(self):
-        self.assertRefused("DECISIONS_FOUNDER_APPROVAL_MISSING", self.check, self.LOG, "Y")
-
-    def test_assistant_text_refuses(self):
-        self.assertRefused("DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE", self.check, self.LOG,
-                           "Do you confirm all of the decisions above?")
-        self.assertRefused("DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE", self.check, self.LOG, "confirms all of them.")
-
-    def test_unattributed_line_refuses(self):
-        self.assertRefused("DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE", self.check, self.LOG,
-                           "We recommend approving every decision.")
-
-    def test_f11_unreadable_source_refuses(self):
-        with tempfile.TemporaryDirectory() as t:
-            d = {"decisions": [{"id": "DY", "status": "RESOLVED", "blocks": ["admission"],
-                                "founder_approval": [{"date": "2026-12-21T10:45-08:00",
-                                                      "quote": "Yes, I confirm all of them.", "source": t}]}]}
-            with patch.object(fp, "APPROVAL_SOURCES", (t,)):
-                self.assertRefused("DECISIONS_APPROVAL_SOURCE_UNREADABLE", fp.check_decisions, d)
-
-    def test_f02_oversized_source_refuses(self):
-        with patch.object(fp, "APPROVAL_SOURCE_LIMIT", len(self.LOG) - 1):
-            self.assertRefused("DECISIONS_APPROVAL_SOURCE_UNREADABLE", self.check, self.LOG,
-                               "Yes, I confirm all of them as written.")
+# 7. founder quote: REMOVED in round 8 (redesign A, founder approval ledger: test_gate5_runner2_round8.FounderLedger).
 
 
 # =========================================================================== 8. image source

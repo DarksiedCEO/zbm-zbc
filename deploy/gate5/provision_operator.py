@@ -24,6 +24,7 @@ import resource  # noqa: E402
 import signal  # noqa: E402
 import stat  # noqa: E402
 import subprocess  # noqa: E402
+import threading  # noqa: E402
 import uuid  # noqa: E402
 import warnings  # noqa: E402
 import ctypes  # noqa: E402,F401 - imported up front: the CLI child's prctl must not import after fork
@@ -78,8 +79,33 @@ def decode(raw):
         for k,v in pairs:
             need(k not in result);result[k]=v
         return result
-    need(type(raw) is str and len(raw)<=2_000_000)
+    need(type(raw) is str and len(raw)<=CLI_OUTPUT_LIMIT)
     return json.loads(raw,object_pairs_hook=unique)
+
+# Round 8 (rt-siphon unbounded-input:225): the CLI's stdout is read in a stream and capped BEFORE it is buffered: at
+# most CLI_OUTPUT_LIMIT bytes are ever held; past that the read end is closed (the CLI gets EPIPE/SIGPIPE), the call's
+# process group is killed and the call refuses. stderr is not read (it was never used).
+CLI_OUTPUT_LIMIT=2_000_000
+
+def _drain(fd,box):
+    chunks,n=[],0
+    try:
+        while True:
+            b=os.read(fd,65536)
+            if not b:break
+            n+=len(b)
+            if n>CLI_OUTPUT_LIMIT:box['over']=True;break
+            chunks.append(b)
+    except OSError:
+        box['over']=True
+    finally:
+        os.close(fd)
+    box['data']=b''.join(chunks)
+
+def _text(data):
+    """The bytes as subprocess.run(text=True) would give them on the sitting Mac: UTF-8, universal newlines."""
+    try:return data.decode('utf-8').replace('\r\n','\n').replace('\r','\n')
+    except UnicodeDecodeError:raise Refused('CLI outcome unavailable') from None
 
 def validate(binding):
     need(type(binding) is dict and set(binding)=={'project_id','environment_id','project_name','environment_name','services'})
@@ -221,9 +247,11 @@ class CLI:
             try:data=os.read(rfd,32)
             except OSError:data=b''
             return int(data) if data.isdigit() else None
+        ofd,owfd=os.pipe();box={'over':False,'data':b''}
+        reader=threading.Thread(target=_drain,args=(ofd,box),daemon=True);reader.start()
         try:
-            try:r=subprocess.run(args,input=value,text=True,capture_output=True,env=self.env,timeout=90,
-                                 start_new_session=True,preexec_fn=child,pass_fds=(wfd,))
+            try:r=subprocess.run(args,input=value,text=True,stdout=owfd,stderr=subprocess.DEVNULL,env=self.env,
+                                 timeout=90,start_new_session=True,preexec_fn=child,pass_fds=(wfd,))
             except (OSError,subprocess.TimeoutExpired):
                 p=pid()
                 if p:_kill_group(p)
@@ -232,9 +260,20 @@ class CLI:
                 p=pid()
                 if p:_kill_group(p)
                 raise
+            finally:
+                os.close(owfd)
+            reader.join(5)
+            if box['over'] or reader.is_alive():
+                # Over the cap (or a leftover in the call's group still holding stdout): kill the group, refuse.
+                p=pid()
+                if p:_kill_group(p)
+                reader.join(5)
+                raise Refused('CLI outcome unavailable')
         finally:
             os.close(rfd);os.close(wfd)
-        need(r.returncode==0);return r.stdout
+        need(r.returncode==0)
+        # A test seam that returns captured text (subprocess.run patched) is used as is; a real run's stdout is ours.
+        return r.stdout if r.stdout is not None else _text(box['data'])
     def command(self,s,action):
         return ['railway','variable',action,'--project',self.binding['project_id'],'--environment',self.binding['environment_id'],'--service',self.binding['services'][s]['id']]
     def read(self,s):return decode(self.call(self.command(s,'list')+['--json']))

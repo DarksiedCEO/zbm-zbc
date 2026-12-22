@@ -11,13 +11,18 @@ Inputs (all private, names/IDs only):
 
 Writes a new 0600 file under ~/.codex/private/ and prints names and status only.
 """
-import argparse, json, os, sys
-from pathlib import Path
+import sys
+# Round 8 (rt-gremlin out-of-class note): never write bytecode next to the gate5 files (a deploy/gate5/__pycache__
+# would make the sitting runner refuse CODE_UNLISTED mid-sitting), however this script is launched. Set before any
+# gate5 module is imported.
+sys.dont_write_bytecode = True
+import argparse, json, os  # noqa: E402
+from pathlib import Path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-import provision_operator as op
-import freeze_plan as fp
+import provision_operator as op  # noqa: E402
+import freeze_plan as fp  # noqa: E402
 
 class Refused(ValueError):
     pass
@@ -27,6 +32,8 @@ def need(ok, code):
         raise Refused(code)
 
 def build(original, new_ids, inventory):
+    # Round 8 (rt-gremlin crash-on-input:39): a wrong file (a JSON array, a string...) refuses by name.
+    need(type(original) is dict and type(new_ids) is dict and type(inventory) is dict, 'INPUT_NOT_AN_OBJECT')
     fp.check_baseline(original)
     env = inventory['environment']
     need(env['project']['id'] == op.AUTHORIZED_TARGET['project_id'] and env['environment']['id'] == op.AUTHORIZED_TARGET['environment_id']
@@ -83,5 +90,6 @@ if __name__ == '__main__':
         raise SystemExit(main())
     except Refused as e:
         print('BINDING_REFUSED: ' + str(e), file=sys.stderr); raise SystemExit(2)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, MemoryError):
+        # Round 8: any malformed or deeply nested input is a refusal with exit 2, never a traceback.
         print('BINDING_REFUSED: unreadable input', file=sys.stderr); raise SystemExit(2)

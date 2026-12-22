@@ -564,7 +564,10 @@ def secret_scan(text, obj, code='EVIDENCE_MAY_CONTAIN_SECRET'):
 # refuses EVIDENCE_TIMESTAMP_NOT_CANONICAL, so one capture has one spelling. An instant outside datetime's range
 # refuses EVIDENCE_TIMESTAMP_INVALID (never an OverflowError).
 ISO_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})')
-INSTANT_PREFIX = re.compile(r'[0-9]{4}-?[0-9]{2}')
+# Round 8 (rt-gremlin encoding-confusion:567): every date spelling fromisoformat reads starts with the 4-digit year:
+# calendar (2026-12-14, 20261214) and ISO week dates (2026-W51-1, 2026W511). Any of them that is an aware instant and
+# not ISO_INSTANT refuses as non-canonical.
+INSTANT_PREFIX = re.compile(r'[0-9]{4}')
 
 def canonical_instant(value):
     """An instant in canonical form -> one UTC spelling; Refused if it does not parse or leaves datetime's range."""
@@ -578,7 +581,7 @@ def canonical_instant(value):
 def instant_or_none(o):
     """Normal form of a string that is an instant, None if it is not one; a non-canonical instant refuses. Round 7
     (rt-gremlin encoding-confusion:580): no length gate: ANY string Python reads as an aware instant must fullmatch
-    ISO_INSTANT, whatever its length."""
+    ISO_INSTANT, whatever its length. Round 8: week-date spellings included (INSTANT_PREFIX)."""
     if ISO_INSTANT.fullmatch(o) is not None:
         return canonical_instant(o)
     if INSTANT_PREFIX.match(o) is not None:
@@ -707,6 +710,17 @@ def plan_target(frozen):
     need(type(t['volumes']) is dict and set(t['volumes']) == set(freeze_plan.OWNERS)
          and all(uuid_ok(v) for v in t['volumes'].values()), 'PLAN_TARGET')
     return t
+
+# Round 8 (rt-nemesis business-logic-abuse:693): a plan without the reviewed head pinned (freeze_plan
+# --reviewed-head) can never reach the merge proof, so it is refused before the run's first production write: at
+# `init` and at begin of the steps up to and including the merge (decisions is the last local gate before the
+# repoint, the first production write). freeze_plan's CLI refuses to write such a plan at all. load_plan itself still
+# loads one: main test test_sitting_runner.Runner freezes its plans without a reviewed head (R8-Q1).
+PINNED_PLAN_STEPS = ('decisions', 'production-branch-repoint', 'merge')
+
+def plan_pinned(frozen):
+    pinned = frozen.get('reviewed_head_commit')
+    need(type(pinned) is str and COMMIT.fullmatch(pinned) is not None, 'PLAN_REVIEWED_HEAD_NOT_PINNED')
 
 def check_inputs(frozen, code):
     """The plan's input map must name exactly freeze_plan.INPUTS (code-owned) and match the code on disk. Round 4:
@@ -1547,17 +1561,24 @@ def confirm(phrase):
     need(sys.stdin.isatty(), 'TERMINAL_REQUIRED')
     try:
         typed = input(f'Chain head {phrase.rsplit(" ", 1)[-1]}. Type exactly "{phrase}" to continue: ')
-    except EOFError:
+    except (EOFError, UnicodeError):
+        # Round 8 (rt-gremlin crash-on-input:1549): a line the terminal cannot decode is a wrong confirmation (the
+        # step stays open), never an exception inside a begun step.
         raise Refused('NOT_APPROVED') from None
     need(typed == phrase, 'NOT_APPROVED')
 
-def decisions():
+def decisions_ledger():
+    """(rows, founder ledger checked). Round 8: founder_approval names founder-ledger entries (freeze_plan's
+    check_decisions_ledger); the ledger is read once per call, outside the code snapshot (it is not a gate5 file)."""
     data = snap(DECISIONS, CODE_LIMIT, 'DECISIONS')
     _, obj = strict_json(data, 'DECISIONS')
     try:
-        return freeze_plan.check_decisions(obj)  # round 5: founder_approval required on every RESOLVED decision
+        return freeze_plan.check_decisions_ledger(obj)
     except freeze_plan.Refused as e:
         raise Refused(str(e)) from None
+
+def decisions():
+    return decisions_ledger()[0]
 
 def open_blockers(name):
     # DEFERRED never blocks starting the sitting, only the steps it lists.
@@ -1714,14 +1735,14 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         blockers = open_blockers('decisions')
         need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
         check_inputs(frozen, code_manifest())
-        rows = decisions()
+        rows, ledger_checked = decisions_ledger()
         deferred = sorted(r['id'] for r in rows if r['status'] == 'DEFERRED')
-        # Round 6: founder quotes were compared with every approval source present on this machine; a source that
-        # is not present is recorded here (accepted residual).
-        missing = freeze_plan.approval_sources_missing(rows)
+        # Round 8: every RESOLVED decision's founder_approval was checked against the founder ledger, or the ledger
+        # file is absent on this machine and the check was skipped (documented residual), said here either way.
         return ('no OPEN or RECOMMENDED decisions; DEFERRED (still block the steps they list): '
-                + (','.join(deferred) or 'none') + '; frozen inputs match; founder quotes checked against sources'
-                + ('; source not present: ' + ','.join(Path(m).name for m in missing) if missing else '')), None
+                + (','.join(deferred) or 'none') + '; frozen inputs match; '
+                + ('founder approvals checked against the founder ledger' if ledger_checked
+                   else 'founder ledger not present on this machine: founder approval check SKIPPED')), None
     if kind == 'writer_state':
         note, names, state_sha = writer_state_check(d)
         return note + ' (' + str(len(names)) + ' names)', {'writer_state_sha256': state_sha,
@@ -1745,10 +1766,13 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             # the evidence value) is never echoed to the operator.
             code = str(e) if isinstance(e, ValueError) and str(e) in CAPACITY_CODES else 'SCHEMA'
             raise Refused('CAPACITY_' + code) from None
-        # Round 5: at this step all five stores hold data; an all-zero or zero-store measurement is an empty export.
+        # Round 5: at this step all five stores hold data; a zero-store measurement is an empty export. Round 8
+        # (rt-counterfeit vacuous-success-condition:1751): growth is measured per store, so ANY store whose
+        # one_client_growth_bytes is 0 or None (unknown) holds admission (CAPACITY_HOLD), not only an all-zero one.
         stores = ev['stores']
-        need(all(stores[m]['source_bytes'] > 0 for m in stores)
-             and any((stores[m]['one_client_growth_bytes'] or 0) > 0 for m in stores), 'CAPACITY_EMPTY_MEASUREMENT')
+        need(all(stores[m]['source_bytes'] > 0 for m in stores), 'CAPACITY_EMPTY_MEASUREMENT')
+        need(all(is_int(stores[m]['one_client_growth_bytes']) and stores[m]['one_client_growth_bytes'] > 0
+                 for m in stores), 'CAPACITY_HOLD')
         need(result['status'] == 'CAPACITY_ONLY_PASS', 'CAPACITY_HOLD')
         return 'capacity below manual threshold for all five stores', None
     if kind == 'new_ids':
@@ -1808,13 +1832,21 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         note = staged_check({k: v for k, v in ev.items() if k != 'services'}, 'routing')
         services = ev['services']
         need(type(services) is dict and set(services) == set(ROUTING_REDEPLOYED) | {'ledger'}, 'READBACK_SERVICE_SET')
-        facts = production_readback({k: v for k, v in services.items() if k != 'ledger'}, run_of(d, ctx),
-                                    ROUTING_REDEPLOYED, 'routing', now)
+        run = run_of(d, ctx)
         led = services['ledger']
-        need(type(led) is dict and set(led) == {'source', 'image_sha256'} and led['source'] == 'image'
+        # Round 8: the Ledger row also carries deployment_id and captured_at, fresh like the others, and its id is a
+        # new deployment (ledger-switch changed the Ledger after every earlier readback).
+        need(type(led) is dict and set(led) == LEDGER_READBACK_FIELDS and led['source'] == 'image'
              and led['image_sha256'] == ledger_owner_digest(), 'READBACK_LEDGER_NOT_OWNER_IMAGE')
+        begun = chain_record(run.chain, 'routing', 'UNKNOWN')
+        need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
+        ledger_id = readback_row_id('ledger', led, begun, now)
+        facts = production_readback({k: v for k, v in services.items() if k != 'ledger'}, run,
+                                    ROUTING_REDEPLOYED, 'routing', now, (*ROUTING_REDEPLOYED, 'ledger'),
+                                    {'ledger': ledger_id})
         return (note + '; ' + ','.join(ROUTING_REDEPLOYED) + ' read back production@' + PRODUCTION_COMMIT_FULL
-                + ' (fresh, new deployments); ledger on the owner image set at ledger-switch'), facts
+                + ' (fresh; new deployment ids); ledger on the owner image set at ledger-switch (fresh; new deployment '
+                'id)'), facts
     if kind == 'commission':
         return commission_check(ev), None
     if kind == 'crash':
@@ -1848,7 +1880,7 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         need(type(pinned) is str and COMMIT.fullmatch(pinned) is not None, 'MERGE_REVIEWED_HEAD_NOT_PINNED')
         need(ev['reviewed_head_commit'] == pinned, 'MERGE_REVIEWED_HEAD_NOT_PLAN')
         note += '; ' + merge_commit_check(ev['main_merge_commit'], ev['reviewed_head_commit'])
-        facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'merge', now)
+        facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'merge', now)  # record only
         return (note + '; production@' + PRODUCTION_COMMIT_FULL + ' read back: ' + ','.join(sorted(ev['services'])),
                 facts)
     if kind == 'secret_commit':
@@ -1873,6 +1905,7 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
 
 # Routing redeploys these three (D07); the Ledger is image-sourced after ledger-switch (see questions file).
 ROUTING_REDEPLOYED = ('detection', 'orchestrator', 'stripe-gateway')
+LEDGER_READBACK_FIELDS = frozenset({'source', 'image_sha256', 'deployment_id', 'captured_at'})  # round 8
 # Q3 (Andre, 2026-12-20): routing also reads back the Ledger, which ledger-switch moved to the owner image.
 
 def ledger_owner_digest():
@@ -2119,19 +2152,48 @@ def fresh_capture(value, after, now, code):
 def last_record_at(run):
     return run.chain[-1]['at'] if run is not None and run.chain else None
 
-# Round 7 (rt-revenant replay-accepted:2012): which readback steps redeploy the services they read back, decided
-# from each step's action text. merge: a squash merge on main; the four services deploy the production branch, so
-# NOTHING redeploys (its deployment ids are the first recorded). secret-commit: committing the writer's variables
-# redeploys the services they touch ('record new rollback deployment IDs'). routing: 'Redeploy CURRENT deployments of
-# orchestrator, stripe-gateway, detection'. A step that redeploys refuses READBACK_REPLAYED when its row set
-# (service -> deployment id) was already recorded, whole, by an earlier readback step.
+# Round 8 (REDESIGN; rt-revenant/rt-counterfeit stale-state/vacuous-success:2155): production readback is checked
+# PER SERVICE. Each step names the services it must (re)deploy, from its action text:
+#   merge          nothing: a squash merge on main; the four services deploy the production branch (record only)
+#   secret-commit  every REPO_SOURCED service in the step's staged set (committing the writer's variables on a
+#                  service redeploys it; 'record new rollback deployment IDs')
+#   routing        orchestrator, stripe-gateway and detection ('Redeploy CURRENT deployments of ...'), plus the Ledger,
+#                  which ledger-switch moved to the owner image (it changed after every earlier readback)
+# For each such service its deployment_id must never have been recorded FOR THAT SERVICE by any earlier step of the
+# run (READBACK_REPLAYED:<service>:<earlier step>). In every readback the deployment ids are distinct across
+# services (READBACK_DEPLOYMENT_IDS_NOT_DISTINCT): Railway ids are per service, so one id for two services is a
+# copied row. A service the step does not redeploy may keep its earlier id.
 READBACK_STEPS = ('merge', 'secret-commit', 'routing')
-READBACK_REDEPLOYS = {'merge': False, 'secret-commit': True, 'routing': True}
 
-def production_readback(services, run, names, step, now):
+def recorded_deployments(run):
+    """{service: {deployment id: step}} from every PASS record's readback_deployments (HMAC'd chain)."""
+    out = {}
+    for r in run.chain:
+        if r['status'] == 'PASS' and type(r['facts']) is dict:
+            for svc, i in (r['facts'].get('readback_deployments') or {}).items():
+                out.setdefault(svc, {}).setdefault(i, r['step'])
+    return out
+
+def readback_row_id(name, r, begun, now):
+    """A row's deployment id (a UUID) after its captured_at is checked fresh (see fresh_capture)."""
+    need(type(r['deployment_id']) is str and freeze_plan.UUID.fullmatch(r['deployment_id']) is not None,
+         'READBACK_DEPLOYMENT_ID:' + name)
+    fresh_capture(r['captured_at'], begun['at'], now, 'READBACK')
+    return r['deployment_id']
+
+def new_deployments(run, ids, redeployed):
+    """The per-service rule above, over a whole readback {service: deployment id}."""
+    need(len(set(ids.values())) == len(ids), 'READBACK_DEPLOYMENT_IDS_NOT_DISTINCT')
+    seen = recorded_deployments(run)
+    for svc in sorted(redeployed):
+        earlier = seen.get(svc, {}).get(ids[svc])
+        need(earlier is None, 'READBACK_REPLAYED:' + svc + ':' + str(earlier))
+
+def production_readback(services, run, names, step, now, redeployed=(), extra=None):
     """Per service: repo, production branch, full production commit, the repoint image digest, a deployment id (a
-    UUID) and a fresh captured_at (see fresh_capture). Returns the facts to record: {'readback_deployments':
-    {service: deployment id}}."""
+    UUID) and a fresh captured_at (see fresh_capture). `redeployed`: the services this step must have (re)deployed
+    (new_deployments). `extra`: further {service: deployment id} rows read back in the same readback (routing's
+    Ledger), checked with them. Returns the facts to record: {'readback_deployments': {service: deployment id}}."""
     need(type(services) is dict and set(services) == set(names), 'READBACK_SERVICE_SET')
     images = (chain_facts(run.chain, 'production-branch-repoint') or {}).get('images')
     need(type(images) is dict, 'REPOINT_IMAGES_NOT_RECORDED')
@@ -2145,14 +2207,9 @@ def production_readback(services, run, names, step, now):
              'READBACK_NOT_PRODUCTION_' + pt.PRODUCTION_COMMIT + ':' + name)
         need(type(r['image_sha256']) is str and r['image_sha256'] == images.get(name),
              'READBACK_IMAGE_NOT_REPOINT_IMAGE:' + name)
-        need(type(r['deployment_id']) is str and freeze_plan.UUID.fullmatch(r['deployment_id']) is not None,
-             'READBACK_DEPLOYMENT_ID:' + name)
-        fresh_capture(r['captured_at'], begun['at'], now, 'READBACK')
-        ids[name] = r['deployment_id']
-    if READBACK_REDEPLOYS[step]:
-        for earlier in READBACK_STEPS[:READBACK_STEPS.index(step)]:
-            seen = (chain_facts(run.chain, earlier) or {}).get('readback_deployments') or {}
-            need(not all(seen.get(n) == i for n, i in ids.items()), 'READBACK_REPLAYED:' + earlier)
+        ids[name] = readback_row_id(name, r, begun, now)
+    ids.update(extra or {})
+    new_deployments(run, ids, redeployed)
     return {'readback_deployments': ids}
 
 def writer_state_check(d):
@@ -2185,9 +2242,12 @@ def secret_commit_check(ev, d, ctx, now):
          'SECRET_COMMIT_SCHEMA')
     need(ev['unrelated_staged_changes'] == 0 and ev['readback_matches_frozen_plan'] is True, 'STAGED_MISMATCH')
     need(set(staged) == {n.split('.', 1)[0] for n in written}, 'SECRET_COMMIT_SERVICES_NOT_WRITER_STATE')
-    facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'secret-commit', now)
+    # Round 8: the repo-sourced services the commit touches (its staged set) must show new deployment ids.
+    redeployed = sorted(set(staged) & set(pt.REPO_SOURCED))
+    facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'secret-commit', now, redeployed)
     return (str(len(written)) + ' writer names committed, exactly writer-state.json; production@'
-            + PRODUCTION_COMMIT_FULL + ' read back by commit (fresh, new deployments)'), facts
+            + PRODUCTION_COMMIT_FULL + ' read back by commit (fresh); new deployment ids: '
+            + (','.join(redeployed) or 'none required (no repo-sourced service staged)')), facts
 
 def ledger_unchanged(led, p):
     """The Ledger holds the permanent records on /data: the repoint changes its source branch and nothing else."""
@@ -2221,7 +2281,13 @@ def guard_fatal_first(ev, extra=frozenset()):
                       and all(type(v) is str for v in x.values()) for x in deps)
               and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in names) and len(names) == len(set(names)))
     if ok:
+        # Round 8 (rt-inquisitor claim-falsified checklist:669): the right shape is not enough; an impossible
+        # instant (2026-02-30T...) is malformed guard evidence too, hence fatal.
         ok = type(ev['captured_at']) is str and ISO_INSTANT.fullmatch(ev['captured_at']) is not None
+        try:
+            ok = ok and canonical_instant(ev['captured_at']) is not None
+        except Refused:
+            ok = False
     if ok and extra:
         ok = is_int(ev['unrelated_staged_changes']) and type(ev['staged_on_compliance']) is dict
     need(ok, 'GUARD_EVIDENCE_MALFORMED')
@@ -2261,16 +2327,20 @@ def halt(run, name, reason, revoke=False):
         latched = latch_stop(run)
         filed = write_stop(run.d, name, reason)
         marked = latched or filed or write_stop_marker(run.d, name, reason)
+        # Round 8 (rt-blackout failure-unhandled): the refusal names the record whose write failed: the STOP record,
+        # or the FAIL record of step <n> (the STOP record is then chained; `stop` completes the FAIL later).
+        writing = 'STOP_RECORD_UNWRITTEN'
         try:
             if not run.chain.stop_recorded:
                 run.append(name, 'STOP', note=safe_text(reason)[:200])
             # Round 6b: every open (UNKNOWN) step is FAIL, and a just-committed PASS of `name` when revoke is set.
             for n in [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN' or (revoke and n == name
                                                                                           and st == 'PASS')]:
+                writing = 'FAIL_RECORD_UNWRITTEN:' + n
                 run.append(n, 'FAIL', note=safe_text(reason)[:200])
         except (Refused, OSError) as e:
             code = str(e) if isinstance(e, Refused) else type(e).__name__
-            raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_RECORD_UNWRITTEN:' + safe_text(code)[:80]
+            raise Refused('STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + safe_text(code)[:80]
                           + ('' if marked else ':NOTHING_DURABLE_TREAT_RUN_AS_STOPPED')) from None
         if not (latched or filed):
             raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST')
@@ -2280,13 +2350,60 @@ def fail_step(run, name, reason):
     halt(run, name, reason)
 
 GUARD_KINDS = {'compliance_guard': frozenset(), 'commission_guard': COMMISSION_GUARD_EXTRA}
+# Round 8: the raw-text form of the fatal facts, for guard evidence that does not even parse leniently.
+GUARD_FATAL_RAW = (
+    # Each key, then anything but an allowed value. The whitespace sits INSIDE the lookahead (no backtracking around
+    # it), and a value cut off by the end of a truncated file (a prefix of an allowed value) is not fatal by itself.
+    (re.compile(r'"railway_config_apply_used"\s*:(?!\s*(?:false\s*(?:[,}\]]|$)|(?:f|fa|fal|fals)?$))'),
+     'RAILWAY_CONFIG_APPLY_USED'),
+    (re.compile(r'"stopped_at"\s*:(?!\s*(?:"config\.load"\s*(?:[,}\]]|$)|(?:"(?:c|co|con|conf|confi|config|config\.|'
+                r'config\.l|config\.lo|config\.loa|config\.load)?)?$))'), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'),
+    (re.compile(r'"deployment_status"\s*:(?!\s*(?:"(?:CRASHED|FAILED|REMOVED)"\s*(?:[,}\]]|$)|(?:"[A-Z]{0,7})?$))'),
+     'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'))
+
+def guard_fatal_scan(data):
+    """Round 8 (rt-gremlin validation-inconsistent:2289): the fatal guard facts looked for in evidence bytes that
+    strict_json refused (duplicate key, bad character, NaN, broken UTF-8, truncated JSON...). For this check only the
+    bytes are decoded leniently (invalid UTF-8 replaced) and parsed leniently (NaN, bad characters and duplicate keys
+    accepted, EVERY occurrence of a key looked at); if even that fails, the raw text is scanned (GUARD_FATAL_RAW).
+    Returns the fatal code (RAILWAY_CONFIG_APPLY_USED: any railway_config_apply_used that is not the JSON false;
+    COMPLIANCE_STARTED_PAST_CONFIG_LOAD: any stopped_at other than "config.load" or any deployment_status other than
+    a stopped one), or None."""
+    text = data.decode('utf-8', 'replace')
+    pairs = []
+    def hook(ps):
+        pairs.extend(ps)
+        return dict(ps)
+    try:
+        json.loads(text, object_pairs_hook=hook)
+    except (ValueError, RecursionError):
+        for pattern, code in GUARD_FATAL_RAW:
+            if pattern.search(text) is not None:
+                return code
+        return None
+    for k, v in pairs:
+        if k == 'railway_config_apply_used' and v is not False:
+            return 'RAILWAY_CONFIG_APPLY_USED'
+    for k, v in pairs:
+        if (k == 'stopped_at' and v != 'config.load') or (k == 'deployment_status' and v not in STOPPED_STATUSES):
+            return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
+    return None
 
 def guard_first(run, name, evidence, kind):
     """Round 6b, at begin of a guarded step: the guard evidence is decoded and its fatal facts and schema checked
     before anything else (identity, secret scan, timestamps). A fatal finding, or ANY unexpected error while
-    reading it, halts the run. File-level refusals (missing, too large, not JSON) leave the run open."""
+    reading it, halts the run. Round 8: evidence that strict_json refuses is still scanned for the fatal facts
+    (guard_fatal_scan); a fatal fact found there halts too. File-level refusals (missing, unreadable, too large) and
+    strict refusals without a fatal fact leave the run open."""
     data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
-    _, obj = strict_json(data, 'EVIDENCE')
+    try:
+        _, obj = strict_json(data, 'EVIDENCE')
+    except Refused:
+        fatal = guard_fatal_scan(data)
+        if fatal is not None:
+            halt(run, name, fatal + ':MALFORMED_EVIDENCE')
+            raise Refused(fatal) from None
+        raise
     try:
         guard_fatal_first(obj, GUARD_KINDS[kind])
     except Refused as e:
@@ -2318,15 +2435,20 @@ def _begun(run, name):
 
 def stop(d, plan_path):
     """R4-Q2: the dedicated `stop` command. Under the lock, once the key store works again: anchor a record that is
-    past the head (STOP_NOT_ANCHORED), then make sure a chained STOP record exists and any begun step is FAIL. Also
-    usable to chain a plain STOP file. Typed confirmation `STOP <head>`."""
+    past the head (STOP_NOT_ANCHORED), then make sure a chained STOP record exists and every begun step is FAIL.
+    Also usable to chain a plain STOP file. Typed confirmation `STOP <head>`. Round 8 (rt-blackout
+    partial-write-left:2328): it also completes a halt that wrote its STOP record but not the FAIL of an open step
+    (an anchored FAIL intent without its record, or no FAIL at all), and then removes crash-leftover temporary files
+    of the runner's own name pattern (STRAY_TMP), so the run reads stopped with a committed chain."""
     with RunLock(d), signals_trapped():
         run, _, _, _ = open_run(d, plan_path, allow_unanchored=True)
         unanchored = run.chain.tail == UNANCHORED_RECORD
         marker = os.path.lexists(stop_marker_path(d))
-        # Round 7: an uncommitted tail (intent without record, stray temporary file) can always be stopped.
-        uncommitted = run.chain.tail in (INTENT_WITHOUT_RECORD, UNCOMMITTED_WRITE) and not run.chain.stop_recorded
-        need(unanchored or marker or uncommitted
+        # Round 7: an uncommitted tail (intent without record, stray temporary file) can always be stopped. Round 8:
+        # also with a STOP record already chained (the FAIL that should follow it is missing).
+        uncommitted = run.chain.tail in (INTENT_WITHOUT_RECORD, UNCOMMITTED_WRITE)
+        open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
+        need(unanchored or marker or uncommitted or (run.chain.stop_recorded and open_steps)
              or ((stop_present(d) or run.latched) and not run.chain.stop_recorded), 'NOTHING_TO_ANCHOR')
         with interruptible():
             confirm('STOP ' + run.head_code())
@@ -2335,11 +2457,16 @@ def stop(d, plan_path):
             last = run.chain[-1]
             run._anchor(len(run.chain), run.chain.head_sha, last['status'])
             run.chain.tail = COMMITTED
-        open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
         name = open_steps[0] if open_steps else (run.chain[-1]['step'] if run.chain else 'baseline')
         fail_step(run, name, 'STOP_COMMAND')
         if marker:
             os.unlink(stop_marker_path(d))  # the FAIL and the STOP are now chained and anchored
+        # Round 8: the chain is now committed with its STOP and every FAIL; a write that crashed before its link
+        # left only a temporary file, never a record: remove it (STRAY_TMP names only) so status reads VALID+stopped.
+        for e in os.listdir(d):
+            if STRAY_TMP.fullmatch(e):
+                os.unlink(d / e)
+        fsync_dir(d)
     print(json.dumps({'run': 'STOPPED', 'anchored': True, 'step': name}))
     return 'FAIL'
 
@@ -2347,6 +2474,7 @@ def init(d, plan_path):
     with RunLock(d), signals_trapped():
         run, frozen, plan_sha, code = open_run(d, plan_path, create=True)
         need(run is None, 'RUN_ALREADY_INITIALISED')
+        plan_pinned(frozen)  # round 8
         m, _ = create_manifest(d, plan_sha, frozen, code)
     print(json.dumps({'run': 'INITIALISED', 'steps': len(STEPS)}))
     return m['run_id']
@@ -2374,6 +2502,8 @@ def _begin(d, name, frozen_path, binding, evidence):
     state = chain_state(chain)
     need(name not in state, 'STEP_ALREADY_BEGUN_NO_RETRY')
     need(all(state.get(n) == 'PASS' for n in s['needs']), 'PREVIOUS_STEP_NOT_PASS')
+    if name in PINNED_PLAN_STEPS:
+        plan_pinned(frozen)  # round 8: before the first production write
     if name == 'closed-configuration':
         # The no-pause block starts here: the baseline must be fresh (record time is HMAC'd with the chain).
         baseline_fresh(run)
@@ -2434,6 +2564,10 @@ def _begin(d, name, frozen_path, binding, evidence):
         if _begun(run, name):
             fail_step(run, name, 'EXCEPTION:' + type(e).__name__)
             raise Refused('STEP_FAILED_STOPPED:' + name + ':' + type(e).__name__) from None
+        # Round 8 (rt-blackout failure-unhandled:2437): a step that closes inside begin (decisions, the writer step)
+        # and whose PASS record is committed reports an error after the commit exactly like close does.
+        if not isinstance(e, Refused) and run is not None and run.status(name) == 'PASS':
+            raise Refused('PASS_COMMITTED_THEN_' + type(e).__name__) from None
         raise
     print(json.dumps({'step': name, 'status': 'UNKNOWN', 'next': 'perform actions, then close with evidence'}))
     return 'UNKNOWN'

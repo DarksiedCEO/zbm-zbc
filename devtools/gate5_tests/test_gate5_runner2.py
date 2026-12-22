@@ -90,10 +90,17 @@ def readback(names=FOUR, commit=FULL, image=IMG):
 LEDGER_OWNER_SHA = "61bd908be485600b06aa2b54bdeb12521eedda9571dea0c10d9fa1379ed00f89"  # release_images.json ledger
 
 
+def ledger_row(**kw):
+    """Round 8: routing's Ledger row: the owner image, plus a fresh deployment id and captured_at like the others."""
+    from runner2_support import captured_at, deployment_id
+    return {"source": "image", "image_sha256": LEDGER_OWNER_SHA, "deployment_id": deployment_id(),
+            "captured_at": captured_at(), **kw}
+
+
 def routing_rb(ledger=None):
     """Routing readback (Q3): three production@569b029 services plus the Ledger on its owner image."""
     return {**readback(("detection", "orchestrator", "stripe-gateway")),
-            "ledger": ledger if ledger is not None else {"source": "image", "image_sha256": LEDGER_OWNER_SHA}}
+            "ledger": ledger if ledger is not None else ledger_row()}
 
 
 def guard():
@@ -955,10 +962,12 @@ class FreezeRefusesMalformedBaselines(unittest.TestCase):
                 f = Path(d) / "b.json"
                 f.write_text(raw)
                 r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), str(f),
-                                    str(private / ("out%d.json" % i))], capture_output=True, text=True, timeout=60,
+                                    str(private / ("out%d.json" % i)), "--reviewed-head", "ab" * 20],
+                                   capture_output=True, text=True, timeout=60,
                                    env={"HOME": d, "PATH": os.environ.get("PATH", "/usr/bin")})
                 self.assertEqual(r.returncode, 2)
                 self.assertIn("FREEZE_REFUSED", r.stderr)
+                self.assertNotIn("REVIEWED_HEAD", r.stderr)  # round 8: the baseline refusal, not the missing flag
                 self.assertNotIn("Traceback", r.stderr)
 
     def test_freeze_keeps_image_source_and_restart_policy(self):
@@ -990,8 +999,8 @@ class FreezeRefusesMalformedBaselines(unittest.TestCase):
             pass
         real = fp.phase_templates.templates
 
-        def extra_slot():
-            t = real()
+        def extra_slot(read_text=None):  # round 8: freeze passes the bytes it read once
+            t = real(read_text=read_text)
             t["phases"][0]["operations"][0]["arguments"]["note"] = "<unreviewed-slot>"
             return t
 
@@ -1088,7 +1097,8 @@ class FreezeInputsAndOutput(unittest.TestCase):
             src.write_text(json.dumps(baseline()))
             out = private / "plan.json"
             env = {"HOME": d, "PATH": os.environ.get("PATH", "/usr/bin")}
-            r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), str(src), str(out)],
+            head = ["--reviewed-head", "ab" * 20]  # round 8: required
+            r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), str(src), str(out), *head],
                                capture_output=True, text=True, timeout=60, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
             shown = json.loads(r.stdout)
@@ -1099,11 +1109,12 @@ class FreezeInputsAndOutput(unittest.TestCase):
             plan = json.loads(out.read_text())
             self.assertEqual(plan["open_decisions"], ["D14-audit-price", "D16-seo-robots-fix"])
             self.assertEqual(out.read_text(), json.dumps(plan, indent=1, sort_keys=True) + "\n")
-            r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), str(src), str(out)],
+            r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), str(src), str(out), *head],
                                capture_output=True, text=True, timeout=60, env=env)
             self.assertEqual(r.returncode, 2)  # never overwrites
+            self.assertIn("OUT_EXISTS", r.stderr)
             r = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), "--bas", str(src),
-                                str(private / "x.json")], capture_output=True, text=True, timeout=60, env=env)
+                                str(private / "x.json"), *head], capture_output=True, text=True, timeout=60, env=env)
             self.assertEqual(r.returncode, 2)
 
     def test_schedule_observation_exposed(self):
@@ -1349,7 +1360,7 @@ class RoutingReadback(Base):
         # Round 7 (rt-counterfeit vacuous-success-condition:1330): every case carries the owner-image Ledger row, so
         # it reaches the readback check it names; exact refusal codes.
         three = ("detection", "orchestrator", "stripe-gateway")
-        owner = {"source": "image", "image_sha256": LEDGER_OWNER_SHA}
+        owner = ledger_row()  # round 8: deployment id and captured_at
         bad = readback(three)
         bad["orchestrator"]["source_branch"] = "main"
         prod = "READBACK_NOT_PRODUCTION_" + sr.pt.PRODUCTION_COMMIT
@@ -1369,10 +1380,11 @@ class RoutingReadback(Base):
     def test_ledger_must_read_back_the_owner_image(self):
         """Q3 (Andre, 2026-12-20): the Ledger is read back at routing against the ledger-switch owner image."""
         cases = [readback(("detection", "orchestrator", "stripe-gateway")),  # ledger missing
-                 routing_rb({"source": "image", "image_sha256": "e" * 64}),
-                 routing_rb({"source": "repo", "image_sha256": LEDGER_OWNER_SHA}),
+                 routing_rb(ledger_row(image_sha256="e" * 64)),
+                 routing_rb(ledger_row(source="repo")),
                  routing_rb(readback(("ledger",))["ledger"]),  # still production@569b029, not switched
-                 routing_rb({"source": "image", "image_sha256": LEDGER_OWNER_SHA, "extra": 1})]
+                 routing_rb(ledger_row(extra=1)),
+                 routing_rb({"source": "image", "image_sha256": LEDGER_OWNER_SHA})]  # round 8: no id, no time
         for services in cases:
             with self.subTest(services=str(services.get("ledger"))[:60]), self.assertRaises(sr.Refused):
                 self.close("routing", {**staged("routing"), "services": services})

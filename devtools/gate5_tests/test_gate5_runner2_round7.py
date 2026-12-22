@@ -1,9 +1,14 @@
 """Gate 5 sitting runner, round 7 (eng-gate5-runner2, Dec 21 2026): regression tests for red team #7 of 3135403d.
 
 Red team #7 (AEGIS run runner7-3135403-20261221T225451Z). Threat model as in round 6: Andre's account is trusted;
-honest mistakes, crashes, outages, bad provider data, the operator's own STOP and plain bugs are in scope. Every
-test here fails on 3135403d (the input is accepted there, or the check does not exist) and passes on the round-7
-head. Offline and synthetic only: no Railway, no network, no keychain (the in-memory key store is injected).
+honest mistakes, crashes, outages, bad provider data, the operator's own STOP and plain bugs are in scope. Most
+tests here fail on 3135403d (the input is accepted there, or the check does not exist). Round 8 correction
+(rt-inquisitor claim-falsified test_gate5_runner2_round7.py:5): NOT all of them. These pass on 3135403d as well and
+are POSITIVE CONTROLS (they pin behaviour that must keep working), not regression proof:
+BindingBytes.test_writer_refuses_a_binding_changed_after_validation, ImageSourceEntries.test_clean_copy_passes and
+ReadbackReplay.test_rows_need_a_deployment_id_and_capture_time (r7/round7-tests-on-3135403d.log). The round-7
+FounderQuoteRule tests (one of them also a positive control) were removed in round 8 (redesign A). Offline and
+synthetic only: no Railway, no network, no keychain (the in-memory key store is injected).
 """
 
 import contextlib
@@ -59,67 +64,8 @@ class Exact:
         return str(cm.exception)
 
 
-# =========================================================================== 1. founder quote (redesigned rule)
-class FounderQuoteRule(Exact, unittest.TestCase):
-    """rt-inquisitor claim-falsified checklist:607 (high), rt-gremlin and rt-puppeteer :165: a founder quote counts
-    only right after a line-start `Andre:` / `Andre (...):` attribution, and the approval must EQUAL it."""
-
-    LOG = ('## 2026-12-21 10:45 PT - Andre (voice)\n'
-           'Andre (voice, verbatim): "Yes, approve every one of them as written."\n'
-           'Andre: "No. Do not resolve D12 by moving the first due earlier."\n'
-           'Asked: "May I mark D07 resolved as written?" Andre: "No, keep it open please."\n'
-           '- Q7 (Claude, question for Andre): "Do you approve dropping the stale limit?"\n'
-           'Reading: Andre "approves every decision on this list".\n'
-           'Recommendation to Andre: "Resolve all of the open decisions today."\n'
-           'Andrea: "This is somebody else entirely."\n'
-           'Andre: "Can we approve all of the decisions now?"\n'
-           '  Andre (voice): "Go ahead with the sitting tomorrow."\n')
-
-    def check(self, quote, date="2026-12-21T10:45-08:00", text=None):
-        with tempfile.TemporaryDirectory() as t:
-            src = Path(t) / "log.md"
-            src.write_text(self.LOG if text is None else text)
-            d = {"decisions": [{"id": "DY", "status": "RESOLVED", "blocks": ["admission"],
-                                "founder_approval": [{"date": date, "quote": quote, "source": str(src)}]}]}
-            with patch.object(fp, "APPROVAL_SOURCES", (str(src),)):
-                return fp.check_decisions(d)
-
-    def test_attributed_quotes_count(self):
-        self.assertTrue(self.check("Yes, approve every one of them as written."))
-        self.assertTrue(self.check("No. Do not resolve D12 by moving the first due earlier."))
-        self.assertTrue(self.check("Go ahead with the sitting tomorrow."))  # leading whitespace only
-
-    def test_everything_else_never_counts(self):
-        for quote in ("May I mark D07 resolved as written?",          # 'Asked:' line
-                      "No, keep it open please.",                      # attribution not at line start
-                      "Do you approve dropping the stale limit?",     # question to Andre
-                      "approves every decision on this list",          # 'Reading:' line
-                      "Resolve all of the open decisions today.",      # recommendation to Andre
-                      "This is somebody else entirely.",               # 'Andrea' is not 'Andre'
-                      "Can we approve all of the decisions now?",      # Andre's own question is not an approval
-                      "resolve D12 by moving the first due earlier",  # a fragment that drops his 'Do not'
-                      "Yes, approve every one of them"):               # a fragment of a real approval
-            with self.subTest(quote):
-                self.assertExact("DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE:DY", self.check, quote)
-
-    def test_approval_dates_are_plausible(self):
-        good = "Yes, approve every one of them as written."
-        for date in ("9999-12-31T23:59:59+00:00", "1970-01-01T00:00:00+00:00", "2026-06-30T23:59:59+00:00",
-                     (real_dt.datetime.now(U) + real_dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S+00:00")):
-            with self.subTest(date):
-                self.assertExact("DECISIONS_FOUNDER_APPROVAL_MISSING:DY", self.check, good, date)
-        self.assertTrue(self.check(good, "2026-07-01T00:00:00+00:00"))
-
-    def test_real_sources_parse_to_attributed_quotes_only(self):
-        """The two real approval logs (lane machine only): whatever they hold, every counted quote is the text right
-        after a line-start attribution (the coordinator fixes the sources; see NOTES round 7)."""
-        for path in fp.APPROVAL_SOURCES:
-            if not os.path.exists(path):
-                continue
-            lines = Path(path).read_text(errors="replace").splitlines()
-            for q in fp.founder_quotes("\n".join(lines)):
-                self.assertTrue(any(fp.ATTRIBUTED_QUOTE.match(x) and fp._words(fp.ATTRIBUTED_QUOTE.match(x).group(1)) == q
-                                    for x in lines), q)
+# 1. founder quote (round-7 rule): REMOVED in round 8. Redesign A replaced free-text quote matching with the founder
+# approval ledger; its tests are test_gate5_runner2_round8.FounderLedger.
 
 
 # =========================================================================== 2. registry STOP consistency
@@ -403,7 +349,9 @@ class ReadbackReplay(Exact, r4.Base):
         rows = self.merged()
         self.to_secret_commit()
         replay = {n: {**r, "captured_at": captured_at(1)} for n, r in rows.items()}  # same deployments, new stamp
-        self.assertExact("READBACK_REPLAYED:merge", self.close, "secret-commit", self.secret_commit_ev(replay))
+        # Round 8: per service (the first staged repo-sourced service, sorted, that kept merge's id).
+        msg = self.assertRefused("READBACK_REPLAYED:", self.close, "secret-commit", self.secret_commit_ev(replay))
+        self.assertTrue(msg.endswith(":merge"), msg)
         self.assertEqual(self.close("secret-commit", self.secret_commit_ev(T.readback())), 0)
 
     def test_rows_replayed_into_routing_refuse(self):
@@ -413,8 +361,8 @@ class ReadbackReplay(Exact, r4.Base):
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "routing")
         three = {n: {**rows[n], "captured_at": captured_at(1)} for n in ("detection", "orchestrator", "stripe-gateway")}
-        ev = {**T.staged("routing"), "services": {**three, "ledger": {"source": "image", "image_sha256": T.LEDGER_OWNER_SHA}}}
-        self.assertExact("READBACK_REPLAYED:merge", self.close, "routing", ev)
+        ev = {**T.staged("routing"), "services": {**three, "ledger": T.ledger_row()}}
+        self.assertExact("READBACK_REPLAYED:detection:merge", self.close, "routing", ev)  # round 8: per service
 
     def test_stale_readback_refuses(self):
         self.begin_open("merge")

@@ -391,31 +391,15 @@ class Decisions(unittest.TestCase):
             self.assertIn("DX", sr.open_blockers("owner-activation:seo"))
             self.assertNotIn("DX", sr.open_blockers("owner-activation:ledger"))
 
-    def test_impossible_date_refuses(self):
+    def test_old_style_approval_refuses(self):
+        """Round 8: a {date, quote, source} approval (the round-5..7 form) no longer counts: only ledger ids do."""
         d = self.rows()
         for r in d["decisions"]:
-            for a in r.get("founder_approval", []):
-                a["date"] = "2026-13-45T99:99:99+99:99"
+            if r["status"] == "RESOLVED":
+                r["founder_approval"] = [{"date": "2026-12-21T10:45-08:00", "quote": "I give the thumbs up today.",
+                                          "source": fp.FOUNDER_LEDGER}]
         with self.assertRaisesRegex(fp.Refused, "DECISIONS_FOUNDER_APPROVAL_MISSING"):
-            fp.check_decisions(d)
-
-    def test_quote_must_be_in_a_present_source(self):
-        import tempfile
-        with tempfile.TemporaryDirectory() as t:
-            src = Path(t) / "log.md"
-            # Round 7: only the quote right after a line-start `Andre (...):` attribution counts.
-            src.write_text('## 10:45 PT\nAndre (voice, verbatim): "I give the   thumbs up."\n')
-            d = {"decisions": [{"id": "DY", "status": "RESOLVED", "blocks": ["admission"],
-                                "founder_approval": [{"date": "2026-12-21T10:45-08:00", "quote": "I give the thumbs up.",
-                                                      "source": str(src)}]}]}
-            with patch.object(fp, "APPROVAL_SOURCES", (str(src),)):
-                self.assertTrue(fp.check_decisions(d))  # whitespace collapsed
-                d["decisions"][0]["founder_approval"][0]["quote"] = "Claude approved it."
-                with self.assertRaisesRegex(fp.Refused, "DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE"):
-                    fp.check_decisions(d)
-                src.unlink()
-                self.assertTrue(fp.check_decisions(d))  # source not present: accepted residual, recorded
-                self.assertEqual(fp.approval_sources_missing(d["decisions"]), [str(src)])
+            fp.check_decisions(d, ledger=None)
 
     # Round 6b: compliance_commission.py is back to its f5fa44b6 bytes (the image runs those), so the round-6
     # allow_abbrev change and its test are withdrawn; see NOTES (needs a new image to come back).

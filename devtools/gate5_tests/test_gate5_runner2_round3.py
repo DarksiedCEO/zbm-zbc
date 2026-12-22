@@ -879,13 +879,15 @@ class FreezeDiskFull(unittest.TestCase):
             out = priv / "plan.json"
             code = ("import resource,runpy,sys;resource.setrlimit(resource.RLIMIT_FSIZE,(4096,4096));"
                     "sys.argv=sys.argv[1:];runpy.run_path(sys.argv[0],run_name='__main__')")
+            head = ["--reviewed-head", "ab" * 20]  # round 8: required (else the refusal is not the disk-full one)
             r = subprocess.run([sys.executable, "-I", "-B", "-c", code, str(GATE5 / "freeze_plan.py"), str(src),
-                                str(out)], capture_output=True, text=True, env={"HOME": str(home), "PATH": "/usr/bin"},
-                               timeout=60)
+                                str(out), *head], capture_output=True, text=True,
+                               env={"HOME": str(home), "PATH": "/usr/bin"}, timeout=60)
             self.assertEqual(r.returncode, 2)
+            self.assertNotIn("REVIEWED_HEAD", r.stderr)
             self.assertFalse(out.exists(), "a torn plan was left at the final path")
             self.assertEqual([p.name for p in priv.iterdir()], [])
-            r2 = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), str(src), str(out)],
+            r2 = subprocess.run([sys.executable, "-I", "-B", str(GATE5 / "freeze_plan.py"), str(src), str(out), *head],
                                 capture_output=True, text=True, env={"HOME": str(home), "PATH": "/usr/bin"},
                                 timeout=60)
             self.assertEqual(r2.returncode, 0, r2.stderr)

@@ -128,101 +128,164 @@ def closed(obj, keys, code='BASELINE_SCHEMA'):
     return obj
 
 # Governance (round 5, Andre 2026-12-21 09:22 PT and 10:45 PT): a RESOLVED decision is only resolved with the
-# founder's own words, quoted verbatim from a named approval source. A Claude review is advisory only.
-APPROVAL_SOURCES = ('/home/claude/notes/decision-2026-12-09-1021-rr-round-approvals.md',
-                    '/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md',
-                    '/home/claude/briefs/gate5-runner2-questions.md')
-APPROVAL_KEYS = {'date', 'quote', 'source'}
+# founder's own approval; a Claude review is advisory only.
+# Round 8 (REDESIGN; rt-puppeteer model-output-as-authority:224, rt-gremlin/rt-inquisitor/rt-puppeteer quote rules):
+# free-text quote matching against note files is GONE. The only source of founder authority is an append-only
+# JSON-lines ledger written only by the coordinator after Andre confirms. Each line is one JSON object, exactly
+#   {"id": "FA-YYYYMMDD-HHMM-n", "at": "<canonical instant>", "quote": "<Andre verbatim>",
+#    "covers": ["D01-...", ...], "channel": "voice" | "text"}
+# A RESOLVED decision's founder_approval is a non-empty list of {"ledger_id": "<id>"} (one entry per approval; D07
+# has two). Each named entry must exist in the ledger and list this decision id in `covers`. Nothing else counts:
+# no quote, date or source in open_decisions.json is read. The ledger parses strictly or refuses as a whole
+# (see parse_founder_ledger). Where the ledger file is absent (e.g. on the sitting Mac), the check is skipped and the
+# runner's decisions note says so (documented residual, unchanged from round 5).
+FOUNDER_LEDGER = '/home/claude/notes/founder-approvals.jsonl'
+FOUNDER_LEDGER_LIMIT = 1_000_000
+FOUNDER_LEDGER_LINES = 10_000
+FA_ID = re.compile('FA-([0-9]{8})-([0-9]{4})-([1-9][0-9]{0,3})')
+DECISION_ID = re.compile('D[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*')
+LEDGER_KEYS = frozenset({'id', 'at', 'quote', 'covers', 'channel'})
+LEDGER_CHANNELS = ('voice', 'text')
+APPROVAL_KEYS = frozenset({'ledger_id'})
 DECISION_STATUSES = ('RESOLVED', 'DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED', 'RECOMMENDED', 'OPEN')
-APPROVAL_DATE = re.compile('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?[+-][0-9]{2}:[0-9]{2}')
-
-APPROVAL_SOURCE_LIMIT = 4_000_000
-# Round 7: an approval is dated on or after the start of this work and never in the future.
+QUOTE_MIN = 12
+QUOTE_MAX = 4000
+# An approval is dated on or after the start of this work and never in the future.
 APPROVAL_EARLIEST = dt.datetime(2026, 7, 1, tzinfo=dt.timezone.utc)
-
-def approval_date_ok(v, now=None):
-    """Round 6: the shape AND a real date-time (datetime parse; month 13 or an offset of +99:99 refuses). Round 7:
-    not before 2026-07-01 and not after now."""
-    if type(v) is not str or APPROVAL_DATE.fullmatch(v) is None:
-        return False
-    try:
-        t = dt.datetime.fromisoformat(v)
-        if t.tzinfo is None:
-            return False
-        return APPROVAL_EARLIEST <= t <= (now or dt.datetime.now(dt.timezone.utc))
-    except (ValueError, OverflowError):
-        return False
 
 def _words(text):
     return ' '.join(text.split())
 
-QUOTE_MIN = 12
-# Round 7 (redesign): a founder quote is ONLY the double-quoted text that immediately follows an attribution at the
-# start of a line: `Andre:` or `Andre (<note>):` (e.g. `Andre (voice, verbatim): "..."`). Leading whitespace is the
-# only thing allowed before it; "Andre" is a whole word; the note has no parentheses or quotes. Exactly one quote
-# per attribution line (the first after the colon). Anything else on any line never counts: text before the
-# attribution, questions (a quote ending in '?'), recommendations, 'Reading:'/'Asked:' lines, headings.
-ATTRIBUTED_QUOTE = re.compile(r'[ \t]*Andre(?: \([^()"\n]{1,80}\))?:[ \t]*"([^"\n]+)"')
-
-def founder_quotes(text):
-    """The founder quotes an approval source holds (see ATTRIBUTED_QUOTE), whitespace collapsed."""
-    out = set()
-    for line in text.splitlines():
-        m = ATTRIBUTED_QUOTE.match(line)
-        if m is None:
-            continue
-        q = _words(m.group(1))
-        if q and not q.endswith('?'):
-            out.add(q)
+def _ledger_pairs(pairs):
+    out = {}
+    for k, v in pairs:
+        need(k not in out, 'FOUNDER_LEDGER_DUPLICATE_KEY')
+        out[k] = v
     return out
 
-def approval_source_text(path):
-    """The approval source's founder quotes (see founder_quotes), or None if the file is not present here."""
+def _ledger_constant(name):
+    raise Refused('FOUNDER_LEDGER_NON_FINITE_NUMBER')
+
+def ledger_instant(v, now=None):
+    """`at`: the canonical instant grammar (YYYY-MM-DDTHH:MM:SS[.f]Z or +HH:MM), a real date-time, between
+    APPROVAL_EARLIEST and now."""
+    need(type(v) is str and CANONICAL_INSTANT.fullmatch(v) is not None, 'FOUNDER_LEDGER_AT')
     try:
-        with open(path, 'rb') as f:
-            data = f.read(APPROVAL_SOURCE_LIMIT + 1)
+        t = dt.datetime.fromisoformat(v.replace('Z', '+00:00'))
+        ok = t.tzinfo is not None and APPROVAL_EARLIEST <= t <= (now or dt.datetime.now(dt.timezone.utc))
+    except (ValueError, OverflowError):
+        ok = False
+    need(ok, 'FOUNDER_LEDGER_AT')
+    return t
+
+def parse_founder_ledger(data, now=None):
+    """The ledger bytes -> {id: entry}. Strict as a whole (any refusal refuses every approval): at most
+    FOUNDER_LEDGER_LIMIT bytes; UTF-8; lines end with LF only (no CR, the file ends with LF: a torn last line refuses);
+    no empty line; no bad character (BAD_CHARS, every Cf, any other control) anywhere in a line, nor in a decoded
+    string (a JSON escape such as \\u2028 included); each line one strict
+    JSON object (duplicate keys and NaN/Infinity refuse) with exactly the keys id, at, quote, covers, channel; id
+    FA-YYYYMMDD-HHMM-n whose date and hh:mm equal `at` as written; ids unique; `at` canonical and between
+    2026-07-01 and now; quote a string of 12..4000 characters (whitespace collapsed); covers a non-empty list of
+    distinct decision ids; channel voice or text."""
+    need(type(data) is bytes and len(data) <= FOUNDER_LEDGER_LIMIT, 'FOUNDER_LEDGER_TOO_LARGE')
+    try:
+        text = data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise Refused('FOUNDER_LEDGER_NOT_UTF8') from None
+    if not text:
+        return {}
+    need(text.endswith('\n'), 'FOUNDER_LEDGER_TORN_LAST_LINE')
+    lines = text[:-1].split('\n')
+    need(len(lines) <= FOUNDER_LEDGER_LINES, 'FOUNDER_LEDGER_TOO_LARGE')
+    out = {}
+    for line in lines:
+        need(line != '', 'FOUNDER_LEDGER_EMPTY_LINE')
+        need(not bad_text(line) and not any(c < ' ' for c in line), 'FOUNDER_LEDGER_BAD_CHARACTER')
+        try:
+            e = json.loads(line, object_pairs_hook=_ledger_pairs, parse_constant=_ledger_constant)
+        except Refused:
+            raise
+        except (ValueError, RecursionError):
+            raise Refused('FOUNDER_LEDGER_MALFORMED') from None
+        need(type(e) is dict and set(e) == LEDGER_KEYS, 'FOUNDER_LEDGER_SCHEMA')
+        m = FA_ID.fullmatch(e['id']) if type(e['id']) is str else None
+        need(m is not None, 'FOUNDER_LEDGER_ID')
+        need(e['id'] not in out, 'FOUNDER_LEDGER_DUPLICATE_ID')
+        ledger_instant(e['at'], now)
+        need(e['at'][:10].replace('-', '') == m.group(1) and e['at'][11:16].replace(':', '') == m.group(2),
+             'FOUNDER_LEDGER_ID_NOT_AT')
+        need(type(e['quote']) is str and QUOTE_MIN <= len(_words(e['quote'])) <= QUOTE_MAX, 'FOUNDER_LEDGER_QUOTE')
+        covers = e['covers']
+        need(type(covers) is list and covers and len(covers) == len(set(map(str, covers)))
+             and all(type(x) is str and len(x) <= 80 and DECISION_ID.fullmatch(x) for x in covers),
+             'FOUNDER_LEDGER_COVERS')
+        need(e['channel'] in LEDGER_CHANNELS, 'FOUNDER_LEDGER_CHANNEL')
+        # JSON escapes (\u2028, \u200b...) decode to characters the raw-line check never saw: checked again here.
+        need(not any(bad_text(v) or any(c < ' ' for c in v) for v in (e['quote'], *covers)),
+             'FOUNDER_LEDGER_BAD_CHARACTER')
+        out[e['id']] = e
+    return out
+
+def load_founder_ledger(path=None, now=None):
+    """The parsed ledger (see parse_founder_ledger), or None if the file is not present on this machine (the check
+    is then skipped; documented residual). Read once: a regular file (not a symlink), size checked before reading."""
+    path = FOUNDER_LEDGER if path is None else path
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
     except FileNotFoundError:
         return None
     except OSError:
-        raise Refused('DECISIONS_APPROVAL_SOURCE_UNREADABLE') from None
-    need(len(data) <= APPROVAL_SOURCE_LIMIT, 'DECISIONS_APPROVAL_SOURCE_UNREADABLE')
-    return founder_quotes(data.decode('utf-8', 'replace'))
+        raise Refused('FOUNDER_LEDGER_UNREADABLE') from None
+    try:
+        st = os.fstat(fd)
+        need(stat.S_ISREG(st.st_mode), 'FOUNDER_LEDGER_UNREADABLE')
+        need(st.st_size <= FOUNDER_LEDGER_LIMIT, 'FOUNDER_LEDGER_TOO_LARGE')
+        chunks, left = [], FOUNDER_LEDGER_LIMIT + 1
+        while left > 0:
+            b = os.read(fd, min(left, 1 << 20))
+            if not b:
+                break
+            chunks.append(b); left -= len(b)
+    except OSError:
+        raise Refused('FOUNDER_LEDGER_UNREADABLE') from None
+    finally:
+        os.close(fd)
+    return parse_founder_ledger(b''.join(chunks), now)
 
-def approval_sources_missing(rows):
-    """Sources named by founder_approval entries that are not present on this machine (accepted residual: the
-    quote could not be compared; the runner's decisions note says so)."""
-    return sorted({a['source'] for r in rows if r['status'] == 'RESOLVED' for a in r['founder_approval']
-                   if approval_source_text(a['source']) is None})
+_READ_LEDGER = object()
 
-def check_decisions(obj):
+def check_decisions_ledger(obj, ledger=_READ_LEDGER, now=None):
     """open_decisions.json: every entry well formed; every `blocks` entry a real step name or step prefix (round 6);
-    every RESOLVED entry carries founder_approval, a non-empty list of {date, quote, source} (a real date-time with
-    offset between 2026-07-01 and now, a quote of at least 12 characters, source one of APPROVAL_SOURCES) and, where
-    the source file is present, the quote must EQUAL one founder quote in it (see founder_quotes; whitespace
-    collapsed). Refuses DECISIONS_SCHEMA, DECISIONS_BLOCKS_NOT_A_STEP,
-    DECISIONS_FOUNDER_APPROVAL_MISSING or DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE."""
+    every RESOLVED entry carries founder_approval, a non-empty list of distinct {"ledger_id": "FA-..."} (round 8).
+    With the founder ledger present (read once here unless passed: a parsed ledger, or None for absent), every named entry must exist and list the
+    decision id in `covers`. Returns (rows, ledger_checked). Refuses DECISIONS_SCHEMA,
+    DECISIONS_BLOCKS_NOT_A_STEP:<id>, DECISIONS_FOUNDER_APPROVAL_MISSING:<id>,
+    DECISIONS_FOUNDER_LEDGER_ID_UNKNOWN:<id>, DECISIONS_FOUNDER_LEDGER_NOT_COVERED:<id> or a FOUNDER_LEDGER_* refusal
+    of the ledger as a whole."""
     rows = obj.get('decisions') if type(obj) is dict else None
     need(type(rows) is list and all(type(r) is dict and type(r.get('id')) is str and r.get('status') in DECISION_STATUSES
                                     and type(r.get('blocks')) is list for r in rows), 'DECISIONS_SCHEMA')
     for r in rows:
         need(all(type(b) is str and b in BLOCK_NAMES for b in r['blocks']), 'DECISIONS_BLOCKS_NOT_A_STEP:' + r['id'][:40])
-    sources = {}
-    for r in rows:
-        if r['status'] != 'RESOLVED':
-            continue
+    resolved = [r for r in rows if r['status'] == 'RESOLVED']
+    for r in resolved:
         fa = r.get('founder_approval')
-        need(type(fa) is list and fa and all(
-            type(a) is dict and set(a) == APPROVAL_KEYS and type(a['quote']) is str
-            and len(_words(a['quote'])) >= QUOTE_MIN
-            and approval_date_ok(a['date']) and a['source'] in APPROVAL_SOURCES for a in fa),
-            'DECISIONS_FOUNDER_APPROVAL_MISSING:' + r['id'][:40])
-        for a in fa:
-            if a['source'] not in sources:
-                sources[a['source']] = approval_source_text(a['source'])
-            text = sources[a['source']]
-            # Round 7: the whole quote EQUALS one attributed founder quote in the source (never a part of one).
-            need(text is None or _words(a['quote']) in text, 'DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE:' + r['id'][:40])
-    return rows
+        need(type(fa) is list and fa and all(type(a) is dict and set(a) == APPROVAL_KEYS and type(a['ledger_id']) is str
+                                             and FA_ID.fullmatch(a['ledger_id']) is not None for a in fa)
+             and len({a['ledger_id'] for a in fa}) == len(fa), 'DECISIONS_FOUNDER_APPROVAL_MISSING:' + r['id'][:40])
+    if ledger is _READ_LEDGER:
+        ledger = load_founder_ledger(now=now)
+    if ledger is not None:
+        for r in resolved:
+            for a in r['founder_approval']:
+                entry = ledger.get(a['ledger_id'])
+                need(entry is not None, 'DECISIONS_FOUNDER_LEDGER_ID_UNKNOWN:' + r['id'][:40])
+                need(r['id'] in entry['covers'], 'DECISIONS_FOUNDER_LEDGER_NOT_COVERED:' + r['id'][:40])
+    return rows, ledger is not None
+
+def check_decisions(obj, ledger=_READ_LEDGER, now=None):
+    """check_decisions_ledger without the ledger flag."""
+    return check_decisions_ledger(obj, ledger, now)[0]
 
 # Round 6b: every baseline VALUE has an exact type and an allowed set or grammar (third round on this: strict).
 CANONICAL_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})')
@@ -396,11 +459,25 @@ def decode_baseline(raw):
     need(type(b) is dict, 'BASELINE_SCHEMA')
     return b
 
-def freeze(baseline_raw, reviewed_head=None):
+def read_inputs():
+    """Round 8 (rt-splitsecond toctou-window:441): every gate5 input file read ONCE, as bytes; the plan's phases,
+    its decisions and its input_sha256 pins are all derived from these same bytes."""
+    out = {}
+    for n in INPUTS:
+        with open(ROOT / n, 'rb') as f:
+            out[n] = f.read()
+    return out
+
+def freeze(baseline_raw, reviewed_head=None, inputs=None):
     """reviewed_head (round 6): the exact lane head the review approved (40 hex); pinned in the plan as
-    reviewed_head_commit, and the merge step accepts only that commit. Without it the merge step refuses."""
+    reviewed_head_commit, and the merge step accepts only that commit. Round 8: the CLI (main) refuses
+    REVIEWED_HEAD_REQUIRED without it, and the sitting runner refuses an unpinned plan before its first production
+    write (see sitting_runner.plan_pinned). inputs (round 8): the gate5 files' bytes, read once (read_inputs)."""
     need(reviewed_head is None or (type(reviewed_head) is str and COMMIT.fullmatch(reviewed_head) is not None),
          'REVIEWED_HEAD_COMMIT')
+    inputs = read_inputs() if inputs is None else inputs
+    need(type(inputs) is dict and set(inputs) == set(INPUTS) and all(type(v) is bytes for v in inputs.values()),
+         'INPUTS')
     b = decode_baseline(baseline_raw)
     check_plan_values(b, 'BASELINE')
     vols = check_baseline(b)
@@ -411,7 +488,7 @@ def freeze(baseline_raw, reviewed_head=None):
     need(all(v['mountedOn'].get('serviceId') == ids.get(name) for name, v in vols.items()), 'VOLUME_ATTACHMENT')
     fill = {'<production-project-id>': env['project']['id'], '<production-environment-id>': env['environment']['id'],
             **{f'<service-id:{n}>': i for n, i in ids.items()}}
-    text = json.dumps(phase_templates.templates(), sort_keys=True)
+    text = json.dumps(phase_templates.templates(read_text=lambda name: inputs[name].decode('utf-8')), sort_keys=True)
     for slot, value in fill.items():
         text = text.replace(json.dumps(slot), json.dumps(value))
     plan = json.loads(text)
@@ -419,7 +496,7 @@ def freeze(baseline_raw, reviewed_head=None):
     allowed = {f'<service-id:{n}>' for n in NEW} | {f'<volume-id:{n}>' for n in ('compliance', 'coordinator', 'observer')} | {
         '<approved-first-due-unix-seconds>', '<approved-public-portal-digest>', '<Railway-returned-portal-domain>'}
     need(set(remaining) <= allowed, 'UNEXPECTED_SLOT')
-    decisions = json.loads((ROOT / 'open_decisions.json').read_text())
+    decisions = json.loads(inputs['open_decisions.json'].decode('utf-8'))
     check_decisions(decisions)
     preserve = {}
     for s in b['services']:
@@ -438,7 +515,7 @@ def freeze(baseline_raw, reviewed_head=None):
     return dict(
         schema='gate5-frozen-plan-v1', status='HOLD', executable=False, provider_calls=0,
         baseline_sha256=sha(baseline_raw.encode()), baseline_captured_at=b['captured_at'],
-        input_sha256={n: sha((ROOT / n).read_bytes()) for n in INPUTS},
+        input_sha256={n: sha(inputs[n]) for n in INPUTS},
         # The exact target the sitting must act on; the runner binds the run to it and compares the baseline to it.
         target={'project_id': env['project']['id'], 'environment_id': env['environment']['id'], 'services': ids,
                 'volumes': {n: v['id'] for n, v in vols.items()}},
@@ -475,10 +552,14 @@ def read_baseline(path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument('baseline'); ap.add_argument('out')
-    ap.add_argument('--reviewed-head', help='the 40-hex lane head the review approved (pinned for the merge step)')
+    ap.add_argument('--reviewed-head', help='REQUIRED: the 40-hex lane head the review approved (pinned for the merge '
+                    'step)')
     a = ap.parse_args(argv)
     out = Path(a.out)
     need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
+    # Round 8 (rt-nemesis business-logic-abuse:693): an unpinned plan is never written (a refusal, so the exit is the
+    # documented FREEZE_REFUSED / 2).
+    need(a.reviewed_head is not None, 'REVIEWED_HEAD_REQUIRED')
     frozen = freeze(read_baseline(a.baseline), a.reviewed_head)
     check_plan_values(frozen, 'PLAN')
     data = (json.dumps(frozen, indent=1, sort_keys=True) + '\n').encode()
@@ -507,7 +588,8 @@ def main(argv=None):
     finally:
         os.close(dfd)
     print(json.dumps({'status': frozen['status'], 'plan_sha256': sha(data), 'phases': [p['name'] for p in frozen['phases']],
-                      'remaining_slots': len(frozen['remaining_slots']), 'open_decisions': frozen['open_decisions']}))
+                      'remaining_slots': len(frozen['remaining_slots']), 'open_decisions': frozen['open_decisions'],
+                      'founder_ledger': 'CHECKED' if os.path.lexists(FOUNDER_LEDGER) else 'ABSENT_CHECK_SKIPPED'}))
     return 0
 
 if __name__ == '__main__':

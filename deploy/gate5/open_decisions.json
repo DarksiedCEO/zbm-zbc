@@ -1,7 +1,7 @@
 {
   "schema": "gate5-open-decisions-v1",
   "status": "HOLD",
-  "rule": "RESOLVED passes. DEFERRED does not block the 'decisions' step but still blocks every step it lists until recorded RESOLVED. RECOMMENDED and OPEN block everything they list and the 'decisions' step. An entry is never resolved by filling a placeholder. Every RESOLVED entry carries founder_approval: a list of {date, quote, source} with the founder's words quoted verbatim from a named approval source; a RESOLVED entry without it refuses. A Claude review is advisory only and never the approver of record. FOUNDER_CONFIRMATION_REQUIRED blocks like DEFERRED.",
+  "rule": "RESOLVED passes. DEFERRED does not block the 'decisions' step but still blocks every step it lists until recorded RESOLVED. RECOMMENDED and OPEN block everything they list and the 'decisions' step. An entry is never resolved by filling a placeholder. Every RESOLVED entry carries founder_approval: a non-empty list of {ledger_id} naming entries of the coordinator-written founder approval ledger (founder-approvals.jsonl); each named entry must exist and list this decision in its covers. A RESOLVED entry without it refuses; where the ledger file is absent the ledger check is skipped and the decisions note says so. A Claude review is advisory only and never the approver of record. FOUNDER_CONFIRMATION_REQUIRED blocks like DEFERRED.",
   "decisions": [
     {
       "id": "D01-portal-before-writer",
@@ -15,9 +15,7 @@
       "resolution": "Create the client-portal service EMPTY in new-resources (no source, domain or variables). Implemented in phase_templates.py and sitting_runner.py.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -33,9 +31,7 @@
       "resolution": "The staged routing phase is the only URL writer. provision_operator.py no longer writes URLs, refuses any value containing a reference, and dropped --confirm-url-cutover-approved. This also removes the writer from D05 risk.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -50,9 +46,7 @@
       "resolution": "Existing owners stage exactly the apply_plan.mjs fields (image source, draining 45, overlap 0, restart NEVER). No start-command override on any of the five owners: the image entrypoint applies (a bare zbm-entrypoint override would drop the Compliance entrypoint arguments). Baseline refuses an inherited owner start command. Owner limits move to a separate owner-limits phase after routing, because limit changes can hit running deployments. Admin-role start commands are now strings, not lists.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -68,9 +62,7 @@
       "resolution": "Throwaway test: a CLI write is listed immediately; the staged-banner check was skipped. Plan assumes the worst case, that CLI writes join staged changes. Ordering: the writer runs only with zero staged changes environment-wide; its writes then get their own secret-commit step (staged diff must contain exactly the writer names, nothing else); every later phase starts from zero staged changes. The secret-commit deploy is what loads the compliance-py grant into the legacy Ledger (D06).",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -85,9 +77,7 @@
       "resolution": "railway variable list --json returns references RESOLVED, not raw. The writer writes no references (D02), so it is unaffected. Routing readback must compare the raw staged diff, never CLI list output.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -102,9 +92,7 @@
       "resolution": "Ledger is NOT staged in closed-configuration; its owner change moves to ledger-switch after commissioning (staging PORT=27001 early would break the legacy Ledger at 8090). After the writer writes LEDGER_CALLERS, redeploy the legacy Ledger CURRENT deployment (no rebuild) and read back the same build. Format confirmed offline: legacy Ledger at deployed commit 569b029 reads a sha256-keyed {caller, departments, scope} map with free-form department strings, so the compliance-py/compliance grant is accepted. Whether CLI writes reach that redeploy depends on D04.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -121,14 +109,10 @@
       "resolution": "Revised 2026-12-11. The 2026-11-07 assumption was wrong: a read-only check on 2026-12-11 found orchestrator, detection, stripe-gateway and ledger sourced from DarksiedCEO/zbm-zbc branch main with watchPatterns (auto-deploy on), all running commit 569b029. A branch named production is pinned at 569b029. At the production-branch-repoint step, before the merge, the four services are repointed to production (source change only), with a readback by commit: source branch production, branch head and deployment commit 569b029, image digest unchanged; for the Ledger also the same /data volume, LEDGER_LOG_PATH under /data, and unchanged variable names, restart policy and settings. Only then may the merge happen, so main never reaches them. Later redeploys (secret-commit, routing) redeploy the CURRENT production@569b029 deployment and are read back by commit, not deployment ID: the runner requires repo DarksiedCEO/zbm-zbc, branch production, the full commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image digest it recorded at the repoint (merge and secret-commit: all four; routing: detection, orchestrator and stripe-gateway, which it redeploys, plus the Ledger read back on the owner image digest set at ledger-switch). orchestrator source changed since 569b029, so nothing is rebuilt from main. railway config apply is forbidden during the sitting.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         },
         {
-          "date": "2026-12-11T20:35-08:00",
-          "quote": "Let's go with the recommendations",
-          "source": "/home/claude/notes/decision-2026-12-09-1021-rr-round-approvals.md"
+          "ledger_id": "FA-20261211-2035-1"
         }
       ]
     },
@@ -143,9 +127,7 @@
       "resolution": "Leave existing public domains in place during rollout; Stripe retries failed webhooks (test mode, no clients). Closed ingress applies to new roles and owner ports only.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -161,9 +143,7 @@
       "resolution": "Accept restart policy NEVER. Synthetic crash test target: backup-trigger. Recovery steps and cost still need approval at the sitting; observer gets no auto-restart.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -178,9 +158,7 @@
       "resolution": "Conditional approval of the shipped seed bc6d371aa2703a231e03180b1c09907fc25a20dc09f44cdeb5a82f854df070f5: only if the compliance-commission COMMISSIONED_CLOSED output reports exactly that seed_sha256 with a clean native assessment (the runner's commission check enforces the hash). Otherwise hold and stop before owner-activation. This entry does not itself approve the stored proposal; the normal native founder approval still applies.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -195,9 +173,7 @@
       "resolution": "On the new Compliance service (restart NEVER, BACKUP_LAUNCH_ENABLED=0, COMPLIANCE_DATA_DIR=/data/compliance; COMPLIANCE_PORT is derived from PORT by zbm-entrypoint): stage start command = the exact compliance_README one-shot command, deploy once, capture COMMISSIONED_CLOSED, then stage the start command back to none and commit without deploying. Unproven on Railway: how an exited one-shot is reported, and that the override replaces rather than wraps the image entrypoint. Review condition: commissioning success is proven only by the COMMISSIONED_CLOSED output (exact object, both restart passes with the same proposal id), never by Railway deployment status; the runner also requires the readback that the start command is back to none (round 3).",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -212,9 +188,7 @@
       "resolution": "The 2026-11-07 date is void (no production write happened). Sitting resumed Wednesday 2026-11-18 (America/Los_Angeles); part 1 stops before closed-configuration. The no-pause block (closed-configuration through owner-activation) runs in a morning session, together with a fresh baseline and re-freeze. First due (round 3, 2026-12-20): the observer arms BACKUP_FIRST_DUE_UTC_SECONDS at its first start and refuses any later change, so the value is chosen at closed-configuration: 11:00 UTC on the calendar day after the America/Los_Angeles date of the closed-configuration close. The runner accepts exactly that value there (America/Los_Angeles date at that close) and records it; schedule-activation must read back the recorded value.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -229,9 +203,7 @@
       "resolution": "Proceed with UNKNOWN and never touch platform backup schedules.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },
@@ -256,9 +228,7 @@
       "resolution": "Founder's own local Railway CLI login on the Mac, logged out right after the writer step.",
       "founder_approval": [
         {
-          "date": "2026-12-21T10:45-08:00",
-          "quote": "Let's go through them. One at a time if we need to. If not, I give the thumbs up. on the recommendations.",
-          "source": "/home/claude/notes/decision-2026-12-21-gate5-founder-decision-confirmations.md"
+          "ledger_id": "FA-20261221-1045-1"
         }
       ]
     },

@@ -226,8 +226,9 @@ immediately after (deletion is scheduled); re-check before the sitting.
 ### Review outcome (2026-11-07)
 
 A Claude review (advisory only, never the approver of record) recommended d24dcc2 and D02, D03, D06, D07, D11.
-They are RESOLVED only through Andre's own words in each entry's founder_approval (2026-12-21 10:45 PT; see
-open_decisions.json).
+They are RESOLVED only through Andre's own approval: since round 8, each entry's founder_approval names entries of
+the coordinator-written founder approval ledger (2026-12-21 10:45 PT; see open_decisions.json and the round-8
+section).
 D11 condition: commissioning is proven only by the COMMISSIONED_CLOSED output,
 never by Railway deployment status; the runner refuses deployment status as
 evidence. D12 (updated 2026-11-07 15:26 PST): sitting today, 2026-11-07 Pacific; first due 2026-11-08 11:00 UTC if completed today. D10 (seed) and D14
@@ -496,13 +497,16 @@ Red team #4 (91ac2a14). What changed (not run against Railway):
   prove the commit is the remote main's tip; that is the operator's readback. Fetch main before the close, or it
   refuses `MERGE_COMMIT_UNVERIFIABLE`.
 - **Guard.** A fatal Compliance guard fact (`railway_config_apply_used` true, a deployment past `config.load`) stops
-  the run even if the rest of the evidence is malformed.
-- **Capacity.** An all-zero or zero-growth measurement refuses `CAPACITY_EMPTY_MEASUREMENT`.
+  the run even if the rest of the evidence is malformed. (Round 8: also when the evidence is not even strict JSON,
+  see the round-8 section.)
+- **Capacity.** An all-zero measurement refuses `CAPACITY_EMPTY_MEASUREMENT`. [Round 8: any store with zero or
+  unknown growth refuses `CAPACITY_HOLD`, see below.]
 - **Governance (Andre 2026-12-21 09:22 PT; decisions confirmed by name 10:45 PT).** rollout_manifest: Claude's review
   is advisory; Andre approves the exact wiring diff and CI. Every RESOLVED entry of `open_decisions.json` carries
-  `founder_approval`, a list of `{date, quote, source}` with Andre's words quoted verbatim from a named approval log;
-  freeze_plan and the runner refuse a RESOLVED entry without it (`DECISIONS_FOUNDER_APPROVAL_MISSING`). The 14
-  RESOLVED decisions (D01-D13, D15) carry the 2026-12-21 10:45 PT confirmation (D07 also its 2026-12-11 quote); each
+  `founder_approval`; freeze_plan and the runner refuse a RESOLVED entry without it
+  (`DECISIONS_FOUNDER_APPROVAL_MISSING`). [Round 8: its form is now a list of founder-ledger ids, see below; the
+  round-5 `{date, quote, source}` form refuses.] The 14
+  RESOLVED decisions (D01-D13, D15) carry the 2026-12-21 10:45 PT confirmation (D07 also its 2026-12-11 one); each
   keeps its existing conditions (D09: recovery steps and cost still need Andre's yes at the sitting; D10: only the
   exact seed hash). D14 and D16 stay DEFERRED. A `FOUNDER_CONFIRMATION_REQUIRED` entry blocks the steps it lists,
   like DEFERRED.
@@ -538,7 +542,8 @@ So: run nothing else as Andre during the sitting; keep HOME and the environment 
   (`GUARD_EVIDENCE_MALFORMED`, STOP), like `railway_config_apply_used` true. Only the JSON boolean `false` passes.
   Fix a malformed export BEFORE `begin`: the run stops on it.
 - **Merge.** Freeze with `--reviewed-head <40 hex>`: the plan pins the reviewed lane head, and the merge evidence must
-  name exactly it (`MERGE_REVIEWED_HEAD_NOT_PLAN`; a plan without it refuses `MERGE_REVIEWED_HEAD_NOT_PINNED`).
+  name exactly it (`MERGE_REVIEWED_HEAD_NOT_PLAN`; a plan without it refuses `MERGE_REVIEWED_HEAD_NOT_PINNED`;
+  round 8: such a plan is refused much earlier, see below).
   `main_merge_commit` must be on the fetched `origin/main` first-parent line after 87e98a58, not the reviewed head,
   and be the commit that brought the lane in: its first parent does not contain the reviewed head; it contains it (a
   merge) or has its tree (a squash). `git fetch origin main` first, or it refuses `MERGE_COMMIT_UNVERIFIABLE`.
@@ -557,10 +562,8 @@ So: run nothing else as Andre during the sitting; keep HOME and the environment 
 - **URL credentials.** Any userinfo in `scheme://...@host` refuses (`user:password@`, `:password@`, `token@`), with a
   linear check (the round-5 regex was quadratic on long strings).
 - **Decisions.** Every `blocks` entry must be a runner step name or prefix (`DECISIONS_BLOCKS_NOT_A_STEP`); an exact
-  name such as `owner-activation:seo` blocks that step. Approval dates are real date-times. Each founder quote is
-  compared with its source file when the file is on this machine (`DECISIONS_FOUNDER_QUOTE_NOT_IN_SOURCE`); on the
-  Mac the sources under /home/claude are not present, and the decisions note records "source not present" (accepted
-  residual).
+  name such as `owner-activation:seo` blocks that step. [Founder quotes: replaced in round 8 by the founder
+  approval ledger, see below.]
 - **compliance_commission.py** refused abbreviated flags in round 6; round 6b withdrew this (see below).
 
 ### Not in this round (waiting on Andre: R6-Q1, R6-Q2 in the questions file)
@@ -621,7 +624,8 @@ The threat model above is unchanged. These close the honest-failure cases red te
 
 The threat model above is unchanged. What changed, exactly as the code does it (not run against Railway):
 
-- **Founder quotes (redesigned).** A founder quote is ONLY the double-quoted text right after an attribution at the
+- **Founder quotes (redesigned).** [REPLACED in round 8: no quote text is matched any more; see the founder approval
+  ledger below. Kept for history.] A founder quote is ONLY the double-quoted text right after an attribution at the
   start of a line: `Andre: "..."` or `Andre (<note>): "..."` (for example `Andre (voice, verbatim): "..."`). Only
   spaces or tabs may come before `Andre`; `Andre` is a whole word (`Andrea:` is not it); the note has no parentheses
   or double quotes; only the first quote after the colon counts, and it must be on that line. A quote that ends in
@@ -663,11 +667,12 @@ The threat model above is unchanged. What changed, exactly as the code does it (
   records its rows' deployment ids. Per step, from its action text: merge redeploys nothing (a squash on main; the
   four services follow the production branch), so it only records; secret-commit ("record new rollback deployment
   IDs") and routing ("Redeploy CURRENT deployments") redeploy, so a row set equal to one an earlier readback step
-  recorded refuses `READBACK_REPLAYED:<step>`. Take every readback fresh after the step's own actions.
+  recorded refuses `READBACK_REPLAYED:<step>`. [Round 8: replaced by a per-service rule, see below.] Take every
+  readback fresh after the step's own actions.
 - **Guard pre-checks are fresh.** The Compliance guard and commission guard evidence carry `captured_at` (canonical):
   after the run's last record (the previous step's close), at most 30 minutes old, not more than 60 s ahead
   (`GUARD_NOT_FRESH`, the step is not begun). A guard without a valid `captured_at` is malformed guard evidence
-  (fatal, STOP).
+  (fatal, STOP). (Round 8: "valid" includes a real date-time: `2026-02-30T10:00:00Z` is malformed, hence fatal.)
 - **NOT done, needs Andre (R7-Q1): zero-staged freshness.** secret-provision's `{"environment_staged_changes": 0}`
   still has no capture time: adding `captured_at` there changes the fixture of the main test
   `test_sitting_runner.Runner.test_writer_step_argv_and_proof`. The patch is prepared, not applied.
@@ -680,3 +685,68 @@ The threat model above is unchanged. What changed, exactly as the code does it (
   newline at most). Commission `log_records` at most 16 (a fresh seed commission with the f5fa44b6 code writes 2,
   then 3). Report delivery lowercases the recipient's domain and drops one trailing dot before the single-send
   identity and the wire `to`.
+
+## Round 8 (2026-12-21, coordinator brief round 8; red team #8 of 246926d0)
+
+The threat model above is unchanged. What changed, exactly as the code does it (not run against Railway or a real
+keychain; the founder ledger was tested with synthetic files only):
+
+- **Founder approval ledger (redesign; replaces every quote rule above).** No quote text, date or note file is read
+  any more. The only source of founder authority is the append-only JSON-lines file
+  `/home/claude/notes/founder-approvals.jsonl`, written only by the coordinator after Andre confirms. Each line is
+  exactly `{"id": "FA-YYYYMMDD-HHMM-n", "at": "<canonical instant>", "quote": "<Andre verbatim>", "covers":
+  ["D01-...", ...], "channel": "voice"|"text"}`. A RESOLVED decision's `founder_approval` is a non-empty list of
+  distinct `{"ledger_id": "FA-..."}` (D01-D13 and D15: `FA-20261221-1045-1`; D07 also `FA-20261211-2035-1`). Where
+  the ledger file is present, every named id must exist in it (`DECISIONS_FOUNDER_LEDGER_ID_UNKNOWN:<decision>`) and
+  its entry must list the decision id in `covers` (`DECISIONS_FOUNDER_LEDGER_NOT_COVERED:<decision>`); nothing else
+  counts. The ledger parses strictly or refuses as a whole (`FOUNDER_LEDGER_*`, so every freeze and begin refuses):
+  at most 1,000,000 bytes, UTF-8, LF line ends only and a final LF (a torn last line refuses), no empty line, no bad
+  or control character in a line or in a decoded string, each line one JSON object with exactly those five keys (no
+  duplicate key, no NaN), ids unique, the id's `YYYYMMDD-HHMM` equal to the date and hh:mm of `at` as written, `at`
+  in the canonical grammar (`YYYY-MM-DDTHH:MM:SS[.ffffff]` plus `Z` or `+HH:MM`), a real date-time between
+  2026-07-01 and now, `quote` 12 to 4000 characters, `covers` a non-empty list of distinct decision ids, `channel`
+  `voice` or `text`. A symlink or a non-regular file refuses `FOUNDER_LEDGER_UNREADABLE`. Where the file is absent
+  (for example on the sitting Mac), the ledger check is skipped: the decisions step's note says
+  `founder ledger not present on this machine: founder approval check SKIPPED` and freeze_plan prints
+  `"founder_ledger": "ABSENT_CHECK_SKIPPED"` (documented residual, as in round 5).
+- **Unpinned plan.** `freeze_plan.py` refuses `REVIEWED_HEAD_REQUIRED` without `--reviewed-head <40 hex>` (nothing
+  written). The runner refuses `PLAN_REVIEWED_HEAD_NOT_PINNED` for a plan without `reviewed_head_commit` at `init`
+  and at `begin` of decisions, production-branch-repoint and merge, so no production write can happen with such a
+  plan. Not done (R8-Q1): the runner's plan loader itself still loads an unpinned plan, because the main test
+  `test_sitting_runner.Runner` freezes its plans without a reviewed head.
+- **Production readback per service (redesign).** Each step must show a NEW deployment for every service it
+  (re)deploys, decided from its action text: merge none (record only); secret-commit every repo-sourced service in
+  its staged set (the services the writer's names are on); routing detection, orchestrator, stripe-gateway and the
+  Ledger. "New" means the row's `deployment_id` was never recorded for that same service by any earlier step of the
+  run (`READBACK_REPLAYED:<service>:<earlier step>`). A service the step does not redeploy may keep its earlier id. In
+  every readback the deployment ids are distinct across services (`READBACK_DEPLOYMENT_IDS_NOT_DISTINCT`). Routing's
+  Ledger row is now `{source: "image", image_sha256: <owner digest>, deployment_id, captured_at}`, fresh like the
+  others; the routing PASS records the Ledger's id too. The PASS notes name exactly the services whose new deployment
+  ids were checked.
+- **Capacity.** Any store whose `one_client_growth_bytes` is 0 or null refuses `CAPACITY_HOLD` (admission stays
+  closed); a store with `source_bytes` 0 still refuses `CAPACITY_EMPTY_MEASUREMENT`.
+- **Guard fatal facts in malformed evidence.** At begin of secret-commit and compliance-commission, guard evidence that
+  strict JSON parsing refuses (duplicate key, bad character, NaN, invalid UTF-8, truncated) is still scanned for the
+  fatal facts: leniently parsed for this check only (every occurrence of a key), or as raw text if even that fails. A
+  `railway_config_apply_used` that is not the JSON `false`, a `stopped_at` other than `config.load` or a
+  `deployment_status` other than CRASHED/FAILED/REMOVED halts the run (`RAILWAY_CONFIG_APPLY_USED` /
+  `COMPLIANCE_STARTED_PAST_CONFIG_LOAD`). Without a fatal fact the strict refusal stays a plain refusal (run open).
+  A guard `captured_at` of the right shape that is not a real instant is malformed: fatal.
+- **`stop` completes a half-written halt.** If a halt wrote the STOP record but not the FAIL of an open step (full
+  disk, crash, power loss between them), `stop` writes the missing FAIL (also over an anchored FAIL intent whose
+  record never landed), then removes crash-leftover temporary files of the runner's own name pattern
+  (`.tmp-<32 hex>`, `.tmp-writer-<16 hex>`); `status` then shows the chain VALID and `stopped: true`. A failed halt
+  names the write that failed: `...:STOP_RECORD_UNWRITTEN:<error>` or `...:FAIL_RECORD_UNWRITTEN:<step>:<error>`.
+- **begin reports a committed PASS.** decisions and secret-provision close inside `begin`; an error after their PASS
+  record is committed refuses `PASS_COMMITTED_THEN_<error type>` (exit 2), as `close` does. The step is PASS.
+- **Typed confirmation.** A line the terminal cannot decode is `NOT_APPROVED`: the step stays open.
+- **freeze_plan reads its inputs once.** The plan's phases, decisions and `input_sha256` pins come from one read of
+  each gate5 file.
+- **Small items.** The writer reads `railway` CLI stdout in a stream and refuses past 2,000,000 bytes before holding
+  more (the call's group is killed). Report delivery: the recipient's local part is case-folded too (founder
+  default; RFC 5321 would allow a case-sensitive local part), must be a dot-atom, and the domain must match
+  freeze_plan's host-name grammar with a letter in the last label. `writer_binding.py` writes no bytecode and
+  refuses a non-object or deeply nested input with `BINDING_REFUSED` (exit 2). An ISO week-date instant
+  (`2026-W51-1T10:00:00Z`) in evidence refuses `EVIDENCE_TIMESTAMP_NOT_CANONICAL`.
+- **Still not done, needs Andre:** R6-Q1 (latch), R7-Q1 (zero-staged freshness), R8-Q1 (unpinned plan refused by
+  the plan loader); R6-Q2 (writer-state HMAC) as before.

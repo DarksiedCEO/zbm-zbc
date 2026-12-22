@@ -11,13 +11,21 @@ class Refused(RuntimeError):pass
 
 def sha(data):return hashlib.sha256(data).hexdigest()
 def encode(value):return json.dumps(value,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+# Round 8: the same hostname grammar as freeze_plan.HOSTNAME (a test pins the two equal): labels of 1-63 letters,
+# digits or inner hyphens, at least two labels, at most 253 characters; here the last label (the TLD) must also hold a
+# letter (no numeric-only TLD).
+HOSTNAME=re.compile(r'(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
+# Dot-atom local part (RFC 5322) within the characters freeze() admits: no leading, trailing or doubled dot.
+LOCAL_PART=re.compile('[a-z0-9_+-]+(\\.[a-z0-9_+-]+)*')
 def mailbox(address):
  # Round 7 (rt-nemesis business-logic-abuse:24): one mailbox, one identity. The domain part is case-insensitive and a
  # trailing root dot names the same host, so both are normalised before the identity hash AND the wire 'to'.
+ # Round 8: the local part is case-folded too (founder default: every real provider treats it case-insensitively,
+ # although RFC 5321 allows otherwise), a dot-atom, and the domain a real hostname (HOSTNAME, letter in the TLD).
  local,_,domain=address.rpartition('@')
- domain=domain.lower()
+ local=local.casefold();domain=domain.lower()
  if domain.endswith('.'):domain=domain[:-1]
- if not local or not re.fullmatch('[a-z0-9-]+(\\.[a-z0-9-]+)*',domain):raise Refused('INVALID_MAILBOX')
+ if not LOCAL_PART.fullmatch(local) or not HOSTNAME.fullmatch(domain) or domain.rsplit('.',1)[-1].isdigit():raise Refused('INVALID_MAILBOX')
  return local+'@'+domain
 def freeze(binding,report,sender,recipient):
  fields={'client_id','invoice_id','audit_id','audit_report_sha256','document_sha256','document_bytes','tenant_id','report_id'}
