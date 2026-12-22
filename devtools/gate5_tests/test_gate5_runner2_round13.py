@@ -126,8 +126,9 @@ class ConvergeFullComparison(LiveBase):
             ("observer:deploy:restartPolicyType",
              lambda e: svc(e, "observer")["config"]["deploy"].update(restartPolicyType="ALWAYS")),
             ("coordinator:deploy:memoryBytes",
-             lambda e: svc(e, "coordinator")["config"]["deploy"].update(memoryBytes=16000000000)),
-            ("coordinator:deploy:cpu", lambda e: svc(e, "coordinator")["config"]["deploy"].update(cpu=8)),
+             lambda e: svc(e, "coordinator")["config"]["deploy"].update(limitOverride={"containers": {"cpu": 1, "memoryBytes": 16000000000}})),
+            ("coordinator:deploy:cpu", lambda e: svc(e, "coordinator")["config"]["deploy"].update(
+                limitOverride={"containers": {"cpu": 8, "memoryBytes": 512000000}})),
             ("backup-trigger:deploy:cronSchedule",
              lambda e: svc(e, "backup-trigger")["config"]["deploy"].update(cronSchedule="0 11 * * *")),
             ("legal:deploy:requiredMountPath",
@@ -149,7 +150,8 @@ class ConvergeFullComparison(LiveBase):
             ("client-portal:source", lambda e: svc(e, "client-portal")["config"].update(
                 source={"image": "ghcr.io/example/portal@sha256:" + "f" * 64})),
             ("client-portal:names-extra:PORT", lambda e: svc(e, "client-portal")["variableNames"].append("PORT")),
-            ("client-portal:deploy:cpu", lambda e: svc(e, "client-portal")["config"]["deploy"].update(cpu=8)),
+            ("client-portal:deploy:cpu", lambda e: svc(e, "client-portal")["config"]["deploy"].update(
+                limitOverride={"containers": {"cpu": 8}})),
         ]
         for want, mutate in cases:
             with self.subTest(want):
@@ -248,7 +250,8 @@ class AdoptFullComparison(LiveBase):
                  "domains": lambda p: p["domains"].update(serviceDomains=["p.up.railway.app"]),
                  "tcp": lambda p: p.update(tcpProxies=[{"domain": "a.proxy.rlwy.net", "proxyPort": 1,
                                                         "applicationPort": 2}]),
-                 "deploy": lambda p: p["config"].update(deploy={"cpu": 8, "startCommand": "python3 x"})}
+                 "deploy": lambda p: p["config"].update(deploy={"limitOverride": {"containers": {"cpu": 8}},
+                                                                "startCommand": "python3 x"})}
         for name, mutate in cases.items():
             with self.subTest(name):
                 self.fresh_run()
@@ -350,7 +353,7 @@ class WriterBindingInventory(LiveBase):
 
     def test_inventory_values_are_checked(self):
         inv = copy.deepcopy(self.baseline)
-        svc(inv, "coordinator")["config"]["deploy"]["cpu"] = 99
+        svc(inv, "coordinator")["config"]["deploy"]["limitOverride"] = {"containers": {"cpu": 99}}
         self.assertEqual(refused(wb.build, self.baseline, plan_export(self.frozen), inv),
                          "INVENTORY_BASELINE_VALUE:deploy")
 
@@ -376,10 +379,13 @@ class DeployValues(unittest.TestCase):
         self.refuses(lambda d: d.update(requiredMountPath="/srv"))
         self.refuses(lambda d: d.update(drainingSeconds=3601))
         self.refuses(lambda d: d.update(overlapSeconds=36000))
-        self.refuses(lambda d: d.update(cpu=float("inf")))
-        self.refuses(lambda d: d.update(cpu=0))
-        self.refuses(lambda d: d.update(memoryBytes=0))
-        self.refuses(lambda d: d.update(memoryBytes=2 ** 41))
+        lim = lambda **c: (lambda d: d.update(limitOverride={"containers": c}))  # noqa: E731 (round 14: real shape)
+        self.refuses(lim(cpu=float("inf")))
+        self.refuses(lim(cpu=0))
+        self.refuses(lim(memoryBytes=0))
+        self.refuses(lim(memoryBytes=2 ** 41))
+        self.refuses(lambda d: d.update(limitOverride={"containers": {}}))
+        self.refuses(lambda d: d.update(limitOverride={"containers": {"gpu": 1}}))
         self.refuses(lambda d: d.update(cronSchedule="every day"))
         self.refuses(lambda d: d.update(healthcheckPath="health"))
 
@@ -433,7 +439,7 @@ class RealShapeAndReview(LiveBase):
 
     def test_untouched_deploy_settings_are_pinned(self):
         self.assertEqual(self.frozen["preserve"]["orchestrator"]["deploy"],
-                         {"healthcheckPath": "/health", "drainingSeconds": 15})
+                         {"healthcheckPath": "/health", "healthcheckTimeout": 120, "drainingSeconds": 15})
         self.begin_open("baseline")
         drift = copy.deepcopy(self.baseline)
         drift["captured_at"] = captured_at(20)

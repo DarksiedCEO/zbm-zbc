@@ -1229,3 +1229,34 @@ test_provision_operator_qualification).**
   + 3 per write). For today's production names: 47 writes, 1 + 36 + 141 = 178 calls (before R14-Q2: about 1199).
 - The timeout is 1800 s for the hidden entries + 235 calls x 5 s + 600 s = 3575 s. Time one `railway variable list
   --json` call at the dry run; if it averages more than 5 s, the timeout must grow.
+
+**Export shape (Railway read-only check 2026-12-22 08:40 PT; replaces the round-6 "Baseline" line on deploy keys).**
+Build each export from Railway's service config as it is, with exactly these changes:
+- `config.deploy` keeps every key Railway reports. The runner accepts and pins: `startCommand`, `healthcheckPath`,
+  `healthcheckTimeout`, `restartPolicyType`, `restartPolicyMaxRetries`, `cronSchedule`, `requiredMountPath`,
+  `drainingSeconds`, `overlapSeconds`, `preDeployCommand`, `preDeployTimeoutSeconds`, `sleepApplication`,
+  `ipv6EgressEnabled`, `useLegacyStacker`, `runtime`, `multiRegionConfig` and `limitOverride` (`{"containers":
+  {"cpu", "memoryBytes"}}`, as Railway reports it; there is no flat `cpu`/`memoryBytes`).
+- `registryCredentials` never goes into an export (it carries a password); it refuses.
+- Strip `config.build` (builder, dockerfilePath, watchPatterns, buildEnvironment...), `tracing` and the service
+  `environment`. A non-empty `config.build` refuses `BASELINE_UNKNOWN_KEY`.
+- Domains: `networking.serviceDomains {"<host>": {"port": N}}` becomes `domains.serviceDomains ["<host>:N"]`.
+- volumeMounts: copy as reported. Railway showed only `mountPath` on 2026-12-22, so the PASS notes say "backup
+  schedules not reported by the export; not checked".
+- Unset keys are omitted, never null.
+- The latest deployment is `latestDeployment {"id", "at"}` from the deployment Railway names as latest, or absent when
+  there is none. Railway's own JSON key names for it are not known; the dry run confirms how the export carries it.
+
+The empty client-portal carries Railway's platform settings (`useLegacyStacker`, `ipv6EgressEnabled`, `runtime`,
+`multiRegionConfig`). They are pinned unchanged, and do not count as settings for D01's "EMPTY". Any other deploy
+key on the portal refuses `ADOPT_PORTAL_NOT_EMPTY`.
+
+**Admission runs: six-hour rule (Andre 2026-12-22 08:36 PT).** `begin admission` and `close admission` refuse when
+the admission run's baseline PASS (`ADMISSION_BASELINE_STALE:RERUN_AS_A_NEW_ADMISSION_RUN`) or capacity PASS
+(`ADMISSION_CAPACITY_STALE:...`) is more than 6 hours old. This is checked before and after the typed
+confirmation. Start a new admission run to continue.
+
+**D07 (text corrected, Andre 2026-12-22 08:37 PT).** The resolution now states exactly what the runner checks at the
+repoint, merge, secret-commit and routing, deployment ids included. **D07's fp changes from `860d1db6` to
+`1ce4f2e5`**: type the new one at the decisions step, with D01's `b50b1a14`.
+

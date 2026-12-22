@@ -300,12 +300,12 @@ class DecisionTextOnScreen(DecisionsFile):
 
     def test_positive_control_live_texts_are_printable_ascii(self):
         """Positive control (holds on 6266814f too): every live text field is already printable ASCII, and D07's text
-        is the round-9 text (not edited in round 9b)."""
+        is the round-14 text (corrected with Andre's approval 2026-12-22 08:37 PT; was 860d1db6)."""
         for r in live()["decisions"]:
             for k in ("question", "resolution", "decided_by"):
                 self.assertTrue(all(" " <= c <= "~" for c in r.get(k, "")), (r["id"], k))
         d07 = next(r for r in live()["decisions"] if r["id"] == "D07-repo-sourced-services")
-        self.assertEqual(fp_of(d07), "860d1db6")
+        self.assertEqual(fp_of(d07), "1ce4f2e5")
 
 
 # =========================================================================== 1. readback: cross-service ids

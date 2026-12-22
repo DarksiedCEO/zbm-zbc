@@ -436,10 +436,16 @@ _IMAGE = {
     "compliance": "ghcr.io/darksiedceo/zbm-gate5-compliance@sha256:fee2c2d2793658ac7124d36e80cde981a2e980512f7381c9c9c1bbac9da99a5e",
     "ledger": "ghcr.io/darksiedceo/zbm-gate5-ledger@sha256:61bd908be485600b06aa2b54bdeb12521eedda9571dea0c10d9fa1379ed00f89",
     "coordinator": _ADMIN, "observer": _ADMIN, "backup-trigger": _ADMIN}
-_ADMIN_DEPLOY = {"cpu": 1, "memoryBytes": 512000000, "restartPolicyType": "NEVER", "drainingSeconds": 45,
-                 "overlapSeconds": 0}
-_OWNER_DEPLOY = {"healthcheckPath": "/health", "restartPolicyType": "NEVER", "requiredMountPath": "/data",
-                 "drainingSeconds": 45, "overlapSeconds": 0}
+# Round 14 (read-only Railway check 2026-12-22 08:40 PT, r14/live-railway-readonly-20261222b.md): cpu and memory are
+# reported as limitOverride.containers; healthcheckTimeout 120 is live on legal, finance, seo, ledger, orchestrator,
+# detection and stripe-gateway; the platform settings (useLegacyStacker, ipv6EgressEnabled, runtime, multiRegionConfig)
+# were seen on legal, ledger and the empty client-portal; config.build is stripped from the export (checklist).
+_LIMITS = {"limitOverride": {"containers": {"cpu": 1, "memoryBytes": 512000000}}}
+_PLATFORM = {"useLegacyStacker": False, "ipv6EgressEnabled": False, "runtime": "V2",
+             "multiRegionConfig": {"us-west2": {"numReplicas": 1}}}
+_ADMIN_DEPLOY = {**_LIMITS, "restartPolicyType": "NEVER", "drainingSeconds": 45, "overlapSeconds": 0}
+_OWNER_DEPLOY = {"healthcheckPath": "/health", "healthcheckTimeout": 120, "restartPolicyType": "NEVER",
+                 "requiredMountPath": "/data", "drainingSeconds": 45, "overlapSeconds": 0}
 _LIVE_NAMES = {
     "coordinator": ["BACKUP_CAPACITY_POLICY", "BACKUP_LAUNCH_ENABLED"],
     "backup-trigger": ["BACKUP_LAUNCH_ENABLED"],
@@ -511,18 +517,21 @@ def live_shape_export(kind="sitting", captured=None, ids=None):
             source = {"repo": "DarksiedCEO/zbm-zbc", "branch": "main" if kind == "sitting" else "production"}
             if n == "ledger" and kind == "admission":
                 source = {"image": _IMAGE["ledger"]}
-            deploy = {"healthcheckPath": "/health", "drainingSeconds": 15}
+            deploy = {"healthcheckPath": "/health", "healthcheckTimeout": 120, "drainingSeconds": 15}
             if n == "ledger":
-                deploy.update(requiredMountPath="/data")
+                deploy.update(requiredMountPath="/data", runtime="V2",
+                              multiRegionConfig={"us-west2": {"numReplicas": 1}})
         elif n == "client-portal":
             source = None if kind == "sitting" else {"image": "ghcr.io/darksiedceo/zbm-portal@sha256:" + "d" * 64}
-            deploy = {} if kind == "sitting" else {"healthcheckPath": "/health"}
+            deploy = dict(_PLATFORM) if kind == "sitting" else {**_PLATFORM, "healthcheckPath": "/health"}
         else:
             source = {"image": _IMAGE[n]}
             deploy = copy.deepcopy(_ADMIN_DEPLOY if n in expect["start_command"] or n == "compliance"
                                    else _OWNER_DEPLOY)
             if n in expect["start_command"]:
                 deploy["startCommand"] = expect["start_command"][n]
+            if n == "legal":
+                deploy.update(_PLATFORM)
         vol = [{"id": vids[n], "mountPath": expect["mount"][n]}] if n in vids else []
         services.append({"service": {"id": sids[n], "name": n, "state": "live"}, "staged": False,
                          "config": {"source": source, "deploy": deploy,
@@ -581,7 +590,7 @@ def independent_export(frozen, converged=False, captured=None, repointed=True):
     closed-configuration commit: the raw baseline export with (1) the four repo services' source set to
     DarksiedCEO/zbm-zbc@production, (2) the frozen plan's closed-configuration operations applied to the raw JSON
     (connect_service_source: source = {image}; update_service: each setting set, a null setting removed, limits as
-    Railway reports them: cpu = vCPUs, memoryBytes = memoryGB * 10**9; set_variables: names added; delete_variables:
+    Railway reports them: limitOverride.containers {cpu = vCPUs, memoryBytes = memoryGB * 10**9}; set_variables: names added; delete_variables:
     names removed), (3) nothing staged. Never calls the runner's expected_after, compare or export model."""
     import copy
     import json
@@ -608,8 +617,8 @@ def independent_export(frozen, converged=False, captured=None, repointed=True):
                     if k in _IDS_ONLY:
                         continue
                     if k == "limits":
-                        dep["cpu"] = v["vCPUs"]
-                        dep["memoryBytes"] = int(round(v["memoryGB"] * 10 ** 9))
+                        dep["limitOverride"] = {"containers": {"cpu": v["vCPUs"],
+                                                               "memoryBytes": int(round(v["memoryGB"] * 10 ** 9))}}
                     elif v is None:
                         dep.pop(k, None)
                     else:

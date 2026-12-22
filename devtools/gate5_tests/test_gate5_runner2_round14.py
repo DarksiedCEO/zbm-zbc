@@ -284,7 +284,7 @@ class ExportValues(unittest.TestCase):
                 if o["tool"] == "update_service":
                     staged |= set(o["arguments"])
         staged -= {"projectId", "environmentId", "serviceId", "staged"}
-        staged = (staged - {"limits"}) | {"cpu", "memoryBytes"}
+        staged = (staged - {"limits"}) | {"limitOverride"}  # Railway reports the plan's limits as limitOverride
         schema = json.loads((REPO / "deploy/platform_probe/input-contract/environment.schema.json").read_text())
 
         def find(o):
@@ -302,7 +302,8 @@ class ExportValues(unittest.TestCase):
                         return r
         obj = next(x for x in find(schema)["anyOf"] if x.get("type") == "object")
         documented = set(obj["properties"]) - set(fp.DEPLOY_EXCLUDED)
-        self.assertEqual(set(fp.DEPLOY_FIELDS), staged | documented | {"requiredMountPath"})
+        self.assertEqual(set(fp.DEPLOY_FIELDS), staged | documented | set(fp.DEPLOY_OBSERVED))
+        self.assertEqual(set(fp.DEPLOY_OBSERVED), {"useLegacyStacker", "runtime"})
         self.assertEqual(set(fp.DEPLOY_CHECKS), set(fp.DEPLOY_FIELDS))
         self.assertNotIn("registryCredentials", fp.DEPLOY_FIELDS)
 
@@ -313,7 +314,8 @@ class ExportValues(unittest.TestCase):
         op = next(o for ph in fp.phase_templates.templates()["phases"] if ph["name"] == "portal"
                   for o in ph["operations"] if o["tool"] == "update_service")["arguments"]
         dep = {k: v for k, v in op.items() if k not in ("projectId", "environmentId", "serviceId", "staged", "limits")}
-        dep.update(cpu=op["limits"]["vCPUs"], memoryBytes=int(round(op["limits"]["memoryGB"] * 10 ** 9)))
+        dep["limitOverride"] = {"containers": {"cpu": op["limits"]["vCPUs"],
+                                               "memoryBytes": int(round(op["limits"]["memoryGB"] * 10 ** 9))}}
         self.assertEqual(dep["healthcheckTimeout"], 120)
         p = svc(post, "client-portal")
         p["config"]["deploy"] = {**(p["config"].get("deploy") or {}), **dep}
@@ -548,6 +550,123 @@ class WriterEntries(r13.RealWriterWalk):
                                 "coordinator.BACKUP_RESTIC_PASSWORD NEW value from the password manager repeat (hidden): "])
 
 
+# =========================================================================== live Railway shape (2026-12-22 08:40 PT)
+class LiveRailwayShape(r13.LiveBase):
+    """The coordinator's read-only Railway check (r14/live-railway-readonly-20261222b.md, sha256 6bcef350...): every
+    deploy key production reports is accepted with an exact type, pinned at freeze and compared; config.build is stripped
+    from the export (checklist) and refuses if left in; the empty client-portal's platform settings are not settings."""
+
+    def test_every_live_deploy_key_freezes_and_is_pinned(self):
+        legal = self.frozen["preserve"]["legal"]["deploy"]
+        for k in ("healthcheckTimeout", "useLegacyStacker", "ipv6EgressEnabled", "runtime", "multiRegionConfig"):
+            self.assertIn(k, legal)
+        coord = self.frozen["preserve"]["coordinator"]["deploy"]
+        self.assertEqual((coord["cpu"], coord["memoryBytes"]), (1, 512000000))  # from limitOverride.containers
+        self.begin_open("baseline")
+        drift = copy.deepcopy(self.baseline)
+        drift["captured_at"] = captured_at(20)
+        svc(drift, "legal")["config"]["deploy"]["runtime"] = "V3"
+        self.assertEqual(refused(self.close, "baseline", drift), "BASELINE_DEPLOY_DRIFT:legal")
+
+    def test_build_is_stripped_and_cpu_has_one_spelling(self):
+        b = copy.deepcopy(self.baseline)
+        svc(b, "legal")["config"]["build"] = {"builder": "DOCKERFILE", "dockerfilePath": "Dockerfile"}
+        self.assertEqual(refused(fp.check_baseline, b), "BASELINE_UNKNOWN_KEY")
+        b = copy.deepcopy(self.baseline)
+        svc(b, "coordinator")["config"]["deploy"]["cpu"] = 1  # the flat spelling is not Railway's
+        self.assertEqual(refused(fp.check_baseline, b), "BASELINE_UNKNOWN_KEY")
+        for bad in ({"us-west2": {"numReplicas": 0}}, {"us-west2": {}}, {}, {"US": {"numReplicas": 1}},
+                    {"us-west2": {"numReplicas": 1, "x": 1}}):
+            with self.subTest(bad=bad):
+                b = copy.deepcopy(self.baseline)
+                svc(b, "legal")["config"]["deploy"]["multiRegionConfig"] = bad
+                self.assertEqual(refused(fp.check_baseline, b), "BASELINE_VALUE:deploy")
+        b = copy.deepcopy(self.baseline)
+        svc(b, "legal")["config"]["deploy"]["runtime"] = "v2 "
+        self.assertEqual(refused(fp.check_baseline, b), "BASELINE_VALUE:deploy")
+
+    def test_the_real_empty_portal_is_adopted(self):
+        """The real client-portal carries useLegacyStacker, ipv6EgressEnabled, runtime, multiRegionConfig: ADOPT
+        accepts it (before round 14's fix this was ADOPT_PORTAL_NOT_EMPTY: a dead end at new-resources)."""
+        self.assertEqual(set(svc(self.baseline, "client-portal")["config"]["deploy"]), set(fp.PLATFORM_DEPLOY_KEYS))
+        begun_at(self.run, self.plan, "new-resources")
+        self.assertIn("equal in every compared field", sr.verify("adopt", independent_export(self.frozen), self.run,
+                                                                 self.frozen))
+        for k, v, want in (("healthcheckTimeout", 120, "ADOPT_PORTAL_NOT_EMPTY"),
+                           ("runtime", "V3", "ADOPT_INCOMPLETE:client-portal:deploy:runtime")):
+            with self.subTest(k):
+                e = independent_export(self.frozen)
+                svc(e, "client-portal")["config"]["deploy"][k] = v
+                self.assertEqual(refused(sr.verify, "adopt", e, self.run, self.frozen), want)
+
+
+# =========================================================================== admission: six-hour rule
+class AdmissionSixHours(r13.r11.Admission):
+    """Andre 2026-12-22 08:36 PT ("Then yes, it is."); rt-revenant admission_stale_reads (runner #12): the admission
+    step refuses at begin and close when the admission run's baseline PASS or capacity PASS is more than 6 h old."""
+
+    def shifted(self, hours):
+        real = sr.dt.datetime
+
+        class Clock(real):
+            @classmethod
+            def now(cls, tz=None):
+                return real.now(tz) + dt.timedelta(hours=hours)
+        return patch.object(sr.dt, "datetime", Clock)
+
+    def ready(self):
+        self.bound(upto="admission")
+        return sr.open_run(self.d, self.adm_plan)[0]
+
+    def test_fresh_reads_pass(self):
+        self.ready()
+        self.assertEqual(self.adm(self.d, self.adm_plan, "begin", "admission"), 0)
+
+    def test_stale_baseline_or_capacity_refuses_at_begin(self):
+        run = self.ready()
+        with self.shifted(6.5):
+            self.assertEqual(refused(sr.six_hour_rule, run, "admission"), sr.ADMISSION_BASELINE_STALE)
+            msg = refused(self.adm, self.d, self.adm_plan, "begin", "admission")
+        self.assertEqual(msg, sr.ADMISSION_BASELINE_STALE)
+        self.assertIsNone(sr.record(self.d, "admission"))
+
+    def test_capacity_rule_is_its_own(self):
+        run = self.ready()
+        base = sr.chain_record(run.chain, "baseline", "PASS")
+        cap = sr.chain_record(run.chain, "capacity", "PASS")
+        real_record = sr.chain_record
+
+        def aged(chain, name, status):
+            r = real_record(chain, name, status)
+            if r is cap:
+                return dict(r, at=(dt.datetime.fromisoformat(r["at"]) - dt.timedelta(hours=7)).isoformat())
+            return r
+        with patch.object(sr, "chain_record", aged):
+            self.assertEqual(refused(sr.six_hour_rule, run, "admission"), sr.ADMISSION_CAPACITY_STALE)
+        del base
+
+    def test_stale_at_close_after_a_slow_confirmation(self):
+        self.ready()
+        self.assertEqual(self.adm(self.d, self.adm_plan, "begin", "admission"), 0)
+        real_confirm = sr.confirm
+        shift = []
+
+        def slow(phrase):
+            if phrase.startswith("CLOSE admission"):
+                shift.append(self.shifted(6.5))
+                shift[0].start()
+            return real_confirm(phrase)
+        try:
+            with patch.object(sr, "confirm", slow):
+                msg = refused(self.adm, self.d, self.adm_plan, "close", "admission", "--result", "PASS",
+                              "--evidence", self.ev(__import__("runner2_support").att("admission", self.d)))
+        finally:
+            for p in shift:
+                p.stop()
+        self.assertEqual(msg, sr.ADMISSION_BASELINE_STALE)
+        self.assertEqual(sr.record(self.d, "admission")["status"], "UNKNOWN")
+
+
 # =========================================================================== 4. D01
 class D01(unittest.TestCase):
     def test_d01_text_and_fp(self):
@@ -559,6 +678,20 @@ class D01(unittest.TestCase):
         self.assertEqual(d01["decided_by"], "Andre, 2026-11-07; updated Andre 2026-12-22")
         self.assertEqual((d01["status"], d01["blocks"]), ("RESOLVED", ["new-resources", "secret-provision"]))
         self.assertEqual(sr.decision_fp(d01), "b50b1a14")
+
+    def test_d07_text_and_fp(self):
+        """Andre 2026-12-22 08:37 PT: D07's resolution states what the runner checks (repoint_check, ledger_unchanged,
+        production_readback, readback_row_id, new_deployments, secret_commit_check, routing)."""
+        rows = fp.check_decision_ids(fp.check_decisions(fp.parse_decisions(
+            (REPO / "deploy/gate5/open_decisions.json").read_bytes())))
+        d07 = next(r for r in rows if r["id"] == "D07-repo-sourced-services")
+        self.assertTrue(d07["decided_by"].endswith("; text corrected Andre 2026-12-22"))
+        self.assertNotIn("not deployment ID", d07["resolution"])
+        for claim in ("an id recorded earlier in the run for another service refuses",
+                      "must show a deployment id not recorded at any earlier step", "at most 30 minutes old"):
+            self.assertIn(claim, d07["resolution"])
+        self.assertEqual(sr.CAPTURE_WINDOW, dt.timedelta(minutes=30))
+        self.assertEqual(sr.decision_fp(d07), "1ce4f2e5")
 
 
 if __name__ == "__main__":

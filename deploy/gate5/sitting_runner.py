@@ -2107,7 +2107,9 @@ def expected_after(step, frozen, facts):
         for n in pt.REPO_SOURCED:
             svc[n]['source'] = {'repo': pt.REPO, 'branch': pt.PRODUCTION_BRANCH}
     if step != 'baseline':
-        svc['client-portal'] = {'source': {}, 'deploy': {}, 'variableNames': [], 'domains': EMPTY_DOMAINS,
+        portal_platform = {k: v for k, v in svc['client-portal']['deploy'].items()
+                           if k in freeze_plan.PLATFORM_DEPLOY_KEYS}  # platform defaults, pinned unchanged
+        svc['client-portal'] = {'source': {}, 'deploy': portal_platform, 'variableNames': [], 'domains': EMPTY_DOMAINS,
                                 'tcpProxies': [], 'mounts': {}, 'state': svc['client-portal']['state'],
                                 'backupSchedules': {}, 'latestDeployment': None}
     if step == 'closed-configuration':
@@ -2410,7 +2412,8 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         model = export_for(ev, frozen, begun['at'], now, 'ADOPT')
         portal = model_view(model['services']['client-portal'])
         need(not portal['source'] and portal['variableNames'] == [] and portal['tcpProxies'] == []
-             and not any(portal['domains'].values()) and not portal['mounts'] and not portal['deploy']
+             and not any(portal['domains'].values()) and not portal['mounts']
+             and not set(portal['deploy']) - freeze_plan.PLATFORM_DEPLOY_KEYS
              and portal['latestDeployment'] is None and not portal['backupSchedules'],
              'ADOPT_PORTAL_NOT_EMPTY')  # round 14: no deployment either
         expected = expected_after('new-resources', frozen, run_facts(run))
@@ -3351,9 +3354,9 @@ def _begin(d, name, frozen_path, binding, evidence):
         # Round 10: before anything is begun, no decision may still block admission (checked again at the PASS).
         blocking = open_blockers('admission')
         need(not blocking, 'ADMISSION_BLOCKED_BY_DECISIONS:' + ','.join(blocking))
-    if name == 'closed-configuration':
+    if name in SIX_HOUR_STEPS:
         # The no-pause block starts here: the baseline must be fresh (record time is HMAC'd with the chain).
-        baseline_fresh(run)
+        six_hour_rule(run, name)
     if name in FIRST_DUE_STEPS:
         first_due_ahead(run, dt.datetime.now(dt.timezone.utc))  # round 6/6b: before and after the confirmation
     pre, pre_sha, pre_ev = None, None, None
@@ -3414,8 +3417,8 @@ def _begin(d, name, frozen_path, binding, evidence):
         need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
     # Round 5 (check-then-confirm): the confirmation has no time limit, so every check that depends on the clock or
     # on a file the operator could change is repeated now, immediately before the record.
-    if name == 'closed-configuration':
-        baseline_fresh(run)
+    if name in SIX_HOUR_STEPS:
+        six_hour_rule(run, name)
     if name in FIRST_DUE_STEPS:
         first_due_ahead(run, dt.datetime.now(dt.timezone.utc))
     begin_facts = None
@@ -3512,6 +3515,24 @@ def writer_target_check(run, binding_path, asks=None, inventory=None):
         # Round 13 (option A): the operator-entered values the writer will ask for (names only, shown at begin).
         asks.extend('.'.join(r) for r in credential_plan.operator_entry(names))
     return sha(data)
+
+SIX_HOUR_STEPS = ('closed-configuration', 'admission')
+ADMISSION_BASELINE_STALE = 'ADMISSION_BASELINE_STALE:RERUN_AS_A_NEW_ADMISSION_RUN'
+ADMISSION_CAPACITY_STALE = 'ADMISSION_CAPACITY_STALE:RERUN_AS_A_NEW_ADMISSION_RUN'
+
+def six_hour_rule(run, name):
+    """closed-configuration: BASELINE_STALE (sitting 1). Round 14 (Andre 08:36 PT "Then yes, it is."; rt-revenant
+    stale-state-accepted admission_stale_reads): the admission step of an admission run refuses at begin and close,
+    before and after the typed confirmation, when its baseline PASS or its capacity PASS is more than BASELINE_MAX_GAP
+    (6 h) old: the founder GO must rest on reads of production at most 6 hours old. Recovery: a new admission run."""
+    if name == 'closed-configuration':
+        return baseline_fresh(run)
+    if name == 'admission' and run is not None and run.m.get('kind') == 'admission':
+        now = dt.datetime.now(dt.timezone.utc)
+        for step, code in (('baseline', ADMISSION_BASELINE_STALE), ('capacity', ADMISSION_CAPACITY_STALE)):
+            r = chain_record(run.chain, step, 'PASS')
+            need(r is not None, 'PREVIOUS_STEP_NOT_PASS')
+            need(dt.timedelta(0) <= now - dt.datetime.fromisoformat(r['at']) <= BASELINE_MAX_GAP, code)
 
 def baseline_fresh(run):
     """BASELINE_STALE: at most BASELINE_MAX_GAP between the baseline PASS and now (begin AND close of
@@ -3776,10 +3797,10 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
     hand (e.g. after a crash) asks for them again here, before the CLOSE confirmation."""
     s = BY_NAME[name]
     note, facts, ev_sha = reason, None, None
-    if result == 'PASS' and name == 'closed-configuration':
+    if result == 'PASS' and name in SIX_HOUR_STEPS:
         # Round 13 (rt-inquisitor claim-falsified:1069): the 6 h rule FIRST, before any evidence is read, so a stale
         # sitting always sees the stop-and-contact refusal (again before and after the confirmation below).
-        baseline_fresh(run)
+        six_hour_rule(run, name)
     if result == 'PASS' and s['evidence'] == 'decisions':
         need(evidence is None, 'STEP_TAKES_NO_EVIDENCE')
         if typed is None:
@@ -3793,16 +3814,16 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
             need(evidence is not None, 'EVIDENCE_REQUIRED')
             ev, ev_sha, raw_sha = load_evidence_full(evidence)
             note, facts = verify_close(s['evidence'], ev, run, frozen, name, raw_sha)
-    if result == 'PASS' and name == 'closed-configuration':
-        baseline_fresh(run)
+    if result == 'PASS' and name in SIX_HOUR_STEPS:
+        six_hour_rule(run, name)
     if not confirmed:
         with interruptible():
             confirm(f'CLOSE {name} {result} {run.head_code()}')
     if result == 'PASS':
         # Round 5 (check-then-confirm): every verifier runs again with the clock at the commit instant (D12 first
         # due, BASELINE_STALE, freshness windows, files on disk); a different outcome refuses and leaves the step open.
-        if name == 'closed-configuration':
-            baseline_fresh(run)  # round 12: the 6 h rule first (it names the stop-and-contact advice)
+        if name in SIX_HOUR_STEPS:
+            six_hour_rule(run, name)  # round 12: the 6 h rule first (it names the stop-and-contact advice)
         if s['evidence'] == 'decisions':
             again = verify_facts('decisions', typed, run.d, frozen, step=name, ctx=run)
         elif s['evidence'] == 'writer_state':
@@ -3812,8 +3833,8 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
         else:
             again = (note, facts)
         need(again[1] == facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')
-        if name == 'closed-configuration':
-            baseline_fresh(run)
+        if name in SIX_HOUR_STEPS:
+            six_hour_rule(run, name)
     # A signal held since the confirmation is a signal (FAIL + STOP through the caller), on every PASS path.
     sig = take_pending()
     if sig is not None:

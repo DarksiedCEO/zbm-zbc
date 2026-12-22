@@ -144,16 +144,24 @@ OPEN_OBJECTS = ('environment', 'tracing')  # closed to no keys (round 6)
 # Round 13 (rt-inquisitor/rt-counterfeit/rt-gremlin real shape): Railway reports a service's latest deployment as
 # {id, at}; accepted exactly so (or absent, or {}), typed, and never compared (it changes with every deploy).
 LATEST_DEPLOYMENT_KEYS = ({'id', 'at'}, set())
-# Round 14 (rt-nemesis unowned-surface:phase_templates.py:164; brief item 1): the deploy settings an export may carry
-# are DERIVED, not hand-picked: every update_service argument phase_templates stages (its 'limits' as Railway reports
-# them: cpu, memoryBytes), requiredMountPath (production shows it), and Railway's documented SCALAR deploy fields
-# (deploy/platform_probe/input-contract/environment.schema.json). Excluded: registryCredentials (it carries a password)
-# and the object-valued multiRegionConfig/limitOverride (no exact type here). A test recomputes this derivation.
-# Each key has an exact value check (DEPLOY_CHECKS, below); a null value is the same as an absent key.
+# Round 14 (rt-nemesis unowned-surface:phase_templates.py:164; brief item 1; the coordinator's read-only Railway check
+# 2026-12-22 08:40 PT, r14/live-railway-readonly-20261222b.md): the deploy settings an export may carry are DERIVED,
+# not hand-picked: every update_service argument phase_templates stages (its 'limits' as Railway reports them:
+# limitOverride.containers {cpu, memoryBytes}), Railway's documented deploy fields
+# (deploy/platform_probe/input-contract/environment.schema.json), and the platform fields production shows that the
+# schema does not document (useLegacyStacker, runtime). Excluded: registryCredentials (it carries a password). A test
+# recomputes this derivation. Each key has an exact value check (DEPLOY_CHECKS, below); a null value is the same as an
+# absent key (Railway omits unset keys; it never sent null in the checks).
 DEPLOY_FIELDS = ('startCommand', 'preDeployCommand', 'preDeployTimeoutSeconds', 'healthcheckPath', 'healthcheckTimeout',
                  'sleepApplication', 'restartPolicyType', 'restartPolicyMaxRetries', 'cronSchedule', 'requiredMountPath',
-                 'overlapSeconds', 'drainingSeconds', 'ipv6EgressEnabled', 'cpu', 'memoryBytes')
-DEPLOY_EXCLUDED = ('registryCredentials', 'multiRegionConfig', 'limitOverride')
+                 'overlapSeconds', 'drainingSeconds', 'ipv6EgressEnabled', 'multiRegionConfig', 'limitOverride',
+                 'useLegacyStacker', 'runtime')
+DEPLOY_EXCLUDED = ('registryCredentials',)
+DEPLOY_OBSERVED = ('useLegacyStacker', 'runtime')  # in production, not in the documented schema
+# Platform settings every Railway service carries (the empty client-portal too); pinned unchanged, but never counted
+# as a setting someone made (D01: the portal stays EMPTY of source, variables, domains and settings).
+PLATFORM_DEPLOY_KEYS = frozenset({'useLegacyStacker', 'ipv6EgressEnabled', 'runtime', 'multiRegionConfig'})
+RUNTIME = re.compile('[A-Z][A-Z0-9_]{0,15}')
 DEPLOY_KEYS = (set(), set(DEPLOY_FIELDS))
 EMPTY_KEYS = (set(), set())
 
@@ -411,9 +419,36 @@ DEPLOY_CHECKS = {
     'overlapSeconds': (lambda v, mounts, starts: _seconds(v), 'BASELINE_VALUE:deploy'),
     'drainingSeconds': (lambda v, mounts, starts: _seconds(v), 'BASELINE_VALUE:deploy'),
     'ipv6EgressEnabled': (lambda v, mounts, starts: type(v) is bool, 'BASELINE_VALUE:deploy'),
-    'cpu': (lambda v, mounts, starts: _number(v) and 0 < v <= 32, 'BASELINE_VALUE:deploy'),
-    'memoryBytes': (lambda v, mounts, starts: type(v) is int and 0 < v <= 2 ** 40, 'BASELINE_VALUE:deploy'),
+    'multiRegionConfig': (lambda v, mounts, starts: _regions(v), 'BASELINE_VALUE:deploy'),
+    'limitOverride': (lambda v, mounts, starts: _limits(v), 'BASELINE_VALUE:deploy'),
+    'useLegacyStacker': (lambda v, mounts, starts: type(v) is bool, 'BASELINE_VALUE:deploy'),
+    'runtime': (lambda v, mounts, starts: _str(v, RUNTIME), 'BASELINE_VALUE:deploy'),
 }
+
+def _regions(v):
+    """multiRegionConfig: {region: {numReplicas: 1..16}}, 1 to 8 regions."""
+    return (type(v) is dict and 1 <= len(v) <= 8
+            and all(_str(r, REGIONS) and type(x) is dict and set(x) == {'numReplicas'} and type(x['numReplicas']) is int
+                    and 1 <= x['numReplicas'] <= 16 for r, x in v.items()))
+
+def _limits(v):
+    """limitOverride: {containers: {cpu?, memoryBytes?}} with cpu a number 0 < cpu <= 32 and memoryBytes an int
+    0 < memoryBytes <= 2**40."""
+    if type(v) is not dict or set(v) != {'containers'} or type(v['containers']) is not dict:
+        return False
+    c = v['containers']
+    return (bool(c) and set(c) <= {'cpu', 'memoryBytes'}
+            and ('cpu' not in c or (_number(c['cpu']) and 0 < c['cpu'] <= 32))
+            and ('memoryBytes' not in c or (type(c['memoryBytes']) is int and 0 < c['memoryBytes'] <= 2 ** 40)))
+
+def deploy_model(dep):
+    """The model's deploy view: set keys only (null == absent), with limitOverride.containers read as cpu and
+    memoryBytes (the names the plan's targets use)."""
+    d = deploy_set(dep)
+    lo = d.pop('limitOverride', None)
+    if lo:
+        d.update(lo['containers'])
+    return d
 
 def deploy_set(dep):
     """The deploy settings that are set: a null value is the same as an absent key (round 13/14)."""
@@ -548,7 +583,7 @@ def export_model(b):
         services[n] = {'id': s['service']['id'], 'source': dict(cfg.get('source') or {}),
                        # Round 13 (rt-gremlin encoding-confusion:509): a setting reported as null is the same as an
                        # absent one (Railway omits unset keys); the model keeps only set values.
-                       'deploy': deploy_set(cfg.get('deploy')),
+                       'deploy': deploy_model(cfg.get('deploy')),
                        'variableNames': sorted(s['variableNames']),
                        'domains': s['domains'], 'tcpProxies': s['tcpProxies'], 'stagedChanges': s['stagedChanges'],
                        'mounts': mounts,
