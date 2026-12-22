@@ -143,5 +143,37 @@ class LatchAfterPreflight(r13.RealWriterWalk):
         self.assertEqual(prod.writes, [])
 
 
+
+class FinalReread(r13.T.Base):
+    """R14-Q2: each write re-reads only its own service, so a change to a service the writer never writes is caught by
+    the final full re-read, and the run ends UNKNOWN, never COMPLETE_HOLD."""
+
+    setUp = r13.RealWriterWalk.setUp
+    inventory = r13.RealWriterWalk.inventory
+    inventory_drop = ()
+
+    def test_a_change_on_an_unwritten_service_is_caught_at_the_end(self):
+        inv = self.inventory()
+        binding = wb.build(self.baseline, independent_export(self.frozen), inv)
+        probe = r13.FakeProduction(inv, binding, r13.TYPED)
+        sr.provision_operator.execute(binding, str(self.root / "probe-state"), probe.read, probe.write, probe.prompt,
+                                      probe.generate)
+        unwritten = sorted(set(binding["services"]) - {w[0] for w in probe.writes})
+        self.assertTrue(unwritten)
+        target = unwritten[0]
+        prod = r13.FakeProduction(inv, binding, r13.TYPED)
+        real_write = prod.write
+
+        def write(sv, n, v):
+            real_write(sv, n, v)
+            prod.data[target]["DRIFTED_AFTER_FIRST_WRITE"] = "x"  # a name the binding does not list, on an unwritten service
+        prod.write = write
+        state = self.root / "w-state.json"
+        with self.assertRaises(sr.provision_operator.Refused):
+            sr.provision_operator.execute(binding, str(state), prod.read, prod.write, prod.prompt, prod.generate)
+        self.assertEqual(json.loads(state.read_text())["status"], "UNKNOWN")
+        self.assertEqual(len(prod.writes), len(probe.writes))  # every write happened; only the final re-read saw it
+
+
 if __name__ == "__main__":
     unittest.main()
