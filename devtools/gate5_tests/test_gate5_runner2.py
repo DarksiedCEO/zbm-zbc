@@ -1080,7 +1080,8 @@ class FreezeInputsAndOutput(unittest.TestCase):
     def test_volume_on_wrong_service_and_duplicate_ids(self):
         b = baseline()
         b["environment"]["volumes"][0]["mountedOn"]["serviceName"] = "detection"
-        self.refuse(b, "VOLUME_OWNERS")
+        # Round 12 (B1): the one export model refuses first: this volume's serviceId is not detection's id
+        self.refuse(b, "VOLUME_ATTACHMENT")
         b = baseline()
         b["environment"]["volumes"][1]["id"] = b["environment"]["volumes"][0]["id"]
         self.refuse(b, "VOLUME_IDS")

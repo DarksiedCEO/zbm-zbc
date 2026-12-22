@@ -989,7 +989,7 @@ monitor cannot reach it directly. Set up a **private check with a heartbeat** (o
    with a cron schedule `*/10 * * * *` and the start command
 
    ```sh
-   sh -c 'L=$(curl -fsS --max-time 10 http://legal.railway.internal:8420/health | tr -d " "); S=$(printf %s "$L" | sed -n "1s/^{\"status\":\"\([a-z]*\)\".*/\1/p"); A=$(printf %s "$L" | sed -n "s/.*,\"warnings\":\[\([^]]*\)\]}$/\1/p"); W=$(printf %s "$A" | tr "," "\n" | grep -v "^\"optional_caller_unset:[a-z0-9_]*\"$"); { [ "$S" = ok ] || { [ "$S" = warning ] && [ -n "$A" ]; }; } && [ -z "$W" ] && curl -fsS --max-time 10 http://compliance.railway.internal:8380/health >/dev/null && curl -fsS --max-time 10 http://finance.railway.internal:8410/health | grep -Eq "\"compliance_holds_open\":0[,}]" && curl -fsS --max-time 10 "$HEARTBEAT_URL" >/dev/null && { [ "$S" = ok ] && curl -fsS --max-time 10 "$HEARTBEAT_CONFIG_URL" >/dev/null || true; }'
+   sh -c 'L=$(curl -fsS --max-time 10 http://legal.railway.internal:8420/health | tr -d " "); S=$(printf %s "$L" | sed -n "1s/^{\"status\":\"\([a-z]*\)\".*/\1/p"); A=$(printf %s "$L" | sed -n "s/.*,\"warnings\":\[\([^]]*\)\]}$/\1/p"); W=$(printf %s "$A" | tr "," "\n" | grep -v "^\"optional_caller_unset:[a-z0-9_]*\"$"); { [ "$S" = ok ] || { [ "$S" = warning ] && [ -n "$A" ]; }; } && [ -z "$W" ] && C=$(curl -fsS --max-time 10 http://compliance.railway.internal:8380/health) && ! printf %s "$C" | grep -q "\"log_write_fault\":true" && F=$(curl -fsS --max-time 10 http://finance.railway.internal:8410/health) && printf %s "$F" | grep -Eq "\"compliance_holds_open\":0[,}]" && ! printf %s "$F" | grep -q "\"log_write_fault\":true" && curl -fsS --max-time 10 "$HEARTBEAT_URL" >/dev/null && { [ "$S" = ok ] && curl -fsS --max-time 10 "$HEARTBEAT_CONFIG_URL" >/dev/null || true; }'
    ```
 
    and two Sealed variables: `HEARTBEAT_URL` (the alive-and-holds ping URL) and `HEARTBEAT_CONFIG_URL` (the
@@ -1000,7 +1000,9 @@ monitor cannot reach it directly. Set up a **private check with a heartbeat** (o
    `status` of its own, `"ok"` once `LEGAL_LINK_TAG_KEY` is set). Likewise the warnings are the top-level `warnings`
    list at the end of the body, and a `warning` with no readable warnings list is not pinged. A body that does not
    start with `{"status":` stops both pings.
-   - **Alive and holds** (`HEARTBEAT_URL`) is pinged only while compliance's `/health` answers 200, finance has no
+   - **Alive and holds** (`HEARTBEAT_URL`) is pinged only while compliance's `/health` answers 200 and does not
+     report `"log_write_fault": true` (round 12: a Compliance whose log refuses writes answers 200 "ok"), finance's
+     `/health` does not report `"log_write_fault": true` either (a finance that cannot write cannot record a hold), finance has no
      payment held by Compliance (`compliance_holds_open` is 0: held invoices, held unapplied money and open founder
      alerts), and legal's `/health` says `"status": "ok"`, or `"warning"` whose **only** warnings are
      `optional_caller_unset:<name>` (AEGIS RB-L1: a caller token not set yet must never silence the hold alarm, which

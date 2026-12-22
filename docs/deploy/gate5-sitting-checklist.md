@@ -258,8 +258,10 @@ the connector must be connected, with founder approval, before the sitting.
 
 The `capacity` runner step now runs after `portal` and gates only `admission`.
 It needs fresh byte counts and measured one-client growth, which exist only after
-the portal is live. A capacity HOLD leaves admission closed and blocks nothing
-else. Begin the step only with that evidence in hand: a FAIL close stops the run.
+the portal is live. A capacity HOLD leaves admission closed. [Round 12: since round 10 capacity is the last step
+of the sitting run, so a HOLD also keeps sitting 1 from SITTING1_COMPLETE, and every admission run needs that:
+close capacity again with a fresh measurement once it passes.] Begin the step only with that evidence in hand: a
+FAIL close stops the run.
 
 ## Decision update (2026-11-18)
 
@@ -1010,3 +1012,35 @@ read back seo health after `begin owner-activation:seo`, then close within 30 mi
   `{"result": "PASS", "checked": [...], "admission_run_id": "<that id>"}` (`ADMISSION_RUN_ID_REQUIRED`,
   `ADMISSION_RUN_ID_NOT_THIS_RUN`). Each admission run's attestation is then its own evidence, so a marker left by a
   failed claim in one admission run never blocks the next one.
+
+### Round 12 (brief gate5-runner2-round12.md; Andre approved "the true fix" 00:46 PT and path A 00:51 PT)
+
+Built this round (no main-test change needed):
+- **One export model (B1; rt-gremlin validation-inconsistent:freeze_plan.py:313).** freeze_plan and the runner's
+  baseline check read the export only through `freeze_plan.export_model`. Every view the export repeats must agree:
+  a non-empty `environment.services` lists exactly `services[]` (ids and names); a volume's `mountedOn` names a
+  service of the export with that id (`VOLUME_ATTACHMENT`); each service's `config.volumeMounts`, its `volumes` list
+  and the `environment.volumes` mounted on it are the same ids at the same paths. Otherwise
+  `BASELINE_INCONSISTENT:<what>`. An empty `environment.services` counts as not given.
+- **Expectations from the plan (B2; rt-nemesis business-logic-abuse:freeze_plan.py:324).** Mount paths come from
+  topology_plan.json (`/volume` for coordinator and observer, `/data` for the rest). The admin start commands come
+  from the same contract that phase_templates stages (`/opt/venv/bin/python -I -B
+  /opt/zbm-maintenance/admin_launcher.py <role>`). In an admission export, each admin role must run exactly its
+  plan command (`START_COMMAND_NOT_PLAN:<role>`), and each volume must be at its plan path (`VOLUME_FACTS:<owner>`).
+  Optional deploy settings seen in production are accepted with exact types: `healthcheckPath`, `requiredMountPath`,
+  `drainingSeconds`, `overlapSeconds`, `cpu`, `memoryBytes`.
+- **finance data dir (true fix).** closed-configuration now stages `FIN_DATA_DIR=/data/finance`, the name finance-py
+  reads. Before, phase_templates staged `FINANCE_DATA_DIR`, which nothing reads; production has that inert name since
+  Nov 22.
+- **status** prints `run` only when the registry is VALID and, for an admission run, the sitting-1 binding is VALID.
+- **SITTING1_LOCKED at the decisions PASS inside begin** is a plain refusal
+  (`SITTING1_LOCKED:decisions_LEFT_OPEN:RETRY_WITH_CLOSE_PASS`): decisions stays UNKNOWN, and
+  `close decisions --result PASS` asks for the fps again.
+- **BASELINE_STALE** now refuses with `BASELINE_STALE:STOP_AND_CONTACT_THE_COORDINATOR_NO_FRESH_RUN_RECOVERY`.
+- **Heartbeat (railway.md E.2):** if compliance's or finance's `/health` reports `"log_write_fault":true`, neither
+  ping is sent.
+
+Pending Andre's approval of a main-test edit (R12-Q1): path A proper. That is: sitting 1 frozen from the real
+12-service / 7-volume production, new-resources as ADOPT, and closed-configuration as CONVERGE. Until then the sitting
+plan still freezes only from a 7-service export, and the live production (12 services) refuses
+`EXISTING_SERVICE_SET`. **Do not start sitting 1 on this head.**

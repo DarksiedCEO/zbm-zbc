@@ -14,7 +14,7 @@ if __name__ == '__main__' and not (sys.flags.isolated and getattr(sys.flags, 'sa
                                    and sys.flags.dont_write_bytecode):
     sys.stderr.write('FREEZE_REFUSED: LAUNCH_NOT_ISOLATED (launch: python3 -I -B -P deploy/gate5/freeze_plan.py)\n')
     raise SystemExit(2)
-import argparse, datetime as dt, hashlib, importlib.util, json, math, os, re, stat, unicodedata  # noqa: E402
+import argparse, datetime as dt, hashlib, importlib.util, json, math, os, re, shlex, stat, unicodedata  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
@@ -30,7 +30,7 @@ def _sibling(name):
     spec.loader.exec_module(module)
     return module
 
-_sibling('credential_plan')
+credential_plan = _sibling('credential_plan')
 phase_templates = _sibling('phase_templates')
 
 EXISTING = ('detection', 'finance', 'ledger', 'legal', 'orchestrator', 'seo', 'stripe-gateway')
@@ -132,7 +132,11 @@ SERVICE_ID_KEYS = ({'id', 'name'}, {'state'})
 CONFIG_KEYS = (set(), {'source', 'build', 'deploy', 'volumeMounts'})
 SOURCE_KEYS = (set(), {'repo', 'branch', 'image'})
 OPEN_OBJECTS = ('environment', 'latestDeployment', 'tracing')  # closed to no keys (round 6)
-DEPLOY_KEYS = (set(), {'restartPolicyType', 'startCommand'})
+# Round 12 (B2): the optional deploy settings production really shows (Railway get-service-config, read-only pull
+# 2026-12-22), each with an exact type (check_baseline_values): health check path, required mount path, draining and
+# overlap seconds, cpu and memory. Still closed: any other key refuses.
+DEPLOY_KEYS = (set(), {'restartPolicyType', 'startCommand', 'healthcheckPath', 'requiredMountPath', 'drainingSeconds',
+                       'overlapSeconds', 'cpu', 'memoryBytes'})
 EMPTY_KEYS = (set(), set())
 
 def closed(obj, keys, code='BASELINE_SCHEMA'):
@@ -299,8 +303,29 @@ def _str(v, pattern):
 def _port(v):
     return type(v) is int and 1 <= v <= 65535
 
-def check_baseline_values(b):
-    """Round 6b: values of the closed schema (after check_baseline_shape's keys and container types)."""
+def plan_expect(topology=None):
+    """Round 12 (B2; rt-nemesis business-logic-abuse:324): what the plan itself says production carries, derived from
+    topology_plan.json (the bytes the plan pins; read from disk only when none are given), never from hand lists:
+    mount: role -> its volume's mount path (contract.mount: /data for the owners, /volume for coordinator and observer);
+    start_command: admin role -> the exact start command phase_templates stages (shlex.join of contract.entrypoint;
+    the owners keep their image entrypoint, D03, and have none)."""
+    if topology is None:
+        topology = json.loads((ROOT / 'topology_plan.json').read_text())
+    roles = topology['roles']
+    mount = {r: row['contract']['mount'] for r, row in roles.items() if row['contract']['mount']}
+    start = {r: shlex.join(row['contract']['entrypoint']) for r, row in roles.items() if r not in credential_plan.OWNERS}
+    need(set(mount) == set(OWNERS) | set(NEW_VOLUMES) and set(start) == set(NEW) - {'client-portal', 'compliance'},
+         'PLAN_TOPOLOGY')
+    return {'mount': mount, 'start_command': start}
+
+DEPLOY_PATH = re.compile(r'/[A-Za-z0-9._/-]{0,127}')
+
+def check_baseline_values(b, expect):
+    """Round 6b: values of the closed schema (after check_baseline_shape's keys and container types). Round 12 (B2):
+    a mount path is one of the plan's mount paths, and a start command is plain LIMITATION text or exactly one of the
+    plan's admin start commands (which start with '/' and so are not LIMITATION text)."""
+    mounts = set(expect['mount'].values())
+    starts = set(expect['start_command'].values())
     need(b.get('schema', 1) == 1 and type(b.get('schema', 1)) is int, 'BASELINE_VALUE:schema')
     need(_str(b['captured_at'], CANONICAL_INSTANT), 'CAPTURED_AT_NOT_CANONICAL')
     need('authority' not in b or _str(b['authority'], LABEL), 'BASELINE_VALUE:authority')
@@ -321,7 +346,7 @@ def check_baseline_values(b):
         need(_str(v.get('name', 'x'), LABEL) and _str(v.get('state', 'x'), STATE) and type(v['sizeMB']) is int
              and type(v['stagedChangeCount']) is int and _str(v['region'], REGIONS), 'BASELINE_VALUE:volume')
         m = v['mountedOn']
-        need(uuid_ok(m['serviceId']) and _str(m['serviceName'], SERVICE_NAME) and m['mountPath'] == '/data',
+        need(uuid_ok(m['serviceId']) and _str(m['serviceName'], SERVICE_NAME) and m['mountPath'] in mounts,
              'BASELINE_VALUE:mountedOn')
     for s in b['services']:
         need(s.get('staged', False) is False, 'BASELINE_STAGED')
@@ -335,14 +360,24 @@ def check_baseline_values(b):
              and (src.get('image') is None or _str(src['image'], IMAGE)), 'BASELINE_VALUE:source')
         dep = cfg.get('deploy') or {}
         need(dep.get('restartPolicyType') in (None, *RESTART_POLICIES), 'BASELINE_VALUE:restartPolicyType')
-        need(dep.get('startCommand') is None or _str(dep['startCommand'], START_COMMAND), 'BASELINE_VALUE:startCommand')
+        need(dep.get('startCommand') is None or _str(dep['startCommand'], START_COMMAND) or dep['startCommand'] in starts,
+             'BASELINE_VALUE:startCommand')
+        need(dep.get('healthcheckPath') is None or _str(dep['healthcheckPath'], DEPLOY_PATH), 'BASELINE_VALUE:deploy')
+        need(dep.get('requiredMountPath') is None or dep['requiredMountPath'] in mounts, 'BASELINE_VALUE:deploy')
+        need(all(k not in dep or (type(dep[k]) is int and 0 <= dep[k] <= 3600) for k in ('drainingSeconds',
+                                                                                         'overlapSeconds')),
+             'BASELINE_VALUE:deploy')
+        need('cpu' not in dep or (type(dep['cpu']) in (int, float) and type(dep['cpu']) is not bool
+                                  and math.isfinite(dep['cpu']) and 0 < dep['cpu'] <= 32), 'BASELINE_VALUE:deploy')
+        need('memoryBytes' not in dep or (type(dep['memoryBytes']) is int and 0 < dep['memoryBytes'] <= 2 ** 40),
+             'BASELINE_VALUE:deploy')
         for vid, m in (cfg.get('volumeMounts') or {}).items():
             need(uuid_ok(vid) and type(m) is dict and set(m) <= {'mountPath', 'backupSchedules'}
-                 and m.get('mountPath') == '/data'
+                 and m.get('mountPath') in mounts
                  and (type(m.get('backupSchedules', [])) is list
                       and all(x in BACKUP_SCHEDULES for x in m.get('backupSchedules', []))),
                  'BASELINE_VALUE:volumeMounts')
-        need(all(type(x) is dict and set(x) == {'id', 'mountPath'} and uuid_ok(x['id']) and x['mountPath'] == '/data'
+        need(all(type(x) is dict and set(x) == {'id', 'mountPath'} and uuid_ok(x['id']) and x['mountPath'] in mounts
                  for x in s.get('volumes', [])), 'BASELINE_VALUE:volumes')
         d = s['domains']
         need(set(d) == {'serviceDomains', 'customDomains'}
@@ -351,7 +386,7 @@ def check_baseline_values(b):
                  and _port(x['proxyPort']) and _port(x['applicationPort']) for x in s['tcpProxies']),
              'BASELINE_VALUE:tcpProxies')
 
-def check_baseline_shape(b):
+def check_baseline_shape(b, expect):
     """The closed schema above, with types, before any value is used (named refusals only, never a crash)."""
     closed(b, TOP_KEYS)
     env = closed(b['environment'], ENV_KEYS)
@@ -368,7 +403,7 @@ def check_baseline_shape(b):
     for s in b['services']:
         closed(s, SERVICE_KEYS)
         closed(s['service'], SERVICE_ID_KEYS)
-        need(type(s['service']['name']) is str, 'BASELINE_SCHEMA')
+        need(type(s['service']['name']) is str and type(s['service']['id']) is str, 'BASELINE_SCHEMA')
         cfg = closed(s['config'], CONFIG_KEYS)
         need(all(type(cfg.get(k)) in (dict, type(None)) for k in CONFIG_KEYS[1]), 'BASELINE_SCHEMA')
         closed(cfg.get('source') or {}, SOURCE_KEYS)
@@ -379,57 +414,102 @@ def check_baseline_shape(b):
             closed(s.get(k, {}), EMPTY_KEYS)
         closed(cfg.get('build') or {}, EMPTY_KEYS)
         dep = closed(cfg.get('deploy') or {}, DEPLOY_KEYS)
-        need(all(type(v) in (str, type(None)) for v in dep.values()), 'BASELINE_SCHEMA')
+        need(all(type(dep.get(k)) in (str, type(None)) for k in ('restartPolicyType', 'startCommand', 'healthcheckPath',
+                                                                 'requiredMountPath')), 'BASELINE_SCHEMA')
         need(type(s['variableNames']) is list
              and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in s['variableNames']),
              'BASELINE_VARIABLE_NAME')
-    check_baseline_values(b)
+        need(type(s['stagedChanges']) is list, 'BASELINE_SCHEMA')
+    check_baseline_values(b, expect)
 
-def check_baseline(b, kind='sitting'):
+def export_model(b):
+    """Round 12 (B1, the ONE export model; rt-gremlin validation-inconsistent:freeze_plan.py:313): the shape-checked
+    export parsed once into {project, environment, captured_at, services: {name: {id, source, deploy, variableNames,
+    domains, tcpProxies, stagedChanges, mounts: {volume id: path}}}, volumes: {owner name: {id, serviceId, mountPath,
+    sizeMB, region, stagedChangeCount, raw}}}. Every view the export repeats must agree, or BASELINE_INCONSISTENT:<what>:
+    service names unique (EXISTING_SERVICE_SET) and ids unique (SERVICE_IDS); environment.services (when non-empty) lists exactly services[] (id, name); a volume's
+    mountedOn names a service of the export (VOLUME_ATTACHMENT if its serviceId is not that service's id); one volume
+    per owner (VOLUME_OWNERS), volume ids unique (VOLUME_IDS); each service's config.volumeMounts, its volumes list and
+    the environment.volumes mounted on it are the same ids at the same paths. freeze_plan and the sitting runner read
+    the export only through this model."""
+    env = b['environment']
+    services = {}
+    for s in b['services']:
+        n = s['service']['name']
+        need(n not in services, 'EXISTING_SERVICE_SET')  # a name twice is a wrong service set
+        cfg = s['config']
+        mounts = {vid: m['mountPath'] for vid, m in (cfg.get('volumeMounts') or {}).items()}
+        listed = {x['id']: x['mountPath'] for x in s.get('volumes', [])}
+        need(len(listed) == len(s.get('volumes', [])) and listed == mounts, 'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n)
+        services[n] = {'id': s['service']['id'], 'source': dict(cfg.get('source') or {}),
+                       'deploy': dict(cfg.get('deploy') or {}), 'variableNames': sorted(s['variableNames']),
+                       'domains': s['domains'], 'tcpProxies': s['tcpProxies'], 'stagedChanges': s['stagedChanges'],
+                       'mounts': mounts}
+    by_id = {v['id']: n for n, v in services.items()}
+    need(len(by_id) == len(services), 'SERVICE_IDS')
+    if env.get('services'):
+        # An absent or EMPTY environment.services is a view the export does not give (the main-test fixture,
+        # test_sitting_runner.synthetic_baseline, writes []); a non-empty one must list exactly services[].
+        need(sorted((x['id'], x['name']) for x in env['services']) == sorted((v['id'], n) for n, v in services.items()),
+             'BASELINE_INCONSISTENT:ENVIRONMENT_SERVICES')
+    volumes = {}
+    for v in env['volumes']:
+        m = v['mountedOn']
+        owner = m['serviceName']
+        need(owner in services, 'BASELINE_INCONSISTENT:VOLUME_OWNER_NOT_A_SERVICE')
+        need(m['serviceId'] == services[owner]['id'], 'VOLUME_ATTACHMENT')
+        need(owner not in volumes, 'VOLUME_OWNERS')
+        volumes[owner] = {'id': v['id'], 'serviceId': m['serviceId'], 'mountPath': m['mountPath'],
+                          'sizeMB': v['sizeMB'], 'region': v['region'], 'stagedChangeCount': v['stagedChangeCount'],
+                          'raw': v}
+    need(len({v['id'] for v in volumes.values()}) == len(volumes), 'VOLUME_IDS')
+    for n, s in services.items():
+        want = {v['id']: v['mountPath'] for o, v in volumes.items() if o == n}
+        need(s['mounts'] == want, 'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n)
+    return {'project': dict(env['project']), 'environment': dict(env['environment']), 'captured_at': b['captured_at'],
+            'services': services, 'volumes': volumes}
+
+def check_baseline(b, kind='sitting', topology=None):
     """kind 'sitting': the pre-sitting production (EXISTING services, OWNERS volumes, no owner start command, D03);
     kind 'admission' (round 10): production after sitting 1 (EXISTING + NEW services, OWNERS + NEW_VOLUMES volumes).
-    Same closed schema and values for both."""
+    Same closed schema and values for both. Round 12: every check reads the ONE export model (export_model), and the
+    expectations come from the plan (plan_expect over topology_plan.json; the runner passes the bytes it pinned).
+    Returns the model."""
     need(kind in KINDS, 'KIND')
+    expect = plan_expect(topology)
     need(type(b) is dict and type(b.get('environment')) is dict and type(b.get('services')) is list, 'BASELINE_SCHEMA')
-    check_baseline_shape(b)
+    check_baseline_shape(b, expect)
     try:
         captured = dt.datetime.fromisoformat(b['captured_at'].replace('Z', '+00:00'))
     except (KeyError, AttributeError, TypeError, ValueError):
         raise Refused('CAPTURED_AT') from None
     need(captured.tzinfo is not None, 'CAPTURED_AT')
     env = b['environment']
-    need(type(env.get('project')) is dict and type(env.get('environment')) is dict
-         and type(env.get('volumes')) is list, 'BASELINE_SCHEMA')
     need(env['project'].get('name') == 'zbm-zbc' and env['environment'].get('name') == 'production', 'TARGET_NAMES')
     need(uuid_ok(env['project'].get('id')) and uuid_ok(env['environment'].get('id')), 'TARGET_IDS')
-    for s in b['services']:
-        need(type(s) is dict and type(s.get('service')) is dict and type(s.get('config')) is dict
-             and type(s.get('variableNames')) is list and all(type(n) is str for n in s['variableNames'])
-             and type(s.get('stagedChanges')) is list and type(s['config'].get('deploy') or {}) is dict
-             and type(s['config'].get('source') or {}) is dict and type(s['config'].get('volumeMounts') or {}) is dict,
-             'BASELINE_SCHEMA')
-        need(uuid_ok(s['service'].get('id')), 'SERVICE_IDS')
-    need(all(type(s['service'].get('name')) is str for s in b['services']), 'BASELINE_SCHEMA')
-    names = sorted(s['service']['name'] for s in b['services'])
-    need(names == sorted(KIND_SERVICES[kind]), 'EXISTING_SERVICE_SET')
-    need(all(s['stagedChanges'] == [] for s in b['services']), 'STAGED_CHANGES_PRESENT')
-    need(all(type(v) is dict and type(v.get('mountedOn')) is dict and uuid_ok(v.get('id')) for v in env['volumes']),
-         'BASELINE_SCHEMA')
-    need(all(v.get('stagedChangeCount') == 0 and type(v.get('stagedChangeCount')) is int for v in env['volumes']),
-         'STAGED_VOLUME_CHANGES')
-    for s in b['services']:
+    need(all(uuid_ok(s['service']['id']) for s in b['services']), 'SERVICE_IDS')
+    need(all(uuid_ok(v['id']) for v in env['volumes']), 'BASELINE_SCHEMA')
+    model = export_model(b)
+    services, volumes = model['services'], model['volumes']
+    need(sorted(services) == sorted(KIND_SERVICES[kind]), 'EXISTING_SERVICE_SET')
+    need(all(s['stagedChanges'] == [] for s in services.values()), 'STAGED_CHANGES_PRESENT')
+    need(all(v['stagedChangeCount'] == 0 for v in volumes.values()), 'STAGED_VOLUME_CHANGES')
+    for name, s in services.items():
+        start = s['deploy'].get('startCommand')
         # D03: an inherited start command would survive the image switch; stop instead.
-        if kind == 'sitting' and s['service']['name'] in OWNERS:
-            need('startCommand' not in (s['config'].get('deploy') or {}), 'OWNER_START_COMMAND_PRESENT:' + s['service']['name'])
-    owners = [v['mountedOn'].get('serviceName') for v in env['volumes']]
+        if kind == 'sitting' and name in OWNERS:
+            need('startCommand' not in s['deploy'], 'OWNER_START_COMMAND_PRESENT:' + name)
+        # Round 12 (B2): after sitting 1 the admin roles run exactly the plan's start command.
+        if kind == 'admission' and name in expect['start_command']:
+            need(start == expect['start_command'][name], 'START_COMMAND_NOT_PLAN:' + name)
+        need(start not in expect['start_command'].values() or expect['start_command'].get(name) == start,
+             'START_COMMAND_NOT_PLAN:' + name)
     # Exactly one volume per owner: a second volume mounted on an owner must not silently replace the first.
-    need(len(owners) == len(set(owners)) and sorted(owners) == sorted(KIND_VOLUMES[kind]), 'VOLUME_OWNERS')
-    vols = {v['mountedOn']['serviceName']: v for v in env['volumes']}
-    need(len({v['id'] for v in env['volumes']}) == len(env['volumes']), 'VOLUME_IDS')
-    for name, v in vols.items():
-        need(v.get('region') == 'us-west2' and v.get('sizeMB') == 5000 and type(v.get('sizeMB')) is int
-             and v['mountedOn'].get('mountPath') == '/data', 'VOLUME_FACTS:' + name)
-    return vols
+    need(sorted(volumes) == sorted(KIND_VOLUMES[kind]), 'VOLUME_OWNERS')
+    for name, v in volumes.items():
+        need(v['region'] == 'us-west2' and v['sizeMB'] == 5000 and v['mountPath'] == expect['mount'][name],
+             'VOLUME_FACTS:' + name)
+    return model
 
 def _no_dupes(pairs):
     out = {}
@@ -476,12 +556,12 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
          'INPUTS')
     b = decode_baseline(baseline_raw)
     check_plan_values(b, 'BASELINE')
-    vols = check_baseline(b, kind)
-    env = b['environment']
-    ids = {s['service']['name']: s['service']['id'] for s in b['services']}
-    need(all(uuid_ok(i) for i in ids.values()) and len(set(ids.values())) == len(ids), 'SERVICE_IDS')
-    # Round 4: each owner volume is attached to that owner's service id (mountedOn.serviceId), not only by name.
-    need(all(v['mountedOn'].get('serviceId') == ids.get(name) for name, v in vols.items()), 'VOLUME_ATTACHMENT')
+    model = check_baseline(b, kind, json.loads(inputs['topology_plan.json'].decode('utf-8')))
+    env = model
+    ids = {n: s['id'] for n, s in model['services'].items()}
+    # Round 4: each owner volume is attached to that owner's service id (mountedOn.serviceId), not only by name
+    # (round 12: export_model refuses VOLUME_ATTACHMENT).
+    vols = {n: v['raw'] for n, v in model['volumes'].items()}
     fill = {'<production-project-id>': env['project']['id'], '<production-environment-id>': env['environment']['id'],
             **{f'<service-id:{n}>': i for n, i in ids.items()}}
     text = json.dumps(phase_templates.templates(read_text=lambda name: inputs[name].decode('utf-8')), sort_keys=True)
@@ -497,19 +577,20 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
     decisions = parse_decisions(inputs['open_decisions.json'])
     decision_rows = check_decision_ids(check_decisions(decisions))
     preserve = {}
-    for s in b['services']:
-        name = s['service']['name']
-        mounts = s['config'].get('volumeMounts') or {}
-        source = s['config'].get('source') or {}
+    raw_source = {x['service']['name']: x['config'].get('source') for x in b['services']}
+    raw_mounts = {x['service']['name']: x['config'].get('volumeMounts') or {} for x in b['services']}
+    for name, s in sorted(model['services'].items()):
+        mounts = raw_mounts[name]
+        source = s['source']
         preserve[name] = {
-            'variableNames': sorted(s['variableNames']), 'domains': s['domains'], 'tcpProxies': s['tcpProxies'],
-            'volume': vols.get(name), 'source': s['config'].get('source'),
+            'variableNames': s['variableNames'], 'domains': s['domains'], 'tcpProxies': s['tcpProxies'],
+            'volume': vols.get(name), 'source': raw_source[name],
             # D07: what each service deploys from, compared again at the baseline step. Auto-deploy is not
             # observable here; the production branch replaces the old 'auto-deploy off' assumption.
             'source_repo': source.get('repo'), 'source_branch': source.get('branch'),
             'source_image': source.get('image'),
             'schedule_observation': 'EXPOSED' if any('backupSchedules' in m for m in mounts.values()) else 'UNKNOWN_NOT_EMPTY',
-            'restart_policy_observation': (s['config'].get('deploy') or {}).get('restartPolicyType') or 'UNKNOWN'}
+            'restart_policy_observation': s['deploy'].get('restartPolicyType') or 'UNKNOWN'}
     if kind == 'admission':
         # Round 10: the admission run checks a fresh baseline against this one and runs no phase: no phases.
         return dict(

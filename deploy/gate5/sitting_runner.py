@@ -178,6 +178,9 @@ KEYSTORE = globals().get('KEYSTORE')
 # fresh-run recovery once production-branch-repoint has passed (its readback is single-use evidence): stop and contact
 # the coordinator.
 BASELINE_MAX_GAP = dt.timedelta(hours=6)
+# Round 12 (rt-puppeteer): the refusal itself carries the advice (it is shown when begin or close refuses, which is
+# exactly when the action text is not printed).
+BASELINE_STALE = 'BASELINE_STALE:STOP_AND_CONTACT_THE_COORDINATOR_NO_FRESH_RUN_RECOVERY'
 COMMISSION_KEYS = frozenset({'state', 'seed_sha256', 'passes', 'log_sha256', 'seed_approved', 'listener_started',
                              'scheduler_started'})
 PASS_KEYS = frozenset({'existing_store', 'proposal_id', 'log_records'})
@@ -1337,7 +1340,8 @@ class Run:
         if live and self.m['kind'] == 'admission':
             # Round 11 (rt-revenant/rt-blackout/rt-splitsecond high): every PASS/UNKNOWN record of an admission run
             # re-verifies its sitting-1 run AFTER every typed confirmation, and sitting 1's shared run lock is held
-            # from this check through the record link (a `stop` of sitting 1 waits for it). A stopped, changed,
+            # from this check through the record link (a `stop` of sitting 1 cannot take its lock meanwhile: it waits up
+            # to WRITER_LOCK_WAIT_SECONDS, then refuses RUN_LOCKED and is run again). A stopped, changed,
             # unreadable or locked sitting 1 refuses here, before anything is anchored. FAIL/STOP never check it.
             with sitting1_held(self.m['sitting1']['run_dir'], self.m['target']) as binding:
                 need(binding == self.m['sitting1'], 'SITTING1_CHANGED')
@@ -1924,7 +1928,9 @@ def status(d):
                 out['control_schedule_activation_deadline'] = first_due_deadline(due)
             except Refused as e:
                 out['control_schedule_activation_deadline'] = 'UNAVAILABLE:' + safe_text(e)[:60]
-        if (kind_of[0] and not stop and chain_ok == 'VALID'
+        # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
+        # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
+        if (kind_of[0] and not stop and chain_ok == 'VALID' and registry == 'VALID' and sitting1 in (None, 'VALID')
                 and all(state.get(n) == 'PASS' for n in KIND_STEPS[kind_of[0]])):
             out['run'] = 'SITTING1_COMPLETE' if kind_of[0] == 'sitting' else 'ADMISSION_RUN_COMPLETE'
         return out
@@ -2449,7 +2455,9 @@ def baseline_check(ev, frozen, evidence_sha, now):
         raise Refused('BASELINE_SCHEMA') from None
 
 def _baseline_check(ev, frozen, evidence_sha, now):
-    freeze_plan.check_baseline(ev, frozen.get('kind', 'sitting'))  # round 10: the admission run's export has 12
+    # Round 12 (B1/B2): the ONE export model, checked against the plan's own expectations (the topology bytes this
+    # run pinned); everything below reads only the model. Round 10: the admission run's export has 12 services.
+    model = freeze_plan.check_baseline(ev, frozen.get('kind', 'sitting'), json.loads(gate5_text('topology_plan.json')))
     captured = dt.datetime.fromisoformat(ev['captured_at'].replace('Z', '+00:00'))
     need(captured.tzinfo is not None, 'BASELINE_NOT_FRESH')
     age = now - captured
@@ -2457,23 +2465,19 @@ def _baseline_check(ev, frozen, evidence_sha, now):
     # baseline now also passes: captured after the step's UNKNOWN record, at most 30 minutes old).
     need(-CAPTURE_SKEW <= age <= dt.timedelta(hours=2), 'BASELINE_NOT_FRESH')
     target = plan_target(frozen)
-    env = ev['environment']
-    need(env['project']['id'] == target['project_id'] and env['environment']['id'] == target['environment_id'],
+    need(model['project']['id'] == target['project_id'] and model['environment']['id'] == target['environment_id'],
          'BASELINE_TARGET_NOT_FROZEN')
-    for v in env['volumes']:
-        owner = v['mountedOn']['serviceName']
+    for owner, v in model['volumes'].items():
         need(target['volumes'].get(owner) == v['id'], 'BASELINE_VOLUME_ID_DRIFT')
         # Round 4: the volume must be attached to the bound service id, not only to a service of that name.
-        need(v['mountedOn'].get('serviceId') == target['services'].get(owner), 'BASELINE_VOLUME_ATTACHMENT_DRIFT')
-    for s in ev['services']:
-        n = s['service']['name']
-        need(type(n) is str and n in frozen['preserve'], 'BASELINE_SCHEMA')
-        need(target['services'].get(n) == s['service']['id'], 'BASELINE_SERVICE_ID_DRIFT:' + n)
+        need(v['serviceId'] == target['services'].get(owner), 'BASELINE_VOLUME_ATTACHMENT_DRIFT')
+    for n, s in model['services'].items():
+        need(n in frozen['preserve'], 'BASELINE_SCHEMA')
+        need(target['services'].get(n) == s['id'], 'BASELINE_SERVICE_ID_DRIFT:' + n)
         p = frozen['preserve'][n]
-        need(sorted(s['variableNames']) == p['variableNames'] and s['domains'] == p['domains'], 'BASELINE_DRIFT:' + n)
+        need(s['variableNames'] == p['variableNames'] and s['domains'] == p['domains'], 'BASELINE_DRIFT:' + n)
         need(s['tcpProxies'] == p.get('tcpProxies'), 'BASELINE_TCP_PROXY_DRIFT:' + n)
-        src = s['config'].get('source') or {}
-        need(type(src) is dict, 'BASELINE_SCHEMA')
+        src = s['source']
         seen = (src.get('repo'), src.get('branch'), src.get('image'))
         need(seen == (p.get('source_repo'), p.get('source_branch'), p.get('source_image')),
              'BASELINE_SOURCE_DRIFT:' + n)
@@ -3112,6 +3116,12 @@ def _begin(d, name, frozen_path, binding, evidence):
         if s['kind'] == 'writer':
             return _run_writer(run, frozen, name, str(Path(binding).resolve()), binding_sha)
     except BaseException as e:
+        if (isinstance(e, Refused) and str(e) == 'SITTING1_LOCKED' and run is not None and run.chain.pending is None
+                and run.status(name) == 'UNKNOWN' and take_pending() is None):
+            # Round 12 (rt-inquisitor claim-falsified:checklist:976): sitting 1 locked past the wait at the PASS of
+            # decisions inside begin refused before anything was anchored: a plain retryable refusal. The step stays
+            # UNKNOWN (nothing else was written); `close decisions --result PASS` asks for the fps again.
+            raise Refused('SITTING1_LOCKED:' + name + '_LEFT_OPEN:RETRY_WITH_CLOSE_PASS') from None
         if _begun(run, name):
             fail_step(run, name, 'EXCEPTION:' + type(e).__name__)
             raise Refused('STEP_FAILED_STOPPED:' + name + ':' + type(e).__name__) from None
@@ -3155,7 +3165,7 @@ def baseline_fresh(run):
     b = chain_record(run.chain, 'baseline', 'PASS') if run is not None else None
     need(b is not None, 'PREVIOUS_STEP_NOT_PASS')
     at = dt.datetime.fromisoformat(b['at'])
-    need(dt.timedelta(0) <= dt.datetime.now(dt.timezone.utc) - at <= BASELINE_MAX_GAP, 'BASELINE_STALE')
+    need(dt.timedelta(0) <= dt.datetime.now(dt.timezone.utc) - at <= BASELINE_MAX_GAP, BASELINE_STALE)
 
 def writer_argv(run, binding, binding_sha):
     # From the per-process snapshot (the bytes the manifest check hashed): no second read in this process. The

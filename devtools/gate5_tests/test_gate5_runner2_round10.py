@@ -52,18 +52,24 @@ def post_sitting_baseline(pre, new_ids):
     volumes plus the 3 new ones (synthetic)."""
     b = copy.deepcopy(pre)
     b["captured_at"] = now_canonical()
+    # Round 12 (B3; rt-nemesis business-logic-abuse:freeze_plan.py:324): the new roles as sitting 1 really leaves them
+    # (the plan's own mount paths and admin start commands: coordinator/observer volumes at /volume, admin roles started
+    # by '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py <role>'), not '/data' and no command.
+    expect = fp.plan_expect()
     for n, sid in sorted(new_ids["services"].items()):
         vol = []
         if n in new_ids["volumes"]:
             vid = new_ids["volumes"][n]
             b["environment"]["volumes"].append({
                 "id": vid, "name": n + "-data", "state": "live", "region": "us-west2", "sizeMB": 5000,
-                "mountedOn": {"serviceId": sid, "serviceName": n, "mountPath": "/data"}, "stagedChangeCount": 0})
-            vol = [{"id": vid, "mountPath": "/data"}]
+                "mountedOn": {"serviceId": sid, "serviceName": n, "mountPath": expect["mount"][n]},
+                "stagedChangeCount": 0})
+            vol = [{"id": vid, "mountPath": expect["mount"][n]}]
+        deploy = {"startCommand": expect["start_command"][n]} if n in expect["start_command"] else {}
         b["services"].append({
             "service": {"id": sid, "name": n, "state": "live"}, "environment": {}, "staged": False,
-            "config": {"source": {"image": "ghcr.io/example/" + n + "@sha256:" + "c" * 64}, "build": {}, "deploy": {},
-                       "volumeMounts": {v["id"]: {"mountPath": "/data"} for v in vol}},
+            "config": {"source": {"image": "ghcr.io/example/" + n + "@sha256:" + "c" * 64}, "build": {}, "deploy": deploy,
+                       "volumeMounts": {v["id"]: {"mountPath": v["mountPath"]} for v in vol}},
             "stagedChanges": [], "variableNames": ["PORT"], "volumes": vol,
             "domains": {"serviceDomains": [], "customDomains": []}, "tcpProxies": [], "latestDeployment": {},
             "tracing": {}})

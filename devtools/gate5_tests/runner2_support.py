@@ -398,3 +398,112 @@ def begun_before(step, instant):
 def deployment_id():
     """Round 7: a fresh synthetic Railway deployment id (UUID) per readback row."""
     return str(_uuid.uuid4())
+
+
+# ------------------------------------------------------------------------------------------------ round 12 (B3)
+# The real shape of production, from the coordinator's read-only pull of 2026-12-22 (names, sources, mounts, start
+# commands, deploy settings and variable NAMES; no values): /home/claude/notes/gate5-runner2/r12/
+# live-production-configs-20261222.json (sha256 94cd21fb...) and live-production-describe-20261222.txt (23add2c4...).
+# Written here in the runner's export schema. Service and volume ids are FRESH per call (never the live ones); the
+# project and environment ids are the writer's AUTHORIZED_TARGET (which are the live ones).
+_ADMIN = "ghcr.io/darksiedceo/zbm-gate5-admin@sha256:f9cd97f88f168a90b848499d7f978448c1d7904202f68e163df0e62d2496f76a"
+_IMAGE = {
+    "legal": "ghcr.io/darksiedceo/zbm-gate5-legal@sha256:78e4a776ba6cdd8115ed5dd5aafaf5fe2275de92168c6c0a317a9ea306ced9c4",
+    "finance": "ghcr.io/darksiedceo/zbm-gate5-finance@sha256:b7423f8373626b1cadadea83bd9ca0b565e0a2e8b5f99688b87091573989c765",
+    "seo": "ghcr.io/darksiedceo/zbm-gate5-seo@sha256:07c3937978a477d2d8f72e633a6f21053b85178528ef67e0f785d58a7f9300c9",
+    "compliance": "ghcr.io/darksiedceo/zbm-gate5-compliance@sha256:fee2c2d2793658ac7124d36e80cde981a2e980512f7381c9c9c1bbac9da99a5e",
+    "ledger": "ghcr.io/darksiedceo/zbm-gate5-ledger@sha256:61bd908be485600b06aa2b54bdeb12521eedda9571dea0c10d9fa1379ed00f89",
+    "coordinator": _ADMIN, "observer": _ADMIN, "backup-trigger": _ADMIN}
+_ADMIN_DEPLOY = {"cpu": 1, "memoryBytes": 512000000, "restartPolicyType": "NEVER", "drainingSeconds": 45,
+                 "overlapSeconds": 0}
+_OWNER_DEPLOY = {"healthcheckPath": "/health", "restartPolicyType": "NEVER", "requiredMountPath": "/data",
+                 "drainingSeconds": 45, "overlapSeconds": 0}
+_LIVE_NAMES = {
+    "coordinator": ["BACKUP_CAPACITY_POLICY", "BACKUP_LAUNCH_ENABLED"],
+    "backup-trigger": ["BACKUP_LAUNCH_ENABLED"],
+    "observer": ["BACKUP_ALERTS_ENABLED", "BACKUP_ALERT_FROM", "BACKUP_FIRST_DUE_UTC_SECONDS", "BACKUP_LAUNCH_ENABLED"],
+    "compliance": ["BACKUP_CAPACITY_POLICY", "BACKUP_LAUNCH_ENABLED", "BACKUP_MEMBER", "BACKUP_RECOVERY_MODE",
+                   "BACKUP_VOLUME", "COMPLIANCE_DATA_DIR", "PORT", "RAILWAY_RUN_UID"],
+    "client-portal": [],
+    "legal": ["BACKUP_CAPACITY_POLICY", "BACKUP_LAUNCH_ENABLED", "BACKUP_MEMBER", "BACKUP_RECOVERY_MODE",
+              "BACKUP_VOLUME", "LEDGER_SERVICE_TOKEN", "LEDGER_SERVICE_URL", "LEGAL_ANDRE_APPROVAL_TOKEN",
+              "LEGAL_BIND_ADDR", "LEGAL_CALLER_TOKENS", "LEGAL_DATA_DIR", "LEGAL_ONBOARDING_CALLER_TOKEN",
+              "LEGAL_SERVICE_TOKEN", "PORT", "RAILWAY_RUN_UID"],
+    "finance": ["BACKUP_CAPACITY_POLICY", "BACKUP_LAUNCH_ENABLED", "BACKUP_MEMBER", "BACKUP_RECOVERY_MODE",
+                "BACKUP_VOLUME", "FINANCE_DATA_DIR", "FIN_ANDRE_APPROVAL_TOKEN", "FIN_BIND_ADDR", "FIN_CALLER_TOKENS",
+                "FIN_DATA_DIR", "FIN_LEGAL_CALLER_TOKEN", "FIN_LEGAL_TOKEN", "FIN_LEGAL_URL",
+                "FIN_ONBOARDING_CALLER_TOKEN", "FIN_SERVICE_TOKEN", "FIN_STRIPE_CANCEL_URL", "FIN_STRIPE_INCOMING",
+                "FIN_STRIPE_LIVE", "FIN_STRIPE_SECRET_KEY", "FIN_STRIPE_SUCCESS_URL", "FIN_STRIPE_WEBHOOK_SECRET",
+                "LEDGER_SERVICE_TOKEN", "LEDGER_SERVICE_URL", "PORT", "RAILWAY_RUN_UID"],
+    "seo": ["BACKUP_CAPACITY_POLICY", "BACKUP_LAUNCH_ENABLED", "BACKUP_MEMBER", "BACKUP_RECOVERY_MODE",
+            "BACKUP_VOLUME", "LEDGER_SERVICE_TOKEN", "LEDGER_SERVICE_URL", "PORT", "RAILWAY_RUN_UID",
+            "SEO_ANDRE_APPROVAL_TOKEN", "SEO_BIND_ADDR", "SEO_CALLER_TOKENS", "SEO_DATA_DIR",
+            "SEO_FINANCE_CALLER_TOKEN", "SEO_FINANCE_TOKEN", "SEO_FINANCE_URL", "SEO_KILLED_CAPABILITIES",
+            "SEO_LOG_HASH_KEY", "SEO_SERVICE_TOKEN"],
+    "ledger": ["LEDGER_BIND_ADDR", "LEDGER_CALLERS", "LEDGER_LOG_PATH", "PORT", "RAILWAY_RUN_UID"],
+    "orchestrator": ["DETECTION_SERVICE_TOKEN", "DETECTION_SERVICE_URL", "LEDGER_SERVICE_TOKEN", "LEDGER_SERVICE_URL",
+                     "ORCHESTRATOR_BIND_ADDR", "ORCHESTRATOR_SERVICE_TOKEN", "PORT"],
+    "detection": ["DETECTION_BIND_ADDR", "DETECTION_LEDGER_URL", "PORT", "RAILWAY_RUN_UID", "ZBM_SERVICE_TOKEN"],
+    "stripe-gateway": ["PORT", "STRIPE_GATEWAY_ALLOW_RAILWAY_PRIVATE_HTTP", "STRIPE_GATEWAY_BIND_ADDR",
+                       "STRIPE_GATEWAY_CALLER_TOKEN", "STRIPE_GATEWAY_FINANCE_PRIVATE_NAME",
+                       "STRIPE_GATEWAY_FINANCE_TOKEN", "STRIPE_GATEWAY_FINANCE_URL"]}
+_DOMAINS = {"orchestrator": ["orchestrator-production-70bd.up.railway.app"],
+            "stripe-gateway": ["stripe-gateway-production-30cf.up.railway.app"]}
+
+
+def live_shape_export(kind="sitting", captured=None):
+    """Round 12 (B3): an export in the runner's schema with production's real shape.
+    kind 'sitting': production as pulled on 2026-12-22: 12 services and 7 volumes, sitting 1 stopped before
+      secret-provision; the four repo-sourced services still on DarksiedCEO/zbm-zbc@main; compliance on its image with
+      no start command; legal/finance/seo on their pinned images.
+    kind 'admission': the same production as sitting 1 leaves it (repo services on branch production, the Ledger on
+      its owner image after ledger-switch, the portal on an image), names unchanged (a fixture, not a prediction of
+      the post-writer names).
+    Ids: fresh uuids per call; project/environment: AUTHORIZED_TARGET. Returns (export, ids) with ids =
+    {'services': {name: id}, 'volumes': {owner: id}}."""
+    import copy
+    import uuid
+    import freeze_plan as fp
+    expect = fp.plan_expect()
+    names = sorted(fp.EXISTING + fp.NEW)
+    sids = {n: str(uuid.uuid4()) for n in names}
+    vids = {n: str(uuid.uuid4()) for n in sorted(fp.OWNERS + fp.NEW_VOLUMES)}
+    volumes, services = [], []
+    for n in sorted(vids):
+        volumes.append({"id": vids[n], "name": n + "-data", "state": "live", "region": "us-west2", "sizeMB": 5000,
+                        "mountedOn": {"serviceId": sids[n], "serviceName": n, "mountPath": expect["mount"][n]},
+                        "stagedChangeCount": 0})
+    for n in names:
+        if n in ("ledger", "orchestrator", "detection", "stripe-gateway"):
+            source = {"repo": "DarksiedCEO/zbm-zbc", "branch": "main" if kind == "sitting" else "production"}
+            if n == "ledger" and kind == "admission":
+                source = {"image": _IMAGE["ledger"]}
+            deploy = {"healthcheckPath": "/health", "drainingSeconds": 15}
+            if n == "ledger":
+                deploy.update(requiredMountPath="/data")
+        elif n == "client-portal":
+            source = None if kind == "sitting" else {"image": "ghcr.io/darksiedceo/zbm-portal@sha256:" + "d" * 64}
+            deploy = {} if kind == "sitting" else {"healthcheckPath": "/health"}
+        else:
+            source = {"image": _IMAGE[n]}
+            deploy = copy.deepcopy(_ADMIN_DEPLOY if n in expect["start_command"] or n == "compliance"
+                                   else _OWNER_DEPLOY)
+            if n in expect["start_command"]:
+                deploy["startCommand"] = expect["start_command"][n]
+        vol = [{"id": vids[n], "mountPath": expect["mount"][n]}] if n in vids else []
+        services.append({"service": {"id": sids[n], "name": n, "state": "live"}, "staged": False,
+                         "config": {"source": source, "deploy": deploy,
+                                    "volumeMounts": {v["id"]: {"mountPath": v["mountPath"]} for v in vol}},
+                         "stagedChanges": [], "variableNames": list(_LIVE_NAMES[n]), "volumes": vol,
+                         "domains": {"serviceDomains": list(_DOMAINS.get(n, [])), "customDomains": []},
+                         "tcpProxies": []})
+    export = {"schema": 1, "captured_at": captured or captured_at(),
+              "environment": {"project": {"id": sr.provision_operator.AUTHORIZED_TARGET["project_id"],
+                                          "name": "zbm-zbc"},
+                              "environment": {"id": sr.provision_operator.AUTHORIZED_TARGET["environment_id"],
+                                              "name": "production"},
+                              "staged": False, "region": "us-west2",
+                              "services": [{"id": sids[n], "name": n} for n in names], "volumes": volumes,
+                              "buckets": [], "sharedVariableNames": []},
+              "services": services, "limitations": []}
+    return export, {"services": sids, "volumes": vids}

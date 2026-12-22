@@ -66,7 +66,11 @@ def templates(read_text=None):
             values['BACKUP_CAPACITY_POLICY'] = json.dumps(capacity, sort_keys=True, separators=(',', ':'))
         if role in custody.OWNERS:
             values.update(BACKUP_MEMBER=role, BACKUP_VOLUME='/data', BACKUP_RECOVERY_MODE='0', PORT='27001', RAILWAY_RUN_UID='0')
-            values['LEDGER_LOG_PATH' if role == 'ledger' else role.upper()+'_DATA_DIR'] = contract['source']
+            # Round 12 (true fix): the data-path variable is the one the topology contract names (FIN_DATA_DIR for
+            # finance, which finance-py reads), never role.upper() (which gave the inert FINANCE_DATA_DIR).
+            path_names = [n for n in contract['variable_names'] if n.endswith(('_DATA_DIR', '_LOG_PATH'))]
+            assert len(path_names) == 1, role
+            values[path_names[0]] = contract['source']
         if role == 'seo':
             # D16: pinned image has the robots.txt freeze bug; audits stay off (sticky, start-time) until resolved.
             values['SEO_KILLED_CAPABILITIES'] = SEO_KILLED_CAPABILITIES
