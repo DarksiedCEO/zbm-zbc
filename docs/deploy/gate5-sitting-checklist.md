@@ -1301,6 +1301,9 @@ repoint, merge, secret-commit and routing, deployment ids included. **D07's fp c
   password manager. Anything else refuses `CUSTODY_NOT_CONFIRMED:<service>.<NAME>`, and nothing is begun.
 - The confirmed list is recorded in the step's UNKNOWN record. `begin secret-provision` refuses
   `CUSTODY_NOT_CONFIRMED` if the writer could ask for a value that is not on it.
+- On production's shape of 2026-12-22 the list has 24 names: 20 existing and the 4 new values. Some names are copies
+  of another credential that the writer requires to be equal (for example finance `FIN_LEGAL_TOKEN` holds legal's
+  `LEGAL_SERVICE_TOKEN`). A copy of the source value covers them.
 - No rotation or replacement path for a missing copy exists. It is on hold with the founder.
 
 **Hidden entries: ONE rulebook (rt-gremlin :220/:222).**
