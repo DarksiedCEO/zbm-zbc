@@ -1463,6 +1463,16 @@ def evidence_claim(evidence_sha, ks):
         markers, _, _ = registry_state(ks)
     return markers.get(evidence_sha)
 
+def evidence_claim_anchored(evidence_sha, ks):
+    """Round 9: (the marker claiming this evidence or None, whether that marker is covered by the registry's key-store
+    anchor). A marker one past the anchor is a claim that did not complete (crash or failure before the anchor)."""
+    with RegistryLock():
+        markers, _, _ = registry_state(ks)
+        anchor = ks.get_registry(registry_id())
+    mk = markers.get(evidence_sha)
+    anchored = 0 if anchor is None else int(anchor.split(':', 1)[0])
+    return mk, mk is not None and mk['n'] <= anchored
+
 def claim_evidence(evidence_sha, run_id, name, ks=None):
     """Single use across runs: an O_EXCL marker per evidence identity sha256 under the private root, chained and
     anchored in the key store (round 5). Called only after the record that uses the evidence is committed."""
@@ -2644,7 +2654,8 @@ def stop(d, plan_path):
 def revoke_due(run):
     """Round 9 (rt-blackout partial-write-left:2450): steps whose latest record is a PASS that a halt revoked, or
     should have revoked, without its FAIL landing: (a) the step a chained STOP record names in facts.revoke; (b) a
-    PASS whose evidence is not claimed in the cross-run registry by this run and step (an evidence claim right after
+    PASS whose evidence is not claimed in the cross-run registry by this run and step, with the marker covered by the
+    registry's key-store anchor (evidence_claim_anchored; an evidence claim right after
     the commit failed, and so did the halt; a crash between commit and claim gives the same picture, and `stop`
     then revokes that PASS too: the run is being stopped). If the registry cannot be read, (b) is applied to the
     chain's last PASS-with-evidence only when it is the last record before any STOP/FAIL (an earlier PASS was
@@ -2659,12 +2670,12 @@ def revoke_due(run):
         if r['status'] != 'PASS' or r['evidence_sha256'] is None or state.get(r['step']) != 'PASS':
             continue
         try:
-            mk = evidence_claim(r['evidence_sha256'], run.ks)
-        except (Refused, OSError):
+            mk, anchored = evidence_claim_anchored(r['evidence_sha256'], run.ks)
+        except (Refused, OSError, ValueError):
             if live and live[-1] is r:
                 due.add(r['step'])
             continue
-        if mk is None or mk.get('run_id') != run.m['run_id'] or mk.get('step') != r['step']:
+        if mk is None or not anchored or mk.get('run_id') != run.m['run_id'] or mk.get('step') != r['step']:
             due.add(r['step'])
     return {n for n in due if state.get(n) == 'PASS'}
 

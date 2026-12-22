@@ -435,6 +435,29 @@ class RevokeCompletedByStop(Exact, r4.Base):
                 self.assertEqual((st["chain"], st["stopped"]), ("VALID", True))
                 self.assertEqual(self.status_of("baseline"), "FAIL")
 
+    def test_claim_marker_without_its_anchor_is_revoked_by_stop(self):
+        """The marker linked, then the registry anchor write failed and the disk filled (sweep2 fullfrom k=184..187):
+        the claim did not complete, so `stop` revokes the PASS."""
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "baseline")
+        real_link, real_set, down = os.link, self.ks.set_registry, []
+
+        def set_registry(rid, value):
+            down.append(1)
+            raise sr.Refused("KEYSTORE_WRITE_FAILED")
+
+        def link(a, b):
+            if down:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_link(a, b)
+
+        with patch.object(self.ks, "set_registry", set_registry), patch.object(sr.os, "link", link):
+            self.assertRefusedIn("STEP_FAILED_STOPPED:baseline", self.close, "baseline", self.baseline)
+        self.assertEqual(self.status_of("baseline"), "PASS")
+        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.status_of("baseline"), "FAIL")
+        self.assertEqual(sr.status(self.run)["chain"], "VALID")
+
     def test_stop_record_names_the_revoke(self):
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "baseline")

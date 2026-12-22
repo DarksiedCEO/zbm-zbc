@@ -814,7 +814,8 @@ code does it (not run against Railway or a real keychain):
   fatal fact leave the run open.
 - **`stop` finishes a revoke that could not be written.** A halt that revokes a PASS now names it in the STOP record
   (`facts.revoke`). `stop` FAILs every step whose latest record is a PASS that a chained STOP record names, or whose
-  evidence the cross-run registry does not show claimed by this run and step (when the registry cannot be read: only
+  evidence the cross-run registry does not show claimed by this run and step with the marker covered by the
+  registry's key-store anchor (a marker one past the anchor is a claim that did not complete; when the registry cannot be read: only
   the last PASS-with-evidence before any STOP/FAIL). Note: a crash between a PASS commit and its claim gives the same
   picture, so `stop` revokes that PASS too. `stop` then re-claims the evidence of every committed record (best effort;
   its output says `evidence_claims`) and prints the revoked steps.
