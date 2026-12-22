@@ -196,7 +196,7 @@ class BindingBytes(Exact, r4.Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(fake):
             self.try_call("begin", "secret-provision", "--binding", str(f), "--evidence",
-                          self.ev({"environment_staged_changes": 0}))
+                          self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
         return f, launches
 
     def test_validated_bytes_are_bound_and_handed_to_the_writer(self):
@@ -404,6 +404,21 @@ class ReadbackReplay(Exact, r4.Base):
             r = self.try_call("begin", "secret-commit", "--evidence", self.ev(g))
         self.assertIn("GUARD_EVIDENCE_MALFORMED", str(r))
         self.assertTrue(self.stopped())
+
+
+class ZeroStagedFresh(Exact, r4.Base):
+    """R7-Q1 (rt-revenant stale-state-accepted:1675): the writer's zero-staged pre-check is a fresh readback."""
+
+    def test_stale_or_undated_zero_staged_refuses(self):
+        self.history(*before("secret-provision"))
+        f = self.root / "binding.json"
+        f.write_text(json.dumps(binding(self.baseline)))
+        for ev, code in (({"environment_staged_changes": 0, "captured_at": stamp(-3600)}, "ZERO_STAGED_NOT_FRESH"),
+                         ({"environment_staged_changes": 0}, "ZERO_STAGED_SCHEMA")):
+            with self.subTest(code), patch.object(sr, "open_blockers", lambda n: []):
+                self.assertExact(code, self.call, "begin", "secret-provision", "--binding", str(f), "--evidence",
+                                 self.ev(ev))
+        self.assertIsNone(self.status_of("secret-provision"))
 
 
 # =========================================================================== 6. timestamps: no length gate

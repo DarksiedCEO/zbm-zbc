@@ -68,7 +68,7 @@ class Runner(unittest.TestCase):
         self.run = root / 'run'; self.run.mkdir(mode=0o700)
         self.baseline = synthetic_baseline()
         self.plan = root / 'plan.json'
-        self.plan.write_text(json.dumps(fp.freeze(json.dumps(self.baseline))))
+        self.plan.write_text(json.dumps(fp.freeze(json.dumps(self.baseline), 'ab' * 20)))  # R8-Q1: pinned
         self.out = io.StringIO()
 
     def tearDown(self):
@@ -187,14 +187,14 @@ class Runner(unittest.TestCase):
         # R4-Q1 (Andre, 2026-12-21): the plan is frozen from a baseline on the writer's AUTHORIZED_TARGET and the
         # binding is a valid synthetic binding for that target (the runner checks both before begin).
         wbase = authorized(synthetic_baseline())
-        self.plan = Path(self.tmp.name) / 'plan-writer.json'; self.plan.write_text(json.dumps(fp.freeze(json.dumps(wbase))))
+        self.plan = Path(self.tmp.name) / 'plan-writer.json'; self.plan.write_text(json.dumps(fp.freeze(json.dumps(wbase), 'ab' * 20)))  # R8-Q1: pinned
         binding = Path(self.tmp.name) / 'binding.json'; binding.write_text(json.dumps(binding_for(wbase)))
         seen = []
         def fake(args, timeout):
             seen.append(args); return type('R', (), {'returncode': 0})()
         def begin(run):
             ev = Path(self.tmp.name) / ('zero-%s.json' % run.name)  # evidence is single-use: distinct bytes per run
-            ev.write_text(json.dumps({'environment_staged_changes': 0}) + ' ' * len(run.name))
+            ev.write_text(json.dumps({'environment_staged_changes': 0, 'captured_at': __import__('runner2_support').captured_at()}) + ' ' * len(run.name))
             return self.call('begin', 'secret-provision', '--run', str(run), '--plan', str(self.plan), '--binding',
                              str(binding), '--evidence', str(ev))
         forged = Path(self.tmp.name) / 'forged'; forged.mkdir(mode=0o700)
@@ -216,6 +216,8 @@ class Runner(unittest.TestCase):
         # canonical JSON across runs, so this second sitting uses its own private root (its own evidence registry).
         root2 = Path(self.tmp.name) / 'root2'; root2.mkdir(mode=0o700)
         p2 = patch.object(sr, 'PRIVATE_ROOT', root2); p2.start(); self.addCleanup(p2.stop)
+        from runner2_support import MemoryKeyStore
+        p3 = patch.object(sr, 'KEYSTORE', MemoryKeyStore()); p3.start(); self.addCleanup(p3.stop)  # R6-Q1: one-time latch
         binding = root2 / 'binding.json'; binding.write_text(json.dumps(binding_for(wbase)))  # R4-Q1 (Andre, 2026-12-21)
         run2 = root2 / 'run2'; run2.mkdir(mode=0o700)
         chain_pass(run2, self.plan, *prior)

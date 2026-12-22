@@ -64,7 +64,7 @@ class WriterBeginChecks(r4.Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(fake):
             r = self.try_call("begin", "secret-provision", "--binding", str(f), "--evidence",
-                              self.ev({"environment_staged_changes": 0}), plan=plan)
+                              self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}), plan=plan)
         return r, launches
 
     def assert_nothing_begun(self, r, launches, code):
@@ -77,7 +77,7 @@ class WriterBeginChecks(r4.Base):
     def test_run_target_not_the_writers_refuses_before_begin(self):
         other = synthetic_baseline()  # random project/environment ids
         self.baseline = other
-        self.frozen = fp.freeze(json.dumps(other))
+        self.frozen = fp.freeze(json.dumps(other), "ab" * 20)  # R8-Q1
         self.plan.write_text(json.dumps(self.frozen))
         r, launches = self.begin_writer(binding(other))
         self.assert_nothing_begun(r, launches, "WRITER_TARGET_NOT_RUN_TARGET")

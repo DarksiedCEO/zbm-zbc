@@ -327,16 +327,11 @@ class UnpinnedPlan(Exact, r4.Base):
         self.assertEqual(os.listdir(self.run), [])
 
     def test_no_production_write_with_an_unpinned_plan(self):
-        from runner2_support import chain_pass
-        plan = self.unpinned()
-        chain_pass(self.run, plan, "baseline")
-        with patch.object(sr, "open_blockers", lambda n: []):
-            self.assertExact("PLAN_REVIEWED_HEAD_NOT_PINNED", self.call, "begin", "decisions", plan=plan)
-        chain_pass(self.run, plan, "decisions")
-        with patch.object(sr, "open_blockers", lambda n: []):
-            self.assertExact("PLAN_REVIEWED_HEAD_NOT_PINNED", self.call, "begin", "production-branch-repoint",
-                             plan=plan)
-        self.assertIsNone(self.status_of("production-branch-repoint"))
+        plan = self.unpinned()  # R8-Q1: the plan loader refuses it for every command
+        for step in ("baseline", "decisions", "production-branch-repoint"):
+            with patch.object(sr, "open_blockers", lambda n: []):
+                self.assertExact("PLAN_REVIEWED_HEAD_NOT_PINNED", self.call, "begin", step, plan=plan)
+        self.assertEqual(os.listdir(self.run), [])
 
 
 # =========================================================================== 2. capacity per store

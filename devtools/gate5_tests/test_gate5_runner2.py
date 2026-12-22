@@ -259,7 +259,7 @@ class WriterExitCode(Base):
         fake = lambda args, timeout: type("R", (), {"returncode": 1})()  # noqa: E731
         args = ["begin", "secret-provision", "--binding", str(binding)]
         if HEAD:
-            args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+            args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=fake):
             rc = self.call(*args)
         self.assertEqual(rc, 2)
@@ -301,7 +301,7 @@ class WriterRealLaunch(Base):
 
         args = ["begin", "secret-provision", "--binding", str(binding)]
         if HEAD:
-            args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+            args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=really_run):
             rc = self.call(*args)
         self.assertNotIn("ModuleNotFoundError", seen["stderr"])
@@ -367,7 +367,7 @@ class WriterTimeoutsAndInterrupts(Base):
         binding.write_text(json.dumps(binding_for(self.baseline)))
         args = ["begin", "secret-provision", "--binding", str(binding)]
         if HEAD:
-            args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+            args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=exc):
             with self.assertRaises(BaseException):
                 self.call(*args)
@@ -394,7 +394,7 @@ class WriterSwappedAfterDecisions(Base):
         shutil.copytree(GATE5, copy_dir, ignore=shutil.ignore_patterns("__pycache__"))
         with patch.object(sr, "ROOT", copy_dir), patch.object(sr, "DECISIONS", copy_dir / "open_decisions.json"), \
                 patch.object(fp, "ROOT", copy_dir):
-            frozen = fp.freeze(json.dumps(self.baseline))
+            frozen = fp.freeze(json.dumps(self.baseline), "ab" * 20)  # R8-Q1
             self.plan.write_text(json.dumps(frozen))
             self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
                          "closed-configuration")
@@ -413,7 +413,7 @@ class WriterSwappedAfterDecisions(Base):
             with patch.object(sr, "open_blockers", lambda n: []), \
                     patch.object(sr, "run_writer_process", side_effect=swap_then_run):
                 rc = self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                               self.ev({"environment_staged_changes": 0}))
+                               self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
         self.assertEqual(rc, 2)
         self.assertNotIn("stand-in writer ran", seen["stdout"])
         self.assertIn("does not match the run manifest", seen["stderr"])
@@ -423,7 +423,7 @@ class WriterSwappedAfterDecisions(Base):
         shutil.copytree(GATE5, copy_dir, ignore=shutil.ignore_patterns("__pycache__"))
         with patch.object(sr, "ROOT", copy_dir), patch.object(sr, "DECISIONS", copy_dir / "open_decisions.json"), \
                 patch.object(fp, "ROOT", copy_dir):
-            frozen = fp.freeze(json.dumps(self.baseline))
+            frozen = fp.freeze(json.dumps(self.baseline), "ab" * 20)  # R8-Q1
             self.plan.write_text(json.dumps(frozen))
             self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
                          "closed-configuration")
@@ -436,7 +436,7 @@ class WriterSwappedAfterDecisions(Base):
                     patch.object(sr, "run_writer_process", side_effect=lambda *a, **k: launched.append(a)):
                 with self.assertRaises(sr.Refused) as cm:
                     self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                              self.ev({"environment_staged_changes": 0}))
+                              self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
         self.assertIn("DRIFT", str(cm.exception))
         self.assertEqual(launched, [])
         self.assertIsNone(self.status_of("secret-provision"))
@@ -462,7 +462,7 @@ class FrozenInputDrift(Base):
         for p in ps:
             p.start()
         try:
-            self.plan.write_text(json.dumps(fp.freeze(json.dumps(self.baseline))))
+            self.plan.write_text(json.dumps(fp.freeze(json.dumps(self.baseline), "ab" * 20)))  # R8-Q1
             self.history("baseline")
             for name in ("compliance_commission.py", "sitting_runner.py"):
                 with open(d / name, "a") as f:
@@ -491,7 +491,7 @@ class FrozenInputDrift(Base):
         for p in ps:
             p.start()
         try:
-            self.plan.write_text(json.dumps(fp.freeze(json.dumps(self.baseline))))
+            self.plan.write_text(json.dumps(fp.freeze(json.dumps(self.baseline), "ab" * 20)))  # R8-Q1
             self.history("baseline", "decisions")
             with open(d / "phase_templates.py", "a") as f:
                 f.write("\nPRODUCTION_BRANCH = 'main'\n")
@@ -835,7 +835,7 @@ class EvidenceFuzzNeverCrashes(Base):
             "compliance_guard": guard(), "commission_guard": commission_guard(), "commission": commission(),
             "crash": {"deployment_status": "CRASHED", "matching_email_received": True},
             "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": first_due()},
-            "attest": att("backup-proof"), "zero_staged": {"environment_staged_changes": 0},
+            "attest": att("backup-proof"), "zero_staged": {"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()},
             "capacity": {"measured_at": now.isoformat(), "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
                                                                     for m in sr.capacity_report.MEMBERS}},
             "new_ids": {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer",
@@ -1180,7 +1180,7 @@ class RunDirectoryReplay(Base):
                 patch.object(sr, "run_writer_process", side_effect=lambda *a, **k: launched.append(a)):
             args = ["begin", "secret-provision", "--binding", str(binding)]
             if HEAD:
-                args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+                args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
             with self.assertRaises(sr.Refused):
                 self.call(*args, run=fresh)
         self.assertEqual(launched, [])
@@ -1251,6 +1251,7 @@ class EvidenceSingleUse(Base):
         # Round 4: duplicates or reordering are the same evidence; a second deployment record is a different one.
         g2["compliance_deployments"] = g2["compliance_deployments"] + [{"deployment_status": "REMOVED",
                                                                         "stopped_at": "config.load"}]
+        getattr(self.ks if hasattr(self, "ks") else sr.KEYSTORE, "onetime", {}).clear()  # R6-Q1: evidence rule only
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "compliance-commission", "--evidence", self.ev(g2), run=run2)
         with self.assertRaises(sr.Refused):
@@ -1585,7 +1586,7 @@ class GuardAndRuleTable(Base):
             launched = []
             args = ["begin", "secret-provision", "--binding", str(b)]
             if HEAD:
-                args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+                args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
             with patch.object(sr, "open_blockers", lambda n: []), \
                     patch.object(sr, "run_writer_process", side_effect=lambda *a, **k: launched.append(a)):
                 self.assertRefused("BINDING_MUST_BE_PRIVATE", self.call, *args)
@@ -1605,7 +1606,7 @@ class GuardAndRuleTable(Base):
 
         args = ["begin", "secret-provision", "--binding", str(binding)]
         if HEAD:
-            args += ["--evidence", self.ev({"environment_staged_changes": 0})]
+            args += ["--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})]
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=fake):
             self.call(*args)
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
@@ -1812,7 +1813,7 @@ class WholeSittingWiring(Base):
                                     for m in sr.capacity_report.MEMBERS}},
         }
         close_ev["owner-activation:seo"]["seo_capabilities_by_env"] = ["audit", "fetch", "render", "ai_probe"]
-        pre = {"secret-provision": {"environment_staged_changes": 0}, "secret-commit": guard(),
+        pre = {"secret-provision": {"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}, "secret-commit": guard(),
                "compliance-commission": commission_guard()}
         self.assertEqual(self.call("init"), 0)
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=writer):

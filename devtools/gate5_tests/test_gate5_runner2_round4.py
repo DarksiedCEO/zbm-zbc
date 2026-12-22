@@ -91,7 +91,7 @@ class Base(R3Base):
         self.ks.faults = list(faults)  # armed only after the earlier history is recorded
         binding = self.root / "binding.json"
         binding.write_text(json.dumps(binding_for(self.baseline)))
-        ev = self.ev({"environment_staged_changes": 0})
+        ev = self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})
 
         def fake(args, timeout):
             launches.append(args)
@@ -381,7 +381,7 @@ class ShadowedImports(unittest.TestCase):
     def test_isolated_launch_refuses_the_planted_directories(self):
         from test_sitting_runner import synthetic_baseline
         plan = self.d / "plan.json"
-        plan.write_text(json.dumps(fp.freeze(json.dumps(synthetic_baseline()))))
+        plan.write_text(json.dumps(fp.freeze(json.dumps(synthetic_baseline()), "ab" * 20)))  # R8-Q1
         r = self.run_runner(["-I", "-B", "-P"], "init", "--run", str(self.home / ".codex/private/run"),
                             "--plan", str(plan))
         self.assertFalse(self.canary.exists())
@@ -691,7 +691,7 @@ from runner2_support import MemoryKeyStore
 from test_gate5_runner2 import baseline
 t = Path(tempfile.mkdtemp())
 sr.KEYSTORE = MemoryKeyStore(); sr.PRIVATE_ROOT = t; sr.confirm = lambda p: None; sr.open_blockers = lambda n: []
-b = baseline(); plan = t / "plan.json"; plan.write_text(json.dumps(fp.freeze(json.dumps(b))))
+b = baseline(); plan = t / "plan.json"; plan.write_text(json.dumps(fp.freeze(json.dumps(b), "ab" * 20)))  # R8-Q1
 run = t / "run"; run.mkdir(mode=0o700); ev = t / "ev.json"; ev.write_text(json.dumps(b))
 before = set(sys.modules)
 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -1141,6 +1141,7 @@ class Store:
         self.dirs = state.pop('__dirs__', {})
         self.registry = state.pop('__registry__', {})
         self.stops = state.pop('__stops__', {})
+        self.onetime = state.pop('__onetime__', {})
         self.keys = {k: bytes.fromhex(v[0]) for k, v in state.items()}
         self.heads = {k: v[1] for k, v in state.items()}
     def refused(self, code):
@@ -1175,6 +1176,11 @@ class Store:
         self.registry[r] = v; self.send('R', r, v)
     def get_stop(self, r):
         return self.stops.get(r)
+    def get_onetime(self, l):
+        return self.onetime.get(l)
+    def create_onetime(self, l, v):
+        if l in self.onetime: raise self.refused('KEYSTORE_WRITE_FAILED')
+        self.onetime[l] = v; self.send('O', l, v)
     def set_stop(self, r):
         if fault in ('fail-stop-anchors', 'fail-stop-latch'):
             raise self.refused('KEYSTORE_WRITE_FAILED')

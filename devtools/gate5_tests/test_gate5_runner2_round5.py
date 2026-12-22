@@ -124,7 +124,7 @@ class StopBeforeWriter(r4.Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", recorder):
             return self.try_call("begin", "secret-provision", "--binding", str(self.binding), "--evidence",
-                                 self.ev({"environment_staged_changes": 0}))
+                                 self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
 
     def test_stop_during_the_unknown_record_prevents_the_launch(self):
         real_link = os.link
@@ -474,7 +474,7 @@ class MutagenR4(r4.Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", killed):
             self.try_call("begin", "secret-provision", "--binding", str(b), "--evidence",
-                          self.ev({"environment_staged_changes": 0}))
+                          self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
 
     def test_M45_tcp_proxy_drift_refuses(self):
@@ -528,7 +528,7 @@ class MutagenR4(r4.Base):
         b.write_text(json.dumps(T.binding_for(self.baseline)))
         with patch.object(sr, "open_blockers", lambda n: []):
             self.assertRefused("WRITER_STATE_ALREADY_PRESENT", self.call, "begin", "secret-provision", "--binding",
-                               str(b), "--evidence", self.ev({"environment_staged_changes": 0}))
+                               str(b), "--evidence", self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
         self.assertIsNone(self.status_of("secret-provision"))
 
     def test_M31_refusal_with_a_pending_signal_is_fail_and_stop(self):
@@ -668,7 +668,7 @@ class LaneMRound5(r4.Base):
         with patch.object(sr, "writer_argv", argv), patch.object(sr, "open_blockers", lambda n: []), \
                 patch.object(sr, "run_writer_process", lambda a, timeout: launched.append(1)):
             self.try_call("begin", "secret-provision", "--binding", str(b), "--evidence",
-                          self.ev({"environment_staged_changes": 0}))
+                          self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
         self.assertEqual(launched, [])
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
 

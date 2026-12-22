@@ -216,7 +216,7 @@ class WriterStateBinding(Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(writer):
             self.assertEqual(self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                                       self.ev({"environment_staged_changes": 0})), 0)
+                                       self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})), 0)
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "secret-commit", "--evidence", self.ev(guard()))
 
@@ -253,7 +253,7 @@ class WriterStateBinding(Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(writer):
             rc = self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                           self.ev({"environment_staged_changes": 0}))
+                           self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
         self.assertEqual(rc, 2)
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
 
@@ -373,6 +373,7 @@ class CanonicalSingleUse(Base):
         # Round 4: a duplicated list entry is the same evidence (identity treats lists as sets); add a real one.
         g2["compliance_deployments"] = g2["compliance_deployments"] + [{"deployment_status": "REMOVED",
                                                                         "stopped_at": "config.load"}]
+        getattr(self.ks if hasattr(self, "ks") else sr.KEYSTORE, "onetime", {}).clear()  # R6-Q1: evidence rule only
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "compliance-commission", "--evidence", self.ev(g2), run=run2)
         with self.assertRaises(sr.Refused):
@@ -480,7 +481,7 @@ class FrozenInputsTheRunnerAccepts(Base):
         b = baseline()
         mutate(b)
         raw = json.dumps(b)
-        frozen = fp.freeze(raw)
+        frozen = fp.freeze(raw, "ab" * 20)  # R8-Q1
         self.plan.write_text(json.dumps(frozen))
         self.call("begin", "baseline")
         return self.close("baseline", raw=raw)
@@ -797,7 +798,7 @@ open(L,'a').write(role+'.'+n+chr(10))
 
     def start(self, timeout=3600):
         fds, self.collect = share_keystore(self.ks)
-        ev = self.ev({"environment_staged_changes": 0})
+        ev = self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})
         p = subprocess.Popen([sys.executable, "-B", "-c", DRIVER, str(GATE5), str(TESTS), *map(str, fds),
                               str(self.root), str(timeout), "begin", "secret-provision", "--run", str(self.run),
                               "--plan", str(self.plan), "--binding", str(self.binding), "--evidence", ev],
@@ -1131,7 +1132,7 @@ class Round3MutationKills(Base):
 
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(fake):
             self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                      self.ev({"environment_staged_changes": 0}))
+                      self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
         self.assertEqual(seen, [3600])
 
     def test_snapshot_modules_do_not_leak_into_sys_modules(self):
@@ -1321,7 +1322,7 @@ class Round3MutationKills(Base):
         with patch.object(sr, "open_blockers", lambda n: []), \
                 self.writer_patch(lambda args, timeout: type("R", (), {"returncode": 3})()):
             self.assertEqual(self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
-                                       self.ev({"environment_staged_changes": 0})), 2)
+                                       self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()})), 2)
         fail = [json.loads(p.read_text()) for p in self.records()][-1]
         self.assertEqual((fail["status"], fail["note"]), ("FAIL", "WRITER_EXIT_3"))
 

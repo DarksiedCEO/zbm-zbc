@@ -695,6 +695,7 @@ def load_plan(path):
     _, frozen = strict_json(data, 'PLAN')
     need(frozen.get('schema') == 'gate5-frozen-plan-v1' and frozen.get('status') == 'HOLD'
          and frozen.get('executable') is False, 'FROZEN_PLAN')
+    plan_pinned(frozen)  # R8-Q1: an unpinned plan never loads
     pres = frozen.get('preserve')
     need(type(pres) is dict and set(pres) == set(freeze_plan.EXISTING)
          and all(type(v) is dict and type(v.get('variableNames')) is list for v in pres.values()), 'FROZEN_PLAN')
@@ -714,8 +715,8 @@ def plan_target(frozen):
 # Round 8 (rt-nemesis business-logic-abuse:693): a plan without the reviewed head pinned (freeze_plan
 # --reviewed-head) can never reach the merge proof, so it is refused before the run's first production write: at
 # `init` and at begin of the steps up to and including the merge (decisions is the last local gate before the
-# repoint, the first production write). freeze_plan's CLI refuses to write such a plan at all. load_plan itself still
-# loads one: main test test_sitting_runner.Runner freezes its plans without a reviewed head (R8-Q1).
+# repoint, the first production write). freeze_plan's CLI refuses to write such a plan at all, and (R8-Q1) load_plan
+# refuses one for every command.
 PINNED_PLAN_STEPS = ('decisions', 'production-branch-repoint', 'merge')
 
 def plan_pinned(frozen):
@@ -936,6 +937,14 @@ class MacKeychain:
 
     def get_stop(self, run_id):
         return self._read(self._service(run_id, 'stop'), missing_ok=True)
+
+    def get_onetime(self, lid):
+        need(type(lid) is str and HEX64.fullmatch(lid) is not None, 'KEYSTORE_ONETIME_ID')
+        return self._read('zbm-gate5-sitting.onetime.' + lid, missing_ok=True)
+
+    def create_onetime(self, lid, value):
+        need(type(lid) is str and HEX64.fullmatch(lid) is not None, 'KEYSTORE_ONETIME_ID')
+        self._write('zbm-gate5-sitting.onetime.' + lid, value, update=False)  # no -U: set once, never cleared
 
     def set_stop(self, run_id):
         self._write(self._service(run_id, 'stop'), 'STOP', update=True)
@@ -1748,9 +1757,11 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         return note + ' (' + str(len(names)) + ' names)', {'writer_state_sha256': state_sha,
                                                          'completed_names': sorted(names)}
     if kind == 'zero_staged':
-        need(type(ev) is dict and set(ev) == {'environment_staged_changes'}
+        # R7-Q1 (prepared, needs Andre: changes a main test fixture): a point-in-time readback with a capture time.
+        need(type(ev) is dict and set(ev) == {'environment_staged_changes', 'captured_at'}
              and is_int(ev['environment_staged_changes']), 'ZERO_STAGED_SCHEMA')
         need(ev['environment_staged_changes'] == 0, 'STAGED_CHANGES_PRESENT')
+        fresh_capture(ev['captured_at'], last_record_at(run_of(d, ctx)), now, 'ZERO_STAGED')
         return 'zero staged changes environment-wide (D04)', None
     if kind == 'baseline':
         return baseline_check(ev, frozen, evidence_sha, now), None
@@ -2429,6 +2440,19 @@ def verify_pre(run, name, kind, ev, d, frozen, ev_sha):
             raise Refused('GUARD_EVIDENCE_MALFORMED') from None
         raise Refused('EVIDENCE_MALFORMED:' + type(e).__name__) from None
 
+# R6-Q1 (A1): steps that may start at most once per Railway target, in any run: a one-way latch in the key store keyed
+# by step + target project + environment ids (never a path or HOME), written after the UNKNOWN record and before the
+# action. No continuation path exists: a second begin refuses ONE_TIME_STEP_ALREADY_STARTED.
+ONE_TIME_STEPS = ('secret-provision', 'compliance-commission')
+
+def onetime_id(run, name):
+    t = run.m['target']
+    return sha((name + ':' + t['project_id'] + ':' + t['environment_id']).encode())
+
+def onetime_free(run, name):
+    if name in ONE_TIME_STEPS:
+        need(run.ks.get_onetime(onetime_id(run, name)) is None, 'ONE_TIME_STEP_ALREADY_STARTED')
+
 def _begun(run, name):
     """A step counts as begun once its UNKNOWN record landed or an intent for it is anchored."""
     return run is not None and (run.status(name) == 'UNKNOWN' or run.chain.pending is not None)
@@ -2518,6 +2542,8 @@ def _begin(d, name, frozen_path, binding, evidence):
         pre = verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
     else:
         need(evidence is None, 'STEP_TAKES_NO_PRE_EVIDENCE')
+    if run is not None:
+        onetime_free(run, name)
     if s['kind'] == 'writer':
         need(binding is not None, 'BINDING_REQUIRED')
         b = Path(binding)
@@ -2545,6 +2571,8 @@ def _begin(d, name, frozen_path, binding, evidence):
         # Round 7 (rt-splitsecond toctou-window:2283): the sha256 of the exact bytes validated now is bound in the
         # UNKNOWN record and handed to the writer, which refuses BINDING_SHA_MISMATCH before any call.
         binding_sha = writer_target_check(run, Path(binding))
+    if run is not None:
+        onetime_free(run, name)
     # One guarded region (round 4): from the UNKNOWN intent on, ANY exception or signal closes the step FAIL and
     # writes STOP (a plain STOP file if the key store is down). Signals stay blocked except in interruptible windows.
     try:
@@ -2556,6 +2584,8 @@ def _begin(d, name, frozen_path, binding, evidence):
         sig = take_pending()
         if sig is not None:
             raise Interrupted(sig)
+        if name in ONE_TIME_STEPS:
+            run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])  # before the action; failure: FAIL + STOP
         if name == 'decisions':
             return _close_locked(run, frozen, name, 'PASS', None, confirmed=True)
         if s['kind'] == 'writer':

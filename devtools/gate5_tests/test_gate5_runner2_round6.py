@@ -465,5 +465,41 @@ class MutagenR5(r4.Base):
         self.assertIn(code, str(cm.exception))
 
 
+class OneTimeLatch(r4.Base):
+    """R6-Q1 (A1): rt-revenant replay-accepted:55 (high): the writer relaunched by a new run (other HOME)."""
+
+    def test_second_writer_begin_in_another_run_refuses(self):
+        launches = []
+        self.writer_begin(launches)
+        self.assertEqual(len(launches), 1)
+        self.run = self.root / "run-b"
+        self.run.mkdir(mode=0o700)
+        self.ks.registry.clear()
+        import shutil
+        shutil.rmtree(self.root / sr.REGISTRY_NAME)  # e.g. another HOME: a fresh registry; the latch still holds
+        r = None
+        try:
+            r = self.writer_begin(launches)
+        except sr.Refused as e:
+            r = e
+        self.assertIn("ONE_TIME_STEP_ALREADY_STARTED", str(r))
+        self.assertEqual(len(launches), 1)
+        self.assertFalse(self.stopped())  # refused before anything was begun
+
+    def test_latch_write_failure_fails_and_stops_without_launch(self):
+        launches = []
+
+        def refuse(lid, value):
+            raise sr.Refused("KEYSTORE_WRITE_FAILED")
+        with patch.object(self.ks, "create_onetime", refuse, create=True):
+            try:
+                self.writer_begin(launches)
+            except sr.Refused:
+                pass
+        self.assertEqual(launches, [])
+        self.assertEqual(self.status_of("secret-provision"), "FAIL")
+        self.assertTrue(self.stopped())
+
+
 if __name__ == "__main__":
     unittest.main()

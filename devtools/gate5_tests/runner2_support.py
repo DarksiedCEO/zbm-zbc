@@ -58,6 +58,16 @@ class MemoryKeyStore:
             self.stops = {}
         self.stops[run_id] = 'STOP'
 
+    def get_onetime(self, lid):
+        return getattr(self, 'onetime', {}).get(lid)
+
+    def create_onetime(self, lid, value):
+        if not hasattr(self, 'onetime'):
+            self.onetime = {}
+        if lid in self.onetime:
+            raise sr.Refused('KEYSTORE_WRITE_FAILED')
+        self.onetime[lid] = value
+
 
 def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
     """Record a legitimate begun-and-passed history for `names` in a bound run (creating the manifest if needed).
@@ -106,6 +116,7 @@ class PipeKeyStore:
         self.dirs = data.pop('__dirs__', {})
         self.registry = data.pop('__registry__', {})
         self.stops = data.pop('__stops__', {})
+        self.onetime = data.pop('__onetime__', {})
         self.keys = {k: bytes.fromhex(v[0]) for k, v in data.items()}
         self.heads = {k: v[1] for k, v in data.items()}
         self.wfd = wfd
@@ -157,6 +168,15 @@ class PipeKeyStore:
         self.stops[run_id] = 'STOP'
         self._send('S', run_id, 'STOP')
 
+    def get_onetime(self, lid):
+        return self.onetime.get(lid)
+
+    def create_onetime(self, lid, value):
+        if lid in self.onetime:
+            raise sr.Refused('KEYSTORE_WRITE_FAILED')
+        self.onetime[lid] = value
+        self._send('O', lid, value)
+
 
 def share_keystore(store):
     """Parent side for PipeKeyStore: returns (fds to pass to the child, collect). Call collect() after the child is
@@ -167,6 +187,7 @@ def share_keystore(store):
     state['__dirs__'] = dict(getattr(store, 'dirs', {}))
     state['__registry__'] = dict(getattr(store, 'registry', {}))
     state['__stops__'] = dict(getattr(store, 'stops', {}))
+    state['__onetime__'] = dict(getattr(store, 'onetime', {}))
     os.write(w1, json.dumps(state).encode())
     os.close(w1)
     r2, w2 = os.pipe()
@@ -189,6 +210,10 @@ def share_keystore(store):
                 store.dirs[run_id] = value
             elif kind == 'R':
                 store.registry[run_id] = value
+            elif kind == 'O':
+                if not hasattr(store, 'onetime'):
+                    store.onetime = {}
+                store.onetime[run_id] = value
             elif kind == 'S':
                 if not hasattr(store, 'stops'):
                     store.stops = {}
