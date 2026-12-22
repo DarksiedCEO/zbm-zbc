@@ -287,6 +287,73 @@ class AdoptFullComparison(LiveBase):
         self.assertEqual(refused(sr.verify, "converge", old, self.run, self.frozen), "CONVERGE_NOT_FRESH")
 
 
+def swap_volume(export, owner, new):
+    """Give `owner`'s volume a new id in every view of the export (consistent, so only an id comparison sees it)."""
+    v = next(x for x in export["environment"]["volumes"] if x["mountedOn"]["serviceName"] == owner)
+    o = svc(export, owner)
+    path = v["mountedOn"]["mountPath"]
+    o["config"]["volumeMounts"] = {new: {"mountPath": path}}
+    o["volumes"] = [{"id": new, "mountPath": path}]
+    v["id"] = new
+
+
+class ConvergeTargetSettings(LiveBase):
+    """Mutation-test round 13 survivors RL-M32 (converge_plan's settings diff always empty) and R13-cc-settings
+    (expected_after ignores the plan's closed-configuration settings): production's live settings already equal the
+    target, so a baseline whose settings differ is needed to see either."""
+
+    def setUp(self):
+        super().setUp()
+        b, _ = live_shape_export("sitting", captured=captured_at(40))
+        svc(b, "observer")["config"]["deploy"].update(restartPolicyType="ON_FAILURE", drainingSeconds=10)
+        self.baseline = b
+        self.frozen = fp.freeze(json.dumps(b), reviewed_head())
+        self.plan.write_text(json.dumps(self.frozen))
+
+    def test_expected_state_carries_the_plan_settings(self):
+        exp = sr.expected_after("closed-configuration", self.frozen, {"production-branch-repoint": {}})["services"]
+        self.assertEqual(exp["observer"]["deploy"]["restartPolicyType"], "NEVER")
+        self.assertEqual(exp["observer"]["deploy"]["drainingSeconds"], 45)
+        self.assertEqual(exp["observer"]["deploy"]["startCommand"],
+                         "/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py observer")
+        self.assertNotIn("startCommand", exp["compliance"]["deploy"])
+        self.assertNotIn("cronSchedule", exp["backup-trigger"]["deploy"])
+        # ADOPT (before closed-configuration) keeps the baseline's settings
+        adopt = sr.expected_after("new-resources", self.frozen, {"production-branch-repoint": {}})["services"]
+        self.assertEqual(adopt["observer"]["deploy"]["restartPolicyType"], "ON_FAILURE")
+
+    def test_unconverged_setting_refuses_the_close(self):
+        ev = self.converge_ready()
+        svc(ev, "observer")["config"]["deploy"].update(restartPolicyType="ON_FAILURE", drainingSeconds=10)
+        self.assertEqual(refused(self.close_cc, ev),
+                         "CONVERGE_INCOMPLETE:observer:deploy:drainingSeconds;observer:deploy:restartPolicyType")
+
+    def test_begin_table_lists_the_differing_settings(self):
+        model = fp.check_baseline(self.baseline)
+        plan = sr.converge_plan(model, self.frozen, {"production-branch-repoint": {}})
+        self.assertEqual(plan["observer"]["settings"], {"drainingSeconds": (10, 45),
+                                                        "restartPolicyType": ("ON_FAILURE", "NEVER")})
+        self.assertEqual(plan["legal"]["settings"], {})
+        import re
+        self.assertRegex(sr.converge_table(plan), r'(?m)^observer +\| deploy\.restartPolicyType +\| "ON_FAILURE" +\| "NEVER"$')
+
+
+class WriterBindingInventory(LiveBase):
+    """Mutation-test round 13 survivors R13-wb-inventory (inventory read by export_model only, not check_baseline) and
+    R13-wb-ids (the inventory's volume ids not compared with the baseline's)."""
+
+    def test_inventory_values_are_checked(self):
+        inv = copy.deepcopy(self.baseline)
+        svc(inv, "coordinator")["config"]["deploy"]["cpu"] = 99
+        self.assertEqual(refused(wb.build, self.baseline, plan_export(self.frozen), inv),
+                         "INVENTORY_BASELINE_VALUE:deploy")
+
+    def test_inventory_volume_ids_must_be_the_baselines(self):
+        inv = copy.deepcopy(self.baseline)
+        swap_volume(inv, "ledger", str(uuid.uuid4()))
+        self.assertEqual(refused(wb.build, self.baseline, plan_export(self.frozen), inv), "ID_MISMATCH")
+
+
 # =========================================================================== deploy value checks (M04-M07)
 class DeployValues(unittest.TestCase):
     """RT13 mutants M04 (requiredMountPath), M05 (draining/overlap bound), M06 (cpu finite), M07 (memoryBytes)."""
