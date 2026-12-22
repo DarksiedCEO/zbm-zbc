@@ -698,5 +698,41 @@ class D01(unittest.TestCase):
         self.assertEqual(sr.decision_fp(d07), "f391adba")  # round 15: clause rewritten (was 1ce4f2e5)
 
 
+
+# =========================================================================== round 15: RT15 Mutagen M11, M23
+class MutagenRT15(unittest.TestCase):
+    """Red team #15 rt-mutagen survivors in modules its harness runs (round 15 brief item 16)."""
+
+    def test_M11_a_source_only_difference_must_be_staged(self):
+        plan = {"finance": {"source": ({"image": "old"}, {"image": "new"}), "settings": {}, "set": [], "delete": []},
+                "legal": {"source": None, "settings": {}, "set": ["A"], "delete": []},
+                "seo": {"source": None, "settings": {"x": (1, 2)}, "set": [], "delete": []},
+                "observer": {"source": None, "settings": {}, "set": [], "delete": ["X_DATA_DIR"]}}
+        self.assertEqual(sr.converge_roles(plan), ["finance", "observer", "seo"])
+
+    def test_M23_a_ready_line_over_32_bytes_refuses(self):
+        r, w = os.pipe()
+        gr, gw = os.pipe()
+        os.write(w, b"R" * 40)
+        os.close(w)
+        p = subprocess.Popen(["sleep", "0.6"])
+        try:
+            with sr.signals_blocked():  # as inside begin: the mask is restored afterwards (no leak into other tests)
+                self.assertEqual(refused(sr._wait_ready, p, 10, None, r, gw, lambda n: True), "WRITER_READY_INVALID")
+        finally:
+            p.wait()
+            for fd in (r, gr, gw):
+                os.close(fd)
+
+    def test_M34_M35_ledger_and_caller_map_entries(self):
+        """M34/M35 targeted round-14 check_entry lines that round 15 replaced by credential_plan.rules (the ONE
+        rulebook); the same behaviours are pinned here."""
+        import credential_plan as cp
+        two = json.dumps({"a" * 64: {"caller": "finance-py", "departments": ["revenue_recovery", "compliance"],
+                                     "scope": "admin"}})
+        self.assertRaises(cp.Refused, cp.check_entry, cp.LEDGER_MAP, two)
+        self.assertRaises(cp.Refused, cp.check_entry, ("finance", "FIN_CALLER_TOKENS"), "b" * 64)
+
+
 if __name__ == "__main__":
     unittest.main()
