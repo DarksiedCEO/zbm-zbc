@@ -391,7 +391,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
     def closed_with_lasting_outage(self, mode):
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "baseline")
-        real = {n: getattr(os, n) for n in ("open", "link", "write", "fsync", "mkdir")}
+        real = {"open": os.open, "link": os.link, "write": os.write, "fsync": os.fsync, "mkdir": os.mkdir}
         down = []
 
         def guard(n):
