@@ -451,7 +451,7 @@ class MutagenRT10(Exact, r4.Base):
         self.assertEqual(self.status_of("baseline"), "FAIL")
 
     def test_m36_stop_with_the_registry_unreadable_revokes_the_last_pass_with_evidence(self):
-        """M36: the same state, but the registry cannot be read during `stop`: the last PASS-with-evidence is revoked."""
+        """M36: the same state, the registry unreadable during `stop`: the last PASS-with-evidence is revoked."""
         self.unclaimed_pass_without_stop_record()
         with patch.object(sr, "evidence_claim_anchored", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
             self.assertEqual(self.stop_cmd(), 2)
