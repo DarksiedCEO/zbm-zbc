@@ -129,6 +129,7 @@ new complete preflight after future authorized generation supplies their values.
     if source==role and name in maps[mk]:found.append(token(maps[mk][name],role))
   need(len(set(found))<=1)
   if found:values[role]=found[0]
+  elif role in PRESERVE_ONLY:pass  # round 13: absent and not created here; its grant must be absent too (below)
   else:need(role in GENERATED);generation.append(role)
  # Unknown retained Finance/SEO grants participate in credential reuse checks.
  distinct=list(values.values())
@@ -158,6 +159,13 @@ new complete preflight after future authorized generation supplies their values.
   updated={k:dict(v,departments=list(v['departments'])) for k,v in ledger.items()};updated[digest]=grant(*LEDGER[role]);deltas[LEDGER_MAP]=updated
  return Plan(deltas,(),URLS)
 
+# Round 13 (D-c, brief item 2 "work out generate-vs-pre-exist"): detection's ledger caller is PRESERVED when it exists
+# and never created by Gate 5. provisioning_inventory.md lists it among the existing individual Ledger credentials
+# whose grants Gate 5 preserves; it is created only by railway.md "Revenue Recovery: connecting a real store" (steps 6
+# and 7: token, then the detection-py grant through devtools/ledger_callers.py). Production (Dec 22 pull) has no such
+# name. Absent: nothing is written for it and a detection-py grant without its token refuses (the LEDGER loop).
+PRESERVE_ONLY=frozenset({('detection','DETECTION_LEDGER_TOKEN')})
+
 # Round 13 (Andre 05:39 PT "Fix all issues with the absolute best fix"; coordinator chose option A): the four backup and
 # alert credentials are OPERATOR-ENTERED. When no slot of the role (itself or a direct copy) exists, the writer asks for
 # the value with hidden Terminal input (typed from the password manager, twice), checks its format with token() (as
@@ -180,14 +188,15 @@ def names_precheck(names):
  backup-trigger name other than RAILWAY_*/BACKUP_COORD_TOKEN/BACKUP_LAUNCH_ENABLED; map-missing:<s.n> a caller map
  (other than COMPLIANCE_CALLER_TOKENS) or LEDGER_CALLERS absent; missing:<s.n> a role that is not generated and has
  no present slot (itself or a direct copy) and is no source of a present caller map, EXCEPT the four OPERATOR_ENTERED
- roles (the writer asks for them; round 13 option A)."""
+ roles (the writer asks for them; round 13 option A) and the PRESERVE_ONLY role (absent is allowed; round 13 D-c).
+ Names cannot show a detection-py grant left without its token: plan() refuses that in the writer."""
  have={(s,n) for s,ns in names.items() for n in ns}
  out=[]
  out+=['forbidden:'+'.'.join(k) for k in sorted(FORBIDDEN&have)]
  out+=['trigger-extra:'+n for s,n in sorted(have) if s=='backup-trigger' and not (n.startswith('RAILWAY_') or n in ('BACKUP_COORD_TOKEN','BACKUP_LAUNCH_ENABLED'))]
  out+=['map-missing:'+'.'.join(k) for k in sorted(set(CALLERS)|{LEDGER_MAP}) if k not in have and k!=('compliance','COMPLIANCE_CALLER_TOKENS')]
  for role in sorted(ROLES):
-  if role in GENERATED or role in OPERATOR_ENTERED:continue
+  if role in GENERATED or role in OPERATOR_ENTERED or role in PRESERVE_ONLY:continue
   in_map=any(source==role and mk in have for mk,b in CALLERS.items() for source in b.values())
   if not (slots(role)&have) and not in_map:out.append('missing:'+'.'.join(role))
  return out

@@ -3,7 +3,9 @@ and the parts of path A that need no main-test change. Red team #12: runner12-cf
 
 Claims, worded exactly: the tests in this file fail or error on cf1fe132, EXCEPT the tests whose names start with
 `test_positive_control_` (they pass there too) AND EXCEPT the class MutagenRT12: its tests pin behaviour cf1fe132 already
-had; their claim is only that each fails with its named rt-mutagen #12 mutant applied to the head. Per-test results:
+had; their claim is only that each fails with its named rt-mutagen #12 mutant applied to the head, EXCEPT
+test_M26_one_new_volume_id_differs (round 13 correction, rt-mutagen #13: M26 is equivalent under path A, the sitting-1
+volume clause refuses first; the test pins the refusal, not the mutant). Per-test results:
 /home/claude/notes/gate5-runner2/r12/round12-tests-on-cf1fe132.log and mutants-r12.log.
 Offline and synthetic only (fixtures in the real shape of production, ids fresh; see runner2_support.live_shape_export).
 """
@@ -333,6 +335,10 @@ class MutagenRT12(r11.Admission):
         self.assertExact("SITTING1_STOPPED", self.init_adm, plan, self.adm_dir(), self.run)
 
     def test_M26_one_new_volume_id_differs(self):
+        """Pins SITTING1_TARGET_MISMATCH for a differing new-volume id. It does NOT kill M26 (round 13 correction):
+        under path A the new ids are sitting 1's own, so the clause M26 deletes is decided first by the sitting-1
+        volume clause (rt-mutagen #13 equiv_m24_26.py: 0 differences over 20000 inputs; the clause stays as defence
+        for inputs off that invariant)."""
         ids = self.complete_sitting1()
         other = copy.deepcopy(ids)
         other["volumes"]["observer"] = str(uuid.uuid4())

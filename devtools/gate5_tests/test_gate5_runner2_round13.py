@@ -11,6 +11,7 @@ read-only pull; the writer is provision_operator.execute itself, with fake read/
 import copy
 import datetime as dt
 import hashlib
+import io
 import json
 import sys
 import unittest
@@ -465,8 +466,9 @@ class RealShapeAndReview(LiveBase):
 OPERATOR = ["coordinator.BACKUP_B2_APPLICATION_KEY", "coordinator.BACKUP_B2_KEY_ID", "coordinator.BACKUP_RESTIC_PASSWORD",
             "observer.BACKUP_RESEND_API_KEY"]
 DETECTION = ("detection", "DETECTION_LEDGER_TOKEN")
-# what production's real names give the precheck, before (ff142996 names_precheck) and after option A
-LIVE_PRECHECK = ["missing:detection.DETECTION_LEDGER_TOKEN"]
+# what production's real names give the precheck after option A (the four) and D-c (detection's ledger caller is
+# preserved when present, never created): nothing
+LIVE_PRECHECK = []
 # operator-entered values typed at the hidden prompts (synthetic; format as token() demands)
 TYPED = {"coordinator.BACKUP_RESTIC_PASSWORD (new)": "R" * 40, "coordinator.BACKUP_B2_KEY_ID (new)": "k" * 25,
          "coordinator.BACKUP_B2_APPLICATION_KEY (new)": "A" * 31, "observer.BACKUP_RESEND_API_KEY (new)": "re_" + "x" * 33}
@@ -516,10 +518,14 @@ class FakeProduction:
         self.data[s][n] = v
 
     def prompt(self, label):
+        """typed[label] is a value, or a list of values given one per ask (the last one repeats)."""
         self.asked.append(label)
         if label not in self.typed:
             raise AssertionError("unexpected hidden prompt " + label)
-        return self.typed[label]
+        v = self.typed[label]
+        if type(v) is list:
+            return v.pop(0) if len(v) > 1 else v[0]
+        return v
 
     def generate(self):
         self.n += 1
@@ -537,12 +543,18 @@ class RealWriterWalk(T.Base):
         self.frozen = fp.freeze(json.dumps(self.baseline), reviewed_head())
         self.plan.write_text(json.dumps(self.frozen))
 
+    inventory_drop = ()
+    sealed = ()
+
     def inventory(self, add=()):
         """The converged production's names (truthful today: none of the four operator values, no detection ledger
-        token), plus `add`."""
+        token), plus `add`, minus self.inventory_drop."""
         inv = plan_export(self.frozen, converged=True)
         for s, n in add:
             svc(inv, s)["variableNames"].append(n)
+        for s, n in self.inventory_drop:
+            if n in svc(inv, s)["variableNames"]:
+                svc(inv, s)["variableNames"].remove(n)
         return inv
 
     def walk_to_writer(self, add=(), typed=None):
@@ -553,6 +565,8 @@ class RealWriterWalk(T.Base):
         bpath = self.root / "binding.json"
         bpath.write_text(json.dumps(binding))
         self.prod = FakeProduction(inv, binding, typed)
+        for sv, n in self.sealed:  # a Sealed value: the name is listed, the value cannot be read
+            self.prod.data[sv][n] = None
 
         def real_writer(args, timeout):
             state = args[args.index("--state") + 1]
@@ -577,20 +591,26 @@ class RealWriterWalk(T.Base):
         run = sr.open_run(self.run, self.plan)[0]
         return sr.KEYSTORE.get_onetime(sr.onetime_id(run, "secret-provision")) is None
 
-    def test_truthful_live_names_refuse_at_begin_only_for_detection(self):
-        """Today's production: the four operator values are accepted as absent (the writer asks for them); the
-        detection ledger token is not (D-a or D-b, see NOTES-r13): WRITER_PRECHECK before anything is consumed."""
-        self.assertEqual(self.walk_to_writer(), "WRITER_PRECHECK:" + ",".join(LIVE_PRECHECK))
+    def test_a_names_level_gap_refuses_at_begin_with_nothing_consumed(self):
+        """A role the writer cannot fill (legal's service token, no slot anywhere): WRITER_PRECHECK before the UNKNOWN
+        record and the one-time latch; the writer never runs."""
+        c = sr.credential_plan
+        gone = [x for x in c.slots(("legal", "LEGAL_SERVICE_TOKEN"))]
+        self.inventory_drop = gone
+        self.assertEqual(self.walk_to_writer(typed=TYPED), "WRITER_PRECHECK:missing:legal.LEGAL_SERVICE_TOKEN")
         self.assertIsNone(self.status_of("secret-provision"))
         self.assertTrue(self.latch_free())
-        self.assertEqual(self.prod.writes, [])
-        self.assertEqual(self.prod.asked, [])
+        self.assertEqual((self.prod.writes, self.prod.asked), ([], []))
 
-    def test_option_a_writer_asks_for_the_four_and_creates_them(self):
-        """Production with the detection ledger token present (D-b done before the sitting), none of the four: the
-        real writer asks for exactly the four (hidden, labelled NEW), creates them with their direct copies, and the
-        step PASSes; no typed value is in the state file, the run directory or the output."""
-        self.assertIsNone(self.walk_to_writer(add=[DETECTION], typed=TYPED))
+    def test_truthful_live_names_pass(self):
+        """Today's production (Dec 22 names after CONVERGE): the precheck passes; the real writer asks for exactly the
+        four (hidden, labelled NEW), creates them with their direct copies, leaves detection's ledger caller alone
+        (absent, not created: D-c), and the step PASSes; no typed value is in the state file, the run directory or
+        the output."""
+        self.assertIsNone(self.walk_to_writer(typed=TYPED))
+        self.assertNotIn(DETECTION, self.prod.writes)
+        ledger = json.loads(self.prod.data["ledger"]["LEDGER_CALLERS"])
+        self.assertNotIn("detection-py", [g["caller"] for g in ledger.values()])
         self.assertEqual(self.shown()["writer_will_ask_for"], OPERATOR)
         self.assertEqual(sorted(self.prod.asked), sorted(TYPED))
         self.assertEqual(self.status_of("secret-provision"), "PASS")
@@ -605,6 +625,29 @@ class RealWriterWalk(T.Base):
         blobs = [f.read_bytes() for f in self.run.rglob("*") if f.is_file()] + [self.out.getvalue().encode()]
         for v in TYPED.values():
             self.assertFalse(any(v.encode() in b for b in blobs), "a typed value leaked")
+
+    def test_orphan_detection_grant_refuses_in_the_writer(self):
+        """D-c's values-level guard: a detection-py grant in LEDGER_CALLERS while detection has no token (a half-done
+        Revenue Recovery onboarding) is refused by plan() in the writer, before any write (names cannot show it)."""
+        inv = self.inventory()
+        binding = wb.build(self.baseline, plan_export(self.frozen), inv)
+        prod = FakeProduction(inv, binding, TYPED)
+        led = json.loads(prod.data["ledger"]["LEDGER_CALLERS"])
+        led["d" * 64] = sr.credential_plan.grant("detection-py", "rr_store")
+        prod.data["ledger"]["LEDGER_CALLERS"] = json.dumps(led)
+        state = self.root / "w-state.json"
+        with self.assertRaises(sr.provision_operator.Refused):
+            sr.provision_operator.execute(binding, str(state), prod.read, prod.write, prod.prompt, prod.generate)
+        self.assertEqual(json.loads(state.read_text())["status"], "REFUSED_NO_WRITES")
+        self.assertEqual(prod.writes, [])
+
+    def test_detection_token_present_is_preserved(self):
+        """detection's token present (Revenue Recovery onboarded): preserved, its grant kept, nothing written for it."""
+        self.assertIsNone(self.walk_to_writer(add=[DETECTION], typed=TYPED))
+        self.assertEqual(self.status_of("secret-provision"), "PASS")
+        self.assertNotIn(DETECTION, self.prod.writes)
+        ledger = json.loads(self.prod.data["ledger"]["LEDGER_CALLERS"])
+        self.assertIn("detection-py", [g["caller"] for g in ledger.values()])
 
     def test_all_five_present_no_prompt(self):
         add = [DETECTION] + [tuple(x.split(".")) for x in OPERATOR]
@@ -638,12 +681,49 @@ class RealWriterWalk(T.Base):
                 if bad:
                     self.assertNotIn(bad, (self.run / "writer-state.json").read_text())
 
+    def test_a_mistyped_entry_is_asked_again_not_a_dead_end(self):
+        """Option A without a dead end: a wrong-format entry (or two hidden entries that differ) is asked again, up to
+        3 tries, before anything is written; the notice names the variable, never the value; a 3rd failure refuses."""
+        import contextlib
+        label = "coordinator.BACKUP_RESTIC_PASSWORD (new)"
+        bad = "S" * 31
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertIsNone(self.walk_to_writer(typed=dict(TYPED, **{label: [bad, TYPED[label]]})))
+        self.assertEqual(self.status_of("secret-provision"), "PASS")
+        self.assertEqual(self.prod.asked.count(label), 2)
+        self.assertIn("coordinator.BACKUP_RESTIC_PASSWORD: the two entries differ or the format is wrong; enter it "
+                      "again (try 2 of 3).", err.getvalue())
+        self.assertNotIn(bad, err.getvalue() + self.out.getvalue())
+        self.assertEqual(self.prod.data["coordinator"]["BACKUP_RESTIC_PASSWORD"], TYPED[label])
+
+    def test_a_sealed_existing_value_is_asked_again_too(self):
+        """The same retry for an existing Sealed value (round 13): an empty entry is asked again; the right value then
+        completes the step (before, one bad entry ended the step FAIL after the latch)."""
+        role = ("legal", "LEGAL_SERVICE_TOKEN")
+        self.sealed = [role]
+        right = hashlib.sha256(("r13-" + ".".join(role)).encode()).hexdigest()
+        with patch.object(sr.provision_operator.sys, "stderr", io.StringIO()):
+            self.assertIsNone(self.walk_to_writer(typed=dict(TYPED, **{"legal.LEGAL_SERVICE_TOKEN": ["", right]})))
+        self.assertEqual(self.prod.asked.count("legal.LEGAL_SERVICE_TOKEN"), 2)
+        self.assertEqual(self.status_of("secret-provision"), "PASS")
+
+    def test_hidden_mismatch_is_asked_again(self):
+        po = sr.provision_operator
+        entries = iter(["a" * 40, "b" * 40, "c" * 40, "c" * 40])
+        with patch.object(po.sys.stdin, "isatty", return_value=True), \
+                patch.object(po.getpass, "getpass", lambda t: next(entries)), \
+                patch.object(po.sys, "stderr", io.StringIO()):
+            v = po.entry_value(po.hidden, "coordinator.BACKUP_RESTIC_PASSWORD" + po.NEW_ENTRY,
+                               ("coordinator", "BACKUP_RESTIC_PASSWORD"))
+        self.assertEqual(v, "c" * 40)
+
     def test_precheck_refuses_every_other_absence(self):
         """Only the four are excused: a non-generated role with no slot, a forbidden name, a trigger extra, a missing
         caller map all still refuse at begin, latch free."""
         c = sr.credential_plan
-        names = {s["service"]["name"]: list(s["variableNames"]) for s in self.inventory([DETECTION])["services"]}
-        self.assertEqual(c.names_precheck(names), [])
+        names = {s["service"]["name"]: list(s["variableNames"]) for s in self.inventory()["services"]}
+        self.assertEqual(c.names_precheck(names), LIVE_PRECHECK)
         cases = []
         n = copy.deepcopy(names)
         for s, v in c.slots(("legal", "LEGAL_SERVICE_TOKEN")):
@@ -666,6 +746,7 @@ class RealWriterWalk(T.Base):
 
     def test_precheck_is_also_the_writers_own_refusal(self):
         """The writer refuses the same names by itself (defence in depth): REFUSED_NO_WRITES, no prompt."""
+        self.inventory_drop = list(sr.credential_plan.slots(("legal", "LEGAL_SERVICE_TOKEN")))
         inv = self.inventory()
         binding = wb.build(self.baseline, plan_export(self.frozen), inv)
         prod = FakeProduction(inv, binding, TYPED)
@@ -684,6 +765,46 @@ class RealWriterWalk(T.Base):
             po.hidden("client-portal.PORTAL_EVIDENCE_KEY")
         self.assertEqual(seen[0], "coordinator.BACKUP_RESTIC_PASSWORD NEW value from the password manager (hidden): ")
         self.assertEqual(seen[2], "client-portal.PORTAL_EVIDENCE_KEY existing value (hidden): ")
+
+
+class RealWriterWholeSitting(T.WholeSittingWiring):
+    """Brief item 2: the whole sitting 1 on production's truthful names, with provision_operator.execute itself at
+    secret-provision (fake read/write/prompt/generate transports; the four typed at the hidden prompts), walked
+    through main() to SITTING1_COMPLETE: secret-commit stages exactly the written names, ledger-switch reads
+    Compliance's names with the writer's."""
+
+    def setUp(self):
+        super().setUp()
+        self.baseline, _ = live_shape_export("sitting", captured=captured_at(40))
+        self.frozen = fp.freeze(json.dumps(self.baseline), reviewed_head())
+        self.plan.write_text(json.dumps(self.frozen))
+        self.inv = plan_export(self.frozen, converged=True)
+        self.prod = None
+
+    def binding_obj(self):
+        return wb.build(self.baseline, plan_export(self.frozen), self.inv)
+
+    def writer_seam(self):
+        def real_writer(args, timeout):
+            b = json.loads(Path(args[args.index("--binding") + 1]).read_text())
+            self.prod = FakeProduction(self.inv, b, TYPED)
+            try:
+                sr.provision_operator.execute(b, args[args.index("--state") + 1], self.prod.read, self.prod.write,
+                                              self.prod.prompt, self.prod.generate)
+                rc = 0
+            except sr.provision_operator.Refused:
+                rc = 2
+            return type("R", (), {"returncode": rc})()
+        return real_writer
+
+    def written_names(self):
+        return sorted(json.loads((self.run / "writer-state.json").read_text())["completed_names"])
+
+    def test_full_run(self):
+        super().test_full_run()
+        self.assertEqual(sorted(self.prod.asked), sorted(TYPED))
+        self.assertIn("coordinator.BACKUP_RESTIC_PASSWORD", self.written_names())
+        self.assertNotIn("detection.DETECTION_LEDGER_TOKEN", self.written_names())
 
 
 if __name__ == "__main__":

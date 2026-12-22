@@ -1069,3 +1069,76 @@ Path A (built after R12-Q1, approved 01:42 PT, and R12-Q2, approved 01:49 PT, bo
   - BASELINE_STALE (6 h) is checked first, at begin and before and after the close confirmation.
 - **Writer binding:** writer_binding's new-role ids must equal the baseline's (`NEW_IDS_NOT_ADOPTED`).
 - **Steps from secret-provision on:** unchanged.
+
+### Round 13 (brief gate5-runner2-round13.md; Andre "true fix" 00:46 PT and path A 00:51 PT; DRAFT)
+
+**The four backup and alert secrets: where they are entered (the one place).** At `begin secret-provision`, the
+writer asks for each of these that production does not have, and creates it:
+- coordinator `BACKUP_RESTIC_PASSWORD` (32 to 128 characters), `BACKUP_B2_KEY_ID`, `BACKUP_B2_APPLICATION_KEY`
+  (each is also copied to ledger, legal, compliance, finance and seo);
+- observer `BACKUP_RESEND_API_KEY` (at least 32 characters).
+
+How to enter them:
+- Type each from the password manager, twice, at the hidden prompt `<service>.<NAME> NEW value from the password
+  manager (hidden)`. Do not enter them anywhere else: not in the Railway dashboard before the sitting, and not in a
+  chat.
+- Printable characters only, no spaces. If the two entries differ or the length or a character is wrong, the writer
+  says so (naming the variable, never the value) and asks again, up to 3 tries. Nothing is written before every
+  value is known. A third failure refuses before any write (`REFUSED_NO_WRITES`); the one-time latch is then taken,
+  so take care at the third try. The same 3 tries now apply to an existing Sealed value the writer asks for.
+- `begin` lists the names it will ask for under `writer_will_ask_for`. Have the password manager open for exactly
+  those.
+- Evidence, records, `writer-state.json` and the output carry names only.
+- If production already holds one of them (on coordinator or on an owner copy), the writer reuses it and does not
+  create it. If that value is Sealed (unreadable), the writer asks for the existing value instead (`<service>.<NAME>
+  existing value (hidden)`), as before.
+
+This is option A, chosen by the coordinator after Andre's 05:39 PT "Fix all issues with the absolute best fix".
+
+**Detection's ledger token is not created by Gate 5 (D-c).** `detection.DETECTION_LEDGER_TOKEN` and its
+`detection-py` grant are created only by railway.md "Revenue Recovery: connecting a real store" (steps 6 and 7).
+- If production has the token, the writer preserves it and its grant.
+- If it does not (true on Dec 22), the writer writes nothing for it.
+- A `detection-py` grant without the token refuses in the writer, before any write.
+
+**secret-provision has no dead end.** Before the UNKNOWN record and the one-time latch, `begin` runs every refusal the
+writer can make from names alone (`WRITER_PRECHECK:<what>`); nothing is consumed by such a refusal. Values-level
+refusals (a malformed caller map or ledger grant, a wrongly typed value) can only be seen by the writer, after the
+latch: they end the step FAIL with `REFUSED_NO_WRITES`, and the latch stays taken.
+
+**new-resources (ADOPT) and closed-configuration (CONVERGE) compare everything.** The close evidence must equal the
+plan's full expected state of all 12 services and 7 volumes, field by field:
+- source;
+- deploy settings: start command, restart policy, draining, overlap, healthcheck, required mount path, cpu, memory,
+  cron;
+- the exact variable-name set (a missing or an extra name refuses);
+- domains, TCP proxies, mounts and volumes;
+- client-portal empty, deploy settings included.
+
+Refusals: `ADOPT_INCOMPLETE:<what>`, `CONVERGE_INCOMPLETE:<what>`, and `ADOPT_PORTAL_NOT_EMPTY`.
+
+**The closed-configuration close evidence adds two things.**
+- `converged_values`: a read-only readback of exactly the non-secret variables the phase sets, per role. They must be
+  the plan's values, and observer's `BACKUP_FIRST_DUE_UTC_SECONDS` must be the recorded first due.
+- `converged_export`: taken after the commit. It must be more than 60 s after the begin record and must not be the
+  begin export (`CONVERGED_NOT_AFTER_BEGIN`, `CONVERGED_SAME_AS_BEGIN`).
+
+`begin closed-configuration` prints the differences as a table: `service | field | current | target`.
+
+**Other changes.**
+- Every service's deploy settings are pinned at the baseline (`BASELINE_DEPLOY_DRIFT:<service>`).
+- An admin role's start command is absent or exactly the plan's.
+- The frozen plan has no create operation: `new-resources-adopt` replaces `new-empty-resources`.
+- Exports may carry `latestDeployment {id, at}` and `host:port` service domains. A setting reported as null is the same
+  as an absent one.
+- The writer binding reads its inventory through the one export model. It accepts the ADOPT export as the adopted
+  ids.
+- A claim conflict between runs is named `EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED`.
+- BASELINE_STALE is checked first at the closed-configuration close.
+
+**Not changed.** D01's text still says "Create the client-portal service EMPTY in new-resources". Under path A it is
+adopted. Rewording it changes D01's fp, so that is left to Andre.
+
+**To confirm at the dry run.** The export's `latestDeployment` key names are taken from the coordinator's transcription
+of the Dec 22 pull (`id`, `at`). If the real export uses other names (for example `createdAt`), freeze refuses
+`BASELINE_UNKNOWN_KEY`; nothing is consumed.

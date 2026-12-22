@@ -1818,20 +1818,31 @@ class ChainAndManifestRules(Base):
 
 # ================================================================== whole sitting, offline
 class WholeSittingWiring(Base):
+    # Round 13 hooks (the real-writer walk in test_gate5_runner2_round13 overrides them): the writer launch seam, the
+    # binding and the names the writer wrote (secret-commit's staged names and services, ledger-switch's Compliance).
+    def writer_seam(self):
+        def writer(args, timeout):
+            (self.run / "writer-state.json").write_text(json.dumps(
+                {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
+            return type("R", (), {"returncode": 0})()
+        return writer
+
+    def binding_obj(self):
+        return binding_for(self.baseline)  # round 12: the adopted ids are the baseline's
+
+    def written_names(self):
+        return WRITER_NAMES
+
     """Wiring: every step begun and closed in order through main(), with exit codes; one bound chain at the end."""
 
     def test_full_run(self):
         if not HEAD:
             self.fail("v2 wiring")
         binding = self.root / "binding.json"
-
-        def writer(args, timeout):
-            (self.run / "writer-state.json").write_text(json.dumps(
-                {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
-            return type("R", (), {"returncode": 0})()
+        writer = self.writer_seam()
 
         from runner2_support import closed_configuration_close, plan_export
-        binding.write_text(json.dumps(binding_for(self.baseline)))  # round 12: the adopted ids are the baseline's
+        binding.write_text(json.dumps(self.binding_obj()))
         close_ev = {
             "baseline": self.baseline,
             "production-branch-repoint": repoint(self.frozen),
@@ -1839,11 +1850,13 @@ class WholeSittingWiring(Base):
             # Round 12 (path A): ADOPT and CONVERGE read production exports taken after their begin.
             "new-resources": lambda: plan_export(self.frozen),
             "closed-configuration": lambda: closed_configuration_close(self.frozen, first_due()),
-            "secret-commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
-                              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
-                              "services": readback()},
+            "secret-commit": lambda: {"staged_services": sorted({x.split(".")[0] for x in self.written_names()}),
+                                      "staged_names": self.written_names(),
+                                      "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
+                                      "services": readback()},
             "compliance-commission": commission(),
-            "ledger-switch": {**staged("ledger-switch"), "compliance_variable_names": compliance_names()},
+            "ledger-switch": lambda: {**staged("ledger-switch"),
+                                      "compliance_variable_names": compliance_names(self.written_names())},
             "routing": {**staged("routing"), "services": routing_rb()},
             "owner-limits": staged("owner-limits"),
             **{"owner-activation:" + o: {"staged_services": [o], "unrelated_staged_changes": 0,

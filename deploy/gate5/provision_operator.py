@@ -194,7 +194,7 @@ def execute(binding,state_path,read,write,prompt,generate):
             for n in names:
                 if (s,n) not in c.REQUIRED:continue
                 value=data.get(n)
-                if value is None:value=prompt(s+'.'+n)
+                if value is None:value=entry_value(prompt,s+'.'+n,(s,n),fmt=False)  # round 13: retry, no dead end
                 need(type(value) is str and bool(value))
                 inventory[(s,n)]=c.Cell.supplied(value)
             # Round 13 (option A): an operator-entered role with no slot anywhere is asked for here (hidden input,
@@ -202,8 +202,7 @@ def execute(binding,state_path,read,write,prompt,generate):
             # never in the state file (names only).
             for role in entry:
                 if role[0]!=s:continue
-                value=prompt(s+'.'+role[1]+NEW_ENTRY)
-                need(type(value) is str and bool(value));c.token(value,role)
+                value=entry_value(prompt,s+'.'+role[1]+NEW_ENTRY,role)
                 inventory[role]=c.Cell.supplied(value);entered[role]=value
             for role in c.REQUIRED:
                 if role[0]==s and role not in inventory:inventory[role]=c.Cell.absent()
@@ -296,6 +295,24 @@ class CLI:
     def version(self):need(re.fullmatch(r'railway 5\.71\.0\n?',self.call(['railway','--version'])) is not None)
 
 NEW_ENTRY=' (new)'  # round 13: the label suffix of an operator-entered value the writer creates
+ENTRY_TRIES=3
+
+def entry_value(prompt,label,role,fmt=True):
+    """Round 13 (no dead end): a hidden entry is asked again, up to ENTRY_TRIES times, when the two entries differ,
+    it is empty, or (fmt: an operator-entered value) its format is wrong. Every prompt comes before the first write, so
+    a retry is safe; a third failure refuses (REFUSED_NO_WRITES). The notice names the variable and the try, never the
+    value."""
+    for attempt in range(1,ENTRY_TRIES+1):
+        try:
+            value=prompt(label)
+            need(type(value) is str and bool(value))
+            if fmt:c.token(value,role)
+            return value
+        except (Refused,c.Refused):
+            if attempt==ENTRY_TRIES:raise
+            name=label[:-len(NEW_ENTRY)] if label.endswith(NEW_ENTRY) else label
+            sys.stderr.write(name+': the two entries differ or the format is wrong; enter it again '
+                             '(try '+str(attempt+1)+' of '+str(ENTRY_TRIES)+').\n');sys.stderr.flush()
 
 def hidden(label):
     """Two matching hidden entries. Catches typos, not a consistently wrong source."""
