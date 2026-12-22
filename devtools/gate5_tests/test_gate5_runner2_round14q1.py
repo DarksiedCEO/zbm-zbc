@@ -148,7 +148,14 @@ class FinalReread(r13.T.Base):
     """R14-Q2: each write re-reads only its own service, so a change to a service the writer never writes is caught by
     the final full re-read, and the run ends UNKNOWN, never COMPLETE_HOLD."""
 
-    setUp = r13.RealWriterWalk.setUp
+    def setUp(self):
+        super().setUp()
+        import freeze_plan as fp
+        from runner2_support import captured_at, live_shape_export, reviewed_head
+        self.baseline, _ = live_shape_export("sitting", captured=captured_at(40))
+        self.frozen = fp.freeze(json.dumps(self.baseline), reviewed_head())
+        self.plan.write_text(json.dumps(self.frozen))
+
     inventory = r13.RealWriterWalk.inventory
     inventory_drop = ()
 
