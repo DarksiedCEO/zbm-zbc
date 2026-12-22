@@ -100,7 +100,8 @@ class FounderTypesFingerprints(Exact, r4.Base):
         obj = live()
         self.assertEqual(rec["facts"]["decisions_sha256"], sr.sha(sr.canonical(obj)))
         self.assertEqual(rec["facts"]["decisions"], [[r["id"], r["status"], r["blocks"]] for r in rows])
-        self.assertEqual(rec["facts"]["founder_typed_fp"], {r["id"]: fp_of(r) for r in rows if r["status"] == "RESOLVED"})
+        self.assertEqual(rec["facts"]["founder_typed_fp"],
+                         {r["id"]: fp_of(r) for r in rows if r["status"] == "RESOLVED"})
         self.assertIn("not resolved (each still blocks the steps it lists): DEFERRED: D14-audit-price (blocks "
                       "admission), D16-seo-robots-fix (blocks admission)", rec["note"])
 
@@ -239,7 +240,8 @@ class DecisionRules(DecisionsFile):
         d["decisions"][0]["id"] = "D01 portal"
         inputs = fp.read_inputs()
         inputs["open_decisions.json"] = json.dumps(d).encode()
-        self.assertExact("DECISIONS_ID:D01 portal", fp.freeze, json.dumps(synthetic_baseline()), reviewed_head(), inputs)
+        self.assertExact("DECISIONS_ID:D01 portal", fp.freeze, json.dumps(synthetic_baseline()), reviewed_head(),
+                         inputs)
 
     def test_positive_control_ad_hoc_row_still_reports_what_it_blocks(self):
         """Positive control (holds on dc96dca0 too): the main test's rows (id DX) keep reporting OPEN_DECISIONS."""
@@ -331,7 +333,8 @@ class GuardHaltsOnAnything(Exact, r4.Base):
     def test_utf16_and_utf32_fatal_facts_halt(self):
         text = self.fatal_text()
         for case, data in (("utf-16 BOM", text.encode("utf-16")), ("utf-32 BOM", text.encode("utf-32")),
-                           ("utf-16-be no BOM", text.encode("utf-16-be")), ("utf-16-le no BOM", text.encode("utf-16-le"))):
+                           ("utf-16-be no BOM", text.encode("utf-16-be")),
+                           ("utf-16-le no BOM", text.encode("utf-16-le"))):
             with self.subTest(case):
                 self.tearDown()
                 self.setUp()
@@ -388,7 +391,6 @@ class RevokeCompletedByStop(Exact, r4.Base):
     def closed_with_lasting_outage(self, mode):
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "baseline")
-        ev = self.ev(self.baseline)
         real = {n: getattr(os, n) for n in ("open", "link", "write", "fsync", "mkdir")}
         down = []
 
@@ -440,7 +442,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
         the claim did not complete, so `stop` revokes the PASS."""
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "baseline")
-        real_link, real_set, down = os.link, self.ks.set_registry, []
+        real_link, down = os.link, []
 
         def set_registry(rid, value):
             down.append(1)
