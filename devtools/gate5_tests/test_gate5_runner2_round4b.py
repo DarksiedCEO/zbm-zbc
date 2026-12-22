@@ -163,8 +163,13 @@ class NamedAttestations(r4.Base):
     any non-empty list of checks (backup-proof on ["nothing"])."""
 
     def test_each_attestation_step_needs_its_exact_checks(self):
+        from runner2_support import chain_pass
+        chain_pass(self.run, self.plan)  # round 11b: a bound run, whose id the admission attestation names
+        run_id = sr.load_manifest(self.run)[0]["run_id"]
         for step in ("backup-proof", "schedule-removal", "portal", "admission"):
             good = named(step)
+            if step == "admission":
+                good["admission_run_id"] = run_id  # round 11b (B): the admission run's own id
             for bad in ({"result": "PASS", "checked": ["nothing"]},
                         {**good, "checked": good["checked"][:-1]},
                         {**good, "checked": good["checked"] + ["extra check"]}):

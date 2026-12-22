@@ -126,8 +126,8 @@
       "blocks": [
         "schedule-activation"
       ],
-      "decided_by": "Andre, 2026-11-18",
-      "resolution": "The 2026-11-07 date is void (no production write happened). Sitting resumed Wednesday 2026-11-18 (America/Los_Angeles); part 1 stops before closed-configuration. The no-pause block (closed-configuration through owner-activation) runs in a morning session, together with a fresh baseline and re-freeze. First due (round 3, 2026-12-20): the observer arms BACKUP_FIRST_DUE_UTC_SECONDS at its first start and refuses any later change, so the value is chosen at closed-configuration: 11:00 UTC on the calendar day after the America/Los_Angeles date of the closed-configuration close. The runner accepts exactly that value there (America/Los_Angeles date at that close) and records it; schedule-activation must read back the recorded value."
+      "decided_by": "Andre, 2026-11-18; updated Andre 2026-12-22",
+      "resolution": "Sitting 1 runs in one continuous session, starting in the morning, from baseline through schedule-activation, with short breaks only. There is no part 1 and no later session. First due: the observer arms BACKUP_FIRST_DUE_UTC_SECONDS at its first start and refuses any later change, so the value is chosen at closed-configuration: 11:00 UTC on the calendar day after the America/Los_Angeles date of the closed-configuration close. The runner accepts exactly that value there and records it; schedule-activation must read back the recorded value. Control-activation and schedule-activation must finish by 02:00 PST (03:00 PDT) on the next Los Angeles morning."
     },
     {
       "id": "D13-backup-schedule-observation",

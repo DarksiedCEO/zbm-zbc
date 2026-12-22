@@ -293,9 +293,13 @@ def binding_for(baseline, new_ids=None):
                          for r in roles}}
 
 
-def att(step):
-    """R4-Q4: the exact named attestation for an attestation step (its action text split into checks)."""
-    return {"result": "PASS", "checked": list(sr.attest_checks(step))}
+def att(step, run_dir=None):
+    """R4-Q4: the exact named attestation for an attestation step (its action text split into checks). Round 11b: the
+    admission attestation also names its admission run (admission_run_id, the run id of run_dir's manifest)."""
+    ev = {"result": "PASS", "checked": list(sr.attest_checks(step))}
+    if run_dir is not None:
+        ev["admission_run_id"] = sr.load_manifest(run_dir)[0]["run_id"]
+    return ev
 
 
 def fresh_registry(store, root):

@@ -173,8 +173,10 @@ ZERO = '0' * 64
 # OS without a supported key store the runner refuses unless a backend is injected: by tests through this module
 # attribute, or for an end-to-end test of the __main__ path through runpy's init_globals (never argv, env or disk).
 KEYSTORE = globals().get('KEYSTORE')
-# D12/D16 round 3: at most this long between the baseline PASS and the begin of closed-configuration (the start of
-# the no-pause block); later refuses BASELINE_STALE and needs a fresh run with a fresh baseline.
+# D12/D16 round 3: at most this long between the baseline PASS and the begin of closed-configuration; later refuses
+# BASELINE_STALE. Round 11b (D12 updated by Andre 2026-12-22: sitting 1 is ONE continuous session): there is no
+# fresh-run recovery once production-branch-repoint has passed (its readback is single-use evidence): stop and contact
+# the coordinator.
 BASELINE_MAX_GAP = dt.timedelta(hours=6)
 COMMISSION_KEYS = frozenset({'state', 'seed_sha256', 'passes', 'log_sha256', 'seed_approved', 'listener_started',
                              'scheduler_started'})
@@ -397,7 +399,12 @@ STEPS = [
         'Review staged diff contains only these; separate approval; commit'],
         'Delete only the newly created empty services/volumes, after founder inspection. Never touch existing volumes.', 'new_ids'),
     step('closed-configuration', 'operator', ['new-resources'], ['Begin refuses if the baseline PASS is more than 6 hours old '
-                                                                 '(BASELINE_STALE): start a fresh run with a fresh baseline',
+                                                                 '(BASELINE_STALE). Sitting 1 is one continuous session (D12): '
+                                                                 'after production-branch-repoint there is NO fresh-run recovery '
+                                                                 '(its readback evidence is single-use); if BASELINE_STALE '
+                                                                 'appears, stop and contact the coordinator',
+        'At this PASS the runner prints the deadline for control-activation and schedule-activation (one hour before '
+        'the first due: 02:00 PST / 03:00 PDT on the next Los Angeles morning); status shows it too',
         'Stage per-role source/settings/disabled variables (BACKUP_LAUNCH_ENABLED=0); Ledger is NOT staged (D06); '
         'observer BACKUP_FIRST_DUE_UTC_SECONDS = 11:00 UTC on the day after the America/Los_Angeles date of this '
         'close (D12)',
@@ -1910,6 +1917,13 @@ def status(d):
                'registry': registry}
         if sitting1 is not None:
             out['sitting1'] = sitting1
+        if kind_of[0] == 'sitting' and state.get('closed-configuration') == 'PASS':
+            # Round 11b (D12): the deadline for control-activation and schedule-activation, from the recorded first due.
+            try:
+                due = (chain_facts(chain, 'closed-configuration') or {}).get('first_due_utc_seconds')
+                out['control_schedule_activation_deadline'] = first_due_deadline(due)
+            except Refused as e:
+                out['control_schedule_activation_deadline'] = 'UNAVAILABLE:' + safe_text(e)[:60]
         if (kind_of[0] and not stop and chain_ok == 'VALID'
                 and all(state.get(n) == 'PASS' for n in KIND_STEPS[kind_of[0]])):
             out['run'] = 'SITTING1_COMPLETE' if kind_of[0] == 'sitting' else 'ADMISSION_RUN_COMPLETE'
@@ -1979,6 +1993,16 @@ def first_due_for(now):
     return int(dt.datetime(nxt.year, nxt.month, nxt.day, 11, tzinfo=dt.timezone.utc).timestamp())
 
 FIRST_DUE_MARGIN = dt.timedelta(minutes=60)
+
+def first_due_deadline(due):
+    """Round 11b (D12, Andre 2026-12-22): the instant by which control-activation and schedule-activation must be
+    done: FIRST_DUE_MARGIN before the recorded first due (02:00 PST / 03:00 PDT on the next Los Angeles morning), in
+    UTC and in Los Angeles local time."""
+    need(is_int(due) and LA_TZ is not None, 'FIRST_DUE_NOT_RECORDED')
+    t = dt.datetime.fromtimestamp(due, dt.timezone.utc) - FIRST_DUE_MARGIN
+    la = t.astimezone(LA_TZ)
+    return {'utc': t.strftime('%Y-%m-%dT%H:%M:%SZ'),
+            'america_los_angeles': la.strftime('%Y-%m-%d %H:%M ') + la.tzname()}
 FIRST_DUE_STEPS = ('control-activation', 'schedule-activation')  # round 6b: both arm or enable the first due
 
 def first_due_ahead(run, now):
@@ -2229,6 +2253,14 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
              'COMMISSION_STAGED_MISMATCH')
         return note + '; legacy Ledger URL and one-shot staged on Compliance, nothing else', None
     if kind == 'attest':
+        if step == 'admission':
+            # Round 11b (B, Andre 2026-12-22; rt-nemesis business-logic-abuse:1542): any number of admission runs may
+            # bind one sitting 1, so the admission attestation names its own admission run (admission_run_id = this
+            # run's id, printed at begin admission). Its evidence identity is then per run: an evidence marker left
+            # by a failed claim in one admission run never blocks the attestation of another.
+            need(type(ev) is dict and 'admission_run_id' in ev, 'ADMISSION_RUN_ID_REQUIRED')
+            need(ev['admission_run_id'] == run_of(d, ctx).m['run_id'], 'ADMISSION_RUN_ID_NOT_THIS_RUN')
+            ev = {k: v for k, v in ev.items() if k != 'admission_run_id'}
         return attest_step(ev, step), None
     raise Refused('UNKNOWN_EVIDENCE_KIND')
 
@@ -3032,9 +3064,11 @@ def _begin(d, name, frozen_path, binding, evidence):
         writer_target_check(run, b)
     head = run.head_code() if run is not None else ZERO[:8]
     actions = s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ())
-    print(json.dumps({'step': name, 'run_kind': kind, 'chain_head': head, 'actions': actions, 'rollback': s['rollback'],
-                      'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}, indent=1),
-          flush=True)
+    shown = {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': actions, 'rollback': s['rollback'],
+             'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}
+    if name == 'admission':
+        shown['admission_run_id'] = run.m['run_id']  # round 11b: the close evidence must carry it
+    print(json.dumps(shown, indent=1), flush=True)
     with interruptible():
         confirm('BEGIN ' + name + ' ' + head)
     need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
@@ -3344,6 +3378,9 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
     else:
         run.append(name, 'PASS', evidence_sha=ev_sha, note=note, facts=facts)
         out = {'step': name, 'status': 'PASS', 'note': note}
+        if name == 'closed-configuration':
+            # Round 11b (D12): the control/schedule-activation deadline, printed when the first due is recorded.
+            out['control_schedule_activation_deadline'] = first_due_deadline((facts or {}).get('first_due_utc_seconds'))
         st = chain_state(run.chain)
         if run.m['kind'] == 'sitting' and all(st.get(n) == 'PASS' for n in SITTING_STEPS):
             # Round 10: the terminal state of sitting 1; admission is a separate admission run.

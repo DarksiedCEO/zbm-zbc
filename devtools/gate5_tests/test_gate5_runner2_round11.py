@@ -99,7 +99,7 @@ class Sitting1AtCommit(Admission):
         self.adm(self.d, self.adm_plan, "begin", "admission")
         with self.stop_sitting1_at("CLOSE admission"):
             self.assertExact("SITTING1_STOPPED", self.adm, self.d, self.adm_plan, "close", "admission", "--result",
-                             "PASS", "--evidence", self.ev(r10.att("admission")))
+                             "PASS", "--evidence", self.ev(r10.att("admission", self.d)))
         self.assertEqual(self.state()["admission"], "UNKNOWN")
         self.assertNotIn("run", sr.status(self.d))
 
@@ -155,7 +155,7 @@ class Sitting1AtCommit(Admission):
         self.bound(upto="admission")
         self.adm(self.d, self.adm_plan, "begin", "admission")
         self.assertEqual(self.adm(self.d, self.adm_plan, "close", "admission", "--result", "PASS", "--evidence",
-                                  self.ev(r10.att("admission"))), 0)
+                                  self.ev(r10.att("admission", self.d))), 0)
         self.assertEqual(sr.status(self.d)["run"], "ADMISSION_RUN_COMPLETE")
 
 

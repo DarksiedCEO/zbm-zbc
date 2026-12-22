@@ -133,7 +133,7 @@ class TwoSittings(Exact, r4.Base):
             self.assertEqual(self.adm(d, plan, "close", "capacity", "--result", "PASS", "--evidence", self.ev(cap)), 0)
             self.assertEqual(self.adm(d, plan, "begin", "admission"), 0)
             self.assertEqual(self.adm(d, plan, "close", "admission", "--result", "PASS", "--evidence",
-                                      self.ev(att("admission"))), 0)
+                                      self.ev(att("admission", d))), 0)
         st = sr.status(d)
         self.assertEqual((st["kind"], st["run"], st["chain"]), ("admission", "ADMISSION_RUN_COMPLETE", "VALID"))
         self.assertEqual([x["step"] for x in st["steps"]], ["baseline", "decisions", "capacity", "admission"])

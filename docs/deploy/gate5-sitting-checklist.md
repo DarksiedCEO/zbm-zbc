@@ -266,6 +266,7 @@ else. Begin the step only with that evidence in hand: a FAIL close stops the run
 No production write happened on 2026-11-07; that sitting date is void.
 D12: sitting resumed 2026-11-18 Pacific; part 1 stops before closed-configuration.
 The no-pause block runs in a morning session, with a fresh baseline and re-freeze.
+[Superseded 2026-12-22 (Andre): sitting 1 is ONE continuous session with no part 1; see round 11b at the end.]
 First due is derived when schedule-activation completes (superseded 2026-12-20: chosen and checked at closed-configuration, see below). D10 RESOLVED as a
 conditional approval: only if COMMISSIONED_CLOSED reports seed bc6d371a… with a
 clean assessment. D14 stays DEFERRED. New D16 (DEFERRED, blocks admission): the
@@ -377,7 +378,9 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
   a separately approved continuation run cannot re-close a step whose evidence (canonical JSON) was already used,
   and in particular cannot rerun secret-provision. Earlier steps are not re-closed in a continuation run.
 - **Time bounds.** `begin closed-configuration` and (round 4) its PASS close refuse `BASELINE_STALE` if the baseline
-  PASS is more than 6 hours old: start a new run with a fresh baseline. schedule-activation also refuses a first due
+  PASS is more than 6 hours old. [Round 11b: there is NO fresh-run recovery once production-branch-repoint has passed
+  (its readback is single-use evidence): stop and contact the coordinator. Sitting 1 is one session, see round 11b.]
+  schedule-activation also refuses a first due
   that is already past (`FIRST_DUE_IN_PAST`).
 
 Close evidence per step (names and status only):
@@ -897,7 +900,7 @@ opens a run of the other (`PLAN_KIND_NOT_RUN_KIND`).
   sitting baseline, AND captured after this step's UNKNOWN record, at most 30 minutes old: `BASELINE_NOT_FRESH`),
   `decisions` (Andre types the fp of EVERY entry of the then-current file; before anything is begun, and again at the
   PASS, no entry may still block admission: `ADMISSION_BLOCKED_BY_DECISIONS:<ids>`), `capacity` (measured after its
-  begin, see below), `admission` (the existing attestation, explicit founder GO included). When all four are PASS,
+  begin, see below), `admission` (the existing attestation, explicit founder GO included; round 11b: plus `admission_run_id`). When all four are PASS,
   `status` shows `"run": "ADMISSION_RUN_COMPLETE"`.
 
 ```sh
@@ -987,3 +990,23 @@ read back seo health after `begin owner-activation:seo`, then close within 30 mi
   canonical_instant zero-pads the year; a guard key written with JSON escapes (`\u005f`) counts as named
   (`GUARD_EVIDENCE_MALFORMED` when it does not parse strictly); decision ids at most 40 characters and 5 words after
   `Dnn` (`DECISIONS_ID:<id>`); stale text corrected.
+
+### Round 11b (Andre approved PENDING A and B, typed, 2026-12-22 00:02 PT, "Yes")
+
+- **Sitting 1 is one session (D12 updated).** Sitting 1 runs in one continuous session, starting in the morning,
+  from baseline through schedule-activation, with short breaks only: no part 1, no later session. D12's resolution
+  text is Andre's 2026-12-22 text (status, question and blocks unchanged; decided_by adds "; updated Andre
+  2026-12-22"), so D12's fp changed from `086fbcf5` to `c85de027`: Andre types the new one at the decisions step.
+- **No fresh-run recovery.** If `BASELINE_STALE` appears (more than 6 hours between the baseline PASS and
+  closed-configuration), there is no fresh-run recovery once production-branch-repoint has passed (its readback is
+  single-use evidence): stop and contact the coordinator. The runner's closed-configuration action text says so.
+- **Deadline.** Control-activation and schedule-activation must finish by 60 minutes before the recorded first due:
+  02:00 PST (03:00 PDT) on the next Los Angeles morning. The closed-configuration PASS prints
+  `control_schedule_activation_deadline` (`utc` and `america_los_angeles`, e.g. `2026-12-22T10:00:00Z` /
+  `2026-12-22 02:00 PST`), and `status` of a sitting run shows it once closed-configuration is PASS. After it,
+  control-activation refuses `FIRST_DUE_TOO_SOON` / `FIRST_DUE_IN_PAST` and no runner path finishes Gate 5.
+- **One admission attestation per admission run (B).** Any number of admission runs may bind one sitting 1. `begin
+  admission` prints `admission_run_id` (the admission run's id); the admission close evidence must carry it:
+  `{"result": "PASS", "checked": [...], "admission_run_id": "<that id>"}` (`ADMISSION_RUN_ID_REQUIRED`,
+  `ADMISSION_RUN_ID_NOT_THIS_RUN`). Each admission run's attestation is then its own evidence, so a marker left by a
+  failed claim in one admission run never blocks the next one.
