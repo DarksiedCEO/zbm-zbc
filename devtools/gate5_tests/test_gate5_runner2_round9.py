@@ -7,6 +7,8 @@ Claims, worded exactly: the tests in this file fail or error on dc96dca0 (the in
 or the rule does not exist there, or the outcome differs), EXCEPT the tests whose names start with
 `test_positive_control_`: those pass on dc96dca0 too and only pin behaviour that must keep working (no regression
 proof). The per-test result on dc96dca0 is in /home/claude/notes/gate5-runner2/r9/round9-tests-on-dc96dca0.log.
+Round 9b: DecisionTextOnScreen was added later; its tests fail on 6266814f (the round-9 head) except its positive
+control, which passes there (/home/claude/notes/gate5-runner2/r9/round9b-tests-on-6266814f.log).
 Offline and synthetic only: no Railway, no network, no keychain (the in-memory key store is injected); the founder's
 typing is simulated through the sr.read_fingerprint seam or a fake terminal.
 """
@@ -222,7 +224,7 @@ class DecisionRules(DecisionsFile):
         dup = raw.replace('"status": "DEFERRED"', '"status": "DEFERRED", "status": "RESOLVED"', 1)
         self.assertNotEqual(dup, raw)
         for data, code in ((dup.encode(), "DECISIONS_DUPLICATE_KEY"),
-                           (raw.replace("Real audit", "Real\u200b audit").encode(), "DECISIONS_BAD_CHARACTER"),
+                           (raw.replace("RESOLVED pass", "RESOLVED\u200b pass").encode(), "DECISIONS_BAD_CHARACTER"),
                            (raw.encode()[:-3], "DECISIONS_MALFORMED"),
                            (b"\xff" + raw.encode(), "DECISIONS_NOT_UTF8"),
                            (raw.replace('"admission"', '1e999', 1).encode(), "DECISIONS_NON_FINITE_NUMBER")):
@@ -247,6 +249,48 @@ class DecisionRules(DecisionsFile):
         """Positive control (holds on dc96dca0 too): the main test's rows (id DX) keep reporting OPEN_DECISIONS."""
         self.use_decisions({"decisions": [{"id": "DX", "status": "OPEN", "blocks": ["baseline"]}]})
         self.assertEqual(sr.open_blockers("baseline"), ["DX"])
+
+
+# =========================================================================== 9b. full decision text on screen
+class DecisionTextOnScreen(DecisionsFile):
+    """Round 9b (R9-Q2, coordinator): every row's full question, resolution and decided_by are printed above its fp,
+    and only printable ASCII may appear in them, so the screen shows exactly the characters that are hashed."""
+
+    def test_full_text_printed_above_each_fp(self):
+        self.history("baseline")
+        with patch.object(sr, "read_fingerprint", __import__("runner2_support").fingerprint_typist()):
+            self.assertEqual(self.call("begin", "decisions"), 0)
+        printed = self.out.getvalue()
+        for r in live()["decisions"]:
+            with self.subTest(r["id"]):
+                start = printed.index("decision " + r["id"] + "   status " + r["status"])
+                end = printed.index("fp: " + fp_of(r), start)
+                block = " ".join(printed[start:end].split())
+                for k in ("question", "resolution", "decided_by"):
+                    if k in r:
+                        self.assertIn(k + ": " + " ".join(r[k].split()), block)
+
+    def test_text_outside_printable_ascii_refuses_at_freeze_and_runner(self):
+        for bad in ("zero\u200bwidth", "bidi\u202eflip", "tab\there", "line\nbreak", "caf\u00e9", "del\u007f"):
+            bad = bad.encode().decode("unicode_escape")
+            d = live()
+            next(r for r in d["decisions"] if r["id"] == "D14-audit-price")["resolution"] = "x " + bad
+            with self.subTest(repr(bad)):
+                inputs = fp.read_inputs()
+                inputs["open_decisions.json"] = json.dumps(d).encode()
+                self.assertExact("DECISIONS_TEXT_CHARACTER:D14-audit-price", fp.freeze,
+                                 json.dumps(synthetic_baseline()), reviewed_head(), inputs)
+                self.use_decisions(d)
+                self.assertExact("DECISIONS_TEXT_CHARACTER:D14-audit-price", sr.open_blockers, "admission")
+
+    def test_positive_control_live_texts_are_printable_ascii(self):
+        """Positive control (holds on 6266814f too): every live text field is already printable ASCII, and D07's text
+        is the round-9 text (not edited in round 9b)."""
+        for r in live()["decisions"]:
+            for k in ("question", "resolution", "decided_by"):
+                self.assertTrue(all(" " <= c <= "~" for c in r.get(k, "")), (r["id"], k))
+        d07 = next(r for r in live()["decisions"] if r["id"] == "D07-repo-sourced-services")
+        self.assertEqual(fp_of(d07), "860d1db6")
 
 
 # =========================================================================== 1. readback: cross-service ids

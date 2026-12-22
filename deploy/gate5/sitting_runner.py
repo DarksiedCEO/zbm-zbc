@@ -43,7 +43,7 @@ with open(_SELF_PATH, 'rb') as _self_file:
 # import, e.g. zoneinfo, can resolve a module after the code manifest was checked).
 import argparse, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re, shutil  # noqa: E402,F401
 import importlib.abc, importlib.util, secrets, signal, stat, subprocess, time, types, unicodedata, uuid  # noqa: E402
-import codecs, posixpath  # noqa: E402
+import codecs, posixpath, textwrap  # noqa: E402
 from pathlib import Path  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 # Codec lookups import encodings.* lazily: resolve the one safe_text uses now, before arguments are parsed.
@@ -1645,9 +1645,32 @@ def read_fingerprint(row_id):
     except (EOFError, UnicodeError):
         raise Refused('NOT_APPROVED') from None
 
+DECISION_TEXT_WIDTH = 100
+
+def decision_text_block(row):
+    """Round 9b (R9-Q2): one row as Andre reads it before typing: id, status, blocks, then the FULL question,
+    resolution and decided_by text (printable ASCII only, freeze_plan.check_decision_texts; wrapped at spaces only,
+    nothing dropped but the spaces where a line breaks), then its fp."""
+    out = ['=' * DECISION_TEXT_WIDTH, 'decision ' + row['id'] + '   status ' + row['status'] + '   blocks '
+           + (', '.join(row['blocks']) or '(none)')]
+    for k in freeze_plan.DECISION_TEXT_FIELDS:
+        if k in row:
+            out.append(k + ':')
+            out.extend(textwrap.wrap(row[k], DECISION_TEXT_WIDTH - 4, initial_indent='    ', subsequent_indent='    ',
+                                     break_long_words=False, break_on_hyphens=False) or ['    (empty)'])
+    out.append('fp: ' + decision_fp(row))
+    return '\n'.join(out)
+
 def confirm_decisions(rows):
-    """Round 9: print EVERY row (id, status, blocks, fp), then one prompt per RESOLVED row; Andre types that row's fp.
-    Any mismatch is NOT_APPROVED (nothing recorded; the step stays open). Returns {id: typed fp} for the record."""
+    """Round 9: print EVERY row, then one prompt per RESOLVED row; Andre types that row's fp. Round 9b: each row is
+    printed in full first (decision_text_block: id, status, blocks, question, resolution, decided_by, fp), then the
+    summary listing. Any mismatch is NOT_APPROVED (nothing recorded; the step stays open). Returns {id: typed fp}."""
+    try:
+        freeze_plan.check_decision_ids(rows)  # nothing but grammar-checked ids reaches the screen
+    except freeze_plan.Refused as e:
+        raise Refused(str(e)) from None
+    for r in rows:
+        print(decision_text_block(r), flush=True)
     print(json.dumps({'decisions': decision_listing(rows),
                       'founder': 'check every row, and what each one blocks, before typing'}, indent=1), flush=True)
     typed = {}

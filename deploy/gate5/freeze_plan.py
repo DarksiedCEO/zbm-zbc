@@ -157,6 +157,25 @@ def _decisions_pairs(pairs):
 def _decisions_constant(name):
     raise Refused('DECISIONS_NON_FINITE_NUMBER')
 
+# Round 9b (R9-Q2): the text fields are printed in full at the decisions confirmation, so they are printable ASCII
+# only (0x20-0x7e: no control, tab, newline, bidi, zero-width or other non-ASCII character): the screen shows exactly
+# the characters that are hashed into the fingerprint.
+DECISION_TEXT_FIELDS = ('question', 'resolution', 'decided_by')
+PRINTABLE_ASCII = re.compile('[ -~]*')
+
+def check_decision_texts(obj):
+    """DECISIONS_TEXT_CHARACTER:<id> for a row whose question/resolution/decided_by is a string with any character
+    outside printable ASCII. Rows or fields of the wrong shape are left to check_decisions."""
+    rows = obj.get('decisions') if type(obj) is dict else None
+    for r in rows if type(rows) is list else ():
+        if type(r) is not dict:
+            continue
+        for k in DECISION_TEXT_FIELDS:
+            v = r.get(k)
+            if type(v) is str and PRINTABLE_ASCII.fullmatch(v) is None:
+                rid = r.get('id') if type(r.get('id')) is str else '?'
+                raise Refused('DECISIONS_TEXT_CHARACTER:' + rid.encode('ascii', 'backslashreplace').decode()[:40])
+
 def parse_decisions(data):
     """open_decisions.json bytes -> the decoded object. The ONE strict parser (freeze and runner): at most
     DECISIONS_LIMIT bytes; UTF-8; duplicate keys, NaN/Infinity (also by overflow), bad characters (bad_text) in any
@@ -173,6 +192,7 @@ def parse_decisions(data):
     except (ValueError, RecursionError, MemoryError):
         raise Refused('DECISIONS_MALFORMED') from None
     need(type(obj) is dict, 'DECISIONS_NOT_AN_OBJECT')
+    check_decision_texts(obj)  # round 9b: before the general character check, so the refusal names the row
     check_plan_values(obj, 'DECISIONS')  # bad character, non-finite number, depth
     return obj
 
@@ -195,6 +215,7 @@ def check_decisions(obj):
              and type(r['blocks']) is list
              and all(type(r[k]) is str and len(r[k]) <= DECISION_TEXT_MAX for k in optional if k in r),
              'DECISIONS_SCHEMA')
+    check_decision_texts(obj)
     seen = set()
     for r in rows:
         need(r['id'] not in seen, 'DECISIONS_DUPLICATE_ID:' + r['id'][:40])

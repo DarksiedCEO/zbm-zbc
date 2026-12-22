@@ -827,3 +827,13 @@ code does it (not run against Railway or a real keychain):
 - **Residual (documented):** a STOP file seen while a PASS record was written, where neither the STOP record nor the
   revoking FAIL could be written and the evidence claim succeeded, leaves no durable trace of the revoke: `stop` then
   keeps that PASS.
+
+### Round 9b (R9-Q2, coordinator 2026-12-21)
+
+- **The full decision text is on screen.** Before the summary listing and the prompts, `begin decisions` (and a PASS
+  `close decisions` by hand) prints every entry in full: id, status, the steps it blocks, then its whole `question`,
+  `resolution` and `decided_by` text (wrapped at 100 columns, line breaks only at spaces), then `fp:`. Read each
+  block before typing; the fp is computed over exactly those characters (plus id, status and blocks).
+- **Text is printable ASCII only.** `question`, `resolution` and `decided_by` may hold only characters 0x20-0x7e
+  (no control character, tab, newline, bidi, zero-width or other non-ASCII character); otherwise freeze_plan and the
+  runner refuse `DECISIONS_TEXT_CHARACTER:<id>`. Only grammar-checked ids are printed (`DECISIONS_ID:<id>`).
