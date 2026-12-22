@@ -93,7 +93,10 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
 
 def decisions_facts():
     """Round 9: the facts a real decisions PASS records for the current open_decisions.json snapshot (the decision
-    set and the fingerprint typed for every RESOLVED row)."""
+    set and the fingerprint typed for every RESOLVED row). None on a runner without the round-9 decisions step (so
+    the same helpers run against an older revision)."""
+    if not hasattr(sr, 'decisions_obj'):
+        return None
     obj, rows = sr.decisions_obj()
     return {**sr.decision_set(obj, rows),
             'founder_typed_fp': dict(sorted((r['id'], sr.decision_fp(r)) for r in rows if r['status'] == 'RESOLVED'))}
