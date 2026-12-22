@@ -204,6 +204,8 @@ class Base(unittest.TestCase):
             argv += ["--run", str(run or self.run)]
         if argv[0] in ("begin", "close", "init"):
             argv += ["--plan", str(plan or self.plan)]
+        from runner2_support import with_converge_evidence  # round 12: CONVERGE pre-evidence
+        argv = with_converge_evidence(argv, plan or self.plan, self.ev)
         if HEAD and hasattr(sr, "_reset_snapshot"):
             sr._reset_snapshot()  # each call stands for one CLI process: a fresh one-time read of the code files
         with contextlib.redirect_stdout(self.out):
@@ -861,9 +863,9 @@ class EvidenceFuzzNeverCrashes(Base):
             "attest": att("backup-proof"), "zero_staged": {"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()},
             "capacity": {"measured_at": now.isoformat(), "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
                                                                     for m in sr.capacity_report.MEMBERS}},
-            "new_ids": {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer",
-                                                                     "backup-trigger", "client-portal")},
-                        "volumes": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer")}},
+            # Round 12 (path A): ADOPT and the CONVERGE pre-evidence are production exports on the plan's target.
+            "adopt": __import__("runner2_support").plan_export(self.frozen),
+            "converge": __import__("runner2_support").plan_export(self.frozen),
         }
 
     def variants(self, ev):
@@ -892,7 +894,8 @@ class EvidenceFuzzNeverCrashes(Base):
         from runner2_support import chain_begin
         chain_begin(self.run, self.plan, "merge", "secret-commit", "routing",  # round 7: readbacks after the begin
                     "capacity",  # round 10 (B3): capacity is measured after its begin
-                    "baseline", "owner-activation:seo")  # R10-Q1/Q2: baseline and seo readbacks after their begin
+                    "baseline", "owner-activation:seo",  # R10-Q1/Q2: baseline and seo readbacks after their begin
+                    "new-resources")  # round 12: the ADOPT export is captured after its begin
         steps = {"staged": "owner-limits", "ledger_switch": "ledger-switch", "routing": "routing", "attest": "backup-proof"}
         tried = 0
         for kind, good in self.good().items():
@@ -1496,7 +1499,14 @@ class FirstDueD12(Base):
         # where the value is chosen: the closed-configuration close).
         now = dt.datetime(2026, 12, 21, 10, 0, tzinfo=dt.timezone.utc)
         same_day = int(dt.datetime(2026, 12, 21, 11, tzinfo=dt.timezone.utc).timestamp())
-        ok = {**staged("closed-configuration"), "backup_first_due_utc_seconds": same_day}
+        # Round 12 (CONVERGE): the close evidence also carries converged_export, captured after the step's begin.
+        from runner2_support import begun_at, closed_configuration_close, plan_export
+        stamp = (now + dt.timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        with patch.object(sr, "dt", type("D", (), {"datetime": type("T", (dt.datetime,), {
+                "now": staticmethod(lambda tz=None: now - dt.timedelta(seconds=10))}), "timezone": dt.timezone,
+                "timedelta": dt.timedelta, "date": dt.date})):
+            begun_at(self.run, self.plan, "closed-configuration")
+        ok = closed_configuration_close(self.frozen, same_day, plan_export(self.frozen, True, stamp))
         self.assertRefused("FIRST_DUE_INVALID", sr.verify, "staged", ok, self.run, self.frozen,
                            step="closed-configuration", now=now)
         self.assertTrue(sr.verify("staged", {**ok, "backup_first_due_utc_seconds": same_day + 86400}, self.run,
@@ -1578,16 +1588,21 @@ class GuardAndRuleTable(Base):
         self.assertRefused("LEDGER_SETTINGS_CHANGED", sr.verify, "repoint", e, self.run, frozen)
 
     def test_new_ids(self):
-        good = {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer", "backup-trigger",
-                                                           "client-portal")},
-                "volumes": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer")}}
-        self.assertTrue(sr.verify("new_ids", good, self.run, self.frozen))
-        same = str(uuid.uuid4())
-        for e in ({**good, "extra": 1}, {"services": {k: same for k in good["services"]},
-                                         "volumes": {k: same for k in good["volumes"]}},
-                  {**good, "services": {**good["services"], "compliance": good["services"]["coordinator"] + "\n"}}):
+        """Round 12 (path A): new-resources ADOPTS; its evidence is a production export on the plan's target (the
+        'new_ids' kind is gone: nothing is created, so no new id can be supplied)."""
+        from runner2_support import begun_at, plan_export
+        self.assertRefused("UNKNOWN_EVIDENCE_KIND", sr.verify, "new_ids", {"services": {}, "volumes": {}}, self.run,
+                           self.frozen)
+        begun_at(self.run, self.plan, "new-resources")
+        good = plan_export(self.frozen)
+        self.assertTrue(sr.verify("adopt", good, self.run, self.frozen))
+        for mutate in (lambda e: e.update(extra=1),
+                       lambda e: e["services"][0]["service"].update(id=str(uuid.uuid4())),
+                       lambda e: e["environment"]["volumes"][0].update(id=str(uuid.uuid4()))):
+            e = copy.deepcopy(good)
+            mutate(e)
             with self.subTest(e=str(e)[:40]), self.assertRaises(sr.Refused):
-                sr.verify("new_ids", e, self.run, self.frozen)
+                sr.verify("adopt", e, self.run, self.frozen)
 
     def test_crash_commission_attest(self):
         for kind, e in (("crash", {"deployment_status": "SUCCESS", "matching_email_received": True}),
@@ -1813,16 +1828,15 @@ class WholeSittingWiring(Base):
                 {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
             return type("R", (), {"returncode": 0})()
 
-        new_ids = {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer",
-                                                               "backup-trigger", "client-portal")},
-                   "volumes": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer")}}
-        binding.write_text(json.dumps(binding_for(self.baseline, new_ids)))  # R4-Q1: the recorded new ids
+        from runner2_support import closed_configuration_close, plan_export
+        binding.write_text(json.dumps(binding_for(self.baseline)))  # round 12: the adopted ids are the baseline's
         close_ev = {
             "baseline": self.baseline,
             "production-branch-repoint": repoint(self.frozen),
             "merge": merge_evidence(readback()),
-            "new-resources": new_ids,
-            "closed-configuration": {**staged("closed-configuration"), "backup_first_due_utc_seconds": first_due()},
+            # Round 12 (path A): ADOPT and CONVERGE read production exports taken after their begin.
+            "new-resources": lambda: plan_export(self.frozen),
+            "closed-configuration": lambda: closed_configuration_close(self.frozen, first_due()),
             "secret-commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
                               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
                               "services": readback()},

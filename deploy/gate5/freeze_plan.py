@@ -38,13 +38,20 @@ OWNERS = ('finance', 'ledger', 'legal', 'seo')
 NEW = ('backup-trigger', 'client-portal', 'compliance', 'coordinator', 'observer')
 NEW_VOLUMES = ('compliance', 'coordinator', 'observer')
 # Round 10 (two-sitting split, Andre approved 2026-12-21 20:28 PT): a plan is frozen for one run KIND. 'sitting':
-# every step but admission, from the pre-sitting baseline (the 7 existing services). 'admission': the short admission
+# every step but admission, from production as it is (round 12: all 12 services, see ALL_SERVICES). 'admission': the short admission
 # run (baseline, decisions, capacity, admission), from a baseline of production AFTER sitting 1 (the 7 existing plus
 # the 5 new services; the 4 owner volumes plus the 3 new ones). An admission plan pins its own inputs (the then-current
 # open_decisions.json included) and carries no reviewed head (it has no merge step).
 KINDS = ('sitting', 'admission')
-KIND_SERVICES = {'sitting': EXISTING, 'admission': tuple(sorted(EXISTING + NEW))}
-KIND_VOLUMES = {'sitting': OWNERS, 'admission': tuple(sorted(OWNERS + NEW_VOLUMES))}
+# Round 12 (path A, Andre approved 00:51 PT; R12-Q1 01:42 PT): production already holds every role (the Nov 21/22
+# first sitting created the 5 new services and 3 new volumes and staged closed-configuration once). So BOTH kinds are
+# frozen from the full 12-service / 7-volume production: sitting 1 creates nothing (new-resources ADOPTS the 5+3,
+# closed-configuration CONVERGES them to the plan). The kinds differ only in what they check (D03 and the admin start
+# commands, see check_baseline) and in what the plan carries (an admission plan has no phases).
+ALL_SERVICES = tuple(sorted(EXISTING + NEW))
+ALL_VOLUMES = tuple(sorted(OWNERS + NEW_VOLUMES))
+KIND_SERVICES = {'sitting': ALL_SERVICES, 'admission': ALL_SERVICES}
+KIND_VOLUMES = {'sitting': ALL_VOLUMES, 'admission': ALL_VOLUMES}
 # Code-owned list of EVERY .py, .json and .mjs file under deploy/gate5: the frozen plan pins each one's sha256 and
 # the sitting runner's run manifest pins the same list. A file on disk that is not listed here refuses at the sitting.
 # Round 4: EVERY entry under deploy/gate5 (documentation included); the runner enumerates the directory recursively
@@ -121,7 +128,9 @@ def uuid_ok(v):
 # and the service's environment to nothing (empty objects, or absent). Every variableNames entry must match the
 # variable-name grammar. So no value (variable or other) has anywhere to go in a baseline.
 TOP_KEYS = ({'captured_at', 'environment', 'services'}, {'schema', 'authority', 'limitations'})
-ENV_KEYS = ({'project', 'environment', 'volumes'}, {'staged', 'region', 'services', 'buckets', 'sharedVariableNames'})
+# Round 12 (R12-Q3): environment.services is REQUIRED (the real export lists every service there; export_model then
+# requires it to equal services[]).
+ENV_KEYS = ({'project', 'environment', 'volumes', 'services'}, {'staged', 'region', 'buckets', 'sharedVariableNames'})
 PROJECT_KEYS = ({'id', 'name'}, {'workspaceName'})
 ENVIRONMENT_KEYS = ({'id', 'name'}, {'isEphemeral'})
 VOLUME_KEYS = ({'id', 'mountedOn', 'region', 'sizeMB', 'stagedChangeCount'}, {'name', 'state'})
@@ -427,7 +436,7 @@ def export_model(b):
     export parsed once into {project, environment, captured_at, services: {name: {id, source, deploy, variableNames,
     domains, tcpProxies, stagedChanges, mounts: {volume id: path}}}, volumes: {owner name: {id, serviceId, mountPath,
     sizeMB, region, stagedChangeCount, raw}}}. Every view the export repeats must agree, or BASELINE_INCONSISTENT:<what>:
-    service names unique (EXISTING_SERVICE_SET) and ids unique (SERVICE_IDS); environment.services (when non-empty) lists exactly services[] (id, name); a volume's
+    service names unique (EXISTING_SERVICE_SET) and ids unique (SERVICE_IDS); environment.services (required, R12-Q3) lists exactly services[] (id, name); a volume's
     mountedOn names a service of the export (VOLUME_ATTACHMENT if its serviceId is not that service's id); one volume
     per owner (VOLUME_OWNERS), volume ids unique (VOLUME_IDS); each service's config.volumeMounts, its volumes list and
     the environment.volumes mounted on it are the same ids at the same paths. freeze_plan and the sitting runner read
@@ -447,11 +456,9 @@ def export_model(b):
                        'mounts': mounts}
     by_id = {v['id']: n for n, v in services.items()}
     need(len(by_id) == len(services), 'SERVICE_IDS')
-    if env.get('services'):
-        # An absent or EMPTY environment.services is a view the export does not give (the main-test fixture,
-        # test_sitting_runner.synthetic_baseline, writes []); a non-empty one must list exactly services[].
-        need(sorted((x['id'], x['name']) for x in env['services']) == sorted((v['id'], n) for n, v in services.items()),
-             'BASELINE_INCONSISTENT:ENVIRONMENT_SERVICES')
+    # R12-Q3: environment.services is required (ENV_KEYS) and must list exactly services[] (an empty list refuses).
+    need(sorted((x['id'], x['name']) for x in env['services']) == sorted((v['id'], n) for n, v in services.items()),
+         'BASELINE_INCONSISTENT:ENVIRONMENT_SERVICES')
     volumes = {}
     for v in env['volumes']:
         m = v['mountedOn']
@@ -470,9 +477,10 @@ def export_model(b):
             'services': services, 'volumes': volumes}
 
 def check_baseline(b, kind='sitting', topology=None):
-    """kind 'sitting': the pre-sitting production (EXISTING services, OWNERS volumes, no owner start command, D03);
-    kind 'admission' (round 10): production after sitting 1 (EXISTING + NEW services, OWNERS + NEW_VOLUMES volumes).
-    Same closed schema and values for both. Round 12: every check reads the ONE export model (export_model), and the
+    """Round 12 (path A): both kinds are production with all 12 services and 7 volumes (ALL_SERVICES, ALL_VOLUMES).
+    kind 'sitting': production before sitting 1 continues (no owner start command, D03; an admin role's start command
+    absent or exactly the plan's); kind 'admission' (round 10): production after sitting 1 (each admin role runs
+    exactly the plan's start command). Same closed schema and values for both. Round 12: every check reads the ONE export model (export_model), and the
     expectations come from the plan (plan_expect over topology_plan.json; the runner passes the bytes it pinned).
     Returns the model."""
     need(kind in KINDS, 'KIND')
@@ -563,7 +571,9 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
     # (round 12: export_model refuses VOLUME_ATTACHMENT).
     vols = {n: v['raw'] for n, v in model['volumes'].items()}
     fill = {'<production-project-id>': env['project']['id'], '<production-environment-id>': env['environment']['id'],
-            **{f'<service-id:{n}>': i for n, i in ids.items()}}
+            **{f'<service-id:{n}>': i for n, i in ids.items()},
+            # Round 12 (path A): the adopted volumes' ids are known at freeze too.
+            **{f'<volume-id:{n}>': model['volumes'][n]['id'] for n in NEW_VOLUMES}}
     text = json.dumps(phase_templates.templates(read_text=lambda name: inputs[name].decode('utf-8')), sort_keys=True)
     for slot, value in fill.items():
         text = text.replace(json.dumps(slot), json.dumps(value))

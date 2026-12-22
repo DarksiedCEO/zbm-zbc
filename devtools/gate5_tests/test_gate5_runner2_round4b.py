@@ -8,6 +8,7 @@ fails: the input is accepted there and refused here. Offline and synthetic only.
 """
 
 import contextlib
+import copy
 import json
 import os
 import sys
@@ -93,17 +94,25 @@ class WriterBeginChecks(r4.Base):
         self.assert_nothing_begun(r, launches, "BINDING_NOT_RUN_TARGET")
 
     def test_binding_new_ids_must_be_the_recorded_ones(self):
-        new_ids = {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer",
-                                                               "backup-trigger", "client-portal")},
-                   "volumes": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer")}}
+        # Round 12 (path A): new-resources ADOPTS; the recorded ids are the plan's (the baseline's) ids.
+        from runner2_support import plan_export
         self.history(*before("new-resources"))
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "new-resources")
-        self.assertEqual(self.close("new-resources", new_ids), 0)
-        self.assertEqual(sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "new-resources"), new_ids)
+        self.assertEqual(self.close("new-resources", plan_export(self.frozen)), 0)
+        t = self.frozen["target"]
+        self.assertEqual(sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "new-resources"),
+                         {"services": {n: t["services"][n] for n in fp.NEW},
+                          "volumes": {n: t["volumes"][n] for n in fp.NEW_VOLUMES}})
         self.history("closed-configuration")
-        r, launches = self.begin_writer(binding(self.baseline), history=False)  # new roles: fresh ids, not the recorded ones
-        self.assert_nothing_begun(r, launches, "BINDING_NOT_NEW_RESOURCES")
+        other = copy.deepcopy(self.baseline)  # a binding whose new roles carry fresh ids, not the recorded ones
+        for s in other["services"]:
+            if s["service"]["name"] in fp.NEW:
+                s["service"]["id"] = str(uuid.uuid4())
+        r, launches = self.begin_writer(binding(other), history=False)
+        # Round 12: the plan target now pins the adopted roles too, so the target check refuses first (the recorded
+        # ids are the same ids: BINDING_NOT_NEW_RESOURCES is a second guard on the same fact).
+        self.assert_nothing_begun(r, launches, "BINDING_NOT_RUN_TARGET")
 
 
 class StopNotAnchoredLock(r4.Base):

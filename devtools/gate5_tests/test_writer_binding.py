@@ -13,10 +13,11 @@ def fixtures():
     original = synthetic_baseline()
     original['environment']['project']['id'] = op.AUTHORIZED_TARGET['project_id']
     original['environment']['environment']['id'] = op.AUTHORIZED_TARGET['environment_id']
-    new_ids = {'services': {r: str(uuid.uuid4()) for r in NEW}, 'volumes': {r: str(uuid.uuid4()) for r in ('compliance', 'coordinator', 'observer')}}
+    # R12-Q2 (path A): the 5 new roles are already in the baseline; new-resources ADOPTS them, so new_ids are their ids
+    ids = {s['service']['name']: s['service']['id'] for s in original['services']}
+    vols = {v['mountedOn']['serviceName']: v['id'] for v in original['environment']['volumes']}
+    new_ids = {'services': {r: ids[r] for r in NEW}, 'volumes': {r: vols[r] for r in ('compliance', 'coordinator', 'observer')}}
     inventory = copy.deepcopy(original)
-    for r, i in new_ids['services'].items():
-        inventory['services'].append({'service': {'id': i, 'name': r, 'state': 'live'}, 'stagedChanges': [], 'variableNames': ['BACKUP_LAUNCH_ENABLED']})
     return original, new_ids, inventory
 
 class Binding(unittest.TestCase):

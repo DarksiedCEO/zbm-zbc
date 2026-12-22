@@ -241,7 +241,7 @@ class BindingBytes(Exact, r4.Base):
     def test_builder_refuses_new_ids_that_name_an_existing_role(self):
         original = self.baseline
         new_ids = {"services": {"ledger": str(uuid.uuid4())}, "volumes": {}}
-        self.assertExact("NEW_IDS_OVERLAP_BASELINE", wb.build, original, new_ids, {"environment": original["environment"],
+        self.assertExact("NEW_IDS_NOT_ADOPTED", wb.build, original, new_ids, {"environment": original["environment"],
                                                                                  "services": []})
 
 

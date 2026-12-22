@@ -47,36 +47,45 @@ def now_canonical():
     return dt.datetime.now(U).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
+def adopted_ids(b):
+    """Round 12 (path A): the ids of the 5 adopted services and 3 adopted volumes, as an export shows them."""
+    sids = {s["service"]["name"]: s["service"]["id"] for s in b["services"]}
+    vids = {v["mountedOn"]["serviceName"]: v["id"] for v in b["environment"]["volumes"]}
+    return {"services": {n: sids[n] for n in fp.NEW}, "volumes": {n: vids[n] for n in fp.NEW_VOLUMES}}
+
+
 def post_sitting_baseline(pre, new_ids):
-    """Production as a fresh export shows it after sitting 1: the 7 existing services plus the 5 new ones, the 4 owner
-    volumes plus the 3 new ones (synthetic)."""
+    """Production as a fresh export shows it after sitting 1 (synthetic). Round 12 (path A): `pre` already holds all
+    12 services and 7 volumes; the adopted roles carry the ids in new_ids (so a test can give them other ids), and the
+    admin roles run the plan's start command (B3: the plan's own /volume mounts and admin_launcher commands)."""
     b = copy.deepcopy(pre)
     b["captured_at"] = now_canonical()
-    # Round 12 (B3; rt-nemesis business-logic-abuse:freeze_plan.py:324): the new roles as sitting 1 really leaves them
-    # (the plan's own mount paths and admin start commands: coordinator/observer volumes at /volume, admin roles started
-    # by '/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py <role>'), not '/data' and no command.
     expect = fp.plan_expect()
-    for n, sid in sorted(new_ids["services"].items()):
-        vol = []
+    old = adopted_ids(pre)
+    for s in b["services"]:
+        n = s["service"]["name"]
+        if n in new_ids["services"]:
+            s["service"]["id"] = new_ids["services"][n]
+        if n in expect["start_command"]:
+            s["config"]["deploy"] = {**(s["config"].get("deploy") or {}), "startCommand": expect["start_command"][n]}
         if n in new_ids["volumes"]:
             vid = new_ids["volumes"][n]
-            b["environment"]["volumes"].append({
-                "id": vid, "name": n + "-data", "state": "live", "region": "us-west2", "sizeMB": 5000,
-                "mountedOn": {"serviceId": sid, "serviceName": n, "mountPath": expect["mount"][n]},
-                "stagedChangeCount": 0})
-            vol = [{"id": vid, "mountPath": expect["mount"][n]}]
-        deploy = {"startCommand": expect["start_command"][n]} if n in expect["start_command"] else {}
-        b["services"].append({
-            "service": {"id": sid, "name": n, "state": "live"}, "environment": {}, "staged": False,
-            "config": {"source": {"image": "ghcr.io/example/" + n + "@sha256:" + "c" * 64}, "build": {}, "deploy": deploy,
-                       "volumeMounts": {v["id"]: {"mountPath": v["mountPath"]} for v in vol}},
-            "stagedChanges": [], "variableNames": ["PORT"], "volumes": vol,
-            "domains": {"serviceDomains": [], "customDomains": []}, "tcpProxies": [], "latestDeployment": {},
-            "tracing": {}})
+            s["config"]["volumeMounts"] = {vid: {"mountPath": expect["mount"][n]}}
+            s["volumes"] = [{"id": vid, "mountPath": expect["mount"][n]}]
+    sid = {s["service"]["name"]: s["service"]["id"] for s in b["services"]}
+    for v in b["environment"]["volumes"]:
+        n = v["mountedOn"]["serviceName"]
+        v["mountedOn"]["serviceId"] = sid[n]
+        if n in new_ids["volumes"]:
+            v["id"] = new_ids["volumes"][n]
+    for e in b["environment"].get("services", []):
+        e["id"] = sid[e["name"]]
+    assert set(old["services"]) == set(new_ids["services"])
     return b
 
 
 def new_ids():
+    """Fresh ids for the adopted roles: NOT the ones the sitting plan pins (a foreign or recreated set)."""
     return {"services": {n: str(uuid.uuid4()) for n in fp.NEW},
             "volumes": {n: str(uuid.uuid4()) for n in fp.NEW_VOLUMES}}
 
@@ -86,7 +95,7 @@ class TwoSittings(Exact, r4.Base):
     """Round 10 A (and rt-nemesis business-logic-abuse:1692, admission unreachable while D14/D16 block it)."""
 
     def complete_sitting1(self, ids=None, upto=None):
-        ids = ids or new_ids()
+        ids = ids or adopted_ids(self.baseline)  # round 12: new-resources records the ADOPTED (plan-pinned) ids
         names = SITTING_STEPS if upto is None else before(upto)
         self.history(*names, facts={"new-resources": ids})
         return ids
@@ -156,7 +165,7 @@ class TwoSittings(Exact, r4.Base):
         self.assertIsNone(sr.chain_state(sr.load_chain(d, *sr.load_manifest(d))).get("decisions"))
 
     def test_init_binding_rules(self):
-        ids = new_ids()
+        ids = adopted_ids(self.baseline)  # round 12: the plan-pinned ids
         plan, _ = self.admission_plan(ids)
         self.complete_sitting1(ids, upto="capacity")  # sitting 1 not complete: capacity not PASS
         self.assertExact("SITTING1_NOT_COMPLETE", self.init_adm, plan, self.adm_dir(), self.run)
@@ -200,8 +209,11 @@ class TwoSittings(Exact, r4.Base):
         post = post_sitting_baseline(self.baseline, ids)
         self.assertExact("REVIEWED_HEAD_NOT_FOR_ADMISSION", fp.freeze, json.dumps(post), reviewed_head(),
                          kind="admission")
-        self.assertExact("EXISTING_SERVICE_SET", fp.freeze, json.dumps(self.baseline), kind="admission")
-        self.assertExact("EXISTING_SERVICE_SET", fp.freeze, json.dumps(post), reviewed_head())
+        # Round 12 (path A): both kinds are the 12-service production; an admission export must show each admin role
+        # running the plan's start command, a sitting export may still lack it (closed-configuration converges it).
+        self.assertExact("START_COMMAND_NOT_PLAN:backup-trigger", fp.freeze, json.dumps(self.baseline),
+                         kind="admission")
+        self.assertEqual(fp.freeze(json.dumps(post), reviewed_head())["kind"], "sitting")
         frozen = fp.freeze(json.dumps(post), kind="admission")
         self.assertEqual((frozen["kind"], frozen["reviewed_head_commit"]), ("admission", None))
         self.assertEqual(set(frozen["target"]["services"]), set(fp.EXISTING) | set(fp.NEW))

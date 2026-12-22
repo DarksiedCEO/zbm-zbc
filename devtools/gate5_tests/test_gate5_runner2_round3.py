@@ -110,6 +110,8 @@ class Base(unittest.TestCase):
             argv += ["--run", str(run or self.run)]
         if argv[0] in ("begin", "close", "init"):
             argv += ["--plan", str(plan or self.plan)]
+        from runner2_support import with_converge_evidence  # round 12: CONVERGE pre-evidence
+        argv = with_converge_evidence(argv, plan or self.plan, self.ev)
         if hasattr(sr, "_reset_snapshot"):
             sr._reset_snapshot()  # one call = one CLI process
         with contextlib.redirect_stdout(self.out):
@@ -411,11 +413,10 @@ class FirstDueRecordedAtClosedConfiguration(Base):
 
     def test_closed_configuration_close_checks_and_records_the_first_due(self):
         self.begin_open("closed-configuration")
+        from runner2_support import closed_configuration_close  # round 12: converged_export too
         with self.assertRaises(sr.Refused):
-            self.close("closed-configuration", {**staged("closed-configuration"),
-                                                "backup_first_due_utc_seconds": first_due() + 86400})
-        self.assertEqual(self.close("closed-configuration", {**staged("closed-configuration"),
-                                                             "backup_first_due_utc_seconds": first_due()}), 0)
+            self.close("closed-configuration", closed_configuration_close(self.frozen, first_due() + 86400))
+        self.assertEqual(self.close("closed-configuration", closed_configuration_close(self.frozen, first_due())), 0)
         facts = sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "closed-configuration")
         self.assertEqual(facts, {"first_due_utc_seconds": first_due()})
 
@@ -1009,11 +1010,17 @@ class MutationSurvivors(Base):
         self.assertIn("CHAIN_BROKEN", sr.status(self.run)["chain"])
 
     def test_S25_new_ids_must_not_reuse_existing_ids(self):
-        ev = {"services": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer", "backup-trigger",
-                                                          "client-portal")},
-              "volumes": {n: str(uuid.uuid4()) for n in ("compliance", "coordinator", "observer")}}
-        ev["services"]["compliance"] = self.frozen["target"]["services"]["detection"]
-        self.assertRefused("NEW_IDS_INVALID", sr.verify, "new_ids", ev, self.run, self.frozen)
+        # Round 12 (path A, ADOPT): an adopted role carrying another role's id is not the plan's target.
+        from runner2_support import begun_at, plan_export
+        begun_at(self.run, self.plan, "new-resources")
+        ev = plan_export(self.frozen)
+        trig = next(s for s in ev["services"] if s["service"]["name"] == "backup-trigger")
+        det = next(s for s in ev["services"] if s["service"]["name"] == "detection")
+        env_trig = next(e for e in ev["environment"]["services"] if e["name"] == "backup-trigger")
+        trig["service"]["id"] = env_trig["id"] = str(uuid.uuid4())  # the export's two views agree
+        self.assertRefused("ADOPT_NOT_PLAN_TARGET", sr.verify, "adopt", ev, self.run, self.frozen)
+        trig["service"]["id"] = env_trig["id"] = det["service"]["id"]
+        self.assertRefused("SERVICE_IDS", sr.verify, "adopt", ev, self.run, self.frozen)
 
     def test_S40_baseline_domain_drift_refuses(self):
         b = copy.deepcopy(self.baseline)

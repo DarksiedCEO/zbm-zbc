@@ -333,7 +333,7 @@ esac
 class SmallItems(Exact, r4.Base):
 
     def test_capacity_allows_the_same_60_s_ahead_as_fresh_capture(self):
-        ids = new_ids()
+        ids = r10.adopted_ids(self.baseline)  # round 12: the plan-pinned (adopted) ids
         self.history(*r10.SITTING_STEPS, facts={"new-resources": ids})
         plan, _ = r10.TwoSittings.admission_plan(self, ids)
         d = r10.TwoSittings.adm_dir(self)

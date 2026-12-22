@@ -421,9 +421,8 @@ class MutantKills(Exact, r4.Base):
             (reg / ("e" * 64)).write_text('{"torn')  # another run crashed mid-claim (no tmp+link)
             return real(*a, **k)
 
-        ids = {"services": {n: deployment_id() for n in ("compliance", "coordinator", "observer", "backup-trigger",
-                                                         "client-portal")},
-               "volumes": {n: deployment_id() for n in ("compliance", "coordinator", "observer")}}
+        from runner2_support import plan_export  # round 12: ADOPT evidence
+        ids = plan_export(self.frozen)
         with patch.object(sr, "verify_close", tear_then_verify):
             msg = self.assertRefusedIn("EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED", self.close, "new-resources", ids)
         self.assertTrue((self.run / "STOP").exists(), msg)

@@ -76,8 +76,8 @@ class OneSession(r11.Admission):
         self.begin_open("closed-configuration")
         self.out.truncate(0)
         self.out.seek(0)
-        self.assertEqual(self.close("closed-configuration", {**staged("closed-configuration"),
-                                                             "backup_first_due_utc_seconds": first_due()}), 0)
+        from runner2_support import closed_configuration_close
+        self.assertEqual(self.close("closed-configuration", closed_configuration_close(self.frozen, first_due())), 0)
         want = sr.first_due_deadline(first_due())
         last = json.loads(self.out.getvalue().strip().splitlines()[-1])
         self.assertEqual(last["control_schedule_activation_deadline"], want)

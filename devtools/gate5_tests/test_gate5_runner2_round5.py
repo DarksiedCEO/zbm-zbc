@@ -64,7 +64,9 @@ class CheckThenConfirm(r4.Base):
             with patch.object(sr, "open_blockers", lambda n: []):
                 self.call("begin", "closed-configuration")
             CLOCK[0] = t_close
-            ev = {**T.staged("closed-configuration"), "backup_first_due_utc_seconds": sr.first_due_for(t_close)}
+            from runner2_support import closed_configuration_close, plan_export  # round 12: converged_export
+            ev = closed_configuration_close(self.frozen, sr.first_due_for(t_close), plan_export(
+                self.frozen, True, t_close.strftime("%Y-%m-%dT%H:%M:%S.%fZ")))
 
             def slow(phrase):
                 CLOCK[0] = CLOCK[0] + wait

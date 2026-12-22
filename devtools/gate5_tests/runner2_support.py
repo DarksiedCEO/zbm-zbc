@@ -451,7 +451,7 @@ _DOMAINS = {"orchestrator": ["orchestrator-production-70bd.up.railway.app"],
             "stripe-gateway": ["stripe-gateway-production-30cf.up.railway.app"]}
 
 
-def live_shape_export(kind="sitting", captured=None):
+def live_shape_export(kind="sitting", captured=None, ids=None):
     """Round 12 (B3): an export in the runner's schema with production's real shape.
     kind 'sitting': production as pulled on 2026-12-22: 12 services and 7 volumes, sitting 1 stopped before
       secret-provision; the four repo-sourced services still on DarksiedCEO/zbm-zbc@main; compliance on its image with
@@ -466,8 +466,10 @@ def live_shape_export(kind="sitting", captured=None):
     import freeze_plan as fp
     expect = fp.plan_expect()
     names = sorted(fp.EXISTING + fp.NEW)
-    sids = {n: str(uuid.uuid4()) for n in names}
-    vids = {n: str(uuid.uuid4()) for n in sorted(fp.OWNERS + fp.NEW_VOLUMES)}
+    # ids (optional): {'services': {name: id}, 'volumes': {owner: id}}, e.g. a frozen plan's target (the export of
+    # the same production after sitting 1); fresh uuids otherwise.
+    sids = dict(ids["services"]) if ids else {n: str(uuid.uuid4()) for n in names}
+    vids = dict(ids["volumes"]) if ids else {n: str(uuid.uuid4()) for n in sorted(fp.OWNERS + fp.NEW_VOLUMES)}
     volumes, services = [], []
     for n in sorted(vids):
         volumes.append({"id": vids[n], "name": n + "-data", "state": "live", "region": "us-west2", "sizeMB": 5000,
@@ -507,3 +509,72 @@ def live_shape_export(kind="sitting", captured=None):
                               "buckets": [], "sharedVariableNames": []},
               "services": services, "limitations": []}
     return export, {"services": sids, "volumes": vids}
+
+
+def plan_export(frozen, converged=False, captured=None):
+    """Round 12 (path A): an export of production on exactly the plan's target, rebuilt from the frozen plan
+    (preserve: sources, variable names, domains, TCP proxies, volumes). converged=True: as it reads after the
+    closed-configuration commit (sr.converge_target applied: image, start command / restart / draining / overlap, every
+    target variable name, retired data-path names gone)."""
+    import copy
+    t = frozen["target"]
+    target = sr.converge_target() if converged else {}
+    services, volumes = [], []
+    for n, sid in sorted(t["services"].items()):
+        p = frozen["preserve"][n]
+        names = set(p["variableNames"])
+        source = copy.deepcopy(p["source"])
+        deploy = {}
+        if n in target:
+            tt = target[n]
+            names = {x for x in names if not (sr.DATA_PATH_NAME.fullmatch(x) and x not in tt["set"])} | tt["set"]
+            source = {"image": tt["image"]}
+            deploy = {k: v for k, v in tt["settings"].items() if v is not None}
+        if n == "client-portal":  # D01: empty until the portal step (what new-resources adopts)
+            source, names, deploy = None, set(), {}
+        vol = p["volume"]
+        if vol is not None:
+            v = copy.deepcopy(vol)
+            v["mountedOn"]["serviceId"] = sid
+            volumes.append(v)
+        vlist = [{"id": vol["id"], "mountPath": vol["mountedOn"]["mountPath"]}] if vol is not None else []
+        services.append({"service": {"id": sid, "name": n, "state": "live"}, "staged": False,
+                         "config": {"source": source, "deploy": deploy,
+                                    "volumeMounts": {x["id"]: {"mountPath": x["mountPath"]} for x in vlist}},
+                         "stagedChanges": [], "variableNames": sorted(names), "volumes": vlist,
+                         "domains": ({"serviceDomains": [], "customDomains": []} if n == "client-portal"
+                                     else copy.deepcopy(p["domains"])),
+                         "tcpProxies": [] if n == "client-portal" else copy.deepcopy(p["tcpProxies"])})
+    return {"schema": 1, "captured_at": captured or captured_at(),
+            "environment": {"project": {"id": t["project_id"], "name": "zbm-zbc"},
+                            "environment": {"id": t["environment_id"], "name": "production"},
+                            "volumes": volumes,
+                            "services": [{"id": x["service"]["id"], "name": x["service"]["name"]} for x in services]},
+            "services": services}
+
+
+def closed_configuration_close(frozen, due, converged=None):
+    """Round 12: the closed-configuration close evidence: staged readback, the D12 first due, converged_export."""
+    return {"staged_services": sorted(sr.expected_staged("closed-configuration")), "unrelated_staged_changes": 0,
+            "readback_matches_frozen_plan": True, "backup_first_due_utc_seconds": due,
+            "converged_export": converged if converged is not None else plan_export(frozen, converged=True)}
+
+
+def with_converge_evidence(argv, frozen_path, write):
+    """Round 12 test seam for the lane Base classes' call(): `begin closed-configuration` without --evidence gets the
+    CONVERGE pre-evidence it now needs: a production export on the plan's target, stamped 20 s after the runner's own
+    clock (sr.dt, so a test's fake clock is honoured: after the run's last record, inside the 60 s skew). write(obj)
+    returns the evidence file path. A test that passes its own --evidence is left alone."""
+    import json
+    if argv[:2] == ["begin", "closed-configuration"] and "--evidence" not in argv and hasattr(sr, "converge_plan"):
+        frozen = json.loads(open(frozen_path).read())
+        now = sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=20)
+        argv = argv + ["--evidence", write(plan_export(frozen, captured=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")))]
+    return argv
+
+
+def begun_at(run_dir, plan_path, name):
+    """Round 12: every step before `name` PASS (chain_pass) and `name` begun (its UNKNOWN record)."""
+    names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+    chain_pass(run_dir, plan_path, *names[:names.index(name)])
+    return chain_begin(run_dir, plan_path, name)

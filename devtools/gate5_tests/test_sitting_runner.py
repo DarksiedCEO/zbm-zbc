@@ -7,25 +7,27 @@ import freeze_plan as fp
 import sitting_runner as sr
 
 def synthetic_baseline(captured=None):
-    names = fp.EXISTING
+    names = fp.EXISTING + fp.NEW  # R12-Q1 (path A): sitting 1 starts from the real 12-service production
+    mount = fp.plan_expect()['mount']  # R12-Q1: the plan's mount paths (/volume for coordinator and observer)
     services, volumes = [], []
     for n in names:
         sid = str(uuid.uuid4())
         vol = []
-        if n in fp.OWNERS:
+        if n in fp.OWNERS + fp.NEW_VOLUMES:
             vid = str(uuid.uuid4())
             volumes.append({'id': vid, 'name': n + '-data', 'state': 'live', 'region': 'us-west2', 'sizeMB': 5000,
-                            'mountedOn': {'serviceId': sid, 'serviceName': n, 'mountPath': '/data'}, 'stagedChangeCount': 0})
-            vol = [{'id': vid, 'mountPath': '/data'}]
+                            'mountedOn': {'serviceId': sid, 'serviceName': n, 'mountPath': mount[n]}, 'stagedChangeCount': 0})
+            vol = [{'id': vid, 'mountPath': mount[n]}]
         services.append({'service': {'id': sid, 'name': n, 'state': 'live'}, 'environment': {}, 'staged': False,
                          'config': {'source': {'repo': 'example/repo', 'branch': 'main'}, 'build': {}, 'deploy': {},
-                                    'volumeMounts': {v['id']: {'mountPath': '/data'} for v in vol}},
+                                    'volumeMounts': {v['id']: {'mountPath': v['mountPath']} for v in vol}},
                          'stagedChanges': [], 'variableNames': ['PORT'], 'volumes': vol,
                          'domains': {'serviceDomains': [], 'customDomains': []}, 'tcpProxies': [], 'latestDeployment': {}, 'tracing': {}})
     return {'schema': 1, 'captured_at': captured or dt.datetime.now(dt.timezone.utc).isoformat(), 'authority': 'synthetic',
             'environment': {'project': {'id': str(uuid.uuid4()), 'name': 'zbm-zbc', 'workspaceName': 'w'},
                             'environment': {'id': str(uuid.uuid4()), 'name': 'production', 'isEphemeral': False},
-                            'staged': False, 'region': 'us-west2', 'services': [], 'volumes': volumes, 'buckets': [], 'sharedVariableNames': []},
+                            'staged': False, 'region': 'us-west2', 'volumes': volumes, 'buckets': [], 'sharedVariableNames': [],
+                            'services': [{'id': s['service']['id'], 'name': s['service']['name']} for s in services]},  # R12-Q3: the real export lists them
             'services': services, 'limitations': []}
 
 class Freeze(unittest.TestCase):
@@ -34,8 +36,8 @@ class Freeze(unittest.TestCase):
         text = json.dumps(plan['phases'])
         for s in b['services']:
             self.assertNotIn(f"<service-id:{s['service']['name']}>", text)
-        self.assertEqual(set(plan['remaining_slots']), {f'<service-id:{n}>' for n in fp.NEW} | {f'<volume-id:{n}>' for n in ('compliance', 'coordinator', 'observer')}
-                         | {'<approved-first-due-unix-seconds>', '<approved-public-portal-digest>', '<Railway-returned-portal-domain>'})
+        # R12-Q1 (path A): sitting 1 creates nothing, so no service or volume id is left open.
+        self.assertEqual(set(plan['remaining_slots']), {'<approved-first-due-unix-seconds>', '<approved-public-portal-digest>', '<Railway-returned-portal-domain>'})
         self.assertTrue(all(p['schedule_observation'] == 'UNKNOWN_NOT_EMPTY' for p in plan['preserve'].values()))
         self.assertTrue(plan['open_decisions'])
 

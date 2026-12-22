@@ -30,7 +30,8 @@ import phase_templates as pt  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round10 as r10  # noqa: E402
 import test_gate5_runner2_round11 as r11  # noqa: E402
-from runner2_support import att, chain_pass, live_shape_export  # noqa: E402
+import test_gate5_runner2 as T  # noqa: E402
+from runner2_support import att, captured_at, chain_pass, live_shape_export, reviewed_head  # noqa: E402
 
 U = dt.timezone.utc
 
@@ -84,6 +85,14 @@ class OneExportModel(r11.Admission):
                 ev = dict(b, captured_at=r10.now_canonical())
                 self.assertEqual(refused(self.close, "baseline", ev), code)
         self.assertEqual(self.status_of("baseline"), "UNKNOWN")
+
+    def test_empty_or_missing_environment_services_refuses(self):
+        """R12-Q3 (Andre approved 2026-12-22 04:32 PT): the list is required and must equal services[]."""
+        b = copy.deepcopy(self.baseline)
+        b["environment"]["services"] = []
+        self.assertEqual(refused(fp.freeze, json.dumps(b), "ab" * 20), "BASELINE_INCONSISTENT:ENVIRONMENT_SERVICES")
+        del b["environment"]["services"]
+        self.assertEqual(refused(fp.freeze, json.dumps(b), "ab" * 20), "BASELINE_SCHEMA")
 
     def test_positive_control_consistent_environment_services_is_accepted(self):
         """Positive control (holds on cf1fe132 too): a non-empty environment.services that agrees is fine."""
@@ -140,39 +149,6 @@ class PlanDerivedAndRealShape(r11.Admission):
         coord["volumes"] = [{"id": ids["volumes"]["coordinator"], "mountPath": "/data"}]
         self.assertEqual(refused(fp.freeze, json.dumps(export), kind="admission"), "VOLUME_FACTS:coordinator")
 
-    def test_admission_run_on_the_live_shape_export(self):
-        """Sitting 1 recorded with the live-shape ids; the admission plan frozen from the live-shape post-sitting
-        export without editing it; its baseline step passes on the same export captured after begin."""
-        export, ids = live_shape_export("admission")
-        self.complete_sitting1({"services": {n: ids["services"][n] for n in fp.NEW},
-                                "volumes": {n: ids["volumes"][n] for n in fp.NEW_VOLUMES}})
-        # sitting 1 was frozen from self.baseline (synthetic ids for the 7): give the export the same ids
-        for s in export["services"]:
-            n = s["service"]["name"]
-            if n in fp.EXISTING:
-                old = s["service"]["id"]
-                s["service"]["id"] = self.frozen["target"]["services"][n]
-                for e in export["environment"]["services"]:
-                    if e["id"] == old:
-                        e["id"] = s["service"]["id"]
-        for v in export["environment"]["volumes"]:
-            n = v["mountedOn"]["serviceName"]
-            v["mountedOn"]["serviceId"] = next(s["service"]["id"] for s in export["services"]
-                                               if s["service"]["name"] == n)
-            if n in fp.OWNERS:
-                vid = self.frozen["target"]["volumes"][n]
-                svc = next(s for s in export["services"] if s["service"]["name"] == n)
-                svc["config"]["volumeMounts"] = {vid: {"mountPath": "/data"}}
-                svc["volumes"] = [{"id": vid, "mountPath": "/data"}]
-                v["id"] = vid
-        plan = self.root / "adm-live.json"
-        plan.write_text(json.dumps(fp.freeze(json.dumps(export), kind="admission")))
-        d = self.adm_dir()
-        self.assertEqual(self.init_adm(plan, d, self.run), 0)
-        self.adm(d, plan, "begin", "baseline")
-        self.assertEqual(self.adm(d, plan, "close", "baseline", "--result", "PASS", "--evidence",
-                                  self.ev(dict(export, captured_at=r10.now_canonical()))), 0)
-
     def test_templates_stage_fin_data_dir_not_the_inert_finance_data_dir(self):
         closed = next(p for p in pt.templates()["phases"] if p["name"] == "closed-configuration")
         fin = [o["arguments"]["variables"] for o in closed["operations"]
@@ -180,6 +156,75 @@ class PlanDerivedAndRealShape(r11.Admission):
         self.assertEqual(len(fin), 1)
         self.assertEqual(fin[0].get("FIN_DATA_DIR"), "/data/finance")
         self.assertNotIn("FINANCE_DATA_DIR", fin[0])
+
+
+# =========================================================================== A + B3. the walk-through on the real shape
+class WalkThroughLiveShape(T.WholeSittingWiring):
+    """Round 12 (path A; R12-Q1/Q2 approved): sitting 1 frozen from production as it really is (the live-shape export:
+    12 services, 7 volumes, the 4 repo services on main, compliance with no command, coordinator/observer at /volume),
+    walked through main() to SITTING1_COMPLETE (new-resources ADOPTS, closed-configuration CONVERGES); then the
+    admission plan frozen from the post-sitting export WITHOUT editing it, and an admission run through main()."""
+
+    def setUp(self):
+        super().setUp()
+        self.baseline, _ = live_shape_export("sitting", captured=captured_at(40))
+        self.frozen = fp.freeze(json.dumps(self.baseline), reviewed_head())
+        self.plan.write_text(json.dumps(self.frozen))
+
+    def test_full_run(self):
+        self.assertEqual(self.frozen["remaining_slots"], ["<Railway-returned-portal-domain>",
+                                                          "<approved-first-due-unix-seconds>",
+                                                          "<approved-public-portal-digest>"])
+        super().test_full_run()  # sitting 1: every step PASS, SITTING1_COMPLETE
+        facts = sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "new-resources")
+        t = self.frozen["target"]
+        self.assertEqual(facts, {"services": {n: t["services"][n] for n in fp.NEW},
+                                 "volumes": {n: t["volumes"][n] for n in fp.NEW_VOLUMES}})
+        # production after sitting 1, exported: same ids, same shape; frozen as it comes
+        post, _ = live_shape_export("admission", ids={"services": t["services"], "volumes": t["volumes"]})
+        raw = json.dumps(post)
+        adm_plan = self.root / "admission-plan.json"
+        adm_plan.write_text(json.dumps(fp.freeze(raw, kind="admission")))
+        d = self.root / "adm"
+        d.mkdir(mode=0o700)
+        self.assertEqual(self.call("init", "--sitting1", str(self.run), run=d, plan=adm_plan), 0)
+        cap = {"measured_at": r10.now_canonical(),
+               "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in sr.capacity_report.MEMBERS}}
+        with patch.object(sr, "open_blockers", lambda n: []):  # D14/D16 resolved by then (simulated)
+            self.assertEqual(self.call("begin", "baseline", run=d, plan=adm_plan), 0)
+            self.assertEqual(self.call("close", "baseline", "--result", "PASS", "--evidence",
+                                       self.ev(dict(post, captured_at=r10.now_canonical())), run=d, plan=adm_plan), 0)
+            self.assertEqual(self.call("begin", "decisions", run=d, plan=adm_plan), 0)
+            self.assertEqual(self.call("begin", "capacity", run=d, plan=adm_plan), 0)
+            cap["measured_at"] = r10.now_canonical()
+            self.assertEqual(self.call("close", "capacity", "--result", "PASS", "--evidence", self.ev(cap), run=d,
+                                       plan=adm_plan), 0)
+            self.assertEqual(self.call("begin", "admission", run=d, plan=adm_plan), 0)
+            self.assertEqual(self.call("close", "admission", "--result", "PASS", "--evidence",
+                                       self.ev(att("admission", d)), run=d, plan=adm_plan), 0)
+        self.assertEqual(sr.status(d)["run"], "ADMISSION_RUN_COMPLETE")
+
+    def test_live_production_now_freezes_as_a_sitting_plan(self):
+        export, ids = live_shape_export("sitting")
+        plan = fp.freeze(json.dumps(export), reviewed_head())
+        self.assertEqual(plan["target"], {"project_id": export["environment"]["project"]["id"],
+                                          "environment_id": export["environment"]["environment"]["id"], **ids})
+
+    def test_converge_plan_on_live_production(self):
+        """The diff CONVERGE prints for the live shape: finance's inert FINANCE_DATA_DIR is deleted, FIN_DATA_DIR is
+        staged; every closed-configuration role gets every target variable again; the admin start commands already
+        match; compliance needs no start command."""
+        export, _ = live_shape_export("sitting")
+        model = fp.check_baseline(export, "sitting")
+        diff = sr.converge_plan(model)
+        self.assertEqual(diff["finance"]["delete"], ["FINANCE_DATA_DIR"])
+        self.assertIn("FIN_DATA_DIR", diff["finance"]["set"])
+        self.assertEqual({r for r, x in diff.items() if x["delete"]}, {"finance"})
+        self.assertNotIn("startCommand", diff["observer"]["settings"])
+        self.assertNotIn("startCommand", diff["compliance"]["settings"])
+        self.assertEqual(set(diff), {"legal", "compliance", "finance", "seo", "coordinator", "observer",
+                                     "backup-trigger"})
+        self.assertIn("finance:retired:FINANCE_DATA_DIR", sr.converge_diff(model))
 
 
 # =========================================================================== B5. smaller

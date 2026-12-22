@@ -393,7 +393,7 @@ Close evidence per step (names and status only):
 | decisions | none; no OPEN/RECOMMENDED entry. Round 9: every entry is printed (id, status, blocks, fp). Round 10: Andre types the fp of EVERY entry, whatever its status; zero entries refuse `DECISIONS_EMPTY`; the note names every entry with its status and what each unresolved one still blocks (today DEFERRED D14, D16: admission). In an admission run, no entry may still block admission (`ADMISSION_BLOCKED_BY_DECISIONS:<ids>`, before anything is begun) |
 | production-branch-repoint | as before; the image digests are recorded for later readbacks |
 | merge | `services` (four: repo, branch `production`, full commit, image digest = repoint), `result` PASS, `checked` |
-| new-resources | new service and volume UUIDs, unique, none equal to an existing ID |
+| new-resources | [Round 12, path A: ADOPT] a production export captured after this begin, on exactly the plan's target (every service and volume id, attachments), adopted volumes at the plan's path/size/region, client-portal empty (D01). Replaces the round-3 'new UUIDs' rule |
 | closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true. closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. Round 10: both also `captured_at`, after the step's UNKNOWN record, at most 30 minutes old (`HEALTH_NOT_FRESH`). owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20), and (round 10b, R10-Q2) `captured_at` like the other owners |
 | secret-commit | begin: Compliance guard. close: `staged_names` exactly the names the secret-provision PASS recorded (writer-state.json must still have the recorded sha256), `staged_services` their services, readback of the four as for merge |
 | compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) |
@@ -679,7 +679,8 @@ The threat model above is unchanged. What changed, exactly as the code does it (
   hashes the exact bytes it validated; the sha256 goes into the step's UNKNOWN record (`facts.binding_sha256`) and to
   the writer as `--binding-sha256`. The writer hashes the bytes it reads and refuses `BINDING_SHA_MISMATCH` before
   any `railway` call (it then exits 2 and the runner closes the step FAIL + STOP). `writer_binding.py` refuses
-  `NEW_IDS_OVERLAP_BASELINE` if new_ids name an existing (baseline-pinned) role.
+  `NEW_IDS_OVERLAP_BASELINE` if new_ids name an existing (baseline-pinned) role. [Round 12, path A: replaced by
+  `NEW_IDS_NOT_ADOPTED`: new_ids must equal the baseline's ids for the 5 adopted roles.]
 - **Merge proof: still on main.** The merge commit must be an ancestor of the fetched main's tip, and for every path
   the reviewed lane changed against its base (`git merge-base <reviewed> 87e98a58`), main's tip must hold exactly the
   reviewed head's file (or lack it where the lane deleted it): a later revert refuses `MERGE_REVERTED_ON_MAIN`. A
@@ -884,7 +885,8 @@ opens a run of the other (`PLAN_KIND_NOT_RUN_KIND`).
   from a fresh export of production AFTER sitting 1: the 7 existing services plus the 5 new ones (compliance,
   coordinator, observer, backup-trigger, client-portal) and the 4 owner volumes plus the 3 new ones
   (`EXISTING_SERVICE_SET` / `VOLUME_OWNERS` otherwise); same closed schema and value rules as the sitting baseline
-  (the owner start-command check D03 is for the sitting plan only). The plan pins its own inputs, the then-current
+  (the owner start-command check D03 is for the sitting plan only). [Round 12: the sitting plan is now frozen from the
+  same 12/7 production; the admission export must also show each admin role on its plan start command.] The plan pins its own inputs, the then-current
   `open_decisions.json` included; it has no phases. Created only by
   `sitting_runner.py init --run <new empty private run dir> --plan <admission plan> --sitting1 <sitting-1 run dir>`
   (`begin` on an uninitialised admission run refuses `ADMISSION_RUN_INIT_REQUIRED`; a sitting plan refuses
@@ -894,7 +896,8 @@ opens a run of the other (`PLAN_KIND_NOT_RUN_KIND`).
   chain (HMACs, links, key-store anchors) verify; kind sitting (`SITTING1_NOT_A_SITTING_RUN`); chain committed, no
   STOP record, no STOP file, no stop marker, no key-store STOP latch (`SITTING1_STOPPED`); all 24 steps PASS
   (`SITTING1_NOT_COMPLETE`); the same Railway target: project, environment, the ids of the 7 existing services and 4
-  owner volumes, and for the new ones the ids its new-resources step recorded (`SITTING1_TARGET_MISMATCH`). The
+  owner volumes, and for the new ones the ids its new-resources step recorded (`SITTING1_TARGET_MISMATCH`; round 12:
+  sitting 1's own target already holds all 12 and 7, and the recorded ids are the adopted ones). The
   manifest binds the sitting-1 run directory, run id, directory anchor id and final chain head (seq and sha256); any
   later difference refuses `SITTING1_CHANGED`. It is not a continuation: no one-time step is in it, and nothing in
   it writes to production (admission's own attestation aside).
@@ -1021,7 +1024,8 @@ Built this round (no main-test change needed):
   a non-empty `environment.services` lists exactly `services[]` (ids and names); a volume's `mountedOn` names a
   service of the export with that id (`VOLUME_ATTACHMENT`); each service's `config.volumeMounts`, its `volumes` list
   and the `environment.volumes` mounted on it are the same ids at the same paths. Otherwise
-  `BASELINE_INCONSISTENT:<what>`. An empty `environment.services` counts as not given.
+  `BASELINE_INCONSISTENT:<what>`. [R12-Q3, Andre approved 2026-12-22 04:32 PT: `environment.services` is REQUIRED
+  and must list exactly `services[]`; an empty or missing list refuses.]
 - **Expectations from the plan (B2; rt-nemesis business-logic-abuse:freeze_plan.py:324).** Mount paths come from
   topology_plan.json (`/volume` for coordinator and observer, `/data` for the rest). The admin start commands come
   from the same contract that phase_templates stages (`/opt/venv/bin/python -I -B
@@ -1040,7 +1044,28 @@ Built this round (no main-test change needed):
 - **Heartbeat (railway.md E.2):** if compliance's or finance's `/health` reports `"log_write_fault":true`, neither
   ping is sent.
 
-Pending Andre's approval of a main-test edit (R12-Q1): path A proper. That is: sitting 1 frozen from the real
-12-service / 7-volume production, new-resources as ADOPT, and closed-configuration as CONVERGE. Until then the sitting
-plan still freezes only from a 7-service export, and the live production (12 services) refuses
-`EXISTING_SERVICE_SET`. **Do not start sitting 1 on this head.**
+Path A (built after R12-Q1, approved 01:42 PT, and R12-Q2, approved 01:49 PT, both main-test fixture edits):
+- **Sitting plan from production as it is.** Both kinds freeze from all 12 services and 7 volumes. Every service and
+  volume id is pinned in the plan; the only open slots are the first due, the portal digest and the portal domain.
+  The sitting kind keeps D03 (no owner start command). An admin role's start command may be absent or exactly the
+  plan's.
+- **new-resources = ADOPT.** Nothing is created, deleted or staged. After `begin new-resources`, export production
+  (the same export as the baseline) and close with that export. It must show:
+  - every service and volume id equal to the plan's, and every volume attached to its role (`ADOPT_NOT_PLAN_TARGET`);
+  - volumes at the plan's mount paths, 5000 MB, us-west2;
+  - client-portal empty (D01: `ADOPT_PORTAL_NOT_EMPTY`);
+  - no staged changes.
+  The adopted ids are recorded and read by the writer binding check and by the admission binding.
+- **closed-configuration = CONVERGE.**
+  - `begin` needs a fresh production export (after the last record). It prints `pre_check` = `converge diff`: per role
+    the source image if it differs, the readable settings that differ (start command, restart policy, draining,
+    overlap), every target variable (all staged again: the Nov 22 staging is not trusted), and `delete`: data-path
+    variables the target does not set (today finance `FINANCE_DATA_DIR`).
+  - Stage exactly that diff; commit.
+  - The close evidence adds `converged_export`, a fresh export after the commit. Every role must match the target (no
+    source or setting difference, every target variable name present, no retired name), else
+    `CONVERGE_INCOMPLETE:<role>:<what>`.
+  - The D12 first due is recomputed for THIS close.
+  - BASELINE_STALE (6 h) is checked first, at begin and before and after the close confirmation.
+- **Writer binding:** writer_binding's new-role ids must equal the baseline's (`NEW_IDS_NOT_ADOPTED`).
+- **Steps from secret-provision on:** unchanged.

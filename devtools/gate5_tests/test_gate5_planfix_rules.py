@@ -269,7 +269,7 @@ class ProductionBranchPlan(Base):
                 s["config"]["source"] = {"repo": "DarksiedCEO/zbm-zbc", "branch": "production"}
         refrozen = fp.freeze(json.dumps(moved))["preserve"]
         self.assertEqual({n: p["source_branch"] for n, p in refrozen.items()},
-                         {n: ("production" if n in FOUR else "main") for n in fp.EXISTING})
+                         {n: ("production" if n in FOUR else "main") for n in fp.KIND_SERVICES["sitting"]})  # round 12
         self.assertEqual(refrozen["ledger"]["source_repo"], "DarksiedCEO/zbm-zbc")
         self.assertEqual(
 
