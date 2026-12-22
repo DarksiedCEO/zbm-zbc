@@ -25,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -199,7 +200,11 @@ class CapacityPerStore(Exact, unittest.TestCase):
                                               for m, g in zip(sorted(sr.capacity_report.MEMBERS), growths)}}
 
     def verify(self, ev):
-        return sr.verify("capacity", ev, None, {}, step="capacity")
+        # Round 10 (B3): capacity is measured after the step's UNKNOWN record; a stand-in run context with that record,
+        # one second before the measurement this test builds.
+        begun = (real_dt.datetime.now(U) - real_dt.timedelta(seconds=1)).isoformat()
+        ctx = types.SimpleNamespace(chain=[{"step": "capacity", "status": "UNKNOWN", "at": begun}])
+        return sr.verify("capacity", ev, None, {}, step="capacity", ctx=ctx)
 
     def test_any_zero_growth_store_holds(self):
         for g in ([0, 0, 0, 0, 100], [0, 100, 100, 100, 100], [100, 100, 100, 100, 0]):
@@ -255,12 +260,11 @@ class GuardFatalAlways(Exact, r4.Base):
     def test_positive_control_malformed_without_fatal_fact_leaves_the_run_open(self):
         """Positive control (passes on 246926d0 too): a duplicate key with no fatal fact is a plain refusal."""
         self.at_secret_commit()
-        text = json.dumps(T.guard())
-        self.assertExact("EVIDENCE_DUPLICATE_KEY", self.begin_raw, text[:-1] + ', "railway_config_apply_used": false}')
+        # Round 10 (rt-inquisitor C6): only text that names NO guard key may leave the run open; such text with a
+        # duplicate key, or cut off, is a plain refusal.
+        self.assertExact("EVIDENCE_DUPLICATE_KEY", self.begin_raw, '{"note": 1, "note": 2}')
         self.assertFalse(self.stopped())
-        # a file cut off inside an allowed value is not a fatal fact by itself
-        cut = text[:text.index('"config.load"') + 5]
-        self.assertExact("EVIDENCE_MALFORMED", self.begin_raw, cut)
+        self.assertExact("EVIDENCE_MALFORMED", self.begin_raw, '{"note": "cut off')
         self.assertFalse(self.stopped())
 
     def test_raw_scan_of_unparsable_evidence(self):
@@ -271,6 +275,8 @@ class GuardFatalAlways(Exact, r4.Base):
                            ('{"c": [{"deployment_status": "CRASHED", "stopped_at": "listener"', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
                            ('{"c": [{"deployment_status": "RUNNING", "stopped_at": "con', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD")):
             with self.subTest(text):
+                if code is None and hasattr(sr, "guard_key_named"):
+                    code = "GUARD_EVIDENCE_MALFORMED"  # round 10: names a guard key, does not parse strictly
                 self.assertEqual(sr.guard_fatal_scan(text.encode()), code)
 
     def test_impossible_captured_at_is_malformed_and_fatal(self):

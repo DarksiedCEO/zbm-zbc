@@ -339,7 +339,7 @@ class FirstDueAtControlActivation(r4.Base):
     def test_close_rechecks(self):
         self.assertEqual(self.scenario(90), 0)
         later = real_dt.datetime.now(U) + real_dt.timedelta(minutes=45)
-        ev = {**T.staged("control-activation"), **T.CONTROL_OK}
+        ev = {**T.staged("control-activation"), **T.control_ok()}
         with self.assertRaisesRegex(sr.Refused, "FIRST_DUE_TOO_SOON"):
             sr.verify("staged", ev, self.run, self.frozen, step="control-activation", now=later)
 

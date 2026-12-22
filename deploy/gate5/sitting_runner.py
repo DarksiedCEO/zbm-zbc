@@ -157,12 +157,13 @@ MANIFEST = 'manifest.json'
 RECORD_FILE = re.compile(r'rec-([0-9]{4})\.json')
 # Nothing else may exist in a run directory (no sub-directory); a crash leftover .tmp-* is a stop condition (round 7).
 RUN_DIR_FIXED = frozenset({MANIFEST, 'STOP', 'writer-state.json'})
-MANIFEST_SCHEMA = 'gate5-run-manifest-v3'
+MANIFEST_SCHEMA = 'gate5-run-manifest-v4'  # round 10: kind and sitting1
 RECORD_SCHEMA = 'gate5-run-record-v3'
 RECORD_KEYS = frozenset({'schema', 'run_id', 'plan_sha256', 'code_sha256', 'seq', 'step', 'status', 'evidence_sha256',
                          'note', 'facts', 'at', 'prev_record_sha256', 'hmac'})
 MANIFEST_KEYS = frozenset({'schema', 'run_id', 'created_at', 'run_dir', 'run_dir_dev', 'run_dir_ino', 'plan_sha256',
-                           'code', 'target', 'hmac'})
+                           'code', 'target', 'kind', 'sitting1', 'hmac'})
+SITTING1_KEYS = frozenset({'run_dir', 'run_id', 'dir_id', 'head_seq', 'head_sha256'})
 RECORD_STATUSES = ('UNKNOWN', 'PASS', 'FAIL', 'STOP')
 ZERO = '0' * 64
 # Chain-end anchor (round 3, intent-first in round 4): the manifest and every record carry an HMAC-SHA256 over their
@@ -363,11 +364,16 @@ STEPS = [
                                               'FOUNDER_CONFIRMATION_REQUIRED entries do not block this step but still '
                                               'block every step they list (named by status in the closing note); '
                                               'frozen plan bytes, code manifest and inputs unchanged',
-                                              'Founder approval (round 9): the runner prints EVERY decision (id, '
-                                              'status, the steps it blocks, fp); Andre checks the whole list, then '
-                                              'types on this Mac the fp of each RESOLVED decision, one prompt each; '
-                                              'the typed fps and the whole decision set are recorded, and every later '
-                                              'begin/close refuses DECISIONS_CHANGED if the set differs'],
+                                              'Founder approval (round 9, round 10): the runner prints EVERY decision '
+                                              '(id, status, the steps it blocks, its full text, fp); Andre checks the '
+                                              'whole list, then types on this Mac the fp of EVERY decision, whatever '
+                                              'its status, one prompt each (zero decisions refuse); the typed fps and '
+                                              'the whole decision set are recorded',
+                                              'Any change to open_decisions.json on disk refuses '
+                                              'CODE_DRIFT:open_decisions.json at the next begin/close (the file is in '
+                                              'the run manifest, checked first); after the decisions PASS a second '
+                                              'check recomputes the set from the pinned bytes and refuses '
+                                              'DECISIONS_CHANGED if it differs from the recorded one'],
         'None.', 'decisions'),
     step('production-branch-repoint', 'operator', ['decisions'], ['Branch production exists on DarksiedCEO/zbm-zbc '
                                                                   'with head 569b029 (D07)',
@@ -478,6 +484,30 @@ STEPS = [
 ]
 BY_NAME = {s['name']: s for s in STEPS}
 STEP_INDEX = {s['name']: i for i, s in enumerate(STEPS)}
+
+# Round 10 (two-sitting split, Andre approved 2026-12-21 20:28 PT). STEPS stays the whole 25-step list; a run has a
+# KIND, fixed by its frozen plan (freeze_plan --kind) and recorded in its manifest:
+#   sitting    every step but admission, in STEPS order. When all 24 are PASS the run is SITTING1_COMPLETE (a
+#              terminal state: nothing more can be begun; admission refuses ADMISSION_NOT_IN_SITTING1).
+#   admission  a separate, short run in its own fresh run directory, bound at init to one SITTING1_COMPLETE run (its
+#              run directory anchor and final chain head, re-verified at every begin and close): baseline (a fresh
+#              export of production after sitting 1), decisions (Andre types the fp of EVERY row of the then-current
+#              open_decisions.json; no row may still block admission), capacity (measured after its begin), admission
+#              (the attestation with the explicit founder GO). Nothing in it writes to production; it is not a
+#              continuation of sitting 1 (no one-time step is in it).
+KINDS = freeze_plan.KINDS
+SITTING_STEPS = tuple(s['name'] for s in STEPS if s['name'] != 'admission')
+ADMISSION_RUN_STEPS = ('baseline', 'decisions', 'capacity', 'admission')
+KIND_STEPS = {'sitting': SITTING_STEPS, 'admission': ADMISSION_RUN_STEPS}
+ADMISSION_RUN_NOTE = ('Admission run (round 10): bound to the completed sitting-1 run; this step checks production as '
+                      'it is after sitting 1 against the admission plan (frozen with freeze_plan --kind admission)')
+
+def step_needs(kind, name):
+    """The steps that must be PASS before `name` in a run of `kind`."""
+    if kind == 'admission':
+        i = ADMISSION_RUN_STEPS.index(name)
+        return ADMISSION_RUN_STEPS[:i][-1:]
+    return BY_NAME[name]['needs']
 
 # ------------------------------------------------------------------------------------------------ bounded input
 def _no_dupes(pairs):
@@ -701,10 +731,10 @@ def load_plan(path):
     # then bound by sha256; it is not secret-scanned (its 40/64-hex digests are expected).
     _, frozen = strict_json(data, 'PLAN')
     need(frozen.get('schema') == 'gate5-frozen-plan-v1' and frozen.get('status') == 'HOLD'
-         and frozen.get('executable') is False, 'FROZEN_PLAN')
-    plan_pinned(frozen)  # R8-Q1: an unpinned plan never loads
+         and frozen.get('executable') is False and frozen.get('kind') in KINDS, 'FROZEN_PLAN')
+    plan_pinned(frozen)  # R8-Q1: an unpinned plan never loads (round 10: a sitting plan; an admission plan pins none)
     pres = frozen.get('preserve')
-    need(type(pres) is dict and set(pres) == set(freeze_plan.EXISTING)
+    need(type(pres) is dict and set(pres) == set(freeze_plan.KIND_SERVICES[frozen['kind']])
          and all(type(v) is dict and type(v.get('variableNames')) is list for v in pres.values()), 'FROZEN_PLAN')
     return frozen, sha(data)
 
@@ -713,9 +743,11 @@ def plan_target(frozen):
     uuid_ok = lambda v: type(v) is str and freeze_plan.UUID.fullmatch(v) is not None
     need(type(t) is dict and set(t) == {'project_id', 'environment_id', 'services', 'volumes'}, 'PLAN_TARGET')
     need(uuid_ok(t['project_id']) and uuid_ok(t['environment_id']), 'PLAN_TARGET')
-    need(type(t['services']) is dict and set(t['services']) == set(freeze_plan.EXISTING)
+    kind = frozen.get('kind', 'sitting')
+    need(kind in KINDS, 'PLAN_TARGET')
+    need(type(t['services']) is dict and set(t['services']) == set(freeze_plan.KIND_SERVICES[kind])
          and all(uuid_ok(v) for v in t['services'].values()), 'PLAN_TARGET')
-    need(type(t['volumes']) is dict and set(t['volumes']) == set(freeze_plan.OWNERS)
+    need(type(t['volumes']) is dict and set(t['volumes']) == set(freeze_plan.KIND_VOLUMES[kind])
          and all(uuid_ok(v) for v in t['volumes'].values()), 'PLAN_TARGET')
     return t
 
@@ -728,6 +760,10 @@ PINNED_PLAN_STEPS = ('decisions', 'production-branch-repoint', 'merge')
 
 def plan_pinned(frozen):
     pinned = frozen.get('reviewed_head_commit')
+    if frozen.get('kind') == 'admission':
+        # Round 10: the admission run has no merge step: its plan carries no reviewed head.
+        need(pinned is None, 'PLAN_REVIEWED_HEAD_NOT_FOR_ADMISSION')
+        return
     need(type(pinned) is str and COMMIT.fullmatch(pinned) is not None, 'PLAN_REVIEWED_HEAD_NOT_PINNED')
 
 def check_inputs(frozen, code):
@@ -1075,7 +1111,12 @@ def load_manifest(d):
     _, m = strict_json(data, 'MANIFEST')
     need(set(m) == MANIFEST_KEYS and m['schema'] == MANIFEST_SCHEMA and type(m['run_id']) is str
          and freeze_plan.UUID.fullmatch(m['run_id']) is not None
-         and type(m['code']) is dict and type(m['target']) is dict, 'MANIFEST_SCHEMA')
+         and type(m['code']) is dict and type(m['target']) is dict and m['kind'] in KINDS, 'MANIFEST_SCHEMA')
+    b = m['sitting1']
+    need((m['kind'] == 'sitting' and b is None)
+         or (m['kind'] == 'admission' and type(b) is dict and set(b) == SITTING1_KEYS
+             and all(type(b[k]) is str for k in ('run_dir', 'run_id', 'dir_id', 'head_sha256'))
+             and is_int(b['head_seq'])), 'MANIFEST_SCHEMA')
     return m, sha(data)
 
 def verify_binding(d, m, plan_sha, frozen, code):
@@ -1085,6 +1126,7 @@ def verify_binding(d, m, plan_sha, frozen, code):
     need(m['run_dir'] == str(d) and m['run_dir_dev'] == st.st_dev and m['run_dir_ino'] == st.st_ino,
          'RUN_DIR_NOT_BOUND_TO_MANIFEST')
     need(m['plan_sha256'] == plan_sha, 'PLAN_NOT_BOUND_TO_RUN')
+    need(m['kind'] == frozen.get('kind'), 'PLAN_KIND_NOT_RUN_KIND')
     # Independent value: the executing runner's own hash against the manifest's pinned one.
     need(m['code'].get('sitting_runner.py') == SELF_SHA256, 'CODE_DRIFT:sitting_runner.py')
     drift = sorted(n for n in code if m['code'].get(n) != code[n])
@@ -1093,18 +1135,22 @@ def verify_binding(d, m, plan_sha, frozen, code):
     check_inputs(frozen, code)
     need(plan_target(frozen) == m['target'], 'PLAN_TARGET_NOT_BOUND_TO_RUN')
 
-def create_manifest(d, plan_sha, frozen, code):
+def create_manifest(d, plan_sha, frozen, code, sitting1=None):
     """Round 4 order: key, manifest bytes to a temp file (fsync), the run-directory anchor (create-only), the head
     anchor, then link the manifest. A crash after the directory anchor leaves an anchored directory without a
     manifest, which refuses RUN_DIR_MISSING (use a new run directory), never a manifest without its anchors."""
     need(not entries(d), 'RUN_DIR_NOT_EMPTY')
+    kind = frozen.get('kind')
+    need(kind in KINDS and (sitting1 is None) == (kind == 'sitting'), 'ADMISSION_RUN_INIT_REQUIRED'
+         if kind == 'admission' else 'RUN_KIND')
     ks = keystore()
     did = dir_id(d)
     need(ks.get_dir(did) is None, 'RUN_DIR_ANCHORED')
     st = d.stat()
     m = {'schema': MANIFEST_SCHEMA, 'run_id': str(uuid.uuid4()),
          'created_at': dt.datetime.now(dt.timezone.utc).isoformat(), 'run_dir': str(d), 'run_dir_dev': st.st_dev,
-         'run_dir_ino': st.st_ino, 'plan_sha256': plan_sha, 'code': code, 'target': plan_target(frozen)}
+         'run_dir_ino': st.st_ino, 'plan_sha256': plan_sha, 'code': code, 'target': plan_target(frozen),
+         'kind': kind, 'sitting1': sitting1}
     with signals_blocked():
         key = ks.create_key(m['run_id'])
         m['hmac'] = mac(key, m)
@@ -1165,7 +1211,8 @@ def load_chain(d, m, m_sha, key=None, head=None, ks=None):
         need(r['run_id'] == m['run_id'] and r['plan_sha256'] == m['plan_sha256']
              and r['code_sha256'] == sha(canonical(m['code'])), 'RECORD_NOT_BOUND_TO_RUN')
         need(r['prev_record_sha256'] == prev, 'CHAIN_BROKEN')
-        need(type(r['step']) is str and r['step'] in BY_NAME and r['status'] in RECORD_STATUSES, 'RECORD_SCHEMA')
+        need(type(r['step']) is str and r['step'] in KIND_STEPS[m['kind']] and r['status'] in RECORD_STATUSES,
+             'RECORD_SCHEMA')
         before = state.get(r['step'])
         if r['status'] == 'STOP':
             need(not stopped and r['evidence_sha256'] is None, 'RECORD_TRANSITION')
@@ -1545,6 +1592,10 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
     key = ks.get_key(m['run_id'])
     need(mac_ok(key, m), 'MANIFEST_HMAC_INVALID')
     verify_binding(d, m, plan_sha, frozen, code)
+    if m['kind'] == 'admission' and not allow_unanchored:
+        # Round 10: the sitting-1 run this admission run is bound to is read and verified again at every begin and
+        # close (not at `stop`, which must always work).
+        need(sitting1_binding(m['sitting1']['run_dir'], frozen) == m['sitting1'], 'SITTING1_CHANGED')
     chain = load_chain(d, m, m_sha, key, ks.get_head(m['run_id']), ks)
     # R4-Q2 (Andre, 2026-12-21): a record past the key-store head (a STOP the key store refused to anchor) locks
     # every command but status until `stop` anchors it.
@@ -1559,6 +1610,40 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
         # conflict, a KEYSTORE_ refusal or an OSError reading it) is a STOP condition: halt, then refuse.
         registry_guard(run, lambda: (registry_check(ks), repair_claims(run)))
     return run, frozen, plan_sha, code
+
+def sitting1_binding(path, frozen):
+    """Round 10: read and verify a completed sitting-1 run for an admission run (plan `frozen`, kind admission):
+    a private run directory whose manifest (HMAC) and whole record chain (HMACs, links, key-store anchors) verify;
+    kind sitting; chain committed (no uncommitted tail), no STOP record, no STOP file, no stop marker, no key-store
+    STOP latch; every one of its 24 steps PASS (SITTING1_COMPLETE); and the same Railway target as the admission
+    plan: same project and environment, the same ids for the 7 existing services and 4 owner volumes, and for the
+    new services and volumes the ids its new-resources step recorded. Read under its shared lock. Returns the
+    binding {run_dir, run_id, dir_id, head_seq, head_sha256} (head = its final chain head)."""
+    need(type(path) is str and path, 'SITTING1_REQUIRED')
+    d1 = run_dir(path)
+    with RunLock(d1, shared=True):
+        m1, m1_sha = load_manifest(d1)
+        need(m1 is not None and m1['kind'] == 'sitting', 'SITTING1_NOT_A_SITTING_RUN')
+        ks = keystore()
+        key = ks.get_key(m1['run_id'])
+        need(mac_ok(key, m1), 'SITTING1_MANIFEST_HMAC_INVALID')
+        chain = load_chain(d1, m1, m1_sha, key, ks.get_head(m1['run_id']), ks)
+        need(chain.tail == COMMITTED and not chain.stop_recorded and not stop_present(d1)
+             and not os.path.lexists(stop_marker_path(d1)) and ks.get_stop(m1['run_id']) is None, 'SITTING1_STOPPED')
+        state = chain_state(chain)
+        need(all(state.get(n) == 'PASS' for n in SITTING_STEPS), 'SITTING1_NOT_COMPLETE')
+        t1, t = m1['target'], plan_target(frozen)
+        new = chain_facts(chain, 'new-resources') or {}
+        need(t1['project_id'] == t['project_id'] and t1['environment_id'] == t['environment_id']
+             and all(t['services'].get(n) == i for n, i in t1['services'].items())
+             and all(t['volumes'].get(n) == i for n, i in t1['volumes'].items())
+             and type(new.get('services')) is dict and type(new.get('volumes')) is dict
+             and all(t['services'].get(n) == i for n, i in new['services'].items())
+             and all(t['volumes'].get(n) == i for n, i in new['volumes'].items())
+             and set(t['services']) == set(t1['services']) | set(new['services'])
+             and set(t['volumes']) == set(t1['volumes']) | set(new['volumes']), 'SITTING1_TARGET_MISMATCH')
+        return {'run_dir': str(d1), 'run_id': m1['run_id'], 'dir_id': dir_id(d1), 'head_seq': len(chain),
+                'head_sha256': chain.head_sha}
 
 def registry_guard(run, fn, name=None):
     """Round 7: run fn; a broken registry (anything but EVIDENCE_REGISTRY_BUSY) halts the run, then refuses
@@ -1635,36 +1720,49 @@ def decision_listing(rows):
     """Every row as printed at the decisions step: id, status, the steps it blocks, fingerprint."""
     return [{'id': r['id'], 'status': r['status'], 'blocks': list(r['blocks']), 'fp': decision_fp(r)} for r in rows]
 
-def read_fingerprint(row_id):
-    """One typed line for one RESOLVED decision. A real terminal is required; a line the terminal cannot decode (or
-    end of input) is NOT_APPROVED, never an exception."""
+def read_fingerprint(row_id, row_status='RESOLVED'):
+    """One typed line for one decision (round 10: every row, whatever its status). A real terminal is required; a
+    line the terminal cannot decode (or end of input) is NOT_APPROVED, never an exception."""
     need(sys.stdin.isatty(), 'TERMINAL_REQUIRED')
     try:
-        return input('Decision ' + safe_text(row_id) + ' (RESOLVED): check its status and the steps it blocks in the '
-                     'list above, then type its fp: ')
+        return input('Decision ' + safe_text(row_id) + ' (' + safe_text(row_status) + '): check its status and the '
+                     'steps it blocks in the list above, then type its fp: ')
     except (EOFError, UnicodeError):
         raise Refused('NOT_APPROVED') from None
 
-DECISION_TEXT_WIDTH = 100
+DECISION_TEXT_WIDTH = freeze_plan.DECISION_TEXT_WIDTH
+DECISION_TEXT_PREFIX = freeze_plan.DECISION_TEXT_PREFIX
+
+def _framed(text):
+    """'  | ' + each run of `text` wrapped at single spaces (only at spaces; no word is split or dropped)."""
+    return [DECISION_TEXT_PREFIX + line for line in textwrap.wrap(
+        text, DECISION_TEXT_WIDTH - len(DECISION_TEXT_PREFIX), break_long_words=False, break_on_hyphens=False,
+        expand_tabs=False, replace_whitespace=False, drop_whitespace=True)]
 
 def decision_text_block(row):
-    """Round 9b (R9-Q2): one row as Andre reads it before typing: id, status, blocks, then the FULL question,
-    resolution and decided_by text (printable ASCII only, freeze_plan.check_decision_texts; wrapped at spaces only,
-    nothing dropped but the spaces where a line breaks), then its fp."""
-    out = ['=' * DECISION_TEXT_WIDTH, 'decision ' + row['id'] + '   status ' + row['status'] + '   blocks '
-           + (', '.join(row['blocks']) or '(none)')]
+    """Round 9b (R9-Q2), framed in round 10 (B2): one row as Andre reads it before typing. Lines: a row of 100 '=';
+    'decision <id>'; 'status <status>'; 'blocks:' and the blocked steps; then for each of question, resolution,
+    decided_by present: '<field>:' and the field's text; then 'fp: <fp>'. Every line that comes from the file's text
+    (and the blocks list) starts with '  | ', which no header line does, and is at most 100 columns. The texts follow
+    freeze_plan.decision_text_form_ok (printable ASCII; not empty; no leading, trailing or double space; no word
+    longer than 96 characters; none of 'fp:', '===', 'decision ' at the start or after a space, 'question:',
+    'resolution:', 'decided_by:' in any case), so each break drops exactly one space: the field's printed runs joined
+    with one space each are exactly the field's text. The fp is the first 8 hex digits of sha256 of the canonical
+    JSON of the WHOLE row (id, status, blocks and these texts; see decision_fp)."""
+    out = ['=' * DECISION_TEXT_WIDTH, 'decision ' + row['id'], 'status ' + row['status'], 'blocks:']
+    out.extend(_framed(', '.join(row['blocks'])) or [DECISION_TEXT_PREFIX + '(none)'])
     for k in freeze_plan.DECISION_TEXT_FIELDS:
         if k in row:
             out.append(k + ':')
-            out.extend(textwrap.wrap(row[k], DECISION_TEXT_WIDTH - 4, initial_indent='    ', subsequent_indent='    ',
-                                     break_long_words=False, break_on_hyphens=False) or ['    (empty)'])
+            out.extend(_framed(row[k]))
     out.append('fp: ' + decision_fp(row))
     return '\n'.join(out)
 
 def confirm_decisions(rows):
-    """Round 9: print EVERY row, then one prompt per RESOLVED row; Andre types that row's fp. Round 9b: each row is
-    printed in full first (decision_text_block: id, status, blocks, question, resolution, decided_by, fp), then the
-    summary listing. Any mismatch is NOT_APPROVED (nothing recorded; the step stays open). Returns {id: typed fp}."""
+    """Round 9: print EVERY row; round 10 (B1): then one prompt per row, WHATEVER its status (RESOLVED, DEFERRED,
+    FOUNDER_CONFIRMATION_REQUIRED...); Andre types that row's fp. Round 9b: each row is printed in full first
+    (decision_text_block), then the summary listing. Any mismatch is NOT_APPROVED (nothing recorded; the step stays
+    open). Zero rows refuse (freeze_plan.check_decisions: DECISIONS_EMPTY). Returns {id: typed fp}."""
     try:
         freeze_plan.check_decision_ids(rows)  # nothing but grammar-checked ids reaches the screen
     except freeze_plan.Refused as e:
@@ -1674,12 +1772,12 @@ def confirm_decisions(rows):
     print(json.dumps({'decisions': decision_listing(rows),
                       'founder': 'check every row, and what each one blocks, before typing'}, indent=1), flush=True)
     typed = {}
+    need(len(rows) > 0, 'DECISIONS_EMPTY')
     for r in rows:
-        if r['status'] == 'RESOLVED':
-            with interruptible():
-                line = read_fingerprint(r['id'])
-            need(type(line) is str and line == decision_fp(r), 'NOT_APPROVED')
-            typed[r['id']] = line
+        with interruptible():
+            line = read_fingerprint(r['id'], r['status'])
+        need(type(line) is str and line == decision_fp(r), 'NOT_APPROVED')
+        typed[r['id']] = line
     return typed
 
 def decisions_pinned(run, frozen):
@@ -1708,7 +1806,9 @@ def status(d):
     """Round 4: taken under a SHARED lock, so it never reads a transition half written (no false INVALID while a
     begin or close writes). A writer holding the lock past STATUS_LOCK_WAIT_SECONDS (e.g. waiting at a typed
     confirmation) gives chain BUSY (exit 3), not INVALID. tail names a binding crash shape (see load_chain)."""
-    steps = lambda state: [{'step': s['name'], 'status': state.get(s['name'], 'NOT_STARTED')} for s in STEPS]
+    kind_of = [None]
+    steps = lambda state: [{'step': n, 'status': state.get(n, 'NOT_STARTED')}
+                           for n in (KIND_STEPS[kind_of[0]] if kind_of[0] else [s['name'] for s in STEPS])]
     try:
         lock = RunLock(d, shared=True)
         lock.__enter__()
@@ -1718,6 +1818,7 @@ def status(d):
         stop, tail = stop_present(d) or os.path.lexists(stop_marker_path(d)), None
         try:
             m, m_sha = load_manifest(d)
+            kind_of[0] = m['kind'] if m is not None else None
             chain = load_chain(d, m, m_sha)
             state, stop, tail = chain_state(chain), stop or chain.stopped, chain.tail
             if m is not None and not stop:
@@ -1740,7 +1841,12 @@ def status(d):
                 registry, stop = 'BROKEN:' + safe_text(e)[:100], True
         except OSError as e:
             registry, stop = 'BROKEN:' + type(e).__name__, True
-        return {'stopped': stop, 'chain': chain_ok, 'tail': tail, 'steps': steps(state), 'registry': registry}
+        out = {'stopped': stop, 'chain': chain_ok, 'tail': tail, 'kind': kind_of[0], 'steps': steps(state),
+               'registry': registry}
+        if (kind_of[0] and not stop and chain_ok == 'VALID'
+                and all(state.get(n) == 'PASS' for n in KIND_STEPS[kind_of[0]])):
+            out['run'] = 'SITTING1_COMPLETE' if kind_of[0] == 'sitting' else 'ADMISSION_RUN_COMPLETE'
+        return out
     finally:
         lock.__exit__()
 
@@ -1775,9 +1881,19 @@ def expected_staged(step_name):
 # ------------------------------------------------------------------------------------------------ verifiers
 # Per-step evidence beyond the staged-change readback (round 3). owner-activation:seo keeps its own kind (see the
 # questions file, R3-Q2).
+# Round 10 (B7; rt-revenant stale-state-accepted:1932 info): owner-activation (ledger, legal, compliance, finance) and
+# control-activation evidence is a point-in-time readback of health/authentication (and the alert receipt) taken
+# after the step's deploy: it carries captured_at, checked by fresh_capture against the step's UNKNOWN record.
 STAGED_EXTRA = {'closed-configuration': frozenset({'backup_first_due_utc_seconds'}),
-                'control-activation': CONTROL_KEYS,
-                **{'owner-activation:' + o: OWNER_HEALTH_KEYS for o in OWNER_ORDER if o != 'seo'}}
+                'control-activation': CONTROL_KEYS | {'captured_at'},
+                **{'owner-activation:' + o: OWNER_HEALTH_KEYS | {'captured_at'} for o in OWNER_ORDER if o != 'seo'}}
+CAPTURED_STAGED_STEPS = ('control-activation', *('owner-activation:' + o for o in OWNER_ORDER if o != 'seo'))
+
+def health_fresh(ev, d, ctx, step, now):
+    """Round 10 (B7): the health readback was captured after this step's UNKNOWN record (fresh_capture: HEALTH_)."""
+    begun = chain_record(run_of(d, ctx).chain, step, 'UNKNOWN')
+    need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
+    fresh_capture(ev['captured_at'], begun['at'], now, 'HEALTH')
 
 def staged_check(ev, step_name, extra=frozenset()):
     need(type(ev) is dict and set(ev) == STAGED_KEYS | set(extra), 'STAGED_SCHEMA')
@@ -1855,18 +1971,20 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             freeze_plan.check_decision_ids(rows)
         except freeze_plan.Refused as e:
             raise Refused(str(e)) from None
-        # Round 9: ev = the fingerprints Andre typed at this step ({id: fp}), exactly one per RESOLVED row.
-        resolved = {r['id']: decision_fp(r) for r in rows if r['status'] == 'RESOLVED'}
-        need(type(ev) is dict and ev == resolved, 'DECISIONS_NOT_CONFIRMED')
-        by_status = {}
-        for r in rows:
-            if r['status'] != 'RESOLVED':
-                by_status.setdefault(r['status'], []).append(r['id'] + ' (blocks ' + ','.join(r['blocks']) + ')')
-        pending = '; '.join(st + ': ' + ', '.join(ids) for st, ids in sorted(by_status.items())) or 'none'
-        return ('all ' + str(len(rows)) + ' decisions shown; founder typed the fp of each of the ' + str(len(resolved))
-                + ' RESOLVED decisions; not resolved (each still blocks the steps it lists): ' + pending
+        # Round 10 (B1, rt-counterfeit vacuous-success-condition:1859): ev = the fingerprints Andre typed at this step
+        # ({id: fp}), exactly one per row WHATEVER its status; a file with zero rows refuses (DECISIONS_EMPTY).
+        need(len(rows) > 0, 'DECISIONS_EMPTY')
+        every = {r['id']: decision_fp(r) for r in rows}
+        need(type(ev) is dict and ev == every, 'DECISIONS_NOT_CONFIRMED')
+        if frozen.get('kind') == 'admission':
+            # Round 10: in the admission run no row may still block admission (D14/D16 resolved by then).
+            blocking = open_blockers('admission')
+            need(not blocking, 'ADMISSION_BLOCKED_BY_DECISIONS:' + ','.join(blocking))
+        listed = '; '.join(r['id'] + ' ' + r['status'] + ('' if r['status'] == 'RESOLVED' else
+                                                         ' (still blocks ' + ','.join(r['blocks']) + ')') for r in rows)
+        return ('all ' + str(len(rows)) + ' decisions shown; founder typed the fp of every one: ' + listed
                 + '; decision set pinned; frozen inputs match'), {**decision_set(obj, rows),
-                                                                  'founder_typed_fp': dict(sorted(resolved.items()))}
+                                                                  'founder_typed_fp': dict(sorted(every.items()))}
     if kind == 'writer_state':
         note, names, state_sha = writer_state_check(d)
         return note + ' (' + str(len(names)) + ' names)', {'writer_state_sha256': state_sha,
@@ -1879,7 +1997,15 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         fresh_capture(ev['captured_at'], last_record_at(run_of(d, ctx)), now, 'ZERO_STAGED')
         return 'zero staged changes environment-wide (D04)', None
     if kind == 'baseline':
-        return baseline_check(ev, frozen, evidence_sha, now), None
+        note = baseline_check(ev, frozen, evidence_sha, now)
+        if frozen.get('kind') in BASELINE_AFTER_BEGIN_KINDS:
+            # Round 10 (B4; rt-revenant stale-state-accepted:2217): the export was captured after this step's UNKNOWN
+            # record (fresh_capture), so a run never checks production as it was before an earlier run's writes.
+            begun = chain_record(run_of(d, ctx).chain, 'baseline', 'UNKNOWN')
+            need(begun is not None, 'BASELINE_STEP_NOT_BEGUN')
+            fresh_capture(ev['captured_at'], begun['at'], now, 'BASELINE')
+            note += '; captured after begin'
+        return note, None
     if kind == 'capacity':
         need(type(ev) is dict, 'CAPACITY_SCHEMA')
         # Round 7: measured_at is one canonical instant (never only what fromisoformat happens to read).
@@ -1900,7 +2026,13 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         need(all(is_int(stores[m]['one_client_growth_bytes']) and stores[m]['one_client_growth_bytes'] > 0
                  for m in stores), 'CAPACITY_HOLD')
         need(result['status'] == 'CAPACITY_ONLY_PASS', 'CAPACITY_HOLD')
-        return 'capacity below manual threshold for all five stores', None
+        # Round 10 (B3; rt-revenant stale-state-accepted:1889): measured after this step's UNKNOWN record, at most 30
+        # minutes before now and not more than 60 s ahead (fresh_capture), so a measurement made before the portal
+        # was live (or earlier in the session) never passes.
+        begun = chain_record(run_of(d, ctx).chain, 'capacity', 'UNKNOWN')
+        need(begun is not None, 'CAPACITY_STEP_NOT_BEGUN')
+        fresh_capture(ev['measured_at'], begun['at'], now, 'CAPACITY')
+        return 'capacity below manual threshold for all five stores (measured after begin)', None
     if kind == 'new_ids':
         uid = freeze_plan.UUID
         need(type(ev) is dict and set(ev) == {'services', 'volumes'} and type(ev['services']) is dict
@@ -1927,10 +2059,12 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             need(ev['control_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'CONTROL_NOT_HEALTHY')
             rid = ev['alert_delivery_receipt_id']
             need(type(rid) is str and RECEIPT_ID.fullmatch(rid) is not None, 'ALERT_RECEIPT_INVALID')
-            return note + '; control health and authentication PASS; alert delivery receipt recorded', None
-        if extra == OWNER_HEALTH_KEYS:
+            health_fresh(ev, d, ctx, step, now)
+            return note + '; control health and authentication PASS (fresh); alert delivery receipt recorded', None
+        if extra == OWNER_HEALTH_KEYS | {'captured_at'}:
             need(ev['native_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'OWNER_NOT_HEALTHY')
-            return note + '; native health and control authentication PASS', None
+            health_fresh(ev, d, ctx, step, now)
+            return note + '; native health and control authentication PASS (fresh)', None
         return note, None
     if kind == 'seo_activation':
         # R3-Q2 (Andre, 2026-12-20 19:07 PT): seo also needs native health and control authentication.
@@ -2196,6 +2330,12 @@ def attest(ev):
          'ATTESTATION_INCOMPLETE')
     return 'operator attested ' + str(len(ev['checked'])) + ' checks'
 
+# Round 10 (B4): the run kinds whose baseline must be captured after the baseline step's UNKNOWN record. Only the
+# admission run for now: for a sitting run it conflicts with main test test_sitting_runner.py
+# Runner.test_baseline_pass_prints_no_ids (its export is captured in setUp, before begin); the prepared patch adds
+# 'sitting' here together with that main-test change (R10-Q1, waiting for Andre).
+BASELINE_AFTER_BEGIN_KINDS = ('admission',)
+
 def baseline_check(ev, frozen, evidence_sha, now):
     """A malformed export (missing keys, null names, wrong types) is a refusal that leaves the step open, never a
     crash that ends the run."""
@@ -2210,7 +2350,7 @@ def baseline_check(ev, frozen, evidence_sha, now):
         raise Refused('BASELINE_SCHEMA') from None
 
 def _baseline_check(ev, frozen, evidence_sha, now):
-    freeze_plan.check_baseline(ev)
+    freeze_plan.check_baseline(ev, frozen.get('kind', 'sitting'))  # round 10: the admission run's export has 12
     captured = dt.datetime.fromisoformat(ev['captured_at'].replace('Z', '+00:00'))
     need(captured.tzinfo is not None, 'BASELINE_NOT_FRESH')
     age = now - captured
@@ -2525,6 +2665,18 @@ def guard_text(data):
         return None if '\x00' in text else text.lstrip('\ufeff')
     return None
 
+# Round 10 (rt-inquisitor C6 guard_single_quoted, coordinator 2026-12-21): evidence that strict_json refused and whose
+# text names ANY guard key (in any quoting, letter case or separator: the text is compared lower-cased with everything
+# but letters and digits removed) could carry a guard fact in a form no pattern above reads (Python repr with single
+# quotes, YAML, an escaped key...): fatal (GUARD_EVIDENCE_MALFORMED). Only text that names no guard key can leave the
+# run open.
+GUARD_KEY_NAMES = tuple(sorted(GUARD_KEYS | COMMISSION_GUARD_EXTRA | {'deployment_status', 'stopped_at'}))
+_GUARD_KEY_SQUASHED = tuple(re.sub('[^a-z0-9]', '', k) for k in GUARD_KEY_NAMES)
+
+def guard_key_named(text):
+    squashed = re.sub('[^a-z0-9]', '', text.lower())
+    return any(k in squashed for k in _GUARD_KEY_SQUASHED)
+
 def guard_fatal_scan(data):
     """Round 8, reworked in round 9: the fatal guard facts looked for in evidence bytes that strict_json refused
     (duplicate key, bad character, NaN, broken or non-UTF-8 encoding, truncated JSON...). Returns the fatal code, or
@@ -2536,14 +2688,18 @@ def guard_fatal_scan(data):
         the string "config.load", or deployment_status anything but one of the strings CRASHED/FAILED/REMOVED (any
         type: a list or object is not a stopped status) -> COMPLIANCE_STARTED_PAST_CONFIG_LOAD;
       - text that does not parse even leniently: GUARD_FATAL_RAW; and if it holds a backslash-u escape anywhere
-        (an escaped key would hide from the raw patterns), GUARD_EVIDENCE_MALFORMED (fatal).
+        (an escaped key would hide from the raw patterns), GUARD_EVIDENCE_MALFORMED (fatal);
+      - round 10: otherwise, text that names any guard key (guard_key_named) -> GUARD_EVIDENCE_MALFORMED (fatal).
     guard_first halts on any non-None result, and on ANY exception raised in here."""
     text = guard_text(data)
     if text is None:
         # Still looked at (invalid UTF-8 replaced, NULs dropped) so the refusal can name a fatal fact it shows; with
         # none found it is GUARD_EVIDENCE_UNDECODABLE: fatal either way.
         return _guard_fatal_text(data.decode('utf-8', 'replace').replace('\x00', '')) or 'GUARD_EVIDENCE_UNDECODABLE'
-    return _guard_fatal_text(text)
+    fact = _guard_fatal_text(text)
+    if fact is None and guard_key_named(text):
+        return 'GUARD_EVIDENCE_MALFORMED'  # round 10: names a guard key but did not parse strictly
+    return fact
 
 def _guard_fatal_text(text):
     pairs = []
@@ -2702,13 +2858,22 @@ def revoke_due(run):
             due.add(r['step'])
     return {n for n in due if state.get(n) == 'PASS'}
 
-def init(d, plan_path):
+def init(d, plan_path, sitting1=None):
+    """Round 10: an admission run (admission plan) is created only here, with --sitting1 <completed sitting-1 run
+    dir>; a sitting run refuses --sitting1."""
     with RunLock(d), signals_trapped():
         run, frozen, plan_sha, code = open_run(d, plan_path, create=True)
         need(run is None, 'RUN_ALREADY_INITIALISED')
         plan_pinned(frozen)  # round 8
-        m, _ = create_manifest(d, plan_sha, frozen, code)
-    print(json.dumps({'run': 'INITIALISED', 'steps': len(STEPS)}))
+        kind = frozen['kind']
+        need(kind == 'admission' or sitting1 is None, 'SITTING1_ONLY_FOR_ADMISSION_RUN')
+        need(kind == 'sitting' or sitting1 is not None, 'ADMISSION_RUN_INIT_REQUIRED')
+        binding = None
+        if kind == 'admission':
+            binding = sitting1_binding(sitting1, frozen)
+            need(binding['dir_id'] != dir_id(d), 'SITTING1_IS_THIS_RUN')
+        m, _ = create_manifest(d, plan_sha, frozen, code, binding)
+    print(json.dumps({'run': 'INITIALISED', 'kind': kind, 'steps': list(KIND_STEPS[kind])}))
     return m['run_id']
 
 def begin(d, name, frozen_path, binding=None, evidence=None):
@@ -2720,12 +2885,18 @@ def begin(d, name, frozen_path, binding=None, evidence=None):
 
 def _begin(d, name, frozen_path, binding, evidence):
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
+    # Round 10: the run kind (from the plan) decides which steps exist; admission is never a step of a sitting run.
+    kind = load_plan(frozen_path)[0]['kind']
+    need(name in KIND_STEPS[kind], 'ADMISSION_NOT_IN_SITTING1:USE_AN_ADMISSION_RUN' if name == 'admission'
+         else 'STEP_NOT_IN_ADMISSION_RUN')
     # open_decisions.json is parsed from the same snapshot bytes the code manifest hashes (no check/use window).
     # (This gate stays first: main test test_open_and_recommended_decisions_block_begin pins OPEN_DECISIONS.)
     blockers = open_blockers(name)
     need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
     # Round 7: open_run verifies the run and the shared evidence registry (a STOP condition) before any step check.
     run, frozen, plan_sha, code = open_run(d, frozen_path, create=True)  # STOP_NOT_ANCHORED is reported first
+    need(run is not None or frozen['kind'] == 'sitting', 'ADMISSION_RUN_INIT_REQUIRED')
+    need(frozen['kind'] == kind, 'PLAN_CHANGED')
     decisions_pinned(run, frozen)  # round 9: DECISIONS_CHANGED
     if stop_present(d) and run is not None:
         halt(run, name, 'STOP_FILE_SEEN_AT_BEGIN')  # round 6b: an observed STOP is made durable before refusing
@@ -2734,9 +2905,13 @@ def _begin(d, name, frozen_path, binding, evidence):
     need(not chain.stopped, 'RUN_STOPPED')
     state = chain_state(chain)
     need(name not in state, 'STEP_ALREADY_BEGUN_NO_RETRY')
-    need(all(state.get(n) == 'PASS' for n in s['needs']), 'PREVIOUS_STEP_NOT_PASS')
+    need(all(state.get(n) == 'PASS' for n in step_needs(kind, name)), 'PREVIOUS_STEP_NOT_PASS')
     if name in PINNED_PLAN_STEPS:
         plan_pinned(frozen)  # round 8: before the first production write
+    if name == 'decisions' and kind == 'admission':
+        # Round 10: before anything is begun, no decision may still block admission (checked again at the PASS).
+        blocking = open_blockers('admission')
+        need(not blocking, 'ADMISSION_BLOCKED_BY_DECISIONS:' + ','.join(blocking))
     if name == 'closed-configuration':
         # The no-pause block starts here: the baseline must be fresh (record time is HMAC'd with the chain).
         baseline_fresh(run)
@@ -2769,7 +2944,8 @@ def _begin(d, name, frozen_path, binding, evidence):
         need(not os.path.lexists(d / 'writer-state.json'), 'WRITER_STATE_ALREADY_PRESENT')
         writer_target_check(run, b)
     head = run.head_code() if run is not None else ZERO[:8]
-    print(json.dumps({'step': name, 'chain_head': head, 'actions': s['actions'], 'rollback': s['rollback'],
+    actions = s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ())
+    print(json.dumps({'step': name, 'run_kind': kind, 'chain_head': head, 'actions': actions, 'rollback': s['rollback'],
                       'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}, indent=1),
           flush=True)
     with interruptible():
@@ -2984,6 +3160,7 @@ def close(d, name, result, evidence, frozen_path, confirmed=False):
             s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
             run, frozen, _, _ = open_run(d, frozen_path)
             decisions_pinned(run, frozen)  # round 9: DECISIONS_CHANGED
+            need(name in KIND_STEPS[run.m['kind']], 'STEP_NOT_IN_RUN_KIND')
             need(run.status(name) == 'UNKNOWN', 'STEP_NOT_OPEN')
             sig = take_pending()
             if sig is not None:
@@ -3075,7 +3252,13 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
         print(json.dumps({'step': name, 'status': 'FAIL', 'stop': True, 'rollback': s['rollback']}, indent=1))
     else:
         run.append(name, 'PASS', evidence_sha=ev_sha, note=note, facts=facts)
-        print(json.dumps({'step': name, 'status': 'PASS', 'note': note}))
+        out = {'step': name, 'status': 'PASS', 'note': note}
+        st = chain_state(run.chain)
+        if run.m['kind'] == 'sitting' and all(st.get(n) == 'PASS' for n in SITTING_STEPS):
+            # Round 10: the terminal state of sitting 1; admission is a separate admission run.
+            out.update(run='SITTING1_COMPLETE', next='freeze_plan --kind admission on a fresh baseline, then init an '
+                       'admission run in a new run directory with --sitting1 <this run directory>')
+        print(json.dumps(out))
     return result
 
 EXIT = {'PASS': 0, 'UNKNOWN': 0, 'FAIL': 2}
@@ -3087,6 +3270,8 @@ def main(argv=None):
         p = sub.add_parser(c, allow_abbrev=False); p.add_argument('--run', required=True)
         if c in ('init', 'stop'):
             p.add_argument('--plan', required=True)
+        if c == 'init':
+            p.add_argument('--sitting1', help='admission run only (round 10): the completed sitting-1 run directory')
         if c in ('begin', 'close'):
             p.add_argument('step'); p.add_argument('--plan', required=True)
         if c == 'begin':
@@ -3107,7 +3292,7 @@ def main(argv=None):
             return 2
         return 3 if st.get('registry') == 'BUSY' else 0
     if a.cmd == 'init':
-        init(d, a.plan); return 0
+        init(d, a.plan, a.sitting1); return 0
     if a.cmd == 'stop':
         stop(d, a.plan); return 2
     if a.cmd == 'begin':

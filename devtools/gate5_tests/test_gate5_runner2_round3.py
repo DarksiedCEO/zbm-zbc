@@ -52,6 +52,11 @@ CONTROL_OK = {"control_health": "healthy", "control_authentication": "PASS",
               "alert_delivery_receipt_id": "receipt-synthetic-0001"}
 
 
+def fresh(ev):
+    """Round 10 (B7): owner (not seo) and control health readbacks carry a fresh captured_at."""
+    return {**ev, "captured_at": __import__("runner2_support").captured_at()} if hasattr(sr, "health_fresh") else ev
+
+
 def before(name):
     return ORDER[: ORDER.index(name)]
 
@@ -284,9 +289,9 @@ class ActivationHealthEvidence(Base):
         with self.assertRaises(sr.Refused):
             self.close("owner-activation:ledger", bare)
         with self.assertRaises(sr.Refused):
-            self.close("owner-activation:ledger", {**bare, **OWNER_OK, "native_health": "degraded"})
+            self.close("owner-activation:ledger", fresh({**bare, **OWNER_OK, "native_health": "degraded"}))
         self.assertEqual(self.status_of("owner-activation:ledger"), "UNKNOWN")
-        self.assertEqual(self.close("owner-activation:ledger", {**bare, **OWNER_OK}), 0)
+        self.assertEqual(self.close("owner-activation:ledger", fresh({**bare, **OWNER_OK})), 0)
 
     def test_seo_activation_needs_health_and_auth(self):
         """R3-Q2 (Andre, 2026-12-20 19:07 PT): seo too."""
@@ -302,11 +307,11 @@ class ActivationHealthEvidence(Base):
     def test_control_activation_needs_alert_receipt(self):
         self.begin_open("control-activation")
         bare = staged("control-activation")
-        for bad in (bare, {**bare, **CONTROL_OK, "alert_delivery_receipt_id": ""},
-                    {**bare, **CONTROL_OK, "control_authentication": "FAIL"}):
+        for bad in (bare, fresh({**bare, **CONTROL_OK, "alert_delivery_receipt_id": ""}),
+                    fresh({**bare, **CONTROL_OK, "control_authentication": "FAIL"})):
             with self.subTest(bad=sorted(bad)), self.assertRaises(sr.Refused):
                 self.close("control-activation", bad)
-        self.assertEqual(self.close("control-activation", {**bare, **CONTROL_OK}), 0)
+        self.assertEqual(self.close("control-activation", fresh({**bare, **CONTROL_OK})), 0)
 
 
 class StatusExitCode(Base):
@@ -1336,11 +1341,14 @@ class Round3MutationKills(Base):
         self.assertEqual((fail["status"], fail["note"]), ("FAIL", "WRITER_EXIT_3"))
 
     def test_close_rechecks_blockers(self):
-        self.begin_open("admission")  # begun with blockers patched out, as if D14/D16 were RESOLVED then
-        with contextlib.redirect_stdout(self.out):
-            self.assertRefused("OPEN_DECISIONS:D14-audit-price,D16-seo-robots-fix", self.call, "close", "admission",
-                               "--result", "PASS", "--evidence", self.ev(att_for("admission")))
-        self.assertEqual(self.status_of("admission"), "UNKNOWN")
+        # Round 10: admission is no step of a sitting run any more; the same close re-check on backup-proof, with a
+        # decision that starts blocking it between begin and close.
+        self.begin_open("backup-proof")  # begun with no blocker
+        with contextlib.redirect_stdout(self.out), patch.object(sr, "open_blockers",
+                                                                lambda n: ["DX"] if n == "backup-proof" else []):
+            self.assertRefused("OPEN_DECISIONS:DX", self.call, "close", "backup-proof",
+                               "--result", "PASS", "--evidence", self.ev(att_for("backup-proof")))
+        self.assertEqual(self.status_of("backup-proof"), "UNKNOWN")
 
     def test_fail_output_is_indented_json(self):
         self.call("begin", "baseline")

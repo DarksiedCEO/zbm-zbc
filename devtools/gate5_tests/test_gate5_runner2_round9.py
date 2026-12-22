@@ -5,10 +5,14 @@ honest mistakes, crashes, outages, bad provider data, the operator's own STOP an
 
 Claims, worded exactly: the tests in this file fail or error on dc96dca0 (the input is accepted there, the function
 or the rule does not exist there, or the outcome differs), EXCEPT the tests whose names start with
-`test_positive_control_`: those pass on dc96dca0 too and only pin behaviour that must keep working (no regression
-proof). The per-test result on dc96dca0 is in /home/claude/notes/gate5-runner2/r9/round9-tests-on-dc96dca0.log.
+`test_positive_control_`: the round-9 positive controls (the five outside DecisionTextOnScreen) pass on dc96dca0 too
+and only pin behaviour that must keep working (no regression proof). The per-test result on dc96dca0 is in
+/home/claude/notes/gate5-runner2/r9/round9-tests-on-dc96dca0.log.
 Round 9b: DecisionTextOnScreen was added later; its tests fail on 6266814f (the round-9 head) except its positive
-control, which passes there (/home/claude/notes/gate5-runner2/r9/round9b-tests-on-6266814f.log).
+control, which passes on 6266814f (/home/claude/notes/gate5-runner2/r9/round9b-tests-on-6266814f.log) and FAILS on
+dc96dca0 by design (dc96dca0's D07 text, hence its fp, differs; rt-inquisitor T1).
+Round 10 changed some expectations here to the round-10 rules (every row typed, framed screen, guard key names in
+unparsable evidence are fatal); the claims above are about this file as it stood at 3fa06c7a.
 Offline and synthetic only: no Railway, no network, no keychain (the in-memory key store is injected); the founder's
 typing is simulated through the sr.read_fingerprint seam or a fake terminal.
 """
@@ -86,13 +90,13 @@ class FounderTypesFingerprints(Exact, r4.Base):
     def test_every_row_printed_and_each_resolved_row_typed(self):
         asked = []
 
-        def typist(row_id):
+        def typist(row_id, row_status=None):  # round 10: the prompt also names the status
             asked.append(row_id)
             return {r["id"]: fp_of(r) for r in live()["decisions"]}[row_id]
 
         self.assertEqual(self.begin_decisions(typist), 0)
         rows = live()["decisions"]
-        self.assertEqual(asked, [r["id"] for r in rows if r["status"] == "RESOLVED"])
+        self.assertEqual(asked, [r["id"] for r in rows])  # round 10 (B1): every row, whatever its status
         printed = self.out.getvalue()
         start = printed.index('{\n "decisions"')
         listing = json.JSONDecoder().raw_decode(printed[start:])[0]["decisions"]
@@ -102,13 +106,13 @@ class FounderTypesFingerprints(Exact, r4.Base):
         obj = live()
         self.assertEqual(rec["facts"]["decisions_sha256"], sr.sha(sr.canonical(obj)))
         self.assertEqual(rec["facts"]["decisions"], [[r["id"], r["status"], r["blocks"]] for r in rows])
-        self.assertEqual(rec["facts"]["founder_typed_fp"],
-                         {r["id"]: fp_of(r) for r in rows if r["status"] == "RESOLVED"})
-        self.assertIn("not resolved (each still blocks the steps it lists): DEFERRED: D14-audit-price (blocks "
-                      "admission), D16-seo-robots-fix (blocks admission)", rec["note"])
+        self.assertEqual(rec["facts"]["founder_typed_fp"], {r["id"]: fp_of(r) for r in rows})
+        self.assertIn("founder typed the fp of every one", rec["note"])
+        self.assertIn("D14-audit-price DEFERRED (still blocks admission)", rec["note"])
+        self.assertIn("D16-seo-robots-fix DEFERRED (still blocks admission)", rec["note"])
 
     def test_one_wrong_fingerprint_is_not_approved_and_nothing_is_recorded(self):
-        def typist(row_id):
+        def typist(row_id, row_status=None):
             right = {r["id"]: fp_of(r) for r in live()["decisions"]}[row_id]
             return right if row_id != "D10-compliance-seed" else "0" * 8
         self.assertExact("NOT_APPROVED", self.begin_decisions, typist)
@@ -137,7 +141,7 @@ class FounderTypesFingerprints(Exact, r4.Base):
         run, _, _, _ = sr.open_run(self.run, self.plan)
         run.append("decisions", "UNKNOWN")  # a crash right after the UNKNOWN record
         asked = []
-        with patch.object(sr, "read_fingerprint", lambda i: asked.append(i) or "f" * 8):
+        with patch.object(sr, "read_fingerprint", lambda i, st=None: asked.append(i) or "f" * 8):
             self.assertExact("NOT_APPROVED", self.close, "decisions")
         self.assertEqual(len(asked), 1)
         self.assertEqual(self.status_of("decisions"), "UNKNOWN")
@@ -213,11 +217,13 @@ class DecisionRules(DecisionsFile):
                                "blocks": ["admission"]})
         self.use_decisions(d)
         self.frozen["input_sha256"]["open_decisions.json"] = sr.sha((self.root / "open_decisions.json").read_bytes())
-        typed = {r["id"]: fp_of(r) for r in d["decisions"] if r["status"] == "RESOLVED"}
+        typed = {r["id"]: fp_of(r) for r in d["decisions"]}  # round 10 (B1): every row typed
         with patch.object(sr, "check_inputs", lambda f, c: None):
             note = sr.verify("decisions", typed, self.run, self.frozen)
-        self.assertIn("DEFERRED: D14-audit-price (blocks admission), D16-seo-robots-fix (blocks admission)", note)
-        self.assertIn("FOUNDER_CONFIRMATION_REQUIRED: D18-new-question (blocks admission)", note)
+        # Round 10: the note names every row with its status, and what each unresolved one still blocks.
+        self.assertIn("D14-audit-price DEFERRED (still blocks admission); D15-writer-railway-session RESOLVED", note)
+        self.assertIn("D16-seo-robots-fix DEFERRED (still blocks admission)", note)
+        self.assertIn("D18-new-question FOUNDER_CONFIRMATION_REQUIRED (still blocks admission)", note)
 
     def test_freeze_uses_the_strict_parser(self):
         raw = json.dumps(live())
@@ -263,12 +269,21 @@ class DecisionTextOnScreen(DecisionsFile):
         printed = self.out.getvalue()
         for r in live()["decisions"]:
             with self.subTest(r["id"]):
-                start = printed.index("decision " + r["id"] + "   status " + r["status"])
+                # Round 10 (B2): header lines 'decision <id>' / 'status <status>'; every text line is '  | ' + a run
+                # of the text, so the field is the runs joined with single spaces (exactly, not whitespace-squashed).
+                start = printed.index("decision " + r["id"] + "\nstatus " + r["status"] + "\n")
                 end = printed.index("fp: " + fp_of(r), start)
-                block = " ".join(printed[start:end].split())
+                lines = printed[start:end].split("\n")
                 for k in ("question", "resolution", "decided_by"):
                     if k in r:
-                        self.assertIn(k + ": " + " ".join(r[k].split()), block)
+                        i = lines.index(k + ":")
+                        runs = []
+                        for line in lines[i + 1:]:
+                            if not line.startswith("  | "):
+                                break
+                            runs.append(line[4:])
+                        self.assertEqual(" ".join(runs), r[k])
+                self.assertTrue(all(len(line) <= 100 for line in lines))
 
     def test_text_outside_printable_ascii_refuses_at_freeze_and_runner(self):
         for bad in ("zero\u200bwidth", "bidi\u202eflip", "tab\there", "line\nbreak", "caf\u00e9", "del\u007f"):
@@ -417,12 +432,17 @@ class GuardHaltsOnAnything(Exact, r4.Base):
                 self.assertEqual(sr.guard_fatal_scan(text.encode()), code)
 
     def test_positive_control_exact_prefix_of_a_stopped_status_is_not_fatal(self):
-        """Positive control (holds on dc96dca0 too): a capture cut inside CRASHED/FAILED/REMOVED or config.load."""
+        """Positive control (holds on dc96dca0 too, for the fact layer): a capture cut inside CRASHED/FAILED/REMOVED or
+        config.load is not a fact; round 10 makes the whole text fatal anyway because it names a guard key."""
         for text in ('{"c": [{"deployment_status": "CRASH', '{"c": [{"deployment_status": "REMOVED',
                      '{"c": [{"deployment_status": "FAI', '{"c": [{"stopped_at": "config.lo',
                      '{"railway_config_apply_used": fal', '{"c": [{"deployment_status": '):
             with self.subTest(text):
-                self.assertIsNone(sr.guard_fatal_scan(text.encode()))
+                # Round 10 (rt-inquisitor C6): the fact layer still spares an exact prefix, but text that names a guard
+                # key and does not parse strictly is now fatal as a whole (GUARD_EVIDENCE_MALFORMED).
+                self.assertIsNone(sr._guard_fatal_text(text))
+                if hasattr(sr, "guard_key_named"):
+                    self.assertEqual(sr.guard_fatal_scan(text.encode()), "GUARD_EVIDENCE_MALFORMED")
 
 
 # =========================================================================== 3. halt robustness (blackout)

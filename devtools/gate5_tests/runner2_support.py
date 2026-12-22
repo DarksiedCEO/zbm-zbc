@@ -98,14 +98,16 @@ def decisions_facts():
     if not hasattr(sr, 'decisions_obj'):
         return None
     obj, rows = sr.decisions_obj()
+    round9 = not hasattr(sr, 'step_needs')  # round 10 (B1): the fp of EVERY row is typed (round 9: RESOLVED only)
     return {**sr.decision_set(obj, rows),
-            'founder_typed_fp': dict(sorted((r['id'], sr.decision_fp(r)) for r in rows if r['status'] == 'RESOLVED'))}
+            'founder_typed_fp': dict(sorted((r['id'], sr.decision_fp(r)) for r in rows
+                                            if not round9 or r['status'] == 'RESOLVED'))}
 
 
 def fingerprint_typist(log=None):
     """Round 9 test seam for sr.read_fingerprint: types the right fp for each RESOLVED row of the current snapshot
     (the founder reading the printed list); log, if given, collects the ids asked for."""
-    def typed(row_id):
+    def typed(row_id, row_status=None):  # round 10: the prompt also names the row's status
         if log is not None:
             log.append(row_id)
         return {r['id']: sr.decision_fp(r) for r in sr.decisions()}[row_id]

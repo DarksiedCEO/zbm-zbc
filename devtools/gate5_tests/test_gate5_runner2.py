@@ -149,6 +149,16 @@ CONTROL_OK = {"control_health": "healthy", "control_authentication": "PASS",
               "alert_delivery_receipt_id": "receipt-synthetic-0001"}
 
 
+def owner_ok():
+    """Round 10 (B7): owner-activation health readbacks (not seo) carry a fresh captured_at."""
+    return {**OWNER_OK, "captured_at": __import__("runner2_support").captured_at()}
+
+
+def control_ok():
+    """Round 10 (B7): control-activation readbacks carry a fresh captured_at."""
+    return {**CONTROL_OK, "captured_at": __import__("runner2_support").captured_at()}
+
+
 def first_due(now=None):
     from zoneinfo import ZoneInfo
     now = now or dt.datetime.now(dt.timezone.utc)
@@ -876,7 +886,8 @@ class EvidenceFuzzNeverCrashes(Base):
             self.fail("v2 verifiers take a step and a run context")
         self.history("production-branch-repoint", "closed-configuration", "secret-provision")
         from runner2_support import chain_begin
-        chain_begin(self.run, self.plan, "merge", "secret-commit", "routing")  # round 7: readbacks after the begin
+        chain_begin(self.run, self.plan, "merge", "secret-commit", "routing",  # round 7: readbacks after the begin
+                    "capacity")  # round 10 (B3): capacity is measured after its begin
         steps = {"staged": "owner-limits", "ledger_switch": "ledger-switch", "routing": "routing", "attest": "backup-proof"}
         tried = 0
         for kind, good in self.good().items():
@@ -1431,7 +1442,7 @@ class StagedServicesPerStep(Base):
     rt-mutagen M31 — staged services must equal the frozen phase's set for THAT step."""
 
     def test_each_staged_step(self):
-        extras = {"owner-limits": {}, "control-activation": CONTROL_OK, "owner-activation:legal": OWNER_OK}
+        extras = {"owner-limits": dict, "control-activation": control_ok, "owner-activation:legal": owner_ok}
         for name, good in (("owner-limits", PHASE_SET["owner-limits"]), ("control-activation",
                                                                            PHASE_SET["control-activation"]),
                            ("owner-activation:legal", ["legal"])):
@@ -1440,7 +1451,7 @@ class StagedServicesPerStep(Base):
                 self.run.mkdir(mode=0o700)
                 fresh_registry(sr.KEYSTORE, self.root)
                 self.begin_open(name)
-                x = extras[name]
+                x = extras[name]()
                 for wrong in ([], ["seo"], good + ["detection"]):
                     if wrong == good:
                         continue
@@ -1785,7 +1796,6 @@ class WholeSittingWiring(Base):
     def test_full_run(self):
         if not HEAD:
             self.fail("v2 wiring")
-        now = dt.datetime.now(dt.timezone.utc)
         binding = self.root / "binding.json"
 
         def writer(args, timeout):
@@ -1811,22 +1821,25 @@ class WholeSittingWiring(Base):
             "routing": {**staged("routing"), "services": routing_rb()},
             "owner-limits": staged("owner-limits"),
             **{"owner-activation:" + o: {"staged_services": [o], "unrelated_staged_changes": 0,
-                                         "readback_matches_frozen_plan": True, **OWNER_OK}
+                                         "readback_matches_frozen_plan": True,
+                                         **(OWNER_OK if o == "seo" else owner_ok())}
                for o in sr.OWNER_ORDER},
-            "control-activation": {**staged("control-activation"), **CONTROL_OK},
+            "control-activation": {**staged("control-activation"), **control_ok()},
             "crash-notification": {"deployment_status": "CRASHED", "matching_email_received": True},
             "schedule-activation": {"cron": "0 11 * * *", "trigger_launch_enabled": "1",
                                     "first_due_utc_seconds": first_due()},
-            "capacity": {"measured_at": now.isoformat(),
-                         "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
-                                    for m in sr.capacity_report.MEMBERS}},
+            # Round 10 (B3): measured after capacity's begin, so built at close time.
+            "capacity": lambda: {"measured_at": dt.datetime.now(dt.timezone.utc).isoformat(),
+                                 "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
+                                            for m in sr.capacity_report.MEMBERS}},
         }
         close_ev["owner-activation:seo"]["seo_capabilities_by_env"] = ["audit", "fetch", "render", "ai_probe"]
         pre = {"secret-provision": {"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}, "secret-commit": guard(),
                "compliance-commission": commission_guard()}
         self.assertEqual(self.call("init"), 0)
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=writer):
-            for s in sr.STEPS:
+            # Round 10: a sitting run is every step but admission (admission is a separate admission run).
+            for s in [x for x in sr.STEPS if x["name"] in getattr(sr, "SITTING_STEPS", [y["name"] for y in sr.STEPS])]:
                 n = s["name"]
                 args = ["begin", n] + (["--evidence", self.ev(pre[n])] if n in pre else []) + (
                     ["--binding", str(binding)] if s["kind"] == "writer" else [])
@@ -1834,11 +1847,16 @@ class WholeSittingWiring(Base):
                 if n in ("decisions", "secret-provision"):
                     continue
                 ev = close_ev.get(n, att(n))
+                ev = ev() if callable(ev) else ev
                 self.assertEqual(self.close(n, ev), 0, n)
         st = sr.status(self.run)
         self.assertEqual(st["chain"], "VALID")
         self.assertEqual({x["status"] for x in st["steps"]}, {"PASS"})
-        self.assertEqual(len([p for p in self.run.iterdir() if p.name.startswith("rec-")]), 2 * len(sr.STEPS))
+        n_steps = len(getattr(sr, "SITTING_STEPS", sr.STEPS))
+        self.assertEqual(len([p for p in self.run.iterdir() if p.name.startswith("rec-")]), 2 * n_steps)
+        if hasattr(sr, "SITTING_STEPS"):
+            self.assertEqual(st["run"], "SITTING1_COMPLETE")
+            self.assertIn('"run": "SITTING1_COMPLETE"', self.out.getvalue())
         printed = self.out.getvalue()
         for i in [self.frozen["target"]["project_id"], *self.frozen["target"]["services"].values()]:
             self.assertNotIn(i, printed)

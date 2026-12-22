@@ -36,6 +36,15 @@ phase_templates = _sibling('phase_templates')
 EXISTING = ('detection', 'finance', 'ledger', 'legal', 'orchestrator', 'seo', 'stripe-gateway')
 OWNERS = ('finance', 'ledger', 'legal', 'seo')
 NEW = ('backup-trigger', 'client-portal', 'compliance', 'coordinator', 'observer')
+NEW_VOLUMES = ('compliance', 'coordinator', 'observer')
+# Round 10 (two-sitting split, Andre approved 2026-12-21 20:28 PT): a plan is frozen for one run KIND. 'sitting':
+# every step but admission, from the pre-sitting baseline (the 7 existing services). 'admission': the short admission
+# run (baseline, decisions, capacity, admission), from a baseline of production AFTER sitting 1 (the 7 existing plus
+# the 5 new services; the 4 owner volumes plus the 3 new ones). An admission plan pins its own inputs (the then-current
+# open_decisions.json included) and carries no reviewed head (it has no merge step).
+KINDS = ('sitting', 'admission')
+KIND_SERVICES = {'sitting': EXISTING, 'admission': tuple(sorted(EXISTING + NEW))}
+KIND_VOLUMES = {'sitting': OWNERS, 'admission': tuple(sorted(OWNERS + NEW_VOLUMES))}
 # Code-owned list of EVERY .py, .json and .mjs file under deploy/gate5: the frozen plan pins each one's sha256 and
 # the sitting runner's run manifest pins the same list. A file on disk that is not listed here refuses at the sitting.
 # Round 4: EVERY entry under deploy/gate5 (documentation included); the runner enumerates the directory recursively
@@ -97,6 +106,11 @@ def need(ok, code):
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
+
+def safe_text(s):
+    """Terminal-safe (same rule as sitting_runner.safe_text): printable ASCII kept, everything else (newline,
+    carriage return, controls, non-ASCII) backslash-escaped."""
+    return str(s).encode('unicode_escape').decode('ascii')
 
 def uuid_ok(v):
     return type(v) is str and UUID.fullmatch(v) is not None
@@ -162,10 +176,27 @@ def _decisions_constant(name):
 # the characters that are hashed into the fingerprint.
 DECISION_TEXT_FIELDS = ('question', 'resolution', 'decided_by')
 PRINTABLE_ASCII = re.compile('[ -~]*')
+# Round 10 (B2, Andre approved 2026-12-21 20:28 PT; rt-puppeteer untrusted-content-unseparated:1659, rt-gremlin and
+# rt-nemesis encoding-confusion:1660, rt-inquisitor C10): the runner prints every text line as '  | ' + a run of the
+# text, wrapped at spaces to at most DECISION_TEXT_WIDTH columns. So that the screen shows the text exactly (joining
+# a field's printed runs with one space each gives back the field) and the text cannot imitate the screen's own lines,
+# a text is refused (DECISIONS_TEXT_FORM:<id>:<field>) when it is empty, has a leading, trailing or double space,
+# holds a word longer than DECISION_WORD_MAX (a line would exceed the width), or contains, in any letter case,
+# 'fp:', a run of three or more '=', 'decision ' at its start or after a space, or one of the labels 'question:',
+# 'resolution:', 'decided_by:'.
+DECISION_TEXT_WIDTH = 100
+DECISION_TEXT_PREFIX = '  | '
+DECISION_WORD_MAX = DECISION_TEXT_WIDTH - len(DECISION_TEXT_PREFIX)
+DECISION_TEXT_FORBIDDEN = re.compile(r'fp:|===|(?:^| )decision |question:|resolution:|decided_by:', re.IGNORECASE)
+
+def decision_text_form_ok(v):
+    return (v != '' and v == v.strip(' ') and '  ' not in v and max(len(w) for w in v.split(' ')) <= DECISION_WORD_MAX
+            and DECISION_TEXT_FORBIDDEN.search(v) is None)
 
 def check_decision_texts(obj):
     """DECISIONS_TEXT_CHARACTER:<id> for a row whose question/resolution/decided_by is a string with any character
-    outside printable ASCII. Rows or fields of the wrong shape are left to check_decisions."""
+    outside printable ASCII; DECISIONS_TEXT_FORM:<id>:<field> for one that breaks the round-10 form rule above. Rows or
+    fields of the wrong shape are left to check_decisions."""
     rows = obj.get('decisions') if type(obj) is dict else None
     for r in rows if type(rows) is list else ():
         if type(r) is not dict:
@@ -175,6 +206,9 @@ def check_decision_texts(obj):
             if type(v) is str and PRINTABLE_ASCII.fullmatch(v) is None:
                 rid = r.get('id') if type(r.get('id')) is str else '?'
                 raise Refused('DECISIONS_TEXT_CHARACTER:' + rid.encode('ascii', 'backslashreplace').decode()[:40])
+            if type(v) is str and not decision_text_form_ok(v):
+                rid = r.get('id') if type(r.get('id')) is str else '?'
+                raise Refused('DECISIONS_TEXT_FORM:' + rid.encode('ascii', 'backslashreplace').decode()[:40] + ':' + k)
 
 def parse_decisions(data):
     """open_decisions.json bytes -> the decoded object. The ONE strict parser (freeze and runner): at most
@@ -207,7 +241,9 @@ def check_decisions(obj):
     need(type(obj) is dict and DECISIONS_TOP_KEYS[0] <= set(obj) <= DECISIONS_TOP_KEYS[0] | DECISIONS_TOP_KEYS[1]
          and all(type(obj[k]) is str for k in DECISIONS_TOP_KEYS[1] if k in obj), 'DECISIONS_SCHEMA')
     rows = obj['decisions']
-    need(type(rows) is list and 1 <= len(rows) <= DECISIONS_MAX_ROWS, 'DECISIONS_SCHEMA')
+    need(type(rows) is list, 'DECISIONS_SCHEMA')
+    need(len(rows) > 0, 'DECISIONS_EMPTY')  # round 10 (B1): nothing to confirm is never a confirmation
+    need(len(rows) <= DECISIONS_MAX_ROWS, 'DECISIONS_SCHEMA')
     required, optional = DECISION_ROW_KEYS
     for r in rows:
         need(type(r) is dict and required <= set(r) <= required | optional
@@ -341,7 +377,11 @@ def check_baseline_shape(b):
              'BASELINE_VARIABLE_NAME')
     check_baseline_values(b)
 
-def check_baseline(b):
+def check_baseline(b, kind='sitting'):
+    """kind 'sitting': the pre-sitting production (EXISTING services, OWNERS volumes, no owner start command, D03);
+    kind 'admission' (round 10): production after sitting 1 (EXISTING + NEW services, OWNERS + NEW_VOLUMES volumes).
+    Same closed schema and values for both."""
+    need(kind in KINDS, 'KIND')
     need(type(b) is dict and type(b.get('environment')) is dict and type(b.get('services')) is list, 'BASELINE_SCHEMA')
     check_baseline_shape(b)
     try:
@@ -363,7 +403,7 @@ def check_baseline(b):
         need(uuid_ok(s['service'].get('id')), 'SERVICE_IDS')
     need(all(type(s['service'].get('name')) is str for s in b['services']), 'BASELINE_SCHEMA')
     names = sorted(s['service']['name'] for s in b['services'])
-    need(names == sorted(EXISTING), 'EXISTING_SERVICE_SET')
+    need(names == sorted(KIND_SERVICES[kind]), 'EXISTING_SERVICE_SET')
     need(all(s['stagedChanges'] == [] for s in b['services']), 'STAGED_CHANGES_PRESENT')
     need(all(type(v) is dict and type(v.get('mountedOn')) is dict and uuid_ok(v.get('id')) for v in env['volumes']),
          'BASELINE_SCHEMA')
@@ -371,11 +411,11 @@ def check_baseline(b):
          'STAGED_VOLUME_CHANGES')
     for s in b['services']:
         # D03: an inherited start command would survive the image switch; stop instead.
-        if s['service']['name'] in OWNERS:
+        if kind == 'sitting' and s['service']['name'] in OWNERS:
             need('startCommand' not in (s['config'].get('deploy') or {}), 'OWNER_START_COMMAND_PRESENT:' + s['service']['name'])
     owners = [v['mountedOn'].get('serviceName') for v in env['volumes']]
     # Exactly one volume per owner: a second volume mounted on an owner must not silently replace the first.
-    need(len(owners) == len(set(owners)) and sorted(owners) == sorted(OWNERS), 'VOLUME_OWNERS')
+    need(len(owners) == len(set(owners)) and sorted(owners) == sorted(KIND_VOLUMES[kind]), 'VOLUME_OWNERS')
     vols = {v['mountedOn']['serviceName']: v for v in env['volumes']}
     need(len({v['id'] for v in env['volumes']}) == len(env['volumes']), 'VOLUME_IDS')
     for name, v in vols.items():
@@ -413,11 +453,14 @@ def read_inputs():
             out[n] = f.read()
     return out
 
-def freeze(baseline_raw, reviewed_head=None, inputs=None):
+def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
     """reviewed_head (round 6): the exact lane head the review approved (40 hex); pinned in the plan as
     reviewed_head_commit, and the merge step accepts only that commit. Round 8: the CLI (main) refuses
     REVIEWED_HEAD_REQUIRED without it, and the sitting runner refuses an unpinned plan before its first production
-    write (see sitting_runner.plan_pinned). inputs (round 8): the gate5 files' bytes, read once (read_inputs)."""
+    write (see sitting_runner.plan_pinned). inputs (round 8): the gate5 files' bytes, read once (read_inputs).
+    kind (round 10): 'sitting' or 'admission' (see KINDS); an admission plan has no reviewed head."""
+    need(kind in KINDS, 'KIND')
+    need(kind == 'sitting' or reviewed_head is None, 'REVIEWED_HEAD_NOT_FOR_ADMISSION')
     need(reviewed_head is None or (type(reviewed_head) is str and COMMIT.fullmatch(reviewed_head) is not None),
          'REVIEWED_HEAD_COMMIT')
     inputs = read_inputs() if inputs is None else inputs
@@ -425,7 +468,7 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None):
          'INPUTS')
     b = decode_baseline(baseline_raw)
     check_plan_values(b, 'BASELINE')
-    vols = check_baseline(b)
+    vols = check_baseline(b, kind)
     env = b['environment']
     ids = {s['service']['name']: s['service']['id'] for s in b['services']}
     need(all(uuid_ok(i) for i in ids.values()) and len(set(ids.values())) == len(ids), 'SERVICE_IDS')
@@ -459,8 +502,18 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None):
             'source_image': source.get('image'),
             'schedule_observation': 'EXPOSED' if any('backupSchedules' in m for m in mounts.values()) else 'UNKNOWN_NOT_EMPTY',
             'restart_policy_observation': (s['config'].get('deploy') or {}).get('restartPolicyType') or 'UNKNOWN'}
+    if kind == 'admission':
+        # Round 10: the admission run checks a fresh baseline against this one and runs no phase: no phases.
+        return dict(
+            schema='gate5-frozen-plan-v1', status='HOLD', executable=False, provider_calls=0, kind='admission',
+            baseline_sha256=sha(baseline_raw.encode()), baseline_captured_at=b['captured_at'],
+            input_sha256={n: sha(inputs[n]) for n in INPUTS},
+            target={'project_id': env['project']['id'], 'environment_id': env['environment']['id'], 'services': ids,
+                    'volumes': {n: v['id'] for n, v in vols.items()}},
+            open_decisions=[d['id'] for d in decision_rows if d['status'] != 'RESOLVED'],
+            preserve=preserve, reviewed_head_commit=None)
     return dict(
-        schema='gate5-frozen-plan-v1', status='HOLD', executable=False, provider_calls=0,
+        schema='gate5-frozen-plan-v1', status='HOLD', executable=False, provider_calls=0, kind='sitting',
         baseline_sha256=sha(baseline_raw.encode()), baseline_captured_at=b['captured_at'],
         input_sha256={n: sha(inputs[n]) for n in INPUTS},
         # The exact target the sitting must act on; the runner binds the run to it and compares the baseline to it.
@@ -499,15 +552,16 @@ def read_baseline(path):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument('baseline'); ap.add_argument('out')
-    ap.add_argument('--reviewed-head', help='REQUIRED: the 40-hex lane head the review approved (pinned for the merge '
-                    'step)')
+    ap.add_argument('--reviewed-head', help='REQUIRED for --kind sitting: the 40-hex lane head the review approved '
+                    '(pinned for the merge step); refused for --kind admission')
+    ap.add_argument('--kind', choices=KINDS, default='sitting', help='sitting (default) or admission (round 10)')
     a = ap.parse_args(argv)
     out = Path(a.out)
     need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
     # Round 8 (rt-nemesis business-logic-abuse:693): an unpinned plan is never written (a refusal, so the exit is the
     # documented FREEZE_REFUSED / 2).
-    need(a.reviewed_head is not None, 'REVIEWED_HEAD_REQUIRED')
-    frozen = freeze(read_baseline(a.baseline), a.reviewed_head)
+    need(a.kind == 'admission' or a.reviewed_head is not None, 'REVIEWED_HEAD_REQUIRED')
+    frozen = freeze(read_baseline(a.baseline), a.reviewed_head, kind=a.kind)
     check_plan_values(frozen, 'PLAN')
     data = (json.dumps(frozen, indent=1, sort_keys=True) + '\n').encode()
     need(not out.exists() and not out.is_symlink(), 'OUT_EXISTS')
@@ -534,8 +588,10 @@ def main(argv=None):
         os.fsync(dfd)
     finally:
         os.close(dfd)
-    print(json.dumps({'status': frozen['status'], 'plan_sha256': sha(data), 'phases': [p['name'] for p in frozen['phases']],
-                      'remaining_slots': len(frozen['remaining_slots']), 'open_decisions': frozen['open_decisions']}))
+    print(json.dumps({'status': frozen['status'], 'kind': frozen['kind'], 'plan_sha256': sha(data),
+                      'phases': [p['name'] for p in frozen.get('phases', [])],
+                      'remaining_slots': len(frozen.get('remaining_slots', [])),
+                      'open_decisions': frozen['open_decisions']}))
     return 0
 
 if __name__ == '__main__':
@@ -544,6 +600,8 @@ if __name__ == '__main__':
     except SystemExit:
         raise
     except Refused as e:
-        print('FREEZE_REFUSED: ' + str(e), file=sys.stderr); raise SystemExit(2)
+        # Round 10 (B5; rt-gremlin malformed-input-accepted:547): escaped like the sitting runner's refusals (safe_text):
+        # no newline, carriage return, escape or other non-printable character from a file reaches the terminal.
+        print('FREEZE_REFUSED: ' + safe_text(e)[:300], file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths
         print('FREEZE_REFUSED: unexpected ' + type(e).__name__, file=sys.stderr); raise SystemExit(2)

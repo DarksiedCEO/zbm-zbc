@@ -35,7 +35,7 @@ import sitting_runner as sr  # noqa: E402
 from runner2_support import MemoryKeyStore, att as att_for, binding_for, fresh_registry  # noqa: E402
 from test_gate5_runner2 import WRITER_NAMES, commission, readback, staged  # noqa: E402
 from test_gate5_runner2_round3 import Base as R3Base  # noqa: E402
-from test_gate5_runner2_round3 import CONTROL_OK, before, first_due  # noqa: E402
+from test_gate5_runner2_round3 import CONTROL_OK, before, first_due, fresh  # noqa: E402
 from test_provision_operator import Fake  # noqa: E402
 
 R4 = hasattr(sr, "take_pending")  # round-4 runner present
@@ -788,7 +788,7 @@ class MutagenSurvivorsRunner(R3Base):
                 self.assertRefused("COMMISSION_RESTART_PROOF", sr.verify, "commission", ev, self.run, self.frozen)
 
     def test_1065_control_health_must_be_healthy(self):
-        ev = {**staged("control-activation"), **CONTROL_OK, "control_health": "degraded"}
+        ev = fresh({**staged("control-activation"), **CONTROL_OK, "control_health": "degraded"})
         with patch.object(sr, "first_due_ahead", lambda run, now: None, create=True):  # round 6 check, not this one
             self.assertRefused("CONTROL_NOT_HEALTHY", sr.verify, "staged", ev, self.run, self.frozen,
                                step="control-activation")

@@ -40,6 +40,7 @@ and unexpected failures; stop on a failed gate, with no automatic retry.
 7. **Admission (5–10 min).** Confirm alert inbox evidence, operator-run report,
    live Stripe configuration, real audit price in SOW 4.1, capacity report and
    explicit founder GO. Gate 5 remains HOLD until every preceding check passes.
+   (Round 10: a separate, later admission run, bound to the completed sitting-1 run; see the round-10 section.)
 
 ## Dry-run command (no Railway access)
 
@@ -162,13 +163,17 @@ and hashes every input. It writes only to a new
 0600 file under `~/.codex/private/` and prints names and status:
 
 ```sh
-python3 -I -B -P deploy/gate5/freeze_plan.py /absolute/private/production-baseline.json /absolute/private/frozen-plan.json
+python3 -I -B -P deploy/gate5/freeze_plan.py /absolute/private/production-baseline.json /absolute/private/frozen-plan.json --reviewed-head <40-hex reviewed lane head>
 ```
+
+[Round 10: this is the plan of the SITTING run (`--kind sitting`, the default; `--reviewed-head` required). The
+admission run has its own plan, frozen later from a fresh export of production after sitting 1 with
+`--kind admission` (no `--reviewed-head`); see the round-10 section.]
 
 Remaining slots after freezing: five new service IDs, three new volume IDs,
 first-due time, portal digest and portal domain.
 
-**Open decisions.** `deploy/gate5/open_decisions.json` lists 15 non-ID, non-secret
+**Open decisions.** `deploy/gate5/open_decisions.json` lists (2026-11-07: 15; today 16) non-ID, non-secret
 decisions that must be RESOLVED by Andre before the sitting. They include
 conflicts found while freezing: the writer needs the portal service before it
 exists (D01); URL cutover is defined twice (D02); owner settings differ between
@@ -233,7 +238,10 @@ D11 condition: commissioning is proven only by the COMMISSIONED_CLOSED output,
 never by Railway deployment status; the runner refuses deployment status as
 evidence. D12 (updated 2026-11-07 15:26 PST): sitting today, 2026-11-07 Pacific; first due 2026-11-08 11:00 UTC if completed today. [Superseded: D12 is RESOLVED, see 2026-11-18 and 2026-12-20.] D10 (seed) and D14
 (audit price) were DEFERRED on 2026-11-07. [Superseded 2026-11-18: D10 is RESOLVED as a conditional approval of the
-exact seed hash, see below; D14 stays DEFERRED and still blocks admission until recorded RESOLVED.]
+exact seed hash, see below; D14 stays DEFERRED and still blocks admission until recorded RESOLVED.] [Round 10:
+admission is no step of the sitting run; it is a separate admission run, frozen from the then-current
+open_decisions.json, whose decisions step refuses while any entry still blocks admission. So D14 and D16 are recorded
+RESOLVED (by Andre) before the admission run's plan is frozen; the sitting run itself is not blocked by them.]
 
 ### Writer binding and baseline source (2026-11-07)
 
@@ -334,7 +342,10 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
   `close` verifies the run: round 4) closes it FAIL and writes STOP. No tracebacks (round 4: also for a gate5 module
   that cannot be loaded at start); refusal text is escaped (no newline or control character reaches the terminal)
   and never repeats evidence text, run-directory entry names or manifest text.
-- **Writer.** secret-provision needs `--evidence` `{"environment_staged_changes": 0}` (D04) and a private binding.
+- **Writer.** secret-provision needs `--evidence` `{"environment_staged_changes": 0, "captured_at": "<instant>"}`
+  (D04; `captured_at` since R7-Q1, applied in round 9: one canonical instant after the run's last record, at most 30
+  minutes old) and a private binding. Since R6-Q1 (applied in round 9) its begin also writes the one-time key-store
+  latch for this Railway target: a second begin in any run refuses `ONE_TIME_STEP_ALREADY_STARTED`.
   The runner re-hashes `provision_operator.py` and `credential_plan.py` against the manifest, then starts
   `python -I -B -c <bootstrap>`, which reads both files once, checks their sha256 again and runs those exact bytes.
   The writer runs in its own process group (the terminal's foreground group, for its hidden prompts). On SIGTERM,
@@ -374,15 +385,16 @@ Close evidence per step (names and status only):
 | Step | Evidence the runner checks |
 |---|---|
 | baseline | the raw baseline export: IDs equal the frozen target (round 4: each owner volume's `mountedOn.serviceId` equals that owner's bound service ID), names/domains/TCP proxies/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the five Compliance image source files in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
-| decisions | none; no OPEN/RECOMMENDED entry. Round 9: every entry is printed (id, status, blocks, fp) and Andre types the fp of each RESOLVED one; the note names every entry not RESOLVED by status, with what it blocks (today DEFERRED D14, D16: admission) |
+| decisions | none; no OPEN/RECOMMENDED entry. Round 9: every entry is printed (id, status, blocks, fp). Round 10: Andre types the fp of EVERY entry, whatever its status; zero entries refuse `DECISIONS_EMPTY`; the note names every entry with its status and what each unresolved one still blocks (today DEFERRED D14, D16: admission). In an admission run, no entry may still block admission (`ADMISSION_BLOCKED_BY_DECISIONS:<ids>`, before anything is begun) |
 | production-branch-repoint | as before; the image digests are recorded for later readbacks |
 | merge | `services` (four: repo, branch `production`, full commit, image digest = repoint), `result` PASS, `checked` |
 | new-resources | new service and volume UUIDs, unique, none equal to an existing ID |
-| closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true. closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20) |
+| closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true. closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. Round 10: both also `captured_at`, after the step's UNKNOWN record, at most 30 minutes old (`HEALTH_NOT_FRESH`). owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20) |
 | secret-commit | begin: Compliance guard. close: `staged_names` exactly the names the secret-provision PASS recorded (writer-state.json must still have the recorded sha256), `staged_services` their services, readback of the four as for merge |
 | compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) |
 | ledger-switch | staged ledger and compliance, plus `compliance_variable_names` (after the commit): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
 | routing | staged routing services plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>, "deployment_id": <UUID>, "captured_at": <instant>}` (round 8: four fields; every row's `deployment_id` new, see rounds 8 and 9) |
+| capacity | `measured_at` (one canonical instant) and five stores as `capacity_report.py` reads them; every store's source bytes > 0 and one-client growth > 0; result `CAPACITY_ONLY_PASS`. Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`) |
 | schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used) |
 | backup-proof, schedule-removal, portal, admission | attestation `result` PASS with exactly the step's named checks, taken from its action text (each action split at `; `, admission's at `, `; order free; a missing, extra or other check refuses `ATTESTATION_CHECKS_NOT_STEP`; R4-Q4, Andre 2026-12-21). The runner still records the operator's typing, not a probe |
 
@@ -779,11 +791,16 @@ code does it (not run against Railway or a real keychain):
   `TERMINAL_REQUIRED`; a line the terminal cannot decode, end of input, or any wrong fp is `NOT_APPROVED`: nothing is
   recorded and the step stays not begun). Any change to an entry (status, blocks, question, resolution, decided_by)
   changes its fp. A PASS `close decisions` by hand (after a crash left the step UNKNOWN) asks for every fp again.
+  [Round 10: one prompt per entry WHATEVER its status, not only RESOLVED ones; see the round-10 section.]
 - **The decision set is pinned.** The decisions PASS record (HMAC'd) stores the typed fps (`founder_typed_fp`), the
-  sha256 of the canonical whole decisions object and every entry's `[id, status, blocks]` in file order. Every later
-  `begin` and `close` recomputes these from the plan-pinned bytes (the file's sha256 must also equal the plan's
-  `input_sha256`) and refuses `DECISIONS_CHANGED` on any difference. The decisions note names every entry that is
-  not RESOLVED, by status, with the steps it blocks.
+  sha256 of the canonical whole decisions object and every entry's `[id, status, blocks]` in file order. [Round 10,
+  wording corrected (rt-inquisitor C2): a change to open_decisions.json on disk refuses
+  `CODE_DRIFT:open_decisions.json` at the next `begin`/`close`, from `init` on (the file is in the run manifest's code
+  list, verified first). `DECISIONS_CHANGED` is a second check after the decisions PASS: every later `begin` and
+  `close` recomputes the set from the plan-pinned bytes (the file's sha256 must also equal the plan's `input_sha256`)
+  and refuses `DECISIONS_CHANGED` if it differs from the recorded one; with the manifest check first, it fires only
+  if those pins disagree.] The decisions note names every entry that is not RESOLVED, by status, with the steps it
+  blocks.
 - **One parser and one rule set for the decisions file (freeze and runner).** Strict JSON (UTF-8, no duplicate key,
   no NaN/Infinity, no bad character, depth limit; `DECISIONS_<reason>`); closed keys: top level `decisions` plus
   optional `schema`, `status`, `rule`; each entry `id`, `status`, `blocks` plus optional `question`, `resolution`,
@@ -811,7 +828,8 @@ code does it (not run against Railway or a real keychain):
   `"config.load"`, `"CRASHED"`, `"FAILED"`, `"REMOVED"`); `"SUCCESS`, `"RUNNING` or `"BUILDIN` at the end halt. Text
   that does not parse even leniently and holds a backslash-u escape halts (an escaped key would hide). File-level
   refusals before reading (missing, not a regular file, too large) and strict refusals whose text cannot carry a
-  fatal fact leave the run open.
+  fatal fact leave the run open. [Round 10: "cannot carry a fatal fact" now means: names no guard key at all; see the
+  round-10 section.]
 - **`stop` finishes a revoke that could not be written.** A halt that revokes a PASS now names it in the STOP record
   (`facts.revoke`). `stop` FAILs every step whose latest record is a PASS that a chained STOP record names, or whose
   evidence the cross-run registry does not show claimed by this run and step with the marker covered by the
@@ -833,7 +851,109 @@ code does it (not run against Railway or a real keychain):
 - **The full decision text is on screen.** Before the summary listing and the prompts, `begin decisions` (and a PASS
   `close decisions` by hand) prints every entry in full: id, status, the steps it blocks, then its whole `question`,
   `resolution` and `decided_by` text (wrapped at 100 columns, line breaks only at spaces), then `fp:`. Read each
-  block before typing; the fp is computed over exactly those characters (plus id, status and blocks).
+  block before typing; the fp is computed over exactly those characters (plus id, status and blocks). [Round 10
+  (rt-gremlin, rt-nemesis, rt-inquisitor C10): that sentence was not exact (trailing spaces and an empty text were not
+  visible; a word longer than the width made a 148-column line). Replaced by the framed screen and text form rule in
+  the round-10 section.]
 - **Text is printable ASCII only.** `question`, `resolution` and `decided_by` may hold only characters 0x20-0x7e
   (no control character, tab, newline, bidi, zero-width or other non-ASCII character); otherwise freeze_plan and the
   runner refuse `DECISIONS_TEXT_CHARACTER:<id>`. Only grammar-checked ids are printed (`DECISIONS_ID:<id>`).
+
+## Round 10 (2026-12-21, coordinator brief round 10; red team #10 of 3fa06c7a; Andre approved 20:28 PT "I approve all of the recommendations")
+
+What changed, exactly as the code does it (not run against Railway or a real keychain). The threat model is unchanged.
+
+### Two run kinds: the sitting run and the admission run
+
+The runner still knows all 25 steps (`STEPS`), but a run has a KIND, fixed by its frozen plan (`kind` in the plan)
+and recorded in the run manifest (schema `gate5-run-manifest-v4`: `kind`, `sitting1`). A plan of one kind never
+opens a run of the other (`PLAN_KIND_NOT_RUN_KIND`).
+
+- **Sitting run (sitting 1), `freeze_plan --kind sitting` (the default; `--reviewed-head` required).** Every step
+  but admission, in the usual order: 24 steps. When all 24 are PASS the run is `SITTING1_COMPLETE`: the close that
+  completes it prints `"run": "SITTING1_COMPLETE"` and `status` shows `"run": "SITTING1_COMPLETE"`. Nothing more can
+  be begun in it; `begin admission` refuses `ADMISSION_NOT_IN_SITTING1:USE_AN_ADMISSION_RUN` (before any decisions
+  check). D14/D16 (which block only admission) do not affect sitting 1. Everything else of the one-time latch,
+  evidence registry and STOP design is unchanged.
+- **Admission run, `freeze_plan --kind admission` (no `--reviewed-head`: `REVIEWED_HEAD_NOT_FOR_ADMISSION`).** Frozen
+  from a fresh export of production AFTER sitting 1: the 7 existing services plus the 5 new ones (compliance,
+  coordinator, observer, backup-trigger, client-portal) and the 4 owner volumes plus the 3 new ones
+  (`EXISTING_SERVICE_SET` / `VOLUME_OWNERS` otherwise); same closed schema and value rules as the sitting baseline
+  (the owner start-command check D03 is for the sitting plan only). The plan pins its own inputs, the then-current
+  `open_decisions.json` included; it has no phases. Created only by
+  `sitting_runner.py init --run <new empty private run dir> --plan <admission plan> --sitting1 <sitting-1 run dir>`
+  (`begin` on an uninitialised admission run refuses `ADMISSION_RUN_INIT_REQUIRED`; a sitting plan refuses
+  `--sitting1`: `SITTING1_ONLY_FOR_ADMISSION_RUN`). At init and at EVERY later `begin`/`close` (not at `stop`, which
+  must always work) the sitting-1 run is read under its shared lock and verified: its manifest HMAC and whole record
+  chain (HMACs, links, key-store anchors) verify; kind sitting (`SITTING1_NOT_A_SITTING_RUN`); chain committed, no
+  STOP record, no STOP file, no stop marker, no key-store STOP latch (`SITTING1_STOPPED`); all 24 steps PASS
+  (`SITTING1_NOT_COMPLETE`); the same Railway target: project, environment, the ids of the 7 existing services and 4
+  owner volumes, and for the new ones the ids its new-resources step recorded (`SITTING1_TARGET_MISMATCH`). The
+  manifest binds the sitting-1 run directory, run id, directory anchor id and final chain head (seq and sha256); any
+  later difference refuses `SITTING1_CHANGED`. It is not a continuation: no one-time step is in it, and nothing in
+  it writes to production (admission's own attestation aside).
+  Steps, each needing the one before: `baseline` (the fresh export, checked against the admission plan like the
+  sitting baseline, AND captured after this step's UNKNOWN record, at most 30 minutes old: `BASELINE_NOT_FRESH`),
+  `decisions` (Andre types the fp of EVERY entry of the then-current file; before anything is begun, and again at the
+  PASS, no entry may still block admission: `ADMISSION_BLOCKED_BY_DECISIONS:<ids>`), `capacity` (measured after its
+  begin, see below), `admission` (the existing attestation, explicit founder GO included). When all four are PASS,
+  `status` shows `"run": "ADMISSION_RUN_COMPLETE"`.
+
+```sh
+python3 -I -B -P deploy/gate5/freeze_plan.py /absolute/private/post-sitting-baseline.json /absolute/private/admission-plan.json --kind admission
+python3 -I -B -P deploy/gate5/sitting_runner.py init --run /absolute/private/admission-run --plan /absolute/private/admission-plan.json --sitting1 /absolute/private/run-dir
+python3 -I -B -P deploy/gate5/sitting_runner.py begin baseline --run /absolute/private/admission-run --plan /absolute/private/admission-plan.json
+```
+
+### Fixes
+
+- **Every decision is typed (B1; rt-counterfeit vacuous-success-condition:1859).** At the decisions step (both run
+  kinds) Andre types the fp of EVERY entry, one prompt each in file order, whatever its status (the prompt names the
+  status). A file with zero entries refuses `DECISIONS_EMPTY` (freeze and runner). The note names every entry with
+  its status, and what each unresolved one still blocks; the record's `founder_typed_fp` holds every entry.
+- **Framed decision screen (B2; rt-puppeteer untrusted-content-unseparated:1659; rt-gremlin, rt-nemesis :1660;
+  rt-inquisitor C10).** Each entry prints as: a line of 100 `=`; `decision <id>`; `status <status>`; `blocks:` and
+  the blocked steps; for each of question, resolution, decided_by present: `<field>:` and its text; `fp: <fp>`. Every
+  line that comes from the file's text or the blocks list starts with `  | `, which no header line does, and no line
+  is longer than 100 columns. freeze_plan and the runner refuse a text (`DECISIONS_TEXT_FORM:<id>:<field>`) that is
+  empty, has a leading, trailing or double space, holds a word longer than 96 characters, or contains (any letter
+  case) `fp:`, a run of three `=`, `decision ` at its start or after a space, or `question:`, `resolution:`,
+  `decided_by:`. So the screen shows each text exactly: the field's `  | ` lines, prefix removed, joined with one space
+  each, are the field's text. The fp is the first 8 hex digits of sha256 of the canonical JSON of the WHOLE entry
+  (id, status, blocks and these texts). The live file already complies (no entry, hence no fp, changed).
+- **Capacity fresh (B3; rt-revenant stale-state-accepted:1889).** `measured_at` must be after capacity's UNKNOWN
+  record, at most 30 minutes before now and at most 60 s ahead (`CAPACITY_NOT_FRESH`; checked after the HOLD checks).
+- **Baseline captured after begin (B4; rt-revenant stale-state-accepted:2217): admission run only, for now.** In
+  the admission run the export's `captured_at` must be after the baseline step's UNKNOWN record (fresh_capture, 30
+  minutes). For the SITTING run this is NOT enforced yet: it conflicts with main test
+  `test_sitting_runner.py Runner.test_baseline_pass_prints_no_ids` (its export is captured in setUp, before begin).
+  The prepared patch (R10-Q1, waiting for Andre) adds `sitting` to `BASELINE_AFTER_BEGIN_KINDS` and changes that
+  test. Until then a new sitting run still accepts an export up to 2 h old, taken before its begin.
+- **freeze_plan refusals escaped (B5; rt-gremlin malformed-input-accepted:547).** `FREEZE_REFUSED:` text goes
+  through the same escaping as the runner (`safe_text`: no newline, carriage return or other non-printable character
+  reaches the terminal).
+- **Health readbacks fresh (B7; rt-revenant stale-state-accepted:1932, info).** owner-activation for ledger, legal,
+  compliance, finance and control-activation close evidence now carries `captured_at` (after the step's UNKNOWN
+  record, 30 minutes: `HEALTH_NOT_FRESH`): those fields are a point-in-time readback taken after the step's deploy.
+  owner-activation:seo is the same kind of readback, but adding the field conflicts with main test
+  `test_sitting_runner.py Runner.test_seo_activation_requires_kill_switch`: prepared patch R10-Q2, waiting for Andre.
+  The COMMISSIONED_CLOSED object is NOT given a capture time: it is the output of the one-shot commission program
+  itself (the action, latched once per target by R6-Q1), not a readback of a state that could be read earlier; its
+  `start_command_readback: null` is a readback, but a capture time there would also change main test
+  `test_evidence_verifiers` (not proposed).
+- **Guard: a named guard key in unparsable evidence halts (rt-inquisitor C6 guard_single_quoted).** When guard
+  evidence does not parse strictly and no fatal fact is read from it, but its decoded text names ANY guard key
+  (`captured_at`, `compliance_deployments`, `compliance_variable_names`, `deployment_status`,
+  `railway_config_apply_used`, `staged_on_compliance`, `stopped_at`, `unrelated_staged_changes`) in any quoting,
+  letter case or separator (compared lower-cased with everything but letters and digits removed), the run halts
+  (`GUARD_EVIDENCE_MALFORMED`). Only unparsable text that names no guard key (and file-level refusals before reading)
+  leaves the run open.
+- **Wording.** decisions: `CODE_DRIFT:open_decisions.json` vs `DECISIONS_CHANGED` (see the bracket in round 9); the
+  freeze command now shows `--reviewed-head`; the secret-provision example shows `captured_at`; the R6-Q1 one-time
+  latch is described in the Writer bullet.
+
+### Waiting for Andre (main tests; prepared patches in /home/claude/notes/gate5-runner2/r10/)
+
+- **R10-Q1:** baseline captured after begin for the sitting run too (one line in sitting_runner.py plus
+  `test_baseline_pass_prints_no_ids` capturing its export after begin).
+- **R10-Q2:** `captured_at` on owner-activation:seo (sitting_runner.py plus `test_seo_activation_requires_kill_switch`).
