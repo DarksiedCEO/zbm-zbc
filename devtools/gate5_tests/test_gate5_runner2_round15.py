@@ -216,6 +216,14 @@ class WriterDeadlines(unittest.TestCase):
         rc, landed = self.run_child(1.0, 0.5, lambda n: (seen.append(n), True)[1], write_seconds=lambda n: 30)
         self.assertEqual((rc, landed, seen), ("WRITER_TIMEOUT", 0, []))
 
+    def test_ready_arriving_after_the_deadline_inside_one_poll_records_nothing(self):
+        """The deadline passes while the runner waits in one (long) poll and READY arrives after it: refused before
+        on_ready, so nothing is recorded (the loop-top check alone would have run on_ready)."""
+        seen = []
+        with patch.object(sr, "WRITER_STOP_POLL_SECONDS", 3.0):
+            rc, landed = self.run_child(1.0, 0.5, lambda n: (seen.append(n), True)[1], write_seconds=lambda n: 30)
+        self.assertEqual((rc, landed, seen), ("WRITER_TIMEOUT", 0, []))
+
     def test_the_default_write_deadline_is_the_write_phase_worst_case(self):
         self.assertIsNone(sr.WRITER_WRITE_TIMEOUT_SECONDS)
         self.assertEqual(sr.writer_write_seconds(47), (24 + 3 * 47) * 5 + 600)
@@ -429,6 +437,18 @@ class OneRulebook(unittest.TestCase):
         self.assertIsNotNone(refused(cp.check_entry, legal, json.dumps({"stranger": token})))
         self.assertEqual(cp.check_entry(legal, json.dumps({"finance_31": token})), json.dumps({"finance_31": token}))
 
+    def test_a_role_held_only_in_a_pending_map_is_not_judged_yet(self):
+        """stripe-gateway's caller token absent from its own slot, its only other source finance's FIN_CALLER_TOKENS
+        still to be typed: no rule may refuse it yet (it may come from the map; it is not a generated role)."""
+        role = ("stripe-gateway", "STRIPE_GATEWAY_CALLER_TOKEN")
+        raw = {k: None for k in cp.FORBIDDEN | {role}}
+        pending = cp.REQUIRED - set(raw)
+        self.assertIn(("finance", "FIN_CALLER_TOKENS"), pending)
+        self.assertIsNone(refused(cp.rules, raw, pending))
+        # once the map is known and lacks it, plan()'s rule refuses (the role is not generated)
+        raw2 = {**raw, ("finance", "FIN_CALLER_TOKENS"): "{}"}
+        self.assertIsNotNone(refused(cp.rules, raw2, pending - {("finance", "FIN_CALLER_TOKENS")}))
+
     def test_plan_and_check_entry_refuse_the_same_ledger_maps(self):
         """The ONE rulebook: for each value, plan() refuses at the ledger rules iff check_entry refuses it."""
         g = cp.grant("finance-py", "finance")
@@ -470,6 +490,39 @@ class EntryReasked(r13.RealWriterWalk):
                                                                            [wrong, right]})))
         self.assertEqual(self.prod.asked.count("orchestrator.LEDGER_SERVICE_TOKEN"), 2)
         self.assertEqual(self.status_of("secret-provision"), "PASS")
+
+    def test_read_values_that_break_a_rule_refuse_before_any_prompt(self):
+        """Two readable roles with the same value (plan()'s distinct rule) and a Sealed value to ask for: the writer
+        refuses before its first prompt (nothing typed in vain)."""
+        inv = self.inventory()
+        binding = wb.build(self.baseline, independent_export(self.frozen), inv)
+        prod = r13.FakeProduction(inv, binding, r13.TYPED)
+        prod.data["legal"]["LEGAL_SERVICE_TOKEN"] = prod.data["finance"]["FIN_SERVICE_TOKEN"]
+        prod.data["finance"]["FIN_LEGAL_TOKEN"] = prod.data["finance"]["FIN_SERVICE_TOKEN"]
+        prod.data["seo"]["LEDGER_SERVICE_TOKEN"] = None  # Sealed: would be asked
+        with self.assertRaises((po.Refused, po.c.Refused)):
+            po.preflight(binding, prod.read, prod.prompt, prod.generate)
+        self.assertEqual(prod.asked, [])
+
+    def test_any_error_from_a_check_is_a_reask(self):
+        """entry_value: a check that raises something other than Refused (a TypeError, a KeyError) is asked again."""
+        typed = iter(["first", "second"])
+        calls = []
+
+        def check(v):
+            calls.append(v)
+            if v == "first":
+                raise TypeError("unhashable")
+        with patch.object(po.sys, "stderr", io.StringIO()):
+            self.assertEqual(po.entry_value(lambda label: next(typed), "x.Y", ("x", "Y"), check=check), "second")
+        self.assertEqual(calls, ["first", "second"])
+        errs = iter([KeyError("k"), KeyError("k"), KeyError("k")])
+
+        def bad(v):
+            raise next(errs)
+        with patch.object(po.sys, "stderr", io.StringIO()):
+            self.assertEqual(refused(po.entry_value, lambda label: "v", "x.Y", ("x", "Y"), check=bad),
+                             "provisioning refused; keep rollout HOLD")
 
     def test_maps_are_asked_first(self):
         existing, _ = cp.writer_asks({"ledger": ["LEDGER_CALLERS"], "legal": ["LEGAL_SERVICE_TOKEN",
