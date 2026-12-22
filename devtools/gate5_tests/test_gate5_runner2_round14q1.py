@@ -24,7 +24,7 @@ class LatchAfterPreflight(r13.RealWriterWalk):
     def test_a_name_appearing_before_the_writer_reads_costs_nothing(self):
         """rt-splitsecond's race: a variable name appears in production after the binding was built. The writer's
         preflight refuses it (a name not in the binding), BEFORE READY: nothing is recorded, the latch stays free, no
-        write; a fresh inventory + binding then begins and completes."""
+        write. Round 15: a fresh inventory with the new name is refused too (INVENTORY_NOT_CONVERGED), nothing begun."""
         names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
         self.history(*names[:names.index("secret-provision")])
         inv = self.inventory()
@@ -44,22 +44,19 @@ class LatchAfterPreflight(r13.RealWriterWalk):
         self.assertTrue(self.latch_free())
         self.assertFalse((self.run / "writer-state.json").exists())
         self.assertEqual(prod.writes, [])
-        # retry: a fresh inventory (with the new name) and binding; the writer adopts the value, step PASS
+        # Round 15 (brief item 2): a retry with a fresh inventory that carries the new name is refused before
+        # anything is begun: production is no longer the state the closed-configuration PASS proved.
         svc = r13.svc(inv, "coordinator")
         svc["variableNames"].append("BACKUP_RESTIC_PASSWORD")
         binding2 = wb.build(self.baseline, independent_export(self.frozen), inv)
         bpath.write_text(json.dumps(binding2))
-        typed = {k: v for k, v in r13.TYPED.items() if not k.startswith("coordinator.BACKUP_RESTIC_PASSWORD")}
-        prod2 = r13.FakeProduction(inv, binding2, typed)
-        prod2.data["coordinator"]["BACKUP_RESTIC_PASSWORD"] = "R" * 40
-
-        def writer2(args, timeout, on_ready=None):
-            return r13.latched_writer(args, on_ready, prod2)
-        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", writer2):
-            self.assertIsNone(r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath),
-                                          "--evidence", self.ev(inventory_export(self.frozen, binding2))))
-        self.assertEqual(self.status_of("secret-provision"), "PASS")
-        self.assertFalse(self.latch_free())
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", writer):
+            self.assertEqual(r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath),
+                                         "--evidence", self.ev(inventory_export(self.frozen, binding2))),
+                             "INVENTORY_NOT_CONVERGED:coordinator:names-extra:BACKUP_RESTIC_PASSWORD")
+        self.assertIsNone(self.status_of("secret-provision"))
+        self.assertTrue(self.latch_free())
+        self.assertEqual(prod.writes, [])
 
     def begin_with(self, writer):
         names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
@@ -117,9 +114,16 @@ class LatchAfterPreflight(r13.RealWriterWalk):
         bpath.write_text(json.dumps(binding))
         other = inventory_export(self.frozen, binding)
         r13.svc(other, "legal")["variableNames"].append("NEW_NAME")
-        with patch.object(sr, "open_blockers", lambda n: []):
+        with patch.object(sr, "open_blockers", lambda n: []):  # round 15: production drifted from the converged state
             self.assertEqual(r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath), "--evidence",
-                                         self.ev(other)), "BINDING_NOT_INVENTORY:legal")
+                                         self.ev(other)), "INVENTORY_NOT_CONVERGED:legal:names-extra:NEW_NAME")
+        extra = json.loads(json.dumps(binding))
+        extra["services"]["legal"]["names"] = sorted(extra["services"]["legal"]["names"] + ["NEW_NAME"])
+        bpath.write_text(json.dumps(extra))
+        with patch.object(sr, "open_blockers", lambda n: []):  # the binding is not the (converged) inventory
+            self.assertEqual(r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath), "--evidence",
+                                         self.ev(inventory_export(self.frozen))), "BINDING_NOT_INVENTORY:legal")
+        bpath.write_text(json.dumps(binding))
         import datetime as dt
         hour_ago = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         stale = inventory_export(self.frozen, binding, captured=hour_ago)

@@ -1089,11 +1089,17 @@ How to enter them:
   says so (naming the variable, never the value) and asks again, up to 3 tries. Nothing is written before every
   value is known. A third failure refuses before any write (`REFUSED_NO_WRITES`); the one-time latch is then taken,
   so take care at the third try. The same 3 tries now apply to an existing Sealed value the writer asks for.
+  [Round 15 correction (rt-inquisitor claim-falsified:1090): since R14-Q1 this is not true. Every hidden entry comes in
+  the writer's preflight, before READY: a third failure ends the writer before anything is recorded, begin refuses
+  `WRITER_PREFLIGHT_NOTHING_BEGUN:2`, the one-time latch stays free, and the step can be begun again.]
   [Round 14 correction (rt-inquisitor claim-falsified:1088): in round 13 an existing Sealed value was asked again only
   when its two entries differed or it was empty, not for a wrong format. Since round 14 every entry, Sealed ones
   included, is checked for its format and against the other known values at the prompt, and asked again.]
 - `begin` lists the names it will ask for under `writer_will_ask_for`. Have the password manager open for exactly
-  those. [Round 14 correction (claim-falsified:1089): that list holds only the four operator-entered values; an
+  those. [Round 15 (rt-nemesis/rt-inquisitor :1095): `writer_will_ask_for` now lists EVERY value the writer could ask
+  for: the new values, marked `(new)`, and every existing credential it may be unable to read back because it is
+  Sealed. Each one was confirmed held at production-branch-repoint (Round 15 below). The writer may ask for fewer:
+  only the existing values it really cannot read.] [Round 14 correction (claim-falsified:1089): that list holds only the four operator-entered values; an
   existing Sealed value was asked for without being listed. Since round 14 the writer prints
   `writer_will_ask_for (complete): ...` (every prompt, names only) before its first prompt.]
 - Evidence, records, `writer-state.json` and the output carry names only.
@@ -1112,7 +1118,11 @@ This is option A, chosen by the coordinator after Andre's 05:39 PT "Fix all issu
 **secret-provision has no dead end.** Before the UNKNOWN record and the one-time latch, `begin` runs every refusal the
 writer can make from names alone (`WRITER_PRECHECK:<what>`); nothing is consumed by such a refusal. Values-level
 refusals (a malformed caller map or ledger grant, a wrongly typed value) can only be seen by the writer, after the
-latch: they end the step FAIL with `REFUSED_NO_WRITES`, and the latch stays taken.
+latch: they end the step FAIL with `REFUSED_NO_WRITES`, and the latch stays taken. [Round 15 correction
+(rt-inquisitor claim-falsified:1115): since R14-Q1 every values-level refusal of the preflight (a malformed map or
+grant, a wrongly typed value after 3 tries) comes before READY: nothing is recorded and the latch stays free. Only a
+refusal after READY (the full re-read before the first write shows a change, or a write fails) ends the step FAIL
+with the latch taken.]
 
 **new-resources (ADOPT) and closed-configuration (CONVERGE) compare everything.** [Round 14 correction (rt-inquisitor
 claim-falsified:1109, rt-counterfeit/rt-gremlin high): in round 13 this was not true: volume backup schedules,
@@ -1169,7 +1179,8 @@ the plan's expected state in every one of these:
 - the environment: region, buckets, shared variable names, workspace name, ephemeral flag.
 No staged change may remain anywhere. client-portal must be empty, with no deployment.
 
-Two things are NOT compared, and each PASS note says so:
+Two things are NOT compared, and each PASS note says so [Round 15 correction (rt-counterfeit high :2417): three; see
+Round 15]:
 - the latest deployment of the other services (it changes with every deploy);
 - backup schedules when neither the frozen baseline nor the export reports them. Then the note says "backup schedules
   not reported by the export; not checked". When both report them, they must be equal. When only one side reports
@@ -1179,6 +1190,10 @@ Two things are NOT compared, and each PASS note says so:
 - A variable name listed twice refuses.
 - Every deploy setting is checked for its type and value. The accepted settings are the ones the plan stages, plus
   `requiredMountPath`, plus Railway's documented scalar deploy settings. `registryCredentials` is never accepted.
+  [Round 15 correction (rt-inquisitor claim-falsified:1181, info): not only scalar ones. The accepted keys are the
+  plan's staged settings, Railway's documented deploy fields, including the objects `multiRegionConfig` and
+  `limitOverride`, and two keys production shows that the documented schema does not list (`useLegacyStacker`,
+  `runtime`). Each has its own type and value check.]
 - `latestDeployment` is absent, null, `{}` or exactly `{id, at}`, with `at` a real instant.
 - The cron schedule is a valid 5-field expression.
 - A domain port has one spelling (no leading zero).
@@ -1239,7 +1254,10 @@ Build each export from Railway's service config as it is, with exactly these cha
   {"cpu", "memoryBytes"}}`, as Railway reports it; there is no flat `cpu`/`memoryBytes`).
 - `registryCredentials` never goes into an export (it carries a password); it refuses.
 - Strip `config.build` (builder, dockerfilePath, watchPatterns, buildEnvironment...), `tracing` and the service
-  `environment`. A non-empty `config.build` refuses `BASELINE_UNKNOWN_KEY`.
+  `environment`. A non-empty `config.build` refuses `BASELINE_UNKNOWN_KEY`. [Round 15 (facts addendum: the live
+  client-portal reports `build {"builder": "RAILPACK", "buildEnvironment": "V3"}`): a build block that is EXACTLY
+  Railway's default `{"builder": "RAILPACK", "buildEnvironment": "V3"}` is kept as reported; strip every other build
+  block. Any other build content refuses (`BASELINE_UNKNOWN_KEY` or `BASELINE_VALUE:build`).]
 - Domains: `networking.serviceDomains {"<host>": {"port": N}}` becomes `domains.serviceDomains ["<host>:N"]`.
 - volumeMounts: copy as reported. Railway showed only `mountPath` on 2026-12-22, so the PASS notes say "backup
   schedules not reported by the export; not checked".
@@ -1249,7 +1267,8 @@ Build each export from Railway's service config as it is, with exactly these cha
 
 The empty client-portal carries Railway's platform settings (`useLegacyStacker`, `ipv6EgressEnabled`, `runtime`,
 `multiRegionConfig`). They are pinned unchanged, and do not count as settings for D01's "EMPTY". Any other deploy
-key on the portal refuses `ADOPT_PORTAL_NOT_EMPTY`.
+key on the portal refuses `ADOPT_PORTAL_NOT_EMPTY`. [Round 15: and each of them must be Railway's default; see
+Round 15.]
 
 **Admission runs: six-hour rule (Andre 2026-12-22 08:36 PT).** `begin admission` and `close admission` refuse when
 the admission run's baseline PASS (`ADMISSION_BASELINE_STALE:RERUN_AS_A_NEW_ADMISSION_RUN`) or capacity PASS
@@ -1259,4 +1278,97 @@ confirmation. Start a new admission run to continue.
 **D07 (text corrected, Andre 2026-12-22 08:37 PT).** The resolution now states exactly what the runner checks at the
 repoint, merge, secret-commit and routing, deployment ids included. **D07's fp changes from `860d1db6` to
 `1ce4f2e5`**: type the new one at the decisions step, with D01's `b50b1a14`.
+
+### Round 15 (brief gate5-runner2-round15.md; founder go-ahead 2026-12-22 13:26 PT; DRAFT)
+
+**D07: one clause rewritten (no change of meaning), verified against the code.**
+- secret-commit: "each of the four that the commit staged must show a deployment id not recorded at any earlier
+  step" (secret_commit_check, new_deployments).
+- The Ledger at the repoint: "a restart policy read back before and after that equals the frozen plan's (none when
+  the frozen deploy settings have none), and the operator's readback that no other setting changed (an empty list)"
+  (ledger_unchanged).
+- **D07's fp changes from `1ce4f2e5` to `f391adba`**: type the new one at the decisions step.
+- **D01's text is unchanged; its fp stays `b50b1a14`.**
+
+**Custody of every value the writer could ask for (rt-nemesis unowned-surface:241; coordinator 13:26 PT).**
+- `begin production-branch-repoint` is the first step that cannot be undone. It prints `custody_check`:
+  - every existing credential the writer could ask for at secret-provision (the runner cannot see which are Sealed, so
+    every existing one is listed);
+  - the new backup and alert values.
+- The list comes from `credential_plan.writer_asks`, the same function the writer's preflight uses.
+- Then it asks, one value at a time: type `HELD <service>.<NAME> <chain head>` only if you hold a copy in the
+  password manager. Anything else refuses `CUSTODY_NOT_CONFIRMED:<service>.<NAME>`, and nothing is begun.
+- The confirmed list is recorded in the step's UNKNOWN record. `begin secret-provision` refuses
+  `CUSTODY_NOT_CONFIRMED` if the writer could ask for a value that is not on it.
+- No rotation or replacement path for a missing copy exists. It is on hold with the founder.
+
+**Hidden entries: ONE rulebook (rt-gremlin :220/:222).**
+- Each hidden entry is checked at its own prompt with exactly plan()'s rules (`credential_plan.rules`) on every value
+  known so far, and asked again on any refusal or format error, up to 3 tries.
+  - LEDGER_CALLERS must be non-empty, with one grant per caller and the exact grant.
+  - A ledger token's digest must have its exact grant.
+  - A value must equal its other copies and differ from every other credential.
+- Caller maps and LEDGER_CALLERS are asked first.
+- If the values the writer can read already break a rule, it refuses before the first prompt.
+
+**latestDeployment: reported or not (rt-counterfeit high :2417).**
+- The export model records whether each service's export carries the `latestDeployment` key at all. An absent key
+  means not reported; null or `{}` means reported, with no deployment.
+- Reporting is compared in both directions with the frozen baseline: `<service>:latestDeployment-reported`.
+- The note says "client-portal has no deployment (reported and compared)" only when the portal's latest deployment
+  was reported and compared. Otherwise it says "client-portal latest deployment not reported by the export; not
+  checked".
+- So the things NOT compared are three:
+  - the other services' latest deployments;
+  - the portal's latest deployment when neither side reports it;
+  - backup schedules when neither side reports them.
+- Railway's connector shows the latest deployment as text only. Build every later export the same way as the
+  baseline export: a service whose latest deployment the baseline reported must report it in every later export, and
+  a service the baseline did not report must not report it. Otherwise the step refuses.
+
+**secret-provision: the inventory must be the converged state (rt-revenant :2366).** `begin secret-provision` refuses
+`INVENTORY_NOT_CONVERGED:<what>` unless the inventory export equals the state the closed-configuration PASS proved, in
+the full comparison model: source, build, deploy settings, names, domains, TCP proxies, mounts, state, volumes and
+environment. This is checked before READY and the latch, and again after the confirmation.
+
+**Writer deadlines (rt-blackout :3654).**
+- `timeout_seconds` (3575 s) runs from the launch to READY: the preflight and the hidden entries.
+- When the runner answers GO, the write phase gets its own deadline: (24 + 3 x planned writes) calls x 5 s + 600 s.
+  For today's 47 writes that is 1425 s; the most is 1710 s (66 writes). `begin` prints it as
+  `write_phase_seconds_at_most`.
+- READY after the preflight deadline refuses `WRITER_TIMEOUT` before anything is recorded.
+
+**Known limit, not a check (rt-splitsecond lost-update:292).** The Railway CLI has no compare-and-set. If anyone else
+sets one of the names the writer writes, between the writer's read of that service and its write, the writer's value
+overwrites theirs without notice. A change to any other name is detected by the reads and ends the run UNKNOWN. So,
+while the writer runs, change NO variable of these services in the dashboard or with another CLI. The writer prints
+this warning before READY.
+
+**client-portal: Railway defaults only (rt-inquisitor :15).**
+- At new-resources each platform setting the portal carries must be Railway's default: `useLegacyStacker` false,
+  `ipv6EgressEnabled` false, `runtime` "V2", `multiRegionConfig` {"us-west2": {"numReplicas": 1}}.
+- Its build block must be empty or exactly `{"builder": "RAILPACK", "buildEnvironment": "V3"}` (the live portal,
+  read-only addendum).
+- Anything else refuses `ADOPT_PORTAL_NOT_EMPTY`.
+- Every service's build block is compared and pinned unchanged.
+
+**Other changes.**
+- The repoint's Ledger restart policy: `restart_policy_before` and `restart_policy_after` must equal the frozen
+  Ledger deploy block's `restartPolicyType`. They are null when it has none; the live Ledger has none, so type null.
+- secret-commit and merge texts now say what is read back. The runner checks the deployment ids, not only the
+  commit; "not deployment ID" is gone from the step text and from the frozen plan's gate text.
+- control-activation: an `alert_delivery_receipt_id` that is already a string in this run's records refuses
+  `ALERT_RECEIPT_REUSED`. The id is recorded. That the alert was delivered stays the operator's readback.
+- converged_values_readback.py:
+  - reads only on the writer's AUTHORIZED_TARGET (`NOT_THE_AUTHORIZED_TARGET`);
+  - checks each read's project, environment and service ids and names;
+  - writes its file atomically (temp file, fsync, link, never overwriting: `OUT_EXISTS`).
+- writer_binding.py prints every provider-derived string through safe_text. An unexpected error is a named refusal
+  (`BINDING_REFUSED: unexpected <type>`), never a traceback.
+- A `captured_at` at the end of the calendar refuses `CAPTURED_AT_NOT_CANONICAL` (was an unnamed OverflowError).
+
+**Accepted limit, stated plainly (rt-counterfeit :2218, info).** `converged_values` and the converged export are
+produced by the operator's own tools (the read-only helper and the export). The runner checks their content, target,
+timing and single use, not that they came from Railway. An edited file can still pass, as with every
+operator-supplied readback.
 

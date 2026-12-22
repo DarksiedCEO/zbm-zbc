@@ -95,6 +95,70 @@ def token(value,role):
  return value
 
 def grant(caller,department):return {'caller':caller,'departments':[department],'scope':'write'}
+def rules(raw,pending=frozenset()):
+ """Round 15 (brief items 8/9, rt-gremlin :220/:222; the ONE rulebook): every rule plan() applies to the raw values
+ {slot: str or None}, written once. `pending` names slots whose value is not known yet (a hidden entry still to
+ come): a rule that needs a pending slot is skipped and every other rule is applied. Each rule is a 'for every known
+ value' rule, so a refusal with slots pending is also a refusal once they are known. plan() calls it with nothing
+ pending; check_entry with everything but one slot pending; the writer at each hidden prompt with the values known
+ so far. Returns (values by role, caller maps, LEDGER_CALLERS map or None if pending, roles to generate)."""
+ P=frozenset(pending)
+ need(type(raw)is dict and P<=REQUIRED and all(k in raw for k in REQUIRED-P))
+ for k in sorted(REQUIRED-P):
+  if k in FORBIDDEN or (k[0]=='backup-trigger' and k!=('backup-trigger','BACKUP_COORD_TOKEN')):need(raw[k]is None)
+  need(raw[k]is None or (type(raw[k])is str and 0<len(raw[k])<=65536))
+ maps={}
+ for k in CALLERS:
+  if k in P:continue
+  if raw[k] is None:need(k==('compliance','COMPLIANCE_CALLER_TOKENS'));maps[k]={}
+  else:maps[k]=decode(raw[k])
+  for name,value in maps[k].items():
+   need(type(name)is str and re.fullmatch('[a-zA-Z0-9_-]{1,128}',name)is not None);token(value,k)
+  if k[0]in ('legal','compliance'):need(set(maps[k])<=set(CALLERS[k]))
+ ledger=None;seen=set()
+ if LEDGER_MAP not in P:
+  need(raw[LEDGER_MAP]is not None);ledger=decode(raw[LEDGER_MAP]);need(bool(ledger))
+  allowed={caller:department for caller,department in LEDGER.values()}
+  for digest,g in ledger.items():
+   need(type(digest)is str and re.fullmatch('[0-9a-f]{64}',digest)is not None and type(g)is dict)
+   caller=g.get('caller');need(type(caller)is str and caller in allowed and caller not in seen and g==grant(caller,allowed[caller]));seen.add(caller)
+ values={};generation=[];unknown=set()
+ for role in sorted(ROLES):
+  found=[];open_=False
+  for slot in (role,*DIRECT.get(role,())):
+   if slot in P:open_=True
+   elif raw[slot]is not None:found.append(token(raw[slot],role))
+  for mk,bindings in CALLERS.items():
+   for name,source in bindings.items():
+    if source!=role:continue
+    if mk in P:open_=True
+    elif name in maps[mk]:found.append(token(maps[mk][name],role))
+  need(len(set(found))<=1)
+  if found:values[role]=found[0]
+  elif open_:unknown.add(role)
+  elif role in PRESERVE_ONLY:pass  # round 13: absent and not created here; its grant must be absent too (below)
+  else:need(role in GENERATED);generation.append(role)
+ # Unknown retained Finance/SEO grants participate in credential reuse checks.
+ distinct=list(values.values())
+ for mk,bindings in CALLERS.items():
+  if mk in maps:distinct.extend(v for k,v in maps[mk].items() if k not in bindings)
+ need(len(distinct)==len(set(distinct)))
+ if ledger is not None:
+  for role,(caller,department) in LEDGER.items():
+   if role not in values:
+    if role not in unknown:need(caller not in seen)
+    continue
+   digest=hashlib.sha256(values[role].encode()).hexdigest()
+   expected=grant(caller,department)
+   if caller=='compliance-py':
+    need((caller not in seen and digest not in ledger) or ledger.get(digest)==expected)
+   else:need(ledger.get(digest)==expected)
+  # Digest collision against every other logical plaintext role also refuses.
+  for role,value in values.items():
+   digest=hashlib.sha256(value.encode()).hexdigest()
+   if digest in ledger:need(role in LEDGER and ledger[digest]==grant(*LEDGER[role]))
+ return values,maps,ledger,generation
+
 def plan(inventory):
  """All required slots explicitly known. Unmentioned application settings untouched.
 
@@ -106,46 +170,7 @@ new complete preflight after future authorized generation supplies their values.
  for k in inventory:
   if k[0]=='backup-trigger' and k!=('backup-trigger','BACKUP_COORD_TOKEN'):need(text(inventory[k])is None)
  raw={k:text(inventory[k]) for k in REQUIRED}
- for k in FORBIDDEN:need(raw[k]is None)
- maps={}
- for k in CALLERS:
-  if raw[k] is None:need(k==('compliance','COMPLIANCE_CALLER_TOKENS'));maps[k]={}
-  else:maps[k]=decode(raw[k])
-  for name,value in maps[k].items():
-   need(type(name)is str and re.fullmatch('[a-zA-Z0-9_-]{1,128}',name)is not None);token(value,k)
-  if k[0]in ('legal','compliance'):need(set(maps[k])<=set(CALLERS[k]))
- need(raw[LEDGER_MAP]is not None);ledger=decode(raw[LEDGER_MAP]);need(bool(ledger));seen=set()
- allowed={caller:department for caller,department in LEDGER.values()}
- for digest,g in ledger.items():
-  need(type(digest)is str and re.fullmatch('[0-9a-f]{64}',digest)is not None and type(g)is dict)
-  caller=g.get('caller');need(type(caller)is str and caller in allowed and caller not in seen and g==grant(caller,allowed[caller]));seen.add(caller)
- values={};generation=[]
- for role in sorted(ROLES):
-  found=[]
-  for slot in (role,*DIRECT.get(role,())):
-   if raw[slot]is not None:found.append(token(raw[slot],role))
-  for mk,bindings in CALLERS.items():
-   for name,source in bindings.items():
-    if source==role and name in maps[mk]:found.append(token(maps[mk][name],role))
-  need(len(set(found))<=1)
-  if found:values[role]=found[0]
-  elif role in PRESERVE_ONLY:pass  # round 13: absent and not created here; its grant must be absent too (below)
-  else:need(role in GENERATED);generation.append(role)
- # Unknown retained Finance/SEO grants participate in credential reuse checks.
- distinct=list(values.values())
- for mk,bindings in CALLERS.items():distinct.extend(v for k,v in maps[mk].items() if k not in bindings)
- need(len(distinct)==len(set(distinct)))
- for role,(caller,department) in LEDGER.items():
-  if role not in values:need(caller not in seen);continue
-  digest=hashlib.sha256(values[role].encode()).hexdigest()
-  expected=grant(caller,department)
-  if caller=='compliance-py':
-   need((caller not in seen and digest not in ledger) or ledger.get(digest)==expected)
-  else:need(ledger.get(digest)==expected)
- # Digest collision against every other logical plaintext role also refuses.
- for role,value in values.items():
-  digest=hashlib.sha256(value.encode()).hexdigest()
-  if digest in ledger:need(role in LEDGER and ledger[digest]==grant(*LEDGER[role]))
+ values,maps,ledger,generation=rules(raw)
  if generation:return Plan({},sorted(generation),URLS)
  deltas={}
  for role,value in values.items():
@@ -208,17 +233,20 @@ def role_of(slot):
  return slot
 
 def check_entry(slot,value):
- """Round 14 (brief item 3): the format a hidden entry for `slot` must have, checked at the prompt: a caller map is a
- JSON map of names to tokens; LEDGER_CALLERS a JSON map of sha256 digests to known grants; anything else a token of
- its role (token()). Raises Refused; never shows the value."""
- need(type(value)is str and 0<len(value)<=65536)
- if slot in CALLERS:
-  m=decode(value)
-  for name,v in m.items():need(type(name)is str and re.fullmatch('[a-zA-Z0-9_-]{1,128}',name)is not None);token(v,slot)
- elif slot==LEDGER_MAP:
-  allowed={caller:department for caller,department in LEDGER.values()}
-  for digest,g in decode(value).items():
-   need(type(digest)is str and re.fullmatch('[0-9a-f]{64}',digest)is not None and type(g)is dict)
-   need(g.get('caller') in allowed and g==grant(g['caller'],allowed[g['caller']]))
- else:token(value,slot)
+ """Round 14/15: the rules a hidden entry for `slot` must pass on its own, checked at the prompt: exactly plan()'s
+ rules (rules()) with every other slot pending: a caller map is a JSON map of names to tokens (legal and compliance
+ maps only their known callers); LEDGER_CALLERS a non-empty JSON map of sha256 digests to exact grants, one per
+ caller; anything else a token of its role. Raises Refused; never shows the value."""
+ need(slot in REQUIRED and type(value)is str and 0<len(value)<=65536)
+ rules({slot:value},REQUIRED-{slot})
  return value
+
+def writer_asks(names,readable=frozenset()):
+ """Round 15 (Nemesis list-and-confirm; ONE function for the writer's preflight and the runner's custody list): the
+ hidden entries the writer asks for, given {service: [variable names]} and the slots whose value a read returned.
+ existing: every non-forbidden REQUIRED slot present by name whose value is not readable (Sealed, or not returned),
+ caller maps and LEDGER_CALLERS first, then by slot; new: the operator-entered roles with no present slot. The runner
+ calls it with readable empty (any existing value may be Sealed): the complete list the writer could ask for."""
+ have={(s,n) for s,ns in names.items() for n in ns}
+ existing=sorted(((REQUIRED-FORBIDDEN)&have)-set(readable),key=lambda k:(k not in CALLERS and k!=LEDGER_MAP,k))
+ return existing,operator_entry(names)

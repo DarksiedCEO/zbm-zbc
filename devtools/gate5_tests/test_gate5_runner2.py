@@ -137,7 +137,9 @@ def repoint(frozen):
                              "image_after_sha256": IMG} for s in FOUR},
             "ledger": {"volume_id": vol["id"], "volume_mount_path": "/data", "ledger_log_path": "/data/ledger/l.jsonl",
                        "variable_names": frozen["preserve"]["ledger"]["variableNames"],
-                       "restart_policy_before": "UNKNOWN_POLICY", "restart_policy_after": "UNKNOWN_POLICY",
+                       # round 15: the frozen Ledger deploy block's policy (absent: null)
+                       "restart_policy_before": frozen["preserve"]["ledger"]["deploy"].get("restartPolicyType"),
+                       "restart_policy_after": frozen["preserve"]["ledger"]["deploy"].get("restartPolicyType"),
                        "settings_changed": []},
             "unrelated_staged_changes": 0}
 

@@ -69,6 +69,9 @@ class MemoryKeyStore:
         self.onetime[lid] = value
 
 
+CUSTODY_ALL = sorted('.'.join(k) for k in sr.credential_plan.REQUIRED)  # constants only (round 15)
+
+
 def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
     """Record a legitimate begun-and-passed history for `names` in a bound run (creating the manifest if needed).
 
@@ -81,7 +84,9 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
         m, m_sha = sr.create_manifest(run_dir, plan_sha, frozen, code)
         run = sr.Run(run_dir, m, m_sha, [])
     for n in names:
-        run.append(n, 'UNKNOWN')
+        # Round 15: a real production-branch-repoint begin records the values confirmed held (custody list). The
+        # stand-in records every credential slot name (a superset, from the constants, not from the code under test).
+        run.append(n, 'UNKNOWN', facts={'custody_confirmed': CUSTODY_ALL} if n == 'production-branch-repoint' else None)
         f = facts.get(n)
         if n == 'production-branch-repoint' and f is None:
             f = {'images': images or {s: IMAGE for s in sr.pt.REPO_SOURCED}}
@@ -125,12 +130,31 @@ def chain_begin(run_dir, plan_path, *names):
 
 def begin_facts(name, frozen, run):
     """Round 14: what `begin` records for `name`: closed-configuration records the converge roles (the roles whose
-    diff from the plan target has a source, setting or delete row), computed on the independent ADOPT-state export."""
+    diff from the plan target has a source, setting or delete row). Round 15 (FALCON rule; rt-mutagen M11
+    runner2_support.py:133): computed by this module alone (independent_converge_roles), never by the runner's
+    converge_roles / converge_plan."""
     if name != 'closed-configuration' or not hasattr(sr, 'converge_roles'):
         return None
-    import datetime as dt
-    model = sr.freeze_plan.check_baseline(plan_export(frozen), 'sitting')
-    return {'converge_roles': sr.converge_roles(sr.converge_plan(model, frozen, sr.run_facts(run)))}
+    return {'converge_roles': independent_converge_roles(frozen)}
+
+
+def independent_converge_roles(frozen):
+    """Round 15: the closed-configuration roles whose source, deploy settings or variable names (a delete) differ
+    between the independent ADOPT-state export and the independent converged export (both built from the raw baseline
+    by this module's own code). A role whose only change is a value set is not one of them."""
+    before = {x["service"]["name"]: x for x in independent_export(frozen)["services"]}
+    after = {x["service"]["name"]: x for x in independent_export(frozen, converged=True)["services"]}
+    by_id = {i: n for n, i in frozen["target"]["services"].items()}
+    phase = next(p for p in frozen["phases"] if p["name"] == "closed-configuration")
+    roles = {by_id[o["arguments"]["serviceId"]] for o in phase["operations"]}
+    out = []
+    for r in sorted(roles):
+        b, a = before[r], after[r]
+        src = lambda x: {k: v for k, v in (x["config"].get("source") or {}).items() if v is not None}  # noqa: E731
+        dep = lambda x: {k: v for k, v in (x["config"].get("deploy") or {}).items() if v is not None}  # noqa: E731
+        if src(b) != src(a) or dep(b) != dep(a) or set(b["variableNames"]) - set(a["variableNames"]):
+            out.append(r)
+    return out
 
 
 class PipeKeyStore:
@@ -285,9 +309,21 @@ sr.PRIVATE_ROOT = Path(sys.argv[5]); sr.confirm = lambda p: None
 
 def authorized(baseline):
     """R4-Q1: the synthetic baseline with the writer's AUTHORIZED_TARGET project and environment ids (the runner
-    refuses a writer whose target is not the run's)."""
+    refuses a writer whose target is not the run's). Round 15 (secret-provision's inventory must equal the converged
+    state, brief item 2): production as the writer finds it is production as the baseline froze it plus the
+    closed-configuration phase, so the baseline itself carries the credential names a writer binding needs
+    (precheck_names) and the EMPTY client-portal (D01: no source, no variables)."""
     baseline["environment"]["project"]["id"] = sr.provision_operator.AUTHORIZED_TARGET["project_id"]
     baseline["environment"]["environment"]["id"] = sr.provision_operator.AUTHORIZED_TARGET["environment_id"]
+    names = precheck_names()
+    for s in baseline["services"]:
+        n = s["service"]["name"]
+        s["variableNames"] = sorted(set(s["variableNames"]) | names.get(n, set()))
+        if n == "client-portal":
+            s["config"]["source"] = None
+            s["variableNames"] = []
+        if n == "backup-trigger":  # the trigger holds only its coordinator token (names_precheck: trigger-extra)
+            s["variableNames"] = sorted(names.get(n, set()))
     return baseline
 
 
@@ -299,6 +335,12 @@ def binding_for(baseline, new_ids=None):
     ids = {s["service"]["name"]: s["service"]["id"] for s in baseline["services"]}
     ids.update((new_ids or {}).get("services", {}))
     names = precheck_names()
+    frozen = _frozen_for(ids)
+    if frozen is not None:
+        # Round 15: the names production has after closed-configuration (independent_export, converged): the
+        # binding lists exactly the inventory export's names, and that export must equal the converged state.
+        names = {x["service"]["name"]: set(x["variableNames"])
+                 for x in independent_export(frozen, converged=True)["services"]}
     return {**sr.provision_operator.AUTHORIZED_TARGET,
             "services": {r: {"id": ids.get(r) or str(uuid.uuid4()), "complete_names": True,
                              "names": sorted(names.get(r, ()))} for r in roles}}
@@ -318,7 +360,7 @@ def precheck_names():
 def att(step, run_dir=None):
     """R4-Q4: the exact named attestation for an attestation step (its action text split into checks). Round 11b: the
     admission attestation also names its admission run (admission_run_id, the run id of run_dir's manifest)."""
-    ev = {"result": "PASS", "checked": list(sr.attest_checks(step))}
+    ev = {"result": "PASS", "checked": named_checks(step)}
     if run_dir is not None:
         ev["admission_run_id"] = sr.load_manifest(run_dir)[0]["run_id"]
     return ev
@@ -397,7 +439,7 @@ def reviewed_head():
 def merge_evidence(services):
     """Round 5 merge close evidence: the readback, merge's exact named checks and the fixture's squash commit."""
     _, _, reviewed, squash, _ = merge_fixture()
-    return {"services": services, "result": "PASS", "checked": list(sr.attest_checks("merge")),
+    return {"services": services, "result": "PASS", "checked": named_checks("merge"),
             "main_merge_commit": squash, "reviewed_head_commit": reviewed}
 
 
@@ -558,6 +600,16 @@ def live_shape_export(kind="sitting", captured=None, ids=None):
 # baseline is found by its sha256 (the frozen plan's baseline_sha256): a transparent recorder around
 # freeze_plan.freeze keeps every raw baseline a test freezes (it calls the real freeze and returns its result as is).
 _RAW_BASELINES = {}
+_FROZEN = []  # every sitting plan frozen in this process, newest last (binding_for finds its run's plan by ids)
+
+
+def _frozen_for(ids):
+    """The newest sitting plan frozen in this process whose target service ids are `ids`' (None if none)."""
+    for f in reversed(_FROZEN):
+        t = f.get("target") or {}
+        if f.get("kind") == "sitting" and t.get("services") and all(ids.get(n) == i for n, i in t["services"].items()):
+            return f
+    return None
 
 
 def _record(module):
@@ -569,6 +621,7 @@ def _record(module):
     def freeze(baseline_raw, *args, **kwargs):
         out = real(baseline_raw, *args, **kwargs)
         _RAW_BASELINES[out["baseline_sha256"]] = baseline_raw
+        _FROZEN.append(out)
         return out
     freeze._records_raw = True
     module.freeze = freeze
@@ -677,7 +730,7 @@ def closed_configuration_close(frozen, due, converged=None):
     the recorded converge roles), the D12 first due, converged_export and converged_values (both captured more than
     CAPTURE_SKEW after the begin record: stamped 59.5 s ahead, built >= 0.6 s after the begin)."""
     exp = converged if converged is not None else _converged_later(frozen)
-    return {"staged_services": sorted(sr.expected_staged("closed-configuration")), "unrelated_staged_changes": 0,
+    return {"staged_services": phase_roles(frozen, "closed-configuration"), "unrelated_staged_changes": 0,
             "readback_matches_frozen_plan": True, "backup_first_due_utc_seconds": due,
             "converged_export": exp, "converged_values": converged_values(due, captured=exp["captured_at"])}
 
@@ -690,7 +743,7 @@ def with_converge_evidence(argv, frozen_path, write):
     import json
     if argv[:2] == ["begin", "closed-configuration"] and "--evidence" not in argv and hasattr(sr, "converge_plan"):
         frozen = json.loads(open(frozen_path).read())
-        now = sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=20)
+        now = sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=20)  # the runner's clock seam (tests patch sr.dt)
         argv = argv + ["--evidence", write(plan_export(frozen, captured=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")))]
     return argv
 
@@ -704,13 +757,12 @@ def begun_at(run_dir, plan_path, name):
 
 def inventory_export(frozen, binding=None, captured=None):
     """R14-Q1: secret-provision's pre-evidence: production after closed-configuration (independent_export,
-    converged), nothing staged, with each service's variable names exactly the binding's (binding_for's names when no
-    binding is given), captured now."""
+    converged), nothing staged, with each service's variable names exactly the binding's when one is given (round 15:
+    else the converged names, which binding_for lists for a frozen run), captured now."""
     e = independent_export(frozen, converged=True, captured=captured)
     if binding is None:
-        names = {r: sorted(n) for r, n in precheck_names().items()}
-    else:
-        names = {r: sorted(row["names"]) for r, row in binding["services"].items()}
+        return e  # round 15: the converged names themselves (binding_for lists these for a frozen run)
+    names = {r: sorted(row["names"]) for r, row in binding["services"].items()}
     for x in e["services"]:
         x["variableNames"] = list(names.get(x["service"]["name"], []))
     return e
@@ -724,4 +776,48 @@ def began(fake, writes=1):
             on_ready(writes)
         return fake(args, timeout)
     return run
+
+
+def adopt_fake_names(case, f, head=None):
+    """Round 15 (secret-provision's inventory must equal the converged state, brief item 2): a test that drives the
+    writer with the main suite's Fake production (test_provision_operator.Fake) must freeze its plan from a baseline
+    that already carries Fake's names, since production at secret-provision is the baseline plus the
+    closed-configuration phase. client-portal stays EMPTY (D01): its names and values are removed from Fake (the
+    writer then generates its roles). The plan is frozen again and written to case.plan (call before any history);
+    Fake's binding then lists exactly the converged names (independent_export). Returns f."""
+    import json
+    portal = "client-portal"
+    f.binding["services"][portal]["names"] = []
+    f.data[portal] = {k: v for k, v in f.data[portal].items() if k.startswith("RAILWAY_")}
+    names = {r: set(row["names"]) for r, row in f.binding["services"].items()}
+    for s in case.baseline["services"]:
+        n = s["service"]["name"]
+        if n != portal:
+            s["variableNames"] = sorted(set(s["variableNames"]) | names.get(n, set()))
+    case.frozen = _fp.freeze(json.dumps(case.baseline), head or reviewed_head())
+    case.plan.write_text(json.dumps(case.frozen))
+    conv = {x["service"]["name"]: sorted(x["variableNames"])
+            for x in independent_export(case.frozen, converged=True)["services"]}
+    for r, row in f.binding["services"].items():
+        row["names"] = conv.get(r, [])
+    for role, values in plan_values(1798023600).items():  # the phase's non-secret values, as production holds them
+        for n, v in values.items():
+            f.data[role].setdefault(n, v)
+    return f
+
+
+def named_checks(step):
+    """Round 15 (FALCON rule): an attestation's named checks as the operator types them from the printed step text:
+    each action of the step split at '; ' (admission's at ', '). Read from the step data, not through the runner's
+    attest_checks."""
+    sep = ", " if step == "admission" else "; "
+    return [c for a in sr.BY_NAME[step]["actions"] for c in a.split(sep)]
+
+
+def phase_roles(frozen, phase_name):
+    """Round 15 (FALCON rule): the roles a frozen plan's phase operates on (its operations' service ids, named through
+    the plan's target), sorted; not the runner's expected_staged."""
+    by_id = {i: n for n, i in frozen["target"]["services"].items()}
+    phase = next(p for p in frozen["phases"] if p["name"] == phase_name)
+    return sorted({by_id[o["arguments"]["serviceId"]] for o in phase["operations"]})
 

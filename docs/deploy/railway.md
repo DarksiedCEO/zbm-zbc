@@ -202,6 +202,16 @@ one in a chat or a ticket. Mark each one **Sealed** in Railway (its value is the
 `LEDGER_CALLERS`: it holds hashes only and is set **not** Sealed, so it can be read back (see below). Each must
 be a different value: several services refuse to start when two of their tokens are equal.
 
+**Keep a copy of every Sealed token in your password manager** before you mark it Sealed: Railway never shows a
+Sealed value again, and no one can read it back. This includes the four `LEDGER_SERVICE_TOKEN` values (orchestrator,
+finance, legal, seo), `ZBM_SERVICE_TOKEN` (detection) and every other value in the table above that you set Sealed
+(a caller map too, if you set it Sealed). The Gate 5 secret writer cannot read a Sealed
+value; when it needs one it asks you for it at a hidden prompt. So the sitting runner lists, at
+`production-branch-repoint` (before the first step that cannot be undone), every existing credential the writer could
+ask for, and you confirm, one by one, that you hold a copy (`HELD <service>.<NAME> <chain head>`). Without a copy of
+one of them, do not confirm: the runner then refuses there and nothing is begun
+(docs/deploy/gate5-sitting-checklist.md, Round 15).
+
 | Secret | Generate with | Set on (owner) | Also used by (references, not copies) |
 |---|---|---|---|
 | `ZBM_SERVICE_TOKEN` | `openssl rand -hex 32` | detection | orchestrator `DETECTION_SERVICE_TOKEN` (reference) |

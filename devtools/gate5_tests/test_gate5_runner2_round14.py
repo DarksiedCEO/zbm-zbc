@@ -78,7 +78,9 @@ class CompareBothDirections(r13.LiveBase):
             ("legal:tcp", lambda e: svc(e, "legal").update(
                 tcpProxies=[{"domain": "x.proxy.rlwy.net", "proxyPort": 1234, "applicationPort": 8420}])),
             ("orchestrator:state", lambda e: svc(e, "orchestrator")["service"].update(state="REMOVED")),
-            ("client-portal:latestDeployment", lambda e: svc(e, "client-portal").update(
+            # Round 15: the live-shape baseline does not report the portal's latest deployment; an export that does
+            # differs in what it reports (both directions are compared).
+            ("client-portal:latestDeployment-reported", lambda e: svc(e, "client-portal").update(
                 latestDeployment={"id": str(uuid.uuid4()), "at": "2026-12-22T10:00:00Z"})),
         ]
         for want, mutate in cases:
@@ -409,7 +411,8 @@ class ReadbackHelper(r13.LiveBase):
         for s in self.conv["services"]:
             n = s["service"]["name"]
             d = {"RAILWAY_SERVICE_ID": t["services"][n], "RAILWAY_PROJECT_ID": t["project_id"],
-                 "RAILWAY_ENVIRONMENT_ID": t["environment_id"]}
+                 "RAILWAY_ENVIRONMENT_ID": t["environment_id"], "RAILWAY_SERVICE_NAME": n,  # round 15: names too
+                 "RAILWAY_PROJECT_NAME": "zbm-zbc", "RAILWAY_ENVIRONMENT_NAME": "production"}
             d.update({v: self.values.get(n, {}).get(v, "SECRET-" + v) for v in s["variableNames"]})
             self.data[n] = d
 
@@ -475,15 +478,16 @@ class WriterEntries(r13.RealWriterWalk):
         self.assertEqual(self.status_of("secret-provision"), "PASS")
 
     def test_a_wrong_format_sealed_value_without_a_copy_is_asked_again(self):
-        """A Sealed value with no readable copy (client-portal PORTAL_EVIDENCE_KEY): only its format can be checked at
-        the prompt; a wrong one is asked again (before round 14 it reached plan() and refused)."""
-        role = ("client-portal", "PORTAL_EVIDENCE_KEY")
+        """A Sealed value with no readable copy (legal LEGAL_LINK_TAG_KEY; its only copy would be on client-portal,
+        which is EMPTY, D01; round 15: the portal itself holds nothing): only its own rules can be checked at the
+        prompt; a wrong one is asked again (before round 14 it reached plan() and refused)."""
+        role = ("legal", "LEGAL_LINK_TAG_KEY")
         self.sealed = [role]
-        good = hashlib.sha256(b"r14-portal-evidence").hexdigest()
+        good = hashlib.sha256(b"r14-link-tag").hexdigest()
         with patch.object(sr.provision_operator.sys, "stderr", io.StringIO()):
-            self.assertIsNone(self.walk_to_writer(add=[role], typed=dict(r13.TYPED, **{"client-portal.PORTAL_EVIDENCE_KEY":
+            self.assertIsNone(self.walk_to_writer(add=[role], typed=dict(r13.TYPED, **{"legal.LEGAL_LINK_TAG_KEY":
                                                                            [good.upper(), good]})))
-        self.assertEqual(self.prod.asked.count("client-portal.PORTAL_EVIDENCE_KEY"), 2)
+        self.assertEqual(self.prod.asked.count("legal.LEGAL_LINK_TAG_KEY"), 2)
         self.assertEqual(self.status_of("secret-provision"), "PASS")
 
     def test_a_sealed_value_must_match_its_readable_copy(self):
@@ -538,7 +542,7 @@ class WriterEntries(r13.RealWriterWalk):
         b = self.shown()["writer_budget"]
         self.assertEqual(b, sr.writer_budget())
         self.assertEqual(b["max_cli_calls"], 1 + 3 * 12 + 3 * b["max_writes"])  # R14-Q2
-        self.assertIn("plus any existing Sealed value", self.shown()["writer_will_ask_for_note"])
+        self.assertIn("confirmed held at production-branch-repoint", self.shown()["writer_will_ask_for_note"])
 
     def test_repeat_prompt_has_no_internal_suffix(self):
         po = sr.provision_operator
@@ -593,7 +597,7 @@ class LiveRailwayShape(r13.LiveBase):
         self.assertIn("equal in every compared field", sr.verify("adopt", independent_export(self.frozen), self.run,
                                                                  self.frozen))
         for k, v, want in (("healthcheckTimeout", 120, "ADOPT_PORTAL_NOT_EMPTY"),
-                           ("runtime", "V3", "ADOPT_INCOMPLETE:client-portal:deploy:runtime")):
+                           ("runtime", "V3", "ADOPT_PORTAL_NOT_EMPTY")):  # round 15: platform keys pinned to defaults
             with self.subTest(k):
                 e = independent_export(self.frozen)
                 svc(e, "client-portal")["config"]["deploy"][k] = v
@@ -691,7 +695,7 @@ class D01(unittest.TestCase):
                       "must show a deployment id not recorded at any earlier step", "at most 30 minutes old"):
             self.assertIn(claim, d07["resolution"])
         self.assertEqual(sr.CAPTURE_WINDOW, dt.timedelta(minutes=30))
-        self.assertEqual(sr.decision_fp(d07), "1ce4f2e5")
+        self.assertEqual(sr.decision_fp(d07), "f391adba")  # round 15: clause rewritten (was 1ce4f2e5)
 
 
 if __name__ == "__main__":

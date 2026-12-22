@@ -189,6 +189,13 @@ def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd
     must equal the preflight. EOF or anything but GO: no write."""
     validate(binding)
     snapshots,changes=preflight(binding,read,prompt,generate,say=say)
+    if say is not None:
+        # Round 15 (rt-splitsecond lost-update:292, brief item 7): a known limit, not a check. The Railway CLI has no
+        # compare-and-set: a set of the same name by anyone else between the writer's read and its write is
+        # overwritten without notice (a change to any other name is detected by the reads and ends the run UNKNOWN).
+        say('WARNING: until this writer ends, change NO variable of these services in the Railway dashboard or with '
+            'another CLI: the CLI has no compare-and-set, so a concurrent set of a name the writer writes would be '
+            'overwritten without notice.')
     os.write(ready_fd,('READY %d\n'%len(changes)).encode());os.close(ready_fd)
     got=b''
     while len(got)<3:
@@ -218,12 +225,13 @@ def announce(text):
     sys.stderr.write(text+'\n');sys.stderr.flush()
 
 def preflight(binding,read,prompt,generate,say=None):
-    """Round 14 (brief item 3): everything before the first write, read-only. (1) names-level refusals (names_precheck);
-    (2) one read of every service; (3) every names check against production and the binding, for ALL services, before
-    any prompt; (4) the COMPLETE list of hidden entries is shown (names only); (5) every hidden entry fully validated at
-    the prompt and asked again (3 tries): its format (check_entry, Sealed values too) and the cross-value rules (a
-    Sealed value equals any known copy of its role; a NEW value differs from every other known value); (6) plan() and
-    generation. Returns (snapshots, changes)."""
+    """Round 14/15: everything before the first write, read-only. (1) names-level refusals (names_precheck); (2) one
+    read of every service; (3) every names check against production and the binding, for ALL services, before any
+    prompt; (4) the COMPLETE list of hidden entries (credential_plan.writer_asks, the ONE function the sitting runner's
+    custody list at production-branch-repoint also uses) is shown, names only; (5) plan()'s rules (credential_plan.rules,
+    the ONE rulebook) on the read values before any prompt; (6) every hidden entry, caller maps and LEDGER_CALLERS
+    first, checked at its own prompt with plan()'s rules on everything known so far and asked again (3 tries) on any
+    refusal or format error; (7) plan() and generation. Returns (snapshots, changes)."""
     names={s:row['names'] for s,row in binding['services'].items()}
     need(not c.names_precheck(names))
     snapshots={s:checked_read(binding,s,read) for s in sorted(binding['services'])}
@@ -238,34 +246,27 @@ def preflight(binding,read,prompt,generate,say=None):
             need(all(n.startswith('RAILWAY_') or n in ('BACKUP_COORD_TOKEN','BACKUP_LAUNCH_ENABLED') for n in listed))
             if 'BACKUP_LAUNCH_ENABLED' in listed:
                 need(data.get('BACKUP_LAUNCH_ENABLED')=='0')
-    sealed=[(s,n) for s in sorted(snapshots) for n in sorted(names[s])
-            if (s,n) in c.REQUIRED and snapshots[s].get(n) is None]
-    entry=c.operator_entry(names)
+    readable={(s,n) for s in snapshots for n in names[s] if snapshots[s].get(n) is not None}
+    sealed,entry=c.writer_asks(names,readable)
     if say is not None:  # the CLI (main) shows it on the operator's terminal; a direct call stays silent
         say('writer_will_ask_for (complete): '+(', '.join([_label(x,False) for x in sealed]+[_label(x,True) for x in entry])
                                                  or 'nothing'))
-    inventory={};known={}
-    for s in sorted(snapshots):
-        for n in sorted(names[s]):
-            if (s,n) in c.REQUIRED and snapshots[s].get(n) is not None:
-                v=snapshots[s][n];need(type(v) is str and bool(v))
-                inventory[(s,n)]=c.Cell.supplied(v);known.setdefault(c.role_of((s,n)),v)
-    for slot in sealed:
-        role=c.role_of(slot)
-        def rule(v,role=role,slot=slot):
-            c.check_entry(slot,v)
-            need(role not in known or known[role]==v or slot in c.CALLERS or slot==c.LEDGER_MAP)
-        v=entry_value(prompt,_label(slot,False),slot,check=rule)
-        inventory[slot]=c.Cell.supplied(v);known.setdefault(role,v)
-    entered={}
-    for role in entry:
-        def rule(v,role=role):
-            c.check_entry(role,v)
-            need(all(v!=x for r,x in known.items() if r!=role))
-        v=entry_value(prompt,_label(role,True),role,check=rule)
-        inventory[role]=c.Cell.supplied(v);entered[role]=v;known[role]=v
-    for role in c.REQUIRED:
-        if role not in inventory:inventory[role]=c.Cell.absent()
+    raw={}
+    for (s,n) in c.REQUIRED:
+        v=snapshots[s].get(n) if n in names[s] else None
+        need(v is None or (type(v) is str and bool(v)))
+        raw[(s,n)]=v
+    pending=set(sealed)|set(entry)
+    for slot in pending:raw.pop(slot,None)
+    c.rules(raw,pending)  # the read values alone already break a rule: refuse before any prompt
+    def ask(slot,new):
+        def rule(v):
+            c.rules({**raw,slot:v},pending-{slot})
+        raw[slot]=entry_value(prompt,_label(slot,new),slot,check=rule);pending.discard(slot)
+    for slot in sealed:ask(slot,False)
+    for role in entry:ask(role,True)
+    entered={role:raw[role] for role in entry}
+    inventory={k:(c.Cell.supplied(v) if v is not None else c.Cell.absent()) for k,v in raw.items()}
     planned=c.plan(inventory)
     generated={}
     for role in planned._generation:
@@ -375,8 +376,8 @@ def entry_value(prompt,label,role,check=None):
             need(type(value) is str and bool(value))
             (check or (lambda v:c.token(v,role)))(value)
             return value
-        except (Refused,c.Refused):
-            if attempt==ENTRY_TRIES:raise
+        except Exception:  # round 15 (rt-gremlin crash-on-input:222): ANY error from a check is a re-ask
+            if attempt==ENTRY_TRIES:raise Refused('provisioning refused; keep rollout HOLD') from None
             name=label[:-len(NEW_ENTRY)] if label.endswith(NEW_ENTRY) else label
             sys.stderr.write(name+': the two entries differ, the format is wrong, or the value conflicts with another '
                              'known value; enter it again '

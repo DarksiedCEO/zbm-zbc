@@ -764,6 +764,7 @@ from pathlib import Path
 sr.KEYSTORE = PipeKeyStore(int(r), int(w))
 sr.PRIVATE_ROOT = Path(private); sr.confirm = lambda p: None; sr.open_blockers = lambda n: []
 sr.WRITER_TIMEOUT_SECONDS = float(timeout)
+sr.WRITER_WRITE_TIMEOUT_SECONDS = float(timeout)  # round 15: the write phase's own deadline (from GO)
 try:
     rc = sr.main(sys.argv[7:])
 except sr.Refused as e:
@@ -779,7 +780,7 @@ class WriterSupervision(Base):
 
     def setUp(self):
         super().setUp()
-        f = Fake()
+        f = __import__("runner2_support").adopt_fake_names(self, Fake())  # round 15: inventory == converged
         # R4-Q1: the binding must name the run's bound service ids; move Fake's existing roles onto them.
         bound = {sv["service"]["name"]: sv["service"]["id"] for sv in self.baseline["services"]}
         for role, row in f.binding["services"].items():

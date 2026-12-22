@@ -62,6 +62,13 @@ def plan_names(frozen):
     need(type(frozen) is dict and frozen.get('schema') == 'gate5-frozen-plan-v1' and frozen.get('kind') == 'sitting',
          'PLAN')
     t = frozen.get('target') or {}
+    # Round 15 (rt-usurper confused-deputy:106, brief item 6): anchored like the writer: the plan's target must be the
+    # writer's hard-coded AUTHORIZED_TARGET (project and environment); any other plan reads nothing.
+    auth = _load('provision_operator').AUTHORIZED_TARGET
+    need(type(t) is dict and t.get('project_id') == auth['project_id'] and t.get('environment_id') == auth['environment_id'],
+         'NOT_THE_AUTHORIZED_TARGET')
+    need(type(t.get('services')) is dict and all(type(n) is str and type(i) is str and SERVICE_SLOT.fullmatch(i)
+                                                  for n, i in t['services'].items()), 'PLAN')
     by_id = {i: n for n, i in (t.get('services') or {}).items()}
     phase = [p for p in frozen.get('phases') or [] if p.get('name') == 'closed-configuration']
     need(len(phase) == 1, 'PLAN')
@@ -81,12 +88,17 @@ def readback(frozen, read, now=None):
     """{captured_at, roles}: for each role, read(role) and keep only the plan's names (all must be present, as text).
     read(role) returns the service's variables (the CLI's JSON object), checked to be that service's."""
     t = frozen['target']
+    plan = plan_names(frozen)  # refuses any plan not on the AUTHORIZED_TARGET before the first read
+    auth = _load('provision_operator').AUTHORIZED_TARGET
     roles = {}
-    for role, (sid, names) in plan_names(frozen).items():
+    for role, (sid, names) in plan.items():
         data = read(role)
-        need(type(data) is dict and data.get('RAILWAY_SERVICE_ID') == sid
+        # Round 15: every identity the writer's checked_read checks (ids and names of project, environment, service).
+        need(type(data) is dict and data.get('RAILWAY_SERVICE_ID') == sid and data.get('RAILWAY_SERVICE_NAME') == role
              and data.get('RAILWAY_PROJECT_ID') == t['project_id']
-             and data.get('RAILWAY_ENVIRONMENT_ID') == t['environment_id'], 'NOT_THE_PLAN_SERVICE:' + role)
+             and data.get('RAILWAY_ENVIRONMENT_ID') == t['environment_id']
+             and data.get('RAILWAY_PROJECT_NAME') == auth['project_name']
+             and data.get('RAILWAY_ENVIRONMENT_NAME') == auth['environment_name'], 'NOT_THE_PLAN_SERVICE:' + role)
         kept = {}
         for n in names:
             v = data.get(n)
@@ -103,6 +115,7 @@ class ReadOnlyCLI:
 
     def __init__(self, frozen):
         op = _load('provision_operator')
+        plan_names(frozen)  # round 15: the AUTHORIZED_TARGET anchor before any CLI object exists
         t = frozen['target']
         self._cli = op.CLI.__new__(op.CLI)  # the call transport without the writer binding's validation
         self._cli.binding = {'project_id': t['project_id'], 'environment_id': t['environment_id'],
@@ -117,12 +130,35 @@ class ReadOnlyCLI:
 
 
 def write_private(path, obj):
+    """Round 15 (rt-blackout partial-write-left:123, info): atomic and never overwriting. The JSON goes to a new temp
+    file in the same directory (O_EXCL, 0600), fsync, then a hard link to the final name (refuses OUT_EXISTS if it
+    exists), the temp name removed, the directory fsynced. A crash leaves no file at the final name or the complete
+    one; never a torn file."""
     p = Path(path)
     root, parent = str(PRIVATE_ROOT.resolve()), str(p.parent.resolve()) if p.is_absolute() else ''
     need(p.is_absolute() and (parent == root or parent.startswith(root + '/')), 'OUT_MUST_BE_PRIVATE')
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, 'w') as f:
-        f.write(json.dumps(obj, sort_keys=True))
+    data = json.dumps(obj, sort_keys=True).encode()
+    tmp = p.parent / ('.tmp-converged-' + os.urandom(8).hex())
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        try:
+            os.link(tmp, p)
+        except FileExistsError:
+            raise Refused('OUT_EXISTS') from None
+    finally:
+        os.unlink(tmp)
+    dfd = os.open(p.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(dfd)
+    finally:
+        os.close(dfd)
 
 
 def main(argv=None):

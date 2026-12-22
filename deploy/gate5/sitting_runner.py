@@ -114,12 +114,28 @@ WRITER_ENTRY_SECONDS = 1800
 WRITER_CALL_SECONDS = 5
 WRITER_MARGIN_SECONDS = 600
 WRITER_TIMEOUT_SECONDS = None  # a test may set a fixed timeout; None = the computed budget
+# Round 15 (rt-blackout partial-write-left:3654, brief item 3): the write phase has its OWN deadline, started when GO
+# is answered: the write phase's worst case for the planned writes (a full re-read of every service before the first
+# write and after the last, plus read/write/read per write) at the assumed seconds per call, plus the margin. So a
+# slow preflight (hidden entries) can never leave the writes too little time. A test may set a fixed value.
+WRITER_SERVICES = 12
+WRITER_WRITE_TIMEOUT_SECONDS = None
+
+def writer_write_seconds(writes):
+    """The write-phase deadline (seconds after GO) for `writes` planned writes."""
+    if WRITER_WRITE_TIMEOUT_SECONDS is not None:
+        return WRITER_WRITE_TIMEOUT_SECONDS
+    return (2 * WRITER_SERVICES + 3 * writes) * WRITER_CALL_SECONDS + WRITER_MARGIN_SECONDS
 
 def writer_budget():
     b = provision_operator.call_budget()
     computed = WRITER_ENTRY_SECONDS + b['max_cli_calls'] * WRITER_CALL_SECONDS + WRITER_MARGIN_SECONDS
     return {**b, 'assumed_seconds_per_cli_call': WRITER_CALL_SECONDS, 'entry_seconds': WRITER_ENTRY_SECONDS,
-            'timeout_seconds': computed if WRITER_TIMEOUT_SECONDS is None else WRITER_TIMEOUT_SECONDS}
+            'timeout_seconds': computed if WRITER_TIMEOUT_SECONDS is None else WRITER_TIMEOUT_SECONDS,
+            'write_phase_seconds_at_most': writer_write_seconds(b['max_writes']),
+            'write_phase_note': 'timeout_seconds runs from launch to READY (preflight and hidden entries); the write '
+                                'phase gets its own deadline from GO: (24 + 3 x planned writes) calls x '
+                                + str(WRITER_CALL_SECONDS) + ' s + ' + str(WRITER_MARGIN_SECONDS) + ' s'}
 LA = 'America/Los_Angeles'
 try:  # resolved at import (tzdata lookups may import), never lazily after argument parsing
     LA_TZ = ZoneInfo(LA)
@@ -394,6 +410,10 @@ STEPS = [
         'None.', 'decisions'),
     step('production-branch-repoint', 'operator', ['decisions'], ['Branch production exists on DarksiedCEO/zbm-zbc '
                                                                   'with head 569b029 (D07)',
+        'Custody check (round 15), before this first step that cannot be undone: begin lists every value the writer '
+        'could ask for at secret-provision (the new backup/alert values and every existing credential: the runner '
+        'cannot see which are Sealed) and asks, one by one, HELD <name> <chain head>: you hold a copy in the password '
+        'manager. Anything else refuses CUSTODY_NOT_CONFIRMED and nothing is begun',
         'Stage source branch=production for detection, ledger, orchestrator, stripe-gateway only; nothing else '
         'staged; approve; commit',
         'If the commit started a new build, redeploy each service\'s recorded pre-repoint deployment (same image)',
@@ -405,9 +425,10 @@ STEPS = [
     step('merge', 'operator', ['production-branch-repoint'], ['Approve exact reviewed head and CI; squash merge: main '
                                                               'no longer reaches the four production-branch services '
                                                               '(D07)',
-        'Read back by commit: detection, ledger, orchestrator, stripe-gateway still deploy DarksiedCEO/zbm-zbc '
-        'production@' + PRODUCTION_COMMIT_FULL + ' with the image digest recorded at the repoint; operator '
-        'attestation result PASS'],
+        'Read back: detection, ledger, orchestrator, stripe-gateway still deploy DarksiedCEO/zbm-zbc '
+        'production@' + PRODUCTION_COMMIT_FULL + ' with the image digest recorded at the repoint; one deployment id '
+        'per service, all different (an id recorded earlier for another service refuses); each row captured after '
+        'this begin, at most 30 minutes old; the ids are recorded; operator attestation result PASS'],
         'Revert commit on main; redeploy the recorded post-repoint deployment of any service that left '
         'production@569b029.', 'production_readback'),
     step('new-resources', 'operator', ['merge'], ['ADOPT (round 12, path A): the first sitting (Nov 21) already created '
@@ -460,9 +481,12 @@ STEPS = [
                                                              'apply',
         'Staged diff contains exactly the writer names from writer-state.json and nothing else (D04); approve; commit; '
         'close evidence lists those staged names and the runner compares them with writer-state.json',
-        'Read back by commit, not deployment ID: legacy Ledger, orchestrator, stripe-gateway and detection deploy '
-        'DarksiedCEO/zbm-zbc production@' + PRODUCTION_COMMIT_FULL + ' with the repoint image digest (D06, D07); '
-        'record new rollback deployment IDs; zero staged changes remain'],
+        'Read back (round 15: the runner checks commit AND deployment ids): legacy Ledger, orchestrator, '
+        'stripe-gateway and detection each show repo DarksiedCEO/zbm-zbc, branch production, deployment commit '
+        + PRODUCTION_COMMIT_FULL + ', the image digest recorded at the repoint (D06, D07), a deployment id and a '
+        'captured_at after this begin and at most 30 minutes old; the four ids must differ, an id recorded earlier '
+        'for another service refuses, and each of the four that this commit staged must show a deployment id not '
+        'recorded at any earlier step (READBACK_REPLAYED); the ids are recorded; zero staged changes remain'],
         'Do not discard: writes are durable. Reconcile names against writer-state.json; redeploy recorded rollback '
         'deployments if a build changed.', 'secret_commit', 'compliance_guard'),
     step('compliance-commission', 'operator', ['secret-commit'], [
@@ -2035,7 +2059,7 @@ def export_for(ev, frozen, after, now, code, skew_after=False):
         model = freeze_plan.check_baseline(ev, 'sitting', json.loads(gate5_text('topology_plan.json')))
     except freeze_plan.Refused as e:
         raise Refused(str(e)) from None
-    except (KeyError, TypeError, AttributeError, ValueError, IndexError):
+    except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError):
         raise Refused(code + '_SCHEMA') from None
     t = fresh_capture(ev['captured_at'], after, now, code)
     if skew_after:
@@ -2075,9 +2099,10 @@ def model_view(m):
     """The comparable view of one service of the export model (everything but its id; stagedChanges must be [] in
     every export the runner reads: check_baseline refuses STAGED_CHANGES_PRESENT)."""
     return {'source': {k: v for k, v in m['source'].items() if v is not None}, 'deploy': dict(m['deploy']),
+            'build': dict(m['build']),
             'variableNames': sorted(m['variableNames']), 'domains': m['domains'], 'tcpProxies': m['tcpProxies'],
             'mounts': dict(m['mounts']), 'state': m['state'], 'backupSchedules': dict(m['backupSchedules']),
-            'latestDeployment': m['latestDeployment']}
+            'latestDeployment': m['latestDeployment'], 'latestDeploymentReported': m['latestDeploymentReported']}
 
 EXPECTED_STEPS = ('baseline', 'new-resources', 'closed-configuration')
 VOLUME_FIELDS = ('id', 'serviceId', 'mountPath', 'sizeMB', 'region', 'name', 'state')
@@ -2099,19 +2124,24 @@ def expected_after(step, frozen, facts):
         p = frozen['preserve'][n]
         vol = p.get('volume')
         svc[n] = {'source': {k: v for k, v in (p.get('source') or {}).items() if v is not None},
-                  'deploy': dict(p.get('deploy') or {}), 'variableNames': list(p['variableNames']),
+                  'deploy': dict(p.get('deploy') or {}), 'build': dict(p['build']),
+                  'variableNames': list(p['variableNames']),
                   'domains': p['domains'], 'tcpProxies': p['tcpProxies'],
                   'mounts': {vol['id']: vol['mountedOn']['mountPath']} if vol else {},
-                  'state': p.get('state'), 'backupSchedules': dict(p.get('backupSchedules') or {})}
+                  'state': p.get('state'), 'backupSchedules': dict(p.get('backupSchedules') or {}),
+                  'latestDeploymentReported': p['latestDeploymentReported']}
     if step != 'baseline' and facts.get('production-branch-repoint') is not None:
         for n in pt.REPO_SOURCED:
             svc[n]['source'] = {'repo': pt.REPO, 'branch': pt.PRODUCTION_BRANCH}
     if step != 'baseline':
         portal_platform = {k: v for k, v in svc['client-portal']['deploy'].items()
                            if k in freeze_plan.PLATFORM_DEPLOY_KEYS}  # platform defaults, pinned unchanged
-        svc['client-portal'] = {'source': {}, 'deploy': portal_platform, 'variableNames': [], 'domains': EMPTY_DOMAINS,
+        reported = svc['client-portal']['latestDeploymentReported']
+        svc['client-portal'] = {'source': {}, 'deploy': portal_platform, 'build': svc['client-portal']['build'],
+                                'variableNames': [], 'domains': EMPTY_DOMAINS,
                                 'tcpProxies': [], 'mounts': {}, 'state': svc['client-portal']['state'],
-                                'backupSchedules': {}, 'latestDeployment': None}
+                                'backupSchedules': {}, 'latestDeploymentReported': reported,
+                                **({'latestDeployment': None} if reported else {})}  # round 15: only if reported
     if step == 'closed-configuration':
         for role, tt in converge_target().items():
             e = svc[role]
@@ -2144,6 +2174,7 @@ def compare(model, expected):
     for n, e in sorted(expected['services'].items()):
         m = model_view(model['services'][n])
         out += [n + ':source'] if m['source'] != e['source'] else []
+        out += [n + ':build'] if m['build'] != e['build'] else []  # round 15
         out += [n + ':deploy:' + k for k in sorted(set(m['deploy']) | set(e['deploy']))
                 if m['deploy'].get(k) != e['deploy'].get(k)]
         out += [n + ':names-missing:' + x for x in e['variableNames'] if x not in m['variableNames']]
@@ -2156,7 +2187,9 @@ def compare(model, expected):
             out.append(n + ':backupSchedules-reported')
         elif m['backupSchedules'] != e['backupSchedules']:
             out.append(n + ':backupSchedules')
-        if 'latestDeployment' in e and m['latestDeployment'] != e['latestDeployment']:
+        if m['latestDeploymentReported'] != e['latestDeploymentReported']:
+            out.append(n + ':latestDeployment-reported')  # round 15: reported on one side only
+        elif 'latestDeployment' in e and m['latestDeployment'] != e['latestDeployment']:
             out.append(n + ':latestDeployment')
     for o, e in sorted(expected['volumes'].items()):
         v = model['volumes'][o]
@@ -2165,13 +2198,19 @@ def compare(model, expected):
     return out
 
 def compare_note(model, expected):
-    """Round 14: what a PASS compared, worded exactly (never 'field by field')."""
+    """Round 14/15: what a PASS compared, worded exactly (never 'field by field'). Round 15 (rt-counterfeit
+    vacuous-success-condition:2417): 'client-portal has no deployment' only when the export reported the portal's
+    latest deployment and it was compared; otherwise the note says it was not reported and not checked."""
     reported = any(model['services'][n]['backupSchedules'] or e['backupSchedules']
                    for n, e in expected['services'].items())
-    return ('equal in every compared field: source, deploy settings, variable-name sets, domains, TCP proxies, mounts, '
-            'service state, volumes (id, attachment, path, size, region, name, state), environment (region, buckets, '
-            'shared variable names, workspace, ephemeral); no staged change; client-portal has no deployment; '
-            'latest deployments of the other services not compared (they change with each deploy); '
+    portal = expected['services'].get('client-portal', {})
+    return ('equal in every compared field: source, deploy settings, build, variable-name sets, domains, TCP proxies, '
+            'mounts, service state, whether each latest deployment is reported, volumes (id, attachment, path, size, '
+            'region, name, state), environment (region, buckets, shared variable names, workspace, ephemeral); no '
+            'staged change; '
+            + ('client-portal has no deployment (reported and compared); ' if 'latestDeployment' in portal else
+               'client-portal latest deployment not reported by the export; not checked; ')
+            + 'latest deployments of the other services not compared (they change with each deploy); '
             + ('backup schedules compared' if reported else
                'backup schedules not reported by the export; not checked'))
 
@@ -2363,8 +2402,15 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         # from this export, which the runner checks itself: the one export model on the plan's target, captured after
         # the run's last record (the closed-configuration PASS) and fresh, nothing staged anywhere (check_baseline:
         # STAGED_CHANGES_PRESENT / STAGED_VOLUME_CHANGES / BASELINE_STAGED). It replaces R7-Q1's typed staged count.
-        export_for(ev, frozen, last_record_at(run_of(d, ctx)), now, 'INVENTORY')
-        return 'inventory export fresh, nothing staged environment-wide (D04)', None
+        run = run_of(d, ctx)
+        model = export_for(ev, frozen, last_record_at(run), now, 'INVENTORY')
+        # Round 15 (rt-revenant stale-state-accepted:2366, brief item 2): production must still be exactly the state
+        # the closed-configuration PASS proved (the full comparison model), before READY and the one-time latch.
+        expected = expected_after('closed-configuration', frozen, run_facts(run))
+        left = compare(model, expected)
+        need(not left, 'INVENTORY_NOT_CONVERGED:' + ';'.join(left)[:200])
+        return ('inventory export fresh, nothing staged environment-wide (D04); all 12 services and 7 volumes equal '
+                'to the closed-configuration state ' + compare_note(model, expected)), None
     if kind == 'baseline':
         note = baseline_check(ev, frozen, evidence_sha, now)
         if frozen.get('kind') in BASELINE_AFTER_BEGIN_KINDS:
@@ -2414,6 +2460,10 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         need(not portal['source'] and portal['variableNames'] == [] and portal['tcpProxies'] == []
              and not any(portal['domains'].values()) and not portal['mounts']
              and not set(portal['deploy']) - freeze_plan.PLATFORM_DEPLOY_KEYS
+             # Round 15 (brief item 11): each platform setting present is Railway's default; the build block is
+             # empty or Railway's default (RAILPACK/V3) exactly.
+             and all(v == freeze_plan.PLATFORM_DEFAULTS[k] for k, v in portal['deploy'].items())
+             and portal['build'] in ({}, freeze_plan.DEFAULT_BUILD)
              and portal['latestDeployment'] is None and not portal['backupSchedules'],
              'ADOPT_PORTAL_NOT_EMPTY')  # round 14: no deployment either
         expected = expected_after('new-resources', frozen, run_facts(run))
@@ -2470,8 +2520,14 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             need(ev['control_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'CONTROL_NOT_HEALTHY')
             rid = ev['alert_delivery_receipt_id']
             need(type(rid) is str and RECEIPT_ID.fullmatch(rid) is not None, 'ALERT_RECEIPT_INVALID')
+            # Round 15 (rt-revenant stale-state-accepted:2474, info; brief item 15): an id already recorded in this
+            # run (any earlier record's facts, note or evidence digest: a deployment id, a commit, a receipt) refuses.
+            # Offline the runner cannot prove the receipt is new to the alert provider; that stays the operator's.
+            need(rid not in recorded_strings(run_of(d, ctx)), 'ALERT_RECEIPT_REUSED')
             health_fresh(ev, d, ctx, step, now)
-            return note + '; control health and authentication PASS (fresh); alert delivery receipt recorded', None
+            return (note + '; control health and authentication PASS (fresh); alert delivery receipt id well-formed '
+                    'and not one recorded earlier in this run (recorded; its delivery is the operator\'s readback, '
+                    'not verified by the runner)', {'alert_delivery_receipt_id': rid})
         if extra == OWNER_HEALTH_KEYS | {'captured_at'}:
             need(ev['native_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'OWNER_NOT_HEALTHY')
             health_fresh(ev, d, ctx, step, now)
@@ -2855,6 +2911,14 @@ def last_record_at(run):
 # copied row. A service the step does not redeploy may keep its earlier id.
 READBACK_STEPS = ('merge', 'secret-commit', 'routing')
 
+def recorded_strings(run):
+    """Round 15: every string this run's records hold (facts leaves, notes, evidence digests), for reuse checks."""
+    out = set()
+    for r in run.chain:
+        out.update(x for x in (r.get('note'), r.get('evidence_sha256')) if type(x) is str)
+        out.update(v for v in leaves(r.get('facts')) if type(v) is str)
+    return out
+
 def recorded_deployments(run):
     """{service: {deployment id: step}} from every PASS record's readback_deployments (HMAC'd chain)."""
     out = {}
@@ -2946,7 +3010,7 @@ def secret_commit_check(ev, d, ctx, now):
     redeployed = sorted(set(staged) & set(pt.REPO_SOURCED))
     facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'secret-commit', now, redeployed)
     return (str(len(written)) + ' writer names committed, exactly writer-state.json; production@'
-            + PRODUCTION_COMMIT_FULL + ' read back by commit (fresh); new deployment ids: '
+            + PRODUCTION_COMMIT_FULL + ' read back (commit, repoint image, fresh deployment ids); new deployment ids: '
             + (','.join(redeployed) or 'none required (no repo-sourced service staged)')), facts
 
 def ledger_unchanged(led, p):
@@ -2962,8 +3026,15 @@ def ledger_unchanged(led, p):
     path = led['ledger_log_path']
     need(type(path) is str and LEDGER_PATH.fullmatch(path) is not None and posixpath.normpath(path) == path,
          'LEDGER_LOG_PATH_NOT_ON_VOLUME')
+    # Round 15 (rt-counterfeit vacuous-success-condition:2966, brief item 5): the restart policy read back before and
+    # after the repoint must both be the FROZEN plan's: the Ledger's frozen deploy block's restartPolicyType, and an
+    # absent key there means no policy is set (the readback is null). Railway omits unset keys (facts file: the live
+    # Ledger has no restartPolicyType). settings_changed is the operator's own readback (an empty list), not a
+    # comparison the runner can make: no other setting of the Ledger is in this evidence.
+    frozen_policy = (p.get('deploy') or {}).get('restartPolicyType')
     before, after = led['restart_policy_before'], led['restart_policy_after']
-    need(type(before) is str and before and before == after and p['restart_policy_observation'] in ('UNKNOWN', before)
+    need((frozen_policy is None or type(frozen_policy) is str) and before == frozen_policy and after == frozen_policy
+         and (before is None or type(before) is str) and (after is None or type(after) is str)
          and type(led['settings_changed']) is list and led['settings_changed'] == [], 'LEDGER_SETTINGS_CHANGED')
 
 COMMISSION_GUARD_EXTRA = frozenset({'staged_on_compliance', 'unrelated_staged_changes'})
@@ -3397,17 +3468,34 @@ def _begin(d, name, frozen_path, binding, evidence):
              'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}
     if name == 'admission':
         shown['admission_run_id'] = run.m['run_id']  # round 11b: the close evidence must carry it
+    custody = None
+    if name == CUSTODY_STEP and kind == 'sitting':
+        existing, new = custody_list(frozen_names(frozen))
+        custody = existing + new
+        shown['custody_check'] = {
+            'existing_values_the_writer_may_ask_for': existing, 'new_values_the_writer_will_ask_for': new,
+            'note': ('Before this first step that cannot be undone, confirm you hold a copy (password manager) of each '
+                     'value. The runner cannot see which existing values are Sealed, so every existing credential the '
+                     'writer could have to ask for at secret-provision is listed. Type HELD <name> <chain head> for '
+                     'each; anything else refuses CUSTODY_NOT_CONFIRMED and nothing is begun.')}
     if s['kind'] == 'writer':
         # Round 13/14: the operator-entered values (from names). The writer itself prints the COMPLETE list (Sealed
         # existing values included: only a read can tell) on this terminal before its first prompt.
         shown['writer_will_ask_for'] = asks
-        shown['writer_will_ask_for_note'] = ('plus any existing Sealed value: the writer lists every prompt '
-                                             '(writer_will_ask_for (complete)) before the first one')
+        shown['writer_will_ask_for_note'] = ('every value the writer could ask for: each existing credential it may be '
+                                             'unable to read back (Sealed) and the new values (new); every one was '
+                                             'confirmed held at production-branch-repoint; the writer lists the '
+                                             'prompts it will actually make (writer_will_ask_for (complete)) before '
+                                             'the first one')
         shown['writer_budget'] = writer_budget()
     print(json.dumps(shown, indent=1), flush=True)
     with interruptible():
         confirm('BEGIN ' + name + ' ' + head)
     need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
+    if custody is not None:
+        with interruptible():
+            confirm_custody(custody, head)
+        need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
     typed = None
     if name == 'decisions':
         # Round 9 (REDESIGN C): every decision printed; round 10 (B1): Andre types the fp of EVERY row, whatever its
@@ -3429,6 +3517,8 @@ def _begin(d, name, frozen_path, binding, evidence):
             plan = converge_plan(export_for(pre_ev, frozen, last_record_at(run), dt.datetime.now(dt.timezone.utc),
                                             'CONVERGE'), frozen, run_facts(run))
             begin_facts = {'converge_roles': converge_roles(plan)}
+    if custody is not None:
+        begin_facts = {'custody_confirmed': custody}
     binding_sha = None
     if s['kind'] == 'writer':
         # Round 7 (rt-splitsecond toctou-window:2283): the sha256 of the exact bytes validated now is bound in the
@@ -3511,10 +3601,48 @@ def writer_target_check(run, binding_path, asks=None, inventory=None):
                  'BINDING_NOT_INVENTORY:' + n)
     problems = credential_plan.names_precheck(names)
     need(not problems, 'WRITER_PRECHECK:' + ','.join(problems)[:240])
+    if inventory is not None:
+        # Round 15 (Nemesis list-and-confirm): every value the writer could ask for now was confirmed held at
+        # production-branch-repoint, before anything that cannot be undone.
+        held = custody_confirmed(run)
+        existing, new = custody_list(names)
+        missing = [x for x in existing + new if held is None or x not in held]
+        need(not missing, 'CUSTODY_NOT_CONFIRMED:' + ','.join(missing)[:200])
     if asks is not None:
-        # Round 13 (option A): the operator-entered values the writer will ask for (names only, shown at begin).
-        asks.extend('.'.join(r) for r in credential_plan.operator_entry(names))
+        # Round 13 (option A) / round 15 (rt-nemesis unowned-surface:241): EVERY value the writer could ask for (names
+        # only, shown at begin): every existing credential it may be unable to read (Sealed) and the operator-entered
+        # new values, from credential_plan.writer_asks (the function the writer's preflight uses).
+        existing, new = custody_list(names)
+        asks.extend(existing + [x + ' (new)' for x in new])
     return sha(data)
+
+CUSTODY_STEP = 'production-branch-repoint'
+
+def custody_list(names):
+    """Round 15 (rt-nemesis unowned-surface:241; coordinator 13:26 PT list-and-confirm): every value the writer could
+    ask for, from credential_plan.writer_asks (the ONE function the writer's preflight uses) with NOTHING readable:
+    the runner cannot see which existing values are Sealed, so every existing credential the writer might have to ask
+    for is listed, plus the operator-entered new values. Returns (existing, new) as 'service.NAME' strings."""
+    roles = sorted({s for s, _ in credential_plan.REQUIRED | set(credential_plan.URLS)})
+    existing, new = credential_plan.writer_asks({s: list(names.get(s, [])) for s in roles})
+    return ['.'.join(k) for k in existing], ['.'.join(k) for k in new]
+
+def frozen_names(frozen):
+    return {s: p['variableNames'] for s, p in frozen['preserve'].items()}
+
+def confirm_custody(labels, head):
+    """One typed confirmation per value: HELD <service.NAME> <chain head>; anything else refuses (nothing begun)."""
+    for x in labels:
+        try:
+            confirm('HELD ' + x + ' ' + head)
+        except Refused:
+            raise Refused('CUSTODY_NOT_CONFIRMED:' + x) from None
+
+def custody_confirmed(run):
+    """The values confirmed held at production-branch-repoint begin (its UNKNOWN record), or None."""
+    r = chain_record(run.chain, CUSTODY_STEP, 'UNKNOWN') if run is not None else None
+    held = ((r or {}).get('facts') or {}).get('custody_confirmed') if r else None
+    return set(held) if type(held) is list and all(type(x) is str for x in held) else None
 
 SIX_HOUR_STEPS = ('closed-configuration', 'admission')
 ADMISSION_BASELINE_STALE = 'ADMISSION_BASELINE_STALE:RERUN_AS_A_NEW_ADMISSION_RUN'
@@ -3585,7 +3713,7 @@ def _wait_watching_stop(p, timeout, stop_dir):
 
 READY_LINE = re.compile(rb'READY (0|[1-9][0-9]{0,3})\n')
 
-def run_writer_process(args, timeout, on_ready=None):
+def run_writer_process(args, timeout, on_ready=None, write_seconds=None):
     """Start the writer in its OWN process group (setpgid), made the terminal's foreground group when there is a
     terminal so its hidden prompts still work (a new session would lose the controlling terminal). Round 4: TERM/HUP/
     INT are blocked while the child is created, so a signal can only arrive once the Popen object exists; the child
@@ -3593,7 +3721,8 @@ def run_writer_process(args, timeout, on_ready=None):
     the whole group before returning. R14-Q1: with on_ready, the writer gets two pipes (--ready-fd it writes
     `READY <n>` to after its preflight, --go-fd it reads `GO` from); on_ready(n) runs with signals blocked and, when it
     returns True, GO is written; if on_ready raises, the pipe is closed (the writer exits without writing) and the
-    group is killed."""
+    group is killed. Round 15: `timeout` runs until READY; from GO the write phase has its own deadline,
+    write_seconds(planned writes) (default writer_write_seconds)."""
     try:
         tty = sys.stdin.fileno() if sys.stdin is not None and sys.stdin.isatty() else None
     except (ValueError, OSError):
@@ -3621,7 +3750,7 @@ def run_writer_process(args, timeout, on_ready=None):
         p = subprocess.Popen(args, preexec_fn=child, pass_fds=tuple(fds[1:3]) if fds else ())
         if fds:
             os.close(ready_w); os.close(go_r)
-            rc = _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready)
+            rc = _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds or writer_write_seconds)
         else:
             with interruptible():
                 rc = _wait_watching_stop(p, timeout, stop_dir)
@@ -3646,10 +3775,12 @@ def run_writer_process(args, timeout, on_ready=None):
                 signal.signal(signal.SIGTTOU, old)
     return types.SimpleNamespace(returncode=rc)
 
-def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready):
+def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=None):
     """R14-Q1: wait for the writer, watching the STOP file and the deadline (interruptible windows of at most
     WRITER_STOP_POLL_SECONDS); the first complete `READY <n>` line runs on_ready (signals blocked) and answers GO.
-    Anything else on the pipe refuses WRITER_READY_INVALID (the caller kills the group)."""
+    Anything else on the pipe refuses WRITER_READY_INVALID (the caller kills the group). Round 15 (rt-blackout
+    partial-write-left:3654): READY after the preflight deadline refuses WRITER_TIMEOUT before on_ready (nothing is
+    recorded, no latch, no GO); when GO is answered a new deadline starts: write_seconds(n) for the n planned writes."""
     import select
     deadline = time.monotonic() + timeout
     buf, answered = b'', False
@@ -3665,7 +3796,10 @@ def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready):
             if chunk and buf.endswith(b'\n'):
                 m = READY_LINE.fullmatch(buf)
                 need(m is not None, 'WRITER_READY_INVALID')
-                need(on_ready(int(m.group(1))) is True, 'WRITER_NOT_RELEASED')
+                need(time.monotonic() < deadline, 'WRITER_TIMEOUT')  # round 15: never record past the deadline
+                n = int(m.group(1))
+                need(on_ready(n) is True, 'WRITER_NOT_RELEASED')
+                deadline = time.monotonic() + (write_seconds or writer_write_seconds)(n)  # the write phase's own
                 os.write(go_w, b'GO\n')
                 answered = True
         rc = p.poll()

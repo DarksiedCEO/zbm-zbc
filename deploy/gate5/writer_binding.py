@@ -27,6 +27,8 @@ import freeze_plan as fp  # noqa: E402
 class Refused(ValueError):
     pass
 
+safe_text = fp.safe_text  # round 15: the one terminal-safe rule (printable ASCII kept, everything else escaped)
+
 def need(ok, code):
     if not ok:
         raise Refused(code)
@@ -102,15 +104,20 @@ def main(argv=None):
         os.fsync(fd)
     finally:
         os.close(fd)
-    print(json.dumps({'status': 'BINDING_WRITTEN', 'services': sorted(binding['services']),
-                      'names_per_service': {k: len(v['names']) for k, v in sorted(binding['services'].items())}}))
+    # Round 15 (rt-puppeteer untrusted-content-unseparated:65, brief item 4): every provider-derived string is printed
+    # through safe_text (json.dumps escapes control characters too; both, so no print path depends on one rule).
+    print(safe_text(json.dumps({'status': 'BINDING_WRITTEN', 'services': sorted(binding['services']),
+                                'names_per_service': {k: len(v['names'])
+                                                      for k, v in sorted(binding['services'].items())}})))
     return 0
 
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
-    except Refused as e:
-        print('BINDING_REFUSED: ' + str(e), file=sys.stderr); raise SystemExit(2)
+    except (Refused, fp.Refused) as e:
+        print('BINDING_REFUSED: ' + safe_text(e), file=sys.stderr); raise SystemExit(2)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, MemoryError):
         # Round 8: any malformed or deeply nested input is a refusal with exit 2, never a traceback.
         print('BINDING_REFUSED: unreadable input', file=sys.stderr); raise SystemExit(2)
+    except Exception as e:  # noqa: BLE001 - round 15 (brief item 10): never a traceback; the type name only
+        print('BINDING_REFUSED: unexpected ' + safe_text(type(e).__name__), file=sys.stderr); raise SystemExit(2)

@@ -260,7 +260,8 @@ class ProductionBranchPlan(Base):
 
     def test_freeze_records_source_branch_and_runner_compares_it(self):
         for name, p in self.frozen["preserve"].items():
-            self.assertEqual(p["source_branch"], "main", name)
+            # Round 15: the authorized baseline's client-portal is EMPTY (D01, path A): no source at all.
+            self.assertEqual(p["source_branch"], None if name == "client-portal" else "main", name)
             self.assertNotIn("auto_deploy_observation", p)
         # A re-freeze after the repoint must record what Railway reports, not a default.
         moved = copy.deepcopy(self.baseline)
@@ -269,7 +270,8 @@ class ProductionBranchPlan(Base):
                 s["config"]["source"] = {"repo": "DarksiedCEO/zbm-zbc", "branch": "production"}
         refrozen = fp.freeze(json.dumps(moved))["preserve"]
         self.assertEqual({n: p["source_branch"] for n, p in refrozen.items()},
-                         {n: ("production" if n in FOUR else "main") for n in fp.KIND_SERVICES["sitting"]})  # round 12
+                         {n: ("production" if n in FOUR else None if n == "client-portal" else "main")
+                          for n in fp.KIND_SERVICES["sitting"]})  # round 12
         self.assertEqual(refrozen["ledger"]["source_repo"], "DarksiedCEO/zbm-zbc")
         self.assertEqual(
 
@@ -321,8 +323,9 @@ def good_repoint(frozen):
             "volume_mount_path": "/data",
             "ledger_log_path": "/data/ledger/ledger.jsonl",
             "variable_names": frozen["preserve"]["ledger"]["variableNames"],
-            "restart_policy_before": "ON_FAILURE",
-            "restart_policy_after": "ON_FAILURE",
+            # Round 15: the frozen Ledger deploy block's policy (absent: null), read from the plan data.
+            "restart_policy_before": frozen["preserve"]["ledger"]["deploy"].get("restartPolicyType"),
+            "restart_policy_after": frozen["preserve"]["ledger"]["deploy"].get("restartPolicyType"),
             "settings_changed": [],
         },
         "unrelated_staged_changes": 0,

@@ -124,10 +124,12 @@ def templates(read_text=None):
           dict(name='secret-custody', manifest=secrets, gate='Hidden input and memory only; preserve existing credentials; no secret references; the writer writes no URLs (D02)'),
           dict(name='secret-commit', operations=[], gate='Assume CLI writes are staged (D04): staged diff must '
                                                          'contain exactly the writer names and nothing else; approve; '
-                                                         'commit. Read back by commit, not deployment ID: ledger, '
+                                                         'commit. Read back (commit and deployment ids): ledger, '
                                                          'orchestrator, stripe-gateway and detection deploy '
-                                                         'production@569b029 (D07); record new rollback deployment '
-                                                         'IDs. Before begin: every Compliance deployment stopped at '
+                                                         'production@569b029 with the repoint image digest (D07); '
+                                                         'each one this commit staged shows a deployment id not '
+                                                         'recorded at any earlier step; the ids are recorded. '
+                                                         'Before begin: every Compliance deployment stopped at '
                                                          'config.load, COMPLIANCE_LEGAL_URL absent, both Legal tokens '
                                                          'present, no railway config apply'),
           dict(name='compliance-commission', operations=commission, gate=(

@@ -305,7 +305,7 @@ class DecisionTextOnScreen(DecisionsFile):
             for k in ("question", "resolution", "decided_by"):
                 self.assertTrue(all(" " <= c <= "~" for c in r.get(k, "")), (r["id"], k))
         d07 = next(r for r in live()["decisions"] if r["id"] == "D07-repo-sourced-services")
-        self.assertEqual(fp_of(d07), "1ce4f2e5")
+        self.assertEqual(fp_of(d07), "f391adba")  # round 15 text (was 1ce4f2e5, 860d1db6)
 
 
 # =========================================================================== 1. readback: cross-service ids

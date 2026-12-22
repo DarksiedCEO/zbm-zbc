@@ -36,12 +36,10 @@ def roles():
 
 
 def binding(baseline, new_ids=None):
-    ids = {s["service"]["name"]: s["service"]["id"] for s in baseline["services"]}
-    ids.update((new_ids or {}).get("services", {}))
-    from runner2_support import precheck_names  # round 13: a manifest the names precheck accepts
-    names = precheck_names()
-    return {**AUTH, "services": {r: {"id": ids.get(r) or str(uuid.uuid4()), "complete_names": True,
-                                     "names": sorted(names.get(r, ()))} for r in roles()}}
+    """Round 15: runner2_support.binding_for (the converged names of the run frozen from `baseline`, which the
+    inventory export must equal; precheck names otherwise), with the writer's AUTHORIZED_TARGET."""
+    from runner2_support import binding_for
+    return {**binding_for(baseline, new_ids), **AUTH}
 
 
 def named(step):
@@ -79,6 +77,9 @@ class WriterBeginChecks(r4.Base):
 
     def test_run_target_not_the_writers_refuses_before_begin(self):
         other = synthetic_baseline()  # random project/environment ids
+        for s in other["services"]:  # round 15: production as the plan expects it (client-portal EMPTY, D01)
+            if s["service"]["name"] == "client-portal":
+                s["config"]["source"], s["variableNames"] = None, []
         self.baseline = other
         self.frozen = fp.freeze(json.dumps(other), "ab" * 20)  # R8-Q1
         self.plan.write_text(json.dumps(self.frozen))

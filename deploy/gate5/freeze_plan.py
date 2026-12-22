@@ -125,7 +125,8 @@ def uuid_ok(v):
 # Round 5: the baseline export has a CLOSED schema at every level the plan or the runner reads (an unknown key
 # refuses). Round 6: the provider's setting objects are closed too, to the keys the freeze or the runner reads:
 # config.deploy to restartPolicyType and startCommand (strings or null); config.build, latestDeployment, tracing
-# and the service's environment to nothing (empty objects, or absent). Every variableNames entry must match the
+# and the service's environment to nothing (empty objects, or absent). (Round 13-15: deploy is DEPLOY_FIELDS,
+# latestDeployment {id, at}, config.build empty or exactly DEFAULT_BUILD; see below.) Every variableNames entry must match the
 # variable-name grammar. So no value (variable or other) has anywhere to go in a baseline.
 TOP_KEYS = ({'captured_at', 'environment', 'services'}, {'schema', 'authority', 'limitations'})
 # Round 12 (R12-Q3): environment.services is REQUIRED (the real export lists every service there; export_model then
@@ -161,6 +162,16 @@ DEPLOY_OBSERVED = ('useLegacyStacker', 'runtime')  # in production, not in the d
 # Platform settings every Railway service carries (the empty client-portal too); pinned unchanged, but never counted
 # as a setting someone made (D01: the portal stays EMPTY of source, variables, domains and settings).
 PLATFORM_DEPLOY_KEYS = frozenset({'useLegacyStacker', 'ipv6EgressEnabled', 'runtime', 'multiRegionConfig'})
+# Round 15 (rt-inquisitor claim-falsified:open_decisions.json:15, brief item 11; facts addendum sha256 1028a5aa…,
+# client-portal read-only): the platform settings an EMPTY service carries are exactly Railway's defaults (the live
+# portal, like legal). A portal with any other value of one of them is not EMPTY (D01).
+PLATFORM_DEFAULTS = {'useLegacyStacker': False, 'ipv6EgressEnabled': False, 'runtime': 'V2',
+                     'multiRegionConfig': {'us-west2': {'numReplicas': 1}}}
+# Round 15 (same addendum): the live client-portal also reports a build block, Railway's default one. config.build is
+# either empty/absent (the operator strips any other build block, checklist) or EXACTLY this block; anything else
+# refuses. The export model keeps it and the runner pins it unchanged.
+DEFAULT_BUILD = {'builder': 'RAILPACK', 'buildEnvironment': 'V3'}
+BUILD_KEYS = (set(), set(DEFAULT_BUILD))
 RUNTIME = re.compile('[A-Z][A-Z0-9_]{0,15}')
 DEPLOY_KEYS = (set(), set(DEPLOY_FIELDS))
 EMPTY_KEYS = (set(), set())
@@ -462,7 +473,10 @@ def check_baseline_values(b, expect):
     starts = set(expect['start_command'].values())
     need(b.get('schema', 1) == 1 and type(b.get('schema', 1)) is int, 'BASELINE_VALUE:schema')
     need(_instant(b['captured_at']), 'CAPTURED_AT_NOT_CANONICAL')
-    latest = dt.datetime.fromisoformat(b['captured_at'].replace('Z', '+00:00')) + dt.timedelta(days=1)
+    try:  # round 15 (rt-gremlin crash-on-input:465): a date at the end of the calendar is a named refusal
+        latest = dt.datetime.fromisoformat(b['captured_at'].replace('Z', '+00:00')) + dt.timedelta(days=1)
+    except OverflowError:
+        raise Refused('CAPTURED_AT_NOT_CANONICAL') from None
     need('authority' not in b or _str(b['authority'], LABEL), 'BASELINE_VALUE:authority')
     need(type(b.get('limitations', [])) is list and all(_str(x, LIMITATION) for x in b.get('limitations', [])),
          'BASELINE_VALUE:limitations')
@@ -551,7 +565,8 @@ def check_baseline_shape(b, expect):
         if ld:
             need(set(ld) <= LATEST_DEPLOYMENT_KEYS[0], 'BASELINE_UNKNOWN_KEY')
             need(set(ld) == LATEST_DEPLOYMENT_KEYS[0], 'BASELINE_SCHEMA')
-        closed(cfg.get('build') or {}, EMPTY_KEYS)
+        build = closed(cfg.get('build') or {}, BUILD_KEYS)
+        need(build in ({}, DEFAULT_BUILD), 'BASELINE_VALUE:build')  # round 15: empty, or Railway's default exactly
         closed(cfg.get('deploy') or {}, DEPLOY_KEYS)
         need(type(s['variableNames']) is list
              and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in s['variableNames']),
@@ -584,6 +599,7 @@ def export_model(b):
                        # Round 13 (rt-gremlin encoding-confusion:509): a setting reported as null is the same as an
                        # absent one (Railway omits unset keys); the model keeps only set values.
                        'deploy': deploy_model(cfg.get('deploy')),
+                       'build': dict(cfg.get('build') or {}),  # round 15: {} or DEFAULT_BUILD (schema)
                        'variableNames': sorted(s['variableNames']),
                        'domains': s['domains'], 'tcpProxies': s['tcpProxies'], 'stagedChanges': s['stagedChanges'],
                        'mounts': mounts,
@@ -592,6 +608,10 @@ def export_model(b):
                        # and each mount's backupSchedules ONLY where the export reports the key ({volume id: sorted}).
                        'state': s['service'].get('state'),
                        'latestDeployment': s.get('latestDeployment') or None,  # null / {} / absent: none
+                       # Round 15 (rt-counterfeit vacuous-success-condition:2417, brief item 1): whether the export
+                       # REPORTS the key at all (null or {} reported: no deployment; absent: not reported). The
+                       # runner compares it both ways and never claims 'no deployment' for an unreported key.
+                       'latestDeploymentReported': 'latestDeployment' in s,
                        'backupSchedules': {vid: sorted(m['backupSchedules'])
                                            for vid, m in (cfg.get('volumeMounts') or {}).items()
                                            if 'backupSchedules' in m}}
@@ -744,6 +764,7 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
             'variableNames': s['variableNames'], 'domains': s['domains'], 'tcpProxies': s['tcpProxies'],
             'deploy': s['deploy'],  # round 13: every deploy setting pinned (None == absent)
             'state': s['state'], 'backupSchedules': s['backupSchedules'],  # round 14
+            'latestDeploymentReported': s['latestDeploymentReported'], 'build': s['build'],  # round 15
             'volume': vols.get(name), 'source': raw_source[name],
             # D07: what each service deploys from, compared again at the baseline step. Auto-deploy is not
             # observable here; the production branch replaces the old 'auto-deploy off' assumption.

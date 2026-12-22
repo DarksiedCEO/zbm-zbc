@@ -594,6 +594,7 @@ class RealWriterWalk(T.Base):
     def setUp(self):
         super().setUp()
         self.baseline, _ = live_shape_export("sitting", captured=captured_at(40))
+        self.baseline0 = copy.deepcopy(self.baseline)
         self.frozen = fp.freeze(json.dumps(self.baseline), reviewed_head())
         self.plan.write_text(json.dumps(self.frozen))
 
@@ -602,19 +603,26 @@ class RealWriterWalk(T.Base):
 
     def inventory(self, add=()):
         """The converged production's names (truthful today: none of the four operator values, no detection ledger
-        token), plus `add`, minus self.inventory_drop."""
-        inv = plan_export(self.frozen, converged=True)
-        for s, n in add:
-            svc(inv, s)["variableNames"].append(n)
-        for s, n in self.inventory_drop:
-            if n in svc(inv, s)["variableNames"]:
-                svc(inv, s)["variableNames"].remove(n)
-        return inv
+        token), plus `add`, minus self.inventory_drop. Round 15 (brief item 2: secret-provision's inventory must
+        equal the converged state): production that differs in names differed already at the baseline, so `add` and
+        inventory_drop are applied to the baseline and the plan is frozen again (before any history is recorded)."""
+        key = (tuple(map(tuple, add)), tuple(map(tuple, self.inventory_drop)))
+        if key != ((), ()) and getattr(self, "_names_key", ((), ())) != key:
+            b = copy.deepcopy(self.baseline0)
+            for s, n in add:
+                svc(b, s)["variableNames"] = sorted(set(svc(b, s)["variableNames"]) | {n})
+            for s, n in self.inventory_drop:
+                svc(b, s)["variableNames"] = [x for x in svc(b, s)["variableNames"] if x != n]
+            self.baseline = b
+            self.frozen = fp.freeze(json.dumps(b), reviewed_head())
+            self.plan.write_text(json.dumps(self.frozen))
+            self._names_key = key
+        return plan_export(self.frozen, converged=True)
 
     def walk_to_writer(self, add=(), typed=None):
         names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        inv = self.inventory(add)  # round 15: before the history (it may freeze the plan again)
         self.history(*names[:names.index("secret-provision")])
-        inv = self.inventory(add)
         binding = wb.build(self.baseline, plan_export(self.frozen), inv)
         bpath = self.root / "binding.json"
         bpath.write_text(json.dumps(binding))
@@ -657,7 +665,11 @@ class RealWriterWalk(T.Base):
         self.assertNotIn(DETECTION, self.prod.writes)
         ledger = json.loads(self.prod.data["ledger"]["LEDGER_CALLERS"])
         self.assertNotIn("detection-py", [g["caller"] for g in ledger.values()])
-        self.assertEqual(self.shown()["writer_will_ask_for"], OPERATOR)
+        # Round 15: begin lists EVERY value the writer could ask for: the four new ones, marked (new), and every
+        # existing credential it may be unable to read; the writer's prompts are within that list.
+        listed = self.shown()["writer_will_ask_for"]
+        self.assertEqual([x for x in listed if x.endswith(" (new)")], [o + " (new)" for o in OPERATOR])
+        self.assertLessEqual(set(self.prod.asked), set(listed))
         self.assertEqual(sorted(self.prod.asked), sorted(TYPED))
         self.assertEqual(self.status_of("secret-provision"), "PASS")
         state = json.loads((self.run / "writer-state.json").read_text())
@@ -698,7 +710,7 @@ class RealWriterWalk(T.Base):
     def test_all_five_present_no_prompt(self):
         add = [DETECTION] + [tuple(x.split(".")) for x in OPERATOR]
         self.assertIsNone(self.walk_to_writer(add=add))
-        self.assertEqual(self.shown()["writer_will_ask_for"], [])
+        self.assertEqual([x for x in self.shown()["writer_will_ask_for"] if x.endswith(" (new)")], [])  # round 15
         self.assertEqual(self.prod.asked, [])
         self.assertEqual(self.status_of("secret-provision"), "PASS")
 
@@ -706,6 +718,7 @@ class RealWriterWalk(T.Base):
         """An owner already holding a copy of a backup value: the writer adopts it (as plan() always did), no prompt."""
         typed = {k: v for k, v in TYPED.items() if not k.startswith("coordinator.BACKUP_RESTIC_PASSWORD")}
         self.assertIsNone(self.walk_to_writer(add=[DETECTION, ("ledger", "BACKUP_RESTIC_PASSWORD")], typed=typed))
+        self.assertNotIn("coordinator.BACKUP_RESTIC_PASSWORD (new)", self.shown()["writer_will_ask_for"])
         self.assertNotIn("coordinator.BACKUP_RESTIC_PASSWORD", self.shown()["writer_will_ask_for"])
         self.assertEqual(sorted(self.prod.asked), sorted(typed))
         self.assertEqual(self.status_of("secret-provision"), "PASS")
