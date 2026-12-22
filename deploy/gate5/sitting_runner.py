@@ -43,7 +43,7 @@ with open(_SELF_PATH, 'rb') as _self_file:
 # import, e.g. zoneinfo, can resolve a module after the code manifest was checked).
 import argparse, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re, shutil  # noqa: E402,F401
 import importlib.abc, importlib.util, secrets, signal, stat, subprocess, time, types, unicodedata, uuid  # noqa: E402
-import posixpath  # noqa: E402
+import codecs, posixpath  # noqa: E402
 from pathlib import Path  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 # Codec lookups import encodings.* lazily: resolve the one safe_text uses now, before arguments are parsed.
@@ -132,7 +132,8 @@ LEDGER_FIELDS = frozenset({'volume_id', 'volume_mount_path', 'ledger_log_path', 
                            'restart_policy_before', 'restart_policy_after', 'settings_changed'})
 STOPPED_STATUSES = frozenset({'CRASHED', 'FAILED', 'REMOVED'})
 # A pre-check finding that the store may already be dirty, or that the IaC was applied, ends the run.
-GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED', 'GUARD_EVIDENCE_MALFORMED'})
+GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED', 'GUARD_EVIDENCE_MALFORMED',
+                         'GUARD_EVIDENCE_UNDECODABLE'})
 # Sitting-start image source check, enforced at baseline close: these files in the checkout the runner runs from
 # must be byte-identical to their f5fa44b6 versions (the pinned Compliance image's source commit). The image
 # filesystem itself is not inspected offline.
@@ -358,9 +359,15 @@ STEPS = [
         'Dockerfile is byte-identical to f5fa44b6 (one digest pinned in the runner; the vendored restic binary is '
         'pinned by the Dockerfile); the image filesystem itself is not inspected'],
         'None: read-only.', 'baseline'),
-    step('decisions', 'local', ['baseline'], ['No open_decisions.json entry is OPEN or RECOMMENDED; DEFERRED entries do not block this step but still block '
-                                              'every step they list (named in the closing note); frozen plan bytes, '
-                                              'code manifest and inputs unchanged'],
+    step('decisions', 'local', ['baseline'], ['No open_decisions.json entry is OPEN or RECOMMENDED; DEFERRED and '
+                                              'FOUNDER_CONFIRMATION_REQUIRED entries do not block this step but still '
+                                              'block every step they list (named by status in the closing note); '
+                                              'frozen plan bytes, code manifest and inputs unchanged',
+                                              'Founder approval (round 9): the runner prints EVERY decision (id, '
+                                              'status, the steps it blocks, fp); Andre checks the whole list, then '
+                                              'types on this Mac the fp of each RESOLVED decision, one prompt each; '
+                                              'the typed fps and the whole decision set are recorded, and every later '
+                                              'begin/close refuses DECISIONS_CHANGED if the set differs'],
         'None.', 'decisions'),
     step('production-branch-repoint', 'operator', ['decisions'], ['Branch production exists on DarksiedCEO/zbm-zbc '
                                                                   'with head 569b029 (D07)',
@@ -1127,8 +1134,9 @@ def load_chain(d, m, m_sha, key=None, head=None, ks=None):
     Chain end (round 4, intent-then-commit): the key store's head names the last record (COMMITTED). Two crash
     shapes are binding, never erasable: the head names a record that is not on disk (INTENT_WITHOUT_RECORD, the
     record write did not happen or the record was removed), or the last record on disk is one past the head
-    (UNANCHORED_RECORD, only for a STOP, FAIL or UNKNOWN record). Both load as STOPPED: only STOP and FAIL records
-    can follow. Anything else refuses CHAIN_HEAD_MISMATCH. Round 7: a stray temporary file (a write that crashed
+    (UNANCHORED_RECORD, only for a STOP, FAIL or UNKNOWN record; round 9: also a STOP record at the SAME seq as an
+    anchored UNKNOWN/PASS intent that never landed, which it supersedes). Both load as STOPPED: only STOP and FAIL
+    records can follow. Anything else refuses CHAIN_HEAD_MISMATCH. Round 7: a stray temporary file (a write that crashed
     before its link) also loads as STOPPED: the head shape above if the head moved, otherwise UNCOMMITTED_WRITE."""
     names = entries(d)
     stray = any(STRAY_TMP.fullmatch(n) for n in names)
@@ -1185,6 +1193,13 @@ def load_chain(d, m, m_sha, key=None, head=None, ks=None):
         tail = UNANCHORED_RECORD
     elif h_seq == last + 1:
         tail = INTENT_WITHOUT_RECORD
+    elif (last >= 1 and h_seq == last and h_sha != prev and h_status in (None, 'UNKNOWN', 'PASS')
+          and chain[-1]['status'] == 'STOP'):
+        # Round 9 (rt-blackout partial-write-left:1281): a live record's intent was anchored at seq `last`, its link
+        # failed and the key store went down with it; halt then wrote its STOP record, unanchored, at the SAME seq.
+        # The STOP supersedes the intent that never landed (it is chained to the record before it, HMAC'd): the run
+        # loads as stopped, and `stop` anchors the STOP record and writes the FAILs.
+        tail = UNANCHORED_RECORD
     else:
         raise Refused('CHAIN_HEAD_MISMATCH')
     if stray and tail == COMMITTED:
@@ -1576,18 +1591,76 @@ def confirm(phrase):
         raise Refused('NOT_APPROVED') from None
     need(typed == phrase, 'NOT_APPROVED')
 
-def decisions_ledger():
-    """(rows, founder ledger checked). Round 8: founder_approval names founder-ledger entries (freeze_plan's
-    check_decisions_ledger); the ledger is read once per call, outside the code snapshot (it is not a gate5 file)."""
+# Round 9 (REDESIGN C; R9-Q1 approved by Andre 2026-12-21 19:21 PT): founder approval of the decisions is typed by
+# Andre on the sitting Mac at the decisions step. No coordinator-written text (ledger, quote, founder_approval field)
+# is an authority any more. open_decisions.json is parsed by freeze_plan.parse_decisions (the ONE strict parser that
+# freeze also uses) from the snapshot bytes the code manifest hashes, and checked by freeze_plan.check_decisions.
+DECISION_FP_HEX = 8
+
+def decisions_obj():
+    """(decoded open_decisions.json, its rows) from the per-process snapshot (pinned by the plan and the manifest)."""
     data = snap(DECISIONS, CODE_LIMIT, 'DECISIONS')
-    _, obj = strict_json(data, 'DECISIONS')
     try:
-        return freeze_plan.check_decisions_ledger(obj)
+        obj = freeze_plan.parse_decisions(data)
+        return obj, freeze_plan.check_decisions(obj)
     except freeze_plan.Refused as e:
         raise Refused(str(e)) from None
 
 def decisions():
-    return decisions_ledger()[0]
+    return decisions_obj()[1]
+
+def decision_fp(row):
+    """A row's fingerprint: the first DECISION_FP_HEX hex digits of sha256(canonical JSON of the WHOLE row), canonical
+    = sorted keys, separators ',' ':', ASCII escapes, one trailing newline (sitting_runner.canonical). Any change to
+    the row (status, blocks, question, resolution, decided_by) changes it."""
+    return sha(canonical(row))[:DECISION_FP_HEX]
+
+def decision_set(obj, rows):
+    """What the decisions record pins (round 9): sha256 of the canonical whole file object and every row's
+    (id, status, blocks), in file order."""
+    return {'decisions_sha256': sha(canonical(obj)),
+            'decisions': [[r['id'], r['status'], list(r['blocks'])] for r in rows]}
+
+def decision_listing(rows):
+    """Every row as printed at the decisions step: id, status, the steps it blocks, fingerprint."""
+    return [{'id': r['id'], 'status': r['status'], 'blocks': list(r['blocks']), 'fp': decision_fp(r)} for r in rows]
+
+def read_fingerprint(row_id):
+    """One typed line for one RESOLVED decision. A real terminal is required; a line the terminal cannot decode (or
+    end of input) is NOT_APPROVED, never an exception."""
+    need(sys.stdin.isatty(), 'TERMINAL_REQUIRED')
+    try:
+        return input('Decision ' + safe_text(row_id) + ' (RESOLVED): check its status and the steps it blocks in the '
+                     'list above, then type its fp: ')
+    except (EOFError, UnicodeError):
+        raise Refused('NOT_APPROVED') from None
+
+def confirm_decisions(rows):
+    """Round 9: print EVERY row (id, status, blocks, fp), then one prompt per RESOLVED row; Andre types that row's fp.
+    Any mismatch is NOT_APPROVED (nothing recorded; the step stays open). Returns {id: typed fp} for the record."""
+    print(json.dumps({'decisions': decision_listing(rows),
+                      'founder': 'check every row, and what each one blocks, before typing'}, indent=1), flush=True)
+    typed = {}
+    for r in rows:
+        if r['status'] == 'RESOLVED':
+            with interruptible():
+                line = read_fingerprint(r['id'])
+            need(type(line) is str and line == decision_fp(r), 'NOT_APPROVED')
+            typed[r['id']] = line
+    return typed
+
+def decisions_pinned(run, frozen):
+    """Round 9, at every begin and close after the decisions PASS: the decision set recomputed from the plan-pinned
+    bytes must equal the one the decisions record pinned (DECISIONS_CHANGED)."""
+    if run is None or run.status('decisions') != 'PASS':
+        return
+    pinned = chain_facts(run.chain, 'decisions')
+    data = snap(DECISIONS, CODE_LIMIT, 'DECISIONS')
+    need(sha(data) == (frozen.get('input_sha256') or {}).get('open_decisions.json'), 'DECISIONS_CHANGED')
+    obj, rows = decisions_obj()
+    now = decision_set(obj, rows)
+    need(type(pinned) is dict and pinned.get('decisions_sha256') == now['decisions_sha256']
+         and pinned.get('decisions') == now['decisions'], 'DECISIONS_CHANGED')
 
 def open_blockers(name):
     # DEFERRED never blocks starting the sitting, only the steps it lists.
@@ -1744,20 +1817,29 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         blockers = open_blockers('decisions')
         need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
         check_inputs(frozen, code_manifest())
-        rows, ledger_checked = decisions_ledger()
-        deferred = sorted(r['id'] for r in rows if r['status'] == 'DEFERRED')
-        # Round 8: every RESOLVED decision's founder_approval was checked against the founder ledger, or the ledger
-        # file is absent on this machine and the check was skipped (documented residual), said here either way.
-        return ('no OPEN or RECOMMENDED decisions; DEFERRED (still block the steps they list): '
-                + (','.join(deferred) or 'none') + '; frozen inputs match; '
-                + ('founder approvals checked against the founder ledger' if ledger_checked
-                   else 'founder ledger not present on this machine: founder approval check SKIPPED')), None
+        obj, rows = decisions_obj()
+        try:
+            freeze_plan.check_decision_ids(rows)
+        except freeze_plan.Refused as e:
+            raise Refused(str(e)) from None
+        # Round 9: ev = the fingerprints Andre typed at this step ({id: fp}), exactly one per RESOLVED row.
+        resolved = {r['id']: decision_fp(r) for r in rows if r['status'] == 'RESOLVED'}
+        need(type(ev) is dict and ev == resolved, 'DECISIONS_NOT_CONFIRMED')
+        by_status = {}
+        for r in rows:
+            if r['status'] != 'RESOLVED':
+                by_status.setdefault(r['status'], []).append(r['id'] + ' (blocks ' + ','.join(r['blocks']) + ')')
+        pending = '; '.join(st + ': ' + ', '.join(ids) for st, ids in sorted(by_status.items())) or 'none'
+        return ('all ' + str(len(rows)) + ' decisions shown; founder typed the fp of each of the ' + str(len(resolved))
+                + ' RESOLVED decisions; not resolved (each still blocks the steps it lists): ' + pending
+                + '; decision set pinned; frozen inputs match'), {**decision_set(obj, rows),
+                                                                  'founder_typed_fp': dict(sorted(resolved.items()))}
     if kind == 'writer_state':
         note, names, state_sha = writer_state_check(d)
         return note + ' (' + str(len(names)) + ' names)', {'writer_state_sha256': state_sha,
                                                          'completed_names': sorted(names)}
     if kind == 'zero_staged':
-        # R7-Q1 (prepared, needs Andre: changes a main test fixture): a point-in-time readback with a capture time.
+        # R7-Q1 (applied in round 9, Andre approved 2026-12-21 19:21 PT): a point-in-time readback with a capture time.
         need(type(ev) is dict and set(ev) == {'environment_staged_changes', 'captured_at'}
              and is_int(ev['environment_staged_changes']), 'ZERO_STAGED_SCHEMA')
         need(ev['environment_staged_changes'] == 0, 'STAGED_CHANGES_PRESENT')
@@ -2170,8 +2252,8 @@ def last_record_at(run):
 #                  service redeploys it; 'record new rollback deployment IDs')
 #   routing        orchestrator, stripe-gateway and detection ('Redeploy CURRENT deployments of ...'), plus the Ledger,
 #                  which ledger-switch moved to the owner image (it changed after every earlier readback)
-# For each such service its deployment_id must never have been recorded FOR THAT SERVICE by any earlier step of the
-# run (READBACK_REPLAYED:<service>:<earlier step>). In every readback the deployment ids are distinct across
+# For each such service its deployment_id must never have been recorded for ANY service by any earlier step of the
+# run (round 9; READBACK_REPLAYED:<service>:<earlier step>). In every readback the deployment ids are distinct across
 # services (READBACK_DEPLOYMENT_IDS_NOT_DISTINCT): Railway ids are per service, so one id for two services is a
 # copied row. A service the step does not redeploy may keep its earlier id.
 READBACK_STEPS = ('merge', 'secret-commit', 'routing')
@@ -2193,12 +2275,22 @@ def readback_row_id(name, r, begun, now):
     return r['deployment_id']
 
 def new_deployments(run, ids, redeployed):
-    """The per-service rule above, over a whole readback {service: deployment id}."""
+    """The per-service rule above, over a whole readback {service: deployment id}. Round 9 (rt-gremlin
+    malformed-input-accepted:2189, rt-revenant stale-state-accepted:2189, rt-counterfeit vacuous-success:2189): an id
+    recorded for ANY service at ANY earlier step is not new (READBACK_REPLAYED:<service>:<earlier step>), and a
+    service that keeps its id may keep only its OWN earlier id (an id recorded earlier for another service refuses
+    READBACK_ID_OF_OTHER_SERVICE:<service>:<other service>)."""
     need(len(set(ids.values())) == len(ids), 'READBACK_DEPLOYMENT_IDS_NOT_DISTINCT')
-    seen = recorded_deployments(run)
-    for svc in sorted(redeployed):
-        earlier = seen.get(svc, {}).get(ids[svc])
-        need(earlier is None, 'READBACK_REPLAYED:' + svc + ':' + str(earlier))
+    first = {}  # deployment id -> (service, step) of its first record in this run
+    for svc, by_id in recorded_deployments(run).items():
+        for i, st in by_id.items():
+            first.setdefault(i, (svc, st))
+    for svc in sorted(ids):
+        earlier = first.get(ids[svc])
+        if earlier is None:
+            continue
+        need(svc not in redeployed, 'READBACK_REPLAYED:' + svc + ':' + str(earlier[1]))
+        need(earlier[0] == svc, 'READBACK_ID_OF_OTHER_SERVICE:' + svc + ':' + str(earlier[0]))
 
 def production_readback(services, run, names, step, now, redeployed=(), extra=None):
     """Per service: repo, production branch, full production commit, the repoint image digest, a deployment id (a
@@ -2328,7 +2420,7 @@ def latch_stop(run):
                 return False
             time.sleep(delay)
 
-def halt(run, name, reason, revoke=False):
+def halt(run, name, reason, revoke=False, revoke_steps=()):
     """Round 6: the ONE function every STOP decision goes through (fail_step, a fatal guard fact at begin, close
     FAIL, a signal, a STOP file seen during a record). Order, with signals blocked: the key-store STOP latch first,
     then the plain STOP file, then the chained STOP record and the FAIL of a begun step. If neither the latch nor
@@ -2343,10 +2435,14 @@ def halt(run, name, reason, revoke=False):
         writing = 'STOP_RECORD_UNWRITTEN'
         try:
             if not run.chain.stop_recorded:
-                run.append(name, 'STOP', note=safe_text(reason)[:200])
+                # Round 9 (rt-blackout partial-write-left:2450): a revoke is named in the STOP record itself, so a
+                # `stop` run after the FAIL below could not be written still finds and writes it (revoke_due).
+                revoking = sorted(({name} if revoke else set()) | set(revoke_steps))
+                run.append(name, 'STOP', note=safe_text(reason)[:200], facts={'revoke': revoking} if revoking else None)
             # Round 6b: every open (UNKNOWN) step is FAIL, and a just-committed PASS of `name` when revoke is set.
-            for n in [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN' or (revoke and n == name
-                                                                                          and st == 'PASS')]:
+            # Round 9: also every PASS in revoke_steps (`stop` completing a revoke a halt could not write).
+            for n in [n for n, st in chain_state(run.chain).items()
+                      if st == 'UNKNOWN' or (st == 'PASS' and ((revoke and n == name) or n in revoke_steps))]:
                 writing = 'FAIL_RECORD_UNWRITTEN:' + n
                 run.append(n, 'FAIL', note=safe_text(reason)[:200])
         except (Refused, OSError) as e:
@@ -2361,26 +2457,62 @@ def fail_step(run, name, reason):
     halt(run, name, reason)
 
 GUARD_KINDS = {'compliance_guard': frozenset(), 'commission_guard': COMMISSION_GUARD_EXTRA}
-# Round 8: the raw-text form of the fatal facts, for guard evidence that does not even parse leniently.
+
+def _prefixes(*words):
+    """Every non-empty prefix of each word, longest first, regex-escaped (an alternation of exact prefixes)."""
+    return '|'.join(sorted({re.escape(w[:i]) for w in words for i in range(1, len(w) + 1)}, key=len, reverse=True))
+
+# Round 8: the raw-text form of the fatal facts, for guard evidence that does not even parse leniently. Round 9
+# (rt-counterfeit fail-open-check:2361, rt-gremlin info:2361): a value cut off by the END of the text (\Z, never '$',
+# which also matches before a final newline) is spared only if it is an exact prefix of an allowed value: false;
+# "config.load"; "CRASHED", "FAILED" or "REMOVED". Anything else after the key is fatal.
 GUARD_FATAL_RAW = (
     # Each key, then anything but an allowed value. The whitespace sits INSIDE the lookahead (no backtracking around
-    # it), and a value cut off by the end of a truncated file (a prefix of an allowed value) is not fatal by itself.
-    (re.compile(r'"railway_config_apply_used"\s*:(?!\s*(?:false\s*(?:[,}\]]|$)|(?:f|fa|fal|fals)?$))'),
+    # it).
+    (re.compile(r'"railway_config_apply_used"\s*:(?!\s*(?:false\s*(?:[,}\]]|\Z)|(?:' + _prefixes('false') + r')?\Z))'),
      'RAILWAY_CONFIG_APPLY_USED'),
-    (re.compile(r'"stopped_at"\s*:(?!\s*(?:"config\.load"\s*(?:[,}\]]|$)|(?:"(?:c|co|con|conf|confi|config|config\.|'
-                r'config\.l|config\.lo|config\.loa|config\.load)?)?$))'), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'),
-    (re.compile(r'"deployment_status"\s*:(?!\s*(?:"(?:CRASHED|FAILED|REMOVED)"\s*(?:[,}\]]|$)|(?:"[A-Z]{0,7})?$))'),
-     'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'))
+    (re.compile(r'"stopped_at"\s*:(?!\s*(?:"config\.load"\s*(?:[,}\]]|\Z)|(?:"(?:' + _prefixes('config.load')
+                + r')?)?\Z))'), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'),
+    (re.compile(r'"deployment_status"\s*:(?!\s*(?:"(?:CRASHED|FAILED|REMOVED)"\s*(?:[,}\]]|\Z)|(?:"(?:'
+                + _prefixes('CRASHED', 'FAILED', 'REMOVED') + r')?)?\Z))'), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'))
+
+def guard_text(data):
+    """Round 9 (rt-gremlin validation-inconsistent:2372): the text of guard evidence for the fatal scan: UTF-8, else
+    UTF-32 or UTF-16 with a byte-order mark. None if it decodes under none of them, or holds a NUL character (a
+    UTF-16/32 file without a byte-order mark reads as UTF-8 with NULs between the letters): such text could carry
+    a fatal fact the scan cannot see."""
+    for enc, bom in (('utf-8', b''), ('utf-32', (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)),
+                     ('utf-16', (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))):
+        if bom and not data.startswith(bom):
+            continue
+        try:
+            text = data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+        return None if '\x00' in text else text.lstrip('\ufeff')
+    return None
 
 def guard_fatal_scan(data):
-    """Round 8 (rt-gremlin validation-inconsistent:2289): the fatal guard facts looked for in evidence bytes that
-    strict_json refused (duplicate key, bad character, NaN, broken UTF-8, truncated JSON...). For this check only the
-    bytes are decoded leniently (invalid UTF-8 replaced) and parsed leniently (NaN, bad characters and duplicate keys
-    accepted, EVERY occurrence of a key looked at); if even that fails, the raw text is scanned (GUARD_FATAL_RAW).
-    Returns the fatal code (RAILWAY_CONFIG_APPLY_USED: any railway_config_apply_used that is not the JSON false;
-    COMPLIANCE_STARTED_PAST_CONFIG_LOAD: any stopped_at other than "config.load" or any deployment_status other than
-    a stopped one), or None."""
-    text = data.decode('utf-8', 'replace')
+    """Round 8, reworked in round 9: the fatal guard facts looked for in evidence bytes that strict_json refused
+    (duplicate key, bad character, NaN, broken or non-UTF-8 encoding, truncated JSON...). Returns the fatal code, or
+    None when the text cannot carry one:
+      - text: guard_text; undecodable (or NUL-holding) bytes are fatal: the fact they show if any (scanned with
+        invalid UTF-8 replaced and NULs dropped), else GUARD_EVIDENCE_UNDECODABLE;
+      - lenient parse (NaN, bad characters and duplicate keys accepted, EVERY occurrence of a key looked at):
+        railway_config_apply_used anything but the JSON false -> RAILWAY_CONFIG_APPLY_USED; stopped_at anything but
+        the string "config.load", or deployment_status anything but one of the strings CRASHED/FAILED/REMOVED (any
+        type: a list or object is not a stopped status) -> COMPLIANCE_STARTED_PAST_CONFIG_LOAD;
+      - text that does not parse even leniently: GUARD_FATAL_RAW; and if it holds a backslash-u escape anywhere
+        (an escaped key would hide from the raw patterns), GUARD_EVIDENCE_MALFORMED (fatal).
+    guard_first halts on any non-None result, and on ANY exception raised in here."""
+    text = guard_text(data)
+    if text is None:
+        # Still looked at (invalid UTF-8 replaced, NULs dropped) so the refusal can name a fatal fact it shows; with
+        # none found it is GUARD_EVIDENCE_UNDECODABLE: fatal either way.
+        return _guard_fatal_text(data.decode('utf-8', 'replace').replace('\x00', '')) or 'GUARD_EVIDENCE_UNDECODABLE'
+    return _guard_fatal_text(text)
+
+def _guard_fatal_text(text):
     pairs = []
     def hook(ps):
         pairs.extend(ps)
@@ -2391,37 +2523,44 @@ def guard_fatal_scan(data):
         for pattern, code in GUARD_FATAL_RAW:
             if pattern.search(text) is not None:
                 return code
-        return None
+        return 'GUARD_EVIDENCE_MALFORMED' if '\\u' in text else None
     for k, v in pairs:
         if k == 'railway_config_apply_used' and v is not False:
             return 'RAILWAY_CONFIG_APPLY_USED'
     for k, v in pairs:
-        if (k == 'stopped_at' and v != 'config.load') or (k == 'deployment_status' and v not in STOPPED_STATUSES):
+        if (k == 'stopped_at' and not (type(v) is str and v == 'config.load')) or (
+                k == 'deployment_status' and not (type(v) is str and v in STOPPED_STATUSES)):
             return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
     return None
 
 def guard_first(run, name, evidence, kind):
     """Round 6b, at begin of a guarded step: the guard evidence is decoded and its fatal facts and schema checked
-    before anything else (identity, secret scan, timestamps). A fatal finding, or ANY unexpected error while
-    reading it, halts the run. Round 8: evidence that strict_json refuses is still scanned for the fatal facts
-    (guard_fatal_scan); a fatal fact found there halts too. File-level refusals (missing, unreadable, too large) and
-    strict refusals without a fatal fact leave the run open."""
+    before anything else (identity, secret scan, timestamps). A fatal finding halts the run. Round 8: evidence that
+    strict_json refuses is still scanned for the fatal facts (guard_fatal_scan). Round 9 (rt-inquisitor
+    claim-falsified:2388): the WHOLE evaluation (strict parse, fatal scan, lenient parse, raw scan, shape check) is
+    wrapped: ANY exception in it halts (GUARD_EVIDENCE_MALFORMED:<type>), and so does strictly refused evidence whose
+    text could carry a fatal fact (see guard_fatal_scan). File-level refusals before anything is read (missing,
+    unreadable, not a regular file, too large) and strict refusals whose text cannot carry a fatal fact leave the
+    run open."""
     data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
     try:
-        _, obj = strict_json(data, 'EVIDENCE')
+        try:
+            _, obj = strict_json(data, 'EVIDENCE')
+        except Refused as refusal:
+            fatal = guard_fatal_scan(data)
+            if fatal is not None:
+                halt(run, name, fatal + ':MALFORMED_EVIDENCE')
+                raise Refused(fatal) from None
+            raise refusal
+        try:
+            guard_fatal_first(obj, GUARD_KINDS[kind])
+        except Refused as e:
+            if str(e) in GUARD_FATAL:
+                halt(run, name, str(e))
+            raise
     except Refused:
-        fatal = guard_fatal_scan(data)
-        if fatal is not None:
-            halt(run, name, fatal + ':MALFORMED_EVIDENCE')
-            raise Refused(fatal) from None
         raise
-    try:
-        guard_fatal_first(obj, GUARD_KINDS[kind])
-    except Refused as e:
-        if str(e) in GUARD_FATAL:
-            halt(run, name, str(e))
-        raise
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:  # noqa: BLE001 - round 9: any unexpected error in the guard evaluation halts
         halt(run, name, 'GUARD_EVIDENCE_MALFORMED:' + type(e).__name__)
         raise Refused('GUARD_EVIDENCE_MALFORMED') from None
 
@@ -2472,7 +2611,8 @@ def stop(d, plan_path):
         # also with a STOP record already chained (the FAIL that should follow it is missing).
         uncommitted = run.chain.tail in (INTENT_WITHOUT_RECORD, UNCOMMITTED_WRITE)
         open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
-        need(unanchored or marker or uncommitted or (run.chain.stop_recorded and open_steps)
+        revoke = revoke_due(run)  # round 9
+        need(unanchored or marker or uncommitted or (run.chain.stop_recorded and (open_steps or revoke))
              or ((stop_present(d) or run.latched) and not run.chain.stop_recorded), 'NOTHING_TO_ANCHOR')
         with interruptible():
             confirm('STOP ' + run.head_code())
@@ -2481,8 +2621,14 @@ def stop(d, plan_path):
             last = run.chain[-1]
             run._anchor(len(run.chain), run.chain.head_sha, last['status'])
             run.chain.tail = COMMITTED
-        name = open_steps[0] if open_steps else (run.chain[-1]['step'] if run.chain else 'baseline')
-        fail_step(run, name, 'STOP_COMMAND')
+        name = open_steps[0] if open_steps else (sorted(revoke)[0] if revoke else
+                                                 (run.chain[-1]['step'] if run.chain else 'baseline'))
+        halt(run, name, 'STOP_COMMAND', revoke_steps=revoke)
+        claims = 'COMPLETE'
+        try:
+            repair_claims(run)  # round 9: best effort; the evidence of every committed record marked used
+        except (Refused, OSError) as e:
+            claims = 'NOT_WRITTEN:' + safe_text(str(e) if isinstance(e, Refused) else type(e).__name__)[:80]
         if marker:
             os.unlink(stop_marker_path(d))  # the FAIL and the STOP are now chained and anchored
         # Round 8: the chain is now committed with its STOP and every FAIL; a write that crashed before its link
@@ -2491,8 +2637,36 @@ def stop(d, plan_path):
             if STRAY_TMP.fullmatch(e):
                 os.unlink(d / e)
         fsync_dir(d)
-    print(json.dumps({'run': 'STOPPED', 'anchored': True, 'step': name}))
+    print(json.dumps({'run': 'STOPPED', 'anchored': True, 'step': name, 'revoked': sorted(revoke),
+                      'evidence_claims': claims}))
     return 'FAIL'
+
+def revoke_due(run):
+    """Round 9 (rt-blackout partial-write-left:2450): steps whose latest record is a PASS that a halt revoked, or
+    should have revoked, without its FAIL landing: (a) the step a chained STOP record names in facts.revoke; (b) a
+    PASS whose evidence is not claimed in the cross-run registry by this run and step (an evidence claim right after
+    the commit failed, and so did the halt; a crash between commit and claim gives the same picture, and `stop`
+    then revokes that PASS too: the run is being stopped). If the registry cannot be read, (b) is applied to the
+    chain's last PASS-with-evidence only when it is the last record before any STOP/FAIL (an earlier PASS was
+    re-claimed by every later command's open_run)."""
+    state = chain_state(run.chain)
+    due = set()
+    for r in run.chain:
+        if r['status'] == 'STOP' and type(r['facts']) is dict and type(r['facts'].get('revoke')) is list:
+            due.update(n for n in r['facts']['revoke'] if type(n) is str)
+    live = [r for r in run.chain if r['status'] in ('UNKNOWN', 'PASS')]
+    for r in run.chain:
+        if r['status'] != 'PASS' or r['evidence_sha256'] is None or state.get(r['step']) != 'PASS':
+            continue
+        try:
+            mk = evidence_claim(r['evidence_sha256'], run.ks)
+        except (Refused, OSError):
+            if live and live[-1] is r:
+                due.add(r['step'])
+            continue
+        if mk is None or mk.get('run_id') != run.m['run_id'] or mk.get('step') != r['step']:
+            due.add(r['step'])
+    return {n for n in due if state.get(n) == 'PASS'}
 
 def init(d, plan_path):
     with RunLock(d), signals_trapped():
@@ -2518,6 +2692,7 @@ def _begin(d, name, frozen_path, binding, evidence):
     need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
     # Round 7: open_run verifies the run and the shared evidence registry (a STOP condition) before any step check.
     run, frozen, plan_sha, code = open_run(d, frozen_path, create=True)  # STOP_NOT_ANCHORED is reported first
+    decisions_pinned(run, frozen)  # round 9: DECISIONS_CHANGED
     if stop_present(d) and run is not None:
         halt(run, name, 'STOP_FILE_SEEN_AT_BEGIN')  # round 6b: an observed STOP is made durable before refusing
     need(not stop_present(d), 'RUN_STOPPED')
@@ -2538,7 +2713,15 @@ def _begin(d, name, frozen_path, binding, evidence):
         need(evidence is not None, 'PRE_EVIDENCE_REQUIRED')
         if s['pre'] in GUARD_KINDS:
             guard_first(run, name, evidence, s['pre'])  # round 6b: fatal facts before identity or anything else
-        pre_ev, pre_sha = load_evidence(evidence)
+            try:
+                pre_ev, pre_sha = load_evidence(evidence)
+            except Refused:
+                raise
+            except Exception as e:  # noqa: BLE001 - round 9: any unexpected error reading guard evidence halts
+                halt(run, name, 'GUARD_EVIDENCE_MALFORMED:' + type(e).__name__)
+                raise Refused('GUARD_EVIDENCE_MALFORMED') from None
+        else:
+            pre_ev, pre_sha = load_evidence(evidence)
         pre = verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
     else:
         need(evidence is None, 'STEP_TAKES_NO_PRE_EVIDENCE')
@@ -2558,6 +2741,12 @@ def _begin(d, name, frozen_path, binding, evidence):
     with interruptible():
         confirm('BEGIN ' + name + ' ' + head)
     need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
+    typed = None
+    if name == 'decisions':
+        # Round 9 (REDESIGN C): every decision printed, Andre types each RESOLVED one's fp; a mismatch refuses
+        # NOT_APPROVED before anything is recorded (the step stays open).
+        typed = confirm_decisions(decisions())
+        need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
     # Round 5 (check-then-confirm): the confirmation has no time limit, so every check that depends on the clock or
     # on a file the operator could change is repeated now, immediately before the record.
     if name == 'closed-configuration':
@@ -2587,7 +2776,7 @@ def _begin(d, name, frozen_path, binding, evidence):
         if name in ONE_TIME_STEPS:
             run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])  # before the action; failure: FAIL + STOP
         if name == 'decisions':
-            return _close_locked(run, frozen, name, 'PASS', None, confirmed=True)
+            return _close_locked(run, frozen, name, 'PASS', None, confirmed=True, typed=typed)
         if s['kind'] == 'writer':
             return _run_writer(run, frozen, name, str(Path(binding).resolve()), binding_sha)
     except BaseException as e:
@@ -2760,6 +2949,7 @@ def close(d, name, result, evidence, frozen_path, confirmed=False):
         try:
             s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
             run, frozen, _, _ = open_run(d, frozen_path)
+            decisions_pinned(run, frozen)  # round 9: DECISIONS_CHANGED
             need(run.status(name) == 'UNKNOWN', 'STEP_NOT_OPEN')
             sig = take_pending()
             if sig is not None:
@@ -2805,11 +2995,18 @@ def verify_close(kind, ev, run, frozen, name, raw_sha):
     except Exception as e:  # noqa: BLE001
         raise Refused('EVIDENCE_MALFORMED:' + type(e).__name__) from None
 
-def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None):
+def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, typed=None):
+    """typed (round 9): the decision fingerprints Andre typed at begin of decisions; a PASS close of decisions by
+    hand (e.g. after a crash) asks for them again here, before the CLOSE confirmation."""
     s = BY_NAME[name]
     note, facts, ev_sha = reason, None, None
-    if result == 'PASS' and s['evidence']:
-        if s['evidence'] in ('decisions', 'writer_state'):
+    if result == 'PASS' and s['evidence'] == 'decisions':
+        need(evidence is None, 'STEP_TAKES_NO_EVIDENCE')
+        if typed is None:
+            typed = confirm_decisions(decisions())
+        note, facts = verify_facts('decisions', typed, run.d, frozen, step=name, ctx=run)
+    elif result == 'PASS' and s['evidence']:
+        if s['evidence'] == 'writer_state':
             need(evidence is None, 'STEP_TAKES_NO_EVIDENCE')
             note, facts = verify_facts(s['evidence'], None, run.d, frozen, step=name, ctx=run)
         else:
@@ -2824,7 +3021,9 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None):
     if result == 'PASS':
         # Round 5 (check-then-confirm): every verifier runs again with the clock at the commit instant (D12 first
         # due, BASELINE_STALE, freshness windows, files on disk); a different outcome refuses and leaves the step open.
-        if s['evidence'] in ('decisions', 'writer_state'):
+        if s['evidence'] == 'decisions':
+            again = verify_facts('decisions', typed, run.d, frozen, step=name, ctx=run)
+        elif s['evidence'] == 'writer_state':
             again = verify_facts(s['evidence'], None, run.d, frozen, step=name, ctx=run)
         elif s['evidence']:
             again = verify_close(s['evidence'], ev, run, frozen, name, raw_sha)

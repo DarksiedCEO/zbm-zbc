@@ -85,8 +85,28 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
         f = facts.get(n)
         if n == 'production-branch-repoint' and f is None:
             f = {'images': images or {s: IMAGE for s in sr.pt.REPO_SOURCED}}
+        if n == 'decisions' and f is None:
+            f = decisions_facts()  # round 9: what a real decisions PASS records (DECISIONS_CHANGED reads it)
         run.append(n, 'PASS', facts=f)
     return run
+
+
+def decisions_facts():
+    """Round 9: the facts a real decisions PASS records for the current open_decisions.json snapshot (the decision
+    set and the fingerprint typed for every RESOLVED row)."""
+    obj, rows = sr.decisions_obj()
+    return {**sr.decision_set(obj, rows),
+            'founder_typed_fp': dict(sorted((r['id'], sr.decision_fp(r)) for r in rows if r['status'] == 'RESOLVED'))}
+
+
+def fingerprint_typist(log=None):
+    """Round 9 test seam for sr.read_fingerprint: types the right fp for each RESOLVED row of the current snapshot
+    (the founder reading the printed list); log, if given, collects the ids asked for."""
+    def typed(row_id):
+        if log is not None:
+            log.append(row_id)
+        return {r['id']: sr.decision_fp(r) for r in sr.decisions()}[row_id]
+    return typed
 
 
 def chain_begin(run_dir, plan_path, *names):

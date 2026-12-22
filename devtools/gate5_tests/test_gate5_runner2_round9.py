@@ -1,0 +1,512 @@
+"""Gate 5 sitting runner, round 9 (eng-gate5-runner2, Dec 21 2026): regression tests for red team #9 of dc96dca0.
+
+Red team #9 (AEGIS run runner9-dc96dca-20261222T020005Z). Threat model as in round 6: Andre's account is trusted;
+honest mistakes, crashes, outages, bad provider data, the operator's own STOP and plain bugs are in scope.
+
+Claims, worded exactly: the tests in this file fail or error on dc96dca0 (the input is accepted there, the function
+or the rule does not exist there, or the outcome differs), EXCEPT the tests whose names start with
+`test_positive_control_`: those pass on dc96dca0 too and only pin behaviour that must keep working (no regression
+proof). The per-test result on dc96dca0 is in /home/claude/notes/gate5-runner2/r9/round9-tests-on-dc96dca0.log.
+Offline and synthetic only: no Railway, no network, no keychain (the in-memory key store is injected); the founder's
+typing is simulated through the sr.read_fingerprint seam or a fake terminal.
+"""
+
+import contextlib
+import errno
+import io
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+GATE5 = TESTS.parents[1] / "deploy/gate5"
+sys.path.insert(0, str(GATE5))
+sys.path.insert(0, str(TESTS))
+import freeze_plan as fp  # noqa: E402
+import report_delivery as rd  # noqa: E402
+import sitting_runner as sr  # noqa: E402
+import test_gate5_runner2 as T  # noqa: E402
+import test_gate5_runner2_round4 as r4  # noqa: E402
+from runner2_support import captured_at, reviewed_head  # noqa: E402
+from test_gate5_runner2_round3 import before  # noqa: E402
+from test_sitting_runner import synthetic_baseline  # noqa: E402
+
+REAL_READ = getattr(sr, "read_fingerprint", None)  # saved before any test patches it
+
+
+def live():
+    return json.loads((GATE5 / "open_decisions.json").read_text())
+
+
+def fp_of(row):
+    return sr.sha(sr.canonical(row))[:8]
+
+
+class Exact:
+    def assertExact(self, code, fn, *a, **k):
+        with self.assertRaises((sr.Refused, fp.Refused, rd.Refused)) as cm:
+            fn(*a, **k)
+        self.assertEqual(str(cm.exception), code)
+
+    def assertRefusedIn(self, code, fn, *a, **k):
+        with self.assertRaises((sr.Refused, fp.Refused)) as cm:
+            fn(*a, **k)
+        self.assertIn(code, str(cm.exception))
+        return str(cm.exception)
+
+
+class DecisionsFile(Exact, r4.Base):
+    """Run with a decisions file of the test's own (the snapshot path patched)."""
+
+    def use_decisions(self, obj):
+        f = self.root / "open_decisions.json"
+        f.write_text(json.dumps(obj))
+        p = patch.object(sr, "DECISIONS", f)
+        p.start()
+        self.addCleanup(p.stop)
+        sr._reset_snapshot()
+
+
+# =========================================================================== REDESIGN C: typed fingerprints
+class FounderTypesFingerprints(Exact, r4.Base):
+    """REDESIGN C (R9-Q1; rt-puppeteer model-output-as-authority:1588 high and :283/:279, rt-counterfeit
+    evidence-forgeable:283, rt-nemesis business-logic-abuse:283, rt-usurper privilege-abused:278, rt-splitsecond
+    toctou-window:592): the founder types each RESOLVED decision's fingerprint at the decisions step."""
+
+    def begin_decisions(self, typist):
+        self.history("baseline")
+        with patch.object(sr, "read_fingerprint", typist):
+            return self.call("begin", "decisions")
+
+    def test_every_row_printed_and_each_resolved_row_typed(self):
+        asked = []
+
+        def typist(row_id):
+            asked.append(row_id)
+            return {r["id"]: fp_of(r) for r in live()["decisions"]}[row_id]
+
+        self.assertEqual(self.begin_decisions(typist), 0)
+        rows = live()["decisions"]
+        self.assertEqual(asked, [r["id"] for r in rows if r["status"] == "RESOLVED"])
+        printed = self.out.getvalue()
+        start = printed.index('{\n "decisions"')
+        listing = json.JSONDecoder().raw_decode(printed[start:])[0]["decisions"]
+        self.assertEqual(listing, [{"id": r["id"], "status": r["status"], "blocks": r["blocks"], "fp": fp_of(r)}
+                                   for r in rows])
+        rec = sr.chain_record(sr.load_chain(self.run, *sr.load_manifest(self.run)), "decisions", "PASS")
+        obj = live()
+        self.assertEqual(rec["facts"]["decisions_sha256"], sr.sha(sr.canonical(obj)))
+        self.assertEqual(rec["facts"]["decisions"], [[r["id"], r["status"], r["blocks"]] for r in rows])
+        self.assertEqual(rec["facts"]["founder_typed_fp"], {r["id"]: fp_of(r) for r in rows if r["status"] == "RESOLVED"})
+        self.assertIn("not resolved (each still blocks the steps it lists): DEFERRED: D14-audit-price (blocks "
+                      "admission), D16-seo-robots-fix (blocks admission)", rec["note"])
+
+    def test_one_wrong_fingerprint_is_not_approved_and_nothing_is_recorded(self):
+        def typist(row_id):
+            right = {r["id"]: fp_of(r) for r in live()["decisions"]}[row_id]
+            return right if row_id != "D10-compliance-seed" else "0" * 8
+        self.assertExact("NOT_APPROVED", self.begin_decisions, typist)
+        self.assertIsNone(self.status_of("decisions"))
+        self.assertFalse(self.stopped())
+
+    def test_real_terminal_rules(self):
+        if REAL_READ is None:
+            self.fail("no read_fingerprint")
+        with patch.object(sys, "stdin", io.StringIO("x\n")):
+            self.assertExact("TERMINAL_REQUIRED", REAL_READ, "D01-portal-before-writer")
+        for data in (b"\xff\xfe\n", b""):
+            tty = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8", errors="strict")
+            tty.isatty = lambda: True
+            with self.subTest(data), patch.object(sys, "stdin", tty), contextlib.redirect_stdout(io.StringIO()):
+                self.assertExact("NOT_APPROVED", REAL_READ, "D01-portal-before-writer")
+
+    def test_fingerprint_covers_the_whole_row(self):
+        row = next(r for r in live()["decisions"] if r["id"] == "D10-compliance-seed")
+        for k, v in (("resolution", "Approve any seed; no hash condition."), ("blocks", []), ("status", "DEFERRED"),
+                     ("question", "?"), ("decided_by", "Claude")):
+            self.assertNotEqual(sr.decision_fp({**row, k: v}), sr.decision_fp(row), k)
+
+    def test_manual_close_of_decisions_asks_again(self):
+        self.history("baseline")
+        run, _, _, _ = sr.open_run(self.run, self.plan)
+        run.append("decisions", "UNKNOWN")  # a crash right after the UNKNOWN record
+        asked = []
+        with patch.object(sr, "read_fingerprint", lambda i: asked.append(i) or "f" * 8):
+            self.assertExact("NOT_APPROVED", self.close, "decisions")
+        self.assertEqual(len(asked), 1)
+        self.assertEqual(self.status_of("decisions"), "UNKNOWN")
+        with patch.object(sr, "read_fingerprint", __import__("runner2_support").fingerprint_typist()):
+            self.assertEqual(self.close("decisions"), 0)
+
+    def test_verify_without_typed_fingerprints_refuses(self):
+        self.history("baseline")
+        self.assertExact("DECISIONS_NOT_CONFIRMED", sr.verify, "decisions", None, self.run, self.frozen)
+        self.assertExact("DECISIONS_NOT_CONFIRMED", sr.verify, "decisions", {"D01-portal-before-writer": "0" * 8},
+                         self.run, self.frozen)
+
+    def test_no_ledger_left(self):
+        for name in ("FOUNDER_LEDGER", "load_founder_ledger", "parse_founder_ledger", "check_decisions_ledger"):
+            self.assertFalse(hasattr(fp, name), name)
+        self.assertFalse(hasattr(sr, "decisions_ledger"))
+        self.assertNotIn("founder-approvals", (GATE5 / "freeze_plan.py").read_text())
+        self.assertNotIn("founder-approvals", (GATE5 / "sitting_runner.py").read_text())
+
+
+class DecisionSetPinned(Exact, r4.Base):
+    """REDESIGN C: the decisions record pins the whole set; every later begin/close refuses DECISIONS_CHANGED."""
+
+    def changed_history(self, mutate):
+        facts = __import__("runner2_support").decisions_facts()
+        mutate(facts)
+        self.history("baseline", "decisions", facts={"decisions": facts})
+
+    def test_begin_and_close_refuse_a_changed_set(self):
+        for name, mutate in (("row removed", lambda f: f["decisions"].pop()),
+                             ("blocks emptied", lambda f: f["decisions"][-1].__setitem__(2, [])),
+                             ("other file", lambda f: f.__setitem__("decisions_sha256", "0" * 64))):
+            with self.subTest(name):
+                self.tearDown()
+                self.setUp()
+                self.changed_history(mutate)
+                with patch.object(sr, "open_blockers", lambda n: []):
+                    self.assertExact("DECISIONS_CHANGED", self.call, "begin", "production-branch-repoint")
+        self.tearDown()
+        self.setUp()
+        self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
+                     facts={"decisions": {"decisions_sha256": "0" * 64, "decisions": []}})
+        run, _, _, _ = sr.open_run(self.run, self.plan)
+        run.append("closed-configuration", "UNKNOWN")
+        self.assertExact("DECISIONS_CHANGED", self.close, "closed-configuration", {})
+
+    def test_positive_control_unchanged_set_passes_on(self):
+        """Positive control (holds on dc96dca0 too: there no set is pinned at all)."""
+        self.history("baseline", "decisions")
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(self.call("begin", "production-branch-repoint"), 0)
+
+
+class DecisionRules(DecisionsFile):
+    """Must-fix 4 (rt-nemesis business-logic-abuse:1590) and rt-gremlin validation-inconsistent:499."""
+
+    def test_listed_blocker_with_empty_blocks_refuses_at_freeze_and_runner(self):
+        for status in ("FOUNDER_CONFIRMATION_REQUIRED", "DEFERRED"):
+            d = live()
+            d["decisions"].append({"id": "D17-new-question", "status": status, "blocks": []})
+            with self.subTest(status):
+                self.assertExact("DECISIONS_BLOCKS_EMPTY:D17-new-question", fp.check_decisions, d)
+                inputs = fp.read_inputs()
+                inputs["open_decisions.json"] = json.dumps(d).encode()
+                self.assertExact("DECISIONS_BLOCKS_EMPTY:D17-new-question", fp.freeze,
+                                 json.dumps(synthetic_baseline()), reviewed_head(), inputs)
+                self.use_decisions(d)
+                self.assertExact("DECISIONS_BLOCKS_EMPTY:D17-new-question", sr.open_blockers, "admission")
+
+    def test_note_names_every_unresolved_id_by_status(self):
+        d = live()
+        d["decisions"].append({"id": "D18-new-question", "status": "FOUNDER_CONFIRMATION_REQUIRED",
+                               "blocks": ["admission"]})
+        self.use_decisions(d)
+        self.frozen["input_sha256"]["open_decisions.json"] = sr.sha((self.root / "open_decisions.json").read_bytes())
+        typed = {r["id"]: fp_of(r) for r in d["decisions"] if r["status"] == "RESOLVED"}
+        with patch.object(sr, "check_inputs", lambda f, c: None):
+            note = sr.verify("decisions", typed, self.run, self.frozen)
+        self.assertIn("DEFERRED: D14-audit-price (blocks admission), D16-seo-robots-fix (blocks admission)", note)
+        self.assertIn("FOUNDER_CONFIRMATION_REQUIRED: D18-new-question (blocks admission)", note)
+
+    def test_freeze_uses_the_strict_parser(self):
+        raw = json.dumps(live())
+        dup = raw.replace('"status": "DEFERRED"', '"status": "DEFERRED", "status": "RESOLVED"', 1)
+        self.assertNotEqual(dup, raw)
+        for data, code in ((dup.encode(), "DECISIONS_DUPLICATE_KEY"),
+                           (raw.replace("Real audit", "Real\u200b audit").encode(), "DECISIONS_BAD_CHARACTER"),
+                           (raw.encode()[:-3], "DECISIONS_MALFORMED"),
+                           (b"\xff" + raw.encode(), "DECISIONS_NOT_UTF8"),
+                           (raw.replace('"admission"', '1e999', 1).encode(), "DECISIONS_NON_FINITE_NUMBER")):
+            with self.subTest(code):
+                inputs = fp.read_inputs()
+                inputs["open_decisions.json"] = data
+                self.assertExact(code, fp.freeze, json.dumps(synthetic_baseline()), reviewed_head(), inputs)
+                self.assertExact(code, fp.parse_decisions, data)
+
+    def test_ids_unique_and_in_grammar(self):
+        d = live()
+        d["decisions"].append(dict(d["decisions"][0]))
+        self.assertExact("DECISIONS_DUPLICATE_ID:D01-portal-before-writer", fp.check_decisions, d)
+        d = live()
+        d["decisions"][0]["id"] = "D01 portal"
+        inputs = fp.read_inputs()
+        inputs["open_decisions.json"] = json.dumps(d).encode()
+        self.assertExact("DECISIONS_ID:D01 portal", fp.freeze, json.dumps(synthetic_baseline()), reviewed_head(), inputs)
+
+    def test_positive_control_ad_hoc_row_still_reports_what_it_blocks(self):
+        """Positive control (holds on dc96dca0 too): the main test's rows (id DX) keep reporting OPEN_DECISIONS."""
+        self.use_decisions({"decisions": [{"id": "DX", "status": "OPEN", "blocks": ["baseline"]}]})
+        self.assertEqual(sr.open_blockers("baseline"), ["DX"])
+
+
+# =========================================================================== 1. readback: cross-service ids
+class ReadbackCrossService(Exact, r4.Base):
+    """rt-gremlin malformed-input-accepted:2189 (high), rt-revenant stale-state-accepted:2189 (high),
+    rt-counterfeit vacuous-success-condition:2189."""
+
+    THREE = ("detection", "orchestrator", "stripe-gateway")
+
+    def merged(self):
+        self.begin_open("merge")
+        rows = T.readback()
+        self.assertEqual(self.close("merge", T.merge_evidence(rows)), 0)
+        return rows
+
+    def again(self, row, svc_row):
+        return {**svc_row, "deployment_id": row["deployment_id"], "captured_at": captured_at(1)}
+
+    def test_routing_with_rotated_merge_ids_refuses(self):
+        rows = self.merged()
+        self.history("new-resources", "closed-configuration", "secret-provision", "secret-commit",
+                     "compliance-commission", "ledger-switch")
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "routing")
+        fresh = T.readback(self.THREE)
+        rot = {"detection": self.again(rows["orchestrator"], fresh["detection"]),
+               "orchestrator": self.again(rows["stripe-gateway"], fresh["orchestrator"]),
+               "stripe-gateway": self.again(rows["ledger"], fresh["stripe-gateway"])}
+        ledger = T.ledger_row(deployment_id=rows["detection"]["deployment_id"])
+        ev = {**T.staged("routing"), "services": {**rot, "ledger": ledger}}
+        self.assertExact("READBACK_REPLAYED:detection:merge", self.close, "routing", ev)
+        ev = {**T.staged("routing"), "services": {**fresh, "ledger": ledger}}  # only the Ledger row recycled
+        self.assertExact("READBACK_REPLAYED:ledger:merge", self.close, "routing", ev)
+        self.assertEqual(self.status_of("routing"), "UNKNOWN")
+
+    def test_secret_commit_with_swapped_merge_ids_refuses(self):
+        rows = self.merged()
+        self.history("new-resources", "closed-configuration", "secret-provision")
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "secret-commit", "--evidence", self.ev(T.guard()))
+        new = T.readback()
+        new["ledger"] = self.again(rows["orchestrator"], new["ledger"])
+        new["orchestrator"] = self.again(rows["ledger"], new["orchestrator"])
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": new}
+        self.assertExact("READBACK_REPLAYED:ledger:merge", self.close, "secret-commit", ev)
+
+    def test_kept_id_must_be_the_services_own(self):
+        rows = self.merged()
+        self.history("new-resources", "closed-configuration", "secret-provision")
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "secret-commit", "--evidence", self.ev(T.guard()))
+        new = T.readback()
+        new["detection"] = self.again(rows["stripe-gateway"], new["detection"])  # not redeployed, wrong service's id
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": new}
+        self.assertExact("READBACK_ID_OF_OTHER_SERVICE:detection:stripe-gateway", self.close, "secret-commit", ev)
+
+
+# =========================================================================== 2. guard: everything halts
+class GuardHaltsOnAnything(Exact, r4.Base):
+    """rt-inquisitor claim-falsified:2388 (high), rt-gremlin validation-inconsistent:2372 and info:2361,
+    rt-counterfeit fail-open-check:2361."""
+
+    def at_secret_commit(self):
+        self.history(*before("secret-commit"))
+
+    def begin_bytes(self, data):
+        path = self.root / "guard.json"
+        path.write_bytes(data)
+        with patch.object(sr, "open_blockers", lambda n: []):
+            return self.call("begin", "secret-commit", "--evidence", str(path))
+
+    def fatal_text(self):
+        g = T.guard()
+        return json.dumps({**g, "railway_config_apply_used": True,
+                           "compliance_deployments": [{"deployment_status": "RUNNING", "stopped_at": "listener"}]})
+
+    def assertHalted(self):
+        self.assertTrue(self.stopped())
+        self.assertTrue((self.run / "STOP").exists())
+        self.assertIsNone(self.status_of("secret-commit"))
+
+    def test_utf16_and_utf32_fatal_facts_halt(self):
+        text = self.fatal_text()
+        for case, data in (("utf-16 BOM", text.encode("utf-16")), ("utf-32 BOM", text.encode("utf-32")),
+                           ("utf-16-be no BOM", text.encode("utf-16-be")), ("utf-16-le no BOM", text.encode("utf-16-le"))):
+            with self.subTest(case):
+                self.tearDown()
+                self.setUp()
+                self.at_secret_commit()
+                self.assertExact("RAILWAY_CONFIG_APPLY_USED", self.begin_bytes, data)
+                self.assertHalted()
+
+    def test_undecodable_bytes_halt(self):
+        self.at_secret_commit()
+        self.assertExact("GUARD_EVIDENCE_UNDECODABLE", self.begin_bytes, b"\xff\xfe\xfd" + b"\x80" * 20)
+        self.assertHalted()
+
+    def test_list_valued_status_in_strictly_malformed_evidence_halts(self):
+        self.at_secret_commit()
+        text = json.dumps({**T.guard(), "compliance_deployments": [{"deployment_status": ["RUNNING"],
+                                                                     "stopped_at": "config.load"}]})
+        dup = text[:-1] + ', "railway_config_apply_used": false}'
+        self.assertExact("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", self.begin_bytes, dup.encode())
+        self.assertHalted()
+
+    def test_any_exception_in_the_guard_evaluation_halts(self):
+        self.at_secret_commit()
+        with patch.object(sr, "guard_fatal_scan", side_effect=TypeError("boom")):
+            self.assertExact("GUARD_EVIDENCE_MALFORMED", self.begin_bytes, b'{"x": 1, "x": 2}')
+        self.assertHalted()
+
+    def test_truncated_value_spared_only_as_an_exact_prefix(self):
+        for text, code in (('{"c": [{"deployment_status": "SUCCESS', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+                           ('{"c": [{"deployment_status": "RUNNING', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+                           ('{"c": [{"deployment_status": "BUILDIN', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+                           ('{"c": [{"deployment_status": "CRASHE\n', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+                           ('{"c": [{"stopped_at": "config.lo\n', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+                           ('{"railway_config_apply_used": fal\n', "RAILWAY_CONFIG_APPLY_USED"),
+                           ('{"c": [{"\\u0064eployment_status": "RUNNING', "GUARD_EVIDENCE_MALFORMED")):
+            with self.subTest(text):
+                self.assertEqual(sr.guard_fatal_scan(text.encode()), code)
+
+    def test_positive_control_exact_prefix_of_a_stopped_status_is_not_fatal(self):
+        """Positive control (holds on dc96dca0 too): a capture cut inside CRASHED/FAILED/REMOVED or config.load."""
+        for text in ('{"c": [{"deployment_status": "CRASH', '{"c": [{"deployment_status": "REMOVED',
+                     '{"c": [{"deployment_status": "FAI', '{"c": [{"stopped_at": "config.lo',
+                     '{"railway_config_apply_used": fal', '{"c": [{"deployment_status": '):
+            with self.subTest(text):
+                self.assertIsNone(sr.guard_fatal_scan(text.encode()))
+
+
+# =========================================================================== 3. halt robustness (blackout)
+class RevokeCompletedByStop(Exact, r4.Base):
+    """rt-blackout partial-write-left:2450 and :1281."""
+
+    def stop_cmd(self):
+        return self.call("stop", "--run", str(self.run), "--plan", str(self.plan))
+
+    def closed_with_lasting_outage(self, mode):
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "baseline")
+        ev = self.ev(self.baseline)
+        real = {n: getattr(os, n) for n in ("open", "link", "write", "fsync", "mkdir")}
+        down = []
+
+        def guard(n):
+            def f(*a, **k):
+                if down and (n != "open" or (len(a) > 1 and a[1] & os.O_CREAT)):
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                return real[n](*a, **k)
+            return f
+
+        real_claim = sr.claim_evidence
+
+        def claim(*a, **k):
+            if mode == "diskfull":
+                down.append(1)
+            else:
+                self.ks.down = True
+            return real_claim(*a, **k)
+
+        ks_set = {n: getattr(self.ks, n) for n in ("set_head", "set_registry", "set_stop", "get_registry")}
+
+        def ks_guard(n):
+            def f(*a, **k):
+                if getattr(self.ks, "down", False):
+                    raise sr.Refused("KEYSTORE_WRITE_FAILED")
+                return ks_set[n](*a, **k)
+            return f
+
+        with patch.object(sr, "claim_evidence", claim), \
+                patch.multiple(sr.os, **{n: guard(n) for n in real}), \
+                patch.multiple(self.ks, **{n: ks_guard(n) for n in ks_set}):
+            msg = self.assertRefusedIn("STEP_FAILED_STOPPED:baseline", self.close, "baseline", self.baseline)
+        self.ks.down = False
+        return msg
+
+    def test_lost_revoke_is_written_by_stop(self):
+        for mode in ("diskfull", "ksdown"):
+            with self.subTest(mode):
+                self.tearDown()
+                self.setUp()
+                self.closed_with_lasting_outage(mode)
+                self.assertEqual(self.stop_cmd(), 2)
+                st = sr.status(self.run)
+                self.assertEqual((st["chain"], st["stopped"]), ("VALID", True))
+                self.assertEqual(self.status_of("baseline"), "FAIL")
+
+    def test_stop_record_names_the_revoke(self):
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "baseline")
+        self.assertEqual(self.close("baseline", self.baseline), 0)
+        run, _, _, _ = sr.open_run(self.run, self.plan)
+        run.append("baseline", "STOP", note="revoke whose FAIL never landed", facts={"revoke": ["baseline"]})
+        self.assertEqual(self.status_of("baseline"), "PASS")
+        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.status_of("baseline"), "FAIL")
+
+    def test_stop_at_the_seq_of_an_anchored_intent_is_loadable_and_stop_works(self):
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "baseline")
+        real_link, n = os.link, [0]
+
+        def link_once(a, b):
+            n[0] += 1
+            if n[0] == 1:  # the PASS record's link, after its intent was anchored; the key store goes down too
+                self.ks.faults = ["fail"] * 50
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_link(a, b)
+
+        with patch.object(sr.os, "link", link_once):
+            self.assertRefusedIn("STEP_FAILED_STOPPED:baseline", self.close, "baseline", self.baseline)
+        self.ks.faults = []
+        st = sr.status(self.run)
+        self.assertTrue(st["stopped"])
+        self.assertFalse(st["chain"].startswith("INVALID"), st["chain"])
+        self.assertEqual(self.stop_cmd(), 2)
+        st = sr.status(self.run)
+        self.assertEqual((st["chain"], st["stopped"]), ("VALID", True))
+        self.assertEqual(self.status_of("baseline"), "FAIL")
+        self.assertExact("NOTHING_TO_ANCHOR", self.stop_cmd)
+
+    def test_positive_control_plain_stop_after_a_claimed_pass_keeps_it(self):
+        """Positive control (holds on dc96dca0 too): a PASS whose evidence is claimed is not revoked by stop."""
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.call("begin", "baseline")
+        self.assertEqual(self.close("baseline", self.baseline), 0)
+        (self.run / "STOP").write_text("{}")
+        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.status_of("baseline"), "PASS")
+
+
+# =========================================================================== 5. mailbox
+class MailboxLetter(Exact, unittest.TestCase):
+    """rt-gremlin malformed-input-accepted:28, rt-inquisitor claim-falsified:28."""
+
+    def test_last_label_needs_a_letter(self):
+        for a in ("client@example.1-2", "client@0-0.0-0", "client@10-1.2-3", "client@mail.4-04", "client@example.123"):
+            with self.subTest(a):
+                self.assertExact("INVALID_MAILBOX", rd.mailbox, a)
+
+    def test_positive_control_real_hostnames_pass(self):
+        """Positive control (holds on dc96dca0 too)."""
+        for a in ("client@example.com", "client@mail.example.co", "client@x1.io", "client@example.a1"):
+            with self.subTest(a):
+                self.assertEqual(rd.mailbox(a), a)
+
+
+# =========================================================================== 6. docs
+class Docs(unittest.TestCase):
+    """rt-inquisitor info checklist:234/:181, rt-counterfeit info (routing Ledger row), stale ledger text."""
+
+    def test_checklist_matches_the_code(self):
+        text = (TESTS.parents[1] / "docs/deploy/gate5-sitting-checklist.md").read_text()
+        self.assertNotIn("founder-approvals.jsonl", text.split("## Round 9")[-1])
+        self.assertIn("25 steps", text)
+        self.assertIn("## Round 9", text)
+        self.assertNotIn("22 steps", text)
+        self.assertIn("deployment_id", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

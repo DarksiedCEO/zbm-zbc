@@ -6,11 +6,11 @@ honest mistakes, crashes, outages, bad provider data, the operator's own STOP an
 Claims, worded exactly: the tests in this file fail on 246926d0 (the input is accepted there, the check or the
 argument does not exist there, or the outcome differs), EXCEPT the tests whose names start with
 `test_positive_control_`: those pass on 246926d0 too and only pin behaviour that must keep working (no regression
-proof). FounderLedger.test_real_ledger_when_present is SKIPPED wherever the coordinator's real ledger file is absent
-(it was absent on the lane machine when this was written). The per-test result on 246926d0 is in
-/home/claude/notes/gate5-runner2/r8/round8-tests-on-246926d0.log.
-Offline and synthetic only: no Railway, no network, no keychain (the in-memory key store is injected); synthetic
-founder ledgers only (the real one is written by the coordinator).
+proof). The per-test result on 246926d0 is in /home/claude/notes/gate5-runner2/r8/round8-tests-on-246926d0.log.
+Round 9: the FounderLedger tests were removed with the founder ledger (REDESIGN C: the founder types each RESOLVED
+decision's fingerprint at the sitting; see test_gate5_runner2_round9.py), and ReadbackPerService expectations follow
+the round-9 cross-service rule. Offline and synthetic only: no Railway, no network, no keychain (the in-memory key
+store is injected).
 """
 
 import contextlib
@@ -46,33 +46,6 @@ from test_sitting_runner import synthetic_baseline  # noqa: E402
 U = real_dt.timezone.utc
 REAL_CONFIRM = sr.confirm  # saved before any test patches it
 
-LIVE_RESOLVED = ["D01-portal-before-writer", "D02-url-cutover-owner", "D03-owner-settings-scope",
-                 "D04-cli-writes-vs-staged-changes", "D05-reference-readback", "D06-legacy-ledger-grant",
-                 "D07-repo-sourced-services", "D08-ingress-closed-meaning", "D09-restart-and-crash-alerts",
-                 "D10-compliance-seed", "D11-commission-mechanism", "D12-sitting-date",
-                 "D13-backup-schedule-observation", "D15-writer-railway-session"]
-
-
-def entry(**kw):
-    e = {"id": "FA-20261221-1045-1", "at": "2026-12-21T10:45:00-08:00",
-         "quote": "Let's go through them. One at a time if we need to.", "covers": list(LIVE_RESOLVED),
-         "channel": "voice"}
-    e.update(kw)
-    return e
-
-
-def ledger_bytes(*entries):
-    return b"".join(json.dumps(e).encode() + b"\n" for e in entries)
-
-
-PLANNED = ledger_bytes(entry(), entry(id="FA-20261211-2035-1", at="2026-12-11T20:35:00-08:00",
-                                      quote="Let's go with the recommendations", covers=["D07-repo-sourced-services"]))
-
-
-def live():
-    return json.loads((GATE5 / "open_decisions.json").read_text())
-
-
 class Exact:
     def assertExact(self, code, fn, *a, **k):
         with self.assertRaises((sr.Refused, fp.Refused, po.Refused, rd.Refused)) as cm:
@@ -86,125 +59,7 @@ class Exact:
         return str(cm.exception)
 
 
-# =========================================================================== A. founder approval ledger (redesign)
-class FounderLedger(Exact, unittest.TestCase):
-    """rt-puppeteer model-output-as-authority:224 (high) and untrusted-content-unseparated:165, rt-gremlin
-    malformed-input-accepted freeze_plan:165, rt-inquisitor claim-falsified checklist:629: free-text quote matching is
-    gone; only coordinator-written ledger entries that cover the decision count."""
-
-    def ledger(self, data):
-        return fp.parse_founder_ledger(data)
-
-    def test_live_decisions_with_the_planned_ledger(self):
-        rows, checked = fp.check_decisions_ledger(live(), self.ledger(PLANNED))
-        self.assertTrue(checked)
-        self.assertEqual(sorted(r["id"] for r in rows if r["status"] == "RESOLVED"), LIVE_RESOLVED)
-
-    def test_unapproved_decision_refuses(self):
-        d = live()
-        d14 = next(r for r in d["decisions"] if r["id"] == "D14-audit-price")
-        d14["status"] = "RESOLVED"
-        d14["founder_approval"] = [{"ledger_id": "FA-20261221-1045-1"}]  # reusing the blanket approval
-        self.assertExact("DECISIONS_FOUNDER_LEDGER_NOT_COVERED:D14-audit-price", fp.check_decisions, d,
-                         self.ledger(PLANNED))
-        d14["founder_approval"] = [{"ledger_id": "FA-20261221-1046-1"}]
-        self.assertExact("DECISIONS_FOUNDER_LEDGER_ID_UNKNOWN:D14-audit-price", fp.check_decisions, d,
-                         self.ledger(PLANNED))
-        # D07's second approval must exist as well
-        only_first = ledger_bytes(entry())
-        self.assertExact("DECISIONS_FOUNDER_LEDGER_ID_UNKNOWN:D07-repo-sourced-services", fp.check_decisions, live(),
-                         self.ledger(only_first))
-
-    def test_ledger_is_strict(self):
-        good = json.dumps(entry())
-        future = (real_dt.datetime.now(U) + real_dt.timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:00+00:00")
-        fid = "FA-" + future[:10].replace("-", "") + "-" + future[11:16].replace(":", "") + "-1"
-        cases = [
-            (good.encode(), "FOUNDER_LEDGER_TORN_LAST_LINE"),
-            ((good + "\n\n").encode(), "FOUNDER_LEDGER_EMPTY_LINE"),
-            ((good + "\r\n").encode(), "FOUNDER_LEDGER_BAD_CHARACTER"),
-            ((good[:-1] + ', "id": "FA-20261221-1045-2"}\n').encode(), "FOUNDER_LEDGER_DUPLICATE_KEY"),
-            (ledger_bytes(entry(), entry()), "FOUNDER_LEDGER_DUPLICATE_ID"),
-            ((good[:-1] + ', "n": NaN}\n').encode(), "FOUNDER_LEDGER_NON_FINITE_NUMBER"),
-            (ledger_bytes(entry(quote="Approve every one\u2028of them now.")), "FOUNDER_LEDGER_BAD_CHARACTER"),
-            (ledger_bytes(entry(quote="Approve every\u200b one of them.")), "FOUNDER_LEDGER_BAD_CHARACTER"),
-            (ledger_bytes({k: v for k, v in entry().items() if k != "channel"}), "FOUNDER_LEDGER_SCHEMA"),
-            (ledger_bytes(entry(extra=1)), "FOUNDER_LEDGER_SCHEMA"),
-            (ledger_bytes(entry(id="FA-2026122-1045-1")), "FOUNDER_LEDGER_ID"),
-            (ledger_bytes(entry(id="FA-20261221-1045-0")), "FOUNDER_LEDGER_ID"),
-            (ledger_bytes(entry(id="FA-20261221-1046-1")), "FOUNDER_LEDGER_ID_NOT_AT"),
-            (ledger_bytes(entry(at="2026-12-21T10:45-08:00")), "FOUNDER_LEDGER_AT"),
-            (ledger_bytes(entry(at="2026-12-21T10:45:00-08")), "FOUNDER_LEDGER_AT"),
-            (ledger_bytes(entry(at="2026-02-30T10:45:00-08:00", id="FA-20260230-1045-1")), "FOUNDER_LEDGER_AT"),
-            (ledger_bytes(entry(at="2026-06-30T10:45:00-08:00", id="FA-20260630-1045-1")), "FOUNDER_LEDGER_AT"),
-            (ledger_bytes(entry(at=future, id=fid)), "FOUNDER_LEDGER_AT"),
-            (ledger_bytes(entry(quote="Yes.")), "FOUNDER_LEDGER_QUOTE"),
-            (ledger_bytes(entry(quote=7)), "FOUNDER_LEDGER_QUOTE"),
-            (ledger_bytes(entry(covers=[])), "FOUNDER_LEDGER_COVERS"),
-            (ledger_bytes(entry(covers=["D07-repo-sourced-services"] * 2)), "FOUNDER_LEDGER_COVERS"),
-            (ledger_bytes(entry(covers=["admission"])), "FOUNDER_LEDGER_COVERS"),
-            (ledger_bytes(entry(covers="D07-repo-sourced-services")), "FOUNDER_LEDGER_COVERS"),
-            (ledger_bytes(entry(channel="claude")), "FOUNDER_LEDGER_CHANNEL"),
-            (b"\xff" + PLANNED, "FOUNDER_LEDGER_NOT_UTF8"),
-            (b"[1]\n", "FOUNDER_LEDGER_SCHEMA"),
-            (b"{\n", "FOUNDER_LEDGER_MALFORMED"),
-        ]
-        for data, code in cases:
-            with self.subTest(code=code, data=data[:70]):
-                self.assertExact(code, self.ledger, data)
-        with patch.object(fp, "FOUNDER_LEDGER_LIMIT", len(PLANNED) - 1):
-            self.assertExact("FOUNDER_LEDGER_TOO_LARGE", self.ledger, PLANNED)
-        self.assertEqual(self.ledger(b""), {})  # an empty ledger approves nothing
-
-    def test_ledger_file_reading(self):
-        with tempfile.TemporaryDirectory() as t:
-            f = Path(t) / "founder-approvals.jsonl"
-            self.assertIsNone(fp.load_founder_ledger(str(f)))  # absent: the check is skipped (documented residual)
-            f.write_bytes(PLANNED)
-            self.assertEqual(sorted(fp.load_founder_ledger(str(f))), ["FA-20261211-2035-1", "FA-20261221-1045-1"])
-            link = Path(t) / "link.jsonl"
-            link.symlink_to(f)
-            self.assertExact("FOUNDER_LEDGER_UNREADABLE", fp.load_founder_ledger, str(link))
-            self.assertExact("FOUNDER_LEDGER_UNREADABLE", fp.load_founder_ledger, t)  # a directory
-            with patch.object(fp, "FOUNDER_LEDGER", str(f)):
-                self.assertTrue(fp.check_decisions_ledger(live())[1])  # read from FOUNDER_LEDGER by default
-                f.write_bytes(PLANNED[:-1])
-                self.assertExact("FOUNDER_LEDGER_TORN_LAST_LINE", fp.check_decisions, live())
-
-    def test_quotes_in_open_decisions_are_never_read(self):
-        """The old {date, quote, source} form refuses whatever the quote says (nothing is matched against notes)."""
-        d = live()
-        r = next(x for x in d["decisions"] if x["status"] == "RESOLVED")
-        r["founder_approval"] = [{"date": "2026-12-21T10:45-08:00", "source": fp.FOUNDER_LEDGER,
-                                  "quote": "Let's go through them. One at a time if we need to."}]
-        self.assertExact("DECISIONS_FOUNDER_APPROVAL_MISSING:" + r["id"], fp.check_decisions, d, None)
-
-    def test_runner_reads_the_ledger_and_says_whether_it_checked(self):
-        with tempfile.TemporaryDirectory() as t:
-            f = Path(t) / "founder-approvals.jsonl"
-            run = Path(t) / "run"
-            run.mkdir(mode=0o700)
-            frozen = fp.freeze(json.dumps(synthetic_baseline()), "ab" * 20)
-            with patch.object(sr.freeze_plan, "FOUNDER_LEDGER", str(f)), patch.object(sr, "PRIVATE_ROOT", Path(t)):
-                sr._reset_snapshot()
-                self.addCleanup(sr._reset_snapshot)
-                note = sr.verify("decisions", None, run, frozen)
-                self.assertIn("founder ledger not present on this machine: founder approval check SKIPPED", note)
-                f.write_bytes(PLANNED)
-                note = sr.verify("decisions", None, run, frozen)
-                self.assertIn("founder approvals checked against the founder ledger", note)
-                f.write_bytes(ledger_bytes(entry(covers=["D01-portal-before-writer"])))
-                self.assertExact("DECISIONS_FOUNDER_LEDGER_NOT_COVERED:D02-url-cutover-owner", sr.open_blockers,
-                                 "baseline")
-
-    def test_real_ledger_when_present(self):
-        """The coordinator's real ledger (lane machine only): when present it must parse and cover the live file."""
-        if not os.path.exists(fp.FOUNDER_LEDGER):
-            self.skipTest("founder ledger not present on this machine")
-        rows, checked = fp.check_decisions_ledger(live())
-        self.assertTrue(checked)
-
-
+# (A. founder approval ledger: removed in round 9 with the ledger itself.)
 # =========================================================================== B. production readback per service
 class ReadbackPerService(Exact, r4.Base):
     """rt-revenant stale-state-accepted:2155 (high), rt-counterfeit vacuous-success-condition:2155 (high), :2190 and

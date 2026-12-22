@@ -25,7 +25,8 @@ def mailbox(address):
  local,_,domain=address.rpartition('@')
  local=local.casefold();domain=domain.lower()
  if domain.endswith('.'):domain=domain[:-1]
- if not LOCAL_PART.fullmatch(local) or not HOSTNAME.fullmatch(domain) or domain.rsplit('.',1)[-1].isdigit():raise Refused('INVALID_MAILBOX')
+ # Round 9 (rt-gremlin/rt-inquisitor :28): the last label must CONTAIN a letter (not merely be non-numeric).
+ if not LOCAL_PART.fullmatch(local) or not HOSTNAME.fullmatch(domain) or re.search('[a-z]',domain.rsplit('.',1)[-1]) is None:raise Refused('INVALID_MAILBOX')
  return local+'@'+domain
 def freeze(binding,report,sender,recipient):
  fields={'client_id','invoice_id','audit_id','audit_report_sha256','document_sha256','document_bytes','tenant_id','report_id'}

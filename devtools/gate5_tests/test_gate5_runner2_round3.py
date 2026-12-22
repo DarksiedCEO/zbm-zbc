@@ -32,6 +32,14 @@ sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
+
+
+def _typist_patch():
+    """Round 9: sr.read_fingerprint patched to type the right fp (a test seam; the runner needs a real terminal)."""
+    import runner2_support
+    if not hasattr(sr, "read_fingerprint"):
+        return []
+    return [patch.object(sr, "read_fingerprint", runner2_support.fingerprint_typist())]
 from runner2_support import att as att_for, MemoryKeyStore, binding_for, chain_pass, share_keystore  # noqa: E402
 from test_gate5_runner2 import (FOUR, IMG, WRITER_NAMES, baseline, commission, commission_guard, guard,  # noqa: E402
                                 readback, routing_rb, staged)
@@ -61,6 +69,7 @@ class Base(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.ks = MemoryKeyStore()
         self.patches = [patch.object(sr, "PRIVATE_ROOT", self.root), patch.object(sr, "confirm", lambda phrase: None),
+                        *_typist_patch(),  # round 9: the founder types each RESOLVED decision's fp
                         patch.object(sr, "KEYSTORE", self.ks, create=True)]
         if hasattr(sr, "GIT_REPO"):
             from runner2_support import merge_patches

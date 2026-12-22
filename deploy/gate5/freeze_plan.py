@@ -129,163 +129,87 @@ def closed(obj, keys, code='BASELINE_SCHEMA'):
 
 # Governance (round 5, Andre 2026-12-21 09:22 PT and 10:45 PT): a RESOLVED decision is only resolved with the
 # founder's own approval; a Claude review is advisory only.
-# Round 8 (REDESIGN; rt-puppeteer model-output-as-authority:224, rt-gremlin/rt-inquisitor/rt-puppeteer quote rules):
-# free-text quote matching against note files is GONE. The only source of founder authority is an append-only
-# JSON-lines ledger written only by the coordinator after Andre confirms. Each line is one JSON object, exactly
-#   {"id": "FA-YYYYMMDD-HHMM-n", "at": "<canonical instant>", "quote": "<Andre verbatim>",
-#    "covers": ["D01-...", ...], "channel": "voice" | "text"}
-# A RESOLVED decision's founder_approval is a non-empty list of {"ledger_id": "<id>"} (one entry per approval; D07
-# has two). Each named entry must exist in the ledger and list this decision id in `covers`. Nothing else counts:
-# no quote, date or source in open_decisions.json is read. The ledger parses strictly or refuses as a whole
-# (see parse_founder_ledger). Where the ledger file is absent (e.g. on the sitting Mac), the check is skipped and the
-# runner's decisions note says so (documented residual, unchanged from round 5).
-FOUNDER_LEDGER = '/home/claude/notes/founder-approvals.jsonl'
-FOUNDER_LEDGER_LIMIT = 1_000_000
-FOUNDER_LEDGER_LINES = 10_000
-FA_ID = re.compile('FA-([0-9]{8})-([0-9]{4})-([1-9][0-9]{0,3})')
+# Round 9 (REDESIGN C, R9-Q1 approved by Andre 2026-12-21 19:21 PT): the founder approval of the decision set is
+# typed by Andre on the sitting Mac at the runner's `decisions` step (see sitting_runner.confirm_decisions): every
+# row is printed with its fingerprint and Andre types the fingerprint of each RESOLVED row. No coordinator-written
+# text (no ledger, no quote, no founder_approval field) unlocks anything; the round-8 founder ledger is gone.
+# open_decisions.json is parsed by parse_decisions (one strict parser, used by this freeze AND by the runner) and
+# checked by check_decisions (one rule set, used by both). A plan is never frozen from a decisions file a later
+# step would refuse: freeze also applies the id grammar (check_decision_ids) that the runner's decisions step applies.
 DECISION_ID = re.compile('D[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*')
-LEDGER_KEYS = frozenset({'id', 'at', 'quote', 'covers', 'channel'})
-LEDGER_CHANNELS = ('voice', 'text')
-APPROVAL_KEYS = frozenset({'ledger_id'})
+DECISION_ID_MAX = 80
 DECISION_STATUSES = ('RESOLVED', 'DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED', 'RECOMMENDED', 'OPEN')
-QUOTE_MIN = 12
-QUOTE_MAX = 4000
-# An approval is dated on or after the start of this work and never in the future.
-APPROVAL_EARLIEST = dt.datetime(2026, 7, 1, tzinfo=dt.timezone.utc)
+# DEFERRED and FOUNDER_CONFIRMATION_REQUIRED block only the steps they list, so an empty list would block nothing.
+LISTED_BLOCKERS = ('DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED')
+DECISIONS_TOP_KEYS = (frozenset({'decisions'}), frozenset({'schema', 'status', 'rule'}))
+DECISION_ROW_KEYS = (frozenset({'id', 'status', 'blocks'}), frozenset({'question', 'resolution', 'decided_by'}))
+DECISION_TEXT_MAX = 4000
+DECISIONS_LIMIT = 1_000_000
+DECISIONS_MAX_ROWS = 200
 
-def _words(text):
-    return ' '.join(text.split())
-
-def _ledger_pairs(pairs):
+def _decisions_pairs(pairs):
     out = {}
     for k, v in pairs:
-        need(k not in out, 'FOUNDER_LEDGER_DUPLICATE_KEY')
+        need(k not in out, 'DECISIONS_DUPLICATE_KEY')
         out[k] = v
     return out
 
-def _ledger_constant(name):
-    raise Refused('FOUNDER_LEDGER_NON_FINITE_NUMBER')
+def _decisions_constant(name):
+    raise Refused('DECISIONS_NON_FINITE_NUMBER')
 
-def ledger_instant(v, now=None):
-    """`at`: the canonical instant grammar (YYYY-MM-DDTHH:MM:SS[.f]Z or +HH:MM), a real date-time, between
-    APPROVAL_EARLIEST and now."""
-    need(type(v) is str and CANONICAL_INSTANT.fullmatch(v) is not None, 'FOUNDER_LEDGER_AT')
-    try:
-        t = dt.datetime.fromisoformat(v.replace('Z', '+00:00'))
-        ok = t.tzinfo is not None and APPROVAL_EARLIEST <= t <= (now or dt.datetime.now(dt.timezone.utc))
-    except (ValueError, OverflowError):
-        ok = False
-    need(ok, 'FOUNDER_LEDGER_AT')
-    return t
-
-def parse_founder_ledger(data, now=None):
-    """The ledger bytes -> {id: entry}. Strict as a whole (any refusal refuses every approval): at most
-    FOUNDER_LEDGER_LIMIT bytes; UTF-8; lines end with LF only (no CR, the file ends with LF: a torn last line refuses);
-    no empty line; no bad character (BAD_CHARS, every Cf, any other control) anywhere in a line, nor in a decoded
-    string (a JSON escape such as \\u2028 included); each line one strict
-    JSON object (duplicate keys and NaN/Infinity refuse) with exactly the keys id, at, quote, covers, channel; id
-    FA-YYYYMMDD-HHMM-n whose date and hh:mm equal `at` as written; ids unique; `at` canonical and between
-    2026-07-01 and now; quote a string of 12..4000 characters (whitespace collapsed); covers a non-empty list of
-    distinct decision ids; channel voice or text."""
-    need(type(data) is bytes and len(data) <= FOUNDER_LEDGER_LIMIT, 'FOUNDER_LEDGER_TOO_LARGE')
+def parse_decisions(data):
+    """open_decisions.json bytes -> the decoded object. The ONE strict parser (freeze and runner): at most
+    DECISIONS_LIMIT bytes; UTF-8; duplicate keys, NaN/Infinity (also by overflow), bad characters (bad_text) in any
+    key or string and nesting deeper than JSON_DEPTH_LIMIT refuse; the top level is an object."""
+    need(type(data) is bytes and len(data) <= DECISIONS_LIMIT, 'DECISIONS_TOO_LARGE')
     try:
         text = data.decode('utf-8')
     except UnicodeDecodeError:
-        raise Refused('FOUNDER_LEDGER_NOT_UTF8') from None
-    if not text:
-        return {}
-    need(text.endswith('\n'), 'FOUNDER_LEDGER_TORN_LAST_LINE')
-    lines = text[:-1].split('\n')
-    need(len(lines) <= FOUNDER_LEDGER_LINES, 'FOUNDER_LEDGER_TOO_LARGE')
-    out = {}
-    for line in lines:
-        need(line != '', 'FOUNDER_LEDGER_EMPTY_LINE')
-        need(not bad_text(line) and not any(c < ' ' for c in line), 'FOUNDER_LEDGER_BAD_CHARACTER')
-        try:
-            e = json.loads(line, object_pairs_hook=_ledger_pairs, parse_constant=_ledger_constant)
-        except Refused:
-            raise
-        except (ValueError, RecursionError):
-            raise Refused('FOUNDER_LEDGER_MALFORMED') from None
-        need(type(e) is dict and set(e) == LEDGER_KEYS, 'FOUNDER_LEDGER_SCHEMA')
-        m = FA_ID.fullmatch(e['id']) if type(e['id']) is str else None
-        need(m is not None, 'FOUNDER_LEDGER_ID')
-        need(e['id'] not in out, 'FOUNDER_LEDGER_DUPLICATE_ID')
-        ledger_instant(e['at'], now)
-        need(e['at'][:10].replace('-', '') == m.group(1) and e['at'][11:16].replace(':', '') == m.group(2),
-             'FOUNDER_LEDGER_ID_NOT_AT')
-        need(type(e['quote']) is str and QUOTE_MIN <= len(_words(e['quote'])) <= QUOTE_MAX, 'FOUNDER_LEDGER_QUOTE')
-        covers = e['covers']
-        need(type(covers) is list and covers and len(covers) == len(set(map(str, covers)))
-             and all(type(x) is str and len(x) <= 80 and DECISION_ID.fullmatch(x) for x in covers),
-             'FOUNDER_LEDGER_COVERS')
-        need(e['channel'] in LEDGER_CHANNELS, 'FOUNDER_LEDGER_CHANNEL')
-        # JSON escapes (\u2028, \u200b...) decode to characters the raw-line check never saw: checked again here.
-        need(not any(bad_text(v) or any(c < ' ' for c in v) for v in (e['quote'], *covers)),
-             'FOUNDER_LEDGER_BAD_CHARACTER')
-        out[e['id']] = e
-    return out
-
-def load_founder_ledger(path=None, now=None):
-    """The parsed ledger (see parse_founder_ledger), or None if the file is not present on this machine (the check
-    is then skipped; documented residual). Read once: a regular file (not a symlink), size checked before reading."""
-    path = FOUNDER_LEDGER if path is None else path
+        raise Refused('DECISIONS_NOT_UTF8') from None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
-    except FileNotFoundError:
-        return None
-    except OSError:
-        raise Refused('FOUNDER_LEDGER_UNREADABLE') from None
-    try:
-        st = os.fstat(fd)
-        need(stat.S_ISREG(st.st_mode), 'FOUNDER_LEDGER_UNREADABLE')
-        need(st.st_size <= FOUNDER_LEDGER_LIMIT, 'FOUNDER_LEDGER_TOO_LARGE')
-        chunks, left = [], FOUNDER_LEDGER_LIMIT + 1
-        while left > 0:
-            b = os.read(fd, min(left, 1 << 20))
-            if not b:
-                break
-            chunks.append(b); left -= len(b)
-    except OSError:
-        raise Refused('FOUNDER_LEDGER_UNREADABLE') from None
-    finally:
-        os.close(fd)
-    return parse_founder_ledger(b''.join(chunks), now)
+        obj = json.loads(text, object_pairs_hook=_decisions_pairs, parse_constant=_decisions_constant)
+    except Refused:
+        raise
+    except (ValueError, RecursionError, MemoryError):
+        raise Refused('DECISIONS_MALFORMED') from None
+    need(type(obj) is dict, 'DECISIONS_NOT_AN_OBJECT')
+    check_plan_values(obj, 'DECISIONS')  # bad character, non-finite number, depth
+    return obj
 
-_READ_LEDGER = object()
-
-def check_decisions_ledger(obj, ledger=_READ_LEDGER, now=None):
-    """open_decisions.json: every entry well formed; every `blocks` entry a real step name or step prefix (round 6);
-    every RESOLVED entry carries founder_approval, a non-empty list of distinct {"ledger_id": "FA-..."} (round 8).
-    With the founder ledger present (read once here unless passed: a parsed ledger, or None for absent), every named entry must exist and list the
-    decision id in `covers`. Returns (rows, ledger_checked). Refuses DECISIONS_SCHEMA,
-    DECISIONS_BLOCKS_NOT_A_STEP:<id>, DECISIONS_FOUNDER_APPROVAL_MISSING:<id>,
-    DECISIONS_FOUNDER_LEDGER_ID_UNKNOWN:<id>, DECISIONS_FOUNDER_LEDGER_NOT_COVERED:<id> or a FOUNDER_LEDGER_* refusal
-    of the ledger as a whole."""
-    rows = obj.get('decisions') if type(obj) is dict else None
-    need(type(rows) is list and all(type(r) is dict and type(r.get('id')) is str and r.get('status') in DECISION_STATUSES
-                                    and type(r.get('blocks')) is list for r in rows), 'DECISIONS_SCHEMA')
+def check_decisions(obj):
+    """open_decisions.json (decoded) -> its rows. Shared by freeze and runner (round 9): closed top-level keys
+    (decisions; optional schema, status, rule); 1..DECISIONS_MAX_ROWS rows, each a closed object: id (a string of at
+    most DECISION_ID_MAX characters, ids unique), status one of DECISION_STATUSES, blocks a list of distinct real
+    step names or step prefixes (round 6); optional question, resolution, decided_by (strings of at most
+    DECISION_TEXT_MAX characters). A DEFERRED or FOUNDER_CONFIRMATION_REQUIRED row must block at least one step
+    (round 9: it blocks only what it lists). Refuses DECISIONS_SCHEMA, DECISIONS_DUPLICATE_ID:<id>,
+    DECISIONS_BLOCKS_NOT_A_STEP:<id> or DECISIONS_BLOCKS_EMPTY:<id>."""
+    need(type(obj) is dict and DECISIONS_TOP_KEYS[0] <= set(obj) <= DECISIONS_TOP_KEYS[0] | DECISIONS_TOP_KEYS[1]
+         and all(type(obj[k]) is str for k in DECISIONS_TOP_KEYS[1] if k in obj), 'DECISIONS_SCHEMA')
+    rows = obj['decisions']
+    need(type(rows) is list and 1 <= len(rows) <= DECISIONS_MAX_ROWS, 'DECISIONS_SCHEMA')
+    required, optional = DECISION_ROW_KEYS
     for r in rows:
-        need(all(type(b) is str and b in BLOCK_NAMES for b in r['blocks']), 'DECISIONS_BLOCKS_NOT_A_STEP:' + r['id'][:40])
-    resolved = [r for r in rows if r['status'] == 'RESOLVED']
-    for r in resolved:
-        fa = r.get('founder_approval')
-        need(type(fa) is list and fa and all(type(a) is dict and set(a) == APPROVAL_KEYS and type(a['ledger_id']) is str
-                                             and FA_ID.fullmatch(a['ledger_id']) is not None for a in fa)
-             and len({a['ledger_id'] for a in fa}) == len(fa), 'DECISIONS_FOUNDER_APPROVAL_MISSING:' + r['id'][:40])
-    if ledger is _READ_LEDGER:
-        ledger = load_founder_ledger(now=now)
-    if ledger is not None:
-        for r in resolved:
-            for a in r['founder_approval']:
-                entry = ledger.get(a['ledger_id'])
-                need(entry is not None, 'DECISIONS_FOUNDER_LEDGER_ID_UNKNOWN:' + r['id'][:40])
-                need(r['id'] in entry['covers'], 'DECISIONS_FOUNDER_LEDGER_NOT_COVERED:' + r['id'][:40])
-    return rows, ledger is not None
+        need(type(r) is dict and required <= set(r) <= required | optional
+             and type(r['id']) is str and 1 <= len(r['id']) <= DECISION_ID_MAX and r['status'] in DECISION_STATUSES
+             and type(r['blocks']) is list
+             and all(type(r[k]) is str and len(r[k]) <= DECISION_TEXT_MAX for k in optional if k in r),
+             'DECISIONS_SCHEMA')
+    seen = set()
+    for r in rows:
+        need(r['id'] not in seen, 'DECISIONS_DUPLICATE_ID:' + r['id'][:40])
+        seen.add(r['id'])
+        need(all(type(b) is str and b in BLOCK_NAMES for b in r['blocks']) and len(set(r['blocks'])) == len(r['blocks']),
+             'DECISIONS_BLOCKS_NOT_A_STEP:' + r['id'][:40])
+        need(r['status'] not in LISTED_BLOCKERS or r['blocks'], 'DECISIONS_BLOCKS_EMPTY:' + r['id'][:40])
+    return rows
 
-def check_decisions(obj, ledger=_READ_LEDGER, now=None):
-    """check_decisions_ledger without the ledger flag."""
-    return check_decisions_ledger(obj, ledger, now)[0]
+def check_decision_ids(rows):
+    """Round 9: every id follows the decision id grammar (Dnn-words). Applied by freeze and by the runner's decisions
+    step (not by open_blockers, so an ad-hoc test row still reports what it blocks)."""
+    for r in rows:
+        need(DECISION_ID.fullmatch(r['id']) is not None, 'DECISIONS_ID:' + r['id'][:40])
+    return rows
 
 # Round 6b: every baseline VALUE has an exact type and an allowed set or grammar (third round on this: strict).
 CANONICAL_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})')
@@ -496,8 +420,10 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None):
     allowed = {f'<service-id:{n}>' for n in NEW} | {f'<volume-id:{n}>' for n in ('compliance', 'coordinator', 'observer')} | {
         '<approved-first-due-unix-seconds>', '<approved-public-portal-digest>', '<Railway-returned-portal-domain>'}
     need(set(remaining) <= allowed, 'UNEXPECTED_SLOT')
-    decisions = json.loads(inputs['open_decisions.json'].decode('utf-8'))
-    check_decisions(decisions)
+    # Round 9 (rt-gremlin validation-inconsistent:499): the runner's own strict parser and rules, plus the id grammar
+    # its decisions step applies: a decisions file the runner would refuse is never frozen.
+    decisions = parse_decisions(inputs['open_decisions.json'])
+    decision_rows = check_decision_ids(check_decisions(decisions))
     preserve = {}
     for s in b['services']:
         name = s['service']['name']
@@ -519,7 +445,7 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None):
         # The exact target the sitting must act on; the runner binds the run to it and compares the baseline to it.
         target={'project_id': env['project']['id'], 'environment_id': env['environment']['id'], 'services': ids,
                 'volumes': {n: v['id'] for n, v in vols.items()}},
-        open_decisions=[d['id'] for d in decisions['decisions'] if d['status'] != 'RESOLVED'],
+        open_decisions=[d['id'] for d in decision_rows if d['status'] != 'RESOLVED'],
         remaining_slots=remaining, preserve=preserve, untouched_services=sorted(set(EXISTING) - set(OWNERS)),
         production_branch=plan['production_branch'], reviewed_head_commit=reviewed_head,
         phases=plan['phases'], prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
@@ -588,8 +514,7 @@ def main(argv=None):
     finally:
         os.close(dfd)
     print(json.dumps({'status': frozen['status'], 'plan_sha256': sha(data), 'phases': [p['name'] for p in frozen['phases']],
-                      'remaining_slots': len(frozen['remaining_slots']), 'open_decisions': frozen['open_decisions'],
-                      'founder_ledger': 'CHECKED' if os.path.lexists(FOUNDER_LEDGER) else 'ABSENT_CHECK_SKIPPED'}))
+                      'remaining_slots': len(frozen['remaining_slots']), 'open_decisions': frozen['open_decisions']}))
     return 0
 
 if __name__ == '__main__':

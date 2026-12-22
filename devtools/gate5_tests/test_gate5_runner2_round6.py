@@ -392,14 +392,16 @@ class Decisions(unittest.TestCase):
             self.assertNotIn("DX", sr.open_blockers("owner-activation:ledger"))
 
     def test_old_style_approval_refuses(self):
-        """Round 8: a {date, quote, source} approval (the round-5..7 form) no longer counts: only ledger ids do."""
-        d = self.rows()
-        for r in d["decisions"]:
-            if r["status"] == "RESOLVED":
-                r["founder_approval"] = [{"date": "2026-12-21T10:45-08:00", "quote": "I give the thumbs up today.",
-                                          "source": fp.FOUNDER_LEDGER}]
-        with self.assertRaisesRegex(fp.Refused, "DECISIONS_FOUNDER_APPROVAL_MISSING"):
-            fp.check_decisions(d, ledger=None)
+        """Round 9: no approval form in the file counts any more (typed at the sitting); the round-5..8 fields refuse
+        as unknown row keys (closed row schema)."""
+        for form in ([{"date": "2026-12-21T10:45-08:00", "quote": "I give the thumbs up today.", "source": "x"}],
+                     [{"ledger_id": "FA-20261221-1045-1"}]):
+            d = self.rows()
+            for r in d["decisions"]:
+                if r["status"] == "RESOLVED":
+                    r["founder_approval"] = form
+            with self.assertRaisesRegex(fp.Refused, "^DECISIONS_SCHEMA$"):
+                fp.check_decisions(d)
 
     # Round 6b: compliance_commission.py is back to its f5fa44b6 bytes (the image runs those), so the round-6
     # allow_abbrev change and its test are withdrawn; see NOTES (needs a new image to come back).
