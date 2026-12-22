@@ -472,7 +472,8 @@ class MutagenRT10(Exact, r4.Base):
         right = fp_of(rows[0])
         upper = right.upper() if right.upper() != right else right + " "
         for typed in (right[:7], right[:4], "", upper, right + "0"):
-            with self.subTest(typed=typed), patch.object(sr, "read_fingerprint", lambda i, st=None: typed):
+            with self.subTest(typed=typed), patch.object(sr, "read_fingerprint", lambda i, st=None: typed), \
+                    sr.signals_trapped():  # as inside begin: the typing window restores the blocked mask on exit
                 self.assertExact("NOT_APPROVED", sr.confirm_decisions, rows[:1])
         self.history("baseline")
         wrong = {r["id"]: "0" * 8 for r in rows}
