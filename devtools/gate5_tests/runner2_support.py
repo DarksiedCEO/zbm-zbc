@@ -117,10 +117,20 @@ def fingerprint_typist(log=None):
 def chain_begin(run_dir, plan_path, *names):
     """Round 7: leave `names` begun (an UNKNOWN record each) in a bound run, for tests that call a close verifier
     directly: a point-in-time readback must be captured after its step's UNKNOWN record."""
-    run, _, _, _ = sr.open_run(run_dir, plan_path)
+    run, frozen, _, _ = sr.open_run(run_dir, plan_path)
     for n in names:
-        run.append(n, 'UNKNOWN')
+        run.append(n, 'UNKNOWN', facts=begin_facts(n, frozen, run))
     return run
+
+
+def begin_facts(name, frozen, run):
+    """Round 14: what `begin` records for `name`: closed-configuration records the converge roles (the roles whose
+    diff from the plan target has a source, setting or delete row), computed on the independent ADOPT-state export."""
+    if name != 'closed-configuration' or not hasattr(sr, 'converge_roles'):
+        return None
+    import datetime as dt
+    model = sr.freeze_plan.check_baseline(plan_export(frozen), 'sitting')
+    return {'converge_roles': sr.converge_roles(sr.converge_plan(model, frozen, sr.run_facts(run)))}
 
 
 class PipeKeyStore:
@@ -533,33 +543,96 @@ def live_shape_export(kind="sitting", captured=None, ids=None):
     return export, {"services": sids, "volumes": vids}
 
 
-def plan_export(frozen, converged=False, captured=None, repointed=True):
-    """Round 12/13 (path A): an export of production exactly as the runner expects it (sr.expected_after) on the plan's
-    target: after production-branch-repoint when repointed (the 4 repo services on branch production), and after the
-    closed-configuration commit when converged. Built from the plan itself, so it is consistent by construction."""
+# Round 14 (rt-mutagen M39/M42 high, rt-counterfeit vacuous-success-condition:runner2_support:542; brief item 1): the
+# test "production" exports are built INDEPENDENTLY of the runner's expected_after: from the RAW baseline export the
+# plan was frozen from, with the plan's documented changes applied to the raw JSON by this builder's own code. The raw
+# baseline is found by its sha256 (the frozen plan's baseline_sha256): a transparent recorder around
+# freeze_plan.freeze keeps every raw baseline a test freezes (it calls the real freeze and returns its result as is).
+_RAW_BASELINES = {}
+
+
+def _record(module):
+    """Wrap module.freeze (the test-imported freeze_plan and the runner's snapshot copy are two module objects)."""
+    real = module.freeze
+    if getattr(real, "_records_raw", False):
+        return
+
+    def freeze(baseline_raw, *args, **kwargs):
+        out = real(baseline_raw, *args, **kwargs)
+        _RAW_BASELINES[out["baseline_sha256"]] = baseline_raw
+        return out
+    freeze._records_raw = True
+    module.freeze = freeze
+
+
+import freeze_plan as _fp  # noqa: E402  (deploy/gate5 is on sys.path: sitting_runner was imported above)
+_record(_fp)
+_record(sr.freeze_plan)
+
+# The documented post-repoint source of the four repo-sourced services (docs/deploy/railway.md, checklist): literal
+# here on purpose (not read from the runner or phase_templates).
+REPOINT_SERVICES = ("detection", "ledger", "orchestrator", "stripe-gateway")
+REPOINT_SOURCE = {"repo": "DarksiedCEO/zbm-zbc", "branch": "production"}
+_IDS_ONLY = ("projectId", "environmentId", "serviceId", "staged", "skipDeploys")
+
+
+def independent_export(frozen, converged=False, captured=None, repointed=True):
+    """Production as the plan says it is after production-branch-repoint (repointed) and, when converged, after the
+    closed-configuration commit: the raw baseline export with (1) the four repo services' source set to
+    DarksiedCEO/zbm-zbc@production, (2) the frozen plan's closed-configuration operations applied to the raw JSON
+    (connect_service_source: source = {image}; update_service: each setting set, a null setting removed, limits as
+    Railway reports them: cpu = vCPUs, memoryBytes = memoryGB * 10**9; set_variables: names added; delete_variables:
+    names removed), (3) nothing staged. Never calls the runner's expected_after, compare or export model."""
     import copy
-    step = "closed-configuration" if converged else "new-resources"
-    exp = sr.expected_after(step, frozen, {"production-branch-repoint": {"images": {}} if repointed else None})
-    t = frozen["target"]
-    services, volumes = [], []
-    for n, sid in sorted(t["services"].items()):
-        e = exp["services"][n]
-        vlist = [{"id": vid, "mountPath": path} for vid, path in sorted(e["mounts"].items())]
-        services.append({"service": {"id": sid, "name": n, "state": "live"}, "staged": False,
-                         "config": {"source": copy.deepcopy(e["source"]) or None, "deploy": copy.deepcopy(e["deploy"]),
-                                    "volumeMounts": {x["id"]: {"mountPath": x["mountPath"]} for x in vlist}},
-                         "stagedChanges": [], "variableNames": list(e["variableNames"]), "volumes": vlist,
-                         "domains": copy.deepcopy(e["domains"]), "tcpProxies": copy.deepcopy(e["tcpProxies"])})
-    for o, v in sorted(exp["volumes"].items()):
-        volumes.append({"id": v["id"], "name": o + "-data", "state": "live", "region": v["region"],
-                        "sizeMB": v["sizeMB"], "stagedChangeCount": 0,
-                        "mountedOn": {"serviceId": v["serviceId"], "serviceName": o, "mountPath": v["mountPath"]}})
-    return {"schema": 1, "captured_at": captured or captured_at(),
-            "environment": {"project": {"id": t["project_id"], "name": "zbm-zbc"},
-                            "environment": {"id": t["environment_id"], "name": "production"},
-                            "volumes": volumes,
-                            "services": [{"id": x["service"]["id"], "name": x["service"]["name"]} for x in services]},
-            "services": services}
+    import json
+    raw = _RAW_BASELINES.get(frozen["baseline_sha256"])
+    assert raw is not None, "independent_export: the plan's raw baseline was not frozen in this process"
+    b = copy.deepcopy(json.loads(raw))
+    b["captured_at"] = captured or captured_at()
+    by_id = {x["service"]["id"]: x for x in b["services"]}
+    if repointed:
+        for x in b["services"]:
+            if x["service"]["name"] in REPOINT_SERVICES:
+                x["config"]["source"] = dict(REPOINT_SOURCE)
+    if converged:
+        phase = next(p for p in frozen["phases"] if p["name"] == "closed-configuration")
+        for o in phase["operations"]:
+            a = o["arguments"]
+            x = by_id[a["serviceId"]]
+            cfg = x["config"]
+            if o["tool"] == "connect_service_source":
+                cfg["source"] = {"image": a["image"]}
+            elif o["tool"] == "update_service":
+                dep = cfg.get("deploy") or {}
+                for k, v in a.items():
+                    if k in _IDS_ONLY:
+                        continue
+                    if k == "limits":
+                        dep["cpu"] = v["vCPUs"]
+                        dep["memoryBytes"] = int(round(v["memoryGB"] * 10 ** 9))
+                    elif v is None:
+                        dep.pop(k, None)
+                    else:
+                        dep[k] = v
+                cfg["deploy"] = dep
+            elif o["tool"] == "set_variables":
+                x["variableNames"] = sorted(set(x["variableNames"]) | set(a["variables"]))
+            elif o["tool"] == "delete_variables":
+                x["variableNames"] = sorted(set(x["variableNames"]) - set(a["names"]))
+            else:
+                raise AssertionError("independent_export: unknown operation " + o["tool"])
+    for x in b["services"]:
+        x["stagedChanges"] = []
+        x["staged"] = False
+    b["environment"]["staged"] = False
+    for v in b["environment"]["volumes"]:
+        v["stagedChangeCount"] = 0
+    return b
+
+
+def plan_export(frozen, converged=False, captured=None, repointed=True):
+    """Round 14: the independent export (independent_export); the round-12/13 name is kept for its many callers."""
+    return independent_export(frozen, converged=converged, captured=captured, repointed=repointed)
 
 
 def _converged_later(frozen):
@@ -568,22 +641,36 @@ def _converged_later(frozen):
     return plan_export(frozen, converged=True, captured=captured_at(59.5))
 
 
-def converged_values(due):
-    """Round 13: the read-only readback of exactly the closed-configuration phase's non-secret values (the plan's)."""
+def plan_values(due):
+    """The closed-configuration phase's non-secret values, read from phase_templates' set_variables operations by
+    this module's own code (not the runner's converge_target)."""
+    import re
     out = {}
-    for role, tt in sr.converge_target().items():
-        out[role] = {n: (str(due) if v == "<approved-first-due-unix-seconds>" else v) for n, v in tt["values"].items()}
+    phase = next(p for p in sr.templates()["phases"] if p["name"] == "closed-configuration")
+    for o in phase["operations"]:
+        if o["tool"] == "set_variables":
+            role = re.fullmatch(r"<service-id:([a-z-]+)>", o["arguments"]["serviceId"]).group(1)
+            out.setdefault(role, {}).update({n: (str(due) if v == "<approved-first-due-unix-seconds>" else v)
+                                             for n, v in o["arguments"]["variables"].items()})
+    for o in phase["operations"]:  # roles the phase touches without setting variables still read back {}
+        role = re.fullmatch(r"<service-id:([a-z-]+)>", o["arguments"]["serviceId"]).group(1)
+        out.setdefault(role, {})
     return out
 
 
+def converged_values(due, captured=None):
+    """Round 13/14: the converged_values_readback.py output: {captured_at, roles: {role: {name: value}}}."""
+    return {"captured_at": captured or captured_at(59.5), "roles": plan_values(due)}
+
+
 def closed_configuration_close(frozen, due, converged=None):
-    """Round 12: the closed-configuration close evidence: staged readback, the D12 first due, converged_export."""
+    """Round 12-14: the closed-configuration close evidence: staged readback (all 7 phase roles staged: a superset of
+    the recorded converge roles), the D12 first due, converged_export and converged_values (both captured more than
+    CAPTURE_SKEW after the begin record: stamped 59.5 s ahead, built >= 0.6 s after the begin)."""
+    exp = converged if converged is not None else _converged_later(frozen)
     return {"staged_services": sorted(sr.expected_staged("closed-configuration")), "unrelated_staged_changes": 0,
             "readback_matches_frozen_plan": True, "backup_first_due_utc_seconds": due,
-            # round 13: captured more than CAPTURE_SKEW (60 s) after the begin record and at most 60 s ahead of the
-            # close: stamped 59.5 s ahead, built >= 0.6 s after the begin (callers build it after `begin`)
-            "converged_export": converged if converged is not None else _converged_later(frozen),
-            "converged_values": converged_values(due)}
+            "converged_export": exp, "converged_values": converged_values(due, captured=exp["captured_at"])}
 
 
 def with_converge_evidence(argv, frozen_path, write):

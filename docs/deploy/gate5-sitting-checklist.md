@@ -16,8 +16,11 @@ and unexpected failures; stop on a failed gate, with no automatic retry.
    Do not claim Mac caps apply on Railway.
    Approve the exact production delta and, separately, merge at rollout start.
 3. **Secrets / closed preparation (15–25 min).** Hidden input only: dedicated
-   new coordination token; scoped B2 keyID/applicationKey and existing Restic
-   password; alert sending key; approved service-local matched credentials.
+   new coordination token; the writer asks for the scoped B2 keyID/applicationKey,
+   the Restic repository password and the alert sending key as NEW values (round
+   13, option A; the Restic password must be 32-128 printable characters with no
+   space: if an existing repository's password does not fit, add a fitting key to
+   the repository first, a dry-run item); approved service-local matched credentials.
    Generate new matched credentials in memory once, copy directly to required
    services, preserve existing ones. URLs alone use references. No SSH token.
    Commission Compliance against legacy Ledger before its supervisor switch.
@@ -1086,8 +1089,13 @@ How to enter them:
   says so (naming the variable, never the value) and asks again, up to 3 tries. Nothing is written before every
   value is known. A third failure refuses before any write (`REFUSED_NO_WRITES`); the one-time latch is then taken,
   so take care at the third try. The same 3 tries now apply to an existing Sealed value the writer asks for.
+  [Round 14 correction (rt-inquisitor claim-falsified:1088): in round 13 an existing Sealed value was asked again only
+  when its two entries differed or it was empty, not for a wrong format. Since round 14 every entry, Sealed ones
+  included, is checked for its format and against the other known values at the prompt, and asked again.]
 - `begin` lists the names it will ask for under `writer_will_ask_for`. Have the password manager open for exactly
-  those.
+  those. [Round 14 correction (claim-falsified:1089): that list holds only the four operator-entered values; an
+  existing Sealed value was asked for without being listed. Since round 14 the writer prints
+  `writer_will_ask_for (complete): ...` (every prompt, names only) before its first prompt.]
 - Evidence, records, `writer-state.json` and the output carry names only.
 - If production already holds one of them (on coordinator or on an owner copy), the writer reuses it and does not
   create it. If that value is Sealed (unreadable), the writer asks for the existing value instead (`<service>.<NAME>
@@ -1106,8 +1114,10 @@ writer can make from names alone (`WRITER_PRECHECK:<what>`); nothing is consumed
 refusals (a malformed caller map or ledger grant, a wrongly typed value) can only be seen by the writer, after the
 latch: they end the step FAIL with `REFUSED_NO_WRITES`, and the latch stays taken.
 
-**new-resources (ADOPT) and closed-configuration (CONVERGE) compare everything.** The close evidence must equal the
-plan's full expected state of all 12 services and 7 volumes, field by field:
+**new-resources (ADOPT) and closed-configuration (CONVERGE) compare everything.** [Round 14 correction (rt-inquisitor
+claim-falsified:1109, rt-counterfeit/rt-gremlin high): in round 13 this was not true: volume backup schedules,
+service and volume state, shared variables and a portal deployment were not compared. See Round 14 below for what is
+compared now.] The close evidence must equal the plan's full expected state of all 12 services and 7 volumes:
 - source;
 - deploy settings: start command, restart policy, draining, overlap, healthcheck, required mount path, cpu, memory,
   cron;
@@ -1130,15 +1140,74 @@ Refusals: `ADOPT_INCOMPLETE:<what>`, `CONVERGE_INCOMPLETE:<what>`, and `ADOPT_PO
 - An admin role's start command is absent or exactly the plan's.
 - The frozen plan has no create operation: `new-resources-adopt` replaces `new-empty-resources`.
 - Exports may carry `latestDeployment {id, at}` and `host:port` service domains. A setting reported as null is the same
-  as an absent one.
+  as an absent one. [Round 14 correction (claim-falsified:1132): in round 13 this held for the text settings only; a
+  numeric setting reported as null refused. Since round 14 it holds for every deploy setting.]
 - The writer binding reads its inventory through the one export model. It accepts the ADOPT export as the adopted
   ids.
 - A claim conflict between runs is named `EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED`.
 - BASELINE_STALE is checked first at the closed-configuration close.
 
 **Not changed.** D01's text still says "Create the client-portal service EMPTY in new-resources". Under path A it is
-adopted. Rewording it changes D01's fp, so that is left to Andre.
+adopted. Rewording it changes D01's fp, so that is left to Andre. [Round 14: reworded with Andre's approval; see
+below.]
 
 **To confirm at the dry run.** The export's `latestDeployment` key names are taken from the coordinator's transcription
 of the Dec 22 pull (`id`, `at`). If the real export uses other names (for example `createdAt`), freeze refuses
 `BASELINE_UNKNOWN_KEY`; nothing is consumed.
+
+### Round 14 (brief gate5-runner2-round14.md; Andre approved all RT14 recommendations and the D01 rewording, 07:09 PT; DRAFT)
+
+**D01 (founder-approved text).** Resolution: "client-portal already exists; it must stay EMPTY (no source,
+variables, domain or settings), confirmed at new-resources." decided_by: "Andre, 2026-11-07; updated Andre
+2026-12-22". **D01's fp changes from `8ea73083` to `b50b1a14`**: type the new one at the decisions step.
+
+**What new-resources (ADOPT), closed-configuration (CONVERGE) and the baseline step compare.** The export must equal
+the plan's expected state in every one of these:
+- per service: source; every deploy setting; the exact variable-name set; domains; TCP proxies; mounts; the service
+  state; and backup schedules (rule below);
+- per volume: id, attachment, mount path, size, region, name and state;
+- the environment: region, buckets, shared variable names, workspace name, ephemeral flag.
+No staged change may remain anywhere. client-portal must be empty, with no deployment.
+
+Two things are NOT compared, and each PASS note says so:
+- the latest deployment of the other services (it changes with every deploy);
+- backup schedules when neither the frozen baseline nor the export reports them. Then the note says "backup schedules
+  not reported by the export; not checked". When both report them, they must be equal. When only one side reports
+  them, the step refuses.
+
+**Export values.**
+- A variable name listed twice refuses.
+- Every deploy setting is checked for its type and value. The accepted settings are the ones the plan stages, plus
+  `requiredMountPath`, plus Railway's documented scalar deploy settings. `registryCredentials` is never accepted.
+- `latestDeployment` is absent, null, `{}` or exactly `{id, at}`, with `at` a real instant.
+- The cron schedule is a valid 5-field expression.
+- A domain port has one spelling (no leading zero).
+
+**closed-configuration.**
+- The frozen plan now deletes the retired name (finance `FINANCE_DATA_DIR`), so following the plan exactly converges.
+- `begin` records the roles that have a source, setting or delete difference. The staged services must include
+  those roles and stay within the phase's 7. A role whose only change is a value may be staged or not.
+- Produce `converged_values` after the commit with the read-only helper:
+  `python3 -I -B deploy/gate5/converged_values_readback.py --plan <frozen plan> --out ~/.codex/private/<name>.json`.
+  - It reads each role with the writer's CLI contract and keeps only the plan's non-secret names.
+  - It writes a 0600 file and prints a count only.
+  - Limit: the CLI lists every variable of a service, so other values pass through the helper's memory and are
+    dropped.
+- `converged_values` carries `captured_at`, which must be after the begin and more than 60 s after it.
+
+**secret-provision (built).**
+- Every hidden entry is checked at the prompt and asked again (3 tries):
+  - its format, Sealed values included;
+  - a Sealed value must equal any readable copy of the same credential;
+  - a new value must differ from every other known value.
+- The writer prints `writer_will_ask_for (complete)` before its first prompt.
+- `begin` prints `writer_budget`: the most writes, the most CLI calls, the assumed seconds per call and the timeout.
+  The assumed 5 s per `railway` call is to be measured at the dry run.
+
+**secret-provision (prepared, needs Andre's approval of main-test edits; NOT built).**
+- R14-Q1: the one-time latch is taken only after the writer's read-only preflight, and secret-provision's
+  pre-evidence becomes the fresh inventory export.
+- R14-Q2: the writer reads only the written service around each write, plus one full re-read at the end.
+Until they are approved, a refusal inside the writer still takes the latch, and the writer still re-reads every
+service before and after each write. The worst case is in `writer_budget`.
+

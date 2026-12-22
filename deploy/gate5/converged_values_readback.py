@@ -1,0 +1,154 @@
+#!/usr/bin/env python3
+"""Read-only readback for the closed-configuration close (round 14, brief item 2; rt-nemesis unowned-surface:1121,
+rt-puppeteer exfil-channel:1121).
+
+After the closed-configuration commit, run on the sitting Mac:
+
+    python3 -I -B deploy/gate5/converged_values_readback.py --plan <frozen plan> --out ~/.codex/private/<file>.json
+
+For each closed-configuration role, it reads the role's variables with the same CLI contract the writer uses
+(`railway variable list --project <id> --environment <id> --service <id> --json`, through provision_operator.CLI: own
+process group, capped output, `railway --version` must be 5.71.0). It keeps ONLY the names the frozen plan's
+closed-configuration set_variables operations set, and refuses if any of those is a credential name. It writes
+{captured_at, roles: {role: {name: value}}} to --out (a new file, 0600, under ~/.codex/private) and prints only a count.
+
+Limit, stated plainly: the CLI contract lists every variable of a service. The values of the other variables (secrets
+among them) pass through this process's memory and are dropped at once: never kept, printed or written. Whether
+Railway CLI 5.71.0 can read one named variable instead is for the dry run.
+"""
+import sys
+if __name__ == '__main__' and not (sys.flags.isolated and getattr(sys.flags, 'safe_path', False)
+                                   and sys.flags.dont_write_bytecode):
+    sys.stderr.write('STOP: LAUNCH_NOT_ISOLATED; run with python3 -I -B.\n')
+    raise SystemExit(2)
+import argparse  # noqa: E402
+import datetime as dt  # noqa: E402
+import importlib.util  # noqa: E402
+import json  # noqa: E402
+import os  # noqa: E402
+import re  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+HERE = Path(__file__).resolve().parent
+PRIVATE_ROOT = Path.home() / '.codex' / 'private'
+PLAN_LIMIT = 4_000_000
+SERVICE_SLOT = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
+
+
+class Refused(ValueError):
+    pass
+
+
+def need(ok, code):
+    if not ok:
+        raise Refused(code)
+
+
+def _load(name):
+    """provision_operator and credential_plan by explicit path next to this file (never through sys.path)."""
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, str(HERE / (name + '.py')))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def plan_names(frozen):
+    """{role: (service id, sorted names)} from the frozen plan's closed-configuration set_variables operations.
+    Refuses CREDENTIAL_NAME_IN_PLAN if any of them is a credential name."""
+    c = _load('credential_plan')
+    need(type(frozen) is dict and frozen.get('schema') == 'gate5-frozen-plan-v1' and frozen.get('kind') == 'sitting',
+         'PLAN')
+    t = frozen.get('target') or {}
+    by_id = {i: n for n, i in (t.get('services') or {}).items()}
+    phase = [p for p in frozen.get('phases') or [] if p.get('name') == 'closed-configuration']
+    need(len(phase) == 1, 'PLAN')
+    out = {}
+    for o in phase[0]['operations']:
+        if o.get('tool') != 'set_variables':
+            continue
+        sid = o['arguments']['serviceId']
+        need(sid in by_id, 'PLAN')
+        out.setdefault(by_id[sid], (sid, set()))[1].update(o['arguments']['variables'])
+    secret = {n for _, n in c.REQUIRED | set(c.URLS)}
+    need(not any(n in secret for _, names in out.values() for n in names), 'CREDENTIAL_NAME_IN_PLAN')
+    return {r: (sid, sorted(names)) for r, (sid, names) in sorted(out.items())}
+
+
+def readback(frozen, read, now=None):
+    """{captured_at, roles}: for each role, read(role) and keep only the plan's names (all must be present, as text).
+    read(role) returns the service's variables (the CLI's JSON object), checked to be that service's."""
+    t = frozen['target']
+    roles = {}
+    for role, (sid, names) in plan_names(frozen).items():
+        data = read(role)
+        need(type(data) is dict and data.get('RAILWAY_SERVICE_ID') == sid
+             and data.get('RAILWAY_PROJECT_ID') == t['project_id']
+             and data.get('RAILWAY_ENVIRONMENT_ID') == t['environment_id'], 'NOT_THE_PLAN_SERVICE:' + role)
+        kept = {}
+        for n in names:
+            v = data.get(n)
+            need(type(v) is str, 'VALUE_MISSING:' + role + '.' + n)
+            kept[n] = v
+        roles[role] = kept
+        del data  # nothing else of the service is kept
+    captured = (now or dt.datetime.now(dt.timezone.utc)).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+    return {'captured_at': captured, 'roles': roles}
+
+
+class ReadOnlyCLI:
+    """provision_operator.CLI's hardened call for `variable list` only; no write method exists."""
+
+    def __init__(self, frozen):
+        op = _load('provision_operator')
+        t = frozen['target']
+        self._cli = op.CLI.__new__(op.CLI)  # the call transport without the writer binding's validation
+        self._cli.binding = {'project_id': t['project_id'], 'environment_id': t['environment_id'],
+                             'services': {n: {'id': i} for n, i in t['services'].items()}}
+        self._cli.env = {k: v for k, v in os.environ.items() if k in ('PATH', 'HOME', 'USER', 'LANG', 'LC_ALL')}
+
+    def version(self):
+        self._cli.version()
+
+    def read(self, role):
+        return self._cli.read(role)
+
+
+def write_private(path, obj):
+    p = Path(path)
+    root, parent = str(PRIVATE_ROOT.resolve()), str(p.parent.resolve()) if p.is_absolute() else ''
+    need(p.is_absolute() and (parent == root or parent.startswith(root + '/')), 'OUT_MUST_BE_PRIVATE')
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        f.write(json.dumps(obj, sort_keys=True))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--plan', required=True)
+    ap.add_argument('--out', required=True)
+    a = ap.parse_args(argv)
+    raw = Path(a.plan).read_bytes()
+    need(len(raw) <= PLAN_LIMIT, 'PLAN')
+    frozen = json.loads(raw)
+    cli = ReadOnlyCLI(frozen)
+    cli.version()
+    out = readback(frozen, cli.read)
+    write_private(a.out, out)
+    print('converged_values: %d values for %d roles written (names only on screen)'
+          % (sum(len(v) for v in out['roles'].values()), len(out['roles'])))
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main())
+    except Refused as e:
+        print('STOP: ' + str(e), file=sys.stderr)
+        raise SystemExit(2)
+    except Exception as e:  # noqa: BLE001 - never a traceback that could carry a value
+        print('STOP: ' + type(e).__name__, file=sys.stderr)
+        raise SystemExit(2)

@@ -1140,8 +1140,11 @@ class Round3MutationKills(Base):
             self.assertRefused("T_TOO_LARGE", sr.bounded_read, f, 100, "T")
             self.assertEqual(sr.bounded_read(self.ev(None, raw="y" * 100), 100, "T"), b"y" * 100)
 
-    def test_writer_timeout_is_one_hour(self):
-        self.assertEqual(sr.WRITER_TIMEOUT_SECONDS, 3600)
+    def test_writer_timeout_is_the_computed_budget(self):
+        # Round 14: the timeout is the computed budget (entry time + worst-case CLI calls x assumed seconds + margin).
+        b = sr.writer_budget()
+        self.assertEqual(b["timeout_seconds"], sr.WRITER_ENTRY_SECONDS + b["max_cli_calls"] * sr.WRITER_CALL_SECONDS
+                         + sr.WRITER_MARGIN_SECONDS)
         self.history(*before("secret-provision"))
         binding = self.root / "binding.json"
         binding.write_text(json.dumps(binding_for(self.baseline)))
@@ -1154,7 +1157,7 @@ class Round3MutationKills(Base):
         with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(fake):
             self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
                       self.ev({"environment_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}))
-        self.assertEqual(seen, [3600])
+        self.assertEqual(seen, [b["timeout_seconds"]])
 
     def test_snapshot_modules_do_not_leak_into_sys_modules(self):
         code = ("import sys; sys.path.insert(0, sys.argv[1]); import sitting_runner as sr; "

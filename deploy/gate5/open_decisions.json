@@ -11,8 +11,8 @@
         "new-resources",
         "secret-provision"
       ],
-      "decided_by": "Andre, 2026-11-07",
-      "resolution": "Create the client-portal service EMPTY in new-resources (no source, domain or variables). Implemented in phase_templates.py and sitting_runner.py."
+      "decided_by": "Andre, 2026-11-07; updated Andre 2026-12-22",
+      "resolution": "client-portal already exists; it must stay EMPTY (no source, variables, domain or settings), confirmed at new-resources."
     },
     {
       "id": "D02-url-cutover-owner",

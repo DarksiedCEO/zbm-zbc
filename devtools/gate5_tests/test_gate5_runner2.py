@@ -82,6 +82,11 @@ def baseline():
     for s in b["services"]:
         if s["service"]["name"] == "ledger":
             s["variableNames"] = sorted(["PORT", "LEDGER_LOG_PATH", "LEDGER_CALLERS"])
+        if s["service"]["name"] == "client-portal":
+            # Round 14: production's portal is EMPTY under path A (D01); the main fixture gives every service a
+            # source and PORT, which the round-14 independent ADOPT export now (correctly) refuses.
+            s["config"]["source"] = None
+            s["variableNames"] = []
     return b
 
 
@@ -1511,7 +1516,7 @@ class FirstDueD12(Base):
                            step="closed-configuration", now=now)
         from runner2_support import converged_values  # round 13: the observer's value is read back too
         self.assertTrue(sr.verify("staged", {**ok, "backup_first_due_utc_seconds": same_day + 86400,
-                                             "converged_values": converged_values(same_day + 86400)}, self.run,
+                                             "converged_values": converged_values(same_day + 86400, stamp)}, self.run,
                                   self.frozen, step="closed-configuration", now=now))
 
 

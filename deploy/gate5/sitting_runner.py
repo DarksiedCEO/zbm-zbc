@@ -107,7 +107,19 @@ RECORD_LIMIT = 1_000_000
 WRITER_STATE_LIMIT = 256_000
 WRITER_NAMES_LIMIT = 1000
 CODE_LIMIT = 4_000_000
-WRITER_TIMEOUT_SECONDS = 3600
+# Round 14 (rt-nemesis unowned-surface:110): the writer's timeout is a computed budget, printed at begin: time for the
+# hidden entries + the writer's worst-case CLI calls (provision_operator.call_budget) at an assumed average per call +
+# a margin. The per-call figure is an assumption to confirm at the dry run (time one `railway variable list --json`).
+WRITER_ENTRY_SECONDS = 1800
+WRITER_CALL_SECONDS = 5
+WRITER_MARGIN_SECONDS = 600
+WRITER_TIMEOUT_SECONDS = None  # a test may set a fixed timeout; None = the computed budget
+
+def writer_budget():
+    b = provision_operator.call_budget()
+    computed = WRITER_ENTRY_SECONDS + b['max_cli_calls'] * WRITER_CALL_SECONDS + WRITER_MARGIN_SECONDS
+    return {**b, 'assumed_seconds_per_cli_call': WRITER_CALL_SECONDS, 'entry_seconds': WRITER_ENTRY_SECONDS,
+            'timeout_seconds': computed if WRITER_TIMEOUT_SECONDS is None else WRITER_TIMEOUT_SECONDS}
 LA = 'America/Los_Angeles'
 try:  # resolved at import (tzdata lookups may import), never lazily after argument parsing
     LA_TZ = ZoneInfo(LA)
@@ -413,17 +425,20 @@ STEPS = [
                                                                  'appears, stop and contact the coordinator',
         'At this PASS the runner prints the deadline for control-activation and schedule-activation (one hour before '
         'the first due: 02:00 PST / 03:00 PDT on the next Los Angeles morning); status shows it too',
-        'CONVERGE (round 12, path A): begin needs a fresh production export (after the last record); the runner '
-        'prints the diff between it and the plan\'s closed-configuration target per role: source image, settings '
-        '(start command, restart policy, draining/overlap), every target variable (all are staged again: the Nov 22 '
-        'staging is not trusted) and every retired data-path variable to delete (finance FINANCE_DATA_DIR)',
-        'Stage exactly that diff: per-role source/settings/disabled variables (BACKUP_LAUNCH_ENABLED=0) and the '
-        'deletes; Ledger is NOT staged (D06); observer BACKUP_FIRST_DUE_UTC_SECONDS = 11:00 UTC on the day after the '
-        'America/Los_Angeles date of THIS close (D12; the Nov 22 value is not reused)',
+        'CONVERGE (round 12-14, path A): begin needs a fresh production export (after the last record); the runner '
+        'prints a table of what differs from the plan\'s closed-configuration target per role: source image, deploy '
+        'settings (start command, restart policy, draining, overlap, health check, cpu, memory, cron schedule and every '
+        'other deploy setting), every target variable (all are staged again: the Nov 22 staging is not trusted) and '
+        'every retired data-path variable to delete (the frozen plan carries the delete operations)',
+        'Stage the frozen plan\'s closed-configuration operations: per-role source/settings/disabled variables '
+        '(BACKUP_LAUNCH_ENABLED=0) and the deletes; Ledger is NOT staged (D06); observer BACKUP_FIRST_DUE_UTC_SECONDS = '
+        '11:00 UTC on the day after the America/Los_Angeles date of THIS close (D12; the Nov 22 value is not reused). '
+        'The staged services must include every role with a source, setting or delete row (recorded at begin)',
         'Compare staged diff to the printed diff; separate approval; commit; close evidence: the staged readback, the '
-        'chosen backup_first_due_utc_seconds (checked and recorded) and converged_export, a fresh export after the '
-        'commit in which every role matches the target (no source/setting difference, every target variable '
-        'present, no retired variable)'],
+        'chosen backup_first_due_utc_seconds (checked and recorded), converged_export (a fresh export after the commit, '
+        'compared with the plan in: source, deploy settings, variable-name sets, domains, TCP proxies, mounts, service '
+        'state, backup schedules where the export reports them, volumes, environment) and converged_values (written '
+        'by deploy/gate5/converged_values_readback.py after the commit: the plan\'s non-secret values, read back)'],
         'Discard staged changes; redeploy recorded rollback deployments for touched owners.', 'staged', 'converge'),
     step('secret-provision', 'writer', ['closed-configuration'], ['Begin needs evidence of zero staged changes environment-wide (D04)',
         'provision_operator.py --apply with four confirmations; hidden input on this terminal only',
@@ -1997,7 +2012,7 @@ STAGED_EXTRA = {'closed-configuration': frozenset({'backup_first_due_utc_seconds
                 **{'owner-activation:' + o: OWNER_HEALTH_KEYS | {'captured_at'} for o in OWNER_ORDER if o != 'seo'}}
 CAPTURED_STAGED_STEPS = ('control-activation', *('owner-activation:' + o for o in OWNER_ORDER if o != 'seo'))
 
-DATA_PATH_NAME = re.compile(r'[A-Z][A-Z0-9_]*(_DATA_DIR|_LOG_PATH)')
+DATA_PATH_NAME = freeze_plan.DATA_PATH_NAME  # round 14: one rule, shared with the frozen plan's delete operations
 # Round 13 (CONVERGE = full comparison): the settings the plan's closed-configuration update_service sets, as the
 # export shows them (limits {memoryGB, vCPUs} as memoryBytes = memoryGB * 10^9 and cpu = vCPUs; cronSchedule None =
 # absent). Every other deploy setting keeps its preserved (baseline) value.
@@ -2051,19 +2066,27 @@ def converge_target():
     return out
 
 def model_view(m):
-    """The comparable view of one service of the export model (everything but its id and stagedChanges)."""
+    """The comparable view of one service of the export model (everything but its id; stagedChanges must be [] in
+    every export the runner reads: check_baseline refuses STAGED_CHANGES_PRESENT)."""
     return {'source': {k: v for k, v in m['source'].items() if v is not None}, 'deploy': dict(m['deploy']),
             'variableNames': sorted(m['variableNames']), 'domains': m['domains'], 'tcpProxies': m['tcpProxies'],
-            'mounts': dict(m['mounts'])}
+            'mounts': dict(m['mounts']), 'state': m['state'], 'backupSchedules': dict(m['backupSchedules']),
+            'latestDeployment': m['latestDeployment']}
+
+EXPECTED_STEPS = ('baseline', 'new-resources', 'closed-configuration')
+VOLUME_FIELDS = ('id', 'serviceId', 'mountPath', 'sizeMB', 'region', 'name', 'state')
 
 def expected_after(step, frozen, facts):
-    """Round 13 (brief item 1): the FULL expected state of all 12 services and 7 volumes after `step`, in the export
-    model's comparable shape. Start: the frozen preserve (source, deploy, names, domains, TCP proxies, volume).
-    After production-branch-repoint (facts present): the 4 repo services on DarksiedCEO/zbm-zbc branch production.
-    step 'new-resources' (ADOPT): that state. step 'closed-configuration' (CONVERGE): plus, for each
-    closed-configuration role, the plan image, the plan's settings and names = preserved names | target names minus
-    retired data-path names. client-portal: empty (D01) in both."""
-    need(step in ('new-resources', 'closed-configuration'), 'EXPECTED_STEP')
+    """Round 13/14 (brief item 1): the FULL expected state of all 12 services, 7 volumes and the environment after
+    `step`, in the export model's comparable shape. Start: the frozen preserve (source, deploy, names, domains, TCP
+    proxies, mounts, service state, backup schedules where the baseline reported them; volume id, attachment, path,
+    size, region, name, state; preserve_env). step 'baseline': that state. After production-branch-repoint (facts
+    present): the 4 repo services on DarksiedCEO/zbm-zbc branch production. step 'new-resources' (ADOPT): that state
+    with client-portal EMPTY (D01: no source, variables, domains, TCP, mounts, settings, deployment). step
+    'closed-configuration' (CONVERGE): plus, for each closed-configuration role, the plan image, the plan's settings
+    and names = preserved names | target names minus retired data-path names. latestDeployment is expected only for
+    client-portal (None); for the other services it is not compared (it changes with every deploy)."""
+    need(step in EXPECTED_STEPS, 'EXPECTED_STEP')
     t = plan_target(frozen)
     svc = {}
     for n in t['services']:
@@ -2072,12 +2095,15 @@ def expected_after(step, frozen, facts):
         svc[n] = {'source': {k: v for k, v in (p.get('source') or {}).items() if v is not None},
                   'deploy': dict(p.get('deploy') or {}), 'variableNames': list(p['variableNames']),
                   'domains': p['domains'], 'tcpProxies': p['tcpProxies'],
-                  'mounts': {vol['id']: vol['mountedOn']['mountPath']} if vol else {}}
-    if facts.get('production-branch-repoint') is not None:
+                  'mounts': {vol['id']: vol['mountedOn']['mountPath']} if vol else {},
+                  'state': p.get('state'), 'backupSchedules': dict(p.get('backupSchedules') or {})}
+    if step != 'baseline' and facts.get('production-branch-repoint') is not None:
         for n in pt.REPO_SOURCED:
             svc[n]['source'] = {'repo': pt.REPO, 'branch': pt.PRODUCTION_BRANCH}
-    svc['client-portal'] = {'source': {}, 'deploy': {}, 'variableNames': [], 'domains': EMPTY_DOMAINS,
-                            'tcpProxies': [], 'mounts': {}}
+    if step != 'baseline':
+        svc['client-portal'] = {'source': {}, 'deploy': {}, 'variableNames': [], 'domains': EMPTY_DOMAINS,
+                                'tcpProxies': [], 'mounts': {}, 'state': svc['client-portal']['state'],
+                                'backupSchedules': {}, 'latestDeployment': None}
     if step == 'closed-configuration':
         for role, tt in converge_target().items():
             e = svc[role]
@@ -2087,18 +2113,25 @@ def expected_after(step, frozen, facts):
                     e['deploy'].pop(k, None)
                 else:
                     e['deploy'][k] = v
-            names = set(e['variableNames'])
-            e['variableNames'] = sorted({x for x in names if not (DATA_PATH_NAME.fullmatch(x) and x not in tt['set'])}
+            e['variableNames'] = sorted((set(e['variableNames']) - set(freeze_plan.retired_names(e['variableNames'],
+                                                                                                    tt['set'])))
                                         | tt['set'])
     for e in svc.values():
         e['variableNames'] = sorted(e['variableNames'])
-    vols = {n: {'id': i, 'serviceId': t['services'][n], 'mountPath': frozen['preserve'][n]['volume']['mountedOn']['mountPath'],
-                'sizeMB': 5000, 'region': 'us-west2'} for n, i in t['volumes'].items()}
-    return {'services': svc, 'volumes': vols}
+    vols = {}
+    for n, i in t['volumes'].items():
+        raw = frozen['preserve'][n]['volume']
+        vols[n] = {'id': i, 'serviceId': t['services'][n], 'mountPath': raw['mountedOn']['mountPath'],
+                   'sizeMB': raw['sizeMB'], 'region': raw['region'], 'name': raw.get('name'), 'state': raw.get('state')}
+    return {'services': svc, 'volumes': vols, 'env': dict(frozen['preserve_env'])}
 
 def compare(model, expected):
     """Every difference between an export model and an expected state, labelled <service>:<class>[:<name>]:
-    source, deploy:<key>, names-missing:<n>, names-extra:<n>, domains, tcp, mounts; volume:<owner>:<field>."""
+    source, deploy:<key>, names-missing:<n>, names-extra:<n>, domains, tcp, mounts, state, backupSchedules
+    (backupSchedules-reported when one side reports the key and the other does not), latestDeployment (only where
+    expected); volume:<owner>:<field>; environment:<field>. Every field the export model keeps is here, except
+    latestDeployment of services where it is not expected (it changes with every deploy) and stagedChanges /
+    stagedChangeCount (any staged change is refused by check_baseline before this compare)."""
     out = []
     for n, e in sorted(expected['services'].items()):
         m = model_view(model['services'][n])
@@ -2110,10 +2143,29 @@ def compare(model, expected):
         out += [n + ':domains'] if m['domains'] != e['domains'] else []
         out += [n + ':tcp'] if m['tcpProxies'] != e['tcpProxies'] else []
         out += [n + ':mounts'] if m['mounts'] != e['mounts'] else []
+        out += [n + ':state'] if m['state'] != e['state'] else []
+        if set(m['backupSchedules']) != set(e['backupSchedules']):
+            out.append(n + ':backupSchedules-reported')
+        elif m['backupSchedules'] != e['backupSchedules']:
+            out.append(n + ':backupSchedules')
+        if 'latestDeployment' in e and m['latestDeployment'] != e['latestDeployment']:
+            out.append(n + ':latestDeployment')
     for o, e in sorted(expected['volumes'].items()):
         v = model['volumes'][o]
-        out += ['volume:' + o + ':' + k for k in ('id', 'serviceId', 'mountPath', 'sizeMB', 'region') if v[k] != e[k]]
+        out += ['volume:' + o + ':' + k for k in VOLUME_FIELDS if v[k] != e[k]]
+    out += ['environment:' + k for k in sorted(expected['env']) if model['env'].get(k) != expected['env'][k]]
     return out
+
+def compare_note(model, expected):
+    """Round 14: what a PASS compared, worded exactly (never 'field by field')."""
+    reported = any(model['services'][n]['backupSchedules'] or e['backupSchedules']
+                   for n, e in expected['services'].items())
+    return ('equal in every compared field: source, deploy settings, variable-name sets, domains, TCP proxies, mounts, '
+            'service state, volumes (id, attachment, path, size, region, name, state), environment (region, buckets, '
+            'shared variable names, workspace, ephemeral); no staged change; client-portal has no deployment; '
+            'latest deployments of the other services not compared (they change with each deploy); '
+            + ('backup schedules compared' if reported else
+               'backup schedules not reported by the export; not checked'))
 
 def run_facts(run):
     """The PASS facts expected_after reads (round 13): the production-branch-repoint facts."""
@@ -2136,6 +2188,10 @@ def converge_plan(model, frozen, facts):
                      'delete': sorted(x for x in m['variableNames'] if x not in e['variableNames'])}
     return out
 
+def converge_roles(plan):
+    """Round 14: the roles whose converge diff has a source, setting or delete row (the ones that must be staged)."""
+    return sorted(r for r, p in plan.items() if p['source'] or p['settings'] or p['delete'])
+
 def converge_table(plan):
     """The begin screen (round 13): one row per difference, service | field | current | target (names only)."""
     rows = [('service', 'field', 'current', 'target')]
@@ -2151,25 +2207,32 @@ def converge_table(plan):
     return '\n'.join(' | '.join(safe_text(c).ljust(w[i]) if i < 3 else safe_text(c) for i, c in enumerate(r))
                      for r in rows)
 
-def converge_values(values, frozen, due):
-    """Round 13: the operator's read-only readback of EXACTLY the non-secret variables the closed-configuration phase
-    sets (all of them: none is a credential name), compared with the plan's values; observer
-    BACKUP_FIRST_DUE_UTC_SECONDS must equal the first due this close records."""
+CONVERGED_VALUES_KEYS = {'captured_at', 'roles'}
+
+def converge_values(values, frozen, due, after, now):
+    """Round 13/14: the operator's read-only readback (deploy/gate5/converged_values_readback.py) of EXACTLY the
+    non-secret variables the closed-configuration phase sets, per role: {captured_at, roles: {role: {name: value}}}.
+    Round 14 (rt-revenant stale-state-accepted:2161): captured after the begin record and more than CAPTURE_SKEW after
+    it, at most CAPTURE_WINDOW old (CONVERGED_VALUES_NOT_FRESH / _NOT_AFTER_BEGIN); the close evidence it is part of is
+    single-use. The values must be the plan's; observer BACKUP_FIRST_DUE_UTC_SECONDS must equal the first due this
+    close records."""
     target = converge_target()
     secret_names = {n for _, n in credential_plan.REQUIRED | set(credential_plan.URLS)}
     need(not any(n in secret_names for tt in target.values() for n in tt['set']), 'CONVERGE_VALUES_TARGET_HAS_SECRET')
-    need(type(values) is dict and set(values) == set(target), 'CONVERGE_VALUES_SCHEMA')
-    t = plan_target(frozen)
+    need(type(values) is dict and set(values) == CONVERGED_VALUES_KEYS and type(values['roles']) is dict
+         and set(values['roles']) == set(target), 'CONVERGE_VALUES_SCHEMA')
+    t_cap = fresh_capture(values['captured_at'], after, now, 'CONVERGED_VALUES')
+    need(t_cap > dt.datetime.fromisoformat(after) + CAPTURE_SKEW, 'CONVERGED_VALUES_NOT_AFTER_BEGIN')
     fill = {'<approved-first-due-unix-seconds>': str(due)}
     for role, tt in sorted(target.items()):
-        v = values[role]
+        v = values['roles'][role]
         need(type(v) is dict and set(v) == tt['set'] and all(type(x) is str for x in v.values()),
              'CONVERGE_VALUES_SCHEMA:' + role)
         for name, want in sorted(tt['values'].items()):
             want = fill.get(want, want)
             need(v[name] == want, ('CONVERGE_FIRST_DUE_NOT_READ_BACK' if name == 'BACKUP_FIRST_DUE_UTC_SECONDS'
                                    else 'CONVERGE_VALUE:' + role + ':' + name))
-    return t
+    return plan_target(frozen)
 
 def health_fresh(ev, d, ctx, step, now):
     """Round 10 (B7): the health readback was captured after this step's UNKNOWN record (fresh_capture: HEALTH_)."""
@@ -2177,13 +2240,19 @@ def health_fresh(ev, d, ctx, step, now):
     need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
     fresh_capture(ev['captured_at'], begun['at'], now, 'HEALTH')
 
-def staged_check(ev, step_name, extra=frozenset()):
+def staged_check(ev, step_name, extra=frozenset(), required=None):
     need(type(ev) is dict and set(ev) == STAGED_KEYS | set(extra), 'STAGED_SCHEMA')
     staged = name_list(ev['staged_services'], SERVICE_NAME, 'STAGED_SCHEMA')
     need(is_int(ev['unrelated_staged_changes']) and type(ev['readback_matches_frozen_plan']) is bool,
          'STAGED_SCHEMA')
     need(ev['unrelated_staged_changes'] == 0 and ev['readback_matches_frozen_plan'] is True, 'STAGED_MISMATCH')
-    need(set(staged) == expected_staged(step_name), 'STAGED_SERVICES_NOT_FROZEN_PHASE')
+    if required is None:
+        need(set(staged) == expected_staged(step_name), 'STAGED_SERVICES_NOT_FROZEN_PHASE')
+    else:
+        # Round 14 (closed-configuration): required (the recorded converge roles) <= staged <= the phase's roles.
+        need(set(staged) <= expected_staged(step_name), 'STAGED_SERVICES_NOT_FROZEN_PHASE')
+        missing = sorted(set(required) - set(staged))
+        need(not missing, 'CONVERGE_STAGED_MISSING:' + ','.join(missing))
     return 'staged/committed services: ' + ','.join(sorted(staged))
 
 def first_due_for(now):
@@ -2335,13 +2404,15 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         model = export_for(ev, frozen, begun['at'], now, 'ADOPT')
         portal = model_view(model['services']['client-portal'])
         need(not portal['source'] and portal['variableNames'] == [] and portal['tcpProxies'] == []
-             and not any(portal['domains'].values()) and not portal['mounts'] and not portal['deploy'],
-             'ADOPT_PORTAL_NOT_EMPTY')
-        left = compare(model, expected_after('new-resources', frozen, run_facts(run)))
+             and not any(portal['domains'].values()) and not portal['mounts'] and not portal['deploy']
+             and portal['latestDeployment'] is None and not portal['backupSchedules'],
+             'ADOPT_PORTAL_NOT_EMPTY')  # round 14: no deployment either
+        expected = expected_after('new-resources', frozen, run_facts(run))
+        left = compare(model, expected)
         need(not left, 'ADOPT_INCOMPLETE:' + ';'.join(left)[:200])
         t = plan_target(frozen)
-        return ('adopted 5 services and 3 volumes; production equals the plan field by field (all 12 services, 7 '
-                'volumes); nothing created', {'services': {n: t['services'][n] for n in freeze_plan.NEW},
+        return ('adopted 5 services and 3 volumes, nothing created; all 12 services and 7 volumes '
+                + compare_note(model, expected), {'services': {n: t['services'][n] for n in freeze_plan.NEW},
                                               'volumes': {n: t['volumes'][n] for n in freeze_plan.NEW_VOLUMES}})
     if kind == 'converge':
         # Round 12/13 (CONVERGE) at begin: a fresh export (after the run's last record); the per-service differences
@@ -2355,7 +2426,16 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
     if kind == 'staged':
         extra = STAGED_EXTRA.get(step, frozenset())
         need(type(ev) is dict and set(ev) == STAGED_KEYS | extra, 'STAGED_SCHEMA')
-        note = staged_check({k: v for k, v in ev.items() if k not in extra}, step)
+        required = None
+        if step == 'closed-configuration':
+            # Round 14 (rt-nemesis unowned-surface:2186): the services that MUST be staged are the roles whose
+            # converge diff (source, settings, deletes) was non-empty at begin (recorded in the begin record); a
+            # role whose only change is a value may also be staged. The values are proven by converged_values.
+            begun = chain_record(run_of(d, ctx).chain, 'closed-configuration', 'UNKNOWN')
+            need(begun is not None, 'CONVERGE_STEP_NOT_BEGUN')
+            required = (begun.get('facts') or {}).get('converge_roles')
+            need(type(required) is list, 'CONVERGE_ROLES_NOT_RECORDED')
+        note = staged_check({k: v for k, v in ev.items() if k not in extra}, step, required=required)
         if step == 'closed-configuration':
             due = ev['backup_first_due_utc_seconds']
             need(is_int(due) and due == first_due_for(now), 'FIRST_DUE_INVALID')
@@ -2368,12 +2448,14 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             need(type(ev['converged_export']) is dict
                  and evidence_identity(ev['converged_export']) != begun['evidence_sha256'], 'CONVERGED_SAME_AS_BEGIN')
             model = export_for(ev['converged_export'], frozen, begun['at'], now, 'CONVERGED', skew_after=True)
-            left = compare(model, expected_after('closed-configuration', frozen, run_facts(run)))
+            expected = expected_after('closed-configuration', frozen, run_facts(run))
+            left = compare(model, expected)
             need(not left, 'CONVERGE_INCOMPLETE:' + ';'.join(left)[:200])
-            converge_values(ev['converged_values'], frozen, due)
-            return (note + '; converged: all 12 services and 7 volumes equal the plan field by field; plan values read '
-                    'back; observer first due 11:00 UTC the day after the Los Angeles close date (D12), read back and '
-                    'recorded', {'first_due_utc_seconds': due})
+            converge_values(ev['converged_values'], frozen, due, begun['at'], now)
+            return (note + '; converged: all 12 services and 7 volumes ' + compare_note(model, expected)
+                    + '; the plan\'s non-secret values read back after the begin (converged_values); observer first due '
+                    '11:00 UTC the day after the Los Angeles close date (D12), read back and recorded',
+                    {'first_due_utc_seconds': due})
         if step == 'control-activation':
             first_due_ahead(run_of(d, ctx), now)
             need(ev['control_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'CONTROL_NOT_HEALTHY')
@@ -2705,6 +2787,10 @@ def _baseline_check(ev, frozen, evidence_sha, now):
         seen = (src.get('repo'), src.get('branch'), src.get('image'))
         need(seen == (p.get('source_repo'), p.get('source_branch'), p.get('source_image')),
              'BASELINE_SOURCE_DRIFT:' + n)
+    # Round 14 (brief item 1): after the named checks, the ONE full comparison against the frozen baseline (every
+    # field the export model keeps; latestDeployment is not compared: it changes with every deploy).
+    left = compare(model, expected_after('baseline', frozen, {}))
+    need(not left, 'BASELINE_DRIFT_FIELDS:' + ';'.join(left)[:200])
     image_source_check()
     same = evidence_sha is not None and evidence_sha == frozen.get('baseline_sha256')
     return ('baseline matches frozen plan (IDs, names, sources, TCP proxies'
@@ -3303,7 +3389,12 @@ def _begin(d, name, frozen_path, binding, evidence):
     if name == 'admission':
         shown['admission_run_id'] = run.m['run_id']  # round 11b: the close evidence must carry it
     if s['kind'] == 'writer':
-        shown['writer_will_ask_for'] = asks  # round 13 (option A): have the password manager open for these
+        # Round 13/14: the operator-entered values (from names). The writer itself prints the COMPLETE list (Sealed
+        # existing values included: only a read can tell) on this terminal before its first prompt.
+        shown['writer_will_ask_for'] = asks
+        shown['writer_will_ask_for_note'] = ('plus any existing Sealed value: the writer lists every prompt '
+                                             '(writer_will_ask_for (complete)) before the first one')
+        shown['writer_budget'] = writer_budget()
     print(json.dumps(shown, indent=1), flush=True)
     with interruptible():
         confirm('BEGIN ' + name + ' ' + head)
@@ -3321,8 +3412,14 @@ def _begin(d, name, frozen_path, binding, evidence):
         baseline_fresh(run)
     if name in FIRST_DUE_STEPS:
         first_due_ahead(run, dt.datetime.now(dt.timezone.utc))
+    begin_facts = None
     if s['pre']:
         verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
+        if s['pre'] == 'converge':
+            # Round 14: the roles whose converge diff is non-empty are recorded; the close must stage at least these.
+            plan = converge_plan(export_for(pre_ev, frozen, last_record_at(run), dt.datetime.now(dt.timezone.utc),
+                                            'CONVERGE'), frozen, run_facts(run))
+            begin_facts = {'converge_roles': converge_roles(plan)}
     binding_sha = None
     if s['kind'] == 'writer':
         # Round 7 (rt-splitsecond toctou-window:2283): the sha256 of the exact bytes validated now is bound in the
@@ -3337,7 +3434,7 @@ def _begin(d, name, frozen_path, binding, evidence):
             m, m_sha = create_manifest(d, plan_sha, frozen, code)
             run = Run(d, m, m_sha, [])
         run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre,
-                   facts=None if binding_sha is None else {'binding_sha256': binding_sha})
+                   facts=begin_facts if binding_sha is None else {'binding_sha256': binding_sha})
         sig = take_pending()
         if sig is not None:
             raise Interrupted(sig)
@@ -3513,7 +3610,7 @@ def _run_writer(run, frozen, name, binding, binding_sha):
     need(type(binding_sha) is str and HEX64.fullmatch(binding_sha) is not None, 'BINDING_SHA_MISSING')
     args = writer_argv(run, binding, binding_sha)
     launch_guard(run)
-    rc = run_writer_process(args, timeout=WRITER_TIMEOUT_SECONDS).returncode  # this terminal, for hidden prompts
+    rc = run_writer_process(args, timeout=writer_budget()['timeout_seconds']).returncode  # this terminal (prompts)
     if rc != 0:
         return _close_locked(run, frozen, name, 'FAIL', None, confirmed=True, reason='WRITER_EXIT_' + str(rc))
     try:

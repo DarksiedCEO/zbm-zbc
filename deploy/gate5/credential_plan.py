@@ -200,3 +200,25 @@ def names_precheck(names):
   in_map=any(source==role and mk in have for mk,b in CALLERS.items() for source in b.values())
   if not (slots(role)&have) and not in_map:out.append('missing:'+'.'.join(role))
  return out
+
+def role_of(slot):
+ """Round 14: the logical role a slot holds: a DIRECT copy holds its source role's value; any other slot is itself."""
+ for role,dests in DIRECT.items():
+  if slot in dests:return role
+ return slot
+
+def check_entry(slot,value):
+ """Round 14 (brief item 3): the format a hidden entry for `slot` must have, checked at the prompt: a caller map is a
+ JSON map of names to tokens; LEDGER_CALLERS a JSON map of sha256 digests to known grants; anything else a token of
+ its role (token()). Raises Refused; never shows the value."""
+ need(type(value)is str and 0<len(value)<=65536)
+ if slot in CALLERS:
+  m=decode(value)
+  for name,v in m.items():need(type(name)is str and re.fullmatch('[a-zA-Z0-9_-]{1,128}',name)is not None);token(v,slot)
+ elif slot==LEDGER_MAP:
+  allowed={caller:department for caller,department in LEDGER.values()}
+  for digest,g in decode(value).items():
+   need(type(digest)is str and re.fullmatch('[0-9a-f]{64}',digest)is not None and type(g)is dict)
+   need(g.get('caller') in allowed and g==grant(g['caller'],allowed[g['caller']]))
+ else:token(value,slot)
+ return value

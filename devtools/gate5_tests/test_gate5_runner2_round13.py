@@ -33,7 +33,7 @@ import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round10 as r10  # noqa: E402
 import test_gate5_runner2_round11 as r11  # noqa: E402
 import writer_binding as wb  # noqa: E402
-from runner2_support import (begun_at, captured_at, chain_pass, closed_configuration_close, converged_values,  # noqa
+from runner2_support import (begin_facts, begun_at, captured_at, chain_pass, closed_configuration_close, converged_values,  # noqa
                              live_shape_export, plan_export, reviewed_head)
 
 U = dt.timezone.utc
@@ -82,7 +82,8 @@ class LiveBase(r11.Admission):
                 return past
         with patch.object(sr.dt, "datetime", Clock):
             run = sr.open_run(self.run, self.plan)[0]
-            run.append("closed-configuration", "UNKNOWN", evidence_sha=hashlib.sha256(uuid.uuid4().bytes).hexdigest())
+            run.append("closed-configuration", "UNKNOWN", evidence_sha=hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
+                       facts=begin_facts("closed-configuration", self.frozen, run))
         return plan_export(self.frozen, converged=True)
 
     def close_cc(self, converged, values=None, due=None):
@@ -100,7 +101,7 @@ class ConvergeFullComparison(LiveBase):
 
     def test_converged_happy_path(self):
         ev = self.converge_ready()
-        self.assertIn("field by field", self.close_cc(ev))
+        self.assertIn("equal in every compared field", self.close_cc(ev))
 
     def mutate_and_expect(self, mutate, want_prefix):
         self.fresh_run()
@@ -157,19 +158,19 @@ class ConvergeFullComparison(LiveBase):
     def test_values_must_be_the_plan_values(self):
         ev = self.converge_ready()
         due = T.first_due()
-        good = converged_values(due)
-        self.assertIn("field by field", self.close_cc(ev, good, due))
+        good = converged_values(due, captured=ev["captured_at"])
+        self.assertIn("equal in every compared field", self.close_cc(ev, good, due))
         bad = copy.deepcopy(good)
-        bad["finance"]["FIN_DATA_DIR"] = "/data/other"
+        bad["roles"]["finance"]["FIN_DATA_DIR"] = "/data/other"
         self.assertEqual(refused(self.close_cc, ev, bad, due), "CONVERGE_VALUE:finance:FIN_DATA_DIR")
         bad = copy.deepcopy(good)
-        bad["observer"]["BACKUP_FIRST_DUE_UTC_SECONDS"] = "1795000000"  # the Nov 22 value survived
+        bad["roles"]["observer"]["BACKUP_FIRST_DUE_UTC_SECONDS"] = "1795000000"  # the Nov 22 value survived
         self.assertEqual(refused(self.close_cc, ev, bad, due), "CONVERGE_FIRST_DUE_NOT_READ_BACK")
         bad = copy.deepcopy(good)
-        bad["coordinator"]["BACKUP_RESTIC_PASSWORD"] = "x"
+        bad["roles"]["coordinator"]["BACKUP_RESTIC_PASSWORD"] = "x"
         self.assertEqual(refused(self.close_cc, ev, bad, due), "CONVERGE_VALUES_SCHEMA:coordinator")
         bad = copy.deepcopy(good)
-        del bad["seo"]
+        del bad["roles"]["seo"]
         self.assertEqual(refused(self.close_cc, ev, bad, due), "CONVERGE_VALUES_SCHEMA")
 
     def test_values_target_names_are_not_credentials(self):
@@ -239,7 +240,7 @@ class AdoptFullComparison(LiveBase):
 
     def test_adopt_happy_path(self):
         ev = self.adopt_ready()
-        self.assertIn("field by field", sr.verify("adopt", ev, self.run, self.frozen))
+        self.assertIn("equal in every compared field", sr.verify("adopt", ev, self.run, self.frozen))
 
     def test_portal_not_empty_refuses_for_every_field(self):
         cases = {"source": lambda p: p["config"].update(source={"image": "ghcr.io/x/p@sha256:" + "a" * 64}),
@@ -265,7 +266,7 @@ class AdoptFullComparison(LiveBase):
         ev = self.adopt_ready()
         pre = plan_export(self.frozen, repointed=False)
         self.assertTrue(refused(sr.verify, "adopt", pre, self.run, self.frozen).startswith("ADOPT_INCOMPLETE:"))
-        self.assertIn("field by field", sr.verify("adopt", ev, self.run, self.frozen))
+        self.assertIn("equal in every compared field", sr.verify("adopt", ev, self.run, self.frozen))
 
     def test_adopt_freshness_and_volume_ids(self):
         ev = self.adopt_ready()
@@ -696,8 +697,8 @@ class RealWriterWalk(T.Base):
             self.assertIsNone(self.walk_to_writer(typed=dict(TYPED, **{label: [bad, TYPED[label]]})))
         self.assertEqual(self.status_of("secret-provision"), "PASS")
         self.assertEqual(self.prod.asked.count(label), 2)
-        self.assertIn("coordinator.BACKUP_RESTIC_PASSWORD: the two entries differ or the format is wrong; enter it "
-                      "again (try 2 of 3).", err.getvalue())
+        self.assertIn("coordinator.BACKUP_RESTIC_PASSWORD: the two entries differ, the format is wrong, or the value "
+                      "conflicts with another known value; enter it again (try 2 of 3).", err.getvalue())
         self.assertNotIn(bad, err.getvalue() + self.out.getvalue())
         self.assertEqual(self.prod.data["coordinator"]["BACKUP_RESTIC_PASSWORD"], TYPED[label])
 

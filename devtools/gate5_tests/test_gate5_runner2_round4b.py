@@ -351,7 +351,7 @@ class ProvisionOperatorSurvivorsChunks(unittest.TestCase):
         # main lowers the hard limit to 0 for this process (as it does in the writer); nothing to restore above it.
         with patch.object(self.po, "read_binding", lambda p: "{}"), patch.object(self.po, "decode", lambda r: {}), \
                 patch.object(self.po, "CLI", CLI), \
-                patch.object(self.po, "execute", lambda *a: {"status": "COMPLETE_HOLD", "written_names": ()}), \
+                patch.object(self.po, "execute", lambda *a, **k: {"status": "COMPLETE_HOLD", "written_names": ()}), \
                 contextlib.redirect_stdout(out):
             rc = self.po.main(["--apply", "--binding", "b", "--binding-sha256",
                                __import__("hashlib").sha256(b"{}").hexdigest(),  # round 7

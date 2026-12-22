@@ -58,7 +58,7 @@ KIND_VOLUMES = {'sitting': ALL_VOLUMES, 'admission': ALL_VOLUMES}
 # and refuses any entry that is not one of these regular files (a directory such as __pycache__ included).
 INPUTS = ('apply_plan.mjs', 'approved_decisions.json', 'binding_README.md', 'binding_proposal.py', 'binding_sdk.mjs',
           'capacity_profile.json', 'capacity_report.py', 'compliance_README.md', 'compliance_commission.py',
-          'credential_plan.py', 'freeze_plan.py', 'open_decisions.json', 'phase_templates.py', 'project_assembly.mjs',
+          'converged_values_readback.py', 'credential_plan.py', 'freeze_plan.py', 'open_decisions.json', 'phase_templates.py', 'project_assembly.mjs',
           'project_assembly_README.md', 'provision_operator.py', 'provision_operator_README.md',
           'provisioning_inventory.md', 'provisioning_session.py', 'release_images.json', 'report_README.md',
           'report_cli.py', 'report_delivery.py', 'report_transport.py', 'rollout_manifest.json', 'sitting_runner.py',
@@ -144,11 +144,17 @@ OPEN_OBJECTS = ('environment', 'tracing')  # closed to no keys (round 6)
 # Round 13 (rt-inquisitor/rt-counterfeit/rt-gremlin real shape): Railway reports a service's latest deployment as
 # {id, at}; accepted exactly so (or absent, or {}), typed, and never compared (it changes with every deploy).
 LATEST_DEPLOYMENT_KEYS = ({'id', 'at'}, set())
-# Round 12 (B2): the optional deploy settings production really shows (Railway get-service-config, read-only pull
-# 2026-12-22), each with an exact type (check_baseline_values): health check path, required mount path, draining and
-# overlap seconds, cpu and memory. Still closed: any other key refuses.
-DEPLOY_KEYS = (set(), {'restartPolicyType', 'startCommand', 'healthcheckPath', 'requiredMountPath', 'drainingSeconds',
-                       'overlapSeconds', 'cpu', 'memoryBytes', 'cronSchedule'})  # round 13: cronSchedule (a cron job)
+# Round 14 (rt-nemesis unowned-surface:phase_templates.py:164; brief item 1): the deploy settings an export may carry
+# are DERIVED, not hand-picked: every update_service argument phase_templates stages (its 'limits' as Railway reports
+# them: cpu, memoryBytes), requiredMountPath (production shows it), and Railway's documented SCALAR deploy fields
+# (deploy/platform_probe/input-contract/environment.schema.json). Excluded: registryCredentials (it carries a password)
+# and the object-valued multiRegionConfig/limitOverride (no exact type here). A test recomputes this derivation.
+# Each key has an exact value check (DEPLOY_CHECKS, below); a null value is the same as an absent key.
+DEPLOY_FIELDS = ('startCommand', 'preDeployCommand', 'preDeployTimeoutSeconds', 'healthcheckPath', 'healthcheckTimeout',
+                 'sleepApplication', 'restartPolicyType', 'restartPolicyMaxRetries', 'cronSchedule', 'requiredMountPath',
+                 'overlapSeconds', 'drainingSeconds', 'ipv6EgressEnabled', 'cpu', 'memoryBytes')
+DEPLOY_EXCLUDED = ('registryCredentials', 'multiRegionConfig', 'limitOverride')
+DEPLOY_KEYS = (set(), set(DEPLOY_FIELDS))
 EMPTY_KEYS = (set(), set())
 
 def closed(obj, keys, code='BASELINE_SCHEMA'):
@@ -297,8 +303,46 @@ CANONICAL_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0
 HOSTNAME = re.compile(r'(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
 # Round 13: Railway lists a service domain with its target port ('<host>:8080'); a domain is a hostname, optionally
 # ':<port>' (1..65535), nothing else.
-DOMAIN_PORT = re.compile(r'([^:]+)(?::([0-9]{1,5}))?')
-CRON = re.compile(r'[0-9*/,-]{1,20}( [0-9*/,-]{1,20}){4}')
+# Round 14 (rt-gremlin malformed-input-accepted:439): one spelling of a port (no leading zero).
+DOMAIN_PORT = re.compile(r'([^:]+)(?::([1-9][0-9]{0,4}))?')
+CRON_FIELDS = ((0, 59), (0, 23), (1, 31), (1, 12), (0, 7))
+CRON_PART = re.compile(r'(\*|([0-9]{1,2})(?:-([0-9]{1,2}))?)(?:/([0-9]{1,2}))?')
+
+def _cron(v):
+    """Round 14: a 5-field cron expression; each field a comma list of '*', 'n', 'a-b', each optionally '/step',
+    every number inside its field's range (minute 0-59, hour 0-23, day 1-31, month 1-12, weekday 0-7), a <= b, step
+    1..range."""
+    if type(v) is not str or len(v) > 100:
+        return False
+    fields = v.split(' ')
+    if len(fields) != 5:
+        return False
+    for tok, (lo, hi) in zip(fields, CRON_FIELDS):
+        for part in tok.split(','):
+            m = CRON_PART.fullmatch(part)
+            if m is None:
+                return False
+            if m.group(2) is not None:
+                a = int(m.group(2))
+                b = int(m.group(3)) if m.group(3) is not None else a
+                if not lo <= a <= b <= hi:
+                    return False
+            if m.group(4) is not None and not 1 <= int(m.group(4)) <= hi:
+                return False
+    return True
+
+EARLIEST_INSTANT = dt.datetime(2020, 1, 1, tzinfo=dt.timezone.utc)
+
+def _instant(v, latest=None):
+    """Round 14 (rt-gremlin :404): a canonical instant that is a real date and time, not before 2020-01-01 and (when
+    given) not after `latest`."""
+    if not _str(v, CANONICAL_INSTANT):
+        return False
+    try:
+        t = dt.datetime.fromisoformat(v.replace('Z', '+00:00'))
+    except ValueError:
+        return False
+    return EARLIEST_INSTANT <= t and (latest is None or t <= latest)
 
 def _domain(v):
     m = DOMAIN_PORT.fullmatch(v) if type(v) is str else None
@@ -341,6 +385,40 @@ def plan_expect(topology=None):
 
 DEPLOY_PATH = re.compile(r'/[A-Za-z0-9._/-]{0,127}')
 
+def _deploy_path(v):
+    return _str(v, DEPLOY_PATH) and all(seg not in ('.', '..') for seg in v.split('/'))
+
+def _number(v):
+    return type(v) in (int, float) and type(v) is not bool and math.isfinite(v)
+
+def _seconds(v):
+    return type(v) is int and 0 <= v <= 3600
+
+# Round 14: one exact check per DEPLOY_FIELDS key (value after null == absent), with its refusal code.
+DEPLOY_CHECKS = {
+    'startCommand': (lambda v, mounts, starts: type(v) is str and (_str(v, START_COMMAND) or v in starts),
+                     'BASELINE_VALUE:startCommand'),
+    'preDeployCommand': (lambda v, mounts, starts: _str(v, START_COMMAND)
+                         or (type(v) is list and len(v) == 1 and _str(v[0], START_COMMAND)), 'BASELINE_VALUE:deploy'),
+    'preDeployTimeoutSeconds': (lambda v, mounts, starts: type(v) is int and 1 <= v <= 3600, 'BASELINE_VALUE:deploy'),
+    'healthcheckPath': (lambda v, mounts, starts: _deploy_path(v), 'BASELINE_VALUE:deploy'),
+    'healthcheckTimeout': (lambda v, mounts, starts: _number(v) and 0 < v <= 3600, 'BASELINE_VALUE:deploy'),
+    'sleepApplication': (lambda v, mounts, starts: type(v) is bool, 'BASELINE_VALUE:deploy'),
+    'restartPolicyType': (lambda v, mounts, starts: v in RESTART_POLICIES, 'BASELINE_VALUE:restartPolicyType'),
+    'restartPolicyMaxRetries': (lambda v, mounts, starts: type(v) is int and 1 <= v <= 1000, 'BASELINE_VALUE:deploy'),
+    'cronSchedule': (lambda v, mounts, starts: _cron(v), 'BASELINE_VALUE:deploy'),
+    'requiredMountPath': (lambda v, mounts, starts: type(v) is str and v in mounts, 'BASELINE_VALUE:deploy'),
+    'overlapSeconds': (lambda v, mounts, starts: _seconds(v), 'BASELINE_VALUE:deploy'),
+    'drainingSeconds': (lambda v, mounts, starts: _seconds(v), 'BASELINE_VALUE:deploy'),
+    'ipv6EgressEnabled': (lambda v, mounts, starts: type(v) is bool, 'BASELINE_VALUE:deploy'),
+    'cpu': (lambda v, mounts, starts: _number(v) and 0 < v <= 32, 'BASELINE_VALUE:deploy'),
+    'memoryBytes': (lambda v, mounts, starts: type(v) is int and 0 < v <= 2 ** 40, 'BASELINE_VALUE:deploy'),
+}
+
+def deploy_set(dep):
+    """The deploy settings that are set: a null value is the same as an absent key (round 13/14)."""
+    return {k: v for k, v in (dep or {}).items() if v is not None}
+
 def check_baseline_values(b, expect):
     """Round 6b: values of the closed schema (after check_baseline_shape's keys and container types). Round 12 (B2):
     a mount path is one of the plan's mount paths, and a start command is plain LIMITATION text or exactly one of the
@@ -348,7 +426,8 @@ def check_baseline_values(b, expect):
     mounts = set(expect['mount'].values())
     starts = set(expect['start_command'].values())
     need(b.get('schema', 1) == 1 and type(b.get('schema', 1)) is int, 'BASELINE_VALUE:schema')
-    need(_str(b['captured_at'], CANONICAL_INSTANT), 'CAPTURED_AT_NOT_CANONICAL')
+    need(_instant(b['captured_at']), 'CAPTURED_AT_NOT_CANONICAL')
+    latest = dt.datetime.fromisoformat(b['captured_at'].replace('Z', '+00:00')) + dt.timedelta(days=1)
     need('authority' not in b or _str(b['authority'], LABEL), 'BASELINE_VALUE:authority')
     need(type(b.get('limitations', [])) is list and all(_str(x, LIMITATION) for x in b.get('limitations', [])),
          'BASELINE_VALUE:limitations')
@@ -360,6 +439,9 @@ def check_baseline_values(b, expect):
     need(all(type(x) is dict and set(x) == {'id', 'name'} and uuid_ok(x['id']) and _str(x['name'], LABEL)
              for x in env.get('buckets', [])), 'BASELINE_VALUE:buckets')
     need(all(_str(n, VARIABLE_NAME) for n in env.get('sharedVariableNames', [])), 'BASELINE_VARIABLE_NAME')
+    need(len(set(env.get('sharedVariableNames', []))) == len(env.get('sharedVariableNames', [])),
+         'BASELINE_VARIABLE_NAME_DUPLICATE')
+    need(len({x['id'] for x in env.get('buckets', [])}) == len(env.get('buckets', [])), 'BASELINE_VALUE:buckets')
     need('workspaceName' not in env['project'] or _str(env['project']['workspaceName'], LABEL),
          'BASELINE_VALUE:workspaceName')
     need(env['environment'].get('isEphemeral', False) is False, 'BASELINE_EPHEMERAL')
@@ -379,30 +461,21 @@ def check_baseline_values(b, expect):
              and (src.get('repo') is None or _str(src['repo'], REPO_NAME))
              and (src.get('branch') is None or _str(src['branch'], BRANCH))
              and (src.get('image') is None or _str(src['image'], IMAGE)), 'BASELINE_VALUE:source')
-        dep = cfg.get('deploy') or {}
-        need(dep.get('restartPolicyType') in (None, *RESTART_POLICIES), 'BASELINE_VALUE:restartPolicyType')
-        need(dep.get('startCommand') is None or _str(dep['startCommand'], START_COMMAND) or dep['startCommand'] in starts,
-             'BASELINE_VALUE:startCommand')
-        need(dep.get('healthcheckPath') is None or _str(dep['healthcheckPath'], DEPLOY_PATH), 'BASELINE_VALUE:deploy')
-        need(dep.get('requiredMountPath') is None or dep['requiredMountPath'] in mounts, 'BASELINE_VALUE:deploy')
-        need(dep.get('cronSchedule') is None or _str(dep['cronSchedule'], CRON), 'BASELINE_VALUE:deploy')
-        need(all(k not in dep or (type(dep[k]) is int and 0 <= dep[k] <= 3600) for k in ('drainingSeconds',
-                                                                                         'overlapSeconds')),
-             'BASELINE_VALUE:deploy')
-        need('cpu' not in dep or (type(dep['cpu']) in (int, float) and type(dep['cpu']) is not bool
-                                  and math.isfinite(dep['cpu']) and 0 < dep['cpu'] <= 32), 'BASELINE_VALUE:deploy')
-        need('memoryBytes' not in dep or (type(dep['memoryBytes']) is int and 0 < dep['memoryBytes'] <= 2 ** 40),
-             'BASELINE_VALUE:deploy')
+        # Round 14: every set deploy key (null == absent, numeric keys too) passes its own exact check.
+        for k, v in sorted(deploy_set(cfg.get('deploy')).items()):
+            check, code = DEPLOY_CHECKS[k]
+            need(check(v, mounts, starts), code)
         for vid, m in (cfg.get('volumeMounts') or {}).items():
             need(uuid_ok(vid) and type(m) is dict and set(m) <= {'mountPath', 'backupSchedules'}
                  and type(m.get('mountPath')) is str and m.get('mountPath') in mounts
                  and (type(m.get('backupSchedules', [])) is list
-                      and all(x in BACKUP_SCHEDULES for x in m.get('backupSchedules', []))),
+                      and all(type(x) is str and x in BACKUP_SCHEDULES for x in m.get('backupSchedules', []))
+                      and len(set(m.get('backupSchedules', []))) == len(m.get('backupSchedules', []))),
                  'BASELINE_VALUE:volumeMounts')
         need(all(type(x) is dict and set(x) == {'id', 'mountPath'} and uuid_ok(x['id']) and type(x['mountPath']) is str
                  and x['mountPath'] in mounts for x in s.get('volumes', [])), 'BASELINE_VALUE:volumes')
-        ld = s.get('latestDeployment') or {}
-        need(ld == {} or (uuid_ok(ld.get('id')) and _str(ld.get('at'), CANONICAL_INSTANT)), 'BASELINE_VALUE:latestDeployment')
+        ld = s.get('latestDeployment')
+        need(not ld or (uuid_ok(ld.get('id')) and _instant(ld.get('at'), latest)), 'BASELINE_VALUE:latestDeployment')
         d = s['domains']
         need(set(d) == {'serviceDomains', 'customDomains'}
              and all(type(d[k]) is list and all(_domain(h) for h in d[k]) for k in d), 'BASELINE_VALUE:domains')
@@ -436,17 +509,20 @@ def check_baseline_shape(b, expect):
              and type(s['tcpProxies']) is list and type(s.get('volumes', [])) is list, 'BASELINE_SCHEMA')
         for k in OPEN_OBJECTS:
             closed(s.get(k, {}), EMPTY_KEYS)
-        need(type(s.get('latestDeployment') or {}) is dict, 'BASELINE_SCHEMA')
-        if s.get('latestDeployment'):
-            need(set(s['latestDeployment']) <= LATEST_DEPLOYMENT_KEYS[0], 'BASELINE_UNKNOWN_KEY')
-            need(set(s['latestDeployment']) == LATEST_DEPLOYMENT_KEYS[0], 'BASELINE_SCHEMA')
+        # Round 14 (rt-gremlin :439): latestDeployment is absent, null, {} (no deployment, the round-6 form), or exactly
+        # {id, at}; any other value (false, 0, "", [], a string) refuses.
+        ld = s.get('latestDeployment')
+        need(ld is None or type(ld) is dict, 'BASELINE_SCHEMA')
+        if ld:
+            need(set(ld) <= LATEST_DEPLOYMENT_KEYS[0], 'BASELINE_UNKNOWN_KEY')
+            need(set(ld) == LATEST_DEPLOYMENT_KEYS[0], 'BASELINE_SCHEMA')
         closed(cfg.get('build') or {}, EMPTY_KEYS)
-        dep = closed(cfg.get('deploy') or {}, DEPLOY_KEYS)
-        need(all(type(dep.get(k)) in (str, type(None)) for k in ('restartPolicyType', 'startCommand', 'healthcheckPath',
-                                                                 'requiredMountPath', 'cronSchedule')), 'BASELINE_SCHEMA')
+        closed(cfg.get('deploy') or {}, DEPLOY_KEYS)
         need(type(s['variableNames']) is list
              and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in s['variableNames']),
              'BASELINE_VARIABLE_NAME')
+        # Round 14: a name listed twice is malformed provider data; names are then exact sets.
+        need(len(set(s['variableNames'])) == len(s['variableNames']), 'BASELINE_VARIABLE_NAME_DUPLICATE')
         need(type(s['stagedChanges']) is list, 'BASELINE_SCHEMA')
     check_baseline_values(b, expect)
 
@@ -472,10 +548,18 @@ def export_model(b):
         services[n] = {'id': s['service']['id'], 'source': dict(cfg.get('source') or {}),
                        # Round 13 (rt-gremlin encoding-confusion:509): a setting reported as null is the same as an
                        # absent one (Railway omits unset keys); the model keeps only set values.
-                       'deploy': {k: v for k, v in (cfg.get('deploy') or {}).items() if v is not None},
+                       'deploy': deploy_set(cfg.get('deploy')),
                        'variableNames': sorted(s['variableNames']),
                        'domains': s['domains'], 'tcpProxies': s['tcpProxies'], 'stagedChanges': s['stagedChanges'],
-                       'mounts': mounts}
+                       'mounts': mounts,
+                       # Round 14 (brief item 1; rt-counterfeit/rt-gremlin/rt-inquisitor :469): every other field the
+                       # closed schema accepts is kept: the service state, the latest deployment (None when absent),
+                       # and each mount's backupSchedules ONLY where the export reports the key ({volume id: sorted}).
+                       'state': s['service'].get('state'),
+                       'latestDeployment': s.get('latestDeployment') or None,  # null / {} / absent: none
+                       'backupSchedules': {vid: sorted(m['backupSchedules'])
+                                           for vid, m in (cfg.get('volumeMounts') or {}).items()
+                                           if 'backupSchedules' in m}}
     by_id = {v['id']: n for n, v in services.items()}
     need(len(by_id) == len(services), 'SERVICE_IDS')
     # R12-Q3: environment.services is required (ENV_KEYS) and must list exactly services[] (an empty list refuses).
@@ -490,13 +574,18 @@ def export_model(b):
         need(owner not in volumes, 'VOLUME_OWNERS')
         volumes[owner] = {'id': v['id'], 'serviceId': m['serviceId'], 'mountPath': m['mountPath'],
                           'sizeMB': v['sizeMB'], 'region': v['region'], 'stagedChangeCount': v['stagedChangeCount'],
-                          'raw': v}
+                          'name': v.get('name'), 'state': v.get('state'), 'raw': v}
     need(len({v['id'] for v in volumes.values()}) == len(volumes), 'VOLUME_IDS')
     for n, s in services.items():
         want = {v['id']: v['mountPath'] for o, v in volumes.items() if o == n}
         need(s['mounts'] == want, 'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n)
+    # Round 14: the environment-level facts, normalised (absent list = [], absent value = None).
+    env_facts = {'region': env.get('region'), 'workspaceName': env['project'].get('workspaceName'),
+                 'isEphemeral': env['environment'].get('isEphemeral', False),
+                 'buckets': sorted(([x['id'], x['name']] for x in env.get('buckets', []))),
+                 'sharedVariableNames': sorted(env.get('sharedVariableNames', []))}
     return {'project': dict(env['project']), 'environment': dict(env['environment']), 'captured_at': b['captured_at'],
-            'services': services, 'volumes': volumes}
+            'services': services, 'volumes': volumes, 'env': env_facts}
 
 def check_baseline(b, kind='sitting', topology=None):
     """Round 12 (path A): both kinds are production with all 12 services and 7 volumes (ALL_SERVICES, ALL_VOLUMES).
@@ -619,6 +708,7 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
         preserve[name] = {
             'variableNames': s['variableNames'], 'domains': s['domains'], 'tcpProxies': s['tcpProxies'],
             'deploy': s['deploy'],  # round 13: every deploy setting pinned (None == absent)
+            'state': s['state'], 'backupSchedules': s['backupSchedules'],  # round 14
             'volume': vols.get(name), 'source': raw_source[name],
             # D07: what each service deploys from, compared again at the baseline step. Auto-deploy is not
             # observable here; the production branch replaces the old 'auto-deploy off' assumption.
@@ -635,7 +725,7 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
             target={'project_id': env['project']['id'], 'environment_id': env['environment']['id'], 'services': ids,
                     'volumes': {n: v['id'] for n, v in vols.items()}},
             open_decisions=[d['id'] for d in decision_rows if d['status'] != 'RESOLVED'],
-            preserve=preserve, reviewed_head_commit=None)
+            preserve=preserve, preserve_env=model['env'], reviewed_head_commit=None)
     return dict(
         schema='gate5-frozen-plan-v1', status='HOLD', executable=False, provider_calls=0, kind='sitting',
         baseline_sha256=sha(baseline_raw.encode()), baseline_captured_at=b['captured_at'],
@@ -644,9 +734,10 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
         target={'project_id': env['project']['id'], 'environment_id': env['environment']['id'], 'services': ids,
                 'volumes': {n: v['id'] for n, v in vols.items()}},
         open_decisions=[d['id'] for d in decision_rows if d['status'] != 'RESOLVED'],
-        remaining_slots=remaining, preserve=preserve, untouched_services=sorted(set(EXISTING) - set(OWNERS)),
+        remaining_slots=remaining, preserve=preserve, preserve_env=model['env'],
+        untouched_services=sorted(set(EXISTING) - set(OWNERS)),
         production_branch=plan['production_branch'], reviewed_head_commit=reviewed_head,
-        phases=adopt_phases(plan['phases']), prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
+        phases=retire_phases(adopt_phases(plan['phases']), model), prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
         preservation=plan['preservation'], approved_decisions=plan['approved_decisions'])
 
 ADOPT_PHASE = {'name': 'new-resources-adopt', 'operations': [],
@@ -660,6 +751,41 @@ def adopt_phases(phases):
     spec of what must exist) is replaced by the operation-less adopt phase."""
     need([p['name'] for p in phases].count('new-empty-resources') == 1, 'PLAN_TEMPLATE')
     return [ADOPT_PHASE if p['name'] == 'new-empty-resources' else p for p in phases]
+
+# Round 14 (rt-counterfeit out-of-class:2091; brief item 2): ONE rule for a retired data-path variable, used by the
+# frozen plan (delete operations) and by the runner (expected_after): a *_DATA_DIR / *_LOG_PATH name on a
+# closed-configuration role that the phase does not set.
+DATA_PATH_NAME = re.compile(r'[A-Z][A-Z0-9_]*(_DATA_DIR|_LOG_PATH)')
+
+def phase_set_names(phase):
+    """{service id or slot: set of names the phase's set_variables operations set}."""
+    out = {}
+    for o in phase['operations']:
+        if o['tool'] == 'set_variables':
+            out.setdefault(o['arguments']['serviceId'], set()).update(o['arguments']['variables'])
+    return out
+
+def retired_names(names, target_set):
+    return sorted(n for n in names if DATA_PATH_NAME.fullmatch(n) and n not in target_set)
+
+def retire_phases(phases, model):
+    """Round 14: the frozen closed-configuration phase also deletes the retired names the baseline holds (today
+    finance FINANCE_DATA_DIR), one staged delete_variables operation per service, so following the plan exactly
+    converges."""
+    out = []
+    by_id = {s['id']: s for s in model['services'].values()}
+    for p in phases:
+        if p['name'] == 'closed-configuration':
+            p = dict(p, operations=list(p['operations']))
+            env_args = next(o['arguments'] for o in p['operations'] if o['tool'] == 'set_variables')
+            for sid, target in sorted(phase_set_names(p).items()):
+                gone = retired_names(by_id[sid]['variableNames'], target)
+                if gone:
+                    p['operations'].append({'tool': 'delete_variables', 'arguments': {
+                        'projectId': env_args['projectId'], 'environmentId': env_args['environmentId'],
+                        'serviceId': sid, 'names': gone, 'staged': True, 'skipDeploys': True}})
+        out.append(p)
+    return out
 
 def read_baseline(path):
     """Regular file only; size checked before reading; UTF-8."""

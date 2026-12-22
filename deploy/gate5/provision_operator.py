@@ -162,7 +162,7 @@ def checkpoint(path,state):
     try:os.fsync(parent)
     finally:os.close(parent)
 
-def execute(binding,state_path,read,write,prompt,generate):
+def execute(binding,state_path,read,write,prompt,generate,say=None):
     """Only main wires real transports. Injected functions are offline test seams."""
     validate(binding)
     path=Path(state_path)
@@ -173,70 +173,107 @@ def execute(binding,state_path,read,write,prompt,generate):
     state={'status':'PREFLIGHT','completed_names':[],'attempted_name':None}
     try:
         checkpoint(path,state)
-        # Round 13: the names-level refusals first, before any read or prompt (the runner runs the same check before
-        # its one-time latch); a refusal here leaves REFUSED_NO_WRITES.
-        need(not c.names_precheck({s:row['names'] for s,row in binding['services'].items()}))
-        snapshots={s:checked_read(binding,s,read) for s in sorted(binding['services'])}
-        entry=c.operator_entry({s:row['names'] for s,row in binding['services'].items()})
-        inventory={};entered={}
-        for s,data in snapshots.items():
-            names=set(binding['services'][s]['names'])
-            # Sealed omission is present according to the complete external manifest.
-            need(all(n in names or n.startswith('RAILWAY_') for n in data))
-            # Forbidden names refuse by manifest name, before any hidden prompt.
-            need(not any((s,n) in c.FORBIDDEN for n in names))
-            # Validate trigger isolation against the COMPLETE manifest before
-            # filtering planner inputs; sealed extras must not disappear.
-            if s=='backup-trigger':
-                need(all(n.startswith('RAILWAY_') or n in ('BACKUP_COORD_TOKEN','BACKUP_LAUNCH_ENABLED') for n in names))
-                if 'BACKUP_LAUNCH_ENABLED' in names:
-                    need(data.get('BACKUP_LAUNCH_ENABLED')=='0')
-            for n in names:
-                if (s,n) not in c.REQUIRED:continue
-                value=data.get(n)
-                if value is None:value=entry_value(prompt,s+'.'+n,(s,n),fmt=False)  # round 13: retry, no dead end
-                need(type(value) is str and bool(value))
-                inventory[(s,n)]=c.Cell.supplied(value)
-            # Round 13 (option A): an operator-entered role with no slot anywhere is asked for here (hidden input,
-            # typed from the password manager), format-checked, and created by the plan's deltas below. Never echoed,
-            # never in the state file (names only).
-            for role in entry:
-                if role[0]!=s:continue
-                value=entry_value(prompt,s+'.'+role[1]+NEW_ENTRY,role)
-                inventory[role]=c.Cell.supplied(value);entered[role]=value
-            for role in c.REQUIRED:
-                if role[0]==s and role not in inventory:inventory[role]=c.Cell.absent()
-        planned=c.plan(inventory)
-        generated={}
-        for role in planned._generation:
-            need(role in c.GENERATED and role[1] not in binding['services'][role[0]]['names'])
-            value=generate();c.token(value,role);generated[role]=value;inventory[role]=c.Cell.supplied(value)
-        planned=c.plan(inventory);need(not planned._generation)
-        # As for a generated value, the entered role's own slot is a write the plan does not list (it was supplied).
-        need(not set(entered)&set(planned._deltas))
-        changes={k:materialize(v) for k,v in planned._deltas.items()};changes.update(generated);changes.update(entered)
-        # D02: URL cutover belongs to the staged routing phase, never to this writer.
-        changes={k:json.dumps(v,separators=(',',':')) if type(v) is dict else v for k,v in changes.items()}
-        need(all(type(v) is str and v and '${{' not in v for k,v in changes.items()))
-        # Full preflight completes before the first mutation; no bulk replacement.
-        for s in snapshots:need(checked_read(binding,s,read)==snapshots[s])
-        for (s,n),value in sorted(changes.items()):
-            for other in snapshots:need(checked_read(binding,other,read)==snapshots[other])
-            state.update(status='UNKNOWN',attempted_name=s+'.'+n);checkpoint(path,state)
-            write(s,n,value)
-            expected={**snapshots[s],n:value}
-            for other in snapshots:
-                actual=checked_read(binding,other,read)
-                need(actual==(expected if other==s else snapshots[other]))
-            snapshots[s]=expected
-            state['completed_names'].append(s+'.'+n);state.update(status='IN_PROGRESS',attempted_name=None);checkpoint(path,state)
-        state['status']='COMPLETE_HOLD';checkpoint(path,state)
-        return {'status':'COMPLETE_HOLD','written_names':tuple(state['completed_names'])}
+        snapshots,changes=preflight(binding,read,prompt,generate,say=say)
+        return write_phase(binding,read,write,path,state,snapshots,changes)
     except BaseException:
         state['status']='UNKNOWN' if state['attempted_name'] or state['completed_names'] else 'REFUSED_NO_WRITES'
         try:checkpoint(path,state)
         except BaseException:pass # surviving record still forbids automatic retry
         raise Refused('provisioning stopped; inspect names-only record; no automatic retry') from None
+
+def _label(slot,new):
+    return slot[0]+'.'+slot[1]+(NEW_ENTRY if new else '')
+
+def announce(text):
+    sys.stderr.write(text+'\n');sys.stderr.flush()
+
+def preflight(binding,read,prompt,generate,say=None):
+    """Round 14 (brief item 3): everything before the first write, read-only. (1) names-level refusals (names_precheck);
+    (2) one read of every service; (3) every names check against production and the binding, for ALL services, before
+    any prompt; (4) the COMPLETE list of hidden entries is shown (names only); (5) every hidden entry fully validated at
+    the prompt and asked again (3 tries): its format (check_entry, Sealed values too) and the cross-value rules (a
+    Sealed value equals any known copy of its role; a NEW value differs from every other known value); (6) plan() and
+    generation. Returns (snapshots, changes)."""
+    names={s:row['names'] for s,row in binding['services'].items()}
+    need(not c.names_precheck(names))
+    snapshots={s:checked_read(binding,s,read) for s in sorted(binding['services'])}
+    for s,data in snapshots.items():
+        listed=set(names[s])
+        # Sealed omission is present according to the complete external manifest.
+        need(all(n in listed or n.startswith('RAILWAY_') for n in data))
+        # Forbidden names refuse by manifest name, before any hidden prompt.
+        need(not any((s,n) in c.FORBIDDEN for n in listed))
+        # Validate trigger isolation against the COMPLETE manifest before filtering planner inputs.
+        if s=='backup-trigger':
+            need(all(n.startswith('RAILWAY_') or n in ('BACKUP_COORD_TOKEN','BACKUP_LAUNCH_ENABLED') for n in listed))
+            if 'BACKUP_LAUNCH_ENABLED' in listed:
+                need(data.get('BACKUP_LAUNCH_ENABLED')=='0')
+    sealed=[(s,n) for s in sorted(snapshots) for n in sorted(names[s])
+            if (s,n) in c.REQUIRED and snapshots[s].get(n) is None]
+    entry=c.operator_entry(names)
+    if say is not None:  # the CLI (main) shows it on the operator's terminal; a direct call stays silent
+        say('writer_will_ask_for (complete): '+(', '.join([_label(x,False) for x in sealed]+[_label(x,True) for x in entry])
+                                                 or 'nothing'))
+    inventory={};known={}
+    for s in sorted(snapshots):
+        for n in sorted(names[s]):
+            if (s,n) in c.REQUIRED and snapshots[s].get(n) is not None:
+                v=snapshots[s][n];need(type(v) is str and bool(v))
+                inventory[(s,n)]=c.Cell.supplied(v);known.setdefault(c.role_of((s,n)),v)
+    for slot in sealed:
+        role=c.role_of(slot)
+        def rule(v,role=role,slot=slot):
+            c.check_entry(slot,v)
+            need(role not in known or known[role]==v or slot in c.CALLERS or slot==c.LEDGER_MAP)
+        v=entry_value(prompt,_label(slot,False),slot,check=rule)
+        inventory[slot]=c.Cell.supplied(v);known.setdefault(role,v)
+    entered={}
+    for role in entry:
+        def rule(v,role=role):
+            c.check_entry(role,v)
+            need(all(v!=x for r,x in known.items() if r!=role))
+        v=entry_value(prompt,_label(role,True),role,check=rule)
+        inventory[role]=c.Cell.supplied(v);entered[role]=v;known[role]=v
+    for role in c.REQUIRED:
+        if role not in inventory:inventory[role]=c.Cell.absent()
+    planned=c.plan(inventory)
+    generated={}
+    for role in planned._generation:
+        need(role in c.GENERATED and role[1] not in names[role[0]])
+        value=generate();c.token(value,role);generated[role]=value;inventory[role]=c.Cell.supplied(value)
+    planned=c.plan(inventory);need(not planned._generation)
+    # As for a generated value, the entered role's own slot is a write the plan does not list (it was supplied).
+    need(not set(entered)&set(planned._deltas))
+    changes={k:materialize(v) for k,v in planned._deltas.items()};changes.update(generated);changes.update(entered)
+    # D02: URL cutover belongs to the staged routing phase, never to this writer.
+    changes={k:json.dumps(v,separators=(',',':')) if type(v) is dict else v for k,v in changes.items()}
+    need(all(type(v) is str and v and '${{' not in v for k,v in changes.items()))
+    return snapshots,changes
+
+def write_phase(binding,read,write,path,state,snapshots,changes):
+    """Full preflight completes before the first mutation; no bulk replacement. Every write is preceded and followed by
+    a read of every service (pinned by main tests test_provision_operator.test_unrelated_snapshot_drift_still_refuses
+    and q6; the brief's lighter per-service reads are the prepared R14-Q2)."""
+    for s in snapshots:need(checked_read(binding,s,read)==snapshots[s])
+    for (s,n),value in sorted(changes.items()):
+        for other in snapshots:need(checked_read(binding,other,read)==snapshots[other])
+        state.update(status='UNKNOWN',attempted_name=s+'.'+n);checkpoint(path,state)
+        write(s,n,value)
+        expected={**snapshots[s],n:value}
+        for other in snapshots:
+            actual=checked_read(binding,other,read)
+            need(actual==(expected if other==s else snapshots[other]))
+        snapshots[s]=expected
+        state['completed_names'].append(s+'.'+n);state.update(status='IN_PROGRESS',attempted_name=None);checkpoint(path,state)
+    state['status']='COMPLETE_HOLD';checkpoint(path,state)
+    return {'status':'COMPLETE_HOLD','written_names':tuple(state['completed_names'])}
+
+def call_budget(services=12):
+    """Round 14: the writer's worst case today: writes <= every non-forbidden REQUIRED slot; CLI calls <= 1 version
+    + the preflight read of every service + the full re-read before the first write + 2 full reads and 1 write per
+    write (R14-Q2 would make it 3 per write + 1 final full read)."""
+    writes=len(c.REQUIRED-c.FORBIDDEN)
+    return {'max_writes':writes,'max_cli_calls':1+2*services+writes*(2*services+1)}
 
 class CLI:
     def __init__(self,binding):
@@ -297,21 +334,22 @@ class CLI:
 NEW_ENTRY=' (new)'  # round 13: the label suffix of an operator-entered value the writer creates
 ENTRY_TRIES=3
 
-def entry_value(prompt,label,role,fmt=True):
-    """Round 13 (no dead end): a hidden entry is asked again, up to ENTRY_TRIES times, when the two entries differ,
-    it is empty, or (fmt: an operator-entered value) its format is wrong. Every prompt comes before the first write, so
-    a retry is safe; a third failure refuses (REFUSED_NO_WRITES). The notice names the variable and the try, never the
-    value."""
+def entry_value(prompt,label,role,check=None):
+    """Round 13/14 (no dead end): a hidden entry is asked again, up to ENTRY_TRIES times, when the two entries differ,
+    it is empty, or `check` refuses it (round 14: format for EVERY entry, Sealed values included, and the cross-value
+    rules; see preflight). Every prompt comes before the first write, so a retry is safe; a third failure refuses
+    (REFUSED_NO_WRITES). The notice names the variable and the try, never the value."""
     for attempt in range(1,ENTRY_TRIES+1):
         try:
             value=prompt(label)
             need(type(value) is str and bool(value))
-            if fmt:c.token(value,role)
+            (check or (lambda v:c.token(v,role)))(value)
             return value
         except (Refused,c.Refused):
             if attempt==ENTRY_TRIES:raise
             name=label[:-len(NEW_ENTRY)] if label.endswith(NEW_ENTRY) else label
-            sys.stderr.write(name+': the two entries differ or the format is wrong; enter it again '
+            sys.stderr.write(name+': the two entries differ, the format is wrong, or the value conflicts with another '
+                             'known value; enter it again '
                              '(try '+str(attempt+1)+' of '+str(ENTRY_TRIES)+').\n');sys.stderr.flush()
 
 def hidden(label):
@@ -320,10 +358,11 @@ def hidden(label):
     with warnings.catch_warnings():
         warnings.simplefilter('error',getpass.GetPassWarning)
         if label.endswith(NEW_ENTRY):
-            first=getpass.getpass(label[:-len(NEW_ENTRY)]+' NEW value from the password manager (hidden): ')
+            shown=label[:-len(NEW_ENTRY)]+' NEW value from the password manager'
         else:
-            first=getpass.getpass(label+' existing value (hidden): ')
-        second=getpass.getpass(label+' repeat (hidden): ')
+            shown=label+' existing value'
+        first=getpass.getpass(shown+' (hidden): ')
+        second=getpass.getpass(shown+' repeat (hidden): ')  # round 14: no internal label suffix on screen
     need(hmac.compare_digest(first.encode(),second.encode()))
     return first
 
@@ -370,7 +409,7 @@ def main(argv=None):
         if not hmac.compare_digest(hashlib.sha256(raw.encode('utf-8')).hexdigest(),args.binding_sha256):
             raise Refused('BINDING_SHA_MISMATCH')
         binding=decode(raw);cli=CLI(binding);cli.version()
-        result=execute(binding,args.state,cli.read,cli.write,hidden,openssl)
+        result=execute(binding,args.state,cli.read,cli.write,hidden,openssl,say=announce)
     finally:
         for s,h in saved.items():signal.signal(s,h)
         STOPPING[0]=False  # the flag lives only while main's handlers are installed
