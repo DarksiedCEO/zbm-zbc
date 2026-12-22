@@ -989,12 +989,17 @@ monitor cannot reach it directly. Set up a **private check with a heartbeat** (o
    with a cron schedule `*/10 * * * *` and the start command
 
    ```sh
-   sh -c 'L=$(curl -fsS --max-time 10 http://legal.railway.internal:8420/health | tr -d " "); W=$(printf %s "$L" | sed -n "s/.*\"warnings\":\[\([^]]*\)\].*/\1/p" | tr "," "\n" | grep -v "^\"optional_caller_unset:[a-z0-9_]*\"$"); printf %s "$L" | grep -Eq "\"status\":\"(ok|warning)\"" && [ -z "$W" ] && curl -fsS --max-time 10 http://compliance.railway.internal:8380/health >/dev/null && curl -fsS --max-time 10 http://finance.railway.internal:8410/health | grep -Eq "\"compliance_holds_open\":0[,}]" && curl -fsS --max-time 10 "$HEARTBEAT_URL" >/dev/null && { printf %s "$L" | grep -q "\"status\":\"ok\"" && curl -fsS --max-time 10 "$HEARTBEAT_CONFIG_URL" >/dev/null || true; }'
+   sh -c 'L=$(curl -fsS --max-time 10 http://legal.railway.internal:8420/health | tr -d " "); S=$(printf %s "$L" | sed -n "1s/^{\"status\":\"\([a-z]*\)\".*/\1/p"); A=$(printf %s "$L" | sed -n "s/.*,\"warnings\":\[\([^]]*\)\]}$/\1/p"); W=$(printf %s "$A" | tr "," "\n" | grep -v "^\"optional_caller_unset:[a-z0-9_]*\"$"); { [ "$S" = ok ] || { [ "$S" = warning ] && [ -n "$A" ]; }; } && [ -z "$W" ] && curl -fsS --max-time 10 http://compliance.railway.internal:8380/health >/dev/null && curl -fsS --max-time 10 http://finance.railway.internal:8410/health | grep -Eq "\"compliance_holds_open\":0[,}]" && curl -fsS --max-time 10 "$HEARTBEAT_URL" >/dev/null && { [ "$S" = ok ] && curl -fsS --max-time 10 "$HEARTBEAT_CONFIG_URL" >/dev/null || true; }'
    ```
 
    and two Sealed variables: `HEARTBEAT_URL` (the alive-and-holds ping URL) and `HEARTBEAT_CONFIG_URL` (the
    configuration ping URL). It reaches legal, compliance and finance over the private network (`/health` needs no
-   token).
+   token). Legal's state is read from its **top-level** `status` only: legal's `/health` answers compact JSON whose
+   first key is `status` (`LegalService.health()`; the `/health` route keeps that key first when it turns `ok` into
+   `warning`), and the command reads it from the start of the body, never from a nested object (`link_tags` has a
+   `status` of its own, `"ok"` once `LEGAL_LINK_TAG_KEY` is set). Likewise the warnings are the top-level `warnings`
+   list at the end of the body, and a `warning` with no readable warnings list is not pinged. A body that does not
+   start with `{"status":` stops both pings.
    - **Alive and holds** (`HEARTBEAT_URL`) is pinged only while compliance's `/health` answers 200, finance has no
      payment held by Compliance (`compliance_holds_open` is 0: held invoices, held unapplied money and open founder
      alerts), and legal's `/health` says `"status": "ok"`, or `"warning"` whose **only** warnings are

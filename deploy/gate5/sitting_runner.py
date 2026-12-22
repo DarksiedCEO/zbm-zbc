@@ -611,7 +611,11 @@ def canonical_instant(value):
     try:
         t = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
         need(t.tzinfo is not None, 'EVIDENCE_TIMESTAMP_INVALID')
-        return t.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+        u = t.astimezone(dt.timezone.utc)
+        # Round 11 (rt-gremlin crash-on-input:614): built from the fields with a zero-padded 4-digit year (strftime's
+        # %Y does not pad years below 1000 on every platform), so the result always fullmatches ISO_INSTANT.
+        return '%04d-%02d-%02dT%02d:%02d:%02d.%06dZ' % (u.year, u.month, u.day, u.hour, u.minute, u.second,
+                                                        u.microsecond)
     except (ValueError, OverflowError):
         raise Refused('EVIDENCE_TIMESTAMP_INVALID') from None
 
@@ -1323,6 +1327,16 @@ class Run:
         live = status not in ('FAIL', 'STOP')
         if live:
             need(not self.stopped, 'RUN_STOPPED')
+        if live and self.m['kind'] == 'admission':
+            # Round 11 (rt-revenant/rt-blackout/rt-splitsecond high): every PASS/UNKNOWN record of an admission run
+            # re-verifies its sitting-1 run AFTER every typed confirmation, and sitting 1's shared run lock is held
+            # from this check through the record link (a `stop` of sitting 1 waits for it). A stopped, changed,
+            # unreadable or locked sitting 1 refuses here, before anything is anchored. FAIL/STOP never check it.
+            with sitting1_held(self.m['sitting1']['run_dir'], self.m['target']) as binding:
+                need(binding == self.m['sitting1'], 'SITTING1_CHANGED')
+                return self._write(name, status, evidence_sha, note, facts, live)
+        return self._write(name, status, evidence_sha, note, facts, live)
+    def _write(self, name, status, evidence_sha, note, facts, live):
         seq = len(self.chain) + 1
         r = {'schema': RECORD_SCHEMA, 'run_id': self.m['run_id'], 'plan_sha256': self.m['plan_sha256'],
              'code_sha256': sha(canonical(self.m['code'])), 'seq': seq, 'step': name,
@@ -1592,10 +1606,9 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
     key = ks.get_key(m['run_id'])
     need(mac_ok(key, m), 'MANIFEST_HMAC_INVALID')
     verify_binding(d, m, plan_sha, frozen, code)
-    if m['kind'] == 'admission' and not allow_unanchored:
-        # Round 10: the sitting-1 run this admission run is bound to is read and verified again at every begin and
-        # close (not at `stop`, which must always work).
-        need(sitting1_binding(m['sitting1']['run_dir'], frozen) == m['sitting1'], 'SITTING1_CHANGED')
+    # Round 10/11: the sitting-1 run an admission run is bound to is verified by begin and close (sitting1_check),
+    # AFTER their own STOP-file halt (round 11: an admission STOP file is made durable first), and again under
+    # sitting 1's shared lock by every PASS/UNKNOWN record (Run.append). Never at `stop`, which must always work.
     chain = load_chain(d, m, m_sha, key, ks.get_head(m['run_id']), ks)
     # R4-Q2 (Andre, 2026-12-21): a record past the key-store head (a STOP the key store refused to anchor) locks
     # every command but status until `stop` anchors it.
@@ -1611,39 +1624,79 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
         registry_guard(run, lambda: (registry_check(ks), repair_claims(run)))
     return run, frozen, plan_sha, code
 
-def sitting1_binding(path, frozen):
-    """Round 10: read and verify a completed sitting-1 run for an admission run (plan `frozen`, kind admission):
-    a private run directory whose manifest (HMAC) and whole record chain (HMACs, links, key-store anchors) verify;
-    kind sitting; chain committed (no uncommitted tail), no STOP record, no STOP file, no stop marker, no key-store
-    STOP latch; every one of its 24 steps PASS (SITTING1_COMPLETE); and the same Railway target as the admission
-    plan: same project and environment, the same ids for the 7 existing services and 4 owner volumes, and for the
-    new services and volumes the ids its new-resources step recorded. Read under its shared lock. Returns the
-    binding {run_dir, run_id, dir_id, head_seq, head_sha256} (head = its final chain head)."""
-    need(type(path) is str and path, 'SITTING1_REQUIRED')
-    d1 = run_dir(path)
-    with RunLock(d1, shared=True):
-        m1, m1_sha = load_manifest(d1)
-        need(m1 is not None and m1['kind'] == 'sitting', 'SITTING1_NOT_A_SITTING_RUN')
-        ks = keystore()
-        key = ks.get_key(m1['run_id'])
-        need(mac_ok(key, m1), 'SITTING1_MANIFEST_HMAC_INVALID')
-        chain = load_chain(d1, m1, m1_sha, key, ks.get_head(m1['run_id']), ks)
-        need(chain.tail == COMMITTED and not chain.stop_recorded and not stop_present(d1)
-             and not os.path.lexists(stop_marker_path(d1)) and ks.get_stop(m1['run_id']) is None, 'SITTING1_STOPPED')
-        state = chain_state(chain)
-        need(all(state.get(n) == 'PASS' for n in SITTING_STEPS), 'SITTING1_NOT_COMPLETE')
-        t1, t = m1['target'], plan_target(frozen)
-        new = chain_facts(chain, 'new-resources') or {}
-        need(t1['project_id'] == t['project_id'] and t1['environment_id'] == t['environment_id']
-             and all(t['services'].get(n) == i for n, i in t1['services'].items())
-             and all(t['volumes'].get(n) == i for n, i in t1['volumes'].items())
-             and type(new.get('services')) is dict and type(new.get('volumes')) is dict
-             and all(t['services'].get(n) == i for n, i in new['services'].items())
-             and all(t['volumes'].get(n) == i for n, i in new['volumes'].items())
-             and set(t['services']) == set(t1['services']) | set(new['services'])
-             and set(t['volumes']) == set(t1['volumes']) | set(new['volumes']), 'SITTING1_TARGET_MISMATCH')
-        return {'run_dir': str(d1), 'run_id': m1['run_id'], 'dir_id': dir_id(d1), 'head_seq': len(chain),
-                'head_sha256': chain.head_sha}
+def sitting1_binding(path, target):
+    """Round 10: read and verify a completed sitting-1 run for an admission run (Railway `target` = plan_target of
+    the admission plan, or the admission manifest's target): a private run directory whose manifest (HMAC) and whole
+    record chain (HMACs, links, key-store anchors) verify; kind sitting; chain committed (no uncommitted tail), no
+    STOP record, no STOP file, no stop marker, no key-store STOP latch; every one of its 24 steps PASS
+    (SITTING1_COMPLETE); and the same Railway target as the admission plan: same project and environment, the same
+    ids for the 7 existing services and 4 owner volumes, and for the new services and volumes the ids its
+    new-resources step recorded. Read under its shared lock. Returns the binding {run_dir, run_id, dir_id, head_seq,
+    head_sha256} (head = its final chain head). Round 11: an unreadable sitting-1 run (OSError) refuses
+    SITTING1_UNREADABLE; sitting 1 held by a writer past the lock wait refuses SITTING1_LOCKED."""
+    with sitting1_held(path, target) as binding:
+        return binding
+
+class sitting1_held:
+    """Round 11 (rt-revenant/rt-blackout/rt-splitsecond, sitting-1 binding at commit): `with sitting1_held(path,
+    target) as binding:` reads and verifies sitting 1 (see sitting1_binding) and keeps sitting 1's SHARED run lock
+    until the block ends. Run.append holds it from the re-check through the record link of every PASS/UNKNOWN record
+    of an admission run, so `stop` (exclusive lock) on sitting 1 cannot land between the check and the commit."""
+    def __init__(self, path, target):
+        self.path, self.target, self.lock = path, target, None
+    def __enter__(self):
+        need(type(self.path) is str and self.path, 'SITTING1_REQUIRED')
+        try:
+            d1 = run_dir(self.path)
+            lock = RunLock(d1, shared=True)
+            lock.__enter__()
+        except OSError:
+            raise Refused('SITTING1_UNREADABLE') from None
+        except Refused as e:
+            if str(e) == 'RUN_LOCKED':
+                raise Refused('SITTING1_LOCKED') from None
+            raise
+        self.lock = lock
+        try:
+            return _sitting1_read(d1, self.target)
+        except OSError:
+            lock.__exit__()
+            raise Refused('SITTING1_UNREADABLE') from None
+        except BaseException:
+            lock.__exit__()
+            raise
+    def __exit__(self, *exc):
+        self.lock.__exit__()
+        return False
+
+def _sitting1_read(d1, target):
+    m1, m1_sha = load_manifest(d1)
+    need(m1 is not None and m1['kind'] == 'sitting', 'SITTING1_NOT_A_SITTING_RUN')
+    ks = keystore()
+    key = ks.get_key(m1['run_id'])
+    need(mac_ok(key, m1), 'SITTING1_MANIFEST_HMAC_INVALID')
+    chain = load_chain(d1, m1, m1_sha, key, ks.get_head(m1['run_id']), ks)
+    need(chain.tail == COMMITTED and not chain.stop_recorded and not stop_present(d1)
+         and not os.path.lexists(stop_marker_path(d1)) and ks.get_stop(m1['run_id']) is None, 'SITTING1_STOPPED')
+    state = chain_state(chain)
+    need(all(state.get(n) == 'PASS' for n in SITTING_STEPS), 'SITTING1_NOT_COMPLETE')
+    t1, t = m1['target'], target
+    new = chain_facts(chain, 'new-resources') or {}
+    need(t1['project_id'] == t['project_id'] and t1['environment_id'] == t['environment_id']
+         and all(t['services'].get(n) == i for n, i in t1['services'].items())
+         and all(t['volumes'].get(n) == i for n, i in t1['volumes'].items())
+         and type(new.get('services')) is dict and type(new.get('volumes')) is dict
+         and all(t['services'].get(n) == i for n, i in new['services'].items())
+         and all(t['volumes'].get(n) == i for n, i in new['volumes'].items())
+         and set(t['services']) == set(t1['services']) | set(new['services'])
+         and set(t['volumes']) == set(t1['volumes']) | set(new['volumes']), 'SITTING1_TARGET_MISMATCH')
+    return {'run_dir': str(d1), 'run_id': m1['run_id'], 'dir_id': dir_id(d1), 'head_seq': len(chain),
+            'head_sha256': chain.head_sha}
+
+def sitting1_check(run):
+    """Round 11: begin and close of an admission run verify the bound sitting-1 run (after their own STOP-file halt)."""
+    if run is not None and run.m['kind'] == 'admission':
+        need(sitting1_binding(run.m['sitting1']['run_dir'], run.m['target']) == run.m['sitting1'], 'SITTING1_CHANGED')
 
 def registry_guard(run, fn, name=None):
     """Round 7: run fn; a broken registry (anything but EVIDENCE_REGISTRY_BUSY) halts the run, then refuses
@@ -1841,8 +1894,22 @@ def status(d):
                 registry, stop = 'BROKEN:' + safe_text(e)[:100], True
         except OSError as e:
             registry, stop = 'BROKEN:' + type(e).__name__, True
+        sitting1 = None
+        if kind_of[0] == 'admission':
+            # Round 11 (rt-counterfeit vacuous-success-condition:1846): status of an admission run reads and verifies
+            # its bound sitting-1 run (read-only, under sitting 1's shared lock); a binding that no longer holds is a
+            # stopped admission run (exit 2): every later begin/close would refuse. Sitting 1 locked past the wait
+            # is BUSY (exit 3, retry).
+            try:
+                ok = sitting1_binding(m['sitting1']['run_dir'], m['target']) == m['sitting1']
+                sitting1 = 'VALID' if ok else 'BINDING_BROKEN:SITTING1_CHANGED'
+            except Refused as e:
+                sitting1 = 'BUSY' if str(e) == 'SITTING1_LOCKED' else 'BINDING_BROKEN:' + safe_text(e)[:100]
+            stop = stop or sitting1.startswith('BINDING_BROKEN')
         out = {'stopped': stop, 'chain': chain_ok, 'tail': tail, 'kind': kind_of[0], 'steps': steps(state),
                'registry': registry}
+        if sitting1 is not None:
+            out['sitting1'] = sitting1
         if (kind_of[0] and not stop and chain_ok == 'VALID'
                 and all(state.get(n) == 'PASS' for n in KIND_STEPS[kind_of[0]])):
             out['run'] = 'SITTING1_COMPLETE' if kind_of[0] == 'sitting' else 'ADMISSION_RUN_COMPLETE'
@@ -2012,7 +2079,8 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         need(type(ev.get('measured_at')) is str and ISO_INSTANT.fullmatch(ev['measured_at']) is not None,
              'CAPACITY_MEASURED_AT_NOT_CANONICAL')
         try:
-            result = capacity_report.report(ev, now, profile=json.loads(gate5_text('capacity_profile.json')))
+            result = capacity_report.report(ev, now, profile=json.loads(gate5_text('capacity_profile.json')),
+                                            future_skew_seconds=CAPTURE_SKEW.total_seconds())  # round 11
         except (ValueError, TypeError, AttributeError, KeyError) as e:
             # Only capacity_report's own codes are shown; any other message (e.g. a fromisoformat error that repeats
             # the evidence value) is never echoed to the operator.
@@ -2331,10 +2399,8 @@ def attest(ev):
          'ATTESTATION_INCOMPLETE')
     return 'operator attested ' + str(len(ev['checked'])) + ' checks'
 
-# Round 10 (B4): the run kinds whose baseline must be captured after the baseline step's UNKNOWN record. Only the
-# admission run for now: for a sitting run it conflicts with main test test_sitting_runner.py
-# Runner.test_baseline_pass_prints_no_ids (its export is captured in setUp, before begin); the prepared patch adds
-# 'sitting' here together with that main-test change (R10-Q1, waiting for Andre).
+# Round 10 (B4) and 10b (R10-Q1, approved by Andre 2026-12-21 21:26 PT): the run kinds whose baseline must be
+# captured after the baseline step's UNKNOWN record: both kinds, the sitting run and the admission run.
 BASELINE_AFTER_BEGIN_KINDS = ('sitting', 'admission')  # R10-Q1
 
 def baseline_check(ev, frozen, evidence_sha, now):
@@ -2676,9 +2742,26 @@ def guard_text(data):
 GUARD_KEY_NAMES = tuple(sorted(GUARD_KEYS | COMMISSION_GUARD_EXTRA | {'deployment_status', 'stopped_at'}))
 _GUARD_KEY_SQUASHED = tuple(re.sub('[^a-z0-9]', '', k) for k in GUARD_KEY_NAMES)
 
+_JSON_ESCAPE = re.compile(r'\\(u[0-9A-Fa-f]{4}|.)', re.S)
+_JSON_SIMPLE_ESCAPES = {'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
+
+def json_unescaped(text):
+    """Round 11 (rt-inquisitor claim-falsified:2672): the text with every JSON backslash escape decoded, left to right
+    (\\uXXXX to its character, \\n and the other one-letter escapes to theirs, \\<any other character> to that
+    character), so an escaped key ("railway\\u005fconfig...") is seen by name. Never raises."""
+    def one(mo):
+        e = mo.group(1)
+        return chr(int(e[1:], 16)) if len(e) == 5 and e[0] == 'u' else _JSON_SIMPLE_ESCAPES.get(e, e)
+    return _JSON_ESCAPE.sub(one, text)
+
 def guard_key_named(text):
-    squashed = re.sub('[^a-z0-9]', '', text.lower())
-    return any(k in squashed for k in _GUARD_KEY_SQUASHED)
+    """Whether the text names a guard key, as written or with its JSON escapes decoded (round 11), compared
+    lower-cased with everything but letters and digits removed."""
+    for t in (text, json_unescaped(text)):
+        squashed = re.sub('[^a-z0-9]', '', t.lower())
+        if any(k in squashed for k in _GUARD_KEY_SQUASHED):
+            return True
+    return False
 
 def guard_fatal_scan(data):
     """Round 8, reworked in round 9: the fatal guard facts looked for in evidence bytes that strict_json refused
@@ -2873,7 +2956,7 @@ def init(d, plan_path, sitting1=None):
         need(kind == 'sitting' or sitting1 is not None, 'ADMISSION_RUN_INIT_REQUIRED')
         binding = None
         if kind == 'admission':
-            binding = sitting1_binding(sitting1, frozen)
+            binding = sitting1_binding(sitting1, plan_target(frozen))
             need(binding['dir_id'] != dir_id(d), 'SITTING1_IS_THIS_RUN')
         m, _ = create_manifest(d, plan_sha, frozen, code, binding)
     print(json.dumps({'run': 'INITIALISED', 'kind': kind, 'steps': list(KIND_STEPS[kind])}))
@@ -2906,6 +2989,7 @@ def _begin(d, name, frozen_path, binding, evidence):
     need(not stop_present(d), 'RUN_STOPPED')
     chain = run.chain if run is not None else Chain([], ZERO, False, COMMITTED)
     need(not chain.stopped, 'RUN_STOPPED')
+    sitting1_check(run)  # round 11: after this run's own STOP-file halt (again at the record, under sitting 1's lock)
     state = chain_state(chain)
     need(name not in state, 'STEP_ALREADY_BEGUN_NO_RETRY')
     need(all(state.get(n) == 'PASS' for n in step_needs(kind, name)), 'PREVIOUS_STEP_NOT_PASS')
@@ -2956,7 +3040,8 @@ def _begin(d, name, frozen_path, binding, evidence):
     need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
     typed = None
     if name == 'decisions':
-        # Round 9 (REDESIGN C): every decision printed, Andre types each RESOLVED one's fp; a mismatch refuses
+        # Round 9 (REDESIGN C): every decision printed; round 10 (B1): Andre types the fp of EVERY row, whatever its
+        # status; a mismatch refuses
         # NOT_APPROVED before anything is recorded (the step stays open).
         typed = confirm_decisions(decisions())
         need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
@@ -3179,6 +3264,9 @@ def close(d, name, result, evidence, frozen_path, confirmed=False):
                 raise Refused('RUN_STOPPED')
             if result == 'PASS':
                 need(not run.stopped, 'RUN_STOPPED')
+                # Round 11: after the STOP-file halt above; again at the PASS record under sitting 1's lock. A FAIL
+                # close does not read sitting 1 (a FAIL is always allowed, like `stop`).
+                sitting1_check(run)
                 # Blockers are re-checked at close, from the same snapshot bytes the manifest check just hashed.
                 blockers = open_blockers(name)
                 need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
@@ -3293,7 +3381,7 @@ def main(argv=None):
             return 3
         if st['stopped'] or st['chain'] != 'VALID':
             return 2
-        return 3 if st.get('registry') == 'BUSY' else 0
+        return 3 if 'BUSY' in (st.get('registry'), st.get('sitting1')) else 0
     if a.cmd == 'init':
         init(d, a.plan, a.sitting1); return 0
     if a.cmd == 'stop':

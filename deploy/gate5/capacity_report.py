@@ -12,12 +12,15 @@ PROFILE = Path(__file__).with_name('capacity_profile.json')
 MEMBERS = {'ledger', 'legal', 'compliance', 'finance', 'seo'}
 
 
-def report(observation, now, profile=None):
+def report(observation, now, profile=None, future_skew_seconds=0):
     # profile: the parsed capacity_profile.json; the sitting runner passes the bytes it hashed (no second read).
+    # future_skew_seconds (round 11, rt-gremlin validation-inconsistent:20): how far measured_at may be AHEAD of now
+    # (clock difference). 0 for this command on its own; the sitting runner passes its CAPTURE_SKEW (60 s), the same
+    # allowance its fresh_capture gives every readback, so the two checks agree.
     if type(observation) is not dict or set(observation) != {'measured_at', 'stores'}:
         raise ValueError('MEASUREMENT_SCHEMA')
     stamp = dt.datetime.fromisoformat(observation['measured_at'].replace('Z', '+00:00'))
-    if stamp.tzinfo is None or not 0 <= (now - stamp).total_seconds() <= 3600:
+    if stamp.tzinfo is None or not -future_skew_seconds <= (now - stamp).total_seconds() <= 3600:
         raise ValueError('FRESH_MEASUREMENT_REQUIRED')
     stores = observation['stores']
     if type(stores) is not dict or set(stores) != MEMBERS:

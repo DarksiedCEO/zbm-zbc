@@ -145,13 +145,19 @@ def closed(obj, keys, code='BASELINE_SCHEMA'):
 # founder's own approval; a Claude review is advisory only.
 # Round 9 (REDESIGN C, R9-Q1 approved by Andre 2026-12-21 19:21 PT): the founder approval of the decision set is
 # typed by Andre on the sitting Mac at the runner's `decisions` step (see sitting_runner.confirm_decisions): every
-# row is printed with its fingerprint and Andre types the fingerprint of each RESOLVED row. No coordinator-written
+# row is printed with its fingerprint and Andre types the fingerprint of EVERY row, whatever its status (round 10,
+# B1; round 9 asked only for RESOLVED rows). No coordinator-written
 # text (no ledger, no quote, no founder_approval field) unlocks anything; the round-8 founder ledger is gone.
 # open_decisions.json is parsed by parse_decisions (one strict parser, used by this freeze AND by the runner) and
 # checked by check_decisions (one rule set, used by both). A plan is never frozen from a decisions file a later
 # step would refuse: freeze also applies the id grammar (check_decision_ids) that the runner's decisions step applies.
 DECISION_ID = re.compile('D[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*')
 DECISION_ID_MAX = 80
+# Round 11 (rt-puppeteer untrusted-content-unseparated:1752): the id is printed unframed in the decision header and
+# the typing prompt, so the id grammar also caps it: at most 40 characters and at most 5 words after Dnn (the longest
+# real id, D04-cli-writes-vs-staged-changes, is 32 characters and 5 words). A sentence-like id refuses DECISIONS_ID.
+DECISION_ID_GRAMMAR_MAX = 40
+DECISION_ID_WORDS_MAX = 5
 DECISION_STATUSES = ('RESOLVED', 'DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED', 'RECOMMENDED', 'OPEN')
 # DEFERRED and FOUNDER_CONFIRMATION_REQUIRED block only the steps they list, so an empty list would block nothing.
 LISTED_BLOCKERS = ('DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED')
@@ -263,9 +269,11 @@ def check_decisions(obj):
 
 def check_decision_ids(rows):
     """Round 9: every id follows the decision id grammar (Dnn-words). Applied by freeze and by the runner's decisions
-    step (not by open_blockers, so an ad-hoc test row still reports what it blocks)."""
+    step (not by open_blockers, so an ad-hoc test row still reports what it blocks). Round 11: at most
+    DECISION_ID_GRAMMAR_MAX characters and DECISION_ID_WORDS_MAX words after Dnn."""
     for r in rows:
-        need(DECISION_ID.fullmatch(r['id']) is not None, 'DECISIONS_ID:' + r['id'][:40])
+        need(DECISION_ID.fullmatch(r['id']) is not None and len(r['id']) <= DECISION_ID_GRAMMAR_MAX
+             and r['id'].count('-') <= DECISION_ID_WORDS_MAX, 'DECISIONS_ID:' + r['id'][:40])
     return rows
 
 # Round 6b: every baseline VALUE has an exact type and an allowed set or grammar (third round on this: strict).

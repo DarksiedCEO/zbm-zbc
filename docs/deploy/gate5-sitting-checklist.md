@@ -232,8 +232,8 @@ immediately after (deletion is scheduled); re-check before the sitting.
 
 A Claude review (advisory only, never the approver of record) recommended d24dcc2 and D02, D03, D06, D07, D11.
 They are RESOLVED only through Andre's own approval. Since round 9 that approval is typed by Andre on the sitting
-Mac at the runner's `decisions` step (each RESOLVED entry's fingerprint, see the round-9 section); no file entry is
-an approval (the round-8 founder approval ledger is gone).
+Mac at the runner's `decisions` step (round 10: the fingerprint of EVERY entry, whatever its status, see the
+round-9 and round-10 sections); no file entry is an approval (the round-8 founder approval ledger is gone).
 D11 condition: commissioning is proven only by the COMMISSIONED_CLOSED output,
 never by Railway deployment status; the runner refuses deployment status as
 evidence. D12 (updated 2026-11-07 15:26 PST): sitting today, 2026-11-07 Pacific; first due 2026-11-08 11:00 UTC if completed today. [Superseded: D12 is RESOLVED, see 2026-11-18 and 2026-12-20.] D10 (seed) and D14
@@ -384,7 +384,7 @@ Close evidence per step (names and status only):
 
 | Step | Evidence the runner checks |
 |---|---|
-| baseline | (round 10b: captured after `begin baseline`, at most 30 minutes old) the raw baseline export: IDs equal the frozen target (round 4: each owner volume's `mountedOn.serviceId` equals that owner's bound service ID), names/domains/TCP proxies/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the five Compliance image source files in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
+| baseline | (round 10b: captured after `begin baseline`, at most 30 minutes old) the raw baseline export: IDs equal the frozen target (round 4: each owner volume's `mountedOn.serviceId` equals that owner's bound service ID), names/domains/TCP proxies/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the 126 image source files (the Compliance Dockerfile and the files it copies into the image; IMAGE_SOURCE_COUNT) in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
 | decisions | none; no OPEN/RECOMMENDED entry. Round 9: every entry is printed (id, status, blocks, fp). Round 10: Andre types the fp of EVERY entry, whatever its status; zero entries refuse `DECISIONS_EMPTY`; the note names every entry with its status and what each unresolved one still blocks (today DEFERRED D14, D16: admission). In an admission run, no entry may still block admission (`ADMISSION_BLOCKED_BY_DECISIONS:<ids>`, before anything is begun) |
 | production-branch-repoint | as before; the image digests are recorded for later readbacks |
 | merge | `services` (four: repo, branch `production`, full commit, image digest = repoint), `result` PASS, `checked` |
@@ -394,7 +394,7 @@ Close evidence per step (names and status only):
 | compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) |
 | ledger-switch | staged ledger and compliance, plus `compliance_variable_names` (after the commit): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
 | routing | staged routing services plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>, "deployment_id": <UUID>, "captured_at": <instant>}` (round 8: four fields; every row's `deployment_id` new, see rounds 8 and 9) |
-| capacity | `measured_at` (one canonical instant) and five stores as `capacity_report.py` reads them; every store's source bytes > 0 and one-client growth > 0; result `CAPACITY_ONLY_PASS`. Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`) |
+| capacity | `measured_at` (one canonical instant) and five stores as `capacity_report.py` reads them; every store's source bytes > 0 and one-client growth > 0; result `CAPACITY_ONLY_PASS`. Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`). Round 11: `capacity_report.py` inside the runner allows the same 60 s ahead (on its own, the command allows none and refuses `FRESH_MEASUREMENT_REQUIRED`); a `measured_at` more than 60 s ahead refuses `CAPACITY_FRESH_MEASUREMENT_REQUIRED` |
 | schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used) |
 | backup-proof, schedule-removal, portal, admission | attestation `result` PASS with exactly the step's named checks, taken from its action text (each action split at `; `, admission's at `, `; order free; a missing, extra or other check refuses `ATTESTATION_CHECKS_NOT_STEP`; R4-Q4, Andre 2026-12-21). The runner still records the operator's typing, not a probe |
 
@@ -517,8 +517,8 @@ Red team #4 (91ac2a14). What changed (not run against Railway):
   is advisory; Andre approves the exact wiring diff and CI. Every RESOLVED entry of `open_decisions.json` carries
   `founder_approval`; freeze_plan and the runner refuse a RESOLVED entry without it
   (`DECISIONS_FOUNDER_APPROVAL_MISSING`). [Round 8: its form became a list of founder-ledger ids. REPLACED in round
-  9: no `founder_approval` field exists any more (a row carrying one refuses `DECISIONS_SCHEMA`); Andre types each
-  RESOLVED entry's fingerprint at the decisions step, see the round-9 section.] The 14
+  9: no `founder_approval` field exists any more (a row carrying one refuses `DECISIONS_SCHEMA`); Andre types the
+  fingerprint of EVERY entry, whatever its status (round 10), at the decisions step, see the round-9 section.] The 14
   RESOLVED decisions (D01-D13, D15) carry the 2026-12-21 10:45 PT confirmation (D07 also its 2026-12-11 one); each
   keeps its existing conditions (D09: recovery steps and cost still need Andre's yes at the sitting; D10: only the
   exact seed hash). D14 and D16 stay DEFERRED. A `FOUNDER_CONFIRMATION_REQUIRED` entry blocks the steps it lists,
@@ -883,8 +883,9 @@ opens a run of the other (`PLAN_KIND_NOT_RUN_KIND`).
   `open_decisions.json` included; it has no phases. Created only by
   `sitting_runner.py init --run <new empty private run dir> --plan <admission plan> --sitting1 <sitting-1 run dir>`
   (`begin` on an uninitialised admission run refuses `ADMISSION_RUN_INIT_REQUIRED`; a sitting plan refuses
-  `--sitting1`: `SITTING1_ONLY_FOR_ADMISSION_RUN`). At init and at EVERY later `begin`/`close` (not at `stop`, which
-  must always work) the sitting-1 run is read under its shared lock and verified: its manifest HMAC and whole record
+  `--sitting1`: `SITTING1_ONLY_FOR_ADMISSION_RUN`). At init, at EVERY later `begin` and `close --result PASS`, and
+  (round 11) again at every PASS or UNKNOWN record AFTER the typed confirmations (not at `close --result FAIL` or
+  `stop`, which must always work; see round 11 below) the sitting-1 run is read under its shared lock and verified: its manifest HMAC and whole record
   chain (HMACs, links, key-store anchors) verify; kind sitting (`SITTING1_NOT_A_SITTING_RUN`); chain committed, no
   STOP record, no STOP file, no stop marker, no key-store STOP latch (`SITTING1_STOPPED`); all 24 steps PASS
   (`SITTING1_NOT_COMPLETE`); the same Railway target: project, environment, the ids of the 7 existing services and 4
@@ -923,6 +924,8 @@ python3 -I -B -P deploy/gate5/sitting_runner.py begin baseline --run /absolute/p
   (id, status, blocks and these texts). The live file already complies (no entry, hence no fp, changed).
 - **Capacity fresh (B3; rt-revenant stale-state-accepted:1889).** `measured_at` must be after capacity's UNKNOWN
   record, at most 30 minutes before now and at most 60 s ahead (`CAPACITY_NOT_FRESH`; checked after the HOLD checks).
+  [Round 11: more than 60 s ahead is refused earlier by capacity_report (`CAPACITY_FRESH_MEASUREMENT_REQUIRED`); up to
+  60 s ahead passes both checks.]
 - **Baseline captured after begin (B4; rt-revenant stale-state-accepted:2217).** In both run kinds the export's
   `captured_at` must be after the baseline step's UNKNOWN record, at most 30 minutes before now and at most 60 s
   ahead (fresh_capture: `BASELINE_NOT_FRESH`), besides the 2-hour age check (which now allows the same 60 s of
@@ -956,3 +959,31 @@ Both prepared patches applied unchanged (main test `test_sitting_runner.py`: `te
 a copy of its export captured after begin; `test_seo_activation_requires_kill_switch` begins owner-activation:seo
 first and gives its evidence `captured_at`). Operator consequence: export the baseline after `begin baseline`, and
 read back seo health after `begin owner-activation:seo`, then close within 30 minutes.
+
+### Round 11 (brief gate5-runner2-round11.md; red team #11)
+
+- **Sitting-1 binding at commit (rt-revenant, rt-blackout, rt-splitsecond).** Every PASS or UNKNOWN record of an
+  admission run (the begin of each step, the PASS of `decisions` inside its begin, the PASS of every close) reads and
+  verifies the sitting-1 run again, AFTER every typed confirmation, and holds sitting 1's shared run lock from that
+  check through the record's link. A stopped, changed, incomplete, unreadable or foreign sitting 1 refuses there,
+  before anything is anchored (`SITTING1_STOPPED`, `SITTING1_CHANGED`, ...); a close leaves its step open, and the
+  PASS of `decisions` inside its begin ends that step FAIL + STOP like any error after its UNKNOWN record. While the
+  lock is held, `stop` on sitting 1 cannot take sitting 1's lock (it waits up to 1 s, then refuses `RUN_LOCKED`: run
+  it again); if a command on sitting 1 holds sitting 1's lock longer than the
+  wait (3 s), the admission command refuses `SITTING1_LOCKED` (nothing recorded; retry). Residual: a plain STOP file written into the sitting-1
+  directory in the instant between that check and the link (no lock covers creating a file) is seen by the next
+  command, not by this record.
+- **Order and unreadable sitting 1 (rt-blackout info).** `begin` and `close --result PASS` of an admission run make
+  their own STOP file durable (halt) BEFORE they read sitting 1. A sitting-1 run directory that cannot be read
+  (OSError) refuses `SITTING1_UNREADABLE`; `close --result FAIL` and `stop` of the admission run do not read sitting 1.
+- **status of an admission run (rt-counterfeit info).** `status` also reads and verifies the sitting-1 binding
+  (read-only, under sitting 1's shared lock) and shows `"sitting1": "VALID"`, `"BINDING_BROKEN:<code>"` (then
+  `stopped: true`, no `run` line, exit 2) or `"BUSY"` (sitting 1 locked longer than the wait: exit 3, retry).
+- **Legal heartbeat (railway.md step E.2; rt-counterfeit high).** The documented start command reads Legal's
+  top-level `status` only (the first key of legal's compact `/health` JSON), never a nested `status` (`link_tags`),
+  and the top-level `warnings` list at the end of the body. Test: devtools/gate5_tests/test_gate5_runner2_round11.py
+  runs the exact documented command with a fake curl against bodies built by legal-py's own `LegalService.health()`.
+- **Small.** capacity_report inside the runner allows 60 s ahead (see the round-10 capacity bullet);
+  canonical_instant zero-pads the year; a guard key written with JSON escapes (`\u005f`) counts as named
+  (`GUARD_EVIDENCE_MALFORMED` when it does not parse strictly); decision ids at most 40 characters and 5 words after
+  `Dnn` (`DECISIONS_ID:<id>`); stale text corrected.
