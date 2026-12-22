@@ -7,7 +7,10 @@ runner10-3fa06c7-20261222T041437Z. Threat model as in round 6.
 Claims, worded exactly: the tests in this file fail or error on 3fa06c7a (the input is accepted there, the function,
 command option or run kind does not exist there, or the outcome differs), EXCEPT the tests whose names start with
 `test_positive_control_`: those pass on 3fa06c7a too and only pin behaviour that must keep working (no regression
-proof). The per-test result on 3fa06c7a is in /home/claude/notes/gate5-runner2/r10/round10-tests-on-3fa06c7a.log.
+proof), AND EXCEPT the class MutagenRT10: its tests pin behaviour 3fa06c7a already had (they pass there); their claim
+is only that each fails with its named rt-mutagen #10 mutant applied to the head
+(/home/claude/notes/gate5-runner2/r10/mutants-r10.log). The per-test result on 3fa06c7a is in
+/home/claude/notes/gate5-runner2/r10/round10-tests-on-3fa06c7a.log.
 Offline and synthetic only: no Railway, no network, no keychain (the in-memory key store is injected); the founder's
 typing is simulated through the sr.read_fingerprint seam.
 """
