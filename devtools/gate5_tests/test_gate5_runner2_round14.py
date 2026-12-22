@@ -258,6 +258,13 @@ class ExportValues(unittest.TestCase):
         self.assertEqual(self.code(lambda b: svc(b, "legal")["config"]["deploy"].update(healthcheckPath="/../../x")),
                          "BASELINE_VALUE:deploy")
 
+    def test_healthcheck_timeout_range(self):
+        for bad in (0, -1, 3601, float("inf")):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.code(lambda b: svc(b, "legal")["config"]["deploy"].update(healthcheckTimeout=bad)),
+                                 "BASELINE_VALUE:deploy")
+        self.assertIsNone(self.code(lambda b: svc(b, "legal")["config"]["deploy"].update(healthcheckTimeout=120)))
+
     def test_null_is_absent_for_every_deploy_key(self):
         for k in fp.DEPLOY_FIELDS:
             with self.subTest(k):
@@ -463,6 +470,18 @@ class WriterEntries(r13.RealWriterWalk):
         with patch.object(sr.provision_operator.sys, "stderr", io.StringIO()):
             self.assertIsNone(self.walk_to_writer(typed=dict(r13.TYPED, **{"legal.LEGAL_SERVICE_TOKEN": [right[:63], right]})))
         self.assertEqual(self.prod.asked.count("legal.LEGAL_SERVICE_TOKEN"), 2)
+        self.assertEqual(self.status_of("secret-provision"), "PASS")
+
+    def test_a_wrong_format_sealed_value_without_a_copy_is_asked_again(self):
+        """A Sealed value with no readable copy (client-portal PORTAL_EVIDENCE_KEY): only its format can be checked at
+        the prompt; a wrong one is asked again (before round 14 it reached plan() and refused)."""
+        role = ("client-portal", "PORTAL_EVIDENCE_KEY")
+        self.sealed = [role]
+        good = hashlib.sha256(b"r14-portal-evidence").hexdigest()
+        with patch.object(sr.provision_operator.sys, "stderr", io.StringIO()):
+            self.assertIsNone(self.walk_to_writer(add=[role], typed=dict(r13.TYPED, **{"client-portal.PORTAL_EVIDENCE_KEY":
+                                                                           [good.upper(), good]})))
+        self.assertEqual(self.prod.asked.count("client-portal.PORTAL_EVIDENCE_KEY"), 2)
         self.assertEqual(self.status_of("secret-provision"), "PASS")
 
     def test_a_sealed_value_must_match_its_readable_copy(self):
