@@ -1,11 +1,15 @@
 """Gate 5 sitting runner, round 13 (eng-gate5-runner2, Dec 22 2026): CONVERGE/ADOPT as a full comparison,
-secret-provision precheck, real-shape schema, review items. Brief gate5-runner2-round13.md; red team #13 =
-runner13-ff14299-20261222T124452Z.
+secret-provision without a dead end (names precheck before the latch; option A: the writer asks for the four
+backup/alert values; D-c: detection's ledger caller preserved, never created; hidden entries asked again up to 3
+times), real export shape, review items. Brief gate5-runner2-round13.md; red team #13 = runner13-ff14299-20261222T124452Z.
 
-Claims, worded exactly: the tests in this file fail or error on ff142996, EXCEPT the tests whose names start with
-`test_positive_control_` (they pass there too). Per-test results: /home/claude/notes/gate5-runner2/r13/
-round13-tests-on-ff142996.log. Offline and synthetic only (ids fresh; production's real shape from the corrected
-read-only pull; the writer is provision_operator.execute itself, with fake read/write/prompt/generate transports).
+Claims, worded exactly. On ff142996, 41 of the 42 tests here fail or error and the positive control
+(test_positive_control_real_values_pass) passes. 40 of the 41 error with freeze_plan.Refused BASELINE_UNKNOWN_KEY in
+setUp or before their own check (ff142996 cannot freeze production's real export shape), so on ff142996 they do not
+reach the check they are about; that each check is pinned is shown by the mutants (r13/mutants-r13-final.log), not by
+ff142996. Per-test results: /home/claude/notes/gate5-runner2/r13/round13-tests-on-ff142996.log. Offline and synthetic
+only (ids fresh; production's real shape from the corrected read-only pull; the writer is provision_operator.execute
+itself, with fake read/write/prompt/generate transports).
 """
 
 import copy
