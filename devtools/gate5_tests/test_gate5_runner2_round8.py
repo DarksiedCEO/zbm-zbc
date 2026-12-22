@@ -6,7 +6,9 @@ honest mistakes, crashes, outages, bad provider data, the operator's own STOP an
 Claims, worded exactly: the tests in this file fail on 246926d0 (the input is accepted there, the check or the
 argument does not exist there, or the outcome differs), EXCEPT the tests whose names start with
 `test_positive_control_`: those pass on 246926d0 too and only pin behaviour that must keep working (no regression
-proof). The per-test result on 246926d0 is in /home/claude/notes/gate5-runner2/r8/round8-tests-on-246926d0.log.
+proof). FounderLedger.test_real_ledger_when_present is SKIPPED wherever the coordinator's real ledger file is absent
+(it was absent on the lane machine when this was written). The per-test result on 246926d0 is in
+/home/claude/notes/gate5-runner2/r8/round8-tests-on-246926d0.log.
 Offline and synthetic only: no Railway, no network, no keychain (the in-memory key store is injected); synthetic
 founder ledgers only (the real one is written by the coordinator).
 """
