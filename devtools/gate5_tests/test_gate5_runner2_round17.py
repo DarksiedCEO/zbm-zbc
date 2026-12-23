@@ -195,7 +195,7 @@ class Notes(r13.LiveBase):
         self.assertEqual(set(sr.EVIDENCE_KINDS), kinds)
         for row in sr.EVIDENCE_KINDS.values():
             self.assertTrue(row.source.startswith("source: "))
-            self.assertIn(row.when, ("step", "last", "baseline", "none"))
+            self.assertIn(row.when, ("step", "last", "none"))
             self.assertEqual(row.when == "none", row.fields == ())
         with patch.object(sr, "_verify_kind", lambda *a: ("n", None)), patch.object(sr, "capture_gate", lambda *a: None):
             for k in kinds:
@@ -234,7 +234,7 @@ class CaptureTimes(T.Base):
     def setUp(self):
         super().setUp()
         self.history("production-branch-repoint", "closed-configuration", "secret-provision")
-        steps = {sr.STEP_OF_KIND[k] or "owner-limits" for k, r in sr.EVIDENCE_KINDS.items() if r.when in ("step", "baseline")}
+        steps = {sr.STEP_OF_KIND[k] or "owner-limits" for k, r in sr.EVIDENCE_KINDS.items() if r.when == "step"}
         rs.chain_begin(self.run, self.plan, *sorted(steps - {"production-branch-repoint"}))
         self.good = T.EvidenceFuzzNeverCrashes.good(self)
 
@@ -611,6 +611,14 @@ class StopIsDurable(T.Base):
         self.assertIsNone(self.status_of("merge"))
         run = sr.load_chain(self.run, *sr.load_manifest(self.run))
         self.assertEqual([r["status"] for r in run][-1], "STOP")
+        live = []  # and nothing live is even anchored: the refusal comes before the record is written
+        self.new_run()
+        self.history("baseline", "decisions", "production-branch-repoint")
+        real = sr.Run._write
+        with patch.object(sr, "confirm", lambda p: (self.run / "STOP").touch()), \
+                patch.object(sr.Run, "_write", lambda r, n, status, *a: live.append(status) or real(r, n, status, *a)):
+            self.assertEqual(refused(self.call, "begin", "merge"), "RUN_STOPPED")
+        self.assertEqual(live, ["STOP"])
 
     def test_a_stop_in_an_unused_directory_refuses_before_anything_is_asked(self):
         (self.run / "STOP").touch()
@@ -746,6 +754,18 @@ class GitAnswers(unittest.TestCase):
                     n[0] += 1
                     return (code, "") if n[0] == i + 1 else real(*a)
                 with self.subTest(args=args[0], i=i, code=code), patch.object(sr, "_git", failing):
+                    self.assertEqual(refused(sr.merge_commit_check, self.squash, self.reviewed), "MERGE_COMMIT_UNVERIFIABLE")
+
+    def test_an_empty_or_garbled_answer_refuses(self):
+        real = sr._git
+        full = (self.squash, self.base)
+        for first, outs in (("--is-shallow-repository", ("", "x", "true")), ("--verify", ("", "x", "a" * 39)),
+                            ("merge-base", ("", "x")), ("ls-tree", ("x\0", "100644 blob\tf\0", "100644 blob a \0")),
+                            ("--parents", ("", self.squash, "%s x" % self.squash, "%s %s" % (self.other, full[1])))):
+            for out in outs:
+                hit = lambda a: first in a and "--is-ancestor" not in a  # noqa: E731, B023
+                with self.subTest(first=first, out=out), \
+                        patch.object(sr, "_git", lambda *a: (0, out + "\n") if hit(a) else real(*a)):  # noqa: B023
                     self.assertEqual(refused(sr.merge_commit_check, self.squash, self.reviewed), "MERGE_COMMIT_UNVERIFIABLE")
 
     def test_exit_codes_of_the_two_readers(self):

@@ -77,7 +77,7 @@ def baseline():
     from runner2_support import authorized, captured_at
     # R10-Q1 (round 10b): a sitting baseline is captured after the step's begin; the fixture is built in setUp, so it
     # is stamped 40 s ahead (inside the runner's 60 s clock-skew allowance), as runner2_support.captured_at does.
-    b = authorized(synthetic_baseline(captured_at(40) if hasattr(sr, "BASELINE_AFTER_BEGIN_KINDS") else None))
+    b = authorized(synthetic_baseline(captured_at(40)))
     for s in b["services"]:
         if s["service"]["name"] == "ledger":
             s["variableNames"] = sorted(["PORT", "LEDGER_LOG_PATH", "LEDGER_CALLERS"])

@@ -1376,7 +1376,7 @@ class Run:
         self.ks = ks or (keystore() if m is not None else None)
         self.key = key if key is not None or m is None else self.ks.get_key(m['run_id'])
         self.latched = False  # round 6: the key-store STOP latch (read by open_run, set by halt)
-        self.halted = False  # round 17: halt already ran in this command (settle_stop never repeats it)
+        self.halted = False  # round 17: this command already halted or refused on a stop (settle_stop then adds nothing)
     @property
     def stopped(self):
         return self.chain.stopped or self.latched or stop_present(self.d)
@@ -2122,7 +2122,7 @@ def export_for(ev, frozen, after, now, code, skew_after=False, portal_names=()):
         raise Refused(code + '_SCHEMA') from None
     t = fresh_capture(ev['captured_at'], after, now, code)
     if skew_after:
-        need(after is not None and t > dt.datetime.fromisoformat(after) + CAPTURE_SKEW,
+        need(t > dt.datetime.fromisoformat(after) + CAPTURE_SKEW,
              code + ('_NOT_AFTER_BEGIN' if code == 'CONVERGED' else '_NOT_AFTER_LAST_RECORD'))
     tg = plan_target(frozen)
     need(model['project']['id'] == tg['project_id'] and model['environment']['id'] == tg['environment_id']
@@ -2236,9 +2236,7 @@ def expected_after(step, frozen, facts):
                                                                                                     tt['set'])))
                                         | tt['set'])
     if step == 'secret-provision':
-        written = (facts.get('secret-provision') or {}).get('completed_names')
-        need(type(written) is list and written, 'WRITER_STATE_NOT_RECORDED')
-        for slot in written:
+        for slot in written_names(facts.get('secret-provision')):
             role, _, name = slot.partition('.')
             need(role in svc, 'WRITER_STATE_SCHEMA')
             svc[role]['variableNames'] = sorted(set(svc[role]['variableNames']) | {name})
@@ -2250,6 +2248,12 @@ def expected_after(step, frozen, facts):
         vols[n] = {'id': i, 'serviceId': t['services'][n], 'mountPath': raw['mountedOn']['mountPath'],
                    'sizeMB': raw['sizeMB'], 'region': raw['region'], 'name': raw['name'], 'state': raw['state']}
     return {'services': svc, 'volumes': vols, 'env': dict(frozen['preserve_env'])}
+
+def written_names(facts):
+    """The names the secret-provision PASS recorded (its facts), never empty."""
+    names = facts.get('completed_names') if type(facts) is dict else None
+    need(type(names) is list and names, 'WRITER_STATE_NOT_RECORDED')
+    return names
 
 def _entities(model, expected):
     """(scope, entity name, model view, expected view) for every compared entity, in a fixed order."""
@@ -2324,7 +2328,7 @@ def export_note(ev, model, expected):
     """Round 17 (class B): the ONE note of an export comparison: compare_note plus the export's own limitations
     (rt-counterfeit limitations): what the export says it does not show is recorded and printed before the typed
     confirmation. The runner cannot judge that text, so it is shown, not refused."""
-    lim = ev.get('limitations') or []
+    lim = ev.get('limitations', [])
     return (compare_note(model, expected) + '. limitations the export states (' + str(len(lim)) + ')'
             + (': ' + ' | '.join(lim) if lim else ''))
 
@@ -2368,7 +2372,7 @@ def phase_effects(frozen, phase):
     operation at a time: a source, one deploy setting, one missing name (set_variables) or one extra name
     (delete_variables). An operation this does not know refuses."""
     by_id = {i: n for n, i in plan_target(frozen)['services'].items()}
-    phases = [p for p in frozen.get('phases') or [] if p.get('name') == phase]
+    phases = [p for p in frozen['phases'] if p['name'] == phase]
     need(len(phases) == 1, 'PLAN_PHASE')
     out = {}
     for o in phases[0]['operations']:
@@ -2484,7 +2488,8 @@ READBACK_SOURCE = ('source: the operator\'s readback; the runner checks its form
                    'not read Railway itself')
 EvidenceKind = types.SimpleNamespace
 EVIDENCE_KINDS = {
-    'baseline': EvidenceKind(when='baseline', fields=('captured_at',), code='BASELINE', source=EXPORT_SOURCE),
+    # R10-Q1 (Andre 2026-12-21 21:26 PT): both run kinds' baselines are captured after the baseline step's begin.
+    'baseline': EvidenceKind(when='step', fields=('captured_at',), code='BASELINE', source=EXPORT_SOURCE),
     'adopt': EvidenceKind(when='step', fields=('captured_at',), code='ADOPT', source=EXPORT_SOURCE),
     'converge': EvidenceKind(when='last', fields=('captured_at',), code='CONVERGE', source=EXPORT_SOURCE),
     'inventory': EvidenceKind(when='last', fields=('captured_at',), code='INVENTORY', source=EXPORT_SOURCE),
@@ -2522,23 +2527,21 @@ EVIDENCE_KINDS = {
 }
 
 def capture_values(ev, path):
-    """The instants at `path` of an evidence object; a missing one is None (refused by fresh_capture)."""
+    """The instants at `path` of an evidence object; a missing one, or no row at all, is None (fresh_capture refuses)."""
+    if type(ev) is not dict:
+        return [None]
     head, _, rest = path.partition('.')
     if head == '*':
-        return [x for row in ev.values() for x in capture_values(row, rest)] if type(ev) is dict and ev else [None]
-    v = ev.get(head) if type(ev) is dict else None
+        return [x for row in ev.values() for x in capture_values(row, rest)] or [None]
+    v = ev.get(head)
     return capture_values(v, rest) if rest else [v]
 
 def capture_gate(kind, ev, run, step, now):
-    """Round 17 (class C; rt-revenant p1_ledger_switch_stale, p4_old_crash): the row's capture rule. 'baseline' is the
-    'step' rule for the run kinds in BASELINE_AFTER_BEGIN_KINDS (both; the seam stays for tests)."""
+    """Round 17 (class C; rt-revenant p1_ledger_switch_stale, p4_old_crash): the row's capture rule."""
     row = EVIDENCE_KINDS[kind]
-    when = row.when
-    if when == 'baseline':
-        when = 'step' if (getattr(run, 'm', None) or {}).get('kind', 'sitting') in BASELINE_AFTER_BEGIN_KINDS else 'none'
-    if when == 'none':
+    if row.when == 'none':
         return
-    if when == 'last':
+    if row.when == 'last':
         after = last_record_at(run)
     else:
         begun = chain_record(run.chain, step, 'UNKNOWN')
@@ -2638,8 +2641,7 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
     now = now or dt.datetime.now(dt.timezone.utc)
     need(kind in EVIDENCE_KINDS, 'UNKNOWN_EVIDENCE_KIND')
     note, facts = _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now)
-    if EVIDENCE_KINDS[kind].when != 'none':
-        capture_gate(kind, ev, run_of(d, ctx), step or STEP_OF_KIND[kind], now)
+    capture_gate(kind, ev, None if EVIDENCE_KINDS[kind].when == 'none' else run_of(d, ctx), step or STEP_OF_KIND[kind], now)
     return note + '; ' + EVIDENCE_KINDS[kind].source, facts
 
 def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
@@ -2899,7 +2901,6 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             need(ev['admission_run_id'] == run_of(d, ctx).m['run_id'], 'ADMISSION_RUN_ID_NOT_THIS_RUN')
             ev = {k: v for k, v in ev.items() if k != 'admission_run_id'}
         return attest_step(ev, step), None
-    raise Refused('UNKNOWN_EVIDENCE_KIND')
 
 CRASH_TARGET = 'backup-trigger'  # D09 (RESOLVED): the approved synthetic crash target
 CRASH_KEYS = frozenset({'service', 'deployment_id', 'deployment_status', 'crashed_at', 'matching_email_received',
@@ -2918,22 +2919,19 @@ def settle_writer_staged(ev, run):
     own service, are read as present; any other staged change is left in place and refuses (STAGED_CHANGES_PRESENT).
     Returns (the export with them moved to variableNames, how many were staged). The operator's bytes are unchanged:
     the evidence identity is of the export as given."""
-    written = (chain_facts(run.chain, 'secret-provision') or {}).get('completed_names')
-    need(type(written) is list and written, 'WRITER_STATE_NOT_RECORDED')
-    if type(ev) is not dict or type(ev.get('services')) is not list or type(ev.get('environment')) is not dict:
-        return ev, 0
+    written = written_names(chain_facts(run.chain, 'secret-provision'))
     services, moved = [], 0
-    for x in ev['services']:
-        name = x['service'].get('name') if type(x) is dict and type(x.get('service')) is dict else None
-        staged = x.get('stagedChanges') if type(x) is dict else None
-        if (type(staged) is list and staged and type(name) is str and type(x.get('variableNames')) is list
-                and all(type(n) is str and name + '.' + n in written for n in staged)
-                and len(set(staged)) == len(staged)):
-            moved += len(staged)
-            x = {**x, 'stagedChanges': [], 'staged': False,
-                 'variableNames': x['variableNames'] + [n for n in staged if n not in x['variableNames']]}
-        services.append(x)
-    return ({**ev, 'services': services, 'environment': {**ev['environment'], 'staged': False}} if moved else ev), moved
+    try:
+        for x in ev['services']:
+            name, staged = x['service']['name'], x['stagedChanges']
+            if staged and {name + '.' + n for n in staged} <= set(written) and len(set(staged)) == len(staged):
+                moved += len(staged)
+                x = {**x, 'stagedChanges': [], 'staged': False,
+                     'variableNames': x['variableNames'] + [n for n in staged if n not in x['variableNames']]}
+            services.append(x)
+        return ({**ev, 'services': services, 'environment': {**ev['environment'], 'staged': False}} if moved else ev), moved
+    except (KeyError, TypeError, AttributeError):
+        return ev, 0  # malformed: the export check that follows names what is wrong
 
 # Routing redeploys these three (D07); the Ledger is image-sourced after ledger-switch (see questions file).
 ROUTING_REDEPLOYED = ('detection', 'orchestrator', 'stripe-gateway')
@@ -3060,8 +3058,6 @@ def git_answers(reviewed):
     least one path. Returns (main's fetched tip, the paths the lane changed). Used at begin of
     production-branch-repoint (before anything that cannot be undone) and by merge_commit_check."""
     need(git_out('rev-parse', '--is-shallow-repository') == 'false', 'MERGE_COMMIT_UNVERIFIABLE')
-    for c in (reviewed, MERGE_BASE_COMMIT):
-        git_out('cat-file', '-e', c + '^{commit}')
     tip = git_out('rev-parse', '--verify', '-q', MAIN_REF + '^{commit}')
     base = git_out('merge-base', reviewed, MERGE_BASE_COMMIT)
     need(COMMIT.fullmatch(tip) is not None and COMMIT.fullmatch(base) is not None, 'MERGE_COMMIT_UNVERIFIABLE')
@@ -3122,10 +3118,6 @@ def attest(ev):
          and len({unicodedata.normalize('NFC', c) for c in ev['checked']}) == len(ev['checked']),
          'ATTESTATION_INCOMPLETE')
     return 'operator attested ' + str(len(ev['checked'])) + ' checks'
-
-# Round 10 (B4) and 10b (R10-Q1, approved by Andre 2026-12-21 21:26 PT): the run kinds whose baseline must be
-# captured after the baseline step's UNKNOWN record: both kinds, the sitting run and the admission run.
-BASELINE_AFTER_BEGIN_KINDS = ('sitting', 'admission')  # R10-Q1
 
 def baseline_check(ev, frozen, evidence_sha, now):
     """A malformed export (missing keys, null names, wrong types) is a refusal that leaves the step open, never a
@@ -3469,6 +3461,7 @@ def stop_seen(run, name, where, code='RUN_STOPPED'):
     complete = run.latched and run.chain.stop_recorded and not open_steps
     if (stop_present(run.d) or marker or run.latched) and not complete:
         halt(run, name, where)
+    run.halted = True  # settle_stop has nothing to add
     raise Refused(code)
 
 def stop_seen_unbound(d):
@@ -3493,10 +3486,9 @@ def stop_latched_read_only(d, m, ks):
 def settle_stop(seen, name):
     """Round 17: the last thing begin and close do, on every way out: a STOP file that landed at any moment of the
     command is a sighting (stop_seen), whatever the command was about to report. seen: [run] once it is loaded."""
-    if seen and not seen[0].halted and not (seen[0].latched and seen[0].chain.stop_recorded):
-        if stop_present(seen[0].d) or seen[0].latched:
-            with signals_blocked():
-                stop_seen(seen[0], name, 'STOP_SEEN_AT_END_OF_COMMAND', 'RUN_STOPPED_DURING_COMMAND')
+    if seen and not seen[0].halted and stop_present(seen[0].d):
+        with signals_blocked():
+            stop_seen(seen[0], name, 'STOP_SEEN_AT_END_OF_COMMAND', 'RUN_STOPPED_DURING_COMMAND')
 
 def fail_step(run, name, reason):
     """FAIL + STOP of a step (or STOP only, if the step is not begun): see halt."""
@@ -3840,7 +3832,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen):
         onetime_free(run, name)
         if pre_sha is not None:
             evidence_unused(run, [pre_sha, *nested_exports(pre_ev)], name)  # round 17: before anything is typed
-    if name == CUSTODY_STEP and kind == 'sitting':
+    if name == CUSTODY_STEP:
         repoint_readiness(run, frozen)
     if s['kind'] == 'writer':
         need(binding is not None, 'BINDING_REQUIRED')
@@ -3898,7 +3890,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen):
         six_hour_rule(run, name)
     if name in FIRST_DUE_STEPS:
         first_due_ahead(run, dt.datetime.now(dt.timezone.utc))
-    if name == CUSTODY_STEP and kind == 'sitting':
+    if name == CUSTODY_STEP:
         repoint_readiness(run, frozen)
     begin_facts = None
     if s['pre']:
