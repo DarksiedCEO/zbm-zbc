@@ -173,10 +173,13 @@ def fingerprint_typist(log=None):
     return typed
 
 
-def stop_marker(root, run_dir):
-    """Round 18: the literal path of a run directory's stop marker (this module's own derivation, not the runner's)."""
+def stop_marker(root, run_dir, by_id=False):
+    """Round 18 (by_id: round 19, the one named by the run id): the literal path of a run directory's stop marker (this module's own derivation, not the runner's)."""
     import hashlib
     import unicodedata
+    if by_id:
+        import json
+        return root.resolve() / ".gate5-stops" / ("run-" + json.loads((run_dir / "manifest.json").read_text())["run_id"])
     name = unicodedata.normalize("NFC", str(run_dir.resolve())).casefold().encode()
     return root.resolve() / ".gate5-stops" / hashlib.sha256(name).hexdigest()
 

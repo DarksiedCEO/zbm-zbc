@@ -364,7 +364,7 @@ class ReadbackCrossService(Exact, r4.Base):
         new["detection"] = self.again(rows["stripe-gateway"], new["detection"])  # not redeployed, wrong service's id
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": new}
-        self.assertExact("READBACK_ID_OF_OTHER_SERVICE:detection:stripe-gateway", self.close, "secret-commit", ev)
+        self.assertExact("READBACK_DEPLOYMENT_IDS_NOT_DISTINCT", self.close, "secret-commit", ev)  # round 19: the readback shows it twice
 
 
 # =========================================================================== 2. guard: everything halts

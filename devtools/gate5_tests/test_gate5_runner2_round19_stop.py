@@ -1,0 +1,414 @@
+"""Round 19, class B (brief gate5-runner2-round19.md): one answer to "is this run stopped?" over every source, durable before the
+answer leaves. A table of every way a run can be stopped x every command x what is gone afterwards; every refusal of the run's
+own state has a row. Synthetic data only."""
+import ast
+import contextlib
+import fcntl
+import io
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+GATE5 = TESTS.parents[1] / "deploy/gate5"
+sys.path.insert(0, str(GATE5))
+sys.path.insert(0, str(TESTS))
+import sitting_runner as sr  # noqa: E402
+import runner2_support as rs  # noqa: E402
+import test_gate5_runner2 as T  # noqa: E402
+import test_gate5_runner2_round11 as r11  # noqa: E402
+import test_gate5_runner2_round13 as r13  # noqa: E402
+import test_gate5_runner2_round18_rehearsal as r18r  # noqa: E402
+import test_gate5_runner2_round18_stop as r18  # noqa: E402
+from table_pins import K  # noqa: E402
+
+refused = r13.refused
+BEFORE = ("baseline", "decisions", "production-branch-repoint")
+TREE = ast.parse((GATE5 / "sitting_runner.py").read_text())
+HEX = "%064x" % 7
+
+
+class Table(r18.Base):
+    """The run has `merge` open. how -> (make it, undo what can be undone)."""
+
+    def last(self):
+        return sorted(self.run.glob("rec-*.json"))[-1]
+
+    def head(self):
+        return self.ks.get_head(self.rid)
+
+    def ways(self):
+        saved = {}
+
+        def leftover():
+            (self.run / (".tmp-" + "a" * 32)).write_text("{")
+
+        def intent():
+            saved["head"] = self.head()
+            self.ks.set_head(self.rid, "%d:%s:PASS" % (len(list(self.run.glob("rec-*.json"))) + 1, HEX))
+
+        def unanchored():
+            run = sr.open_run(self.run, self.plan)[0]
+            saved["head"] = self.head()
+            run.append("merge", "STOP", note="x")
+            saved["file"] = self.last()
+            self.ks.set_head(self.rid, saved["head"])
+
+        def swap(path, data):
+            saved["bytes"] = path.read_bytes()
+            path.write_bytes(data)
+
+        def back(path):
+            if "bytes" in saved:
+                path.write_bytes(saved["bytes"])
+
+        def gone(path):
+            saved["bytes"] = path.read_bytes()
+            path.unlink()
+
+        def anchor():
+            saved["dir"] = dict(self.ks.dirs)
+            self.ks.dirs[sr.dir_id(self.run)] = self.rid + ":" + HEX
+
+        def head_back():
+            self.ks.set_head(self.rid, saved["head"])
+
+        def chained():
+            sr.open_run(self.run, self.plan)[0].append("merge", "STOP", note="x")
+        first, manifest = self.run / "rec-0001.json", self.run / "manifest.json"
+        return {
+            "STOP file": (self.stop_file.touch, self.stop_file.unlink),
+            "marker": (lambda: sr.stop_sighted(self.run, "x", decided=True), lambda: None),
+            "latch": (lambda: self.ks.set_stop(self.rid), lambda: self.ks.stops.pop(self.rid)),
+            "chained STOP": (chained, lambda: None),
+            "UNCOMMITTED_WRITE": (leftover, lambda: (self.run / (".tmp-" + "a" * 32)).unlink(missing_ok=True)),
+            "INTENT_WITHOUT_RECORD": (intent, head_back),
+            "UNANCHORED_RECORD": (unanchored, lambda: saved["file"].unlink()),
+            "a record that cannot be read": (lambda: swap(self.last(), b"{"), lambda: back(self.last())),
+            "a record changed": (lambda: swap(self.last(), self.last().read_bytes().replace(b"UNKNOWN", b"PASS")), lambda: back(self.last())),
+            "a record gone": (lambda: gone(first), lambda: back(first)),
+            "a manifest that cannot be read": (lambda: swap(manifest, b"{"), lambda: back(manifest)),
+            "a manifest changed": (lambda: swap(manifest, manifest.read_bytes().replace(b'"kind":"sitting"', b'"kind":"sitting" ')), lambda: back(manifest)),
+            "a manifest gone": (lambda: gone(manifest), lambda: back(manifest)),
+            "the directory's anchor": (anchor, lambda: self.ks.dirs.update(saved["dir"])),
+        }
+
+    def commands(self):
+        ev = self.ev(rs.att("merge")) if "merge" in O_ATTESTED else None
+        return {
+            "status": lambda: self.status(),
+            "status, locked": self.locked_status,
+            "begin": lambda: self.call("begin", "secret-provision"),
+            "begin, wrong plan": lambda: self.call("begin", "secret-provision", plan=self.other_plan),
+            "close PASS": lambda: self.close("merge", ev),
+            "close FAIL": lambda: self.call("close", "merge", "--result", "FAIL"),
+            "init": lambda: self.call("init"),
+            "stop": lambda: sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]),
+            "stop mistyped": self.mistyped,
+        }
+
+    def mistyped(self):
+        with patch.object(sr, "confirm", side_effect=sr.Refused("NOT_APPROVED")):
+            sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])
+
+    def locked_status(self):
+        fd = os.open(self.run, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            with patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0):
+                self.status()
+        finally:
+            os.close(fd)
+
+    # a status that cannot take the lock does not read the chain (another command is writing it) and says BUSY
+    NOT_SEEN_LOCKED = {"UNCOMMITTED_WRITE", "INTENT_WITHOUT_RECORD", "UNANCHORED_RECORD", "chained STOP", "a record that cannot be read",
+                       "a record changed", "a record gone", "a manifest changed", "a manifest gone", "the directory's anchor"}
+
+    def prepare(self):
+        self.new_run(*BEFORE, begun="merge")
+        self.rid = json.loads((self.run / "manifest.json").read_text())["run_id"]
+
+    def assertStopped(self, note):
+        rc, st = self.status()
+        self.assertEqual((rc, st["stopped"]), (2, True), note)
+        self.assertIsNotNone(refused(self.call, "begin", "secret-provision"), note)
+        with contextlib.suppress(sr.Refused):
+            self.close("merge", self.ev(rs.att("merge")))
+        rc, st = self.status()
+        self.assertEqual((rc, st["stopped"]), (2, True), note)
+        self.assertNotIn({"step": "merge", "status": "PASS"}, st["steps"], note)
+
+    def test_every_way_with_every_command(self):
+        self.prepare()
+        other = self.root / "other-plan.json"
+        other.write_bytes(self.plan.read_bytes() + b" ")
+        self.other_plan, n = other, 0
+        for how in self.ways():
+            for command in self.commands():
+                if command == "status, locked" and how in self.NOT_SEEN_LOCKED:
+                    continue
+                for after in ("undone", "renamed"):
+                    self.prepare()
+                    make, undo = self.ways()[how]
+                    make()
+                    refused(self.commands()[command])
+                    note = (how, command, after)
+                    with contextlib.suppress(FileNotFoundError):
+                        undo()
+                    if after == "renamed":
+                        named = how not in ("a manifest that cannot be read", "a manifest gone")  # then nothing names the run
+                        away = self.run.with_name(self.run.name + "-x")
+                        self.run.rename(away)
+                        with patch.object(self, "run", away):
+                            rc, st = self.status()
+                            self.assertEqual((rc, st["stopped"]), (2, True if named else "UNKNOWN"), note)
+                        away.rename(self.run)
+                    with contextlib.suppress(FileNotFoundError):
+                        self.stop_file.unlink()
+                    self.assertStopped(note)
+                    n += 1
+        self.assertGreaterEqual(n, 200)
+
+    def test_what_is_no_stop(self):
+        """A key store that does not answer, a foreign file and a renamed directory: refused, UNKNOWN, and good again after."""
+        for how in ("key store", "foreign file", "renamed"):
+            self.prepare()
+            with contextlib.ExitStack() as x:
+                if how == "key store":
+                    x.enter_context(patch.object(type(self.ks), "get_key", side_effect=sr.Refused("KEYSTORE_READ_FAILED")))
+                    x.enter_context(patch.object(type(self.ks), "get_stop", side_effect=sr.Refused("KEYSTORE_READ_FAILED")))
+                elif how == "foreign file":
+                    (self.run / ".DS_Store").touch()
+                    x.callback((self.run / ".DS_Store").unlink)
+                else:
+                    here, away = self.run, self.run.with_name(self.run.name + "-x")
+                    self.run.rename(away)
+                    self.run = away
+                    x.callback(setattr, self, "run", here)
+                    x.callback(away.rename, here)
+                rc, st = self.status()
+                self.assertEqual((rc, st["stopped"], st["stop_held_by"]), (2, "UNKNOWN", []), how)
+                self.assertEqual(st["stop_latch"], "UNREADABLE:KEYSTORE_READ_FAILED" if how == "key store" else "NOT_SET")
+                self.assertIsNotNone(refused(self.call, "begin", "secret-provision"))
+                self.assertIsNotNone(refused(self.mistyped))
+            rc, st = self.status()
+            self.assertEqual((rc, st["stopped"]), (0, False), how)
+
+    def test_busy_reads_the_latch(self):
+        self.prepare()
+        with patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0), sr.RunLock(self.run):
+            self.assertEqual((self.status()[0], self.status()[1]["stop_latch"]), (3, "NOT_SET"))
+            with patch.object(type(self.ks), "get_stop", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
+                rc, st = self.status()
+                self.assertEqual((rc, st["stopped"], st["stop_latch"]), (2, "UNKNOWN", "UNREADABLE:KEYSTORE_READ_FAILED"))
+            self.ks.set_stop(self.rid)
+            rc, st = self.status()
+            self.assertEqual((rc, st["chain"], st["stopped"], st["stop_held_by"]), (2, "BUSY", True, ["MARKER", "KEY_STORE"]))
+
+    def test_busy_looks_again_after_the_wait(self):
+        self.prepare()
+        real = sr.RunLock.__enter__
+
+        def waited(lock):
+            self.stop_file.touch()
+            return real(lock)
+        with patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0), sr.RunLock(self.run), patch.object(sr.RunLock, "__enter__", waited), \
+                patch.object(sr, "stop_latched_read_only", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
+            self.assertEqual(self.status()[1]["stopped"], True)
+
+
+O_ATTESTED = {"merge"}
+
+
+class EveryState(unittest.TestCase):
+    def test_every_refusal_of_the_state_has_a_row(self):
+        """The codes load_manifest and load_chain can refuse, walked from the source, against STATE_STOPS."""
+        class Walk(r18r.Codes):
+            ROOTS = ("_load_manifest", "_load_chain")
+            CALLED = {"KEYSTORE": "KEYSTORE_"}
+        walk = Walk(TREE)
+        got = set()
+        for f in walk.reached():
+            calls = [n for g in walk.reached() for n in ast.walk(walk.functions[g]) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == f]
+            prefixes = {a.value for c in calls for a in c.args if isinstance(a, ast.Constant) and a.value in ("MANIFEST", "RECORD")} or {""}
+            for n in ast.walk(walk.functions[f]):
+                if isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("need", "Refused"):
+                    for a in n.args[1:2] if n.func.id == "need" else n.args[:1]:
+                        for c in walk.text(a):
+                            got |= {p + c[1:] if c.startswith("*_") else c for p in prefixes}
+        got.discard("MANIFEST_*"), got.discard("RECORD_*")  # strict_json passes on the two below
+        got |= {p + "_" + c for p in ("MANIFEST", "RECORD") for c in ("DUPLICATE_KEY", "NON_FINITE_NUMBER")}
+        self.assertIn("*", got)  # state_read and strict_json pass on what they caught
+        got.discard("*")
+        got = {"KEYSTORE_" if c.startswith("KEYSTORE_") else c for c in got} - {"DUPLICATE_KEY", "NON_FINITE_NUMBER"}
+        # RUN_STATE_UNREADABLE: state_read's own name for an OSError; RUN_DIR_NOT_EMPTY etc. come from the walk
+        self.assertEqual(got | {"RUN_STATE_UNREADABLE", "KEYSTORE_"}, set(K.sitting_runner.STATE_STOPS))
+
+    def test_each_row(self):
+        for code, stops in K.sitting_runner.STATE_STOPS.items():
+            marked = []
+            with patch.object(sr, "stop_sighted", lambda d, where, decided=False, found=(): marked.append(found) or sr.Sighting(True)):
+                word = code + ("READ_FAILED" if code == "KEYSTORE_" else "")
+                self.assertEqual(refused(sr.state_read, Path("/x"), lambda: sr.need(False, word)), word)  # noqa: B023
+            self.assertEqual(marked, [("CHAIN",)] if stops else [], code)
+        self.assertTrue(sr.state_stops("SOMETHING_NEW"))
+
+    def test_only_these_ask_a_computed_source(self):
+        """Who reads the chain's stopped state or the latch; each reports to stop_sighted or acts on a run that did."""
+        def pick(n):
+            if isinstance(n, ast.Attribute) and n.attr in ("stop_recorded", "stopped", "tail", "get_stop", "latched"):
+                return n.attr
+            return None
+        got = {}
+        for (what, where), n in r18.uses(TREE, pick).items():
+            got.setdefault(what, set()).add(where)
+        self.assertEqual(got["get_stop"], {"latch_read"})
+        self.assertEqual(got["stopped"], {"load_chain", "Run.stopped", "status", "stop_seen"})
+        self.assertEqual(got["latched"], {"Run.__init__", "Run.stopped", "open_run", "latch_stop", "stop_complete", "stop_seen", "Command.__exit__", "stop"})
+        self.assertEqual(got["tail"], {"load_chain", "Chain.__init__", "Chain.stopped", "Run._write", "open_run", "status", "stop"})
+        self.assertEqual(got["stop_recorded"], {"Chain.__init__", "Chain.stopped", "Run._write", "halt", "stop_complete", "stop"})
+
+    def test_what_is_printed_and_where(self):
+        """A go-ahead or a PASS is printed by the frame after its last look (said); anything earlier through say, which looks
+        first. The others: main (status: its last act is a look), the decision rows, and the writer's record, each right after a
+        look; and the line of `stop` before its first key-store call."""
+        got = r18.uses(TREE, lambda n: "print" if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "print" else None)
+        self.assertEqual({w: n for (_, w), n in got.items()}, {
+            "said": 1, "say": 1, "main": 2, "confirm_decisions": 2, "_run_writer.on_ready": 1, "stop": 1, "_close_locked": 1, "": 2})
+
+
+class LastLook(r18.Base):
+    def test_no_go_ahead_and_no_pass_after_a_stop(self):
+        """A STOP file that lands at the frame's own last look: nothing that says "go on" is printed."""
+        for name, (prepare, act) in self.commands().items():
+            if "mistyped" in name or name == "init":
+                continue
+            prepare()
+            out, real = io.StringIO(), sr.Command.__exit__
+
+            def leaving(frame, *a, real=real):
+                self.stop_file.touch()
+                return real(frame, *a)
+            with patch.object(sr.Command, "__exit__", leaving), contextlib.redirect_stdout(out):
+                got = act()
+            self.assertIsNotNone(got, name) if name not in ("close FAIL", "stop") else None
+            for word in ('"PASS"', "perform actions", "INITIALISED"):
+                self.assertNotIn(word, out.getvalue().replace('"pass_will_record"', ""), name)
+            self.assertStaysStopped(name)
+            if name == "close PASS":
+                self.assertEqual(self.status_of("backup-proof"), "FAIL")
+
+    def test_nothing_is_printed_after_a_stop_seen_before_it(self):
+        self.new_run(*BEFORE)
+        real, out = sr.stop_seen, io.StringIO()
+
+        def seen(run, name, where, *a, **k):
+            if where == "STOP_SEEN_BEFORE_PRINT":
+                self.stop_file.touch()
+            return real(run, name, where, *a, **k)
+        with patch.object(sr, "stop_seen", seen), contextlib.redirect_stdout(out):
+            self.assertEqual(refused(self.call, "begin", "merge"), "RUN_STOPPED")
+        self.assertEqual(out.getvalue(), "")
+
+    def test_a_pass_that_cannot_be_printed_is_said_to_be_committed(self):
+        prepare, act = self.commands()["close PASS"]
+        prepare()
+        with patch.object(sr, "print", side_effect=lambda t, **k: (_ for _ in ()).throw(BrokenPipeError(32, "x")) if '"status": "PASS"' in t else None, create=True):
+            self.assertEqual(act(), "PASS_COMMITTED_THEN_BrokenPipeError")
+        self.assertEqual(self.status_of("backup-proof"), "PASS")
+
+
+class StopCommand(r18.Base):
+    def test_one_registry_load_and_a_line_first(self):
+        self.new_run(*BEFORE, begun="merge")
+        self.stop_file.touch()
+        order, loads, real = [], [], sr.registry_state
+        ks = type(self.ks)
+        with contextlib.ExitStack() as x:
+            for name in ("get_key", "get_head", "get_dir", "get_stop", "get_registry", "get_onetime", "set_stop", "set_head"):
+                f = getattr(ks, name)
+                x.enter_context(patch.object(ks, name, lambda s, *a, f=f: order.append("key store") or f(s, *a)))
+            x.enter_context(patch.object(sr, "registry_state", lambda k: loads.append(1) or real(k)))
+            x.enter_context(patch.object(sr, "print", lambda *a, **k: order.append("line") if k.get("file") is sys.stderr else None, create=True))
+            self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+        self.assertEqual((order[0], order.count("line"), len(loads)), ("line", 1, 1))
+        self.assertLess(order.count("key store"), 20)
+
+    def test_one_deadline_for_the_whole_command(self):
+        """A key store that answers slowly: load and halt together stay inside the total; typing is not counted."""
+        self.new_run(*BEFORE, begun="merge")
+        self.stop_file.touch()
+        clock, left = [1000.0], []
+
+        def confirm_typed(prompt):
+            clock[0] += 10_000  # the operator reads
+            return prompt.split('"')[1]
+        ks = type(self.ks)
+        with contextlib.ExitStack() as x:
+            x.enter_context(patch.object(sr.time, "monotonic", lambda: clock[0]))
+            x.enter_context(patch.object(sr.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)))
+            for name in ("get_key", "get_head", "get_dir", "get_stop", "get_registry", "get_onetime", "set_stop", "set_head", "set_registry"):
+                f = getattr(ks, name)
+
+                def slow(s, *a, f=f):
+                    rest = sr._DEADLINE[0] - clock[0]
+                    left.append(rest)
+                    sr.need(rest > 0, "KEYSTORE_READ_FAILED")
+                    clock[0] += min(4.0, rest)
+                    return f(s, *a)
+                x.enter_context(patch.object(ks, name, slow))
+            x.enter_context(patch.object(sr.sys.stdin, "isatty", lambda: True, create=True))
+            x.enter_context(patch.object(sr, "confirm", T.REAL_CONFIRM if hasattr(T, "REAL_CONFIRM") else CONFIRM))
+            x.enter_context(patch("builtins.input", confirm_typed))
+            began = clock[0]
+            refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)])
+        self.assertTrue(left)
+        self.assertLessEqual((clock[0] - began) % 10_000, 61.0)
+        self.assertLessEqual(max(left), 60.0)
+        self.assertTrue(rs.stop_marker(self.root, self.run).exists())
+
+
+CONFIRM = sr.confirm
+
+
+class SittingOne(r11.Admission):
+    """Every way sitting 1 can stop holding: the admission run is stopped too, durably, by every command that reads it."""
+
+    def stops_with_it(self, how, act):
+        self.bound(upto="capacity")
+        target = self.run / {"STOP": "STOP", "manifest": "manifest.json", "leftover": ".tmp-" + "a" * 32}[how]
+        data = target.read_bytes() if how == "manifest" else None
+        target.write_bytes(b"{")
+        if act == "status":
+            self.assertEqual(self.call("status", run=self.d), 2)
+        else:
+            self.assertIsNotNone(refused(self.adm, self.d, self.adm_plan, "begin", "capacity"))
+            self.assertEqual(self.state().get("baseline"), "PASS")
+            self.assertTrue(sr.load_chain(self.d, *sr.load_manifest(self.d)).stop_recorded)
+        target.unlink() if data is None else target.write_bytes(data)
+        (self.d / "STOP").unlink(missing_ok=True)
+        self.assertTrue(rs.stop_marker(self.root, self.d).exists())
+        self.assertEqual((sr.status(self.d)["stopped"], sr.status(self.run)["stopped"]), (True, True))
+        self.assertIsNotNone(refused(self.adm, self.d, self.adm_plan, "begin", "capacity"))
+
+    def test_a_locked_or_unanswered_sitting_1_does_not(self):
+        self.bound(upto="capacity")
+        with patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0), sr.RunLock(self.run):
+            self.assertEqual(refused(self.adm, self.d, self.adm_plan, "begin", "capacity"), "SITTING1_LOCKED")
+        with patch.object(sr, "sitting1_held", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
+            st = sr.status(self.d)
+        self.assertEqual((st["stopped"], st["sitting1"]), ("UNKNOWN", "UNREADABLE:KEYSTORE_READ_FAILED"))
+        self.assertEqual(sr.status(self.d)["stopped"], False)
+
+
+for _how in ("STOP", "manifest", "leftover"):
+    for _act in ("status", "begin"):
+        setattr(SittingOne, "test_the_admission_run_stops_with_it_%s_%s" % (_how, _act),
+                lambda self, how=_how, act=_act: self.stops_with_it(how, act))
+
+
+if __name__ == "__main__":
+    unittest.main()

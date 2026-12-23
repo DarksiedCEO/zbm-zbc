@@ -192,7 +192,7 @@ class StopStep(Runs):
     def test_the_stop_command_names_the_step_it_revokes(self):
         self.sitting("baseline", "decisions")
         self.ks.set_stop(sr.load_manifest(self.d)[0]["run_id"])
-        with patch.object(sr, "revoke_due", lambda run: {"baseline"}):
+        with patch.object(sr, "revoke_due", lambda run, *claims: {"baseline"}):
             self.assertIsNone(self.act("stop"))
         self.assertEqual(self.records()[-2:], [("baseline", "STOP"), ("baseline", "FAIL")])
 
@@ -292,7 +292,7 @@ class WhatIsWrittenCanBeRead(Runs):
                 return called if called == "read_record" or getattr(n.func.value, "id", "") == "self" else None
             return "RECORD_SCHEMA" if isinstance(n, ast.Name) and n.id == "RECORD_SCHEMA" else None
         got = {k: n for k, n in r18.uses(tree, pick).items() if not k[1].startswith("MacKeychain")}
-        self.assertEqual(got, {("read_record", "load_chain"): 1, ("read_record", "Run._write"): 1,
+        self.assertEqual(got, {("read_record", "_load_chain"): 1, ("read_record", "Run._write"): 1,
                                ("_write", "Run._append"): 2,
                                ("RECORD_SCHEMA", ""): 1, ("RECORD_SCHEMA", "read_record"): 1, ("RECORD_SCHEMA", "Run._write"): 1})
 

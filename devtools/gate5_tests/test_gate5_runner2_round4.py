@@ -954,13 +954,14 @@ class LaneMSurvivorsRound4(R3Base):
         self.assertFalse(sr.mac_ok(key, {**r, "hmac": "f" * 64}))
 
     def test_manifest_with_an_extra_code_entry_refuses(self):
-        self.call("begin", "baseline")
+        self.call("init")  # round 19: the chain is verified first, so there is none
         m = json.loads((self.run / "manifest.json").read_text())
         m["code"]["extra.py"] = "0" * 64
         m["hmac"] = sr.mac(self.ks.get_key(m["run_id"]), m)
         data = sr.canonical(m)
         (self.run / "manifest.json").write_bytes(data)
         self.ks.dirs[sr.dir_id(self.run)] = sr.dir_anchor_value(m, sr.sha(data))
+        self.ks.set_head(m["run_id"], sr.head_value(0, sr.sha(data), "INIT"))
         self.assertRefused("CODE_DRIFT:MANIFEST_FILE_SET", sr.open_run, self.run, self.plan)
 
     def test_keychain_value_grammar_and_not_found_semantics(self):

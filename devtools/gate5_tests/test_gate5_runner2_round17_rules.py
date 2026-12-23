@@ -273,8 +273,9 @@ class OtherRules(r11.Admission):
         with patch.object(sr, "open_blockers", lambda n: []):
             self.assertEqual(refused(self.call, "begin", "capacity", run=self.d, plan=self.adm_plan), "SITTING1_STOPPED")
             os.unlink(self.run / "STOP")
-            self.assertEqual(refused(self.call, "begin", "capacity", run=self.d, plan=self.adm_plan), "SITTING1_STOPPED")
+            self.assertEqual(refused(self.call, "begin", "capacity", run=self.d, plan=self.adm_plan), "RUN_STOPPED")  # round 19: this one too
         self.assertTrue(sr.status(self.run)["stopped"])
+        self.assertTrue(sr.status(self.d)["stopped"])
 
     def test_status_shows_a_stop_that_is_only_in_the_chain(self):
         self.history("baseline")
@@ -286,7 +287,7 @@ class OtherRules(r11.Admission):
             return c
         with patch.object(sr, "load_chain", tail):
             st = sr.status(self.run)
-        self.assertEqual((st["stopped"], st["stop_latch"]), (True, "NOT_SET"))
+        self.assertEqual((st["stopped"], st["stop_latch"], st["stop_held_by"]), (True, "SET", ["MARKER", "CHAIN", "KEY_STORE"]))
 
     def test_which_passes_a_stop_revokes(self):
         """revoke_due: a PASS whose evidence (or a nested export of it) is not fully claimed by this run and step; with an
@@ -301,20 +302,19 @@ class OtherRules(r11.Admission):
                                (({**good, "run_id": "x"}, True), {"merge"}), (({**good, "step": "x"}, True), {"merge"})):
                 mk, covered = claim
                 claims = {"a" * 64: {**good, "n": 1}, "b" * 64: {**good, "n": 1}, bad * 64: mk and {**mk, "n": 1 if covered else 2}}
-                with self.subTest(bad=bad, claim=claim), patch.object(
-                        sr, "registry_claims", lambda ks: ({k: v for k, v in claims.items() if v}, 1)):  # noqa: B023
-                    self.assertEqual(sr.revoke_due(run), due)
+                with self.subTest(bad=bad, claim=claim):
+                    self.assertEqual(sr.revoke_due(run, {k: v for k, v in claims.items() if v}, 1), due)
 
         def down(ks):
             raise sr.Refused("KEYSTORE_READ_FAILED")
         later = [rec("routing", "UNKNOWN", sha=None)]
         stop = [{"step": "merge", "status": "STOP", "evidence_sha256": None, "facts": None}]
         with patch.object(sr, "registry_claims", down):
-            self.assertEqual(sr.revoke_due(run), {"merge"})
+            self.assertEqual(sr.revoke_due(run, *sr.stop_claims(run)), {"merge"})
             run.chain = chain + stop
-            self.assertEqual(sr.revoke_due(run), {"merge"})
+            self.assertEqual(sr.revoke_due(run, *sr.stop_claims(run)), {"merge"})
             run.chain = chain + later
-            self.assertEqual(sr.revoke_due(run), set())
+            self.assertEqual(sr.revoke_due(run, *sr.stop_claims(run)), set())
 
     def test_a_claim_of_this_run_for_another_step_is_a_conflict(self):
         run = types.SimpleNamespace(m={"run_id": "r"}, ks=None, chain=[{"evidence_sha256": "a" * 64, "facts": None, "step": "merge"}])

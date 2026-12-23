@@ -64,7 +64,7 @@ class OnePrimitive(unittest.TestCase):
             # the record status or the key-store value 'STOP', never a path
             ("literal", "MacKeychain.set_stop"): 1, ("literal", "Run._anchor"): 1, ("literal", "Run._append"): 1,
             ("literal", "Run._write"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,
-            ("literal", "halt"): 1, ("literal", "load_chain"): 3, ("literal", "read_record"): 1,
+            ("literal", "halt"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
             ("literal", "revoke_due"): 1})
 
     def test_every_file_system_question(self):
@@ -106,7 +106,7 @@ FILE_QUESTIONS = {
     "is_symlink:code_entries": 1, "is_symlink:image_source_check": 1, "is_symlink:image_source_files": 2,
     "is_symlink:registry_state": 1, "is_symlink:run_dir": 2, "is_symlink:writer_state_check": 1,
     "lexists:RegistryLock.__enter__": 1, "lexists:_begin": 1, "lexists:_close": 1, "lexists:_run_writer": 1,
-    "lexists:load_manifest": 1, "lexists:registry_check": 1, "lexists:registry_state": 1, "listdir:entries": 1,
+    "lexists:_load_manifest": 1, "lexists:repoint_readiness": 1, "lexists:registry_check": 1, "lexists:registry_state": 1, "listdir:entries": 1,
     "listdir:registry_state": 1, "listdir:stop": 1, "lstat:_there": 1, "lstat:same_file": 2, "samestat:same_file": 1,
     "scandir:code_entries": 1, "stat:create_manifest": 1, "stat:run_dir": 1, "stat:verify_binding": 1,
     "walk:image_source_files": 1,}
@@ -221,7 +221,7 @@ class SeenOnce(Base):
                         rc, st = self.status()
                 finally:
                     os.close(fd)
-                self.assertEqual((rc, st["stopped"], st["stop_held_by"]), (2, True, "MARKER"))
+                self.assertEqual((rc, st["stopped"], st["stop_held_by"]), (2, True, ["STOP_FILE", "MARKER", *(["KEY_STORE"] if bound else [])]))
                 self.assertEqual(st["chain"] == "BUSY", held)
                 self.assertTrue(rs.stop_marker(self.root, self.run).exists())
                 self.assertStaysStopped((bound, held))
@@ -255,10 +255,10 @@ class SeenOnce(Base):
         for code in (errno.EIO, errno.EACCES, errno.ELOOP, errno.ESTALE, errno.ENOTDIR, errno.ENOENT):
             for name in ("STOP", None):
                 self.new_run("baseline", "decisions", "production-branch-repoint")
-                marker = rs.stop_marker(self.root, self.run).name
+                markers = {rs.stop_marker(self.root, self.run, by_id=b).name for b in (False, True)}
 
                 def lstat(p, *a, **k):
-                    if os.path.basename(os.fspath(p)) == (name or marker):  # noqa: B023
+                    if os.path.basename(os.fspath(p)) in ({name} if name else markers):  # noqa: B023
                         raise OSError(code, "x")  # noqa: B023
                     return real(p, *a, **k)
                 with self.subTest(code=code, name=name or "marker"), patch.object(sr.os, "lstat", lstat):
@@ -478,14 +478,13 @@ class Layers(Base):
         self.assertEqual([r["status"] for r in run.chain if r["step"] == "decisions"], ["UNKNOWN", "PASS", "STOP", "FAIL"])
         self.assertEqual(sr.status(self.run)["chain"], "VALID")
 
-    def test_a_chained_stop_alone_is_refused_and_left_to_the_stop_command(self):
+    def test_a_chained_stop_alone_is_completed_by_the_next_command(self):
         self.new_run("baseline", "decisions", "production-branch-repoint", begun="merge")
         run = sr.open_run(self.run, self.plan)[0]
         run.append("merge", "STOP", note="x")
-        before = sorted(p.name for p in self.run.iterdir())
         self.assertEqual(refused(self.call, "close", "merge", "--result", "PASS"), "RUN_STOPPED")
-        self.assertEqual(sorted(p.name for p in self.run.iterdir()), before)
-        self.assertIsNone(self.ks.get_stop(run.m["run_id"]))
+        self.assertEqual(self.status_of("merge"), "FAIL")
+        self.assertEqual(self.ks.get_stop(run.m["run_id"]), "STOP")
 
     def test_a_revoke_fails_that_step_only(self):
         self.new_run("baseline", "decisions", "production-branch-repoint")
@@ -550,9 +549,9 @@ class NothingDurable(Base):
         self.stop_file.touch()
         self.ks.faults = ["fail"] * 500
         with self.disk(), patch.object(self.ks, "set_stop", side_effect=sr.Refused("KEYSTORE_WRITE_FAILED")):
-            for _ in range(2):
+            for again in range(2):
                 rc, st = self.status()
-                self.assertEqual((rc, st["stopped"], st["stop_held_by"]), (2, True, SAYS_NOTHING))
+                self.assertEqual((rc, st["stopped"], st["stop_held_by"]), (2, True, ["STOP_FILE", *(["CHAIN"] if again else []), SAYS_NOTHING]))
                 for argv in (("begin", "merge"), ("close", "merge", "--result", "FAIL"), ("begin", "decisions"),
                              ("close", "merge", "--result", "PASS"), ("begin", "no-such-step")):
                     self.assertIn(SAYS_NOTHING, refused(self.call, *argv) or "", argv)
@@ -562,7 +561,7 @@ class NothingDurable(Base):
         self.new_run()
         self.stop_file.touch()
         with self.disk():
-            self.assertEqual(self.status()[1]["stop_held_by"], SAYS_NOTHING)
+            self.assertEqual(self.status()[1]["stop_held_by"], ["STOP_FILE", SAYS_NOTHING])
             self.assertEqual(refused(self.call, "init"), "RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY:" + SAYS_NOTHING)  # once
             self.assertEqual(refused(self.call, "begin", "no-such-step"), "UNKNOWN_STEP:" + SAYS_NOTHING)
             with patch.object(sr, "open_run", side_effect=BrokenPipeError(32, "x")):
@@ -576,15 +575,17 @@ class NothingDurable(Base):
         fcntl.flock(fd, fcntl.LOCK_EX)
         with self.disk(), patch.object(sr, "WRITER_LOCK_WAIT_SECONDS", 0.0), patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0):
             self.assertEqual(refused(self.call, "begin", "merge"), "RUN_LOCKED:" + SAYS_NOTHING)
-            rc, st = self.status()
-        self.assertEqual((rc, st["chain"], st["stop_held_by"]), (2, "BUSY", SAYS_NOTHING))
+            with patch.object(self.ks, "set_stop", side_effect=sr.Refused("KEYSTORE_WRITE_FAILED")):
+                rc, st = self.status()
+            self.assertEqual((rc, st["chain"], st["stop_held_by"]), (2, "BUSY", ["STOP_FILE", SAYS_NOTHING]))
+            self.assertEqual(self.status()[1]["stop_held_by"], ["STOP_FILE", "KEY_STORE"])  # round 19: asked for without the lock too
 
     def test_not_said_when_the_key_store_holds_it(self):
         self.new_run("baseline", "decisions", "production-branch-repoint", begun="merge")
         self.stop_file.touch()
         with self.disk():
             self.assertEqual(refused(self.call, "begin", "merge"), "RUN_STOPPED")
-            self.assertEqual(self.status()[1]["stop_held_by"], "KEY_STORE")
+            self.assertEqual(self.status()[1]["stop_held_by"], ["STOP_FILE", "CHAIN", "KEY_STORE"])
         self.assertStaysStopped("latched")
 
     def test_the_operators_own_file_is_not_the_runners_write(self):
@@ -599,10 +600,11 @@ class NothingDurable(Base):
         marker = rs.stop_marker(self.root, self.run)
         marker.parent.mkdir(mode=0o700)
         marker.touch()
+        named = rs.stop_marker(self.root, self.run, by_id=True)
         synced, real = [], os.fsync
         with patch.object(sr.os, "fsync", lambda fd: (synced.append(os.fstat(fd).st_ino), real(fd))[1]):
             self.assertTrue(sr.stop_sighted(self.run, "x").durable)
-        self.assertEqual({marker.stat().st_ino, marker.parent.stat().st_ino, self.root.resolve().stat().st_ino}, set(synced))
+        self.assertEqual({marker.stat().st_ino, named.stat().st_ino, marker.parent.stat().st_ino, self.root.resolve().stat().st_ino}, set(synced))
         with patch.object(sr.os, "fsync", side_effect=OSError(errno.EIO, "x")):
             self.assertFalse(sr.stop_sighted(self.run, "x").durable)
 

@@ -95,13 +95,13 @@ class Sitting1AtCommit(Admission):
     """rt-revenant stale-state-accepted:1598, rt-blackout fail-open:1598, rt-splitsecond toctou-window:1598 (high):
     sitting 1 stopped while an admission confirmation is on screen; the PASS committed anyway."""
 
-    def test_stop_file_during_close_confirmation_refuses_and_leaves_the_step_open(self):
+    def test_stop_file_during_close_confirmation_refuses_and_stops_this_run_too(self):
         self.bound(upto="admission")
         self.adm(self.d, self.adm_plan, "begin", "admission")
         with self.stop_sitting1_at("CLOSE admission"):
             self.assertExact("SITTING1_STOPPED", self.adm, self.d, self.adm_plan, "close", "admission", "--result",
                              "PASS", "--evidence", self.ev(r10.att("admission", self.d)))
-        self.assertEqual(self.state()["admission"], "UNKNOWN")
+        self.assertEqual(self.state()["admission"], "FAIL")  # round 19
         self.assertNotIn("run", sr.status(self.d))
 
     def test_latch_during_close_confirmation_refuses(self):
@@ -112,7 +112,7 @@ class Sitting1AtCommit(Admission):
         with self.stop_sitting1_at("CLOSE capacity", how="latch"):
             self.assertExact("SITTING1_STOPPED", self.adm, self.d, self.adm_plan, "close", "capacity", "--result",
                              "PASS", "--evidence", self.ev(cap))
-        self.assertEqual(self.state()["capacity"], "UNKNOWN")
+        self.assertEqual(self.state()["capacity"], "FAIL")
 
     def test_stop_file_during_begin_confirmation_begins_nothing(self):
         self.bound(upto="baseline")
@@ -129,7 +129,7 @@ class Sitting1AtCommit(Admission):
                 (self.run / "STOP").write_text("{}")
             return real(kind, *a, **k)
         with patch.object(sr, "verify_facts", verify_facts):
-            self.assertExact("STEP_FAILED_STOPPED:decisions:Refused", self.adm, self.d, self.adm_plan, "begin",
+            self.assertExact("SITTING1_STOPPED", self.adm, self.d, self.adm_plan, "begin",
                              "decisions")
         self.assertEqual(self.state()["decisions"], "FAIL")
         self.assertFalse(any(r["status"] == "PASS" and r["step"] == "decisions"
