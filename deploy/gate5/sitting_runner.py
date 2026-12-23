@@ -980,9 +980,104 @@ def entries(d):
         names.append(e)
     return names
 
-def stop_present(d):
-    """Any entry named STOP halts (round 4: os.path.lexists, so a dangling symlink named STOP halts too)."""
-    return os.path.lexists(d / 'STOP')
+# Round 18 (class B, REDESIGN): ONE primitive answers "is there a STOP?". When the answer is yes it has ALREADY made the
+# sighting durable before it returns: a marker outside the run directory, written without the run lock, the key store or a
+# manifest. No other code looks at the STOP file or at the markers (a test pins every path use). The marker is never
+# removed: every later command treats it as a stop, also after the STOP file is deleted.
+STOP_FILE = 'STOP'
+STOP_MARKERS = '.gate5-stops'
+NOTHING_DURABLE = 'NOTHING_DURABLE_TREAT_RUN_AS_STOPPED'
+
+def _there(p):
+    """Whether an entry of that name exists (a dangling symlink too). Only ENOENT means absent: any other error is read as
+    present (fail closed)."""
+    try:
+        os.lstat(p)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+def _mark_stop(marker, where):
+    """The marker created (O_EXCL) and fsynced with its directory; one that exists already (another process may have died
+    between creating and syncing it) is synced again. True only when that succeeded."""
+    base = marker.parent
+    try:
+        try:
+            os.mkdir(base, 0o700)
+        except FileExistsError:
+            pass
+        fsync_dir(base.parent)
+        try:
+            write_new(marker, {'reason': safe_text(where)[:200]})
+            return True
+        except OSError:  # it exists, or it was created and could not be filled: its name is what counts
+            fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            fsync_dir(base)
+            return True
+    except OSError:
+        return False
+
+class Sighting:
+    """A stop that was seen (or decided). durable: the marker is on disk."""
+    def __init__(self, durable):
+        self.durable = durable
+
+def stop_sighted(d, where, decided=False):
+    """None if the run directory `d` has no STOP file and no marker; otherwise a Sighting, with the marker already on disk
+    (or .durable False: every caller then says NOTHING_DURABLE). decided=True: this command itself stops the run (halt, a
+    typed FAIL or STOP): the marker is written whether or not a STOP was there."""
+    marker = PRIVATE_ROOT.resolve() / STOP_MARKERS / dir_id(d)
+    if not (decided or _there(marker) or _there(Path(d) / STOP_FILE)):
+        return None
+    return Sighting(_mark_stop(marker, where))
+
+def undurable(sighting, latched=False):
+    """The suffix of a refusal when neither the marker nor the key-store latch holds the stop."""
+    return '' if sighting is None or sighting.durable or latched else ':' + NOTHING_DURABLE
+
+# ------------------------------------------------------------------------------------------------ child processes
+_DEADLINE = [None]
+
+class key_store_deadline:
+    """One total deadline for everything in the body that calls a tool or waits to retry the key store (nesting keeps
+    the earlier one)."""
+    def __init__(self, seconds):
+        self.seconds = seconds
+    def __enter__(self):
+        self.old = _DEADLINE[0]
+        mine = time.monotonic() + self.seconds
+        _DEADLINE[0] = mine if self.old is None else min(self.old, mine)
+        return self
+    def __exit__(self, *exc):
+        _DEADLINE[0] = self.old
+        return False
+
+def retry_wait(delay):
+    """Sleep before a key-store retry; False when there is no time left for one."""
+    if _DEADLINE[0] is not None and time.monotonic() + delay >= _DEADLINE[0]:
+        return False
+    time.sleep(delay)
+    return True
+
+def run_tool(args, code, ok=(0,), timeout=30, quiet=False, data=None, env=None):
+    """Round 18: the ONE place this runner runs a tool and reads its answer: (exit status, stdout bytes). A tool that
+    cannot start or times out, or an exit status that is not one of `ok`, refuses `code`: an exit status is never
+    ignored. Input and output are bytes (the caller decodes). quiet: anything on stderr refuses too. The total deadline
+    of a halt (key_store_deadline) also ends the call."""
+    left = timeout if _DEADLINE[0] is None else min(timeout, _DEADLINE[0] - time.monotonic())
+    need(left > 0, code)
+    try:
+        r = subprocess.run(args, input=data, capture_output=True, timeout=left, env=env)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise Refused(code) from None
+    need(r.returncode in ok and not (quiet and r.stderr.strip()), code)
+    return r.returncode, r.stdout
 
 # ------------------------------------------------------------------------------------------------ key store
 KEYSTORE_VALUE = re.compile('[0-9A-Za-z:-]{1,200}')
@@ -1008,24 +1103,17 @@ class MacKeychain:
         need(KEYSTORE_VALUE.fullmatch(value) is not None, 'KEYSTORE_VALUE')
         line = ('add-generic-password ' + ('-U ' if update else '') + '-a ' + self.ACCOUNT + ' -s ' + service
                 + ' -w ' + value)
-        try:
-            r = subprocess.run([self.SECURITY, '-i'], input=line + '\n', capture_output=True, text=True, timeout=30,
-                               env={'PATH': '/usr/bin:/bin'})
-        except (OSError, subprocess.TimeoutExpired):
-            raise Refused('KEYSTORE_WRITE_FAILED') from None
-        need(r.returncode == 0 and not r.stderr.strip(), 'KEYSTORE_WRITE_FAILED')
+        run_tool([self.SECURITY, '-i'], 'KEYSTORE_WRITE_FAILED', data=(line + '\n').encode('ascii'), quiet=True,
+                 env={'PATH': '/usr/bin:/bin'})
 
     def _read(self, service, missing_ok=False):
-        try:
-            r = subprocess.run([self.SECURITY, 'find-generic-password', '-a', self.ACCOUNT, '-s', service, '-w'],
-                               capture_output=True, text=True, timeout=30, env={'PATH': '/usr/bin:/bin'})
-        except (OSError, subprocess.TimeoutExpired):
-            raise Refused('KEYSTORE_READ_FAILED') from None
-        if r.returncode == self.NOT_FOUND and missing_ok:
+        rc, out = run_tool([self.SECURITY, 'find-generic-password', '-a', self.ACCOUNT, '-s', service, '-w'],
+                           'KEYSTORE_READ_FAILED', ok=(0, self.NOT_FOUND), env={'PATH': '/usr/bin:/bin'})
+        if rc == self.NOT_FOUND and missing_ok:
             return None
-        need(r.returncode != self.NOT_FOUND, 'KEYSTORE_ITEM_MISSING')
-        need(r.returncode == 0, 'KEYSTORE_READ_FAILED')
-        return r.stdout.strip()
+        need(rc != self.NOT_FOUND, 'KEYSTORE_ITEM_MISSING')
+        # Round 18: bytes that are not ASCII never raise here; the value's own grammar then refuses it by name.
+        return out.decode('ascii', 'replace').strip()
 
     def create_key(self, run_id):
         key = secrets.token_hex(32)
@@ -1376,10 +1464,10 @@ class Run:
         self.ks = ks or (keystore() if m is not None else None)
         self.key = key if key is not None or m is None else self.ks.get_key(m['run_id'])
         self.latched = False  # round 6: the key-store STOP latch (read by open_run, set by halt)
-        self.halted = False  # round 17: this command already halted or refused on a stop (settle_stop then adds nothing)
+        self.halted = False  # round 17: this command already halted or refused on a stop (Command's exit adds nothing)
     @property
     def stopped(self):
-        return self.chain.stopped or self.latched or stop_present(self.d)
+        return self.chain.stopped or self.latched or stop_sighted(self.d, 'STOP_SIGHTED') is not None
     def head_code(self):
         return (self.chain.head_sha if self.m is not None else ZERO)[:8]
     def status(self, name):
@@ -1393,7 +1481,7 @@ class Run:
         record is written is chained as a STOP record right after it."""
         with signals_blocked():
             r = self._append(name, status, evidence_sha, note, facts)
-            if status not in ('FAIL', 'STOP') and stop_present(self.d):
+            if status not in ('FAIL', 'STOP') and stop_sighted(self.d, 'STOP_FILE_DURING_RECORD') is not None:
                 # Round 6: a STOP that arrived while this record was written ends the command non-zero (never
                 # 'perform actions' or PASS); the halt (latch, STOP record, FAIL of a begun step) goes through halt.
                 halt(self, name, 'STOP_FILE_DURING_RECORD', revoke=status == 'PASS')
@@ -1448,7 +1536,7 @@ class Run:
             sig = take_pending()
             if sig is not None:
                 raise Interrupted(sig)
-        if live and stop_present(self.d):
+        if live and stop_sighted(self.d, 'STOP_FILE_BEFORE_COMMIT') is not None:
             # STOP appeared after the anchor: the intent is replaced by a chained STOP record (through halt).
             self.chain.pending = None
             halt(self, name, 'STOP_FILE_BEFORE_COMMIT')
@@ -1503,9 +1591,8 @@ class Run:
                 self.ks.set_head(self.m['run_id'], head_value(seq, rsha, status))
                 return
             except Refused:
-                if delay is None:
+                if delay is None or not retry_wait(delay):
                     raise
-                time.sleep(delay)
 
 def same_file(a, b):
     try:
@@ -1689,27 +1776,6 @@ def repair_claims(run):
             else:
                 need(mk['run_id'] == run.m['run_id'] and mk['step'] == r['step'], 'EVIDENCE_REGISTRY_CONFLICT')
 
-# Round 5 (double fault): when neither a STOP file, nor a STOP record, nor an anchor could be written, fail_step
-# leaves this marker outside the run directory (private root); every command but status refuses until `stop`.
-STOP_MARKERS = '.gate5-stops'
-
-def stop_marker_path(d):
-    return PRIVATE_ROOT.resolve() / STOP_MARKERS / dir_id(d)
-
-def write_stop_marker(d, name, reason):
-    try:
-        base = PRIVATE_ROOT.resolve() / STOP_MARKERS
-        try:
-            os.mkdir(base, 0o700)
-        except FileExistsError:
-            pass
-        write_new(stop_marker_path(d), {'stopped_at': name, 'reason': safe_text(reason)[:200]})
-        return True
-    except FileExistsError:
-        return True
-    except OSError:
-        return os.path.lexists(stop_marker_path(d))
-
 def open_run(d, plan_path, create=False, allow_unanchored=False):
     """Load and verify everything bound to the run. create=True allows an empty directory with no manifest. Round 4:
     the manifest HMAC is verified before any manifest field is compared or could be echoed."""
@@ -1734,9 +1800,9 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
     # R4-Q2 (Andre, 2026-12-21): a record past the key-store head (a STOP the key store refused to anchor) locks
     # every command but status until `stop` anchors it.
     need(allow_unanchored or chain.tail != UNANCHORED_RECORD, 'STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST')
-    need(allow_unanchored or not os.path.lexists(stop_marker_path(d)), 'STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST')
     run = Run(d, m, m_sha, chain, key, ks)
     run.latched = ks.get_stop(m['run_id']) is not None
+    repair_onetime(run, best_effort=allow_unanchored)
     if not allow_unanchored:
         # Round 6: `stop` must always be able to record a STOP, whatever state the shared registry is in.
         # Round 7: for every other command the shared registry is verified for EVERY run (not only runs with
@@ -1796,10 +1862,10 @@ def _sitting1_read(d1, target):
     ks = keystore()
     key = ks.get_key(m1['run_id'])
     need(mac_ok(key, m1), 'SITTING1_MANIFEST_HMAC_INVALID')
-    stop_latched_read_only(d1, m1, ks)  # round 17: a STOP file seen in sitting 1 stops sitting 1 durably too
+    latched = stop_latched_read_only(d1, m1, ks)  # round 17/18: a STOP seen in sitting 1 stops sitting 1 durably too
     chain = load_chain(d1, m1, m1_sha, key, ks.get_head(m1['run_id']), ks)
-    need(chain.tail == COMMITTED and not chain.stop_recorded and not stop_present(d1)
-         and not os.path.lexists(stop_marker_path(d1)) and ks.get_stop(m1['run_id']) is None, 'SITTING1_STOPPED')
+    need(chain.tail == COMMITTED and not chain.stop_recorded and not latched
+         and stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN') is None, 'SITTING1_STOPPED')
     state = chain_state(chain)
     need(all(state.get(n) == 'PASS' for n in SITTING_STEPS), 'SITTING1_NOT_COMPLETE')
     t1, t = m1['target'], target
@@ -1847,14 +1913,13 @@ def record(d, name):
     return None if st is None else {'step': name, 'status': st}
 
 def write_stop(d, name, reason):
-    """Plain STOP file, best effort and never raising: an existing entry named STOP (of any kind) already halts."""
+    """The runner's own plain STOP file, never raising. True only if THIS call wrote it: an entry that is already there
+    (the operator's own, which the operator may delete) is not this runner's durable write (round 18)."""
     try:
-        write_new(d / 'STOP', {'stopped_at': name, 'reason': safe_text(reason)[:200]})
-        return True
-    except FileExistsError:
+        write_new(d / STOP_FILE, {'stopped_at': name, 'reason': safe_text(reason)[:200]})
         return True
     except OSError:
-        return stop_present(d)
+        return False
 
 def confirm(phrase):
     need(sys.stdin.isatty(), 'TERMINAL_REQUIRED')
@@ -1989,14 +2054,18 @@ def status(d):
     kind_of = [None]
     steps = lambda state: [{'step': n, 'status': state.get(n, 'NOT_STARTED')}
                            for n in (KIND_STEPS[kind_of[0]] if kind_of[0] else [s['name'] for s in STEPS])]
+    sighting = stop_sighted(d, 'STOP_SEEN_BY_STATUS')  # round 18: before the lock, durable whatever follows
+    held_by = lambda latched: ('NOT_SEEN' if sighting is None else 'MARKER' if sighting.durable  # noqa: E731
+                               else 'KEY_STORE' if latched else NOTHING_DURABLE)
     try:
         lock = RunLock(d, shared=True)
         lock.__enter__()
     except Refused:
-        return {'stopped': stop_present(d), 'chain': 'BUSY', 'tail': None, 'steps': steps({})}
+        return {'stopped': sighting is not None, 'chain': 'BUSY', 'tail': None, 'steps': steps({}),
+                'stop_latch': 'NOT_READ', 'stop_held_by': held_by(False)}
     latch = 'NOT_READ'
     try:
-        stop, tail = stop_present(d) or os.path.lexists(stop_marker_path(d)), None
+        stop, tail = sighting is not None, None
         try:
             m, m_sha = load_manifest(d)
             kind_of[0] = m['kind'] if m is not None else None
@@ -2005,10 +2074,10 @@ def status(d):
             if m is not None:
                 # Round 17 (rt-blackout error-swallowed:1956): the key-store STOP latch is always read and shown. A read
                 # that fails is never "not stopped": it is shown as UNREADABLE and status exits non-zero (main). A STOP
-                # file seen here is a sighting: status holds only the shared lock, so it sets the latch and nothing
+                # seen above is durable already; status holds only the shared lock, so it adds the latch and nothing
                 # else; the next begin or close writes the records (stop_seen).
                 try:
-                    latch = 'SET' if stop_latched_read_only(d, m, keystore()) else 'NOT_SET'
+                    latch = 'SET' if stop_latched_read_only(d, m, keystore(), sighting) else 'NOT_SET'
                     stop = stop or latch == 'SET'
                 except (Refused, OSError) as e:
                     latch = 'UNREADABLE:' + safe_text(e if isinstance(e, Refused) else type(e).__name__)[:80]
@@ -2040,7 +2109,7 @@ def status(d):
                 sitting1 = 'BUSY' if str(e) == 'SITTING1_LOCKED' else 'BINDING_BROKEN:' + safe_text(e)[:100]
             stop = stop or sitting1.startswith('BINDING_BROKEN')
         out = {'stopped': stop, 'chain': chain_ok, 'tail': tail, 'kind': kind_of[0], 'steps': steps(state),
-               'registry': registry, 'stop_latch': latch}
+               'registry': registry, 'stop_latch': latch, 'stop_held_by': held_by(latch == 'SET')}
         if sitting1 is not None:
             out['sitting1'] = sitting1
         if kind_of[0] == 'sitting' and state.get('closed-configuration') == 'PASS':
@@ -3013,14 +3082,14 @@ COMMIT = re.compile('[0-9a-f]{40}')
 
 def _git(*args):
     """(exit status, stdout) of one local git call. A git that cannot be started or times out refuses."""
+    code, out = run_tool(['git', '-C', str(GIT_REPO), *args], 'MERGE_COMMIT_UNVERIFIABLE', ok=(0, 1),
+                         env={'PATH': '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin', 'GIT_CONFIG_NOSYSTEM': '1',
+                              'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_NO_REPLACE_OBJECTS': '1',
+                              'HOME': str(Path.home()), 'LC_ALL': 'C'})
     try:
-        r = subprocess.run(['git', '-C', str(GIT_REPO), *args], capture_output=True, text=True, timeout=30,
-                           env={'PATH': '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin', 'GIT_CONFIG_NOSYSTEM': '1',
-                                'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_NO_REPLACE_OBJECTS': '1',
-                                'HOME': str(Path.home()), 'LC_ALL': 'C'})
-    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
+        return code, out.decode('utf-8')
+    except UnicodeDecodeError:
         raise Refused('MERGE_COMMIT_UNVERIFIABLE') from None
-    return r.returncode, r.stdout
 
 def git_out(*args):
     """Round 17 (class E): stdout of a git call that must succeed; any other exit is no answer."""
@@ -3400,6 +3469,8 @@ def compliance_guard(ev):
             'no config apply')
 
 # ------------------------------------------------------------------------------------------------ transitions
+HALT_DEADLINE_SECONDS = 30.0  # round 18: the total for the key-store latch, its retries and the STOP and FAIL records
+
 def latch_stop(run):
     """Round 6: the key-store STOP latch of this run (one item, never cleared), retried like a STOP anchor. Returns
     whether it is set."""
@@ -3409,84 +3480,114 @@ def latch_stop(run):
             run.latched = True
             return True
         except (Refused, OSError):
-            if delay is None:
+            if delay is None or not retry_wait(delay):
                 return False
-            time.sleep(delay)
 
 def halt(run, name, reason, revoke=False, revoke_steps=()):
     """Round 6: the ONE function every STOP decision goes through (fail_step, a fatal guard fact at begin, close
-    FAIL, a signal, a STOP file seen during a record). Order, with signals blocked: the key-store STOP latch first,
-    then the plain STOP file, then the chained STOP record and the FAIL of a begun step. If neither the latch nor
-    the file could be written, the double-fault marker is written (every command but status refuses until `stop`);
-    if nothing durable at all could be written the refusal says so. A crash between the writes leaves a halt."""
+    FAIL, a signal, a STOP file seen during a record). Round 18 order, with signals blocked: FIRST the local marker and
+    the plain STOP file (no key store, no lock: they survive a kill or a hung keychain), then, all under one total
+    deadline (HALT_DEADLINE_SECONDS), the key-store latch, the chained STOP record and the FAIL of a begun step. If
+    neither the marker nor the latch could be written the refusal says NOTHING_DURABLE. A crash between the writes
+    leaves a stopped run; the next command (or `stop`) completes the later layers."""
     run.halted = True
     with signals_blocked():
-        latched = latch_stop(run)
+        marked = stop_sighted(run.d, name + ':' + reason, decided=True)
         filed = write_stop(run.d, name, reason)
-        marked = latched or filed or write_stop_marker(run.d, name, reason)
-        # Round 8 (rt-blackout failure-unhandled): the refusal names the record whose write failed: the STOP record,
-        # or the FAIL record of step <n> (the STOP record is then chained; `stop` completes the FAIL later).
-        writing = 'STOP_RECORD_UNWRITTEN'
-        try:
-            if not run.chain.stop_recorded:
-                # Round 9 (rt-blackout partial-write-left:2450): a revoke is named in the STOP record itself, so a
-                # `stop` run after the FAIL below could not be written still finds and writes it (revoke_due).
-                revoking = sorted(({name} if revoke else set()) | set(revoke_steps))
-                run.append(name, 'STOP', note=safe_text(reason)[:200], facts={'revoke': revoking} if revoking else None)
-            # Round 6b: every open (UNKNOWN) step is FAIL, and a just-committed PASS of `name` when revoke is set.
-            # Round 9: also every PASS in revoke_steps (`stop` completing a revoke a halt could not write).
-            for n in [n for n, st in chain_state(run.chain).items()
-                      if st == 'UNKNOWN' or (st == 'PASS' and ((revoke and n == name) or n in revoke_steps))]:
-                writing = 'FAIL_RECORD_UNWRITTEN:' + n
-                run.append(n, 'FAIL', note=safe_text(reason)[:200])
-        except (Refused, OSError) as e:
-            code = str(e) if isinstance(e, Refused) else type(e).__name__
-            raise Refused('STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + safe_text(code)[:80]
-                          + ('' if marked else ':NOTHING_DURABLE_TREAT_RUN_AS_STOPPED')) from None
+        with key_store_deadline(HALT_DEADLINE_SECONDS):
+            latched = latch_stop(run)
+            # Round 8 (rt-blackout failure-unhandled): the refusal names the record whose write failed: the STOP record,
+            # or the FAIL record of step <n> (the STOP record is then chained; `stop` completes the FAIL later).
+            writing = 'STOP_RECORD_UNWRITTEN'
+            try:
+                if not run.chain.stop_recorded:
+                    # Round 9 (rt-blackout partial-write-left:2450): a revoke is named in the STOP record itself, so a
+                    # `stop` run after the FAIL below could not be written still finds and writes it (revoke_due).
+                    revoking = sorted(({name} if revoke else set()) | set(revoke_steps))
+                    run.append(name, 'STOP', note=safe_text(reason)[:200], facts={'revoke': revoking} if revoking else None)
+                # Round 6b: every open (UNKNOWN) step is FAIL, and a just-committed PASS of `name` when revoke is set.
+                # Round 9: also every PASS in revoke_steps (`stop` completing a revoke a halt could not write).
+                for n in [n for n, st in chain_state(run.chain).items()
+                          if st == 'UNKNOWN' or (st == 'PASS' and ((revoke and n == name) or n in revoke_steps))]:
+                    writing = 'FAIL_RECORD_UNWRITTEN:' + n
+                    run.append(n, 'FAIL', note=safe_text(reason)[:200])
+            except (Refused, OSError) as e:
+                code = str(e) if isinstance(e, Refused) else type(e).__name__
+                raise Refused('STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + safe_text(code)[:80]
+                              + undurable(marked, latched)) from None
         if not (latched or filed):
-            raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST')
+            raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_LATCHED:RUN_STOP_COMMAND_FIRST' + undurable(marked))
+
+def stop_complete(run):
+    """Every layer holds: the key-store latch, the chained STOP record, and no step left open."""
+    return run.latched and run.chain.stop_recorded and 'UNKNOWN' not in chain_state(run.chain).values()
 
 def stop_seen(run, name, where, code='RUN_STOPPED'):
-    """Round 17 (class D; rt-splitsecond stop_at_confirm): the ONE function every command asks "is this run stopped?".
-    Not stopped: returns. Stopped: first makes it durable through halt (key-store latch, chained STOP record, FAIL of
-    every open step), whether or not anything is begun, then refuses `code`. So a STOP file that was seen once stays a
-    stop after the file is deleted. A run whose stop is already complete is only refused; one stopped by an
-    uncommitted chain tail (no file, no latch) is already durable in the key store's head and is left to `stop`."""
-    marker = os.path.lexists(stop_marker_path(run.d))
-    if not (run.stopped or marker):
+    """Round 17/18: every command that goes on asks "is this run stopped?" here. Not stopped: returns. Stopped: the
+    sighting is already durable (stop_sighted); the key-store latch, the chained STOP record and the FAIL of every open
+    step follow through halt, then `code` refuses. A run whose stop is already complete is only refused; one stopped by an
+    uncommitted chain tail alone (no file, no marker, no latch) is durable in the key store's head and is left to `stop`."""
+    sighting = stop_sighted(run.d, where)
+    if sighting is None and not (run.chain.stopped or run.latched):
         return
-    open_steps = 'UNKNOWN' in chain_state(run.chain).values()
-    complete = run.latched and run.chain.stop_recorded and not open_steps
-    if (stop_present(run.d) or marker or run.latched) and not complete:
+    if (sighting is not None or run.latched) and not stop_complete(run):
         halt(run, name, where)
-    run.halted = True  # settle_stop has nothing to add
-    raise Refused(code)
+    run.halted = True  # Command's exit has nothing to add
+    raise Refused(code + undurable(sighting, run.latched))
 
 def stop_seen_unbound(d):
     """Round 17: the same for a run directory that has no manifest yet (init, begin of the first step): there is no run
-    to latch, so the stop marker outside the directory is written; the directory can never be used again (use a new
-    run directory)."""
-    if stop_present(d) or os.path.lexists(stop_marker_path(d)):
-        need(write_stop_marker(d, 'init', 'STOP_SEEN_BEFORE_INIT'), 'RUN_STOPPED:STOP_NOT_DURABLE')
-        raise Refused('RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY')
+    to latch; the marker outside the directory stops the directory for good (use a new run directory)."""
+    sighting = stop_sighted(d, 'STOP_SEEN_BEFORE_INIT')
+    if sighting is not None:
+        raise Refused('RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY' + undurable(sighting))
 
-def stop_latched_read_only(d, m, ks):
-    """Round 17: a sighting by a reader that holds only the shared lock (status; an admission run reading sitting 1): a
-    STOP file or marker seen there sets the run's key-store latch (one idempotent item). Returns whether the latch is
-    set; a key-store refusal is raised to the caller."""
+def stop_latched_read_only(d, m, ks, sighting=None):
+    """Round 17: the second layer for a reader that holds only the shared lock (status; an admission run reading sitting
+    1): a stop seen there also sets the run's key-store latch (one idempotent item). Returns whether the latch is set; a
+    key-store refusal is raised to the caller (the marker is on disk already)."""
+    sighting = sighting or stop_sighted(d, 'STOP_SEEN_BY_A_READER')
     if ks.get_stop(m['run_id']) is not None:
         return True
-    if stop_present(d) or os.path.lexists(stop_marker_path(d)):
+    if sighting is not None:
         ks.set_stop(m['run_id'])
         return True
     return False
 
-def settle_stop(seen, name):
-    """Round 17: the last thing begin and close do, on every way out: a STOP file that landed at any moment of the
-    command is a sighting (stop_seen), whatever the command was about to report. seen: [run] once it is loaded."""
-    if seen and not seen[0].halted and stop_present(seen[0].d):
-        with signals_blocked():
-            stop_seen(seen[0], name, 'STOP_SEEN_AT_END_OF_COMMAND', 'RUN_STOPPED_DURING_COMMAND')
+class Command:
+    """Round 18: the ONE frame of every command that changes a run (init, begin, close, stop). On entry, BEFORE the lock
+    is tried: a sighting (so a RUN_LOCKED refusal leaves its marker too). Then the exclusive run lock, with signals
+    trapped. On EVERY way out (return, refusal, interruption, any other exception), still under the lock: a sighting
+    again, completed through stop_seen when the run is loaded. seen: [run] once it is loaded."""
+    def __init__(self, d, name):
+        self.d, self.name, self.seen = d, name, []
+        self.lock, self.trap = RunLock(d), signals_trapped()
+    def __enter__(self):
+        sighting = stop_sighted(self.d, 'STOP_SEEN_AT_START_OF_COMMAND')
+        try:
+            self.lock.__enter__()
+        except Refused as e:
+            raise Refused(str(e) + undurable(sighting)) from None
+        try:
+            self.trap.__enter__()
+        except BaseException:
+            self.lock.__exit__()
+            raise
+        return self.seen
+    def __exit__(self, kind, error, tb):
+        try:
+            with signals_blocked():
+                sighting = stop_sighted(self.d, 'STOP_SEEN_AT_END_OF_COMMAND')
+                run = self.seen[0] if self.seen else None
+                if sighting is not None and run is not None and not run.halted and not (error and stop_complete(run)):
+                    stop_seen(run, self.name, 'STOP_SEEN_AT_END_OF_COMMAND', 'RUN_STOPPED_DURING_COMMAND')
+                left = undurable(sighting, run is not None and run.latched)
+                if left and NOTHING_DURABLE not in str(error):
+                    raise Refused((str(error) if isinstance(error, Refused) else 'RUN_STOPPED') + left)
+        finally:
+            self.trap.__exit__()
+            self.lock.__exit__()
+        return False
 
 def fail_step(run, name, reason):
     """FAIL + STOP of a step (or STOP only, if the step is not begun): see halt."""
@@ -3661,6 +3762,22 @@ def onetime_free(run, name):
     if name in ONE_TIME_STEPS:
         need(run.ks.get_onetime(onetime_id(run, name)) is None, 'ONE_TIME_STEP_ALREADY_STARTED')
 
+def repair_onetime(run, best_effort=False):
+    """Round 18 (rt-blackout latch_gap): at every load, under the run lock, before anything else: a one-time step of THIS run
+    that has an UNKNOWN record but no latch (a kill between the two writes) gets its latch now, with this run's id. A latch
+    held by another run refuses. A latch is never released or cleared. best_effort: `stop` must always work."""
+    for name in ONE_TIME_STEPS:
+        if run.status(name) not in ('UNKNOWN', 'PASS'):
+            continue  # never begun, or FAIL (closed by a halt that let nothing start)
+        try:
+            held = run.ks.get_onetime(onetime_id(run, name))
+            if held is None:
+                run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])
+            need(held in (None, run.m['run_id']), 'ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN:' + name)
+        except (Refused, OSError):
+            if not best_effort:
+                raise
+
 def _begun(run, name):
     """A step counts as begun once its UNKNOWN record landed or an intent for it is anchored."""
     return run is not None and (run.status(name) == 'UNKNOWN' or run.chain.pending is not None)
@@ -3672,23 +3789,25 @@ def stop(d, plan_path):
     partial-write-left:2328): it also completes a halt that wrote its STOP record but not the FAIL of an open step
     (an anchored FAIL intent without its record, or no FAIL at all), and then removes crash-leftover temporary files
     of the runner's own name pattern (STRAY_TMP), so the run reads stopped with a committed chain."""
-    with RunLock(d), signals_trapped():
+    with Command(d, 'stop') as seen:
         run, _, _, _ = open_run(d, plan_path, allow_unanchored=True)
+        seen.append(run)
         unanchored = run.chain.tail == UNANCHORED_RECORD
-        marker = os.path.lexists(stop_marker_path(d))
+        sighted = stop_sighted(d, 'STOP_COMMAND') is not None
         # Round 7: an uncommitted tail (intent without record, stray temporary file) can always be stopped. Round 8:
         # also with a STOP record already chained (the FAIL that should follow it is missing).
         uncommitted = run.chain.tail in (INTENT_WITHOUT_RECORD, UNCOMMITTED_WRITE)
         open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
         revoke = revoke_due(run)  # round 9
-        need(unanchored or marker or uncommitted or (run.chain.stop_recorded and (open_steps or revoke))
-             or ((stop_present(d) or run.latched) and not run.chain.stop_recorded), 'NOTHING_TO_ANCHOR')
+        need(unanchored or uncommitted or (run.chain.stop_recorded and (open_steps or revoke or not run.latched))
+             or ((sighted or run.latched) and not run.chain.stop_recorded), 'NOTHING_TO_ANCHOR')
         with interruptible():
             confirm('STOP ' + run.head_code())
-        need(take_pending() is None, 'INTERRUPTED_NOTHING_ANCHORED')
+        stop_sighted(d, 'STOP_COMMAND', decided=True)  # round 18: typed and accepted: durable before anything else
         if unanchored:
             last = run.chain[-1]
-            run._anchor(len(run.chain), run.chain.head_sha, last['status'])
+            with key_store_deadline(HALT_DEADLINE_SECONDS):
+                run._anchor(len(run.chain), run.chain.head_sha, last['status'])
             run.chain.tail = COMMITTED
         name = open_steps[0] if open_steps else (sorted(revoke)[0] if revoke else
                                                  (run.chain[-1]['step'] if run.chain else 'baseline'))
@@ -3698,8 +3817,6 @@ def stop(d, plan_path):
             repair_claims(run)  # round 9: best effort; the evidence of every committed record marked used
         except (Refused, OSError) as e:
             claims = 'NOT_WRITTEN:' + safe_text(str(e) if isinstance(e, Refused) else type(e).__name__)[:80]
-        if marker:
-            os.unlink(stop_marker_path(d))  # the FAIL and the STOP are now chained and anchored
         # Round 8: the chain is now committed with its STOP and every FAIL; a write that crashed before its link
         # left only a temporary file, never a record: remove it (STRAY_TMP names only) so status reads VALID+stopped.
         for e in os.listdir(d):
@@ -3742,7 +3859,7 @@ def revoke_due(run):
 def init(d, plan_path, sitting1=None):
     """Round 10: an admission run (admission plan) is created only here, with --sitting1 <completed sitting-1 run
     dir>; a sitting run refuses --sitting1."""
-    with RunLock(d), signals_trapped():
+    with Command(d, 'init') as seen:
         run, frozen, plan_sha, code = open_run(d, plan_path, create=True)
         need(run is None, 'RUN_ALREADY_INITIALISED')
         plan_pinned(frozen)  # round 8
@@ -3753,23 +3870,17 @@ def init(d, plan_path, sitting1=None):
         if kind == 'admission':
             binding = sitting1_binding(sitting1, plan_target(frozen))
             need(binding['dir_id'] != dir_id(d), 'SITTING1_IS_THIS_RUN')
-        m, _ = create_manifest(d, plan_sha, frozen, code, binding)
+        m, m_sha = create_manifest(d, plan_sha, frozen, code, binding)
+        seen.append(Run(d, m, m_sha, []))
     print(json.dumps({'run': 'INITIALISED', 'kind': kind, 'steps': list(KIND_STEPS[kind])}))
     return m['run_id']
 
 def begin(d, name, frozen_path, binding=None, evidence=None):
-    seen = []
-    with RunLock(d), signals_trapped():
+    with Command(d, name) as seen:
         try:
-            result = _begin(d, name, frozen_path, binding, evidence, seen)
+            return _begin(d, name, frozen_path, binding, evidence, seen)
         except Interrupted:
-            settle_stop(seen, name)
             raise Refused('INTERRUPTED_NOTHING_BEGUN') from None
-        except Refused:
-            settle_stop(seen, name)
-            raise
-        settle_stop(seen, name)
-        return result
 
 def _begin(d, name, frozen_path, binding, evidence, seen):
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
@@ -4108,7 +4219,7 @@ def _wait_watching_stop(p, timeout, stop_dir):
         return p.wait(timeout=timeout)
     deadline = time.monotonic() + timeout
     while True:
-        need(not stop_present(stop_dir), STOP_DURING_WRITER)
+        need(stop_sighted(stop_dir, STOP_DURING_WRITER) is None, STOP_DURING_WRITER)
         try:
             return p.wait(timeout=min(WRITER_STOP_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
@@ -4189,7 +4300,7 @@ def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=Non
     deadline = time.monotonic() + timeout
     buf, answered = b'', False
     while True:
-        need(stop_dir is None or not stop_present(stop_dir), STOP_DURING_WRITER)
+        need(stop_dir is None or stop_sighted(stop_dir, STOP_DURING_WRITER) is None, STOP_DURING_WRITER)
         need(time.monotonic() < deadline, 'WRITER_TIMEOUT')
         with interruptible():
             readable = select.select([ready_r] if not answered else [], [], [], WRITER_STOP_POLL_SECONDS)[0]
@@ -4285,15 +4396,8 @@ def close(d, name, result, evidence, frozen_path, confirmed=False):
     pending right after the run is verified), so a signal anywhere after the run is loaded, open_run included,
     closes the begun step FAIL and writes STOP. A refusal leaves the step open; a refusal while a signal is pending
     is a signal."""
-    seen = []
-    with RunLock(d), signals_trapped():
-        try:
-            out = _close(d, name, result, evidence, frozen_path, confirmed, seen)
-        except Refused:
-            settle_stop(seen, name)  # round 17
-            raise
-        settle_stop(seen, name)
-        return out
+    with Command(d, name) as seen:
+        return _close(d, name, result, evidence, frozen_path, confirmed, seen)
 
 def _close(d, name, result, evidence, frozen_path, confirmed, seen):
     run = None
@@ -4334,8 +4438,6 @@ def _close(d, name, result, evidence, frozen_path, confirmed, seen):
             raise Refused('STEP_FAILED_STOPPED:' + name + ':' + type(e).__name__) from None
         if run is not None and run.status(name) == 'PASS':
             raise Refused('PASS_COMMITTED_THEN_' + type(e).__name__) from None
-        if isinstance(e, Interrupted):
-            raise Refused('INTERRUPTED_STEP_NOT_OPEN') from None
         raise
 
 def verify_close(kind, ev, run, frozen, name, raw_sha):
@@ -4380,6 +4482,9 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
             print(json.dumps({'step': name, 'pass_will_record': note}), flush=True)
         with interruptible():
             confirm(f'CLOSE {name} {result} {run.head_code()}')
+        if result == 'FAIL':
+            # Round 18: a typed and accepted FAIL is durable before anything else happens (a kill cannot lose it).
+            stop_sighted(run.d, 'OPERATOR_FAIL:' + name, decided=True)
     if result == 'PASS':
         # Round 5 (check-then-confirm): every verifier runs again with the clock at the commit instant (D12 first
         # due, BASELINE_STALE, freshness windows, files on disk); a different outcome refuses and leaves the step open.
@@ -4443,7 +4548,7 @@ def main(argv=None):
         st = status(d)
         print(json.dumps(st, indent=1))
         if st['chain'] == 'BUSY':
-            return 3
+            return 2 if st['stopped'] else 3
         if st['stopped'] or st['chain'] != 'VALID' or st['stop_latch'].startswith('UNREADABLE'):
             return 2
         return 3 if 'BUSY' in (st.get('registry'), st.get('sitting1')) else 0

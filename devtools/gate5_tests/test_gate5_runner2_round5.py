@@ -268,7 +268,7 @@ class DoubleFaultFail(r4.Base):
         self.assertNotEqual(self.try_call("close", "baseline", "--result", "PASS", "--evidence",
                                           self.ev(self.baseline)), 0)
         self.assertNotEqual(self.status_of("baseline"), "PASS")
-        if hasattr(sr, "stop_marker_path"):
+        if True:
             # Round 17: the latch was set, so the refused close above completed the stop (stop_seen).
             self.assertEqual(self.status_of("baseline"), "FAIL")
             self.assertEqual(sr.status(self.run)["chain"], "VALID")
@@ -686,14 +686,14 @@ class LaneMRound5(r4.Base):
 
         def run(args, **kw):
             calls.append((args, kw.get("input")))
-            return subprocess.CompletedProcess(args, 0, "3:" + "a" * 64 + "\n", "")
+            return subprocess.CompletedProcess(args, 0, ("3:" + "a" * 64 + "\n").encode(), b"")
 
         k = sr.MacKeychain()
         with patch.object(sr.subprocess, "run", side_effect=run):
             self.assertEqual(k.get_registry("b" * 64), "3:" + "a" * 64)
             k.set_registry("b" * 64, "4:" + "c" * 64)
             self.assertRefused("KEYSTORE_REGISTRY_ID", k.get_registry, None)
-        self.assertIn(" -U ", calls[-1][1])  # the registry anchor is updated in place
+        self.assertIn(b" -U ", calls[-1][1])  # the registry anchor is updated in place
 
 
 class FounderApproval(unittest.TestCase):

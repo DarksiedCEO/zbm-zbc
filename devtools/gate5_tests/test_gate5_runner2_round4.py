@@ -968,7 +968,7 @@ class LaneMSurvivorsRound4(R3Base):
         def fake(rc, out=""):
             def run(args, **kw):
                 calls.append(args)
-                return subprocess.CompletedProcess(args, rc, out, "")
+                return subprocess.CompletedProcess(args, rc, out.encode(), b"")
             return run
 
         k = sr.MacKeychain()

@@ -504,27 +504,6 @@ class Readiness(r13.LiveBase):
 
 # =========================================================================== class D: a STOP that was seen stays a stop
 class StopIsDurable(T.Base):
-    # Every function that looks at the STOP file, the marker, the latch or Run.stopped, with its part. Any other
-    # function must call stop_seen; a new reader fails the test until it is reviewed here.
-    READERS = {
-        "Run.__init__": "initial value", "Run.stopped": "definition", "stop_seen": "THE sighting function",
-        "stop_seen_unbound": "THE sighting function, no run yet", "stop_latched_read_only": "THE sighting function, shared lock",
-        "settle_stop": "calls stop_seen", "halt": "makes it durable", "latch_stop": "makes it durable",
-        "write_stop": "makes it durable", "write_stop_marker": "makes it durable", "open_run": "loads the latch; marker refuses "
-        "until `stop`", "stop": "completes a stop", "Run.append": "STOP during a record: halt", "Run._write": "STOP before the "
-        "link: halt", "_wait_watching_stop": "raises STOP_DURING_WRITER; _run_writer halts", "_wait_ready":
-        "raises STOP_DURING_WRITER; _run_writer halts", "status": "read-only; latches through stop_latched_read_only",
-        "_sitting1_read": "latches sitting 1 through stop_latched_read_only", "MacKeychain.get_stop": "key store",
-        "MacKeychain.set_stop": "key store", "stop_present": "definition", "stop_marker_path": "definition",
-        "load_chain": "a local variable: a chained STOP record is on disk"}
-
-    def test_no_other_function_reads_the_stop_state(self):
-        got = callers("stop_present", "stop_marker_path", "latched", "stopped", "get_stop", "set_stop")
-        got -= {"Chain.stopped", "Chain.__init__"}
-        self.assertEqual(got - set(self.READERS), set())
-        self.assertEqual(set(self.READERS) - got - {"stop_present", "stop_marker_path", "MacKeychain.get_stop",
-                                                    "MacKeychain.set_stop"}, set())
-
     def inject(self, prepare, act):
         """Run act once counting every need() of the runner, then once per count with a STOP file created exactly there
         and deleted when the command ends. Returns the points where the run was not stopped afterwards."""
@@ -780,7 +759,7 @@ class GitAnswers(unittest.TestCase):
             self.assertEqual(refused(sr.git_yes, "q"), "MERGE_COMMIT_UNVERIFIABLE")
 
     def test_exit_statuses_are_read_in_these_places_only(self):
-        self.assertEqual(callers("returncode"), {"_git", "MacKeychain._write", "MacKeychain._read", "_run_writer"})
+        self.assertEqual(callers("returncode"), {"run_tool", "_run_writer"})
         self.assertEqual(callers("_git"), {"git_out", "git_yes"})
         self.assertEqual(callers("git_yes"), {"is_ancestor"})
 
@@ -796,7 +775,7 @@ class BroadHandlers(unittest.TestCase):
     """Every handler of the runner that catches more than a named error, and what it does. A new one fails here."""
     EXPECTED = {
         "<module>": 2, "load_evidence_full": 1, "_tmp_with": 1, "interruptible.__enter__": 1, "sitting1_held.__enter__": 1,
-        "guard_first": 1, "verify_pre": 1, "_begin": 2, "run_writer_process": 1, "_close": 1, "verify_close": 1}
+        "guard_first": 1, "verify_pre": 1, "_begin": 2, "Command.__enter__": 1, "run_writer_process": 1, "_close": 1, "verify_close": 1}
 
     def test_the_list(self):
         got = {}

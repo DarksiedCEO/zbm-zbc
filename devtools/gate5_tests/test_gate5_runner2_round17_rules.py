@@ -155,37 +155,6 @@ class ExpectedStates(r13.LiveBase):
             self.assertEqual("same bytes as frozen" in note, same)
 
 
-class StopDecision(unittest.TestCase):
-    def test_every_state(self):
-        """Not stopped: nothing. A stop that is complete (latch, STOP record, no open step) or only in the chain tail: a
-        refusal. Anything else that was seen: halt first, then the refusal."""
-        for file, marker, latched, recorded, open_, tail in itertools.product((False, True), repeat=6):
-            halts = []
-            run = types.SimpleNamespace(
-                d="d", latched=latched, halted=False, stopped=file or latched or recorded or tail,
-                chain=types.SimpleNamespace(stop_recorded=recorded, __iter__=None))
-            with patch.object(sr, "stop_present", lambda d: file), patch.object(sr, "stop_marker_path", lambda d: "m"), \
-                    patch.object(sr.os.path, "lexists", lambda p: marker), \
-                    patch.object(sr, "chain_state", lambda c: {"x": "UNKNOWN" if open_ else "PASS"}), \
-                    patch.object(sr, "halt", lambda *a: halts.append(a[1:])):
-                msg = refused(sr.stop_seen, run, "merge", "WHERE", "CODE")
-            with self.subTest(file=file, marker=marker, latched=latched, recorded=recorded, open=open_, tail=tail):
-                self.assertEqual(msg, "CODE" if (file or marker or latched or recorded or tail) else None)
-                complete = latched and recorded and not open_
-                self.assertEqual(halts, [("merge", "WHERE")] if (file or marker or latched) and not complete else [])
-                self.assertEqual(run.halted, msg is not None)
-
-    def test_the_end_of_a_command(self):
-        for halted, file in itertools.product((False, True), repeat=2):
-            calls = []
-            run = types.SimpleNamespace(d="d", halted=halted)
-            with patch.object(sr, "stop_present", lambda d: file), patch.object(sr, "stop_seen", lambda *a: calls.append(a[1:])):
-                sr.settle_stop([run], "merge")
-                sr.settle_stop([], "merge")
-            self.assertEqual(calls, [("merge", "STOP_SEEN_AT_END_OF_COMMAND", "RUN_STOPPED_DURING_COMMAND")]
-                             if file and not halted else [])
-
-
 class CommandGuards(T.Base):
     """Every refusal of close before its evidence is read, and the last STOP check on the way out of begin and close."""
 
@@ -285,7 +254,7 @@ class CommandGuards(T.Base):
 
     def test_status_latches_a_marker_too(self):
         self.history("baseline")
-        sr.write_stop_marker(self.run, "baseline", "x")
+        sr.stop_sighted(self.run, "x", decided=True)
         self.assertEqual(sr.status(self.run)["stop_latch"], "SET")
 
 

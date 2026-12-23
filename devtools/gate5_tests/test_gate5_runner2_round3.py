@@ -930,8 +930,8 @@ class KeyStoreAndConfirmation(Base):
         def fake_run(args, **kw):
             seen.append((list(args), kw.get("input"), kw.get("env")))
             if "find-generic-password" in args:
-                return subprocess.CompletedProcess(args, 0, "ab" * 32 + "\n", "")
-            return subprocess.CompletedProcess(args, 0, "", "")
+                return subprocess.CompletedProcess(args, 0, b"ab" * 32 + b"\n", b"")
+            return subprocess.CompletedProcess(args, 0, b"", b"")
 
         run_id = str(uuid.uuid4())
         with patch.object(sr.subprocess, "run", side_effect=fake_run):
@@ -941,7 +941,7 @@ class KeyStoreAndConfirmation(Base):
         for args, stdin, env in seen:
             self.assertNotIn(key.hex(), " ".join(args))
             self.assertEqual(env, {"PATH": "/usr/bin:/bin"})
-        self.assertIn(key.hex(), seen[0][1])
+        self.assertIn(key.hex().encode(), seen[0][1])
         self.assertEqual(seen[0][0], [sr.MacKeychain.SECURITY, "-i"])
         with self.assertRaises(sr.Refused):  # a run id that is not a UUID never reaches the security command line
             sr.MacKeychain().create_key("x\ndelete-keychain")
@@ -1201,7 +1201,7 @@ class Round3MutationKills(Base):
 
         def fake_run(args, **kw):
             seen.append(kw)
-            return subprocess.CompletedProcess(args, 0, "cd" * 32 + "\n", "")
+            return subprocess.CompletedProcess(args, 0, b"cd" * 32 + b"\n", b"")
 
         with patch.object(sr.subprocess, "run", side_effect=fake_run):
             k = sr.MacKeychain()

@@ -78,7 +78,7 @@ class LatchAfterPreflight(r13.RealWriterWalk):
             return type("R", (), {"returncode": 0})()
         self.assertEqual(self.begin_with(rogue), "WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED")
         self.assertTrue(sr.open_run(self.run, self.plan)[0].stopped or (self.run / "STOP").exists()
-                        or os.path.lexists(sr.stop_marker_path(self.run)))
+                        or sr.stop_sighted(self.run, "test") is not None)
         self.assertTrue(self.latch_free())
 
     def test_a_stop_landing_with_the_record_takes_no_latch(self):

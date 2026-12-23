@@ -94,9 +94,11 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
     """
     facts = dict(facts or {})
     run, frozen, plan_sha, code = sr.open_run(run_dir, plan_path, create=True)
+    own_latches(run, frozen, names)
     if run is None:
         m, m_sha = sr.create_manifest(run_dir, plan_sha, frozen, code)
         run = sr.Run(run_dir, m, m_sha, [])
+        own_latches(run, frozen, names)
     for n in names:
         # Round 15/16: a real production-branch-repoint begin records the values confirmed held: the literal list.
         held = custody_for(frozen, custody_extra) if n == 'production-branch-repoint' else None
@@ -133,10 +135,33 @@ def fingerprint_typist(log=None):
     return typed
 
 
+def stop_marker(root, run_dir):
+    """Round 18: the literal path of a run directory's stop marker (this module's own derivation, not the runner's)."""
+    import hashlib
+    import unicodedata
+    name = unicodedata.normalize("NFC", str(run_dir.resolve())).casefold().encode()
+    return root.resolve() / ".gate5-stops" / hashlib.sha256(name).hexdigest()
+
+
+def own_latches(run, frozen, names):
+    """Round 18: a real history that began a one-time step holds its key-store latch with this run's id. A fixture key store
+    shared by several runs of one test stands for a separate Railway target each time, so the latch is simply this run's."""
+    if run is None:
+        return
+    for n in ("secret-provision", "compliance-commission"):
+        if n in names:
+            if not hasattr(run.ks, "onetime"):
+                run.ks.onetime = {}
+            t = run.m["target"]
+            import hashlib
+            run.ks.onetime[hashlib.sha256((n + ":" + t["project_id"] + ":" + t["environment_id"]).encode()).hexdigest()] = run.m["run_id"]
+
+
 def chain_begin(run_dir, plan_path, *names):
     """Round 7: leave `names` begun (an UNKNOWN record each) in a bound run, for tests that call a close verifier
     directly: a point-in-time readback must be captured after its step's UNKNOWN record."""
     run, frozen, _, _ = sr.open_run(run_dir, plan_path)
+    own_latches(run, frozen, names)
     for n in names:
         run.append(n, 'UNKNOWN', facts=begin_facts(n, frozen, run))
     return run

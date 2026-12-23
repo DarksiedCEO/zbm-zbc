@@ -329,7 +329,7 @@ class MutagenRT12(r11.Admission):
     def test_M21_stop_marker_on_sitting1_is_stopped(self):
         ids = self.complete_sitting1()
         plan, _ = self.admission_plan(ids)
-        self.assertTrue(sr.write_stop_marker(self.run, "capacity", "double fault"))
+        self.assertTrue(sr.stop_sighted(self.run, "double fault", decided=True).durable)
         self.assertExact("SITTING1_STOPPED", self.init_adm, plan, self.adm_dir(), self.run)
 
     def test_M26_one_new_volume_id_differs(self):

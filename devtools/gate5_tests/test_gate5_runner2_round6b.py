@@ -25,6 +25,7 @@ import freeze_plan as fp  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
+from runner2_support import stop_marker  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from test_gate5_runner2_round6 import drop_stop_on  # noqa: E402
 
@@ -237,8 +238,8 @@ class ObservedStopIsDurable(r4.Base):
 
         with patch.object(self.ks, "set_stop", refuse), patch.object(sr, "write_stop", lambda *a: False):
             r = self.try_call("close", "baseline", "--result", "FAIL")
-        self.assertIn("STOP_NOT_DURABLE", str(r))
-        self.assertTrue(os.path.lexists(sr.stop_marker_path(self.run)))
+        self.assertIn("STOP_NOT_LATCHED", str(r))
+        self.assertTrue(stop_marker(self.root, self.run).exists())
 
 
 # =========================================================================== 4. baseline values

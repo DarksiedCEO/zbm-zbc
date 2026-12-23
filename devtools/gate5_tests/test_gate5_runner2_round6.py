@@ -26,7 +26,7 @@ import freeze_plan as fp  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
-from runner2_support import merge_fixture  # noqa: E402
+from runner2_support import merge_fixture, stop_marker  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 
 U = real_dt.timezone.utc
@@ -79,14 +79,14 @@ class StopOrdering(r4.Base):
         self.assertIsInstance(r, sr.Refused)
         self.assertTrue(self.stopped())
 
-    def test_latch_is_written_before_the_file_and_the_record(self):
+    def test_the_local_file_is_written_before_the_latch_and_the_record(self):
         self.begin_open("baseline")
         order = []
         real_latch, real_file = self.ks.set_stop, sr.write_stop
         self.ks.set_stop = lambda run_id: (order.append("latch"), real_latch(run_id))[1]
         with patch.object(sr, "write_stop", lambda *a: (order.append("file"), real_file(*a))[1]):
             self.close("baseline", result="FAIL")
-        self.assertEqual(order[:2], ["latch", "file"])
+        self.assertEqual(order[:2], ["file", "latch"])  # round 18: local first, never behind the key store
         self.assertEqual(self.status_of("baseline"), "FAIL")
 
     def test_latch_alone_stops_the_run(self):
@@ -120,11 +120,11 @@ class StopOrdering(r4.Base):
             r = self.try_call("begin", "secret-commit", "--evidence", evf)
         self.ks.faults = []
         self.assertIsInstance(r, sr.Refused)
-        self.assertTrue(os.path.lexists(sr.stop_marker_path(self.run)))
+        self.assertTrue(stop_marker(self.root, self.run).exists())
         self.assertTrue(self.stopped())
         with patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", self.ev(T.guard()))
-        self.assertIn("STOP_NOT_DURABLE", str(r))
+        self.assertIn("RUN_STOPPED", str(r))
 
 
 # =========================================================================== A1. registry wedge and lock
@@ -447,7 +447,7 @@ class MutagenR5(r4.Base):
 
     def test_m45_stop_marker_in_the_settle_window_refuses(self):
         run = self.guard_run()
-        self.assertTrue(sr.write_stop_marker(self.run, "secret-provision", "test"))
+        self.assertTrue(sr.stop_sighted(self.run, "test", decided=True).durable)
         with patch.object(sr, "WRITER_SETTLE_SECONDS", 0):
             self.assertRefused("RUN_STOPPED_BEFORE_WRITER", sr.launch_guard, run)
 

@@ -414,7 +414,7 @@ class LaneMRound4bRunner(r4.Base):
         self.assertRefused("NOTHING_TO_ANCHOR", self.stop)
         self.assertEqual(len(self.records()), n)
 
-    def test_signal_held_at_the_stop_confirmation_anchors_nothing(self):
+    def test_signal_held_at_the_stop_confirmation_cannot_undo_it(self):
         self.call("begin", "baseline")
         (self.run / "STOP").write_text("{}")  # a plain STOP with no chained record
         n = len(self.records())
@@ -423,8 +423,8 @@ class LaneMRound4bRunner(r4.Base):
             sr._HELD.append(15)
 
         with patch.object(sr, "confirm", confirm):
-            self.assertRefused("INTERRUPTED_NOTHING_ANCHORED", self.stop)
-        self.assertEqual(len(self.records()), n)
+            self.assertEqual(self.stop(), 2)  # round 18: a typed and accepted stop is finished
+        self.assertEqual(len(self.records()), n + 2)  # STOP, FAIL of the open step
 
     def test_writer_target_needs_project_and_environment(self):
         run = self.history(*before("secret-provision"))
