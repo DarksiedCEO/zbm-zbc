@@ -394,6 +394,38 @@ class SittingOne(r11.Admission):
         self.assertEqual((sr.status(self.d)["stopped"], sr.status(self.run)["stopped"]), (True, True))
         self.assertIsNotNone(refused(self.adm, self.d, self.adm_plan, "begin", "capacity"))
 
+    def test_a_stop_of_sitting_1_is_seen_before_its_lock_and_the_key_store(self):
+        """rt-inquisitor p5: with sitting 1 busy, or the key store down, its STOP file is still seen, kept and named."""
+        ks = type(self.ks)
+        for how in ("busy", "busy, lands during the wait", "key store down"):
+            for act in ("begin", "status"):
+                self.doCleanups()
+                self.setUp()
+                self.bound(upto="capacity")
+                stop, real = self.run / "STOP", sr.RunLock.__enter__
+
+                def waited(lock):
+                    if Path(lock.d) == self.run.resolve():  # noqa: B023
+                        stop.touch()  # noqa: B023
+                    return real(lock)  # noqa: B023
+                with contextlib.ExitStack() as x:
+                    x.enter_context(patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0))
+                    if how == "key store down":
+                        own = json.loads((self.d / "manifest.json").read_text())["run_id"]
+                        get = ks.get_key
+                        x.enter_context(patch.object(ks, "get_key", lambda s, i, own=own, get=get: get(s, i) if i == own else sr.need(False, "KEYSTORE_READ_FAILED")))
+                    else:
+                        x.enter_context(sr.RunLock(self.run))
+                    stop.touch() if "lands" not in how else x.enter_context(patch.object(sr.RunLock, "__enter__", waited))
+                    if act == "status":
+                        self.assertEqual(sr.status(self.d)["sitting1"], "BINDING_BROKEN:SITTING1_STOPPED", how)
+                    else:
+                        self.assertEqual(refused(self.adm, self.d, self.adm_plan, "begin", "capacity"), "SITTING1_STOPPED", how)
+                stop.unlink()
+                for d in (self.run, self.d):
+                    self.assertTrue(rs.stop_marker(self.root, d).exists(), (how, act))
+                    self.assertEqual(sr.status(d)["stopped"], True, (how, act))
+
     def test_a_locked_or_unanswered_sitting_1_does_not(self):
         self.bound(upto="capacity")
         with patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0), sr.RunLock(self.run):

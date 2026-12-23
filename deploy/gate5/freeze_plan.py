@@ -667,7 +667,6 @@ def check_baseline_shape(b, expect, staged=None):
         closed(v, VOLUME_KEYS, where='volume')
         m = closed(v['mountedOn'], MOUNTED_KEYS, where='volume.mountedOn')
         need(all(type(m[k]) is str for k in MOUNTED_KEYS[0]), 'BASELINE_SCHEMA')
-    need(type(b['services']) is list, 'BASELINE_SCHEMA')
     for s in b['services']:
         closed(s, SERVICE_KEYS, where='service')
         closed(s['service'], SERVICE_ID_KEYS, where='service.service')

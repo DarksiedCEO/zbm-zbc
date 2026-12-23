@@ -149,7 +149,7 @@ class CommissionLedgerUrl(Base):
         self.assertEqual(" ".join(block.replace("\\\n", " ").split()), K.sitting_runner.COMMISSION_ONE_SHOT)
 
     def test_commissioning_refuses_unless_staged(self):
-        self.pass_steps("secret-commit")
+        self.pass_steps("secret-provision", "secret-commit")
         self.assertEqual(sr.BY_NAME["compliance-commission"]["pre"], "commission_guard")
         bad = []
         e = good_commission_guard()
@@ -193,7 +193,7 @@ class CommissionLedgerUrl(Base):
                 "--plan",
                 str(self.plan),
                 "--evidence",
-                self.evidence({**good_commission_guard(), "compliance_variable_names": __import__("runner2_support").guard_names()}),
+                self.evidence({**good_commission_guard(), "compliance_variable_names": __import__("runner2_support").guard_names(self.run, json.loads(self.plan.read_text()))}),
             )
         self.assertEqual(sr.record(self.run, "compliance-commission")["status"], "UNKNOWN")
 

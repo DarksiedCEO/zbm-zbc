@@ -208,7 +208,7 @@ class ListOrder(unittest.TestCase):
         shape(b)
         return b, fp.freeze(json.dumps(b), rs.reviewed_head())
 
-    def test_it(self):
+    def test_an_order_without_meaning_is_no_difference(self):
         for patterns, meaning in ((("services/x/**", "deploy/**"), False), (("services/**", "!services/x/**"), True)):
             b, frozen = self.plan(patterns)
             want = sr.expected_after("baseline", frozen, {})

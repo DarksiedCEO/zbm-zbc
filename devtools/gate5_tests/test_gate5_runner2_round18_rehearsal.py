@@ -8,6 +8,7 @@ import copy
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import unittest
@@ -194,7 +195,7 @@ LATE = {
         CHAIN_HEAD_MISMATCH CODE_FILE_MISSING: CODE_FILE_MISSING:* CODE_LIST_INVALID CODE_UNLISTED:*
         EVIDENCE_REUSED_IN_CHAIN KEYSTORE_UNAVAILABLE MANIFEST_HMAC_INVALID MANIFEST_SCHEMA PLAN_TARGET RECORD_HMAC_INVALID
         RECORD_NOT_BOUND_TO_RUN RECORD_SCHEMA RECORD_TOO_LARGE RECORD_TRANSITION RUN_DIR_ANCHOR_MISMATCH RUN_DIR_MISSING RUN_DIR_NOT_EMPTY
-        RUN_DIR_UNEXPECTED_ENTRY""",
+        RUN_DIR_UNEXPECTED_ENTRY RUN_DIR_NOT_BOUND_TO_MANIFEST""",
     "ORDER: records of this run that every begin and close writes; the rehearsal writes them in the same order": """
         *_STEP_NOT_BEGUN ADOPT_STEP_NOT_BEGUN CONVERGE_ROLES_NOT_RECORDED CONVERGE_STEP_NOT_BEGUN CRASH_STEP_NOT_BEGUN
         EXPECTED_STEP FIRST_DUE_NOT_RECORDED MERGE_MAIN_TIP_NOT_RECORDED MERGE_REVIEWED_HEAD_NOT_PINNED PREVIOUS_STEP_NOT_PASS
@@ -227,7 +228,7 @@ class Codes:
         if isinstance(e, ast.Constant):
             return [str(e.value)]
         if isinstance(e, ast.BinOp):
-            return [a + b for a in self.text(e.left) for b in self.text(e.right)]
+            return [re.sub(r"\*+", "*", a + b) for a in self.text(e.left) for b in self.text(e.right)]
         if isinstance(e, ast.IfExp):
             return self.text(e.body) + self.text(e.orelse)
         return [self.constants.get(getattr(e, "id", None), "*")]
@@ -331,7 +332,7 @@ class Rehearsed(unittest.TestCase):
         self.assertGreater(len(found), 190)
         # the functions that only pass a code on: freeze_plan's own export rules held for the frozen baseline already
         self.assertEqual(walk.relays, {"_verify_kind", "baseline_check", "decisions_obj", "export_for", "name_list", "need", "run_tool",
-                                       "secret_scan", "six_hour_rule"})
+                                       "secret_scan", "six_hour_rule", "state_read"})
 
     def test_the_checklist_lists_the_reasons(self):
         doc = (REPO / "docs/deploy/gate5-sitting-checklist.md").read_text()

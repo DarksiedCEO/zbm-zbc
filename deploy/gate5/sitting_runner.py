@@ -1943,12 +1943,14 @@ class sitting1_held:
         need(type(self.path) is str and self.path, 'SITTING1_REQUIRED')
         try:
             d1 = run_dir(self.path)
+            sitting1_seen_stopped(d1)  # round 19: before its lock and before any key-store call, like the run's own
             lock = RunLock(d1, shared=True)
             lock.__enter__()
         except OSError:
             raise Refused('SITTING1_UNREADABLE') from None
         except Refused as e:
             if str(e) == 'RUN_LOCKED':
+                sitting1_seen_stopped(d1)  # and again after the wait
                 raise Refused('SITTING1_LOCKED') from None
             raise
         self.lock = lock
@@ -1963,6 +1965,20 @@ class sitting1_held:
     def __exit__(self, *exc):
         self.lock.__exit__()
         return False
+
+def sitting1_seen_stopped(d1):
+    """Round 19 (rt-inquisitor p5): a STOP file or marker of sitting 1, seen without its lock and without the key store: durable
+    first, its latch as far as the key store answers, then the refusal."""
+    sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN')
+    if sighting is None:
+        return
+    latched = False
+    try:
+        m1, _ = load_manifest(d1)
+        latched = m1 is not None and stop_latched_read_only(d1, m1, keystore(), sighting)
+    except (Refused, OSError):
+        pass  # the marker holds it; the next command of sitting 1 writes the latch and the records
+    raise Refused('SITTING1_STOPPED' + undurable(sighting, latched))
 
 def _sitting1_read(d1, target):
     m1, m1_sha = load_manifest(d1)

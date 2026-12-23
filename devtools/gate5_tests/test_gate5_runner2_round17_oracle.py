@@ -174,6 +174,7 @@ class NoTestAsksTheCode(unittest.TestCase):
         "test_the_allowed_differences_are_exactly_the_frozen_operations": "compared with the oracle",
         "test_an_unknown_operation_refuses": "a mutated plan must refuse",
         "test_the_state_after_the_writer_needs_its_record": "literal refusals",
+        "test_an_order_without_meaning_is_no_difference": "round 19: literal labels",
         "templates_with": "round 18: a mutated plan must refuse in the rehearsal",
         "test_the_plans_own_commands_are_not_secrets": "round 18: no command of the plan is refused as a credential"}
 
