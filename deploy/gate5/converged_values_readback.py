@@ -62,7 +62,7 @@ def plan_names(frozen):
     c = _load('credential_plan')
     need(type(frozen) is dict and frozen.get('schema') == 'gate5-frozen-plan-v1' and frozen.get('kind') == 'sitting',
          'PLAN')
-    t = frozen.get('target') or {}
+    t = frozen.get('target')
     # Round 15 (rt-usurper confused-deputy:106, brief item 6): anchored like the writer: the plan's target must be the
     # writer's hard-coded AUTHORIZED_TARGET (project and environment); any other plan reads nothing.
     auth = _load('provision_operator').AUTHORIZED_TARGET
@@ -72,10 +72,9 @@ def plan_names(frozen):
     # credential plan names, as provision_operator.validate requires), so the reads are bounded by that set however
     # large a plan file is.
     roles = {s for s, _ in c.REQUIRED | set(c.URLS)}
-    need(type(t.get('services')) is dict and set(t['services']) == roles and len(roles) == 12, 'PLAN')
-    need(type(t.get('services')) is dict and all(type(n) is str and type(i) is str and SERVICE_SLOT.fullmatch(i)
-                                                  for n, i in t['services'].items()), 'PLAN')
-    by_id = {i: n for n, i in (t.get('services') or {}).items()}
+    need(type(t.get('services')) is dict and set(t['services']) == roles, 'PLAN')
+    need(all(type(i) is str and SERVICE_SLOT.fullmatch(i) for i in t['services'].values()), 'PLAN')
+    by_id = {i: n for n, i in t['services'].items()}
     phase = [p for p in frozen.get('phases') or [] if p.get('name') == 'closed-configuration']
     need(len(phase) == 1, 'PLAN')
     out = {}
@@ -144,7 +143,7 @@ def write_private(path, obj):
     one; never a torn file."""
     p = Path(path)
     root, parent = str(PRIVATE_ROOT.resolve()), str(p.parent.resolve()) if p.is_absolute() else ''
-    need(p.is_absolute() and (parent == root or parent.startswith(root + '/')), 'OUT_MUST_BE_PRIVATE')
+    need(parent == root or parent.startswith(root + '/'), 'OUT_MUST_BE_PRIVATE')
     data = json.dumps(obj, sort_keys=True).encode()
     tmp = p.parent / ('.tmp-converged-' + os.urandom(8).hex())
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

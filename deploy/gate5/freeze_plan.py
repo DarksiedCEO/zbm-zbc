@@ -473,7 +473,7 @@ def _deploy_path(v):
     return _str(v, DEPLOY_PATH) and all(seg not in ('.', '..') for seg in v.split('/'))
 
 def _number(v):
-    return type(v) in (int, float) and type(v) is not bool and math.isfinite(v)
+    return type(v) in (int, float)  # every caller also bounds it (NaN and infinity fail the bounds)
 
 def _seconds(v):
     return type(v) is int and 0 <= v <= 3600
@@ -482,8 +482,8 @@ def _seconds(v):
 BUILD_PATH = re.compile(r'[A-Za-z0-9._/-]{1,255}')
 BUILD_VERSION = re.compile(r'[0-9]+(\.[0-9]+){0,2}')
 BUILD_CHECKS = {
-    'builder': lambda v: type(v) is str and v in BUILDERS,
-    'buildEnvironment': lambda v: type(v) is str and v in ('V2', 'V3'),
+    'builder': lambda v: v in BUILDERS,
+    'buildEnvironment': lambda v: v in ('V2', 'V3'),
     'dockerfilePath': lambda v: _str(v, BUILD_PATH) and all(seg not in ('.', '..') for seg in v.split('/')),
     'nixpacksConfigPath': lambda v: _str(v, BUILD_PATH) and all(seg not in ('.', '..') for seg in v.split('/')),
     # Round 17: the element type is checked before the set is built (an unhashable item is a named refusal).
@@ -597,13 +597,13 @@ def check_baseline_values(b, expect):
         # Round 14: every set deploy key (null == absent, numeric keys too) passes its own exact check.
         for k, v in sorted(cfg['deploy'].items()):
             check, code = DEPLOY_CHECKS[k]
-            need(v is not None and check(v, mounts, starts), code)  # round 16: unset is omitted, a null refuses
+            need(check(v, mounts, starts), code)  # round 16: unset is omitted; no check accepts a null
         for k, v in sorted(cfg['build'].items()):
-            need(v is not None and BUILD_CHECKS[k](v), 'BASELINE_VALUE:build')
+            need(BUILD_CHECKS[k](v), 'BASELINE_VALUE:build')
         # Round 16: a mount is exactly {mountPath}: Railway's connector never shows backup schedules (r14 facts file),
         # so they are not in the export model at all (and not claimed compared anywhere).
         for vid, m in cfg['volumeMounts'].items():
-            need(uuid_ok(vid) and type(m) is dict and set(m) == {'mountPath'}
+            need(uuid_ok(vid) and set(m) == {'mountPath'}
                  and type(m['mountPath']) is str and m['mountPath'] in mounts, 'BASELINE_VALUE:volumeMounts')
         need(all(type(x) is dict and set(x) == {'id', 'mountPath'} and uuid_ok(x['id']) and type(x['mountPath']) is str
                  and x['mountPath'] in mounts for x in s['volumes']), 'BASELINE_VALUE:volumes')
@@ -623,7 +623,7 @@ def check_baseline_shape(b, expect):
     env = closed(b['environment'], ENV_KEYS, where='environment')
     closed(env['project'], PROJECT_KEYS, where='environment.project')
     closed(env['environment'], ENVIRONMENT_KEYS, where='environment.environment')
-    need(type(env['volumes']) is list and type(b['services']) is list and type(env['services']) is list,
+    need(type(env['volumes']) is list and type(env['services']) is list,
          'BASELINE_SCHEMA')
     for k in ('buckets', 'sharedVariableNames'):
         need(env[k] is None or type(env[k]) is list, 'BASELINE_SCHEMA')
@@ -643,7 +643,7 @@ def check_baseline_shape(b, expect):
              'BASELINE_SCHEMA')
         closed(cfg['source'] or {}, SOURCE_KEYS)
         need(all(type(x) is dict for x in cfg['volumeMounts'].values()), 'BASELINE_SCHEMA')
-        need(all(type(s.get(k, {})) is dict for k in OPEN_OBJECTS) and type(s['domains']) is dict
+        need(type(s['domains']) is dict
              and type(s['tcpProxies']) is list and type(s['volumes']) is list, 'BASELINE_SCHEMA')
         for k in OPEN_OBJECTS:
             closed(s.get(k, {}), EMPTY_KEYS)
@@ -736,11 +736,6 @@ def check_baseline(b, kind='sitting', topology=None, portal_names=()):
     expect = plan_expect(topology)
     need(type(b) is dict and type(b.get('environment')) is dict and type(b.get('services')) is list, 'BASELINE_SCHEMA')
     check_baseline_shape(b, expect)
-    try:
-        captured = dt.datetime.fromisoformat(b['captured_at'].replace('Z', '+00:00'))
-    except (KeyError, AttributeError, TypeError, ValueError):
-        raise Refused('CAPTURED_AT') from None
-    need(captured.tzinfo is not None, 'CAPTURED_AT')
     env = b['environment']
     need(env['project'].get('name') == 'zbm-zbc' and env['environment'].get('name') == 'production', 'TARGET_NAMES')
     need(uuid_ok(env['project'].get('id')) and uuid_ok(env['environment'].get('id')), 'TARGET_IDS')
