@@ -416,7 +416,7 @@ class MutagenR5(r4.Base):
     def test_m26_ledger_switch_foreign_name_refuses(self):
         self.history(*before("ledger-switch"))
         __import__("runner2_support").chain_begin(self.run, self.plan, "ledger-switch")
-        ev = {**T.staged("ledger-switch"), "compliance_variable_names": sorted(T.compliance_names()) + ["FOREIGN_NAME"]}
+        ev = {**T.staged("ledger-switch"), "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": sorted(T.compliance_names()) + ["FOREIGN_NAME"]}
         self.assertRefused("LEDGER_SWITCH_COMPLIANCE_NAMES", sr.verify, "ledger_switch", ev, self.run, self.frozen)
         ev["compliance_variable_names"] = sorted(T.compliance_names())
         self.assertTrue(sr.verify("ledger_switch", ev, self.run, self.frozen))

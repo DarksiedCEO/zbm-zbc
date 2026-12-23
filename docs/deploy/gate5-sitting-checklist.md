@@ -45,18 +45,11 @@ and unexpected failures; stop on a failed gate, with no automatic retry.
    explicit founder GO. Gate 5 remains HOLD until every preceding check passes.
    (Round 10: a separate, later admission run, bound to the completed sitting-1 run; see the round-10 section.)
 
-## Dry-run command (no Railway access)
+## Review before staging (no separate dry-run command)
 
-Run locally with the private names/settings-only baseline:
-
-```sh
-node deploy/gate5/apply_plan.mjs /absolute/private/production-baseline.json deploy/gate5/release_images.json
-```
-
-Output is a review artifact, not an API payload or deployment authorization.
-It currently binds the four existing owner image/settings updates only.
-New resources, secure variables, routing, resource limits and schedule activation
-remain separate phases needing their concrete approved inputs and returned IDs.
+[Round 17 (rt-nemesis unowned-surface:53): the offline command that stood here, `apply_plan.mjs` run by hand, is retired:
+it accepts no export the runner accepts.] The owner image and settings changes are reviewed in the table that
+`begin closed-configuration` prints from the accepted export: one row per real difference.
 The targeted tools support staged environment-scoped changes. Never use live
 connect_service_source: its default scope includes every environment. Never apply
 this repository's partial SDK graph. Before committing any stage, compare the
@@ -394,16 +387,17 @@ Close evidence per step (names and status only):
 |---|---|
 | baseline | (round 10b: captured after `begin baseline`, at most 30 minutes old) the raw baseline export: IDs equal the frozen target (round 4: each owner volume's `mountedOn.serviceId` equals that owner's bound service ID), names/domains/TCP proxies/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the 126 image source files (the Compliance Dockerfile and the files it copies into the image; IMAGE_SOURCE_COUNT) in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
 | decisions | none; no OPEN/RECOMMENDED entry. Round 9: every entry is printed (id, status, blocks, fp). Round 10: Andre types the fp of EVERY entry, whatever its status; zero entries refuse `DECISIONS_EMPTY`; the note names every entry with its status and what each unresolved one still blocks (today DEFERRED D14, D16: admission). In an admission run, no entry may still block admission (`ADMISSION_BLOCKED_BY_DECISIONS:<ids>`, before anything is begun) |
-| production-branch-repoint | as before; the image digests are recorded for later readbacks |
+| production-branch-repoint | as before, plus `captured_at` (round 17); the image digests are recorded for later readbacks |
 | merge | `services` (four: repo, branch `production`, full commit, image digest = repoint), `result` PASS, `checked` |
 | new-resources | [Round 12, path A: ADOPT] a production export captured after this begin, on exactly the plan's target (every service and volume id, attachments), adopted volumes at the plan's path/size/region, client-portal empty (D01). Replaces the round-3 'new UUIDs' rule |
-| closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true. closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. Round 10: both also `captured_at`, after the step's UNKNOWN record, at most 30 minutes old (`HEALTH_NOT_FRESH`). owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20), and (round 10b, R10-Q2) `captured_at` like the other owners |
-| secret-commit | begin: Compliance guard. close: `staged_names` exactly the names the secret-provision PASS recorded (writer-state.json must still have the recorded sha256), `staged_services` their services, readback of the four as for merge |
+| closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true, `captured_at` (round 17: on every staged readback). closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. Round 10: both also `captured_at`, after the step's UNKNOWN record, at most 30 minutes old (`HEALTH_NOT_FRESH`). owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20), and (round 10b, R10-Q2) `captured_at` like the other owners |
+| secret-commit | begin: Compliance guard plus `production_export` (round 17). close: `captured_at`, `staged_names` exactly the names the secret-provision PASS recorded (writer-state.json must still have the recorded sha256), `staged_services` their services, readback of the four as for merge |
 | compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) |
-| ledger-switch | staged ledger and compliance, plus `compliance_variable_names` (after the commit): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
-| routing | staged routing services plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>, "deployment_id": <UUID>, "captured_at": <instant>}` (round 8: four fields; every row's `deployment_id` new, see rounds 8 and 9) |
+| ledger-switch | staged ledger and compliance, `captured_at`, plus `compliance_variable_names` (after the commit) with its own `compliance_names_captured_at` (round 17): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
+| routing | staged routing services (`captured_at`) plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>, "deployment_id": <UUID>, "captured_at": <instant>}` (round 8: four fields; every row's `deployment_id` new, see rounds 8 and 9) |
 | capacity | `measured_at` (one canonical instant) and five stores as `capacity_report.py` reads them; every store's source bytes > 0 and one-client growth > 0; result `CAPACITY_ONLY_PASS`. Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`). Round 11: `capacity_report.py` inside the runner allows the same 60 s ahead (on its own, the command allows none and refuses `FRESH_MEASUREMENT_REQUIRED`); a `measured_at` more than 60 s ahead refuses `CAPACITY_FRESH_MEASUREMENT_REQUIRED` |
-| schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used) |
+| schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used); `captured_at` (round 17) |
+| crash-notification | (round 17) `{"service": "backup-trigger", "deployment_id": <UUID, not recorded before in this run>, "deployment_status": "CRASHED", "crashed_at": <instant after begin>, "matching_email_received": true, "captured_at": <instant>}` |
 | backup-proof, schedule-removal, portal, admission | attestation `result` PASS with exactly the step's named checks, taken from its action text (each action split at `; `, admission's at `, `; order free; a missing, extra or other check refuses `ATTESTATION_CHECKS_NOT_STEP`; R4-Q4, Andre 2026-12-21). The runner still records the operator's typing, not a probe |
 
 ```sh
@@ -558,7 +552,8 @@ defended.
 
 - **One STOP function.** Every STOP decision (fail_step, a fatal guard fact at begin, close FAIL, a signal, a STOP file
   seen while a record is written) goes through one function: the run's key-store STOP latch first, then the plain
-  STOP file, then the chained STOP record (and FAIL of a begun step). The latch alone stops the run (status shows it).
+  STOP file, then the chained STOP record (and FAIL of a begun step). The latch alone stops the run (status shows it; round 17:
+  `stop_latch`, and a latch status cannot read is shown as UNREADABLE with a non-zero exit).
   If both the latch and the file fail, the double-fault marker is written and every command but `status` refuses until
   `stop` succeeds; if nothing durable can be written the refusal says `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED`.
 - **STOP during a transition.** A begin or close that sees a STOP file appear while its record is written now exits
@@ -1064,7 +1059,9 @@ Path A (built after R12-Q1, approved 01:42 PT, and R12-Q2, approved 01:49 PT, bo
   - `begin` needs a fresh production export (after the last record). It prints `pre_check` = `converge diff`: per role
     the source image if it differs, the readable settings that differ (start command, restart policy, draining,
     overlap), every target variable (all staged again: the Nov 22 staging is not trusted), and `delete`: data-path
-    variables the target does not set (today finance `FINANCE_DATA_DIR`).
+    variables the target does not set (today finance `FINANCE_DATA_DIR`). [Round 17 correction (five attackers :2287,
+    :2535): `delete` was every name not in the expected state, and other drift was not shown. Now the table is the full
+    comparison's own differences, and any difference the frozen operations do not remove refuses; see Round 17.]
   - Stage exactly that diff; commit.
   - The close evidence adds `converged_export`, a fresh export after the commit. Every role must match the target (no
     source or setting difference, every target variable name present, no retired name), else
@@ -1138,7 +1135,8 @@ Refusals: `ADOPT_INCOMPLETE:<what>`, `CONVERGE_INCOMPLETE:<what>`, and `ADOPT_PO
 - `converged_export`: taken after the commit. It must be more than 60 s after the begin record and must not be the
   begin export (`CONVERGED_NOT_AFTER_BEGIN`, `CONVERGED_SAME_AS_BEGIN`).
 
-`begin closed-configuration` prints the differences as a table: `service | field | current | target`.
+`begin closed-configuration` prints the differences as a table: `service | field | current | target`. [Round 17: exactly
+the comparison's differences, and only those the frozen plan removes; anything else refuses `CONVERGE_BEGIN_DRIFT:<what>`.]
 
 **Other changes.**
 - Every service's deploy settings are pinned at the baseline (`BASELINE_DEPLOY_DRIFT:<service>`).
@@ -1376,7 +1374,8 @@ refuses `BASELINE_FIELD_MISSING:<path>` (the field is named). The one spelling o
   of them Railway actually shows is a Mac dry-run item.
 - The client-portal build must be `{}` or exactly `{"builder": "RAILPACK", "buildEnvironment": "V3"}`; any other build
   block refuses `ADOPT_PORTAL_NOT_EMPTY` at new-resources (the documented code: since Round 16 the schema accepts
-  every documented build block, so the ADOPT check is the one that refuses).
+  every documented build block, so the ADOPT check is the one that refuses). [Round 17: and already at freeze and at the
+  baseline, `BASELINE_PORTAL_NOT_EMPTY`.]
 
 **Comparison rules (generated).** The runner compares with one table (`FIELD_SPECS`); every PASS note is generated
 from what the comparison actually compared: it names each field compared (with how many services or volumes) and each
@@ -1393,7 +1392,8 @@ field not compared (with how many and why). The lines between the markers below 
 <!-- comparison-rules:end -->
 
 **Reporting on every export.** The closed-configuration begin export is checked for reporting too: a nullable field
-reported on one side only refuses `CONVERGE_BEGIN_REPORTED:<what>` before the table.
+reported on one side only refuses before the table [Round 17: as `CONVERGE_BEGIN_DRIFT:<what>-reported`, with every other
+unplanned difference].
 
 **Decision fingerprints.** No decision text changed in Round 16: D01 stays `b50b1a14`, D07 stays `f391adba`.
 
@@ -1403,3 +1403,54 @@ reported on one side only refuses `CONVERGE_BEGIN_REPORTED:<what>` before the ta
 - `ALERT_RECEIPT_REUSED` compares the receipt id with the string values recorded in this run (never a facts key),
   case-insensitively.
 
+### Round 17 (brief gate5-runner2-round17.md; DRAFT)
+
+**closed-configuration begin.** The begin export is compared in full with the state the phase must reach. The only
+differences allowed are those the frozen plan's own closed-configuration operations remove. Anything else refuses
+`CONVERGE_BEGIN_DRIFT:<what>` and nothing is begun: a field the plan does not touch, a service outside the phase, a
+variable nobody planned to delete. The table shows one row per difference; DELETE appears only for the frozen delete
+operations. Checked again after the typed confirmation.
+
+**What a PASS note says.** Every note about an export (the baseline and the admission baseline included) is generated from
+the comparison. It ends with the export's own `limitations`, word for word (at most 16). `close ... PASS` prints the note
+(`pass_will_record`) before you type the confirmation: read it. Every note then says who vouches for the evidence
+(`source: ...`): the runner never reads Railway itself.
+
+**When evidence was captured.** Every readback of production carries `captured_at`: the instant of the readback, after the
+step's begin and at most 30 minutes old. For a staged step it is the readback AFTER the commit; if it gets too old, read
+back again. New keys: `captured_at` on every staged readback, the repoint, the schedule readback and the crash;
+`compliance_names_captured_at` at ledger-switch; `service`, `deployment_id` and `crashed_at` for the crash. Two kinds have
+no capture time and their notes say so: the commissioning output (image-pinned one-shot) and attestations (your statement).
+`converged_values_readback.py` stamps the time before its first read.
+
+**An export is used once.** An export inside other evidence (`converged_export`, `production_export`) is registered as used
+on its own. The writer's inventory export must be taken more than 60 s after the closed-configuration PASS
+(`INVENTORY_NOT_AFTER_LAST_RECORD`), and `production_export` more than 60 s after the writer's PASS.
+
+**secret-commit begin needs `production_export`** next to the Compliance guard fields: a full export taken after the writer.
+It must equal the closed-configuration state plus exactly the names the writer recorded; anything else refuses
+`SECRET_COMMIT_DRIFT:<what>` before the commit, and you can begin again with a new export. If Railway shows the writer's
+names as staged changes, list them as plain names in that service's `stagedChanges`; any other staged change refuses.
+Which of the two Railway shows is a Mac dry-run item.
+
+**The writer's inventory during long typing.** The export must be at most 30 minutes old at begin. While you type it may
+age up to the printed budget (30 minutes + 3575 s, shown as `inventory_export_max_age_seconds_at_ready`); past that,
+`INVENTORY_EXPIRED_AT_READY` and nothing is begun.
+
+**Checked earlier.** The client-portal must be EMPTY already at the freeze and the baseline
+(`BASELINE_PORTAL_NOT_EMPTY`). The baseline also refuses a plan whose operations cannot reach its own target
+(`PLAN_DOES_NOT_CONVERGE:<what>`). `begin production-branch-repoint` refuses `NOT_READY:<what>` before anything is typed:
+fetch origin/main and the reviewed head into this checkout first (a full, not shallow, clone).
+
+**STOP.** A STOP file that any command sees, at any moment, stops the run for good, also if the file is deleted later. A
+STOP file in a run directory that has no run yet makes that directory unusable (`RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY`).
+`status` shows `stop_latch` (NOT_SET, SET, or UNREADABLE with exit 2). When a refused command already completed the stop,
+`stop` answers `NOTHING_TO_ANCHOR`: nothing is left to do.
+
+**Exports.** One credential filter covers every string of an export, at the freeze and in the runner
+(`BASELINE_MAY_CONTAIN_SECRET`). Build commands follow the start command's rule: no `=`, `@`, quotes, braces or `&`. A
+service without a source is `null`, never `{}`; `isEphemeral` is exactly `false` or `null`; at most 2048 names per service.
+
+**Accepted.** The alert receipt is checked against this run only; that it is new to the provider is your readback.
+
+**Decision fingerprints.** No decision text changed in Round 17: D01 stays `b50b1a14`, D07 stays `f391adba`.

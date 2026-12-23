@@ -512,7 +512,7 @@ class LedgerSwitchExactNames(R3Base):
         self.begin_open("ledger-switch")
         for names in ([], ["PORT"], ["COMPLIANCE_LEGAL_TOKEN", "COMPLIANCE_LEGAL_CALLER_TOKEN"]):
             with self.subTest(names=names), self.assertRaises(sr.Refused):
-                self.close("ledger-switch", {**staged("ledger-switch"), "compliance_variable_names": names})
+                self.close("ledger-switch", {**staged("ledger-switch"), "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": names})
         self.assertEqual(self.status_of("ledger-switch"), "UNKNOWN")
 
 

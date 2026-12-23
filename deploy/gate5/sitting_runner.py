@@ -413,7 +413,11 @@ STEPS = [
         'If the commit started a new build, redeploy each service\'s recorded pre-repoint deployment (same image)',
         'Read back per service: branch production, branch head and deployment commit 569b029, image digest unchanged; '
         'Ledger: same volume at /data, LEDGER_LOG_PATH under /data, variable names, restart policy and all other '
-        'settings unchanged; record new rollback deployment IDs'],
+        'settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); '
+        'record new rollback deployment IDs',
+        'Begin first makes every later refusal that is already certain (NOT_READY:<what>, round 17): writer target and '
+        'names precheck, one-time latches, decisions blocking a later step, the reviewed head and fetched main in this '
+        'checkout, time zone data'],
         'Stage source branch back to its frozen value for the affected service; redeploy its recorded pre-repoint '
         'deployment; read back commit 569b029.', 'repoint'),
     step('merge', 'operator', ['production-branch-repoint'], ['Approve exact reviewed head and CI; squash merge: main '
@@ -441,14 +445,14 @@ STEPS = [
         'At this PASS the runner prints the deadline for control-activation and schedule-activation (one hour before '
         'the first due: 02:00 PST / 03:00 PDT on the next Los Angeles morning); status shows it too',
         'CONVERGE (round 12-14, path A): begin needs a fresh production export (after the last record); the runner '
-        'prints a table of what differs from the plan\'s closed-configuration target per role: source image, deploy '
-        'settings (start command, restart policy, draining, overlap, health check, cpu, memory, cron schedule and every '
-        'other deploy setting), every target variable (all are staged again: the Nov 22 staging is not trusted) and '
-        'every retired data-path variable to delete (the frozen plan carries the delete operations)',
+        'compares it in full with the state the phase must reach. Every difference must be one the frozen plan\'s own '
+        'closed-configuration operations remove; any other refuses CONVERGE_BEGIN_DRIFT:<what>, nothing begun (round '
+        '17). The table shows exactly those differences, one row each (DELETE only for the frozen plan\'s delete '
+        'operations), then every variable to stage (all again: the Nov 22 staging is not trusted)',
         'Stage the frozen plan\'s closed-configuration operations: per-role source/settings/disabled variables '
         '(BACKUP_LAUNCH_ENABLED=0) and the deletes; Ledger is NOT staged (D06); observer BACKUP_FIRST_DUE_UTC_SECONDS = '
         '11:00 UTC on the day after the America/Los_Angeles date of THIS close (D12; the Nov 22 value is not reused). '
-        'The staged services must include every role with a source, setting or delete row (recorded at begin)',
+        'The staged services must include every role with a difference in the table (recorded at begin)',
         'Compare staged diff to the printed diff; separate approval; commit; close evidence: the staged readback, the '
         'chosen backup_first_due_utc_seconds (checked and recorded), converged_export (a fresh export after the commit, '
         'compared with the plan by the one comparison: the PASS note names exactly the fields compared and not '
@@ -472,7 +476,11 @@ STEPS = [
     step('secret-commit', 'operator', ['secret-provision'], ['Begin needs Compliance guard evidence: every Compliance '
                                                              'deployment stopped at config.load; COMPLIANCE_LEGAL_URL '
                                                              'absent and both Legal tokens present; no railway config '
-                                                             'apply',
+                                                             'apply; plus production_export (round 17): a fresh full '
+                                                             'export, more than 60 s after the writer PASS, equal to the '
+                                                             'closed-configuration state plus exactly the writer\'s '
+                                                             'names (in variableNames, or as plain names in '
+                                                             'stagedChanges if Railway shows them staged)',
         'Staged diff contains exactly the writer names from writer-state.json and nothing else (D04); approve; commit; '
         'close evidence lists those staged names and the runner compares them with writer-state.json',
         'Read back (round 15: the runner checks commit AND deployment ids): legacy Ledger, orchestrator, '
@@ -501,8 +509,9 @@ STEPS = [
                                                                   'change and the removal of LEDGER_SERVICE_URL from '
                                                                   'Compliance; compare against frozen plan; separate '
                                                                   'approval; commit',
-        'Close evidence: staged services exactly ledger and compliance, plus the names-only Compliance variable '
-        'readback after the commit; LEDGER_SERVICE_URL must be absent'],
+        'Close evidence: staged services exactly ledger and compliance (captured_at), plus the names-only Compliance '
+        'variable readback after the commit with its own compliance_names_captured_at; LEDGER_SERVICE_URL must be '
+        'absent'],
         'Redeploy recorded legacy Ledger rollback deployment.', 'ledger_switch'),
     step('routing', 'operator', ['ledger-switch'], ['Staged routing phase is the only URL writer (D02); existing public domains stay (D08); compare the raw staged diff, not CLI list output (D05); approve; commit',
         'Redeploy CURRENT deployments of orchestrator, stripe-gateway, detection (production@569b029); never rebuild '
@@ -526,11 +535,13 @@ STEPS = [
         'Close evidence: staged coordinator and observer, control_health "healthy", control_authentication "PASS", '
         'alert_delivery_receipt_id of the delivered test alert'],
         'Disable observer alerts and coordinator launch; redeploy.', 'staged'),
-    step('crash-notification', 'operator', ['control-activation'], ['Founder confirms effective notification settings; approved synthetic crash on approved target; matching email received'],
+    step('crash-notification', 'operator', ['control-activation'], ['Founder confirms effective notification settings; approved synthetic crash on the approved target, backup-trigger (D09); matching email received',
+        'Close evidence: service, the crashed deployment_id (not recorded before in this run), deployment_status CRASHED, '
+        'crashed_at and captured_at (both after this begin), matching_email_received'],
         'Redeploy the recorded healthy deployment of the crash target.', 'crash'),
     step('schedule-activation', 'operator', ['crash-notification'], ['Set trigger launch, cron 0 11 * * *; read back trigger launch, cron and the observer first due; first due must equal '
         'the value recorded at closed-configuration (D12: 11:00 UTC on the day after the America/Los_Angeles date of '
-        'that close)'],
+        'that close); captured_at = the instant of this readback'],
         'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.', 'schedule'),
     step('backup-proof', 'operator', ['schedule-activation'], ['All-five seal/verify/restart/reopen; B2 snapshots and catalog; restore to approved empty isolated targets; reconcile; delete targets; report cost'],
         'Keep platform backup schedules; delete only approved restore targets; preservation repository untouched.', 'attest'),
@@ -2488,7 +2499,10 @@ EVIDENCE_KINDS = {
     'seo_activation': EvidenceKind(when='step', fields=('captured_at',), code='HEALTH', source=READBACK_SOURCE),
     'secret_commit': EvidenceKind(when='step', fields=('captured_at', 'services.*.captured_at'), code='READBACK',
                                   source=READBACK_SOURCE),
-    'ledger_switch': EvidenceKind(when='step', fields=('captured_at',), code='LEDGER_SWITCH', source=READBACK_SOURCE),
+    # Two separate readbacks, so two instants: the staged/committed services and the names list (rt-revenant p1: a list
+    # saved before commissioning).
+    'ledger_switch': EvidenceKind(when='step', fields=('captured_at', 'compliance_names_captured_at'), code='LEDGER_SWITCH',
+                                  source=READBACK_SOURCE),
     'routing': EvidenceKind(when='step', fields=('captured_at', 'services.*.captured_at'), code='READBACK',
                             source=READBACK_SOURCE),
     'commission': EvidenceKind(when='none', fields=(), code='COMMISSION', source='source: the output of the image-pinned '
@@ -2769,8 +2783,9 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         need(ev['native_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'OWNER_NOT_HEALTHY')
         return note + '; native health and control authentication PASS and seo audits killed by env (D16) as read back', None
     if kind == 'ledger_switch':
-        need(type(ev) is dict and set(ev) == STAGED_KEYS | {'compliance_variable_names'}, 'STAGED_SCHEMA')
-        note = staged_check({k: v for k, v in ev.items() if k != 'compliance_variable_names'}, 'ledger-switch')
+        need(type(ev) is dict and set(ev) == STAGED_KEYS | {'compliance_variable_names',
+                                                                    'compliance_names_captured_at'}, 'STAGED_SCHEMA')
+        note = staged_check({k: v for k, v in ev.items() if k in STAGED_KEYS}, 'ledger-switch')
         names = name_list(ev['compliance_variable_names'], VARIABLE_NAME, 'LEDGER_SWITCH_SCHEMA')
         need('LEDGER_SERVICE_URL' not in names, 'COMMISSION_LEDGER_URL_STILL_ON_COMPLIANCE')
         # Round 4: the readback must be exactly the names Compliance holds at this point (non-empty), not merely

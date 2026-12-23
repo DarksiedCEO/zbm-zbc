@@ -364,7 +364,7 @@ class ClosedConfiguration(r13.LiveBase):
         self.assertEqual(rec["facts"], {"converge_roles": ["finance"]})
         printed = self.out.getvalue()
         self.assertIn("converged_values", printed)
-        self.assertIn("cpu, memory, cron schedule", printed)
+        self.assertIn("Every difference must be one the frozen plan's own", printed)  # round 17: the step text
         import time
         time.sleep(0.6)
         due = T.first_due()

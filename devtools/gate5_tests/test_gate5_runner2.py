@@ -858,7 +858,7 @@ class EvidenceFuzzNeverCrashes(Base):
             "secret_commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
                               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
                               "services": readback()},
-            "ledger_switch": {**staged("ledger-switch"), "compliance_variable_names": compliance_names()},
+            "ledger_switch": {**staged("ledger-switch"), "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": compliance_names()},
             "routing": {**staged("routing"), "services": routing_rb()},
             "seo_activation": {"staged_services": ["seo"], "unrelated_staged_changes": 0,
                                "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "seo_capabilities_by_env": sorted(sr.SEO_KILLED),
@@ -1443,9 +1443,9 @@ class LedgerSwitchProof(Base):
     def test_refusals(self):
         names = compliance_names()
         for ev in ({**staged("ledger-switch"), "staged_services": []}, staged("ledger-switch"),
-                   {**staged("ledger-switch"), "compliance_variable_names": names + ["LEDGER_SERVICE_URL"]},
-                   {**staged("ledger-switch"), "compliance_variable_names": names + ["LEDGER_SERVICE_URL\u200b"]},
-                   {**staged("ledger-switch"), "staged_services": ["ledger"], "compliance_variable_names": names}):
+                   {**staged("ledger-switch"), "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": names + ["LEDGER_SERVICE_URL"]},
+                   {**staged("ledger-switch"), "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": names + ["LEDGER_SERVICE_URL\u200b"]},
+                   {**staged("ledger-switch"), "staged_services": ["ledger"], "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": names}):
             with self.subTest(ev=str(ev)[-60:]), self.assertRaises(sr.Refused):
                 self.close("ledger-switch", ev)
         self.assertEqual(self.status_of("ledger-switch"), "UNKNOWN")
@@ -1453,7 +1453,7 @@ class LedgerSwitchProof(Base):
     def test_good(self):
         if not HEAD:
             self.fail("base ledger-switch takes no names readback")
-        ev = {**staged("ledger-switch"), "compliance_variable_names": compliance_names() + ["RAILWAY_SERVICE_ID"]}
+        ev = {**staged("ledger-switch"), "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": compliance_names() + ["RAILWAY_SERVICE_ID"]}
         self.assertEqual(self.close("ledger-switch", ev), 0)
 
 
@@ -1875,7 +1875,7 @@ class WholeSittingWiring(Base):
                                       "services": readback()},
             "compliance-commission": commission(),
             "ledger-switch": lambda: {**staged("ledger-switch"),
-                                      "compliance_variable_names": compliance_names(self.written_names())},
+                                      "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": compliance_names(self.written_names())},
             "routing": {**staged("routing"), "services": routing_rb()},
             "owner-limits": staged("owner-limits"),
             **{"owner-activation:" + o: {"staged_services": [o], "unrelated_staged_changes": 0,

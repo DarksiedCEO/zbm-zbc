@@ -170,7 +170,9 @@ class NoTestAsksTheCode(unittest.TestCase):
         "test_M37_a_baseline_cron_schedule_must_be_cleared_by_converge": "compared with independent_export",
         "test_runner_answers_equal_the_oracle": "compared with the oracle", "test_the_plan_is_the_oracle": "the pin",
         "test_changing_any_single_leaf_of_the_production_operations_is_noticed": "the proof",
-        "test_the_runners_target_is_the_oracle": "the pin"}
+        "test_the_runners_target_is_the_oracle": "the pin",
+        "test_the_allowed_differences_are_exactly_the_frozen_operations": "compared with the oracle",
+        "test_an_unknown_operation_refuses": "a mutated plan must refuse"}
 
     def test_every_other_use_is_a_listed_subject(self):
         found = {}
