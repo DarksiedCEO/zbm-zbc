@@ -75,6 +75,8 @@ STEP_NAMES = ('baseline', 'decisions', 'production-branch-repoint', 'merge', 'ne
               'schedule-activation', 'backup-proof', 'schedule-removal', 'portal', 'capacity', 'admission')
 BLOCK_NAMES = frozenset(STEP_NAMES) | frozenset(n.split(':', 1)[0] for n in STEP_NAMES)
 BASELINE_LIMIT = 4_000_000
+NAMES_PER_SERVICE_LIMIT = 2048  # round 17 (rt-siphon :2228): the writer's own cap (provision_operator.validate)
+LIMITATIONS_LIMIT = 16  # round 17: the export's own disclaimers are shown and recorded in full, so they are few
 # Same refusal set as sitting_runner.BAD_CHARS: C0/C1 controls (tab, newline, CR excepted), every Unicode Bidi_Control
 # (U+061C, U+200E/F, U+202A-E, U+2066-9), zero-width, line/paragraph separators, BOM, lone surrogates and tag
 # characters. A plan the runner would refuse is never written.
@@ -104,6 +106,45 @@ def check_plan_values(obj, code):
         elif type(o) is float:
             need(math.isfinite(o), code + '_NON_FINITE_NUMBER')
 
+# Round 17 (class G; rt-gremlin secret-exposed build.buildCommand/watchPatterns): the ONE credential filter, used by the
+# freeze on every string of an export and by the sitting runner on every string of its evidence (secretish).
+SECRETISH = re.compile(r'[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\$\{\{')
+# Credentials embedded in a URL (linear): ANY userinfo in a scheme://authority (user:password@, :password@, token@).
+URL_AUTHORITY = re.compile(r'[^/\s?#]*')
+URL_SCHEME_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-')
+
+def url_credential(s):
+    """True if s holds scheme://<userinfo>@host anywhere. Linear: each authority ends at the next '/', so the
+    authorities scanned after successive '://' never overlap."""
+    i = s.find('://')
+    while i != -1:
+        if i > 0 and s[i - 1] in URL_SCHEME_CHARS and '@' in URL_AUTHORITY.match(s, i + 3).group():
+            return True
+        i = s.find('://', i + 3)
+    return False
+
+def secretish(s):
+    return SECRETISH.search(s) is not None or url_credential(s)
+
+IMAGE_DIGEST = re.compile('@sha256:[0-9a-f]{64}')
+
+def credential_free(o, code='BASELINE_MAY_CONTAIN_SECRET'):
+    """Round 17: every key and string of an export (any depth). The only long hex allowed is one image digest, at the
+    end of a value under the key 'image'."""
+    stack = [(None, o)]
+    while stack:
+        key, v = stack.pop()
+        if type(v) is dict:
+            for k, x in v.items():
+                need(not secretish(k), code)
+                stack.append((k, x))
+        elif type(v) is list:
+            stack.extend((key, x) for x in v)
+        elif type(v) is str:
+            if key == 'image' and IMAGE_DIGEST.fullmatch(v[-72:]) is not None:
+                v = v[:-72]
+            need(not secretish(v), code)
+
 class Refused(ValueError):
     pass
 
@@ -124,10 +165,11 @@ def uuid_ok(v):
 
 # Round 5: the baseline export has a CLOSED schema at every level the plan or the runner reads (an unknown key
 # refuses). Round 6: the provider's setting objects are closed too, to the keys the freeze or the runner reads:
-# config.deploy to restartPolicyType and startCommand (strings or null); config.build, latestDeployment, tracing
-# and the service's environment to nothing (empty objects, or absent). (Round 13-15: deploy is DEPLOY_FIELDS,
-# latestDeployment {id, at}, config.build empty or exactly DEFAULT_BUILD; see below.) Every variableNames entry must match the
-# variable-name grammar. So no value (variable or other) has anywhere to go in a baseline.
+# config.deploy to DEPLOY_FIELDS, config.build to BUILD_FIELDS, latestDeployment to {id, at} or null; tracing and the
+# service's environment to nothing (empty objects, or absent). Every variableNames entry must match the variable-name
+# grammar. Round 17 (rt-gremlin :130): an export does have free-text fields (start, pre-deploy and build commands, watch
+# patterns, limitations, labels, image and repo names), so every string in it passes ONE credential filter
+# (credential_free) and the command-like fields also pass free_text (no '=', '@', quotes or braces: no NAME=value).
 TOP_KEYS = ({'captured_at', 'environment', 'services'}, {'schema', 'authority', 'limitations'})
 # Round 12 (R12-Q3): environment.services is REQUIRED (the real export lists every service there; export_model then
 # requires it to equal services[]).
@@ -176,9 +218,9 @@ PLATFORM_DEPLOY_KEYS = frozenset({'useLegacyStacker', 'ipv6EgressEnabled', 'runt
 # portal, like legal). A portal with any other value of one of them is not EMPTY (D01).
 PLATFORM_DEFAULTS = {'useLegacyStacker': False, 'ipv6EgressEnabled': False, 'runtime': 'V2',
                      'multiRegionConfig': {'us-west2': {'numReplicas': 1}}}
-# Round 15 (same addendum): the live client-portal also reports a build block, Railway's default one. config.build is
-# either empty/absent (the operator strips any other build block, checklist) or EXACTLY this block; anything else
-# refuses. The export model keeps it and the runner pins it unchanged.
+# Round 15 (same addendum): the live client-portal also reports a build block, Railway's default one. An EMPTY portal
+# (portal_empty) has no build block or exactly this one. Every other service's block is kept as reported (Round 16,
+# BUILD_FIELDS below) and compared in full.
 DEFAULT_BUILD = {'builder': 'RAILPACK', 'buildEnvironment': 'V3'}
 # Round 16 (REDESIGN A item 2; rt-counterfeit vacuous-success-condition:2467): build blocks are kept AS REPORTED and
 # compared in full. The accepted keys are Railway's documented build fields
@@ -396,6 +438,10 @@ LIMITATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.;:()_/-]{0,299}")  # no '=', '
 # Round 7: a non-owner service's startCommand (strings only) has the same plain grammar as a limitation; a real
 # start command with '=', '@', quotes or braces refuses at freeze (fails closed: hand the founder the readback).
 START_COMMAND = LIMITATION
+# Round 17 (class G): one grammar for every command-like free-text field (startCommand, preDeployCommand, buildCommand):
+# LIMITATION's (no '=', '@', quotes or braces). A watch pattern additionally may hold '*', '!' and '?' and start with
+# '/', '*', '!' or '.'. A real build command that needs '=' or '&' refuses at freeze (fails closed: hand the founder it).
+WATCH_PATTERN = re.compile(r'[A-Za-z0-9/*!.][A-Za-z0-9 ,.;()_/*!?-]{0,254}')
 RESTART_POLICIES = ('ON_FAILURE', 'ALWAYS', 'NEVER')
 BACKUP_SCHEDULES = ('DAILY', 'WEEKLY', 'MONTHLY')
 REGIONS = re.compile('[a-z]{2,10}-[a-z]{2,12}[0-9]{0,2}')
@@ -435,15 +481,15 @@ def _seconds(v):
 # Round 14: one exact check per DEPLOY_FIELDS key (value after null == absent), with its refusal code.
 BUILD_PATH = re.compile(r'[A-Za-z0-9._/-]{1,255}')
 BUILD_VERSION = re.compile(r'[0-9]+(\.[0-9]+){0,2}')
-BUILD_COMMAND = re.compile(r'[ -~]{1,1024}')
 BUILD_CHECKS = {
     'builder': lambda v: type(v) is str and v in BUILDERS,
     'buildEnvironment': lambda v: type(v) is str and v in ('V2', 'V3'),
     'dockerfilePath': lambda v: _str(v, BUILD_PATH) and all(seg not in ('.', '..') for seg in v.split('/')),
     'nixpacksConfigPath': lambda v: _str(v, BUILD_PATH) and all(seg not in ('.', '..') for seg in v.split('/')),
-    'watchPatterns': lambda v: (type(v) is list and len(v) <= 64 and len(set(v)) == len(v)
-                                and all(_str(x, BUILD_COMMAND) and len(x) <= 255 for x in v)),
-    'buildCommand': lambda v: _str(v, BUILD_COMMAND),
+    # Round 17: the element type is checked before the set is built (an unhashable item is a named refusal).
+    'watchPatterns': lambda v: (type(v) is list and len(v) <= 64 and all(_str(x, WATCH_PATTERN) for x in v)
+                                and len(set(v)) == len(v)),
+    'buildCommand': lambda v: _str(v, START_COMMAND),
     'nixpacksVersion': lambda v: _str(v, BUILD_VERSION),
     'railpackVersion': lambda v: _str(v, BUILD_VERSION),
 }
@@ -503,6 +549,7 @@ def check_baseline_values(b, expect):
     """Round 6b: values of the closed schema (after check_baseline_shape's keys and container types). Round 12 (B2):
     a mount path is one of the plan's mount paths, and a start command is plain LIMITATION text or exactly one of the
     plan's admin start commands (which start with '/' and so are not LIMITATION text)."""
+    credential_free(b)  # round 17: first, so no later refusal or plan ever carries one
     mounts = set(expect['mount'].values())
     starts = set(expect['start_command'].values())
     need(b.get('schema', 1) == 1 and type(b.get('schema', 1)) is int, 'BASELINE_VALUE:schema')
@@ -512,7 +559,7 @@ def check_baseline_values(b, expect):
     except OverflowError:
         raise Refused('CAPTURED_AT_NOT_CANONICAL') from None
     need('authority' not in b or _str(b['authority'], LABEL), 'BASELINE_VALUE:authority')
-    need(type(b.get('limitations', [])) is list and all(_str(x, LIMITATION) for x in b.get('limitations', [])),
+    need(type(b.get('limitations', [])) is list and len(b.get('limitations', [])) <= LIMITATIONS_LIMIT and all(_str(x, LIMITATION) for x in b.get('limitations', [])),
          'BASELINE_VALUE:limitations')
     env = b['environment']
     need(env.get('staged', False) is False, 'BASELINE_STAGED')
@@ -527,8 +574,8 @@ def check_baseline_values(b, expect):
     need(len({x['id'] for x in env['buckets'] or []}) == len(env['buckets'] or []), 'BASELINE_VALUE:buckets')
     need(env['project']['workspaceName'] is None or _str(env['project']['workspaceName'], LABEL),
          'BASELINE_VALUE:workspaceName')
-    need(env['environment']['isEphemeral'] in (None, False) and type(env['environment']['isEphemeral']) is not int,
-         'BASELINE_EPHEMERAL')  # round 16: False, or null (not reported); true refuses
+    need(env['environment']['isEphemeral'] is None or env['environment']['isEphemeral'] is False,
+         'BASELINE_EPHEMERAL')  # round 16/17: exactly false, or null (not reported); true, 0 and 0.0 refuse
     for v in env['volumes']:
         need((v['name'] is None or _str(v['name'], LABEL)) and (v['state'] is None or _str(v['state'], STATE))
              and type(v['sizeMB']) is int
@@ -542,6 +589,7 @@ def check_baseline_values(b, expect):
              and (s['service']['state'] is None or _str(s['service']['state'], STATE)), 'BASELINE_VALUE:service')
         cfg = s['config']
         src = cfg['source'] or {}
+        need(cfg['source'] != {}, 'BASELINE_VALUE:source')  # round 17: "no source" has one spelling, null
         need(all(type(v) is str for v in src.values())  # round 16: an unset source key is omitted, never null
              and (src.get('repo') is None or _str(src['repo'], REPO_NAME))
              and (src.get('branch') is None or _str(src['branch'], BRANCH))
@@ -608,6 +656,7 @@ def check_baseline_shape(b, expect):
         need(type(s['variableNames']) is list
              and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in s['variableNames']),
              'BASELINE_VARIABLE_NAME')
+        need(len(s['variableNames']) <= NAMES_PER_SERVICE_LIMIT, 'BASELINE_VARIABLE_NAMES_TOO_MANY')
         # Round 14: a name listed twice is malformed provider data; names are then exact sets.
         need(len(set(s['variableNames'])) == len(s['variableNames']), 'BASELINE_VARIABLE_NAME_DUPLICATE')
         need(type(s['stagedChanges']) is list, 'BASELINE_SCHEMA')
@@ -669,7 +718,14 @@ def export_model(b):
     return {'project': dict(env['project']), 'environment': dict(env['environment']), 'captured_at': b['captured_at'],
             'services': services, 'volumes': volumes, 'env': env_facts}
 
-def check_baseline(b, kind='sitting', topology=None):
+def portal_empty(s, names=()):
+    """D01, one rule (round 17): a service of the export model with no source, variables (after secret-provision: exactly
+    the writer's own `names`, which it writes to the empty portal), domains, TCP proxies, mounts or deployment; each platform setting present is Railway's default; the build block is absent or Railway's default."""
+    return (not s['source'] and s['variableNames'] == sorted(names) and s['tcpProxies'] == [] and not any(s['domains'].values())
+            and not s['mounts'] and s['latestDeployment'] is None and s['build'] in ({}, DEFAULT_BUILD)
+            and all(k in PLATFORM_DEFAULTS and v == PLATFORM_DEFAULTS[k] for k, v in s['deploy'].items()))
+
+def check_baseline(b, kind='sitting', topology=None, portal_names=()):
     """Round 12 (path A): both kinds are production with all 12 services and 7 volumes (ALL_SERVICES, ALL_VOLUMES).
     kind 'sitting': production before sitting 1 continues (no owner start command, D03; an admin role's start command
     absent or exactly the plan's); kind 'admission' (round 10): production after sitting 1 (each admin role runs
@@ -712,6 +768,9 @@ def check_baseline(b, kind='sitting', topology=None):
     for name, v in volumes.items():
         need(v['region'] == 'us-west2' and v['sizeMB'] == 5000 and v['mountPath'] == expect['mount'][name],
              'VOLUME_FACTS:' + name)
+    # Round 17 (class C, "check early"; rt-inquisitor p_portal_late): the portal is EMPTY (D01) in EVERY export of a
+    # sitting run, so a non-empty one refuses at freeze and at baseline, not first after production-branch-repoint.
+    need(kind == 'admission' or portal_empty(services['client-portal'], portal_names), 'BASELINE_PORTAL_NOT_EMPTY')
     return model
 
 def _no_dupes(pairs):

@@ -331,7 +331,7 @@ class ReadbackReplay(Exact, r4.Base):
 
     def secret_commit_ev(self, services):
         return {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
-                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": services}
+                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": services}
 
     def merged(self):
         """merge closed PASS with a real readback; returns its rows."""

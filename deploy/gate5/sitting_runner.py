@@ -55,24 +55,8 @@ SELF_SHA256 = hashlib.sha256(_SELF_BYTES).hexdigest()
 PRIVATE_ROOT = Path.home() / '.codex' / 'private'
 DECISIONS = ROOT / 'open_decisions.json'
 OWNER_ORDER = ('ledger', 'legal', 'compliance', 'finance', 'seo')
-SECRETISH = re.compile(r'[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\$\{\{')
-# Round 6: credentials embedded in a URL are found by url_credential (linear; the round-5 regex alternative was
-# quadratic): ANY userinfo in a scheme://authority (user:password@, :password@, token@) refuses.
-URL_AUTHORITY = re.compile(r'[^/\s?#]*')
-URL_SCHEME_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-')
-
-def url_credential(s):
-    """True if s holds scheme://<userinfo>@host anywhere. Linear: each authority ends at the next '/', so the
-    authorities scanned after successive '://' never overlap."""
-    i = s.find('://')
-    while i != -1:
-        if i > 0 and s[i - 1] in URL_SCHEME_CHARS and '@' in URL_AUTHORITY.match(s, i + 3).group():
-            return True
-        i = s.find('://', i + 3)
-    return False
-
-def secretish(s):
-    return SECRETISH.search(s) is not None or url_credential(s)
+# Round 17 (class G): the credential filter (SECRETISH, url_credential, secretish) lives in freeze_plan and is the same
+# object here: what the freeze refuses in an export, the runner refuses in evidence, and the reverse.
 # Public digests: only under the documented digest keys (see _allowed_digest). DIGEST is the raw-text form of the
 # same rule, kept for tests and reviewers.
 DIGEST = re.compile(r'"[A-Za-z_]*(?:sha256|[Dd]igest)"\s*:\s*"(?:sha256:)?[0-9a-f]{64}"')
@@ -127,6 +111,12 @@ def writer_write_seconds(writes):
         return WRITER_WRITE_TIMEOUT_SECONDS
     return (2 * WRITER_SERVICES + 3 * writes) * WRITER_CALL_SECONDS + WRITER_MARGIN_SECONDS
 
+def inventory_max_age_at_ready():
+    """Round 17 (rt-revenant p2_inventory_expired): how old the inventory export may be when the writer reports READY:
+    the begin window plus the whole printed preflight budget, so an operator inside the budget is never refused after
+    typing every value. Drift in that time is refused at begin of secret-commit (a fresh full export)."""
+    return CAPTURE_WINDOW + dt.timedelta(seconds=writer_budget()['timeout_seconds'])
+
 def writer_budget():
     b = provision_operator.call_budget()
     computed = WRITER_ENTRY_SECONDS + b['max_cli_calls'] * WRITER_CALL_SECONDS + WRITER_MARGIN_SECONDS
@@ -151,7 +141,9 @@ COMMISSION_ONE_SHOT = ('/usr/local/bin/zbm-entrypoint --port-var COMPLIANCE_PORT
 LEGAL_TOKENS = ('COMPLIANCE_LEGAL_TOKEN', 'COMPLIANCE_LEGAL_CALLER_TOKEN')
 GUARD_KEYS = frozenset({'compliance_deployments', 'compliance_variable_names', 'railway_config_apply_used',
                         'captured_at'})  # round 7: captured_at (freshness, see fresh_capture)
-STAGED_KEYS = frozenset({'staged_services', 'unrelated_staged_changes', 'readback_matches_frozen_plan'})
+# Round 17 (class C): captured_at on every staged readback: the instant of the readback taken AFTER the commit (it can be
+# taken again at any time, so a slow step never strands the operator).
+STAGED_KEYS = frozenset({'staged_services', 'unrelated_staged_changes', 'readback_matches_frozen_plan', 'captured_at'})
 REPOINT_FIELDS = frozenset({'source_repo', 'source_branch', 'branch_head_commit', 'deployment_commit',
                             'image_before_sha256', 'image_after_sha256'})
 READBACK_FIELDS = frozenset({'source_repo', 'source_branch', 'deployment_commit', 'image_sha256', 'deployment_id',
@@ -367,6 +359,8 @@ except BaseException as _load_error:  # noqa: BLE001
              else 'CODE_MODULE_LOAD_FAILED:' + type(_load_error).__name__)
     sys.stderr.write('SITTING_REFUSED: ' + _code.encode('unicode_escape').decode('ascii')[:300] + '\n')
     raise SystemExit(2) from None
+
+SECRETISH, url_credential, secretish = freeze_plan.SECRETISH, freeze_plan.url_credential, freeze_plan.secretish
 
 def gate5_text(name):
     """A gate5 data file's text, from the snapshot (the bytes the run manifest hashes)."""
@@ -1213,6 +1207,7 @@ def create_manifest(d, plan_sha, frozen, code, sitting1=None):
     """Round 4 order: key, manifest bytes to a temp file (fsync), the run-directory anchor (create-only), the head
     anchor, then link the manifest. A crash after the directory anchor leaves an anchored directory without a
     manifest, which refuses RUN_DIR_MISSING (use a new run directory), never a manifest without its anchors."""
+    stop_seen_unbound(d)  # round 17: a STOP that landed since open_run (e.g. during the typed confirmation)
     need(not entries(d), 'RUN_DIR_NOT_EMPTY')
     kind = frozen.get('kind')
     need(kind in KINDS and (sitting1 is None) == (kind == 'sitting'), 'ADMISSION_RUN_INIT_REQUIRED'
@@ -1298,8 +1293,7 @@ def load_chain(d, m, m_sha, key=None, head=None, ks=None):
             # FAIL only after the STOP record; nothing but FAIL after it.
             need((r['status'] == 'FAIL') == stopped, 'RECORD_TRANSITION')
             state[r['step']] = r['status']
-        ev = r['evidence_sha256']
-        if ev is not None:
+        for ev in record_identities(r):
             need(type(ev) is str and HEX64.fullmatch(ev) is not None and ev not in used, 'EVIDENCE_REUSED_IN_CHAIN')
             used.add(ev)
         chain.append(r)
@@ -1371,6 +1365,7 @@ class Run:
         self.ks = ks or (keystore() if m is not None else None)
         self.key = key if key is not None or m is None else self.ks.get_key(m['run_id'])
         self.latched = False  # round 6: the key-store STOP latch (read by open_run, set by halt)
+        self.halted = False  # round 17: halt already ran in this command (settle_stop never repeats it)
     @property
     def stopped(self):
         return self.chain.stopped or self.latched or stop_present(self.d)
@@ -1396,7 +1391,7 @@ class Run:
     def _append(self, name, status, evidence_sha, note, facts):
         live = status not in ('FAIL', 'STOP')
         if live:
-            need(not self.stopped, 'RUN_STOPPED')
+            stop_seen(self, name, 'STOP_SEEN_AT_RECORD')  # round 17: e.g. a STOP that landed during a confirmation
         if live and self.m['kind'] == 'admission':
             # Round 11 (rt-revenant/rt-blackout/rt-splitsecond high): every PASS/UNKNOWN record of an admission run
             # re-verifies its sitting-1 run AFTER every typed confirmation, and sitting 1's shared run lock is held
@@ -1421,10 +1416,9 @@ class Run:
             # Round 5: checked here, claimed only AFTER the record is committed (a refused or crashed transition
             # never burns evidence). Round 6b: a claim that fails after the commit halts the run (below); open_run
             # repairs only a claim lost to a crash between commit and claim. Round 7: a registry that breaks here
-            # halts the run like at open_run (only a lock timeout is a plain refusal).
-            need(all(x['evidence_sha256'] != evidence_sha for x in self.chain), 'EVIDENCE_ALREADY_USED')
-            claimed = registry_guard(self, lambda: evidence_claim(evidence_sha, self.ks), name)
-            need(claimed is None, 'EVIDENCE_ALREADY_USED')
+            # halts the run like at open_run (only a lock timeout is a plain refusal). Round 17: the record's own
+            # evidence AND every export nested in it (record_identities).
+            evidence_unused(self, record_identities(r), name)
         rsha = sha(data)
         f = self.d / ('rec-%04d.json' % seq)
         try:
@@ -1450,22 +1444,34 @@ class Run:
             raise Refused('RUN_STOPPED')
         tmp = _tmp_with(self.d, data)
         try:
+            link_error = None
             try:
                 os.link(tmp, f)
             except FileExistsError:
                 raise Refused('RECORD_EXISTS') from None
+            except OSError as e:
+                # Round 17 (rt-blackout partial-write-left:1454): an error reported although the record DID appear (a
+                # network file system). The complete, fsynced record is on disk under its name (same inode as tmp),
+                # so it is part of the chain: in memory too, so that the halt below follows it and `stop` can finish.
+                if not same_file(tmp, f):
+                    raise
+                link_error = type(e).__name__
             self.chain.append(r)
             self.chain.head_sha, self.chain.pending, self.chain.tail = rsha, None, COMMITTED
             if status == 'STOP':
                 self.chain.stop_recorded = True
         finally:
             os.unlink(tmp)
+        if link_error is not None and live:
+            halt(self, name, 'RECORD_LINK_ERROR:' + link_error, revoke=status == 'PASS')
+            raise Refused('RECORD_LINK_ERROR_RUN_STOPPED:' + link_error)
         fsync_dir(self.d)
         if evidence_sha is not None:
             # Round 6b: ANY failure to claim after the commit (claimed by another run, disk, lock timeout, key store,
             # anchor) halts the run through halt, and a PASS that was just committed is revoked (FAIL after STOP).
             try:
-                claim_evidence(evidence_sha, self.m['run_id'], name, self.ks)
+                for identity in record_identities(r):
+                    claim_evidence(identity, self.m['run_id'], name, self.ks)
             except (Refused, OSError) as e:
                 code = str(e) if isinstance(e, Refused) else type(e).__name__
                 elsewhere = code == 'EVIDENCE_ALREADY_USED'
@@ -1489,6 +1495,40 @@ class Run:
                 if delay is None:
                     raise
                 time.sleep(delay)
+
+def same_file(a, b):
+    try:
+        return os.path.samestat(os.lstat(a), os.lstat(b))
+    except OSError:
+        return False
+
+# Round 17 (class C; rt-revenant p3_converged_replay): a full export nested in another evidence object is evidence of its
+# own. Its identity is recorded (facts.evidence_parts) and claimed with the record, so the same export can never be used
+# again, alone or nested, by any step or run.
+def nested_exports(ev):
+    """Identities of the exports held one level inside an evidence object (found by shape, not by a list of keys)."""
+    if type(ev) is not dict:
+        return []
+    return sorted({evidence_identity(v) for v in ev.values()
+                   if type(v) is dict and {'captured_at', 'environment', 'services'} <= set(v)})
+
+def with_parts(facts, ev):
+    parts = nested_exports(ev)
+    return {**(facts or {}), 'evidence_parts': parts} if parts else facts
+
+def record_identities(r):
+    """Every evidence identity a record uses: its own evidence and its nested exports."""
+    parts = (r['facts'] or {}).get('evidence_parts') if type(r['facts']) is dict else None
+    return ([r['evidence_sha256']] if r['evidence_sha256'] is not None else []) + (parts or [])
+
+def evidence_unused(run, identities, name):
+    """EVIDENCE_ALREADY_USED if any identity is used by a record of this run or claimed in the cross-run registry. Also
+    called before the typed confirmation, so a used export refuses before anything is typed."""
+    used = {i for x in run.chain for i in record_identities(x)}
+    for identity in identities:
+        need(identity not in used, 'EVIDENCE_ALREADY_USED')
+        claimed = registry_guard(run, lambda i=identity: evidence_claim(i, run.ks), name)
+        need(claimed is None, 'EVIDENCE_ALREADY_USED')
 
 REGISTRY_NAME = '.gate5-evidence-used'
 MARKER_KEYS = frozenset({'run_id', 'step', 'n', 'prev'})
@@ -1631,14 +1671,12 @@ def repair_claims(run):
     and step; a claim missing after a crash between commit and claim is written now (it only marks evidence used).
     Evidence claimed by another run or step refuses EVIDENCE_REGISTRY_CONFLICT."""
     for r in run.chain:
-        ev = r['evidence_sha256']
-        if ev is None:
-            continue
-        mk = evidence_claim(ev, run.ks)
-        if mk is None:
-            claim_evidence(ev, run.m['run_id'], r['step'], run.ks)
-        else:
-            need(mk['run_id'] == run.m['run_id'] and mk['step'] == r['step'], 'EVIDENCE_REGISTRY_CONFLICT')
+        for ev in record_identities(r):
+            mk = evidence_claim(ev, run.ks)
+            if mk is None:
+                claim_evidence(ev, run.m['run_id'], r['step'], run.ks)
+            else:
+                need(mk['run_id'] == run.m['run_id'] and mk['step'] == r['step'], 'EVIDENCE_REGISTRY_CONFLICT')
 
 # Round 5 (double fault): when neither a STOP file, nor a STOP record, nor an anchor could be written, fail_step
 # leaves this marker outside the run directory (private root); every command but status refuses until `stop`.
@@ -1669,6 +1707,7 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
     m, m_sha = load_manifest(d)
     if m is None:
         need(create, 'RUN_NOT_INITIALISED')
+        stop_seen_unbound(d)  # round 17: begin of the first step and init
         check_inputs(frozen, code)
         plan_target(frozen)
         load_chain(d, None, None)
@@ -1746,6 +1785,7 @@ def _sitting1_read(d1, target):
     ks = keystore()
     key = ks.get_key(m1['run_id'])
     need(mac_ok(key, m1), 'SITTING1_MANIFEST_HMAC_INVALID')
+    stop_latched_read_only(d1, m1, ks)  # round 17: a STOP file seen in sitting 1 stops sitting 1 durably too
     chain = load_chain(d1, m1, m1_sha, key, ks.get_head(m1['run_id']), ks)
     need(chain.tail == COMMITTED and not chain.stop_recorded and not stop_present(d1)
          and not os.path.lexists(stop_marker_path(d1)) and ks.get_stop(m1['run_id']) is None, 'SITTING1_STOPPED')
@@ -1943,6 +1983,7 @@ def status(d):
         lock.__enter__()
     except Refused:
         return {'stopped': stop_present(d), 'chain': 'BUSY', 'tail': None, 'steps': steps({})}
+    latch = 'NOT_READ'
     try:
         stop, tail = stop_present(d) or os.path.lexists(stop_marker_path(d)), None
         try:
@@ -1950,11 +1991,16 @@ def status(d):
             kind_of[0] = m['kind'] if m is not None else None
             chain = load_chain(d, m, m_sha)
             state, stop, tail = chain_state(chain), stop or chain.stopped, chain.tail
-            if m is not None and not stop:
-                try:  # round 6: the key-store STOP latch, best effort (status works with the key store down)
-                    stop = keystore().get_stop(m['run_id']) is not None
-                except Refused:
-                    pass
+            if m is not None:
+                # Round 17 (rt-blackout error-swallowed:1956): the key-store STOP latch is always read and shown. A read
+                # that fails is never "not stopped": it is shown as UNREADABLE and status exits non-zero (main). A STOP
+                # file seen here is a sighting: status holds only the shared lock, so it sets the latch and nothing
+                # else; the next begin or close writes the records (stop_seen).
+                try:
+                    latch = 'SET' if stop_latched_read_only(d, m, keystore()) else 'NOT_SET'
+                    stop = stop or latch == 'SET'
+                except (Refused, OSError) as e:
+                    latch = 'UNREADABLE:' + safe_text(e if isinstance(e, Refused) else type(e).__name__)[:80]
             chain_ok = 'VALID' if tail == COMMITTED else 'UNCOMMITTED_TAIL:' + tail
             if tail == UNANCHORED_RECORD:
                 chain_ok += ':STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST'
@@ -1983,7 +2029,7 @@ def status(d):
                 sitting1 = 'BUSY' if str(e) == 'SITTING1_LOCKED' else 'BINDING_BROKEN:' + safe_text(e)[:100]
             stop = stop or sitting1.startswith('BINDING_BROKEN')
         out = {'stopped': stop, 'chain': chain_ok, 'tail': tail, 'kind': kind_of[0], 'steps': steps(state),
-               'registry': registry}
+               'registry': registry, 'stop_latch': latch}
         if sitting1 is not None:
             out['sitting1'] = sitting1
         if kind_of[0] == 'sitting' and state.get('closed-configuration') == 'PASS':
@@ -1996,6 +2042,7 @@ def status(d):
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
         if (kind_of[0] and not stop and chain_ok == 'VALID' and registry == 'VALID' and sitting1 in (None, 'VALID')
+                and latch == 'NOT_SET'
                 and all(state.get(n) == 'PASS' for n in KIND_STEPS[kind_of[0]])):
             out['run'] = 'SITTING1_COMPLETE' if kind_of[0] == 'sitting' else 'ADMISSION_RUN_COMPLETE'
         return out
@@ -2038,9 +2085,10 @@ def expected_staged(step_name):
 # after the step's deploy: it carries captured_at, checked by fresh_capture against the step's UNKNOWN record.
 STAGED_EXTRA = {'closed-configuration': frozenset({'backup_first_due_utc_seconds', 'converged_export',
                                                    'converged_values'}),  # round 12/13
-                'control-activation': CONTROL_KEYS | {'captured_at'},
-                **{'owner-activation:' + o: OWNER_HEALTH_KEYS | {'captured_at'} for o in OWNER_ORDER if o != 'seo'}}
-CAPTURED_STAGED_STEPS = ('control-activation', *('owner-activation:' + o for o in OWNER_ORDER if o != 'seo'))
+                'control-activation': CONTROL_KEYS,  # captured_at: STAGED_KEYS (round 17)
+                **{'owner-activation:' + o: OWNER_HEALTH_KEYS for o in OWNER_ORDER if o != 'seo'}}
+# The steps whose staged readback also carries health: its capture refusal keeps its documented code, HEALTH_NOT_FRESH.
+HEALTH_STEPS = ('control-activation', *('owner-activation:' + o for o in OWNER_ORDER))
 
 DATA_PATH_NAME = freeze_plan.DATA_PATH_NAME  # round 14: one rule, shared with the frozen plan's delete operations
 # Round 13 (CONVERGE = full comparison): the settings the plan's closed-configuration update_service sets, as the
@@ -2049,21 +2097,22 @@ DATA_PATH_NAME = freeze_plan.DATA_PATH_NAME  # round 14: one rule, shared with t
 CONVERGE_SETTINGS = ('startCommand', 'restartPolicyType', 'drainingSeconds', 'overlapSeconds')
 EMPTY_DOMAINS = {'serviceDomains': [], 'customDomains': []}
 
-def export_for(ev, frozen, after, now, code, skew_after=False):
+def export_for(ev, frozen, after, now, code, skew_after=False, portal_names=()):
     """Round 12/13: a production export read through the ONE export model (freeze_plan.check_baseline, kind sitting,
     the pinned topology), captured after `after` (fresh_capture: <code>_NOT_FRESH; with skew_after, more than
-    CAPTURE_SKEW after it: <code>_NOT_AFTER_BEGIN), on exactly the plan's target: project, environment, every service
+    CAPTURE_SKEW after it: <code>_NOT_AFTER_BEGIN or _NOT_AFTER_LAST_RECORD), on exactly the plan's target: project, environment, every service
     id, every volume id and its attachment (<code>_NOT_PLAN_TARGET)."""
     need(type(ev) is dict, code + '_SCHEMA')
     try:
-        model = freeze_plan.check_baseline(ev, 'sitting', json.loads(gate5_text('topology_plan.json')))
+        model = freeze_plan.check_baseline(ev, 'sitting', json.loads(gate5_text('topology_plan.json')), portal_names)
     except freeze_plan.Refused as e:
-        raise Refused(str(e)) from None
+        raise Refused(code + '_PORTAL_NOT_EMPTY' if str(e) == 'BASELINE_PORTAL_NOT_EMPTY' else str(e)) from None
     except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError):
         raise Refused(code + '_SCHEMA') from None
     t = fresh_capture(ev['captured_at'], after, now, code)
     if skew_after:
-        need(t > dt.datetime.fromisoformat(after) + CAPTURE_SKEW, code + '_NOT_AFTER_BEGIN')
+        need(after is not None and t > dt.datetime.fromisoformat(after) + CAPTURE_SKEW,
+             code + ('_NOT_AFTER_BEGIN' if code == 'CONVERGED' else '_NOT_AFTER_LAST_RECORD'))
     tg = plan_target(frozen)
     need(model['project']['id'] == tg['project_id'] and model['environment']['id'] == tg['environment_id']
          and {n: s['id'] for n, s in model['services'].items()} == tg['services']
@@ -2102,16 +2151,17 @@ def model_view(m):
             'variableNames': sorted(m['variableNames']), 'domains': m['domains'], 'tcpProxies': m['tcpProxies'],
             'mounts': dict(m['mounts']), 'state': m['state'], 'latestDeployment': m['latestDeployment']}
 
-EXPECTED_STEPS = ('baseline', 'new-resources', 'closed-configuration')
+EXPECTED_STEPS = ('baseline', 'new-resources', 'closed-configuration', 'secret-provision')
 VOLUME_FIELDS = ('id', 'serviceId', 'mountPath', 'sizeMB', 'region', 'name', 'state')
 
 # Round 16 (REDESIGN A; rt-inquisitor claim-falsified:2209, rt-counterfeit vacuous-success-condition:2467): ONE table
 # of every field the comparison handles. comparison() walks it; compare() is its diffs; compare_note() (the PASS note)
 # and comparison_rules_text() (the checklist's rules, pinned by a test) are GENERATED from it and from what
-# comparison() actually compared. No hand-written list of compared fields exists anywhere else.
+# comparison() actually compared. Round 17: so are the closed-configuration begin table and every export-based note
+# (export_note); a test pins that nothing else calls compare_note and that no export is compared elsewhere.
 # (scope, field, diff label, kind): kind 'eq' (equal), 'keys' (deploy: per key), 'names' (missing/extra names),
-# 'expected-only' (compared only where the expected state carries it: latestDeployment, client-portal after the
-# baseline step). A field listed in freeze_plan.NULLABLE_FIELDS may be null = not reported (see comparison()).
+# 'expected-only' (compared only where the expected state carries it: latestDeployment, client-portal in a sitting
+# run). A field listed in freeze_plan.NULLABLE_FIELDS may be null = not reported (see comparison()).
 FIELD_SPECS = (
     ('service', 'source', 'source', 'eq'),
     ('service', 'build', 'build', 'eq'),
@@ -2127,7 +2177,7 @@ FIELD_SPECS = (
                                             'isEphemeral')],
 )
 NOT_REPORTED = 'not reported by the export (null on both sides)'
-EXPECTED_ONLY_REASON = 'changes with every deploy (compared only for client-portal after the baseline step: null)'
+EXPECTED_ONLY_REASON = 'changes with every deploy (compared only for client-portal in a sitting run: null)'
 
 def nullable(scope, field):
     return scope + '.' + field in freeze_plan.NULLABLE_FIELDS
@@ -2140,7 +2190,7 @@ def expected_after(step, frozen, facts):
     production. step 'new-resources' (ADOPT): that state with client-portal EMPTY (D01: no source, variables, domains,
     TCP, mounts, settings) and no deployment (latestDeployment null). step 'closed-configuration' (CONVERGE): plus,
     for each closed-configuration role, the plan image, the plan's settings and names = preserved names | target
-    names minus retired data-path names."""
+    names minus retired data-path names. step 'secret-provision' (round 17): plus exactly the names the writer recorded."""
     need(step in EXPECTED_STEPS, 'EXPECTED_STEP')
     t = plan_target(frozen)
     svc = {}
@@ -2154,13 +2204,15 @@ def expected_after(step, frozen, facts):
     if step != 'baseline' and facts.get('production-branch-repoint') is not None:
         for n in pt.REPO_SOURCED:
             svc[n]['source'] = {'repo': pt.REPO, 'branch': pt.PRODUCTION_BRANCH}
+    if frozen.get('kind') == 'sitting':
+        svc['client-portal']['latestDeployment'] = None  # round 17: from the baseline step on (D01)
     if step != 'baseline':
         portal_platform = {k: v for k, v in svc['client-portal']['deploy'].items()
                            if k in freeze_plan.PLATFORM_DEPLOY_KEYS}  # platform defaults, pinned unchanged
         svc['client-portal'] = {'source': {}, 'deploy': portal_platform, 'build': svc['client-portal']['build'],
                                 'variableNames': [], 'domains': EMPTY_DOMAINS, 'tcpProxies': [], 'mounts': {},
                                 'state': svc['client-portal']['state'], 'latestDeployment': None}
-    if step == 'closed-configuration':
+    if step in ('closed-configuration', 'secret-provision'):
         for role, tt in converge_target().items():
             e = svc[role]
             e['source'] = {'image': tt['image']}
@@ -2172,6 +2224,13 @@ def expected_after(step, frozen, facts):
             e['variableNames'] = sorted((set(e['variableNames']) - set(freeze_plan.retired_names(e['variableNames'],
                                                                                                     tt['set'])))
                                         | tt['set'])
+    if step == 'secret-provision':
+        written = (facts.get('secret-provision') or {}).get('completed_names')
+        need(type(written) is list and written, 'WRITER_STATE_NOT_RECORDED')
+        for slot in written:
+            role, _, name = slot.partition('.')
+            need(role in svc, 'WRITER_STATE_SCHEMA')
+            svc[role]['variableNames'] = sorted(set(svc[role]['variableNames']) | {name})
     for e in svc.values():
         e['variableNames'] = sorted(e['variableNames'])
     vols = {}
@@ -2225,8 +2284,9 @@ def comparison(model, expected):
             if kind == 'keys':
                 diffs += [pre + label + ':' + k for k in sorted(set(mv) | set(ev)) if mv.get(k) != ev.get(k)]
             elif kind == 'names':
-                diffs += [pre + 'names-missing:' + x for x in ev if x not in mv]
-                diffs += [pre + 'names-extra:' + x for x in mv if x not in ev]
+                have, want = set(mv), set(ev)  # round 17 (rt-siphon :2228): linear
+                diffs += [pre + 'names-missing:' + x for x in ev if x not in have]
+                diffs += [pre + 'names-extra:' + x for x in mv if x not in want]
             elif mv != ev:
                 diffs.append(pre + label)
     return {'diffs': diffs, 'compared': compared, 'not_compared': skipped}
@@ -2244,8 +2304,29 @@ def compare_note(model, expected):
     c = comparison(model, expected)
     done = ', '.join('%s (%d)' % (p, n) for p, n in c['compared'].items())
     left = ', '.join('%s (%d: %s)' % (p, n, why) for p, (n, why) in c['not_compared'].items())
-    return ('equal in every compared field. compared: ' + done + '. not compared: ' + (left or 'nothing')
+    head = ('equal in every compared field' if not c['diffs']
+            else str(len(c['diffs'])) + ' differences (' + ';'.join(c['diffs'])[:2000] + ')')
+    return (head + '. compared: ' + done + '. not compared: ' + (left or 'nothing')
             + '. stagedChanges/stagedChangeCount: none staged (refused before the comparison otherwise)')
+
+def export_note(ev, model, expected):
+    """Round 17 (class B): the ONE note of an export comparison: compare_note plus the export's own limitations
+    (rt-counterfeit limitations): what the export says it does not show is recorded and printed before the typed
+    confirmation. The runner cannot judge that text, so it is shown, not refused."""
+    lim = ev.get('limitations') or []
+    return (compare_note(model, expected) + '. limitations the export states (' + str(len(lim)) + ')'
+            + (': ' + ' | '.join(lim) if lim else ''))
+
+def proven_export(ev, frozen, step, run, after, now, code, incomplete, skew_after=False):
+    """Round 17: the ONE path of a full export to a PASS: read through the export model on the plan's target and fresh
+    (export_for), equal to expected_after(step) in every compared field (else <incomplete>:<labels>), and the note
+    generated from that same comparison."""
+    expected = expected_after(step, frozen, run_facts(run))
+    model = export_for(ev, frozen, after, now, code, skew_after=skew_after,
+                       portal_names=expected['services']['client-portal']['variableNames'])
+    left = compare(model, expected)
+    need(not left, incomplete + ':' + ';'.join(left)[:200])
+    return export_note(ev, model, expected)
 
 def comparison_rules_text():
     """Round 16 (REDESIGN A item 4): the static comparison rules, generated from FIELD_SPECS and NULLABLE_FIELDS. The
@@ -2267,44 +2348,89 @@ def comparison_rules_text():
     return lines
 
 def run_facts(run):
-    """The PASS facts expected_after reads (round 13): the production-branch-repoint facts."""
-    return {'production-branch-repoint': chain_facts(run.chain, 'production-branch-repoint')}
+    """The PASS facts expected_after reads (round 13): the production-branch-repoint and (round 17)
+    secret-provision facts."""
+    return {n: chain_facts(run.chain, n) for n in ('production-branch-repoint', 'secret-provision')}
 
-def converge_plan(model, frozen, facts):
-    """Round 12/13 (CONVERGE begin): per role of the closed-configuration target, what differs from the target now:
-    source, settings, names to set (every target variable: values are not in an export, so all are staged again) and
-    names to delete (data-path variables the target does not set). Used for the begin table."""
-    exp = expected_after('closed-configuration', frozen, facts)['services']
+def phase_effects(frozen, phase):
+    """Round 17 (class A): {diff label: tool} for every difference the FROZEN plan's own operations of `phase` remove, one
+    operation at a time: a source, one deploy setting, one missing name (set_variables) or one extra name
+    (delete_variables). An operation this does not know refuses."""
+    by_id = {i: n for n, i in plan_target(frozen)['services'].items()}
+    phases = [p for p in frozen.get('phases') or [] if p.get('name') == phase]
+    need(len(phases) == 1, 'PLAN_PHASE')
     out = {}
-    for role, tt in sorted(converge_target().items()):
-        m = model_view(model['services'][role])
-        e = exp[role]
-        out[role] = {'source': None if m['source'] == e['source'] else (m['source'], e['source']),
-                     'settings': {k: (m['deploy'].get(k), e['deploy'].get(k))
-                                  for k in sorted(set(m['deploy']) | set(e['deploy']))
-                                  if m['deploy'].get(k) != e['deploy'].get(k)},
-                     'set': sorted(tt['set']),
-                     'delete': sorted(x for x in m['variableNames'] if x not in e['variableNames'])}
+    for o in phases[0]['operations']:
+        a, tool = o['arguments'], o['tool']
+        role = by_id.get(a.get('serviceId'))
+        need(role is not None, 'PLAN_OPERATION_TARGET')
+        rest = [k for k in a if k not in ('projectId', 'environmentId', 'serviceId', 'staged', 'skipDeploys')]
+        if tool == 'connect_service_source':
+            labels = ['source']
+        elif tool == 'update_service':
+            labels = ['deploy:' + k for x in rest for k in (('cpu', 'memoryBytes') if x == 'limits' else (x,))]
+        elif tool == 'set_variables':
+            labels = ['names-missing:' + n for n in a['variables']]
+        elif tool == 'delete_variables':
+            labels = ['names-extra:' + n for n in a['names']]
+        else:
+            raise Refused('PLAN_OPERATION_UNKNOWN')
+        out.update({role + ':' + x: tool for x in labels})
     return out
 
-def converge_roles(plan):
-    """Round 14: the roles whose converge diff has a source, setting or delete row (the ones that must be staged)."""
-    return sorted(r for r, p in plan.items() if p['source'] or p['settings'] or p['delete'])
+def converge_begin(ev, frozen, run, now):
+    """Round 17 (class A; rt-gremlin begin_delete, begin_drift; rt-counterfeit, rt-inquisitor, rt-nemesis): begin of
+    closed-configuration. The diffs are compare()'s, all of them, against the state the phase must reach. Each one must
+    be removed by one of the frozen plan's own closed-configuration operations; any other (a field the plan does not
+    touch, a service outside the phase, a variable nobody planned to delete, a field reported on one side only) refuses
+    CONVERGE_BEGIN_DRIFT:<labels> before anything is begun. Returns (diffs, model, expected)."""
+    model = export_for(ev, frozen, last_record_at(run), now, 'CONVERGE')
+    expected = expected_after('closed-configuration', frozen, run_facts(run))
+    diffs = compare(model, expected)
+    planned = phase_effects(frozen, 'closed-configuration')
+    drift = [x for x in diffs if x not in planned]
+    need(not drift, 'CONVERGE_BEGIN_DRIFT:' + ';'.join(drift)[:200])
+    return diffs, model, expected
 
-def converge_table(plan):
-    """The begin screen (round 13): one row per difference, service | field | current | target (names only)."""
+def converge_roles(diffs):
+    """The roles with at least one difference: those that must be staged (recorded at begin)."""
+    return sorted({x.split(':', 1)[0] for x in diffs})
+
+def converge_table(diffs, model, expected, frozen):
+    """The begin screen: one row per entry of the SAME diff list, service | field | current | target (names only), then
+    per role the variables the frozen plan stages (values are not in an export, so all are staged again)."""
     rows = [('service', 'field', 'current', 'target')]
-    for role, p in sorted(plan.items()):
-        if p['source']:
-            rows.append((role, 'source', json.dumps(p['source'][0], sort_keys=True), json.dumps(p['source'][1], sort_keys=True)))
-        for k, (cur, tgt) in p['settings'].items():
-            rows.append((role, 'deploy.' + k, json.dumps(cur), json.dumps(tgt)))
-        for x in p['delete']:
-            rows.append((role, 'variable ' + x, 'present', 'DELETE'))
-        rows.append((role, 'variables (stage all)', str(len(p['set'])) + ' names', ', '.join(p['set'])))
+    for label in diffs:
+        role, kind, *rest = label.split(':', 2)
+        m, e = model_view(model['services'][role]), expected['services'][role]
+        if kind == 'source':
+            rows.append((role, 'source', json.dumps(m['source'], sort_keys=True), json.dumps(e['source'], sort_keys=True)))
+        elif kind == 'deploy':
+            rows.append((role, 'deploy.' + rest[0], json.dumps(m['deploy'].get(rest[0])), json.dumps(e['deploy'].get(rest[0]))))
+        elif kind == 'names-missing':
+            rows.append((role, 'variable ' + rest[0], 'absent', 'SET'))
+        else:
+            rows.append((role, 'variable ' + rest[0], 'present', 'DELETE'))
+    staged = {}
+    for label, tool in phase_effects(frozen, 'closed-configuration').items():
+        if tool == 'set_variables':
+            role, _, name = label.split(':', 2)
+            staged.setdefault(role, []).append(name)
+    for role, names in sorted(staged.items()):
+        rows.append((role, 'variables (stage all)', str(len(names)) + ' names', ', '.join(sorted(names))))
     w = [min(max(len(safe_text(r[i])) for r in rows), 60) for i in range(3)]
     return '\n'.join(' | '.join(safe_text(c).ljust(w[i]) if i < 3 else safe_text(c) for i, c in enumerate(r))
                      for r in rows)
+
+def plan_converges(frozen):
+    """Round 17 ("check early"): the frozen operations alone turn the frozen baseline (after the repoint) into the
+    closed-configuration target. Checked at the baseline step, before anything that cannot be undone."""
+    facts = {'production-branch-repoint': {}}
+    now, goal = (expected_after(s, frozen, facts) for s in ('new-resources', 'closed-configuration'))
+    model = {**now, 'services': {n: {'latestDeployment': None, **e} for n, e in now['services'].items()}}
+    planned = phase_effects(frozen, 'closed-configuration')
+    left = [x for x in compare(model, goal) if x not in planned]
+    need(not left, 'PLAN_DOES_NOT_CONVERGE:' + ';'.join(left)[:200])
 
 CONVERGED_VALUES_KEYS = {'captured_at', 'roles'}
 
@@ -2333,11 +2459,81 @@ def converge_values(values, frozen, due, after, now):
                                    else 'CONVERGE_VALUE:' + role + ':' + name))
     return plan_target(frozen)
 
-def health_fresh(ev, d, ctx, step, now):
-    """Round 10 (B7): the health readback was captured after this step's UNKNOWN record (fresh_capture: HEALTH_)."""
-    begun = chain_record(run_of(d, ctx).chain, step, 'UNKNOWN')
-    need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
-    fresh_capture(ev['captured_at'], begun['at'], now, 'HEALTH')
+# Round 17 (classes B and C): the ONE table of evidence kinds. verify_facts refuses a kind without a row, applies the
+# row's capture rule (capture_gate) and ends the note with the row's `source` sentence, so no PASS note can leave open
+# when the evidence was taken or who vouches for it. A test pins the rows to the kinds STEPS uses.
+#   when  'step'  : every `fields` instant is after THIS step's UNKNOWN record (fresh_capture: at most 30 minutes old)
+#         'last'  : a begin pre-check: after the run's last record, at most 30 minutes old
+#         'none'  : not a readback of live state, or it has no capture time; `source` says which
+#   fields: paths of the instants; 'services.*.captured_at' = every row of services
+#   code  : the refusal prefix (<code>_NOT_FRESH, <code>_CAPTURED_AT_INVALID)
+EXPORT_SOURCE = ('source: the operator\'s export of production; the runner compares its content and checks its capture '
+                 'time, it does not read Railway itself')
+READBACK_SOURCE = ('source: the operator\'s readback; the runner checks its form, names, flags and capture time, it does '
+                   'not read Railway itself')
+EvidenceKind = types.SimpleNamespace
+EVIDENCE_KINDS = {
+    'baseline': EvidenceKind(when='baseline', fields=('captured_at',), code='BASELINE', source=EXPORT_SOURCE),
+    'adopt': EvidenceKind(when='step', fields=('captured_at',), code='ADOPT', source=EXPORT_SOURCE),
+    'converge': EvidenceKind(when='last', fields=('captured_at',), code='CONVERGE', source=EXPORT_SOURCE),
+    'inventory': EvidenceKind(when='last', fields=('captured_at',), code='INVENTORY', source=EXPORT_SOURCE),
+    'decisions': EvidenceKind(when='none', fields=(), code='DECISIONS', source='source: the pinned decisions file and the '
+                              'fingerprints typed at this terminal; production is not read'),
+    'writer_state': EvidenceKind(when='none', fields=(), code='WRITER', source='source: the writer\'s own state file in the '
+                                 'run directory; production is checked at begin of secret-commit'),
+    'repoint': EvidenceKind(when='step', fields=('captured_at',), code='REPOINT', source=READBACK_SOURCE),
+    'production_readback': EvidenceKind(when='step', fields=('services.*.captured_at',), code='READBACK', source=
+                                        READBACK_SOURCE + '; the merge commit is checked with local git'),
+    'staged': EvidenceKind(when='step', fields=('captured_at',), code='STAGED', source=READBACK_SOURCE),
+    'seo_activation': EvidenceKind(when='step', fields=('captured_at',), code='HEALTH', source=READBACK_SOURCE),
+    'secret_commit': EvidenceKind(when='step', fields=('captured_at', 'services.*.captured_at'), code='READBACK',
+                                  source=READBACK_SOURCE),
+    'ledger_switch': EvidenceKind(when='step', fields=('captured_at',), code='LEDGER_SWITCH', source=READBACK_SOURCE),
+    'routing': EvidenceKind(when='step', fields=('captured_at', 'services.*.captured_at'), code='READBACK',
+                            source=READBACK_SOURCE),
+    'commission': EvidenceKind(when='none', fields=(), code='COMMISSION', source='source: the output of the image-pinned '
+                               'compliance_commission.py as the operator copied it; it carries no capture time (accepted: '
+                               'the one-shot runs once per store) and start_command_readback is the operator\'s readback'),
+    'crash': EvidenceKind(when='step', fields=('captured_at',), code='CRASH', source='source: the operator\'s statement '
+                          'that the deployment crashed and that the matching email arrived; the runner checks the target, '
+                          'the new deployment id and the times only'),
+    'schedule': EvidenceKind(when='step', fields=('captured_at',), code='SCHEDULE', source=READBACK_SOURCE),
+    'capacity': EvidenceKind(when='step', fields=('measured_at',), code='CAPACITY', source='source: the operator\'s '
+                             'measurement; the runner computes the thresholds from it'),
+    'compliance_guard': EvidenceKind(when='last', fields=('captured_at', 'production_export.captured_at'), code='GUARD',
+                                     source=READBACK_SOURCE + '; production_export: ' + EXPORT_SOURCE),
+    'commission_guard': EvidenceKind(when='last', fields=('captured_at',), code='GUARD', source=READBACK_SOURCE),
+    'attest': EvidenceKind(when='none', fields=(), code='ATTEST', source='source: the operator\'s statement only: the '
+                           'runner checks that exactly this step\'s named checks are listed, not that they are true'),
+}
+
+def capture_values(ev, path):
+    """The instants at `path` of an evidence object; a missing one is None (refused by fresh_capture)."""
+    head, _, rest = path.partition('.')
+    if head == '*':
+        return [x for row in ev.values() for x in capture_values(row, rest)] if type(ev) is dict and ev else [None]
+    v = ev.get(head) if type(ev) is dict else None
+    return capture_values(v, rest) if rest else [v]
+
+def capture_gate(kind, ev, run, step, now):
+    """Round 17 (class C; rt-revenant p1_ledger_switch_stale, p4_old_crash): the row's capture rule. 'baseline' is the
+    'step' rule for the run kinds in BASELINE_AFTER_BEGIN_KINDS (both; the seam stays for tests)."""
+    row = EVIDENCE_KINDS[kind]
+    when = row.when
+    if when == 'baseline':
+        when = 'step' if (getattr(run, 'm', None) or {}).get('kind', 'sitting') in BASELINE_AFTER_BEGIN_KINDS else 'none'
+    if when == 'none':
+        return
+    if when == 'last':
+        after = last_record_at(run)
+    else:
+        begun = chain_record(run.chain, step, 'UNKNOWN')
+        need(begun is not None, row.code + '_STEP_NOT_BEGUN')
+        after = begun['at']
+    code = 'HEALTH' if kind == 'staged' and step in HEALTH_STEPS else row.code
+    for path in row.fields:
+        for value in capture_values(ev, path):
+            fresh_capture(value, after, now, code)
 
 def staged_check(ev, step_name, extra=frozenset(), required=None):
     need(type(ev) is dict and set(ev) == STAGED_KEYS | set(extra), 'STAGED_SCHEMA')
@@ -2420,8 +2616,19 @@ def verify(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, now=None
     match are left in VERIFY_FACTS (see verify_facts)."""
     return verify_facts(kind, ev, d, frozen, step, ctx, evidence_sha, now)[0]
 
+# The one step that uses a close-evidence kind (None: several steps use it, so the caller names the step).
+STEP_OF_KIND = {k: (next(s['name'] for s in STEPS if s['evidence'] == k)
+                    if sum(s['evidence'] == k for s in STEPS) == 1 else None) for k in EVIDENCE_KINDS}
+
 def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, now=None):
     now = now or dt.datetime.now(dt.timezone.utc)
+    need(kind in EVIDENCE_KINDS, 'UNKNOWN_EVIDENCE_KIND')
+    note, facts = _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now)
+    if EVIDENCE_KINDS[kind].when != 'none':
+        capture_gate(kind, ev, run_of(d, ctx), step or STEP_OF_KIND[kind], now)
+    return note + '; ' + EVIDENCE_KINDS[kind].source, facts
+
+def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
     if kind == 'decisions':
         blockers = open_blockers('decisions')
         need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
@@ -2455,24 +2662,15 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         # the run's last record (the closed-configuration PASS) and fresh, nothing staged anywhere (check_baseline:
         # STAGED_CHANGES_PRESENT / STAGED_VOLUME_CHANGES / BASELINE_STAGED). It replaces R7-Q1's typed staged count.
         run = run_of(d, ctx)
-        model = export_for(ev, frozen, last_record_at(run), now, 'INVENTORY')
         # Round 15 (rt-revenant stale-state-accepted:2366, brief item 2): production must still be exactly the state
         # the closed-configuration PASS proved (the full comparison model), before READY and the one-time latch.
-        expected = expected_after('closed-configuration', frozen, run_facts(run))
-        left = compare(model, expected)
-        need(not left, 'INVENTORY_NOT_CONVERGED:' + ';'.join(left)[:200])
-        return ('inventory export fresh, nothing staged environment-wide (D04); all 12 services and 7 volumes equal '
-                'to the closed-configuration state ' + compare_note(model, expected)), None
+        # Round 17: captured more than CAPTURE_SKEW after that PASS (a clock up to 60 s ahead cannot carry an export
+        # taken before it across).
+        return ('inventory export fresh, nothing staged environment-wide (D04); against the closed-configuration state: '
+                + proven_export(ev, frozen, 'closed-configuration', run, last_record_at(run), now, 'INVENTORY',
+                                'INVENTORY_NOT_CONVERGED', skew_after=True)), None
     if kind == 'baseline':
-        note = baseline_check(ev, frozen, evidence_sha, now)
-        if frozen.get('kind') in BASELINE_AFTER_BEGIN_KINDS:
-            # Round 10 (B4; rt-revenant stale-state-accepted:2217): the export was captured after this step's UNKNOWN
-            # record (fresh_capture), so a run never checks production as it was before an earlier run's writes.
-            begun = chain_record(run_of(d, ctx).chain, 'baseline', 'UNKNOWN')
-            need(begun is not None, 'BASELINE_STEP_NOT_BEGUN')
-            fresh_capture(ev['captured_at'], begun['at'], now, 'BASELINE')
-            note += '; captured after begin'
-        return note, None
+        return baseline_check(ev, frozen, evidence_sha, now), None  # round 10b/17: after begin (capture_gate)
     if kind == 'capacity':
         need(type(ev) is dict, 'CAPACITY_SCHEMA')
         # Round 7: measured_at is one canonical instant (never only what fromisoformat happens to read).
@@ -2494,12 +2692,6 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         need(all(is_int(stores[m]['one_client_growth_bytes']) and stores[m]['one_client_growth_bytes'] > 0
                  for m in stores), 'CAPACITY_HOLD')
         need(result['status'] == 'CAPACITY_ONLY_PASS', 'CAPACITY_HOLD')
-        # Round 10 (B3; rt-revenant stale-state-accepted:1889): measured after this step's UNKNOWN record, at most 30
-        # minutes before now and not more than 60 s ahead (fresh_capture), so a measurement made before the portal
-        # was live (or earlier in the session) never passes.
-        begun = chain_record(run_of(d, ctx).chain, 'capacity', 'UNKNOWN')
-        need(begun is not None, 'CAPACITY_STEP_NOT_BEGUN')
-        fresh_capture(ev['measured_at'], begun['at'], now, 'CAPACITY')
         return 'capacity below manual threshold for all five stores (measured after begin)', None
     if kind == 'adopt':
         # Round 12 (path A, ADOPT): a fresh export after this step's begin. Round 13: compared field by field with the
@@ -2507,38 +2699,18 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         run = run_of(d, ctx)
         begun = chain_record(run.chain, 'new-resources', 'UNKNOWN')
         need(begun is not None, 'ADOPT_STEP_NOT_BEGUN')
-        model = export_for(ev, frozen, begun['at'], now, 'ADOPT')
-        portal = model_view(model['services']['client-portal'])
-        need(not portal['source'] and portal['variableNames'] == [] and portal['tcpProxies'] == []
-             and not any(portal['domains'].values()) and not portal['mounts']
-             and not set(portal['deploy']) - freeze_plan.PLATFORM_DEPLOY_KEYS
-             # Round 15 (brief item 11): each platform setting present is Railway's default; the build block is
-             # empty or Railway's default (RAILPACK/V3) exactly.
-             and all(v == freeze_plan.PLATFORM_DEFAULTS[k] for k, v in portal['deploy'].items())
-             and portal['build'] in ({}, freeze_plan.DEFAULT_BUILD)
-             and portal['latestDeployment'] is None,
-             'ADOPT_PORTAL_NOT_EMPTY')  # round 14: no deployment either
-        expected = expected_after('new-resources', frozen, run_facts(run))
-        left = compare(model, expected)
-        need(not left, 'ADOPT_INCOMPLETE:' + ';'.join(left)[:200])
+        # Round 17: client-portal EMPTY (D01) is checked by export_for on every export (ADOPT_PORTAL_NOT_EMPTY here).
+        note = proven_export(ev, frozen, 'new-resources', run, begun['at'], now, 'ADOPT', 'ADOPT_INCOMPLETE')
         t = plan_target(frozen)
-        return ('adopted 5 services and 3 volumes, nothing created; all 12 services and 7 volumes '
-                + compare_note(model, expected), {'services': {n: t['services'][n] for n in freeze_plan.NEW},
+        return ('adopted 5 services and 3 volumes; against the plan\'s state after the repoint: ' + note, {'services': {n: t['services'][n] for n in freeze_plan.NEW},
                                               'volumes': {n: t['volumes'][n] for n in freeze_plan.NEW_VOLUMES}})
     if kind == 'converge':
         # Round 12/13 (CONVERGE) at begin: a fresh export (after the run's last record); the per-service differences
         # to the target are the begin screen (converge_table, printed by begin) and a count summary in the note.
         run = run_of(d, ctx)
-        model = export_for(ev, frozen, last_record_at(run), now, 'CONVERGE')
-        # Round 16 (REDESIGN A item 5; rt-inquisitor claim-falsified:checklist:1331): reporting is checked on every
-        # export kind, this begin export included: a field reported on one side only refuses before the table.
-        reported = [x for x in compare(model, expected_after('closed-configuration', frozen, run_facts(run)))
-                    if x.endswith('-reported')]
-        need(not reported, 'CONVERGE_BEGIN_REPORTED:' + ';'.join(reported)[:200])
-        plan = converge_plan(model, frozen, run_facts(run))
-        changes = sum(bool(x['source']) + len(x['settings']) + len(x['delete']) for x in plan.values())
-        return ('converge: ' + str(changes) + ' source/setting/delete differences, ' + str(sum(len(x['set'])
-                for x in plan.values())) + ' target variables to stage on ' + str(len(plan)) + ' roles (table above)'), None
+        diffs, model, expected = converge_begin(ev, frozen, run, now)
+        return ('converge: ' + str(len(diffs)) + ' differences, every one removed by a frozen closed-configuration '
+                'operation (table above); against the state after them: ' + export_note(ev, model, expected)), None
     if kind == 'staged':
         extra = STAGED_EXTRA.get(step, frozenset())
         need(type(ev) is dict and set(ev) == STAGED_KEYS | extra, 'STAGED_SCHEMA')
@@ -2563,12 +2735,10 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             need(begun is not None, 'CONVERGE_STEP_NOT_BEGUN')
             need(type(ev['converged_export']) is dict
                  and evidence_identity(ev['converged_export']) != begun['evidence_sha256'], 'CONVERGED_SAME_AS_BEGIN')
-            model = export_for(ev['converged_export'], frozen, begun['at'], now, 'CONVERGED', skew_after=True)
-            expected = expected_after('closed-configuration', frozen, run_facts(run))
-            left = compare(model, expected)
-            need(not left, 'CONVERGE_INCOMPLETE:' + ';'.join(left)[:200])
+            proven = proven_export(ev['converged_export'], frozen, 'closed-configuration', run, begun['at'], now,
+                                   'CONVERGED', 'CONVERGE_INCOMPLETE', skew_after=True)
             converge_values(ev['converged_values'], frozen, due, begun['at'], now)
-            return (note + '; converged: all 12 services and 7 volumes ' + compare_note(model, expected)
+            return (note + '; converged: ' + proven
                     + '; the plan\'s non-secret values read back after the begin (converged_values); observer first due '
                     '11:00 UTC the day after the Los Angeles close date (D12), read back and recorded',
                     {'first_due_utc_seconds': due})
@@ -2581,26 +2751,23 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             # a deployment id, a commit, a receipt; compared case-insensitively, never against a facts key) refuses.
             # Offline the runner cannot prove the receipt is new to the alert provider; that stays the operator's.
             need(rid.casefold() not in recorded_strings(run_of(d, ctx)), 'ALERT_RECEIPT_REUSED')
-            health_fresh(ev, d, ctx, step, now)
-            return (note + '; control health and authentication PASS (fresh); alert delivery receipt id well-formed '
+            return (note + '; control health and authentication PASS as read back; alert delivery receipt id well-formed '
                     'and not one recorded earlier in this run (recorded; its delivery is the operator\'s readback, '
                     'not verified by the runner)', {'alert_delivery_receipt_id': rid})
-        if extra == OWNER_HEALTH_KEYS | {'captured_at'}:
+        if extra == OWNER_HEALTH_KEYS:
             need(ev['native_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'OWNER_NOT_HEALTHY')
-            health_fresh(ev, d, ctx, step, now)
-            return note + '; native health and control authentication PASS (fresh)', None
+            return note + '; native health and control authentication PASS as read back', None
         return note, None
     if kind == 'seo_activation':
         # R3-Q2 (Andre, 2026-12-20 19:07 PT): seo also needs native health and control authentication.
-        need(type(ev) is dict and set(ev) == STAGED_KEYS | {'seo_capabilities_by_env', 'captured_at'}  # R10-Q2
+        need(type(ev) is dict and set(ev) == STAGED_KEYS | {'seo_capabilities_by_env'}  # R10-Q2 (captured_at: STAGED_KEYS)
              | OWNER_HEALTH_KEYS, 'STAGED_SCHEMA')
         caps = ev['seo_capabilities_by_env']
         need(type(caps) is list and all(type(c) is str for c in caps) and SEO_KILLED <= set(caps),
              'SEO_KILL_SWITCH_NOT_ENGAGED')
         note = staged_check({k: v for k, v in ev.items() if k in STAGED_KEYS}, 'owner-activation:seo')
         need(ev['native_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'OWNER_NOT_HEALTHY')
-        health_fresh(ev, d, ctx, 'owner-activation:seo', now)  # R10-Q2
-        return note + '; native health and control authentication PASS (fresh); seo audits killed by env (D16)', None
+        return note + '; native health and control authentication PASS and seo audits killed by env (D16) as read back', None
     if kind == 'ledger_switch':
         need(type(ev) is dict and set(ev) == STAGED_KEYS | {'compliance_variable_names'}, 'STAGED_SCHEMA')
         note = staged_check({k: v for k, v in ev.items() if k != 'compliance_variable_names'}, 'ledger-switch')
@@ -2635,12 +2802,25 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
     if kind == 'commission':
         return commission_check(ev), None
     if kind == 'crash':
-        need(type(ev) is dict and set(ev) == {'deployment_status', 'matching_email_received'}
-             and ev['deployment_status'] == 'CRASHED' and ev['matching_email_received'] is True,
-             'CRASH_EMAIL_NOT_PROVEN')
-        return 'crash email received; OOM and child-failure delivery remain unproven', None
+        # Round 17 (rt-revenant p4_old_crash): the approved target (D09), a deployment id this run has not recorded
+        # before, and a crash after this step's begin.
+        need(type(ev) is dict and set(ev) == CRASH_KEYS, 'CRASH_SCHEMA')
+        need(ev['service'] == CRASH_TARGET, 'CRASH_TARGET_NOT_APPROVED')
+        need(ev['deployment_status'] == 'CRASHED' and ev['matching_email_received'] is True, 'CRASH_EMAIL_NOT_PROVEN')
+        i = ev['deployment_id']
+        need(type(i) is str and freeze_plan.UUID.fullmatch(i) is not None, 'CRASH_DEPLOYMENT_ID')
+        run = run_of(d, ctx)
+        need(i not in recorded_strings(run), 'CRASH_DEPLOYMENT_ALREADY_RECORDED')
+        begun = chain_record(run.chain, 'crash-notification', 'UNKNOWN')
+        need(begun is not None, 'CRASH_STEP_NOT_BEGUN')
+        need(type(ev['crashed_at']) is str and ISO_INSTANT.fullmatch(ev['crashed_at']) is not None
+             and type(ev['captured_at']) is str and ISO_INSTANT.fullmatch(ev['captured_at']) is not None, 'CRASH_SCHEMA')
+        at = [dt.datetime.fromisoformat(canonical_instant(ev[k]).replace('Z', '+00:00')) for k in ('crashed_at', 'captured_at')]
+        need(dt.datetime.fromisoformat(begun['at']) < at[0] <= at[1], 'CRASH_NOT_AFTER_BEGIN')
+        return ('synthetic crash of ' + CRASH_TARGET + ' (D09) and its email reported; OOM and child-failure delivery '
+                'remain unproven', {'crash_deployment_id': i})
     if kind == 'schedule':
-        need(type(ev) is dict and set(ev) == {'cron', 'trigger_launch_enabled', 'first_due_utc_seconds'},
+        need(type(ev) is dict and set(ev) == {'cron', 'trigger_launch_enabled', 'first_due_utc_seconds', 'captured_at'},
              'SCHEDULE_READBACK')
         need(ev['cron'] == '0 11 * * *' and ev['trigger_launch_enabled'] == '1', 'SCHEDULE_READBACK')
         due = ev['first_due_utc_seconds']
@@ -2671,12 +2851,22 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
     if kind == 'secret_commit':
         return secret_commit_check(ev, d, ctx, now)
     if kind == 'compliance_guard':
-        guard_fatal_first(ev)
-        fresh_capture(ev['captured_at'], last_record_at(run_of(d, ctx)), now, 'GUARD')
-        return compliance_guard(ev), None
+        guard, export = split_guard(kind, ev)
+        guard_fatal_first(guard)
+        run = run_of(d, ctx)
+        fresh_capture(guard['captured_at'], last_record_at(run), now, 'GUARD')  # the guard's own refusals come first
+        note = compliance_guard(guard)
+        # Round 17 (rt-revenant p2_inventory_expired): before anything the writer wrote is committed, a fresh full
+        # export equals the state after the writer: drift during its long preflight or its writes refuses here. A plain
+        # refusal: the step is not begun and the export can be taken again.
+        need(export is not None, 'SECRET_COMMIT_EXPORT_REQUIRED')
+        settled, staged = settle_writer_staged(export, run)
+        return (note + '; production against the state after secret-provision: '
+                + proven_export(settled, frozen, 'secret-provision', run, last_record_at(run), now,
+                                'SECRET_COMMIT_EXPORT', 'SECRET_COMMIT_DRIFT', skew_after=True)
+                + '; writer names still staged in the export: ' + str(staged)), None
     if kind == 'commission_guard':
         guard_fatal_first(ev, COMMISSION_GUARD_EXTRA)
-        fresh_capture(ev['captured_at'], last_record_at(run_of(d, ctx)), now, 'GUARD')
         note = compliance_guard(ev)
         staged = ev['staged_on_compliance']
         need(staged.get('LEDGER_SERVICE_URL') == pt.COMMISSION_LEDGER_URL, 'COMMISSION_LEDGER_URL_NOT_STAGED')
@@ -2695,6 +2885,40 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             ev = {k: v for k, v in ev.items() if k != 'admission_run_id'}
         return attest_step(ev, step), None
     raise Refused('UNKNOWN_EVIDENCE_KIND')
+
+CRASH_TARGET = 'backup-trigger'  # D09 (RESOLVED): the approved synthetic crash target
+CRASH_KEYS = frozenset({'service', 'deployment_id', 'deployment_status', 'crashed_at', 'matching_email_received',
+                        'captured_at'})
+
+def split_guard(kind, ev):
+    """secret-commit's begin evidence is the Compliance guard plus production_export (round 17). The guard part keeps its
+    own closed schema and fatal rules; the export is never guard evidence (missing or wrong, it is a plain refusal)."""
+    if kind != 'compliance_guard' or type(ev) is not dict:
+        return ev, None
+    return {k: v for k, v in ev.items() if k != 'production_export'}, ev.get('production_export')
+
+def settle_writer_staged(ev, run):
+    """Round 17: D04 plans for CLI writes that join the staged changes, so an export taken after the writer may list the
+    writer's names in a service's stagedChanges (plain names) instead of variableNames. Exactly those names, on their
+    own service, are read as present; any other staged change is left in place and refuses (STAGED_CHANGES_PRESENT).
+    Returns (the export with them moved to variableNames, how many were staged). The operator's bytes are unchanged:
+    the evidence identity is of the export as given."""
+    written = (chain_facts(run.chain, 'secret-provision') or {}).get('completed_names')
+    need(type(written) is list and written, 'WRITER_STATE_NOT_RECORDED')
+    if type(ev) is not dict or type(ev.get('services')) is not list or type(ev.get('environment')) is not dict:
+        return ev, 0
+    services, moved = [], 0
+    for x in ev['services']:
+        name = x['service'].get('name') if type(x) is dict and type(x.get('service')) is dict else None
+        staged = x.get('stagedChanges') if type(x) is dict else None
+        if (type(staged) is list and staged and type(name) is str and type(x.get('variableNames')) is list
+                and all(type(n) is str and name + '.' + n in written for n in staged)
+                and len(set(staged)) == len(staged)):
+            moved += len(staged)
+            x = {**x, 'stagedChanges': [], 'staged': False,
+                 'variableNames': x['variableNames'] + [n for n in staged if n not in x['variableNames']]}
+        services.append(x)
+    return ({**ev, 'services': services, 'environment': {**ev['environment'], 'staged': False}} if moved else ev), moved
 
 # Routing redeploys these three (D07); the Ledger is image-sourced after ledger-switch (see questions file).
 ROUTING_REDEPLOYED = ('detection', 'orchestrator', 'stripe-gateway')
@@ -2774,25 +2998,39 @@ MERGE_BASE_COMMIT = '87e98a58580932eef882660318f4117dfe7c4569'
 GIT_REPO = REPO_ROOT
 COMMIT = re.compile('[0-9a-f]{40}')
 
-def git_ok(*args):
+def _git(*args):
+    """(exit status, stdout) of one local git call. A git that cannot be started or times out refuses."""
     try:
         r = subprocess.run(['git', '-C', str(GIT_REPO), *args], capture_output=True, text=True, timeout=30,
                            env={'PATH': '/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin', 'GIT_CONFIG_NOSYSTEM': '1',
-                                'GIT_CONFIG_GLOBAL': os.devnull, 'HOME': str(Path.home()), 'LC_ALL': 'C'})
-    except (OSError, subprocess.TimeoutExpired):
+                                'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_NO_REPLACE_OBJECTS': '1',
+                                'HOME': str(Path.home()), 'LC_ALL': 'C'})
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError):
         raise Refused('MERGE_COMMIT_UNVERIFIABLE') from None
-    return r.returncode == 0, r.stdout.strip()
+    return r.returncode, r.stdout
+
+def git_out(*args):
+    """Round 17 (class E): stdout of a git call that must succeed; any other exit is no answer."""
+    code, out = _git(*args)
+    need(code == 0, 'MERGE_COMMIT_UNVERIFIABLE')
+    return out.strip('\n')
+
+def git_yes(*args):
+    """Round 17 (class E; rt-blackout error-swallowed:2790): a yes/no git question: exit 0 is yes, exit 1 is no; every
+    other exit (128, a signal...) is an error, never an answer."""
+    code, _ = _git(*args)
+    need(code in (0, 1), 'MERGE_COMMIT_UNVERIFIABLE')
+    return code == 0
 
 MAIN_REF = 'refs/remotes/origin/main'  # the fetched main (test seam)
 MAIN_LINE_LIMIT = 100_000
 
 def is_ancestor(a, b):
-    return git_ok('merge-base', '--is-ancestor', a, b)[0]
+    return git_yes('merge-base', '--is-ancestor', a, b)
 
 def tree_blobs(commit):
     """{path: (mode, blob)} of a commit's whole tree (local git); MERGE_COMMIT_UNVERIFIABLE if git cannot list it."""
-    ok, out = git_ok('ls-tree', '-r', '-z', '--full-tree', commit)
-    need(ok, 'MERGE_COMMIT_UNVERIFIABLE')
+    out = git_out('ls-tree', '-r', '-z', '--full-tree', commit)
     blobs = {}
     for line in filter(None, out.split('\0')):
         meta, _, path = line.partition('\t')
@@ -2800,6 +3038,21 @@ def tree_blobs(commit):
         need(len(parts) == 3 and path, 'MERGE_COMMIT_UNVERIFIABLE')
         blobs[path] = (parts[0], parts[2])
     return blobs
+
+def git_answers(reviewed):
+    """Round 17 (class C, "check early"): everything the merge proof needs from local git that exists BEFORE the merge:
+    a complete (not shallow) history, the reviewed head, the lane's base, the fetched main, and a lane that changes at
+    least one path. Returns (main's fetched tip, the paths the lane changed). Used at begin of
+    production-branch-repoint (before anything that cannot be undone) and by merge_commit_check."""
+    need(git_out('rev-parse', '--is-shallow-repository') == 'false', 'MERGE_COMMIT_UNVERIFIABLE')
+    for c in (reviewed, MERGE_BASE_COMMIT):
+        git_out('cat-file', '-e', c + '^{commit}')
+    tip = git_out('rev-parse', '--verify', '-q', MAIN_REF + '^{commit}')
+    base = git_out('merge-base', reviewed, MERGE_BASE_COMMIT)
+    need(COMMIT.fullmatch(tip) is not None and COMMIT.fullmatch(base) is not None, 'MERGE_COMMIT_UNVERIFIABLE')
+    paths = [x for x in git_out('diff', '--name-only', '--no-renames', '-z', base, reviewed).split('\0') if x]
+    need(paths, 'MERGE_LANE_EMPTY')
+    return tip, paths
 
 def merge_commit_check(main, reviewed):
     """Round 6/7, offline with the local checkout's git. main_merge_commit is on the fetched main's first-parent line
@@ -2814,17 +3067,15 @@ def merge_commit_check(main, reviewed):
     current tip (the operator's readback)."""
     need(type(main) is str and COMMIT.fullmatch(main) is not None and type(reviewed) is str
          and COMMIT.fullmatch(reviewed) is not None, 'READBACK_SCHEMA')
-    for c in (main, reviewed, MERGE_BASE_COMMIT):
-        need(git_ok('cat-file', '-e', c + '^{commit}')[0], 'MERGE_COMMIT_UNVERIFIABLE')
-    ok, tip = git_ok('rev-parse', '--verify', '-q', MAIN_REF + '^{commit}')
-    need(ok and COMMIT.fullmatch(tip) is not None, 'MERGE_COMMIT_UNVERIFIABLE')
+    tip, paths = git_answers(reviewed)  # round 17: the same reads production-branch-repoint's begin already made
+    git_out('cat-file', '-e', main + '^{commit}')
     need(main != reviewed, 'MERGE_COMMIT_IS_REVIEWED_HEAD')
-    ok, line = git_ok('rev-list', '--first-parent', '--max-count=%d' % MAIN_LINE_LIMIT, tip, '^' + MERGE_BASE_COMMIT)
-    need(ok and main in line.split(), 'MERGE_COMMIT_NOT_ON_MAIN')
+    line = git_out('rev-list', '--first-parent', '--max-count=%d' % MAIN_LINE_LIMIT, tip, '^' + MERGE_BASE_COMMIT)
+    need(main in line.split(), 'MERGE_COMMIT_NOT_ON_MAIN')
     need(main == tip or is_ancestor(main, tip), 'MERGE_COMMIT_NOT_ON_MAIN')
-    ok, out = git_ok('rev-list', '--parents', '-n', '1', main)
-    parents = out.split()[1:] if ok else []
-    need(ok and out.split()[:1] == [main] and parents and all(COMMIT.fullmatch(x) for x in parents),
+    out = git_out('rev-list', '--parents', '-n', '1', main)
+    parents = out.split()[1:]
+    need(out.split()[:1] == [main] and parents and all(COMMIT.fullmatch(x) for x in parents),
          'MERGE_COMMIT_UNVERIFIABLE')
     p1 = parents[0]
     need(p1 == MERGE_BASE_COMMIT or is_ancestor(MERGE_BASE_COMMIT, p1), 'MERGE_COMMIT_NOT_AFTER_BASE')
@@ -2832,15 +3083,9 @@ def merge_commit_check(main, reviewed):
     if len(parents) > 1:
         need(parents == [p1, reviewed], 'MERGE_SECOND_PARENT_NOT_REVIEWED_HEAD')
     else:
-        t1, t2 = git_ok('rev-parse', main + '^{tree}'), git_ok('rev-parse', reviewed + '^{tree}')
-        need(t1[0] and t2[0] and t1[1] == t2[1], 'MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD')
+        need(git_out('rev-parse', main + '^{tree}') == git_out('rev-parse', reviewed + '^{tree}'),
+             'MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD')
     # The tree effect is still on the tip.
-    ok, base = git_ok('merge-base', reviewed, MERGE_BASE_COMMIT)
-    need(ok and COMMIT.fullmatch(base) is not None, 'MERGE_COMMIT_UNVERIFIABLE')
-    ok, changed = git_ok('diff', '--name-only', '--no-renames', '-z', base, reviewed)
-    need(ok, 'MERGE_COMMIT_UNVERIFIABLE')
-    paths = [x for x in changed.split('\0') if x]
-    need(paths, 'MERGE_LANE_EMPTY')
     at_tip, at_head = tree_blobs(tip), tree_blobs(reviewed)
     need(all(at_tip.get(x) == at_head.get(x) for x in paths), 'MERGE_REVERTED_ON_MAIN')
     return ('merge commit is on main\'s first-parent line, brings in exactly the pinned reviewed head, and main\'s '
@@ -2913,14 +3158,18 @@ def _baseline_check(ev, frozen, evidence_sha, now):
     # field the export model keeps; latestDeployment is not compared: it changes with every deploy).
     left = compare(model, expected_after('baseline', frozen, {}))
     need(not left, 'BASELINE_DRIFT_FIELDS:' + ';'.join(left)[:200])
+    if frozen.get('kind') == 'sitting':
+        plan_converges(frozen)
     image_source_check()
     same = evidence_sha is not None and evidence_sha == frozen.get('baseline_sha256')
-    return ('baseline matches frozen plan (IDs, names, sources, TCP proxies'
-            + ('; same bytes as frozen' if same else '')
-            + '); image source files match f5fa44b6')
+    # Round 17 (class B, four attackers :2918): the note is generated from the comparison, like every other export's.
+    return ('baseline against the frozen plan (project, environment, service and volume ids equal'
+            + ('; same bytes as frozen' if same else '') + '): '
+            + export_note(ev, model, expected_after('baseline', frozen, {}))
+            + '; image source files in this checkout match f5fa44b6 (the image itself is not inspected)')
 
 def repoint_check(ev, frozen):
-    need(type(ev) is dict and set(ev) == {'services', 'ledger', 'unrelated_staged_changes'}
+    need(type(ev) is dict and set(ev) == {'services', 'ledger', 'unrelated_staged_changes', 'captured_at'}
          and is_int(ev['unrelated_staged_changes']), 'REPOINT_SCHEMA')
     need(type(ev['services']) is dict and set(ev['services']) == set(pt.REPO_SOURCED), 'REPOINT_SERVICE_SET')
     images = {}
@@ -3165,6 +3414,7 @@ def halt(run, name, reason, revoke=False, revoke_steps=()):
     then the plain STOP file, then the chained STOP record and the FAIL of a begun step. If neither the latch nor
     the file could be written, the double-fault marker is written (every command but status refuses until `stop`);
     if nothing durable at all could be written the refusal says so. A crash between the writes leaves a halt."""
+    run.halted = True
     with signals_blocked():
         latched = latch_stop(run)
         filed = write_stop(run.d, name, reason)
@@ -3190,6 +3440,48 @@ def halt(run, name, reason, revoke=False, revoke_steps=()):
                           + ('' if marked else ':NOTHING_DURABLE_TREAT_RUN_AS_STOPPED')) from None
         if not (latched or filed):
             raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST')
+
+def stop_seen(run, name, where, code='RUN_STOPPED'):
+    """Round 17 (class D; rt-splitsecond stop_at_confirm): the ONE function every command asks "is this run stopped?".
+    Not stopped: returns. Stopped: first makes it durable through halt (key-store latch, chained STOP record, FAIL of
+    every open step), whether or not anything is begun, then refuses `code`. So a STOP file that was seen once stays a
+    stop after the file is deleted. A run whose stop is already complete is only refused; one stopped by an
+    uncommitted chain tail (no file, no latch) is already durable in the key store's head and is left to `stop`."""
+    marker = os.path.lexists(stop_marker_path(run.d))
+    if not (run.stopped or marker):
+        return
+    open_steps = 'UNKNOWN' in chain_state(run.chain).values()
+    complete = run.latched and run.chain.stop_recorded and not open_steps
+    if (stop_present(run.d) or marker or run.latched) and not complete:
+        halt(run, name, where)
+    raise Refused(code)
+
+def stop_seen_unbound(d):
+    """Round 17: the same for a run directory that has no manifest yet (init, begin of the first step): there is no run
+    to latch, so the stop marker outside the directory is written; the directory can never be used again (use a new
+    run directory)."""
+    if stop_present(d) or os.path.lexists(stop_marker_path(d)):
+        need(write_stop_marker(d, 'init', 'STOP_SEEN_BEFORE_INIT'), 'RUN_STOPPED:STOP_NOT_DURABLE')
+        raise Refused('RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY')
+
+def stop_latched_read_only(d, m, ks):
+    """Round 17: a sighting by a reader that holds only the shared lock (status; an admission run reading sitting 1): a
+    STOP file or marker seen there sets the run's key-store latch (one idempotent item). Returns whether the latch is
+    set; a key-store refusal is raised to the caller."""
+    if ks.get_stop(m['run_id']) is not None:
+        return True
+    if stop_present(d) or os.path.lexists(stop_marker_path(d)):
+        ks.set_stop(m['run_id'])
+        return True
+    return False
+
+def settle_stop(seen, name):
+    """Round 17: the last thing begin and close do, on every way out: a STOP file that landed at any moment of the
+    command is a sighting (stop_seen), whatever the command was about to report. seen: [run] once it is loaded."""
+    if seen and not seen[0].halted and not (seen[0].latched and seen[0].chain.stop_recorded):
+        if stop_present(seen[0].d) or seen[0].latched:
+            with signals_blocked():
+                stop_seen(seen[0], name, 'STOP_SEEN_AT_END_OF_COMMAND', 'RUN_STOPPED_DURING_COMMAND')
 
 def fail_step(run, name, reason):
     """FAIL + STOP of a step (or STOP only, if the step is not begun): see halt."""
@@ -3325,7 +3617,7 @@ def guard_first(run, name, evidence, kind):
                 raise Refused(fatal) from None
             raise refusal
         try:
-            guard_fatal_first(obj, GUARD_KINDS[kind])
+            guard_fatal_first(split_guard(kind, obj)[0], GUARD_KINDS[kind])
         except Refused as e:
             if str(e) in GUARD_FATAL:
                 halt(run, name, str(e))
@@ -3431,14 +3723,15 @@ def revoke_due(run):
     for r in run.chain:
         if r['status'] != 'PASS' or r['evidence_sha256'] is None or state.get(r['step']) != 'PASS':
             continue
-        try:
-            mk, anchored = evidence_claim_anchored(r['evidence_sha256'], run.ks)
-        except (Refused, OSError, ValueError):
-            if live and live[-1] is r:
+        for identity in record_identities(r):
+            try:
+                mk, anchored = evidence_claim_anchored(identity, run.ks)
+            except (Refused, OSError, ValueError):
+                if live and live[-1] is r:
+                    due.add(r['step'])
+                continue
+            if mk is None or not anchored or mk.get('run_id') != run.m['run_id'] or mk.get('step') != r['step']:
                 due.add(r['step'])
-            continue
-        if mk is None or not anchored or mk.get('run_id') != run.m['run_id'] or mk.get('step') != r['step']:
-            due.add(r['step'])
     return {n for n in due if state.get(n) == 'PASS'}
 
 def init(d, plan_path, sitting1=None):
@@ -3460,13 +3753,20 @@ def init(d, plan_path, sitting1=None):
     return m['run_id']
 
 def begin(d, name, frozen_path, binding=None, evidence=None):
+    seen = []
     with RunLock(d), signals_trapped():
         try:
-            return _begin(d, name, frozen_path, binding, evidence)
+            result = _begin(d, name, frozen_path, binding, evidence, seen)
         except Interrupted:
+            settle_stop(seen, name)
             raise Refused('INTERRUPTED_NOTHING_BEGUN') from None
+        except Refused:
+            settle_stop(seen, name)
+            raise
+        settle_stop(seen, name)
+        return result
 
-def _begin(d, name, frozen_path, binding, evidence):
+def _begin(d, name, frozen_path, binding, evidence, seen):
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
     # Round 10: the run kind (from the plan) decides which steps exist; admission is never a step of a sitting run.
     kind = load_plan(frozen_path)[0]['kind']
@@ -3478,14 +3778,14 @@ def _begin(d, name, frozen_path, binding, evidence):
     need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
     # Round 7: open_run verifies the run and the shared evidence registry (a STOP condition) before any step check.
     run, frozen, plan_sha, code = open_run(d, frozen_path, create=True)  # STOP_NOT_ANCHORED is reported first
+    if run is not None:
+        seen.append(run)
     need(run is not None or frozen['kind'] == 'sitting', 'ADMISSION_RUN_INIT_REQUIRED')
     need(frozen['kind'] == kind, 'PLAN_CHANGED')
     decisions_pinned(run, frozen)  # round 9: DECISIONS_CHANGED
-    if stop_present(d) and run is not None:
-        halt(run, name, 'STOP_FILE_SEEN_AT_BEGIN')  # round 6b: an observed STOP is made durable before refusing
-    need(not stop_present(d), 'RUN_STOPPED')
+    if run is not None:
+        stop_seen(run, name, 'STOP_SEEN_AT_BEGIN')  # round 6b/17: durable before refusing
     chain = run.chain if run is not None else Chain([], ZERO, False, COMMITTED)
-    need(not chain.stopped, 'RUN_STOPPED')
     sitting1_check(run)  # round 11: after this run's own STOP-file halt (again at the record, under sitting 1's lock)
     state = chain_state(chain)
     need(name not in state, 'STEP_ALREADY_BEGUN_NO_RETRY')
@@ -3518,13 +3818,15 @@ def _begin(d, name, frozen_path, binding, evidence):
         pre = verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
         if s['pre'] == 'converge':
             # Round 13 (rt-puppeteer): the readable begin screen, one row per difference (current vs target).
-            print(converge_table(converge_plan(export_for(pre_ev, frozen, last_record_at(run),
-                                                          dt.datetime.now(dt.timezone.utc), 'CONVERGE'),
-                                               frozen, run_facts(run))), flush=True)
+            print(converge_table(*converge_begin(pre_ev, frozen, run, dt.datetime.now(dt.timezone.utc)), frozen), flush=True)
     else:
         need(evidence is None, 'STEP_TAKES_NO_PRE_EVIDENCE')
     if run is not None:
         onetime_free(run, name)
+        if pre_sha is not None:
+            evidence_unused(run, [pre_sha, *nested_exports(pre_ev)], name)  # round 17: before anything is typed
+    if name == CUSTODY_STEP and kind == 'sitting':
+        repoint_readiness(run, frozen)
     if s['kind'] == 'writer':
         need(binding is not None, 'BINDING_REQUIRED')
         b = Path(binding)
@@ -3558,7 +3860,8 @@ def _begin(d, name, frozen_path, binding, evidence):
                                              'confirmed held at production-branch-repoint; the writer lists the '
                                              'prompts it will actually make (writer_will_ask_for (complete)) before '
                                              'the first one')
-        shown['writer_budget'] = writer_budget()
+        shown['writer_budget'] = {**writer_budget(), 'inventory_export_max_age_seconds_at_ready':
+                                  int(inventory_max_age_at_ready().total_seconds())}
     print(json.dumps(shown, indent=1), flush=True)
     with interruptible():
         confirm('BEGIN ' + name + ' ' + head)
@@ -3580,14 +3883,15 @@ def _begin(d, name, frozen_path, binding, evidence):
         six_hour_rule(run, name)
     if name in FIRST_DUE_STEPS:
         first_due_ahead(run, dt.datetime.now(dt.timezone.utc))
+    if name == CUSTODY_STEP and kind == 'sitting':
+        repoint_readiness(run, frozen)
     begin_facts = None
     if s['pre']:
         verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
         if s['pre'] == 'converge':
             # Round 14: the roles whose converge diff is non-empty are recorded; the close must stage at least these.
-            plan = converge_plan(export_for(pre_ev, frozen, last_record_at(run), dt.datetime.now(dt.timezone.utc),
-                                            'CONVERGE'), frozen, run_facts(run))
-            begin_facts = {'converge_roles': converge_roles(plan)}
+            diffs, _, _ = converge_begin(pre_ev, frozen, run, dt.datetime.now(dt.timezone.utc))
+            begin_facts = {'converge_roles': converge_roles(diffs)}
     if custody is not None:
         begin_facts = {'custody_confirmed': custody}
     binding_sha = None
@@ -3603,11 +3907,12 @@ def _begin(d, name, frozen_path, binding, evidence):
         if run is None:
             m, m_sha = create_manifest(d, plan_sha, frozen, code)
             run = Run(d, m, m_sha, [])
+            seen.append(run)
         if s['kind'] == 'writer':
             # R14-Q1: the UNKNOWN record and the one-time latch come only when the writer's preflight reports READY.
-            return _run_writer(run, frozen, name, str(Path(binding).resolve()), binding_sha, pre_sha, pre)
-        run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre,
-                   facts=begin_facts if binding_sha is None else {'binding_sha256': binding_sha})
+            return _run_writer(run, frozen, name, str(Path(binding).resolve()), binding_sha, pre_sha, pre,
+                               captured=pre_ev['captured_at'])
+        run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre, facts=with_parts(begin_facts, pre_ev))
         sig = take_pending()
         if sig is not None:
             raise Interrupted(sig)
@@ -3689,6 +3994,28 @@ def writer_target_check(run, binding_path, asks=None, inventory=None):
 
 CUSTODY_STEP = 'production-branch-repoint'
 
+def repoint_readiness(run, frozen):
+    """Round 17 (class C, "check early"): every later refusal that is already certain is made here, before the first step
+    that cannot be undone (before and after its typed confirmations): the writer's hard-coded target; the writer's
+    names precheck on the names the closed-configuration phase leaves; the one-time latches of the later steps; an
+    unresolved decision that blocks a later step of this sitting; what the merge proof needs from local git; the time
+    zone data the first due needs."""
+    auth, target = provision_operator.AUTHORIZED_TARGET, run.m['target']
+    need(auth['project_id'] == target['project_id'] and auth['environment_id'] == target['environment_id'],
+         'NOT_READY:WRITER_TARGET_NOT_RUN_TARGET')
+    after = expected_after('closed-configuration', frozen, {'production-branch-repoint': {}})['services']
+    problems = credential_plan.names_precheck({n: e['variableNames'] for n, e in after.items()})
+    need(not problems, 'NOT_READY:WRITER_PRECHECK:' + ','.join(problems)[:220])
+    for n in ONE_TIME_STEPS:
+        need(run.ks.get_onetime(onetime_id(run, n)) is None, 'NOT_READY:ONE_TIME_STEP_ALREADY_STARTED:' + n)
+    later = [n for n in SITTING_STEPS if open_blockers(n)]
+    need(not later, 'NOT_READY:OPEN_DECISIONS_BLOCK:' + ','.join(later)[:200])
+    need(LA_TZ is not None, 'NOT_READY:TZDATA_UNAVAILABLE')
+    try:
+        git_answers(frozen['reviewed_head_commit'])
+    except Refused as e:
+        raise Refused('NOT_READY:' + str(e)) from None
+
 def custody_list(names):
     """Round 15 (rt-nemesis unowned-surface:241; coordinator 13:26 PT list-and-confirm): every value the writer could
     ask for, from credential_plan.writer_asks (the ONE function the writer's preflight uses) with NOTHING readable:
@@ -3767,6 +4094,7 @@ def _kill_group(p):
             continue
 
 WRITER_STOP_POLL_SECONDS = 0.1
+STOP_DURING_WRITER = 'STOP_DURING_WRITER'
 
 def _wait_watching_stop(p, timeout, stop_dir):
     """Round 5: while the writer runs, a plain STOP file in the run directory (out of band, unlocked) ends it: the
@@ -3775,7 +4103,7 @@ def _wait_watching_stop(p, timeout, stop_dir):
         return p.wait(timeout=timeout)
     deadline = time.monotonic() + timeout
     while True:
-        need(not stop_present(stop_dir), 'STOP_DURING_WRITER')
+        need(not stop_present(stop_dir), STOP_DURING_WRITER)
         try:
             return p.wait(timeout=min(WRITER_STOP_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
@@ -3856,7 +4184,7 @@ def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=Non
     deadline = time.monotonic() + timeout
     buf, answered = b'', False
     while True:
-        need(stop_dir is None or not stop_present(stop_dir), 'STOP_DURING_WRITER')
+        need(stop_dir is None or not stop_present(stop_dir), STOP_DURING_WRITER)
         need(time.monotonic() < deadline, 'WRITER_TIMEOUT')
         with interruptible():
             readable = select.select([ready_r] if not answered else [], [], [], WRITER_STOP_POLL_SECONDS)[0]
@@ -3879,14 +4207,14 @@ def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=Non
 
 WRITER_SETTLE_SECONDS = 0.3
 
-def launch_guard(run):
+def launch_guard(run, name='secret-provision'):
     """Round 5, immediately before the writer (the only external action after a committed record): the run must not
     be stopped (chained STOP, plain STOP file, stop marker), the key-store head must still be this process's last
     record, and no signal may be pending; otherwise the caller ends the step FAIL + STOP without a launch."""
     # Settle window: an out-of-band STOP issued as the begin record lands (the plain STOP file takes no lock) is
     # seen before the launch; a STOP after this point is caught by the 0.1 s watch while the writer runs.
     time.sleep(WRITER_SETTLE_SECONDS)
-    need(not run.stopped and not os.path.lexists(stop_marker_path(run.d)), 'RUN_STOPPED_BEFORE_WRITER')
+    stop_seen(run, name, 'STOP_SEEN_BEFORE_WRITER', 'RUN_STOPPED_BEFORE_WRITER')
     last = run.chain[-1]
     need(run.ks.get_head(run.m['run_id']) == head_value(len(run.chain), run.chain.head_sha, last['status']),
          'CHAIN_HEAD_MOVED_BEFORE_WRITER')
@@ -3894,7 +4222,7 @@ def launch_guard(run):
     if sig is not None:
         raise Interrupted(sig)
 
-def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre):
+def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=None):
     """R14-Q1 (brief item 3; rt-splitsecond toctou-window:3396): the writer is launched BEFORE anything is recorded.
     It runs its read-only preflight (every read, names check, hidden entry and the plan) and then reports
     `READY <planned writes>` on a pipe. Only then does the runner, in on_ready: check the run is not stopped and its
@@ -3903,13 +4231,16 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre):
     WRITER_PREFLIGHT_NOTHING_BEGUN:<rc> and the step can be begun again."""
     need(type(binding_sha) is str and HEX64.fullmatch(binding_sha) is not None, 'BINDING_SHA_MISSING')
     args = writer_argv(run, binding, binding_sha)
-    launch_guard(run)
+    launch_guard(run, name)
     budget = provision_operator.call_budget()
     begun = []
 
     def on_ready(writes):
         need(is_int(writes) and 0 <= writes <= budget['max_writes'], 'WRITER_READY_INVALID')
-        launch_guard(run)  # not stopped, head unchanged, no signal pending: before anything is recorded
+        if captured is not None:
+            age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(canonical_instant(captured).replace('Z', '+00:00'))
+            need(age <= inventory_max_age_at_ready(), 'INVENTORY_EXPIRED_AT_READY')  # nothing recorded, no latch
+        launch_guard(run, name)  # not stopped, head unchanged, no signal pending: before anything is recorded
         run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre,
                    facts={'binding_sha256': binding_sha, 'planned_writes': writes})
         begun.append(writes)
@@ -3917,12 +4248,19 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre):
         if sig is not None:
             raise Interrupted(sig)
         # An out-of-band STOP that landed with the record: no latch, no GO (the step then fails FAIL + STOP).
-        need(not stop_present(run.d) and not os.path.lexists(stop_marker_path(run.d)), 'RUN_STOPPED_AT_LATCH')
+        stop_seen(run, name, 'STOP_SEEN_AT_LATCH', 'STEP_FAILED_STOPPED:' + name + ':RUN_STOPPED_AT_LATCH')
         run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])  # before GO; failure: FAIL + STOP
         print(json.dumps({'step': name, 'status': 'UNKNOWN', 'latch': 'taken', 'planned_writes': writes}), flush=True)
         return True
 
-    rc = run_writer_process(args, timeout=writer_budget()['timeout_seconds'], on_ready=on_ready).returncode
+    try:
+        rc = run_writer_process(args, timeout=writer_budget()['timeout_seconds'], on_ready=on_ready).returncode
+    except Refused as e:
+        if str(e) == STOP_DURING_WRITER and not begun:
+            # Round 17: the 0.1 s watch saw the STOP file during the preflight. Nothing is begun, but the run is
+            # stopped durably even if the file is gone by now. (Once begun, _begin's own handler does FAIL + STOP.)
+            halt(run, name, STOP_DURING_WRITER)
+        raise
     if not begun:
         if os.path.lexists(run.d / 'writer-state.json'):
             # Only a writer that ignored the protocol could leave a state file without GO: stop, never retry.
@@ -3942,50 +4280,58 @@ def close(d, name, result, evidence, frozen_path, confirmed=False):
     pending right after the run is verified), so a signal anywhere after the run is loaded, open_run included,
     closes the begun step FAIL and writes STOP. A refusal leaves the step open; a refusal while a signal is pending
     is a signal."""
+    seen = []
     with RunLock(d), signals_trapped():
-        run = None
         try:
-            s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
-            run, frozen, _, _ = open_run(d, frozen_path)
-            decisions_pinned(run, frozen)  # round 9: DECISIONS_CHANGED
-            need(name in KIND_STEPS[run.m['kind']], 'STEP_NOT_IN_RUN_KIND')
-            need(run.status(name) == 'UNKNOWN', 'STEP_NOT_OPEN')
-            sig = take_pending()
-            if sig is not None:
-                raise Interrupted(sig)
-            need(result in ('PASS', 'FAIL'), 'RESULT')
-            if result == 'PASS' and s['kind'] == 'writer' and not os.path.lexists(d / 'writer-state.json'):
-                # Round 6 (A5): a writer step closed by hand (e.g. after a runner crash) with no writer-state at all
-                # is FAIL + STOP, never PASS and never left open.
-                fail_step(run, name, 'WRITER_STATE_ABSENT')
-                raise Refused('STEP_FAILED_STOPPED:' + name + ':WRITER_STATE_ABSENT')
-            if result == 'PASS' and stop_present(d):
-                halt(run, name, 'STOP_FILE_SEEN_AT_CLOSE')  # round 6b: durable before refusing
-                raise Refused('RUN_STOPPED')
-            if result == 'PASS':
-                need(not run.stopped, 'RUN_STOPPED')
-                # Round 11: after the STOP-file halt above; again at the PASS record under sitting 1's lock. A FAIL
-                # close does not read sitting 1 (a FAIL is always allowed, like `stop`).
-                sitting1_check(run)
-                # Blockers are re-checked at close, from the same snapshot bytes the manifest check just hashed.
-                blockers = open_blockers(name)
-                need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
-            return _close_locked(run, frozen, name, result, evidence, confirmed)
+            out = _close(d, name, result, evidence, frozen_path, confirmed, seen)
         except Refused:
-            sig = take_pending()
-            if sig is None or not _begun(run, name):
-                raise  # a refused close leaves the step open: fix the evidence and close again
-            fail_step(run, name, 'SIGNAL_' + str(sig))
-            raise Refused('STEP_FAILED_STOPPED:' + name + ':Interrupted') from None
-        except BaseException as e:
-            if _begun(run, name):
-                fail_step(run, name, 'EXCEPTION:' + type(e).__name__)
-                raise Refused('STEP_FAILED_STOPPED:' + name + ':' + type(e).__name__) from None
-            if run is not None and run.status(name) == 'PASS':
-                raise Refused('PASS_COMMITTED_THEN_' + type(e).__name__) from None
-            if isinstance(e, Interrupted):
-                raise Refused('INTERRUPTED_STEP_NOT_OPEN') from None
+            settle_stop(seen, name)  # round 17
             raise
+        settle_stop(seen, name)
+        return out
+
+def _close(d, name, result, evidence, frozen_path, confirmed, seen):
+    run = None
+    try:
+        s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
+        run, frozen, _, _ = open_run(d, frozen_path)
+        seen.append(run)
+        decisions_pinned(run, frozen)  # round 9: DECISIONS_CHANGED
+        need(name in KIND_STEPS[run.m['kind']], 'STEP_NOT_IN_RUN_KIND')
+        need(run.status(name) == 'UNKNOWN', 'STEP_NOT_OPEN')
+        sig = take_pending()
+        if sig is not None:
+            raise Interrupted(sig)
+        need(result in ('PASS', 'FAIL'), 'RESULT')
+        if result == 'PASS' and s['kind'] == 'writer' and not os.path.lexists(d / 'writer-state.json'):
+            # Round 6 (A5): a writer step closed by hand (e.g. after a runner crash) with no writer-state at all
+            # is FAIL + STOP, never PASS and never left open.
+            fail_step(run, name, 'WRITER_STATE_ABSENT')
+            raise Refused('STEP_FAILED_STOPPED:' + name + ':WRITER_STATE_ABSENT')
+        if result == 'PASS':
+            stop_seen(run, name, 'STOP_SEEN_AT_CLOSE')  # round 6b/17: durable before refusing
+            # Round 11: after the STOP-file halt above; again at the PASS record under sitting 1's lock. A FAIL
+            # close does not read sitting 1 (a FAIL is always allowed, like `stop`).
+            sitting1_check(run)
+            # Blockers are re-checked at close, from the same snapshot bytes the manifest check just hashed.
+            blockers = open_blockers(name)
+            need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
+        return _close_locked(run, frozen, name, result, evidence, confirmed)
+    except Refused:
+        sig = take_pending()
+        if sig is None or not _begun(run, name):
+            raise  # a refused close leaves the step open: fix the evidence and close again
+        fail_step(run, name, 'SIGNAL_' + str(sig))
+        raise Refused('STEP_FAILED_STOPPED:' + name + ':Interrupted') from None
+    except BaseException as e:
+        if _begun(run, name):
+            fail_step(run, name, 'EXCEPTION:' + type(e).__name__)
+            raise Refused('STEP_FAILED_STOPPED:' + name + ':' + type(e).__name__) from None
+        if run is not None and run.status(name) == 'PASS':
+            raise Refused('PASS_COMMITTED_THEN_' + type(e).__name__) from None
+        if isinstance(e, Interrupted):
+            raise Refused('INTERRUPTED_STEP_NOT_OPEN') from None
+        raise
 
 def verify_close(kind, ev, run, frozen, name, raw_sha):
     """Round 6b: malformed close evidence is a refusal that leaves the step open (EVIDENCE_MALFORMED), never an
@@ -4018,10 +4364,15 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
         else:
             need(evidence is not None, 'EVIDENCE_REQUIRED')
             ev, ev_sha, raw_sha = load_evidence_full(evidence)
+            evidence_unused(run, [ev_sha, *nested_exports(ev)], name)  # round 17: before anything is typed
             note, facts = verify_close(s['evidence'], ev, run, frozen, name, raw_sha)
     if result == 'PASS' and name in SIX_HOUR_STEPS:
         six_hour_rule(run, name)
     if not confirmed:
+        if result == 'PASS':
+            # Round 17 (class B): what the PASS will record (what was compared, what was not, the export's own
+            # limitations, whose statement it is) is on the screen before it is confirmed.
+            print(json.dumps({'step': name, 'pass_will_record': note}), flush=True)
         with interruptible():
             confirm(f'CLOSE {name} {result} {run.head_code()}')
     if result == 'PASS':
@@ -4048,7 +4399,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
         fail_step(run, name, note or 'OPERATOR_FAIL')
         print(json.dumps({'step': name, 'status': 'FAIL', 'stop': True, 'rollback': s['rollback']}, indent=1))
     else:
-        run.append(name, 'PASS', evidence_sha=ev_sha, note=note, facts=facts)
+        run.append(name, 'PASS', evidence_sha=ev_sha, note=note, facts=with_parts(facts, ev) if ev_sha else facts)
         out = {'step': name, 'status': 'PASS', 'note': note}
         if name == 'closed-configuration':
             # Round 11b (D12): the control/schedule-activation deadline, printed when the first due is recorded.
@@ -4088,7 +4439,7 @@ def main(argv=None):
         print(json.dumps(st, indent=1))
         if st['chain'] == 'BUSY':
             return 3
-        if st['stopped'] or st['chain'] != 'VALID':
+        if st['stopped'] or st['chain'] != 'VALID' or st['stop_latch'].startswith('UNREADABLE'):
             return 2
         return 3 if 'BUSY' in (st.get('registry'), st.get('sitting1')) else 0
     if a.cmd == 'init':

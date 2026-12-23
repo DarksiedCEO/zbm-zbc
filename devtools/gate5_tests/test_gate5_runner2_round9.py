@@ -350,7 +350,7 @@ class ReadbackCrossService(Exact, r4.Base):
         new["ledger"] = self.again(rows["orchestrator"], new["ledger"])
         new["orchestrator"] = self.again(rows["ledger"], new["orchestrator"])
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
-              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": new}
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": new}
         self.assertExact("READBACK_REPLAYED:ledger:merge", self.close, "secret-commit", ev)
 
     def test_kept_id_must_be_the_services_own(self):
@@ -361,7 +361,7 @@ class ReadbackCrossService(Exact, r4.Base):
         new = T.readback()
         new["detection"] = self.again(rows["stripe-gateway"], new["detection"])  # not redeployed, wrong service's id
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
-              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": new}
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": new}
         self.assertExact("READBACK_ID_OF_OTHER_SERVICE:detection:stripe-gateway", self.close, "secret-commit", ev)
 
 

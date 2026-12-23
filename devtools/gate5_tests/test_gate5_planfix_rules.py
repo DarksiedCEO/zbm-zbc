@@ -93,7 +93,8 @@ class Base(unittest.TestCase):
     def pass_steps(self, *names):
         # eng-gate5-runner2: earlier steps are now recorded through the runner's bound hash chain; a bare
         # <step>.json file is refused as forged state (red team rt-revenant, Dec 20).
-        chain_pass(self.run, self.plan, *names)
+        chain_pass(self.run, self.plan, *names, facts={"secret-provision": {
+            "completed_names": ["compliance.COMPLIANCE_SERVICE_TOKEN"], "writer_state_sha256": "0" * 64}})  # round 17
 
 
 # ---------------------------------------------------------------- 1. BLOCKER: commissioning Ledger URL
@@ -329,11 +330,15 @@ def good_repoint(frozen):
             "settings_changed": [],
         },
         "unrelated_staged_changes": 0,
+        "captured_at": __import__("runner2_support").captured_at(),
     }
 
 
 class RepointEvidence(Base):
     def test_good_passes_and_prints_no_ids(self):
+        from runner2_support import chain_begin
+        self.pass_steps("decisions")
+        chain_begin(self.run, self.plan, "production-branch-repoint")  # round 17: captured after the begin
         note = sr.verify("repoint", good_repoint(self.frozen), self.run, self.frozen)
         self.assertIn("production", note)
         self.assertNotIn(self.frozen["preserve"]["ledger"]["volume"]["id"], note)
@@ -399,7 +404,8 @@ class RepointEvidence(Base):
             "staged_services": ["compliance", "ledger"],
             "staged_names": ["compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS"],
             "unrelated_staged_changes": 0,
-            "readback_matches_frozen_plan": True,
+        "captured_at": __import__("runner2_support").captured_at(),
+            "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
         }
         self.assertTrue(sr.verify("secret_commit", {**staged, "services": svc}, self.run, self.frozen))
         bad = copy.deepcopy(svc)
@@ -414,27 +420,21 @@ class RepointEvidence(Base):
 class ComplianceGuards(Base):
     def begin_secret_commit(self, ev):
         with patch.object(sr, "open_blockers", lambda name: []):
-            return self.call(
-                "begin",
-                "secret-commit",
-                "--run",
-                str(self.run),
-                "--plan",
-                str(self.plan),
-                "--evidence",
-                self.evidence(ev),
-            )
+            from runner2_support import with_converge_evidence  # round 17: a good guard gets its production_export
+            return self.call(*with_converge_evidence(
+                ["begin", "secret-commit", "--run", str(self.run), "--plan", str(self.plan), "--evidence",
+                 self.evidence(ev)], self.plan, self.evidence))
 
     def test_secret_commit_has_guard(self):
         self.assertEqual(sr.BY_NAME["secret-commit"]["pre"], "compliance_guard")
-        self.pass_steps("secret-provision")
+        self.pass_steps("production-branch-repoint", "secret-provision")
         self.begin_secret_commit(good_guard())
         self.assertEqual(sr.record(self.run, "secret-commit")["status"], "UNKNOWN")
 
     def test_zero_deployments_is_fine(self):
-        self.assertTrue(
-            sr.verify("compliance_guard", {**good_guard(), "compliance_deployments": []}, self.run, self.frozen)
-        )
+        self.pass_steps("production-branch-repoint", "secret-provision")
+        self.begin_secret_commit({**good_guard(), "compliance_deployments": []})
+        self.assertEqual(sr.record(self.run, "secret-commit")["status"], "UNKNOWN")
 
     def test_refusals_that_leave_run_open(self):
         self.pass_steps("secret-provision")

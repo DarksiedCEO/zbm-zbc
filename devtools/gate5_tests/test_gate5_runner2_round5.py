@@ -269,8 +269,7 @@ class DoubleFaultFail(r4.Base):
                                           self.ev(self.baseline)), 0)
         self.assertNotEqual(self.status_of("baseline"), "PASS")
         if hasattr(sr, "stop_marker_path"):
-            with contextlib.redirect_stdout(self.out):
-                sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])
+            # Round 17: the latch was set, so the refused close above completed the stop (stop_seen).
             self.assertEqual(self.status_of("baseline"), "FAIL")
             self.assertEqual(sr.status(self.run)["chain"], "VALID")
 
@@ -550,7 +549,7 @@ class MutagenR4(r4.Base):
         now = real_dt.datetime.now(U).replace(microsecond=0)
         self.history("closed-configuration", facts={"closed-configuration": {"first_due_utc_seconds":
                                                                               int(now.timestamp())}})
-        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": int(now.timestamp())}
+        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(), "first_due_utc_seconds": int(now.timestamp())}
         self.assertRefused("FIRST_DUE_IN_PAST", sr.verify, "schedule", ev, self.run, self.frozen, now=now)
 
     def test_M42_duplicate_checks_refuse(self):

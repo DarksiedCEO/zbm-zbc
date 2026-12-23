@@ -96,6 +96,9 @@ def readback(frozen, read, now=None):
     t = frozen['target']
     plan = plan_names(frozen)  # refuses any plan not on the AUTHORIZED_TARGET before the first read
     auth = _load('provision_operator').AUTHORIZED_TARGET
+    # Round 17 (rt-splitsecond readback_straddle): stamped BEFORE the first read, so every value was read at or after
+    # captured_at: a readback that starts before the step's begin can never look later than it.
+    captured = (now or dt.datetime.now(dt.timezone.utc)).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
     roles = {}
     for role, (sid, names) in plan.items():
         data = read(role)
@@ -112,7 +115,6 @@ def readback(frozen, read, now=None):
             kept[n] = v
         roles[role] = kept
         del data  # nothing else of the service is kept
-    captured = (now or dt.datetime.now(dt.timezone.utc)).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
     return {'captured_at': captured, 'roles': roles}
 
 
@@ -170,7 +172,8 @@ def write_private(path, obj):
 def read_plan(path):
     """Round 16 (rt-siphon unbounded-input:170): a regular file, size checked by fstat, at most PLAN_LIMIT + 1 bytes
     read (a larger file refuses PLAN without being read whole)."""
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    # Round 17 (rt-siphon :173): O_NONBLOCK, so a named pipe is refused by the file-type check instead of hanging.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
     try:
         st = os.fstat(fd)
         need(stat.S_ISREG(st.st_mode) and st.st_size <= PLAN_LIMIT, 'PLAN')

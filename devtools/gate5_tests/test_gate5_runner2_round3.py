@@ -238,7 +238,7 @@ class WriterStateBinding(Base):
 
     def commit_ev(self, names):
         return {"staged_services": sorted({n.split(".")[0] for n in names}), "staged_names": names,
-                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": readback()}
+                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
 
     def test_emptied_writer_state_cannot_commit_zero_names(self):
         self.provision()
@@ -287,7 +287,7 @@ class ActivationHealthEvidence(Base):
 
     def test_owner_activation_needs_health_and_auth(self):
         self.begin_open("owner-activation:ledger")
-        bare = {"staged_services": ["ledger"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True}
+        bare = {"staged_services": ["ledger"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at()}
         with self.assertRaises(sr.Refused):
             self.close("owner-activation:ledger", bare)
         with self.assertRaises(sr.Refused):
@@ -298,7 +298,7 @@ class ActivationHealthEvidence(Base):
     def test_seo_activation_needs_health_and_auth(self):
         """R3-Q2 (Andre, 2026-12-20 19:07 PT): seo too."""
         self.begin_open("owner-activation:seo")
-        bare = {"staged_services": ["seo"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True,
+        bare = {"staged_services": ["seo"], "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
                 "seo_capabilities_by_env": ["audit", "fetch", "render", "ai_probe"]}
         for bad in (bare, fresh({**bare, **OWNER_OK, "control_authentication": "FAIL"})):
             with self.subTest(bad=sorted(bad)), self.assertRaises(sr.Refused):
@@ -406,8 +406,12 @@ class FirstDueRecordedAtClosedConfiguration(Base):
         armed = int(dt.datetime(2026, 12, 22, 11, tzinfo=dt.timezone.utc).timestamp())
         self.history("closed-configuration", facts={"closed-configuration": {"first_due_utc_seconds": armed}})
         later = dt.datetime(2026, 12, 22, 8, 30, tzinfo=dt.timezone.utc)  # 2026-12-22 00:30 PST
-        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": armed}
-        self.assertTrue(sr.verify("schedule", ev, self.run, self.frozen, now=later))
+        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(), "first_due_utc_seconds": armed}
+        ev["captured_at"] = later.isoformat()
+        begun = {"step": "schedule-activation", "status": "UNKNOWN", "at": (later - dt.timedelta(minutes=5)).isoformat()}
+        run = sr.open_run(self.run, self.plan)[0]
+        run.chain.append(begun)  # round 17: begun five minutes before the fake "now" (capture rule)
+        self.assertTrue(sr.verify("schedule", ev, self.run, self.frozen, ctx=run, now=later))
         with self.assertRaises(sr.Refused):
             sr.verify("schedule", {**ev, "first_due_utc_seconds": armed + 86400}, self.run, self.frozen, now=later)
 
@@ -418,6 +422,8 @@ class FirstDueRecordedAtClosedConfiguration(Base):
             self.close("closed-configuration", closed_configuration_close(self.frozen, first_due() + 86400))
         self.assertEqual(self.close("closed-configuration", closed_configuration_close(self.frozen, first_due())), 0)
         facts = sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "closed-configuration")
+        parts = facts.pop("evidence_parts")  # round 17: the nested converged_export's own identity
+        self.assertEqual((len(parts), len(parts[0])), (1, 64))
         self.assertEqual(facts, {"first_due_utc_seconds": first_due()})
 
 
@@ -721,7 +727,7 @@ class ImportedCodeIsHashedCode(Base):
                          "variable_names": self.frozen["preserve"]["ledger"]["variableNames"],
                          "restart_policy_before": "UNKNOWN_POLICY", "restart_policy_after": "UNKNOWN_POLICY",
                          "settings_changed": []},
-              "unrelated_staged_changes": 0}
+              "unrelated_staged_changes": 0, "captured_at": __import__("runner2_support").captured_at()}
         fds, collect = share_keystore(self.ks)
         try:
             r = subprocess.run([sys.executable, "-B", "-c", IMPORT_SWAP_CHILD, str(copy_dir), str(TESTS),
@@ -1273,7 +1279,7 @@ class Round3MutationKills(Base):
             self.assertRefused("TERMINAL_REQUIRED", real_confirm, "BEGIN merge 0123abcd")
 
     def test_schedule_without_a_recorded_first_due_names_the_cause(self):
-        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": first_due()}
+        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(), "first_due_utc_seconds": first_due()}
         self.assertRefused("FIRST_DUE_NOT_RECORDED", sr.verify, "schedule", ev, self.run, self.frozen)
 
     def test_owner_image_must_be_a_digest_pinned_reference(self):
@@ -1302,7 +1308,7 @@ class Round3MutationKills(Base):
     def test_secret_commit_with_unrelated_staged_changes_refuses(self):
         self.history("production-branch-repoint", "secret-provision")
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
-              "unrelated_staged_changes": 1, "readback_matches_frozen_plan": True, "services": readback()}
+              "unrelated_staged_changes": 1, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
         self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit", ev, self.run, self.frozen)
         self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit",
                            {**ev, "unrelated_staged_changes": 0, "readback_matches_frozen_plan": False},

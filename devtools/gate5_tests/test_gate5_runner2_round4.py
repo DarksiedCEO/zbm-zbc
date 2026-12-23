@@ -620,7 +620,7 @@ class FirstDueAndNoPause(R3Base):
     def test_past_first_due_refuses(self):
         past = int(time.time()) - 3600
         self.history("closed-configuration", facts={"closed-configuration": {"first_due_utc_seconds": past}})
-        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": past}
+        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(), "first_due_utc_seconds": past}
         self.assertRefused("FIRST_DUE", sr.verify, "schedule", ev, self.run, self.frozen)
 
     def test_closed_configuration_close_is_bounded_by_the_baseline_age(self):
@@ -768,13 +768,13 @@ class MutagenSurvivorsRunner(R3Base):
         f = self.run / "writer-state.json"
         f.write_text(json.dumps(json.loads(f.read_text()), indent=2))  # same names, different bytes
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
-              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": readback()}
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
         self.assertRefused("WRITER_STATE_CHANGED", self.close, "secret-commit", ev)
 
     def test_1283_staged_names_must_be_all_writer_names(self):
         self.begin_open("secret-commit", evidence=__import__("test_gate5_runner2").guard())
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES[:-1],
-              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "services": readback()}
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
         self.assertRefused("SECRET_COMMIT_NAMES_NOT_WRITER_STATE", self.close, "secret-commit", ev)
 
     def test_1165_commission_log_sha256_must_be_64_hex(self):

@@ -219,14 +219,12 @@ class WalkThroughLiveShape(T.WholeSittingWiring):
         export, _ = live_shape_export("sitting")
         model = fp.check_baseline(export, "sitting")
         frozen = fp.freeze(json.dumps(export), reviewed_head())
-        diff = sr.converge_plan(model, frozen, {"production-branch-repoint": None})
-        self.assertEqual(diff["finance"]["delete"], ["FINANCE_DATA_DIR"])
-        self.assertIn("FIN_DATA_DIR", diff["finance"]["set"])
-        self.assertEqual({r for r, x in diff.items() if x["delete"]}, {"finance"})
-        self.assertNotIn("startCommand", diff["observer"]["settings"])
-        self.assertNotIn("startCommand", diff["compliance"]["settings"])
-        self.assertEqual(set(diff), {"legal", "compliance", "finance", "seo", "coordinator", "observer",
-                                     "backup-trigger"})
+        effects = sr.phase_effects(frozen, "closed-configuration")
+        self.assertEqual([x for x in effects if ":names-extra:" in x], ["finance:names-extra:FINANCE_DATA_DIR"])
+        self.assertEqual(effects["finance:names-missing:FIN_DATA_DIR"], "set_variables")
+        self.assertNotIn("compliance:deploy:startCommand", effects)
+        self.assertEqual({x.split(":")[0] for x in effects}, {"legal", "compliance", "finance", "seo", "coordinator",
+                                                              "observer", "backup-trigger"})
         left = sr.compare(model, sr.expected_after("closed-configuration", frozen, {"production-branch-repoint": None}))
         self.assertEqual(left, ["finance:names-extra:FINANCE_DATA_DIR"])  # round 13: the full comparison
 

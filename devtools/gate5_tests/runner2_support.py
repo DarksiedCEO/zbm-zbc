@@ -146,7 +146,7 @@ def begin_facts(name, frozen, run):
     """Round 14: what `begin` records for `name`: closed-configuration records the converge roles (the roles whose
     diff from the plan target has a source, setting or delete row). Round 15 (FALCON rule; rt-mutagen M11
     runner2_support.py:133): computed by this module alone (independent_converge_roles), never by the runner's
-    converge_roles / converge_plan."""
+    converge_roles / converge_begin."""
     if name != 'closed-configuration' or not hasattr(sr, 'converge_roles'):
         return None
     return {'converge_roles': independent_converge_roles(frozen)}
@@ -462,6 +462,43 @@ def captured_at(ahead=20):
     return t.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
 
 
+def crash_evidence(**changes):
+    """Round 17: crash-notification's close evidence: the approved target (D09), a new deployment id, a crash after the
+    begin and a readback after the crash."""
+    return {"service": "backup-trigger", "deployment_id": deployment_id(), "deployment_status": "CRASHED",
+            "crashed_at": captured_at(15), "matching_email_received": True, "captured_at": captured_at(20), **changes}
+
+
+def after_record():
+    """Round 17: a captured_at more than CAPTURE_SKEW (60 s) after every record written so far and still inside the
+    runner's 60 s allowance ahead of now: waits 0.6 s, then stamps 59.5 s ahead."""
+    import time
+    time.sleep(0.6)
+    return captured_at(59.5)
+
+
+def commit_guard(frozen, guard, run_dir, staged=False):
+    """Round 17: secret-commit's begin evidence: the guard plus production_export = the independent converged export with
+    the writer's recorded names added (staged=True: listed as staged changes instead, the other form D04 allows)."""
+    import json
+    names = {}
+    for f in sorted(run_dir.glob("rec-*.json")):
+        r = json.loads(f.read_text())
+        if r["step"] == "secret-provision" and r["status"] == "PASS":
+            for x in (r["facts"] or {}).get("completed_names", []):
+                names.setdefault(x.split(".", 1)[0], []).append(x.split(".", 1)[1])
+    e = independent_export(frozen, converged=True, captured=after_record())
+    for x in e["services"]:
+        new = [n for n in names.get(x["service"]["name"], []) if n not in x["variableNames"]]
+        if staged and new:
+            x["stagedChanges"], x["staged"] = new, True
+            e["environment"]["staged"] = True
+        else:
+            x["variableNames"] = sorted(x["variableNames"] + new)
+    # compliance's COMPLIANCE_CALLER_TOKENS and LEDGER_CALLERS may exist already: names are a set either way
+    return {**guard, "production_export": e}
+
+
 def begun_before(step, instant):
     """R10-Q1 (round 10b): a stand-in run context for a verifier called directly: `step` begun (an UNKNOWN record) one
     second before `instant` (the evidence's capture time), so the evidence is captured after the step's begin."""
@@ -752,7 +789,7 @@ def closed_configuration_close(frozen, due, converged=None):
     CAPTURE_SKEW after the begin record: stamped 59.5 s ahead, built >= 0.6 s after the begin)."""
     exp = converged if converged is not None else _converged_later(frozen)
     return {"staged_services": phase_roles(frozen, "closed-configuration"), "unrelated_staged_changes": 0,
-            "readback_matches_frozen_plan": True, "backup_first_due_utc_seconds": due,
+            "readback_matches_frozen_plan": True, "captured_at": exp["captured_at"], "backup_first_due_utc_seconds": due,
             "converged_export": exp, "converged_values": converged_values(due, captured=exp["captured_at"])}
 
 
@@ -762,10 +799,23 @@ def with_converge_evidence(argv, frozen_path, write):
     clock (sr.dt, so a test's fake clock is honoured: after the run's last record, inside the 60 s skew). write(obj)
     returns the evidence file path. A test that passes its own --evidence is left alone."""
     import json
-    if argv[:2] == ["begin", "closed-configuration"] and "--evidence" not in argv and hasattr(sr, "converge_plan"):
+    if argv[:2] == ["begin", "closed-configuration"] and "--evidence" not in argv and hasattr(sr, "converge_begin"):
         frozen = json.loads(open(frozen_path).read())
         now = sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=20)  # the runner's clock seam (tests patch sr.dt)
         argv = argv + ["--evidence", write(plan_export(frozen, captured=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")))]
+    if argv[:2] == ["begin", "secret-commit"] and "--evidence" in argv and hasattr(sr, "split_guard"):
+        # Round 17: a test that gives exactly the well-formed guard gets the production_export begin now needs too.
+        i = argv.index("--evidence") + 1
+        try:
+            g = sr.strict_json(open(argv[i], "rb").read(), "EVIDENCE")[1]  # malformed guards stay as the test wrote them
+        except (ValueError, OSError):
+            return argv
+        if type(g) is dict and set(g) == set(sr.GUARD_KEYS):
+            from pathlib import Path
+            run_dir = Path(argv[argv.index("--run") + 1]) if "--run" in argv else None
+            if run_dir is None:
+                return argv
+            argv = argv[:i] + [write(commit_guard(json.loads(open(frozen_path).read()), g, run_dir))] + argv[i + 1:]
     return argv
 
 
@@ -780,7 +830,7 @@ def inventory_export(frozen, binding=None, captured=None):
     """R14-Q1: secret-provision's pre-evidence: production after closed-configuration (independent_export,
     converged), nothing staged, with each service's variable names exactly the binding's when one is given (round 15:
     else the converged names, which binding_for lists for a frozen run), captured now."""
-    e = independent_export(frozen, converged=True, captured=captured)
+    e = independent_export(frozen, converged=True, captured=captured or after_record())  # round 17: > last record + 60 s
     if binding is None:
         return e  # round 15: the converged names themselves (binding_for lists these for a frozen run)
     names = {r: sorted(row["names"]) for r, row in binding["services"].items()}

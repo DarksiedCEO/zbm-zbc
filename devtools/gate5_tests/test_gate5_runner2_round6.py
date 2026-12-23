@@ -96,9 +96,9 @@ class StopOrdering(r4.Base):
         self.assertTrue(self.stopped())
         r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
         self.assertIn("RUN_STOPPED", str(r))
-        with contextlib.redirect_stdout(self.out):
-            sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])
+        # Round 17: the refused close itself completed the stop (STOP record, FAIL); nothing is left for `stop`.
         self.assertEqual(self.status_of("baseline"), "FAIL")
+        self.assertRefused("NOTHING_TO_ANCHOR", sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)])
 
     def test_fatal_guard_at_begin_with_key_store_and_disk_down_leaves_the_marker(self):
         self.history(*before("secret-commit"))
@@ -415,6 +415,7 @@ class MutagenR5(r4.Base):
 
     def test_m26_ledger_switch_foreign_name_refuses(self):
         self.history(*before("ledger-switch"))
+        __import__("runner2_support").chain_begin(self.run, self.plan, "ledger-switch")
         ev = {**T.staged("ledger-switch"), "compliance_variable_names": sorted(T.compliance_names()) + ["FOREIGN_NAME"]}
         self.assertRefused("LEDGER_SWITCH_COMPLIANCE_NAMES", sr.verify, "ledger_switch", ev, self.run, self.frozen)
         ev["compliance_variable_names"] = sorted(T.compliance_names())

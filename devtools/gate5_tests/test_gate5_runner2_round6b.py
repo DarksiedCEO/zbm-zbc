@@ -309,7 +309,7 @@ class CommitAndSchedule(Refuses, r4.Base):
         self.assertEqual(self.scenario("schedule-activation", 90), 0)
         later = real_dt.datetime.now(U) + real_dt.timedelta(minutes=45)
         due = sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "closed-configuration")["first_due_utc_seconds"]
-        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "first_due_utc_seconds": due}
+        ev = {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(), "first_due_utc_seconds": due}
         self.assertRefused("FIRST_DUE_TOO_SOON", sr.verify, "schedule", ev, self.run, self.frozen, now=later)
 
     def test_r17_margin_is_sixty_minutes(self):

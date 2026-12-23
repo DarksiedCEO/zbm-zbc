@@ -1387,7 +1387,7 @@ field not compared (with how many and why). The lines between the markers below 
 - service: source, build, deploy, variableNames, domains, tcpProxies, mounts: always compared with the expected state
 - volume: id, serviceId, mountPath, sizeMB, region: always compared with the expected state
 - may be null (not reported): service.state, volume.name, volume.state, environment.region, environment.buckets, environment.sharedVariableNames, environment.workspaceName, environment.isEphemeral: compared when both sides report a value; refused (<entity>:<field>-reported) when only one side does; when both are null: not compared, and the PASS note says so (not reported by the export (null on both sides))
-- service.latestDeployment: changes with every deploy (compared only for client-portal after the baseline step: null)
+- service.latestDeployment: changes with every deploy (compared only for client-portal in a sitting run: null)
 - stagedChanges, stagedChangeCount: never compared: any staged change refuses before the comparison
 - backup schedules: not in any export (the connector never shows them); never compared
 <!-- comparison-rules:end -->

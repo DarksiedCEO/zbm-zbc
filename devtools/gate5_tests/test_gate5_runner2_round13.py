@@ -148,12 +148,17 @@ class ConvergeFullComparison(LiveBase):
                 tcpProxies=[{"domain": "x.proxy.rlwy.net", "proxyPort": 1234, "applicationPort": 8420}])),
             ("orchestrator:names-extra:NEW_NAME",
              lambda e: svc(e, "orchestrator")["variableNames"].append("NEW_NAME")),
-            ("client-portal:source", lambda e: svc(e, "client-portal")["config"].update(
-                source={"image": "ghcr.io/example/portal@sha256:" + "f" * 64})),
-            ("client-portal:names-extra:PORT", lambda e: svc(e, "client-portal")["variableNames"].append("PORT")),
-            ("client-portal:deploy:cpu", lambda e: svc(e, "client-portal")["config"]["deploy"].update(
-                limitOverride={"containers": {"cpu": 8}})),
         ]
+        portal = [lambda e: svc(e, "client-portal")["config"].update(
+                      source={"image": "ghcr.io/example/portal@sha256:" + "f" * 64}),
+                  lambda e: svc(e, "client-portal")["variableNames"].append("PORT"),
+                  lambda e: svc(e, "client-portal")["config"]["deploy"].update(limitOverride={"containers": {"cpu": 8}})]
+        for mutate in portal:  # round 17: EMPTY (D01) is one rule on every export, checked before the comparison
+            with self.subTest("portal"):
+                self.fresh_run()
+                ev = self.converge_ready()
+                mutate(ev)
+                self.assertEqual(refused(self.close_cc, ev), "CONVERGED_PORTAL_NOT_EMPTY")
         for want, mutate in cases:
             with self.subTest(want):
                 self.mutate_and_expect(mutate, want)
@@ -339,13 +344,14 @@ class ConvergeTargetSettings(LiveBase):
                          "CONVERGE_INCOMPLETE:observer:deploy:drainingSeconds;observer:deploy:restartPolicyType")
 
     def test_begin_table_lists_the_differing_settings(self):
-        model = fp.check_baseline(self.baseline)
-        plan = sr.converge_plan(model, self.frozen, {"production-branch-repoint": {}})
-        self.assertEqual(plan["observer"]["settings"], {"drainingSeconds": (10, 45),
-                                                        "restartPolicyType": ("ON_FAILURE", "NEVER")})
-        self.assertEqual(plan["legal"]["settings"], {})
-        import re
-        self.assertRegex(sr.converge_table(plan), r'(?m)^observer +\| deploy\.restartPolicyType +\| "ON_FAILURE" +\| "NEVER"$')
+        names = [x["name"] for x in sr.STEPS]
+        self.history(*names[:names.index("closed-configuration")])
+        run = sr.open_run(self.run, self.plan)[0]
+        got = sr.converge_begin(plan_export(self.frozen), self.frozen, run, dt.datetime.now(dt.timezone.utc))
+        self.assertEqual([x for x in got[0] if x.startswith(("observer:", "legal:"))],
+                         ["observer:deploy:drainingSeconds", "observer:deploy:restartPolicyType"])
+        self.assertRegex(sr.converge_table(*got, self.frozen),
+                         r'(?m)^observer +\| deploy\.restartPolicyType +\| "ON_FAILURE" +\| "NEVER"$')
 
 
 class WriterBindingInventory(LiveBase):

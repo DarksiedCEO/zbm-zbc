@@ -261,7 +261,7 @@ class ConvergeBeginReporting(r13.LiveBase):
 
     def test_dropped_reported_fields_refuse_before_the_table(self):
         msg = self.begin_with(lambda e: [v.update(state=None) for v in e["environment"]["volumes"]])
-        self.assertTrue(msg.startswith("CONVERGE_BEGIN_REPORTED:volume:"), msg)
+        self.assertTrue(msg.startswith("CONVERGE_BEGIN_DRIFT:volume:"), msg)
         self.assertIsNone(self.status_of("closed-configuration"))
 
     def test_an_honest_begin_export_is_accepted(self):

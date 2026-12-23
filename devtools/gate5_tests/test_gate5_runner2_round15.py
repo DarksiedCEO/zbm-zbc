@@ -118,7 +118,7 @@ class InventoryConverged(r13.RealWriterWalk):
         def writer(args, timeout, on_ready=None):
             launched.append(1)
             return r13.latched_writer(args, on_ready, prod)
-        ev = dict(inv, captured_at=captured_at())
+        ev = dict(inv, captured_at=rs.after_record())
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", writer):
             msg = r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath), "--evidence",
                               self.ev(ev))
@@ -314,6 +314,7 @@ class RepointRestartPolicy(r13.LiveBase):
 
     def test_absent_in_the_frozen_plan_means_none(self):
         self.assertNotIn("restartPolicyType", self.frozen["preserve"]["ledger"]["deploy"])
+        begun_at(self.run, self.plan, "production-branch-repoint")
         ev = T.repoint(self.frozen)
         for typed in ("ALWAYS", "ON_FAILURE", "NEVER", "UNKNOWN_POLICY"):
             with self.subTest(typed):
@@ -328,6 +329,8 @@ class RepointRestartPolicy(r13.LiveBase):
         b = copy.deepcopy(self.baseline)
         svc(b, "ledger")["config"]["deploy"]["restartPolicyType"] = "ON_FAILURE"
         frozen = fp.freeze(json.dumps(b), reviewed_head())
+        self.plan.write_text(json.dumps(frozen))
+        begun_at(self.run, self.plan, "production-branch-repoint")
         ev = T.repoint(frozen)
         self.assertEqual(ev["ledger"]["restart_policy_before"], "ON_FAILURE")
         self.assertIn("repointed", sr.verify("repoint", ev, self.run, frozen))
@@ -532,7 +535,11 @@ class PortalDefaults(r13.LiveBase):
                      ("multiRegionConfig", {"us-west2": {"numReplicas": 2}})):
             with self.subTest(k):
                 self.fresh_run()
-                e = self.portal_baseline(lambda c: c["deploy"].update({k: v}))
+                bad = copy.deepcopy(self.baseline)
+                svc(bad, "client-portal")["config"]["deploy"].update({k: v})
+                self.assertEqual(refused(fp.freeze, json.dumps(bad), reviewed_head()), "BASELINE_PORTAL_NOT_EMPTY")  # round 17
+                e = self.portal_baseline(lambda c: None)
+                svc(e, "client-portal")["config"]["deploy"].update({k: v})
                 self.assertEqual(refused(sr.verify, "adopt", e, self.run, self.frozen), "ADOPT_PORTAL_NOT_EMPTY")
 
     def test_the_live_portal_with_the_default_build_block_is_adopted(self):
@@ -559,7 +566,11 @@ class PortalDefaults(r13.LiveBase):
                       {"builder": "NIXPACKS", "buildEnvironment": "V2"}):
             with self.subTest(build):
                 self.fresh_run()
-                e = self.portal_baseline(lambda c: c.update(build=build))
+                bad = copy.deepcopy(self.baseline)
+                svc(bad, "client-portal")["config"]["build"] = build
+                self.assertEqual(refused(fp.freeze, json.dumps(bad), reviewed_head()), "BASELINE_PORTAL_NOT_EMPTY")  # round 17
+                e = self.portal_baseline(lambda c: None)
+                svc(e, "client-portal")["config"]["build"] = build
                 self.assertEqual(refused(sr.verify, "adopt", e, self.run, self.frozen), "ADOPT_PORTAL_NOT_EMPTY")
         b = copy.deepcopy(self.baseline)
         svc(b, "client-portal")["config"]["build"] = {"builder": "RAILPACK", "nixpacksPlan": {}}

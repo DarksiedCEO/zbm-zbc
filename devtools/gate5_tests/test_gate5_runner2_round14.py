@@ -79,8 +79,6 @@ class CompareBothDirections(r13.LiveBase):
                 tcpProxies=[{"domain": "x.proxy.rlwy.net", "proxyPort": 1234, "applicationPort": 8420}])),
             # Round 16: the live-shape baseline does not report service state (null): reported on one side only.
             ("orchestrator:state-reported", lambda e: svc(e, "orchestrator")["service"].update(state="REMOVED")),
-            ("client-portal:latestDeployment", lambda e: svc(e, "client-portal").update(
-                latestDeployment={"id": str(uuid.uuid4()), "at": "2026-12-22T10:00:00Z"})),
             ("legal:build", lambda e: svc(e, "legal")["config"]["build"].update(builder="NIXPACKS")),
             ("ledger:build", lambda e: svc(e, "ledger")["config"].update(build={"builder": "DOCKERFILE"})),
         ]
@@ -89,6 +87,14 @@ class CompareBothDirections(r13.LiveBase):
                 e = independent_export(self.frozen)
                 mutate(e)
                 self.assertIn(want, sr.compare(model_of(e), self.expected("new-resources")))
+        # Round 17: the portal's deployment refuses in the export check itself (EMPTY, D01), and in the comparison too.
+        e = independent_export(self.frozen)
+        m = model_of(e)
+        m["services"]["client-portal"]["latestDeployment"] = {"id": str(uuid.uuid4()), "at": "2026-12-22T10:00:00Z"}
+        for step in ("baseline", "new-resources", "closed-configuration"):
+            self.assertIn("client-portal:latestDeployment", sr.compare(m, self.expected(step)))
+        svc(e, "client-portal")["latestDeployment"] = m["services"]["client-portal"]["latestDeployment"]
+        self.assertEqual(refused(model_of, e), "BASELINE_PORTAL_NOT_EMPTY")
 
     def test_every_volume_and_environment_field_refuses(self):
         """compare() on the model directly (check_baseline already refuses a non-plan size/region/path: VOLUME_FACTS;
@@ -530,7 +536,8 @@ class WriterEntries(r13.RealWriterWalk):
     def test_begin_prints_the_budget(self):
         self.assertIsNone(self.walk_to_writer(typed=r13.TYPED))
         b = self.shown()["writer_budget"]
-        self.assertEqual(b, sr.writer_budget())
+        self.assertEqual(b, {**sr.writer_budget(), "inventory_export_max_age_seconds_at_ready":
+                             1800 + sr.writer_budget()["timeout_seconds"]})  # round 17
         self.assertEqual(b["max_cli_calls"], 1 + 3 * 12 + 3 * b["max_writes"])  # R14-Q2
         self.assertIn("confirmed held at production-branch-repoint", self.shown()["writer_will_ask_for_note"])
 
@@ -697,11 +704,9 @@ class MutagenRT15(unittest.TestCase):
     """Red team #15 rt-mutagen survivors in modules its harness runs (round 15 brief item 16)."""
 
     def test_M11_a_source_only_difference_must_be_staged(self):
-        plan = {"finance": {"source": ({"image": "old"}, {"image": "new"}), "settings": {}, "set": [], "delete": []},
-                "legal": {"source": None, "settings": {}, "set": ["A"], "delete": []},
-                "seo": {"source": None, "settings": {"x": (1, 2)}, "set": [], "delete": []},
-                "observer": {"source": None, "settings": {}, "set": [], "delete": ["X_DATA_DIR"]}}
-        self.assertEqual(sr.converge_roles(plan), ["finance", "observer", "seo"])
+        # Round 17: every role with a difference (a missing name included) must be staged; roles come from the diffs.
+        self.assertEqual(sr.converge_roles(["finance:source", "seo:deploy:x", "observer:names-extra:X_DATA_DIR",
+                                            "legal:names-missing:A", "seo:source"]), ["finance", "legal", "observer", "seo"])
 
     def test_M23_a_ready_line_over_32_bytes_refuses(self):
         r, w = os.pipe()
