@@ -189,6 +189,13 @@ class StopStep(Runs):
         self.assertEqual([sr.stop_step(run, n) for n in ("admission", "merge", "stop")], ["admission", "baseline", "baseline"])
 
 
+    def test_the_stop_command_names_the_step_it_revokes(self):
+        self.sitting("baseline", "decisions")
+        self.ks.set_stop(sr.load_manifest(self.d)[0]["run_id"])
+        with patch.object(sr, "revoke_due", lambda run: {"baseline"}):
+            self.assertIsNone(self.act("stop"))
+        self.assertEqual(self.records()[-2:], [("baseline", "STOP"), ("baseline", "FAIL")])
+
     def test_a_broken_registry_found_at_load_fails_the_open_step(self):
         self.sitting("baseline", "decisions", "production-branch-repoint", begun="merge")
         run = sr.open_run(self.d, self.p)[0]
@@ -260,6 +267,13 @@ class WhatIsWrittenCanBeRead(Runs):
                                      ({"baseline": "PASS"}, False, "RECORD_TRANSITION")):
             self.assertEqual(read(fail, state=state, stopped=stopped), code, (state, stopped))
         self.assertEqual(read(good, stopped=True), "RECORD_TRANSITION")
+
+    def test_a_nested_export_used_earlier_in_the_run(self):
+        self.sitting("baseline", "decisions", "production-branch-repoint")
+        run = sr.open_run(self.d, self.p)[0]
+        run.append("merge", "UNKNOWN", evidence_sha=HEX)
+        self.assertEqual(self.write(run, ("merge", "PASS", None, None, {"evidence_parts": [HEX]})), "EVIDENCE_REUSED_IN_CHAIN")
+        self.assertEqual(self.records()[-1], ("merge", "UNKNOWN"))
 
     def test_after_a_stop(self):
         for fields in (("merge", "STOP", None, None, None), ("merge", "UNKNOWN", None, None, None)):
