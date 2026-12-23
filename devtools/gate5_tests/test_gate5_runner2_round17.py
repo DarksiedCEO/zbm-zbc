@@ -329,6 +329,15 @@ class ExportsUsedOnce(r13.LiveBase):
                                  facts=sr.with_parts(None, {"production_export": ev["converged_export"]}),
                                  evidence_sha="1" * 64), "EVIDENCE_ALREADY_USED")
 
+    def test_used_in_this_run_and_used_by_another_run_are_both_refused(self):
+        """Either source alone refuses: the chain (its marker lost) and the registry (another run's claim)."""
+        run = types.SimpleNamespace(chain=[{"evidence_sha256": "a" * 64, "facts": {"evidence_parts": ["b" * 64]}},
+                                           {"evidence_sha256": None, "facts": None}], ks=sr.KEYSTORE)
+        with patch.object(sr, "evidence_claim", lambda i, ks: {"run_id": "other"} if i == "c" * 64 else None):
+            for i, code in (("a", "EVIDENCE_ALREADY_USED"), ("b", "EVIDENCE_ALREADY_USED"), ("c", "EVIDENCE_ALREADY_USED"),
+                            ("d", None)):
+                self.assertEqual(refused(sr.evidence_unused, run, ["e" * 64, i * 64], "merge"), code, i)
+
     def test_an_inventory_taken_up_to_60_s_before_the_last_record_cannot_pass(self):
         self.history(*before("secret-provision"))
         run = sr.open_run(self.run, self.plan)[0]
@@ -592,6 +601,23 @@ class StopIsDurable(T.Base):
                     os.unlink(self.run / "STOP")
                     self.assertTrue(sr.status(self.run)["stopped"])
                     self.assertIn("RUN_STOPPED", refused(self.call, "begin", step) or "")
+
+    def test_a_stop_seen_before_the_record_leaves_no_record_of_the_step(self):
+        """The STOP lands during the typed confirmation: the step is not begun at all (never UNKNOWN then FAIL), and a
+        close leaves no PASS behind."""
+        self.history("baseline", "decisions", "production-branch-repoint")
+        with patch.object(sr, "confirm", lambda p: (self.run / "STOP").touch()):
+            self.assertEqual(refused(self.call, "begin", "merge"), "RUN_STOPPED")
+        self.assertIsNone(self.status_of("merge"))
+        run = sr.load_chain(self.run, *sr.load_manifest(self.run))
+        self.assertEqual([r["status"] for r in run][-1], "STOP")
+
+    def test_a_stop_in_an_unused_directory_refuses_before_anything_is_asked(self):
+        (self.run / "STOP").touch()
+        asked = []
+        with patch.object(sr, "confirm", asked.append):
+            self.assertEqual(refused(self.call, "begin", "baseline"), "RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY")
+        self.assertEqual(asked, [])
 
     def test_a_stop_before_the_run_exists(self):
         """init and the first begin: the directory can never be used again, also when the file is gone."""

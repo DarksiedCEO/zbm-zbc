@@ -1529,7 +1529,7 @@ def with_parts(facts, ev):
 
 def record_identities(r):
     """Every evidence identity a record uses: its own evidence and its nested exports."""
-    parts = (r['facts'] or {}).get('evidence_parts') if type(r['facts']) is dict else None
+    parts = r['facts'].get('evidence_parts') if type(r['facts']) is dict else None
     return ([r['evidence_sha256']] if r['evidence_sha256'] is not None else []) + (parts or [])
 
 def evidence_unused(run, identities, name):
