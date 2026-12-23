@@ -269,9 +269,11 @@ class Runner(unittest.TestCase):
         ok = {'cron': '0 11 * * *', 'trigger_launch_enabled': '1', 'first_due_utc_seconds': int(tomorrow.timestamp())}
         # Round 3 (D12): schedule-activation compares to the value recorded at closed-configuration.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
-        from runner2_support import chain_pass
+        from runner2_support import chain_pass, chain_begin
         chain_pass(self.run, self.plan, 'closed-configuration',
                    facts={'closed-configuration': {'first_due_utc_seconds': int(tomorrow.timestamp())}})
+        chain_begin(self.run, self.plan, 'schedule-activation')  # R17-Q2: the readback is captured after the step's begin
+        ok['captured_at'] = dt.datetime.now(dt.timezone.utc).isoformat()  # R17-Q2
         self.assertTrue(sr.verify('schedule', ok, self.run, frozen))
         for bad in ({**ok, 'first_due_utc_seconds': int(tomorrow.timestamp()) - 2 * 86400}, {**ok, 'first_due_utc_seconds': int(tomorrow.timestamp()) + 60}, {**ok, 'cron': '0 2 * * *'}):
             with self.assertRaises(sr.Refused): sr.verify('schedule', bad, self.run, frozen)
