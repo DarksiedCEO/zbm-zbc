@@ -23,6 +23,9 @@ def synthetic_baseline(captured=None):
                                     'volumeMounts': {v['id']: {'mountPath': v['mountPath']} for v in vol}},
                          'stagedChanges': [], 'variableNames': ['PORT'], 'volumes': vol,
                          'domains': {'serviceDomains': [], 'customDomains': []}, 'tcpProxies': [], 'latestDeployment': None, 'tracing': {}})
+        if n == 'client-portal':  # R17-Q1 (D01): the portal is EMPTY in every sitting export (refused at freeze otherwise)
+            services[-1]['config']['source'] = None
+            services[-1]['variableNames'] = []
     return {'schema': 1, 'captured_at': captured or dt.datetime.now(dt.timezone.utc).isoformat(), 'authority': 'synthetic',
             'environment': {'project': {'id': str(uuid.uuid4()), 'name': 'zbm-zbc', 'workspaceName': 'w'},
                             'environment': {'id': str(uuid.uuid4()), 'name': 'production', 'isEphemeral': False},
