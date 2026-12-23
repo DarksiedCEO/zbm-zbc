@@ -28,6 +28,7 @@ import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 from runner2_support import merge_fixture, stop_marker  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
+from table_pins import K  # noqa: E402
 
 U = real_dt.timezone.utc
 
@@ -148,7 +149,7 @@ class RegistryWedgeAndLock(r4.Base):
         self.assertIn("EVIDENCE_CLAIM_FAILED_RUN_STOPPED", str(r))
         self.assertEqual(self.status_of("baseline"), "FAIL")
         self.assertIsNone(self.ks.get_registry(sr.registry_id()))
-        self.assertEqual(len([e for e in os.listdir(self.root / sr.REGISTRY_NAME) if not e.startswith(".")]), 1)
+        self.assertEqual(len([e for e in os.listdir(self.root / K.sitting_runner.REGISTRY_NAME) if not e.startswith(".")]), 1)
         run2 = self.root / "run2"
         run2.mkdir(mode=0o700)
         with patch.object(sr, "open_blockers", lambda n: []):
@@ -376,7 +377,7 @@ class Decisions(unittest.TestCase):
         return json.loads((GATE5 / "open_decisions.json").read_text())
 
     def test_step_names_match_the_runner(self):
-        self.assertEqual(fp.STEP_NAMES, tuple(s["name"] for s in sr.STEPS))
+        self.assertEqual(fp.STEP_NAMES, tuple(s["name"] for s in K.sitting_runner.STEPS))
 
     def test_blocks_must_name_steps(self):
         d = self.rows()

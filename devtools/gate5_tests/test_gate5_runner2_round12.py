@@ -34,6 +34,7 @@ import test_gate5_runner2_round10 as r10  # noqa: E402
 import test_gate5_runner2_round11 as r11  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 from runner2_support import att, captured_at, chain_pass, live_shape_export, reviewed_head  # noqa: E402
+from table_pins import K  # noqa: E402
 
 U = dt.timezone.utc
 
@@ -180,8 +181,8 @@ class WalkThroughLiveShape(T.WholeSittingWiring):
         super().test_full_run()  # sitting 1: every step PASS, SITTING1_COMPLETE
         facts = sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "new-resources")
         t = self.frozen["target"]
-        self.assertEqual(facts, {"services": {n: t["services"][n] for n in fp.NEW},
-                                 "volumes": {n: t["volumes"][n] for n in fp.NEW_VOLUMES}})
+        self.assertEqual(facts, {"services": {n: t["services"][n] for n in K.freeze_plan.NEW},
+                                 "volumes": {n: t["volumes"][n] for n in K.freeze_plan.NEW_VOLUMES}})
         # production after sitting 1, exported: same ids, same shape; frozen as it comes
         post, _ = live_shape_export("admission", ids={"services": t["services"], "volumes": t["volumes"]})
         raw = json.dumps(post)
@@ -191,7 +192,7 @@ class WalkThroughLiveShape(T.WholeSittingWiring):
         d.mkdir(mode=0o700)
         self.assertEqual(self.call("init", "--sitting1", str(self.run), run=d, plan=adm_plan), 0)
         cap = {"measured_at": r10.now_canonical(),
-               "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in sr.capacity_report.MEMBERS}}
+               "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
         with patch.object(sr, "open_blockers", lambda n: []):  # D14/D16 resolved by then (simulated)
             self.assertEqual(self.call("begin", "baseline", run=d, plan=adm_plan), 0)
             self.assertEqual(self.call("close", "baseline", "--result", "PASS", "--evidence",

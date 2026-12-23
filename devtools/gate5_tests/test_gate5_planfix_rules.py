@@ -34,6 +34,7 @@ def _typist_patch():
     return [patch.object(sr, "read_fingerprint", runner2_support.fingerprint_typist())]
 from test_sitting_runner import synthetic_baseline  # noqa: E402
 from runner2_support import chain_pass  # noqa: E402
+from table_pins import K  # noqa: E402
 
 FOUR = ("detection", "ledger", "orchestrator", "stripe-gateway")
 COMMIT = "569b029"
@@ -142,7 +143,7 @@ class CommissionLedgerUrl(Base):
     def test_one_shot_matches_compliance_readme(self):
         readme = (REPO / "deploy/gate5/compliance_README.md").read_text()
         block = re.search(r"```sh\n(/usr/local/bin/zbm-entrypoint.*?)```", readme, re.S).group(1)
-        self.assertEqual(" ".join(block.replace("\\\n", " ").split()), sr.COMMISSION_ONE_SHOT)
+        self.assertEqual(" ".join(block.replace("\\\n", " ").split()), K.sitting_runner.COMMISSION_ONE_SHOT)
 
     def test_commissioning_refuses_unless_staged(self):
         self.pass_steps("secret-commit")
@@ -205,7 +206,7 @@ class ProductionBranchPlan(Base):
         self.assertIn("production-branch-repoint", d07["blocks"])
 
     def test_repoint_step_sits_between_decisions_and_merge(self):
-        names = [s["name"] for s in sr.STEPS]
+        names = [s["name"] for s in K.sitting_runner.STEPS]
         self.assertEqual(names[names.index("decisions") + 1], "production-branch-repoint")
         self.assertEqual(sr.BY_NAME["production-branch-repoint"]["needs"], ("decisions",))
         self.assertEqual(sr.BY_NAME["merge"]["needs"], ("production-branch-repoint",))
@@ -214,7 +215,7 @@ class ProductionBranchPlan(Base):
         self.assertEqual(sr.BY_NAME["secret-commit"]["evidence"], "secret_commit")
 
     def test_no_auto_deploy_off_assumption_left(self):
-        text = json.dumps([s["actions"] + (s["rollback"],) for s in sr.STEPS]) + json.dumps(pt.templates())
+        text = json.dumps([s["actions"] + (s["rollback"],) for s in K.sitting_runner.STEPS]) + json.dumps(pt.templates())
         for stale in (
             "auto-deploy OFF",
             "auto-deploy confirmed off",
@@ -222,8 +223,8 @@ class ProductionBranchPlan(Base):
             "must not auto-deploy",
         ):
             self.assertNotIn(stale, text)
-        self.assertIn("569b029", json.dumps(sr.BY_NAME["secret-commit"]["actions"]))
-        self.assertIn("569b029", json.dumps(sr.BY_NAME["routing"]["actions"]))
+        self.assertIn("569b029", json.dumps(K.sitting_runner.BY_NAME["secret-commit"]["actions"]))
+        self.assertIn("569b029", json.dumps(K.sitting_runner.BY_NAME["routing"]["actions"]))
         self.assertNotIn("auto-deploy", (REPO / "deploy/gate5/provision_operator_README.md").read_text())
 
     def test_writer_flag_renamed(self):
@@ -272,7 +273,7 @@ class ProductionBranchPlan(Base):
         refrozen = fp.freeze(json.dumps(moved))["preserve"]
         self.assertEqual({n: p["source_branch"] for n, p in refrozen.items()},
                          {n: ("production" if n in FOUR else None if n == "client-portal" else "main")
-                          for n in fp.KIND_SERVICES["sitting"]})  # round 12
+                          for n in K.freeze_plan.KIND_SERVICES["sitting"]})  # round 12
         self.assertEqual(refrozen["ledger"]["source_repo"], "DarksiedCEO/zbm-zbc")
         self.assertEqual(
 
@@ -383,7 +384,7 @@ class RepointEvidence(Base):
         # eng-gate5-runner2 (brief item 7): readbacks now carry repo, the full 40-hex commit and the image digest
         # recorded at the repoint; merge needs an attestation PASS; secret-commit names must equal writer-state.json.
         self.pass_steps("production-branch-repoint")
-        full = sr.PRODUCTION_COMMIT_FULL
+        full = K.sitting_runner.PRODUCTION_COMMIT_FULL
         from runner2_support import captured_at, chain_begin, deployment_id
         chain_begin(self.run, self.plan, "merge", "secret-commit")  # round 7: readbacks are captured after begin
         svc = {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": full,
@@ -527,18 +528,18 @@ class ComplianceGuards(Base):
             self.call("begin", "baseline", "--run", str(self.run), "--plan", str(self.plan))
         shown = json.loads(self.out.getvalue().split('\n{"step"')[0])
         self.assertIn("railway config apply", shown["forbidden_during_sitting"])
-        self.assertIn("railway config apply", json.dumps(sr.BY_NAME["baseline"]["actions"]))
+        self.assertIn("railway config apply", json.dumps(K.sitting_runner.BY_NAME["baseline"]["actions"]))
 
     def test_image_source_check_is_a_sitting_start_check(self):
         text = json.dumps(sr.BY_NAME["baseline"]["actions"])
-        for f in sr.IMAGE_SOURCE_FILES:
+        for f in K.sitting_runner.IMAGE_SOURCE_FILES:
             self.assertIn(f, text)
         # Round 6b: every file the Compliance Dockerfile copies (126 at f5fa44b6), the commission script included.
         for f in ("services/compliance-py/Dockerfile", "deploy/docker/zbm-entrypoint.sh",
                   "deploy/gate5/compliance_commission.py"):
-            self.assertIn(f, sr.IMAGE_SOURCE_FILES)
-        self.assertIn("services/compliance-py/src", sr.IMAGE_SOURCE_DIRS)
-        self.assertEqual(len(sr.image_source_files()), sr.IMAGE_SOURCE_COUNT)
+            self.assertIn(f, K.sitting_runner.IMAGE_SOURCE_FILES)
+        self.assertIn("services/compliance-py/src", K.sitting_runner.IMAGE_SOURCE_DIRS)
+        self.assertEqual(len(sr.image_source_files()), 126)
 
 
 # ---------------------------------------------------------------- 4. IaC and docs

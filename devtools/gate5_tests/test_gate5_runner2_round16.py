@@ -32,6 +32,7 @@ import oracle_facts as O  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
 import runner2_support as rs  # noqa: E402
 from runner2_support import begun_at, captured_at, independent_export, live_shape_export, reviewed_head  # noqa: E402
+from table_pins import K  # noqa: E402
 
 svc = r13.svc
 U = dt.timezone.utc
@@ -98,7 +99,7 @@ class OracleIsolation(unittest.TestCase):
         fps = {r["id"][:3]: sr.decision_fp(r) for r in rows}
         self.assertEqual((fps["D01"], fps["D07"]), (O.D01_FP, O.D07_FP))
         self.assertEqual(sr.comparison_rules_text(), O.COMPARISON_RULES)
-        self.assertEqual({".".join(r): sr.credential_plan.grant(*g) for r, g in sr.credential_plan.LEDGER.items()},
+        self.assertEqual({".".join(r): sr.credential_plan.grant(*g) for r, g in K.credential_plan.LEDGER.items()},
                          O.LEDGER_GRANTS)
 
     def test_helpers_never_ask_the_runner_for_an_expectation(self):
@@ -125,7 +126,7 @@ class OracleOnProductionShape(r13.LiveBase):
         self.assertEqual(rs.independent_converge_roles(self.frozen), O.CONVERGE_ROLES_LIVE)
 
     def test_begin_records_the_oracle_roles(self):
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         self.history(*names[:names.index("closed-configuration")])
         with patch.object(sr, "open_blockers", lambda n: []):
             self.assertEqual(self.call("begin", "closed-configuration"), 0)
@@ -228,7 +229,7 @@ class GeneratedNoteAndRules(r13.LiveBase):
         self.assertEqual(sr.comparison_rules_text(), O.COMPARISON_RULES)
 
     def test_no_hand_written_compared_list_remains(self):
-        acts = " ".join(a for s in sr.STEPS for a in s["actions"])
+        acts = " ".join(a for s in K.sitting_runner.STEPS for a in s["actions"])
         self.assertNotIn("compared with the plan in:", acts)
         self.assertNotIn("backup schedules where the export reports them", acts)
         text = (REPO / "docs/deploy/gate5-sitting-checklist.md").read_text()
@@ -252,7 +253,7 @@ class ConvergeBeginReporting(r13.LiveBase):
         self.plan.write_text(json.dumps(self.frozen))
 
     def begin_with(self, mutate):
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         self.history(*names[:names.index("closed-configuration")])
         e = independent_export(self.frozen, captured=captured_at(20))
         mutate(e)
@@ -289,7 +290,7 @@ class ReadbackHelperBounds(unittest.TestCase):
 
     def test_target_must_be_exactly_the_twelve_services(self):
         import converged_values_readback as cvr
-        auth = sr.provision_operator.AUTHORIZED_TARGET
+        auth = K.provision_operator.AUTHORIZED_TARGET
         services = {"svc-%d" % i: str(uuid.uuid4()) for i in range(1000)}
         frozen = {"schema": "gate5-frozen-plan-v1", "kind": "sitting",
                   "target": {"project_id": auth["project_id"], "environment_id": auth["environment_id"],

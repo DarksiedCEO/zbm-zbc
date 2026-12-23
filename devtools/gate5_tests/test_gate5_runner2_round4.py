@@ -37,9 +37,10 @@ from test_gate5_runner2 import WRITER_NAMES, commission, readback, staged  # noq
 from test_gate5_runner2_round3 import Base as R3Base  # noqa: E402
 from test_gate5_runner2_round3 import CONTROL_OK, before, first_due, fresh  # noqa: E402
 from test_provision_operator import Fake  # noqa: E402
+from table_pins import K  # noqa: E402
 
 R4 = hasattr(sr, "take_pending")  # round-4 runner present
-ORDER = [s["name"] for s in sr.STEPS]
+ORDER = [s["name"] for s in K.sitting_runner.STEPS]
 ISOLATED = [sys.executable, "-I", "-B", "-P"]
 
 
@@ -549,7 +550,7 @@ class LinearSecretScan(R3Base):
     def test_two_megabytes_of_distinct_digests_scan_fast(self):
         vals = [{"commitHash": "%040x" % (i * 7919 + 1)} for i in range(33000)]
         raw = json.dumps({"rows": vals})
-        self.assertLess(len(raw), sr.EVIDENCE_LIMIT)
+        self.assertLess(len(raw), K.sitting_runner.EVIDENCE_LIMIT)
         t = time.monotonic()
         sr.load_evidence(self.ev(None, raw=raw))
         self.assertLess(time.monotonic() - t, 6.0)
@@ -681,7 +682,7 @@ class ChecklistRound4(unittest.TestCase):
         self.assertNotIn("Each process reads every gate5 code and data file once", doc)
         self.assertNotIn("an unlisted file on disk refuses), the", doc)
         self.assertIn("`sha256:<hex>` under any other key refuses", doc)
-        self.assertIn("not checked by the runner", " ".join(sr.BY_NAME["owner-limits"]["actions"]))
+        self.assertIn("not checked by the runner", " ".join(K.sitting_runner.BY_NAME["owner-limits"]["actions"]))
 
 
 IMPORT_PROBE = r"""
@@ -997,7 +998,7 @@ class LaneMSurvivorsRound4(R3Base):
             with sr.interruptible():
                 pass
             self.assertFalse(sr._WINDOW[0])
-        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, []), mask - set(sr.TRAP))
+        self.assertEqual(signal.pthread_sigmask(signal.SIG_BLOCK, []), mask - set(K.sitting_runner.TRAP))
 
     def test_status_reads_beside_another_shared_lock(self):
         self.history("baseline")

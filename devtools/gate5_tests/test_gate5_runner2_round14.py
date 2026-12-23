@@ -34,6 +34,7 @@ import test_gate5_runner2_round13 as r13  # noqa: E402
 import writer_binding as wb  # noqa: E402
 from runner2_support import (begin_facts, begun_at, captured_at, chain_pass, closed_configuration_close,  # noqa: E402
                              converged_values, independent_export, live_shape_export, plan_values, reviewed_head)
+from table_pins import K  # noqa: E402
 
 def refused(fn, *a, **k):
     import converged_values_readback as cvr
@@ -263,7 +264,7 @@ class ExportValues(unittest.TestCase):
 
     def test_null_is_absent_for_every_deploy_key(self):
         """Round 16 (one spelling): inside the deploy block an unset key is omitted; a null refuses for every key."""
-        for k in fp.DEPLOY_FIELDS:
+        for k in K.freeze_plan.DEPLOY_FIELDS:
             with self.subTest(k):
                 self.assertTrue(self.code(lambda b: svc(b, "legal")["config"]["deploy"].update({k: None}))
                                 .startswith("BASELINE_VALUE:"))
@@ -300,10 +301,10 @@ class ExportValues(unittest.TestCase):
                         return r
         obj = next(x for x in find(schema)["anyOf"] if x.get("type") == "object")
         documented = set(obj["properties"]) - set(fp.DEPLOY_EXCLUDED)
-        self.assertEqual(set(fp.DEPLOY_FIELDS), staged | documented | set(fp.DEPLOY_OBSERVED))
+        self.assertEqual(set(fp.DEPLOY_FIELDS), staged | documented | set(K.freeze_plan.DEPLOY_OBSERVED))
         self.assertEqual(set(fp.DEPLOY_OBSERVED), {"useLegacyStacker", "runtime"})
-        self.assertEqual(set(fp.DEPLOY_CHECKS), set(fp.DEPLOY_FIELDS))
-        self.assertNotIn("registryCredentials", fp.DEPLOY_FIELDS)
+        self.assertEqual(set(fp.DEPLOY_CHECKS), set(K.freeze_plan.DEPLOY_FIELDS))
+        self.assertNotIn("registryCredentials", K.freeze_plan.DEPLOY_FIELDS)
 
     def test_admission_freezes_with_the_portal_as_the_plan_stages_it(self):
         """rt-nemesis unowned-surface:phase_templates.py:164 (high): the post-sitting export with client-portal's
@@ -356,7 +357,7 @@ class ClosedConfiguration(r13.LiveBase):
         self.assertTrue(all(a["staged"] and a["skipDeploys"] for a in dels))
 
     def test_begin_records_the_converge_roles_and_close_needs_them_staged(self):
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         self.history(*names[:names.index("closed-configuration")])
         self.out.truncate(0)
         self.assertEqual(self.call("begin", "closed-configuration"), 0)
@@ -592,7 +593,7 @@ class LiveRailwayShape(r13.LiveBase):
     def test_the_real_empty_portal_is_adopted(self):
         """The real client-portal carries useLegacyStacker, ipv6EgressEnabled, runtime, multiRegionConfig: ADOPT
         accepts it (before round 14's fix this was ADOPT_PORTAL_NOT_EMPTY: a dead end at new-resources)."""
-        self.assertEqual(set(svc(self.baseline, "client-portal")["config"]["deploy"]), set(fp.PLATFORM_DEPLOY_KEYS))
+        self.assertEqual(set(svc(self.baseline, "client-portal")["config"]["deploy"]), set(K.freeze_plan.PLATFORM_DEPLOY_KEYS))
         begun_at(self.run, self.plan, "new-resources")
         self.assertIn("equal in every compared field", sr.verify("adopt", independent_export(self.frozen), self.run,
                                                                  self.frozen))
@@ -629,9 +630,9 @@ class AdmissionSixHours(r13.r11.Admission):
     def test_stale_baseline_or_capacity_refuses_at_begin(self):
         run = self.ready()
         with self.shifted(6.5):
-            self.assertEqual(refused(sr.six_hour_rule, run, "admission"), sr.ADMISSION_BASELINE_STALE)
+            self.assertEqual(refused(sr.six_hour_rule, run, "admission"), K.sitting_runner.ADMISSION_BASELINE_STALE)
             msg = refused(self.adm, self.d, self.adm_plan, "begin", "admission")
-        self.assertEqual(msg, sr.ADMISSION_BASELINE_STALE)
+        self.assertEqual(msg, K.sitting_runner.ADMISSION_BASELINE_STALE)
         self.assertIsNone(sr.record(self.d, "admission"))
 
     def test_capacity_rule_is_its_own(self):
@@ -646,7 +647,7 @@ class AdmissionSixHours(r13.r11.Admission):
                 return dict(r, at=(dt.datetime.fromisoformat(r["at"]) - dt.timedelta(hours=7)).isoformat())
             return r
         with patch.object(sr, "chain_record", aged):
-            self.assertEqual(refused(sr.six_hour_rule, run, "admission"), sr.ADMISSION_CAPACITY_STALE)
+            self.assertEqual(refused(sr.six_hour_rule, run, "admission"), K.sitting_runner.ADMISSION_CAPACITY_STALE)
         del base
 
     def test_stale_at_close_after_a_slow_confirmation(self):
@@ -667,7 +668,7 @@ class AdmissionSixHours(r13.r11.Admission):
         finally:
             for p in shift:
                 p.stop()
-        self.assertEqual(msg, sr.ADMISSION_BASELINE_STALE)
+        self.assertEqual(msg, K.sitting_runner.ADMISSION_BASELINE_STALE)
         self.assertEqual(sr.record(self.d, "admission")["status"], "UNKNOWN")
 
 

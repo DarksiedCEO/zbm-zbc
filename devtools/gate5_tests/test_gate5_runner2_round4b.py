@@ -26,13 +26,14 @@ import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from test_sitting_runner import synthetic_baseline  # noqa: E402
+from table_pins import K  # noqa: E402
 
 AUTH = {"project_id": "36763540-f7ab-45fb-a4e0-0947ce5a4baa", "environment_id": "54e4a004-ab96-441d-9264-ac63d92a5d79",
         "project_name": "zbm-zbc", "environment_name": "production"}  # provision_operator.AUTHORIZED_TARGET
 
 
 def roles():
-    return sorted({s for s, n in sr.credential_plan.REQUIRED | set(sr.credential_plan.URLS)})
+    return sorted({s for s, n in K.credential_plan.REQUIRED | set(K.credential_plan.URLS)})
 
 
 def binding(baseline, new_ids=None):
@@ -44,7 +45,7 @@ def binding(baseline, new_ids=None):
 
 def named(step):
     sep = ", " if step == "admission" else "; "
-    return {"result": "PASS", "checked": [c for a in sr.BY_NAME[step]["actions"] for c in a.split(sep)]}
+    return {"result": "PASS", "checked": [c for a in K.sitting_runner.BY_NAME[step]["actions"] for c in a.split(sep)]}
 
 
 class WriterBeginChecks(r4.Base):
@@ -105,8 +106,8 @@ class WriterBeginChecks(r4.Base):
         self.assertEqual(self.close("new-resources", plan_export(self.frozen)), 0)
         t = self.frozen["target"]
         self.assertEqual(sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "new-resources"),
-                         {"services": {n: t["services"][n] for n in fp.NEW},
-                          "volumes": {n: t["volumes"][n] for n in fp.NEW_VOLUMES}})
+                         {"services": {n: t["services"][n] for n in K.freeze_plan.NEW},
+                          "volumes": {n: t["volumes"][n] for n in K.freeze_plan.NEW_VOLUMES}})
         self.history("closed-configuration")
         other = copy.deepcopy(self.baseline)  # a binding whose new roles carry fresh ids, not the recorded ones
         for s in other["services"]:

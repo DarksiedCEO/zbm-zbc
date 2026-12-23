@@ -27,9 +27,10 @@ import runner2_support as rs  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
 import test_gate5_runner2_round14q1 as r14q1  # noqa: E402
+from table_pins import K  # noqa: E402
 
 U = dt.timezone.utc
-SITTING = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+SITTING = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
 RUNNER = ast.parse((REPO / "deploy/gate5/sitting_runner.py").read_text())
 refused, svc = r13.refused, r13.svc
 
@@ -93,7 +94,7 @@ class ConvergeBegin(r13.LiveBase):
             "environment.isEphemeral": lambda e: e["environment"]["environment"].update(isEphemeral=False)}
         # The rest refuse in the export check itself, by a name of their own (the ids and the plan's volume facts).
         elsewhere = {"service.mounts", "volume.id", "volume.serviceId", "volume.mountPath", "volume.sizeMB", "volume.region"}
-        self.assertEqual(set(cases) | elsewhere, {s + "." + f for s, f, _, _ in sr.FIELD_SPECS})
+        self.assertEqual(set(cases) | elsewhere, {s + "." + f for s, f, _, _ in K.sitting_runner.FIELD_SPECS})
         for field, mutate in cases.items():
             with self.subTest(field):
                 self.fresh_run()
@@ -191,16 +192,16 @@ class Notes(r13.LiveBase):
         self.assertEqual(callers("proven_export"), {"_verify_kind"})
 
     def test_every_kind_has_a_row_and_every_note_ends_with_its_source(self):
-        kinds = {s[k] for s in sr.STEPS for k in ("evidence", "pre", "pre_export")} - {None}
+        kinds = {s[k] for s in K.sitting_runner.STEPS for k in ("evidence", "pre", "pre_export")} - {None}
         self.assertEqual(set(sr.EVIDENCE_KINDS), kinds)
-        for row in sr.EVIDENCE_KINDS.values():
+        for row in K.sitting_runner.EVIDENCE_KINDS.values():
             self.assertTrue(row.source.startswith("source: "))
             self.assertIn(row.when, ("step", "last", "none"))
             self.assertEqual(row.when == "none", row.fields == ())
         with patch.object(sr, "_verify_kind", lambda *a: ("n", None)), patch.object(sr, "capture_gate", lambda *a: None):
             for k in kinds:
                 self.assertEqual(sr.verify_facts(k, {}, self.run, self.frozen, step="x", ctx=object())[0],
-                                 "n; " + sr.EVIDENCE_KINDS[k].source)
+                                 "n; " + K.sitting_runner.EVIDENCE_KINDS[k].source)
         self.assertEqual(refused(sr.verify, "new-kind", {}, self.run, self.frozen), "UNKNOWN_EVIDENCE_KIND")
 
     def test_the_baseline_note_is_generated(self):
@@ -234,7 +235,7 @@ class CaptureTimes(T.Base):
     def setUp(self):
         super().setUp()
         self.history("production-branch-repoint", "closed-configuration", "secret-provision")
-        steps = {sr.STEP_OF_KIND[k] or "owner-limits" for k, r in sr.EVIDENCE_KINDS.items() if r.when == "step"}
+        steps = {sr.STEP_OF_KIND[k] or "owner-limits" for k, r in K.sitting_runner.EVIDENCE_KINDS.items() if r.when == "step"}
         rs.chain_begin(self.run, self.plan, *sorted(steps - {"production-branch-repoint"}))
         self.good = T.EvidenceFuzzNeverCrashes.good(self)
 
@@ -248,9 +249,9 @@ class CaptureTimes(T.Base):
     def test_every_instant_of_every_kind_is_checked(self):
         """For each kind and each instant its row names: missing, not an instant, and one captured before the step's begin
         (or the run's last record) refuse. A kind without a good example here fails."""
-        self.assertEqual(set(self.good) | {"decisions", "writer_state"}, set(sr.EVIDENCE_KINDS))
+        self.assertEqual(set(self.good) | {"decisions", "writer_state"}, set(K.sitting_runner.EVIDENCE_KINDS))
         chain, n = sr.open_run(self.run, self.plan)[0].chain, 0
-        for kind, row in sr.EVIDENCE_KINDS.items():
+        for kind, row in K.sitting_runner.EVIDENCE_KINDS.items():
             for path in row.fields:
                 for i in range(len(self.paths(self.good[kind], path))):
                     step = {"staged": "owner-limits"}.get(kind) or sr.STEP_OF_KIND[kind]
@@ -269,13 +270,13 @@ class CaptureTimes(T.Base):
         self.assertGreater(n, 60)
 
     def test_a_readback_kind_without_a_capture_rule_is_a_listed_exception(self):
-        self.assertEqual({k for k, r in sr.EVIDENCE_KINDS.items() if r.when == "none"},
+        self.assertEqual({k for k, r in K.sitting_runner.EVIDENCE_KINDS.items() if r.when == "none"},
                          {"decisions", "writer_state", "commission", "attest"})
 
     def test_the_gate_reads_only_what_the_table_says(self):
         """A kind whose verifier forgot the time is still refused by the gate."""
         with patch.object(sr, "_verify_kind", lambda *a: ("n", None)):
-            for kind, row in sr.EVIDENCE_KINDS.items():
+            for kind, row in K.sitting_runner.EVIDENCE_KINDS.items():
                 if row.when != "none":
                     with self.subTest(kind):
                         self.assertTrue(refused(sr.verify, kind, {}, self.run, self.frozen, step=sr.STEP_OF_KIND[kind]

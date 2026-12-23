@@ -22,6 +22,7 @@ import sitting_runner as sr  # noqa: E402
 import converged_values_readback as cvr  # noqa: E402
 import export_rows as X  # noqa: E402
 import runner2_support as rs  # noqa: E402
+from table_pins import K  # noqa: E402
 
 TOPOLOGY = json.loads((REPO / "deploy/gate5/topology_plan.json").read_text())
 
@@ -304,7 +305,7 @@ class HelperRows:
         phase = lambda f: next(p for p in f["phases"] if p["name"] == "closed-configuration")  # noqa: E731
         svc_id = lambda f: phase(f)["operations"][0]["arguments"]  # noqa: E731
         other = "11111111-1111-4111-8111-111111111111"
-        big = cvr.PLAN_LIMIT
+        big = K.converged_values_readback.PLAN_LIMIT
         P, N, S = "PLAN", "NOT_THE_AUTHORIZED_TARGET", "NOT_THE_PLAN_SERVICE:legal"
         def given_time(m):
             f = self.plan()
@@ -404,12 +405,12 @@ class CredentialsInFreeText(unittest.TestCase):
     def test_the_full_export_sets_every_optional_field(self):
         """So a field added to the schema without being filled in here fails (and then gets the test below)."""
         x = X.svc(BASE, "detection")
-        self.assertEqual(set(x["config"]["build"]), set(fp.BUILD_FIELDS))
-        self.assertEqual(set(x["config"]["deploy"]), set(fp.DEPLOY_FIELDS))
-        self.assertEqual({k for s in BASE["services"] for k in s["config"]["source"] or {}}, set.union(*fp.SOURCE_KEYS))
-        self.assertEqual(set(x), set.union(*fp.SERVICE_KEYS))
-        self.assertEqual(set(BASE), set.union(*fp.TOP_KEYS))
-        self.assertEqual(set(BASE["environment"]), set.union(*fp.ENV_KEYS))
+        self.assertEqual(set(x["config"]["build"]), set(K.freeze_plan.BUILD_FIELDS))
+        self.assertEqual(set(x["config"]["deploy"]), set(K.freeze_plan.DEPLOY_FIELDS))
+        self.assertEqual({k for s in BASE["services"] for k in s["config"]["source"] or {}}, set.union(*K.freeze_plan.SOURCE_KEYS))
+        self.assertEqual(set(x), set.union(*K.freeze_plan.SERVICE_KEYS))
+        self.assertEqual(set(BASE), set.union(*K.freeze_plan.TOP_KEYS))
+        self.assertEqual(set(BASE["environment"]), set.union(*K.freeze_plan.ENV_KEYS))
 
     def test_a_credential_in_any_string_refuses_on_both_sides(self):
         frozen = fp.freeze(json.dumps(BASE), "ab" * 20)

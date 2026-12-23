@@ -21,6 +21,7 @@ import runner2_support as rs  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round11 as r11  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
+from table_pins import K  # noqa: E402
 
 refused, svc = r13.refused, r13.svc
 U = dt.timezone.utc
@@ -58,7 +59,7 @@ class EvidenceShapes(T.Base):
 class CaptureRules(unittest.TestCase):
     def test_each_step_kind_needs_its_begun_step_and_uses_its_own_code(self):
         old = "2026-12-22T00:00:00Z"
-        for kind, row in sr.EVIDENCE_KINDS.items():
+        for kind, row in K.sitting_runner.EVIDENCE_KINDS.items():
             step = sr.STEP_OF_KIND[kind] or "owner-limits"
             if row.when == "step":
                 self.assertEqual(refused(sr.capture_gate, kind, {}, ctx(("decisions", "PASS")), step, dt.datetime.now(U)),
@@ -173,7 +174,7 @@ class CommandGuards(T.Base):
             with self.subTest(state=state, result=result):
                 self.run = self.root / ("run-%s-%s" % (state, result))
                 self.run.mkdir(mode=0o700)
-                names = [s["name"] for s in sr.STEPS]
+                names = [s["name"] for s in K.sitting_runner.STEPS]
                 self.history(*names[:names.index("secret-provision")])
                 rs.chain_begin(self.run, self.plan, "secret-provision")
                 if state:
@@ -210,7 +211,7 @@ class CommandGuards(T.Base):
         self.assertEqual(self.status_of("merge"), "FAIL")
         self.run = self.root / "run-b"
         self.run.mkdir(mode=0o700)
-        names = [s["name"] for s in sr.STEPS]
+        names = [s["name"] for s in K.sitting_runner.STEPS]
         self.history(*names[:names.index("backup-proof")])
         rs.chain_begin(self.run, self.plan, "backup-proof")
         with patch.object(sr.Run, "append", append):
@@ -227,7 +228,7 @@ class CommandGuards(T.Base):
 class WriterGuards(T.Base):
     def setUp(self):
         super().setUp()
-        names = [s["name"] for s in sr.STEPS]
+        names = [s["name"] for s in K.sitting_runner.STEPS]
         self.history(*names[:names.index("secret-provision")])
         self.r = sr.open_run(self.run, self.plan)[0]
 
@@ -281,7 +282,7 @@ class OtherRules(r11.Admission):
 
         def tail(*a, **k):
             c = real(*a, **k)
-            c.tail = sr.INTENT_WITHOUT_RECORD
+            c.tail = "INTENT_WITHOUT_RECORD"
             return c
         with patch.object(sr, "load_chain", tail):
             st = sr.status(self.run)

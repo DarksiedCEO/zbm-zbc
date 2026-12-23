@@ -1,0 +1,1814 @@
+"""Round 18 (class D): EVERY module-level constant of the sitting's code as a literal, so that no test has to take one from the
+code it checks. test_gate5_runner2_round18_tables compares each with the code, fails on a constant that is neither here nor in
+oracle_excluded.py, and deletes every single entry of every table once to prove that each is noticed.
+
+How it was made, plainly: written out from the code at round 18 and then read against the sources named in oracle_facts.py; it is
+not a second derivation. It stops a later change from passing unseen; it cannot show that a value was right on that day. The
+rows of export_rows.py, oracle_facts.py and the rehearsal do that. Form: see table_pins.Reader. Public values only."""
+
+TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compliance', 'finance', 'seo']},
+                    'DIGEST': {'re': '"[A-Za-z_]*(?:sha256|[Dd]igest)"\\s*:\\s*"(?:sha256:)?[0-9a-f]{64}"', 'flags': 32},
+                    'SEED_SHA256': 'bc6d371aa2703a231e03180b1c09907fc25a20dc09f44cdeb5a82f854df070f5',
+                    'SEO_KILLED': {'set': ['ai_probe', 'audit', 'fetch', 'render']},
+                    'PRODUCTION_COMMIT_FULL': '569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a',
+                    'HEX64': {'re': '[0-9a-f]{64}', 'flags': 32},
+                    'SERVICE_NAME': {'re': '[a-z][a-z0-9-]{0,63}', 'flags': 32},
+                    'VARIABLE_NAME': {'re': '[A-Z][A-Z0-9_]{0,127}', 'flags': 32},
+                    'WRITER_NAME': {'re': '[a-z][a-z0-9-]{0,63}\\.[A-Z][A-Z0-9_]{0,127}', 'flags': 32},
+                    'LEDGER_PATH': {'re': '/data/[A-Za-z0-9._/-]{1,255}', 'flags': 32},
+                    'BAD_CHARS': {'re': '[\x00-\x08\x0b'
+                                        '\x0c'
+                                        '\x0e-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028'
+                                        '-\u202e\u2060-\u2069\ufeff\ud800-\udfff\U000e0000-\U000e007f]',
+                                  'flags': 32},
+                    'PLAN_LIMIT': 4000000,
+                    'EVIDENCE_LIMIT': 2000000,
+                    'RECORD_LIMIT': 1000000,
+                    'WRITER_STATE_LIMIT': 256000,
+                    'WRITER_NAMES_LIMIT': 1000,
+                    'CODE_LIMIT': 4000000,
+                    'WRITER_ENTRY_SECONDS': 1800,
+                    'WRITER_CALL_SECONDS': 5,
+                    'WRITER_MARGIN_SECONDS': 600,
+                    'WRITER_TIMEOUT_SECONDS': None,
+                    'WRITER_SERVICES': 12,
+                    'WRITER_WRITE_TIMEOUT_SECONDS': None,
+                    'LA': 'America/Los_Angeles',
+                    'COMMISSION_ONE_SHOT': '/usr/local/bin/zbm-entrypoint --port-var COMPLIANCE_PORT --state-dir-var '
+                                           'COMPLIANCE_DATA_DIR -- /opt/venv/bin/python -B '
+                                           '/app/deploy/gate5/compliance_commission.py --store /data/compliance --execute '
+                                           '--confirm-empty-store --confirm-ingress-closed --ledger-phase '
+                                           'legacy-pre-supervisor',
+                    'LEGAL_TOKENS': {'tuple': ['COMPLIANCE_LEGAL_TOKEN', 'COMPLIANCE_LEGAL_CALLER_TOKEN']},
+                    'GUARD_KEYS': {'set': ['captured_at', 'compliance_deployments', 'compliance_variable_names',
+                                           'railway_config_apply_used']},
+                    'STAGED_KEYS': {'set': ['captured_at', 'readback_matches_frozen_plan', 'staged_services',
+                                            'unrelated_staged_changes']},
+                    'REPOINT_FIELDS': {'set': ['branch_head_commit', 'deployment_commit', 'image_after_sha256',
+                                               'image_before_sha256', 'source_branch', 'source_repo']},
+                    'READBACK_FIELDS': {'set': ['captured_at', 'deployment_commit', 'deployment_id', 'image_sha256',
+                                                'source_branch', 'source_repo']},
+                    'LEDGER_FIELDS': {'set': ['ledger_log_path', 'restart_policy_after', 'restart_policy_before',
+                                              'settings_changed', 'variable_names', 'volume_id', 'volume_mount_path']},
+                    'STOPPED_STATUSES': {'set': ['CRASHED', 'FAILED', 'REMOVED']},
+                    'GUARD_FATAL': {'set': ['COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'GUARD_EVIDENCE_MALFORMED',
+                                            'GUARD_EVIDENCE_UNDECODABLE', 'RAILWAY_CONFIG_APPLY_USED']},
+                    'IMAGE_SOURCE_FILES': {'tuple': ['services/compliance-py/Dockerfile', 'deploy/python/requirements.lock.txt',
+                                                     'deploy/docker/zbm-entrypoint.sh', 'deploy/docker/maintenance/launcher.py',
+                                                     'deploy/docker/maintenance/backup_config.py',
+                                                     'deploy/docker/maintenance/app_env_names.json',
+                                                     'deploy/docker/maintenance/cold_config.py',
+                                                     'deploy/docker/maintenance/application-prerequisites.json',
+                                                     'deploy/docker/maintenance/binary-manifest.json',
+                                                     'deploy/gate5/compliance_commission.py']},
+                    'IMAGE_SOURCE_DIRS': {'tuple': ['deploy/docker/maintenance/cold', 'services/compliance-py/src',
+                                                    'services/compliance-py/seed']},
+                    'IMAGE_SOURCE_COUNT': 126,
+                    'IMAGE_SOURCE_DIGEST': '8c0d147b5b42c54651e78ca39f9440884215d2723808fdcd3a1e55a8e02eb243',
+                    'FORBIDDEN_DURING_SITTING': {'tuple': ['railway config apply',
+                                                           "accept-deploy beyond the current step's reviewed staged diff",
+                                                           'deploying detection, ledger, orchestrator or stripe-gateway from '
+                                                           'main']},
+                    'MANIFEST': 'manifest.json',
+                    'RECORD_FILE': {'re': 'rec-([0-9]{4})\\.json', 'flags': 32},
+                    'RUN_DIR_FIXED': {'set': ['STOP', 'manifest.json', 'writer-state.json']},
+                    'MANIFEST_SCHEMA': 'gate5-run-manifest-v4',
+                    'RECORD_SCHEMA': 'gate5-run-record-v3',
+                    'RECORD_KEYS': {'set': ['at', 'code_sha256', 'evidence_sha256', 'facts', 'hmac', 'note', 'plan_sha256',
+                                            'prev_record_sha256', 'run_id', 'schema', 'seq', 'status', 'step']},
+                    'MANIFEST_KEYS': {'set': ['code', 'created_at', 'hmac', 'kind', 'plan_sha256', 'run_dir', 'run_dir_dev',
+                                              'run_dir_ino', 'run_id', 'schema', 'sitting1', 'target']},
+                    'SITTING1_KEYS': {'set': ['dir_id', 'head_seq', 'head_sha256', 'run_dir', 'run_id']},
+                    'RECORD_STATUSES': {'tuple': ['UNKNOWN', 'PASS', 'FAIL', 'STOP']},
+                    'ZERO': '0000000000000000000000000000000000000000000000000000000000000000',
+                    'BASELINE_MAX_GAP': {'seconds': 21600.0},
+                    'BASELINE_STALE': 'BASELINE_STALE:STOP_AND_CONTACT_THE_COORDINATOR_NO_FRESH_RUN_RECOVERY',
+                    'COMMISSION_KEYS': {'set': ['listener_started', 'log_sha256', 'passes', 'scheduler_started',
+                                                'seed_approved', 'seed_sha256', 'state']},
+                    'PASS_KEYS': {'set': ['existing_store', 'log_records', 'proposal_id']},
+                    'PROPOSAL_ID': {'re': '[A-Za-z0-9][A-Za-z0-9:._-]{0,127}', 'flags': 32},
+                    'RECEIPT_ID': {'re': '[A-Za-z0-9][A-Za-z0-9:._@-]{7,127}', 'flags': 32},
+                    'OWNER_HEALTH_KEYS': {'set': ['control_authentication', 'native_health']},
+                    'CONTROL_KEYS': {'set': ['alert_delivery_receipt_id', 'control_authentication', 'control_health']},
+                    'IMAGE_REF': {'re': '[a-z0-9][a-z0-9._/:-]{0,254}@sha256:[0-9a-f]{64}', 'flags': 32},
+                    'COMMIT_KEYS': {'set': ['branch_head_commit', 'commitHash', 'deployment_commit', 'main_merge_commit',
+                                            'reviewed_head_commit']},
+                    'CAPACITY_CODES': {'set': ['ALL_FIVE_STORES_REQUIRED', 'FRESH_MEASUREMENT_REQUIRED', 'MEASUREMENT_SCHEMA',
+                                               'NONNEGATIVE_BYTE_COUNTS_REQUIRED', 'STORE_MEASUREMENT_SCHEMA']},
+                    'WRITER_BOOTSTRAP': 'import hashlib,os,signal,sys,types\n'
+                                        'd,ws,cs,pp=sys.argv[1:5];pp=int(pp)\n'
+                                        "if sys.platform.startswith('linux'):\n"
+                                        ' import ctypes\n'
+                                        ' if ctypes.CDLL(None,use_errno=True).prctl(1,signal.SIGTERM,0,0,0)!=0:raise '
+                                        'SystemExit(2)\n'
+                                        'else:\n'
+                                        ' signal.signal(signal.SIGALRM,lambda s,f:os.getppid()!=pp and '
+                                        'os.kill(os.getpid(),signal.SIGTERM))\n'
+                                        ' signal.setitimer(signal.ITIMER_REAL,0.5,0.5)\n'
+                                        'if os.getppid()!=pp:raise SystemExit(2)\n'
+                                        'def load(n,h):\n'
+                                        " p=d+'/'+n\n"
+                                        " with open(p,'rb') as f:b=f.read(4000001)\n"
+                                        ' if len(b)>4000000 or hashlib.sha256(b).hexdigest()!=h:\n'
+                                        "  sys.stderr.write('STOP: writer code does not match the run manifest; rollout "
+                                        "HOLD.\\n');raise SystemExit(2)\n"
+                                        ' return p,b\n'
+                                        "cp,cb=load('credential_plan.py',cs)\n"
+                                        "wp,wb=load('provision_operator.py',ws)\n"
+                                        "m=types.ModuleType('credential_plan');m.__file__=cp\n"
+                                        "sys.modules['credential_plan']=m\n"
+                                        "exec(compile(cb,cp,'exec'),m.__dict__)\n"
+                                        'sys.argv=[wp]+sys.argv[5:]\n'
+                                        "g={'__name__':'__main__','__file__':wp,'__builtins__':__builtins__}\n"
+                                        "exec(compile(wb,wp,'exec'),g)\n",
+                    'WRITER_FLAGS': {'tuple': ['exclusive-sitting', 'production-branch-pinned', 'manual-sealing',
+                                               'presence-manifest-current']},
+                    'SECRETISH': {'re': '[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\\$\\{\\{',
+                                  'flags': 32},
+                    'STEPS': {'list': [{'dict': [['name', 'baseline'], ['kind', 'operator'], ['needs', {'tuple': []}],
+                                                 ['actions',
+                                                  {'tuple': ['Read-only inventory of zbm-zbc/production, every field of the '
+                                                             'export stated explicitly (round 16: checklist "Export shape"; '
+                                                             'null where Railway shows none)',
+                                                             'Confirm environment created after 2025-10-16 and rollback '
+                                                             'deployments still redeployable',
+                                                             "Read back each service's source repo/branch/image; it must equal "
+                                                             'the frozen plan (D07); detection, ledger, orchestrator and '
+                                                             'stripe-gateway deploy commit 569b029; no start command on the '
+                                                             'four owners (D03); schedules UNKNOWN stay untouched (D13)',
+                                                             'Never run railway config apply (.railway/railway.ts) during the '
+                                                             'sitting: it would reshape Compliance and re-source services',
+                                                             'Close evidence is the raw baseline export: project, environment, '
+                                                             "service and volume IDs must equal the frozen plan's; variable "
+                                                             'names, domains and source repo/branch/image per service must '
+                                                             'equal it; captured within 2 hours AND after this begin (round '
+                                                             '10b: export after `begin baseline`, close within 30 minutes)',
+                                                             'Sitting-start image source check (runner, at close): in this '
+                                                             'checkout every file the Compliance Dockerfile copies into the '
+                                                             'image (services/compliance-py/Dockerfile, '
+                                                             'deploy/python/requirements.lock.txt, '
+                                                             'deploy/docker/zbm-entrypoint.sh, '
+                                                             'deploy/docker/maintenance/launcher.py, '
+                                                             'deploy/docker/maintenance/backup_config.py, '
+                                                             'deploy/docker/maintenance/app_env_names.json, '
+                                                             'deploy/docker/maintenance/cold_config.py, '
+                                                             'deploy/docker/maintenance/application-prerequisites.json, '
+                                                             'deploy/docker/maintenance/binary-manifest.json, '
+                                                             'deploy/gate5/compliance_commission.py, '
+                                                             'deploy/docker/maintenance/cold, services/compliance-py/src, '
+                                                             'services/compliance-py/seed) plus the Dockerfile is '
+                                                             'byte-identical to f5fa44b6 (one digest pinned in the runner; the '
+                                                             'vendored restic binary is pinned by the Dockerfile); the image '
+                                                             'filesystem itself is not inspected']}],
+                                                 ['rollback', 'None: read-only.'], ['evidence', 'baseline'], ['pre', None],
+                                                 ['pre_export', None]]},
+                                       {'dict': [['name', 'decisions'], ['kind', 'local'], ['needs', {'tuple': ['baseline']}],
+                                                 ['actions',
+                                                  {'tuple': ['No open_decisions.json entry is OPEN or RECOMMENDED; DEFERRED '
+                                                             'and FOUNDER_CONFIRMATION_REQUIRED entries do not block this step '
+                                                             'but still block every step they list (named by status in the '
+                                                             'closing note); frozen plan bytes, code manifest and inputs '
+                                                             'unchanged',
+                                                             'Founder approval (round 9, round 10): the runner prints EVERY '
+                                                             'decision (id, status, the steps it blocks, its full text, fp); '
+                                                             'Andre checks the whole list, then types on this Mac the fp of '
+                                                             'EVERY decision, whatever its status, one prompt each (zero '
+                                                             'decisions refuse); the typed fps and the whole decision set are '
+                                                             'recorded',
+                                                             'Any change to open_decisions.json on disk refuses '
+                                                             'CODE_DRIFT:open_decisions.json at the next begin/close (the file '
+                                                             'is in the run manifest, checked first); after the decisions PASS '
+                                                             'a second check recomputes the set from the pinned bytes and '
+                                                             'refuses DECISIONS_CHANGED if it differs from the recorded one']}],
+                                                 ['rollback', 'None.'], ['evidence', 'decisions'], ['pre', None],
+                                                 ['pre_export', None]]},
+                                       {'dict': [['name', 'production-branch-repoint'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['decisions']}],
+                                                 ['actions',
+                                                  {'tuple': ['Branch production exists on DarksiedCEO/zbm-zbc with head '
+                                                             '569b029 (D07)',
+                                                             'Custody check (round 15), before this first step that cannot be '
+                                                             'undone: begin lists every value the writer could ask for at '
+                                                             'secret-provision (the new backup/alert values and every existing '
+                                                             'credential: the runner cannot see which are Sealed) and asks, '
+                                                             'one by one, HELD <name> <chain head>: you hold a copy in the '
+                                                             'password manager. Anything else refuses CUSTODY_NOT_CONFIRMED '
+                                                             'and nothing is begun',
+                                                             'Stage source branch=production for detection, ledger, '
+                                                             'orchestrator, stripe-gateway only; nothing else staged; approve; '
+                                                             'commit',
+                                                             "If the commit started a new build, redeploy each service's "
+                                                             'recorded pre-repoint deployment (same image)',
+                                                             'Read back per service: branch production, branch head and '
+                                                             'deployment commit 569b029, image digest unchanged; Ledger: same '
+                                                             'volume at /data, LEDGER_LOG_PATH under /data, variable names, '
+                                                             'restart policy and all other settings unchanged; captured_at = '
+                                                             'the instant of this readback (after this begin, at most 30 '
+                                                             'minutes old); record new rollback deployment IDs',
+                                                             'Begin first rehearses every later step in memory (round 18): the '
+                                                             'evidence an honest operator would give, built from the frozen '
+                                                             "plan and local git, goes through each step's own begin and close "
+                                                             'checks. A refusal there is a refusal here, before anything is '
+                                                             'typed: NOT_READY:<step>:<code>. It also refuses when the '
+                                                             'baseline PASS is more than 3 h 30 min old (6 h minus 2 h 30 min '
+                                                             'for the steps up to the next full comparison, new-resources). '
+                                                             'Fetch main first: the lane must not be merged yet and main must '
+                                                             'not have moved past the reviewed head. What cannot be known '
+                                                             'early is listed in the checklist (Round 18)']}],
+                                                 ['rollback',
+                                                  'Stage source branch back to its frozen value for the affected service; '
+                                                  'redeploy its recorded pre-repoint deployment; read back commit 569b029.'],
+                                                 ['evidence', 'repoint'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'merge'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['production-branch-repoint']}],
+                                                 ['actions',
+                                                  {'tuple': ['Approve exact reviewed head and CI; squash merge: main no longer '
+                                                             'reaches the four production-branch services (D07)',
+                                                             'Read back: detection, ledger, orchestrator, stripe-gateway still '
+                                                             'deploy DarksiedCEO/zbm-zbc '
+                                                             'production@569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a with the '
+                                                             'image digest recorded at the repoint; one deployment id per '
+                                                             'service, all different (an id recorded earlier for another '
+                                                             'service refuses); each row captured after this begin, at most 30 '
+                                                             'minutes old; the ids are recorded; operator attestation result '
+                                                             'PASS']}],
+                                                 ['rollback',
+                                                  'Revert commit on main; redeploy the recorded post-repoint deployment of any '
+                                                  'service that left production@569b029.'],
+                                                 ['evidence', 'production_readback'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'new-resources'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['merge']}],
+                                                 ['actions',
+                                                  {'tuple': ['ADOPT (round 12, path A): the first sitting (Nov 21) already '
+                                                             'created compliance, coordinator, observer, backup-trigger and '
+                                                             'the EMPTY client-portal, and the compliance/coordinator/observer '
+                                                             'volumes. Create nothing, delete nothing, stage nothing',
+                                                             'After this begin, export production (the same export as the '
+                                                             'baseline) and close with it: every service and volume id must '
+                                                             "equal the frozen plan's; each adopted volume mounted on its role "
+                                                             "at the plan's path (/data compliance, /volume coordinator and "
+                                                             'observer), us-west2, 5000 MB; client-portal still empty (D01: no '
+                                                             'source, domain or variables); no staged changes. The adopted ids '
+                                                             'are recorded for every later step']}],
+                                                 ['rollback', 'None: read-only.'], ['evidence', 'adopt'], ['pre', None],
+                                                 ['pre_export', None]]},
+                                       {'dict': [['name', 'closed-configuration'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['new-resources']}],
+                                                 ['actions',
+                                                  {'tuple': ['Begin and close refuse if the latest full comparison of '
+                                                             'production (the new-resources PASS) is more than 6 hours old '
+                                                             '(BASELINE_STALE). Sitting 1 is one continuous session (D12): '
+                                                             'after production-branch-repoint there is NO fresh-run recovery '
+                                                             '(its readback evidence is single-use); if BASELINE_STALE '
+                                                             'appears, stop and contact the coordinator',
+                                                             'At this PASS the runner prints the deadline for '
+                                                             'control-activation and schedule-activation (one hour before the '
+                                                             'first due: 02:00 PST / 03:00 PDT on the next Los Angeles '
+                                                             'morning); status shows it too',
+                                                             'CONVERGE (round 12-14, path A): begin needs a fresh production '
+                                                             'export (after the last record); the runner compares it in full '
+                                                             'with the state the phase must reach. Every difference must be '
+                                                             "one the frozen plan's own closed-configuration operations "
+                                                             'remove; any other refuses CONVERGE_BEGIN_DRIFT:<what>, nothing '
+                                                             'begun (round 17). The table shows exactly those differences, one '
+                                                             "row each (DELETE only for the frozen plan's delete operations), "
+                                                             'then every variable to stage (all again: the Nov 22 staging is '
+                                                             'not trusted)',
+                                                             "Stage the frozen plan's closed-configuration operations: "
+                                                             'per-role source/settings/disabled variables '
+                                                             '(BACKUP_LAUNCH_ENABLED=0) and the deletes; Ledger is NOT staged '
+                                                             '(D06); observer BACKUP_FIRST_DUE_UTC_SECONDS = 11:00 UTC on the '
+                                                             'day after the America/Los_Angeles date of THIS close (D12; the '
+                                                             'Nov 22 value is not reused). The staged services must include '
+                                                             'every role with a difference in the table (recorded at begin)',
+                                                             'Compare staged diff to the printed diff; separate approval; '
+                                                             'commit; close evidence: the staged readback, the chosen '
+                                                             'backup_first_due_utc_seconds (checked and recorded), '
+                                                             'converged_export (a fresh export after the commit, compared with '
+                                                             'the plan by the one comparison: the PASS note names exactly the '
+                                                             'fields compared and not compared; checklist "Comparison rules") '
+                                                             'and converged_values (written by '
+                                                             'deploy/gate5/converged_values_readback.py after the commit: the '
+                                                             "plan's non-secret values, read back)"]}],
+                                                 ['rollback',
+                                                  'Discard staged changes; redeploy recorded rollback deployments for touched '
+                                                  'owners.'],
+                                                 ['evidence', 'staged'], ['pre', 'converge'], ['pre_export', None]]},
+                                       {'dict': [['name', 'secret-provision'], ['kind', 'writer'],
+                                                 ['needs', {'tuple': ['closed-configuration']}],
+                                                 ['actions',
+                                                  {'tuple': ['Begin needs the inventory export (R14-Q1): a fresh production '
+                                                             'export captured after the closed-configuration PASS, with '
+                                                             'nothing staged anywhere (D04); the binding (writer_binding.py, '
+                                                             'built from that same export) must list exactly its variable '
+                                                             'names per service',
+                                                             'provision_operator.py --apply with four confirmations; hidden '
+                                                             'input on this terminal only',
+                                                             'R14-Q1: the writer first runs a read-only preflight (reads, '
+                                                             'every names check, every hidden entry, the plan); nothing is '
+                                                             'recorded and no one-time latch is taken until it reports READY. '
+                                                             'If it stops before READY (refusal, a wrong entry three times, '
+                                                             'Ctrl-C), begin refuses WRITER_PREFLIGHT_NOTHING_BEGUN and the '
+                                                             'step can be begun again',
+                                                             'Round 13 (option A): when production has none of a backup/alert '
+                                                             'value, the writer asks for it and creates it: coordinator '
+                                                             'BACKUP_RESTIC_PASSWORD (32-128 characters), BACKUP_B2_KEY_ID, '
+                                                             'BACKUP_B2_APPLICATION_KEY and observer BACKUP_RESEND_API_KEY (at '
+                                                             'least 32 characters); begin lists them under '
+                                                             'writer_will_ask_for. Type each from the password manager, twice, '
+                                                             'hidden; never paste it anywhere else; evidence carries names '
+                                                             'only']}],
+                                                 ['rollback',
+                                                  'Reconcile names-only state against fresh remote names; never rerun; prepare '
+                                                  'separately approved continuation.'],
+                                                 ['evidence', 'writer_state'], ['pre', 'inventory'], ['pre_export', None]]},
+                                       {'dict': [['name', 'secret-commit'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['secret-provision']}],
+                                                 ['actions',
+                                                  {'tuple': ['Begin needs Compliance guard evidence: every Compliance '
+                                                             'deployment stopped at config.load; COMPLIANCE_LEGAL_URL absent '
+                                                             'and both Legal tokens present; no railway config apply. And, as '
+                                                             'its own file (--production-export, round 18), a fresh full '
+                                                             'production export, more than 60 s after the writer PASS, equal '
+                                                             "to the closed-configuration state plus exactly the writer's "
+                                                             'names (all in variableNames, or all listed as plain names in '
+                                                             'stagedChanges if Railway shows them staged)',
+                                                             'Staged diff contains exactly the writer names from '
+                                                             'writer-state.json and nothing else (D04); approve; commit; close '
+                                                             'evidence lists those staged names (compared with '
+                                                             'writer-state.json and with the begin export) and '
+                                                             'live_variable_names: after the commit, every variable name each '
+                                                             'written service has in production (names only: they do not prove '
+                                                             'the values)',
+                                                             'Read back (round 15: the runner checks commit AND deployment '
+                                                             'ids): legacy Ledger, orchestrator, stripe-gateway and detection '
+                                                             'each show repo DarksiedCEO/zbm-zbc, branch production, '
+                                                             'deployment commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a, the '
+                                                             'image digest recorded at the repoint (D06, D07), a deployment id '
+                                                             'and a captured_at after this begin and at most 30 minutes old; '
+                                                             'the four ids must differ, an id recorded earlier for another '
+                                                             'service refuses, and each of the four that this commit staged '
+                                                             'must show a deployment id not recorded at any earlier step '
+                                                             '(READBACK_REPLAYED); the ids are recorded; zero staged changes '
+                                                             'remain']}],
+                                                 ['rollback',
+                                                  'Do not discard: writes are durable. Reconcile names against '
+                                                  'writer-state.json; redeploy recorded rollback deployments if a build '
+                                                  'changed.'],
+                                                 ['evidence', 'secret_commit'], ['pre', 'compliance_guard'],
+                                                 ['pre_export', 'writer_export']]},
+                                       {'dict': [['name', 'compliance-commission'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['secret-commit']}],
+                                                 ['actions',
+                                                  {'tuple': ['Before begin, staged only (not committed): on Compliance, '
+                                                             'LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and start '
+                                                             'command = the exact compliance_README one-shot; begin refuses '
+                                                             'unless the staged readback shows both and nothing else, plus the '
+                                                             'Compliance guard',
+                                                             'Legacy Ledger runs production@569b029 with the committed '
+                                                             'compliance-py grant; redeploy its CURRENT deployment only if the '
+                                                             'commit did not restart it (D06)',
+                                                             'Compliance: commit the staged one-shot and URL; deploy once '
+                                                             '(restart NEVER); capture COMMISSIONED_CLOSED output; stage start '
+                                                             'command back to none; commit without deploying (D11). '
+                                                             'LEDGER_SERVICE_URL stays until ledger-switch',
+                                                             'Close evidence is the COMMISSIONED_CLOSED output object exactly '
+                                                             'as compliance_commission.py prints it (both passes, same '
+                                                             'proposal id, log_sha256) plus start_command_readback: null (D11 '
+                                                             'restored); Railway deployment status is never proof']}],
+                                                 ['rollback',
+                                                  'Stop Compliance; leave store untouched for inspection; legacy Ledger '
+                                                  'unchanged.'],
+                                                 ['evidence', 'commission'], ['pre', 'commission_guard'],
+                                                 ['pre_export', None]]},
+                                       {'dict': [['name', 'ledger-switch'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['compliance-commission']}],
+                                                 ['actions',
+                                                  {'tuple': ['After COMMISSIONED_CLOSED: stage the Ledger owner change and the '
+                                                             'removal of LEDGER_SERVICE_URL from Compliance; compare against '
+                                                             'frozen plan; separate approval; commit',
+                                                             'Close evidence: staged services exactly ledger and compliance '
+                                                             '(captured_at), plus the names-only Compliance variable readback '
+                                                             'after the commit with its own compliance_names_captured_at; '
+                                                             'LEDGER_SERVICE_URL must be absent']}],
+                                                 ['rollback', 'Redeploy recorded legacy Ledger rollback deployment.'],
+                                                 ['evidence', 'ledger_switch'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'routing'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['ledger-switch']}],
+                                                 ['actions',
+                                                  {'tuple': ['Staged routing phase is the only URL writer (D02); existing '
+                                                             'public domains stay (D08); compare the raw staged diff, not CLI '
+                                                             'list output (D05); approve; commit',
+                                                             'Redeploy CURRENT deployments of orchestrator, stripe-gateway, '
+                                                             'detection (production@569b029); never rebuild from main; read '
+                                                             'back repo DarksiedCEO/zbm-zbc, branch production, deployment '
+                                                             'commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image '
+                                                             'digest recorded at the repoint (D07)',
+                                                             'Read back the Ledger: image-sourced, digest equal to the owner '
+                                                             'image the ledger-switch phase set']}],
+                                                 ['rollback',
+                                                  'Restore recorded URL names to their pre-sitting references; redeploy '
+                                                  'affected services.'],
+                                                 ['evidence', 'routing'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'owner-limits'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['routing']}],
+                                                 ['actions',
+                                                  {'tuple': ['Stage approved limits on ledger, legal, finance, seo; the '
+                                                             'operator reads back effective byte limits (not checked by the '
+                                                             'runner: close evidence is the staged-services readback only); '
+                                                             'approve; commit']}],
+                                                 ['rollback',
+                                                  'Restore pre-sitting limit settings (recorded at baseline as UNKNOWN unless '
+                                                  'exposed).'],
+                                                 ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'owner-activation:ledger'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['owner-limits']}],
+                                                 ['actions',
+                                                  {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on ledger; deploy; native health and '
+                                                             'control authentication pass before next owner',
+                                                             'Close evidence: staged service ledger only, plus native_health '
+                                                             '"healthy" and control_authentication "PASS"']}],
+                                                 ['rollback',
+                                                  'Set BACKUP_LAUNCH_ENABLED=0 on ledger; redeploy; stop activation order.'],
+                                                 ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'owner-activation:legal'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['owner-activation:ledger']}],
+                                                 ['actions',
+                                                  {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on legal; deploy; native health and '
+                                                             'control authentication pass before next owner',
+                                                             'Close evidence: staged service legal only, plus native_health '
+                                                             '"healthy" and control_authentication "PASS"']}],
+                                                 ['rollback',
+                                                  'Set BACKUP_LAUNCH_ENABLED=0 on legal; redeploy; stop activation order.'],
+                                                 ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'owner-activation:compliance'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['owner-activation:legal']}],
+                                                 ['actions',
+                                                  {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on compliance; deploy; native health '
+                                                             'and control authentication pass before next owner',
+                                                             'Close evidence: staged service compliance only, plus '
+                                                             'native_health "healthy" and control_authentication "PASS"']}],
+                                                 ['rollback',
+                                                  'Set BACKUP_LAUNCH_ENABLED=0 on compliance; redeploy; stop activation '
+                                                  'order.'],
+                                                 ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'owner-activation:finance'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['owner-activation:compliance']}],
+                                                 ['actions',
+                                                  {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on finance; deploy; native health '
+                                                             'and control authentication pass before next owner',
+                                                             'Close evidence: staged service finance only, plus native_health '
+                                                             '"healthy" and control_authentication "PASS"']}],
+                                                 ['rollback',
+                                                  'Set BACKUP_LAUNCH_ENABLED=0 on finance; redeploy; stop activation order.'],
+                                                 ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'owner-activation:seo'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['owner-activation:finance']}],
+                                                 ['actions',
+                                                  {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on seo; deploy; native health and '
+                                                             'control authentication pass before next owner',
+                                                             'Close evidence: staged service seo only, plus native_health '
+                                                             '"healthy" and control_authentication "PASS"',
+                                                             'D16: authenticated /seo/v1/status '
+                                                             'kill_switches.capabilities_by_env includes audit, fetch, render, '
+                                                             'ai_probe']}],
+                                                 ['rollback',
+                                                  'Set BACKUP_LAUNCH_ENABLED=0 on seo; redeploy; stop activation order.'],
+                                                 ['evidence', 'seo_activation'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'control-activation'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['owner-activation:seo']}],
+                                                 ['actions',
+                                                  {'tuple': ['Enable coordinator, then observer and alerts; authenticated '
+                                                             'control health; alert delivery receipt',
+                                                             'Close evidence: staged coordinator and observer, control_health '
+                                                             '"healthy", control_authentication "PASS", '
+                                                             'alert_delivery_receipt_id of the delivered test alert']}],
+                                                 ['rollback', 'Disable observer alerts and coordinator launch; redeploy.'],
+                                                 ['evidence', 'staged'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'crash-notification'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['control-activation']}],
+                                                 ['actions',
+                                                  {'tuple': ['Founder confirms effective notification settings; approved '
+                                                             'synthetic crash on the approved target, backup-trigger (D09); '
+                                                             'matching email received',
+                                                             'Close evidence: service, the crashed deployment_id (not recorded '
+                                                             'before in this run), deployment_status CRASHED, crashed_at and '
+                                                             'captured_at (both after this begin), matching_email_received']}],
+                                                 ['rollback', 'Redeploy the recorded healthy deployment of the crash target.'],
+                                                 ['evidence', 'crash'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'schedule-activation'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['crash-notification']}],
+                                                 ['actions',
+                                                  {'tuple': ['Set trigger launch, cron 0 11 * * *; read back trigger launch, '
+                                                             'cron and the observer first due; first due must equal the value '
+                                                             'recorded at closed-configuration (D12: 11:00 UTC on the day '
+                                                             'after the America/Los_Angeles date of that close); captured_at = '
+                                                             'the instant of this readback']}],
+                                                 ['rollback',
+                                                  'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.'],
+                                                 ['evidence', 'schedule'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'backup-proof'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['schedule-activation']}],
+                                                 ['actions',
+                                                  {'tuple': ['All-five seal/verify/restart/reopen; B2 snapshots and catalog; '
+                                                             'restore to approved empty isolated targets; reconcile; delete '
+                                                             'targets; report cost']}],
+                                                 ['rollback',
+                                                  'Keep platform backup schedules; delete only approved restore targets; '
+                                                  'preservation repository untouched.'],
+                                                 ['evidence', 'attest'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'schedule-removal'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['backup-proof']}],
+                                                 ['actions',
+                                                  {'tuple': ['Separately approved removal of platform backupSchedules on the '
+                                                             'four owner volumes; read back']}],
+                                                 ['rollback', 'Re-add the recorded schedules if readback differs.'],
+                                                 ['evidence', 'attest'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'portal'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['schedule-removal']}],
+                                                 ['actions',
+                                                  {'tuple': ['Packages-only session: publish approved portal image; verify '
+                                                             'digest and anonymous pull; logout',
+                                                             'Approved service/domain/cost; settings before first deploy; '
+                                                             'public health; acceptance flow']}],
+                                                 ['rollback',
+                                                  'Remove portal domain and service after founder inspection; package deletion '
+                                                  'only with founder approval.'],
+                                                 ['evidence', 'attest'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'capacity'], ['kind', 'local'], ['needs', {'tuple': ['portal']}],
+                                                 ['actions',
+                                                  {'tuple': ['Run capacity_report on fresh all-five source sizes and measured '
+                                                             'one-client growth; begin only with that evidence in hand']}],
+                                                 ['rollback', 'None: read-only. Admission stays closed.'],
+                                                 ['evidence', 'capacity'], ['pre', None], ['pre_export', None]]},
+                                       {'dict': [['name', 'admission'], ['kind', 'operator'],
+                                                 ['needs', {'tuple': ['capacity']}],
+                                                 ['actions',
+                                                  {'tuple': ['Alert inbox evidence, operator-run report, live Stripe '
+                                                             'configuration, SOW 4.1 price, capacity report, explicit founder '
+                                                             'GO']}],
+                                                 ['rollback', 'Admission stays closed.'], ['evidence', 'attest'], ['pre', None],
+                                                 ['pre_export', None]]}]},
+                    'BY_NAME': {'dict': [['baseline',
+                                          {'dict': [['name', 'baseline'], ['kind', 'operator'], ['needs', {'tuple': []}],
+                                                    ['actions',
+                                                     {'tuple': ['Read-only inventory of zbm-zbc/production, every field of the '
+                                                                'export stated explicitly (round 16: checklist "Export shape"; '
+                                                                'null where Railway shows none)',
+                                                                'Confirm environment created after 2025-10-16 and rollback '
+                                                                'deployments still redeployable',
+                                                                "Read back each service's source repo/branch/image; it must "
+                                                                'equal the frozen plan (D07); detection, ledger, orchestrator '
+                                                                'and stripe-gateway deploy commit 569b029; no start command on '
+                                                                'the four owners (D03); schedules UNKNOWN stay untouched (D13)',
+                                                                'Never run railway config apply (.railway/railway.ts) during '
+                                                                'the sitting: it would reshape Compliance and re-source '
+                                                                'services',
+                                                                'Close evidence is the raw baseline export: project, '
+                                                                'environment, service and volume IDs must equal the frozen '
+                                                                "plan's; variable names, domains and source repo/branch/image "
+                                                                'per service must equal it; captured within 2 hours AND after '
+                                                                'this begin (round 10b: export after `begin baseline`, close '
+                                                                'within 30 minutes)',
+                                                                'Sitting-start image source check (runner, at close): in this '
+                                                                'checkout every file the Compliance Dockerfile copies into the '
+                                                                'image (services/compliance-py/Dockerfile, '
+                                                                'deploy/python/requirements.lock.txt, '
+                                                                'deploy/docker/zbm-entrypoint.sh, '
+                                                                'deploy/docker/maintenance/launcher.py, '
+                                                                'deploy/docker/maintenance/backup_config.py, '
+                                                                'deploy/docker/maintenance/app_env_names.json, '
+                                                                'deploy/docker/maintenance/cold_config.py, '
+                                                                'deploy/docker/maintenance/application-prerequisites.json, '
+                                                                'deploy/docker/maintenance/binary-manifest.json, '
+                                                                'deploy/gate5/compliance_commission.py, '
+                                                                'deploy/docker/maintenance/cold, services/compliance-py/src, '
+                                                                'services/compliance-py/seed) plus the Dockerfile is '
+                                                                'byte-identical to f5fa44b6 (one digest pinned in the runner; '
+                                                                'the vendored restic binary is pinned by the Dockerfile); the '
+                                                                'image filesystem itself is not inspected']}],
+                                                    ['rollback', 'None: read-only.'], ['evidence', 'baseline'], ['pre', None],
+                                                    ['pre_export', None]]}],
+                                         ['decisions',
+                                          {'dict': [['name', 'decisions'], ['kind', 'local'],
+                                                    ['needs', {'tuple': ['baseline']}],
+                                                    ['actions',
+                                                     {'tuple': ['No open_decisions.json entry is OPEN or RECOMMENDED; DEFERRED '
+                                                                'and FOUNDER_CONFIRMATION_REQUIRED entries do not block this '
+                                                                'step but still block every step they list (named by status in '
+                                                                'the closing note); frozen plan bytes, code manifest and '
+                                                                'inputs unchanged',
+                                                                'Founder approval (round 9, round 10): the runner prints EVERY '
+                                                                'decision (id, status, the steps it blocks, its full text, '
+                                                                'fp); Andre checks the whole list, then types on this Mac the '
+                                                                'fp of EVERY decision, whatever its status, one prompt each '
+                                                                '(zero decisions refuse); the typed fps and the whole decision '
+                                                                'set are recorded',
+                                                                'Any change to open_decisions.json on disk refuses '
+                                                                'CODE_DRIFT:open_decisions.json at the next begin/close (the '
+                                                                'file is in the run manifest, checked first); after the '
+                                                                'decisions PASS a second check recomputes the set from the '
+                                                                'pinned bytes and refuses DECISIONS_CHANGED if it differs from '
+                                                                'the recorded one']}],
+                                                    ['rollback', 'None.'], ['evidence', 'decisions'], ['pre', None],
+                                                    ['pre_export', None]]}],
+                                         ['production-branch-repoint',
+                                          {'dict': [['name', 'production-branch-repoint'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['decisions']}],
+                                                    ['actions',
+                                                     {'tuple': ['Branch production exists on DarksiedCEO/zbm-zbc with head '
+                                                                '569b029 (D07)',
+                                                                'Custody check (round 15), before this first step that cannot '
+                                                                'be undone: begin lists every value the writer could ask for '
+                                                                'at secret-provision (the new backup/alert values and every '
+                                                                'existing credential: the runner cannot see which are Sealed) '
+                                                                'and asks, one by one, HELD <name> <chain head>: you hold a '
+                                                                'copy in the password manager. Anything else refuses '
+                                                                'CUSTODY_NOT_CONFIRMED and nothing is begun',
+                                                                'Stage source branch=production for detection, ledger, '
+                                                                'orchestrator, stripe-gateway only; nothing else staged; '
+                                                                'approve; commit',
+                                                                "If the commit started a new build, redeploy each service's "
+                                                                'recorded pre-repoint deployment (same image)',
+                                                                'Read back per service: branch production, branch head and '
+                                                                'deployment commit 569b029, image digest unchanged; Ledger: '
+                                                                'same volume at /data, LEDGER_LOG_PATH under /data, variable '
+                                                                'names, restart policy and all other settings unchanged; '
+                                                                'captured_at = the instant of this readback (after this begin, '
+                                                                'at most 30 minutes old); record new rollback deployment IDs',
+                                                                'Begin first rehearses every later step in memory (round 18): '
+                                                                'the evidence an honest operator would give, built from the '
+                                                                "frozen plan and local git, goes through each step's own begin "
+                                                                'and close checks. A refusal there is a refusal here, before '
+                                                                'anything is typed: NOT_READY:<step>:<code>. It also refuses '
+                                                                'when the baseline PASS is more than 3 h 30 min old (6 h minus '
+                                                                '2 h 30 min for the steps up to the next full comparison, '
+                                                                'new-resources). Fetch main first: the lane must not be merged '
+                                                                'yet and main must not have moved past the reviewed head. What '
+                                                                'cannot be known early is listed in the checklist (Round '
+                                                                '18)']}],
+                                                    ['rollback',
+                                                     'Stage source branch back to its frozen value for the affected service; '
+                                                     'redeploy its recorded pre-repoint deployment; read back commit 569b029.'],
+                                                    ['evidence', 'repoint'], ['pre', None], ['pre_export', None]]}],
+                                         ['merge',
+                                          {'dict': [['name', 'merge'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['production-branch-repoint']}],
+                                                    ['actions',
+                                                     {'tuple': ['Approve exact reviewed head and CI; squash merge: main no '
+                                                                'longer reaches the four production-branch services (D07)',
+                                                                'Read back: detection, ledger, orchestrator, stripe-gateway '
+                                                                'still deploy DarksiedCEO/zbm-zbc '
+                                                                'production@569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a with the '
+                                                                'image digest recorded at the repoint; one deployment id per '
+                                                                'service, all different (an id recorded earlier for another '
+                                                                'service refuses); each row captured after this begin, at most '
+                                                                '30 minutes old; the ids are recorded; operator attestation '
+                                                                'result PASS']}],
+                                                    ['rollback',
+                                                     'Revert commit on main; redeploy the recorded post-repoint deployment of '
+                                                     'any service that left production@569b029.'],
+                                                    ['evidence', 'production_readback'], ['pre', None],
+                                                    ['pre_export', None]]}],
+                                         ['new-resources',
+                                          {'dict': [['name', 'new-resources'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['merge']}],
+                                                    ['actions',
+                                                     {'tuple': ['ADOPT (round 12, path A): the first sitting (Nov 21) already '
+                                                                'created compliance, coordinator, observer, backup-trigger and '
+                                                                'the EMPTY client-portal, and the '
+                                                                'compliance/coordinator/observer volumes. Create nothing, '
+                                                                'delete nothing, stage nothing',
+                                                                'After this begin, export production (the same export as the '
+                                                                'baseline) and close with it: every service and volume id must '
+                                                                "equal the frozen plan's; each adopted volume mounted on its "
+                                                                "role at the plan's path (/data compliance, /volume "
+                                                                'coordinator and observer), us-west2, 5000 MB; client-portal '
+                                                                'still empty (D01: no source, domain or variables); no staged '
+                                                                'changes. The adopted ids are recorded for every later step']}],
+                                                    ['rollback', 'None: read-only.'], ['evidence', 'adopt'], ['pre', None],
+                                                    ['pre_export', None]]}],
+                                         ['closed-configuration',
+                                          {'dict': [['name', 'closed-configuration'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['new-resources']}],
+                                                    ['actions',
+                                                     {'tuple': ['Begin and close refuse if the latest full comparison of '
+                                                                'production (the new-resources PASS) is more than 6 hours old '
+                                                                '(BASELINE_STALE). Sitting 1 is one continuous session (D12): '
+                                                                'after production-branch-repoint there is NO fresh-run '
+                                                                'recovery (its readback evidence is single-use); if '
+                                                                'BASELINE_STALE appears, stop and contact the coordinator',
+                                                                'At this PASS the runner prints the deadline for '
+                                                                'control-activation and schedule-activation (one hour before '
+                                                                'the first due: 02:00 PST / 03:00 PDT on the next Los Angeles '
+                                                                'morning); status shows it too',
+                                                                'CONVERGE (round 12-14, path A): begin needs a fresh '
+                                                                'production export (after the last record); the runner '
+                                                                'compares it in full with the state the phase must reach. '
+                                                                "Every difference must be one the frozen plan's own "
+                                                                'closed-configuration operations remove; any other refuses '
+                                                                'CONVERGE_BEGIN_DRIFT:<what>, nothing begun (round 17). The '
+                                                                'table shows exactly those differences, one row each (DELETE '
+                                                                "only for the frozen plan's delete operations), then every "
+                                                                'variable to stage (all again: the Nov 22 staging is not '
+                                                                'trusted)',
+                                                                "Stage the frozen plan's closed-configuration operations: "
+                                                                'per-role source/settings/disabled variables '
+                                                                '(BACKUP_LAUNCH_ENABLED=0) and the deletes; Ledger is NOT '
+                                                                'staged (D06); observer BACKUP_FIRST_DUE_UTC_SECONDS = 11:00 '
+                                                                'UTC on the day after the America/Los_Angeles date of THIS '
+                                                                'close (D12; the Nov 22 value is not reused). The staged '
+                                                                'services must include every role with a difference in the '
+                                                                'table (recorded at begin)',
+                                                                'Compare staged diff to the printed diff; separate approval; '
+                                                                'commit; close evidence: the staged readback, the chosen '
+                                                                'backup_first_due_utc_seconds (checked and recorded), '
+                                                                'converged_export (a fresh export after the commit, compared '
+                                                                'with the plan by the one comparison: the PASS note names '
+                                                                'exactly the fields compared and not compared; checklist '
+                                                                '"Comparison rules") and converged_values (written by '
+                                                                'deploy/gate5/converged_values_readback.py after the commit: '
+                                                                "the plan's non-secret values, read back)"]}],
+                                                    ['rollback',
+                                                     'Discard staged changes; redeploy recorded rollback deployments for '
+                                                     'touched owners.'],
+                                                    ['evidence', 'staged'], ['pre', 'converge'], ['pre_export', None]]}],
+                                         ['secret-provision',
+                                          {'dict': [['name', 'secret-provision'], ['kind', 'writer'],
+                                                    ['needs', {'tuple': ['closed-configuration']}],
+                                                    ['actions',
+                                                     {'tuple': ['Begin needs the inventory export (R14-Q1): a fresh production '
+                                                                'export captured after the closed-configuration PASS, with '
+                                                                'nothing staged anywhere (D04); the binding '
+                                                                '(writer_binding.py, built from that same export) must list '
+                                                                'exactly its variable names per service',
+                                                                'provision_operator.py --apply with four confirmations; hidden '
+                                                                'input on this terminal only',
+                                                                'R14-Q1: the writer first runs a read-only preflight (reads, '
+                                                                'every names check, every hidden entry, the plan); nothing is '
+                                                                'recorded and no one-time latch is taken until it reports '
+                                                                'READY. If it stops before READY (refusal, a wrong entry three '
+                                                                'times, Ctrl-C), begin refuses WRITER_PREFLIGHT_NOTHING_BEGUN '
+                                                                'and the step can be begun again',
+                                                                'Round 13 (option A): when production has none of a '
+                                                                'backup/alert value, the writer asks for it and creates it: '
+                                                                'coordinator BACKUP_RESTIC_PASSWORD (32-128 characters), '
+                                                                'BACKUP_B2_KEY_ID, BACKUP_B2_APPLICATION_KEY and observer '
+                                                                'BACKUP_RESEND_API_KEY (at least 32 characters); begin lists '
+                                                                'them under writer_will_ask_for. Type each from the password '
+                                                                'manager, twice, hidden; never paste it anywhere else; '
+                                                                'evidence carries names only']}],
+                                                    ['rollback',
+                                                     'Reconcile names-only state against fresh remote names; never rerun; '
+                                                     'prepare separately approved continuation.'],
+                                                    ['evidence', 'writer_state'], ['pre', 'inventory'],
+                                                    ['pre_export', None]]}],
+                                         ['secret-commit',
+                                          {'dict': [['name', 'secret-commit'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['secret-provision']}],
+                                                    ['actions',
+                                                     {'tuple': ['Begin needs Compliance guard evidence: every Compliance '
+                                                                'deployment stopped at config.load; COMPLIANCE_LEGAL_URL '
+                                                                'absent and both Legal tokens present; no railway config '
+                                                                'apply. And, as its own file (--production-export, round 18), '
+                                                                'a fresh full production export, more than 60 s after the '
+                                                                'writer PASS, equal to the closed-configuration state plus '
+                                                                "exactly the writer's names (all in variableNames, or all "
+                                                                'listed as plain names in stagedChanges if Railway shows them '
+                                                                'staged)',
+                                                                'Staged diff contains exactly the writer names from '
+                                                                'writer-state.json and nothing else (D04); approve; commit; '
+                                                                'close evidence lists those staged names (compared with '
+                                                                'writer-state.json and with the begin export) and '
+                                                                'live_variable_names: after the commit, every variable name '
+                                                                'each written service has in production (names only: they do '
+                                                                'not prove the values)',
+                                                                'Read back (round 15: the runner checks commit AND deployment '
+                                                                'ids): legacy Ledger, orchestrator, stripe-gateway and '
+                                                                'detection each show repo DarksiedCEO/zbm-zbc, branch '
+                                                                'production, deployment commit '
+                                                                '569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a, the image digest '
+                                                                'recorded at the repoint (D06, D07), a deployment id and a '
+                                                                'captured_at after this begin and at most 30 minutes old; the '
+                                                                'four ids must differ, an id recorded earlier for another '
+                                                                'service refuses, and each of the four that this commit staged '
+                                                                'must show a deployment id not recorded at any earlier step '
+                                                                '(READBACK_REPLAYED); the ids are recorded; zero staged '
+                                                                'changes remain']}],
+                                                    ['rollback',
+                                                     'Do not discard: writes are durable. Reconcile names against '
+                                                     'writer-state.json; redeploy recorded rollback deployments if a build '
+                                                     'changed.'],
+                                                    ['evidence', 'secret_commit'], ['pre', 'compliance_guard'],
+                                                    ['pre_export', 'writer_export']]}],
+                                         ['compliance-commission',
+                                          {'dict': [['name', 'compliance-commission'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['secret-commit']}],
+                                                    ['actions',
+                                                     {'tuple': ['Before begin, staged only (not committed): on Compliance, '
+                                                                'LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and '
+                                                                'start command = the exact compliance_README one-shot; begin '
+                                                                'refuses unless the staged readback shows both and nothing '
+                                                                'else, plus the Compliance guard',
+                                                                'Legacy Ledger runs production@569b029 with the committed '
+                                                                'compliance-py grant; redeploy its CURRENT deployment only if '
+                                                                'the commit did not restart it (D06)',
+                                                                'Compliance: commit the staged one-shot and URL; deploy once '
+                                                                '(restart NEVER); capture COMMISSIONED_CLOSED output; stage '
+                                                                'start command back to none; commit without deploying (D11). '
+                                                                'LEDGER_SERVICE_URL stays until ledger-switch',
+                                                                'Close evidence is the COMMISSIONED_CLOSED output object '
+                                                                'exactly as compliance_commission.py prints it (both passes, '
+                                                                'same proposal id, log_sha256) plus start_command_readback: '
+                                                                'null (D11 restored); Railway deployment status is never '
+                                                                'proof']}],
+                                                    ['rollback',
+                                                     'Stop Compliance; leave store untouched for inspection; legacy Ledger '
+                                                     'unchanged.'],
+                                                    ['evidence', 'commission'], ['pre', 'commission_guard'],
+                                                    ['pre_export', None]]}],
+                                         ['ledger-switch',
+                                          {'dict': [['name', 'ledger-switch'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['compliance-commission']}],
+                                                    ['actions',
+                                                     {'tuple': ['After COMMISSIONED_CLOSED: stage the Ledger owner change and '
+                                                                'the removal of LEDGER_SERVICE_URL from Compliance; compare '
+                                                                'against frozen plan; separate approval; commit',
+                                                                'Close evidence: staged services exactly ledger and compliance '
+                                                                '(captured_at), plus the names-only Compliance variable '
+                                                                'readback after the commit with its own '
+                                                                'compliance_names_captured_at; LEDGER_SERVICE_URL must be '
+                                                                'absent']}],
+                                                    ['rollback', 'Redeploy recorded legacy Ledger rollback deployment.'],
+                                                    ['evidence', 'ledger_switch'], ['pre', None], ['pre_export', None]]}],
+                                         ['routing',
+                                          {'dict': [['name', 'routing'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['ledger-switch']}],
+                                                    ['actions',
+                                                     {'tuple': ['Staged routing phase is the only URL writer (D02); existing '
+                                                                'public domains stay (D08); compare the raw staged diff, not '
+                                                                'CLI list output (D05); approve; commit',
+                                                                'Redeploy CURRENT deployments of orchestrator, stripe-gateway, '
+                                                                'detection (production@569b029); never rebuild from main; read '
+                                                                'back repo DarksiedCEO/zbm-zbc, branch production, deployment '
+                                                                'commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image '
+                                                                'digest recorded at the repoint (D07)',
+                                                                'Read back the Ledger: image-sourced, digest equal to the '
+                                                                'owner image the ledger-switch phase set']}],
+                                                    ['rollback',
+                                                     'Restore recorded URL names to their pre-sitting references; redeploy '
+                                                     'affected services.'],
+                                                    ['evidence', 'routing'], ['pre', None], ['pre_export', None]]}],
+                                         ['owner-limits',
+                                          {'dict': [['name', 'owner-limits'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['routing']}],
+                                                    ['actions',
+                                                     {'tuple': ['Stage approved limits on ledger, legal, finance, seo; the '
+                                                                'operator reads back effective byte limits (not checked by the '
+                                                                'runner: close evidence is the staged-services readback only); '
+                                                                'approve; commit']}],
+                                                    ['rollback',
+                                                     'Restore pre-sitting limit settings (recorded at baseline as UNKNOWN '
+                                                     'unless exposed).'],
+                                                    ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
+                                         ['owner-activation:ledger',
+                                          {'dict': [['name', 'owner-activation:ledger'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['owner-limits']}],
+                                                    ['actions',
+                                                     {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on ledger; deploy; native health '
+                                                                'and control authentication pass before next owner',
+                                                                'Close evidence: staged service ledger only, plus '
+                                                                'native_health "healthy" and control_authentication "PASS"']}],
+                                                    ['rollback',
+                                                     'Set BACKUP_LAUNCH_ENABLED=0 on ledger; redeploy; stop activation order.'],
+                                                    ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
+                                         ['owner-activation:legal',
+                                          {'dict': [['name', 'owner-activation:legal'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['owner-activation:ledger']}],
+                                                    ['actions',
+                                                     {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on legal; deploy; native health '
+                                                                'and control authentication pass before next owner',
+                                                                'Close evidence: staged service legal only, plus native_health '
+                                                                '"healthy" and control_authentication "PASS"']}],
+                                                    ['rollback',
+                                                     'Set BACKUP_LAUNCH_ENABLED=0 on legal; redeploy; stop activation order.'],
+                                                    ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
+                                         ['owner-activation:compliance',
+                                          {'dict': [['name', 'owner-activation:compliance'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['owner-activation:legal']}],
+                                                    ['actions',
+                                                     {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on compliance; deploy; native '
+                                                                'health and control authentication pass before next owner',
+                                                                'Close evidence: staged service compliance only, plus '
+                                                                'native_health "healthy" and control_authentication "PASS"']}],
+                                                    ['rollback',
+                                                     'Set BACKUP_LAUNCH_ENABLED=0 on compliance; redeploy; stop activation '
+                                                     'order.'],
+                                                    ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
+                                         ['owner-activation:finance',
+                                          {'dict': [['name', 'owner-activation:finance'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['owner-activation:compliance']}],
+                                                    ['actions',
+                                                     {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on finance; deploy; native health '
+                                                                'and control authentication pass before next owner',
+                                                                'Close evidence: staged service finance only, plus '
+                                                                'native_health "healthy" and control_authentication "PASS"']}],
+                                                    ['rollback',
+                                                     'Set BACKUP_LAUNCH_ENABLED=0 on finance; redeploy; stop activation '
+                                                     'order.'],
+                                                    ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
+                                         ['owner-activation:seo',
+                                          {'dict': [['name', 'owner-activation:seo'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['owner-activation:finance']}],
+                                                    ['actions',
+                                                     {'tuple': ['Set BACKUP_LAUNCH_ENABLED=1 on seo; deploy; native health and '
+                                                                'control authentication pass before next owner',
+                                                                'Close evidence: staged service seo only, plus native_health '
+                                                                '"healthy" and control_authentication "PASS"',
+                                                                'D16: authenticated /seo/v1/status '
+                                                                'kill_switches.capabilities_by_env includes audit, fetch, '
+                                                                'render, ai_probe']}],
+                                                    ['rollback',
+                                                     'Set BACKUP_LAUNCH_ENABLED=0 on seo; redeploy; stop activation order.'],
+                                                    ['evidence', 'seo_activation'], ['pre', None], ['pre_export', None]]}],
+                                         ['control-activation',
+                                          {'dict': [['name', 'control-activation'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['owner-activation:seo']}],
+                                                    ['actions',
+                                                     {'tuple': ['Enable coordinator, then observer and alerts; authenticated '
+                                                                'control health; alert delivery receipt',
+                                                                'Close evidence: staged coordinator and observer, '
+                                                                'control_health "healthy", control_authentication "PASS", '
+                                                                'alert_delivery_receipt_id of the delivered test alert']}],
+                                                    ['rollback', 'Disable observer alerts and coordinator launch; redeploy.'],
+                                                    ['evidence', 'staged'], ['pre', None], ['pre_export', None]]}],
+                                         ['crash-notification',
+                                          {'dict': [['name', 'crash-notification'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['control-activation']}],
+                                                    ['actions',
+                                                     {'tuple': ['Founder confirms effective notification settings; approved '
+                                                                'synthetic crash on the approved target, backup-trigger (D09); '
+                                                                'matching email received',
+                                                                'Close evidence: service, the crashed deployment_id (not '
+                                                                'recorded before in this run), deployment_status CRASHED, '
+                                                                'crashed_at and captured_at (both after this begin), '
+                                                                'matching_email_received']}],
+                                                    ['rollback',
+                                                     'Redeploy the recorded healthy deployment of the crash target.'],
+                                                    ['evidence', 'crash'], ['pre', None], ['pre_export', None]]}],
+                                         ['schedule-activation',
+                                          {'dict': [['name', 'schedule-activation'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['crash-notification']}],
+                                                    ['actions',
+                                                     {'tuple': ['Set trigger launch, cron 0 11 * * *; read back trigger '
+                                                                'launch, cron and the observer first due; first due must equal '
+                                                                'the value recorded at closed-configuration (D12: 11:00 UTC on '
+                                                                'the day after the America/Los_Angeles date of that close); '
+                                                                'captured_at = the instant of this readback']}],
+                                                    ['rollback',
+                                                     'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.'],
+                                                    ['evidence', 'schedule'], ['pre', None], ['pre_export', None]]}],
+                                         ['backup-proof',
+                                          {'dict': [['name', 'backup-proof'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['schedule-activation']}],
+                                                    ['actions',
+                                                     {'tuple': ['All-five seal/verify/restart/reopen; B2 snapshots and '
+                                                                'catalog; restore to approved empty isolated targets; '
+                                                                'reconcile; delete targets; report cost']}],
+                                                    ['rollback',
+                                                     'Keep platform backup schedules; delete only approved restore targets; '
+                                                     'preservation repository untouched.'],
+                                                    ['evidence', 'attest'], ['pre', None], ['pre_export', None]]}],
+                                         ['schedule-removal',
+                                          {'dict': [['name', 'schedule-removal'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['backup-proof']}],
+                                                    ['actions',
+                                                     {'tuple': ['Separately approved removal of platform backupSchedules on '
+                                                                'the four owner volumes; read back']}],
+                                                    ['rollback', 'Re-add the recorded schedules if readback differs.'],
+                                                    ['evidence', 'attest'], ['pre', None], ['pre_export', None]]}],
+                                         ['portal',
+                                          {'dict': [['name', 'portal'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['schedule-removal']}],
+                                                    ['actions',
+                                                     {'tuple': ['Packages-only session: publish approved portal image; verify '
+                                                                'digest and anonymous pull; logout',
+                                                                'Approved service/domain/cost; settings before first deploy; '
+                                                                'public health; acceptance flow']}],
+                                                    ['rollback',
+                                                     'Remove portal domain and service after founder inspection; package '
+                                                     'deletion only with founder approval.'],
+                                                    ['evidence', 'attest'], ['pre', None], ['pre_export', None]]}],
+                                         ['capacity',
+                                          {'dict': [['name', 'capacity'], ['kind', 'local'], ['needs', {'tuple': ['portal']}],
+                                                    ['actions',
+                                                     {'tuple': ['Run capacity_report on fresh all-five source sizes and '
+                                                                'measured one-client growth; begin only with that evidence in '
+                                                                'hand']}],
+                                                    ['rollback', 'None: read-only. Admission stays closed.'],
+                                                    ['evidence', 'capacity'], ['pre', None], ['pre_export', None]]}],
+                                         ['admission',
+                                          {'dict': [['name', 'admission'], ['kind', 'operator'],
+                                                    ['needs', {'tuple': ['capacity']}],
+                                                    ['actions',
+                                                     {'tuple': ['Alert inbox evidence, operator-run report, live Stripe '
+                                                                'configuration, SOW 4.1 price, capacity report, explicit '
+                                                                'founder GO']}],
+                                                    ['rollback', 'Admission stays closed.'], ['evidence', 'attest'],
+                                                    ['pre', None], ['pre_export', None]]}]]},
+                    'STEP_INDEX': {'dict': [['baseline', 0], ['decisions', 1], ['production-branch-repoint', 2], ['merge', 3],
+                                            ['new-resources', 4], ['closed-configuration', 5], ['secret-provision', 6],
+                                            ['secret-commit', 7], ['compliance-commission', 8], ['ledger-switch', 9],
+                                            ['routing', 10], ['owner-limits', 11], ['owner-activation:ledger', 12],
+                                            ['owner-activation:legal', 13], ['owner-activation:compliance', 14],
+                                            ['owner-activation:finance', 15], ['owner-activation:seo', 16],
+                                            ['control-activation', 17], ['crash-notification', 18], ['schedule-activation', 19],
+                                            ['backup-proof', 20], ['schedule-removal', 21], ['portal', 22], ['capacity', 23],
+                                            ['admission', 24]]},
+                    'KINDS': {'tuple': ['sitting', 'admission']},
+                    'SITTING_STEPS': {'tuple': ['baseline', 'decisions', 'production-branch-repoint', 'merge', 'new-resources',
+                                                'closed-configuration', 'secret-provision', 'secret-commit',
+                                                'compliance-commission', 'ledger-switch', 'routing', 'owner-limits',
+                                                'owner-activation:ledger', 'owner-activation:legal',
+                                                'owner-activation:compliance', 'owner-activation:finance',
+                                                'owner-activation:seo', 'control-activation', 'crash-notification',
+                                                'schedule-activation', 'backup-proof', 'schedule-removal', 'portal',
+                                                'capacity']},
+                    'ADMISSION_RUN_STEPS': {'tuple': ['baseline', 'decisions', 'capacity', 'admission']},
+                    'KIND_STEPS': {'dict': [['sitting',
+                                             {'tuple': ['baseline', 'decisions', 'production-branch-repoint', 'merge',
+                                                        'new-resources', 'closed-configuration', 'secret-provision',
+                                                        'secret-commit', 'compliance-commission', 'ledger-switch', 'routing',
+                                                        'owner-limits', 'owner-activation:ledger', 'owner-activation:legal',
+                                                        'owner-activation:compliance', 'owner-activation:finance',
+                                                        'owner-activation:seo', 'control-activation', 'crash-notification',
+                                                        'schedule-activation', 'backup-proof', 'schedule-removal', 'portal',
+                                                        'capacity']}],
+                                            ['admission', {'tuple': ['baseline', 'decisions', 'capacity', 'admission']}]]},
+                    'ADMISSION_RUN_NOTE': 'Admission run (round 10): bound to the completed sitting-1 run; this step checks '
+                                          'production as it is after sitting 1 against the admission plan (frozen with '
+                                          'freeze_plan --kind admission)',
+                    'JSON_VALUES_LIMIT': 100000,
+                    'JSON_STRING': {'re': '"(?:[^"\\\\]|\\\\.)*"', 'flags': 32},
+                    'ISO_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})',
+                                    'flags': 32},
+                    'INSTANT_PREFIX': {'re': '[0-9]{4}', 'flags': 32},
+                    'CODE_NAME': {'re': '[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', 'flags': 32},
+                    'PINNED_PLAN_STEPS': {'tuple': ['decisions', 'production-branch-repoint', 'merge']},
+                    'STATUS_LOCK_WAIT_SECONDS': 3.0,
+                    'WRITER_LOCK_WAIT_SECONDS': 1.0,
+                    'STRAY_TMP': {'re': '\\.tmp-(?:[0-9a-f]{32}|writer-[0-9a-f]{16})', 'flags': 32},
+                    'STOP_FILE': 'STOP',
+                    'STOP_MARKERS': '.gate5-stops',
+                    'NOTHING_DURABLE': 'NOTHING_DURABLE_TREAT_RUN_AS_STOPPED',
+                    'KEYSTORE_VALUE': {'re': '[0-9A-Za-z:-]{1,200}', 'flags': 32},
+                    'HEAD_STATUSES': {'tuple': ['INIT', 'UNKNOWN', 'PASS', 'FAIL', 'STOP']},
+                    'TRAP': {'tuple': [15, 1, 2]},
+                    'COMMITTED': 'COMMITTED',
+                    'UNANCHORED_RECORD': 'UNANCHORED_RECORD',
+                    'INTENT_WITHOUT_RECORD': 'INTENT_WITHOUT_RECORD',
+                    'UNCOMMITTED_WRITE': 'UNCOMMITTED_WRITE',
+                    'NESTED_EXPORTS': {'dict': [['staged', {'tuple': ['converged_export']}]]},
+                    'REGISTRY_NAME': '.gate5-evidence-used',
+                    'MARKER_KEYS': {'set': ['n', 'prev', 'run_id', 'step']},
+                    'REGISTRY_LOCK_WAIT_SECONDS': 5.0,
+                    'DECISION_FP_HEX': 8,
+                    'DECISION_TEXT_WIDTH': 100,
+                    'DECISION_TEXT_PREFIX': '  | ',
+                    'STAGED_EXTRA': {'dict': [['closed-configuration',
+                                               {'set': ['backup_first_due_utc_seconds', 'converged_export',
+                                                        'converged_values']}],
+                                              ['control-activation',
+                                               {'set': ['alert_delivery_receipt_id', 'control_authentication',
+                                                        'control_health']}],
+                                              ['owner-activation:ledger', {'set': ['control_authentication', 'native_health']}],
+                                              ['owner-activation:legal', {'set': ['control_authentication', 'native_health']}],
+                                              ['owner-activation:compliance',
+                                               {'set': ['control_authentication', 'native_health']}],
+                                              ['owner-activation:finance',
+                                               {'set': ['control_authentication', 'native_health']}]]},
+                    'HEALTH_STEPS': {'tuple': ['control-activation', 'owner-activation:ledger', 'owner-activation:legal',
+                                               'owner-activation:compliance', 'owner-activation:finance',
+                                               'owner-activation:seo']},
+                    'DATA_PATH_NAME': {'re': '[A-Z][A-Z0-9_]*(_DATA_DIR|_LOG_PATH)', 'flags': 32},
+                    'CONVERGE_SETTINGS': {'tuple': ['startCommand', 'restartPolicyType', 'drainingSeconds', 'overlapSeconds']},
+                    'EMPTY_DOMAINS': {'dict': [['serviceDomains', {'list': []}], ['customDomains', {'list': []}]]},
+                    'EXPECTED_STEPS': {'tuple': ['baseline', 'new-resources', 'closed-configuration', 'secret-provision']},
+                    'VOLUME_FIELDS': {'tuple': ['id', 'serviceId', 'mountPath', 'sizeMB', 'region', 'name', 'state']},
+                    'FIELD_SPECS': {'tuple': [{'tuple': ['service', 'source', 'source', 'eq']},
+                                              {'tuple': ['service', 'build', 'build', 'eq']},
+                                              {'tuple': ['service', 'deploy', 'deploy', 'keys']},
+                                              {'tuple': ['service', 'variableNames', 'names', 'names']},
+                                              {'tuple': ['service', 'domains', 'domains', 'eq']},
+                                              {'tuple': ['service', 'tcpProxies', 'tcp', 'eq']},
+                                              {'tuple': ['service', 'mounts', 'mounts', 'eq']},
+                                              {'tuple': ['service', 'state', 'state', 'eq']},
+                                              {'tuple': ['service', 'latestDeployment', 'latestDeployment', 'expected-only']},
+                                              {'tuple': ['volume', 'id', 'id', 'eq']},
+                                              {'tuple': ['volume', 'serviceId', 'serviceId', 'eq']},
+                                              {'tuple': ['volume', 'mountPath', 'mountPath', 'eq']},
+                                              {'tuple': ['volume', 'sizeMB', 'sizeMB', 'eq']},
+                                              {'tuple': ['volume', 'region', 'region', 'eq']},
+                                              {'tuple': ['volume', 'name', 'name', 'eq']},
+                                              {'tuple': ['volume', 'state', 'state', 'eq']},
+                                              {'tuple': ['environment', 'region', 'region', 'eq']},
+                                              {'tuple': ['environment', 'buckets', 'buckets', 'eq']},
+                                              {'tuple': ['environment', 'sharedVariableNames', 'sharedVariableNames', 'eq']},
+                                              {'tuple': ['environment', 'workspaceName', 'workspaceName', 'eq']},
+                                              {'tuple': ['environment', 'isEphemeral', 'isEphemeral', 'eq']}]},
+                    'NOT_REPORTED': 'not reported by the export (null on both sides)',
+                    'EXPECTED_ONLY_REASON': 'changes with every deploy (compared only for client-portal in a sitting run: '
+                                            'null)',
+                    'CONVERGED_VALUES_KEYS': {'set': ['captured_at', 'roles']},
+                    'EXPORT_SOURCE': "source: the operator's export of production; the runner compares its content and checks "
+                                     'its capture time, it does not read Railway itself',
+                    'READBACK_SOURCE': "source: the operator's readback; the runner checks its form, names, flags and capture "
+                                       'time, it does not read Railway itself',
+                    'EVIDENCE_KINDS': {'dict': [['baseline',
+                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'BASELINE'],
+                                                          ['source',
+                                                           "source: the operator's export of production; the runner compares "
+                                                           'its content and checks its capture time, it does not read Railway '
+                                                           'itself']]}],
+                                                ['adopt',
+                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'ADOPT'],
+                                                          ['source',
+                                                           "source: the operator's export of production; the runner compares "
+                                                           'its content and checks its capture time, it does not read Railway '
+                                                           'itself']]}],
+                                                ['converge',
+                                                 {'row': [['when', 'last'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'CONVERGE'],
+                                                          ['source',
+                                                           "source: the operator's export of production; the runner compares "
+                                                           'its content and checks its capture time, it does not read Railway '
+                                                           'itself']]}],
+                                                ['inventory',
+                                                 {'row': [['when', 'last'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'INVENTORY'],
+                                                          ['source',
+                                                           "source: the operator's export of production; the runner compares "
+                                                           'its content and checks its capture time, it does not read Railway '
+                                                           'itself']]}],
+                                                ['decisions',
+                                                 {'row': [['when', 'none'], ['fields', {'tuple': []}], ['code', 'DECISIONS'],
+                                                          ['source',
+                                                           'source: the pinned decisions file and the fingerprints typed at '
+                                                           'this terminal; production is not read']]}],
+                                                ['writer_state',
+                                                 {'row': [['when', 'none'], ['fields', {'tuple': []}], ['code', 'WRITER'],
+                                                          ['source',
+                                                           "source: the writer's own state file in the run directory; "
+                                                           'production is checked at begin of secret-commit']]}],
+                                                ['repoint',
+                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'REPOINT'],
+                                                          ['source',
+                                                           "source: the operator's readback; the runner checks its form, "
+                                                           'names, flags and capture time, it does not read Railway itself']]}],
+                                                ['production_readback',
+                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['services.*.captured_at']}],
+                                                          ['code', 'READBACK'],
+                                                          ['source',
+                                                           "source: the operator's readback; the runner checks its form, "
+                                                           'names, flags and capture time, it does not read Railway itself; '
+                                                           'the merge commit is checked with local git']]}],
+                                                ['staged',
+                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'STAGED'],
+                                                          ['source',
+                                                           "source: the operator's readback; the runner checks its form, "
+                                                           'names, flags and capture time, it does not read Railway itself']]}],
+                                                ['seo_activation',
+                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'HEALTH'],
+                                                          ['source',
+                                                           "source: the operator's readback; the runner checks its form, "
+                                                           'names, flags and capture time, it does not read Railway itself']]}],
+                                                ['secret_commit',
+                                                 {'row': [['when', 'step'],
+                                                          ['fields', {'tuple': ['captured_at', 'services.*.captured_at']}],
+                                                          ['code', 'READBACK'],
+                                                          ['source',
+                                                           "source: the operator's readback; the runner checks its form, "
+                                                           'names, flags and capture time, it does not read Railway itself']]}],
+                                                ['ledger_switch',
+                                                 {'row': [['when', 'step'],
+                                                          ['fields',
+                                                           {'tuple': ['captured_at', 'compliance_names_captured_at']}],
+                                                          ['code', 'LEDGER_SWITCH'],
+                                                          ['source',
+                                                           "source: the operator's readback; the runner checks its form, "
+                                                           'names, flags and capture time, it does not read Railway itself']]}],
+                                                ['routing',
+                                                 {'row': [['when', 'step'],
+                                                          ['fields', {'tuple': ['captured_at', 'services.*.captured_at']}],
+                                                          ['code', 'READBACK'],
+                                                          ['source',
+                                                           "source: the operator's readback; the runner checks its form, "
+                                                           'names, flags and capture time, it does not read Railway itself']]}],
+                                                ['commission',
+                                                 {'row': [['when', 'none'], ['fields', {'tuple': []}], ['code', 'COMMISSION'],
+                                                          ['source',
+                                                           'source: the output of the image-pinned compliance_commission.py as '
+                                                           'the operator copied it; it carries no capture time (accepted: the '
+                                                           'one-shot runs once per store) and start_command_readback is the '
+                                                           "operator's readback"]]}],
+                                                ['crash',
+                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'CRASH'],
+                                                          ['source',
+                                                           "source: the operator's statement that the deployment crashed and "
+                                                           'that the matching email arrived; the runner checks the target, the '
+                                                           'new deployment id and the times only']]}],
+                                                ['schedule',
+                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'SCHEDULE'],
+                                                          ['source',
+                                                           "source: the operator's readback; the runner checks its form, "
+                                                           'names, flags and capture time, it does not read Railway itself']]}],
+                                                ['capacity',
+                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['measured_at']}],
+                                                          ['code', 'CAPACITY'],
+                                                          ['source',
+                                                           "source: the operator's measurement; the runner computes the "
+                                                           'thresholds from it']]}],
+                                                ['compliance_guard',
+                                                 {'row': [['when', 'last'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'GUARD'],
+                                                          ['source',
+                                                           "source: the operator's readback; the runner checks its form, "
+                                                           'names, flags and capture time, it does not read Railway itself']]}],
+                                                ['writer_export',
+                                                 {'row': [['when', 'last'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'SECRET_COMMIT_EXPORT'],
+                                                          ['source',
+                                                           "source: the operator's export of production; the runner compares "
+                                                           'its content and checks its capture time, it does not read Railway '
+                                                           'itself']]}],
+                                                ['commission_guard',
+                                                 {'row': [['when', 'last'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['code', 'GUARD'],
+                                                          ['source',
+                                                           "source: the operator's readback; the runner checks its form, "
+                                                           'names, flags and capture time, it does not read Railway itself']]}],
+                                                ['attest',
+                                                 {'row': [['when', 'none'], ['fields', {'tuple': []}], ['code', 'ATTEST'],
+                                                          ['source',
+                                                           "source: the operator's statement only: the runner checks that "
+                                                           "exactly this step's named checks are listed, not that they are "
+                                                           'true']]}]]},
+                    'FIRST_DUE_MARGIN': {'seconds': 3600.0},
+                    'FIRST_DUE_STEPS': {'tuple': ['control-activation', 'schedule-activation']},
+                    'STEP_OF_KIND': {'dict': [['baseline', 'baseline'], ['adopt', 'new-resources'], ['converge', None],
+                                              ['inventory', None], ['decisions', 'decisions'],
+                                              ['writer_state', 'secret-provision'], ['repoint', 'production-branch-repoint'],
+                                              ['production_readback', 'merge'], ['staged', None],
+                                              ['seo_activation', 'owner-activation:seo'], ['secret_commit', 'secret-commit'],
+                                              ['ledger_switch', 'ledger-switch'], ['routing', 'routing'],
+                                              ['commission', 'compliance-commission'], ['crash', 'crash-notification'],
+                                              ['schedule', 'schedule-activation'], ['capacity', 'capacity'],
+                                              ['compliance_guard', None], ['writer_export', None], ['commission_guard', None],
+                                              ['attest', None]]},
+                    'CRASH_TARGET': 'backup-trigger',
+                    'CRASH_KEYS': {'set': ['captured_at', 'crashed_at', 'deployment_id', 'deployment_status',
+                                           'matching_email_received', 'service']},
+                    'ROUTING_REDEPLOYED': {'tuple': ['detection', 'orchestrator', 'stripe-gateway']},
+                    'LEDGER_READBACK_FIELDS': {'set': ['captured_at', 'deployment_id', 'image_sha256', 'source']},
+                    'COMMISSION_LOG_RECORDS_MAX': 16,
+                    'ATTEST_STEPS': {'tuple': ['merge', 'backup-proof', 'schedule-removal', 'portal', 'admission']},
+                    'MERGE_BASE_COMMIT': '87e98a58580932eef882660318f4117dfe7c4569',
+                    'COMMIT': {'re': '[0-9a-f]{40}', 'flags': 32},
+                    'MAIN_REF': 'refs/remotes/origin/main',
+                    'MAIN_LINE_LIMIT': 100000,
+                    'PLANNED_MERGE': 'ffffffffffffffffffffffffffffffffffffffff',
+                    'CAPTURE_WINDOW': {'seconds': 1800.0},
+                    'CAPTURE_SKEW': {'seconds': 60.0},
+                    'READBACK_STEPS': {'tuple': ['merge', 'secret-commit', 'routing']},
+                    'COMMISSION_GUARD_EXTRA': {'set': ['staged_on_compliance', 'unrelated_staged_changes']},
+                    'HALT_DEADLINE_SECONDS': 30.0,
+                    'GUARD_KINDS': {'dict': [['compliance_guard', {'set': []}],
+                                             ['commission_guard',
+                                              {'set': ['staged_on_compliance', 'unrelated_staged_changes']}]]},
+                    'GUARD_FATAL_RAW': {'tuple': [{'tuple': [{'re': '"railway_config_apply_used"\\s*:(?!\\s*(?:false\\s*(?:[,}\\]]|\\Z)|(?:false|fals|fal|fa|f)?\\Z))',
+                                                              'flags': 32},
+                                                             'RAILWAY_CONFIG_APPLY_USED']},
+                                                  {'tuple': [{'re': '"stopped_at"\\s*:(?!\\s*(?:"config\\.load"\\s*(?:[,}\\]]|\\Z)|(?:"(?:config\\.load|config\\.loa|config\\.lo|config\\.l|config\\.|config|confi|conf|con|co|c)?)?\\Z))',
+                                                              'flags': 32},
+                                                             'COMPLIANCE_STARTED_PAST_CONFIG_LOAD']},
+                                                  {'tuple': [{'re': '"deployment_status"\\s*:(?!\\s*(?:"(?:CRASHED|FAILED|REMOVED)"\\s*(?:[,}\\]]|\\Z)|(?:"(?:CRASHED|REMOVED|CRASHE|FAILED|REMOVE|CRASH|FAILE|REMOV|CRAS|FAIL|REMO|CRA|FAI|REM|CR|FA|RE|C|F|R)?)?\\Z))',
+                                                              'flags': 32},
+                                                             'COMPLIANCE_STARTED_PAST_CONFIG_LOAD']}]},
+                    'GUARD_KEY_NAMES': {'tuple': ['captured_at', 'compliance_deployments', 'compliance_variable_names',
+                                                  'deployment_status', 'railway_config_apply_used', 'staged_on_compliance',
+                                                  'stopped_at', 'unrelated_staged_changes']},
+                    '_GUARD_KEY_SQUASHED': {'tuple': ['capturedat', 'compliancedeployments', 'compliancevariablenames',
+                                                      'deploymentstatus', 'railwayconfigapplyused', 'stagedoncompliance',
+                                                      'stoppedat', 'unrelatedstagedchanges']},
+                    '_JSON_ESCAPE': {'re': '\\\\(u[0-9A-Fa-f]{4}|.)', 'flags': 48},
+                    '_JSON_SIMPLE_ESCAPES': {'dict': [['b', '\x08'], ['f', '\x0c'], ['n', '\n'], ['r', '\r'], ['t', '\t']]},
+                    'EXPORT_KEY': 'production_export',
+                    'EXPORT_IN_GUARD': 'GUARD_FILE_HOLDS_THE_EXPORT:GIVE_THE_EXPORT_AS_ITS_OWN_FILE_WITH_--production-export',
+                    'ONE_TIME_STEPS': {'tuple': ['secret-provision', 'compliance-commission']},
+                    'BINDING_LIMIT': 2000000,
+                    'CUSTODY_STEP': 'production-branch-repoint',
+                    'REHEARSAL_PAUSE': {'seconds': 62.0},
+                    'REPOINT_TIME_RESERVE': {'seconds': 9000.0},
+                    'SIX_HOUR_STEPS': {'tuple': ['closed-configuration', 'admission']},
+                    'ADMISSION_BASELINE_STALE': 'ADMISSION_BASELINE_STALE:RERUN_AS_A_NEW_ADMISSION_RUN',
+                    'ADMISSION_CAPACITY_STALE': 'ADMISSION_CAPACITY_STALE:RERUN_AS_A_NEW_ADMISSION_RUN',
+                    'FULL_COMPARISON_STEPS': {'tuple': ['baseline', 'new-resources']},
+                    'WRITER_GRACE_SECONDS': 5,
+                    'WRITER_STOP_POLL_SECONDS': 0.1,
+                    'STOP_DURING_WRITER': 'STOP_DURING_WRITER',
+                    'READY_LINE': {'re': 'READY (0|[1-9][0-9]{0,3})\\n', 'flags': 0},
+                    'WRITER_SETTLE_SECONDS': 0.3,
+                    'EXIT': {'dict': [['PASS', 0], ['UNKNOWN', 0], ['FAIL', 2]]}},
+ 'freeze_plan': {'EXISTING': {'tuple': ['detection', 'finance', 'ledger', 'legal', 'orchestrator', 'seo', 'stripe-gateway']},
+                 'OWNERS': {'tuple': ['finance', 'ledger', 'legal', 'seo']},
+                 'NEW': {'tuple': ['backup-trigger', 'client-portal', 'compliance', 'coordinator', 'observer']},
+                 'NEW_VOLUMES': {'tuple': ['compliance', 'coordinator', 'observer']},
+                 'KINDS': {'tuple': ['sitting', 'admission']},
+                 'ALL_SERVICES': {'tuple': ['backup-trigger', 'client-portal', 'compliance', 'coordinator', 'detection',
+                                            'finance', 'ledger', 'legal', 'observer', 'orchestrator', 'seo',
+                                            'stripe-gateway']},
+                 'ALL_VOLUMES': {'tuple': ['compliance', 'coordinator', 'finance', 'ledger', 'legal', 'observer', 'seo']},
+                 'KIND_SERVICES': {'dict': [['sitting',
+                                             {'tuple': ['backup-trigger', 'client-portal', 'compliance', 'coordinator',
+                                                        'detection', 'finance', 'ledger', 'legal', 'observer', 'orchestrator',
+                                                        'seo', 'stripe-gateway']}],
+                                            ['admission',
+                                             {'tuple': ['backup-trigger', 'client-portal', 'compliance', 'coordinator',
+                                                        'detection', 'finance', 'ledger', 'legal', 'observer', 'orchestrator',
+                                                        'seo', 'stripe-gateway']}]]},
+                 'KIND_VOLUMES': {'dict': [['sitting',
+                                            {'tuple': ['compliance', 'coordinator', 'finance', 'ledger', 'legal', 'observer',
+                                                       'seo']}],
+                                           ['admission',
+                                            {'tuple': ['compliance', 'coordinator', 'finance', 'ledger', 'legal', 'observer',
+                                                       'seo']}]]},
+                 'INPUTS': {'tuple': ['apply_plan.mjs', 'approved_decisions.json', 'binding_README.md', 'binding_proposal.py',
+                                      'binding_sdk.mjs', 'capacity_profile.json', 'capacity_report.py', 'compliance_README.md',
+                                      'compliance_commission.py', 'converged_values_readback.py', 'credential_plan.py',
+                                      'freeze_plan.py', 'open_decisions.json', 'phase_templates.py', 'project_assembly.mjs',
+                                      'project_assembly_README.md', 'provision_operator.py', 'provision_operator_README.md',
+                                      'provisioning_inventory.md', 'provisioning_session.py', 'release_images.json',
+                                      'report_README.md', 'report_cli.py', 'report_delivery.py', 'report_transport.py',
+                                      'rollout_manifest.json', 'sitting_runner.py', 'topology_README.md', 'topology_plan.json',
+                                      'topology_validator.py', 'writer_binding.py']},
+                 'UUID': {'re': '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', 'flags': 32},
+                 'COMMIT': {'re': '[0-9a-f]{40}', 'flags': 32},
+                 'VARIABLE_NAME': {'re': '[A-Z][A-Z0-9_]{0,127}', 'flags': 32},
+                 'STEP_NAMES': {'tuple': ['baseline', 'decisions', 'production-branch-repoint', 'merge', 'new-resources',
+                                          'closed-configuration', 'secret-provision', 'secret-commit', 'compliance-commission',
+                                          'ledger-switch', 'routing', 'owner-limits', 'owner-activation:ledger',
+                                          'owner-activation:legal', 'owner-activation:compliance', 'owner-activation:finance',
+                                          'owner-activation:seo', 'control-activation', 'crash-notification',
+                                          'schedule-activation', 'backup-proof', 'schedule-removal', 'portal', 'capacity',
+                                          'admission']},
+                 'BLOCK_NAMES': {'set': ['admission', 'backup-proof', 'baseline', 'capacity', 'closed-configuration',
+                                         'compliance-commission', 'control-activation', 'crash-notification', 'decisions',
+                                         'ledger-switch', 'merge', 'new-resources', 'owner-activation',
+                                         'owner-activation:compliance', 'owner-activation:finance', 'owner-activation:ledger',
+                                         'owner-activation:legal', 'owner-activation:seo', 'owner-limits', 'portal',
+                                         'production-branch-repoint', 'routing', 'schedule-activation', 'schedule-removal',
+                                         'secret-commit', 'secret-provision']},
+                 'BASELINE_LIMIT': 4000000,
+                 'NAMES_PER_SERVICE_LIMIT': 2048,
+                 'LIMITATIONS_LIMIT': 16,
+                 'BAD_CHARS': {'re': '[\x00-\x08\x0b'
+                                     '\x0c'
+                                     '\x0e-\x1f\x7f-\x9f\u061c\u200b-\u200f\u2028'
+                                     '-\u202e\u2060-\u2069\ufeff\ud800-\udfff\U000e0000-\U000e007f]',
+                               'flags': 32},
+                 'JSON_DEPTH_LIMIT': 64,
+                 'SECRETISH': {'re': '[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\\$\\{\\{', 'flags': 32},
+                 'SECRET_TEXT': {'re': '(?:bearer|basic)[\\s:=]{1,8}["\']?(?=\\S{8})(?:\\S{0,200}[0-9_~+/=]|\\S{0,200}\\.[a-z0-9]|[a-z]{20}|(?-i:\\S{0,200}[a-z][A-Z]))|eyj[a-z0-9_-]{8}|(?<![a-z0-9-])--[a-z0-9-]{0,40}(?:password|passwd|passphrase|passcode|token|secret|credentials?|api-?key|access-?key|private-?key)(?:=|\\s{1,8}=?\\s{0,8})["\']?[^\\s"\'=-]|(?:^|\\s)-p(?:=|\\s{1,8})["\']?(?![/.]|[0-9]{1,5}(?::[0-9]{1,5})?(?:\\s|$))[^\\s"\'-]',
+                                 'flags': 34},
+                 'URL_AUTHORITY': {'re': '[^/\\s?#]*', 'flags': 32},
+                 'URL_SCHEME_CHARS': {'set': ['+', '-', '.', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C',
+                                              'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S',
+                                              'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i',
+                                              'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y',
+                                              'z']},
+                 'IMAGE_DIGEST': {'re': '(.*@)sha256:[0-9a-f]{64}', 'flags': 48},
+                 'TOP_KEYS': {'tuple': [{'set': ['captured_at', 'environment', 'services']},
+                                        {'set': ['authority', 'limitations', 'schema']}]},
+                 'ENV_KEYS': {'tuple': [{'set': ['buckets', 'environment', 'project', 'region', 'services',
+                                                 'sharedVariableNames', 'volumes']},
+                                        {'set': ['staged']}]},
+                 'PROJECT_KEYS': {'tuple': [{'set': ['id', 'name', 'workspaceName']}, {'set': []}]},
+                 'ENVIRONMENT_KEYS': {'tuple': [{'set': ['id', 'isEphemeral', 'name']}, {'set': []}]},
+                 'VOLUME_KEYS': {'tuple': [{'set': ['id', 'mountedOn', 'name', 'region', 'sizeMB', 'stagedChangeCount',
+                                                    'state']},
+                                           {'set': []}]},
+                 'MOUNTED_KEYS': {'tuple': [{'set': ['mountPath', 'serviceId', 'serviceName']}, {'set': []}]},
+                 'SERVICE_KEYS': {'tuple': [{'set': ['config', 'domains', 'latestDeployment', 'service', 'stagedChanges',
+                                                     'tcpProxies', 'variableNames', 'volumes']},
+                                            {'set': ['environment', 'staged', 'tracing']}]},
+                 'SERVICE_ID_KEYS': {'tuple': [{'set': ['id', 'name', 'state']}, {'set': []}]},
+                 'CONFIG_KEYS': {'tuple': [{'set': ['build', 'deploy', 'source', 'volumeMounts']}, {'set': []}]},
+                 'NULLABLE_FIELDS': {'tuple': ['service.state', 'volume.name', 'volume.state', 'environment.region',
+                                               'environment.buckets', 'environment.sharedVariableNames',
+                                               'environment.workspaceName', 'environment.isEphemeral']},
+                 'SOURCE_KEYS': {'tuple': [{'set': []}, {'set': ['branch', 'image', 'repo']}]},
+                 'OPEN_OBJECTS': {'tuple': ['environment', 'tracing']},
+                 'LATEST_DEPLOYMENT_KEYS': {'tuple': [{'set': ['at', 'id']}, {'set': []}]},
+                 'DEPLOY_FIELDS': {'tuple': ['startCommand', 'preDeployCommand', 'preDeployTimeoutSeconds', 'healthcheckPath',
+                                             'healthcheckTimeout', 'sleepApplication', 'restartPolicyType',
+                                             'restartPolicyMaxRetries', 'cronSchedule', 'requiredMountPath', 'overlapSeconds',
+                                             'drainingSeconds', 'ipv6EgressEnabled', 'multiRegionConfig', 'limitOverride',
+                                             'useLegacyStacker', 'runtime']},
+                 'DEPLOY_EXCLUDED': {'tuple': ['registryCredentials']},
+                 'DEPLOY_OBSERVED': {'tuple': ['useLegacyStacker', 'runtime']},
+                 'PLATFORM_DEPLOY_KEYS': {'set': ['ipv6EgressEnabled', 'multiRegionConfig', 'runtime', 'useLegacyStacker']},
+                 'PLATFORM_DEFAULTS': {'dict': [['useLegacyStacker', False], ['ipv6EgressEnabled', False], ['runtime', 'V2'],
+                                                ['multiRegionConfig',
+                                                 {'dict': [['us-west2', {'dict': [['numReplicas', 1]]}]]}]]},
+                 'DEFAULT_BUILD': {'dict': [['builder', 'RAILPACK'], ['buildEnvironment', 'V3']]},
+                 'BUILD_FIELDS': {'tuple': ['builder', 'buildEnvironment', 'dockerfilePath', 'watchPatterns', 'buildCommand',
+                                            'nixpacksConfigPath', 'nixpacksVersion', 'railpackVersion']},
+                 'BUILDERS': {'tuple': ['NIXPACKS', 'DOCKERFILE', 'RAILPACK', 'HEROKU', 'PAKETO']},
+                 'BUILD_KEYS': {'tuple': [{'set': []},
+                                          {'set': ['buildCommand', 'buildEnvironment', 'builder', 'dockerfilePath',
+                                                   'nixpacksConfigPath', 'nixpacksVersion', 'railpackVersion',
+                                                   'watchPatterns']}]},
+                 'RUNTIME': {'re': '[A-Z][A-Z0-9_]{0,15}', 'flags': 32},
+                 'DEPLOY_KEYS': {'tuple': [{'set': []},
+                                           {'set': ['cronSchedule', 'drainingSeconds', 'healthcheckPath', 'healthcheckTimeout',
+                                                    'ipv6EgressEnabled', 'limitOverride', 'multiRegionConfig', 'overlapSeconds',
+                                                    'preDeployCommand', 'preDeployTimeoutSeconds', 'requiredMountPath',
+                                                    'restartPolicyMaxRetries', 'restartPolicyType', 'runtime',
+                                                    'sleepApplication', 'startCommand', 'useLegacyStacker']}]},
+                 'EMPTY_KEYS': {'tuple': [{'set': []}, {'set': []}]},
+                 'DECISION_ID': {'re': 'D[0-9]{2}-[a-z0-9]+(?:-[a-z0-9]+)*', 'flags': 32},
+                 'DECISION_ID_MAX': 80,
+                 'DECISION_ID_GRAMMAR_MAX': 40,
+                 'DECISION_ID_WORDS_MAX': 5,
+                 'DECISION_STATUSES': {'tuple': ['RESOLVED', 'DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED', 'RECOMMENDED',
+                                                 'OPEN']},
+                 'LISTED_BLOCKERS': {'tuple': ['DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED']},
+                 'DECISIONS_TOP_KEYS': {'tuple': [{'set': ['decisions']}, {'set': ['rule', 'schema', 'status']}]},
+                 'DECISION_ROW_KEYS': {'tuple': [{'set': ['blocks', 'id', 'status']},
+                                                 {'set': ['decided_by', 'question', 'resolution']}]},
+                 'DECISION_TEXT_MAX': 4000,
+                 'DECISIONS_LIMIT': 1000000,
+                 'DECISIONS_MAX_ROWS': 200,
+                 'DECISION_TEXT_FIELDS': {'tuple': ['question', 'resolution', 'decided_by']},
+                 'PRINTABLE_ASCII': {'re': '[ -~]*', 'flags': 32},
+                 'DECISION_TEXT_WIDTH': 100,
+                 'DECISION_TEXT_PREFIX': '  | ',
+                 'DECISION_WORD_MAX': 96,
+                 'DECISION_TEXT_FORBIDDEN': {'re': 'fp:|===|(?:^| )decision |question:|resolution:|decided_by:', 'flags': 34},
+                 'CANONICAL_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})',
+                                       'flags': 32},
+                 'HOSTNAME': {'re': '(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+',
+                              'flags': 32},
+                 'DOMAIN_PORT': {'re': '([^:]+)(?::([1-9][0-9]{0,4}))?', 'flags': 32},
+                 'CRON_FIELDS': {'tuple': [{'tuple': [0, 59]}, {'tuple': [0, 23]}, {'tuple': [1, 31]}, {'tuple': [1, 12]},
+                                           {'tuple': [0, 7]}]},
+                 'CRON_PART': {'re': '(\\*|([0-9]{1,2})(?:-([0-9]{1,2}))?)(?:/([0-9]{1,2}))?', 'flags': 32},
+                 'EARLIEST_INSTANT': {'instant': '2020-01-01T00:00:00+00:00'},
+                 'SERVICE_NAME': {'re': '[a-z][a-z0-9-]{0,63}', 'flags': 32},
+                 'LABEL': {'re': "[A-Za-z0-9][A-Za-z0-9 ._'-]{0,63}", 'flags': 32},
+                 'STATE': {'re': '[A-Za-z_]{1,32}', 'flags': 32},
+                 'REPO_NAME': {'re': '[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}', 'flags': 32},
+                 'BRANCH': {'re': '[A-Za-z0-9][A-Za-z0-9._/-]{0,127}', 'flags': 32},
+                 'IMAGE': {'re': '[a-z0-9][a-z0-9._/:@-]{0,254}', 'flags': 32},
+                 'LIMITATION': {'re': '[A-Za-z0-9][A-Za-z0-9 ,.;:()_/-]{0,299}', 'flags': 32},
+                 'LIMITATION_TEXT': {'re': '[A-Za-z0-9][A-Za-z0-9 ,.()_/-]{0,299}', 'flags': 32},
+                 'START_COMMAND': {'re': '[A-Za-z0-9][A-Za-z0-9 ,.;:()_/-]{0,299}', 'flags': 32},
+                 'WATCH_PATTERN': {'re': '[A-Za-z0-9/*!.][A-Za-z0-9 ,.;()_/*!?-]{0,254}', 'flags': 32},
+                 'RESTART_POLICIES': {'tuple': ['ON_FAILURE', 'ALWAYS', 'NEVER']},
+                 'BACKUP_SCHEDULES': {'tuple': ['DAILY', 'WEEKLY', 'MONTHLY']},
+                 'REGIONS': {'re': '[a-z]{2,10}-[a-z]{2,12}[0-9]{0,2}', 'flags': 32},
+                 'DEPLOY_PATH': {'re': '/[A-Za-z0-9._/-]{0,127}', 'flags': 32},
+                 'BUILD_PATH': {'re': '[A-Za-z0-9._/-]{1,255}', 'flags': 32},
+                 'BUILD_VERSION': {'re': '[0-9]+(\\.[0-9]+){0,2}', 'flags': 32},
+                 'BUILD_CHECKS': {'dict': [['builder', {'lambda': 'lambda v: v in BUILDERS'}],
+                                           ['buildEnvironment', {'lambda': "lambda v: v in ('V2', 'V3')"}],
+                                           ['dockerfilePath',
+                                            {'lambda': "lambda v: _str(v, BUILD_PATH) and all((seg not in ('.', '..') for seg "
+                                                       "in v.split('/')))"}],
+                                           ['nixpacksConfigPath',
+                                            {'lambda': "lambda v: _str(v, BUILD_PATH) and all((seg not in ('.', '..') for seg "
+                                                       "in v.split('/')))"}],
+                                           ['watchPatterns',
+                                            {'lambda': 'lambda v: type(v) is list and len(v) <= 64 and all((_str(x, '
+                                                       'WATCH_PATTERN) for x in v)) and (len(set(v)) == len(v))'}],
+                                           ['buildCommand', {'lambda': 'lambda v: _str(v, START_COMMAND)'}],
+                                           ['nixpacksVersion', {'lambda': 'lambda v: _str(v, BUILD_VERSION)'}],
+                                           ['railpackVersion', {'lambda': 'lambda v: _str(v, BUILD_VERSION)'}]]},
+                 'DEPLOY_CHECKS': {'dict': [['startCommand',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: type(v) is str and (_str(v, '
+                                                                   'START_COMMAND) or v in starts)'},
+                                                        'BASELINE_VALUE:startCommand']}],
+                                            ['preDeployCommand',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: _str(v, START_COMMAND) or '
+                                                                   '(type(v) is list and len(v) == 1 and _str(v[0], '
+                                                                   'START_COMMAND))'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['preDeployTimeoutSeconds',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: type(v) is int and 1 <= v <= '
+                                                                   '3600'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['healthcheckPath',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: _deploy_path(v)'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['healthcheckTimeout',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: _number(v) and 0 < v <= 3600'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['sleepApplication',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: type(v) is bool'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['restartPolicyType',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: v in RESTART_POLICIES'},
+                                                        'BASELINE_VALUE:restartPolicyType']}],
+                                            ['restartPolicyMaxRetries',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: type(v) is int and 1 <= v <= '
+                                                                   '1000'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['cronSchedule',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: _cron(v)'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['requiredMountPath',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: type(v) is str and v in mounts'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['overlapSeconds',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: _seconds(v)'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['drainingSeconds',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: _seconds(v)'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['ipv6EgressEnabled',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: type(v) is bool'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['multiRegionConfig',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: _regions(v)'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['limitOverride',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: _limits(v)'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['useLegacyStacker',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: type(v) is bool'},
+                                                        'BASELINE_VALUE:deploy']}],
+                                            ['runtime',
+                                             {'tuple': [{'lambda': 'lambda v, mounts, starts: _str(v, RUNTIME)'},
+                                                        'BASELINE_VALUE:deploy']}]]},
+                 'ADOPT_PHASE': {'dict': [['name', 'new-resources-adopt'], ['operations', {'list': []}],
+                                          ['gate',
+                                           'Path A (round 12/13): the 5 services and 3 volumes the first sitting created are '
+                                           'ADOPTED: create nothing, delete nothing, stage nothing; the runner checks a fresh '
+                                           'export against the plan (every id, attachment, mount, size, region; client-portal '
+                                           'empty, D01)']]},
+                 'DATA_PATH_NAME': {'re': '[A-Z][A-Z0-9_]*(_DATA_DIR|_LOG_PATH)', 'flags': 32}},
+ 'credential_plan': {'GENERATED': {'set': [{'tuple': ['client-portal', 'PORTAL_EVIDENCE_KEY']},
+                                           {'tuple': ['client-portal', 'PORTAL_LEGAL_CALLER_TOKEN']},
+                                           {'tuple': ['compliance', 'COMPLIANCE_ANDRE_APPROVAL_TOKEN']},
+                                           {'tuple': ['compliance', 'COMPLIANCE_LEGAL_CALLER_TOKEN']},
+                                           {'tuple': ['compliance', 'COMPLIANCE_ONBOARDING_CALLER_TOKEN']},
+                                           {'tuple': ['compliance', 'COMPLIANCE_SERVICE_TOKEN']},
+                                           {'tuple': ['compliance', 'LEDGER_SERVICE_TOKEN']},
+                                           {'tuple': ['coordinator', 'BACKUP_COORD_TOKEN']},
+                                           {'tuple': ['finance', 'FIN_COMPLIANCE_CALLER_TOKEN']},
+                                           {'tuple': ['legal', 'LEGAL_COMPLIANCE_CALLER_TOKEN']},
+                                           {'tuple': ['legal', 'LEGAL_LINK_TAG_KEY']},
+                                           {'tuple': ['seo', 'SEO_COMPLIANCE_CALLER_TOKEN']}]},
+                     'DIRECT': {'dict': [[{'tuple': ['legal', 'LEGAL_SERVICE_TOKEN']},
+                                          {'tuple': [{'tuple': ['finance', 'FIN_LEGAL_TOKEN']},
+                                                     {'tuple': ['compliance', 'COMPLIANCE_LEGAL_TOKEN']},
+                                                     {'tuple': ['client-portal', 'PORTAL_LEGAL_SERVICE_TOKEN']}]}],
+                                         [{'tuple': ['finance', 'FIN_SERVICE_TOKEN']},
+                                          {'tuple': [{'tuple': ['seo', 'SEO_FINANCE_TOKEN']},
+                                                     {'tuple': ['stripe-gateway', 'STRIPE_GATEWAY_FINANCE_TOKEN']}]}],
+                                         [{'tuple': ['compliance', 'COMPLIANCE_SERVICE_TOKEN']},
+                                          {'tuple': [{'tuple': ['legal', 'LEGAL_COMPLIANCE_TOKEN']},
+                                                     {'tuple': ['finance', 'FIN_COMPLIANCE_TOKEN']},
+                                                     {'tuple': ['seo', 'SEO_COMPLIANCE_TOKEN']}]}],
+                                         [{'tuple': ['legal', 'LEGAL_LINK_TAG_KEY']},
+                                          {'tuple': [{'tuple': ['client-portal', 'PORTAL_LINK_TAG_KEY']}]}],
+                                         [{'tuple': ['detection', 'ZBM_SERVICE_TOKEN']},
+                                          {'tuple': [{'tuple': ['orchestrator', 'DETECTION_SERVICE_TOKEN']}]}],
+                                         [{'tuple': ['coordinator', 'BACKUP_RESTIC_PASSWORD']},
+                                          {'tuple': [{'tuple': ['ledger', 'BACKUP_RESTIC_PASSWORD']},
+                                                     {'tuple': ['legal', 'BACKUP_RESTIC_PASSWORD']},
+                                                     {'tuple': ['compliance', 'BACKUP_RESTIC_PASSWORD']},
+                                                     {'tuple': ['finance', 'BACKUP_RESTIC_PASSWORD']},
+                                                     {'tuple': ['seo', 'BACKUP_RESTIC_PASSWORD']}]}],
+                                         [{'tuple': ['coordinator', 'BACKUP_B2_KEY_ID']},
+                                          {'tuple': [{'tuple': ['ledger', 'BACKUP_B2_KEY_ID']},
+                                                     {'tuple': ['legal', 'BACKUP_B2_KEY_ID']},
+                                                     {'tuple': ['compliance', 'BACKUP_B2_KEY_ID']},
+                                                     {'tuple': ['finance', 'BACKUP_B2_KEY_ID']},
+                                                     {'tuple': ['seo', 'BACKUP_B2_KEY_ID']}]}],
+                                         [{'tuple': ['coordinator', 'BACKUP_B2_APPLICATION_KEY']},
+                                          {'tuple': [{'tuple': ['ledger', 'BACKUP_B2_APPLICATION_KEY']},
+                                                     {'tuple': ['legal', 'BACKUP_B2_APPLICATION_KEY']},
+                                                     {'tuple': ['compliance', 'BACKUP_B2_APPLICATION_KEY']},
+                                                     {'tuple': ['finance', 'BACKUP_B2_APPLICATION_KEY']},
+                                                     {'tuple': ['seo', 'BACKUP_B2_APPLICATION_KEY']}]}],
+                                         [{'tuple': ['coordinator', 'BACKUP_COORD_TOKEN']},
+                                          {'tuple': [{'tuple': ['ledger', 'BACKUP_COORD_TOKEN']},
+                                                     {'tuple': ['legal', 'BACKUP_COORD_TOKEN']},
+                                                     {'tuple': ['compliance', 'BACKUP_COORD_TOKEN']},
+                                                     {'tuple': ['finance', 'BACKUP_COORD_TOKEN']},
+                                                     {'tuple': ['seo', 'BACKUP_COORD_TOKEN']},
+                                                     {'tuple': ['observer', 'BACKUP_COORD_TOKEN']},
+                                                     {'tuple': ['backup-trigger', 'BACKUP_COORD_TOKEN']}]}]]},
+                     'CALLERS': {'dict': [[{'tuple': ['finance', 'FIN_CALLER_TOKENS']},
+                                           {'dict': [['rail_gateway',
+                                                      {'tuple': ['stripe-gateway', 'STRIPE_GATEWAY_CALLER_TOKEN']}],
+                                                     ['seo_02', {'tuple': ['seo', 'SEO_FINANCE_CALLER_TOKEN']}],
+                                                     ['onboarding', {'tuple': ['finance', 'FIN_ONBOARDING_CALLER_TOKEN']}]]}],
+                                          [{'tuple': ['compliance', 'COMPLIANCE_CALLER_TOKENS']},
+                                           {'dict': [['onboarding',
+                                                      {'tuple': ['compliance', 'COMPLIANCE_ONBOARDING_CALLER_TOKEN']}],
+                                                     ['finance_31', {'tuple': ['finance', 'FIN_COMPLIANCE_CALLER_TOKEN']}],
+                                                     ['legal_37', {'tuple': ['legal', 'LEGAL_COMPLIANCE_CALLER_TOKEN']}],
+                                                     ['seo_02', {'tuple': ['seo', 'SEO_COMPLIANCE_CALLER_TOKEN']}]]}],
+                                          [{'tuple': ['legal', 'LEGAL_CALLER_TOKENS']},
+                                           {'dict': [['finance_31', {'tuple': ['finance', 'FIN_LEGAL_CALLER_TOKEN']}],
+                                                     ['onboarding', {'tuple': ['legal', 'LEGAL_ONBOARDING_CALLER_TOKEN']}],
+                                                     ['compliance_38',
+                                                      {'tuple': ['compliance', 'COMPLIANCE_LEGAL_CALLER_TOKEN']}],
+                                                     ['client_portal',
+                                                      {'tuple': ['client-portal', 'PORTAL_LEGAL_CALLER_TOKEN']}]]}],
+                                          [{'tuple': ['seo', 'SEO_CALLER_TOKENS']}, {'dict': []}]]},
+                     'OWNERS': {'tuple': ['ledger', 'legal', 'compliance', 'finance', 'seo']},
+                     'LEDGER': {'dict': [[{'tuple': ['finance', 'LEDGER_SERVICE_TOKEN']}, {'tuple': ['finance-py', 'finance']}],
+                                         [{'tuple': ['legal', 'LEDGER_SERVICE_TOKEN']}, {'tuple': ['legal-py', 'legal']}],
+                                         [{'tuple': ['seo', 'LEDGER_SERVICE_TOKEN']}, {'tuple': ['seo-py', 'seo']}],
+                                         [{'tuple': ['orchestrator', 'LEDGER_SERVICE_TOKEN']},
+                                          {'tuple': ['orchestrator-go', 'revenue_recovery']}],
+                                         [{'tuple': ['detection', 'DETECTION_LEDGER_TOKEN']},
+                                          {'tuple': ['detection-py', 'rr_store']}],
+                                         [{'tuple': ['compliance', 'LEDGER_SERVICE_TOKEN']},
+                                          {'tuple': ['compliance-py', 'compliance']}]]},
+                     'LEDGER_MAP': {'tuple': ['ledger', 'LEDGER_CALLERS']},
+                     'FORBIDDEN': {'set': [{'tuple': ['backup-trigger', 'BACKUP_B2_APPLICATION_KEY']},
+                                           {'tuple': ['backup-trigger', 'BACKUP_B2_KEY_ID']},
+                                           {'tuple': ['backup-trigger', 'BACKUP_RECOVERY_STRIPE_KEY']},
+                                           {'tuple': ['backup-trigger', 'BACKUP_RESEND_API_KEY']},
+                                           {'tuple': ['backup-trigger', 'BACKUP_RESTIC_PASSWORD']},
+                                           {'tuple': ['backup-trigger', 'FIN_RAIL_GATEWAY_CALLER_TOKEN']},
+                                           {'tuple': ['backup-trigger', 'FIN_SERVICE_TOKEN']},
+                                           {'tuple': ['coordinator', 'BACKUP_RECOVERY_STRIPE_KEY']},
+                                           {'tuple': ['coordinator', 'BACKUP_RESEND_API_KEY']},
+                                           {'tuple': ['coordinator', 'FIN_RAIL_GATEWAY_CALLER_TOKEN']},
+                                           {'tuple': ['coordinator', 'FIN_SERVICE_TOKEN']},
+                                           {'tuple': ['observer', 'BACKUP_B2_APPLICATION_KEY']},
+                                           {'tuple': ['observer', 'BACKUP_B2_KEY_ID']},
+                                           {'tuple': ['observer', 'BACKUP_RECOVERY_STRIPE_KEY']},
+                                           {'tuple': ['observer', 'BACKUP_RESTIC_PASSWORD']}]},
+                     'SINGLE': {'set': [{'tuple': ['observer', 'BACKUP_RESEND_API_KEY']}]},
+                     'ROLES': {'set': [{'tuple': ['client-portal', 'PORTAL_EVIDENCE_KEY']},
+                                       {'tuple': ['client-portal', 'PORTAL_LEGAL_CALLER_TOKEN']},
+                                       {'tuple': ['compliance', 'COMPLIANCE_ANDRE_APPROVAL_TOKEN']},
+                                       {'tuple': ['compliance', 'COMPLIANCE_LEGAL_CALLER_TOKEN']},
+                                       {'tuple': ['compliance', 'COMPLIANCE_ONBOARDING_CALLER_TOKEN']},
+                                       {'tuple': ['compliance', 'COMPLIANCE_SERVICE_TOKEN']},
+                                       {'tuple': ['compliance', 'LEDGER_SERVICE_TOKEN']},
+                                       {'tuple': ['coordinator', 'BACKUP_B2_APPLICATION_KEY']},
+                                       {'tuple': ['coordinator', 'BACKUP_B2_KEY_ID']},
+                                       {'tuple': ['coordinator', 'BACKUP_COORD_TOKEN']},
+                                       {'tuple': ['coordinator', 'BACKUP_RESTIC_PASSWORD']},
+                                       {'tuple': ['detection', 'DETECTION_LEDGER_TOKEN']},
+                                       {'tuple': ['detection', 'ZBM_SERVICE_TOKEN']},
+                                       {'tuple': ['finance', 'FIN_COMPLIANCE_CALLER_TOKEN']},
+                                       {'tuple': ['finance', 'FIN_LEGAL_CALLER_TOKEN']},
+                                       {'tuple': ['finance', 'FIN_ONBOARDING_CALLER_TOKEN']},
+                                       {'tuple': ['finance', 'FIN_SERVICE_TOKEN']},
+                                       {'tuple': ['finance', 'LEDGER_SERVICE_TOKEN']},
+                                       {'tuple': ['legal', 'LEDGER_SERVICE_TOKEN']},
+                                       {'tuple': ['legal', 'LEGAL_COMPLIANCE_CALLER_TOKEN']},
+                                       {'tuple': ['legal', 'LEGAL_LINK_TAG_KEY']},
+                                       {'tuple': ['legal', 'LEGAL_ONBOARDING_CALLER_TOKEN']},
+                                       {'tuple': ['legal', 'LEGAL_SERVICE_TOKEN']},
+                                       {'tuple': ['observer', 'BACKUP_RESEND_API_KEY']},
+                                       {'tuple': ['orchestrator', 'LEDGER_SERVICE_TOKEN']},
+                                       {'tuple': ['seo', 'LEDGER_SERVICE_TOKEN']},
+                                       {'tuple': ['seo', 'SEO_COMPLIANCE_CALLER_TOKEN']},
+                                       {'tuple': ['seo', 'SEO_FINANCE_CALLER_TOKEN']},
+                                       {'tuple': ['stripe-gateway', 'STRIPE_GATEWAY_CALLER_TOKEN']}]},
+                     'REQUIRED': {'set': [{'tuple': ['backup-trigger', 'BACKUP_B2_APPLICATION_KEY']},
+                                          {'tuple': ['backup-trigger', 'BACKUP_B2_KEY_ID']},
+                                          {'tuple': ['backup-trigger', 'BACKUP_COORD_TOKEN']},
+                                          {'tuple': ['backup-trigger', 'BACKUP_RECOVERY_STRIPE_KEY']},
+                                          {'tuple': ['backup-trigger', 'BACKUP_RESEND_API_KEY']},
+                                          {'tuple': ['backup-trigger', 'BACKUP_RESTIC_PASSWORD']},
+                                          {'tuple': ['backup-trigger', 'FIN_RAIL_GATEWAY_CALLER_TOKEN']},
+                                          {'tuple': ['backup-trigger', 'FIN_SERVICE_TOKEN']},
+                                          {'tuple': ['client-portal', 'PORTAL_EVIDENCE_KEY']},
+                                          {'tuple': ['client-portal', 'PORTAL_LEGAL_CALLER_TOKEN']},
+                                          {'tuple': ['client-portal', 'PORTAL_LEGAL_SERVICE_TOKEN']},
+                                          {'tuple': ['client-portal', 'PORTAL_LINK_TAG_KEY']},
+                                          {'tuple': ['compliance', 'BACKUP_B2_APPLICATION_KEY']},
+                                          {'tuple': ['compliance', 'BACKUP_B2_KEY_ID']},
+                                          {'tuple': ['compliance', 'BACKUP_COORD_TOKEN']},
+                                          {'tuple': ['compliance', 'BACKUP_RESTIC_PASSWORD']},
+                                          {'tuple': ['compliance', 'COMPLIANCE_ANDRE_APPROVAL_TOKEN']},
+                                          {'tuple': ['compliance', 'COMPLIANCE_CALLER_TOKENS']},
+                                          {'tuple': ['compliance', 'COMPLIANCE_LEGAL_CALLER_TOKEN']},
+                                          {'tuple': ['compliance', 'COMPLIANCE_LEGAL_TOKEN']},
+                                          {'tuple': ['compliance', 'COMPLIANCE_ONBOARDING_CALLER_TOKEN']},
+                                          {'tuple': ['compliance', 'COMPLIANCE_SERVICE_TOKEN']},
+                                          {'tuple': ['compliance', 'LEDGER_SERVICE_TOKEN']},
+                                          {'tuple': ['coordinator', 'BACKUP_B2_APPLICATION_KEY']},
+                                          {'tuple': ['coordinator', 'BACKUP_B2_KEY_ID']},
+                                          {'tuple': ['coordinator', 'BACKUP_COORD_TOKEN']},
+                                          {'tuple': ['coordinator', 'BACKUP_RECOVERY_STRIPE_KEY']},
+                                          {'tuple': ['coordinator', 'BACKUP_RESEND_API_KEY']},
+                                          {'tuple': ['coordinator', 'BACKUP_RESTIC_PASSWORD']},
+                                          {'tuple': ['coordinator', 'FIN_RAIL_GATEWAY_CALLER_TOKEN']},
+                                          {'tuple': ['coordinator', 'FIN_SERVICE_TOKEN']},
+                                          {'tuple': ['detection', 'DETECTION_LEDGER_TOKEN']},
+                                          {'tuple': ['detection', 'ZBM_SERVICE_TOKEN']},
+                                          {'tuple': ['finance', 'BACKUP_B2_APPLICATION_KEY']},
+                                          {'tuple': ['finance', 'BACKUP_B2_KEY_ID']},
+                                          {'tuple': ['finance', 'BACKUP_COORD_TOKEN']},
+                                          {'tuple': ['finance', 'BACKUP_RESTIC_PASSWORD']},
+                                          {'tuple': ['finance', 'FIN_CALLER_TOKENS']},
+                                          {'tuple': ['finance', 'FIN_COMPLIANCE_CALLER_TOKEN']},
+                                          {'tuple': ['finance', 'FIN_COMPLIANCE_TOKEN']},
+                                          {'tuple': ['finance', 'FIN_LEGAL_CALLER_TOKEN']},
+                                          {'tuple': ['finance', 'FIN_LEGAL_TOKEN']},
+                                          {'tuple': ['finance', 'FIN_ONBOARDING_CALLER_TOKEN']},
+                                          {'tuple': ['finance', 'FIN_SERVICE_TOKEN']},
+                                          {'tuple': ['finance', 'LEDGER_SERVICE_TOKEN']},
+                                          {'tuple': ['ledger', 'BACKUP_B2_APPLICATION_KEY']},
+                                          {'tuple': ['ledger', 'BACKUP_B2_KEY_ID']},
+                                          {'tuple': ['ledger', 'BACKUP_COORD_TOKEN']},
+                                          {'tuple': ['ledger', 'BACKUP_RESTIC_PASSWORD']},
+                                          {'tuple': ['ledger', 'LEDGER_CALLERS']},
+                                          {'tuple': ['legal', 'BACKUP_B2_APPLICATION_KEY']},
+                                          {'tuple': ['legal', 'BACKUP_B2_KEY_ID']}, {'tuple': ['legal', 'BACKUP_COORD_TOKEN']},
+                                          {'tuple': ['legal', 'BACKUP_RESTIC_PASSWORD']},
+                                          {'tuple': ['legal', 'LEDGER_SERVICE_TOKEN']},
+                                          {'tuple': ['legal', 'LEGAL_CALLER_TOKENS']},
+                                          {'tuple': ['legal', 'LEGAL_COMPLIANCE_CALLER_TOKEN']},
+                                          {'tuple': ['legal', 'LEGAL_COMPLIANCE_TOKEN']},
+                                          {'tuple': ['legal', 'LEGAL_LINK_TAG_KEY']},
+                                          {'tuple': ['legal', 'LEGAL_ONBOARDING_CALLER_TOKEN']},
+                                          {'tuple': ['legal', 'LEGAL_SERVICE_TOKEN']},
+                                          {'tuple': ['observer', 'BACKUP_B2_APPLICATION_KEY']},
+                                          {'tuple': ['observer', 'BACKUP_B2_KEY_ID']},
+                                          {'tuple': ['observer', 'BACKUP_COORD_TOKEN']},
+                                          {'tuple': ['observer', 'BACKUP_RECOVERY_STRIPE_KEY']},
+                                          {'tuple': ['observer', 'BACKUP_RESEND_API_KEY']},
+                                          {'tuple': ['observer', 'BACKUP_RESTIC_PASSWORD']},
+                                          {'tuple': ['orchestrator', 'DETECTION_SERVICE_TOKEN']},
+                                          {'tuple': ['orchestrator', 'LEDGER_SERVICE_TOKEN']},
+                                          {'tuple': ['seo', 'BACKUP_B2_APPLICATION_KEY']},
+                                          {'tuple': ['seo', 'BACKUP_B2_KEY_ID']}, {'tuple': ['seo', 'BACKUP_COORD_TOKEN']},
+                                          {'tuple': ['seo', 'BACKUP_RESTIC_PASSWORD']},
+                                          {'tuple': ['seo', 'LEDGER_SERVICE_TOKEN']}, {'tuple': ['seo', 'SEO_CALLER_TOKENS']},
+                                          {'tuple': ['seo', 'SEO_COMPLIANCE_CALLER_TOKEN']},
+                                          {'tuple': ['seo', 'SEO_COMPLIANCE_TOKEN']},
+                                          {'tuple': ['seo', 'SEO_FINANCE_CALLER_TOKEN']},
+                                          {'tuple': ['seo', 'SEO_FINANCE_TOKEN']},
+                                          {'tuple': ['stripe-gateway', 'STRIPE_GATEWAY_CALLER_TOKEN']},
+                                          {'tuple': ['stripe-gateway', 'STRIPE_GATEWAY_FINANCE_TOKEN']}]},
+                     'CENTRAL': 'http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001',
+                     'URLS': {'dict': [[{'tuple': ['client-portal', 'PORTAL_LEGAL_URL']},
+                                        'http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001'],
+                                       [{'tuple': ['stripe-gateway', 'STRIPE_GATEWAY_FINANCE_URL']},
+                                        'http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001'],
+                                       [{'tuple': ['orchestrator', 'LEDGER_SERVICE_URL']},
+                                        'http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001'],
+                                       [{'tuple': ['detection', 'DETECTION_LEDGER_URL']},
+                                        'http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001'],
+                                       [{'tuple': ['detection', 'DETECTION_COMPLIANCE_URL']},
+                                        'http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001'],
+                                       [{'tuple': ['stripe-gateway', 'STRIPE_GATEWAY_FINANCE_PRIVATE_NAME']}, 'coordinator'],
+                                       [{'tuple': ['legal', 'LEGAL_COMPLIANCE_URL']},
+                                        'http://${{compliance.RAILWAY_PRIVATE_DOMAIN}}:27001'],
+                                       [{'tuple': ['compliance', 'COMPLIANCE_LEGAL_URL']},
+                                        'http://${{legal.RAILWAY_PRIVATE_DOMAIN}}:27001'],
+                                       [{'tuple': ['finance', 'FIN_COMPLIANCE_URL']},
+                                        'http://${{compliance.RAILWAY_PRIVATE_DOMAIN}}:27001'],
+                                       [{'tuple': ['seo', 'SEO_COMPLIANCE_URL']},
+                                        'http://${{compliance.RAILWAY_PRIVATE_DOMAIN}}:27001']]},
+                     'PRESERVE_ONLY': {'set': [{'tuple': ['detection', 'DETECTION_LEDGER_TOKEN']}]},
+                     'OPERATOR_ENTERED': {'set': [{'tuple': ['coordinator', 'BACKUP_B2_APPLICATION_KEY']},
+                                                  {'tuple': ['coordinator', 'BACKUP_B2_KEY_ID']},
+                                                  {'tuple': ['coordinator', 'BACKUP_RESTIC_PASSWORD']},
+                                                  {'tuple': ['observer', 'BACKUP_RESEND_API_KEY']}]}},
+ 'phase_templates': {'SEO_KILLED_CAPABILITIES': 'audit,fetch,render,ai_probe',
+                     'REPO': 'DarksiedCEO/zbm-zbc',
+                     'PRODUCTION_BRANCH': 'production',
+                     'PRODUCTION_COMMIT': '569b029',
+                     'REPO_SOURCED': {'tuple': ['detection', 'ledger', 'orchestrator', 'stripe-gateway']},
+                     'COMMISSION_LEDGER_URL': 'http://ledger.railway.internal:8090'},
+ 'provision_operator': {'AUTHORIZED_TARGET': {'dict': [['project_id', '36763540-f7ab-45fb-a4e0-0947ce5a4baa'],
+                                                       ['environment_id', '54e4a004-ab96-441d-9264-ac63d92a5d79'],
+                                                       ['project_name', 'zbm-zbc'], ['environment_name', 'production']]},
+                        'CLI_OUTPUT_LIMIT': 2000000,
+                        'NEW_ENTRY': ' (new)',
+                        'ENTRY_TRIES': 3},
+ 'capacity_report': {'MEMBERS': {'set': ['compliance', 'finance', 'ledger', 'legal', 'seo']}},
+ 'converged_values_readback': {'PLAN_LIMIT': 4000000,
+                               'SERVICE_SLOT': {'re': '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
+                                                'flags': 32}},
+ 'writer_binding': {}}

@@ -31,6 +31,7 @@ import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
+from table_pins import K  # noqa: E402
 
 U = real_dt.timezone.utc
 CLOCK = [None]
@@ -314,7 +315,7 @@ class MergeIsProven(r4.Base):
         self.frozen = fp.freeze(json.dumps(self.baseline), self.reviewed)
         self.plan.write_text(json.dumps(self.frozen))
         self.begin_open("merge")
-        self.named = [c for a in sr.BY_NAME["merge"]["actions"] for c in a.split("; ")]
+        self.named = [c for a in K.sitting_runner.BY_NAME["merge"]["actions"] for c in a.split("; ")]
 
     def good(self, **kw):
         return {"services": T.readback(), "result": "PASS", "checked": self.named, "main_merge_commit": self.squash,
@@ -387,7 +388,7 @@ class SmallerItems(r4.Base):
     def test_empty_capacity_measurement_refuses(self):
         now = real_dt.datetime.now(U)
         ev = {"measured_at": now.isoformat(), "stores": {m: {"source_bytes": 0, "one_client_growth_bytes": 0}
-                                                         for m in sr.capacity_report.MEMBERS}}
+                                                         for m in K.capacity_report.MEMBERS}}
         with self.assertRaises(sr.Refused):
             sr.verify("capacity", ev, self.run, self.frozen)
 
@@ -556,7 +557,7 @@ class MutagenR4(r4.Base):
         self.assertRefused("ATTESTATION_INCOMPLETE", sr.attest, {"result": "PASS", "checked": ["a", "a"]})
 
     def test_M52_writer_names_limit_is_exact(self):
-        names = ["svc.N_%d" % i for i in range(sr.WRITER_NAMES_LIMIT + 1)]
+        names = ["svc.N_%d" % i for i in range(K.sitting_runner.WRITER_NAMES_LIMIT + 1)]
         (self.run / "writer-state.json").write_text(json.dumps({"status": "COMPLETE_HOLD", "completed_names": names,
                                                                 "attempted_name": None}))
         self.assertRefused("WRITER_STATE_TOO_MANY_NAMES", sr.writer_state_check, self.run)
@@ -676,7 +677,7 @@ class LaneMRound5(r4.Base):
 
     def test_capacity_needs_every_store_non_empty(self):
         now = real_dt.datetime.now(U)
-        stores = {m: {"source_bytes": 10, "one_client_growth_bytes": 1} for m in sr.capacity_report.MEMBERS}
+        stores = {m: {"source_bytes": 10, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}
         stores["ledger"]["source_bytes"] = 0
         self.assertRefused("CAPACITY_EMPTY_MEASUREMENT", sr.verify, "capacity",
                            {"measured_at": now.isoformat(), "stores": stores}, self.run, self.frozen)

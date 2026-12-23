@@ -17,6 +17,7 @@ import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
 import writer_binding as wb  # noqa: E402
 from runner2_support import independent_export, inventory_export  # noqa: E402
+from table_pins import K  # noqa: E402
 
 
 class LatchAfterPreflight(r13.RealWriterWalk):
@@ -25,7 +26,7 @@ class LatchAfterPreflight(r13.RealWriterWalk):
         """rt-splitsecond's race: a variable name appears in production after the binding was built. The writer's
         preflight refuses it (a name not in the binding), BEFORE READY: nothing is recorded, the latch stays free, no
         write. Round 15: a fresh inventory with the new name is refused too (INVENTORY_NOT_CONVERGED), nothing begun."""
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         self.history(*names[:names.index("secret-provision")])
         inv = self.inventory()
         binding = wb.build(self.baseline, independent_export(self.frozen), inv)
@@ -59,7 +60,7 @@ class LatchAfterPreflight(r13.RealWriterWalk):
         self.assertEqual(prod.writes, [])
 
     def begin_with(self, writer):
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         self.history(*names[:names.index("secret-provision")])
         inv = self.inventory()
         binding = wb.build(self.baseline, independent_export(self.frozen), inv)
@@ -106,7 +107,7 @@ class LatchAfterPreflight(r13.RealWriterWalk):
         self.assertTrue(self.latch_free())
 
     def test_the_binding_must_be_the_inventory(self):
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         self.history(*names[:names.index("secret-provision")])
         inv = self.inventory()
         binding = wb.build(self.baseline, independent_export(self.frozen), inv)

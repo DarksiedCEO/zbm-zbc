@@ -10,6 +10,7 @@ import contextlib
 import copy
 import datetime as dt
 import io
+import hashlib
 import json
 import os
 import shutil
@@ -40,6 +41,7 @@ def _typist_patch():
     return [patch.object(sr, "read_fingerprint", runner2_support.fingerprint_typist())]
 from test_sitting_runner import synthetic_baseline  # noqa: E402
 from runner2_support import att, binding_for, fresh_registry, MemoryKeyStore, merge_evidence, merge_patches  # noqa: E402
+from table_pins import K  # noqa: E402
 
 HEAD = hasattr(sr, "open_run")
 FOUR = ("detection", "ledger", "orchestrator", "stripe-gateway")
@@ -250,7 +252,7 @@ class Base(unittest.TestCase):
 
     def begin_open(self, name, evidence=None, before=()):
         """Leave `name` begun (UNKNOWN) with its prerequisites PASS."""
-        needs = [s["name"] for s in sr.STEPS[: [s["name"] for s in sr.STEPS].index(name)]]
+        needs = [s["name"] for s in K.sitting_runner.STEPS[: [s["name"] for s in K.sitting_runner.STEPS].index(name)]]
         self.history(*(list(before) or needs))
         with patch.object(sr, "open_blockers", lambda n: []):
             args = ["begin", name] + (["--evidence", self.ev(evidence)] if evidence is not None else [])
@@ -829,7 +831,7 @@ class NonObjectEvidenceNeverCrashes(Base):
     """rt-gremlin crash-on-input:439 — JSON arrays/strings for any kind refuse cleanly (no AttributeError)."""
 
     def test_every_kind_refuses_non_objects(self):
-        kinds = sorted({s["evidence"] for s in sr.STEPS if s["evidence"]} | {s["pre"] for s in sr.STEPS if s["pre"]})
+        kinds = sorted({s["evidence"] for s in K.sitting_runner.STEPS if s["evidence"]} | {s["pre"] for s in K.sitting_runner.STEPS if s["pre"]})
         for kind in kinds:
             if kind in ("decisions", "writer_state"):
                 continue
@@ -869,7 +871,7 @@ class EvidenceFuzzNeverCrashes(Base):
             "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(), "first_due_utc_seconds": first_due()},
             "attest": att("backup-proof"), "inventory": __import__("runner2_support").inventory_export(self.frozen),
             "capacity": {"measured_at": now.isoformat(), "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
-                                                                    for m in sr.capacity_report.MEMBERS}},
+                                                                    for m in K.capacity_report.MEMBERS}},
             # Round 12 (path A): ADOPT and the CONVERGE pre-evidence are production exports on the plan's target.
             "adopt": __import__("runner2_support").plan_export(self.frozen),
             "converge": __import__("runner2_support").plan_export(self.frozen),
@@ -1050,7 +1052,7 @@ class FreezeRefusesMalformedBaselines(unittest.TestCase):
         self.assertEqual(set(fp.INPUTS), on_disk)
         for must in ("sitting_runner.py", "freeze_plan.py", "compliance_commission.py", "provision_operator.py",
                      "credential_plan.py", "capacity_report.py", "phase_templates.py", "open_decisions.json"):
-            self.assertIn(must, fp.INPUTS)
+            self.assertIn(must, K.freeze_plan.INPUTS)
 
 
 class FreezeInputsAndOutput(unittest.TestCase):
@@ -1104,7 +1106,7 @@ class FreezeInputsAndOutput(unittest.TestCase):
             fp.decode_baseline(b"{}")
         exact = json.dumps(baseline())
         exact += " " * (fp.BASELINE_LIMIT - len(exact))
-        self.assertEqual(len(exact), fp.BASELINE_LIMIT)
+        self.assertEqual(len(exact), K.freeze_plan.BASELINE_LIMIT)
         self.assertEqual(fp.freeze(exact)["schema"], "gate5-frozen-plan-v1")
 
     def test_read_baseline(self):
@@ -1112,7 +1114,7 @@ class FreezeInputsAndOutput(unittest.TestCase):
             ok = Path(d) / "ok.json"
             body = json.dumps(baseline())
             ok.write_text(body + " " * (fp.BASELINE_LIMIT - len(body)))
-            self.assertEqual(len(fp.read_baseline(str(ok))), fp.BASELINE_LIMIT)
+            self.assertEqual(len(fp.read_baseline(str(ok))), K.freeze_plan.BASELINE_LIMIT)
             big = Path(d) / "big.json"
             big.write_text(" " * (fp.BASELINE_LIMIT + 1))
             for path, code in ((big, "TOO_LARGE"), (Path(d) / "missing.json", "UNREADABLE"), (Path(d), "")):
@@ -1139,7 +1141,7 @@ class FreezeInputsAndOutput(unittest.TestCase):
                                capture_output=True, text=True, timeout=60, env=env)
             self.assertEqual(r.returncode, 0, r.stderr)
             shown = json.loads(r.stdout)
-            self.assertEqual(shown["plan_sha256"], fp.sha(out.read_bytes()))
+            self.assertEqual(shown["plan_sha256"], hashlib.sha256(out.read_bytes()).hexdigest())
             self.assertEqual(shown["status"], "HOLD")
             self.assertEqual(shown["open_decisions"], ["D14-audit-price", "D16-seo-robots-fix"])
             self.assertEqual(out.stat().st_mode & 0o777, 0o600)
@@ -1284,7 +1286,7 @@ class EvidenceSingleUse(Base):
         self.assertEqual(self.call("close", "compliance-commission", "--result", "PASS", "--evidence", f), 0)
         run2 = self.root / "run2"
         run2.mkdir(mode=0o700)
-        prior = [s["name"] for s in sr.STEPS[: [s["name"] for s in sr.STEPS].index("compliance-commission")]]
+        prior = [s["name"] for s in K.sitting_runner.STEPS[: [s["name"] for s in K.sitting_runner.STEPS].index("compliance-commission")]]
         self.history(*prior, run=run2)
         # Round 3: single use is keyed by canonical JSON, so the second run needs a semantically different guard
         # readback (a re-indented copy of the first is refused as reused evidence).
@@ -1882,7 +1884,7 @@ class WholeSittingWiring(Base):
             **{"owner-activation:" + o: {"staged_services": [o], "unrelated_staged_changes": 0,
                                          "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
                                          **owner_ok()}  # R10-Q2: seo too
-               for o in sr.OWNER_ORDER},
+               for o in K.sitting_runner.OWNER_ORDER},
             "control-activation": {**staged("control-activation"), **control_ok()},
             "crash-notification": lambda: __import__("runner2_support").crash_evidence(),
             "schedule-activation": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(),
@@ -1890,7 +1892,7 @@ class WholeSittingWiring(Base):
             # Round 10 (B3): measured after capacity's begin, so built at close time.
             "capacity": lambda: {"measured_at": dt.datetime.now(dt.timezone.utc).isoformat(),
                                  "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
-                                            for m in sr.capacity_report.MEMBERS}},
+                                            for m in K.capacity_report.MEMBERS}},
         }
         close_ev["owner-activation:seo"]["seo_capabilities_by_env"] = ["audit", "fetch", "render", "ai_probe"]
         pre = {"secret-provision": lambda: __import__("runner2_support").inventory_export(self.frozen, self.binding_obj()),
@@ -1899,7 +1901,7 @@ class WholeSittingWiring(Base):
         self.assertEqual(self.call("init"), 0)
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", side_effect=writer):
             # Round 10: a sitting run is every step but admission (admission is a separate admission run).
-            for s in [x for x in sr.STEPS if x["name"] in getattr(sr, "SITTING_STEPS", [y["name"] for y in sr.STEPS])]:
+            for s in [x for x in K.sitting_runner.STEPS if x["name"] in getattr(sr, "SITTING_STEPS", [y["name"] for y in K.sitting_runner.STEPS])]:
                 n = s["name"]
                 args = ["begin", n] + (["--evidence", self.ev(pre[n]() if callable(pre[n]) else pre[n])] if n in pre else []) + (
                     ["--binding", str(binding)] if s["kind"] == "writer" else [])
@@ -1914,7 +1916,7 @@ class WholeSittingWiring(Base):
         st = sr.status(self.run)
         self.assertEqual(st["chain"], "VALID")
         self.assertEqual({x["status"] for x in st["steps"]}, {"PASS"})
-        n_steps = len(getattr(sr, "SITTING_STEPS", sr.STEPS))
+        n_steps = len(getattr(sr, "SITTING_STEPS", K.sitting_runner.STEPS))
         self.assertEqual(len([p for p in self.run.iterdir() if p.name.startswith("rec-")]), 2 * n_steps)
         if hasattr(sr, "SITTING_STEPS"):
             self.assertEqual(st["run"], "SITTING1_COMPLETE")

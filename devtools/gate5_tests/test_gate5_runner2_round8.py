@@ -18,6 +18,7 @@ import datetime as real_dt
 import errno
 import fcntl
 import io
+import hashlib
 import json
 import os
 import re
@@ -43,6 +44,7 @@ import test_gate5_runner2_round4 as r4  # noqa: E402
 from runner2_support import authorized, binding_for, captured_at, deployment_id  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from test_sitting_runner import synthetic_baseline  # noqa: E402
+from table_pins import K  # noqa: E402
 
 U = real_dt.timezone.utc
 REAL_CONFIRM = sr.confirm  # saved before any test patches it
@@ -197,7 +199,7 @@ class CapacityPerStore(Exact, unittest.TestCase):
     def ev(self, growths, source=1000):
         at = real_dt.datetime.now(U).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         return {"measured_at": at, "stores": {m: {"source_bytes": source, "one_client_growth_bytes": g}
-                                              for m, g in zip(sorted(sr.capacity_report.MEMBERS), growths)}}
+                                              for m, g in zip(sorted(K.capacity_report.MEMBERS), growths)}}
 
     def verify(self, ev):
         # Round 10 (B3): capacity is measured after the step's UNKNOWN record; a stand-in run context with that record,
@@ -313,7 +315,7 @@ class StopCompletesFail(Exact, r4.Base):
         with patch.object(sr.os, "link", faulty):
             msg = self.assertRefusedIn("FAIL_RECORD_UNWRITTEN:baseline", self.close, "baseline", None, "FAIL")
         self.assertNotIn("STOP_RECORD_UNWRITTEN", msg)
-        self.assertEqual(sr.status(self.run)["tail"], sr.INTENT_WITHOUT_RECORD)
+        self.assertEqual(sr.status(self.run)["tail"], K.sitting_runner.INTENT_WITHOUT_RECORD)
         self.assertEqual(self.stop_cmd(), 2)
         st = sr.status(self.run)
         self.assertEqual((st["chain"], st["stopped"]), ("VALID", True))
@@ -395,7 +397,7 @@ class FreezeSingleRead(Exact, unittest.TestCase):
         variant = text.replace(old, "3" * 64).encode()
         inputs["release_images.json"] = variant
         plan = fp.freeze(json.dumps(synthetic_baseline()), "ab" * 20, inputs=inputs)
-        self.assertEqual(plan["input_sha256"]["release_images.json"], fp.sha(variant))
+        self.assertEqual(plan["input_sha256"]["release_images.json"], hashlib.sha256(variant).hexdigest())
         self.assertIn("3" * 64, json.dumps(plan["phases"]))
         self.assertNotIn(old, json.dumps(plan["phases"]))
 
@@ -522,7 +524,7 @@ class ReportMailbox(Exact, unittest.TestCase):
                          {"client@example.com"})
 
     def test_same_hostname_grammar_as_freeze_plan(self):
-        self.assertEqual(rd.HOSTNAME.pattern, fp.HOSTNAME.pattern)
+        self.assertEqual(rd.HOSTNAME.pattern, K.freeze_plan.HOSTNAME["re"])
 
 
 # =========================================================================== 11. writer_binding CLI

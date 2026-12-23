@@ -20,9 +20,10 @@ import export_rows as X  # noqa: E402
 import runner2_support as rs  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
+from table_pins import K  # noqa: E402
 
 refused, svc = r13.refused, r13.svc
-STEPS = [s["name"] for s in sr.STEPS if s["name"] != "admission"]
+STEPS = [s["name"] for s in K.sitting_runner.STEPS if s["name"] != "admission"]
 
 
 def before(name):
@@ -115,7 +116,7 @@ class ExportIsItsOwnFile(Base):
             self.assertTrue(sr.status(self.run)["stopped"])
 
     def test_only_secret_commit_takes_one(self):
-        self.assertEqual([s["name"] for s in sr.STEPS if s["pre_export"]], ["secret-commit"])
+        self.assertEqual([s["name"] for s in K.sitting_runner.STEPS if s["pre_export"]], ["secret-commit"])
         g, e = self.files()
         self.assertEqual(self.begin(self.ev(g)), "SECRET_COMMIT_EXPORT_REQUIRED")
         self.fresh_run()
@@ -312,7 +313,7 @@ class Credentials(Base):
     def test_the_plans_own_commands_are_not_secrets(self):
         cmds = [sr.COMMISSION_ONE_SHOT] + [o["arguments"].get("startCommand") for p in sr.templates()["phases"]
                                            for o in p.get("operations", [])]
-        cmds += [a for s in sr.STEPS for a in (*s["actions"], s["rollback"])]
+        cmds += [a for s in K.sitting_runner.STEPS for a in (*s["actions"], s["rollback"])]
         self.assertGreater(len(cmds), 50)
         self.assertEqual([c for c in cmds if type(c) is str and sr.freeze_plan.SECRET_TEXT.search(c)], [])
 

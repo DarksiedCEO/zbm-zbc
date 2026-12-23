@@ -20,6 +20,7 @@ typing is simulated through the sr.read_fingerprint seam or a fake terminal.
 import contextlib
 import errno
 import io
+import hashlib
 import json
 import os
 import sys
@@ -104,7 +105,8 @@ class FounderTypesFingerprints(Exact, r4.Base):
                                    for r in rows])
         rec = sr.chain_record(sr.load_chain(self.run, *sr.load_manifest(self.run)), "decisions", "PASS")
         obj = live()
-        self.assertEqual(rec["facts"]["decisions_sha256"], sr.sha(sr.canonical(obj)))
+        self.assertEqual(rec["facts"]["decisions_sha256"], hashlib.sha256(
+            (json.dumps(obj, sort_keys=True, separators=(",", ":")) + "\n").encode()).hexdigest())
         self.assertEqual(rec["facts"]["decisions"], [[r["id"], r["status"], r["blocks"]] for r in rows])
         self.assertEqual(rec["facts"]["founder_typed_fp"], {r["id"]: fp_of(r) for r in rows})
         self.assertIn("founder typed the fp of every one", rec["note"])

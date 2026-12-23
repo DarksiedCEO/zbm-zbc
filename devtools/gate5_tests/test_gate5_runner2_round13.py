@@ -36,6 +36,7 @@ import test_gate5_runner2_round11 as r11  # noqa: E402
 import writer_binding as wb  # noqa: E402
 from runner2_support import (begin_facts, begun_at, captured_at, chain_pass, closed_configuration_close, converged_values, inventory_export,  # noqa
                              live_shape_export, plan_export, reviewed_head)
+from table_pins import K  # noqa: E402
 
 U = dt.timezone.utc
 
@@ -72,7 +73,7 @@ class LiveBase(r11.Admission):
     def converge_ready(self):
         """closed-configuration begun (its begin record about 61 s in the past, so a converged export stamped now is
         more than CAPTURE_SKEW after it)."""
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         chain_pass(self.run, self.plan, *names[:names.index("closed-configuration")])
         past = dt.datetime.now(U) - dt.timedelta(seconds=61)
         real = sr.dt.datetime
@@ -182,7 +183,7 @@ class ConvergeFullComparison(LiveBase):
         self.assertEqual(refused(self.close_cc, ev, bad, due), "CONVERGE_VALUES_SCHEMA")
 
     def test_values_target_names_are_not_credentials(self):
-        secrets = {n for _, n in sr.credential_plan.REQUIRED | set(sr.credential_plan.URLS)}
+        secrets = {n for _, n in K.credential_plan.REQUIRED | set(K.credential_plan.URLS)}
         self.assertFalse({n for tt in sr.converge_target().values() for n in tt["set"]} & secrets)
 
     def test_converged_export_must_be_after_the_commit(self):
@@ -211,7 +212,7 @@ class ConvergeFullComparison(LiveBase):
         self.assertEqual(refused(self.close_cc, ev), "CONVERGED_NOT_PLAN_TARGET")
 
     def test_begin_prints_a_readable_table(self):
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         chain_pass(self.run, self.plan, *names[:names.index("closed-configuration")])
         pre = dict(self.baseline, captured_at=captured_at(20))
         for s in pre["services"]:  # the 4 repo services as the recorded repoint left them
@@ -240,7 +241,7 @@ class ConvergeFullComparison(LiveBase):
         with patch.object(sr.dt, "datetime", Clock):
             msg = refused(self.call, "close", "closed-configuration", "--result", "PASS", "--evidence",
                           self.ev(closed_configuration_close(self.frozen, T.first_due(later), ev)))
-        self.assertEqual(msg, sr.BASELINE_STALE)
+        self.assertEqual(msg, K.sitting_runner.BASELINE_STALE)
 
 
 class AdoptFullComparison(LiveBase):
@@ -294,7 +295,7 @@ class AdoptFullComparison(LiveBase):
         self.assertEqual(refused(sr.verify, "adopt", bad, self.run, self.frozen), "ADOPT_NOT_PLAN_TARGET")
 
     def test_converge_begin_freshness(self):
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         chain_pass(self.run, self.plan, *names[:names.index("closed-configuration")])
         run = sr.open_run(self.run, self.plan)[0]
         last = dt.datetime.fromisoformat(run.chain[-1]["at"])
@@ -344,7 +345,7 @@ class ConvergeTargetSettings(LiveBase):
                          "CONVERGE_INCOMPLETE:observer:deploy:drainingSeconds;observer:deploy:restartPolicyType")
 
     def test_begin_table_lists_the_differing_settings(self):
-        names = [x["name"] for x in sr.STEPS]
+        names = [x["name"] for x in K.sitting_runner.STEPS]
         self.history(*names[:names.index("closed-configuration")])
         run = sr.open_run(self.run, self.plan)[0]
         got = sr.converge_begin(plan_export(self.frozen), self.frozen, run, dt.datetime.now(dt.timezone.utc))
@@ -635,7 +636,7 @@ class RealWriterWalk(T.Base):
         return plan_export(self.frozen, converged=True)
 
     def walk_to_writer(self, add=(), typed=None):
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         inv = self.inventory(add)  # round 15: before the history (it may freeze the plan again)
         self.history(*names[:names.index("secret-provision")])
         binding = wb.build(self.baseline, plan_export(self.frozen), inv)
@@ -691,7 +692,7 @@ class RealWriterWalk(T.Base):
         self.assertEqual(state["status"], "COMPLETE_HOLD")
         written = set(state["completed_names"])
         for name in ("BACKUP_RESTIC_PASSWORD", "BACKUP_B2_KEY_ID", "BACKUP_B2_APPLICATION_KEY"):
-            self.assertLessEqual({s + "." + name for s in ("coordinator",) + sr.credential_plan.OWNERS}, written)
+            self.assertLessEqual({s + "." + name for s in ("coordinator",) + K.credential_plan.OWNERS}, written)
         self.assertIn("observer.BACKUP_RESEND_API_KEY", written)
         self.assertEqual(self.prod.data["observer"]["BACKUP_RESEND_API_KEY"], TYPED["observer.BACKUP_RESEND_API_KEY (new)"])
         self.assertEqual(sorted(self.prod.writes), sorted(tuple(x.split(".", 1)) for x in written))

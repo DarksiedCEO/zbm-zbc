@@ -28,6 +28,7 @@ import test_gate5_runner2_round4 as r4  # noqa: E402
 from runner2_support import stop_marker  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from test_gate5_runner2_round6 import drop_stop_on  # noqa: E402
+from table_pins import K  # noqa: E402
 
 U = real_dt.timezone.utc
 
@@ -113,7 +114,7 @@ class RegistryCrashProof(Refuses, r4.Base):
         with patch.object(sr, "_tmp_with", full_disk):
             r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
         self.assertIn("EVIDENCE_CLAIM_FAILED_RUN_STOPPED", str(r))
-        self.assertEqual([e for e in os.listdir(self.root / sr.REGISTRY_NAME)], [])  # no torn marker
+        self.assertEqual([e for e in os.listdir(self.root / K.sitting_runner.REGISTRY_NAME)], [])  # no torn marker
         self.assertEqual(self.status_of("baseline"), "FAIL")  # the PASS is revoked
         self.assertTrue(self.stopped())
 
@@ -157,7 +158,7 @@ class RegistryCrashProof(Refuses, r4.Base):
     def test_r09_two_markers_without_anchor_refuse(self):
         reg = self.root / sr.REGISTRY_NAME
         reg.mkdir(mode=0o700)
-        h = sr.ZERO
+        h = "0" * 64
         for n, e in enumerate(("1" * 64, "2" * 64), 1):
             (reg / e).write_text(json.dumps({"run_id": "r", "step": "baseline", "n": n, "prev": h}))
             h = sr.registry_link(h, e)
@@ -338,7 +339,7 @@ class ImageSource(Refuses, unittest.TestCase):
 
     def test_every_copied_file_is_covered(self):
         files = sr.image_source_files()
-        self.assertEqual(len(files), sr.IMAGE_SOURCE_COUNT)
+        self.assertEqual(len(files), K.sitting_runner.IMAGE_SOURCE_COUNT)
         self.assertIn("deploy/gate5/compliance_commission.py", files)
         self.assertEqual(sum(f.startswith("services/compliance-py/src/") for f in files), 38)
         sr.image_source_check()

@@ -24,6 +24,7 @@ import sitting_runner as sr  # noqa: E402
 import runner2_support as rs  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
+from table_pins import K  # noqa: E402
 
 refused = r13.refused
 SAYS_NOTHING = "NOTHING_DURABLE_TREAT_RUN_AS_STOPPED"
@@ -136,7 +137,7 @@ class Base(r4.Base):
     def commands(self):
         """name -> (prepare, act). Each act is one command as the operator runs it; its refusal text or None."""
         ev = lambda: rs.att("backup-proof")  # noqa: E731
-        names = [s["name"] for s in sr.STEPS]
+        names = [s["name"] for s in K.sitting_runner.STEPS]
         prior = names[:names.index("backup-proof")]
 
         def mistyped(act):
@@ -448,7 +449,7 @@ class OneTimeLatch(Base):
     STEP = "compliance-commission"
 
     def opened(self):
-        names = [s["name"] for s in sr.STEPS]
+        names = [s["name"] for s in K.sitting_runner.STEPS]
         self.new_run(*names[:names.index(self.STEP)], begun=self.STEP)
         m = json.loads((self.run / "manifest.json").read_text())
         return m["run_id"]

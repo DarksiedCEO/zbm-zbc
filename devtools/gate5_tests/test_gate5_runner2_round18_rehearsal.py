@@ -25,11 +25,12 @@ import oracle_facts as O  # noqa: E402
 import runner2_support as rs  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
+from table_pins import K  # noqa: E402
 
 U = dt.timezone.utc
 refused, svc = r13.refused, r13.svc
 REPOINT = "production-branch-repoint"
-SITTING = [s["name"] for s in sr.STEPS if s["name"] != "admission"]
+SITTING = [s["name"] for s in K.sitting_runner.STEPS if s["name"] != "admission"]
 
 
 def frozen_with(change=lambda b: None):
@@ -322,7 +323,7 @@ class Rehearsed(unittest.TestCase):
             self.assertEqual(refused(sr.PlannedMerge, base), "MERGE_LANE_EMPTY")
             self.assertEqual(refused(sr.PlannedMerge, "0" * 40), "MERGE_COMMIT_UNVERIFIABLE")
             planned = sr.PlannedMerge(reviewed)
-            self.assertIn("brings in exactly", sr.merge_commit_check(sr.PLANNED_MERGE, reviewed, base, planned))
+            self.assertIn("brings in exactly", sr.merge_commit_check(K.sitting_runner.PLANNED_MERGE, reviewed, base, planned))
         # the real merge must be newer than main's tip at the repoint
         self.assertIsNone(refused(sr.merge_commit_check, squash, reviewed, base))
         for since in (squash, tip):

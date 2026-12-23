@@ -43,6 +43,7 @@ import test_gate5_runner2_round4 as r4  # noqa: E402
 from runner2_support import captured_at, deployment_id  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from test_gate5_runner2_round4b import binding  # noqa: E402
+from table_pins import K  # noqa: E402
 
 U = real_dt.timezone.utc
 
@@ -234,7 +235,7 @@ class BindingBytes(Exact, r4.Base):
         self.assertEqual(calls, [])  # refused before any CLI call
 
     def test_writer_requires_the_digest(self):
-        args = ["--apply", "--binding", "b", "--state", "s", *["--confirm-" + f for f in sr.WRITER_FLAGS]]
+        args = ["--apply", "--binding", "b", "--state", "s", *["--confirm-" + f for f in K.sitting_runner.WRITER_FLAGS]]
         with patch.object(po, "read_binding", side_effect=AssertionError("must not read")):
             self.assertRaises(po.Refused, po.main, args)
 

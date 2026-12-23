@@ -4,6 +4,7 @@ import os
 import uuid as _uuid
 
 import sitting_runner as sr
+from table_pins import K  # round 18: every constant of the code as a pinned literal
 import oracle_facts as O  # round 16 (REDESIGN B): the literal oracle (imports nothing)
 
 IMAGE = 'a' * 64
@@ -107,7 +108,7 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
                                         'main_tip': str(sr.MERGE_BASE_COMMIT)} if n == 'production-branch-repoint' else None)
         f = facts.get(n)
         if n == 'production-branch-repoint' and f is None:
-            f = {'images': images or {s: IMAGE for s in sr.pt.REPO_SOURCED}}
+            f = {'images': images or {s: IMAGE for s in K.phase_templates.REPO_SOURCED}}
         if n == 'decisions' and f is None:
             f = decisions_facts()  # round 9: what a real decisions PASS records (DECISIONS_CHANGED reads it)
         run.append(n, 'PASS', facts=f)
@@ -352,8 +353,8 @@ def authorized(baseline):
     state, brief item 2): production as the writer finds it is production as the baseline froze it plus the
     closed-configuration phase, so the baseline itself carries the credential names a writer binding needs
     (precheck_names) and the EMPTY client-portal (D01: no source, no variables)."""
-    baseline["environment"]["project"]["id"] = sr.provision_operator.AUTHORIZED_TARGET["project_id"]
-    baseline["environment"]["environment"]["id"] = sr.provision_operator.AUTHORIZED_TARGET["environment_id"]
+    baseline["environment"]["project"]["id"] = K.provision_operator.AUTHORIZED_TARGET["project_id"]
+    baseline["environment"]["environment"]["id"] = K.provision_operator.AUTHORIZED_TARGET["environment_id"]
     names = precheck_names()
     for s in baseline["services"]:
         n = s["service"]["name"]
@@ -372,7 +373,7 @@ def binding_for(baseline, new_ids=None):
     """A valid synthetic writer binding for the run frozen from `baseline` (existing ids from it; new roles from
     new_ids, else fresh UUIDs), as the runner validates it before begin (R4-Q1)."""
     import uuid
-    roles = sorted({s for s, n in sr.credential_plan.REQUIRED | set(sr.credential_plan.URLS)})
+    roles = sorted({s for s, n in K.credential_plan.REQUIRED | set(K.credential_plan.URLS)})
     ids = {s["service"]["name"]: s["service"]["id"] for s in baseline["services"]}
     ids.update((new_ids or {}).get("services", {}))
     names = precheck_names()
@@ -657,7 +658,7 @@ def live_shape_export(kind="sitting", captured=None, ids=None):
     # ids (optional): {'services': {name: id}, 'volumes': {owner: id}}, e.g. a frozen plan's target (the export of
     # the same production after sitting 1); fresh uuids otherwise.
     sids = dict(ids["services"]) if ids else {n: str(uuid.uuid4()) for n in names}
-    vids = dict(ids["volumes"]) if ids else {n: str(uuid.uuid4()) for n in sorted(fp.OWNERS + fp.NEW_VOLUMES)}
+    vids = dict(ids["volumes"]) if ids else {n: str(uuid.uuid4()) for n in sorted(K.freeze_plan.OWNERS + K.freeze_plan.NEW_VOLUMES)}
     volumes, services = [], []
     for n in sorted(vids):
         # Round 16: volume name and state are not in the r14 facts file (not reported): null.
@@ -699,9 +700,9 @@ def live_shape_export(kind="sitting", captured=None, ids=None):
                          "latestDeployment": ({"id": _LATEST[n][0], "at": _LATEST[n][1]} if n in _LATEST else None)})
     export = {"schema": 1, "captured_at": captured or captured_at(), "authority": "live-shape-fixture",
               # Round 16: the environment-level facts are not in the r14 facts file: null (not reported).
-              "environment": {"project": {"id": sr.provision_operator.AUTHORIZED_TARGET["project_id"],
+              "environment": {"project": {"id": K.provision_operator.AUTHORIZED_TARGET["project_id"],
                                           "name": "zbm-zbc", "workspaceName": None},
-                              "environment": {"id": sr.provision_operator.AUTHORIZED_TARGET["environment_id"],
+                              "environment": {"id": K.provision_operator.AUTHORIZED_TARGET["environment_id"],
                                               "name": "production", "isEphemeral": None},
                               "staged": False, "region": None,
                               "services": [{"id": sids[n], "name": n} for n in names], "volumes": volumes,
@@ -890,7 +891,7 @@ def with_converge_evidence(argv, frozen_path, write):
 
 def begun_at(run_dir, plan_path, name):
     """Round 12: every step before `name` PASS (chain_pass) and `name` begun (its UNKNOWN record)."""
-    names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+    names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
     chain_pass(run_dir, plan_path, *names[:names.index(name)])
     return chain_begin(run_dir, plan_path, name)
 

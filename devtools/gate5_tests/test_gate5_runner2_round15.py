@@ -38,6 +38,7 @@ import oracle_facts as O  # noqa: E402
 import writer_binding as wb  # noqa: E402
 from runner2_support import (begun_at, captured_at, chain_pass, independent_export, inventory_export,  # noqa: E402
                              reviewed_head)
+from table_pins import K  # noqa: E402
 
 svc = r13.svc
 U = dt.timezone.utc
@@ -105,7 +106,7 @@ class InventoryConverged(r13.RealWriterWalk):
         self.run.mkdir(mode=0o700)
 
     def drifted(self, mutate):
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         inv = self.inventory()
         self.history(*names[:names.index("secret-provision")])
         mutate(inv)
@@ -415,7 +416,7 @@ class OneRulebook(unittest.TestCase):
     def test_a_caller_map_slot_is_a_map_not_a_token(self):
         """M35: the caller-map branch deleted would accept a bare token for a map slot."""
         token = "ab" * 32
-        for k in cp.CALLERS:
+        for k in K.credential_plan.CALLERS:
             with self.subTest(k):
                 self.assertIsNotNone(refused(cp.check_entry, k, token))
         legal = ("legal", "LEGAL_CALLER_TOKENS")
@@ -426,7 +427,7 @@ class OneRulebook(unittest.TestCase):
         """stripe-gateway's caller token absent from its own slot, its only other source finance's FIN_CALLER_TOKENS
         still to be typed: no rule may refuse it yet (it may come from the map; it is not a generated role)."""
         role = ("stripe-gateway", "STRIPE_GATEWAY_CALLER_TOKEN")
-        raw = {k: None for k in cp.FORBIDDEN | {role}}
+        raw = {k: None for k in K.credential_plan.FORBIDDEN | {role}}
         pending = cp.REQUIRED - set(raw)
         self.assertIn(("finance", "FIN_CALLER_TOKENS"), pending)
         self.assertIsNone(refused(cp.rules, raw, pending))
@@ -441,10 +442,10 @@ class OneRulebook(unittest.TestCase):
                       json.dumps({"ab" * 32: dict(g, scope="admin")}), "[]", "nope"):
             with self.subTest(value[:30]):
                 entry = refused(cp.check_entry, cp.LEDGER_MAP, value) is None
-                raw = {k: None for k in cp.REQUIRED}
+                raw = {k: None for k in K.credential_plan.REQUIRED}
                 raw[cp.LEDGER_MAP] = value
                 pending = cp.REQUIRED - cp.FORBIDDEN - {cp.LEDGER_MAP}
-                alone = refused(cp.rules, {k: raw[k] for k in cp.REQUIRED - pending}, pending) is None
+                alone = refused(cp.rules, {k: raw[k] for k in K.credential_plan.REQUIRED - pending}, pending) is None
                 self.assertEqual(entry, alone)
 
 
@@ -454,7 +455,7 @@ class EntryReasked(r13.RealWriterWalk):
     after every entry)."""
 
     def test_type_error_shape_is_a_reask(self):
-        role = cp.LEDGER_MAP
+        role = K.credential_plan.LEDGER_MAP
         self.sealed = [role]
         inv = self.inventory()
         binding = wb.build(self.baseline, independent_export(self.frozen), inv)
@@ -586,9 +587,9 @@ class PortalDefaults(r13.LiveBase):
 # =========================================================================== 12-15, 17: texts and the receipt
 class TextsSayWhatIsChecked(unittest.TestCase):
     def test_no_not_deployment_id_anywhere(self):
-        texts = [a for s in sr.STEPS for a in s["actions"]] + [json.dumps(sr.templates())]
+        texts = [a for s in K.sitting_runner.STEPS for a in s["actions"]] + [json.dumps(sr.templates())]
         self.assertFalse([x for x in texts if "not deployment ID" in x])
-        self.assertIn("deployment id not recorded at any earlier step", " ".join(sr.BY_NAME["secret-commit"]["actions"]))
+        self.assertIn("deployment id not recorded at any earlier step", " ".join(K.sitting_runner.BY_NAME["secret-commit"]["actions"]))
 
     def test_d07_clause_and_fp(self):
         rows = fp.check_decision_ids(fp.check_decisions(fp.parse_decisions(
@@ -648,7 +649,7 @@ class ConvergeRolesFromBegin(r13.LiveBase):
     def test_recorded_roles_equal_the_independent_ones(self):
         roles = rs.independent_converge_roles(self.frozen)
         self.assertTrue(roles)
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
+        names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
         self.history(*names[:names.index("closed-configuration")])
         with patch.object(sr, "open_blockers", lambda n: []):
             self.assertEqual(self.call("begin", "closed-configuration"), 0)
@@ -769,7 +770,7 @@ class MutagenRT16(unittest.TestCase):
         with patch.object(po, "checked_read", lambda b, s, read: read(s)):  # let the oversized value through the read
             prompts = []
             data = {"finance": {"FIN_CALLER_TOKENS": "{}" + " " * 70000}}
-            names = {s: [] for s in {x for x, _ in cp.REQUIRED | set(cp.URLS)}}
+            names = {s: [] for s in {x for x, _ in K.credential_plan.REQUIRED | set(K.credential_plan.URLS)}}
             names["finance"] = ["FIN_CALLER_TOKENS"]
             binding = {"services": {s: {"names": n} for s, n in names.items()}}
             with patch.object(cp, "names_precheck", lambda n: []):

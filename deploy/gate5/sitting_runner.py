@@ -3669,7 +3669,8 @@ GUARD_KINDS = {'compliance_guard': frozenset(), 'commission_guard': COMMISSION_G
 
 def _prefixes(*words):
     """Every non-empty prefix of each word, longest first, regex-escaped (an alternation of exact prefixes)."""
-    return '|'.join(sorted({re.escape(w[:i]) for w in words for i in range(1, len(w) + 1)}, key=len, reverse=True))
+    return '|'.join(sorted({re.escape(w[:i]) for w in words for i in range(1, len(w) + 1)},
+                           key=lambda p: (-len(p), p)))  # round 18: one order in every process
 
 # Round 8: the raw-text form of the fatal facts, for guard evidence that does not even parse leniently. Round 9
 # (rt-counterfeit fail-open-check:2361, rt-gremlin info:2361): a value cut off by the END of the text (\Z, never '$',

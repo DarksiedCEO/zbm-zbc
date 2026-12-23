@@ -38,9 +38,10 @@ import test_gate5_runner2_round4 as r4  # noqa: E402
 from runner2_support import att, captured_at, reviewed_head  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from test_gate5_runner2_round9 import Exact, live, fp_of  # noqa: E402
+from table_pins import K  # noqa: E402
 
 U = dt.timezone.utc
-SITTING_STEPS = tuple(s["name"] for s in sr.STEPS if s["name"] != "admission")
+SITTING_STEPS = tuple(s["name"] for s in K.sitting_runner.STEPS if s["name"] != "admission")
 
 
 def now_canonical():
@@ -51,7 +52,7 @@ def adopted_ids(b):
     """Round 12 (path A): the ids of the 5 adopted services and 3 adopted volumes, as an export shows them."""
     sids = {s["service"]["name"]: s["service"]["id"] for s in b["services"]}
     vids = {v["mountedOn"]["serviceName"]: v["id"] for v in b["environment"]["volumes"]}
-    return {"services": {n: sids[n] for n in fp.NEW}, "volumes": {n: vids[n] for n in fp.NEW_VOLUMES}}
+    return {"services": {n: sids[n] for n in K.freeze_plan.NEW}, "volumes": {n: vids[n] for n in K.freeze_plan.NEW_VOLUMES}}
 
 
 def post_sitting_baseline(pre, new_ids):
@@ -86,8 +87,8 @@ def post_sitting_baseline(pre, new_ids):
 
 def new_ids():
     """Fresh ids for the adopted roles: NOT the ones the sitting plan pins (a foreign or recreated set)."""
-    return {"services": {n: str(uuid.uuid4()) for n in fp.NEW},
-            "volumes": {n: str(uuid.uuid4()) for n in fp.NEW_VOLUMES}}
+    return {"services": {n: str(uuid.uuid4()) for n in K.freeze_plan.NEW},
+            "volumes": {n: str(uuid.uuid4()) for n in K.freeze_plan.NEW_VOLUMES}}
 
 
 # =========================================================================== A. two-sitting split
@@ -144,7 +145,7 @@ class TwoSittings(Exact, r4.Base):
             self.assertEqual(rec["facts"]["founder_typed_fp"], {r["id"]: fp_of(r) for r in live()["decisions"]})
             self.assertEqual(self.adm(d, plan, "begin", "capacity"), 0)
             cap = {"measured_at": now_canonical(),
-                   "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in sr.capacity_report.MEMBERS}}
+                   "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
             self.assertEqual(self.adm(d, plan, "close", "capacity", "--result", "PASS", "--evidence", self.ev(cap)), 0)
             self.assertEqual(self.adm(d, plan, "begin", "admission"), 0)
             self.assertEqual(self.adm(d, plan, "close", "admission", "--result", "PASS", "--evidence",
@@ -216,7 +217,7 @@ class TwoSittings(Exact, r4.Base):
         self.assertEqual(fp.freeze(json.dumps(post), reviewed_head())["kind"], "sitting")
         frozen = fp.freeze(json.dumps(post), kind="admission")
         self.assertEqual((frozen["kind"], frozen["reviewed_head_commit"]), ("admission", None))
-        self.assertEqual(set(frozen["target"]["services"]), set(fp.EXISTING) | set(fp.NEW))
+        self.assertEqual(set(frozen["target"]["services"]), set(K.freeze_plan.EXISTING) | set(K.freeze_plan.NEW))
 
     def test_positive_control_freeze_of_the_sitting_plan(self):
         """Positive control (holds on 3fa06c7a too): the sitting plan is still frozen from the pre-sitting export."""
@@ -320,7 +321,7 @@ class FreshAfterBegin(Exact, r4.Base):
     def test_capacity_measured_before_begin_refuses(self):
         early = (dt.datetime.now(U) - dt.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         ev = {"measured_at": early,
-              "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in sr.capacity_report.MEMBERS}}
+              "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
         self.history(*before("capacity"))
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "capacity")
