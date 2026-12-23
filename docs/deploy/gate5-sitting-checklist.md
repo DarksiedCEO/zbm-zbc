@@ -1500,6 +1500,8 @@ soon as you confirm. The key-store latch and the STOP and FAIL records follow, w
 missing, `stop` completes them. A STOP file that cannot be read for any reason counts as a STOP. Nothing removes the marker.
 `status` shows `stop_held_by`: NOT_SEEN, MARKER, KEY_STORE, or `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED` (the disk refuses:
 use this run no more, whatever a later command says). A stopped run exits 2, also while busy.
+A mistyped or interrupted `stop`, or a begin or close that names a step this run does not have, records the stop against the
+open step, else the last recorded step (Round 18b). The record log stays readable and `stop` can be given again.
 
 **One-time steps.** The one-time latch is now written before the step's record. So no kill can leave a started step that another
 run does not see. If the begin is killed or the key store fails in between, begin the step again in the SAME run. A run that

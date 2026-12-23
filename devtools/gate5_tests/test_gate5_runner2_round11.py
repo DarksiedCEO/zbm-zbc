@@ -444,7 +444,10 @@ class MutagenRT11(Admission):
     def test_M18_record_of_a_step_not_in_the_run_kind_refuses(self):
         chain_pass(self.run, self.plan, "baseline")
         run = sr.open_run(self.run, self.plan)[0]
-        run.append("admission", "UNKNOWN")  # validly MACed and chained, but admission is no step of a sitting run
+        # Round 18b: the writer refuses it too; to forge a validly MACed and chained one the step is allowed while writing.
+        self.assertExact("RECORD_SCHEMA", run.append, "admission", "UNKNOWN")
+        with patch.dict(sr.KIND_STEPS, sitting=(*sr.KIND_STEPS["sitting"], "admission")):
+            run.append("admission", "UNKNOWN")
         self.assertExact("RECORD_SCHEMA", sr.load_chain, self.run, *sr.load_manifest(self.run))
 
 

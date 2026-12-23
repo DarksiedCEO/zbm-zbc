@@ -64,7 +64,8 @@ class OnePrimitive(unittest.TestCase):
             # the record status or the key-store value 'STOP', never a path
             ("literal", "MacKeychain.set_stop"): 1, ("literal", "Run._anchor"): 1, ("literal", "Run._append"): 1,
             ("literal", "Run._write"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,
-            ("literal", "halt"): 1, ("literal", "load_chain"): 3, ("literal", "revoke_due"): 1})
+            ("literal", "halt"): 1, ("literal", "load_chain"): 3, ("literal", "read_record"): 1,
+            ("literal", "revoke_due"): 1})
 
     def test_every_file_system_question(self):
         """Any other way to look (exists, stat, a directory listing...) is a new entry here."""
@@ -119,6 +120,7 @@ class Base(r4.Base):
     def new_run(self, *history, begun=None):
         self.run = self.root / ("run-" + uuid.uuid4().hex[:8])
         self.run.mkdir(mode=0o700)
+        rs.fresh_registry(self.ks, self.root)  # an attestation has the same bytes in every run: not "already used" here
         if history:
             self.history(*history)
         if begun:
@@ -166,6 +168,7 @@ class Base(r4.Base):
             os.unlink(self.stop_file)
         rc, st = self.status()
         self.assertEqual((rc, st["stopped"]), (2, True), note)
+        self.assertNotEqual(st["chain"], "INVALID", note)  # round 18b
         for act in (("init",), ("begin", "baseline"), ("begin", "merge"), ("begin", "capacity"), ("begin", "schedule-removal")):
             self.assertIsNotNone(refused(self.call, *act), (note, act))
         with contextlib.suppress(sr.Refused):

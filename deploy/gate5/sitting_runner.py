@@ -1350,6 +1350,36 @@ def create_manifest(d, plan_sha, frozen, code, sitting1=None):
 COMMITTED, UNANCHORED_RECORD, INTENT_WITHOUT_RECORD = 'COMMITTED', 'UNANCHORED_RECORD', 'INTENT_WITHOUT_RECORD'
 UNCOMMITTED_WRITE = 'UNCOMMITTED_WRITE'  # round 7: a stray temporary file of a crashed write, head unchanged
 
+def read_record(data, m, key, seq, prev, state, stopped, used):
+    """Round 18b: the ONE check of a record's bytes: load_chain applies it to every record it reads and Run._write to the
+    exact bytes it is about to write, before anything is anchored or written, so a record that could not be read back is
+    never written. seq, prev, state (step -> status), stopped and used (evidence identities) describe the chain before it.
+    Returns the record."""
+    need(len(data) <= RECORD_LIMIT, 'RECORD_TOO_LARGE')
+    _, r = strict_json(data, 'RECORD')
+    need(set(r) == RECORD_KEYS and r['schema'] == RECORD_SCHEMA and is_int(r['seq']) and r['seq'] == seq,
+         'RECORD_SCHEMA')
+    need(mac_ok(key, r), 'RECORD_HMAC_INVALID')
+    need(r['run_id'] == m['run_id'] and r['plan_sha256'] == m['plan_sha256']
+         and r['code_sha256'] == sha(canonical(m['code'])), 'RECORD_NOT_BOUND_TO_RUN')
+    need(r['prev_record_sha256'] == prev, 'CHAIN_BROKEN')
+    need(type(r['step']) is str and r['step'] in KIND_STEPS[m['kind']] and r['status'] in RECORD_STATUSES,
+         'RECORD_SCHEMA')
+    before = state.get(r['step'])
+    if r['status'] == 'STOP':
+        need(not stopped and r['evidence_sha256'] is None, 'RECORD_TRANSITION')
+    else:
+        # Round 6b: a PASS can be revoked by FAIL after the STOP record (STOP during its record, failed claim).
+        need((before is None and r['status'] == 'UNKNOWN') or (before == 'UNKNOWN' and r['status'] != 'UNKNOWN')
+             or (before == 'PASS' and r['status'] == 'FAIL' and stopped), 'RECORD_TRANSITION')
+        # FAIL only after the STOP record; nothing but FAIL after it.
+        need((r['status'] == 'FAIL') == stopped, 'RECORD_TRANSITION')
+    seen = set(used)
+    for ev in record_identities(r):
+        need(type(ev) is str and HEX64.fullmatch(ev) is not None and ev not in seen, 'EVIDENCE_REUSED_IN_CHAIN')
+        seen.add(ev)
+    return r
+
 def load_chain(d, m, m_sha, key=None, head=None, ks=None):
     """Verify the whole record chain: contiguous, linked by sha256, every record (and the manifest) HMAC'd with this
     run's key, bound to this run and plan, legal transitions (UNKNOWN once, then exactly one PASS or FAIL; a STOP
@@ -1383,29 +1413,12 @@ def load_chain(d, m, m_sha, key=None, head=None, ks=None):
     for i, n in enumerate(recs, 1):
         need(n == 'rec-%04d.json' % i, 'CHAIN_GAP')
         data = bounded_read(d / n, RECORD_LIMIT, 'RECORD')
-        _, r = strict_json(data, 'RECORD')
-        need(set(r) == RECORD_KEYS and r['schema'] == RECORD_SCHEMA and is_int(r['seq']) and r['seq'] == i,
-             'RECORD_SCHEMA')
-        need(mac_ok(key, r), 'RECORD_HMAC_INVALID')
-        need(r['run_id'] == m['run_id'] and r['plan_sha256'] == m['plan_sha256']
-             and r['code_sha256'] == sha(canonical(m['code'])), 'RECORD_NOT_BOUND_TO_RUN')
-        need(r['prev_record_sha256'] == prev, 'CHAIN_BROKEN')
-        need(type(r['step']) is str and r['step'] in KIND_STEPS[m['kind']] and r['status'] in RECORD_STATUSES,
-             'RECORD_SCHEMA')
-        before = state.get(r['step'])
+        r = read_record(data, m, key, i, prev, state, stopped, used)
         if r['status'] == 'STOP':
-            need(not stopped and r['evidence_sha256'] is None, 'RECORD_TRANSITION')
             stopped = True
         else:
-            # Round 6b: a PASS can be revoked by FAIL after the STOP record (STOP during its record, failed claim).
-            need((before is None and r['status'] == 'UNKNOWN') or (before == 'UNKNOWN' and r['status'] != 'UNKNOWN')
-                 or (before == 'PASS' and r['status'] == 'FAIL' and stopped), 'RECORD_TRANSITION')
-            # FAIL only after the STOP record; nothing but FAIL after it.
-            need((r['status'] == 'FAIL') == stopped, 'RECORD_TRANSITION')
             state[r['step']] = r['status']
-        for ev in record_identities(r):
-            need(type(ev) is str and HEX64.fullmatch(ev) is not None and ev not in used, 'EVIDENCE_REUSED_IN_CHAIN')
-            used.add(ev)
+        used.update(record_identities(r))
         chain.append(r)
         prev = sha(data)
         shas.append(prev)
@@ -1520,8 +1533,6 @@ class Run:
              'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'prev_record_sha256': self.chain.head_sha}
         r['hmac'] = mac(self.key, r)
         data = canonical(r)
-        # Every input is bounded so that the record stays readable (load_chain reads records up to RECORD_LIMIT).
-        need(len(data) <= RECORD_LIMIT, 'RECORD_TOO_LARGE')
         if evidence_sha is not None:
             # Round 5: checked here, claimed only AFTER the record is committed (a refused or crashed transition
             # never burns evidence). Round 6b: a claim that fails after the commit halts the run (below); open_run
@@ -1529,6 +1540,9 @@ class Run:
             # halts the run like at open_run (only a lock timeout is a plain refusal). Round 17: the record's own
             # evidence AND every export nested in it (record_identities).
             evidence_unused(self, record_identities(r), name)
+        # Round 18b: the loader's own check of these very bytes, before anything is anchored or written.
+        used = {i for x in self.chain for i in record_identities(x)}
+        read_record(data, self.m, self.key, seq, self.chain.head_sha, chain_state(self.chain), self.chain.stop_recorded, used)
         rsha = sha(data)
         f = self.d / ('rec-%04d.json' % seq)
         try:
@@ -1896,6 +1910,14 @@ def sitting1_check(run):
     if run is not None and run.m['kind'] == 'admission':
         need(sitting1_binding(run.m['sitting1']['run_dir'], run.m['target']) == run.m['sitting1'], 'SITTING1_CHANGED')
 
+def stop_step(run, name=None, revoke=()):
+    """Round 18b: the step a stop is recorded against, always one of this kind of run: `name` if it is one, else the open
+    step, else a step to revoke, else the step of the last record, else the first step."""
+    steps = KIND_STEPS[run.m['kind']]
+    open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
+    last = [run.chain[-1]['step']] if run.chain else []
+    return next(n for n in (name, *open_steps, *sorted(revoke), *last, steps[0]) if n in steps)
+
 def registry_guard(run, fn, name=None):
     """Round 7: run fn; a broken registry (anything but EVIDENCE_REGISTRY_BUSY) halts the run, then refuses
     EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED. BUSY is a plain retryable refusal."""
@@ -1905,9 +1927,7 @@ def registry_guard(run, fn, name=None):
         code = str(e) if isinstance(e, Refused) else type(e).__name__
         if code == 'EVIDENCE_REGISTRY_BUSY':
             raise
-        if name is None:
-            open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
-            name = open_steps[0] if open_steps else (run.chain[-1]['step'] if run.chain else 'baseline')
+        name = stop_step(run, name)
         if code in ('EVIDENCE_REGISTRY_CONFLICT', 'EVIDENCE_ALREADY_USED'):
             # Round 13 (rt-splitsecond S4 wording): another run holds this run's evidence: a claim conflict between
             # runs (the registry itself reads VALID), named as such. Still a STOP.
@@ -3562,6 +3582,7 @@ def halt(run, name, reason, revoke=False, revoke_steps=()):
     neither the marker nor the latch could be written the refusal says NOTHING_DURABLE. A crash between the writes
     leaves a stopped run; the next command (or `stop`) completes the later layers."""
     run.halted = True
+    name = stop_step(run, name, revoke_steps)  # round 18b: `stop`, `init` or a step of the other kind is no step of this run
     with signals_blocked():
         marked = stop_sighted(run.d, name + ':' + reason, decided=True)
         filed = write_stop(run.d, name, reason)
@@ -3900,8 +3921,7 @@ def stop(d, plan_path):
             with key_store_deadline(HALT_DEADLINE_SECONDS):
                 run._anchor(len(run.chain), run.chain.head_sha, last['status'])
             run.chain.tail = COMMITTED
-        name = open_steps[0] if open_steps else (sorted(revoke)[0] if revoke else
-                                                 (run.chain[-1]['step'] if run.chain else 'baseline'))
+        name = stop_step(run, None, revoke)
         halt(run, name, 'STOP_COMMAND', revoke_steps=revoke)
         claims = 'COMPLETE'
         try:
