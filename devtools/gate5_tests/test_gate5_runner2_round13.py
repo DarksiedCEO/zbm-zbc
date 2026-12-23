@@ -28,6 +28,7 @@ REPO = TESTS.parents[1]
 sys.path.insert(0, str(REPO / "deploy/gate5"))
 sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
+import oracle_facts as O  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round10 as r10  # noqa: E402
@@ -565,8 +566,9 @@ class FakeProduction:
         for mk, bindings in c.CALLERS.items():
             if mk in present:
                 self.data[mk[0]][mk[1]] = json.dumps({k: value(src) for k, src in bindings.items() if src in present})
-        ledger = {hashlib.sha256(value(r).encode()).hexdigest(): c.grant(*g) for r, g in c.LEDGER.items()
-                  if r in present}
+        # round 16 (REDESIGN B): the grants are the LITERAL oracle's (railway.md "## Secrets"), not c.grant()
+        ledger = {hashlib.sha256(value(r).encode()).hexdigest(): dict(O.LEDGER_GRANTS[".".join(r)])
+                  for r in c.LEDGER if r in present}
         self.data[c.LEDGER_MAP[0]][c.LEDGER_MAP[1]] = json.dumps(ledger)
         self.writes, self.n, self.asked, self.typed = [], 0, [], dict(typed or {})
 
@@ -613,6 +615,7 @@ class RealWriterWalk(T.Base):
         equal the converged state): production that differs in names differed already at the baseline, so `add` and
         inventory_drop are applied to the baseline and the plan is frozen again (before any history is recorded)."""
         key = (tuple(map(tuple, add)), tuple(map(tuple, self.inventory_drop)))
+        self.custody_extra = [".".join(x) for x in add]  # round 16: literal names this test adds to production
         if key != ((), ()) and getattr(self, "_names_key", ((), ())) != key:
             b = copy.deepcopy(self.baseline0)
             for s, n in add:

@@ -1127,13 +1127,8 @@ being true with R14-Q1.]
 **new-resources (ADOPT) and closed-configuration (CONVERGE) compare everything.** [Round 14 correction (rt-inquisitor
 claim-falsified:1109, rt-counterfeit/rt-gremlin high): in round 13 this was not true: volume backup schedules,
 service and volume state, shared variables and a portal deployment were not compared. See Round 14 below for what is
-compared now.] The close evidence must equal the plan's full expected state of all 12 services and 7 volumes:
-- source;
-- deploy settings: start command, restart policy, draining, overlap, healthcheck, required mount path, cpu, memory,
-  cron;
-- the exact variable-name set (a missing or an extra name refuses);
-- domains, TCP proxies, mounts and volumes;
-- client-portal empty, deploy settings included.
+compared now.] The close evidence must equal the plan's full expected state of all 12 services and 7 volumes;
+[Round 16: the fields compared are exactly the generated "Comparison rules" in Round 16 (no hand-written list)]; client-portal empty, deploy settings included.
 
 Refusals: `ADOPT_INCOMPLETE:<what>`, `CONVERGE_INCOMPLETE:<what>`, and `ADOPT_PORTAL_NOT_EMPTY`.
 
@@ -1149,9 +1144,9 @@ Refusals: `ADOPT_INCOMPLETE:<what>`, `CONVERGE_INCOMPLETE:<what>`, and `ADOPT_PO
 - Every service's deploy settings are pinned at the baseline (`BASELINE_DEPLOY_DRIFT:<service>`).
 - An admin role's start command is absent or exactly the plan's.
 - The frozen plan has no create operation: `new-resources-adopt` replaces `new-empty-resources`.
-- Exports may carry `latestDeployment {id, at}` and `host:port` service domains. A setting reported as null is the same
-  as an absent one. [Round 14 correction (claim-falsified:1132): in round 13 this held for the text settings only; a
-  numeric setting reported as null refused. Since round 14 it holds for every deploy setting.]
+- Exports may carry `latestDeployment {id, at}` and `host:port` service domains. [Superseded by Round 16 "Export
+  shape": every field is explicit, null is the one spelling of none, and inside the deploy block an unset key is
+  omitted (a null there refuses).]
 - The writer binding reads its inventory through the one export model. It accepts the ADOPT export as the adopted
   ids.
 - A claim conflict between runs is named `EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED`.
@@ -1171,21 +1166,9 @@ of the Dec 22 pull (`id`, `at`). If the real export uses other names (for exampl
 variables, domain or settings), confirmed at new-resources." decided_by: "Andre, 2026-11-07; updated Andre
 2026-12-22". **D01's fp changes from `8ea73083` to `b50b1a14`**: type the new one at the decisions step.
 
-**What new-resources (ADOPT), closed-configuration (CONVERGE) and the baseline step compare.** The export must equal
-the plan's expected state in every one of these:
-- per service: source; every deploy setting; the exact variable-name set; domains; TCP proxies; mounts; the service
-  state; and backup schedules (rule below);
-- per volume: id, attachment, mount path, size, region, name and state;
-- the environment: region, buckets, shared variable names, workspace name, ephemeral flag.
-No staged change may remain anywhere. client-portal must be empty, with no deployment [Round 15: no deployment is
-checked only when the export reports the portal's latest deployment; see Round 15].
-
-Two things are NOT compared, and each PASS note says so [Round 15 correction (rt-counterfeit high :2417): three; see
-Round 15]:
-- the latest deployment of the other services (it changes with every deploy);
-- backup schedules when neither the frozen baseline nor the export reports them. Then the note says "backup schedules
-  not reported by the export; not checked". When both report them, they must be equal. When only one side reports
-  them, the step refuses.
+**What new-resources (ADOPT), closed-configuration (CONVERGE) and the baseline step compare.** [Round 16: the fields compared are exactly the generated "Comparison rules" in Round 16 (no hand-written list);
+the round-14 hand-written list and its "things NOT compared" are removed.] No staged change may remain anywhere;
+client-portal must be empty, with no deployment.
 
 **Export values.**
 - A variable name listed twice refuses.
@@ -1194,7 +1177,8 @@ Round 15]:
   included), and two keys production shows that the documented schema does not list (`useLegacyStacker`, `runtime`).
   `registryCredentials` is never accepted. [Round 15 correction (rt-inquisitor claim-falsified:1181, info): this line
   said "documented scalar deploy settings"; the accepted documented fields include two objects.]
-- `latestDeployment` is absent, null, `{}` or exactly `{id, at}`, with `at` a real instant.
+- `latestDeployment` is null (no deployment) or exactly `{id, at}`, with `at` a real instant. [Round 16 correction:
+  this line accepted absent and `{}` too; both refuse now.]
 - The cron schedule is a valid 5-field expression.
 - A domain port has one spelling (no leading zero).
 
@@ -1254,17 +1238,15 @@ Build each export from Railway's service config as it is, with exactly these cha
   `ipv6EgressEnabled`, `useLegacyStacker`, `runtime`, `multiRegionConfig` and `limitOverride` (`{"containers":
   {"cpu", "memoryBytes"}}`, as Railway reports it; there is no flat `cpu`/`memoryBytes`).
 - `registryCredentials` never goes into an export (it carries a password); it refuses.
-- Strip `tracing` and the service `environment`. Keep `config.build` only when it is EXACTLY Railway's default
-  `{"builder": "RAILPACK", "buildEnvironment": "V3"}` (the live client-portal's); strip every other build block
-  (builder DOCKERFILE, dockerfilePath, watchPatterns...). Any other build content refuses (`BASELINE_UNKNOWN_KEY` or
-  `BASELINE_VALUE:build`). [Round 15 correction (facts addendum sha256 1028a5aa...): this line said to strip every
-  build block and that any build content refuses.]
+- Strip `tracing` and the service `environment`. Keep `config.build` AS REPORTED (Round 16, below; build blocks are no
+  longer stripped and are compared in full). [Round 16 correction (rt-counterfeit :2467, rt-inquisitor :1356): this
+  line said to strip every build block but the portal's default one.]
 - Domains: `networking.serviceDomains {"<host>": {"port": N}}` becomes `domains.serviceDomains ["<host>:N"]`.
-- volumeMounts: copy as reported. Railway showed only `mountPath` on 2026-12-22, so the PASS notes say "backup
-  schedules not reported by the export; not checked".
-- Unset keys are omitted, never null.
-- The latest deployment is `latestDeployment {"id", "at"}` from the deployment Railway names as latest, or absent when
-  there is none. Railway's own JSON key names for it are not known; the dry run confirms how the export carries it.
+- volumeMounts: each entry exactly `{"mountPath": ...}` (Railway shows nothing else; backup schedules are not in
+  the export model at all since Round 16).
+- [Round 16 correction (rt-gremlin :614): "unset keys are omitted, never null" held only inside the deploy, build and
+  source blocks. Every other field is stated explicitly, and its "none" is null; see Round 16 "Export shape".]
+- The latest deployment: see Round 16 "Export shape" (explicit on every service; null when Railway shows "none").
 
 The empty client-portal carries Railway's platform settings (`useLegacyStacker`, `ipv6EgressEnabled`, `runtime`,
 `multiRegionConfig`). They are pinned unchanged, and do not count as settings for D01's "EMPTY". Any other deploy
@@ -1315,20 +1297,10 @@ repoint, merge, secret-commit and routing, deployment ids included. **D07's fp c
 - Caller maps and LEDGER_CALLERS are asked first.
 - If the values the writer can read already break a rule, it refuses before the first prompt.
 
-**latestDeployment: reported or not (rt-counterfeit high :2417).**
-- The export model records whether each service's export carries the `latestDeployment` key at all. An absent key
-  means not reported; null or `{}` means reported, with no deployment.
-- Reporting is compared in both directions with the frozen baseline: `<service>:latestDeployment-reported`.
-- The note says "client-portal has no deployment (reported and compared)" only when the portal's latest deployment
-  was reported and compared. Otherwise it says "client-portal latest deployment not reported by the export; not
-  checked".
-- So the things NOT compared are three:
-  - the other services' latest deployments;
-  - the portal's latest deployment when neither side reports it;
-  - backup schedules when neither side reports them.
-- Railway's connector shows the latest deployment as text only. Build every later export the same way as the
-  baseline export: a service whose latest deployment the baseline reported must report it in every later export, and
-  a service the baseline did not report must not report it. Otherwise the step refuses.
+**latestDeployment (rt-counterfeit high :2417).** [Superseded by Round 16: latestDeployment is stated on every
+service (null when Railway shows "none"), so "reported or not" no longer exists for it; the client-portal's "no
+deployment" is always compared. The round-15 bullets on absent-versus-null and on three things not compared are
+removed.]
 
 **secret-provision: the inventory must be the converged state (rt-revenant :2366).** `begin secret-provision` refuses
 `INVENTORY_NOT_CONVERGED:<what>` unless the inventory export equals the state the closed-configuration PASS proved, in
@@ -1341,6 +1313,9 @@ environment. This is checked before READY and the latch, and again after the con
   For today's 47 writes that is 1425 s; the most is 1710 s (66 writes). `begin` prints it as
   `write_phase_seconds_at_most`.
 - READY after the preflight deadline refuses `WRITER_TIMEOUT` before anything is recorded.
+- [Round 16, rt-splitsecond side note] If the write-phase deadline fires during the final full re-read, after every
+  write has landed, the step still ends FAIL + STOP (the runner cannot tell that the writes are complete). Follow the
+  step's rollback text: reconcile the names against writer-state.json and the fresh remote names; never re-run.
 
 **Known limit, not a check (rt-splitsecond lost-update:292).** The Railway CLI has no compare-and-set. If anyone else
 sets one of the names the writer writes, between the writer's read of that service and its write, the writer's value
@@ -1375,4 +1350,56 @@ this warning before READY.
 produced by the operator's own tools (the read-only helper and the export). The runner checks their content, target,
 timing and single use, not that they came from Railway. An edited file can still pass, as with every
 operator-supplied readback.
+
+### Round 16 (brief gate5-runner2-round16.md; Andre's standing direction "Fix all issues with the absolute best fix"; DRAFT)
+
+**Export shape (authoritative; supersedes the Round 14 and Round 15 export-shape lines).** Build every export (the
+baseline, the ADOPT export, the closed-configuration begin and converged exports, the inventory export, the admission
+baseline) from Railway's describe output with every field the export model keeps stated EXPLICITLY. A missing key
+refuses `BASELINE_FIELD_MISSING:<path>` (the field is named). The one spelling of "none" or "not reported" is `null`.
+- Per service: `service {id, name, state}`, `config {source, build, deploy, volumeMounts}`, `variableNames`,
+  `stagedChanges`, `domains {serviceDomains, customDomains}`, `tcpProxies`, `latestDeployment`, `volumes`.
+- `config.source`: Railway's source object (`repo`/`branch`/`image`, unset keys omitted), or `null` when the service
+  has no source (the client-portal).
+- `config.build`: Railway's build object AS REPORTED (builder, buildEnvironment, dockerfilePath, watchPatterns,
+  buildCommand, nixpacksConfigPath, nixpacksVersion, railpackVersion; unset keys omitted; `{}` when Railway shows no
+  build key). Do not strip it: builds are compared in full with the frozen baseline. `nixpacksPlan` refuses.
+- `config.deploy`: Railway's deploy object as reported, unset keys omitted (a `null` refuses). `registryCredentials`
+  never goes into an export.
+- `config.volumeMounts`: each entry exactly `{"mountPath": ...}`.
+- `latestDeployment`: on every service. Railway's connector shows it only as text: `Latest deployment: <uuid> [STATUS]
+  · <ISO timestamp>` is written `{"id": "<uuid>", "at": "<the timestamp in the runner's one canonical spelling>"}`;
+  `Latest deployment: none` is written `null`. `{}` refuses.
+- Fields the r14 facts file does not show Railway reporting are still stated, as `null` (not reported) unless the
+  describe output shows a value: `service.state`, volume `name` and `state`, environment `region`, `buckets`,
+  `sharedVariableNames`, project `workspaceName`, environment `isEphemeral` (`false` or `null`; `true` refuses). Which
+  of them Railway actually shows is a Mac dry-run item.
+- The client-portal build must be `{}` or exactly `{"builder": "RAILPACK", "buildEnvironment": "V3"}`; any other build
+  block refuses `ADOPT_PORTAL_NOT_EMPTY` at new-resources (the documented code: since Round 16 the schema accepts
+  every documented build block, so the ADOPT check is the one that refuses).
+
+**Comparison rules (generated).** The runner compares with one table (`FIELD_SPECS`); every PASS note is generated
+from what the comparison actually compared: it names each field compared (with how many services or volumes) and each
+field not compared (with how many and why). The lines between the markers below are exactly
+`sitting_runner.comparison_rules_text()` (a test pins it):
+
+<!-- comparison-rules:begin -->
+- service: source, build, deploy, variableNames, domains, tcpProxies, mounts: always compared with the expected state
+- volume: id, serviceId, mountPath, sizeMB, region: always compared with the expected state
+- may be null (not reported): service.state, volume.name, volume.state, environment.region, environment.buckets, environment.sharedVariableNames, environment.workspaceName, environment.isEphemeral: compared when both sides report a value; refused (<entity>:<field>-reported) when only one side does; when both are null: not compared, and the PASS note says so (not reported by the export (null on both sides))
+- service.latestDeployment: changes with every deploy (compared only for client-portal after the baseline step: null)
+- stagedChanges, stagedChangeCount: never compared: any staged change refuses before the comparison
+- backup schedules: not in any export (the connector never shows them); never compared
+<!-- comparison-rules:end -->
+
+**Reporting on every export.** The closed-configuration begin export is checked for reporting too: a nullable field
+reported on one side only refuses `CONVERGE_BEGIN_REPORTED:<what>` before the table.
+
+**Decision fingerprints.** No decision text changed in Round 16: D01 stays `b50b1a14`, D07 stays `f391adba`.
+
+**Small changes.**
+- converged_values_readback.py prints refusals through safe_text, reads the plan bounded (fstat; at most the limit
+  plus one byte), and reads only a target that is exactly the 12 services.
+- `ALERT_RECEIPT_REUSED` compares the receipt id with the string values recorded in this run (never a facts key),
+  case-insensitively.
 

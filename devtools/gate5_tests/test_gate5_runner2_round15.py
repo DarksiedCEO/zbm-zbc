@@ -34,6 +34,7 @@ import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
 import runner2_support as rs  # noqa: E402
+import oracle_facts as O  # noqa: E402
 import writer_binding as wb  # noqa: E402
 from runner2_support import (begun_at, captured_at, chain_pass, independent_export, inventory_export,  # noqa: E402
                              reviewed_head)
@@ -652,14 +653,8 @@ class CustodyListAndConfirm(r13.LiveBase):
     with the writer's preflight) and the operator confirms holding each; a refusal there begins nothing."""
 
     def expected_custody(self):
-        """Independent of credential_plan.writer_asks: every non-forbidden credential slot present by name in the frozen
-        baseline (caller maps and LEDGER_CALLERS first), and the four operator-entered roles with no present slot."""
-        have = {(s, n) for s, p in self.frozen["preserve"].items() for n in p["variableNames"]}
-        maps = set(cp.CALLERS) | {cp.LEDGER_MAP}
-        existing = sorted((k for k in have if k in cp.REQUIRED and k not in cp.FORBIDDEN),
-                          key=lambda k: (k not in maps, k))
-        new = sorted(r for r in cp.OPERATOR_ENTERED if not ({r, *cp.DIRECT.get(r, ())} & have))
-        return [".".join(k) for k in existing], [".".join(k) for k in new]
+        """Round 16 (REDESIGN B): the LITERAL custody list for production's shape (oracle_facts), not a computation."""
+        return list(O.CUSTODY_LIVE_EXISTING), list(O.CUSTODY_LIVE_NEW)
 
     def begin_repoint(self, answer):
         self.history("baseline", "decisions")
@@ -712,8 +707,8 @@ class CustodyListAndConfirm(r13.LiveBase):
 
 class CustodyAtSecretProvision(r13.RealWriterWalk):
     def test_a_value_the_writer_could_ask_for_that_was_not_confirmed_refuses(self):
-        held = [x for x in rs.CUSTODY_ALL if x != "legal.LEGAL_SERVICE_TOKEN"]
-        with patch.object(rs, "CUSTODY_ALL", held):
+        held = [x for x in O.CUSTODY_LIVE_EXISTING + O.CUSTODY_LIVE_NEW if x != "legal.LEGAL_SERVICE_TOKEN"]
+        with patch.dict(rs.CUSTODY_BY_SHAPE, {"live-shape-fixture": held}):
             msg = self.walk_to_writer(typed=r13.TYPED)
         self.assertEqual(msg, "CUSTODY_NOT_CONFIRMED:legal.LEGAL_SERVICE_TOKEN")
         self.assertIsNone(self.status_of("secret-provision"))
@@ -722,8 +717,8 @@ class CustodyAtSecretProvision(r13.RealWriterWalk):
 
     def test_the_begin_list_covers_every_prompt_with_every_value_sealed(self):
         inv = self.inventory()
-        sealed = [(s["service"]["name"], n) for s in inv["services"] for n in s["variableNames"]
-                  if (s["service"]["name"], n) in cp.REQUIRED - cp.FORBIDDEN]
+        # Round 16 (REDESIGN B; rt-counterfeit :737): every existing credential Sealed, from the LITERAL oracle list
+        sealed = [tuple(x.split(".", 1)) for x in O.CUSTODY_LIVE_EXISTING]
         self.sealed = sealed
         typed = dict(r13.TYPED)
         binding = wb.build(self.baseline, independent_export(self.frozen), inv)
@@ -738,83 +733,43 @@ class CustodyAtSecretProvision(r13.RealWriterWalk):
         self.assertEqual(self.status_of("secret-provision"), "PASS")
 
 
-# =========================================================================== 16. FALCON rule
-# Allowed calls from a test HELPER module into the code under test, each for input construction or harness, never to
-# compute an expected value. A call not listed here fails the meta-test.
-FALCON_ALLOWED = {
-    "_fp.freeze": "freeze a plan from a test baseline (the plan is the runner's input)",
-    "fp.plan_expect": "live-shape fixture: the plan's own mount paths and admin start commands (production runs them); "
-                      "literal pins elsewhere (/data, /volume)",
-    "sr.Refused": "the runner's exception class",
-    "sr.Run": "history stand-in through the runner's own chained, HMAC'd record writer",
-    "sr.create_manifest": "history stand-in (binds the run)",
-    "sr.open_run": "history stand-in (opens the bound run)",
-    "sr.load_manifest": "evidence input: the run id an admission close must carry",
-    "sr.decision_fp": "what Andre types (the fp the runner prints); D01/D07 fps are pinned literally in tests",
-    "sr.decision_set": "what a decisions PASS records (input for history stand-ins)",
-    "sr.decisions": "the decision rows the typist answers",
-    "sr.decisions_obj": "the decision file the typist answers",
-    "sr.templates": "phase_templates' spec data (the plan's values), read, not a runner computation",
-    "sr.dt.datetime.now": "the runner's clock seam (tests patch sr.dt)",
-    "sr.dt.timedelta": "the runner's clock seam",
-}
-CODE_MODULES = ("sitting_runner", "freeze_plan", "credential_plan", "provision_operator", "converged_values_readback",
-                "writer_binding", "phase_templates")
+# =========================================================================== 16. RT16 Mutagen M25, M26, M30
+class MutagenRT16(unittest.TestCase):
+    """Red team #16 rt-mutagen survivors, killed in a module its harness runs (round 16 brief item B4). Expected
+    values are literals."""
 
+    def test_M25_a_forbidden_slot_refuses_outside_backup_trigger(self):
+        for slot in (("observer", "BACKUP_RESTIC_PASSWORD"), ("coordinator", "BACKUP_RESEND_API_KEY"),
+                     ("observer", "BACKUP_B2_KEY_ID")):
+            with self.subTest(slot):
+                self.assertEqual(refused(cp.check_entry, slot, "A" * 40), "credential preflight refused")
+                self.assertEqual(refused(cp.rules, {slot: "A" * 40}, cp.REQUIRED - {slot}),
+                                 "credential preflight refused")
 
-def helper_calls(path):
-    """{dotted call: count} for calls in `path` whose callee is rooted at a module of the code under test."""
-    tree = ast.parse(path.read_text())
-    alias = {}
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Import):
-            for a in n.names:
-                if a.name in CODE_MODULES:
-                    alias[a.asname or a.name] = a.name
-        elif isinstance(n, ast.ImportFrom) and n.module in CODE_MODULES:
-            for a in n.names:
-                alias[a.asname or a.name] = n.module + "." + a.name
-    out = {}
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Call):
-            e, parts = n.func, []
-            while isinstance(e, ast.Attribute):
-                parts.append(e.attr)
-                e = e.value
-            if isinstance(e, ast.Name) and e.id in alias:
-                key = ".".join([e.id] + list(reversed(parts)))
-                out[key] = out.get(key, 0) + 1
-    return out
+    def test_M26_a_value_over_the_size_limit_or_not_text_refuses_in_the_rulebook(self):
+        k = ("finance", "FIN_CALLER_TOKENS")
+        self.assertEqual(refused(cp.rules, {k: "{}" + " " * 70000}, cp.REQUIRED - {k}), "credential preflight refused")
+        self.assertEqual(refused(cp.rules, {k: 5}, cp.REQUIRED - {k}), "credential preflight refused")
+        self.assertIsNone(refused(cp.rules, {k: "{}"}, cp.REQUIRED - {k}))
 
+    def test_M26_before_any_prompt_in_the_writer(self):
+        """The writer refuses an oversized read value before its first prompt (rules on the read values, round 15)."""
+        with patch.object(po, "checked_read", lambda b, s, read: read(s)):  # let the oversized value through the read
+            prompts = []
+            data = {"finance": {"FIN_CALLER_TOKENS": "{}" + " " * 70000}}
+            names = {s: [] for s in {x for x, _ in cp.REQUIRED | set(cp.URLS)}}
+            names["finance"] = ["FIN_CALLER_TOKENS"]
+            binding = {"services": {s: {"names": n} for s, n in names.items()}}
+            with patch.object(cp, "names_precheck", lambda n: []):
+                with self.assertRaises((po.Refused, cp.Refused)):
+                    po.preflight(binding, lambda s: dict(data.get(s, {})), lambda label: prompts.append(label) or "x",
+                                 lambda: "0" * 64)
+            self.assertEqual(prompts, [])
 
-class FalconRule(unittest.TestCase):
-    """Round 15 brief item 16 (rt-mutagen M11 runner2_support.py:133; RT14 M39/M42): a test helper that computes an
-    expected value by calling the code under test makes the tests self-referential. Every devtools/gate5_tests helper
-    module (every .py that is not a test file) may call the code under test only for justified input construction."""
-
-    def helpers(self):
-        return [p for p in sorted(TESTS.glob("*.py"))
-                if not p.name.startswith("test_") and not p.name.endswith("_test.py")]
-
-    def test_helpers_call_the_code_under_test_only_for_inputs(self):
-        self.assertIn("runner2_support.py", [p.name for p in self.helpers()])
-        for p in self.helpers():
-            with self.subTest(p.name):
-                bad = sorted(k for k in helper_calls(p) if k not in FALCON_ALLOWED)
-                self.assertEqual(bad, [], "helper calls the code under test outside the allow-list")
-
-    def test_the_scan_sees_a_forbidden_call(self):
-        f = Path(tempfile.mkdtemp()) / "fake_helper.py"
-        f.write_text("import sitting_runner as sr\nfrom credential_plan import plan\nx = sr.converge_roles({})\n"
-                     "y = sr.dt.datetime.now()\nplan({})\n")
-        calls = helper_calls(f)
-        self.assertEqual(sorted(k for k in calls if k not in FALCON_ALLOWED), ["plan", "sr.converge_roles"])
-
-    def test_every_allowed_call_is_still_used(self):
-        used = set()
-        for p in self.helpers():
-            used |= set(helper_calls(p))
-        self.assertEqual(sorted(set(FALCON_ALLOWED) - used), [])
+    def test_M30_a_forbidden_name_is_never_on_the_writer_or_custody_list(self):
+        self.assertEqual(cp.writer_asks({"observer": ["BACKUP_RESTIC_PASSWORD"]})[0], [])
+        existing, _ = sr.custody_list({"observer": ["BACKUP_RESTIC_PASSWORD"], "coordinator": ["BACKUP_RESEND_API_KEY"]})
+        self.assertEqual(existing, [])
 
 
 if __name__ == "__main__":

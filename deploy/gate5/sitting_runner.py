@@ -378,7 +378,7 @@ def step(name, kind, needs, actions, rollback, evidence=None, pre=None):
                 pre=pre)
 
 STEPS = [
-    step('baseline', 'operator', [], ['Read-only inventory of zbm-zbc/production: services, volumes, variable names, domains, staged changes, latest deployments, backup schedules',
+    step('baseline', 'operator', [], ['Read-only inventory of zbm-zbc/production, every field of the export stated explicitly (round 16: checklist "Export shape"; null where Railway shows none)',
         'Confirm environment created after 2025-10-16 and rollback deployments still redeployable',
         'Read back each service\'s source repo/branch/image; it must equal the frozen plan (D07); detection, ledger, '
         'orchestrator and stripe-gateway deploy commit 569b029; no start command on the four owners (D03); schedules '
@@ -457,8 +457,8 @@ STEPS = [
         'The staged services must include every role with a source, setting or delete row (recorded at begin)',
         'Compare staged diff to the printed diff; separate approval; commit; close evidence: the staged readback, the '
         'chosen backup_first_due_utc_seconds (checked and recorded), converged_export (a fresh export after the commit, '
-        'compared with the plan in: source, deploy settings, variable-name sets, domains, TCP proxies, mounts, service '
-        'state, backup schedules where the export reports them, volumes, environment) and converged_values (written '
+        'compared with the plan by the one comparison: the PASS note names exactly the fields compared and not '
+        'compared; checklist "Comparison rules") and converged_values (written '
         'by deploy/gate5/converged_values_readback.py after the commit: the plan\'s non-secret values, read back)'],
         'Discard staged changes; redeploy recorded rollback deployments for touched owners.', 'staged', 'converge'),
     step('secret-provision', 'writer', ['closed-configuration'], ['Begin needs the inventory export (R14-Q1): a fresh '

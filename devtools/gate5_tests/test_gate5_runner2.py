@@ -232,7 +232,7 @@ class Base(unittest.TestCase):
                 facts["secret-provision"] = self.writer_state(WRITER_NAMES, run=run)
             if "closed-configuration" in names and "closed-configuration" not in facts:
                 facts["closed-configuration"] = {"first_due_utc_seconds": first_due()}
-            chain_pass(run, plan, *names, facts=facts)
+            chain_pass(run, plan, *names, facts=facts, custody_extra=getattr(self, "custody_extra", ()))
         else:
             for n in names:
                 sr.write_new(run / (n.replace(":", "_") + ".json"), {"step": n, "status": "PASS"})

@@ -4,6 +4,7 @@ import os
 import uuid as _uuid
 
 import sitting_runner as sr
+import oracle_facts as O  # round 16 (REDESIGN B): the literal oracle (imports nothing)
 
 IMAGE = 'a' * 64
 
@@ -69,10 +70,23 @@ class MemoryKeyStore:
         self.onetime[lid] = value
 
 
-CUSTODY_ALL = sorted('.'.join(k) for k in sr.credential_plan.REQUIRED)  # constants only (round 15)
+# Round 16 (REDESIGN B item 3; rt-revenant out-of-class:runner2_support.py:89): what a real production-branch-repoint
+# begin records, from the LITERAL oracle, by the fixture shape the baseline names in its `authority` field.
+CUSTODY_BY_SHAPE = {"synthetic": O.CUSTODY_PRECHECK, "live-shape-fixture": O.CUSTODY_LIVE_EXISTING + O.CUSTODY_LIVE_NEW,
+                    "synthetic-fake": O.CUSTODY_FAKE}
 
 
-def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
+def custody_for(frozen, extra=()):
+    """The literal custody list for the run frozen from a fixture baseline (by its authority tag), plus `extra`
+    literal names a test added to production; None for an unknown shape (secret-provision then refuses)."""
+    import json
+    raw = _RAW_BASELINES.get(frozen.get("baseline_sha256"))
+    shape = json.loads(raw).get("authority") if raw else None
+    base = CUSTODY_BY_SHAPE.get(shape)
+    return None if base is None else list(base) + [x for x in extra if x not in base]
+
+
+def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extra=()):
     """Record a legitimate begun-and-passed history for `names` in a bound run (creating the manifest if needed).
 
     This stands in for earlier steps a test does not exercise; it goes through the runner's own chained, HMAC'd,
@@ -84,9 +98,9 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None):
         m, m_sha = sr.create_manifest(run_dir, plan_sha, frozen, code)
         run = sr.Run(run_dir, m, m_sha, [])
     for n in names:
-        # Round 15: a real production-branch-repoint begin records the values confirmed held (custody list). The
-        # stand-in records every credential slot name (a superset, from the constants, not from the code under test).
-        run.append(n, 'UNKNOWN', facts={'custody_confirmed': CUSTODY_ALL} if n == 'production-branch-repoint' else None)
+        # Round 15/16: a real production-branch-repoint begin records the values confirmed held: the literal list.
+        held = custody_for(frozen, custody_extra) if n == 'production-branch-repoint' else None
+        run.append(n, 'UNKNOWN', facts={'custody_confirmed': held} if held is not None else None)
         f = facts.get(n)
         if n == 'production-branch-repoint' and f is None:
             f = {'images': images or {s: IMAGE for s in sr.pt.REPO_SOURCED}}
@@ -349,14 +363,9 @@ def binding_for(baseline, new_ids=None):
 
 
 def precheck_names():
-    """Round 13: the smallest names-only manifest that passes credential_plan.names_precheck (every non-generated
-    role's own slot, every caller map, LEDGER_CALLERS), per service, so a synthetic binding reaches the writer."""
-    c = sr.credential_plan
-    out = {}
-    for s, n in (c.ROLES - c.GENERATED) | set(c.CALLERS) | {c.LEDGER_MAP}:
-        out.setdefault(s, set()).add(n)
-    assert not c.names_precheck(out)
-    return out
+    """Round 13/16: the smallest names-only manifest the names precheck accepts (every non-generated role's own slot,
+    every caller map, LEDGER_CALLERS), per service: the LITERAL oracle list (no call into the code under test)."""
+    return {s: set(ns) for s, ns in O.PRECHECK_NAMES.items()}
 
 
 def att(step, run_dir=None):
@@ -593,7 +602,7 @@ def live_shape_export(kind="sitting", captured=None, ids=None):
                          "domains": {"serviceDomains": list(_DOMAINS.get(n, [])), "customDomains": []},
                          "tcpProxies": [],
                          "latestDeployment": ({"id": _LATEST[n][0], "at": _LATEST[n][1]} if n in _LATEST else None)})
-    export = {"schema": 1, "captured_at": captured or captured_at(),
+    export = {"schema": 1, "captured_at": captured or captured_at(), "authority": "live-shape-fixture",
               # Round 16: the environment-level facts are not in the r14 facts file: null (not reported).
               "environment": {"project": {"id": sr.provision_operator.AUTHORIZED_TARGET["project_id"],
                                           "name": "zbm-zbc", "workspaceName": None},
@@ -806,6 +815,7 @@ def adopt_fake_names(case, f, head=None):
         n = s["service"]["name"]
         if n != portal:
             s["variableNames"] = sorted(set(s["variableNames"]) | names.get(n, set()))
+    case.baseline["authority"] = "synthetic-fake"  # round 16: the literal custody list for this shape (oracle)
     case.frozen = _fp.freeze(json.dumps(case.baseline), head or reviewed_head())
     case.plan.write_text(json.dumps(case.frozen))
     conv = {x["service"]["name"]: sorted(x["variableNames"])
@@ -819,17 +829,12 @@ def adopt_fake_names(case, f, head=None):
 
 
 def named_checks(step):
-    """Round 15 (FALCON rule): an attestation's named checks as the operator types them from the printed step text:
-    each action of the step split at '; ' (admission's at ', '). Read from the step data, not through the runner's
-    attest_checks."""
-    sep = ", " if step == "admission" else "; "
-    return [c for a in sr.BY_NAME[step]["actions"] for c in a.split(sep)]
+    """Round 16 (REDESIGN B): an attestation's named checks: the LITERAL oracle copy of the printed step text."""
+    return list(O.NAMED_CHECKS.get(step, ()))  # a non-attestation step has none (callers may build it eagerly)
 
 
 def phase_roles(frozen, phase_name):
-    """Round 15 (FALCON rule): the roles a frozen plan's phase operates on (its operations' service ids, named through
-    the plan's target), sorted; not the runner's expected_staged."""
-    by_id = {i: n for n, i in frozen["target"]["services"].items()}
-    phase = next(p for p in frozen["phases"] if p["name"] == phase_name)
-    return sorted({by_id[o["arguments"]["serviceId"]] for o in phase["operations"]})
+    """Round 16 (REDESIGN B): the roles the closed-configuration phase operates on: the LITERAL oracle list."""
+    assert phase_name == "closed-configuration"
+    return list(O.CONVERGE_PHASE_ROLES)
 
