@@ -269,6 +269,38 @@ class Rehearsed(unittest.TestCase):
         self.assertEqual([r["step"] for r in run.chain if r["status"] == "PASS"], SITTING)
         self.assertEqual(sorted(sr.chain_facts(run.chain, "secret-provision")["completed_names"]), sorted(O.REHEARSED_WRITES))
 
+    def test_the_clock_and_the_order_of_the_records(self):
+        now = dt.datetime(2026, 12, 23, 18, tzinfo=U)
+        timed, real = [], sr.six_hour_rule
+        with rs.before_the_merge(), patch.object(sr, "six_hour_rule", lambda run, n, at: timed.append(n) or real(run, n, at)):
+            run = sr.rehearse(frozen_with(), git=sr.PlannedMerge(rs.reviewed_head()), now=now)
+        at = [dt.datetime.fromisoformat(r["at"]) for r in run.chain]
+        self.assertEqual(at, sorted(at))
+        self.assertLess(now, at[0])
+        self.assertLess(at[-1], now + dt.timedelta(hours=2))  # a rehearsal is short: it does not foretell durations
+        self.assertEqual(timed.count("closed-configuration"), 2)  # begin and close
+        begun = sr.chain_record(run.chain, "secret-commit", "UNKNOWN")["facts"]
+        self.assertEqual(begun["staged_writer_names"], [])
+        self.assertEqual(len(begun["evidence_parts"]), 1)
+
+    def test_other_shapes_of_production_that_are_fine(self):
+        """A credential only a caller map holds; the writer's names partly there; the copies there and the source not."""
+        for change, want in (
+                (name("seo", drop=["SEO_FINANCE_CALLER_TOKEN"]), None), (name("finance", "SOMETHING_ELSE"), None),
+                (name("legal", "LEGAL_COMPLIANCE_TOKEN", "BACKUP_COORD_TOKEN"), None),
+                (name("compliance", "COMPLIANCE_LEGAL_CALLER_TOKEN"), "NOT_READY:ledger-switch:LEDGER_SWITCH_COMPLIANCE_NAMES")):
+            with rs.before_the_merge():
+                self.assertEqual(refused(sr.rehearse, frozen_with(change), git=sr.PlannedMerge(rs.reviewed_head())), want)
+
+    def test_an_operation_or_a_kind_it_does_not_know_is_never_ready(self):
+        self.assertEqual(refused(sr.rehearse, plan_with(lambda f: ops(f, "owner-limits")[0].update(tool="x"))),
+                         "NOT_READY:owner-limits:PLAN_OPERATION_UNKNOWN")
+        for step, key in (("merge", "pre"), ("portal", "evidence")):
+            with patch.dict(sr.BY_NAME, {step: {**sr.BY_NAME[step], key: "new-kind"}}):
+                self.assertEqual(refused(sr.rehearse, frozen_with()), "NOT_READY:" + step + ":REHEARSAL_HAS_NO_EVIDENCE")
+        directory = sr.RehearsedDirectory()
+        self.assertEqual(refused(sr.writer_state_check, directory), "WRITER_NOT_COMPLETE")
+
     def test_every_early_code_is_refused(self):
         for code, (step, build, *more) in EARLY.items():
             patches = more[0] if more else ()
@@ -314,8 +346,9 @@ class Rehearsed(unittest.TestCase):
         true_merge = git("commit-tree", reviewed + "^{tree}", "-p", base, "-p", reviewed, "-m", "true merge")
         moved = git("commit-tree", squash + "^{tree}", "-p", base, "-m", "x")
         other = git("commit-tree", git("rev-parse", base + "^{tree}"), "-p", base, "-m", "another PR, same files")
+        reverted = git("commit-tree", base + "^{tree}", "-p", true_merge, "-m", "a revert of the merge")
         for at, code in ((base, None), (true_merge, "MERGE_ALREADY_ON_MAIN"), (moved, "MERGE_ALREADY_ON_MAIN"),
-                         (other, "MAIN_MOVED_NOT_IN_REVIEWED_HEAD")):
+                         (other, "MAIN_MOVED_NOT_IN_REVIEWED_HEAD"), (reverted, "MERGE_ALREADY_ON_MAIN")):
             git("update-ref", "refs/heads/probe", at)
             with self.subTest(at=at), patch.object(sr, "MAIN_REF", "refs/heads/probe"):
                 self.assertEqual(refused(sr.PlannedMerge, reviewed), code)
@@ -349,6 +382,19 @@ class Rehearsed(unittest.TestCase):
                     patch.object(sr, "confirm", side_effect=AssertionError("asked")):
                 sr.rehearse(frozen, git=git)
         self.assertLessEqual(set(asked), {"cat-file", "rev-parse", "rev-list", "merge-base", "ls-tree", "diff"})
+
+
+class TheRecordedTip(T.Base):
+    def test_a_merge_needs_a_recorded_tip(self):
+        ev = rs.merge_evidence(T.readback())
+        for tip, code in ((None, "MERGE_MAIN_TIP_NOT_RECORDED"), (5, "MERGE_MAIN_TIP_NOT_RECORDED"), ("abc", "MERGE_MAIN_TIP_NOT_RECORDED"),
+                          (rs.merge_fixture()[1] + "0", "MERGE_MAIN_TIP_NOT_RECORDED"), (rs.merge_fixture()[1], None)):
+            for facts in ({"main_tip": tip}, *((None,) if tip is None else ())):
+                begun = {"step": REPOINT, "status": "UNKNOWN", "facts": facts, "note": None, "evidence_sha256": None}
+                run = type("R", (), {"chain": [begun], "d": None})()
+                with self.subTest(facts=facts), patch.object(sr, "production_readback", lambda *a: {}), \
+                        patch.object(sr, "capture_gate", lambda *a: None):
+                    self.assertEqual(refused(sr.verify, "production_readback", ev, None, self.frozen, step="merge", ctx=run), code)
 
 
 class BeforeTheRepoint(r13.LiveBase):

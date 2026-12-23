@@ -1872,7 +1872,7 @@ def _sitting1_read(d1, target):
     ks = keystore()
     key = ks.get_key(m1['run_id'])
     need(mac_ok(key, m1), 'SITTING1_MANIFEST_HMAC_INVALID')
-    latched = stop_latched_read_only(d1, m1, ks)  # round 17/18: a STOP seen in sitting 1 stops sitting 1 durably too
+    latched = stop_latched_read_only(m1, ks, stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN'))  # round 17/18: a STOP seen in sitting 1 stops sitting 1 durably too
     chain = load_chain(d1, m1, m1_sha, key, ks.get_head(m1['run_id']), ks)
     need(chain.tail == COMMITTED and not chain.stop_recorded and not latched
          and stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN') is None, 'SITTING1_STOPPED')
@@ -2087,7 +2087,7 @@ def status(d):
                 # seen above is durable already; status holds only the shared lock, so it adds the latch and nothing
                 # else; the next begin or close writes the records (stop_seen).
                 try:
-                    latch = 'SET' if stop_latched_read_only(d, m, keystore(), sighting) else 'NOT_SET'
+                    latch = 'SET' if stop_latched_read_only(m, keystore(), sighting) else 'NOT_SET'
                     stop = stop or latch == 'SET'
                 except (Refused, OSError) as e:
                     latch = 'UNREADABLE:' + safe_text(e if isinstance(e, Refused) else type(e).__name__)[:80]
@@ -2397,7 +2397,7 @@ def compare(model, expected):
 def staged_names_of(model):
     """['service.NAME'] of every name the export itself lists as staged (freeze_plan.check_baseline refuses any but the
     writer's own, and only begin of secret-commit accepts those)."""
-    return sorted(n + '.' + x for n, s in model['services'].items() for x in s.get('stagedChanges') or [])
+    return sorted(n + '.' + x for n, s in model['services'].items() for x in s['stagedChanges'])
 
 def compare_note(model, expected):
     """Round 16: the PASS note, GENERATED from comparison(): exactly the fields compared (with how many entities) and
@@ -2955,8 +2955,8 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         need(type(pinned) is str and COMMIT.fullmatch(pinned) is not None, 'MERGE_REVIEWED_HEAD_NOT_PINNED')
         need(ev['reviewed_head_commit'] == pinned, 'MERGE_REVIEWED_HEAD_NOT_PLAN')
         run = run_of(d, ctx)
-        repointed = chain_record(run.chain, CUSTODY_STEP, 'UNKNOWN')
-        since = ((repointed or {}).get('facts') or {}).get('main_tip')
+        begun = chain_record(run.chain, CUSTODY_STEP, 'UNKNOWN')
+        since = begun['facts'].get('main_tip') if begun is not None and begun['facts'] else None
         need(type(since) is str and COMMIT.fullmatch(since) is not None, 'MERGE_MAIN_TIP_NOT_RECORDED')
         note += '; ' + merge_commit_check(ev['main_merge_commit'], ev['reviewed_head_commit'], since, getattr(run, 'git', None))
         facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'merge', now)  # record only
@@ -2966,8 +2966,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         return secret_commit_check(ev, d, ctx, now, frozen)
     if kind == 'compliance_guard':
         guard_fatal_first(ev)
-        fresh_capture(ev['captured_at'], last_record_at(run_of(d, ctx)), now, 'GUARD')
-        return compliance_guard(ev), None
+        return compliance_guard(ev), None  # its capture time: capture_gate
     if kind == 'writer_export':
         # Round 17 (rt-revenant p2_inventory_expired): before anything the writer wrote is committed, a fresh full
         # export equals the state after the writer: drift during its long preflight or its writes refuses here. A plain
@@ -3463,7 +3462,7 @@ def secret_commit_check(ev, d, ctx, now, frozen):
     need(sorted(staged_names) == sorted(written), 'SECRET_COMMIT_NAMES_NOT_WRITER_STATE')
     # Round 18: and, when the begin export listed staged names, exactly those.
     begun = chain_record(run_of(d, ctx).chain, 'secret-commit', 'UNKNOWN')
-    at_begin = ((begun or {}).get('facts') or {}).get('staged_writer_names')
+    at_begin = begun['facts'].get('staged_writer_names') if begun is not None and begun['facts'] else None
     need(not at_begin or sorted(staged_names) == at_begin, 'SECRET_COMMIT_NAMES_NOT_BEGIN_EXPORT')
     staged = name_list(ev['staged_services'], SERVICE_NAME, 'SECRET_COMMIT_SCHEMA')
     need(is_int(ev['unrelated_staged_changes']) and type(ev['readback_matches_frozen_plan']) is bool,
@@ -3614,11 +3613,10 @@ def stop_seen_unbound(d):
     if sighting is not None:
         raise Refused('RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY' + undurable(sighting))
 
-def stop_latched_read_only(d, m, ks, sighting=None):
+def stop_latched_read_only(m, ks, sighting):
     """Round 17: the second layer for a reader that holds only the shared lock (status; an admission run reading sitting
     1): a stop seen there also sets the run's key-store latch (one idempotent item). Returns whether the latch is set; a
     key-store refusal is raised to the caller (the marker is on disk already)."""
-    sighting = sighting or stop_sighted(d, 'STOP_SEEN_BY_A_READER')
     if ks.get_stop(m['run_id']) is not None:
         return True
     if sighting is not None:
@@ -4051,8 +4049,9 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
     actions = s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ())
     shown = {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': actions, 'rollback': s['rollback'],
              'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}
-    if type(exp or pre_ev) is dict and 'services' in (exp or pre_ev):
-        shown['export_says'] = export_words(exp or pre_ev)
+    export_shown = exp if s['pre_export'] else pre_ev if s['pre'] in ('converge', 'inventory') else None
+    if export_shown is not None:
+        shown['export_says'] = export_words(export_shown)
     if name == 'admission':
         shown['admission_run_id'] = run.m['run_id']  # round 11b: the close evidence must carry it
     custody = None
@@ -4107,7 +4106,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
             diffs, _, _ = converge_begin(pre_ev, frozen, run, dt.datetime.now(dt.timezone.utc))
             begin_facts = {'converge_roles': converge_roles(diffs)}
     if custody is not None:
-        begin_facts = {**(begin_facts or {}), 'custody_confirmed': custody}
+        begin_facts['custody_confirmed'] = custody
     binding_sha = None
     if s['kind'] == 'writer':
         # Round 7 (rt-splitsecond toctou-window:2283): the sha256 of the exact bytes validated now is bound in the
@@ -4334,13 +4333,13 @@ class Rehearsal:
 
     # ---- what the operator reads back or copies
     def deployed(self, names):
-        images = (chain_facts(self.run.chain, CUSTODY_STEP) or {}).get('images') or {}
+        images = chain_facts(self.run.chain, CUSTODY_STEP)['images']
         out, at = {}, self.tick()
         for n in names:
             e = self.state['services'][n]
             out[n] = {'source_repo': e['source'].get('repo'), 'source_branch': e['source'].get('branch'),
-                      'deployment_commit': PRODUCTION_COMMIT_FULL, 'image_sha256': images.get(n),
-                      'deployment_id': (e['latestDeployment'] or {}).get('id'), 'captured_at': at}
+                      'deployment_commit': PRODUCTION_COMMIT_FULL, 'image_sha256': images[n],
+                      'deployment_id': e['latestDeployment']['id'], 'captured_at': at}
         return out
 
     def guard(self):
@@ -4423,7 +4422,7 @@ class Rehearsal:
                     'captured_at': self.tick()}
         if kind == 'schedule':
             self.apply(name)
-            due = (chain_facts(self.run.chain, 'closed-configuration') or {}).get('first_due_utc_seconds')
+            due = chain_facts(self.run.chain, 'closed-configuration')['first_due_utc_seconds']
             return {'cron': self.state['services']['backup-trigger']['deploy'].get('cronSchedule'), 'trigger_launch_enabled': '1',
                     'first_due_utc_seconds': due, 'captured_at': self.tick()}
         if kind == 'capacity':
@@ -4506,7 +4505,7 @@ class Rehearsal:
             if e is not None:
                 ids.append(evidence_identity(e))
                 more = verify_facts(kind, e, run.d, frozen, step=name, ctx=run, now=self.now)[1]
-                facts = {**(facts or {}), **(more or {})} or None
+                facts = more or facts
         if s['pre'] == 'converge':
             facts = {'converge_roles': converge_roles(converge_begin(ev, frozen, run, self.now)[0])}
         if name == CUSTODY_STEP:
@@ -4528,8 +4527,7 @@ class Rehearsal:
             ev = self.close_evidence(name)
             self.now += dt.timedelta(seconds=1)
             six_hour_rule(run, name, self.now)
-            facts = verify_facts(s['evidence'], ev, run.d, frozen, step=name, ctx=run, now=self.now,
-                                 evidence_sha=ZERO if ev is None else None)[1]
+            facts = verify_facts(s['evidence'], ev, run.d, frozen, step=name, ctx=run, now=self.now)[1]
         run.record(name, 'PASS', self.now, facts, None)
 
 def rehearse(frozen, run=None, first='baseline', latches=(), git=None, now=None):

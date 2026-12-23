@@ -367,11 +367,104 @@ class KeyStoreDown(Base):
             self.assertTrue(sr.retry_wait(6))
         self.assertEqual(slept.call_count, 3)
 
+    def test_the_tries_of_the_latch_and_of_an_anchor(self):
+        """Tried again while there is time (one failure, then success); once only when the deadline is over; never waits past it."""
+        self.new_run("baseline")
+        run = sr.open_run(self.run, self.plan)[0]
+        for tries in (lambda: sr.latch_stop(run), lambda: refused(run._anchor, 9, "0" * 64, "STOP") is None):
+            for budget, failures, ok, calls in ((60, 1, True, 2), (0, 9, False, 1), (60, 9, False, 4)):
+                n = []
+
+                def write(*a):
+                    n.append(a)
+                    if len(n) <= failures:  # noqa: B023
+                        raise sr.Refused("KEYSTORE_WRITE_FAILED")
+                with self.subTest(budget=budget, failures=failures), patch.object(self.ks, "set_stop", write), \
+                        patch.object(self.ks, "set_head", write), patch.object(sr.time, "sleep"), \
+                        patch.object(sr.Run, "ANCHOR_RETRY_SECONDS", (0.2, 0.5, 1.0)), sr.key_store_deadline(budget):
+                    self.assertEqual(tries(), ok)
+                self.assertEqual(len(n), calls)
+
+    def test_no_tool_is_started_after_the_deadline(self):
+        with patch.object(sr.subprocess, "run", side_effect=AssertionError("started")), sr.key_store_deadline(0):
+            self.assertEqual(refused(sr.run_tool, ["true"], "CODE"), "CODE")
+
     def test_keychain_bytes_never_escape(self):
         for out in (b"\xff\xfe\n", b"\x00\n", "clé".encode()):
             with patch.object(sr.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, out, b"")):
                 self.assertIs(type(sr.MacKeychain().get_stop(str(uuid.uuid4()))), str)
                 self.assertEqual(refused(sr.MacKeychain().get_key, str(uuid.uuid4())), "KEYSTORE_KEY_INVALID")
+
+
+class Layers(Base):
+    """The second and third layer, after a sighting or a kill left only some of them."""
+
+    def layers(self):
+        run = sr.open_run(self.run, self.plan, allow_unanchored=True)[0]
+        return run.latched, run.chain.stop_recorded, "UNKNOWN" in [r["status"] for r in run.chain][-1:]
+
+    def test_whatever_is_missing_is_completed_by_the_next_command_or_by_stop(self):
+        """Start from a stop of which only the named layers exist; afterwards all exist."""
+        for have in (("marker",), ("latch",), ("latch", "record"), ("record",), ("marker", "latch"), ("marker", "record")):
+            for finish in ("command", "stop"):
+                with self.subTest(have=have, finish=finish):
+                    self.new_run("baseline", "decisions", "production-branch-repoint", begun="merge")
+                    run = sr.open_run(self.run, self.plan)[0]
+                    if "record" in have:
+                        run.append("merge", "STOP", note="x")
+                    if "latch" in have:
+                        self.ks.set_stop(run.m["run_id"])
+                    if "marker" in have:
+                        sr.stop_sighted(self.run, "x", decided=True)
+                    if finish == "stop":
+                        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+                    elif have != ("record",):  # a chained STOP alone is durable; `stop` finishes it
+                        self.assertEqual(refused(self.call, "close", "merge", "--result", "PASS"), "RUN_STOPPED")
+                    else:
+                        continue
+                    self.assertEqual(self.layers()[:2], (True, True))
+                    self.assertEqual(self.status_of("merge"), "FAIL")
+                    self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)]), "NOTHING_TO_ANCHOR")
+                    self.assertEqual(refused(self.call, "begin", "new-resources"), "RUN_STOPPED")
+
+    def test_a_complete_stop_keeps_the_commands_own_refusal(self):
+        self.new_run("baseline", "decisions", "production-branch-repoint")
+        self.stop_file.touch()
+        self.assertEqual(refused(self.call, "begin", "merge"), "RUN_STOPPED")
+        self.assertEqual(refused(self.call, "begin", "no-such-step"), "UNKNOWN_STEP")  # not hidden by the exit check
+        before = sorted(p.name for p in self.run.iterdir())
+        for _ in range(2):
+            refused(self.call, "begin", "merge")
+        self.assertEqual(sorted(p.name for p in self.run.iterdir()), before)  # no second STOP or FAIL record
+
+    def test_an_admission_run_sees_a_stop_of_sitting_1_in_every_form(self):
+        target = self.frozen["target"]
+        new = {"services": {n: target["services"][n] for n in ("backup-trigger", "client-portal", "compliance", "coordinator", "observer")},
+               "volumes": {n: target["volumes"][n] for n in ("compliance", "coordinator", "observer")}}
+        steps = [s["name"] for s in K.sitting_runner.STEPS if s["name"] != "admission"]
+
+        def latch(run_id):
+            self.ks.set_stop(run_id)
+
+        def lands_during_the_read(run_id):
+            real = sr.load_chain
+
+            def load(*a, **k):
+                self.stop_file.touch()
+                return real(*a, **k)
+            p = patch.object(sr, "load_chain", load)
+            p.start()
+            self.addCleanup(p.stop)
+        for form in (None, latch, lambda r: self.stop_file.touch(), lands_during_the_read):
+            self.new_run(*steps)
+            run = sr.open_run(self.run, self.plan)[0]
+            for r in run.chain:
+                if r["step"] == "new-resources" and r["status"] == "PASS":
+                    r["facts"] = new
+            with patch.object(sr, "chain_facts", lambda chain, n: new):
+                if form is not None:
+                    form(run.m["run_id"])
+                self.assertEqual(refused(sr.sitting1_binding, str(self.run), run.m["target"]), form and "SITTING1_STOPPED")
 
 
 class NothingDurable(Base):
@@ -400,6 +493,9 @@ class NothingDurable(Base):
                              ("close", "merge", "--result", "PASS"), ("begin", "no-such-step")):
                     self.assertIn(SAYS_NOTHING, refused(self.call, *argv) or "", argv)
                 self.assertIn(SAYS_NOTHING, refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)]))
+            message = refused(self.call, "begin", "merge")
+            self.assertEqual(message.count(SAYS_NOTHING), 1)
+            self.assertTrue(refused(self.call, "begin", "no-such-step").startswith("UNKNOWN_STEP:") or "STOP" in message)
         self.new_run()
         self.stop_file.touch()
         with self.disk():

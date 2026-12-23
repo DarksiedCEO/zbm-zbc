@@ -266,11 +266,11 @@ COPIES = {
     "_verify_kind": 7,
     "guard_first": 1,  # the guard fields of a file that also holds the export (then refused)
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
-    "": 1, "_begin": 2, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
+    "": 1, "_begin": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
     "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1,
     # the rehearsal makes evidence; it takes none
     "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 1, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 6,
-    "Rehearsal.export": 1, "Rehearsal.staged": 1, "Rehearsal.staged_step": 2, "Rehearsal.step": 2,
+    "Rehearsal.export": 1, "Rehearsal.staged": 1, "Rehearsal.staged_step": 2, "Rehearsal.step": 1,
     "Rehearsal.write_secrets": 3, "Rehearsal.write_secrets.read": 1}
 
 

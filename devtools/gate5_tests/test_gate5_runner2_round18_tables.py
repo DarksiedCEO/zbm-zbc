@@ -138,7 +138,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_image_source_check_is_a_sitting_start_check""",
         "the row holds the function under test or its input, not an answer": """
             test_input_map_must_be_exactly_the_code_owned_list test_plan_and_evidence_size_limits_are_exact
-            test_chain_head_must_name_the_last_record test_an_unexpected_error_does_not_skip_it
+            test_chain_head_must_name_the_last_record test_an_unexpected_error_does_not_skip_it test_the_tries_of_the_latch_and_of_an_anchor
             test_every_rule_mutant_is_noticed_by_a_row test_rows_and_every_rule_mutant
             test_blockers_and_hash_come_from_one_read""",
         "copies the image's source files for the fixture; their number and digest are pinned": """
