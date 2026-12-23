@@ -101,6 +101,16 @@ class OracleIsolation(unittest.TestCase):
         self.assertEqual({".".join(r): sr.credential_plan.grant(*g) for r, g in sr.credential_plan.LEDGER.items()},
                          O.LEDGER_GRANTS)
 
+    def test_helpers_never_ask_the_runner_for_an_expectation(self):
+        """The helpers answer from the oracle even when the runner's own answer is unavailable."""
+        def boom(*a, **k):
+            raise AssertionError("a helper asked the code under test for an expected value")
+        with patch.object(sr, "attest_checks", boom), patch.object(sr, "expected_staged", boom), \
+                patch.object(sr, "custody_list", boom), patch.object(sr.credential_plan, "names_precheck", boom):
+            self.assertEqual(rs.named_checks("portal"), O.NAMED_CHECKS["portal"])
+            self.assertEqual(rs.phase_roles(None, "closed-configuration"), O.CONVERGE_PHASE_ROLES)
+            self.assertEqual(sorted(rs.precheck_names()), sorted(O.PRECHECK_NAMES))
+
     def test_helpers_take_expectations_from_the_oracle(self):
         self.assertEqual(rs.named_checks("merge"), O.NAMED_CHECKS["merge"])
         self.assertEqual({s: sorted(n) for s, n in rs.precheck_names().items()}, O.PRECHECK_NAMES)
