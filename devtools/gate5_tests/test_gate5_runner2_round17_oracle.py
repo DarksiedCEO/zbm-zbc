@@ -172,7 +172,8 @@ class NoTestAsksTheCode(unittest.TestCase):
         "test_changing_any_single_leaf_of_the_production_operations_is_noticed": "the proof",
         "test_the_runners_target_is_the_oracle": "the pin",
         "test_the_allowed_differences_are_exactly_the_frozen_operations": "compared with the oracle",
-        "test_an_unknown_operation_refuses": "a mutated plan must refuse"}
+        "test_an_unknown_operation_refuses": "a mutated plan must refuse",
+        "test_the_state_after_the_writer_needs_its_record": "literal refusals"}
 
     def test_every_other_use_is_a_listed_subject(self):
         found = {}
