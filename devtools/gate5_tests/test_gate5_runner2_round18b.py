@@ -189,6 +189,16 @@ class StopStep(Runs):
         self.assertEqual([sr.stop_step(run, n) for n in ("admission", "merge", "stop")], ["admission", "baseline", "baseline"])
 
 
+    def test_a_broken_registry_found_at_load_fails_the_open_step(self):
+        self.sitting("baseline", "decisions", "production-branch-repoint", begun="merge")
+        run = sr.open_run(self.d, self.p)[0]
+
+        def broken():
+            raise sr.Refused("EVIDENCE_REGISTRY_MISSING")
+        self.assertEqual(refused(sr.registry_guard, run, broken), "EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:EVIDENCE_REGISTRY_MISSING")
+        self.assertEqual(self.records()[-2:], [("merge", "STOP"), ("merge", "FAIL")])
+
+
 class WhatIsWrittenCanBeRead(Runs):
     BAD = (  # step, status, evidence, note, facts -> the refusal of reader and writer
         (("stop", "STOP", None, None, None), "RECORD_SCHEMA"), (("nonsense", "STOP", None, None, None), "RECORD_SCHEMA"),
@@ -275,9 +285,10 @@ class WhatIsWrittenCanBeRead(Runs):
 
 class NoRecordAtAll(Runs):
     def test_stop_finishes_a_halt_that_could_not_write(self):
-        for error in (sr.Refused("RECORD_SCHEMA"), OSError(28, "x")):
+        for kind in ("refused", "disk full"):
+            error = sr.Refused("RECORD_SCHEMA") if kind == "refused" else OSError(28, "x")
             for argv in (("begin", "merge"), ("stop",), ("close", "admission", "--result", "FAIL")):
-                with self.subTest(error=repr(error), argv=argv):
+                with self.subTest(error=kind, argv=argv):
                     self.sitting("baseline", "decisions", "production-branch-repoint")
                     before = self.records()
                     with patch.object(sr.Run, "_write", side_effect=error):

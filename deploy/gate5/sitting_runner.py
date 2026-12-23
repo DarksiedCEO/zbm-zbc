@@ -3582,7 +3582,7 @@ def halt(run, name, reason, revoke=False, revoke_steps=()):
     neither the marker nor the latch could be written the refusal says NOTHING_DURABLE. A crash between the writes
     leaves a stopped run; the next command (or `stop`) completes the later layers."""
     run.halted = True
-    name = stop_step(run, name, revoke_steps)  # round 18b: `stop`, `init` or a step of the other kind is no step of this run
+    name = stop_step(run, name)  # round 18b: `stop`, `init` or a step of the other kind is no step of this run
     with signals_blocked():
         marked = stop_sighted(run.d, name + ':' + reason, decided=True)
         filed = write_stop(run.d, name, reason)
