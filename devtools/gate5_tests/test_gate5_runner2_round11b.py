@@ -78,7 +78,9 @@ class OneSession(r11.Admission):
         self.out.seek(0)
         from runner2_support import closed_configuration_close
         self.assertEqual(self.close("closed-configuration", closed_configuration_close(self.frozen, first_due())), 0)
-        want = sr.first_due_deadline(first_due())
+        at = dt.datetime.fromtimestamp(first_due() - 3600, dt.timezone.utc)  # one hour before; the literals are pinned above
+        want = {"utc": at.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "america_los_angeles": at.astimezone(__import__("zoneinfo").ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d %H:%M %Z")}
         last = json.loads(self.out.getvalue().strip().splitlines()[-1])
         self.assertEqual(last["control_schedule_activation_deadline"], want)
         self.assertEqual(sr.status(self.run)["control_schedule_activation_deadline"], want)

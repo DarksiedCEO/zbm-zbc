@@ -471,7 +471,7 @@ class Readiness(r13.LiveBase):
         self.history("baseline", "decisions")
         ks, target = sr.KEYSTORE, self.frozen["target"]
         run = sr.open_run(self.run, self.plan)[0]
-        auth = {**sr.provision_operator.AUTHORIZED_TARGET}
+        auth = dict(K.provision_operator.AUTHORIZED_TARGET)
         cases = [
             (patch.object(sr.provision_operator, "AUTHORIZED_TARGET", {**auth, "project_id": "x"}),
              "secret-provision:WRITER_TARGET_NOT_RUN_TARGET"),

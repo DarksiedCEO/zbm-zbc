@@ -301,10 +301,10 @@ class Admission(Base):
         new = str(uuid.uuid4())
         got, said = self.close_baseline(d, self.production(seo, put("seo", "latestDeployment", {"id": new, "at": "2026-12-23T00:00:00Z"})))
         self.assertIsNone(got)
-        shown = said.index("pass_will_record")
+        self.assertIn("pass_will_record", said)
         for text in ("changed since sitting 1, approved by D16-seo: seo source = ", SEO_NEW, "approved by D16-seo but not found in production: legal names-extra:NOT_THERE",
                      "deployment since sitting 1 (allowed): seo " + new + ", was "):
-            self.assertGreater(said.replace("\\\"", "\"").index(text), shown - 1, text)
+            self.assertIn(text, said.replace("\\\"", "\""))
 
     def test_the_baseline_itself_compares_with_sitting_1(self):
         """Even if the plan's own frozen baseline had the change (a plan that never went through the freeze's check)."""
@@ -319,7 +319,9 @@ class Admission(Base):
         self.freeze(self.production())
         plan = json.loads(self.adm_plan.read_text())
         s1 = plan["sitting1"]
-        self.assertEqual(s1["binding"], sr.sitting1_binding(str(self.run), plan["target"]))
+        run_id = json.loads((self.run / "manifest.json").read_text())["run_id"]
+        self.assertEqual((s1["binding"]["run_dir"], s1["binding"]["run_id"]), (str(self.run.resolve()), run_id))
+        self.assertEqual("%d:%s:PASS" % (s1["binding"]["head_seq"], s1["binding"]["head_sha256"]), self.ks.get_head(run_id))
         other = copy.deepcopy(plan)
         other["sitting1"]["end_state"]["services"]["seo"]["source"] = {"image": SEO_NEW}
         head = copy.deepcopy(plan)

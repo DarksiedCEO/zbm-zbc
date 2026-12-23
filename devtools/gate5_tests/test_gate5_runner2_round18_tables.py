@@ -118,9 +118,10 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_681_facts_are_covered_by_the_record_hmac test_identity_treats_integral_floats_as_integers
             test_run_dir_key_folds_case_and_normalisation test_M82_identity_normalises_values
             test_different_instants_are_different_evidence test_identity_normalises_timestamps_by_value
-            test_fingerprint_covers_the_whole_row test_a_credential_in_any_string_refuses_on_both_sides""",
+            test_fingerprint_covers_the_whole_row test_andre_sees_it_and_his_fingerprint_covers_it test_a_credential_in_any_string_refuses_on_both_sides""",
         "the evidence identity has no literal (it names whatever the test built); its own rules are tested apart": """
-            test_every_fault_of_the_export_is_a_plain_refusal test_declared_places_only""",
+            test_every_fault_of_the_export_is_a_plain_refusal test_declared_places_only
+            test_an_order_without_meaning_is_no_difference""",
         "searches or prepares what the code wrote or listed; the expectation is a literal": """
             phases stop_record markers test_stop_between_decisions_unknown_and_its_pass_inside_begin
             test_stop_works_whatever_the_registry_state test_expectations_come_from_the_topology_plan
@@ -143,6 +144,26 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_blockers_and_hash_come_from_one_read""",
         "copies the image's source files for the fixture; their number and digest are pinned": """
             setUp test_baseline_refuses_when_an_image_source_file_differs""",
+        # round 19: found once the check followed assignments, helpers and self attributes
+        "before and after: the value was taken before the act, and the test is that the act did not change it": """
+            assert_fail_stop_and_quiet test_runner_sigkill_the_writer_dies_with_it test_a_moved_head_at_ready_records_nothing
+            test_the_writer_refuses_exactly_what_the_reader_refuses test_head_behind_a_pass_record_refuses_and_is_never_reanchored
+            test_two_failures""",
+        "the value is an input the test made or handed over (a path, an id, a key, a head), looked for in what comes out": """
+            test_good_passes_and_prints_no_ids test_returns_resolved_path test_full_run test_binding_new_ids_must_be_the_recorded_ones
+            test_keychain_key_never_in_argv test_phrases_carry_the_chain_head_code test_every_identity_of_a_read_is_checked
+            test_check_entry_applies_plans_ledger_rules test_the_real_close_passes_and_records_the_digest
+            test_phases_and_pins_from_the_same_bytes test_every_row_printed_and_each_resolved_row_typed""",
+        "two sides are counted or ordered against each other, or against this module's own computation; the literals are beside it": """
+            test_screen_is_framed_exact_and_within_100_columns test_the_cli_path_lists_every_prompt_first_and_execute_is_silent
+            test_a_change_on_an_unwritten_service_is_caught_at_the_end test_plan_and_check_entry_refuse_the_same_ledger_maps
+            test_recorded_roles_equal_the_independent_ones test_the_allowed_differences_are_exactly_the_frozen_operations
+            test_the_clock_and_the_order_of_the_records test_writer_timeout_is_the_computed_budget""",
+        "the evidence identity (as above), held in a variable": """
+            test_a_nested_export_is_claimed_and_cannot_be_used_again""",
+        "both expected codes are literals; what the check follows is the command that is run": """
+            test_an_object_or_an_odd_flag_never_reads_as_present test_no_word_exempts_a_file
+            test_an_ordinary_wrong_file_ends_nothing test_bytes_that_are_no_text_halt""",
     }.items() for n in names.split()}}
 
     @classmethod
@@ -169,6 +190,47 @@ class TestsDoNotAskTheCode(unittest.TestCase):
                 yield within(n.lineno), n.lineno, "count"
             elif isinstance(n, ast.Assign) and self.constant(n.value):
                 yield within(n.lineno), n.lineno, "alias of a constant"
+        yield from self.derived(tree)
+
+    def derived(self, tree):
+        """Round 19 (rt-counterfeit meta_check_blind): an expected value that came from the code through a local variable, a helper
+        function or method of the file, or an attribute of self (setUp): (function, line, what)."""
+        functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)] + [tree]
+        helpers, attrs = set(), set()
+        on_self = lambda n: isinstance(n, ast.Attribute) and getattr(n.value, "id", "") == "self"  # noqa: E731
+
+        def from_code(e, names):
+            return any((isinstance(n, ast.Attribute) and self.root(n) in self.CODE) or (isinstance(n, ast.Name) and n.id in names)
+                       or (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in helpers)
+                       or (on_self(n) and (n.attr in attrs or "self." + n.attr in helpers)) for n in ast.walk(e))
+
+        def local(fn):
+            names, before = set(), -1
+            while len(names) + len(attrs) != before:
+                before = len(names) + len(attrs)
+                for n in ast.walk(fn):
+                    value = getattr(n, "value", None)
+                    if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign, ast.NamedExpr)) and value is not None and from_code(value, names):
+                        for x in ast.walk(ast.Tuple(n.targets if isinstance(n, ast.Assign) else [n.target], ast.Store())):
+                            if isinstance(x, ast.Name):
+                                names.add(x.id)
+                            elif on_self(x) and isinstance(x.ctx, ast.Store):
+                                attrs.add(x.attr)
+            return names
+        before = -1
+        while len(helpers) + len(attrs) != before:
+            before = len(helpers) + len(attrs)
+            for fn in functions[:-1]:
+                names = local(fn)
+                if any(isinstance(n, ast.Return) and n.value is not None and from_code(n.value, names) for n in ast.walk(fn)):
+                    helpers |= {fn.name, "self." + fn.name}
+        for fn in functions:
+            names = local(fn)
+            for n in ast.walk(fn):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and self.root(n.func) == "self" and n.args:
+                    expected = n.args[1:2] if n.func.attr in self.EXPECTING else n.args[:1] if n.func.attr in self.HOLDING else []
+                    if any(from_code(a, names) and not self.asked(a) for a in expected) and fn is not tree:
+                        yield fn.name, n.lineno, "expected value, through an assignment or a helper"
 
     def constant(self, e):
         """A constant of the code, or an entry of one, given another name."""
@@ -189,7 +251,14 @@ class TestsDoNotAskTheCode(unittest.TestCase):
                      "for k in sr.EVIDENCE_KINDS: pass", "[k for k in sr.EVIDENCE_KINDS[a].fields]", "len(sr.STEPS)",
                      "row = sr.EVIDENCE_KINDS[k]", "self.assertEqual(n, len(fp.NEW))", "self.assertGreater(n, sr.pt.X)"):
             self.assertEqual(len(list(self.places(ast.parse(text)))) > 0, True, text)
-        for text in ("self.assertEqual(sr.STEPS, 1)", "self.assertIn('x', sr.status(d))", "for k in ('a', 'b'): sr.verify(k)",
+        # round 19: through a local, a chain of locals, a helper, a method, setUp, a walrus, an unpacking
+        for text in ("def t(self):\n want = sr.f()\n self.assertEqual(x, want)", "def t(self):\n a = sr.f()\n b = a[1]\n self.assertEqual(x, {'k': b})",
+                     "def h():\n return sr.f()\ndef t(self):\n self.assertEqual(x, h())", "def h(self):\n return sr.f()\ndef t(self):\n self.assertIn(self.h(), x)",
+                     "def setUp(self):\n self.w = sr.f()\ndef t(self):\n self.assertEqual(x, self.w)", "def t(self):\n self.assertEqual((y := sr.f()) and x, y)",
+                     "def t(self):\n a, b = sr.f(), 1\n self.assertEqual(x, b)", "def h():\n w = sr.f()\n return w\ndef t(self):\n v = h()\n self.assertEqual(x, v)"):
+            self.assertEqual(len(list(self.places(ast.parse(text)))) > 0, True, text)
+        for text in ("def t(self):\n got = sr.f()\n self.assertEqual(got, 1)", "def t(self):\n want = 5\n self.assertEqual(sr.f(), want)",
+                     "def h():\n return 5\ndef t(self):\n self.assertEqual(sr.f(), h())", "self.assertEqual(sr.STEPS, 1)", "self.assertIn('x', sr.status(d))", "for k in ('a', 'b'): sr.verify(k)",
                      "x = sr.verify(1)"):
             self.assertEqual(list(self.places(ast.parse(text))), [], text)
 
