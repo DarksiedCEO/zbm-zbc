@@ -432,10 +432,43 @@ class Layers(Base):
         self.stop_file.touch()
         self.assertEqual(refused(self.call, "begin", "merge"), "RUN_STOPPED")
         self.assertEqual(refused(self.call, "begin", "no-such-step"), "UNKNOWN_STEP")  # not hidden by the exit check
+        os.unlink(self.stop_file)
         before = sorted(p.name for p in self.run.iterdir())
         for _ in range(2):
             refused(self.call, "begin", "merge")
-        self.assertEqual(sorted(p.name for p in self.run.iterdir()), before)  # no second STOP or FAIL record
+        self.assertEqual(sorted(p.name for p in self.run.iterdir()), before)  # no second record, no new STOP file
+
+    def test_a_lost_latch_is_set_again(self):
+        self.new_run("baseline", "decisions", "production-branch-repoint")
+        self.stop_file.touch()
+        refused(self.call, "begin", "merge")
+        rid = json.loads((self.run / "manifest.json").read_text())["run_id"]
+        del self.ks.stops[rid]
+        refused(self.call, "begin", "merge")
+        self.assertEqual(self.ks.stops[rid], "STOP")
+
+    def test_a_chained_stop_alone_is_refused_and_left_to_the_stop_command(self):
+        self.new_run("baseline", "decisions", "production-branch-repoint", begun="merge")
+        run = sr.open_run(self.run, self.plan)[0]
+        run.append("merge", "STOP", note="x")
+        before = sorted(p.name for p in self.run.iterdir())
+        self.assertEqual(refused(self.call, "close", "merge", "--result", "PASS"), "RUN_STOPPED")
+        self.assertEqual(sorted(p.name for p in self.run.iterdir()), before)
+        self.assertIsNone(self.ks.get_stop(run.m["run_id"]))
+
+    def test_a_revoke_fails_that_step_only(self):
+        self.new_run("baseline", "decisions", "production-branch-repoint")
+        run = sr.open_run(self.run, self.plan)[0]
+        sr.halt(run, "production-branch-repoint", "x", revoke=True)
+        self.assertEqual([(r["step"], r["status"]) for r in run.chain][-2:],
+                         [("production-branch-repoint", "STOP"), ("production-branch-repoint", "FAIL")])
+        self.assertEqual((self.status_of("baseline"), self.status_of("decisions")), ("PASS", "PASS"))
+
+    def test_a_writer_state_that_is_a_dangling_link_is_not_an_absent_one(self):
+        self.new_run("baseline")
+        self.assertEqual(refused(sr.writer_state_check, self.run), "WRITER_NOT_COMPLETE")
+        os.symlink("nowhere", self.run / "writer-state.json")
+        self.assertEqual(refused(sr.writer_state_check, self.run), "WRITER_STATE_UNREADABLE")
 
     def test_an_admission_run_sees_a_stop_of_sitting_1_in_every_form(self):
         target = self.frozen["target"]

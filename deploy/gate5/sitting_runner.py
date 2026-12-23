@@ -3649,7 +3649,7 @@ class Command:
             with signals_blocked():
                 sighting = stop_sighted(self.d, 'STOP_SEEN_AT_END_OF_COMMAND')
                 run = self.seen[0] if self.seen else None
-                if sighting is not None and run is not None and not run.halted and not (error and stop_complete(run)):
+                if run is not None and not run.halted and not (error and stop_complete(run)):  # stop_seen looks again
                     stop_seen(run, self.name, 'STOP_SEEN_AT_END_OF_COMMAND', 'RUN_STOPPED_DURING_COMMAND')
                 left = undurable(sighting, run is not None and run.latched)
                 if left and NOTHING_DURABLE not in str(error):
