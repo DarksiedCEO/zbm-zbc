@@ -3767,6 +3767,13 @@ def guard_fatal_first(ev, extra=frozenset()):
     schema or type failure is itself fatal (GUARD_EVIDENCE_MALFORMED: STOP), like the fatal facts that follow
     (railway_config_apply_used must be the JSON boolean false; every deployment row stopped at config.load with a
     stopped status). A truthy non-boolean config-apply value is malformed, hence fatal."""
+    need(guard_shaped(ev, extra), 'GUARD_EVIDENCE_MALFORMED')
+    need(ev['railway_config_apply_used'] is False, 'RAILWAY_CONFIG_APPLY_USED')
+    need(all(x['stopped_at'] == 'config.load' and x['deployment_status'] in STOPPED_STATUSES
+             for x in ev['compliance_deployments']), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD')
+
+def guard_shaped(ev, extra):
+    """Whether ev is a well-formed guard: exactly its keys, each with its type."""
     ok = type(ev) is dict and set(ev) == GUARD_KEYS | extra
     if ok:
         deps, names, applied = ev['compliance_deployments'], ev['compliance_variable_names'], ev['railway_config_apply_used']
@@ -3784,10 +3791,21 @@ def guard_fatal_first(ev, extra=frozenset()):
             ok = False
     if ok and extra:
         ok = is_int(ev['unrelated_staged_changes']) and type(ev['staged_on_compliance']) is dict
-    need(ok, 'GUARD_EVIDENCE_MALFORMED')
-    need(ev['railway_config_apply_used'] is False, 'RAILWAY_CONFIG_APPLY_USED')
-    need(all(x['stopped_at'] == 'config.load' and x['deployment_status'] in STOPPED_STATUSES
-             for x in ev['compliance_deployments']), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD')
+    return ok
+
+def names_guard_key(obj):
+    """Round 19 (class C): whether strictly parsed JSON has a key of the guard, at any depth, in any letter case or with other
+    separators (strict parsing has already decoded its escapes). Keys only: a guard key's name in a value is only text."""
+    todo = [obj]
+    while todo:
+        o = todo.pop()
+        if type(o) is dict:
+            if any([re.sub('[^a-z0-9]', '', k.lower()) in _GUARD_MARKS for k in o]):
+                return True
+            todo.extend(o.values())
+        elif type(o) is list:
+            todo.extend(o)
+    return False
 
 def compliance_guard(ev):
     """Content checks of guard evidence already parsed by guard_fatal_first (these refusals leave the step open)."""
@@ -3993,6 +4011,10 @@ def guard_text(data):
 # quotes, YAML, an escaped key...): fatal (GUARD_EVIDENCE_MALFORMED). Only text that names no guard key can leave the
 # run open.
 GUARD_KEY_NAMES = tuple(sorted(GUARD_KEYS | COMMISSION_GUARD_EXTRA | {'deployment_status', 'stopped_at'}))
+# Round 19: the keys that make a strictly parsed file guard evidence. captured_at (every export and readback has it) and
+# unrelated_staged_changes (every staged readback has it) do not: they say nothing a guard is asked for.
+GUARD_SHARED_KEYS = frozenset({'captured_at', 'unrelated_staged_changes'})
+_GUARD_MARKS = frozenset(re.sub('[^a-z0-9]', '', k) for k in GUARD_KEY_NAMES if k not in GUARD_SHARED_KEYS)
 _GUARD_KEY_SQUASHED = tuple(re.sub('[^a-z0-9]', '', k) for k in GUARD_KEY_NAMES)
 
 _JSON_ESCAPE = re.compile(r'\\(u[0-9A-Fa-f]{4}|.)', re.S)
@@ -4061,38 +4083,34 @@ def _guard_fatal_text(text):
             return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
     return None
 
-EXPORT_KEY = 'production_export'
-EXPORT_IN_GUARD = 'GUARD_FILE_HOLDS_THE_EXPORT:GIVE_THE_EXPORT_AS_ITS_OWN_FILE_WITH_--production-export'
+NOT_A_GUARD = 'THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence'
+GUARD_IN_EXPORT = 'THE_EXPORT_FILE_IS_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_EXPORT_WITH_--production-export'
 
 def guard_first(run, name, evidence, kind):
-    """Round 6b, at begin of a guarded step: the guard evidence is decoded and its fatal facts and schema checked
-    before anything else (identity, secret scan, timestamps). A fatal finding halts the run. Round 8: evidence that
-    strict_json refuses is still scanned for the fatal facts (guard_fatal_scan). Round 9 (rt-inquisitor
-    claim-falsified:2388): the WHOLE evaluation (strict parse, fatal scan, lenient parse, raw scan, shape check) is
-    wrapped: ANY exception in it halts (GUARD_EVIDENCE_MALFORMED:<type>), and so does strictly refused evidence whose
-    text could carry a fatal fact (see guard_fatal_scan). File-level refusals before anything is read (missing,
-    unreadable, not a regular file, too large) and strict refusals whose text cannot carry a fatal fact leave the
-    run open."""
+    """Round 6b, at begin of a guarded step: the guard evidence is judged before anything else (identity, secret scan,
+    timestamps). Round 19 (class C), by content, with no exemption for a word in it:
+      - it parses strictly and has no guard key (names_guard_key): another file was given by mistake (the export, a readback, any
+        JSON): a plain refusal, nothing begun; after the one-time writer such a mistake must not end the run;
+      - it parses strictly and has one: the guard's own rules; a fatal fact and a wrong shape halt;
+      - it does not parse strictly: guard_fatal_scan decides; a guard key named in any spelling, or bytes that are no text,
+        halt; text that names none stays a plain refusal.
+    Round 9: ANY exception in here halts (GUARD_EVIDENCE_MALFORMED:<type>). File-level refusals before anything is read
+    (missing, unreadable, not a regular file, too large) leave the run open."""
     data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
     try:
         try:
             _, obj = strict_json(data, 'EVIDENCE')
         except Refused as refusal:
             fatal = guard_fatal_scan(data)
-            if fatal == 'GUARD_EVIDENCE_MALFORMED' and EXPORT_KEY.encode() in data:
-                raise Refused(EXPORT_IN_GUARD) from None  # no fatal fact in it; see below
             if fatal is not None:
                 halt(run, name, fatal + ':MALFORMED_EVIDENCE')
                 raise Refused(fatal) from None
             raise refusal
+        need(names_guard_key(obj), NOT_A_GUARD)
         try:
-            # Round 18: a file that also holds the production export (the form of round 17) is not guard evidence. Its
-            # guard facts are still judged first (a fatal one halts); then it is a plain refusal.
-            guard_fatal_first({k: v for k, v in obj.items() if k != EXPORT_KEY}, GUARD_KINDS[kind])
-            need(EXPORT_KEY not in obj, EXPORT_IN_GUARD)
+            guard_fatal_first(obj, GUARD_KINDS[kind])
         except Refused as e:
-            if str(e) in GUARD_FATAL:
-                halt(run, name, str(e))
+            halt(run, name, str(e))
             raise
     except Refused:
         raise
@@ -4332,6 +4350,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
         if s['pre_export']:
             need(export is not None, 'SECRET_COMMIT_EXPORT_REQUIRED')
             exp, exp_sha = load_evidence(export)
+            need(not names_guard_key(exp), GUARD_IN_EXPORT)
             more, exp_facts = verify_close(s['pre_export'], exp, run, frozen, name, exp_sha)
             pre, parts = pre + '; ' + more, [exp_sha]
         if s['pre'] == 'converge':

@@ -103,18 +103,16 @@ class ExportIsItsOwnFile(Base):
                 self.assertIsNotNone(self.begin(self.ev(bad), self.ev(e)))
                 self.assertTrue(sr.status(self.run)["stopped"])
 
-    def test_one_file_with_both_is_refused_plainly_unless_a_guard_fact_is_fatal(self):
+    def test_one_file_with_both_halts(self):
+        """Round 19 (class C): it has guard keys and not the guard's shape (round 18 refused it plainly, by a word search)."""
         g, e = self.files()
         both = json.dumps({**g, "production_export": e})
-        for raw in (both, both.replace('"stagedChanges": []', '"stagedChanges": [],,', 1), both.replace("5000", "NaN", 1)):
-            self.assertIn("GUARD_FILE_HOLDS_THE_EXPORT", self.begin(self.text(raw)))
-            self.assertFalse(sr.status(self.run)["stopped"])
-        for raw in (both.replace('"railway_config_apply_used": false', '"railway_config_apply_used": true'),
-                    both.replace('"railway_config_apply_used": false', '"railway_config_apply_used": true,,')):
+        for raw, code in ((both, "GUARD_EVIDENCE_MALFORMED"), (both.replace("5000", "NaN", 1), "GUARD_EVIDENCE_MALFORMED"),
+                          (both.replace('"railway_config_apply_used": false', '"railway_config_apply_used": true,,'), "RAILWAY_CONFIG_APPLY_USED")):
+            self.assertEqual(self.begin(self.text(raw)), code)
+            self.assertTrue(sr.status(self.run)["stopped"])
             self.fresh_run()
             self.ready()
-            self.assertEqual(self.begin(self.text(raw)), "RAILWAY_CONFIG_APPLY_USED")
-            self.assertTrue(sr.status(self.run)["stopped"])
 
     def test_only_secret_commit_takes_one(self):
         self.assertEqual([s["name"] for s in K.sitting_runner.STEPS if s["pre_export"]], ["secret-commit"])
@@ -282,7 +280,6 @@ COPIES = {
     "_verify_kind": 8,
     "repoint_check": 2, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
     "with_ids": 2,  # facts, not evidence
-    "guard_first": 1,  # the guard fields of a file that also holds the export (then refused)
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
     "": 1, "_begin": 2, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
     "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1,

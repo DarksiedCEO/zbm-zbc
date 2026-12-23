@@ -1,0 +1,197 @@
+"""Round 19, class C (brief gate5-runner2-round19.md): guard and export files are told apart by what they are, never by a word in
+them. All 9 pairs of (guard, export, damaged) on the two-file step, the same three on the one-file step, the spellings of
+rt-gremlin guard_exempt on both; and (addendum) the test helper completes no malformed case. Synthetic data only."""
+import io
+import contextlib
+import itertools
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parents[1] / "deploy/gate5"))
+sys.path.insert(0, str(TESTS))
+import sitting_runner as sr  # noqa: E402
+import runner2_support as rs  # noqa: E402
+import oracle_facts as O  # noqa: E402
+import test_gate5_runner2 as T  # noqa: E402
+import test_gate5_runner2_round13 as r13  # noqa: E402
+import test_gate5_runner2_round18_evidence as r18  # noqa: E402
+
+refused = r13.refused
+NO_GUARD = "THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence"
+IS_GUARD = "THE_EXPORT_FILE_IS_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_EXPORT_WITH_--production-export"
+HALTS = ("GUARD_EVIDENCE_MALFORMED", "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_UNDECODABLE")
+
+
+class Files(r18.Base):
+    STEPS = ("secret-commit", "compliance-commission")
+
+    def at(self, step):
+        self.fresh_run()
+        if step == "secret-commit":
+            self.ready()
+            self.guard, self.export = self.files()
+        else:
+            self.history(*r18.before(step))
+            self.guard = {**T.commission_guard(), "compliance_variable_names": rs.guard_names(self.run, self.frozen)}
+            self.export = rs.independent_export(self.frozen, converged=True, captured=rs.captured_at())
+
+    def begin_step(self, step, evidence, export=None):
+        argv = ["begin", step, "--run", str(self.run), "--plan", str(self.plan), "--evidence", evidence]
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(sr, "open_blockers", lambda n: []):
+            return refused(sr.main, argv + (["--production-export", export] if export else []))
+
+    def assertOpen(self, step, open_, note):
+        st = sr.status(self.run)
+        self.assertEqual((st["stopped"], self.status_of(step)), (not open_, None), note)
+
+    def test_all_nine_pairs(self):
+        """(what is in the guard slot, what is in the export slot) -> the refusal, and whether the run goes on. damaged: a guard
+        cut off (its keys can be read)."""
+        want = {("guard", "export"): (None, True), ("guard", "guard"): (IS_GUARD, True), ("guard", "damaged"): ("EVIDENCE_MALFORMED", True),
+                ("export", "guard"): (NO_GUARD, True), ("export", "export"): (NO_GUARD, True), ("export", "damaged"): (NO_GUARD, True),
+                ("damaged", "guard"): ("GUARD_EVIDENCE_MALFORMED", False), ("damaged", "export"): ("GUARD_EVIDENCE_MALFORMED", False),
+                ("damaged", "damaged"): ("GUARD_EVIDENCE_MALFORMED", False)}
+        self.assertEqual(set(want), set(itertools.product(("guard", "export", "damaged"), repeat=2)))
+        for (a, b), (code, open_) in want.items():
+            self.at("secret-commit")
+            file = {"guard": self.ev(self.guard), "export": self.ev(self.export), "damaged": self.text(json.dumps(self.guard)[:-3])}
+            self.assertEqual(self.begin_step("secret-commit", file[a], file[b]), code, (a, b))
+            if code is None:
+                self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
+                continue
+            self.assertOpen("secret-commit", open_, (a, b))
+            if open_:  # and the right files then begin the step
+                self.assertIsNone(self.begin_step("secret-commit", file["guard"], file["export"]), (a, b))
+
+    def test_the_one_file_step(self):
+        for what, code, open_ in (("export", NO_GUARD, True), ("damaged", "GUARD_EVIDENCE_MALFORMED", False), ("guard", None, True)):
+            self.at("compliance-commission")
+            file = {"guard": self.ev(self.guard), "export": self.ev(self.export), "damaged": self.text(json.dumps(self.guard)[:-3])}
+            self.assertEqual(self.begin_step("compliance-commission", file[what]), code, what)
+            if code is not None:
+                self.assertOpen("compliance-commission", open_, what)
+
+    def test_the_fatal_rule_of_a_well_formed_guard(self):
+        """Also with a guard in both slots: the fatal fact comes first."""
+        for step in self.STEPS:
+            for second in ("export", "guard"):
+                self.at(step)
+                bad = self.ev({**self.guard, "railway_config_apply_used": True})
+                other = {"export": self.ev(self.export), "guard": bad}[second] if step == "secret-commit" else None
+                self.assertEqual(self.begin_step(step, bad, other), "RAILWAY_CONFIG_APPLY_USED")
+                self.assertOpen(step, False, step)
+
+    def spellings(self, facts):
+        """The three forms of rt-gremlin guard_exempt; each also holds the word production_export."""
+        both = {**facts, "production_export": {"x": 1}}
+        escaped = json.dumps(both).replace("railway_config", "railway\\u005fconfig").replace("deployment_status", "deployment\\u005fstatus")
+        return {"python repr": repr(both), "escaped keys, double comma": escaped.replace("}", ",,}", 1),
+                "letter case, NaN": json.dumps({**both, "n": float("nan")}).replace("railway_config_apply_used", "Railway_Config_Apply_Used")}
+
+    def test_no_word_exempts_a_file(self):
+        for step in self.STEPS:
+            self.at(step)
+            for name in self.spellings(self.guard):
+                for fatal in (True, False):
+                    self.at(step)
+                    text = self.spellings({**self.guard, "railway_config_apply_used": fatal})[name]
+                    got = self.begin_step(step, self.text(text), self.ev(self.export) if step == "secret-commit" else None)
+                    self.assertIn(got, ("GUARD_EVIDENCE_MALFORMED", "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"), (step, name))
+                    self.assertOpen(step, False, (step, name))
+
+    def test_an_ordinary_wrong_file_ends_nothing(self):
+        """Any other JSON, or text that names no guard key: plain, and then the right file begins the step. Each with its
+        control: the same content plus one guard key halts."""
+        for step in self.STEPS:
+            self.at(step)
+            wrong = {"readback": json.dumps(self.close_evidence()), "attestation": json.dumps(rs.att("merge")), "empty object": "{}",
+                     "binding": json.dumps({"schema": 1, "services": {"a": ["railway config apply used?"]}}),
+                     "names a guard key in a value": json.dumps({"note": "compliance_deployments"}),
+                     "an export with a field too many": json.dumps({**self.export, "x": 1}),
+                     "twice a key": '{"note": 1, "note": 2}', "cut off": '{"note": "cut off', "a list": "[1]", "empty": ""}
+            for name, text in wrong.items():
+                got = self.begin_step(step, self.text(text), self.ev(self.export) if step == "secret-commit" else None)
+                self.assertIsNotNone(got, name)
+                self.assertNotIn(got, HALTS, name)
+                self.assertOpen(step, True, (step, name))
+            self.assertIsNone(self.begin_step(step, self.ev(self.guard), self.ev(self.export) if step == "secret-commit" else None))
+            for name in ("readback", "empty object", "twice a key", "cut off"):
+                self.at(step)
+                text = wrong[name].replace("{", '{"Stopped_At": "config.load", ', 1)
+                got = self.begin_step(step, self.text(text.replace(", }", "}")), self.ev(self.export) if step == "secret-commit" else None)
+                self.assertIn(got, HALTS, name)
+                self.assertOpen(step, False, (step, name))
+
+    def test_bytes_that_are_no_text_halt(self):
+        for step in self.STEPS:
+            self.at(step)
+            p = self.text("")
+            Path(p).write_bytes(b"\xff\xfe\x00{}")
+            self.assertIn(self.begin_step(step, p, self.ev(self.export) if step == "secret-commit" else None), HALTS)
+            self.assertOpen(step, False, step)
+
+    def test_what_names_a_guard_key(self):
+        marks = ("compliance_deployments", "compliance_variable_names", "railway_config_apply_used", "deployment_status", "stopped_at", "staged_on_compliance")
+        for k in marks:
+            for spelled in (k, k.upper(), k.title(), k.replace("_", "-"), k.replace("_", "")):
+                for obj in ({spelled: 1}, {"a": [{"b": {spelled: None}}]}, [[{spelled: {}}]]):
+                    self.assertTrue(sr.names_guard_key(obj), obj)
+        for obj in ({}, {"captured_at": 1, "unrelated_staged_changes": 0}, {"a": list(marks)}, {"not_stopped_at_all": 1}, 7, None):
+            self.assertFalse(sr.names_guard_key(obj), obj)
+        self.at("secret-commit")
+        self.assertFalse(sr.names_guard_key(self.export))
+
+
+class TheHelper(unittest.TestCase):
+    """Addendum (rt-mutagen runner2_support.py:882): with_converge_evidence completes only what is well formed."""
+
+    def given(self, step, obj, *more):
+        """argv after the helper; the evidence object it then names, and whether an export was added."""
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            def write(o, n=[0]):  # noqa: B006
+                n[0] += 1
+                p = Path(t) / ("w%d.json" % n[0])
+                p.write_text(o if type(o) is str else json.dumps(o))
+                return str(p)
+            first = write(obj)
+            argv = ["begin", step, "--evidence", first, "--run", t, *more]
+            with patch.object(rs, "commit_guard", lambda frozen, g, run: {**g, "production_export": {"made": "here"}}):
+                got = rs.with_converge_evidence(list(argv), write({}), write)
+            return got == argv, json.loads(Path(got[got.index("--evidence") + 1]).read_text()) if type(obj) is dict else None, got
+
+    def test_a_malformed_guard_stays_as_the_test_wrote_it(self):
+        good = {k: 1 for k in O.GUARD_KEYS}
+        for bad in ({k: v for k, v in good.items() if k != "captured_at"}, {**good, "extra": 1}, {}, {"production_export": {}},
+                    {**good, "extra": 1, "production_export": {}}, {"captured_at": 1, "production_export": {}},
+                    "{", "[]", json.dumps(good)[:-1], json.dumps(good)[:-1] + ',"captured_at": 1}'):
+            self.assertTrue(self.given("secret-commit", bad)[0], bad)
+        for k in good:
+            self.assertTrue(self.given("secret-commit", {x: 1 for x in good if x != k})[0], k)
+            self.assertTrue(self.given("secret-commit", {**{x: 1 for x in good if x != k}, "production_export": {}})[0], k)
+
+    def test_a_test_that_names_its_export_keeps_it(self):
+        good = {k: 1 for k in O.GUARD_KEYS}
+        for g in (good, {**good, "production_export": {}}):
+            self.assertTrue(self.given("secret-commit", g, "--production-export", "x")[0])
+
+    def test_what_it_completes(self):
+        good = {k: 1 for k in O.GUARD_KEYS}
+        same, g, argv = self.given("secret-commit", good)
+        self.assertEqual((same, g, "--production-export" in argv), (False, good, True))
+        same, g, argv = self.given("secret-commit", {**good, "production_export": {"mine": 1}})
+        self.assertEqual((same, g, "--production-export" in argv), (False, good, True))
+
+    def test_the_commission_guard(self):
+        with patch.object(rs, "guard_names", lambda run, frozen: ["ALL"]):
+            for names, done in ((rs.SHORT_GUARD_NAMES, True), (rs.SHORT_GUARD_NAMES[1:], False), ([], False), (None, False)):
+                same, g, _ = self.given("compliance-commission", {"compliance_variable_names": names})
+                self.assertEqual((same, g["compliance_variable_names"]), (not done, ["ALL"] if done else names))
+
+
+if __name__ == "__main__":
+    unittest.main()
