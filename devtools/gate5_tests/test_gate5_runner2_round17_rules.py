@@ -202,13 +202,35 @@ class CommandGuards(T.Base):
                                    ("decisions", "MAYBE", "RESULT")):
             with self.subTest(code):
                 self.assertEqual(self.close_with(name, result, asked), code)
-        with patch.object(sr, "open_blockers", lambda n: ["D99"]):
-            self.assertEqual(self.close_with("decisions", asked=asked), "OPEN_DECISIONS:D99")
+        with patch.object(sr, "take_pending", lambda: 15):  # a pending signal never turns a step that is not open into a FAIL
+            self.assertEqual(self.close_with("baseline", asked=asked), "STEP_NOT_OPEN")
+        with patch.object(sr, "decisions_pinned", side_effect=OSError("disk")), self.assertRaises(OSError):
+            self.close_with("merge", asked=asked)
         self.assertFalse(sr.status(self.run)["stopped"])
         (self.run / "STOP").touch()
         with patch.object(sr, "confirm_decisions", asked.append):
             self.assertEqual(self.close_with("decisions", asked=asked), "RUN_STOPPED")
         self.assertEqual(asked, [])
+
+    def test_blockers_and_used_evidence_refuse_before_the_confirmation(self):
+        self.history("baseline", "decisions", "production-branch-repoint")
+        rs.chain_begin(self.run, self.plan, "merge")
+        asked = []
+        with patch.object(sr, "open_blockers", lambda n: ["D99"]):
+            self.assertEqual(self.close_with("merge", asked=asked), "OPEN_DECISIONS:D99")
+        with patch.object(sr, "evidence_claim", lambda i, ks: {"run_id": "other"}), patch.object(sr, "confirm", asked.append), \
+                patch.object(sr, "verify_close", lambda *a: ("n", None)):
+            self.assertEqual(refused(sr.close, self.run, "merge", "PASS", self.ev({"x": 1}), str(self.plan)),
+                             "EVIDENCE_ALREADY_USED")
+        self.assertEqual(asked, [])
+
+    def test_the_exit_code_of_status(self):
+        base = {"chain": "VALID", "stopped": False, "stop_latch": "NOT_SET", "registry": "VALID"}
+        for change, code in (({}, 0), ({"stopped": True}, 2), ({"chain": "INVALID:X"}, 2), ({"chain": "BUSY"}, 3),
+                             ({"stop_latch": "UNREADABLE:X"}, 2), ({"stop_latch": "NOT_READ"}, 0), ({"registry": "BUSY"}, 3),
+                             ({"sitting1": "BUSY"}, 3), ({"sitting1": "VALID"}, 0)):
+            with self.subTest(change), patch.object(sr, "status", lambda d: {**base, **change}):  # noqa: B023
+                self.assertEqual(self.call("status"), code)
 
     def test_a_writer_step_closed_by_hand(self):
         for state, result, code, status in ((False, "PASS", "STEP_FAILED_STOPPED:secret-provision:WRITER_STATE_ABSENT", "FAIL"),
