@@ -221,7 +221,7 @@ class MergeProofPinned(r4.Base):
         self.repo, self.base_c, self.reviewed, self.squash, self.other = merge_fixture()
 
     def ev(self, **kw):
-        return {"services": T.readback(), "result": "PASS", "checked": list(sr.attest_checks("merge")),
+        return {"services": T.readback(), "result": "PASS", "checked": __import__("runner2_support").named_checks("merge"),
                 "main_merge_commit": self.squash, "reviewed_head_commit": self.reviewed, **kw}
 
     def verify(self, ev, frozen=None):

@@ -61,15 +61,14 @@ WRITER_NAMES = ["compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "o
 
 def compliance_names(written=WRITER_NAMES):
     """Round 4 (rt-counterfeit/rt-gremlin ledger-switch): Compliance's names after ledger-switch, worked out here
-    from the plan text (not the runner): closed-configuration's Compliance variables, the writer's Compliance names
+    from the oracle's operations (not the runner): closed-configuration's Compliance variables, the writer's Compliance names
     and the commission URL, minus LEDGER_SERVICE_URL; every RAILWAY_* name left out."""
     out = set()
-    for p in fp.phase_templates.templates()["phases"]:
-        if p["name"] in ("closed-configuration", "compliance-commission"):
-            for o in p.get("operations", []):
-                a = o["arguments"]
-                if o["tool"] == "set_variables" and a.get("serviceId") == "<service-id:compliance>":
-                    out |= set(a["variables"])
+    import oracle_facts as O  # round 17 (class F): the literals, never phase_templates
+    for phase in ("closed-configuration", "compliance-commission"):
+        for tool, role, args in O.OPERATIONS[phase]:
+            if tool == "set_variables" and role == "compliance":
+                out |= set(args["variables"])
     out |= {n.split(".", 1)[1] for n in written if n.startswith("compliance.")}
     return sorted(n for n in out - {"LEDGER_SERVICE_URL"} if not n.startswith("RAILWAY_"))
 

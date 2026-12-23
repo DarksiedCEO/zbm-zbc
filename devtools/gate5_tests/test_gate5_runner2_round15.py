@@ -628,7 +628,7 @@ class ReceiptReuse(r13.LiveBase):
             {"step": "merge", "status": "PASS", "note": "n", "evidence_sha256": "e" * 64,
              "facts": {"readback_deployments": {"ledger": "dep-0000000000000001"}}},
             {"step": "control-activation", "status": "UNKNOWN", "at": dt.datetime.now(U).isoformat()}])
-        base = {"staged_services": sorted(sr.expected_staged("control-activation")),
+        base = {"staged_services": ["coordinator", "observer"],
                 "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "control_health": "healthy",
                 "control_authentication": "PASS", "captured_at": captured_at()}
         with patch.object(sr, "first_due_ahead", lambda run, now: None):

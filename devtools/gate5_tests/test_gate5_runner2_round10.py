@@ -341,7 +341,7 @@ class FreshAfterBegin(Exact, r4.Base):
     def test_control_health_needs_a_fresh_capture(self):
         ctx = types.SimpleNamespace(chain=[{"step": "control-activation", "status": "UNKNOWN",
                                             "at": dt.datetime.now(U).isoformat()}])
-        ev = {"staged_services": sorted(sr.expected_staged("control-activation")), "unrelated_staged_changes": 0,
+        ev = {"staged_services": ["coordinator", "observer"], "unrelated_staged_changes": 0,
               "readback_matches_frozen_plan": True, "control_health": "healthy", "control_authentication": "PASS",
               "alert_delivery_receipt_id": "receipt-synthetic-0001",
               "captured_at": (dt.datetime.now(U) - dt.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}

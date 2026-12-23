@@ -158,9 +158,7 @@ def independent_converge_roles(frozen):
     by this module's own code). A role whose only change is a value set is not one of them."""
     before = {x["service"]["name"]: x for x in independent_export(frozen)["services"]}
     after = {x["service"]["name"]: x for x in independent_export(frozen, converged=True)["services"]}
-    by_id = {i: n for n, i in frozen["target"]["services"].items()}
-    phase = next(p for p in frozen["phases"] if p["name"] == "closed-configuration")
-    roles = {by_id[o["arguments"]["serviceId"]] for o in phase["operations"]}
+    roles = O.CONVERGE_PHASE_ROLES
     out = []
     for r in sorted(roles):
         b, a = before[r], after[r]
@@ -699,7 +697,7 @@ _IDS_ONLY = ("projectId", "environmentId", "serviceId", "staged", "skipDeploys")
 def independent_export(frozen, converged=False, captured=None, repointed=True):
     """Production as the plan says it is after production-branch-repoint (repointed) and, when converged, after the
     closed-configuration commit: the raw baseline export with (1) the four repo services' source set to
-    DarksiedCEO/zbm-zbc@production, (2) the frozen plan's closed-configuration operations applied to the raw JSON
+    DarksiedCEO/zbm-zbc@production, (2) the oracle's closed-configuration operations applied to the raw JSON
     (connect_service_source: source = {image}; update_service: each setting set, a null setting removed, limits as
     Railway reports them: limitOverride.containers {cpu = vCPUs, memoryBytes = memoryGB * 10**9}; set_variables: names added; delete_variables:
     names removed), (3) nothing staged. Never calls the runner's expected_after, compare or export model."""
@@ -709,16 +707,17 @@ def independent_export(frozen, converged=False, captured=None, repointed=True):
     assert raw is not None, "independent_export: the plan's raw baseline was not frozen in this process"
     b = copy.deepcopy(json.loads(raw))
     b["captured_at"] = captured or captured_at()
-    by_id = {x["service"]["id"]: x for x in b["services"]}
     if repointed:
         for x in b["services"]:
             if x["service"]["name"] in REPOINT_SERVICES:
                 x["config"]["source"] = dict(REPOINT_SOURCE)
     if converged:
-        phase = next(p for p in frozen["phases"] if p["name"] == "closed-configuration")
-        for o in phase["operations"]:
-            a = o["arguments"]
-            x = by_id[a["serviceId"]]
+        by_name = {x["service"]["name"]: x for x in b["services"]}
+        # Round 17 (class F): the operations are oracle_facts' literals, never the plan's own (so a wrong value in the
+        # plan gives an export the runner refuses), plus the one documented delete where the baseline has the name.
+        for tool, role, a in (*O.OPERATIONS["closed-configuration"], O.FROZEN_DELETE):
+            o = {"tool": tool}
+            x = by_name[role]
             cfg = x["config"]
             if o["tool"] == "connect_service_source":
                 cfg["source"] = {"image": a["image"]}
@@ -762,19 +761,13 @@ def _converged_later(frozen):
 
 
 def plan_values(due):
-    """The closed-configuration phase's non-secret values, read from phase_templates' set_variables operations by
-    this module's own code (not the runner's converge_target)."""
-    import re
+    """The closed-configuration phase's non-secret values: the literals of oracle_facts.OPERATIONS (round 17, class F:
+    never phase_templates, so a wrong value in the plan is a failure here, not a new expectation)."""
     out = {}
-    phase = next(p for p in sr.templates()["phases"] if p["name"] == "closed-configuration")
-    for o in phase["operations"]:
-        if o["tool"] == "set_variables":
-            role = re.fullmatch(r"<service-id:([a-z-]+)>", o["arguments"]["serviceId"]).group(1)
-            out.setdefault(role, {}).update({n: (str(due) if v == "<approved-first-due-unix-seconds>" else v)
-                                             for n, v in o["arguments"]["variables"].items()})
-    for o in phase["operations"]:  # roles the phase touches without setting variables still read back {}
-        role = re.fullmatch(r"<service-id:([a-z-]+)>", o["arguments"]["serviceId"]).group(1)
-        out.setdefault(role, {})
+    for tool, role, args in O.OPERATIONS["closed-configuration"]:
+        values = args.get("variables", {}) if tool == "set_variables" else {}
+        out.setdefault(role, {}).update({n: (str(due) if v == "<approved-first-due-unix-seconds>" else v)
+                                         for n, v in values.items()})
     return out
 
 
