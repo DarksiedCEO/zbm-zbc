@@ -65,6 +65,8 @@ class EvidenceShapes(T.Base):
                          ({**guard, "captured_at": "2026-12-22T00:00:00Z"}, "GUARD_NOT_FRESH")):
             with self.subTest(code):
                 self.assertEqual(refused(sr.verify, "compliance_guard", ev, self.run, self.frozen, step="secret-commit"), code)
+        for ev in ({**guard, "production_export": {}}, None, []):  # only secret-commit's evidence has an export
+            self.assertEqual(sr.split_guard("commission_guard", ev), (ev, None))
         self.assertEqual(refused(sr.verify, "commission_guard", {**T.commission_guard(), "production_export": {}}, self.run,
                                  self.frozen, step="compliance-commission"), "GUARD_EVIDENCE_MALFORMED")
 
@@ -182,6 +184,128 @@ class StopDecision(unittest.TestCase):
                 sr.settle_stop([], "merge")
             self.assertEqual(calls, [("merge", "STOP_SEEN_AT_END_OF_COMMAND", "RUN_STOPPED_DURING_COMMAND")]
                              if file and not halted else [])
+
+
+class CommandGuards(T.Base):
+    """Every refusal of close before its evidence is read, and the last STOP check on the way out of begin and close."""
+
+    def close_with(self, name, result="PASS", asked=None, **k):
+        with patch.object(sr, "confirm", (asked if asked is not None else []).append):
+            return refused(sr.close, self.run, name, result, None, str(self.plan), **k)
+
+    def test_close_refuses_what_is_not_an_open_step(self):
+        self.history("baseline")
+        rs.chain_begin(self.run, self.plan, "decisions")
+        asked = []
+        for name, result, code in (("nothing", "PASS", "UNKNOWN_STEP"), ("admission", "PASS", "STEP_NOT_IN_RUN_KIND"),
+                                   ("baseline", "FAIL", "STEP_NOT_OPEN"), ("merge", "FAIL", "STEP_NOT_OPEN"),
+                                   ("decisions", "MAYBE", "RESULT")):
+            with self.subTest(code):
+                self.assertEqual(self.close_with(name, result, asked), code)
+        with patch.object(sr, "open_blockers", lambda n: ["D99"]):
+            self.assertEqual(self.close_with("decisions", asked=asked), "OPEN_DECISIONS:D99")
+        self.assertFalse(sr.status(self.run)["stopped"])
+        (self.run / "STOP").touch()
+        with patch.object(sr, "confirm_decisions", asked.append):
+            self.assertEqual(self.close_with("decisions", asked=asked), "RUN_STOPPED")
+        self.assertEqual(asked, [])
+
+    def test_a_writer_step_closed_by_hand(self):
+        for state, result, code, status in ((False, "PASS", "STEP_FAILED_STOPPED:secret-provision:WRITER_STATE_ABSENT", "FAIL"),
+                                            (False, "FAIL", None, "FAIL"), (True, "PASS", None, "PASS"), (True, "FAIL", None, "FAIL")):
+            with self.subTest(state=state, result=result):
+                self.run = self.root / ("run-%s-%s" % (state, result))
+                self.run.mkdir(mode=0o700)
+                names = [s["name"] for s in sr.STEPS]
+                self.history(*names[:names.index("secret-provision")])
+                rs.chain_begin(self.run, self.plan, "secret-provision")
+                if state:
+                    (self.run / "writer-state.json").write_text(json.dumps(
+                        {"status": "COMPLETE_HOLD", "completed_names": ["ledger.LEDGER_CALLERS"], "attempted_name": None}))
+                self.assertEqual(self.close_with("secret-provision", result), code)
+                self.assertEqual(self.status_of("secret-provision"), status)
+
+    def test_an_error_after_the_pass_is_committed_says_so(self):
+        self.history("baseline")
+        rs.chain_begin(self.run, self.plan, "decisions")
+        real = sr.Run.append
+
+        def append(run, *a, **k):
+            real(run, *a, **k)
+            raise OSError("terminal gone")
+        with patch.object(sr.Run, "append", append), patch.object(sr, "confirm_decisions", lambda d: {
+                r["id"]: sr.decision_fp(r) for r in d}), patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(self.close_with("decisions"), "PASS_COMMITTED_THEN_OSError")
+        with self.assertRaises(IsADirectoryError):  # an error before the run is loaded is not reported as anything else
+            with patch.object(sr, "open_run", side_effect=IsADirectoryError):
+                sr.close(self.run, "decisions", "PASS", None, str(self.plan))
+
+    def test_a_stop_in_the_last_moment_of_a_command_that_succeeded(self):
+        real = sr.Run.append
+
+        def append(run, *a, **k):
+            out = real(run, *a, **k)
+            (self.run / "STOP").touch()
+            return out
+        self.history("baseline", "decisions", "production-branch-repoint")
+        with patch.object(sr.Run, "append", append), patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(refused(self.call, "begin", "merge"), "RUN_STOPPED_DURING_COMMAND")
+        self.assertEqual(self.status_of("merge"), "FAIL")
+        self.run = self.root / "run-b"
+        self.run.mkdir(mode=0o700)
+        names = [s["name"] for s in sr.STEPS]
+        self.history(*names[:names.index("backup-proof")])
+        rs.chain_begin(self.run, self.plan, "backup-proof")
+        with patch.object(sr.Run, "append", append):
+            self.assertEqual(refused(self.close, "backup-proof", rs.att("backup-proof")), "RUN_STOPPED_DURING_COMMAND")
+        os.unlink(self.run / "STOP")
+        self.assertTrue(sr.status(self.run)["stopped"])
+
+    def test_status_latches_a_marker_too(self):
+        self.history("baseline")
+        sr.write_stop_marker(self.run, "baseline", "x")
+        self.assertEqual(sr.status(self.run)["stop_latch"], "SET")
+
+
+class WriterGuards(T.Base):
+    def setUp(self):
+        super().setUp()
+        names = [s["name"] for s in sr.STEPS]
+        self.history(*names[:names.index("secret-provision")])
+        self.r = sr.open_run(self.run, self.plan)[0]
+
+    def go(self, writer):
+        with patch.object(sr, "run_writer_process", writer), patch.object(sr, "WRITER_SETTLE_SECONDS", 0):
+            return refused(sr._run_writer, self.r, self.frozen, "secret-provision", "b", "0" * 64, None, None)
+
+    def test_a_stop_before_the_launch_launches_nothing(self):
+        (self.run / "STOP").touch()
+        launched = []
+        self.assertEqual(self.go(lambda *a, **k: launched.append(1)), "RUN_STOPPED_BEFORE_WRITER")
+        self.assertEqual(launched, [])
+
+    def test_a_moved_head_at_ready_records_nothing(self):
+        n = len(self.r.chain)
+
+        def writer(args, timeout, on_ready=None):
+            with patch.object(self.r.ks, "get_head", lambda i: "moved"):
+                on_ready(1)
+        self.assertEqual(self.go(writer), "CHAIN_HEAD_MOVED_BEFORE_WRITER")
+        self.assertEqual(len(self.r.chain), n)
+
+    def test_only_a_stop_stops_the_run_during_the_preflight(self):
+        for code, stopped in (("WRITER_TIMEOUT", False), ("STOP_DURING_WRITER", True)):
+            def writer(args, timeout, on_ready=None):
+                raise sr.Refused(code)  # noqa: B023
+            self.assertEqual(self.go(writer), code)
+            self.assertEqual(sr.status(self.run)["stopped"], stopped)
+
+    def test_a_stop_after_ready_is_left_to_the_begun_step(self):
+        def writer(args, timeout, on_ready=None):
+            on_ready(1)
+            raise sr.Refused("STOP_DURING_WRITER")
+        self.assertEqual(self.go(writer), "STOP_DURING_WRITER")
+        self.assertEqual(self.r.status("secret-provision"), "UNKNOWN")  # _begin's own handler does FAIL + STOP
 
 
 class OtherRules(r11.Admission):

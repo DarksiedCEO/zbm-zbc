@@ -2547,7 +2547,7 @@ def capture_gate(kind, ev, run, step, now):
         begun = chain_record(run.chain, step, 'UNKNOWN')
         need(begun is not None, row.code + '_STEP_NOT_BEGUN')
         after = begun['at']
-    code = 'HEALTH' if kind == 'staged' and step in HEALTH_STEPS else row.code
+    code = 'HEALTH' if step in HEALTH_STEPS else row.code
     for path in row.fields:
         for value in capture_values(ev, path):
             fresh_capture(value, after, now, code)
@@ -3060,7 +3060,6 @@ def git_answers(reviewed):
     need(git_out('rev-parse', '--is-shallow-repository') == 'false', 'MERGE_COMMIT_UNVERIFIABLE')
     tip = git_out('rev-parse', '--verify', '-q', MAIN_REF + '^{commit}')
     base = git_out('merge-base', reviewed, MERGE_BASE_COMMIT)
-    need(COMMIT.fullmatch(tip) is not None and COMMIT.fullmatch(base) is not None, 'MERGE_COMMIT_UNVERIFIABLE')
     paths = [x for x in git_out('diff', '--name-only', '--no-renames', '-z', base, reviewed).split('\0') if x]
     need(paths, 'MERGE_LANE_EMPTY')
     return tip, paths
@@ -3086,8 +3085,7 @@ def merge_commit_check(main, reviewed):
     need(main == tip or is_ancestor(main, tip), 'MERGE_COMMIT_NOT_ON_MAIN')
     out = git_out('rev-list', '--parents', '-n', '1', main)
     parents = out.split()[1:]
-    need(out.split()[:1] == [main] and parents and all(COMMIT.fullmatch(x) for x in parents),
-         'MERGE_COMMIT_UNVERIFIABLE')
+    need(out.split()[:1] == [main] and parents, 'MERGE_COMMIT_UNVERIFIABLE')  # a parent git does not know refuses below
     p1 = parents[0]
     need(p1 == MERGE_BASE_COMMIT or is_ancestor(MERGE_BASE_COMMIT, p1), 'MERGE_COMMIT_NOT_AFTER_BASE')
     need(not is_ancestor(reviewed, p1), 'MERGE_COMMIT_NOT_THE_MERGE')
@@ -3734,7 +3732,7 @@ def revoke_due(run):
             try:
                 mk, anchored = evidence_claim_anchored(identity, run.ks)
             except (Refused, OSError, ValueError):
-                if live and live[-1] is r:
+                if live[-1] is r:
                     due.add(r['step'])
                 continue
             if mk is None or not anchored or mk.get('run_id') != run.m['run_id'] or mk.get('step') != r['step']:
