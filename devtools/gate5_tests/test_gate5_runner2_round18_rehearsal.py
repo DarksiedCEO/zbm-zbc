@@ -1,0 +1,439 @@
+"""Round 18, class A (brief gate5-runner2-round18.md): every step after production-branch-repoint is rehearsed in memory with
+the runner's own checks before anything that cannot be undone. The table at the end classifies EVERY refusal code a later
+step's checks can reach (walked from the source): either a mutated plan, baseline, git or key store makes the rehearsal refuse
+it, or it is on the list of what cannot be known early, with the reason. A new code without an entry fails."""
+import ast
+import contextlib
+import copy
+import datetime as dt
+import json
+import os
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+REPO = TESTS.parents[1]
+GATE5 = REPO / "deploy/gate5"
+sys.path.insert(0, str(GATE5))
+sys.path.insert(0, str(TESTS))
+import freeze_plan as fp  # noqa: E402
+import sitting_runner as sr  # noqa: E402
+import oracle_facts as O  # noqa: E402
+import runner2_support as rs  # noqa: E402
+import test_gate5_runner2 as T  # noqa: E402
+import test_gate5_runner2_round13 as r13  # noqa: E402
+
+U = dt.timezone.utc
+refused, svc = r13.refused, r13.svc
+REPOINT = "production-branch-repoint"
+SITTING = [s["name"] for s in sr.STEPS if s["name"] != "admission"]
+
+
+def frozen_with(change=lambda b: None):
+    b, _ = rs.live_shape_export("sitting", captured=rs.captured_at(-5))
+    change(b)
+    return fp.freeze(json.dumps(b), rs.reviewed_head())
+
+
+def name(service, *more, drop=()):
+    def change(b):
+        x = svc(b, service)
+        x["variableNames"] = sorted((set(x["variableNames"]) | set(more)) - set(drop))
+    return change
+
+
+def ops(frozen, phase):
+    return next(p for p in frozen["phases"] if p["name"] == phase)["operations"]
+
+
+def latch(step):
+    import hashlib
+    t = json.loads(json.dumps(sr.provision_operator.AUTHORIZED_TARGET))
+    return {hashlib.sha256((step + ":" + t["project_id"] + ":" + t["environment_id"]).encode()).hexdigest(): "another-run"}
+
+
+def plan_with(change):
+    f = frozen_with()
+    change(f)
+    return f
+
+
+def keep(phase, wanted):
+    return lambda f: ops(f, phase).__setitem__(slice(None), [o for o in ops(f, phase) if wanted(o)])
+
+
+def set_op(phase, tool, key, value):
+    """The first `tool` operation of the phase gets `key` = value."""
+    return lambda f: next(o for o in ops(f, phase) if o["tool"] == tool)["arguments"].__setitem__(key, value)
+
+
+def pinned(key, value):
+    return lambda f: f["input_sha256"].__setitem__(key, value)
+
+
+def templates_with(change):
+    """The runner's own phase templates, changed (they decide what a later step must show)."""
+    t = copy.deepcopy(sr.templates())
+    change({"phases": t["phases"]})
+    return patch.object(sr, "templates", lambda: t)
+
+
+NOT_CONVERGING = lambda f: patch.object(sr, "plan_converges", lambda g: None)  # noqa: E731
+# code -> (the step that would refuse it, the plan, the patches, rehearse() arguments). Every row is run.
+EARLY = {
+    "COMPLIANCE_LEGAL_URL_PRESENT": ("secret-commit", lambda: frozen_with(name("compliance", "COMPLIANCE_LEGAL_URL"))),
+    "LEDGER_SWITCH_COMPLIANCE_NAMES": ("ledger-switch", lambda: frozen_with(name("compliance", "COMPLIANCE_BIND_ADDR"))),
+    "LEDGER_LOG_PATH_ABSENT": (REPOINT, lambda: frozen_with(name("ledger", drop=["LEDGER_LOG_PATH"]))),
+    "WRITER_PRECHECK:*": ("secret-provision", lambda: frozen_with(name("ledger", drop=["LEDGER_CALLERS"]))),
+    "ONE_TIME_STEP_ALREADY_STARTED": ("compliance-commission", frozen_with, (), {"latches": latch("compliance-commission")}),
+    "OPEN_DECISIONS:*": ("routing", frozen_with, lambda: [patch.object(sr, "open_blockers", lambda n: ["D99"] if n == "routing" else [])]),
+    "TZDATA_UNAVAILABLE": ("closed-configuration", frozen_with, lambda: [patch.object(sr, "LA_TZ", None)]),
+    "WRITER_TARGET_NOT_RUN_TARGET": ("secret-provision", frozen_with, lambda: [patch.object(
+        sr.provision_operator, "AUTHORIZED_TARGET", {**sr.provision_operator.AUTHORIZED_TARGET, "project_id": "x"})]),
+    "BASELINE_STALE:STOP_AND_CONTACT_THE_COORDINATOR_NO_FRESH_RUN_RECOVERY": (
+        "closed-configuration", frozen_with, lambda: [patch.object(sr, "BASELINE_MAX_GAP", dt.timedelta(seconds=1))]),
+    "FIRST_DUE_TOO_SOON": ("control-activation", frozen_with, lambda: [patch.object(sr, "FIRST_DUE_MARGIN", dt.timedelta(days=3))]),
+    "FIRST_DUE_IN_PAST": ("control-activation", frozen_with, lambda: [patch.object(sr, "first_due_for", lambda now: 1_000_000_000)]),
+    # the frozen plan's own operations
+    "PLAN_DOES_NOT_CONVERGE:*": ("baseline", lambda: plan_with(keep("closed-configuration", lambda o: o["tool"] != "delete_variables"))),
+    "CONVERGE_VALUES_SCHEMA:*": ("closed-configuration", lambda: plan_with(keep("closed-configuration", lambda o: o["tool"] != "set_variables"))),
+    "CONVERGE_VALUE:*:*": ("closed-configuration", lambda: plan_with(lambda f: next(
+        o for o in ops(f, "closed-configuration") if o["tool"] == "set_variables")["arguments"]["variables"].update(PORT="1"))),
+    "CONVERGE_FIRST_DUE_NOT_READ_BACK": ("closed-configuration", lambda: plan_with(lambda f: [
+        o["arguments"]["variables"].update(BACKUP_FIRST_DUE_UTC_SECONDS="1764154800") for o in ops(f, "closed-configuration")
+        if "BACKUP_FIRST_DUE_UTC_SECONDS" in o["arguments"].get("variables", {})])),
+    "CONVERGE_BEGIN_DRIFT:*": ("closed-configuration", lambda: plan_with(
+        keep("closed-configuration", lambda o: o["tool"] != "delete_variables")), lambda: [NOT_CONVERGING(None)]),
+    "PLAN_OPERATION_TARGET": ("baseline", lambda: plan_with(set_op("closed-configuration", "set_variables", "serviceId", "x"))),
+    "PLAN_OPERATION_UNKNOWN": ("baseline", lambda: plan_with(lambda f: ops(f, "closed-configuration")[0].update(tool="x"))),
+    "PLAN_PHASE": ("baseline", lambda: plan_with(lambda f: f["phases"].append(
+        next(p for p in f["phases"] if p["name"] == "closed-configuration")))),
+    "REPOINT_SOURCE:*": (REPOINT, lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main"))),
+    "ADOPT_INCOMPLETE:*": ("new-resources", lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main")),
+                           lambda: [patch.object(sr, "repoint_check", lambda ev, f: ("n", {"images": {
+                               n: r["image_after_sha256"] for n, r in ev["services"].items()}})),
+                                    patch.object(sr, "merge_commit_check", lambda *a: "n"),
+                                    patch.object(sr, "production_readback", lambda *a, **k: {})]),
+    "READBACK_NOT_PRODUCTION_*:*": ("merge", lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main")),
+                                    lambda: [patch.object(sr, "repoint_check", lambda ev, f: ("n", {"images": {
+                                        n: r["image_after_sha256"] for n, r in ev["services"].items()}}))]),
+    "READBACK_LEDGER_NOT_OWNER_IMAGE": ("routing", lambda: plan_with(set_op(
+        "ledger-switch", "connect_service_source", "image", "ghcr.io/x/ledger@sha256:" + "1" * 64))),
+    "STAGED_SERVICES_NOT_FROZEN_PHASE": ("owner-limits", lambda: plan_with(
+        lambda f: ops(f, "owner-limits").pop())),
+    "SCHEDULE_READBACK": ("schedule-activation", lambda: plan_with(
+        set_op("schedule-activation", "update_service", "cronSchedule", "0 12 * * *"))),
+    "COMMISSION_LEDGER_URL_STILL_ON_COMPLIANCE": ("ledger-switch", lambda: plan_with(
+        set_op("ledger-switch", "delete_variables", "names", ["PORT"]))),
+    "CUSTODY_NOT_CONFIRMED:*": ("secret-provision", frozen_with, lambda: [patch.object(sr, "frozen_names", lambda f: {})]),
+    # the plan's pins and the code it was frozen from
+    "INPUT_DRIFT:*": ("decisions", lambda: plan_with(pinned("phase_templates.py", "0" * 64))),
+    "INPUT_DRIFT:sitting_runner.py": ("decisions", lambda: plan_with(pinned("sitting_runner.py", "0" * 64))),
+    "PLAN_INPUT_SET": ("decisions", lambda: plan_with(lambda f: f["input_sha256"].pop("phase_templates.py"))),
+    "PLAN_REVIEWED_HEAD_NOT_PINNED": ("decisions", lambda: plan_with(lambda f: f.update(reviewed_head_commit=None)), (), {"git": None}),
+    "LEDGER_OWNER_IMAGE_NOT_IN_PLAN": ("routing", frozen_with, lambda: [templates_with(
+        set_op("ledger-switch", "connect_service_source", "image", "ghcr.io/x/ledger:latest"))]),
+    "STAGED_STEP_UNKNOWN": ("owner-activation:ledger", frozen_with, lambda: [templates_with(lambda f: ops(f, "owner-activation").clear())]),
+    "CONVERGE_VALUES_TARGET_HAS_SECRET": ("closed-configuration", frozen_with, lambda: [patch.object(
+        sr.credential_plan, "REQUIRED", sr.credential_plan.REQUIRED | {("legal", "BACKUP_MEMBER")})]),
+    "IMAGE_SOURCE_DRIFT": ("baseline", frozen_with, lambda: [patch.object(sr, "IMAGE_SOURCE_DIGEST", "0" * 64)]),
+    "IMAGE_SOURCE_DRIFT:FILE_SET": ("baseline", frozen_with, lambda: [patch.object(sr, "IMAGE_SOURCE_COUNT", 1)]),
+    "IMAGE_SOURCE_MISSING:*": ("baseline", frozen_with, lambda: [patch.object(sr, "IMAGE_SOURCE_DIRS", ("no/such/dir",))]),
+    "DECISIONS_EMPTY": ("decisions", frozen_with, lambda: [patch.object(sr, "decisions_obj", lambda: ({}, []))]),
+    "WRITER_PREFLIGHT": ("secret-provision", frozen_with, lambda: [patch.object(
+        sr.provision_operator, "preflight", side_effect=sr.credential_plan.Refused("x"))]),
+}
+
+
+GIT_EARLY = ("MERGE_COMMIT_UNVERIFIABLE", "MERGE_LANE_EMPTY", "MERGE_ALREADY_ON_MAIN", "MAIN_MOVED_NOT_IN_REVIEWED_HEAD")
+
+# What cannot be known before production-branch-repoint, by reason. The reasons are printed in the checklist (Round 18, "What
+# the rehearsal cannot know"); a test pins that. '*' stands for a computed part of a code.
+LATE = {
+    "PRODUCTION: only production can show it after the step (what the operator reads back or copies)": """
+        *_NOT_PLAN_TARGET *:* ALERT_RECEIPT_INVALID ALERT_RECEIPT_REUSED BINDING_NOT_INVENTORY:* BINDING_NOT_NEW_RESOURCES
+        BINDING_NOT_RUN_TARGET CAPACITY_* CAPACITY_EMPTY_MEASUREMENT CAPACITY_HOLD COMMISSION_LEDGER_URL_NOT_STAGED
+        COMMISSION_NOT_CLOSED COMMISSION_RESTART_PROOF COMMISSION_STAGED_MISMATCH COMMISSION_START_COMMAND_NOT_RESTORED
+        COMMISSION_START_COMMAND_NOT_STAGED COMPLIANCE_LEGAL_TOKENS_ABSENT COMPLIANCE_STARTED_PAST_CONFIG_LOAD
+        CONTROL_NOT_HEALTHY CONVERGE_STAGED_MISSING:* CRASH_DEPLOYMENT_ALREADY_RECORDED CRASH_EMAIL_NOT_PROVEN
+        CRASH_TARGET_NOT_APPROVED FIRST_DUE_INVALID INVENTORY_* LEDGER_LOG_PATH_NOT_ON_VOLUME LEDGER_SETTINGS_CHANGED
+        LEDGER_VARIABLES_CHANGED LEDGER_VOLUME_CHANGED OWNER_NOT_HEALTHY RAILWAY_CONFIG_APPLY_USED
+        READBACK_DEPLOYMENT_IDS_NOT_DISTINCT READBACK_ID_OF_OTHER_SERVICE:*:* READBACK_IMAGE_NOT_REPOINT_IMAGE:*
+        READBACK_REPLAYED:*:* REPOINT_COMMIT:* REPOINT_IMAGE_CHANGED:* REPOINT_STAGED_MISMATCH SECRET_COMMIT_*
+        SECRET_COMMIT_LIVE_NAMES:*:* SECRET_COMMIT_NAMES_NOT_BEGIN_EXPORT SECRET_COMMIT_NAMES_NOT_WRITER_STATE
+        SECRET_COMMIT_SERVICES_NOT_WRITER_STATE SEO_KILL_SWITCH_NOT_ENGAGED STAGED_MISMATCH WRITER_NOT_COMPLETE
+        WRITER_STATE_CHANGED WRITER_STATE_NO_NAMES WRITER_STATE_SCHEMA WRITER_STATE_TOO_MANY_NAMES""",
+    "PEOPLE: the merge as it will really be made, and every statement of the operator": """
+        MERGE_COMMIT_IS_REVIEWED_HEAD MERGE_COMMIT_NOT_AFTER_BASE MERGE_COMMIT_NOT_ON_MAIN MERGE_COMMIT_NOT_THE_MERGE
+        MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD MERGE_DONE_BEFORE_REPOINT MERGE_REVERTED_ON_MAIN
+        MERGE_SECOND_PARENT_NOT_REVIEWED_HEAD MERGE_REVIEWED_HEAD_NOT_PLAN ATTESTATION_CHECKS_NOT_STEP
+        ATTESTATION_INCOMPLETE DECISIONS_NOT_CONFIRMED DEPLOYMENT_STATUS_IS_NOT_PROOF CONVERGED_SAME_AS_BEGIN""",
+    "CLOCK: when a readback is taken and how long people take": """
+        *_NOT_FRESH *_NOT_AFTER_BEGIN *_NOT_AFTER_LAST_RECORD CONVERGED_VALUES_NOT_AFTER_BEGIN CRASH_NOT_AFTER_BEGIN""",
+    "FORM: a mistake in the operator's file: a plain refusal, corrected and given again": """
+        *_* *_BAD_CHARACTER *_MALFORMED *_NON_FINITE_NUMBER *_NOT_AN_OBJECT *_NOT_A_REGULAR_FILE *_NOT_UTF8 *_SCHEMA
+        *_TOO_LARGE *_TOO_MANY_VALUES *_UNREADABLE *_CAPTURED_AT_INVALID BINDING_INVALID CAPACITY_MEASURED_AT_NOT_CANONICAL
+        CAPACITY_SCHEMA COMMISSION_SCHEMA CONVERGE_VALUES_SCHEMA CRASH_DEPLOYMENT_ID CRASH_SCHEMA EVIDENCE_KEY_COLLISION
+        EVIDENCE_TIMESTAMP_INVALID EVIDENCE_TIMESTAMP_NOT_CANONICAL JSON_TOO_DEEP LEDGER_SCHEMA READBACK_DEPLOYMENT_ID:*
+        READBACK_SCHEMA READBACK_SCHEMA:* READBACK_SERVICE_SET REPOINT_SCHEMA REPOINT_SCHEMA:* REPOINT_SERVICE_SET
+        SECRET_COMMIT_LIVE_NAMES_SERVICES SECRET_COMMIT_SCHEMA STAGED_SCHEMA""",
+    "GUARD FILE: a fault in the Compliance guard file: it stops the run (approved fatal rule)": """
+        GUARD_EVIDENCE_MALFORMED""",
+    "BEFORE: refused by the read-only baseline step, or by every command that loads the run or the plan": """
+        BASELINE_DEPLOY_DRIFT:* BASELINE_DRIFT:* BASELINE_DRIFT_FIELDS:* BASELINE_NOT_FRESH BASELINE_SCHEMA
+        BASELINE_SERVICE_ID_DRIFT:* BASELINE_SOURCE_DRIFT:* BASELINE_TARGET_NOT_FROZEN BASELINE_TCP_PROXY_DRIFT:*
+        BASELINE_VOLUME_ATTACHMENT_DRIFT BASELINE_VOLUME_ID_DRIFT IMAGE_SOURCE_DRIFT:* IMAGE_SOURCE_DRIFT:EMPTY_DIR
+        IMAGE_SOURCE_DRIFT:PYCACHE IMAGE_SOURCE_DRIFT:SYMLINKED_DIR CHAIN_BROKEN CHAIN_GAP CHAIN_HEAD_INVALID
+        CHAIN_HEAD_MISMATCH CODE_FILE_MISSING: CODE_FILE_MISSING:* CODE_LIST_INVALID CODE_UNLISTED:*
+        EVIDENCE_REUSED_IN_CHAIN KEYSTORE_UNAVAILABLE MANIFEST_HMAC_INVALID MANIFEST_SCHEMA PLAN_TARGET RECORD_HMAC_INVALID
+        RECORD_NOT_BOUND_TO_RUN RECORD_SCHEMA RECORD_TRANSITION RUN_DIR_ANCHOR_MISMATCH RUN_DIR_MISSING RUN_DIR_NOT_EMPTY
+        RUN_DIR_UNEXPECTED_ENTRY""",
+    "ORDER: records of this run that every begin and close writes; the rehearsal writes them in the same order": """
+        *_STEP_NOT_BEGUN ADOPT_STEP_NOT_BEGUN CONVERGE_ROLES_NOT_RECORDED CONVERGE_STEP_NOT_BEGUN CRASH_STEP_NOT_BEGUN
+        EXPECTED_STEP FIRST_DUE_NOT_RECORDED MERGE_MAIN_TIP_NOT_RECORDED MERGE_REVIEWED_HEAD_NOT_PINNED PREVIOUS_STEP_NOT_PASS
+        READBACK_STEP_NOT_BEGUN REPOINT_IMAGES_NOT_RECORDED STAGED_STEP_REQUIRED STEP_ALREADY_BEGUN_NO_RETRY
+        UNKNOWN_EVIDENCE_KIND WRITER_STATE_NOT_RECORDED ATTESTATION_STEP_UNKNOWN""",
+    "ADMISSION: the separate admission run, after sitting 1": """
+        ADMISSION_BLOCKED_BY_DECISIONS:* ADMISSION_RUN_ID_NOT_THIS_RUN ADMISSION_RUN_ID_REQUIRED
+        PLAN_REVIEWED_HEAD_NOT_FOR_ADMISSION""",
+}
+
+
+class Codes:
+    """The refusal codes the checks of a later step can reach, walked from the source: every need(..., code) and
+    Refused(code) of every function called, directly or not, from ROOTS. A computed part of a code is '*'."""
+    ROOTS = ("step_ready", "onetime_free", "verify_facts", "binding_check", "six_hour_rule", "open_blockers", "converge_begin",
+             "converge_roles", "merge_commit_check")
+    GIT = ("LocalGit", "PlannedMerge")
+
+    def __init__(self, tree):
+        self.functions, self.constants = {}, {}
+        for n in tree.body:
+            if isinstance(n, ast.FunctionDef):
+                self.functions[n.name] = n
+            elif isinstance(n, ast.ClassDef):
+                self.functions.update({n.name + "." + m.name: m for m in n.body if isinstance(m, ast.FunctionDef)})
+            elif isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and type(n.value.value) is str:
+                self.constants[getattr(n.targets[0], "id", "")] = n.value.value
+
+    def text(self, e):
+        if isinstance(e, ast.Constant):
+            return [str(e.value)]
+        if isinstance(e, ast.BinOp):
+            return [a + b for a in self.text(e.left) for b in self.text(e.right)]
+        if isinstance(e, ast.IfExp):
+            return self.text(e.body) + self.text(e.orelse)
+        return [self.constants.get(getattr(e, "id", None), "*")]
+
+    def reached(self):
+        seen, todo = set(), list(self.ROOTS)
+        while todo:
+            f = todo.pop()
+            if f in seen or f not in self.functions:
+                continue
+            seen.add(f)
+            todo += [n.func.id for n in ast.walk(self.functions[f]) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+            if f == "merge_commit_check":
+                todo += [k for k in self.functions if k.split(".")[0] in self.GIT]
+        return seen
+
+    def codes(self):
+        out = {}
+        for f in self.reached():
+            for n in ast.walk(self.functions[f]):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("need", "Refused"):
+                    for a in n.args[1:2] if n.func.id == "need" else n.args[:1]:
+                        for c in self.text(a):
+                            out.setdefault(c, set()).add(f)
+        # A bare '*' passes on a code that another module (freeze_plan's export rules) or the caller made.
+        self.relays = out.pop("*", set())
+        return out
+
+
+class Rehearsed(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):
+        for p in rs.merge_patches():
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_good_plan_is_ready(self):
+        with rs.before_the_merge():
+            frozen = frozen_with()
+            run = sr.rehearse(frozen, git=sr.PlannedMerge(rs.reviewed_head()))
+        self.assertEqual([r["step"] for r in run.chain if r["status"] == "PASS"], SITTING)
+        self.assertEqual(sorted(sr.chain_facts(run.chain, "secret-provision")["completed_names"]), sorted(O.REHEARSED_WRITES))
+
+    def test_every_early_code_is_refused(self):
+        for code, (step, build, *more) in EARLY.items():
+            patches = more[0] if more else ()
+            kw = more[1] if len(more) > 1 else {}
+            with self.subTest(code), rs.before_the_merge(), contextlib.ExitStack() as stack:
+                frozen = build()
+                git = sr.PlannedMerge(rs.reviewed_head())
+                for p in patches() if callable(patches) else ():
+                    stack.enter_context(p)
+                got = refused(sr.rehearse, frozen, **{"git": git, **kw}) or "READY"
+                want = "NOT_READY:" + step + ":" + code
+                parts = want.split("*")
+                self.assertTrue(got.startswith(parts[0]) and all(x in got for x in parts), (want, got[:300]))
+
+    def test_every_reachable_code_is_early_or_on_the_list(self):
+        walk = Codes(ast.parse((GATE5 / "sitting_runner.py").read_text()))
+        found = set(walk.codes())
+        late = [c for block in LATE.values() for c in block.split()]
+        self.assertEqual(len(late), len(set(late)))
+        early = set(EARLY) - {"WRITER_PREFLIGHT", "ADOPT_INCOMPLETE:*"} | set(GIT_EARLY)
+        self.assertEqual(early & set(late), set())
+        self.assertEqual(found - early - set(late), set(), "a new refusal code: rehearse it, or say why it cannot be known early")
+        self.assertEqual((early | set(late)) - found, set())
+        self.assertGreater(len(found), 190)
+        # the functions that only pass a code on: freeze_plan's own export rules held for the frozen baseline already
+        self.assertEqual(walk.relays, {"_verify_kind", "baseline_check", "decisions_obj", "export_for", "name_list", "need", "run_tool",
+                                       "secret_scan", "six_hour_rule"})
+
+    def test_the_checklist_lists_the_reasons(self):
+        doc = (REPO / "docs/deploy/gate5-sitting-checklist.md").read_text()
+        part = " ".join(doc.partition("What the rehearsal cannot know")[2].split())
+        for reason in LATE:
+            self.assertIn(reason, part)
+
+    def test_git_as_it_is(self):
+        repo, base, reviewed, squash, tip = rs.merge_fixture()
+
+        def git(*a):
+            return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True, env={
+                "PATH": os.environ["PATH"], "HOME": str(repo), "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}).stdout.strip()
+        self.assertEqual(refused(sr.PlannedMerge, reviewed), "MERGE_ALREADY_ON_MAIN")
+        true_merge = git("commit-tree", reviewed + "^{tree}", "-p", base, "-p", reviewed, "-m", "true merge")
+        moved = git("commit-tree", squash + "^{tree}", "-p", base, "-m", "x")
+        other = git("commit-tree", git("rev-parse", base + "^{tree}"), "-p", base, "-m", "another PR, same files")
+        for at, code in ((base, None), (true_merge, "MERGE_ALREADY_ON_MAIN"), (moved, "MERGE_ALREADY_ON_MAIN"),
+                         (other, "MAIN_MOVED_NOT_IN_REVIEWED_HEAD")):
+            git("update-ref", "refs/heads/probe", at)
+            with self.subTest(at=at), patch.object(sr, "MAIN_REF", "refs/heads/probe"):
+                self.assertEqual(refused(sr.PlannedMerge, reviewed), code)
+        with rs.before_the_merge():
+            self.assertEqual(refused(sr.PlannedMerge, base), "MERGE_LANE_EMPTY")
+            self.assertEqual(refused(sr.PlannedMerge, "0" * 40), "MERGE_COMMIT_UNVERIFIABLE")
+            planned = sr.PlannedMerge(reviewed)
+            self.assertIn("brings in exactly", sr.merge_commit_check(sr.PLANNED_MERGE, reviewed, base, planned))
+        # the real merge must be newer than main's tip at the repoint
+        self.assertIsNone(refused(sr.merge_commit_check, squash, reviewed, base))
+        for since in (squash, tip):
+            self.assertEqual(refused(sr.merge_commit_check, squash, reviewed, since), "MERGE_DONE_BEFORE_REPOINT")
+
+    def test_it_has_nothing_to_write_with(self):
+        """No file is created or opened for writing, no key store is asked, no process but read-only git is started."""
+        with rs.before_the_merge():
+            frozen, git = frozen_with(), sr.PlannedMerge(rs.reviewed_head())
+            real = os.open
+
+            def read_only(path, flags, *a, **k):
+                self.assertFalse(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT), path)
+                return real(path, flags, *a, **k)
+            asked = []
+            real_run = subprocess.run
+
+            def run(args, **k):
+                asked.append(args[3])
+                return real_run(args, **k)
+            with patch.object(sr.os, "open", read_only), patch.object(sr, "keystore", side_effect=AssertionError("key store")), \
+                    patch.object(sr.subprocess, "run", run), \
+                    patch.object(sr, "confirm", side_effect=AssertionError("asked")):
+                sr.rehearse(frozen, git=git)
+        self.assertLessEqual(set(asked), {"cat-file", "rev-parse", "rev-list", "merge-base", "ls-tree", "diff"})
+
+
+class BeforeTheRepoint(r13.LiveBase):
+    """The real begin of production-branch-repoint."""
+
+    def begin(self, now=None):
+        asked = []
+        with patch.object(sr, "confirm", asked.append), rs.before_the_merge():
+            return refused(self.call, "begin", REPOINT), len(asked)
+
+    def with_production(self, change):
+        original = copy.deepcopy(self.baseline)
+        self.addCleanup(setattr, self, "baseline", original)
+        self.baseline = rs.live_shape_export("sitting")[0]
+        change(self.baseline)
+        self.frozen = fp.freeze(json.dumps(self.baseline), rs.reviewed_head())
+        self.plan.write_text(json.dumps(self.frozen))
+
+    def test_it_refuses_what_the_rehearsal_refuses_before_anything_is_typed(self):
+        for change, code in ((name("compliance", "COMPLIANCE_LEGAL_URL"), "secret-commit:COMPLIANCE_LEGAL_URL_PRESENT"),
+                             (name("compliance", "COMPLIANCE_SERVICE_TOKEN"), "ledger-switch:LEDGER_SWITCH_COMPLIANCE_NAMES"),
+                             (name("ledger", drop=["LEDGER_LOG_PATH"]), REPOINT + ":LEDGER_LOG_PATH_ABSENT")):
+            with self.subTest(code):
+                self.fresh_run()
+                self.with_production(change)
+                self.history("baseline", "decisions")
+                self.assertEqual(self.begin(), ("NOT_READY:" + code, 0))
+                self.assertIsNone(self.status_of(REPOINT))
+                self.assertFalse(sr.status(self.run)["stopped"])
+
+    def test_a_merge_already_made_or_a_moved_main(self):
+        self.history("baseline", "decisions")
+        self.assertEqual(refused(self.call, "begin", REPOINT), "NOT_READY:merge:MERGE_ALREADY_ON_MAIN")
+
+    def test_the_tip_is_recorded_and_the_merge_must_be_newer(self):
+        self.history("baseline", "decisions")
+        self.assertIsNone(self.begin()[0])
+        facts = sr.open_run(self.run, self.plan)[0].chain[-1]["facts"]
+        self.assertEqual(facts["main_tip"], rs.merge_fixture()[1])
+
+    def test_enough_of_the_six_hours_must_be_left(self):
+        """At most 3 h 30 min after the baseline PASS (6 h minus 2 h 30 min for repoint, merge and new-resources)."""
+        self.assertEqual(sr.REPOINT_TIME_RESERVE, dt.timedelta(hours=2, minutes=30))
+        self.history("baseline", "decisions")
+        run = sr.open_run(self.run, self.plan)[0]
+        at = dt.datetime.fromisoformat(sr.chain_record(run.chain, "baseline", "PASS")["at"])
+        with rs.before_the_merge():
+            limit = at + dt.timedelta(hours=3, minutes=30)
+            self.assertIsNone(refused(sr.repoint_readiness, run, self.frozen, limit))
+            for late in (dt.timedelta(microseconds=1), dt.timedelta(hours=3)):
+                self.assertEqual(refused(sr.repoint_readiness, run, self.frozen, limit + late),
+                                 "NOT_READY:production-branch-repoint:BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD")
+
+    def test_six_hours_count_from_the_latest_full_comparison(self):
+        """Decision (a): the new-resources PASS replaces the baseline PASS; nothing else does."""
+        now = dt.datetime.now(U)
+
+        def run(**hours):
+            return type("R", (), {"m": {"kind": "sitting"}, "chain": [
+                {"step": s.replace("_", "-"), "status": "PASS", "at": (now - dt.timedelta(hours=h)).isoformat()} for s, h in hours.items()]})()
+        stale = "BASELINE_STALE:STOP_AND_CONTACT_THE_COORDINATOR_NO_FRESH_RUN_RECOVERY"
+        for r, code in ((run(baseline=9, merge=7, new_resources=1), None), (run(baseline=9, new_resources=6), None),
+                        (run(baseline=9, new_resources=6.001), stale), (run(baseline=1), None), (run(baseline=7, merge=1), stale),
+                        (run(merge=1), "PREVIOUS_STEP_NOT_PASS"), (run(baseline=1, new_resources=-0.1), stale)):
+            self.assertEqual(refused(sr.six_hour_rule, r, "closed-configuration", now), code)
+
+
+class AtFreeze(unittest.TestCase):
+    def setUp(self):
+        for p in rs.merge_patches():
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_the_plan_is_written_only_if_the_sitting_passes(self):
+        with patch.object(fp, "_sibling", lambda n: sr), rs.before_the_merge():
+            self.assertEqual(fp.rehearsed(frozen_with()), {"steps_rehearsed": 24, "merge_proof": "REHEARSED"})
+            with self.assertRaises(fp.Refused) as cm:
+                fp.rehearsed(frozen_with(name("compliance", "COMPLIANCE_LEGAL_URL")))
+            self.assertEqual(str(cm.exception), "NOT_READY:secret-commit:COMPLIANCE_LEGAL_URL_PRESENT")
+            with patch.object(sr, "MAIN_REF", "refs/heads/none"):
+                self.assertTrue(fp.rehearsed(frozen_with())["merge_proof"].startswith("NOT_REHEARSED:"))
+        with patch.object(fp, "_sibling", lambda n: sr), self.assertRaises(fp.Refused) as cm:
+            fp.rehearsed(frozen_with())
+        self.assertEqual(str(cm.exception), "NOT_READY:merge:MERGE_ALREADY_ON_MAIN")
+        self.assertEqual(fp.rehearsed({"kind": "admission"}), "NOT_FOR_ADMISSION")
+
+
+if __name__ == "__main__":
+    unittest.main()

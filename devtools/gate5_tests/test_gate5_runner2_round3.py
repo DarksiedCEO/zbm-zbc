@@ -445,7 +445,7 @@ class BaselineGap(Base):
     def test_closed_configuration_refuses_a_stale_baseline(self):
         self.history(*before("closed-configuration"))
         old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=7)).isoformat()
-        self.forge(lambda recs: [{**r, "at": old} if r["step"] == "baseline" else r for r in recs], with_key=True)
+        self.forge(lambda recs: [{**r, "at": old} if r["step"] in ("baseline", "new-resources") else r for r in recs], with_key=True)
         with patch.object(sr, "open_blockers", lambda n: []):
             self.assertRefused("BASELINE_STALE", self.call, "begin", "closed-configuration")
         self.assertIsNone(self.status_of("closed-configuration"))
@@ -715,7 +715,8 @@ class ImportedCodeIsHashedCode(Base):
         with patch.object(sr, "ROOT", copy_dir), patch.object(sr, "DECISIONS", copy_dir / "open_decisions.json"):
             if hasattr(sr, "_reset_snapshot"):
                 sr._reset_snapshot()
-            self.begin_open("production-branch-repoint")
+            with __import__("runner2_support").before_the_merge():
+                self.begin_open("production-branch-repoint")
         with open(copy_dir / "phase_templates.py", "a") as f:
             f.write("\nPRODUCTION_BRANCH = 'main'\n")
         ev = {"services": {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "main",
@@ -1303,6 +1304,10 @@ class Round3MutationKills(Base):
         self.history("baseline")
         from runner2_support import merge_evidence
         rb = merge_evidence(readback())
+        self.assertRefused("MERGE_MAIN_TIP_NOT_RECORDED", sr.verify, "production_readback", rb, self.run, self.frozen)
+        self.history(*before("production-branch-repoint")[1:])
+        sr.open_run(self.run, self.plan)[0].append("production-branch-repoint", "UNKNOWN", facts={
+            "main_tip": __import__("runner2_support").merge_fixture()[1]})  # begun, its close (the images) not recorded
         self.assertRefused("REPOINT_IMAGES_NOT_RECORDED", sr.verify, "production_readback", rb, self.run, self.frozen)
 
     def test_secret_commit_with_unrelated_staged_changes_refuses(self):

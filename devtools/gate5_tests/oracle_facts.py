@@ -213,8 +213,8 @@ COMPARISON_RULES = [
 #   LEDGER 8090          deploy/gate5/compliance_README.md (fixed 8090 while legacy)
 #   portal               services/client-portal-py/README.md (names, x-real-ip, 1 hop, America/Los_Angeles, port 8480),
 #                        checklist "Portal template" (IPv6 bind, /health)
-# Not confirmed by any second source (listed in NOTES-r17.md for Andre): BACKUP_ALERT_FROM's address (the code only
-# requires the zbestmedia.com domain), the portal's healthcheckTimeout 120, and Railway's ${{service.VAR}} URL references.
+# Confirmed by Andre (round 18 brief, decision (b), 2026-12-23): BACKUP_ALERT_FROM andre@zbestmedia.com, the portal's
+# healthcheckTimeout 120, and the reference form http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001.
 OPERATION_COMMON = {"projectId": "<production-project-id>", "environmentId": "<production-environment-id>", "staged": True}
 SKIP_DEPLOYS = ["set_variables", "delete_variables"]
 UNSTAGED = ["generate_domain"]  # the domain tool has no staged form: it acts at once (portal step, approved separately)
@@ -439,3 +439,26 @@ CONVERGED_LIMITS = {"compliance": [1, 512000000], "coordinator": [1, 512000000],
 
 # Round 18: the guard evidence's closed key set (secret-commit; compliance-commission adds two).
 GUARD_KEYS = ("compliance_deployments", "compliance_variable_names", "railway_config_apply_used", "captured_at")
+
+# Round 18: the names the writer creates on production's shape (docs/deploy/provisioning_inventory.md: every GENERATED role and
+# its copies, the four operator-entered values and their copies, the caller maps that gain a caller). LEDGER_CALLERS gains
+# compliance-py. Compared with what the real writer wrote in the whole-sitting test.
+REHEARSED_WRITES = (
+    "backup-trigger.BACKUP_COORD_TOKEN", "client-portal.PORTAL_EVIDENCE_KEY",
+    "client-portal.PORTAL_LEGAL_CALLER_TOKEN", "client-portal.PORTAL_LEGAL_SERVICE_TOKEN",
+    "client-portal.PORTAL_LINK_TAG_KEY", "compliance.BACKUP_B2_APPLICATION_KEY", "compliance.BACKUP_B2_KEY_ID",
+    "compliance.BACKUP_COORD_TOKEN", "compliance.BACKUP_RESTIC_PASSWORD",
+    "compliance.COMPLIANCE_ANDRE_APPROVAL_TOKEN", "compliance.COMPLIANCE_CALLER_TOKENS",
+    "compliance.COMPLIANCE_LEGAL_CALLER_TOKEN", "compliance.COMPLIANCE_LEGAL_TOKEN",
+    "compliance.COMPLIANCE_ONBOARDING_CALLER_TOKEN", "compliance.COMPLIANCE_SERVICE_TOKEN",
+    "compliance.LEDGER_SERVICE_TOKEN", "coordinator.BACKUP_B2_APPLICATION_KEY", "coordinator.BACKUP_B2_KEY_ID",
+    "coordinator.BACKUP_COORD_TOKEN", "coordinator.BACKUP_RESTIC_PASSWORD", "finance.BACKUP_B2_APPLICATION_KEY",
+    "finance.BACKUP_B2_KEY_ID", "finance.BACKUP_COORD_TOKEN", "finance.BACKUP_RESTIC_PASSWORD",
+    "finance.FIN_COMPLIANCE_CALLER_TOKEN", "finance.FIN_COMPLIANCE_TOKEN", "ledger.BACKUP_B2_APPLICATION_KEY",
+    "ledger.BACKUP_B2_KEY_ID", "ledger.BACKUP_COORD_TOKEN", "ledger.BACKUP_RESTIC_PASSWORD", "ledger.LEDGER_CALLERS",
+    "legal.BACKUP_B2_APPLICATION_KEY", "legal.BACKUP_B2_KEY_ID", "legal.BACKUP_COORD_TOKEN",
+    "legal.BACKUP_RESTIC_PASSWORD", "legal.LEGAL_CALLER_TOKENS", "legal.LEGAL_COMPLIANCE_CALLER_TOKEN",
+    "legal.LEGAL_COMPLIANCE_TOKEN", "legal.LEGAL_LINK_TAG_KEY", "observer.BACKUP_COORD_TOKEN",
+    "observer.BACKUP_RESEND_API_KEY", "seo.BACKUP_B2_APPLICATION_KEY", "seo.BACKUP_B2_KEY_ID",
+    "seo.BACKUP_COORD_TOKEN", "seo.BACKUP_RESTIC_PASSWORD", "seo.SEO_COMPLIANCE_CALLER_TOKEN",
+    "seo.SEO_COMPLIANCE_TOKEN",)

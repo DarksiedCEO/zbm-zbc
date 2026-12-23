@@ -1903,7 +1903,9 @@ class WholeSittingWiring(Base):
                 n = s["name"]
                 args = ["begin", n] + (["--evidence", self.ev(pre[n]() if callable(pre[n]) else pre[n])] if n in pre else []) + (
                     ["--binding", str(binding)] if s["kind"] == "writer" else [])
-                self.assertEqual(self.call(*args), 0, n)
+                with (__import__("runner2_support").before_the_merge() if n == "production-branch-repoint"
+                      else contextlib.nullcontext()):
+                    self.assertEqual(self.call(*args), 0, n)
                 if n in ("decisions", "secret-provision"):
                     continue
                 ev = close_ev.get(n, att(n))

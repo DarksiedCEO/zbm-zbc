@@ -872,6 +872,7 @@ class RealWriterWholeSitting(T.WholeSittingWiring):
     def test_full_run(self):
         super().test_full_run()
         self.assertEqual(sorted(self.prod.asked), sorted(TYPED))
+        self.assertEqual(sorted(self.written_names()), sorted(O.REHEARSED_WRITES))  # round 18: what the rehearsal foresees
         self.assertIn("coordinator.BACKUP_RESTIC_PASSWORD", self.written_names())
         self.assertNotIn("detection.DETECTION_LEDGER_TOKEN", self.written_names())
 

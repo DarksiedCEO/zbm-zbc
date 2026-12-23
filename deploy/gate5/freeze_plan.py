@@ -987,6 +987,18 @@ def read_baseline(path):
     except UnicodeDecodeError:
         raise Refused('BASELINE_NOT_UTF8') from None
 
+def rehearsed(frozen):
+    """Round 18 (class A): a sitting plan is written only if every step of the sitting passes the runner's own rehearsal
+    on it (sitting_runner.rehearse: in memory, nothing written, no key store). An admission plan has no step that cannot
+    be undone and is not rehearsed."""
+    if frozen['kind'] != 'sitting':
+        return 'NOT_FOR_ADMISSION'
+    sitting_runner = _sibling('sitting_runner')  # here, not at the top: the runner itself loads this module
+    try:
+        return sitting_runner.rehearse_at_freeze(frozen)
+    except sitting_runner.Refused as e:
+        raise Refused(str(e)) from None
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument('baseline'); ap.add_argument('out')
@@ -1002,6 +1014,7 @@ def main(argv=None):
     frozen = freeze(read_baseline(a.baseline), a.reviewed_head, kind=a.kind)
     check_plan_values(frozen, 'PLAN')
     data = (json.dumps(frozen, indent=1, sort_keys=True) + '\n').encode()
+    rehearsal = rehearsed(frozen)
     need(not out.exists() and not out.is_symlink(), 'OUT_EXISTS')
     # tmp (O_EXCL) + fsync + link: the plan appears at its final path complete or not at all (a full disk leaves no
     # torn plan there), and link() never replaces an existing file.
@@ -1029,7 +1042,7 @@ def main(argv=None):
     print(json.dumps({'status': frozen['status'], 'kind': frozen['kind'], 'plan_sha256': sha(data),
                       'phases': [p['name'] for p in frozen.get('phases', [])],
                       'remaining_slots': len(frozen.get('remaining_slots', [])),
-                      'open_decisions': frozen['open_decisions']}))
+                      'open_decisions': frozen['open_decisions'], 'rehearsal': rehearsal}))
     return 0
 
 if __name__ == '__main__':

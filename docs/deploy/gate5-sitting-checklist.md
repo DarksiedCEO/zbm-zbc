@@ -376,7 +376,7 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
   a separately approved continuation run cannot re-close a step whose evidence (canonical JSON) was already used,
   and in particular cannot rerun secret-provision. Earlier steps are not re-closed in a continuation run.
 - **Time bounds.** `begin closed-configuration` and (round 4) its PASS close refuse `BASELINE_STALE` if the baseline
-  PASS is more than 6 hours old. [Round 11b: there is NO fresh-run recovery once production-branch-repoint has passed
+  PASS is more than 6 hours old [Round 18: the latest full comparison, i.e. the new-resources PASS]. [Round 11b: there is NO fresh-run recovery once production-branch-repoint has passed
   (its readback is single-use evidence): stop and contact the coordinator. Sitting 1 is one session, see round 11b.]
   schedule-activation also refuses a first due
   that is already past (`FIRST_DUE_IN_PAST`).
@@ -499,7 +499,7 @@ Red team #4 (91ac2a14). What changed (not run against Railway):
   Key-store paths (run directory, registry) are NFC-normalised and case-folded (APFS spells one directory many ways).
 - **Double fault.** If neither a STOP file, a STOP record nor an anchor can be written (key store down AND run
   directory read-only), a marker under `~/.codex/private/.gate5-stops/` keeps the operator's FAIL: every command but
-  `status` refuses `STOP_NOT_DURABLE:RUN_STOP_COMMAND_FIRST` until `stop` succeeds. If even that marker cannot be
+  `status` refuses until `stop` succeeds [Round 18: the marker is now written FIRST, for every stop; see Round 18]. If even that marker cannot be
   written, the refusal ends `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED`: do not run any further command on that run.
 - **Closed schemas.** The baseline export has a closed key set at every level the runner reads (top, environment,
   project, volumes, services, config, source); an unknown key refuses `BASELINE_UNKNOWN_KEY`. (Round 6 corrects the
@@ -551,7 +551,7 @@ defended.
 ### What changed
 
 - **One STOP function.** Every STOP decision (fail_step, a fatal guard fact at begin, close FAIL, a signal, a STOP file
-  seen while a record is written) goes through one function: the run's key-store STOP latch first, then the plain
+  seen while a record is written) goes through one function [Round 18: the local marker and the STOP file now come first, then the latch]: the run's key-store STOP latch, then the plain
   STOP file, then the chained STOP record (and FAIL of a begun step). The latch alone stops the run (status shows it; round 17:
   `stop_latch`, and a latch status cannot read is shown as UNREADABLE with a non-zero exit).
   If both the latch and the file fail, the double-fault marker is written and every command but `status` refuses until
@@ -1412,7 +1412,8 @@ variable nobody planned to delete. The table shows one row per difference; DELET
 operations. Checked again after the typed confirmation.
 
 **What a PASS note says.** Every note about an export (the baseline and the admission baseline included) is generated from
-the comparison. It ends with the export's own `limitations`, word for word (at most 16). `close ... PASS` prints the note
+the comparison. It ends with the export's own `authority` and `limitations` (at most 16), quoted: they are the export's words, not the
+runner's. `close ... PASS` prints the note
 (`pass_will_record`) before you type the confirmation: read it. Every note then says who vouches for the evidence
 (`source: ...`): the runner never reads Railway itself.
 
@@ -1427,10 +1428,11 @@ no capture time and their notes say so: the commissioning output (image-pinned o
 on its own. The writer's inventory export must be taken more than 60 s after the closed-configuration PASS
 (`INVENTORY_NOT_AFTER_LAST_RECORD`), and `production_export` more than 60 s after the writer's PASS.
 
-**secret-commit begin needs `production_export`** next to the Compliance guard fields: a full export taken after the writer.
+**secret-commit begin needs a production export** (Round 18: as its own file, `--production-export`): a full export taken after the writer.
 It must equal the closed-configuration state plus exactly the names the writer recorded; anything else refuses
 `SECRET_COMMIT_DRIFT:<what>` before the commit, and you can begin again with a new export. If Railway shows the writer's
-names as staged changes, list them as plain names in that service's `stagedChanges`; any other staged change refuses.
+names as staged changes, list ALL of them as plain names in their services' `stagedChanges` (also a name that existed
+before, such as LEDGER_CALLERS); some but not all, or any other staged change, refuses.
 Which of the two Railway shows is a Mac dry-run item.
 
 **The writer's inventory during long typing.** The export must be at most 30 minutes old at begin. While you type it may
@@ -1438,13 +1440,15 @@ age up to the printed budget (30 minutes + 3575 s, shown as `inventory_export_ma
 `INVENTORY_EXPIRED_AT_READY` and nothing is begun.
 
 **Checked earlier.** The client-portal must be EMPTY already at the freeze and the baseline
-(`BASELINE_PORTAL_NOT_EMPTY`). The baseline also refuses a plan whose operations cannot reach its own target
-(`PLAN_DOES_NOT_CONVERGE:<what>`). `begin production-branch-repoint` refuses `NOT_READY:<what>` before anything is typed:
+(`BASELINE_PORTAL_NOT_EMPTY`). The baseline also refuses a plan whose operations leave a difference in sources, settings
+or variable NAMES (`PLAN_DOES_NOT_CONVERGE:<what>`); that check does not look at variable values (Round 18: the
+rehearsal does). `begin production-branch-repoint` refuses `NOT_READY:<step>:<code>` before anything is typed:
 fetch origin/main and the reviewed head into this checkout first (a full, not shallow, clone).
 
 **STOP.** A STOP file that any command sees, at any moment, stops the run for good, also if the file is deleted later. A
 STOP file in a run directory that has no run yet makes that directory unusable (`RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY`).
-`status` shows `stop_latch` (NOT_SET, SET, or UNREADABLE with exit 2). When a refused command already completed the stop,
+`status` shows `stop_latch`: NOT_SET, SET, UNREADABLE (exit 2), or NOT_READ (no run in the directory yet, or the run is
+busy: the key store was not asked). When a refused command already completed the stop,
 `stop` answers `NOTHING_TO_ANCHOR`: nothing is left to do.
 
 **Exports.** One credential filter covers every string of an export, at the freeze and in the runner
@@ -1454,3 +1458,60 @@ service without a source is `null`, never `{}`; `isEphemeral` is exactly `false`
 **Accepted.** The alert receipt is checked against this run only; that it is new to the provider is your readback.
 
 **Decision fingerprints.** No decision text changed in Round 17: D01 stays `b50b1a14`, D07 stays `f391adba`.
+
+### Round 18 (brief gate5-runner2-round18.md; DRAFT)
+
+**The rehearsal.** `freeze_plan.py` and `begin production-branch-repoint` run every later step in memory first: the evidence
+an honest operator would give, built from the frozen plan and local git, goes through each step's own begin and close checks.
+A refusal is `NOT_READY:<step>:<code>`: no plan is written, or nothing is begun and nothing has to be typed. It writes
+nothing and asks neither Railway nor the network. A green rehearsal says that the plan, this checkout and the known rules fit
+together. It does not say that production will do what the plan expects.
+
+**Before the repoint.**
+- Fetch origin/main and the reviewed head (full clone). The lane must NOT be merged yet (`MERGE_ALREADY_ON_MAIN`), and main
+  must not have a commit the reviewed head lacks (`MAIN_MOVED_NOT_IN_REVIEWED_HEAD`: bring main into the lane, review again,
+  freeze again). From this begin until the merge, nobody merges anything else to main: the runner cannot prevent it, and a
+  moved main cannot be repaired in this sitting.
+- The merge you close with must be newer than main was at this begin (`MERGE_DONE_BEFORE_REPOINT`).
+- Begin at most 3 h 30 min after the baseline PASS (`BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD`; take a new baseline in a new run).
+  That is the 6 hours between two full comparisons minus an allowance of 2 h 30 min: repoint 60 min, merge 60 min,
+  new-resources 30 min.
+- closed-configuration's 6 hours count from the latest full comparison of production: the new-resources PASS (decision of
+  the round 18 brief). The admission run keeps its own rule.
+
+**What the rehearsal cannot know.** These refusals can still come after the repoint:
+- PRODUCTION: only production can show it after the step (what the operator reads back or copies)
+- PEOPLE: the merge as it will really be made, and every statement of the operator
+- CLOCK: when a readback is taken and how long people take. This includes the first due: control-activation and
+  schedule-activation must be done one hour before it. Late in the Los Angeles evening little time is left; close
+  closed-configuration after midnight there instead, if its 6 hours allow it. The rehearsal's own clock runs in short steps
+  and does not show this
+- FORM: a mistake in the operator's file: a plain refusal, corrected and given again
+- GUARD FILE: a fault in the Compliance guard file: it stops the run (approved fatal rule)
+- BEFORE: refused by the read-only baseline step, or by every command that loads the run or the plan
+- ORDER: records of this run that every begin and close writes; the rehearsal writes them in the same order
+- ADMISSION: the separate admission run, after sitting 1
+
+**STOP.** Any command that sees a STOP file, `status` included, first writes a marker under
+`~/.codex/private/.gate5-stops/`, before it takes a lock or asks the keychain. From then on the run is stopped, also if the
+file is deleted, the command is killed, the run is busy or the keychain hangs. A typed FAIL or `stop` writes the marker as
+soon as you confirm. The key-store latch and the STOP and FAIL records follow, within 30 seconds in all; if they are
+missing, `stop` completes them. A STOP file that cannot be read for any reason counts as a STOP. Nothing removes the marker.
+`status` shows `stop_held_by`: NOT_SEEN, MARKER, KEY_STORE, or `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED` (the disk refuses:
+use this run no more, whatever a later command says). A stopped run exits 2, also while busy.
+
+**One-time steps.** If a begin was killed between its record and the one-time latch, the next command on that run writes the
+latch first. Do not start another run for the same production before that command: until then the other run cannot see it.
+
+**secret-commit.** Two files at begin: `--evidence <guard>` and `--production-export <export>`. A mistake in the export is a
+plain refusal; a mistake in the guard file still stops the run. At close add `live_variable_names`: for every service the
+writer wrote to, all its variable names in production after the commit. A name does not prove its value: that the services
+start with the values is shown only by the later steps.
+
+**Text that looks like a credential** (`Bearer <token>`, a JSON web token, `--password X`, `-p X`...) refuses in exports and in
+evidence. A limitation has no `;`, `:` or `|`.
+
+**Confirmed values (Andre, 2026-12-23).** BACKUP_ALERT_FROM is andre@zbestmedia.com; the portal's healthcheckTimeout is 120;
+the coordinator address is `http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001`.
+
+**Decision fingerprints.** No decision text changed in Round 18: D01 stays `b50b1a14`, D07 stays `f391adba`.

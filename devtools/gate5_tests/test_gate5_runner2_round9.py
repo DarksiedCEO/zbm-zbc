@@ -191,7 +191,7 @@ class DecisionSetPinned(Exact, r4.Base):
     def test_positive_control_unchanged_set_passes_on(self):
         """Positive control (holds on dc96dca0 too: there no set is pinned at all)."""
         self.history("baseline", "decisions")
-        with patch.object(sr, "open_blockers", lambda n: []):
+        with patch.object(sr, "open_blockers", lambda n: []), __import__("runner2_support").before_the_merge():
             self.assertEqual(self.call("begin", "production-branch-repoint"), 0)
 
 

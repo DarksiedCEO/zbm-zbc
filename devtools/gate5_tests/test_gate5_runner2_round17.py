@@ -460,7 +460,7 @@ class Readiness(r13.LiveBase):
 
     def begin(self):
         asked = []
-        with patch.object(sr, "confirm", asked.append):
+        with patch.object(sr, "confirm", asked.append), rs.before_the_merge():
             return refused(self.call, "begin", "production-branch-repoint"), asked
 
     def test_each_certain_later_refusal_is_made_before_the_repoint(self):
@@ -469,19 +469,20 @@ class Readiness(r13.LiveBase):
         run = sr.open_run(self.run, self.plan)[0]
         auth = {**sr.provision_operator.AUTHORIZED_TARGET}
         cases = [
-            (patch.object(sr.provision_operator, "AUTHORIZED_TARGET", {**auth, "project_id": "x"}), "WRITER_TARGET_NOT_RUN_TARGET"),
+            (patch.object(sr.provision_operator, "AUTHORIZED_TARGET", {**auth, "project_id": "x"}),
+             "secret-provision:WRITER_TARGET_NOT_RUN_TARGET"),
             (patch.object(sr.provision_operator, "AUTHORIZED_TARGET", {**auth, "environment_id": "x"}),
-             "WRITER_TARGET_NOT_RUN_TARGET"),
+             "secret-provision:WRITER_TARGET_NOT_RUN_TARGET"),
             (patch.object(sr.credential_plan, "names_precheck", lambda names: ["missing:legal.X"]),
-             "WRITER_PRECHECK:missing:legal.X"),
+             "secret-provision:WRITER_PRECHECK:missing:legal.X"),
             (patch.object(ks, "get_onetime", lambda i: "r" if i == sr.onetime_id(run, "secret-provision") else None),
-             "ONE_TIME_STEP_ALREADY_STARTED:secret-provision"),
+             "secret-provision:ONE_TIME_STEP_ALREADY_STARTED"),
             (patch.object(ks, "get_onetime", lambda i: "r" if i == sr.onetime_id(run, "compliance-commission") else None),
-             "ONE_TIME_STEP_ALREADY_STARTED:compliance-commission"),
-            (patch.object(sr, "open_blockers", lambda n: ["D99"] if n == "routing" else []), "OPEN_DECISIONS_BLOCK:routing"),
-            (patch.object(sr, "LA_TZ", None), "TZDATA_UNAVAILABLE"),
-            (patch.object(sr, "MAIN_REF", "refs/heads/none"), "MERGE_COMMIT_UNVERIFIABLE"),
-            (patch.object(sr, "GIT_REPO", self.root), "MERGE_COMMIT_UNVERIFIABLE")]
+             "compliance-commission:ONE_TIME_STEP_ALREADY_STARTED"),
+            (patch.object(sr, "open_blockers", lambda n: ["D99"] if n == "routing" else []), "routing:OPEN_DECISIONS:D99"),
+            (patch.object(sr, "LA_TZ", None), "closed-configuration:TZDATA_UNAVAILABLE"),
+            (patch.object(sr, "MAIN_REF", "refs/heads/none"), "merge:MERGE_COMMIT_UNVERIFIABLE"),
+            (patch.object(sr, "GIT_REPO", self.root), "merge:MERGE_COMMIT_UNVERIFIABLE")]
         self.assertEqual(target["project_id"], auth["project_id"])
         for p, code in cases:
             with self.subTest(code), p:
@@ -780,7 +781,7 @@ class BroadHandlers(unittest.TestCase):
     """Every handler of the runner that catches more than a named error, and what it does. A new one fails here."""
     EXPECTED = {
         "<module>": 2, "load_evidence_full": 1, "_tmp_with": 1, "interruptible.__enter__": 1, "sitting1_held.__enter__": 1,
-        "guard_first": 1, "verify_pre": 1, "_begin": 2, "Command.__enter__": 1, "run_writer_process": 1, "_close": 1, "verify_close": 1}
+        "guard_first": 1, "verify_pre": 1, "_begin": 2, "Command.__enter__": 1, "run_writer_process": 1, "_close": 1, "verify_close": 1, "rehearse": 1}
 
     def test_the_list(self):
         got = {}

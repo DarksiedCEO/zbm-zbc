@@ -416,9 +416,12 @@ STEPS = [
         'Ledger: same volume at /data, LEDGER_LOG_PATH under /data, variable names, restart policy and all other '
         'settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); '
         'record new rollback deployment IDs',
-        'Begin first makes every later refusal that is already certain (NOT_READY:<what>, round 17): writer target and '
-        'names precheck, one-time latches, decisions blocking a later step, the reviewed head and fetched main in this '
-        'checkout, time zone data'],
+        'Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built '
+        'from the frozen plan and local git, goes through each step\'s own begin and close checks. A refusal there is a '
+        'refusal here, before anything is typed: NOT_READY:<step>:<code>. It also refuses when the baseline PASS is more '
+        'than 3 h 30 min old (6 h minus 2 h 30 min for the steps up to the next full comparison, new-resources). Fetch '
+        'main first: the lane must not be merged yet and main must not have moved past the reviewed head. What cannot be '
+        'known early is listed in the checklist (Round 18)'],
         'Stage source branch back to its frozen value for the affected service; redeploy its recorded pre-repoint '
         'deployment; read back commit 569b029.', 'repoint'),
     step('merge', 'operator', ['production-branch-repoint'], ['Approve exact reviewed head and CI; squash merge: main '
@@ -438,8 +441,9 @@ STEPS = [
         '(/data compliance, /volume coordinator and observer), us-west2, 5000 MB; client-portal still empty (D01: no '
         'source, domain or variables); no staged changes. The adopted ids are recorded for every later step'],
         'None: read-only.', 'adopt'),
-    step('closed-configuration', 'operator', ['new-resources'], ['Begin refuses if the baseline PASS is more than 6 hours old '
-                                                                 '(BASELINE_STALE). Sitting 1 is one continuous session (D12): '
+    step('closed-configuration', 'operator', ['new-resources'], ['Begin and close refuse if the latest full comparison of '
+                                                                 'production (the new-resources PASS) is more than 6 hours '
+                                                                 'old (BASELINE_STALE). Sitting 1 is one continuous session (D12): '
                                                                  'after production-branch-repoint there is NO fresh-run recovery '
                                                                  '(its readback evidence is single-use); if BASELINE_STALE '
                                                                  'appears, stop and contact the coordinator',
@@ -2950,7 +2954,11 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         pinned = frozen.get('reviewed_head_commit')
         need(type(pinned) is str and COMMIT.fullmatch(pinned) is not None, 'MERGE_REVIEWED_HEAD_NOT_PINNED')
         need(ev['reviewed_head_commit'] == pinned, 'MERGE_REVIEWED_HEAD_NOT_PLAN')
-        note += '; ' + merge_commit_check(ev['main_merge_commit'], ev['reviewed_head_commit'])
+        run = run_of(d, ctx)
+        repointed = chain_record(run.chain, CUSTODY_STEP, 'UNKNOWN')
+        since = ((repointed or {}).get('facts') or {}).get('main_tip')
+        need(type(since) is str and COMMIT.fullmatch(since) is not None, 'MERGE_MAIN_TIP_NOT_RECORDED')
+        note += '; ' + merge_commit_check(ev['main_merge_commit'], ev['reviewed_head_commit'], since, getattr(run, 'git', None))
         facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'merge', now)  # record only
         return (note + '; production@' + PRODUCTION_COMMIT_FULL + ' read back: ' + ','.join(sorted(ev['services'])),
                 facts)
@@ -3118,8 +3126,7 @@ def tree_blobs(commit):
 def git_answers(reviewed):
     """Round 17 (class C, "check early"): everything the merge proof needs from local git that exists BEFORE the merge:
     a complete (not shallow) history, the reviewed head, the lane's base, the fetched main, and a lane that changes at
-    least one path. Returns (main's fetched tip, the paths the lane changed). Used at begin of
-    production-branch-repoint (before anything that cannot be undone) and by merge_commit_check."""
+    least one path. Returns (main's fetched tip, the paths the lane changed)."""
     need(git_out('rev-parse', '--is-shallow-repository') == 'false', 'MERGE_COMMIT_UNVERIFIABLE')
     tip = git_out('rev-parse', '--verify', '-q', MAIN_REF + '^{commit}')
     base = git_out('merge-base', reviewed, MERGE_BASE_COMMIT)
@@ -3127,7 +3134,56 @@ def git_answers(reviewed):
     need(paths, 'MERGE_LANE_EMPTY')
     return tip, paths
 
-def merge_commit_check(main, reviewed):
+class LocalGit:
+    """What merge_commit_check asks of the repository (round 18: one object, so that the rehearsal can add the one commit
+    that does not exist yet and run the SAME check on it)."""
+    def answers(self, reviewed):
+        return git_answers(reviewed)
+    def known(self, commit):
+        git_out('cat-file', '-e', commit + '^{commit}')
+    def main_line(self, tip):
+        return git_out('rev-list', '--first-parent', '--max-count=%d' % MAIN_LINE_LIMIT, tip, '^' + MERGE_BASE_COMMIT).split()
+    def is_ancestor(self, a, b):
+        return is_ancestor(a, b)
+    def parents(self, commit):
+        out = git_out('rev-list', '--parents', '-n', '1', commit).split()
+        need(out[:1] == [commit] and len(out) > 1, 'MERGE_COMMIT_UNVERIFIABLE')  # a parent git does not know refuses below
+        return out[1:]
+    def tree(self, commit):
+        return git_out('rev-parse', commit + '^{tree}')
+    def blobs(self, commit):
+        return tree_blobs(commit)
+
+PLANNED_MERGE = 'f' * 40  # the name of the squash commit that does not exist yet
+
+class PlannedMerge(LocalGit):
+    """The local repository plus ONE planned commit: the squash merge of the reviewed head onto the main that is fetched
+    now, as GitHub would make it. Refuses at once, by name, what makes any such merge fail: the lane's change is on main
+    already (MERGE_ALREADY_ON_MAIN), or main has commits the reviewed head does not contain, so that a squash can never
+    have the reviewed head's tree (MAIN_MOVED_NOT_IN_REVIEWED_HEAD). Otherwise the squash tree IS the reviewed tree."""
+    def __init__(self, reviewed):
+        self.reviewed = reviewed
+        self.tip, self.paths = git_answers(reviewed)
+        at_tip, at_head = tree_blobs(self.tip), tree_blobs(reviewed)
+        need(not is_ancestor(reviewed, self.tip) and not all(at_tip.get(x) == at_head.get(x) for x in self.paths),
+             'MERGE_ALREADY_ON_MAIN')
+        need(is_ancestor(self.tip, reviewed), 'MAIN_MOVED_NOT_IN_REVIEWED_HEAD')
+    def _real(self, commit):
+        return self.reviewed if commit == PLANNED_MERGE else commit
+    def answers(self, reviewed):
+        return PLANNED_MERGE, self.paths
+    def known(self, commit):
+        super().known(self._real(commit))
+    def main_line(self, tip):
+        return [PLANNED_MERGE] + super().main_line(self.tip)
+    def parents(self, commit):
+        return [self.tip] if commit == PLANNED_MERGE else super().parents(commit)
+    def tree(self, commit):
+        return super().tree(self._real(commit))
+    def blobs(self, commit):
+        return super().blobs(self._real(commit))
+
+def merge_commit_check(main, reviewed, since=None, git=None):
     """Round 6/7, offline with the local checkout's git. main_merge_commit is on the fetched main's first-parent line
     (after MERGE_BASE_COMMIT), is not the reviewed head, and is THE commit that brought the lane in: its first parent
     descends from (or is) MERGE_BASE_COMMIT and does not contain the reviewed head. Round 7: a true merge (two or more
@@ -3136,29 +3192,29 @@ def merge_commit_check(main, reviewed):
     ancestor of the tip and, for every path the reviewed lane changed against its base (the merge base of the
     reviewed head and MERGE_BASE_COMMIT), the tip holds exactly the reviewed head's blob (or lacks the path where the
     lane deleted it); a later revert of any of it refuses MERGE_REVERTED_ON_MAIN. Main not fetched, or a commit the
-    checkout lacks, refuses MERGE_COMMIT_UNVERIFIABLE. Accepted residual: that the fetched main is the remote's
+    checkout lacks, refuses MERGE_COMMIT_UNVERIFIABLE. Round 18: since = main's tip recorded at begin of
+    production-branch-repoint: a merge commit already contained in it was made before the repoint
+    (MERGE_DONE_BEFORE_REPOINT). git: LocalGit, or PlannedMerge in the rehearsal. Accepted residual: that the fetched main is the remote's
     current tip (the operator's readback)."""
     need(type(main) is str and COMMIT.fullmatch(main) is not None and type(reviewed) is str
          and COMMIT.fullmatch(reviewed) is not None, 'READBACK_SCHEMA')
-    tip, paths = git_answers(reviewed)  # round 17: the same reads production-branch-repoint's begin already made
-    git_out('cat-file', '-e', main + '^{commit}')
+    git = git or LocalGit()
+    tip, paths = git.answers(reviewed)
+    git.known(main)
     need(main != reviewed, 'MERGE_COMMIT_IS_REVIEWED_HEAD')
-    line = git_out('rev-list', '--first-parent', '--max-count=%d' % MAIN_LINE_LIMIT, tip, '^' + MERGE_BASE_COMMIT)
-    need(main in line.split(), 'MERGE_COMMIT_NOT_ON_MAIN')
-    need(main == tip or is_ancestor(main, tip), 'MERGE_COMMIT_NOT_ON_MAIN')
-    out = git_out('rev-list', '--parents', '-n', '1', main)
-    parents = out.split()[1:]
-    need(out.split()[:1] == [main] and parents, 'MERGE_COMMIT_UNVERIFIABLE')  # a parent git does not know refuses below
+    need(main in git.main_line(tip), 'MERGE_COMMIT_NOT_ON_MAIN')
+    need(main == tip or git.is_ancestor(main, tip), 'MERGE_COMMIT_NOT_ON_MAIN')
+    parents = git.parents(main)
     p1 = parents[0]
-    need(p1 == MERGE_BASE_COMMIT or is_ancestor(MERGE_BASE_COMMIT, p1), 'MERGE_COMMIT_NOT_AFTER_BASE')
-    need(not is_ancestor(reviewed, p1), 'MERGE_COMMIT_NOT_THE_MERGE')
+    need(p1 == MERGE_BASE_COMMIT or git.is_ancestor(MERGE_BASE_COMMIT, p1), 'MERGE_COMMIT_NOT_AFTER_BASE')
+    need(not git.is_ancestor(reviewed, p1), 'MERGE_COMMIT_NOT_THE_MERGE')
+    need(since is None or p1 == since or git.is_ancestor(since, p1), 'MERGE_DONE_BEFORE_REPOINT')
     if len(parents) > 1:
         need(parents == [p1, reviewed], 'MERGE_SECOND_PARENT_NOT_REVIEWED_HEAD')
     else:
-        need(git_out('rev-parse', main + '^{tree}') == git_out('rev-parse', reviewed + '^{tree}'),
-             'MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD')
+        need(git.tree(main) == git.tree(reviewed), 'MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD')
     # The tree effect is still on the tip.
-    at_tip, at_head = tree_blobs(tip), tree_blobs(reviewed)
+    at_tip, at_head = git.blobs(tip), git.blobs(reviewed)
     need(all(at_tip.get(x) == at_head.get(x) for x in paths), 'MERGE_REVERTED_ON_MAIN')
     return ('merge commit is on main\'s first-parent line, brings in exactly the pinned reviewed head, and main\'s '
             'tip still holds every file the lane changed (local git)')
@@ -3366,9 +3422,13 @@ def production_readback(services, run, names, step, now, redeployed=(), extra=No
 
 def writer_state_check(d):
     """(note, completed names, sha256 of the exact writer-state.json bytes). Zero names refuse."""
-    f = d / 'writer-state.json'
-    need(f.exists() or f.is_symlink(), 'WRITER_NOT_COMPLETE')
-    data = bounded_read(f, WRITER_STATE_LIMIT, 'WRITER_STATE')
+    if isinstance(d, RehearsedDirectory):
+        data = d.writer_state
+        need(data is not None, 'WRITER_NOT_COMPLETE')
+    else:
+        f = d / 'writer-state.json'
+        need(f.exists() or f.is_symlink(), 'WRITER_NOT_COMPLETE')
+        data = bounded_read(f, WRITER_STATE_LIMIT, 'WRITER_STATE')
     text, st = strict_json(data, 'WRITER_STATE')
     secret_scan(text, st, 'WRITER_STATE_MAY_CONTAIN_SECRET')
     need(st.get('status') == 'COMPLETE_HOLD', 'WRITER_NOT_COMPLETE')
@@ -3902,6 +3962,29 @@ def begin(d, name, frozen_path, binding=None, evidence=None, export=None):
         except Interrupted:
             raise Refused('INTERRUPTED_NOTHING_BEGUN') from None
 
+def step_ready(run, frozen, kind, name, now):
+    """Every check begin makes on the order, the plan, the decisions and the clock, before any evidence (round 18: ONE
+    function, used by begin and by the rehearsal). run is None for the first step."""
+    chain = run.chain if run is not None else Chain([], ZERO, False, COMMITTED)
+    state = chain_state(chain)
+    need(name not in state, 'STEP_ALREADY_BEGUN_NO_RETRY')
+    need(all(state.get(n) == 'PASS' for n in step_needs(kind, name)), 'PREVIOUS_STEP_NOT_PASS')
+    if name in PINNED_PLAN_STEPS:
+        plan_pinned(frozen)  # round 8: before the first production write
+    if name == 'decisions' and kind == 'admission':
+        # Round 10: before anything is begun, no decision may still block admission (checked again at the PASS).
+        blocking = open_blockers('admission')
+        need(not blocking, 'ADMISSION_BLOCKED_BY_DECISIONS:' + ','.join(blocking))
+    step_in_time(run, name, now)
+
+def step_in_time(run, name, now):
+    """The clock rules of a begin (repeated after the typed confirmation, which has no time limit)."""
+    if name in SIX_HOUR_STEPS:
+        # The no-pause block starts here: the baseline must be fresh (record time is HMAC'd with the chain).
+        six_hour_rule(run, name, now)
+    if name in FIRST_DUE_STEPS:
+        first_due_ahead(run, now)  # round 6/6b: before and after the confirmation
+
 def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
     # Round 10: the run kind (from the plan) decides which steps exist; admission is never a step of a sitting run.
@@ -3921,22 +4004,8 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
     decisions_pinned(run, frozen)  # round 9: DECISIONS_CHANGED
     if run is not None:
         stop_seen(run, name, 'STOP_SEEN_AT_BEGIN')  # round 6b/17: durable before refusing
-    chain = run.chain if run is not None else Chain([], ZERO, False, COMMITTED)
     sitting1_check(run)  # round 11: after this run's own STOP-file halt (again at the record, under sitting 1's lock)
-    state = chain_state(chain)
-    need(name not in state, 'STEP_ALREADY_BEGUN_NO_RETRY')
-    need(all(state.get(n) == 'PASS' for n in step_needs(kind, name)), 'PREVIOUS_STEP_NOT_PASS')
-    if name in PINNED_PLAN_STEPS:
-        plan_pinned(frozen)  # round 8: before the first production write
-    if name == 'decisions' and kind == 'admission':
-        # Round 10: before anything is begun, no decision may still block admission (checked again at the PASS).
-        blocking = open_blockers('admission')
-        need(not blocking, 'ADMISSION_BLOCKED_BY_DECISIONS:' + ','.join(blocking))
-    if name in SIX_HOUR_STEPS:
-        # The no-pause block starts here: the baseline must be fresh (record time is HMAC'd with the chain).
-        six_hour_rule(run, name)
-    if name in FIRST_DUE_STEPS:
-        first_due_ahead(run, dt.datetime.now(dt.timezone.utc))  # round 6/6b: before and after the confirmation
+    step_ready(run, frozen, kind, name, dt.datetime.now(dt.timezone.utc))
     pre, pre_sha, pre_ev, exp, exp_facts, parts = None, None, None, None, None, []
     need(export is None or s['pre_export'], 'STEP_TAKES_NO_PRODUCTION_EXPORT')
     if s['pre']:
@@ -4023,13 +4092,10 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
         need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
     # Round 5 (check-then-confirm): the confirmation has no time limit, so every check that depends on the clock or
     # on a file the operator could change is repeated now, immediately before the record.
-    if name in SIX_HOUR_STEPS:
-        six_hour_rule(run, name)
-    if name in FIRST_DUE_STEPS:
-        first_due_ahead(run, dt.datetime.now(dt.timezone.utc))
-    if name == CUSTODY_STEP:
-        repoint_readiness(run, frozen)
+    step_in_time(run, name, dt.datetime.now(dt.timezone.utc))
     begin_facts = None
+    if name == CUSTODY_STEP:
+        begin_facts = {'main_tip': repoint_readiness(run, frozen)}  # round 18: the merge must be newer than this
     if s['pre']:
         verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
         if s['pre_export']:
@@ -4040,7 +4106,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
             diffs, _, _ = converge_begin(pre_ev, frozen, run, dt.datetime.now(dt.timezone.utc))
             begin_facts = {'converge_roles': converge_roles(diffs)}
     if custody is not None:
-        begin_facts = {'custody_confirmed': custody}
+        begin_facts = {**(begin_facts or {}), 'custody_confirmed': custody}
     binding_sha = None
     if s['kind'] == 'writer':
         # Round 7 (rt-splitsecond toctou-window:2283): the sha256 of the exact bytes validated now is bound in the
@@ -4088,16 +4154,23 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
 BINDING_LIMIT = 2_000_000
 
 def writer_target_check(run, binding_path, asks=None, inventory=None):
+    """binding_check on the exact bytes of the private binding file."""
+    writer_target_is_the_runs(run)
+    return binding_check(run, bounded_read(binding_path, BINDING_LIMIT, 'BINDING'), asks, inventory)
+
+def writer_target_is_the_runs(run):
+    auth, target = provision_operator.AUTHORIZED_TARGET, run.m['target']
+    need(auth.get('project_id') == target['project_id'] and auth.get('environment_id') == target['environment_id'],
+         'WRITER_TARGET_NOT_RUN_TARGET')
+
+def binding_check(run, data, asks=None, inventory=None):
     """R4-Q1 (Andre, 2026-12-21), before anything is begun: (B4) the writer's hard-coded AUTHORIZED_TARGET must be
     the run's bound target (project and environment); the binding must pass the writer's own validator (from the
     hashed snapshot) and name, for every existing service, exactly the run's bound service id; for the new roles,
     exactly the ids recorded at new-resources when that close recorded them. Returns the sha256 of the exact
     binding bytes it validated (round 7)."""
     target = run.m['target']
-    auth = provision_operator.AUTHORIZED_TARGET
-    need(auth.get('project_id') == target['project_id'] and auth.get('environment_id') == target['environment_id'],
-         'WRITER_TARGET_NOT_RUN_TARGET')
-    data = bounded_read(binding_path, BINDING_LIMIT, 'BINDING')
+    writer_target_is_the_runs(run)
     _, binding = strict_json(data, 'BINDING')
     try:
         provision_operator.validate(binding)
@@ -4141,27 +4214,369 @@ def writer_target_check(run, binding_path, asks=None, inventory=None):
 
 CUSTODY_STEP = 'production-branch-repoint'
 
-def repoint_readiness(run, frozen):
-    """Round 17 (class C, "check early"): every later refusal that is already certain is made here, before the first step
-    that cannot be undone (before and after its typed confirmations): the writer's hard-coded target; the writer's
-    names precheck on the names the closed-configuration phase leaves; the one-time latches of the later steps; an
-    unresolved decision that blocks a later step of this sitting; what the merge proof needs from local git; the time
-    zone data the first due needs."""
-    auth, target = provision_operator.AUTHORIZED_TARGET, run.m['target']
-    need(auth['project_id'] == target['project_id'] and auth['environment_id'] == target['environment_id'],
-         'NOT_READY:WRITER_TARGET_NOT_RUN_TARGET')
-    after = expected_after('closed-configuration', frozen, {'production-branch-repoint': {}})['services']
-    problems = credential_plan.names_precheck({n: e['variableNames'] for n, e in after.items()})
-    need(not problems, 'NOT_READY:WRITER_PRECHECK:' + ','.join(problems)[:220])
-    for n in ONE_TIME_STEPS:
-        need(run.ks.get_onetime(onetime_id(run, n)) is None, 'NOT_READY:ONE_TIME_STEP_ALREADY_STARTED:' + n)
-    later = [n for n in SITTING_STEPS if open_blockers(n)]
-    need(not later, 'NOT_READY:OPEN_DECISIONS_BLOCK:' + ','.join(later)[:200])
-    need(LA_TZ is not None, 'NOT_READY:TZDATA_UNAVAILABLE')
+# ------------------------------------------------------------------------------------------------ rehearsal (round 18)
+# Class A, REDESIGN: production-branch-repoint is the first step that cannot be undone. Before it (and at freeze), every
+# later step is REHEARSED in memory: the evidence an honest operator would present, built from the state production will
+# be in, goes through the step's own begin and close checks (the same functions; no copy of a rule). The state is carried
+# forward by applying the frozen plan's own operations to it, never by asking a check what it expects. Any refusal is
+# NOT_READY:<step>:<code>. It writes nothing and has nothing to write to: no run directory, record file, latch, claim, key
+# store or network. What it cannot know (docs/deploy/gate5-sitting-checklist.md, Round 18, "What the rehearsal cannot know"):
+# everything only production or people can say later.
+REHEARSAL_PAUSE = dt.timedelta(seconds=62)  # between two instants: just over CAPTURE_SKEW, so 'after' is always clear
+# Time (decision (a)): the 6 h between two full comparisons must also hold across the repoint. From its begin to the
+# new-resources PASS there are three steps; allowed: repoint 60 min (stage, approve, commit, perhaps a redeploy of four
+# services, readback), merge 60 min (CI on the exact head, approval, squash, fetch, readback), new-resources 30 min (one
+# export; its capture window is 30 min). An allowance, not a measurement.
+REPOINT_TIME_RESERVE = dt.timedelta(minutes=60 + 60 + 30)
+
+def stamp(t):
+    return t.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+class RehearsedDirectory:
+    """Stands where a run directory would: it holds only the writer's state bytes. Any path use fails."""
+    writer_state = None
+
+class RehearsedLatches:
+    """The key store as the rehearsal sees it: only the one-time latches, as read before it started."""
+    def __init__(self, taken):
+        self.taken = dict(taken)
+    def get_onetime(self, lid):
+        return self.taken.get(lid)
+
+class RehearsedRun:
+    """A run in memory: a chain of records (a real run's so far, or none), its target, and the planned git."""
+    def __init__(self, frozen, run=None, latches=(), git=None):
+        self.m = {'kind': frozen['kind'], 'target': plan_target(frozen), 'run_id': run.m['run_id'] if run else 'rehearsal'}
+        self.chain = Chain(list(run.chain) if run else [], ZERO, False, COMMITTED)
+        self.d, self.ks, self.git = RehearsedDirectory(), RehearsedLatches(latches), git
+    def record(self, name, status, at, facts=None, evidence_sha=None):
+        self.chain.append({'step': name, 'status': status, 'at': at.isoformat(), 'facts': facts, 'note': None,
+                           'evidence_sha256': evidence_sha})
+
+class Rehearsal:
+    """One rehearsal: the run, the clock and `state`, what production holds (the export model's comparable shape)."""
+    def __init__(self, frozen, run, now):
+        self.frozen, self.run, self.now = frozen, run, now
+        self.state = expected_after('baseline', frozen, {})
+        self.redeploy(self.state['services'])
+        self.done, self.values = set(), {}
+
+    def tick(self):
+        self.now += REHEARSAL_PAUSE
+        return stamp(self.now)
+
+    def redeploy(self, names):
+        for n in names:
+            e = self.state['services'][n]
+            e['latestDeployment'] = {'id': str(uuid.uuid4()), 'at': stamp(self.now)} if e['source'] else None
+
+    # ---- the state production is in
+    def apply(self, phase):
+        """The frozen phase's operations, as Railway applies them, on the state (names only)."""
+        by_id = {i: n for n, i in self.run.m['target']['services'].items()}
+        touched = set()
+        for o in next((p['operations'] for p in self.frozen['phases'] if p['name'] == phase), ()):
+            a, tool = o['arguments'], o['tool']
+            role = by_id[a['serviceId']]
+            e = self.state['services'][role]
+            touched.add(role)
+            if tool == 'connect_service_source':
+                e['source'] = {k: a[k] for k in ('repo', 'branch', 'image') if k in a}
+            elif tool == 'set_variables':
+                e['variableNames'] = sorted(set(e['variableNames']) | set(a['variables']))
+                self.values.setdefault(role, {}).update(a['variables'])
+            elif tool == 'delete_variables':
+                e['variableNames'] = sorted(set(e['variableNames']) - set(a['names']))
+            elif tool == 'update_service':
+                for k in set(a) - {'projectId', 'environmentId', 'serviceId', 'staged', 'skipDeploys'}:
+                    if k == 'limits':
+                        e['deploy'].update(cpu=a[k]['vCPUs'], memoryBytes=int(round(a[k]['memoryGB'] * 10 ** 9)))
+                    elif a[k] is None:
+                        e['deploy'].pop(k, None)
+                    else:
+                        e['deploy'][k] = a[k]
+            else:
+                need(tool == 'generate_domain', 'PLAN_OPERATION_UNKNOWN')
+        self.redeploy(touched)
+        return sorted(touched)
+
+    def export(self):
+        """The state as the operator's export shows it (freeze_plan's closed export schema)."""
+        t, env = self.run.m['target'], self.state['env']
+        services = []
+        for n, e in sorted(self.state['services'].items()):
+            deploy = dict(e['deploy'])
+            limits = {k: deploy.pop(k) for k in ('cpu', 'memoryBytes') if k in deploy}
+            if limits:
+                deploy['limitOverride'] = {'containers': limits}
+            services.append({
+                'service': {'id': t['services'][n], 'name': n, 'state': e['state']}, 'staged': False, 'stagedChanges': [],
+                'config': {'source': e['source'] or None, 'build': e['build'], 'deploy': deploy,
+                           'volumeMounts': {i: {'mountPath': p} for i, p in e['mounts'].items()}},
+                'volumes': [{'id': i, 'mountPath': p} for i, p in e['mounts'].items()], 'variableNames': list(e['variableNames']),
+                'domains': e['domains'], 'tcpProxies': e['tcpProxies'], 'latestDeployment': e['latestDeployment']})
+        named = lambda rows: rows if rows is None else [{'id': i, 'name': n} for i, n in rows]  # noqa: E731
+        return {'schema': 1, 'captured_at': self.tick(), 'authority': 'rehearsal', 'limitations': [], 'services': services,
+                'environment': {
+                    'project': {'id': t['project_id'], 'name': 'zbm-zbc', 'workspaceName': env['workspaceName']},
+                    'environment': {'id': t['environment_id'], 'name': 'production', 'isEphemeral': env['isEphemeral']},
+                    'staged': False, 'region': env['region'], 'buckets': named(env['buckets']),
+                    'sharedVariableNames': env['sharedVariableNames'],
+                    'services': [{'id': i, 'name': n} for n, i in t['services'].items()],
+                    'volumes': [{'id': v['id'], 'region': v['region'], 'sizeMB': v['sizeMB'], 'stagedChangeCount': 0,
+                                 'name': v['name'], 'state': v['state'],
+                                 'mountedOn': {'serviceId': v['serviceId'], 'serviceName': n, 'mountPath': v['mountPath']}}
+                                for n, v in self.state['volumes'].items()]}}
+
+    def names(self, role):
+        return list(self.state['services'][role]['variableNames'])
+
+    # ---- what the operator reads back or copies
+    def deployed(self, names):
+        images = (chain_facts(self.run.chain, CUSTODY_STEP) or {}).get('images') or {}
+        out, at = {}, self.tick()
+        for n in names:
+            e = self.state['services'][n]
+            out[n] = {'source_repo': e['source'].get('repo'), 'source_branch': e['source'].get('branch'),
+                      'deployment_commit': PRODUCTION_COMMIT_FULL, 'image_sha256': images.get(n),
+                      'deployment_id': (e['latestDeployment'] or {}).get('id'), 'captured_at': at}
+        return out
+
+    def guard(self):
+        return {'compliance_deployments': [], 'compliance_variable_names': self.names('compliance'),
+                'railway_config_apply_used': False, 'captured_at': self.tick()}
+
+    def staged(self, roles, **more):
+        return {'staged_services': sorted(roles), 'unrelated_staged_changes': 0, 'readback_matches_frozen_plan': True,
+                'captured_at': self.tick(), **more}
+
+    def attest(self, name):
+        return {'result': 'PASS', 'checked': list(attest_checks(name))}
+
+    def begin_evidence(self, name):
+        """(evidence, production export) of a begin, for the kinds STEPS names."""
+        pre = BY_NAME[name]['pre']
+        if pre is None:
+            return None, None
+        if pre in ('converge', 'inventory'):
+            return self.export(), None
+        if pre == 'compliance_guard':
+            return self.guard(), self.export()
+        need(pre == 'commission_guard', 'REHEARSAL_HAS_NO_EVIDENCE')
+        return {**self.guard(), 'unrelated_staged_changes': 0, 'staged_on_compliance': {
+            'LEDGER_SERVICE_URL': pt.COMMISSION_LEDGER_URL, 'start_command': COMMISSION_ONE_SHOT}}, None
+
+    def close_evidence(self, name):
+        """The honest close evidence of a step, after its actions were applied to the state."""
+        kind = BY_NAME[name]['evidence']
+        if kind in ('baseline', 'adopt'):
+            return self.export()
+        if kind == 'decisions':
+            return {r['id']: decision_fp(r) for r in decisions()}
+        if kind == 'repoint':
+            self.apply(name)
+            e = self.state['services']['ledger']
+            policy = e['deploy'].get('restartPolicyType')
+            v = self.state['volumes']['ledger']
+            return {'captured_at': self.tick(), 'unrelated_staged_changes': 0, 'services': {
+                n: {'source_repo': self.state['services'][n]['source'].get('repo'),
+                    'source_branch': self.state['services'][n]['source'].get('branch'),
+                    'branch_head_commit': PRODUCTION_COMMIT_FULL, 'deployment_commit': PRODUCTION_COMMIT_FULL,
+                    'image_before_sha256': sha(n.encode()), 'image_after_sha256': sha(n.encode())} for n in pt.REPO_SOURCED},
+                'ledger': {'volume_id': v['id'], 'volume_mount_path': v['mountPath'], 'ledger_log_path': '/data/ledger.jsonl',
+                           'variable_names': self.names('ledger'), 'restart_policy_before': policy,
+                           'restart_policy_after': policy, 'settings_changed': []}}
+        if kind == 'production_readback':
+            return {**self.attest(name), 'services': self.deployed(pt.REPO_SOURCED), 'main_merge_commit': PLANNED_MERGE,
+                    'reviewed_head_commit': self.frozen['reviewed_head_commit']}
+        if kind == 'writer_state':
+            return None
+        if kind == 'secret_commit':
+            written = written_names(chain_facts(self.run.chain, 'secret-provision'))
+            roles = sorted({n.split('.', 1)[0] for n in written})
+            self.redeploy(roles)
+            return self.staged(roles, staged_names=list(written), services=self.deployed(pt.REPO_SOURCED),
+                               live_variable_names={n: self.names(n) for n in roles})
+        if kind == 'commission':
+            self.apply(name)
+            row = {'proposal_id': 'rehearsal', 'log_records': 1}
+            return {'state': 'COMMISSIONED_CLOSED', 'seed_sha256': SEED_SHA256, 'log_sha256': ZERO, 'seed_approved': False,
+                    'listener_started': False, 'scheduler_started': False, 'start_command_readback': None,
+                    'passes': [{**row, 'existing_store': False}, {**row, 'existing_store': True}]}
+        if kind == 'ledger_switch':
+            staged = self.staged(self.apply(name))
+            return {**staged, 'compliance_variable_names': self.names('compliance'), 'compliance_names_captured_at': self.tick()}
+        if kind == 'routing':
+            staged = self.staged(self.apply(name))
+            self.redeploy((*ROUTING_REDEPLOYED, 'ledger'))
+            e = self.state['services']['ledger']
+            return {**staged, 'services': {**self.deployed(ROUTING_REDEPLOYED), 'ledger': {
+                'source': 'image', 'image_sha256': e['source'].get('image', '').rsplit(':', 1)[-1],
+                'deployment_id': e['latestDeployment']['id'], 'captured_at': self.tick()}}}
+        if kind in ('staged', 'seo_activation'):
+            return self.staged_step(name)
+        if kind == 'crash':
+            self.redeploy([CRASH_TARGET])
+            return {'service': CRASH_TARGET, 'deployment_id': self.state['services'][CRASH_TARGET]['latestDeployment']['id'],
+                    'deployment_status': 'CRASHED', 'crashed_at': self.tick(), 'matching_email_received': True,
+                    'captured_at': self.tick()}
+        if kind == 'schedule':
+            self.apply(name)
+            due = (chain_facts(self.run.chain, 'closed-configuration') or {}).get('first_due_utc_seconds')
+            return {'cron': self.state['services']['backup-trigger']['deploy'].get('cronSchedule'), 'trigger_launch_enabled': '1',
+                    'first_due_utc_seconds': due, 'captured_at': self.tick()}
+        if kind == 'capacity':
+            return {'measured_at': self.tick(), 'stores': {m: {'source_bytes': 1, 'one_client_growth_bytes': 1}
+                                                          for m in capacity_report.MEMBERS}}
+        need(kind == 'attest', 'REHEARSAL_HAS_NO_EVIDENCE')
+        self.apply(name)
+        return self.attest(name)
+
+    def staged_step(self, name):
+        phase, _, owner = name.partition(':')
+        touched = self.apply(phase) if phase not in self.done else []
+        self.done.add(phase)  # the owner-activation phase is applied once; each owner is its own step
+        ok = {'native_health': 'healthy', 'control_authentication': 'PASS'}
+        if owner:
+            return self.staged([owner], **ok, **({'seo_capabilities_by_env': sorted(SEO_KILLED)} if owner == 'seo' else {}))
+        if name == 'control-activation':
+            return self.staged(touched, control_health='healthy', control_authentication='PASS',
+                               alert_delivery_receipt_id='rehearsal-receipt')
+        if name != 'closed-configuration':
+            return self.staged(touched)
+        export = self.export()
+        due = first_due_for(self.now)
+        fill = {'<approved-first-due-unix-seconds>': str(due)}
+        # The values the frozen operations set (never the values the check wants): a plan that sets another one, or not
+        # all of them, refuses here.
+        values = {'captured_at': self.tick(), 'roles': {
+            r: {k: fill.get(v, v) for k, v in self.values.get(r, {}).items() if k in tt['set']} for r, tt in converge_target().items()}}
+        return self.staged(touched, backup_first_due_utc_seconds=due, converged_export=export, converged_values=values)
+
+    # ---- the writer
+    def binding(self, export):
+        rows = {n: {'id': i, 'complete_names': True, 'names': self.names(n)} for n, i in self.run.m['target']['services'].items()}
+        return canonical({**provision_operator.AUTHORIZED_TARGET, 'services': rows})
+
+    def write_secrets(self, binding):
+        """The writer's own preflight (names, rulebook, plan) on stand-in values for the names production has; its planned
+        writes become the writer's state and join production's names. Values are digests of the names: none is a secret."""
+        _, b = strict_json(binding, 'BINDING')
+        c, names = credential_plan, {n: set(r['names']) for n, r in b['services'].items()}
+        value = lambda role: sha(('rehearsal:' + '.'.join(role)).encode())  # noqa: E731
+        have = {(s, n) for s, ns in names.items() for n in ns}
+        exists = lambda role: bool(c.slots(role) & have)  # noqa: E731
+        slot = {}
+        for k in have & set(c.REQUIRED):
+            slot[k] = value(c.role_of(k))
+        for k, callers in c.CALLERS.items():
+            if k in have:
+                slot[k] = json.dumps({n: value(r) for n, r in callers.items() if exists(r) or r not in c.GENERATED})
+        slot[c.LEDGER_MAP] = json.dumps({sha(value(r).encode()): c.grant(*g) for r, g in c.LEDGER.items() if exists(r)})
+        slot[('backup-trigger', 'BACKUP_LAUNCH_ENABLED')] = '0'
+
+        def read(service):
+            return {**{n: slot.get((service, n), 'x') for n in names[service]},
+                    'RAILWAY_PROJECT_ID': b['project_id'], 'RAILWAY_ENVIRONMENT_ID': b['environment_id'],
+                    'RAILWAY_PROJECT_NAME': b['project_name'], 'RAILWAY_ENVIRONMENT_NAME': b['environment_name'],
+                    'RAILWAY_SERVICE_ID': b['services'][service]['id'], 'RAILWAY_SERVICE_NAME': service}
+        made = iter(range(10 ** 6))
+        try:
+            _, changes = provision_operator.preflight(
+                b, read, lambda label: value(tuple(label.split(' ')[0].split('.', 1))), lambda: sha(b'%d' % next(made)))
+        except (provision_operator.Refused, credential_plan.Refused):
+            raise Refused('WRITER_PREFLIGHT') from None
+        done = sorted('.'.join(k) for k in changes)
+        for s, n in changes:
+            self.state['services'][s]['variableNames'] = sorted(set(self.names(s)) | {n})
+        self.run.d.writer_state = canonical({'status': 'COMPLETE_HOLD', 'completed_names': done, 'attempted_name': None})
+
+    # ---- one step
+    def step(self, name):
+        s, run, frozen = BY_NAME[name], self.run, self.frozen
+        blockers = open_blockers(name)
+        need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
+        self.tick()
+        onetime_free(run, name)
+        step_ready(run if run.chain else None, frozen, run.m['kind'], name, self.now)
+        ev, export = self.begin_evidence(name)
+        facts, ids = None, []
+        for kind, e in ((s['pre'], ev), (s['pre_export'], export)):
+            if e is not None:
+                ids.append(evidence_identity(e))
+                more = verify_facts(kind, e, run.d, frozen, step=name, ctx=run, now=self.now)[1]
+                facts = {**(facts or {}), **(more or {})} or None
+        if s['pre'] == 'converge':
+            facts = {'converge_roles': converge_roles(converge_begin(ev, frozen, run, self.now)[0])}
+        if name == CUSTODY_STEP:
+            existing, new = custody_list(frozen_names(frozen))
+            facts = {'custody_confirmed': existing + new, 'main_tip': run.git.tip if run.git else ZERO[:40]}
+        if s['kind'] == 'writer':
+            data = self.binding(ev)
+            binding_check(run, data, inventory=ev)
+        self.tick()
+        run.record(name, 'UNKNOWN', self.now, with_parts(facts, ids[1:]), ids[0] if ids else None)
+        if s['kind'] == 'writer':
+            self.write_secrets(data)
+        self.tick()
+        if s['evidence'] == 'production_readback' and run.git is None:
+            # At freeze without a usable checkout: the merge proof is rehearsed at begin of production-branch-repoint.
+            self.close_evidence(name)
+            facts = {'readback_deployments': {n: r['deployment_id'] for n, r in self.deployed(pt.REPO_SOURCED).items()}}
+        elif s['evidence']:
+            ev = self.close_evidence(name)
+            self.now += dt.timedelta(seconds=1)
+            six_hour_rule(run, name, self.now)
+            facts = verify_facts(s['evidence'], ev, run.d, frozen, step=name, ctx=run, now=self.now,
+                                 evidence_sha=ZERO if ev is None else None)[1]
+        run.record(name, 'PASS', self.now, facts, None)
+
+def rehearse(frozen, run=None, first='baseline', latches=(), git=None, now=None):
+    """Rehearse every step of a sitting from `first` on (see above). run: the real run so far (None at freeze). latches:
+    {latch id: run id} read by the caller. git: PlannedMerge, or None (freeze without the repository: the merge proof is
+    then left out). Refuses NOT_READY:<step>:<code>; returns the rehearsed run."""
+    need(frozen['kind'] == 'sitting', 'REHEARSAL_IS_FOR_A_SITTING')
+    r = Rehearsal(frozen, RehearsedRun(frozen, run, latches, git), now or dt.datetime.now(dt.timezone.utc))
+    for name in SITTING_STEPS[SITTING_STEPS.index(first):]:
+        try:
+            r.step(name)
+        except (Refused, freeze_plan.Refused) as e:
+            raise Refused('NOT_READY:' + name + ':' + str(e)) from None
+        except Exception as e:  # noqa: BLE001 - a rehearsal that cannot run is never "ready"
+            raise Refused('NOT_READY:' + name + ':REHEARSAL_FAILED:' + type(e).__name__) from None
+    return r.run
+
+def rehearse_at_freeze(frozen):
+    """What is knowable at freeze: every step of the sitting on the frozen plan, and the merge proof if this checkout can
+    answer it (the reviewed head and the fetched main are here). Returns what freeze_plan prints."""
     try:
-        git_answers(frozen['reviewed_head_commit'])
+        git = PlannedMerge(frozen['reviewed_head_commit'])
     except Refused as e:
-        raise Refused('NOT_READY:' + str(e)) from None
+        if str(e) != 'MERGE_COMMIT_UNVERIFIABLE':
+            raise Refused('NOT_READY:merge:' + str(e)) from None
+        git = None
+    rehearse(frozen, git=git)
+    return {'steps_rehearsed': len(SITTING_STEPS), 'merge_proof': 'REHEARSED' if git else
+            'NOT_REHEARSED:this checkout has no fetched main or reviewed head; production-branch-repoint checks it'}
+
+def repoint_readiness(run, frozen, now=None):
+    """Before the first step that cannot be undone (before and after its typed confirmations): enough of the 6 h is left
+    (REPOINT_TIME_RESERVE), and the whole rest of the sitting passes in rehearsal, on this run's own records, the one-time
+    latches as they are and the fetched main as it is. Returns main's fetched tip (recorded: the merge must be newer)."""
+    now = now or dt.datetime.now(dt.timezone.utc)
+    at = last_full_comparison(run)
+    need(at is not None and now - at <= BASELINE_MAX_GAP - REPOINT_TIME_RESERVE,
+         'NOT_READY:' + CUSTODY_STEP + ':BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD')
+    latches = {}
+    for n in ONE_TIME_STEPS:
+        lid = onetime_id(run, n)
+        latches[lid] = run.ks.get_onetime(lid)
+    try:
+        git = PlannedMerge(frozen['reviewed_head_commit'])
+    except Refused as e:
+        raise Refused('NOT_READY:merge:' + str(e)) from None
+    rehearse(frozen, run, CUSTODY_STEP, latches, git, now)
+    return git.tip
 
 def custody_list(names):
     """Round 15 (rt-nemesis unowned-surface:241; coordinator 13:26 PT list-and-confirm): every value the writer could
@@ -4193,27 +4608,35 @@ SIX_HOUR_STEPS = ('closed-configuration', 'admission')
 ADMISSION_BASELINE_STALE = 'ADMISSION_BASELINE_STALE:RERUN_AS_A_NEW_ADMISSION_RUN'
 ADMISSION_CAPACITY_STALE = 'ADMISSION_CAPACITY_STALE:RERUN_AS_A_NEW_ADMISSION_RUN'
 
-def six_hour_rule(run, name):
+# Round 18 (Andre, decision (a) of the round-18 brief): the steps whose PASS records that production, in full, was the
+# expected state. closed-configuration's 6 hours count from the latest of them.
+FULL_COMPARISON_STEPS = ('baseline', 'new-resources')
+
+def six_hour_rule(run, name, now=None):
     """closed-configuration: BASELINE_STALE (sitting 1). Round 14 (Andre 08:36 PT "Then yes, it is."; rt-revenant
     stale-state-accepted admission_stale_reads): the admission step of an admission run refuses at begin and close,
     before and after the typed confirmation, when its baseline PASS or its capacity PASS is more than BASELINE_MAX_GAP
     (6 h) old: the founder GO must rest on reads of production at most 6 hours old. Recovery: a new admission run."""
+    now = now or dt.datetime.now(dt.timezone.utc)
     if name == 'closed-configuration':
-        return baseline_fresh(run)
+        return baseline_fresh(run, now)
     if name == 'admission' and run is not None and run.m.get('kind') == 'admission':
-        now = dt.datetime.now(dt.timezone.utc)
         for step, code in (('baseline', ADMISSION_BASELINE_STALE), ('capacity', ADMISSION_CAPACITY_STALE)):
             r = chain_record(run.chain, step, 'PASS')
             need(r is not None, 'PREVIOUS_STEP_NOT_PASS')
             need(dt.timedelta(0) <= now - dt.datetime.fromisoformat(r['at']) <= BASELINE_MAX_GAP, code)
 
-def baseline_fresh(run):
-    """BASELINE_STALE: at most BASELINE_MAX_GAP between the baseline PASS and now (begin AND close of
-    closed-configuration, round 4: the no-pause block cannot pause after its start either)."""
-    b = chain_record(run.chain, 'baseline', 'PASS') if run is not None else None
-    need(b is not None, 'PREVIOUS_STEP_NOT_PASS')
-    at = dt.datetime.fromisoformat(b['at'])
-    need(dt.timedelta(0) <= dt.datetime.now(dt.timezone.utc) - at <= BASELINE_MAX_GAP, BASELINE_STALE)
+def last_full_comparison(run):
+    """The instant of the latest PASS that compared production in full (None if there is none)."""
+    at = [r['at'] for r in (run.chain if run is not None else ()) if r['status'] == 'PASS' and r['step'] in FULL_COMPARISON_STEPS]
+    return dt.datetime.fromisoformat(at[-1]) if at else None
+
+def baseline_fresh(run, now=None):
+    """BASELINE_STALE: at most BASELINE_MAX_GAP between the latest full comparison (round 18: baseline or new-resources)
+    and now (begin AND close of closed-configuration, round 4: the no-pause block cannot pause after its start either)."""
+    at = last_full_comparison(run)
+    need(at is not None, 'PREVIOUS_STEP_NOT_PASS')
+    need(dt.timedelta(0) <= (now or dt.datetime.now(dt.timezone.utc)) - at <= BASELINE_MAX_GAP, BASELINE_STALE)
 
 def writer_argv(run, binding, binding_sha):
     # From the per-process snapshot (the bytes the manifest check hashed): no second read in this process. The

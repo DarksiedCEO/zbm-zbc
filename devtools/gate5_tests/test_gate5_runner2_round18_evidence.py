@@ -203,6 +203,7 @@ class StagedForm(Base):
 
 
 class Order(Base):
+    maxDiff = None
     TREE = ast.parse((GATE5 / "sitting_runner.py").read_text())
 
     def test_every_place_that_copies_a_mapping_with_changes(self):
@@ -264,8 +265,12 @@ COPIES = {
     "_verify_kind": 7,
     "guard_first": 1,  # the guard fields of a file that also holds the export (then refused)
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
-    "": 1, "_begin": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1, "phase_effects": 1,
-    "plan_converges": 3, "repoint_readiness": 1, "with_parts": 1, "writer_budget": 1, "writer_target_check": 1}
+    "": 1, "_begin": 2, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
+    "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1,
+    # the rehearsal makes evidence; it takes none
+    "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 1, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 6,
+    "Rehearsal.export": 1, "Rehearsal.staged": 1, "Rehearsal.staged_step": 2, "Rehearsal.step": 2,
+    "Rehearsal.write_secrets": 3, "Rehearsal.write_secrets.read": 1}
 
 
 class ExportWords(Base):

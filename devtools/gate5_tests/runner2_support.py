@@ -102,7 +102,9 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
     for n in names:
         # Round 15/16: a real production-branch-repoint begin records the values confirmed held: the literal list.
         held = custody_for(frozen, custody_extra) if n == 'production-branch-repoint' else None
-        run.append(n, 'UNKNOWN', facts={'custody_confirmed': held} if held is not None else None)
+        # Round 18: and main's tip as fetched then (the lane is not merged yet: the lane's base).
+        run.append(n, 'UNKNOWN', facts={**({'custody_confirmed': held} if held is not None else {}),
+                                        'main_tip': str(sr.MERGE_BASE_COMMIT)} if n == 'production-branch-repoint' else None)
         f = facts.get(n)
         if n == 'production-branch-repoint' and f is None:
             f = {'images': images or {s: IMAGE for s in sr.pt.REPO_SOURCED}}
@@ -454,6 +456,26 @@ def merge_fixture():
         atexit.register(shutil.rmtree, d, True)
         _MERGE_FIXTURE.append(git_repo(d / "repo"))
     return _MERGE_FIXTURE[0]
+
+
+def before_the_merge():
+    """Round 18: a `with` block in which the fixture's fetched main is the lane's base: the state a real sitting is in when
+    production-branch-repoint begins (the runner refuses MERGE_ALREADY_ON_MAIN otherwise). After it, main holds the merge."""
+    import contextlib
+    import subprocess
+    repo, base, _, _, merged = merge_fixture()
+
+    def main_is(commit):
+        subprocess.run(["git", "-C", str(repo), "update-ref", "refs/heads/main", commit], check=True, capture_output=True)
+
+    @contextlib.contextmanager
+    def block():
+        main_is(base)
+        try:
+            yield
+        finally:
+            main_is(merged)
+    return block()
 
 
 def merge_patches():

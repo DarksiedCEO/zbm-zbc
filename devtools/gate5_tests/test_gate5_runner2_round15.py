@@ -675,7 +675,8 @@ class CustodyListAndConfirm(r13.LiveBase):
             phrases.append(phrase)
             if not answer(phrase):
                 raise sr.Refused("NOT_APPROVED")
-        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "confirm", confirm):
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "confirm", confirm), \
+                __import__("runner2_support").before_the_merge():
             msg = r13.refused(self.call, "begin", "production-branch-repoint")
         return msg, phrases
 
@@ -697,7 +698,7 @@ class CustodyListAndConfirm(r13.LiveBase):
                          + ["HELD " + x + " " + head for x in existing + new])
         run = sr.open_run(self.run, self.plan)[0]
         rec = sr.chain_record(run.chain, "production-branch-repoint", "UNKNOWN")
-        self.assertEqual(rec["facts"], {"custody_confirmed": existing + new})
+        self.assertEqual(rec["facts"], {"custody_confirmed": existing + new, "main_tip": __import__("runner2_support").merge_fixture()[1]})
 
     def test_one_value_not_held_refuses_and_begins_nothing(self):
         existing, _ = self.expected_custody()
