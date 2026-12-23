@@ -449,6 +449,13 @@ class BeforeTheRepoint(r13.LiveBase):
                 self.assertEqual(refused(sr.repoint_readiness, run, self.frozen, limit + late),
                                  "NOT_READY:production-branch-repoint:BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD")
 
+    def test_a_comparison_that_did_not_pass_does_not_count(self):
+        now = dt.datetime.now(U)
+        rows = [{"step": "baseline", "status": "PASS", "at": (now - dt.timedelta(hours=7)).isoformat()},
+                {"step": "new-resources", "status": "UNKNOWN", "at": (now - dt.timedelta(hours=1)).isoformat()}]
+        run = type("R", (), {"m": {"kind": "sitting"}, "chain": rows})()
+        self.assertTrue(refused(sr.six_hour_rule, run, "closed-configuration", now).startswith("BASELINE_STALE:"))
+
     def test_no_comparison_at_all_is_too_old(self):
         run = type("R", (), {"chain": []})()
         self.assertEqual(refused(sr.repoint_readiness, run, self.frozen),

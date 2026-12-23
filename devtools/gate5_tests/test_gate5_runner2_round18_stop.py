@@ -648,6 +648,16 @@ class OneTimeLatch(Base):
         self.assertEqual((self.status_of(self.STEP), self.ks.onetime[self.lid()]), ("UNKNOWN", rid))
         self.assertEqual(begin(), "STEP_ALREADY_BEGUN_NO_RETRY")
 
+    def test_a_latch_taken_by_another_run_in_the_meantime_refuses(self):
+        """E.g. while the writer's preflight ran: the last look is the one that counts, and nothing is overwritten."""
+        names = [s["name"] for s in K.sitting_runner.STEPS]
+        self.new_run(*names[:names.index(self.STEP)])
+        run = sr.open_run(self.run, self.plan)[0]
+        self.assertIsNone(refused(sr.onetime_free, run, self.STEP))
+        self.ks.onetime[self.lid()] = other = str(uuid.uuid4())
+        self.assertEqual(refused(sr.take_onetime, run, self.STEP), "ONE_TIME_STEP_ALREADY_STARTED")
+        self.assertEqual(self.ks.onetime[self.lid()], other)
+
     def test_a_latch_that_cannot_be_written_begins_nothing(self):
         names = [s["name"] for s in K.sitting_runner.STEPS]
         self.new_run(*names[:names.index(self.STEP)])
