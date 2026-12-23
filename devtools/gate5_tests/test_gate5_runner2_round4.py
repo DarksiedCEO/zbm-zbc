@@ -768,13 +768,13 @@ class MutagenSurvivorsRunner(R3Base):
         self.begin_open("secret-commit", evidence=__import__("test_gate5_runner2").guard())
         f = self.run / "writer-state.json"
         f.write_text(json.dumps(json.loads(f.read_text()), indent=2))  # same names, different bytes
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES,
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
         self.assertRefused("WRITER_STATE_CHANGED", self.close, "secret-commit", ev)
 
     def test_1283_staged_names_must_be_all_writer_names(self):
         self.begin_open("secret-commit", evidence=__import__("test_gate5_runner2").guard())
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES[:-1],
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES[:-1],
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
         self.assertRefused("SECRET_COMMIT_NAMES_NOT_WRITER_STATE", self.close, "secret-commit", ev)
 

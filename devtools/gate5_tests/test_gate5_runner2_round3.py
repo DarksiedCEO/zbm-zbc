@@ -239,7 +239,7 @@ class WriterStateBinding(Base):
             self.call("begin", "secret-commit", "--evidence", self.ev(guard()))
 
     def commit_ev(self, names):
-        return {"staged_services": sorted({n.split(".")[0] for n in names}), "staged_names": names,
+        return {"staged_services": sorted({n.split(".")[0] for n in names}), **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": names,
                 "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
 
     def test_emptied_writer_state_cannot_commit_zero_names(self):
@@ -1317,7 +1317,7 @@ class Round3MutationKills(Base):
 
     def test_secret_commit_with_unrelated_staged_changes_refuses(self):
         self.history("production-branch-repoint", "secret-provision")
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES,
               "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "live_names_captured_at": __import__("runner2_support").captured_at(), "unrelated_staged_changes": 1, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
         self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit", ev, self.run, self.frozen)
         self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit",

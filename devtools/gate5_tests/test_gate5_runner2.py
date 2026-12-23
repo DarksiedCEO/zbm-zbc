@@ -584,7 +584,7 @@ class SecretCommitBinding(Base):
     def test_vacuous_evidence_without_writer_state_refuses(self):
         # Round 7 (rt-counterfeit vacuous-success-condition:1456): well-formed evidence, so the refusal comes from the
         # writer-state binding itself (exact codes), not from the schema.
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES,
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
         ws = self.run / "writer-state.json"
         kept = ws.read_bytes()
@@ -598,8 +598,8 @@ class SecretCommitBinding(Base):
         (self.run / "writer-state.json").write_text(json.dumps(
             {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
         for ev in (self.base_shape(["totally-unrelated-service"]),
-                   {**staged("ledger-switch"), "staged_names": WRITER_NAMES[:2], "services": readback(new=("ledger", "orchestrator"))},
-                   {**staged("ledger-switch"), "staged_names": WRITER_NAMES + ["seo.SEO_X"], "services": readback(new=("ledger", "orchestrator"))}):
+                   {**staged("ledger-switch"), **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES[:2], "services": readback(new=("ledger", "orchestrator"))},
+                   {**staged("ledger-switch"), **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES + ["seo.SEO_X"], "services": readback(new=("ledger", "orchestrator"))}):
             with self.subTest(ev=str(ev)[:60]), self.assertRaises(sr.Refused):
                 self.close("secret-commit", ev)
         self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
@@ -609,7 +609,7 @@ class SecretCommitBinding(Base):
             self.fail("base has no writer-state binding")
         (self.run / "writer-state.json").write_text(json.dumps(
             {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": list(reversed(WRITER_NAMES)),
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": list(reversed(WRITER_NAMES)),
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
         self.assertEqual(self.close("secret-commit", ev), 0)
         self.assertEqual(self.status_of("secret-commit"), "PASS")
@@ -1810,7 +1810,7 @@ class ChainAndManifestRules(Base):
         self.history("production-branch-repoint", "secret-provision")
         from runner2_support import chain_begin
         chain_begin(self.run, self.plan, "secret-commit")  # round 7: the readback is captured after the begin
-        good = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+        good = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES,
                 "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "live_names_captured_at": __import__("runner2_support").captured_at(), "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
         self.assertTrue(sr.verify("secret_commit", good, self.run, self.frozen))
         for ev, code in (({**good, "staged_names": WRITER_NAMES[:2] + ["orchestrator.OTHER_NAME"]},
@@ -1879,7 +1879,7 @@ class WholeSittingWiring(Base):
             # Round 12 (path A): ADOPT and CONVERGE read production exports taken after their begin.
             "new-resources": lambda: plan_export(self.frozen),
             "closed-configuration": lambda: closed_configuration_close(self.frozen, first_due()),
-            "secret-commit": lambda: {"live_names_captured_at": __import__("runner2_support").captured_at(),
+            "secret-commit": lambda: {**__import__("runner2_support").live_proof(self.frozen, self.run),
                                       "staged_services": sorted({x.split(".")[0] for x in self.written_names()}),
                                       "staged_names": self.written_names(),
                                       "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),

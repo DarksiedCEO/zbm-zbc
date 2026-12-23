@@ -901,6 +901,12 @@ WRITER_FACTS = {"secret-provision": {"completed_names": sorted(O.REHEARSED_WRITE
 PORTAL_IMAGE = "ghcr.io/darksiedceo/zbm-portal@sha256:" + "d" * 64
 
 
+def live_proof(frozen, run_dir):
+    """Round 19: what a secret-commit close states about the names in production, read now. A test asks for it by name: nothing
+    completes an evidence object behind a test's back."""
+    return {"live_variable_names": live_names(frozen, run_dir), "live_names_captured_at": captured_at()}
+
+
 def end_export(frozen, run_dir, captured=None):
     """Round 19 (class D): production as all of sitting 1 leaves it: the independent converged export, the names the writer
     recorded, then every later phase of the oracle's literals, with a published portal image and a domain as Railway gives one."""
@@ -965,20 +971,6 @@ def with_converge_evidence(argv, frozen_path, write):
         frozen = json.loads(open(frozen_path).read())
         now = sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=20)  # the runner's clock seam (tests patch sr.dt)
         argv = argv + ["--evidence", write(plan_export(frozen, captured=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")))]
-    if argv[:2] == ["close", "secret-commit"] and "--evidence" in argv:
-        # Round 18: a close evidence that has everything but live_variable_names gets the oracle's live names.
-        i = argv.index("--evidence") + 1
-        try:
-            e = json.loads(open(argv[i], "rb").read())
-        except (ValueError, OSError):
-            return argv
-        if type(e) is dict and "staged_names" in e and "live_variable_names" not in e and "--run" in argv:
-            from pathlib import Path
-            run_dir = Path(argv[argv.index("--run") + 1])
-            e = {**e, "live_variable_names": live_names(json.loads(open(frozen_path).read()), run_dir)}
-            argv = argv[:i] + [write({"live_names_captured_at": captured_at(), **e})] + argv[i + 1:]
-        elif type(e) is dict and "live_variable_names" in e and "live_names_captured_at" not in e:
-            argv = argv[:i] + [write({**e, "live_names_captured_at": captured_at()})] + argv[i + 1:]
     if argv[:2] == ["begin", "compliance-commission"] and "--evidence" in argv and "--run" in argv:
         # Round 19: the guard as the tests build it lists five names; the real one lists all Compliance has at that point.
         i = argv.index("--evidence") + 1

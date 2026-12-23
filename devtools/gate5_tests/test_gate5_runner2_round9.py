@@ -351,7 +351,7 @@ class ReadbackCrossService(Exact, r4.Base):
         new = T.readback(new=("ledger", "orchestrator"))
         new["ledger"] = self.again(rows["orchestrator"], new["ledger"])
         new["orchestrator"] = self.again(rows["ledger"], new["orchestrator"])
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": new}
         self.assertExact("READBACK_ID_OF_OTHER_SERVICE:ledger:orchestrator", self.close, "secret-commit", ev)
 
@@ -362,7 +362,7 @@ class ReadbackCrossService(Exact, r4.Base):
             self.call("begin", "secret-commit", "--evidence", self.ev(T.guard()))
         new = T.readback(new=("ledger", "orchestrator"))
         new["detection"] = self.again(rows["stripe-gateway"], new["detection"])  # not redeployed, wrong service's id
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
+        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": new}
         self.assertExact("READBACK_DEPLOYMENT_IDS_NOT_DISTINCT", self.close, "secret-commit", ev)  # round 19: the readback shows it twice
 

@@ -184,6 +184,7 @@ ALLOWED_NAMES = {
     "pt.REPO_SOURCED": "which services are read back",
     "PLANNED_MERGE": "the mark for a merge that is not made yet; the git check knows it and nothing else does",
     "PORTAL_UNKNOWN": "the two slots the plan leaves open (portal image, domain): the rehearsal fills them with stand-ins of the right form",
+    "decision_fp": "Andre types the printed fingerprint", "CUSTODY_STEP": "a step's name",
     "sha": "makes stand-in digests", "first_due_for": "the operator's calculation, as printed (D12)",
     "canonical": "writes JSON"}
 ALLOWED_TEXTS = {

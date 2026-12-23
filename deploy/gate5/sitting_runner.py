@@ -1254,8 +1254,6 @@ def mac(key, obj):
 def mac_ok(key, obj):
     return type(obj.get('hmac')) is str and hmac.compare_digest(obj['hmac'], mac(key, obj))
 
-HEAD_STATUSES = ('INIT', *('UNKNOWN', 'PASS', 'FAIL', 'STOP'))
-
 def head_value(seq, record_sha, status=None):
     """Chain-head anchor: '<seq>:<record sha256>:<status>' (status of the anchored record; INIT for the manifest)."""
     return '%d:%s' % (seq, record_sha) + ('' if status is None else ':' + status)
@@ -4489,6 +4487,12 @@ def step_in_time(run, name, now):
     if name in FIRST_DUE_STEPS:
         first_due_ahead(run, now)  # round 6/6b: before and after the confirmation
 
+def begin_screen(name, kind, head, pre):
+    """What every begin shows before its typed confirmation: the step's actions and rollback, word for word."""
+    s = BY_NAME[name]
+    return {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ()),
+            'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}
+
 def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
     # Round 10: the run kind (from the plan) decides which steps exist; admission is never a step of a sitting run.
@@ -4552,9 +4556,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
         asks = []
         writer_target_check(run, b, asks, inventory=pre_ev)
     head = run.head_code() if run is not None else ZERO[:8]
-    actions = s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ())
-    shown = {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': actions, 'rollback': s['rollback'],
-             'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}
+    shown = begin_screen(name, kind, head, pre)
     export_shown = exp if s['pre_export'] else pre_ev if s['pre'] in ('converge', 'inventory') else None
     if export_shown is not None:
         shown['export_says'] = export_words(export_shown)

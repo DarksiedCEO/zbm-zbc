@@ -59,8 +59,8 @@ class OnePrimitive(unittest.TestCase):
             # the file and the marker: looked at in stop_sighted only; write_stop only creates
             ("STOP_FILE", "stop_sighted"): 1, ("STOP_MARKERS", "stop_sighted"): 1, ("STOP_FILE", "write_stop"): 1,
             ("STOP_FILE", ""): 1, ("STOP_MARKERS", ""): 1,
-            # module level: RUN_DIR_FIXED (the allowed name), the two names above, the record and head status lists
-            ("literal", ""): 5,
+            # module level: RUN_DIR_FIXED (the allowed name), the two names above, the record status list
+            ("literal", ""): 4,
             # the record status or the key-store value 'STOP', never a path
             ("literal", "MacKeychain.set_stop"): 1, ("literal", "Run._anchor"): 1, ("literal", "Run._append"): 1,
             ("literal", "Run._write"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,

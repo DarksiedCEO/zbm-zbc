@@ -494,7 +494,6 @@ START_COMMAND = LIMITATION
 # '/', '*', '!' or '.'. A real build command that needs '=' or '&' refuses at freeze (fails closed: hand the founder it).
 WATCH_PATTERN = re.compile(r'[A-Za-z0-9/*!.][A-Za-z0-9 ,.;()_/*!?-]{0,254}')
 RESTART_POLICIES = ('ON_FAILURE', 'ALWAYS', 'NEVER')
-BACKUP_SCHEDULES = ('DAILY', 'WEEKLY', 'MONTHLY')
 REGIONS = re.compile('[a-z]{2,10}-[a-z]{2,12}[0-9]{0,2}')
 
 def _str(v, pattern):

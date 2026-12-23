@@ -146,6 +146,27 @@ class Files(r18.Base):
         self.assertFalse(sr.names_guard_key(self.export))
 
 
+class NothingCompletesACloseEvidence(r18.Base):
+    def test_secret_commit_without_a_key_refuses_through_the_real_command(self):
+        """The real close, no test helper between: each key left out refuses, the two proofs of round 18 and 19 among them."""
+        g, e = self.files()
+        self.assertIsNone(self.begin(self.ev(g), self.ev(e)))
+        good = self.close_evidence()
+
+        def close(ev):
+            with contextlib.redirect_stdout(io.StringIO()):
+                return refused(sr.main, ["close", "secret-commit", "--run", str(self.run), "--plan", str(self.plan), "--result", "PASS", "--evidence", self.ev(ev)])
+        for k in ("live_names_captured_at", "live_variable_names", "captured_at", "staged_names", "services", "staged_services"):
+            self.assertEqual(close({a: b for a, b in good.items() if a != k}), "SECRET_COMMIT_SCHEMA", k)
+        self.assertIsNone(close(good))
+
+    def test_the_helper_leaves_every_close_as_it_is(self):
+        for step in ("secret-commit", "compliance-commission", "routing", "capacity"):
+            for ev in (self.close_evidence(), {"staged_names": []}, {}):
+                argv = ["close", step, "--result", "PASS", "--evidence", self.ev(ev), "--run", str(self.run)]
+                self.assertEqual(rs.with_converge_evidence(list(argv), str(self.plan), self.ev), argv)
+
+
 class TheHelper(unittest.TestCase):
     """Addendum (rt-mutagen runner2_support.py:882): with_converge_evidence completes only what is well formed."""
 

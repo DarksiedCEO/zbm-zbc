@@ -331,7 +331,7 @@ class ReadbackReplay(Exact, r4.Base):
     """rt-revenant replay-accepted:2012 and stale-state-accepted:1675."""
 
     def secret_commit_ev(self, services):
-        return {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
+        return {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
                 "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": services}
 
     def merged(self):

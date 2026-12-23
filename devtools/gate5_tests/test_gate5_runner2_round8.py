@@ -73,7 +73,7 @@ class ReadbackPerService(Exact, r4.Base):
 
     def secret_commit_ev(self, services):
         # the writer staged compliance, ledger and orchestrator (T.WRITER_NAMES): ledger and orchestrator redeploy
-        return {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
+        return {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
                 "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": services}
 
     def merged(self):
