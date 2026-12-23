@@ -346,5 +346,16 @@ class ChecklistDeadlineNote(unittest.TestCase):
                       "the step still ends FAIL + STOP", text)
 
 
+class RowTablesOfRound17(unittest.TestCase):
+    """The literal row tables of round 17 class H (every export guard, every readback-helper guard, every source of a
+    recorded string), run here too: they are about this file's code (rt-mutagen RT17: 18 survivors on round-16 lines)."""
+
+    def test_rows(self):
+        import test_gate5_runner2_round17_guards as G
+        G.ExportGuards.test_every_row_has_its_literal_outcome(self)
+        G.ReadbackHelperGuards.test_every_row_has_its_literal_outcome(self)
+        G.RecordedStrings.test_every_source_of_a_recorded_string(self)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -331,6 +331,11 @@ class ReadbackHelperGuards(unittest.TestCase):
         c = cvr._load("credential_plan")
         self.assertEqual(len({s for s, _ in c.REQUIRED | set(c.URLS)}), 12)
 
+    def test_every_row_has_its_literal_outcome(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual([(n, got, w) for n, f, w in HelperRows(tmp).rows() for got in (helper_outcome(cvr, f),)
+                              if got != w], [])
+
     def test_rows_and_every_rule_mutant(self):
         with tempfile.TemporaryDirectory() as tmp:
             h = HelperRows(tmp)
