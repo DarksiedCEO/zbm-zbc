@@ -32,6 +32,7 @@ import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
 import writer_binding as wb  # noqa: E402
+import runner2_support as rs  # noqa: E402
 from runner2_support import (begin_facts, begun_at, captured_at, chain_pass, closed_configuration_close,  # noqa: E402
                              converged_values, independent_export, live_shape_export, plan_values, reviewed_head)
 from table_pins import K  # noqa: E402
@@ -318,7 +319,7 @@ class ExportValues(unittest.TestCase):
         self.assertEqual(dep["healthcheckTimeout"], 120)
         p = svc(post, "client-portal")
         p["config"]["deploy"] = {**(p["config"].get("deploy") or {}), **dep}
-        self.assertEqual(fp.freeze(json.dumps(post), kind="admission")["kind"], "admission")
+        self.assertEqual(fp.freeze(json.dumps(post), kind="admission", sitting1=rs.own_sitting1(json.dumps(post)))["kind"], "admission")
 
 
 # =========================================================================== mutagen review items

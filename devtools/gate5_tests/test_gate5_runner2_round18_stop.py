@@ -524,7 +524,7 @@ class Layers(Base):
             for r in run.chain:
                 if r["step"] == "new-resources" and r["status"] == "PASS":
                     r["facts"] = new
-            with patch.object(sr, "chain_facts", lambda chain, n: new):
+            with patch.object(sr, "chain_facts", lambda chain, n: {**new, "end_state": dict.fromkeys(("services", "volumes", "env", "deployments"))}):
                 if form is not None:
                     form(run.m["run_id"])
                 self.assertEqual(refused(sr.sitting1_binding, str(self.run), run.m["target"]), form and "SITTING1_STOPPED")

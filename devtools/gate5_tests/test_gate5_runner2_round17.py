@@ -185,10 +185,10 @@ class Notes(r13.LiveBase):
     def test_exports_are_compared_and_described_in_one_place(self):
         """A new caller of the comparison (or of its note) fails here until it goes through the shared path."""
         self.assertEqual(callers("compare_note"), {"export_note"})
-        self.assertEqual(callers("export_note"), {"proven_export", "_baseline_check", "_verify_kind"})
+        self.assertEqual(callers("export_note"), {"proven_export", "end_state_check", "_baseline_check", "_verify_kind"})
         self.assertEqual(callers("comparison"), {"compare", "compare_note"})
-        self.assertEqual(callers("compare"), {"proven_export", "_baseline_check", "converge_begin", "plan_converges"})
-        self.assertEqual(callers("export_for"), {"proven_export", "converge_begin"})
+        self.assertEqual(callers("compare"), {"proven_export", "end_state_check", "changes_since", "_baseline_check", "converge_begin", "plan_converges"})
+        self.assertEqual(callers("export_for"), {"proven_export", "end_state_check", "converge_begin"})
         self.assertEqual(callers("proven_export"), {"_verify_kind"})
 
     def test_every_kind_has_a_row_and_every_note_ends_with_its_source(self):

@@ -36,6 +36,7 @@ import freeze_plan as fp  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 import test_gate5_runner2_round10 as r10  # noqa: E402
+import runner2_support as rs  # noqa: E402
 from runner2_support import chain_pass  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from test_gate5_runner2_round9 import Exact, live  # noqa: E402
@@ -417,7 +418,7 @@ class MutagenRT11(Admission):
         for s in post["services"]:
             if s["service"]["name"] in fp.OWNERS:
                 s["config"]["deploy"] = {"startCommand": "python3 -m app"}
-        self.assertEqual(fp.freeze(json.dumps(post), kind="admission")["kind"], "admission")
+        self.assertEqual(fp.freeze(json.dumps(post), kind="admission", sitting1=rs.own_sitting1(json.dumps(post)))["kind"], "admission")
 
     def test_M14_plan_without_a_known_kind_refuses_frozen_plan(self):
         for kind in (None, "other"):

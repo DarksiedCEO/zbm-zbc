@@ -282,7 +282,13 @@ DECISION_STATUSES = ('RESOLVED', 'DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED', 'R
 # DEFERRED and FOUNDER_CONFIRMATION_REQUIRED block only the steps they list, so an empty list would block nothing.
 LISTED_BLOCKERS = ('DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED')
 DECISIONS_TOP_KEYS = (frozenset({'decisions'}), frozenset({'schema', 'status', 'rule'}))
-DECISION_ROW_KEYS = (frozenset({'id', 'status', 'blocks'}), frozenset({'question', 'resolution', 'decided_by'}))
+DECISION_ROW_KEYS = (frozenset({'id', 'status', 'blocks'}), frozenset({'question', 'resolution', 'decided_by', 'admission_changes'}))
+# Round 19 (class D): a decision may name the changes to production since sitting 1 that the admission run accepts: which service
+# (or volume:<owner>, or environment), which field (the comparison's own label) and exactly which new value. Only a RESOLVED
+# row counts (sitting_runner.approved_changes); it is part of the row, so of the fingerprint Andre types.
+ADMISSION_CHANGE_KEYS = frozenset({'service', 'field', 'value'})
+ADMISSION_CHANGE_FIELD = re.compile(r'[A-Za-z][A-Za-z-]{0,40}(:[A-Za-z_][A-Za-z0-9_]{0,100})?')
+ADMISSION_CHANGES_MAX = 32
 DECISION_TEXT_MAX = 4000
 DECISIONS_LIMIT = 1_000_000
 DECISIONS_MAX_ROWS = 200
@@ -371,12 +377,14 @@ def check_decisions(obj):
     need(len(rows) > 0, 'DECISIONS_EMPTY')  # round 10 (B1): nothing to confirm is never a confirmation
     need(len(rows) <= DECISIONS_MAX_ROWS, 'DECISIONS_SCHEMA')
     required, optional = DECISION_ROW_KEYS
+    named = set()
     for r in rows:
         need(type(r) is dict and required <= set(r) <= required | optional
              and type(r['id']) is str and 1 <= len(r['id']) <= DECISION_ID_MAX and r['status'] in DECISION_STATUSES
              and type(r['blocks']) is list
-             and all(type(r[k]) is str and len(r[k]) <= DECISION_TEXT_MAX for k in optional if k in r),
+             and all(type(r[k]) is str and len(r[k]) <= DECISION_TEXT_MAX for k in DECISION_TEXT_FIELDS if k in r),
              'DECISIONS_SCHEMA')
+        check_admission_changes(r, named)
     check_decision_texts(obj)
     seen = set()
     for r in rows:
@@ -386,6 +394,28 @@ def check_decisions(obj):
              'DECISIONS_BLOCKS_NOT_A_STEP:' + r['id'][:40])
         need(r['status'] not in LISTED_BLOCKERS or r['blocks'], 'DECISIONS_BLOCKS_EMPTY:' + r['id'][:40])
     return rows
+
+def check_admission_changes(r, named):
+    """Round 19: the optional admission_changes of one decision row: a list of {service, field, value}; no change named twice in the
+    whole file (named collects them); a value is stated (null is no value) and is no credential."""
+    if 'admission_changes' not in r:
+        return
+    changes, code = r['admission_changes'], 'DECISIONS_ADMISSION_CHANGES:' + r['id'][:40]
+    need(type(changes) is list and 1 <= len(changes) <= ADMISSION_CHANGES_MAX, code)
+    places = {*ALL_SERVICES, *('volume:' + v for v in ALL_VOLUMES), 'environment'}
+    for c in changes:
+        need(type(c) is dict and set(c) == ADMISSION_CHANGE_KEYS and type(c['service']) is str and c['service'] in places
+             and type(c['field']) is str and ADMISSION_CHANGE_FIELD.fullmatch(c['field']) is not None and c['value'] is not None
+             and len(json.dumps(c['value'])) <= DECISION_TEXT_MAX, code)
+        need(not any(PRINTABLE_ASCII.fullmatch(s) is None or secretish(IMAGE_DIGEST.sub(r'\1', s)) for s in texts_of(c['value'])), code)
+        need((c['service'], c['field']) not in named, code + ':NAMED_TWICE')
+        named.add((c['service'], c['field']))
+
+def texts_of(v):
+    """Every string (keys too) of a JSON value."""
+    if type(v) is dict:
+        return [*v, *(s for x in v.values() for s in texts_of(x))]
+    return [s for x in v for s in texts_of(x)] if type(v) is list else [v] if type(v) is str else []
 
 def check_decision_ids(rows):
     """Round 9: every id follows the decision id grammar (Dnn-words). Applied by freeze and by the runner's decisions
@@ -853,12 +883,14 @@ def read_inputs():
             out[n] = f.read()
     return out
 
-def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
+def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting', sitting1=None):
     """reviewed_head (round 6): the exact lane head the review approved (40 hex); pinned in the plan as
     reviewed_head_commit, and the merge step accepts only that commit. Round 8: the CLI (main) refuses
     REVIEWED_HEAD_REQUIRED without it, and the sitting runner refuses an unpinned plan before its first production
     write (see sitting_runner.plan_pinned). inputs (round 8): the gate5 files' bytes, read once (read_inputs).
-    kind (round 10): 'sitting' or 'admission' (see KINDS); an admission plan has no reviewed head."""
+    kind (round 10): 'sitting' or 'admission' (see KINDS); an admission plan has no reviewed head. sitting1 (round 19): of an
+    admission plan, a function of its target: {binding, end_state} of the verified sitting-1 run
+    (sitting_runner.sitting1_for_plan), pinned in the plan; production is compared with that end state, not with itself."""
     need(kind in KINDS, 'KIND')
     need(kind == 'sitting' or reviewed_head is None, 'REVIEWED_HEAD_NOT_FOR_ADMISSION')
     need(reviewed_head is None or (type(reviewed_head) is str and COMMIT.fullmatch(reviewed_head) is not None),
@@ -909,13 +941,15 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
             'schedule_observation': 'UNKNOWN_NOT_EMPTY',
             'restart_policy_observation': s['deploy'].get('restartPolicyType') or 'UNKNOWN'}
     if kind == 'admission':
+        need(sitting1 is not None, 'SITTING1_REQUIRED')
+        target = {'project_id': env['project']['id'], 'environment_id': env['environment']['id'], 'services': ids,
+                  'volumes': {n: v['id'] for n, v in vols.items()}}
         # Round 10: the admission run checks a fresh baseline against this one and runs no phase: no phases.
         return dict(
             schema='gate5-frozen-plan-v1', status='HOLD', executable=False, provider_calls=0, kind='admission',
             baseline_sha256=sha(baseline_raw.encode()), baseline_captured_at=b['captured_at'],
             input_sha256={n: sha(inputs[n]) for n in INPUTS},
-            target={'project_id': env['project']['id'], 'environment_id': env['environment']['id'], 'services': ids,
-                    'volumes': {n: v['id'] for n, v in vols.items()}},
+            target=target, sitting1=sitting1(target),
             open_decisions=[d['id'] for d in decision_rows if d['status'] != 'RESOLVED'],
             preserve=preserve, preserve_env=model['env'], reviewed_head_commit=None)
     return dict(
@@ -1015,19 +1049,40 @@ def rehearsed(frozen):
     except sitting_runner.Refused as e:
         raise Refused(str(e)) from None
 
+def since_sitting1(raw, frozen):
+    """Round 19: what an admission plan's baseline shows changed since sitting 1 (sitting_runner.changes_since): every change
+    named by a RESOLVED decision, or a refusal that prints the entry to record. [] for a sitting plan."""
+    if frozen['kind'] != 'admission':
+        return []
+    sitting_runner = _sibling('sitting_runner')
+    model = check_baseline(decode_baseline(raw), 'admission')
+    return sitting_runner.changes_since(sitting_runner.comparable(model), frozen['sitting1']['end_state'])
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     ap.add_argument('baseline'); ap.add_argument('out')
     ap.add_argument('--reviewed-head', help='REQUIRED for --kind sitting: the 40-hex lane head the review approved '
                     '(pinned for the merge step); refused for --kind admission')
     ap.add_argument('--kind', choices=KINDS, default='sitting', help='sitting (default) or admission (round 10)')
+    ap.add_argument('--sitting1', help='REQUIRED for --kind admission (round 19): the completed sitting-1 run directory')
     a = ap.parse_args(argv)
     out = Path(a.out)
     need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
     # Round 8 (rt-nemesis business-logic-abuse:693): an unpinned plan is never written (a refusal, so the exit is the
     # documented FREEZE_REFUSED / 2).
     need(a.kind == 'admission' or a.reviewed_head is not None, 'REVIEWED_HEAD_REQUIRED')
-    frozen = freeze(read_baseline(a.baseline), a.reviewed_head, kind=a.kind)
+    need((a.sitting1 is not None) == (a.kind == 'admission'), 'SITTING1_REQUIRED' if a.kind == 'admission' else 'SITTING1_ONLY_FOR_ADMISSION')
+    raw = read_baseline(a.baseline)
+    try:
+        frozen = freeze(raw, a.reviewed_head, kind=a.kind, sitting1=None if a.sitting1 is None else (
+            lambda target: _sibling('sitting_runner').sitting1_for_plan(a.sitting1, target)))
+        since = since_sitting1(raw, frozen)
+    except Refused:
+        raise
+    except ValueError as e:  # the sitting runner's own Refused (it holds its own copy of this module)
+        told = Refused(str(e))
+        told.more = getattr(e, 'more', ())
+        raise told from None
     check_plan_values(frozen, 'PLAN')
     data = (json.dumps(frozen, indent=1, sort_keys=True) + '\n').encode()
     rehearsal = rehearsed(frozen)
@@ -1058,7 +1113,8 @@ def main(argv=None):
     print(json.dumps({'status': frozen['status'], 'kind': frozen['kind'], 'plan_sha256': sha(data),
                       'phases': [p['name'] for p in frozen.get('phases', [])],
                       'remaining_slots': len(frozen.get('remaining_slots', [])),
-                      'open_decisions': frozen['open_decisions'], 'rehearsal': rehearsal}))
+                      'open_decisions': frozen['open_decisions'], 'rehearsal': rehearsal,
+                      **({'since_sitting1': since} if frozen['kind'] == 'admission' else {})}))
     return 0
 
 if __name__ == '__main__':
@@ -1069,6 +1125,8 @@ if __name__ == '__main__':
     except Refused as e:
         # Round 10 (B5; rt-gremlin malformed-input-accepted:547): escaped like the sitting runner's refusals (safe_text):
         # no newline, carriage return, escape or other non-printable character from a file reaches the terminal.
+        for line in getattr(e, 'more', ()):
+            print(json.dumps(line), file=sys.stderr)
         print('FREEZE_REFUSED: ' + safe_text(e)[:300], file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths
         print('FREEZE_REFUSED: unexpected ' + type(e).__name__, file=sys.stderr); raise SystemExit(2)

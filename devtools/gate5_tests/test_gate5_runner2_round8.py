@@ -206,7 +206,7 @@ class CapacityPerStore(Exact, unittest.TestCase):
         # Round 10 (B3): capacity is measured after the step's UNKNOWN record; a stand-in run context with that record,
         # one second before the measurement this test builds.
         begun = (real_dt.datetime.now(U) - real_dt.timedelta(seconds=1)).isoformat()
-        ctx = types.SimpleNamespace(chain=[{"step": "capacity", "status": "UNKNOWN", "at": begun}])
+        ctx = types.SimpleNamespace(chain=[{"step": "capacity", "status": "UNKNOWN", "at": begun}], m={"kind": "admission"})  # round 19: a sitting run also needs end_state_export
         return sr.verify("capacity", ev, None, {}, step="capacity", ctx=ctx)
 
     def test_any_zero_growth_store_holds(self):

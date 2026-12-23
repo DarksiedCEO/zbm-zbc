@@ -33,6 +33,7 @@ import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round10 as r10  # noqa: E402
 import test_gate5_runner2_round11 as r11  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
+import runner2_support as rs  # noqa: E402
 from runner2_support import att, captured_at, chain_pass, live_shape_export, reviewed_head  # noqa: E402
 from table_pins import K  # noqa: E402
 
@@ -126,7 +127,7 @@ class PlanDerivedAndRealShape(r11.Admission):
 
     def test_live_shape_admission_export_freezes_unedited(self):
         export, ids = live_shape_export("admission")
-        plan = fp.freeze(json.dumps(export), kind="admission")
+        plan = fp.freeze(json.dumps(export), kind="admission", sitting1=rs.own_sitting1(json.dumps(export)))
         self.assertEqual(plan["target"]["volumes"], ids["volumes"])
         self.assertEqual(plan["target"]["services"], ids["services"])
 
@@ -185,10 +186,10 @@ class WalkThroughLiveShape(T.WholeSittingWiring):
         self.assertEqual(facts, {"services": {n: t["services"][n] for n in K.freeze_plan.NEW},
                                  "volumes": {n: t["volumes"][n] for n in K.freeze_plan.NEW_VOLUMES}})
         # production after sitting 1, exported: same ids, same shape; frozen as it comes
-        post, _ = live_shape_export("admission", ids={"services": t["services"], "volumes": t["volumes"]})
+        post = rs.end_export(self.frozen, self.run)  # round 19: what the plan leaves, by the oracle's literals
         raw = json.dumps(post)
         adm_plan = self.root / "admission-plan.json"
-        adm_plan.write_text(json.dumps(fp.freeze(raw, kind="admission")))
+        adm_plan.write_text(json.dumps(fp.freeze(raw, kind="admission", sitting1=rs.sitting1_of(self.run))))
         d = self.root / "adm"
         d.mkdir(mode=0o700)
         self.assertEqual(self.call("init", "--sitting1", str(self.run), run=d, plan=adm_plan), 0)
@@ -352,7 +353,7 @@ class MutagenRT12(r11.Admission):
 
         def read(d1, target):
             b = real(d1, target)
-            return dict(b, head_seq=b["head_seq"] + 1) if changed else b
+            return (dict(b[0], head_seq=b[0]["head_seq"] + 1), b[1]) if changed else b
 
         def confirm(phrase):
             changed.append(phrase)

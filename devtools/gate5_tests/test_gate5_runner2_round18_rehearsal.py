@@ -158,7 +158,7 @@ GIT_EARLY = ("MERGE_COMMIT_UNVERIFIABLE", "MERGE_LANE_EMPTY", "MERGE_ALREADY_ON_
 # the rehearsal cannot know"); a test pins that. '*' stands for a computed part of a code.
 LATE = {
     "PRODUCTION: only production can show it after the step (what the operator reads back or copies)": """
-        *_NOT_PLAN_TARGET *:* ALERT_RECEIPT_INVALID ALERT_RECEIPT_REUSED BINDING_NOT_INVENTORY:* BINDING_NOT_NEW_RESOURCES
+        *_NOT_PLAN_TARGET *:* END_STATE_NOT_THE_PLANS:* ALERT_RECEIPT_INVALID ALERT_RECEIPT_REUSED BINDING_NOT_INVENTORY:* BINDING_NOT_NEW_RESOURCES
         BINDING_NOT_RUN_TARGET CAPACITY_* CAPACITY_EMPTY_MEASUREMENT CAPACITY_HOLD COMMISSION_LEDGER_URL_NOT_STAGED
         COMMISSION_NOT_CLOSED COMMISSION_RESTART_PROOF COMMISSION_STAGED_MISMATCH COMMISSION_START_COMMAND_NOT_RESTORED
         COMMISSION_START_COMMAND_NOT_STAGED COMPLIANCE_LEGAL_TOKENS_ABSENT COMPLIANCE_STARTED_PAST_CONFIG_LOAD
@@ -179,7 +179,7 @@ LATE = {
     "CLOCK: when a readback is taken and how long people take": """
         *_NOT_FRESH *_NOT_AFTER_BEGIN *_NOT_AFTER_LAST_RECORD CONVERGED_VALUES_NOT_AFTER_BEGIN CRASH_NOT_AFTER_BEGIN""",
     "FORM: a mistake in the operator's file: a plain refusal, corrected and given again": """
-        *_* *_BAD_CHARACTER *_MALFORMED *_NON_FINITE_NUMBER *_NOT_AN_OBJECT *_NOT_A_REGULAR_FILE *_NOT_UTF8 *_SCHEMA
+        *_* CAPACITY_END_STATE_EXPORT_REQUIRED *_BAD_CHARACTER *_MALFORMED *_NON_FINITE_NUMBER *_NOT_AN_OBJECT *_NOT_A_REGULAR_FILE *_NOT_UTF8 *_SCHEMA
         *_TOO_LARGE *_TOO_MANY_VALUES *_UNREADABLE *_CAPTURED_AT_INVALID BINDING_INVALID CAPACITY_MEASURED_AT_NOT_CANONICAL
         CAPACITY_SCHEMA COMMISSION_SCHEMA CONVERGE_VALUES_SCHEMA CRASH_DEPLOYMENT_ID CRASH_SCHEMA EVIDENCE_KEY_COLLISION
         EVIDENCE_TIMESTAMP_INVALID EVIDENCE_TIMESTAMP_NOT_CANONICAL JSON_TOO_DEEP LEDGER_SCHEMA READBACK_DEPLOYMENT_ID:*
@@ -197,7 +197,7 @@ LATE = {
         RECORD_NOT_BOUND_TO_RUN RECORD_SCHEMA RECORD_TOO_LARGE RECORD_TRANSITION RUN_DIR_ANCHOR_MISMATCH RUN_DIR_MISSING RUN_DIR_NOT_EMPTY
         RUN_DIR_UNEXPECTED_ENTRY RUN_DIR_NOT_BOUND_TO_MANIFEST""",
     "ORDER: records of this run that every begin and close writes; the rehearsal writes them in the same order": """
-        *_STEP_NOT_BEGUN ADOPT_STEP_NOT_BEGUN CONVERGE_ROLES_NOT_RECORDED CONVERGE_STEP_NOT_BEGUN CRASH_STEP_NOT_BEGUN
+        *_STEP_NOT_BEGUN CAPACITY_STEP_NOT_BEGUN ADOPT_STEP_NOT_BEGUN CONVERGE_ROLES_NOT_RECORDED CONVERGE_STEP_NOT_BEGUN CRASH_STEP_NOT_BEGUN
         EXPECTED_STEP FIRST_DUE_NOT_RECORDED MERGE_MAIN_TIP_NOT_RECORDED MERGE_REVIEWED_HEAD_NOT_PINNED PREVIOUS_STEP_NOT_PASS
         READBACK_STEP_NOT_BEGUN REPOINT_IMAGES_NOT_RECORDED STAGED_STEP_REQUIRED STEP_ALREADY_BEGUN_NO_RETRY
         UNKNOWN_EVIDENCE_KIND WRITER_STATE_NOT_RECORDED ATTESTATION_STEP_UNKNOWN""",
@@ -331,7 +331,7 @@ class Rehearsed(unittest.TestCase):
         self.assertEqual((early | set(late)) - found, set())
         self.assertGreater(len(found), 190)
         # the functions that only pass a code on: freeze_plan's own export rules held for the frozen baseline already
-        self.assertEqual(walk.relays, {"_verify_kind", "baseline_check", "decisions_obj", "export_for", "name_list", "need", "run_tool",
+        self.assertEqual(walk.relays, {"_verify_kind", "baseline_check", "decisions_obj", "export_for", "name_list", "need", "refused_with", "run_tool",
                                        "secret_scan", "six_hour_rule", "state_read"})
 
     def test_the_checklist_lists_the_reasons(self):

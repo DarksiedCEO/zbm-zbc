@@ -277,7 +277,7 @@ class EveryState(unittest.TestCase):
         look; and the line of `stop` before its first key-store call."""
         got = r18.uses(TREE, lambda n: "print" if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "print" else None)
         self.assertEqual({w: n for (_, w), n in got.items()}, {
-            "said": 1, "say": 1, "main": 2, "confirm_decisions": 2, "_run_writer.on_ready": 1, "stop": 1, "_close_locked": 1, "": 2})
+            "said": 1, "say": 1, "main": 2, "confirm_decisions": 2, "_run_writer.on_ready": 1, "stop": 1, "_close_locked": 1, "": 3})
 
 
 class LastLook(r18.Base):

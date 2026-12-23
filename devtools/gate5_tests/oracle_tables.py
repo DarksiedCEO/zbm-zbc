@@ -553,7 +553,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                        {'dict': [['name', 'capacity'], ['kind', 'local'], ['needs', {'tuple': ['portal']}],
                                                  ['actions',
                                                   {'tuple': ['Run capacity_report on fresh all-five source sizes and measured '
-                                                             'one-client growth; begin only with that evidence in hand']}],
+                                                             'one-client growth; begin only with that evidence in hand',
+                                                             'Close evidence: measured_at, stores and (round 19) '
+                                                             'end_state_export, a full production export taken after this '
+                                                             'begin: it must equal what the frozen plan leaves; the admission '
+                                                             'run later compares production with it']}],
                                                  ['rollback', 'None: read-only. Admission stays closed.'],
                                                  ['evidence', 'capacity'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'admission'], ['kind', 'operator'],
@@ -1033,7 +1037,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                     ['actions',
                                                      {'tuple': ['Run capacity_report on fresh all-five source sizes and '
                                                                 'measured one-client growth; begin only with that evidence in '
-                                                                'hand']}],
+                                                                'hand',
+                                                                'Close evidence: measured_at, stores and (round 19) '
+                                                                'end_state_export, a full production export taken after this '
+                                                                'begin: it must equal what the frozen plan leaves; the '
+                                                                'admission run later compares production with it']}],
                                                     ['rollback', 'None: read-only. Admission stays closed.'],
                                                     ['evidence', 'capacity'], ['pre', None], ['pre_export', None]]}],
                                          ['admission',
@@ -1116,7 +1124,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'UNANCHORED_RECORD': 'UNANCHORED_RECORD',
                     'INTENT_WITHOUT_RECORD': 'INTENT_WITHOUT_RECORD',
                     'UNCOMMITTED_WRITE': 'UNCOMMITTED_WRITE',
-                    'NESTED_EXPORTS': {'dict': [['staged', {'tuple': ['converged_export']}]]},
+                    'NESTED_EXPORTS': {'dict': [['staged', {'tuple': ['converged_export']}],
+                                                ['capacity', {'tuple': ['end_state_export']}]]},
                     'REGISTRY_NAME': '.gate5-evidence-used',
                     'MARKER_KEYS': {'set': ['n', 'prev', 'run_id', 'step']},
                     'REGISTRY_LOCK_WAIT_SECONDS': 5.0,
@@ -1168,6 +1177,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'NOT_REPORTED': 'not reported by the export (null on both sides)',
                     'EXPECTED_ONLY_REASON': 'changes with every deploy (compared only for client-portal in a sitting run: '
                                             'null)',
+                    'PORTAL_DOMAIN_PORT': ':8480',
+                    'PORTAL_UNKNOWN': {'dict': [['image', '<approved-public-portal-digest>'],
+                                                ['domain', '<Railway-returned-portal-domain>:8480']]},
+                    'END_STATE_KEYS': {'set': ['deployments', 'env', 'services', 'volumes']},
                     'CONVERGED_VALUES_KEYS': {'set': ['captured_at', 'roles']},
                     'EXPORT_SOURCE': "source: the operator's export of production; the runner compares its content and checks "
                                      'its capture time, it does not read Railway itself',
@@ -1292,11 +1305,14 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['capacity',
-                                                 {'row': [['ids', {'tuple': []}], ['when', 'step'],
-                                                          ['fields', {'tuple': ['measured_at']}], ['code', 'CAPACITY'],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['export', 'end_state_export']}]}],
+                                                          ['when', 'step'], ['fields', {'tuple': ['measured_at']}],
+                                                          ['code', 'CAPACITY'],
                                                           ['source',
                                                            "source: the operator's measurement; the runner computes the "
-                                                           'thresholds from it']]}],
+                                                           'thresholds from it; end_state_export (a sitting run): source: the '
+                                                           "operator's export of production; the runner compares its content "
+                                                           'and checks its capture time, it does not read Railway itself']]}],
                                                 ['compliance_guard',
                                                  {'row': [['ids', {'tuple': []}], ['when', 'last'],
                                                           ['fields', {'tuple': ['captured_at']}], ['code', 'GUARD'],
@@ -1524,7 +1540,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                  'LISTED_BLOCKERS': {'tuple': ['DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED']},
                  'DECISIONS_TOP_KEYS': {'tuple': [{'set': ['decisions']}, {'set': ['rule', 'schema', 'status']}]},
                  'DECISION_ROW_KEYS': {'tuple': [{'set': ['blocks', 'id', 'status']},
-                                                 {'set': ['decided_by', 'question', 'resolution']}]},
+                                                 {'set': ['admission_changes', 'decided_by', 'question', 'resolution']}]},
+                 'ADMISSION_CHANGE_KEYS': {'set': ['field', 'service', 'value']},
+                 'ADMISSION_CHANGE_FIELD': {'re': '[A-Za-z][A-Za-z-]{0,40}(:[A-Za-z_][A-Za-z0-9_]{0,100})?', 'flags': 32},
+                 'ADMISSION_CHANGES_MAX': 32,
                  'DECISION_TEXT_MAX': 4000,
                  'DECISIONS_LIMIT': 1000000,
                  'DECISIONS_MAX_ROWS': 200,

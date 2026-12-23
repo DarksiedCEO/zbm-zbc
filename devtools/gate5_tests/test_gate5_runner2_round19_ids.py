@@ -45,7 +45,7 @@ def walk():
     with rs.before_the_merge():
         frozen, git = r18.frozen_with(), sr.PlannedMerge(rs.reviewed_head())
         with patch.object(sr, "verify_facts", note):
-            sr.rehearse(frozen, git=git)
+            walk.final = sr.rehearse(frozen, git=git).chain
     return frozen, seen
 
 
@@ -213,7 +213,7 @@ class EveryId(Walk):
 
     def test_everything_shown_is_recorded(self):
         """begin and close: the ids of every accepted export and readback are in the record of that step."""
-        final = self.seen[-1][3].chain
+        final = walk.final
         for step, kind, ev, _, _ in self.seen:
             got = sr.shown_ids(kind, ev)
             shown = {(r, n): i for r, n, i, _ in got if r == "deployment"}
@@ -226,7 +226,7 @@ INSTANT = {  # kind -> {key of the evidence: where its instant is}; '=' the key 
     "baseline": "captured_at", "adopt": "captured_at", "converge": "captured_at", "inventory": "captured_at", "writer_export": "captured_at",
     "decisions": "(typed at this terminal)", "writer_state": "(the writer's own file)", "attest": "(a statement, not a readback)",
     "repoint": "captured_at", "seo_activation": "captured_at", "schedule": "captured_at", "compliance_guard": "captured_at",
-    "commission_guard": "captured_at", "crash": "captured_at", "capacity": "measured_at", "routing": {"services": "services.*.captured_at", "*": "captured_at"},
+    "commission_guard": "captured_at", "crash": "captured_at", "capacity": {"end_state_export": "(its own captured_at, checked by export_for)", "*": "measured_at"}, "routing": {"services": "services.*.captured_at", "*": "captured_at"},
     "production_readback": {"services": "services.*.captured_at", "result": "(a statement)", "checked": "(a statement)",
                             "main_merge_commit": "(checked with local git)", "reviewed_head_commit": "(the plan's)"},
     "staged": {"converged_export": "(its own captured_at, checked by export_for)", "converged_values": "(its own captured_at, checked by converge_values)",

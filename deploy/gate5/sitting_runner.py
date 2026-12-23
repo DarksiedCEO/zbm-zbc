@@ -262,6 +262,12 @@ def sha(data):
 def canonical(obj):
     return (json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=True) + '\n').encode()
 
+def refused_with(code, more):
+    """A refusal with lines for the operator (JSON objects, printed before it): what to record or correct."""
+    e = Refused(code)
+    e.more = more
+    return e
+
 def bounded_read(path, limit, code):
     """Regular file only, size checked by fstat BEFORE reading, then at most limit+1 bytes read."""
     try:
@@ -567,7 +573,9 @@ STEPS = [
         'Remove portal domain and service after founder inspection; package deletion only with founder approval.', 'attest'),
     # Capacity gates only admission: it needs measured one-client growth, which exists only after
     # the portal is live. A HOLD leaves the step unclosed and admission closed; nothing else waits on it.
-    step('capacity', 'local', ['portal'], ['Run capacity_report on fresh all-five source sizes and measured one-client growth; begin only with that evidence in hand'],
+    step('capacity', 'local', ['portal'], ['Run capacity_report on fresh all-five source sizes and measured one-client growth; begin only with that evidence in hand',
+        'Close evidence: measured_at, stores and (round 19) end_state_export, a full production export taken after this begin: it must '
+        'equal what the frozen plan leaves; the admission run later compares production with it'],
         'None: read-only. Admission stays closed.', 'capacity'),
     step('admission', 'operator', ['capacity'], ['Alert inbox evidence, operator-run report, live Stripe configuration, SOW 4.1 price, capacity report, explicit founder GO'],
         'Admission stays closed.', 'attest'),
@@ -832,6 +840,11 @@ def load_plan(path):
     _, frozen = strict_json(data, 'PLAN')
     need(frozen.get('schema') == 'gate5-frozen-plan-v1' and frozen.get('status') == 'HOLD'
          and frozen.get('executable') is False and frozen.get('kind') in KINDS, 'FROZEN_PLAN')
+    need((frozen['kind'] == 'admission') == ('sitting1' in frozen), 'FROZEN_PLAN')
+    if 'sitting1' in frozen:  # round 19: what init compares with the run it is given
+        s1 = frozen['sitting1']
+        need(type(s1) is dict and set(s1) == {'binding', 'end_state'} and type(s1['binding']) is dict
+             and type(s1['end_state']) is dict and set(s1['end_state']) == END_STATE_KEYS, 'FROZEN_PLAN')
     plan_pinned(frozen)  # R8-Q1: an unpinned plan never loads (round 10: a sitting plan; an admission plan pins none)
     pres = frozen.get('preserve')
     need(type(pres) is dict and set(pres) == set(freeze_plan.KIND_SERVICES[frozen['kind']])
@@ -1698,7 +1711,7 @@ def same_file(a, b):
 # own. Its identity is recorded (facts.evidence_parts) and claimed with the record, so the same export can never be used
 # again, alone or nested, by any step or run. Round 18: the places are DECLARED here, per evidence kind, and read only from
 # evidence whose closed schema already passed (never searched for by shape: 27,000 look-alikes were 27,000 registry reads).
-NESTED_EXPORTS = {'staged': ('converged_export',)}
+NESTED_EXPORTS = {'staged': ('converged_export',), 'capacity': ('end_state_export',)}
 
 def nested_exports(kind, ev):
     """Identities of the evidence the verified evidence of `kind` carries inside it: its exports, and (round 19) the
@@ -1955,7 +1968,8 @@ class sitting1_held:
             raise
         self.lock = lock
         try:
-            return _sitting1_read(d1, self.target)
+            binding, self.end_state = _sitting1_read(d1, self.target)
+            return binding
         except OSError:
             lock.__exit__()
             raise Refused('SITTING1_UNREADABLE') from None
@@ -2002,8 +2016,17 @@ def _sitting1_read(d1, target):
          and all(t['volumes'].get(n) == i for n, i in new['volumes'].items())
          and set(t['services']) == set(t1['services']) | set(new['services'])
          and set(t['volumes']) == set(t1['volumes']) | set(new['volumes']), 'SITTING1_TARGET_MISMATCH')
+    end = (chain_facts(chain, 'capacity') or {}).get('end_state')
+    need(type(end) is dict and set(end) == END_STATE_KEYS, 'SITTING1_END_STATE_NOT_RECORDED')
     return {'run_dir': str(d1), 'run_id': m1['run_id'], 'dir_id': dir_id(d1), 'head_seq': len(chain),
-            'head_sha256': chain.head_sha}
+            'head_sha256': chain.head_sha}, end
+
+def sitting1_for_plan(path, target):
+    """Round 19 (class D): {binding, end_state} of a completed, verified sitting-1 run, for freeze_plan --kind admission: the end
+    state comes from its HMAC'd chain (close of capacity), never from an export of today."""
+    held = sitting1_held(path, target)
+    with held as binding:
+        return {'binding': binding, 'end_state': held.end_state}
 
 def sitting1_check(run, name):
     """Round 11: begin and close of an admission run verify the bound sitting-1 run (after their own STOP-file halt)."""
@@ -2163,6 +2186,12 @@ def decision_text_block(row):
         if k in row:
             out.append(k + ':')
             out.extend(_framed(row[k]))
+    if 'admission_changes' in row:  # round 19: exactly what the admission run would accept
+        out.append('admission_changes:')
+        for c in row['admission_changes']:
+            text = json.dumps(c, sort_keys=True, ensure_ascii=True)
+            width = DECISION_TEXT_WIDTH - len(DECISION_TEXT_PREFIX)
+            out.extend(DECISION_TEXT_PREFIX + text[k:k + width] for k in range(0, len(text), width))
     out.append('fp: ' + decision_fp(row))
     return '\n'.join(out)
 
@@ -2367,14 +2396,15 @@ DATA_PATH_NAME = freeze_plan.DATA_PATH_NAME  # round 14: one rule, shared with t
 CONVERGE_SETTINGS = ('startCommand', 'restartPolicyType', 'drainingSeconds', 'overlapSeconds')
 EMPTY_DOMAINS = {'serviceDomains': [], 'customDomains': []}
 
-def export_for(ev, frozen, after, now, code, skew_after=False, portal_names=(), staged=None):
-    """Round 12/13: a production export read through the ONE export model (freeze_plan.check_baseline, kind sitting,
+def export_for(ev, frozen, after, now, code, skew_after=False, portal_names=(), staged=None, kind='sitting'):
+    """Round 12/13: a production export read through the ONE export model (freeze_plan.check_baseline, kind sitting, or
+    admission for production after all of sitting 1,
     the pinned topology), captured after `after` (fresh_capture: <code>_NOT_FRESH; with skew_after, more than
     CAPTURE_SKEW after it: <code>_NOT_AFTER_BEGIN or _NOT_AFTER_LAST_RECORD), on exactly the plan's target: project, environment, every service
     id, every volume id and its attachment (<code>_NOT_PLAN_TARGET)."""
     need(type(ev) is dict, code + '_SCHEMA')
     try:
-        model = freeze_plan.check_baseline(ev, 'sitting', json.loads(gate5_text('topology_plan.json')), portal_names,
+        model = freeze_plan.check_baseline(ev, kind, json.loads(gate5_text('topology_plan.json')), portal_names,
                                            staged)
     except freeze_plan.Refused as e:
         named = {'BASELINE_PORTAL_NOT_EMPTY': code + '_PORTAL_NOT_EMPTY'}
@@ -2510,6 +2540,110 @@ def expected_after(step, frozen, facts):
                    'sizeMB': raw['sizeMB'], 'region': raw['region'], 'name': raw['name'], 'state': raw['state']}
     return {'services': svc, 'volumes': vols, 'env': dict(frozen['preserve_env'])}
 
+PORTAL_DOMAIN_PORT = ':8480'  # phase_templates: generate_domain targetPort of the portal
+PORTAL_UNKNOWN = {'image': '<approved-public-portal-digest>', 'domain': '<Railway-returned-portal-domain>' + PORTAL_DOMAIN_PORT}
+
+def apply_operation(e, tool, a):
+    """One frozen plan operation applied to a service of the expected state (export model shape, names only)."""
+    if tool == 'connect_service_source':
+        e['source'] = {k: a[k] for k in ('repo', 'branch', 'image') if k in a}
+    elif tool == 'set_variables':
+        e['variableNames'] = sorted(set(e['variableNames']) | set(a['variables']))
+    elif tool == 'delete_variables':
+        e['variableNames'] = sorted(set(e['variableNames']) - set(a['names']))
+    elif tool == 'update_service':
+        for k in set(a) - {'projectId', 'environmentId', 'serviceId', 'staged', 'skipDeploys'}:
+            if k == 'limits':
+                e['deploy'].update(cpu=a[k]['vCPUs'], memoryBytes=int(round(a[k]['memoryGB'] * 10 ** 9)))
+            elif a[k] is None:
+                e['deploy'].pop(k, None)
+            else:
+                e['deploy'][k] = a[k]
+    else:
+        need(tool == 'generate_domain', 'PLAN_OPERATION_UNKNOWN')
+        e['domains'] = {'serviceDomains': [PORTAL_UNKNOWN['domain']], 'customDomains': []}
+
+def expected_end(frozen, facts, model):
+    """Round 19 (class D): the state after ALL of sitting 1: after the writer (expected_after), plus every operation of the frozen
+    phases that follow closed-configuration. Two values no plan knows, the portal's published image digest and the domain
+    Railway gives it, are taken from the export when they have their form (a digest-pinned image; one <host>:8480 service
+    domain, no custom one); in any other form the plan's placeholder stays and is a difference."""
+    want = expected_after('secret-provision', frozen, facts)
+    by_id = {i: n for n, i in plan_target(frozen)['services'].items()}
+    names = [p['name'] for p in frozen['phases']]
+    for p in frozen['phases'][names.index('closed-configuration') + 1:]:
+        for o in p.get('operations', ()):
+            role = by_id.get(o['arguments'].get('serviceId'))
+            need(role is not None, 'PLAN_OPERATION_TARGET')
+            want['services'][role].pop('latestDeployment', None)
+            apply_operation(want['services'][role], o['tool'], o['arguments'])
+    portal, shown = want['services']['client-portal'], model['services']['client-portal']
+    image, domains = shown['source'].get('image'), shown['domains']
+    if portal['source'] == {'image': PORTAL_UNKNOWN['image']} and type(image) is str and IMAGE_REF.fullmatch(image) is not None:
+        portal['source'] = {'image': image}
+    if (portal['domains'] == {'serviceDomains': [PORTAL_UNKNOWN['domain']], 'customDomains': []} and domains.get('customDomains') == []
+            and len(domains.get('serviceDomains', [])) == 1 and domains['serviceDomains'][0].endswith(PORTAL_DOMAIN_PORT)):
+        portal['domains'] = domains
+    return want
+
+END_STATE_KEYS = frozenset({'services', 'volumes', 'env', 'deployments'})
+
+def comparable(model):
+    """An export model as the comparison reads it, in plain JSON: recorded as sitting 1's end state and compared later. The
+    deployments (they change with every deploy) are kept apart, to be shown."""
+    services = {n: model_view(m) for n, m in model['services'].items()}
+    deployments = {n: v.pop('latestDeployment') for n, v in services.items()}
+    return json.loads(json.dumps({
+        'services': services, 'volumes': {n: {f: v[f] for f in VOLUME_FIELDS} for n, v in model['volumes'].items()},
+        'env': model['env'], 'deployments': deployments}))
+
+def change_of(now, label):
+    """A difference label of compare() as (service, field, new value): the value production has now, as the export shows it;
+    'present' or 'absent' for a variable name and for a deploy setting that is gone; None when the export does not report it."""
+    parts = label.split(':')
+    at = 2 if parts[0] == 'volume' else 1
+    place, field = ':'.join(parts[:at]), ':'.join(parts[at:])
+    scope = 'volume' if at == 2 else 'environment' if place == 'environment' else 'service'
+    e = now['env'] if scope == 'environment' else now[scope + 's'][parts[at - 1]]
+    head, _, key = field.partition(':')
+    if head in ('names-missing', 'names-extra'):
+        return place, field, 'absent' if head == 'names-missing' else 'present'
+    if head == 'deploy':
+        return place, field, e['deploy'].get(key, 'absent')
+    source = next(f for sc, f, name, _ in FIELD_SPECS if sc == scope and name == head.removesuffix('-reported'))
+    return place, field, e[source]
+
+def approved_changes():
+    """{(service, field): (new value, decision id)} of every change a RESOLVED decision names (freeze_plan.check_admission_changes)."""
+    return {(c['service'], c['field']): (c['value'], d['id']) for d in decisions() if d['status'] == 'RESOLVED'
+            for c in d.get('admission_changes', ())}
+
+def changes_since(now, end):
+    """Round 19 (class D; approved by Andre 2026-12-23): production now against sitting 1's recorded end state. Every difference must
+    be named, with exactly its new value, by a RESOLVED decision; any other refuses and prints the entry to record. A value the
+    export does not report cannot be approved. Returns the lines to show: each approved change, each approved change that is
+    not in production, each deployment id that differs (allowed)."""
+    approved, seen, lines, unnamed = approved_changes(), set(), [], []
+    for label in compare({**now, 'services': {n: {**v, 'latestDeployment': None} for n, v in now['services'].items()}}, end):
+        place, field, value = change_of(now, label)
+        ok, by = approved.get((place, field), (None, None))
+        if value is not None and by is not None and type(ok) is type(value) and ok == value:
+            seen.add((place, field))
+            lines.append('changed since sitting 1, approved by %s: %s %s = %s' % (by, place, field, json.dumps(value, sort_keys=True)))
+        else:
+            unnamed.append({'service': place, 'field': field, 'value': value})
+    if unnamed:
+        raise refused_with('ADMISSION_UNNAMED_CHANGE:%d:%s:%s' % (len(unnamed), unnamed[0]['service'], unnamed[0]['field']), [
+            {'changed_since_sitting1_without_a_decision': u, 'how': 'take a new export: this one does not report the value, and a value that '
+             'is not reported cannot be approved' if u['value'] is None else 'if Andre approves exactly this change, add this object to '
+             'admission_changes of a RESOLVED decision in open_decisions.json, then freeze the admission plan again; otherwise put it '
+             'back as sitting 1 left it'} for u in unnamed])
+    lines += ['approved by %s but not found in production: %s %s' % (by, *k) for k, (_, by) in sorted(approved.items()) if k not in seen]
+    lines += ['deployment since sitting 1 (allowed): %s %s, was %s' % (n, d and d['id'], was and was['id'])
+              for (n, d), was in zip(sorted(now['deployments'].items()), [end['deployments'].get(n) for n in sorted(now['deployments'])])
+              if d != was]
+    return lines
+
 def written_names(facts):
     """The names the secret-provision PASS recorded (its facts), never empty."""
     names = facts.get('completed_names') if type(facts) is dict else None
@@ -2615,6 +2749,17 @@ def proven_export(ev, frozen, step, run, after, now, code, incomplete, skew_afte
     left = compare(model, expected)
     need(not left, incomplete + ':' + ';'.join(left)[:200])
     return export_note(ev, model, expected)
+
+def end_state_check(ev, frozen, run, after, now):
+    """Round 19 (class D): (note, comparable model) of the export that shows what sitting 1 left: fresh after the capacity begin, on
+    the plan's target, equal to expected_end in every compared field."""
+    model = export_for(ev, frozen, after, now, 'END_STATE', kind='admission')
+    expected = expected_end(frozen, run_facts(run), model)
+    left = compare(model, expected)
+    need(not left, 'END_STATE_NOT_THE_PLANS:' + ';'.join(left)[:200])
+    portal = expected['services']['client-portal']
+    return (export_note(ev, model, expected) + '. taken from the export, by their form only: the portal image '
+            + portal['source']['image'] + ' and domain ' + portal['domains']['serviceDomains'][0]), comparable(model)
 
 def comparison_rules_text():
     """Round 16 (REDESIGN A item 4): the static comparison rules, generated from FIELD_SPECS and NULLABLE_FIELDS. The
@@ -2793,8 +2938,9 @@ EVIDENCE_KINDS = {
                           'that the deployment crashed and that the matching email arrived; the runner checks the target, '
                           'the new deployment id and the times only'),
     'schedule': EvidenceKind(ids=(), when='step', fields=('captured_at',), code='SCHEDULE', source=READBACK_SOURCE),
-    'capacity': EvidenceKind(ids=(), when='step', fields=('measured_at',), code='CAPACITY', source='source: the operator\'s '
-                             'measurement; the runner computes the thresholds from it'),
+    'capacity': EvidenceKind(ids=(('export', 'end_state_export'),), when='step', fields=('measured_at',), code='CAPACITY', source='source: the operator\'s '
+                             'measurement; the runner computes the thresholds from it; end_state_export (a sitting run): '
+                             + EXPORT_SOURCE),
     'compliance_guard': EvidenceKind(ids=(), when='last', fields=('captured_at',), code='GUARD', source=READBACK_SOURCE),
     # Round 18: secret-commit's production export, its own file (begin --production-export): never guard evidence.
     'writer_export': EvidenceKind(ids=(('export', None),), when='last', fields=('captured_at',), code='SECRET_COMMIT_EXPORT', source=EXPORT_SOURCE),
@@ -3075,7 +3221,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         need(type(ev.get('measured_at')) is str and ISO_INSTANT.fullmatch(ev['measured_at']) is not None,
              'CAPACITY_MEASURED_AT_NOT_CANONICAL')
         try:
-            result = capacity_report.report(ev, now, profile=json.loads(gate5_text('capacity_profile.json')),
+            result = capacity_report.report({k: v for k, v in ev.items() if k != 'end_state_export'}, now, profile=json.loads(gate5_text('capacity_profile.json')),
                                             future_skew_seconds=CAPTURE_SKEW.total_seconds())  # round 11
         except (ValueError, TypeError, AttributeError, KeyError) as e:
             # Only capacity_report's own codes are shown; any other message (e.g. a fromisoformat error that repeats
@@ -3090,7 +3236,17 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         need(all(is_int(stores[m]['one_client_growth_bytes']) and stores[m]['one_client_growth_bytes'] > 0
                  for m in stores), 'CAPACITY_HOLD')
         need(result['status'] == 'CAPACITY_ONLY_PASS', 'CAPACITY_HOLD')
-        return 'capacity below manual threshold for all five stores (measured after begin)', None
+        note = 'capacity below manual threshold for all five stores (measured after begin)'
+        run = run_of(d, ctx)
+        if run.m['kind'] != 'sitting':
+            need('end_state_export' not in ev, 'CAPACITY_SCHEMA')
+            return note, None
+        # Round 19 (class D): sitting 1's last step also proves what sitting 1 left: a full export equal to the plan's end state.
+        need('end_state_export' in ev, 'CAPACITY_END_STATE_EXPORT_REQUIRED')
+        begun = chain_record(run.chain, step or STEP_OF_KIND[kind], 'UNKNOWN')
+        need(begun is not None, 'CAPACITY_STEP_NOT_BEGUN')
+        more, end = end_state_check(ev['end_state_export'], frozen, run, begun['at'], now)
+        return note + '; end state of sitting 1: ' + more, {'end_state': end}
     if kind == 'adopt':
         # Round 12 (path A, ADOPT): a fresh export after this step's begin. Round 13: compared field by field with the
         # FULL expected state after production-branch-repoint (expected_after); client-portal empty (D01) first.
@@ -3591,10 +3747,15 @@ def _baseline_check(ev, frozen, evidence_sha, now):
     if frozen.get('kind') == 'sitting':
         plan_converges(frozen)
     image_source_check()
+    since = []
+    if frozen.get('kind') == 'admission':
+        since = changes_since(comparable(model), frozen['sitting1']['end_state'])  # round 19: production against sitting 1, not itself
     same = evidence_sha is not None and evidence_sha == frozen.get('baseline_sha256')
     # Round 17 (class B, four attackers :2918): the note is generated from the comparison, like every other export's.
     return ('baseline against the frozen plan (project, environment, service and volume ids equal'
             + ('; same bytes as frozen' if same else '') + '): '
+            + ('' if frozen.get('kind') != 'admission' else 'against the end state sitting 1 recorded: '
+               + ('; '.join(since) if since else 'equal in every compared field') + '. ')
             + export_note(ev, model, expected_after('baseline', frozen, {}))
             + '; image source files in this checkout match f5fa44b6 (the image itself is not inspected)')
 
@@ -4288,8 +4449,10 @@ def init(d, plan_path, sitting1=None):
         need(kind == 'sitting' or sitting1 is not None, 'ADMISSION_RUN_INIT_REQUIRED')
         binding = None
         if kind == 'admission':
-            binding = sitting1_binding(sitting1, plan_target(frozen))
+            given = sitting1_for_plan(sitting1, plan_target(frozen))
+            binding = given['binding']
             need(binding['dir_id'] != dir_id(d), 'SITTING1_IS_THIS_RUN')
+            need(given == frozen['sitting1'], 'SITTING1_NOT_THE_PLANS')  # round 19: the run and end state the plan was frozen from
         m, m_sha = create_manifest(d, plan_sha, frozen, code, binding)
         run = Run(d, m, m_sha, [])
         seen.append(run)
@@ -4632,23 +4795,9 @@ class Rehearsal:
                 continue
             e = self.state['services'][role]
             touched.add(role)
-            if tool == 'connect_service_source':
-                e['source'] = {k: a[k] for k in ('repo', 'branch', 'image') if k in a}
-            elif tool == 'set_variables':
-                e['variableNames'] = sorted(set(e['variableNames']) | set(a['variables']))
+            apply_operation(e, tool, a)
+            if tool == 'set_variables':
                 self.values.setdefault(role, {}).update(a['variables'])
-            elif tool == 'delete_variables':
-                e['variableNames'] = sorted(set(e['variableNames']) - set(a['names']))
-            elif tool == 'update_service':
-                for k in set(a) - {'projectId', 'environmentId', 'serviceId', 'staged', 'skipDeploys'}:
-                    if k == 'limits':
-                        e['deploy'].update(cpu=a[k]['vCPUs'], memoryBytes=int(round(a[k]['memoryGB'] * 10 ** 9)))
-                    elif a[k] is None:
-                        e['deploy'].pop(k, None)
-                    else:
-                        e['deploy'][k] = a[k]
-            else:
-                need(tool == 'generate_domain', 'PLAN_OPERATION_UNKNOWN')
         self.redeploy(touched)
         return sorted(touched)
 
@@ -4793,7 +4942,12 @@ class Rehearsal:
             return {'cron': self.state['services']['backup-trigger']['deploy'].get('cronSchedule'), 'trigger_launch_enabled': self.values.get('backup-trigger', {}).get('BACKUP_LAUNCH_ENABLED'),
                     'first_due_utc_seconds': due, 'captured_at': self.tick()}
         if kind == 'capacity':
-            return {'measured_at': self.tick(), 'stores': {m: {'source_bytes': 1, 'one_client_growth_bytes': 1}
+            portal = self.state['services']['client-portal']  # the two values the plan leaves open, as they could come back
+            if portal['source'].get('image') == PORTAL_UNKNOWN['image']:
+                portal['source'] = {'image': 'rehearsal/portal@sha256:' + sha(b'portal')}
+            if portal['domains']['serviceDomains'] == [PORTAL_UNKNOWN['domain']]:
+                portal['domains'] = {'serviceDomains': ['rehearsal.example.com' + PORTAL_DOMAIN_PORT], 'customDomains': []}
+            return {'end_state_export': self.export(), 'measured_at': self.tick(), 'stores': {m: {'source_bytes': 1, 'one_client_growth_bytes': 1}
                                                           for m in capacity_report.MEMBERS}}
         need(kind == 'attest', 'REHEARSAL_HAS_NO_EVIDENCE')
         self.apply(name)
@@ -5393,6 +5547,8 @@ if __name__ == '__main__':
         raise
     except Refused as e:
         # Refusal text is escaped: no newline or control character from a file name or evidence reaches the terminal.
+        for line in getattr(e, 'more', ()):
+            print(json.dumps(line), file=sys.stderr)
         print('SITTING_REFUSED: ' + safe_text(e)[:300], file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths, ever
         print('SITTING_REFUSED: unexpected ' + type(e).__name__ + '; no retry', file=sys.stderr)

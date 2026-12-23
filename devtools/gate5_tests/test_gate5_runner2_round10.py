@@ -35,6 +35,7 @@ sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
+import runner2_support as rs  # noqa: E402
 from runner2_support import att, captured_at, reviewed_head  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from test_gate5_runner2_round9 import Exact, live, fp_of  # noqa: E402
@@ -106,7 +107,8 @@ class TwoSittings(Exact, r4.Base):
         if mutate:
             mutate(b)
         plan = self.root / ("adm-plan-%s.json" % uuid.uuid4().hex[:8])
-        plan.write_text(json.dumps(fp.freeze(json.dumps(b), kind="admission")))
+        plan.write_text(json.dumps(fp.freeze(json.dumps(b), kind="admission",
+                                             sitting1=rs.sitting1_of(self.run))))
         return plan, b
 
     def adm_dir(self):
@@ -215,7 +217,8 @@ class TwoSittings(Exact, r4.Base):
         self.assertExact("START_COMMAND_NOT_PLAN:backup-trigger", fp.freeze, json.dumps(self.baseline),
                          kind="admission")
         self.assertEqual(fp.freeze(json.dumps(post), reviewed_head())["kind"], "sitting")
-        frozen = fp.freeze(json.dumps(post), kind="admission")
+        self.assertExact("SITTING1_REQUIRED", fp.freeze, json.dumps(post), kind="admission")  # round 19
+        frozen = fp.freeze(json.dumps(post), kind="admission", sitting1=rs.own_sitting1(json.dumps(post)))
         self.assertEqual((frozen["kind"], frozen["reviewed_head_commit"]), ("admission", None))
         self.assertEqual(set(frozen["target"]["services"]), set(K.freeze_plan.EXISTING) | set(K.freeze_plan.NEW))
 
@@ -322,9 +325,10 @@ class FreshAfterBegin(Exact, r4.Base):
         early = (dt.datetime.now(U) - dt.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         ev = {"measured_at": early,
               "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
-        self.history(*before("capacity"))
+        self.history(*before("capacity"), facts=rs.WRITER_FACTS)
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "capacity")
+            ev["end_state_export"] = rs.end_export(self.frozen, self.run)
             self.assertExact("CAPACITY_NOT_FRESH", self.close, "capacity", ev)
             self.assertEqual(self.close("capacity", {**ev, "measured_at": now_canonical()}), 0)
 

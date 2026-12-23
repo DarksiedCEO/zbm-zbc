@@ -144,10 +144,42 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
             f = {**f, 'ids': {'deployment': running(frozen)}}  # round 19: what the repoint readback showed
         if n == 'baseline' and f is None and frozen.get('kind') == 'sitting':
             f = {'ids': {'deployment': running(frozen)}}  # round 19: what the baseline export showed
+        if n == 'capacity' and f is None and frozen.get('kind') == 'sitting':
+            f = {'end_state': fixture_end_state(frozen)}  # round 19: what sitting 1's last step records
         if n == 'decisions' and f is None:
             f = decisions_facts()  # round 9: what a real decisions PASS records (DECISIONS_CHANGED reads it)
         run.append(n, 'PASS', facts=f)
     return run
+
+
+def fixture_end_state(frozen):
+    """Round 19: the end state a fixture's sitting 1 recorded: its frozen baseline with the admin roles' start commands (the
+    production round 10's post_sitting_baseline gives the admission run). What a REAL close records is tested apart (round19_end)."""
+    import copy
+    import json
+    b = copy.deepcopy(json.loads(_RAW_BASELINES[frozen["baseline_sha256"]]))
+    for s in b["services"]:
+        start = sr.freeze_plan.plan_expect()["start_command"].get(s["service"]["name"])
+        if start:
+            s["config"]["deploy"] = {**(s["config"].get("deploy") or {}), "startCommand": start}
+    return sr.comparable(sr.freeze_plan.check_baseline(b, "admission"))
+
+
+def sitting1_of(run_dir):
+    """Round 19: what freeze_plan --sitting1 <run dir> pins; for a run that is not a complete sitting 1 (or does not fit): what the
+    plan of a complete one would pin, so that init, not the fixture, refuses it."""
+    def given(target):
+        try:
+            return sr.sitting1_for_plan(str(run_dir), target)
+        except sr.Refused:
+            return {"binding": {"run_dir": str(run_dir)}, "end_state": {k: {} for k in ("services", "volumes", "env", "deployments")}}
+    return given
+
+
+def own_sitting1(raw):
+    """Round 19: the sitting-1 part of an admission plan for tests of the freeze alone: a run that recorded exactly this production."""
+    import json
+    return lambda target: {"binding": {"run_dir": "/nowhere"}, "end_state": sr.comparable(sr.freeze_plan.check_baseline(json.loads(raw), "admission"))}
 
 
 def decisions_facts():
@@ -801,6 +833,37 @@ REPOINT_SOURCE = {"repo": "DarksiedCEO/zbm-zbc", "branch": "production"}
 _IDS_ONLY = ("projectId", "environmentId", "serviceId", "staged", "skipDeploys")
 
 
+def _apply_oracle(by_name, operations):
+    """oracle_facts operations applied to the raw export JSON, by this module's own code."""
+    for tool, role, a in operations:
+        o = {"tool": tool}
+        x = by_name[role]
+        cfg = x["config"]
+        if o["tool"] == "connect_service_source":
+            cfg["source"] = {"image": a["image"]}
+        elif o["tool"] == "update_service":
+            dep = cfg.get("deploy") or {}
+            for k, v in a.items():
+                if k in _IDS_ONLY:
+                    continue
+                if k == "limits":
+                    dep["limitOverride"] = {"containers": {"cpu": v["vCPUs"],
+                                                           "memoryBytes": int(round(v["memoryGB"] * 10 ** 9))}}
+                elif v is None:
+                    dep.pop(k, None)
+                else:
+                    dep[k] = v
+            cfg["deploy"] = dep
+        elif o["tool"] == "set_variables":
+            x["variableNames"] = sorted(set(x["variableNames"]) | set(a["variables"]))
+        elif o["tool"] == "delete_variables":
+            x["variableNames"] = sorted(set(x["variableNames"]) - set(a["names"]))
+        elif o["tool"] == "generate_domain":
+            x["domains"] = {"serviceDomains": ["portal-example.up.railway.app:%d" % a["targetPort"]], "customDomains": []}
+        else:
+            raise AssertionError("independent_export: unknown operation " + o["tool"])
+
+
 def independent_export(frozen, converged=False, captured=None, repointed=True):
     """Production as the plan says it is after production-branch-repoint (repointed) and, when converged, after the
     closed-configuration commit: the raw baseline export with (1) the four repo services' source set to
@@ -824,37 +887,34 @@ def independent_export(frozen, converged=False, captured=None, repointed=True):
         by_name = {x["service"]["name"]: x for x in b["services"]}
         # Round 17 (class F): the operations are oracle_facts' literals, never the plan's own (so a wrong value in the
         # plan gives an export the runner refuses), plus the one documented delete where the baseline has the name.
-        for tool, role, a in (*O.OPERATIONS["closed-configuration"], O.FROZEN_DELETE):
-            o = {"tool": tool}
-            x = by_name[role]
-            cfg = x["config"]
-            if o["tool"] == "connect_service_source":
-                cfg["source"] = {"image": a["image"]}
-            elif o["tool"] == "update_service":
-                dep = cfg.get("deploy") or {}
-                for k, v in a.items():
-                    if k in _IDS_ONLY:
-                        continue
-                    if k == "limits":
-                        dep["limitOverride"] = {"containers": {"cpu": v["vCPUs"],
-                                                               "memoryBytes": int(round(v["memoryGB"] * 10 ** 9))}}
-                    elif v is None:
-                        dep.pop(k, None)
-                    else:
-                        dep[k] = v
-                cfg["deploy"] = dep
-            elif o["tool"] == "set_variables":
-                x["variableNames"] = sorted(set(x["variableNames"]) | set(a["variables"]))
-            elif o["tool"] == "delete_variables":
-                x["variableNames"] = sorted(set(x["variableNames"]) - set(a["names"]))
-            else:
-                raise AssertionError("independent_export: unknown operation " + o["tool"])
+        _apply_oracle(by_name, (*O.OPERATIONS["closed-configuration"], O.FROZEN_DELETE))
     for x in b["services"]:
         x["stagedChanges"] = []
         x["staged"] = False
     b["environment"]["staged"] = False
     for v in b["environment"]["volumes"]:
         v["stagedChangeCount"] = 0
+    return b
+
+
+WRITER_FACTS = {"secret-provision": {"completed_names": sorted(O.REHEARSED_WRITES), "writer_state_sha256": "0" * 64}}
+PORTAL_IMAGE = "ghcr.io/darksiedceo/zbm-portal@sha256:" + "d" * 64
+
+
+def end_export(frozen, run_dir, captured=None):
+    """Round 19 (class D): production as all of sitting 1 leaves it: the independent converged export, the names the writer
+    recorded, then every later phase of the oracle's literals, with a published portal image and a domain as Railway gives one."""
+    b = independent_export(frozen, converged=True, captured=captured)
+    by_name = {x["service"]["name"]: x for x in b["services"]}
+    for role, names in recorded_writer_names(run_dir).items():
+        by_name[role]["variableNames"] = sorted(set(by_name[role]["variableNames"]) | set(names))
+    phases = list(O.OPERATIONS)
+    for ph in phases[phases.index("closed-configuration") + 1:]:
+        _apply_oracle(by_name, O.OPERATIONS[ph])
+    portal = by_name["client-portal"]
+    assert portal["config"]["source"] == {"image": "<approved-public-portal-digest>"}
+    portal["config"]["source"] = {"image": PORTAL_IMAGE}
+    portal["latestDeployment"] = {"id": "0d0d0d0d-0000-4000-8000-00000000000d", "at": "2026-12-20T10:00:00.000Z"}
     return b
 
 

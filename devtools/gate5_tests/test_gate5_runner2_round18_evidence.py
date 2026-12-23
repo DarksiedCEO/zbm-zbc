@@ -262,7 +262,7 @@ class Order(Base):
             self.assertEqual(len(reads), 1)
 
     def test_declared_places_only(self):
-        self.assertEqual(sr.NESTED_EXPORTS, {"staged": ("converged_export",)})
+        self.assertEqual(sr.NESTED_EXPORTS, {"staged": ("converged_export",), "capacity": ("end_state_export",)})
         e = {"captured_at": 1, "environment": 1, "services": 1}
         self.assertEqual(sr.nested_exports("staged", {"converged_export": e, "x": e}), [sr.evidence_identity(e)])
         self.assertEqual(sr.nested_exports("staged", {"x": e}), [])
@@ -277,7 +277,8 @@ class Order(Base):
 
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
-    "_verify_kind": 8,
+    "_verify_kind": 9,
+    "changes_since": 3, "comparable": 3, "expected_end": 1,  # models that check_baseline returned, for the comparison
     "repoint_check": 2, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
     "with_ids": 2,  # facts, not evidence
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
