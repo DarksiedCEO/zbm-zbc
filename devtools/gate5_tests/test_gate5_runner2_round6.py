@@ -492,7 +492,7 @@ class OneTimeLatch(r4.Base):
         self.assertEqual(len(launches), 1)
         self.assertFalse(self.stopped())  # refused before anything was begun
 
-    def test_latch_write_failure_fails_and_stops_without_launch(self):
+    def test_latch_write_failure_begins_nothing_and_can_be_tried_again(self):
         launches = []
 
         def refuse(lid, value):
@@ -503,8 +503,8 @@ class OneTimeLatch(r4.Base):
             except sr.Refused:
                 pass
         self.assertEqual(launches, [])
-        self.assertEqual(self.status_of("secret-provision"), "FAIL")
-        self.assertTrue(self.stopped())
+        self.assertIsNone(self.status_of("secret-provision"))  # round 18: the latch comes before the record
+        self.assertFalse(self.stopped())
 
 
 if __name__ == "__main__":

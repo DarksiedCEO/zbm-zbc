@@ -3205,9 +3205,9 @@ def merge_commit_check(main, reviewed, since=None, git=None):
     need(main == tip or git.is_ancestor(main, tip), 'MERGE_COMMIT_NOT_ON_MAIN')
     parents = git.parents(main)
     p1 = parents[0]
-    need(p1 == MERGE_BASE_COMMIT or git.is_ancestor(MERGE_BASE_COMMIT, p1), 'MERGE_COMMIT_NOT_AFTER_BASE')
+    need(git.is_ancestor(MERGE_BASE_COMMIT, p1), 'MERGE_COMMIT_NOT_AFTER_BASE')  # a commit is its own ancestor
     need(not git.is_ancestor(reviewed, p1), 'MERGE_COMMIT_NOT_THE_MERGE')
-    need(since is None or p1 == since or git.is_ancestor(since, p1), 'MERGE_DONE_BEFORE_REPOINT')
+    need(since is None or git.is_ancestor(since, p1), 'MERGE_DONE_BEFORE_REPOINT')
     if len(parents) > 1:
         need(parents == [p1, reviewed], 'MERGE_SECOND_PARENT_NOT_REVIEWED_HEAD')
     else:
@@ -3649,7 +3649,7 @@ class Command:
             with signals_blocked():
                 sighting = stop_sighted(self.d, 'STOP_SEEN_AT_END_OF_COMMAND')
                 run = self.seen[0] if self.seen else None
-                if run is not None and not run.halted and not (error and stop_complete(run)):  # stop_seen looks again
+                if run is not None and not run.halted and not stop_complete(run):  # stop_seen looks again
                     stop_seen(run, self.name, 'STOP_SEEN_AT_END_OF_COMMAND', 'RUN_STOPPED_DURING_COMMAND')
                 left = undurable(sighting, run is not None and run.latched)
                 if left and NOTHING_DURABLE not in str(error):
@@ -3829,7 +3829,7 @@ def verify_pre(run, name, kind, ev, d, frozen, ev_sha):
         raise Refused('EVIDENCE_MALFORMED:' + type(e).__name__) from None
 
 # R6-Q1 (A1): steps that may start at most once per Railway target, in any run: a one-way latch in the key store keyed
-# by step + target project + environment ids (never a path or HOME), written after the UNKNOWN record and before the
+# by step + target project + environment ids (never a path or HOME), written before the UNKNOWN record (round 18; it was after it) and before the
 # action. No continuation path exists: a second begin refuses ONE_TIME_STEP_ALREADY_STARTED.
 ONE_TIME_STEPS = ('secret-provision', 'compliance-commission')
 
@@ -3838,12 +3838,24 @@ def onetime_id(run, name):
     return sha((name + ':' + t['project_id'] + ':' + t['environment_id']).encode())
 
 def onetime_free(run, name):
+    """Free, or held by this very run (its begin was killed between the latch and the record; nothing was started). Whether
+    this run already began the step is step_ready's question (STEP_ALREADY_BEGUN_NO_RETRY)."""
     if name in ONE_TIME_STEPS:
-        need(run.ks.get_onetime(onetime_id(run, name)) is None, 'ONE_TIME_STEP_ALREADY_STARTED')
+        need(run.ks.get_onetime(onetime_id(run, name)) in (None, run.m['run_id']), 'ONE_TIME_STEP_ALREADY_STARTED')
+
+def take_onetime(run, name):
+    """Round 18: the latch is taken BEFORE the UNKNOWN record (it was after it), so that no kill leaves a begun one-time step
+    that another run cannot see. A failure to write it is a plain refusal: nothing is begun, and if the write did land it
+    holds this run's id, so this run can begin again. Another run's value refuses. Never released, never cleared: a run
+    that stops between the latch and the record keeps every other run out."""
+    if name in ONE_TIME_STEPS:
+        onetime_free(run, name)
+        if run.ks.get_onetime(onetime_id(run, name)) is None:
+            run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])
 
 def repair_onetime(run, best_effort=False):
     """Round 18 (rt-blackout latch_gap): at every load, under the run lock, before anything else: a one-time step of THIS run
-    that has an UNKNOWN record but no latch (a kill between the two writes) gets its latch now, with this run's id. A latch
+    that has an UNKNOWN record but no latch (the key-store item was lost) gets its latch now, with this run's id. A latch
     held by another run refuses. A latch is never released or cleared. best_effort: `stop` must always work."""
     for name in ONE_TIME_STEPS:
         if run.status(name) not in ('UNKNOWN', 'PASS'):
@@ -4125,12 +4137,11 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
             # R14-Q1: the UNKNOWN record and the one-time latch come only when the writer's preflight reports READY.
             return _run_writer(run, frozen, name, str(Path(binding).resolve()), binding_sha, pre_sha, pre,
                                captured=pre_ev['captured_at'])
+        take_onetime(run, name)
         run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre, facts=with_parts(begin_facts, parts))
         sig = take_pending()
         if sig is not None:
             raise Interrupted(sig)
-        if name in ONE_TIME_STEPS:
-            run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])  # before the action; failure: FAIL + STOP
         if name == 'decisions':
             return _close_locked(run, frozen, name, 'PASS', None, confirmed=True, typed=typed)
     except BaseException as e:
@@ -4505,7 +4516,7 @@ class Rehearsal:
             if e is not None:
                 ids.append(evidence_identity(e))
                 more = verify_facts(kind, e, run.d, frozen, step=name, ctx=run, now=self.now)[1]
-                facts = more or facts
+                facts = more
         if s['pre'] == 'converge':
             facts = {'converge_roles': converge_roles(converge_begin(ev, frozen, run, self.now)[0])}
         if name == CUSTODY_STEP:
@@ -4795,8 +4806,8 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=
     """R14-Q1 (brief item 3; rt-splitsecond toctou-window:3396): the writer is launched BEFORE anything is recorded.
     It runs its read-only preflight (every read, names check, hidden entry and the plan) and then reports
     `READY <planned writes>` on a pipe. Only then does the runner, in on_ready: check the run is not stopped and its
-    head has not moved, append the UNKNOWN record (binding sha, planned writes), take the one-time latch, and answer
-    GO. A writer that ends without READY has begun nothing: no record, no latch, no writer-state.json; begin refuses
+    head has not moved, take the one-time latch (round 18: first), append the UNKNOWN record (binding sha, planned
+    writes), and answer GO. A writer that ends without READY has begun nothing: no record, no latch, no writer-state.json; begin refuses
     WRITER_PREFLIGHT_NOTHING_BEGUN:<rc> and the step can be begun again."""
     need(type(binding_sha) is str and HEX64.fullmatch(binding_sha) is not None, 'BINDING_SHA_MISSING')
     args = writer_argv(run, binding, binding_sha)
@@ -4810,15 +4821,15 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=
             age = dt.datetime.now(dt.timezone.utc) - dt.datetime.fromisoformat(canonical_instant(captured).replace('Z', '+00:00'))
             need(age <= inventory_max_age_at_ready(), 'INVENTORY_EXPIRED_AT_READY')  # nothing recorded, no latch
         launch_guard(run, name)  # not stopped, head unchanged, no signal pending: before anything is recorded
+        take_onetime(run, name)
         run.append(name, 'UNKNOWN', evidence_sha=pre_sha, note=pre,
                    facts={'binding_sha256': binding_sha, 'planned_writes': writes})
         begun.append(writes)
         sig = take_pending()
         if sig is not None:
             raise Interrupted(sig)
-        # An out-of-band STOP that landed with the record: no latch, no GO (the step then fails FAIL + STOP).
-        stop_seen(run, name, 'STOP_SEEN_AT_LATCH', 'STEP_FAILED_STOPPED:' + name + ':RUN_STOPPED_AT_LATCH')
-        run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])  # before GO; failure: FAIL + STOP
+        # An out-of-band STOP that landed with the record: no GO (the step then fails FAIL + STOP).
+        stop_seen(run, name, 'STOP_SEEN_BEFORE_GO', 'STEP_FAILED_STOPPED:' + name + ':RUN_STOPPED_BEFORE_GO')
         print(json.dumps({'step': name, 'status': 'UNKNOWN', 'latch': 'taken', 'planned_writes': writes}), flush=True)
         return True
 

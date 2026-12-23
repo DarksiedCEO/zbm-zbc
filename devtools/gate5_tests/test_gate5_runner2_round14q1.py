@@ -82,7 +82,7 @@ class LatchAfterPreflight(r13.RealWriterWalk):
                         or sr.stop_sighted(self.run, "test") is not None)
         self.assertTrue(self.latch_free())
 
-    def test_a_stop_landing_with_the_record_takes_no_latch(self):
+    def test_a_stop_landing_with_the_record_gives_no_go(self):
         def writer(args, timeout, on_ready=None):
             real = sr.Run.append
 
@@ -96,7 +96,8 @@ class LatchAfterPreflight(r13.RealWriterWalk):
         msg = self.begin_with(writer)
         self.assertTrue(msg.startswith("STEP_FAILED_STOPPED:secret-provision"), msg)
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
-        self.assertTrue(self.latch_free())
+        self.assertIn("RUN_STOPPED", msg)
+        self.assertFalse(self.latch_free())  # round 18: taken before the record, never released: no other run starts it
 
     def test_planned_writes_are_recorded_and_bounded(self):
         def writer(args, timeout, on_ready=None):

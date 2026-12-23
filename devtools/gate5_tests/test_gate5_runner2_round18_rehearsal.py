@@ -298,6 +298,7 @@ class Rehearsed(unittest.TestCase):
         for step, key in (("merge", "pre"), ("portal", "evidence")):
             with patch.dict(sr.BY_NAME, {step: {**sr.BY_NAME[step], key: "new-kind"}}):
                 self.assertEqual(refused(sr.rehearse, frozen_with()), "NOT_READY:" + step + ":REHEARSAL_HAS_NO_EVIDENCE")
+        self.assertEqual(refused(sr.rehearse, {"kind": "admission"}), "REHEARSAL_IS_FOR_A_SITTING")
         directory = sr.RehearsedDirectory()
         self.assertEqual(refused(sr.writer_state_check, directory), "WRITER_NOT_COMPLETE")
 
@@ -447,6 +448,19 @@ class BeforeTheRepoint(r13.LiveBase):
             for late in (dt.timedelta(microseconds=1), dt.timedelta(hours=3)):
                 self.assertEqual(refused(sr.repoint_readiness, run, self.frozen, limit + late),
                                  "NOT_READY:production-branch-repoint:BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD")
+
+    def test_no_comparison_at_all_is_too_old(self):
+        run = type("R", (), {"chain": []})()
+        self.assertEqual(refused(sr.repoint_readiness, run, self.frozen),
+                         "NOT_READY:production-branch-repoint:BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD")
+
+    def test_decisions_of_an_admission_run_wait_for_every_blocker_and_no_other_step_repeats_it(self):
+        passed = lambda *names: type("R", (), {"m": {"kind": "admission"}, "chain": [  # noqa: E731
+            {"step": n, "status": "PASS", "at": dt.datetime.now(U).isoformat()} for n in names]})()
+        with patch.object(sr, "open_blockers", lambda n: ["D14"] if n == "admission" else []):
+            ready = lambda name, *done: refused(sr.step_ready, passed(*done), {"kind": "admission"}, "admission", name, dt.datetime.now(U))  # noqa: E731
+            self.assertEqual(ready("decisions", "baseline"), "ADMISSION_BLOCKED_BY_DECISIONS:D14")
+            self.assertIsNone(ready("capacity", "baseline", "decisions"))
 
     def test_six_hours_count_from_the_latest_full_comparison(self):
         """Decision (a): the new-resources PASS replaces the baseline PASS; nothing else does."""

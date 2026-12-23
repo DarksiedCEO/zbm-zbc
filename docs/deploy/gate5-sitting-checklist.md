@@ -816,7 +816,8 @@ code does it (not run against Railway or a real keychain):
   refuse is never frozen. freeze_plan no longer prints a `founder_ledger` field.
 - **Approved main-test changes applied (R6-Q1, R7-Q1, R8-Q1).** R6-Q1: secret-provision and compliance-commission
   can start at most once per Railway target in any run: a key-store item keyed by step, project id and environment
-  id is written after the UNKNOWN record and before the action (a failure to write it is FAIL + STOP); a second begin
+  id is written after the UNKNOWN record and before the action (a failure to write it is FAIL + STOP) [Round 18: written
+  before the record; a failure begins nothing]; a second begin
   refuses `ONE_TIME_STEP_ALREADY_STARTED` before anything is begun. R7-Q1: see the round-7 item above. R8-Q1: the
   plan loader refuses an unpinned plan (`PLAN_REVIEWED_HEAD_NOT_PINNED`) for every command.
 - **Readback ids across services.** A service the step (re)deploys must show a `deployment_id` never recorded for ANY
@@ -1210,7 +1211,7 @@ test_sitting_runner.test_writer_step_argv_and_proof).**
   `{"environment_staged_changes": 0}`.
 - The writer starts before anything is recorded and runs its read-only preflight: every read, every names check,
   every hidden entry and the plan. Then it reports READY. Only then does the runner record the step (UNKNOWN, with
-  the binding sha and the planned number of writes) and take the one-time latch.
+  the binding sha and the planned number of writes) and take the one-time latch [Round 18: the latch first].
 - If the writer stops before READY (a refusal, a third wrong entry, Ctrl-C, a name that appeared in production after
   the binding), begin refuses `WRITER_PREFLIGHT_NOTHING_BEGUN:<rc>`. Nothing is recorded, no latch, no
   writer-state.json. Build a fresh inventory and binding and begin again.
@@ -1500,8 +1501,9 @@ missing, `stop` completes them. A STOP file that cannot be read for any reason c
 `status` shows `stop_held_by`: NOT_SEEN, MARKER, KEY_STORE, or `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED` (the disk refuses:
 use this run no more, whatever a later command says). A stopped run exits 2, also while busy.
 
-**One-time steps.** If a begin was killed between its record and the one-time latch, the next command on that run writes the
-latch first. Do not start another run for the same production before that command: until then the other run cannot see it.
+**One-time steps.** The one-time latch is now written before the step's record. So no kill can leave a started step that another
+run does not see. If the begin is killed or the key store fails in between, begin the step again in the SAME run. A run that
+is stopped between the two keeps the latch: no other run can do that step then; contact the coordinator.
 
 **secret-commit.** Two files at begin: `--evidence <guard>` and `--production-export <export>`. A mistake in the export is a
 plain refusal; a mistake in the guard file still stops the run. At close add `live_variable_names`: for every service the

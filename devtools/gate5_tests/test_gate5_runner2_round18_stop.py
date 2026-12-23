@@ -22,6 +22,7 @@ sys.path.insert(0, str(GATE5))
 sys.path.insert(0, str(TESTS))
 import sitting_runner as sr  # noqa: E402
 import runner2_support as rs  # noqa: E402
+import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
 from table_pins import K  # noqa: E402
@@ -446,6 +447,33 @@ class Layers(Base):
         del self.ks.stops[rid]
         refused(self.call, "begin", "merge")
         self.assertEqual(self.ks.stops[rid], "STOP")
+        del self.ks.stops[rid]  # and by the stop command, with everything else complete
+        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+        self.assertEqual(self.ks.stops[rid], "STOP")
+
+    def test_a_typed_fail_or_stop_is_marked_before_halt_even_starts(self):
+        for name in ("close FAIL", "stop"):
+            prepare, act = self.commands()[name]
+            prepare()
+            if name == "stop":
+                self.ks.set_stop(json.loads((self.run / "manifest.json").read_text())["run_id"])
+            marker = rs.stop_marker(self.root, self.run)
+            seen = []
+
+            def killed(*a, **k):
+                seen.append(marker.exists())  # noqa: B023
+                raise sr.Refused("KILLED_HERE")
+            with patch.object(sr, "halt", killed):
+                act()
+            self.assertEqual(seen[:1], [True], name)
+
+    def test_a_second_revoke_adds_nothing(self):
+        self.new_run("baseline", "decisions")
+        run = sr.open_run(self.run, self.plan)[0]
+        for _ in range(2):
+            sr.halt(run, "decisions", "x", revoke=True)
+        self.assertEqual([r["status"] for r in run.chain if r["step"] == "decisions"], ["UNKNOWN", "PASS", "STOP", "FAIL"])
+        self.assertEqual(sr.status(self.run)["chain"], "VALID")
 
     def test_a_chained_stop_alone_is_refused_and_left_to_the_stop_command(self):
         self.new_run("baseline", "decisions", "production-branch-repoint", begun="merge")
@@ -528,12 +556,14 @@ class NothingDurable(Base):
                 self.assertIn(SAYS_NOTHING, refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)]))
             message = refused(self.call, "begin", "merge")
             self.assertEqual(message.count(SAYS_NOTHING), 1)
-            self.assertTrue(refused(self.call, "begin", "no-such-step").startswith("UNKNOWN_STEP:") or "STOP" in message)
         self.new_run()
         self.stop_file.touch()
         with self.disk():
             self.assertEqual(self.status()[1]["stop_held_by"], SAYS_NOTHING)
-            self.assertIn(SAYS_NOTHING, refused(self.call, "init"))
+            self.assertEqual(refused(self.call, "init"), "RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY:" + SAYS_NOTHING)  # once
+            self.assertEqual(refused(self.call, "begin", "no-such-step"), "UNKNOWN_STEP:" + SAYS_NOTHING)
+            with patch.object(sr, "open_run", side_effect=BrokenPipeError(32, "x")):
+                self.assertEqual(refused(self.call, "init"), "RUN_STOPPED:" + SAYS_NOTHING)
 
     def test_a_locked_run_says_it_too(self):
         self.new_run("baseline")
@@ -587,6 +617,51 @@ class OneTimeLatch(Base):
         import hashlib
         t = json.loads((self.run / "manifest.json").read_text())["target"]
         return hashlib.sha256((self.STEP + ":" + t["project_id"] + ":" + t["environment_id"]).encode()).hexdigest()
+
+    def test_the_latch_comes_before_the_record_and_is_this_runs_to_reuse(self):
+        """Killed right after the latch, right before it, or at the record: no other run ever begins; this run can."""
+        names = [s["name"] for s in K.sitting_runner.STEPS]
+        prior = names[:names.index(self.STEP)]
+        begin = lambda: refused(self.call, "begin", self.STEP, "--evidence", self.ev(T.commission_guard()))  # noqa: E731
+
+        class Killed(BaseException):
+            pass
+
+        def after_latch(*a, **k):
+            raise Killed
+        self.new_run(*prior)
+        first = self.run
+        rid = json.loads((self.run / "manifest.json").read_text())["run_id"]
+        with patch.object(sr.Run, "append", after_latch), patch.object(sr, "open_blockers", lambda n: []), self.assertRaises(Killed):
+            self.call("begin", self.STEP, "--evidence", self.ev(T.commission_guard()))
+        self.assertEqual(self.ks.onetime[self.lid()], rid)
+        self.assertIsNone(self.status_of(self.STEP))
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.new_run(*prior)  # another run for the same production, before the first is ever loaded again
+            self.assertEqual(begin(), "ONE_TIME_STEP_ALREADY_STARTED")
+            self.assertEqual(self.ks.onetime[self.lid()], rid)
+            self.run = first
+            t = self.ks.onetime  # the fixture's stand-in history gave the second run the EARLIER one-time step's latch
+            for k in t:
+                t[k] = rid
+            self.assertIsNone(begin())
+        self.assertEqual((self.status_of(self.STEP), self.ks.onetime[self.lid()]), ("UNKNOWN", rid))
+        self.assertEqual(begin(), "STEP_ALREADY_BEGUN_NO_RETRY")
+
+    def test_a_latch_that_cannot_be_written_begins_nothing(self):
+        names = [s["name"] for s in K.sitting_runner.STEPS]
+        self.new_run(*names[:names.index(self.STEP)])
+        real = self.ks.create_onetime
+
+        def lands_but_reports_failure(lid, value):
+            real(lid, value)
+            raise sr.Refused("KEYSTORE_WRITE_FAILED")
+        with patch.object(sr, "open_blockers", lambda n: []):
+            with patch.object(self.ks, "create_onetime", lands_but_reports_failure):
+                self.assertEqual(refused(self.call, "begin", self.STEP, "--evidence", self.ev(T.commission_guard())), "KEYSTORE_WRITE_FAILED")
+            self.assertIsNone(self.status_of(self.STEP))
+            self.assertFalse(sr.status(self.run)["stopped"])
+            self.assertIsNone(refused(self.call, "begin", self.STEP, "--evidence", self.ev(T.commission_guard())))
 
     def test_a_lost_latch_is_written_by_the_next_command(self):
         for act in (("begin", "merge"), ("close", self.STEP, "--result", "PASS"), ("begin", "ledger-switch")):

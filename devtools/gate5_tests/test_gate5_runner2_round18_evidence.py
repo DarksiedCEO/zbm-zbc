@@ -136,6 +136,20 @@ class ExportIsItsOwnFile(Base):
             self.assertIsNone(self.begin(self.ev(g), self.ev(e)))
         self.assertEqual(n.count("writer_export"), 2)
 
+    def test_other_facts_at_the_second_check_begin_nothing(self):
+        g, e = self.files()
+        real, n = sr.verify_facts, []
+
+        def moving(kind, *a, **k):
+            note, facts = real(kind, *a, **k)
+            if kind == "writer_export":
+                n.append(1)
+                facts = {"staged_writer_names": ["x"] * len(n)}
+            return note, facts
+        with patch.object(sr, "verify_facts", moving):
+            self.assertEqual(self.begin(self.ev(g), self.ev(e)), "EVIDENCE_CHANGED_AT_CONFIRMATION")
+        self.assertIsNone(self.status_of("secret-commit"))
+
 
 class StagedForm(Base):
     def test_all_or_none(self):
@@ -300,6 +314,16 @@ class ExportWords(Base):
         g, e = self.files(change=lambda e: e.update(limitations=["Schedules are not shown"]))
         self.assertIsNone(self.begin(self.ev(g), self.ev(e)))
         self.assertIn('"limitation: \\"Schedules are not shown\\""', self.out.getvalue())
+
+
+class ShownAtBegin(r13.LiveBase):
+    def test_the_exports_words_of_every_begin_that_takes_one(self):
+        self.history(*before("closed-configuration"))
+        e = rs.independent_export(self.frozen, captured=rs.captured_at(20))
+        e["limitations"] = ["Schedules are not shown"]
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertIsNone(refused(self.call, "begin", "closed-configuration", "--evidence", self.ev(e)))
+        self.assertIn('limitation: \\"Schedules are not shown\\"', self.out.getvalue().partition('"export_says"')[2][:300])
 
 
 class Credentials(Base):
