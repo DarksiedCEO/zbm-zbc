@@ -12,7 +12,7 @@ The only accepted target is the pinned `zbm-zbc / production` project/environmen
 - Exact CLI compatibility and credentials checked during the sitting. The local tests use fake transports; they do not certify live CLI behavior.
 - Approval for manual sealing afterwards. The script does not claim to set Sealed status.
 
-The five explicit confirmation flags are operator attestations, not programmatic proof of those prerequisites. No ready-to-run production binding is bundled.
+The four explicit confirmation flags are operator attestations, not programmatic proof of those prerequisites. No ready-to-run production binding is bundled.
 
 ## Behavior and stopping rule
 

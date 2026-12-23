@@ -3,6 +3,7 @@ the runner's own checks before anything that cannot be undone. The table at the 
 step's checks can reach (walked from the source): either a mutated plan, baseline, git or key store makes the rehearsal refuse
 it, or it is on the list of what cannot be known early, with the reason. A new code without an entry fails."""
 import ast
+import collections
 import contextlib
 import copy
 import datetime as dt
@@ -203,7 +204,37 @@ LATE = {
         UNKNOWN_EVIDENCE_KIND WRITER_STATE_NOT_RECORDED ATTESTATION_STEP_UNKNOWN""",
     "ADMISSION: the separate admission run, after sitting 1": """
         ADMISSION_BLOCKED_BY_DECISIONS:* ADMISSION_RUN_ID_NOT_THIS_RUN ADMISSION_RUN_ID_REQUIRED
-        PLAN_REVIEWED_HEAD_NOT_FOR_ADMISSION""",
+        PLAN_REVIEWED_HEAD_NOT_FOR_ADMISSION ADMISSION_NOT_IN_SITTING1:USE_AN_ADMISSION_RUN ADMISSION_RUN_INIT_REQUIRED
+        STEP_NOT_IN_ADMISSION_RUN ADMISSION_UNNAMED_CHANGE:*:*:* SITTING1_CHANGED SITTING1_END_STATE_NOT_RECORDED SITTING1_LOCKED
+        SITTING1_LOCKED:*_LEFT_OPEN:RETRY_WITH_CLOSE_PASS SITTING1_MANIFEST_HMAC_INVALID SITTING1_NOT_A_SITTING_RUN
+        SITTING1_NOT_COMPLETE SITTING1_REQUIRED SITTING1_STOPPED SITTING1_STOPPED* SITTING1_TARGET_MISMATCH SITTING1_UNREADABLE
+        RUN_DIR_MODE_0700 RUN_DIR_MUST_BE_PRIVATE""",
+    # Round 19 (class F): the walk starts at begin and close themselves, so also what a command refuses before and around the checks.
+    "LOAD: what every command checks when it loads the run, the plan, the code, the key store and the evidence registry": """
+        CODE_DRIFT:* CODE_DRIFT:MANIFEST_FILE_SET CODE_DRIFT:sitting_runner.py DECISIONS_CHANGED EVIDENCE_REGISTRY EVIDENCE_REGISTRY_ANCHOR_INVALID
+        EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_BUSY EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_ENTRY EVIDENCE_REGISTRY_MISSING
+        EVIDENCE_REGISTRY_UNANCHORED FROZEN_PLAN ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN:* PLAN_CHANGED PLAN_KIND_NOT_RUN_KIND
+        PLAN_NOT_BOUND_TO_RUN PLAN_TARGET_NOT_BOUND_TO_RUN RECORD_EXISTS RUN_ALREADY_INITIALISED RUN_DIR_ANCHORED RUN_KIND
+        RUN_LOCKED RUN_NOT_INITIALISED WRITER_CODE_DRIFT:*""",
+    "COMMAND: how the command was typed: an option missing or too many, another file, a wrong confirmation: plain refusals": """
+        BINDING_MUST_BE_PRIVATE BINDING_REQUIRED BINDING_SHA_MISSING EVIDENCE_REQUIRED INTERRUPTED_NOTHING_BEGUN NOT_APPROVED
+        PRE_EVIDENCE_REQUIRED RESULT SECRET_COMMIT_EXPORT_REQUIRED STEP_NOT_IN_RUN_KIND STEP_NOT_OPEN STEP_TAKES_NO_EVIDENCE
+        STEP_TAKES_NO_PRE_EVIDENCE STEP_TAKES_NO_PRODUCTION_EXPORT TERMINAL_REQUIRED UNKNOWN_STEP EVIDENCE_ALREADY_USED
+        EVIDENCE_CHANGED_AT_CONFIRMATION EVIDENCE_MALFORMED:*
+        THE_EXPORT_FILE_IS_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_EXPORT_WITH_--production-export
+        THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence""",
+    "WRITER: what only the running writer program can show": """
+        CHAIN_HEAD_MOVED_BEFORE_WRITER INVENTORY_EXPIRED_AT_READY STOP_DURING_WRITER WRITER_NOT_RELEASED WRITER_PREFLIGHT_NOTHING_BEGUN:*
+        WRITER_READY_INVALID WRITER_STATE_ALREADY_PRESENT WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED WRITER_TIMEOUT""",
+    "STOPPED: the run is stopped, or an error in the middle of a step stops it": """
+        EVIDENCE_ALREADY_USED_RUN_STOPPED EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED EVIDENCE_CLAIM_FAILED_RUN_STOPPED:*
+        EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:* PASS_COMMITTED_THEN_* RECORD_LINK_ERROR_RUN_STOPPED:* RUN_STOPPED RUN_STOPPED_DURING_RECORD
+        RUN_STOPPED* RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY* STEP_FAILED_STOPPED:*:* STEP_FAILED_STOPPED:*:*:*
+        STEP_FAILED_STOPPED:*:Interrupted STEP_FAILED_STOPPED:*:STOP_NOT_LATCHED:RUN_STOP_COMMAND_FIRST* STEP_FAILED_STOPPED:*:WRITER_STATE_ABSENT
+        STOP_NOT_ANCHORED:* STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST""",
+    "REHEARSAL: the rehearsal's own answers": """
+        NOT_READY:*:* NOT_READY:*:REHEARSAL_FAILED:* NOT_READY:merge:* NOT_READY:production-branch-repoint:BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD
+        NOT_READY:secret-provision:WRITER_STATE_ALREADY_PRESENT REHEARSAL_IS_FOR_A_SITTING""",
 }
 
 
@@ -211,7 +242,8 @@ class Codes:
     """The refusal codes the checks of a later step can reach, walked from the source: every need(..., code) and
     Refused(code) of every function called, directly or not, from ROOTS. A computed part of a code is '*'."""
     ROOTS = ("step_ready", "onetime_free", "verify_facts", "binding_check", "six_hour_rule", "open_blockers", "converge_begin",
-             "converge_roles", "merge_commit_check")
+             "converge_roles", "merge_commit_check", "_begin", "_close", "_close_locked", "Command.__enter__", "Command.__exit__")
+    METHODS = True  # follow x.append(...) to Run.append, also where x is a plain list (then too much is walked, never too little)
     GIT = ("LocalGit", "PlannedMerge")
 
     def __init__(self, tree):
@@ -225,6 +257,12 @@ class Codes:
                 self.constants[getattr(n.targets[0], "id", "")] = n.value.value
 
     def text(self, e):
+        """The code an expression gives. Round 19: a computed part, however it is written (+, %, an f-string), is '*'; an expression
+        with no literal part at all (a code made elsewhere) is the bare '*', and those are counted per function."""
+        if isinstance(e, ast.JoinedStr):
+            return [re.sub(r"\*+", "*", "".join(v.value if isinstance(v, ast.Constant) else "*" for v in e.values))]
+        if isinstance(e, ast.BinOp) and isinstance(e.op, ast.Mod):
+            return [re.sub("%[sd]", "*", x) for x in self.text(e.left)]
         if isinstance(e, ast.Constant):
             return [str(e.value)]
         if isinstance(e, ast.BinOp):
@@ -240,7 +278,11 @@ class Codes:
             if f in seen or f not in self.functions:
                 continue
             seen.add(f)
-            todo += [n.func.id for n in ast.walk(self.functions[f]) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+            called = [n.func for n in ast.walk(self.functions[f]) if isinstance(n, ast.Call)]
+            todo += [n.id for n in called if isinstance(n, ast.Name)]
+            # round 19: methods too: of the run and the context managers by name (a class called is entered)
+            todo += [k for n in called for k in self.functions if (self.METHODS and isinstance(n, ast.Attribute) and k == "Run." + n.attr)
+                     or (isinstance(n, ast.Name) and k in (n.id + ".__init__", n.id + ".__enter__", n.id + ".__exit__"))]
             if f == "merge_commit_check":
                 todo += [k for k in self.functions if k.split(".")[0] in self.GIT]
         return seen
@@ -249,13 +291,18 @@ class Codes:
         out = {}
         for f in self.reached():
             for n in ast.walk(self.functions[f]):
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("need", "Refused"):
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in ("need", "Refused", "refused_with"):
                     for a in n.args[1:2] if n.func.id == "need" else n.args[:1]:
                         for c in self.text(a):
-                            out.setdefault(c, set()).add(f)
+                            out.setdefault(c, collections.Counter())[f] += 1
         # A bare '*' passes on a code that another module (freeze_plan's export rules) or the caller made.
-        self.relays = out.pop("*", set())
+        self.relays = dict(out.pop("*", {}))
         return out
+
+
+RELAYS = {"_verify_kind": 1, "export_for": 1, "six_hour_rule": 1, "Command.__exit__": 1, "decisions_obj": 1, "run_tool": 3, "stop_seen": 1,
+          "baseline_check": 1, "secret_scan": 3, "Command.__enter__": 1, "name_list": 1, "guard_first": 1, "refused_with": 1, "need": 1,
+          "state_read": 1, "confirm_decisions": 1}
 
 
 class Rehearsed(unittest.TestCase):
@@ -329,10 +376,23 @@ class Rehearsed(unittest.TestCase):
         self.assertEqual(early & set(late), set())
         self.assertEqual(found - early - set(late), set(), "a new refusal code: rehearse it, or say why it cannot be known early")
         self.assertEqual((early | set(late)) - found, set())
-        self.assertGreater(len(found), 190)
+        self.assertGreater(len(found), 300)
         # the functions that only pass a code on: freeze_plan's own export rules held for the frozen baseline already
-        self.assertEqual(walk.relays, {"_verify_kind", "baseline_check", "decisions_obj", "export_for", "name_list", "need", "refused_with", "run_tool",
-                                       "secret_scan", "six_hour_rule", "state_read"})
+        # (round 19: with how many places in each, so that one more in the same function is noticed)
+        self.assertEqual(walk.relays, RELAYS)
+
+    def test_a_new_code_is_noticed_however_it_is_written(self):
+        """Mutants of the source: a refusal added to a check, with a literal, concatenated, %-formatted, f-string or variable code."""
+        source = (GATE5 / "sitting_runner.py").read_text()
+        for where in ("def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):\n",
+                      "def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, typed=None):\n",
+                      "    def _append(self, name, status, evidence_sha, note, facts):\n"):
+            self.assertEqual(source.count(where), 1)
+            for code in ("'NEW_CODE'", "'NEW_CODE:' + str(ev)", "'NEW_CODE:%s' % ev", "f'NEW_CODE:{ev}'", "f'{ev}:NEW_CODE'", "code_of(ev)", "f'{ev}'"):
+                deep = where.startswith("    ")
+                walk = Codes(ast.parse(source.replace(where, where + ("    " if deep else "") + "    need(False, " + code + ")\n")))
+                new = [c for c in walk.codes() if "NEW_CODE" in c]
+                self.assertTrue(new or walk.relays != RELAYS, (where, code))
 
     def test_the_checklist_lists_the_reasons(self):
         doc = (REPO / "docs/deploy/gate5-sitting-checklist.md").read_text()

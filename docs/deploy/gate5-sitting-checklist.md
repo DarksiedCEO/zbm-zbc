@@ -463,7 +463,11 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
    directory succeeds (keychain items are created through `security -i`).
 3. `begin baseline`, then Ctrl-C at the typed confirmation: refused `INTERRUPTED_NOTHING_BEGUN`, nothing begun;
    `begin baseline` again and confirm; `close baseline --result FAIL`; `status` shows stopped and exit 2.
-4. Delete the throwaway run directory and its keychain items (`zbm-gate5-sitting.*` for that run id and directory).
+4. (Round 19) In Railway, open one deployment of each of the four repo services: find where the deployment's own CREATION time is
+   shown, to the second, and write down where. Every readback needs it as `deployment_created_at` (an export shows the same instant
+   as `latestDeployment.at`; check that the two agree). If Railway shows only "x minutes ago", or no seconds, stop: the
+   readbacks cannot be filled in. Also check `python3 /absolute/checkout/.../sitting_runner.py stop` prints its first line at once.
+5. Delete the throwaway run directory and its keychain items (`zbm-gate5-sitting.*` for that run id and directory).
 
 ### Approved operating notes (R4-Q5, R4-Q6, Andre 2026-12-21)
 
@@ -610,11 +614,11 @@ The threat model above is unchanged. These close the honest-failure cases red te
   `YYYY-MM-DDTHH:MM:SS[.ffffff]` plus `Z` or `+HH:MM`. Any other spelling Python reads as an instant (hour-only
   offset, comma decimal, basic format, space separator) refuses `EVIDENCE_TIMESTAMP_NOT_CANONICAL` /
   `CAPTURED_AT_NOT_CANONICAL`.
-- **Evidence registry is crash-proof.** Markers are written like records (temporary file, fsync, link), so a crash or
+- **Evidence registry.** Markers are written like records (temporary file, fsync, link), so a crash or
   a full disk never leaves a torn marker. ANY failure to claim evidence after its record is committed (full disk,
   registry busy, key-store refusal, evidence claimed by another run) halts the run through the one STOP function, and a
   PASS just written is revoked (FAIL). An unreadable or broken registry is a STOP condition: `status` shows
-  `"registry": "BROKEN:..."` with `stopped: true`, and the next begin or close of a run stops that run
+  `"registry": "BROKEN:..."` (round 19: with `stopped: "UNKNOWN"`, exit 2), and the next begin or close of a run stops that run
   (`EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED`). `stop` still works. Run `stop`, then investigate the registry. (Round 7:
   now true for EVERY run and every break, see below.)
 - **An observed STOP is durable.** When begin or close sees the plain STOP file, the run is halted (key-store latch,
@@ -909,7 +913,7 @@ opens a run of the other (`PLAN_KIND_NOT_RUN_KIND`).
   `status` shows `"run": "ADMISSION_RUN_COMPLETE"`.
 
 ```sh
-python3 -I -B -P deploy/gate5/freeze_plan.py /absolute/private/post-sitting-baseline.json /absolute/private/admission-plan.json --kind admission
+python3 -I -B -P deploy/gate5/freeze_plan.py /absolute/private/post-sitting-baseline.json /absolute/private/admission-plan.json --kind admission --sitting1 /absolute/private/run-dir
 python3 -I -B -P deploy/gate5/sitting_runner.py init --run /absolute/private/admission-run --plan /absolute/private/admission-plan.json --sitting1 /absolute/private/run-dir
 python3 -I -B -P deploy/gate5/sitting_runner.py begin baseline --run /absolute/private/admission-run --plan /absolute/private/admission-plan.json
 ```
@@ -1465,7 +1469,8 @@ service without a source is `null`, never `{}`; `isEphemeral` is exactly `false`
 **The rehearsal.** `freeze_plan.py` and `begin production-branch-repoint` run every later step in memory first: the evidence
 an honest operator would give, built from the frozen plan and local git, goes through each step's own begin and close checks.
 A refusal is `NOT_READY:<step>:<code>`: no plan is written, or nothing is begun and nothing has to be typed. It writes
-nothing and asks neither Railway nor the network. A green rehearsal says that the plan, this checkout and the known rules fit
+nothing, and asks Railway nothing. Its only questions go to the local git repository; a checkout that git would have to complete
+from the network (a partial or shallow clone) refuses `MERGE_COMMIT_UNVERIFIABLE`. A green rehearsal says that the plan, this checkout and the known rules fit
 together. It does not say that production will do what the plan expects.
 
 **Before the repoint.**
@@ -1488,18 +1493,24 @@ together. It does not say that production will do what the plan expects.
   closed-configuration after midnight there instead, if its 6 hours allow it. The rehearsal's own clock runs in short steps
   and does not show this
 - FORM: a mistake in the operator's file: a plain refusal, corrected and given again
-- GUARD FILE: a fault in the Compliance guard file: it stops the run (approved fatal rule)
+- GUARD FILE: a fault in the Compliance guard file: it stops the run (approved fatal rule). Not every fault: see "Guard and export
+  files" in Round 19 for the plain refusals
 - BEFORE: refused by the read-only baseline step, or by every command that loads the run or the plan
 - ORDER: records of this run that every begin and close writes; the rehearsal writes them in the same order
 - ADMISSION: the separate admission run, after sitting 1
+- LOAD: what every command checks when it loads the run, the plan, the code, the key store and the evidence registry
+- COMMAND: how the command was typed: an option missing or too many, another file, a wrong confirmation: plain refusals
+- WRITER: what only the running writer program can show
+- STOPPED: the run is stopped, or an error in the middle of a step stops it
+- REHEARSAL: the rehearsal's own answers
 
 **STOP.** Any command that sees a STOP file, `status` included, first writes a marker under
 `~/.codex/private/.gate5-stops/`, before it takes a lock or asks the keychain. From then on the run is stopped, also if the
 file is deleted, the command is killed, the run is busy or the keychain hangs. A typed FAIL or `stop` writes the marker as
-soon as you confirm. The key-store latch and the STOP and FAIL records follow, within 30 seconds in all; if they are
-missing, `stop` completes them. A STOP file that cannot be read for any reason counts as a STOP. Nothing removes the marker.
-`status` shows `stop_held_by`: NOT_SEEN, MARKER, KEY_STORE, or `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED` (the disk refuses:
-use this run no more, whatever a later command says). A stopped run exits 2, also while busy.
+soon as you confirm. The key-store latch and the STOP and FAIL records follow; the key store gets at most 30 seconds for them
+(a whole `stop` command: at most 60 seconds of key-store time, your typing not counted). If they are missing, `stop` completes them. A STOP file that cannot be read for any reason counts as a STOP. Nothing removes the marker.
+`status` shows `stop_held_by`, every layer that holds the stop: STOP_FILE, MARKER, CHAIN, KEY_STORE, SITTING1, and
+`NOTHING_DURABLE_TREAT_RUN_AS_STOPPED` (the disk refuses: use this run no more, whatever a later command says). A stopped run exits 2, also while busy.
 A mistyped or interrupted `stop`, or a begin or close that names a step this run does not have, records the stop against the
 open step, else the last recorded step (Round 18b). The record log stays readable and `stop` can be given again.
 
@@ -1508,14 +1519,67 @@ run does not see. If the begin is killed or the key store fails in between, begi
 is stopped between the two keeps the latch: no other run can do that step then; contact the coordinator.
 
 **secret-commit.** Two files at begin: `--evidence <guard>` and `--production-export <export>`. A mistake in the export is a
-plain refusal; a mistake in the guard file still stops the run. At close add `live_variable_names`: for every service the
+plain refusal; a guard with a fatal fact or a wrong shape stops the run (Round 19 says which faults do not). At close add `live_variable_names`: for every service the
 writer wrote to, all its variable names in production after the commit. A name does not prove its value: that the services
 start with the values is shown only by the later steps.
 
-**Text that looks like a credential** (`Bearer <token>`, a JSON web token, `--password X`, `-p X`...) refuses in exports and in
+**Text that looks like a credential** (`Bearer` or `Basic` and a value of 8 or more characters with a digit, a capital or a sign in it, a JSON web token,
+`--password X`, `-p X`, `-pX` when X has a digit or a capital, `curl -u name:X`, `ghp_...`,
+`github_pat_...`, `AKIA...`, `ASIA...`) refuses in exports and in
 evidence. A limitation has no `;`, `:` or `|`.
 
 **Confirmed values (Andre, 2026-12-23).** BACKUP_ALERT_FROM is andre@zbestmedia.com; the portal's healthcheckTimeout is 120;
 the coordinator address is `http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001`.
 
 **Decision fingerprints.** No decision text changed in Round 18: D01 stays `b50b1a14`, D07 stays `f391adba`.
+
+### Round 19 (brief gate5-runner2-round19.md; DRAFT)
+
+**A deployment has a creation time.** Every readback row (repoint, merge, secret-commit, routing, crash) carries
+`deployment_id` AND `deployment_created_at`: the instant Railway shows for that deployment itself, not the instant you read it.
+- A service this step must redeploy (secret-commit: the repo services the writer wrote to; routing: all four; crash: the
+  target): a deployment id this run was never shown, created after this step's begin. Not newer: `READBACK_REPLAYED`,
+  `DEPLOYMENT_NOT_AFTER_BEGIN`. There is no allowance for clock differences: a refusal costs one more redeploy.
+- Every other service: exactly the deployment seen last (`DEPLOYMENT_NOT_THE_ONE_SEEN_LAST`). If a repo service redeploys between
+  the repoint and the merge by accident, the merge cannot be closed: contact the coordinator.
+- An id that is a service, volume, project, environment or receipt of this run is refused as a deployment (`ID_IS_A_..._ID`).
+- secret-commit also needs `live_names_captured_at`; compliance-commission `start_command_captured_at`; its guard must list
+  EVERY variable name Compliance has (without `RAILWAY_...`), not only the Legal ones (`COMMISSION_GUARD_COMPLIANCE_NAMES`).
+- Where Railway shows the creation time: a Mac dry-run item (see the dry run, item 4). It was not confirmed on Railway.
+
+**Stopped.** A run is stopped by a STOP file, a marker, the key-store latch, a STOP record, a crash that left a write half done, a
+run directory whose records cannot be read, and, for an admission run, by a sitting 1 that is stopped, changed or gone. Whoever sees
+it first, `status` and a mistyped `stop` too, writes the markers before answering: one for the directory's path, one for the
+run id, so that renaming the directory loses nothing. Deleting the leftover later changes nothing.
+- `status` answers `stopped`: true, false or "UNKNOWN" (the key store, the registry or the directory gave no answer; ask again).
+  Exit 2 for true and UNKNOWN, also while busy; exit 3 only for busy and not stopped.
+- Not a stop: a locked keychain, a foreign file in the run directory (`.DS_Store`: remove it), a renamed directory (put it back).
+- "perform actions", PASS and INITIALISED are printed only after the command's last look. A STOP that lands before that turns a
+  PASS just recorded into FAIL.
+- `stop` prints a line before it asks the keychain anything.
+
+**Guard and export files.** What a file is, is decided by its keys, never by a word in it.
+- Guard slot (`--evidence` of secret-commit and compliance-commission): JSON without any guard key (the export, a readback, another
+  file) is a plain refusal, `THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE`: nothing is begun, give the right file. JSON with a guard
+  key is judged as the guard: a fatal fact or a wrong shape stops the run. Text that is not valid JSON stops the run if it names a
+  guard key in any spelling (`captured_at` is one, so a cut-off export does too) or is not text; otherwise it is a plain refusal.
+- Export slot: a guard there is a plain refusal (`THE_EXPORT_FILE_IS_GUARD_EVIDENCE`).
+
+**Sitting 1 ends with proof of its end state** (approved by Andre 2026-12-23). The capacity close of a sitting run also needs
+`end_state_export`: a full export taken after the capacity begin. It must equal what the frozen plan leaves
+(`END_STATE_NOT_THE_PLANS:<what>`). The portal image and domain, which no plan knows, are taken from it by their form only (a
+digest-pinned image; one `<host>:8480` service domain) and shown to you. It is recorded in the run.
+
+**The admission run compares production with that record.** Freeze its plan with `--sitting1 <sitting-1 run dir>`; `init` refuses
+another one. Any difference since sitting 1 refuses `ADMISSION_UNNAMED_CHANGE` and prints the entry
+`{"service", "field", "value"}`. It passes only if a RESOLVED decision in open_decisions.json has exactly that entry in
+`admission_changes`; the decision text Andre reads and its fingerprint cover it. Then freeze again. A value the export does not
+report cannot be approved. Changes that pass, and deployment ids that differ, are shown before the typed confirmation. No exception is
+recorded today: a new SEO image (D16) needs its own decision. An export shows variable NAMES only: a changed VALUE (the SEO
+kill switch) is not seen by any export comparison; it is read back at owner-activation:seo.
+
+**Freeze and repoint.** The reviewed head must hold exactly the gate5 files this checkout runs (`REVIEWED_HEAD_HAS_OTHER_CODE:<file>`).
+The merge, squash or two-parent, must have exactly the reviewed head's tree. A `writer-state.json` already in the run directory
+refuses at the repoint.
+
+**Decision fingerprints.** No decision text changed in Round 19: D01 stays `b50b1a14`, D07 stays `f391adba`.

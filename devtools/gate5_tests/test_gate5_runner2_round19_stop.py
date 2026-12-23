@@ -228,7 +228,7 @@ class EveryState(unittest.TestCase):
         """The codes load_manifest and load_chain can refuse, walked from the source, against STATE_STOPS."""
         class Walk(r18r.Codes):
             ROOTS = ("_load_manifest", "_load_chain")
-            CALLED = {"KEYSTORE": "KEYSTORE_"}
+            METHODS = False  # neither calls a method of Run: chain.append there is the list's
         walk = Walk(TREE)
         got = set()
         for f in walk.reached():

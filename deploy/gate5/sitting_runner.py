@@ -2627,7 +2627,7 @@ def changes_since(now, end):
     for label in compare({**now, 'services': {n: {**v, 'latestDeployment': None} for n, v in now['services'].items()}}, end):
         place, field, value = change_of(now, label)
         ok, by = approved.get((place, field), (None, None))
-        if value is not None and by is not None and type(ok) is type(value) and ok == value:
+        if value is not None and by is not None and canonical(ok) == canonical(value):
             seen.add((place, field))
             lines.append('changed since sitting 1, approved by %s: %s %s = %s' % (by, place, field, json.dumps(value, sort_keys=True)))
         else:
