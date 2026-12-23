@@ -122,7 +122,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
         "the evidence identity has no literal (it names whatever the test built); its own rules are tested apart": """
             test_every_fault_of_the_export_is_a_plain_refusal test_declared_places_only""",
         "searches or prepares what the code wrote or listed; the expectation is a literal": """
-            phases stop_record test_stop_between_decisions_unknown_and_its_pass_inside_begin
+            phases stop_record markers test_stop_between_decisions_unknown_and_its_pass_inside_begin
             test_stop_works_whatever_the_registry_state test_expectations_come_from_the_topology_plan
             test_templates_stage_fin_data_dir_not_the_inert_finance_data_dir
             test_values_target_names_are_not_credentials test_admission_freezes_with_the_portal_as_the_plan_stages_it

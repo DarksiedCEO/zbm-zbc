@@ -340,8 +340,8 @@ class FreshAfterBegin(Exact, r4.Base):
         self.assertEqual(self.close("owner-activation:ledger", {**bare, "captured_at": captured_at()}), 0)
 
     def test_control_health_needs_a_fresh_capture(self):
-        ctx = types.SimpleNamespace(chain=[{"step": "control-activation", "status": "UNKNOWN",
-                                            "at": dt.datetime.now(U).isoformat()}])
+        ctx = types.SimpleNamespace(m=None, chain=[{"step": "control-activation", "status": "UNKNOWN", "facts": None,
+                                                    "at": dt.datetime.now(U).isoformat()}])
         ev = {"staged_services": ["coordinator", "observer"], "unrelated_staged_changes": 0,
               "readback_matches_frozen_plan": True, "control_health": "healthy", "control_authentication": "PASS",
               "alert_delivery_receipt_id": "receipt-synthetic-0001",
@@ -472,7 +472,7 @@ class MutagenRT10(Exact, r4.Base):
     def test_m36_stop_with_the_registry_unreadable_revokes_the_last_pass_with_evidence(self):
         """M36: the same state, the registry unreadable during `stop`: the last PASS-with-evidence is revoked."""
         self.unclaimed_pass_without_stop_record()
-        with patch.object(sr, "evidence_claim_anchored", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
+        with patch.object(sr, "registry_claims", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
             self.assertEqual(self.stop_cmd(), 2)
         self.assertEqual(self.status_of("baseline"), "FAIL")
 

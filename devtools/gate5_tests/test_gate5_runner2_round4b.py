@@ -105,8 +105,9 @@ class WriterBeginChecks(r4.Base):
             self.call("begin", "new-resources")
         self.assertEqual(self.close("new-resources", plan_export(self.frozen)), 0)
         t = self.frozen["target"]
-        self.assertEqual(sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "new-resources"),
-                         {"services": {n: t["services"][n] for n in K.freeze_plan.NEW},
+        facts = dict(sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "new-resources"))
+        self.assertEqual(set(facts.pop("ids")), {"deployment"})  # round 19
+        self.assertEqual(facts, {"services": {n: t["services"][n] for n in K.freeze_plan.NEW},
                           "volumes": {n: t["volumes"][n] for n in K.freeze_plan.NEW_VOLUMES}})
         self.history("closed-configuration")
         other = copy.deepcopy(self.baseline)  # a binding whose new roles carry fresh ids, not the recorded ones

@@ -99,12 +99,13 @@ class ReadbackPerService(Exact, r4.Base):
     def test_routing_partial_redeploy_refuses(self):
         rows = self.merged()
         self.to_routing()
-        three = T.readback(self.THREE)
+        three = T.readback(self.THREE, new=self.THREE)
         three["detection"] = self.again(rows["detection"])  # only detection kept its merge deployment
         ev = {**T.staged("routing"), "services": {**three, "ledger": T.ledger_row()}}
         self.assertExact("READBACK_REPLAYED:detection:merge", self.close, "routing", ev)
-        ledger_again = T.ledger_row(deployment_id=rows["ledger"]["deployment_id"])  # Ledger not redeployed either
-        ev = {**T.staged("routing"), "services": {**T.readback(self.THREE), "ledger": ledger_again}}
+        ledger_again = T.ledger_row(deployment_id=rows["ledger"]["deployment_id"],
+                                    deployment_created_at=rows["ledger"]["deployment_created_at"])  # Ledger not redeployed either
+        ev = {**T.staged("routing"), "services": {**T.readback(self.THREE, new=self.THREE), "ledger": ledger_again}}
         self.assertExact("READBACK_REPLAYED:ledger:merge", self.close, "routing", ev)
         self.assertEqual(self.status_of("routing"), "UNKNOWN")
 
@@ -112,12 +113,12 @@ class ReadbackPerService(Exact, r4.Base):
         self.merged()
         self.to_routing()
         for bad, code in (({"source": "image", "image_sha256": T.LEDGER_OWNER_SHA}, "READBACK_LEDGER_NOT_OWNER_IMAGE"),
-                          (T.ledger_row(captured_at=captured_at(-3600)), "READBACK_NOT_FRESH"),
+                          (T.ledger_row(captured_at=captured_at(-3600), deployment_created_at=captured_at(-3601)), "DEPLOYMENT_NOT_AFTER_BEGIN:ledger"),
                           (T.ledger_row(deployment_id="not-a-uuid"), "READBACK_DEPLOYMENT_ID:ledger")):
             with self.subTest(code):
-                ev = {**T.staged("routing"), "services": {**T.readback(self.THREE), "ledger": bad}}
+                ev = {**T.staged("routing"), "services": {**T.readback(self.THREE, new=self.THREE), "ledger": bad}}
                 self.assertExact(code, self.close, "routing", ev)
-        ev = {**T.staged("routing"), "services": {**T.readback(self.THREE), "ledger": T.ledger_row()}}
+        ev = {**T.staged("routing"), "services": {**T.readback(self.THREE, new=self.THREE), "ledger": T.ledger_row()}}
         self.assertEqual(self.close("routing", ev), 0)
         self.assertIn("ledger", sr.chain_facts(sr.load_chain(self.run, *sr.load_manifest(self.run)), "routing")
                       ["readback_deployments"])
@@ -125,9 +126,9 @@ class ReadbackPerService(Exact, r4.Base):
     def test_secret_commit_staged_service_not_redeployed_refuses(self):
         rows = self.merged()
         self.to_secret_commit()
-        new = T.readback()
+        new = T.readback(new=("ledger", "orchestrator"))
         new["orchestrator"] = self.again(rows["orchestrator"])  # staged (writer names on it), kept merge's id
-        self.assertExact("READBACK_REPLAYED:orchestrator:merge", self.close, "secret-commit", self.secret_commit_ev(new))
+        self.assertExact("READBACK_REPLAYED:orchestrator:secret-commit", self.close, "secret-commit", self.secret_commit_ev(new))
         self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
 
     def test_positive_control_unstaged_service_may_keep_its_id(self):
@@ -136,7 +137,7 @@ class ReadbackPerService(Exact, r4.Base):
         (kills rt-mutagen M34's over-refusal direction)."""
         rows = self.merged()
         self.to_secret_commit()
-        new = T.readback()
+        new = T.readback(new=("ledger", "orchestrator"))
         for n in ("detection", "stripe-gateway"):
             new[n] = self.again(rows[n])
         self.assertEqual(self.close("secret-commit", self.secret_commit_ev(new)), 0)
@@ -144,7 +145,7 @@ class ReadbackPerService(Exact, r4.Base):
     def test_secret_commit_note_names_only_checked_services(self):
         self.merged()
         self.to_secret_commit()
-        self.assertEqual(self.close("secret-commit", self.secret_commit_ev(T.readback())), 0)
+        self.assertEqual(self.close("secret-commit", self.secret_commit_ev(T.readback(new=("ledger", "orchestrator")))), 0)
         rec = sr.chain_record(sr.load_chain(self.run, *sr.load_manifest(self.run)), "secret-commit", "PASS")
         self.assertIn("new deployment ids: ledger,orchestrator", rec["note"])
         self.assertNotIn("new deployments)", rec["note"])

@@ -362,7 +362,8 @@ class ClosedConfiguration(r13.LiveBase):
         self.out.truncate(0)
         self.assertEqual(self.call("begin", "closed-configuration"), 0)
         rec = sr.chain_record(sr.open_run(self.run, self.plan)[0].chain, "closed-configuration", "UNKNOWN")
-        self.assertEqual(rec["facts"], {"converge_roles": ["finance"]})
+        self.assertEqual(rec["facts"]["converge_roles"], ["finance"])
+        self.assertEqual(set(rec["facts"]), {"converge_roles", "ids"})
         printed = self.out.getvalue()
         self.assertIn("converged_values", printed)
         self.assertIn("Every difference must be one the frozen plan's own", printed)  # round 17: the step text

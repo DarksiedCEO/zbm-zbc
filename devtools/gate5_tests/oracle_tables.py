@@ -44,10 +44,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                            'railway_config_apply_used']},
                     'STAGED_KEYS': {'set': ['captured_at', 'readback_matches_frozen_plan', 'staged_services',
                                             'unrelated_staged_changes']},
-                    'REPOINT_FIELDS': {'set': ['branch_head_commit', 'deployment_commit', 'image_after_sha256',
-                                               'image_before_sha256', 'source_branch', 'source_repo']},
-                    'READBACK_FIELDS': {'set': ['captured_at', 'deployment_commit', 'deployment_id', 'image_sha256',
-                                                'source_branch', 'source_repo']},
+                    'REPOINT_FIELDS': {'set': ['branch_head_commit', 'deployment_commit', 'deployment_created_at',
+                                               'deployment_id', 'image_after_sha256', 'image_before_sha256', 'source_branch',
+                                               'source_repo']},
+                    'READBACK_FIELDS': {'set': ['captured_at', 'deployment_commit', 'deployment_created_at', 'deployment_id',
+                                                'image_sha256', 'source_branch', 'source_repo']},
                     'LEDGER_FIELDS': {'set': ['ledger_log_path', 'restart_policy_after', 'restart_policy_before',
                                               'settings_changed', 'variable_names', 'volume_id', 'volume_mount_path']},
                     'STOPPED_STATUSES': {'set': ['CRASHED', 'FAILED', 'REMOVED']},
@@ -123,7 +124,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                         "exec(compile(wb,wp,'exec'),g)\n",
                     'WRITER_FLAGS': {'tuple': ['exclusive-sitting', 'production-branch-pinned', 'manual-sealing',
                                                'presence-manifest-current']},
-                    'SECRETISH': {'re': '[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\\$\\{\\{',
+                    'SECRETISH': {'re': '[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\\$\\{\\{|gh[oprsu]_[A-Za-z0-9]{16}|github_pat_[A-Za-z0-9_]{16}|(?<![A-Za-z0-9])A[KS]IA[0-9A-Z]{16}',
                                   'flags': 32},
                     'STEPS': {'list': [{'dict': [['name', 'baseline'], ['kind', 'operator'], ['needs', {'tuple': []}],
                                                  ['actions',
@@ -204,7 +205,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'volume at /data, LEDGER_LOG_PATH under /data, variable names, '
                                                              'restart policy and all other settings unchanged; captured_at = '
                                                              'the instant of this readback (after this begin, at most 30 '
-                                                             'minutes old); record new rollback deployment IDs',
+                                                             'minutes old); record new rollback deployment IDs: per service '
+                                                             "deployment_id and deployment_created_at (round 19: Railway's own "
+                                                             'creation time; either the deployment the baseline export showed '
+                                                             'or one created after this begin)',
                                                              'Begin first rehearses every later step in memory (round 18): the '
                                                              'evidence an honest operator would give, built from the frozen '
                                                              "plan and local git, goes through each step's own begin and close "
@@ -230,8 +234,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'image digest recorded at the repoint; one deployment id per '
                                                              'service, all different (an id recorded earlier for another '
                                                              'service refuses); each row captured after this begin, at most 30 '
-                                                             'minutes old; the ids are recorded; operator attestation result '
-                                                             'PASS']}],
+                                                             'minutes old; the ids are recorded; each is still the deployment '
+                                                             'the repoint readback showed, with its deployment_created_at '
+                                                             '(round 19); operator attestation result PASS']}],
                                                  ['rollback',
                                                   'Revert commit on main; redeploy the recorded post-repoint deployment of any '
                                                   'service that left production@569b029.'],
@@ -339,7 +344,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'writer-state.json and with the begin export) and '
                                                              'live_variable_names: after the commit, every variable name each '
                                                              'written service has in production (names only: they do not prove '
-                                                             'the values)',
+                                                             'the values), with its own live_names_captured_at after this '
+                                                             'begin (round 19)',
                                                              'Read back (round 15: the runner checks commit AND deployment '
                                                              'ids): legacy Ledger, orchestrator, stripe-gateway and detection '
                                                              'each show repo DarksiedCEO/zbm-zbc, branch production, '
@@ -349,8 +355,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'the four ids must differ, an id recorded earlier for another '
                                                              'service refuses, and each of the four that this commit staged '
                                                              'must show a deployment id not recorded at any earlier step '
-                                                             '(READBACK_REPLAYED); the ids are recorded; zero staged changes '
-                                                             'remain']}],
+                                                             '(READBACK_REPLAYED) nor shown by the begin export, created after '
+                                                             'this begin (deployment_created_at, round 19); a service the '
+                                                             'commit did not touch still shows the deployment seen last; the '
+                                                             'ids are recorded; zero staged changes remain']}],
                                                  ['rollback',
                                                   'Do not discard: writes are durable. Reconcile names against '
                                                   'writer-state.json; redeploy recorded rollback deployments if a build '
@@ -375,7 +383,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Close evidence is the COMMISSIONED_CLOSED output object exactly '
                                                              'as compliance_commission.py prints it (both passes, same '
                                                              'proposal id, log_sha256) plus start_command_readback: null (D11 '
-                                                             'restored); Railway deployment status is never proof']}],
+                                                             'restored) and its start_command_captured_at, after this begin '
+                                                             '(round 19: it is null before the one-shot too); Railway '
+                                                             "deployment status is never proof. The guard's Compliance names "
+                                                             'at begin are the WHOLE list (round 19)']}],
                                                  ['rollback',
                                                   'Stop Compliance; leave store untouched for inspection; legacy Ledger '
                                                   'unchanged.'],
@@ -405,7 +416,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image '
                                                              'digest recorded at the repoint (D07)',
                                                              'Read back the Ledger: image-sourced, digest equal to the owner '
-                                                             'image the ledger-switch phase set']}],
+                                                             'image the ledger-switch phase set',
+                                                             'All four deployments are new: created after this begin '
+                                                             '(deployment_created_at, round 19), ids never seen before']}],
                                                  ['rollback',
                                                   'Restore recorded URL names to their pre-sitting references; redeploy '
                                                   'affected services.'],
@@ -492,8 +505,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'synthetic crash on the approved target, backup-trigger (D09); '
                                                              'matching email received',
                                                              'Close evidence: service, the crashed deployment_id (not recorded '
-                                                             'before in this run), deployment_status CRASHED, crashed_at and '
-                                                             'captured_at (both after this begin), matching_email_received']}],
+                                                             'before in this run) and its deployment_created_at (after this '
+                                                             'begin, round 19: the crash is made with a new deployment), '
+                                                             'deployment_status CRASHED, crashed_at and captured_at (both '
+                                                             'after this begin), matching_email_received']}],
                                                  ['rollback', 'Redeploy the recorded healthy deployment of the crash target.'],
                                                  ['evidence', 'crash'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'schedule-activation'], ['kind', 'operator'],
@@ -635,7 +650,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'same volume at /data, LEDGER_LOG_PATH under /data, variable '
                                                                 'names, restart policy and all other settings unchanged; '
                                                                 'captured_at = the instant of this readback (after this begin, '
-                                                                'at most 30 minutes old); record new rollback deployment IDs',
+                                                                'at most 30 minutes old); record new rollback deployment IDs: '
+                                                                'per service deployment_id and deployment_created_at (round '
+                                                                "19: Railway's own creation time; either the deployment the "
+                                                                'baseline export showed or one created after this begin)',
                                                                 'Begin first rehearses every later step in memory (round 18): '
                                                                 'the evidence an honest operator would give, built from the '
                                                                 "frozen plan and local git, goes through each step's own begin "
@@ -663,8 +681,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'image digest recorded at the repoint; one deployment id per '
                                                                 'service, all different (an id recorded earlier for another '
                                                                 'service refuses); each row captured after this begin, at most '
-                                                                '30 minutes old; the ids are recorded; operator attestation '
-                                                                'result PASS']}],
+                                                                '30 minutes old; the ids are recorded; each is still the '
+                                                                'deployment the repoint readback showed, with its '
+                                                                'deployment_created_at (round 19); operator attestation result '
+                                                                'PASS']}],
                                                     ['rollback',
                                                      'Revert commit on main; redeploy the recorded post-repoint deployment of '
                                                      'any service that left production@569b029.'],
@@ -782,7 +802,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'writer-state.json and with the begin export) and '
                                                                 'live_variable_names: after the commit, every variable name '
                                                                 'each written service has in production (names only: they do '
-                                                                'not prove the values)',
+                                                                'not prove the values), with its own live_names_captured_at '
+                                                                'after this begin (round 19)',
                                                                 'Read back (round 15: the runner checks commit AND deployment '
                                                                 'ids): legacy Ledger, orchestrator, stripe-gateway and '
                                                                 'detection each show repo DarksiedCEO/zbm-zbc, branch '
@@ -793,8 +814,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'four ids must differ, an id recorded earlier for another '
                                                                 'service refuses, and each of the four that this commit staged '
                                                                 'must show a deployment id not recorded at any earlier step '
-                                                                '(READBACK_REPLAYED); the ids are recorded; zero staged '
-                                                                'changes remain']}],
+                                                                '(READBACK_REPLAYED) nor shown by the begin export, created '
+                                                                'after this begin (deployment_created_at, round 19); a service '
+                                                                'the commit did not touch still shows the deployment seen '
+                                                                'last; the ids are recorded; zero staged changes remain']}],
                                                     ['rollback',
                                                      'Do not discard: writes are durable. Reconcile names against '
                                                      'writer-state.json; redeploy recorded rollback deployments if a build '
@@ -820,8 +843,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Close evidence is the COMMISSIONED_CLOSED output object '
                                                                 'exactly as compliance_commission.py prints it (both passes, '
                                                                 'same proposal id, log_sha256) plus start_command_readback: '
-                                                                'null (D11 restored); Railway deployment status is never '
-                                                                'proof']}],
+                                                                'null (D11 restored) and its start_command_captured_at, after '
+                                                                'this begin (round 19: it is null before the one-shot too); '
+                                                                "Railway deployment status is never proof. The guard's "
+                                                                'Compliance names at begin are the WHOLE list (round 19)']}],
                                                     ['rollback',
                                                      'Stop Compliance; leave store untouched for inspection; legacy Ledger '
                                                      'unchanged.'],
@@ -854,7 +879,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image '
                                                                 'digest recorded at the repoint (D07)',
                                                                 'Read back the Ledger: image-sourced, digest equal to the '
-                                                                'owner image the ledger-switch phase set']}],
+                                                                'owner image the ledger-switch phase set',
+                                                                'All four deployments are new: created after this begin '
+                                                                '(deployment_created_at, round 19), ids never seen before']}],
                                                     ['rollback',
                                                      'Restore recorded URL names to their pre-sitting references; redeploy '
                                                      'affected services.'],
@@ -950,8 +977,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'synthetic crash on the approved target, backup-trigger (D09); '
                                                                 'matching email received',
                                                                 'Close evidence: service, the crashed deployment_id (not '
-                                                                'recorded before in this run), deployment_status CRASHED, '
-                                                                'crashed_at and captured_at (both after this begin), '
+                                                                'recorded before in this run) and its deployment_created_at '
+                                                                '(after this begin, round 19: the crash is made with a new '
+                                                                'deployment), deployment_status CRASHED, crashed_at and '
+                                                                'captured_at (both after this begin), '
                                                                 'matching_email_received']}],
                                                     ['rollback',
                                                      'Redeploy the recorded healthy deployment of the crash target.'],
@@ -1125,77 +1154,87 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'READBACK_SOURCE': "source: the operator's readback; the runner checks its form, names, flags and capture "
                                        'time, it does not read Railway itself',
                     'EVIDENCE_KINDS': {'dict': [['baseline',
-                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
-                                                          ['code', 'BASELINE'],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['export', None]}]}], ['when', 'step'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'BASELINE'],
                                                           ['source',
                                                            "source: the operator's export of production; the runner compares "
                                                            'its content and checks its capture time, it does not read Railway '
                                                            'itself']]}],
                                                 ['adopt',
-                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
-                                                          ['code', 'ADOPT'],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['export', None]}]}], ['when', 'step'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'ADOPT'],
                                                           ['source',
                                                            "source: the operator's export of production; the runner compares "
                                                            'its content and checks its capture time, it does not read Railway '
                                                            'itself']]}],
                                                 ['converge',
-                                                 {'row': [['when', 'last'], ['fields', {'tuple': ['captured_at']}],
-                                                          ['code', 'CONVERGE'],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['export', None]}]}], ['when', 'last'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'CONVERGE'],
                                                           ['source',
                                                            "source: the operator's export of production; the runner compares "
                                                            'its content and checks its capture time, it does not read Railway '
                                                            'itself']]}],
                                                 ['inventory',
-                                                 {'row': [['when', 'last'], ['fields', {'tuple': ['captured_at']}],
-                                                          ['code', 'INVENTORY'],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['export', None]}]}], ['when', 'last'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'INVENTORY'],
                                                           ['source',
                                                            "source: the operator's export of production; the runner compares "
                                                            'its content and checks its capture time, it does not read Railway '
                                                            'itself']]}],
                                                 ['decisions',
-                                                 {'row': [['when', 'none'], ['fields', {'tuple': []}], ['code', 'DECISIONS'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'none'], ['fields', {'tuple': []}],
+                                                          ['code', 'DECISIONS'],
                                                           ['source',
                                                            'source: the pinned decisions file and the fingerprints typed at '
                                                            'this terminal; production is not read']]}],
                                                 ['writer_state',
-                                                 {'row': [['when', 'none'], ['fields', {'tuple': []}], ['code', 'WRITER'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'none'], ['fields', {'tuple': []}],
+                                                          ['code', 'WRITER'],
                                                           ['source',
                                                            "source: the writer's own state file in the run directory; "
                                                            'production is checked at begin of secret-commit']]}],
                                                 ['repoint',
-                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['rows', 'services']}]}],
+                                                          ['when', 'step'], ['fields', {'tuple': ['captured_at']}],
                                                           ['code', 'REPOINT'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['production_readback',
-                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['services.*.captured_at']}],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['rows', 'services']}]}],
+                                                          ['when', 'step'], ['fields', {'tuple': ['services.*.captured_at']}],
                                                           ['code', 'READBACK'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself; '
                                                            'the merge commit is checked with local git']]}],
                                                 ['staged',
-                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
+                                                 {'row': [['ids',
+                                                           {'tuple': [{'tuple': ['export', 'converged_export']},
+                                                                      {'tuple': ['receipt', 'alert_delivery_receipt_id']}]}],
+                                                          ['when', 'step'], ['fields', {'tuple': ['captured_at']}],
                                                           ['code', 'STAGED'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['seo_activation',
-                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
-                                                          ['code', 'HEALTH'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'step'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'HEALTH'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['secret_commit',
-                                                 {'row': [['when', 'step'],
-                                                          ['fields', {'tuple': ['captured_at', 'services.*.captured_at']}],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['rows', 'services']}]}],
+                                                          ['when', 'step'],
+                                                          ['fields',
+                                                           {'tuple': ['captured_at', 'services.*.captured_at',
+                                                                      'live_names_captured_at']}],
                                                           ['code', 'READBACK'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['ledger_switch',
-                                                 {'row': [['when', 'step'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'step'],
                                                           ['fields',
                                                            {'tuple': ['captured_at', 'compliance_names_captured_at']}],
                                                           ['code', 'LEDGER_SWITCH'],
@@ -1203,59 +1242,64 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['routing',
-                                                 {'row': [['when', 'step'],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['rows', 'services']}]}],
+                                                          ['when', 'step'],
                                                           ['fields', {'tuple': ['captured_at', 'services.*.captured_at']}],
                                                           ['code', 'READBACK'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['commission',
-                                                 {'row': [['when', 'none'], ['fields', {'tuple': []}], ['code', 'COMMISSION'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'step'],
+                                                          ['fields', {'tuple': ['start_command_captured_at']}],
+                                                          ['code', 'COMMISSION'],
                                                           ['source',
                                                            'source: the output of the image-pinned compliance_commission.py as '
                                                            'the operator copied it; it carries no capture time (accepted: the '
-                                                           'one-shot runs once per store) and start_command_readback is the '
-                                                           "operator's readback"]]}],
+                                                           'one-shot runs once per store); start_command_readback is the '
+                                                           "operator's readback with its own capture time"]]}],
                                                 ['crash',
-                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
-                                                          ['code', 'CRASH'],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['row', None]}]}], ['when', 'step'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'CRASH'],
                                                           ['source',
                                                            "source: the operator's statement that the deployment crashed and "
                                                            'that the matching email arrived; the runner checks the target, the '
                                                            'new deployment id and the times only']]}],
                                                 ['schedule',
-                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['captured_at']}],
-                                                          ['code', 'SCHEDULE'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'step'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'SCHEDULE'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['capacity',
-                                                 {'row': [['when', 'step'], ['fields', {'tuple': ['measured_at']}],
-                                                          ['code', 'CAPACITY'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'step'],
+                                                          ['fields', {'tuple': ['measured_at']}], ['code', 'CAPACITY'],
                                                           ['source',
                                                            "source: the operator's measurement; the runner computes the "
                                                            'thresholds from it']]}],
                                                 ['compliance_guard',
-                                                 {'row': [['when', 'last'], ['fields', {'tuple': ['captured_at']}],
-                                                          ['code', 'GUARD'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'last'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'GUARD'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['writer_export',
-                                                 {'row': [['when', 'last'], ['fields', {'tuple': ['captured_at']}],
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['export', None]}]}], ['when', 'last'],
+                                                          ['fields', {'tuple': ['captured_at']}],
                                                           ['code', 'SECRET_COMMIT_EXPORT'],
                                                           ['source',
                                                            "source: the operator's export of production; the runner compares "
                                                            'its content and checks its capture time, it does not read Railway '
                                                            'itself']]}],
                                                 ['commission_guard',
-                                                 {'row': [['when', 'last'], ['fields', {'tuple': ['captured_at']}],
-                                                          ['code', 'GUARD'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'last'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'GUARD'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['attest',
-                                                 {'row': [['when', 'none'], ['fields', {'tuple': []}], ['code', 'ATTEST'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'none'], ['fields', {'tuple': []}],
+                                                          ['code', 'ATTEST'],
                                                           ['source',
                                                            "source: the operator's statement only: the runner checks that "
                                                            "exactly this step's named checks are listed, not that they are "
@@ -1273,16 +1317,19 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['compliance_guard', None], ['writer_export', None], ['commission_guard', None],
                                               ['attest', None]]},
                     'CRASH_TARGET': 'backup-trigger',
-                    'CRASH_KEYS': {'set': ['captured_at', 'crashed_at', 'deployment_id', 'deployment_status',
-                                           'matching_email_received', 'service']},
+                    'CRASH_KEYS': {'set': ['captured_at', 'crashed_at', 'deployment_created_at', 'deployment_id',
+                                           'deployment_status', 'matching_email_received', 'service']},
                     'ROUTING_REDEPLOYED': {'tuple': ['detection', 'orchestrator', 'stripe-gateway']},
-                    'LEDGER_READBACK_FIELDS': {'set': ['captured_at', 'deployment_id', 'image_sha256', 'source']},
+                    'LEDGER_READBACK_FIELDS': {'set': ['captured_at', 'deployment_created_at', 'deployment_id', 'image_sha256',
+                                                       'source']},
                     'COMMISSION_LOG_RECORDS_MAX': 16,
                     'ATTEST_STEPS': {'tuple': ['merge', 'backup-proof', 'schedule-removal', 'portal', 'admission']},
                     'MERGE_BASE_COMMIT': '87e98a58580932eef882660318f4117dfe7c4569',
                     'COMMIT': {'re': '[0-9a-f]{40}', 'flags': 32},
                     'MAIN_REF': 'refs/remotes/origin/main',
                     'MAIN_LINE_LIMIT': 100000,
+                    'PARTIAL_CLONE_KEYS': '^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$',
+                    'CODE_IN_REPO': 'deploy/gate5/',
                     'PLANNED_MERGE': 'ffffffffffffffffffffffffffffffffffffffff',
                     'CAPTURE_WINDOW': {'seconds': 1800.0},
                     'CAPTURE_SKEW': {'seconds': 60.0},
@@ -1384,8 +1431,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                      '-\u202e\u2060-\u2069\ufeff\ud800-\udfff\U000e0000-\U000e007f]',
                                'flags': 32},
                  'JSON_DEPTH_LIMIT': 64,
-                 'SECRETISH': {'re': '[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\\$\\{\\{', 'flags': 32},
-                 'SECRET_TEXT': {'re': '(?:bearer|basic)[\\s:=]{1,8}["\']?(?=\\S{8})(?:\\S{0,200}[0-9_~+/=]|\\S{0,200}\\.[a-z0-9]|[a-z]{20}|(?-i:\\S{0,200}[a-z][A-Z]))|eyj[a-z0-9_-]{8}|(?<![a-z0-9-])--[a-z0-9-]{0,40}(?:password|passwd|passphrase|passcode|token|secret|credentials?|api-?key|access-?key|private-?key)(?:=|\\s{1,8}=?\\s{0,8})["\']?[^\\s"\'=-]|(?:^|\\s)-p(?:=|\\s{1,8})["\']?(?![/.]|[0-9]{1,5}(?::[0-9]{1,5})?(?:\\s|$))[^\\s"\'-]',
+                 'SECRETISH': {'re': '[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\\$\\{\\{|gh[oprsu]_[A-Za-z0-9]{16}|github_pat_[A-Za-z0-9_]{16}|(?<![A-Za-z0-9])A[KS]IA[0-9A-Z]{16}',
+                               'flags': 32},
+                 'SECRET_TEXT': {'re': '(?:bearer|basic)[\\s:=]{1,8}["\']?(?=\\S{8})(?:\\S{0,200}[0-9_~+/=]|\\S{0,200}\\.[a-z0-9]|[a-z]{20}|(?-i:\\S{0,200}[a-z][A-Z]))|eyj[a-z0-9_-]{8}|(?<![a-z0-9-])--[a-z0-9-]{0,40}(?:password|passwd|passphrase|passcode|token|secret|credentials?|api-?key|access-?key|private-?key)(?:=|\\s{1,8}=?\\s{0,8})["\']?[^\\s"\'=-]|(?:^|\\s)-p(?:=|\\s{1,8})["\']?(?![/.]|[0-9]{1,5}(?::[0-9]{1,5})?(?:\\s|$))[^\\s"\'-]|(?:^|\\s)-p["\']?(?![/.=]|[0-9]{1,5}(?::[0-9]{1,5})?(?:\\s|$))(?-i:[^\\s]{0,200}[0-9A-Z])|(?:^|\\s)(?:-u|--user)(?:=|\\s{1,8})?["\']?(?![0-9]{1,10}:[0-9]{1,10}(?:\\s|$))[^\\s:"\'/]{1,200}:[^\\s"\'/]',
                                  'flags': 34},
                  'URL_AUTHORITY': {'re': '[^/\\s?#]*', 'flags': 32},
                  'URL_SCHEME_CHARS': {'set': ['+', '-', '.', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C',

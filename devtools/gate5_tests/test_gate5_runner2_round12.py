@@ -179,7 +179,8 @@ class WalkThroughLiveShape(T.WholeSittingWiring):
                                                           "<approved-first-due-unix-seconds>",
                                                           "<approved-public-portal-digest>"])
         super().test_full_run()  # sitting 1: every step PASS, SITTING1_COMPLETE
-        facts = sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "new-resources")
+        facts = dict(sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "new-resources"))
+        self.assertEqual(set(facts.pop("ids")), {"deployment"})  # round 19
         t = self.frozen["target"]
         self.assertEqual(facts, {"services": {n: t["services"][n] for n in K.freeze_plan.NEW},
                                  "volumes": {n: t["volumes"][n] for n in K.freeze_plan.NEW_VOLUMES}})

@@ -95,7 +95,8 @@ class Base(unittest.TestCase):
         # eng-gate5-runner2: earlier steps are now recorded through the runner's bound hash chain; a bare
         # <step>.json file is refused as forged state (red team rt-revenant, Dec 20).
         chain_pass(self.run, self.plan, *names, facts={"secret-provision": {
-            "completed_names": ["compliance.COMPLIANCE_SERVICE_TOKEN"], "writer_state_sha256": "0" * 64}})  # round 17
+            "completed_names": ["compliance.COMPLIANCE_LEGAL_CALLER_TOKEN", "compliance.COMPLIANCE_LEGAL_TOKEN",
+                                "compliance.COMPLIANCE_SERVICE_TOKEN"], "writer_state_sha256": "0" * 64}})  # round 17
 
 
 # ---------------------------------------------------------------- 1. BLOCKER: commissioning Ledger URL
@@ -110,8 +111,10 @@ def good_guard():
 
 
 def good_commission_guard():
+    from runner2_support import SHORT_GUARD_NAMES, guard_names
     return {
         **good_guard(),
+        "compliance_variable_names": sorted({*guard_names(), *SHORT_GUARD_NAMES[1:3]}),  # round 19: the whole list
         "staged_on_compliance": {"LEDGER_SERVICE_URL": URL_8090, "start_command": sr.COMMISSION_ONE_SHOT},
         "unrelated_staged_changes": 0,
     }
@@ -190,7 +193,7 @@ class CommissionLedgerUrl(Base):
                 "--plan",
                 str(self.plan),
                 "--evidence",
-                self.evidence(good_commission_guard()),
+                self.evidence({**good_commission_guard(), "compliance_variable_names": __import__("runner2_support").guard_names()}),
             )
         self.assertEqual(sr.record(self.run, "compliance-commission")["status"], "UNKNOWN")
 
@@ -317,8 +320,10 @@ def good_repoint(frozen):
                 "deployment_commit": sr.PRODUCTION_COMMIT_FULL,
                 "image_before_sha256": "a" * 64,
                 "image_after_sha256": "a" * 64,
+                "deployment_id": i,
+                "deployment_created_at": at,
             }
-            for s in FOUR
+            for s, (i, at) in __import__("runner2_support").running(frozen).items()
         },
         "ledger": {
             "volume_id": vol["id"],
@@ -338,7 +343,7 @@ def good_repoint(frozen):
 class RepointEvidence(Base):
     def test_good_passes_and_prints_no_ids(self):
         from runner2_support import chain_begin
-        self.pass_steps("decisions")
+        self.pass_steps("baseline", "decisions")
         chain_begin(self.run, self.plan, "production-branch-repoint")  # round 17: captured after the begin
         note = sr.verify("repoint", good_repoint(self.frozen), self.run, self.frozen)
         self.assertIn("production", note)
@@ -350,6 +355,8 @@ class RepointEvidence(Base):
             f(e)
             return e
 
+        self.pass_steps("baseline", "decisions")
+        __import__("runner2_support").chain_begin(self.run, self.plan, "production-branch-repoint")
         cases = [
             (lambda e: e["services"]["ledger"].update(deployment_commit="a1b2c3d"), "REPOINT_COMMIT:ledger"),
             (lambda e: e["services"]["detection"].update(branch_head_commit="a1b2c3d"), "REPOINT_COMMIT:detection"),
@@ -385,11 +392,15 @@ class RepointEvidence(Base):
         # recorded at the repoint; merge needs an attestation PASS; secret-commit names must equal writer-state.json.
         self.pass_steps("production-branch-repoint")
         full = K.sitting_runner.PRODUCTION_COMMIT_FULL
-        from runner2_support import captured_at, chain_begin, deployment_id
+        from runner2_support import captured_at, chain_begin, deployment_id, running
         chain_begin(self.run, self.plan, "merge", "secret-commit")  # round 7: readbacks are captured after begin
-        svc = {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": full,
-                   "image_sha256": "a" * 64, "deployment_id": deployment_id(), "captured_at": captured_at()}
-               for s in FOUR}
+
+        def rows(new=()):
+            ids = {**running(self.frozen), **{s: [deployment_id(), captured_at(15)] for s in new}}
+            return {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": full,
+                        "image_sha256": "a" * 64, "deployment_id": ids[s][0], "deployment_created_at": ids[s][1],
+                        "captured_at": captured_at()} for s in FOUR}
+        svc = rows()
         from runner2_support import merge_evidence
         rb = merge_evidence(svc)
         self.assertTrue(sr.verify("production_readback", rb, self.run, self.frozen))
@@ -409,6 +420,8 @@ class RepointEvidence(Base):
             "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
             "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run),
         }
+        staged["live_names_captured_at"] = captured_at()
+        svc = rows(new=("ledger",))  # round 19: the commit staged the Ledger
         self.assertTrue(sr.verify("secret_commit", {**staged, "services": svc}, self.run, self.frozen))
         bad = copy.deepcopy(svc)
         bad["ledger"]["deployment_commit"] = COMMIT  # the short form is no longer enough after the repoint

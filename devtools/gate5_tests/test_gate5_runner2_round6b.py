@@ -406,8 +406,9 @@ class MergeProofMutagen(Refuses, unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def test_true_merge_passes(self):
-        self.assertTrue(sr.merge_commit_check(self.merge, self.reviewed))
+    def test_a_true_merge_onto_a_main_that_moved_refuses(self):
+        """Round 19: a true merge too must have the reviewed head's tree (this fixture's main has a file the head lacks)."""
+        self.assertRefused("MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD", sr.merge_commit_check, self.merge, self.reviewed)
 
     def test_r26_later_commit_is_not_the_merge(self):
         self.assertRefused("MERGE_COMMIT_NOT_THE_MERGE", sr.merge_commit_check, self.later, self.reviewed)

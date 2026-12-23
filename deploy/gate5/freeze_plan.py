@@ -108,19 +108,24 @@ def check_plan_values(obj, code):
 
 # Round 17 (class G; rt-gremlin secret-exposed build.buildCommand/watchPatterns): the ONE credential filter, used by the
 # freeze on every string of an export and by the sitting runner on every string of its evidence (secretish).
-SECRETISH = re.compile(r'[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\$\{\{')
+SECRETISH = re.compile(r'[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\$\{\{'
+                       r'|gh[oprsu]_[A-Za-z0-9]{16}|github_pat_[A-Za-z0-9_]{16}|(?<![A-Za-z0-9])A[KS]IA[0-9A-Z]{16}')  # round 19
 # Round 18 (class F; coordinator probe): credentials written as text. (1) an authorization value: Bearer or Basic, then 8 or
 # more characters that are not a plain word (a digit, one of _~+/=, an inner dot, a capital
 # inside, or 20 letters); (2) a JSON web token
 # anywhere; (3) a command-line flag whose name ENDS in a credential word, followed by a value (--password X, --db-token=X);
-# (4) -p <value> unless the value is a path or a port (mkdir -p /data, -p 8080:80). A flag that names a variable or a file
+# (4) -p <value> unless the value is a path or a port (mkdir -p /data, -p 8080:80); round 19: attached too (-pS3cret),
+# when it holds a digit or a capital (-path and -print are plain words); (5) round 19: -u or --user <name>:<password>, unless
+# both are numbers (a container's uid:gid). A flag that names a variable or a file
 # (--port-var NAME, --token-file /x) is none of these. Every repeat is bounded: linear on any input.
 SECRET_TEXT = re.compile(
     r"""(?:bearer|basic)[\s:=]{1,8}["']?(?=\S{8})(?:\S{0,200}[0-9_~+/=]|\S{0,200}\.[a-z0-9]|[a-z]{20}|(?-i:\S{0,200}[a-z][A-Z]))"""
     r"""|eyj[a-z0-9_-]{8}"""
     r"""|(?<![a-z0-9-])--[a-z0-9-]{0,40}(?:password|passwd|passphrase|passcode|token|secret|credentials?|api-?key|access-?key|private-?key)"""
     r"""(?:=|\s{1,8}=?\s{0,8})["']?[^\s"'=-]"""
-    r"""|(?:^|\s)-p(?:=|\s{1,8})["']?(?![/.]|[0-9]{1,5}(?::[0-9]{1,5})?(?:\s|$))[^\s"'-]""", re.I)
+    r"""|(?:^|\s)-p(?:=|\s{1,8})["']?(?![/.]|[0-9]{1,5}(?::[0-9]{1,5})?(?:\s|$))[^\s"'-]"""
+    r"""|(?:^|\s)-p["']?(?![/.=]|[0-9]{1,5}(?::[0-9]{1,5})?(?:\s|$))(?-i:[^\s]{0,200}[0-9A-Z])"""
+    r"""|(?:^|\s)(?:-u|--user)(?:=|\s{1,8})?["']?(?![0-9]{1,10}:[0-9]{1,10}(?:\s|$))[^\s:"'/]{1,200}:[^\s"'/]""", re.I)
 # Credentials embedded in a URL (linear): ANY userinfo in a scheme://authority (user:password@, :password@, token@).
 URL_AUTHORITY = re.compile(r'[^/\s?#]*')
 URL_SCHEME_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-')
@@ -692,6 +697,16 @@ def check_baseline_shape(b, expect, staged=None):
         need(type(s['stagedChanges']) is list, 'BASELINE_SCHEMA')
     check_baseline_values(b, expect, staged)
 
+def in_no_order(xs):
+    """Round 19 (rt-gremlin list_order): a list whose order Railway does not promise, in one order and without repeats."""
+    return [json.loads(k) for k in sorted({json.dumps(x, sort_keys=True) for x in xs})]
+
+def build_view(build):
+    """The build block as compared. watchPatterns has no order, unless a pattern starts with '!': like in a .gitignore, a
+    later pattern then overrides an earlier one, and the order has meaning."""
+    w = build.get('watchPatterns')
+    return dict(build) if w is None or any(x.startswith('!') for x in w) else {**build, 'watchPatterns': in_no_order(w)}
+
 def export_model(b):
     """Round 12 (B1, the ONE export model; rt-gremlin validation-inconsistent:freeze_plan.py:313): the shape-checked
     export parsed once into {project, environment, captured_at, services: {name: {id, source, deploy, variableNames,
@@ -713,9 +728,10 @@ def export_model(b):
         need(len(listed) == len(s['volumes']) and listed == mounts, 'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n)
         services[n] = {'id': s['service']['id'], 'source': dict(cfg['source'] or {}),
                        'deploy': deploy_model(cfg['deploy']),
-                       'build': dict(cfg['build']),  # round 16: the whole block, as reported
+                       'build': build_view(cfg['build']),  # round 16: the whole block, as reported
                        'variableNames': sorted(s['variableNames']),
-                       'domains': s['domains'], 'tcpProxies': s['tcpProxies'], 'stagedChanges': s['stagedChanges'],
+                       'domains': {k: in_no_order(v) for k, v in s['domains'].items()},
+                       'tcpProxies': in_no_order(s['tcpProxies']), 'stagedChanges': s['stagedChanges'],
                        'mounts': mounts,
                        'state': s['service']['state'],  # round 16: null = not reported
                        'latestDeployment': s['latestDeployment']}  # round 16: null = no deployment

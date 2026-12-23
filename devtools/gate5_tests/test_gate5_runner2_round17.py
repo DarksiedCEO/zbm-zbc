@@ -198,7 +198,8 @@ class Notes(r13.LiveBase):
             self.assertTrue(row.source.startswith("source: "))
             self.assertIn(row.when, ("step", "last", "none"))
             self.assertEqual(row.when == "none", row.fields == ())
-        with patch.object(sr, "_verify_kind", lambda *a: ("n", None)), patch.object(sr, "capture_gate", lambda *a: None):
+        with patch.object(sr, "_verify_kind", lambda *a: ("n", None)), patch.object(sr, "capture_gate", lambda *a: None), \
+                patch.object(sr, "shown_ids", lambda *a: []):
             for k in kinds:
                 self.assertEqual(sr.verify_facts(k, {}, self.run, self.frozen, step="x", ctx=object())[0],
                                  "n; " + K.sitting_runner.EVIDENCE_KINDS[k].source)
@@ -266,16 +267,16 @@ class CaptureTimes(T.Base):
                             msg = refused(sr.verify, kind, ev, self.run, self.frozen, step=step)
                             self.assertIsNotNone(msg)
                             if bad == old:
-                                self.assertRegex(msg, "_NOT_FRESH$|^CRASH_NOT_AFTER_BEGIN$")  # crash: before crashed_at
+                                self.assertRegex(msg, "_NOT_FRESH$|^CRASH_NOT_AFTER_BEGIN$|^DEPLOYMENT_CREATED_AFTER_READBACK:")  # crash: before crashed_at
         self.assertGreater(n, 60)
 
     def test_a_readback_kind_without_a_capture_rule_is_a_listed_exception(self):
         self.assertEqual({k for k, r in K.sitting_runner.EVIDENCE_KINDS.items() if r.when == "none"},
-                         {"decisions", "writer_state", "commission", "attest"})
+                         {"decisions", "writer_state", "attest"})
 
     def test_the_gate_reads_only_what_the_table_says(self):
         """A kind whose verifier forgot the time is still refused by the gate."""
-        with patch.object(sr, "_verify_kind", lambda *a: ("n", None)):
+        with patch.object(sr, "_verify_kind", lambda *a: ("n", None)), patch.object(sr, "shown_ids", lambda *a: []):
             for kind, row in K.sitting_runner.EVIDENCE_KINDS.items():
                 if row.when != "none":
                     with self.subTest(kind):
@@ -287,7 +288,8 @@ class CaptureTimes(T.Base):
                                                           "UNKNOWN")["at"])
         ok = rs.crash_evidence()
         note, facts = sr.verify_facts("crash", ok, self.run, self.frozen)
-        self.assertEqual(facts, {"crash_deployment_id": ok["deployment_id"]})
+        self.assertEqual(facts, {"crash_deployment_id": ok["deployment_id"], "ids": {"deployment": {
+            "backup-trigger": [ok["deployment_id"], ok["deployment_created_at"]]}}})
         self.assertIn("operator's statement", note)
         for change, code in (({"service": "observer"}, "CRASH_TARGET_NOT_APPROVED"),
                              ({"deployment_status": "FAILED"}, "CRASH_EMAIL_NOT_PROVEN"),
@@ -295,7 +297,8 @@ class CaptureTimes(T.Base):
                              ({"deployment_id": "x"}, "CRASH_DEPLOYMENT_ID"), ({"deployment_id": None}, "CRASH_DEPLOYMENT_ID"),
                              ({"crashed_at": None}, "CRASH_SCHEMA"), ({"crashed_at": "x"}, "CRASH_SCHEMA"),
                              ({"captured_at": None}, "CRASH_SCHEMA"), ({"extra": 1}, "CRASH_SCHEMA"),
-                             ({"crashed_at": stamp(begun - dt.timedelta(seconds=1))}, "CRASH_NOT_AFTER_BEGIN"),
+                             ({"crashed_at": stamp(begun - dt.timedelta(seconds=1))}, "DEPLOYMENT_CREATED_AFTER_READBACK:backup-trigger"),
+                             ({"deployment_created_at": stamp(begun - dt.timedelta(seconds=1))}, "DEPLOYMENT_NOT_AFTER_BEGIN:backup-trigger"),
                              ({"crashed_at": rs.captured_at(30)}, "CRASH_NOT_AFTER_BEGIN")):
             with self.subTest(change):
                 self.assertEqual(refused(sr.verify, "crash", {**ok, **change}, self.run, self.frozen), code)
@@ -732,7 +735,7 @@ class GitAnswers(unittest.TestCase):
             self.assertIn("merge commit is on main", sr.merge_commit_check(self.squash, self.reviewed))
         self.assertGreater(len(calls), 12)
         for i, args in enumerate(calls):
-            question = "--is-ancestor" in args
+            question = "--is-ancestor" in args or args[0] == "config"
             for code in (128, 129, -9, 2, 255) + (() if question else (1,)):
                 n = [0]
 
@@ -768,7 +771,7 @@ class GitAnswers(unittest.TestCase):
     def test_exit_statuses_are_read_in_these_places_only(self):
         self.assertEqual(callers("returncode"), {"run_tool", "_run_writer"})
         self.assertEqual(callers("_git"), {"git_out", "git_yes"})
-        self.assertEqual(callers("git_yes"), {"is_ancestor"})
+        self.assertEqual(callers("git_yes"), {"is_ancestor", "git_answers"})
 
     def test_a_shallow_checkout_or_an_empty_lane_is_no_answer(self):
         real = sr._git

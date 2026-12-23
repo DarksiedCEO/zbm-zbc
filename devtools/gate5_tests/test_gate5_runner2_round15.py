@@ -625,10 +625,10 @@ class ReceiptReuse(r13.LiveBase):
     """rt-revenant stale-state-accepted:2474 (info): a receipt id already recorded in this run refuses."""
 
     def test_a_recorded_string_refuses_and_a_new_receipt_is_recorded(self):
-        ctx = types.SimpleNamespace(chain=[
+        ctx = types.SimpleNamespace(m=None, chain=[
             {"step": "merge", "status": "PASS", "note": "n", "evidence_sha256": "e" * 64,
              "facts": {"readback_deployments": {"ledger": "dep-0000000000000001"}}},
-            {"step": "control-activation", "status": "UNKNOWN", "at": dt.datetime.now(U).isoformat()}])
+            {"step": "control-activation", "status": "UNKNOWN", "facts": None, "at": dt.datetime.now(U).isoformat()}])
         base = {"staged_services": ["coordinator", "observer"],
                 "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "control_health": "healthy",
                 "control_authentication": "PASS", "captured_at": captured_at()}
@@ -637,7 +637,8 @@ class ReceiptReuse(r13.LiveBase):
                                      self.run, self.frozen, step="control-activation", ctx=ctx), "ALERT_RECEIPT_REUSED")
             note, facts = sr.verify_facts("staged", dict(base, alert_delivery_receipt_id="receipt-new-0001"), self.run,
                                           self.frozen, step="control-activation", ctx=ctx)
-        self.assertEqual(facts, {"alert_delivery_receipt_id": "receipt-new-0001"})
+        self.assertEqual(facts, {"alert_delivery_receipt_id": "receipt-new-0001", "ids": {
+            "receipt": {"alert delivery": ["receipt-new-0001", None]}}})
         self.assertIn("not verified by the runner", note)
 
 

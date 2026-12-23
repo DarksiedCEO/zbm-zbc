@@ -100,7 +100,8 @@ EARLY = {
     "FIRST_DUE_IN_PAST": ("control-activation", frozen_with, lambda: [patch.object(sr, "first_due_for", lambda now: 1_000_000_000)]),
     # the frozen plan's own operations
     "PLAN_DOES_NOT_CONVERGE:*": ("baseline", lambda: plan_with(keep("closed-configuration", lambda o: o["tool"] != "delete_variables"))),
-    "CONVERGE_VALUES_SCHEMA:*": ("closed-configuration", lambda: plan_with(keep("closed-configuration", lambda o: o["tool"] != "set_variables"))),
+    "CONVERGE_VALUES_SCHEMA:*": ("closed-configuration", lambda: plan_with(lambda f: next(
+        o for o in ops(f, "closed-configuration") if o["tool"] == "set_variables")["arguments"]["variables"].pop("PORT"))),
     "CONVERGE_VALUE:*:*": ("closed-configuration", lambda: plan_with(lambda f: next(
         o for o in ops(f, "closed-configuration") if o["tool"] == "set_variables")["arguments"]["variables"].update(PORT="1"))),
     "CONVERGE_FIRST_DUE_NOT_READ_BACK": ("closed-configuration", lambda: plan_with(lambda f: [
@@ -114,12 +115,12 @@ EARLY = {
         next(p for p in f["phases"] if p["name"] == "closed-configuration")))),
     "REPOINT_SOURCE:*": (REPOINT, lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main"))),
     "ADOPT_INCOMPLETE:*": ("new-resources", lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main")),
-                           lambda: [patch.object(sr, "repoint_check", lambda ev, f: ("n", {"images": {
+                           lambda: [patch.object(sr, "repoint_check", lambda ev, f, r: ("n", {"images": {
                                n: r["image_after_sha256"] for n, r in ev["services"].items()}})),
                                     patch.object(sr, "merge_commit_check", lambda *a: "n"),
                                     patch.object(sr, "production_readback", lambda *a, **k: {})]),
     "READBACK_NOT_PRODUCTION_*:*": ("merge", lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main")),
-                                    lambda: [patch.object(sr, "repoint_check", lambda ev, f: ("n", {"images": {
+                                    lambda: [patch.object(sr, "repoint_check", lambda ev, f, r: ("n", {"images": {
                                         n: r["image_after_sha256"] for n, r in ev["services"].items()}}))]),
     "READBACK_LEDGER_NOT_OWNER_IMAGE": ("routing", lambda: plan_with(set_op(
         "ledger-switch", "connect_service_source", "image", "ghcr.io/x/ledger@sha256:" + "1" * 64))),
@@ -149,7 +150,8 @@ EARLY = {
 }
 
 
-GIT_EARLY = ("MERGE_COMMIT_UNVERIFIABLE", "MERGE_LANE_EMPTY", "MERGE_ALREADY_ON_MAIN", "MAIN_MOVED_NOT_IN_REVIEWED_HEAD")
+GIT_EARLY = ("MERGE_COMMIT_UNVERIFIABLE", "MERGE_LANE_EMPTY", "MERGE_ALREADY_ON_MAIN", "MAIN_MOVED_NOT_IN_REVIEWED_HEAD",
+             "REVIEWED_HEAD_HAS_OTHER_CODE:*")
 
 # What cannot be known before production-branch-repoint, by reason. The reasons are printed in the checklist (Round 18, "What
 # the rehearsal cannot know"); a test pins that. '*' stands for a computed part of a code.
@@ -163,7 +165,8 @@ LATE = {
         CRASH_TARGET_NOT_APPROVED FIRST_DUE_INVALID INVENTORY_* LEDGER_LOG_PATH_NOT_ON_VOLUME LEDGER_SETTINGS_CHANGED
         LEDGER_VARIABLES_CHANGED LEDGER_VOLUME_CHANGED OWNER_NOT_HEALTHY RAILWAY_CONFIG_APPLY_USED
         READBACK_DEPLOYMENT_IDS_NOT_DISTINCT READBACK_ID_OF_OTHER_SERVICE:*:* READBACK_IMAGE_NOT_REPOINT_IMAGE:*
-        READBACK_REPLAYED:*:* REPOINT_COMMIT:* REPOINT_IMAGE_CHANGED:* REPOINT_STAGED_MISMATCH SECRET_COMMIT_*
+        READBACK_REPLAYED:*:* DEPLOYMENT_CREATED_AT_CHANGED:* DEPLOYMENT_CREATED_AFTER_READBACK:* DEPLOYMENT_NOT_AFTER_BEGIN:*
+        DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:* COMMISSION_GUARD_COMPLIANCE_NAMES ID_IS_A_*_ID:*:* REPOINT_COMMIT:* REPOINT_IMAGE_CHANGED:* REPOINT_STAGED_MISMATCH SECRET_COMMIT_*
         SECRET_COMMIT_LIVE_NAMES:*:* SECRET_COMMIT_NAMES_NOT_BEGIN_EXPORT SECRET_COMMIT_NAMES_NOT_WRITER_STATE
         SECRET_COMMIT_SERVICES_NOT_WRITER_STATE SEO_KILL_SWITCH_NOT_ENGAGED STAGED_MISMATCH WRITER_NOT_COMPLETE
         WRITER_STATE_CHANGED WRITER_STATE_NO_NAMES WRITER_STATE_SCHEMA WRITER_STATE_TOO_MANY_NAMES""",
@@ -180,7 +183,7 @@ LATE = {
         CAPACITY_SCHEMA COMMISSION_SCHEMA CONVERGE_VALUES_SCHEMA CRASH_DEPLOYMENT_ID CRASH_SCHEMA EVIDENCE_KEY_COLLISION
         EVIDENCE_TIMESTAMP_INVALID EVIDENCE_TIMESTAMP_NOT_CANONICAL JSON_TOO_DEEP LEDGER_SCHEMA READBACK_DEPLOYMENT_ID:*
         READBACK_SCHEMA READBACK_SCHEMA:* READBACK_SERVICE_SET REPOINT_SCHEMA REPOINT_SCHEMA:* REPOINT_SERVICE_SET
-        SECRET_COMMIT_LIVE_NAMES_SERVICES SECRET_COMMIT_SCHEMA STAGED_SCHEMA""",
+        DEPLOYMENT_CREATED_AT_INVALID:* READBACK_CAPTURED_AT_INVALID SECRET_COMMIT_LIVE_NAMES_SERVICES SECRET_COMMIT_SCHEMA STAGED_SCHEMA""",
     "GUARD FILE: a fault in the Compliance guard file: it stops the run (approved fatal rule)": """
         GUARD_EVIDENCE_MALFORMED""",
     "BEFORE: refused by the read-only baseline step, or by every command that loads the run or the plan": """
@@ -392,8 +395,8 @@ class TheRecordedTip(T.Base):
                           (rs.merge_fixture()[1] + "0", "MERGE_MAIN_TIP_NOT_RECORDED"), (rs.merge_fixture()[1], None)):
             for facts in ({"main_tip": tip}, *((None,) if tip is None else ())):
                 begun = {"step": REPOINT, "status": "UNKNOWN", "facts": facts, "note": None, "evidence_sha256": None}
-                run = type("R", (), {"chain": [begun], "d": None})()
-                with self.subTest(facts=facts), patch.object(sr, "production_readback", lambda *a: {}), \
+                run = type("R", (), {"chain": [begun], "d": None, "m": None})()
+                with self.subTest(facts=facts), patch.object(sr, "production_readback", lambda *a: {}), patch.object(sr, "shown_ids", lambda *a: []), \
                         patch.object(sr, "capture_gate", lambda *a: None):
                     self.assertEqual(refused(sr.verify, "production_readback", ev, None, self.frozen, step="merge", ctx=run), code)
 

@@ -352,8 +352,8 @@ class ReadbackReplay(Exact, r4.Base):
         replay = {n: {**r, "captured_at": captured_at(1)} for n, r in rows.items()}  # same deployments, new stamp
         # Round 8: per service (the first staged repo-sourced service, sorted, that kept merge's id).
         msg = self.assertRefused("READBACK_REPLAYED:", self.close, "secret-commit", self.secret_commit_ev(replay))
-        self.assertTrue(msg.endswith(":merge"), msg)
-        self.assertEqual(self.close("secret-commit", self.secret_commit_ev(T.readback())), 0)
+        self.assertTrue(msg.endswith(":secret-commit"), msg)  # round 19: its begin export showed them last
+        self.assertEqual(self.close("secret-commit", self.secret_commit_ev(T.readback(new=("ledger", "orchestrator")))), 0)
 
     def test_rows_replayed_into_routing_refuse(self):
         rows = self.merged()

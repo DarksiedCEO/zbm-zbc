@@ -299,15 +299,17 @@ class OtherRules(r11.Admission):
         for bad in ("a", "b"):
             for claim, due in (((good, True), set()), ((None, True), {"merge"}), ((good, False), {"merge"}),
                                (({**good, "run_id": "x"}, True), {"merge"}), (({**good, "step": "x"}, True), {"merge"})):
+                mk, covered = claim
+                claims = {"a" * 64: {**good, "n": 1}, "b" * 64: {**good, "n": 1}, bad * 64: mk and {**mk, "n": 1 if covered else 2}}
                 with self.subTest(bad=bad, claim=claim), patch.object(
-                        sr, "evidence_claim_anchored", lambda i, ks: claim if i == bad * 64 else (good, True)):  # noqa: B023
+                        sr, "registry_claims", lambda ks: ({k: v for k, v in claims.items() if v}, 1)):  # noqa: B023
                     self.assertEqual(sr.revoke_due(run), due)
 
-        def down(i, ks):
+        def down(ks):
             raise sr.Refused("KEYSTORE_READ_FAILED")
         later = [rec("routing", "UNKNOWN", sha=None)]
         stop = [{"step": "merge", "status": "STOP", "evidence_sha256": None, "facts": None}]
-        with patch.object(sr, "evidence_claim_anchored", down):
+        with patch.object(sr, "registry_claims", down):
             self.assertEqual(sr.revoke_due(run), {"merge"})
             run.chain = chain + stop
             self.assertEqual(sr.revoke_due(run), {"merge"})

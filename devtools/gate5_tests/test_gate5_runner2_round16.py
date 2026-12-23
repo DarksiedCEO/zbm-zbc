@@ -323,10 +323,10 @@ class ReceiptValuesOnly(r13.LiveBase):
     case-insensitively."""
 
     def verify(self, rid):
-        ctx = types.SimpleNamespace(chain=[
+        ctx = types.SimpleNamespace(m=None, chain=[
             {"step": "merge", "status": "PASS", "note": "n", "evidence_sha256": "e" * 64,
              "facts": {"readback_deployments": {"ledger": "Dep-AbCdEf-0001"}, "planned_writes": 3}},
-            {"step": "control-activation", "status": "UNKNOWN", "at": dt.datetime.now(U).isoformat()}])
+            {"step": "control-activation", "status": "UNKNOWN", "facts": None, "at": dt.datetime.now(U).isoformat()}])
         ev = {"staged_services": ["coordinator", "observer"], "unrelated_staged_changes": 0,
               "readback_matches_frozen_plan": True, "control_health": "healthy", "control_authentication": "PASS",
               "captured_at": captured_at(), "alert_delivery_receipt_id": rid}

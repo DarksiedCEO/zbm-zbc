@@ -87,6 +87,36 @@ def custody_for(frozen, extra=()):
     return None if base is None else list(base) + [x for x in extra if x not in base]
 
 
+# Round 19 (class A): the deployments the four repo-sourced services run after the repoint (one constant set per process). The raw
+# baseline's own, when it shows one: the repoint starts no new build there.
+REPO_SERVICES = ("detection", "ledger", "orchestrator", "stripe-gateway")
+RUNNING = {n: [str(_uuid.uuid4()), "2026-12-0%dT08:00:00.000Z" % (i + 1)] for i, n in enumerate(REPO_SERVICES)}
+
+
+def running(frozen=None):
+    """{service: [deployment id, created]} as production runs them after the repoint of `frozen` (else the newest plan)."""
+    import json
+    frozen = frozen or next((f for f in reversed(_FROZEN) if f.get("kind") == "sitting"), None)
+    raw = _RAW_BASELINES.get(frozen["baseline_sha256"]) if frozen else None
+    shown = {x["service"]["name"]: x["latestDeployment"] for x in json.loads(raw)["services"]} if raw else {}
+    return {n: [shown[n]["id"], shown[n]["at"]] if shown.get(n) else list(RUNNING[n]) for n in REPO_SERVICES}
+
+
+_LAST_RUN = []  # [run directory, frozen plan] of the newest history a test recorded
+
+
+SHORT_GUARD_NAMES = ["COMPLIANCE_DATA_DIR", "COMPLIANCE_LEGAL_CALLER_TOKEN", "COMPLIANCE_LEGAL_TOKEN", "COMPLIANCE_SERVICE_TOKEN", "PORT"]
+
+
+def guard_names(run_dir=None, frozen=None):
+    """Compliance's whole list of names after the writer, for a run (else the one a test recorded last): the independent
+    converged export plus the names the secret-provision record lists."""
+    if run_dir is None:
+        run_dir, frozen = _LAST_RUN
+    names = next(x["variableNames"] for x in independent_export(frozen, converged=True)["services"] if x["service"]["name"] == "compliance")
+    return sorted(set(names) | set(recorded_writer_names(run_dir).get("compliance", [])))
+
+
 def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extra=()):
     """Record a legitimate begun-and-passed history for `names` in a bound run (creating the manifest if needed).
 
@@ -95,6 +125,7 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
     """
     facts = dict(facts or {})
     run, frozen, plan_sha, code = sr.open_run(run_dir, plan_path, create=True)
+    _LAST_RUN[:] = [run_dir, frozen]
     own_latches(run, frozen, names)
     if run is None:
         m, m_sha = sr.create_manifest(run_dir, plan_sha, frozen, code)
@@ -109,6 +140,10 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
         f = facts.get(n)
         if n == 'production-branch-repoint' and f is None:
             f = {'images': images or {s: IMAGE for s in K.phase_templates.REPO_SOURCED}}
+        if n == 'production-branch-repoint' and 'ids' not in f:
+            f = {**f, 'ids': {'deployment': running(frozen)}}  # round 19: what the repoint readback showed
+        if n == 'baseline' and f is None and frozen.get('kind') == 'sitting':
+            f = {'ids': {'deployment': running(frozen)}}  # round 19: what the baseline export showed
         if n == 'decisions' and f is None:
             f = decisions_facts()  # round 9: what a real decisions PASS records (DECISIONS_CHANGED reads it)
         run.append(n, 'PASS', facts=f)
@@ -364,6 +399,8 @@ def authorized(baseline):
         if n == "client-portal":
             s["config"]["source"] = None
             s["variableNames"] = []
+        if n in REPO_SERVICES and s["latestDeployment"] is None:
+            s["latestDeployment"] = {"id": RUNNING[n][0], "at": RUNNING[n][1]}  # round 19: these four run today
         if n == "backup-trigger":  # the trigger holds only its coordinator token (names_precheck: trigger-extra)
             s["variableNames"] = sorted(names.get(n, set()))
     return baseline
@@ -429,11 +466,17 @@ def git_repo(path):
     base = git("rev-parse", "HEAD")
     git("checkout", "-qb", "lane")
     (path / "f").write_text("lane\n")
-    git("commit", "-qam", "lane")
+    # Round 19: the reviewed head holds the code that runs (REVIEWED_HEAD_HAS_OTHER_CODE otherwise).
+    import shutil
+    (path / "deploy/gate5").mkdir(parents=True)
+    for n in K.freeze_plan.INPUTS:
+        shutil.copyfile(os.path.join(os.path.dirname(sr.__file__), n), path / "deploy/gate5" / n)
+    git("add", "-A")
+    git("commit", "-qm", "lane")
     reviewed = git("rev-parse", "HEAD")
     git("checkout", "-q", "main")
-    (path / "f").write_text("lane\n")
-    git("commit", "-qam", "squash")
+    git("merge", "-q", "--squash", "lane")
+    git("commit", "-qm", "squash")
     squash = git("rev-parse", "HEAD")
     # Round 7: the later main commit touches another file, so main's tip still holds the lane's change (a revert of
     # f is MERGE_REVERTED_ON_MAIN, tested separately).
@@ -511,7 +554,7 @@ def captured_at(ahead=20):
 def crash_evidence(**changes):
     """Round 17: crash-notification's close evidence: the approved target (D09), a new deployment id, a crash after the
     begin and a readback after the crash."""
-    return {"service": "backup-trigger", "deployment_id": deployment_id(), "deployment_status": "CRASHED",
+    return {"service": "backup-trigger", "deployment_id": deployment_id(), "deployment_created_at": captured_at(10), "deployment_status": "CRASHED",
             "crashed_at": captured_at(15), "matching_email_received": True, "captured_at": captured_at(20), **changes}
 
 
@@ -563,7 +606,7 @@ def begun_before(step, instant):
     second before `instant` (the evidence's capture time), so the evidence is captured after the step's begin."""
     import types
     t = _dt.datetime.fromisoformat(instant.replace('Z', '+00:00')) - _dt.timedelta(seconds=1)
-    return types.SimpleNamespace(chain=[{'step': step, 'status': 'UNKNOWN', 'at': t.isoformat()}])
+    return types.SimpleNamespace(m=None, chain=[{'step': step, 'status': 'UNKNOWN', 'at': t.isoformat(), 'facts': None}])
 
 
 def deployment_id():
@@ -772,6 +815,8 @@ def independent_export(frozen, converged=False, captured=None, repointed=True):
         for x in b["services"]:
             if x["service"]["name"] in REPOINT_SERVICES:
                 x["config"]["source"] = dict(REPOINT_SOURCE)
+                i, at = running(frozen)[x["service"]["name"]]
+                x["latestDeployment"] = {"id": i, "at": at}
     if converged:
         by_name = {x["service"]["name"]: x for x in b["services"]}
         # Round 17 (class F): the operations are oracle_facts' literals, never the plan's own (so a wrong value in the
@@ -867,7 +912,21 @@ def with_converge_evidence(argv, frozen_path, write):
         if type(e) is dict and "staged_names" in e and "live_variable_names" not in e and "--run" in argv:
             from pathlib import Path
             run_dir = Path(argv[argv.index("--run") + 1])
-            argv = argv[:i] + [write({**e, "live_variable_names": live_names(json.loads(open(frozen_path).read()), run_dir)})] + argv[i + 1:]
+            e = {**e, "live_variable_names": live_names(json.loads(open(frozen_path).read()), run_dir)}
+            argv = argv[:i] + [write({"live_names_captured_at": captured_at(), **e})] + argv[i + 1:]
+        elif type(e) is dict and "live_variable_names" in e and "live_names_captured_at" not in e:
+            argv = argv[:i] + [write({**e, "live_names_captured_at": captured_at()})] + argv[i + 1:]
+    if argv[:2] == ["begin", "compliance-commission"] and "--evidence" in argv and "--run" in argv:
+        # Round 19: the guard as the tests build it lists five names; the real one lists all Compliance has at that point.
+        i = argv.index("--evidence") + 1
+        from pathlib import Path
+        try:
+            g = json.loads(open(argv[i], "rb").read())
+        except (ValueError, OSError):
+            return argv
+        if type(g) is dict and g.get("compliance_variable_names") == SHORT_GUARD_NAMES:
+            whole = guard_names(Path(argv[argv.index("--run") + 1]), json.loads(open(frozen_path).read()))
+            return argv[:i] + [write({**g, "compliance_variable_names": whole})] + argv[i + 1:]
     if argv[:2] == ["begin", "secret-commit"] and "--evidence" in argv:
         # Round 17/18: a test that gives exactly the well-formed guard gets the production export begin needs, as its own
         # file; a test's own {guard fields, production_export} object is given as the two files it stands for.

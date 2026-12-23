@@ -62,7 +62,8 @@ class Base(r13.LiveBase):
     def close_evidence(self, **kw):
         return {"staged_services": sorted({n.split(".")[0] for n in self.WRITTEN}), "staged_names": list(self.WRITTEN),
                 "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": rs.captured_at(),
-                "services": T.readback(), "live_variable_names": rs.live_names(self.frozen, self.run), **kw}
+                "services": T.readback(new=("ledger",)), "live_variable_names": rs.live_names(self.frozen, self.run),
+                "live_names_captured_at": rs.captured_at(), **kw}
 
 
 class ExportIsItsOwnFile(Base):
@@ -270,21 +271,24 @@ class Order(Base):
         self.assertEqual(sr.nested_exports("attest", {"converged_export": e}), [])
 
     def test_too_many_values_refuse_before_anything_walks_them(self):
-        raw = lambda n: json.dumps({"a": [0] * (n - 1)}).encode()  # noqa: E731 - the key counts too
+        raw = lambda n, x=0: json.dumps({"a": [x] * (n - 3)}).encode()  # noqa: E731 - the object, the key and the list count too
         self.assertIsNone(refused(sr.strict_json, raw(100_000), "X"))
         self.assertEqual(refused(sr.strict_json, raw(100_001), "X"), "X_TOO_MANY_VALUES")
+        self.assertEqual(refused(sr.strict_json, raw(100_001, []), "X"), "X_TOO_MANY_VALUES")  # round 19: empty lists count
 
 
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
-    "_verify_kind": 7,
+    "_verify_kind": 8,
+    "repoint_check": 2, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
+    "with_ids": 2,  # facts, not evidence
     "guard_first": 1,  # the guard fields of a file that also holds the export (then refused)
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
-    "": 1, "_begin": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
+    "": 1, "_begin": 2, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
     "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1,
     # the rehearsal makes evidence; it takes none
-    "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 1, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 6,
-    "Rehearsal.export": 1, "Rehearsal.staged": 1, "Rehearsal.staged_step": 2, "Rehearsal.step": 1,
+    "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 2, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 6,
+    "Rehearsal.export": 1, "Rehearsal.staged": 1, "Rehearsal.staged_step": 3, "Rehearsal.step": 1,
     "Rehearsal.write_secrets": 3, "Rehearsal.write_secrets.read": 1}
 
 

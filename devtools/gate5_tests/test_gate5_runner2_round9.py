@@ -332,15 +332,15 @@ class ReadbackCrossService(Exact, r4.Base):
                      "compliance-commission", "ledger-switch")
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "routing")
-        fresh = T.readback(self.THREE)
+        fresh = T.readback(self.THREE, new=self.THREE)
         rot = {"detection": self.again(rows["orchestrator"], fresh["detection"]),
                "orchestrator": self.again(rows["stripe-gateway"], fresh["orchestrator"]),
                "stripe-gateway": self.again(rows["ledger"], fresh["stripe-gateway"])}
         ledger = T.ledger_row(deployment_id=rows["detection"]["deployment_id"])
         ev = {**T.staged("routing"), "services": {**rot, "ledger": ledger}}
-        self.assertExact("READBACK_REPLAYED:detection:merge", self.close, "routing", ev)
+        self.assertExact("READBACK_ID_OF_OTHER_SERVICE:detection:orchestrator", self.close, "routing", ev)  # round 19
         ev = {**T.staged("routing"), "services": {**fresh, "ledger": ledger}}  # only the Ledger row recycled
-        self.assertExact("READBACK_REPLAYED:ledger:merge", self.close, "routing", ev)
+        self.assertExact("READBACK_ID_OF_OTHER_SERVICE:ledger:detection", self.close, "routing", ev)
         self.assertEqual(self.status_of("routing"), "UNKNOWN")
 
     def test_secret_commit_with_swapped_merge_ids_refuses(self):
@@ -348,19 +348,19 @@ class ReadbackCrossService(Exact, r4.Base):
         self.history("new-resources", "closed-configuration", "secret-provision")
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "secret-commit", "--evidence", self.ev(T.guard()))
-        new = T.readback()
+        new = T.readback(new=("ledger", "orchestrator"))
         new["ledger"] = self.again(rows["orchestrator"], new["ledger"])
         new["orchestrator"] = self.again(rows["ledger"], new["orchestrator"])
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": new}
-        self.assertExact("READBACK_REPLAYED:ledger:merge", self.close, "secret-commit", ev)
+        self.assertExact("READBACK_ID_OF_OTHER_SERVICE:ledger:orchestrator", self.close, "secret-commit", ev)
 
     def test_kept_id_must_be_the_services_own(self):
         rows = self.merged()
         self.history("new-resources", "closed-configuration", "secret-provision")
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "secret-commit", "--evidence", self.ev(T.guard()))
-        new = T.readback()
+        new = T.readback(new=("ledger", "orchestrator"))
         new["detection"] = self.again(rows["stripe-gateway"], new["detection"])  # not redeployed, wrong service's id
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": T.WRITER_NAMES,
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": new}

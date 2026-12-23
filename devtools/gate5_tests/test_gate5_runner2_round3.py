@@ -240,7 +240,7 @@ class WriterStateBinding(Base):
 
     def commit_ev(self, names):
         return {"staged_services": sorted({n.split(".")[0] for n in names}), "staged_names": names,
-                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
+                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
 
     def test_emptied_writer_state_cannot_commit_zero_names(self):
         self.provision()
@@ -426,6 +426,7 @@ class FirstDueRecordedAtClosedConfiguration(Base):
         facts = sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "closed-configuration")
         parts = facts.pop("evidence_parts")  # round 17: the nested converged_export's own identity
         self.assertEqual((len(parts), len(parts[0])), (1, 64))
+        self.assertEqual(set(facts.pop("ids")), {"deployment"})  # round 19
         self.assertEqual(facts, {"first_due_utc_seconds": first_due()})
 
 
@@ -468,6 +469,8 @@ class CommissionExactOutput(Base):
         for bad in cases:
             with self.subTest(bad=str(bad)[:80]), self.assertRaises(sr.Refused):
                 sr.verify("commission", bad, self.run, self.frozen)
+        self.history("baseline")
+        __import__("runner2_support").chain_begin(self.run, self.plan, "compliance-commission")
         self.assertTrue(sr.verify("commission", good, self.run, self.frozen))
 
 
@@ -1315,7 +1318,7 @@ class Round3MutationKills(Base):
     def test_secret_commit_with_unrelated_staged_changes_refuses(self):
         self.history("production-branch-repoint", "secret-provision")
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
-              "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "unrelated_staged_changes": 1, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
+              "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "live_names_captured_at": __import__("runner2_support").captured_at(), "unrelated_staged_changes": 1, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
         self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit", ev, self.run, self.frozen)
         self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit",
                            {**ev, "unrelated_staged_changes": 0, "readback_matches_frozen_plan": False},

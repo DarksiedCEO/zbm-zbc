@@ -58,7 +58,7 @@ PHASE_SET = {
     "owner-limits": ["finance", "ledger", "legal", "seo"],
     "control-activation": ["coordinator", "observer"],
 }
-WRITER_NAMES = ["compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "orchestrator.ORCH_TOKEN"]
+WRITER_NAMES = ["compliance.COMPLIANCE_LEGAL_CALLER_TOKEN", "compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "orchestrator.ORCH_TOKEN"]
 
 
 def compliance_names(written=WRITER_NAMES):
@@ -96,11 +96,14 @@ def staged(step):
             "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at()}
 
 
-def readback(names=FOUR, commit=FULL, image=IMG):
-    # Round 7: every row carries a fresh deployment id and captured_at (see runner2_support.captured_at).
-    from runner2_support import captured_at, deployment_id
+def readback(names=FOUR, commit=FULL, image=IMG, new=()):
+    # Round 7: every row carries a deployment id and captured_at (see runner2_support.captured_at). Round 19: the deployment
+    # the run saw last, or (new) one created after the step's begin.
+    from runner2_support import captured_at, deployment_id, running
+    ids = {**running(), **{s: [deployment_id(), captured_at(15)] for s in new}}
     return {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": commit,
-                "image_sha256": image, "deployment_id": deployment_id(), "captured_at": captured_at()} for s in names}
+                "image_sha256": image, "deployment_id": ids[s][0], "deployment_created_at": ids[s][1],
+                "captured_at": captured_at()} for s in names}
 
 
 LEDGER_OWNER_SHA = "61bd908be485600b06aa2b54bdeb12521eedda9571dea0c10d9fa1379ed00f89"  # release_images.json ledger
@@ -110,12 +113,13 @@ def ledger_row(**kw):
     """Round 8: routing's Ledger row: the owner image, plus a fresh deployment id and captured_at like the others."""
     from runner2_support import captured_at, deployment_id
     return {"source": "image", "image_sha256": LEDGER_OWNER_SHA, "deployment_id": deployment_id(),
-            "captured_at": captured_at(), **kw}
+            "deployment_created_at": captured_at(15), "captured_at": captured_at(), **kw}
 
 
 def routing_rb(ledger=None):
     """Routing readback (Q3): three production@569b029 services plus the Ledger on its owner image."""
-    return {**readback(("detection", "orchestrator", "stripe-gateway")),
+    three = ("detection", "orchestrator", "stripe-gateway")
+    return {**readback(three, new=three),
             "ledger": ledger if ledger is not None else ledger_row()}
 
 
@@ -135,7 +139,8 @@ def repoint(frozen):
     vol = frozen["preserve"]["ledger"]["volume"]
     return {"services": {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production",
                              "branch_head_commit": FULL, "deployment_commit": FULL, "image_before_sha256": IMG,
-                             "image_after_sha256": IMG} for s in FOUR},
+                             "image_after_sha256": IMG, "deployment_id": i, "deployment_created_at": at}
+                         for s, (i, at) in __import__("runner2_support").running(frozen).items()},
             "ledger": {"volume_id": vol["id"], "volume_mount_path": "/data", "ledger_log_path": "/data/ledger/l.jsonl",
                        "variable_names": frozen["preserve"]["ledger"]["variableNames"],
                        # round 15: the frozen Ledger deploy block's policy (absent: null)
@@ -151,7 +156,7 @@ def commission():
             "seed_approved": False, "listener_started": False, "scheduler_started": False,
             "passes": [{"existing_store": False, "proposal_id": "prop-synthetic-1", "log_records": 3},
                        {"existing_store": True, "proposal_id": "prop-synthetic-1", "log_records": 4}],
-            "start_command_readback": None}
+            "start_command_readback": None, "start_command_captured_at": __import__("runner2_support").captured_at()}
 
 
 OWNER_OK = {"native_health": "healthy", "control_authentication": "PASS"}
@@ -580,21 +585,21 @@ class SecretCommitBinding(Base):
         # Round 7 (rt-counterfeit vacuous-success-condition:1456): well-formed evidence, so the refusal comes from the
         # writer-state binding itself (exact codes), not from the schema.
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
-              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
         ws = self.run / "writer-state.json"
         kept = ws.read_bytes()
         ws.unlink()
         self.assertExactRefusal("WRITER_NOT_COMPLETE", self.close, "secret-commit", ev)
         ws.write_bytes(kept.replace(b'"attempted_name": null', b'"attempted_name":  null'))  # other bytes, same names
-        self.assertExactRefusal("WRITER_STATE_CHANGED", self.close, "secret-commit", {**ev, "services": readback()})
+        self.assertExactRefusal("WRITER_STATE_CHANGED", self.close, "secret-commit", {**ev, "services": readback(new=("ledger", "orchestrator"))})
         self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
 
     def test_mismatched_names_refuse(self):
         (self.run / "writer-state.json").write_text(json.dumps(
             {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
         for ev in (self.base_shape(["totally-unrelated-service"]),
-                   {**staged("ledger-switch"), "staged_names": WRITER_NAMES[:2], "services": readback()},
-                   {**staged("ledger-switch"), "staged_names": WRITER_NAMES + ["seo.SEO_X"], "services": readback()}):
+                   {**staged("ledger-switch"), "staged_names": WRITER_NAMES[:2], "services": readback(new=("ledger", "orchestrator"))},
+                   {**staged("ledger-switch"), "staged_names": WRITER_NAMES + ["seo.SEO_X"], "services": readback(new=("ledger", "orchestrator"))}):
             with self.subTest(ev=str(ev)[:60]), self.assertRaises(sr.Refused):
                 self.close("secret-commit", ev)
         self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
@@ -605,7 +610,7 @@ class SecretCommitBinding(Base):
         (self.run / "writer-state.json").write_text(json.dumps(
             {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": list(reversed(WRITER_NAMES)),
-              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
         self.assertEqual(self.close("secret-commit", ev), 0)
         self.assertEqual(self.status_of("secret-commit"), "PASS")
 
@@ -858,15 +863,16 @@ class EvidenceFuzzNeverCrashes(Base):
             "baseline": self.baseline, "repoint": repoint(self.frozen), "staged": staged("owner-limits"),
             "production_readback": merge_evidence(readback()),
             "secret_commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
-                              "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
-                              "services": readback()},
+                              "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "live_names_captured_at": __import__("runner2_support").captured_at(), "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
+                              "services": readback(new=("ledger", "orchestrator"))},
             "ledger_switch": {**staged("ledger-switch"), "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": compliance_names()},
             "routing": {**staged("routing"), "services": routing_rb()},
             "seo_activation": {"staged_services": ["seo"], "unrelated_staged_changes": 0,
                                "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "seo_capabilities_by_env": sorted(sr.SEO_KILLED),
                                **owner_ok()},  # R10-Q2
             "compliance_guard": guard(), "writer_export": __import__("runner2_support").commit_guard(self.frozen, guard(), self.run)["production_export"],
-            "commission_guard": commission_guard(), "commission": commission(),
+            "commission_guard": {**commission_guard(), "compliance_variable_names": __import__("runner2_support").guard_names()},
+            "commission": commission(),
             "crash": __import__("runner2_support").crash_evidence(),
             "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(), "first_due_utc_seconds": first_due()},
             "attest": att("backup-proof"), "inventory": __import__("runner2_support").inventory_export(self.frozen),
@@ -901,7 +907,7 @@ class EvidenceFuzzNeverCrashes(Base):
             self.fail("v2 verifiers take a step and a run context")
         self.history("production-branch-repoint", "closed-configuration", "secret-provision")
         from runner2_support import chain_begin
-        chain_begin(self.run, self.plan, "merge", "secret-commit", "routing",  # round 7: readbacks after the begin
+        chain_begin(self.run, self.plan, "compliance-commission", "merge", "secret-commit", "routing",  # round 7: readbacks after the begin
                     "capacity",  # round 10 (B3): capacity is measured after its begin
                     "baseline", "owner-activation:seo",  # R10-Q1/Q2: baseline and seo readbacks after their begin
                     "new-resources",  # round 12: the ADOPT export is captured after its begin
@@ -1804,7 +1810,7 @@ class ChainAndManifestRules(Base):
         from runner2_support import chain_begin
         chain_begin(self.run, self.plan, "secret-commit")  # round 7: the readback is captured after the begin
         good = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
-                "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
+                "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "live_names_captured_at": __import__("runner2_support").captured_at(), "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
         self.assertTrue(sr.verify("secret_commit", good, self.run, self.frozen))
         for ev, code in (({**good, "staged_names": WRITER_NAMES[:2] + ["orchestrator.OTHER_NAME"]},
                           "SECRET_COMMIT_NAMES_NOT_WRITER_STATE"),
@@ -1872,10 +1878,11 @@ class WholeSittingWiring(Base):
             # Round 12 (path A): ADOPT and CONVERGE read production exports taken after their begin.
             "new-resources": lambda: plan_export(self.frozen),
             "closed-configuration": lambda: closed_configuration_close(self.frozen, first_due()),
-            "secret-commit": lambda: {"staged_services": sorted({x.split(".")[0] for x in self.written_names()}),
+            "secret-commit": lambda: {"live_names_captured_at": __import__("runner2_support").captured_at(),
+                                      "staged_services": sorted({x.split(".")[0] for x in self.written_names()}),
                                       "staged_names": self.written_names(),
                                       "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
-                                      "services": readback()},
+                                      "services": readback(new=[s for s in FOUR if any(x.startswith(s + ".") for x in self.written_names())])},
             "compliance-commission": commission(),
             "ledger-switch": lambda: {**staged("ledger-switch"),
                                       "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": compliance_names(self.written_names())},
