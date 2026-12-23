@@ -48,6 +48,36 @@ def full_export():
     return b
 
 
+# Round 18 (class F): texts that carry a credential, and texts that do not (the live start commands' flags among them).
+_JWT = "eyJ" + "hbGciOiJI"
+SECRET_TEXTS = ("Authorization Bearer " + _JWT, _JWT, "bearer abcdef12", "Bearer " + "q" * 20, "BASIC dXNlcjpwYXNz",
+                "x --password hunter2", "x --token abc", "x --db-secret v", "x --api-key k", "x -p hunter2", "x --Password v")
+PLAIN_TEXTS = ["Bearer authentication is on", "a bearer token is used", "Bearer authentication.", "basic health check passed",
+               "mkdir -p /data", "run -p 8080", "x --port-var COMPLIANCE_PORT --state-dir-var COMPLIANCE_DATA_DIR",
+               "x --token-file /x", "x --token-var NAME", "no --password", "the --password --force", "a -path x", "step -p"]
+# What begin of secret-commit lets an export list as staged: a new name, one that exists already, and another service's.
+STAGEABLE = ("legal.LEGAL_LINK_TAG_KEY", "legal.LEGAL_DATA_DIR", "seo.SEO_NEW_KEY")
+
+
+def staged(legal, flags=(True, True), seo=(), seo_flag=None, written=None):
+    """A mutation: the export in the staged form. written: the writer's names (default: those of STAGEABLE this row
+    stages, i.e. all of them are staged; STAGEABLE itself when it stages none). A flag of None is left out."""
+    mine = ["legal." + n for n in legal if type(n) is str] if type(legal) is list else []
+    mine = tuple(x for x in mine + ["seo." + n for n in seo] if x in STAGEABLE)
+
+    def change(b):
+        for x, names, flag in ((svc(b, "legal"), legal, flags[0]), (svc(b, "seo"), list(seo), seo_flag)):
+            x["stagedChanges"] = names
+            x.pop("staged", None)
+            if flag is not None:
+                x["staged"] = flag
+        b["environment"].pop("staged", None)
+        if flags[1] is not None:
+            b["environment"]["staged"] = flags[1]
+        return ("STAGED", written or mine or STAGEABLE)
+    return change
+
+
 def rows():
     """[(name, mutate(export), outcome)] for kind 'sitting'."""
     R = []
@@ -68,6 +98,7 @@ def rows():
     det = lambda b: svc(b, "detection")  # noqa: E731
     dep = lambda b: cfg(b, "detection")["deploy"]  # noqa: E731
     bld = lambda b: cfg(b, "detection")["build"]  # noqa: E731
+    img = lambda b: cfg(b, "legal")["source"]  # noqa: E731
     src = lambda b: cfg(b, "detection")["source"]  # noqa: E731
     v0 = lambda b: vol(b, "legal")  # noqa: E731
     mnt = lambda b: vol(b, "legal")["mountedOn"]  # noqa: E731
@@ -111,7 +142,14 @@ def rows():
         lambda b: cfg(b, "legal")["source"].update(image="x/y@sha256:" + "0" * 63 + "g"),
         lambda b: src(b).update(branch="b@sha256:" + "0" * 64), lambda b: cfg(b, "legal")["source"].update(
             image="0" * 40 + "/y@sha256:" + "0" * 64),
-        lambda b: det(b)["volumes"].append({"-----BEGIN": 1}))
+        lambda b: det(b)["volumes"].append({"-----BEGIN": 1}),
+        # round 18 (rt-mutagen freeze_plan.py:145): the digest's left edge, one character at a time
+        *put(img, "image", "0" * 32 + "@sha256:" + "0" * 64, "a/" + "0" * 32 + "@sha256:" + "0" * 64,
+             "https://user:pw@sha256:" + "0" * 64, "x/y@sha256:" + "0" * 65, "x/y@sha256:" + "0" * 64 + "\n"),
+        # round 18 (class F): an authorization value, a JSON web token, flags with a value
+        *put(top, "limitations", *([x] for x in SECRET_TEXTS)), *put(top, "authority", *SECRET_TEXTS))
+    bad("image digest", ["legal:source"], *put(img, "image", "0" * 31 + "@sha256:" + "0" * 64, "a/" + "0" * 31 + "@sha256:" + "0" * 64))
+    bad("not a secret text", [], *put(top, "limitations", PLAIN_TEXTS))
     # ---- top level
     bad("schema", "BASELINE_VALUE:schema", *put(top, "schema", 2, True, "1", 1.0, None))
     bad("no schema", [], *drop(top, "schema"), *drop(top, "authority"), *drop(top, "limitations"))
@@ -122,10 +160,29 @@ def rows():
     bad("limitations", "BASELINE_VALUE:limitations", *put(top, "limitations", "x", None, [5], ["a=b"], [""], ["x"] * 17,
                                                           ["w" * 301]))
     bad("not a credential", "BASELINE_VALUE:limitations", *put(top, "limitations", ["://u@h"], ["x ://u@h x"]))
-    bad("a plain address", [], *put(top, "limitations", ["see https://host/x"]))
+    bad("a plain address", "BASELINE_VALUE:limitations", *put(top, "limitations", ["see https://host/x"], ["a; b"], ["source: x"], ["a|b"]))
     bad("not an object", "BASELINE_SCHEMA", lambda b: ("REPLACE", None), lambda b: ("REPLACE", []))
     bad("limitations 16", [], *put(top, "limitations", ["x"] * 16, []))
     # ---- environment
+    # round 18 (class C): the staged form, with the writer's names allowed
+    new, old = "LEGAL_LINK_TAG_KEY", "LEGAL_DATA_DIR"
+    bad("staged names", ["legal:names-extra:" + new], staged([new, old]), staged([new], (None, None)), staged([new], (True, None)))
+    bad("staged existing name", [], staged([old]), staged([], (False, False)), staged([], (None, None)))
+    bad("staged two services", ["legal:names-extra:" + new, "seo:names-extra:SEO_NEW_KEY"],
+        staged([new], seo=["SEO_NEW_KEY"], seo_flag=True))
+    bad("staged some of them", "STAGED_INCOMPLETE:seo.SEO_NEW_KEY", staged([new, old], written=STAGEABLE))
+    bad("staged one of them", "STAGED_INCOMPLETE:legal.LEGAL_DATA_DIR,legal.LEGAL_LINK_TAG_KEY",
+        staged([], (None, True), seo=["SEO_NEW_KEY"], seo_flag=True, written=STAGEABLE))
+    bad("staged foreign", "STAGED_CHANGES_PRESENT", staged(["OTHER"]), staged([new, "OTHER"]), staged([], seo=[new]),
+        staged(["SEO_NEW_KEY"]))
+    bad("staged not plain names", "BASELINE_VALUE:stagedChanges", staged([{new: None}]), staged([new, new]), staged([5]),
+        staged([None]), staged(["legal." + new]), staged([[new]]))
+    bad("staged object", "BASELINE_SCHEMA", staged({new: None}), staged({new: {"isDeleted": True}}), staged(new), staged(None))
+    bad("staged flag", "BASELINE_VALUE:staged", staged([new], (7, True)), staged([new], (True, 9)), staged([new], (True, {"x": 1})),
+        staged([], (0, False)), staged([], (False, 0)), staged([new], ("true", True)), staged([], (False, "")))
+    bad("staged flag alone", "BASELINE_STAGED", staged([], (False, True)), staged([], (None, True)))
+    bad("staged flags disagree", "BASELINE_INCONSISTENT:STAGED", staged([new], (False, True)), staged([new], (True, False)),
+        staged([], (True, False)), staged([new], (None, False)), staged([new], seo_flag=True))
     bad("env staged", "BASELINE_STAGED", *put(env, "staged", True, None, 0), *put(det, "staged", True, None, 0))
     bad("staged absent", [], *drop(env, "staged"), *drop(det, "staged"))
     bad("region", "BASELINE_VALUE:region", *put(env, "region", "", "US", 5))

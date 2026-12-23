@@ -109,6 +109,18 @@ def check_plan_values(obj, code):
 # Round 17 (class G; rt-gremlin secret-exposed build.buildCommand/watchPatterns): the ONE credential filter, used by the
 # freeze on every string of an export and by the sitting runner on every string of its evidence (secretish).
 SECRETISH = re.compile(r'[0-9a-fA-F]{32,}|(sk|rk|pk|whsec|re)_[A-Za-z0-9_]{8,}|-----BEGIN|\$\{\{')
+# Round 18 (class F; coordinator probe): credentials written as text. (1) an authorization value: Bearer or Basic, then 8 or
+# more characters that are not a plain word (a digit, one of _~+/=, an inner dot, a capital
+# inside, or 20 letters); (2) a JSON web token
+# anywhere; (3) a command-line flag whose name ENDS in a credential word, followed by a value (--password X, --db-token=X);
+# (4) -p <value> unless the value is a path or a port (mkdir -p /data, -p 8080:80). A flag that names a variable or a file
+# (--port-var NAME, --token-file /x) is none of these. Every repeat is bounded: linear on any input.
+SECRET_TEXT = re.compile(
+    r"""(?:bearer|basic)[\s:=]{1,8}["']?(?=\S{8})(?:\S{0,200}[0-9_~+/=]|\S{0,200}\.[a-z0-9]|[a-z]{20}|(?-i:\S{0,200}[a-z][A-Z]))"""
+    r"""|eyj[a-z0-9_-]{8}"""
+    r"""|(?<![a-z0-9-])--[a-z0-9-]{0,40}(?:password|passwd|passphrase|passcode|token|secret|credentials?|api-?key|access-?key|private-?key)"""
+    r"""(?:=|\s{1,8}=?\s{0,8})["']?[^\s"'=-]"""
+    r"""|(?:^|\s)-p(?:=|\s{1,8})["']?(?![/.]|[0-9]{1,5}(?::[0-9]{1,5})?(?:\s|$))[^\s"'-]""", re.I)
 # Credentials embedded in a URL (linear): ANY userinfo in a scheme://authority (user:password@, :password@, token@).
 URL_AUTHORITY = re.compile(r'[^/\s?#]*')
 URL_SCHEME_CHARS = frozenset('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+.-')
@@ -124,9 +136,9 @@ def url_credential(s):
     return False
 
 def secretish(s):
-    return SECRETISH.search(s) is not None or url_credential(s)
+    return SECRETISH.search(s) is not None or SECRET_TEXT.search(s) is not None or url_credential(s)
 
-IMAGE_DIGEST = re.compile('@sha256:[0-9a-f]{64}')
+IMAGE_DIGEST = re.compile('(.*@)sha256:[0-9a-f]{64}', re.S)
 
 def credential_free(o, code='BASELINE_MAY_CONTAIN_SECRET'):
     """Round 17: every key and string of an export (any depth). The only long hex allowed is one image digest, at the
@@ -141,9 +153,10 @@ def credential_free(o, code='BASELINE_MAY_CONTAIN_SECRET'):
         elif type(v) is list:
             stack.extend((key, x) for x in v)
         elif type(v) is str:
-            if key == 'image' and IMAGE_DIGEST.fullmatch(v[-72:]) is not None:
-                v = v[:-72]
-            need(not secretish(v), code)
+            # Round 18 (rt-mutagen freeze_plan.py:145): the digest is what the pattern matched, never a counted length;
+            # the '@' stays, so userinfo in front of it is still seen.
+            digest = IMAGE_DIGEST.fullmatch(v) if key == 'image' else None
+            need(not secretish(v if digest is None else digest.group(1)), code)
 
 class Refused(ValueError):
     pass
@@ -435,6 +448,9 @@ REPO_NAME = re.compile(r'[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}')
 BRANCH = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/-]{0,127}')
 IMAGE = re.compile(r'[a-z0-9][a-z0-9._/:@-]{0,254}')
 LIMITATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.;:()_/-]{0,299}")  # no '=', '@', quotes (round 7: nor ') or braces
+# Round 18 (rt-puppeteer forged_source): a limitation is quoted in the PASS note, so it has no ';', ':' or '|' either: it
+# cannot imitate a label or a second statement of the runner. (A start command keeps the grammar above.)
+LIMITATION_TEXT = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ,.()_/-]{0,299}")
 # Round 7: a non-owner service's startCommand (strings only) has the same plain grammar as a limitation; a real
 # start command with '=', '@', quotes or braces refuses at freeze (fails closed: hand the founder the readback).
 START_COMMAND = LIMITATION
@@ -545,7 +561,7 @@ def deploy_set(dep):
     """The deploy settings that are set: a null value is the same as an absent key (round 13/14)."""
     return {k: v for k, v in (dep or {}).items() if v is not None}
 
-def check_baseline_values(b, expect):
+def check_baseline_values(b, expect, staged=None):
     """Round 6b: values of the closed schema (after check_baseline_shape's keys and container types). Round 12 (B2):
     a mount path is one of the plan's mount paths, and a start command is plain LIMITATION text or exactly one of the
     plan's admin start commands (which start with '/' and so are not LIMITATION text)."""
@@ -559,10 +575,24 @@ def check_baseline_values(b, expect):
     except OverflowError:
         raise Refused('CAPTURED_AT_NOT_CANONICAL') from None
     need('authority' not in b or _str(b['authority'], LABEL), 'BASELINE_VALUE:authority')
-    need(type(b.get('limitations', [])) is list and len(b.get('limitations', [])) <= LIMITATIONS_LIMIT and all(_str(x, LIMITATION) for x in b.get('limitations', [])),
+    need(type(b.get('limitations', [])) is list and len(b.get('limitations', [])) <= LIMITATIONS_LIMIT and all(_str(x, LIMITATION_TEXT) for x in b.get('limitations', [])),
          'BASELINE_VALUE:limitations')
     env = b['environment']
-    need(env.get('staged', False) is False, 'BASELINE_STAGED')
+    if staged is None:
+        need(env.get('staged', False) is False, 'BASELINE_STAGED')
+    else:
+        # Round 18 (class C): the closed form of a staged export: plain names, exact flags that agree with the lists.
+        for s in b['services']:
+            names = s['stagedChanges']
+            need(all(_str(n, VARIABLE_NAME) for n in names) and len(set(names)) == len(names), 'BASELINE_VALUE:stagedChanges')
+            need(type(s.get('staged', False)) is bool, 'BASELINE_VALUE:staged')
+            need(all(str(s['service']['name']) + '.' + n in staged for n in names), 'STAGED_CHANGES_PRESENT')
+        need(type(env.get('staged', False)) is bool, 'BASELINE_VALUE:staged')
+        some = any(s['stagedChanges'] for s in b['services'])
+        need(some or env.get('staged', False) is False, 'BASELINE_STAGED')
+        need('staged' not in env or env['staged'] is some, 'BASELINE_INCONSISTENT:STAGED')
+        for s in b['services']:
+            need('staged' not in s or s['staged'] is bool(s['stagedChanges']), 'BASELINE_INCONSISTENT:STAGED')
     need(env['region'] is None or _str(env['region'], REGIONS), 'BASELINE_VALUE:region')
     need(all(type(x) is dict and set(x) == {'id', 'name'} and uuid_ok(x['id']) and _str(x['name'], SERVICE_NAME)
              for x in env.get('services', [])), 'BASELINE_VALUE:environment.services')
@@ -584,7 +614,7 @@ def check_baseline_values(b, expect):
         need(uuid_ok(m['serviceId']) and _str(m['serviceName'], SERVICE_NAME) and m['mountPath'] in mounts,
              'BASELINE_VALUE:mountedOn')
     for s in b['services']:
-        need(s.get('staged', False) is False, 'BASELINE_STAGED')
+        need(staged is not None or s.get('staged', False) is False, 'BASELINE_STAGED')
         need(_str(s['service']['name'], SERVICE_NAME)
              and (s['service']['state'] is None or _str(s['service']['state'], STATE)), 'BASELINE_VALUE:service')
         cfg = s['config']
@@ -616,7 +646,7 @@ def check_baseline_values(b, expect):
                  and _port(x['proxyPort']) and _port(x['applicationPort']) for x in s['tcpProxies']),
              'BASELINE_VALUE:tcpProxies')
 
-def check_baseline_shape(b, expect):
+def check_baseline_shape(b, expect, staged=None):
     """The closed schema above, with types, before any value is used (named refusals only, never a crash). Round 16:
     every model field present (BASELINE_FIELD_MISSING:<path>); nullable fields null or typed; blocks objects."""
     closed(b, TOP_KEYS)
@@ -660,7 +690,7 @@ def check_baseline_shape(b, expect):
         # Round 14: a name listed twice is malformed provider data; names are then exact sets.
         need(len(set(s['variableNames'])) == len(s['variableNames']), 'BASELINE_VARIABLE_NAME_DUPLICATE')
         need(type(s['stagedChanges']) is list, 'BASELINE_SCHEMA')
-    check_baseline_values(b, expect)
+    check_baseline_values(b, expect, staged)
 
 def export_model(b):
     """Round 12 (B1, the ONE export model; rt-gremlin validation-inconsistent:freeze_plan.py:313): the shape-checked
@@ -725,17 +755,19 @@ def portal_empty(s, names=()):
             and not s['mounts'] and s['latestDeployment'] is None and s['build'] in ({}, DEFAULT_BUILD)
             and all(k in PLATFORM_DEFAULTS and v == PLATFORM_DEFAULTS[k] for k, v in s['deploy'].items()))
 
-def check_baseline(b, kind='sitting', topology=None, portal_names=()):
+def check_baseline(b, kind='sitting', topology=None, portal_names=(), staged=None):
     """Round 12 (path A): both kinds are production with all 12 services and 7 volumes (ALL_SERVICES, ALL_VOLUMES).
     kind 'sitting': production before sitting 1 continues (no owner start command, D03; an admin role's start command
     absent or exactly the plan's); kind 'admission' (round 10): production after sitting 1 (each admin role runs
     exactly the plan's start command). Same closed schema and values for both. Round 12: every check reads the ONE export model (export_model), and the
     expectations come from the plan (plan_expect over topology_plan.json; the runner passes the bytes it pinned).
+    staged (round 18; only begin of secret-commit gives it): the 'service.NAME' strings that may be listed in
+    stagedChanges; in the model they are then variableNames too, and stagedChanges keeps the export's own list.
     Returns the model."""
     need(kind in KINDS, 'KIND')
     expect = plan_expect(topology)
     need(type(b) is dict and type(b.get('environment')) is dict and type(b.get('services')) is list, 'BASELINE_SCHEMA')
-    check_baseline_shape(b, expect)
+    check_baseline_shape(b, expect, staged)
     env = b['environment']
     need(env['project'].get('name') == 'zbm-zbc' and env['environment'].get('name') == 'production', 'TARGET_NAMES')
     need(uuid_ok(env['project'].get('id')) and uuid_ok(env['environment'].get('id')), 'TARGET_IDS')
@@ -744,7 +776,14 @@ def check_baseline(b, kind='sitting', topology=None, portal_names=()):
     model = export_model(b)
     services, volumes = model['services'], model['volumes']
     need(sorted(services) == sorted(KIND_SERVICES[kind]), 'EXISTING_SERVICE_SET')
-    need(all(s['stagedChanges'] == [] for s in services.values()), 'STAGED_CHANGES_PRESENT')
+    if staged is None:
+        need(all(s['stagedChanges'] == [] for s in services.values()), 'STAGED_CHANGES_PRESENT')
+    else:
+        # Round 18: the writer's names are committed as one staged change (D04): all of them are staged, or none is.
+        have = {n + '.' + x for n, s in services.items() for x in s['stagedChanges']}
+        need(not have or have == set(staged), 'STAGED_INCOMPLETE:' + ','.join(sorted(set(staged) - have))[:200])
+    for s in services.values():
+        s['variableNames'] = sorted(set(s['variableNames']) | set(s['stagedChanges']))
     need(all(v['stagedChangeCount'] == 0 for v in volumes.values()), 'STAGED_VOLUME_CHANGES')
     for name, s in services.items():
         start = s['deploy'].get('startCommand')

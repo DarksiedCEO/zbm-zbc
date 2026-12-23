@@ -436,3 +436,6 @@ PRODUCTION_BRANCH_FACTS = {"repo": "DarksiedCEO/zbm-zbc", "branch": "production"
 # The deploy settings an export shows for the converged roles (limits as Railway reports them: memoryGB x 10^9 bytes).
 CONVERGED_LIMITS = {"compliance": [1, 512000000], "coordinator": [1, 512000000], "observer": [1, 512000000],
                     "backup-trigger": [1, 512000000]}
+
+# Round 18: the guard evidence's closed key set (secret-commit; compliance-commission adds two).
+GUARD_KEYS = ("compliance_deployments", "compliance_variable_names", "railway_config_apply_used", "captured_at")

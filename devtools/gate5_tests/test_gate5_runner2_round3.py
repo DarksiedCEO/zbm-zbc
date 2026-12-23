@@ -1308,7 +1308,7 @@ class Round3MutationKills(Base):
     def test_secret_commit_with_unrelated_staged_changes_refuses(self):
         self.history("production-branch-repoint", "secret-provision")
         ev = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
-              "unrelated_staged_changes": 1, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
+              "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "unrelated_staged_changes": 1, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
         self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit", ev, self.run, self.frozen)
         self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit",
                            {**ev, "unrelated_staged_changes": 0, "readback_matches_frozen_plan": False},

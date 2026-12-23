@@ -640,7 +640,7 @@ class LaneMRound5(r4.Base):
         mk = json.loads(f.read_text())
         mk["prev"] = "f" * 64
         f.write_text(json.dumps(mk))
-        self.assertRefused("EVIDENCE_REGISTRY_BROKEN", sr.evidence_claim, "e" * 64, self.ks)
+        self.assertRefused("EVIDENCE_REGISTRY_BROKEN", sr.evidence_claims, self.ks)
 
     def test_different_instants_are_different_evidence(self):
         a = sr.evidence_identity({"captured_at": "2026-12-21T10:00:00+00:00"})

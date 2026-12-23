@@ -129,8 +129,9 @@ def outcome(module, mutate, kind="sitting", base=None, where=None):
         b = r[1]
     if type(r) is tuple and r[0] == "KIND":
         kind = r[1]
+    more = {"staged": r[1]} if type(r) is tuple and r[0] == "STAGED" else {}
     try:
-        model = module.check_baseline(b, kind, TOPOLOGY)
+        model = module.check_baseline(b, kind, TOPOLOGY, **more)
         env = b["environment"]  # the parts of the model the runner reads outside the comparison
         if (model["project"], model["environment"], model["captured_at"]) != (env["project"], env["environment"],
                                                                               b["captured_at"]):

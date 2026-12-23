@@ -406,6 +406,7 @@ class RepointEvidence(Base):
             "unrelated_staged_changes": 0,
         "captured_at": __import__("runner2_support").captured_at(),
             "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
+            "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run),
         }
         self.assertTrue(sr.verify("secret_commit", {**staged, "services": svc}, self.run, self.frozen))
         bad = copy.deepcopy(svc)

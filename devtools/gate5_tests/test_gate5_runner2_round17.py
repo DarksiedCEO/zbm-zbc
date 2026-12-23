@@ -191,7 +191,7 @@ class Notes(r13.LiveBase):
         self.assertEqual(callers("proven_export"), {"_verify_kind"})
 
     def test_every_kind_has_a_row_and_every_note_ends_with_its_source(self):
-        kinds = {s[k] for s in sr.STEPS for k in ("evidence", "pre")} - {None}
+        kinds = {s[k] for s in sr.STEPS for k in ("evidence", "pre", "pre_export")} - {None}
         self.assertEqual(set(sr.EVIDENCE_KINDS), kinds)
         for row in sr.EVIDENCE_KINDS.values():
             self.assertTrue(row.source.startswith("source: "))
@@ -217,7 +217,7 @@ class Notes(r13.LiveBase):
         for f in ("service.state (12", "volume.name (7", "volume.state (7", "environment.region (1", "environment.buckets (1",
                   "environment.sharedVariableNames (1", "environment.workspaceName (1", "environment.isEphemeral (1"):
             self.assertIn(f, note.partition(". not compared: ")[2])
-        self.assertIn("limitations the export states (2): Schedules are not shown | Read by hand", note)
+        self.assertIn('limitation: "Schedules are not shown" | limitation: "Read by hand" (2 limitations)', note)
         self.assertIn("Read by hand", printed[-1])  # on the screen before the typed confirmation
 
     def test_the_begin_note_names_the_differences(self):
@@ -326,14 +326,14 @@ class ExportsUsedOnce(r13.LiveBase):
         # and nested in another object
         run = sr.open_run(self.run, self.plan)[0]
         self.assertEqual(refused(run.append, "secret-provision", "UNKNOWN",
-                                 facts=sr.with_parts(None, {"production_export": ev["converged_export"]}),
+                                 facts=sr.with_parts(None, sr.nested_exports("staged", ev)),
                                  evidence_sha="1" * 64), "EVIDENCE_ALREADY_USED")
 
     def test_used_in_this_run_and_used_by_another_run_are_both_refused(self):
         """Either source alone refuses: the chain (its marker lost) and the registry (another run's claim)."""
         run = types.SimpleNamespace(chain=[{"evidence_sha256": "a" * 64, "facts": {"evidence_parts": ["b" * 64]}},
                                            {"evidence_sha256": None, "facts": None}], ks=sr.KEYSTORE)
-        with patch.object(sr, "evidence_claim", lambda i, ks: {"run_id": "other"} if i == "c" * 64 else None):
+        with patch.object(sr, "evidence_claims", lambda ks: {"c" * 64: {"run_id": "other"}}):
             for i, code in (("a", "EVIDENCE_ALREADY_USED"), ("b", "EVIDENCE_ALREADY_USED"), ("c", "EVIDENCE_ALREADY_USED"),
                             ("d", None)):
                 self.assertEqual(refused(sr.evidence_unused, run, ["e" * 64, i * 64], "merge"), code, i)
@@ -406,15 +406,20 @@ class SecretCommitExport(r13.LiveBase):
             del g["production_export"]
         f = self.ev(g)
         with NOBLOCK():
-            return refused(sr.main, ["begin", "secret-commit", "--run", str(self.run), "--plan", str(self.plan),
-                                     "--evidence", f])
+            if drop:  # the guard alone, no second file
+                return refused(sr.main, ["begin", "secret-commit", "--run", str(self.run), "--plan", str(self.plan),
+                                         "--evidence", f])
+            return refused(sr.main, rs.with_converge_evidence(
+                ["begin", "secret-commit", "--run", str(self.run), "--plan", str(self.plan), "--evidence", f],
+                self.plan, self.ev))
 
     def test_both_forms_of_the_written_names_are_accepted(self):
-        for staged, count in ((False, 0), (True, 2)):  # LEDGER_CALLERS existed already
+        for staged, says in ((False, "staged in the export: nothing"), (True, "staged in the export: 3 names")):
             with self.subTest(staged=staged):
                 self.assertIsNone(self.begin(staged))
                 rec = sr.open_run(self.run, self.plan)[0].chain[-1]
-                self.assertIn("writer names still staged in the export: %d" % count, rec["note"])
+                self.assertIn(says, rec["note"])
+                self.assertEqual(rec["facts"]["staged_writer_names"], self.WRITTEN if staged else [])
                 self.assertEqual(len(rec["facts"]["evidence_parts"]), 1)
                 if not staged:
                     self.fresh_run()
@@ -432,8 +437,8 @@ class SecretCommitExport(r13.LiveBase):
                 (lambda e: svc(e, "legal")["variableNames"].append("OTHER"), "SECRET_COMMIT_DRIFT:legal:names-extra:OTHER"),
                 (lambda e: svc(e, "client-portal")["variableNames"].append("PORT"), "SECRET_COMMIT_EXPORT_PORTAL_NOT_EMPTY"),
                 (stage("legal", "OTHER"), "STAGED_CHANGES_PRESENT"), (stage("seo", "LEGAL_LINK_TAG_KEY"), "STAGED_CHANGES_PRESENT"),
-                (stage("legal", {"x": 1}), "STAGED_CHANGES_PRESENT"),
-                (stage("legal", "LEGAL_LINK_TAG_KEY", "LEGAL_LINK_TAG_KEY"), "STAGED_CHANGES_PRESENT"),
+                (stage("legal", {"x": 1}), "BASELINE_VALUE:stagedChanges"),
+                (stage("legal", "LEGAL_LINK_TAG_KEY", "LEGAL_LINK_TAG_KEY"), "BASELINE_VALUE:stagedChanges"),
                 (lambda e: e["environment"].update(staged=True), "BASELINE_STAGED"),
                 (lambda e: e.update(services=None), "BASELINE_SCHEMA")):
             with self.subTest(code):

@@ -500,9 +500,8 @@ def after_record():
     return captured_at(59.5)
 
 
-def commit_guard(frozen, guard, run_dir, staged=False):
-    """Round 17: secret-commit's begin evidence: the guard plus production_export = the independent converged export with
-    the writer's recorded names added (staged=True: listed as staged changes instead, the other form D04 allows)."""
+def recorded_writer_names(run_dir):
+    """{service: [names]} that the secret-provision PASS record on disk lists."""
     import json
     names = {}
     for f in sorted(run_dir.glob("rec-*.json")):
@@ -510,14 +509,28 @@ def commit_guard(frozen, guard, run_dir, staged=False):
         if r["step"] == "secret-provision" and r["status"] == "PASS":
             for x in (r["facts"] or {}).get("completed_names", []):
                 names.setdefault(x.split(".", 1)[0], []).append(x.split(".", 1)[1])
+    return names
+
+
+def live_names(frozen, run_dir):
+    """Round 18: secret-commit's live_variable_names, from the independent converged export plus the recorded names."""
+    written = recorded_writer_names(run_dir)
+    return {x["service"]["name"]: sorted(set(x["variableNames"]) | set(written[x["service"]["name"]]))
+            for x in independent_export(frozen, converged=True)["services"] if x["service"]["name"] in written}
+
+
+def commit_guard(frozen, guard, run_dir, staged=False):
+    """Round 17: secret-commit's begin evidence: the guard plus production_export = the independent converged export with
+    the writer's recorded names added (staged=True: listed as staged changes instead, the other form D04 allows)."""
+    names = recorded_writer_names(run_dir)
     e = independent_export(frozen, converged=True, captured=after_record())
     for x in e["services"]:
-        new = [n for n in names.get(x["service"]["name"], []) if n not in x["variableNames"]]
+        new = list(names.get(x["service"]["name"], []))  # round 18: staged = ALL of them, an overwritten name too
         if staged and new:
             x["stagedChanges"], x["staged"] = new, True
             e["environment"]["staged"] = True
         else:
-            x["variableNames"] = sorted(x["variableNames"] + new)
+            x["variableNames"] = sorted(set(x["variableNames"]) | set(new))
     # compliance's COMPLIANCE_CALLER_TOKENS and LEDGER_CALLERS may exist already: names are a set either way
     return {**guard, "production_export": e}
 
@@ -821,19 +834,35 @@ def with_converge_evidence(argv, frozen_path, write):
         frozen = json.loads(open(frozen_path).read())
         now = sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=20)  # the runner's clock seam (tests patch sr.dt)
         argv = argv + ["--evidence", write(plan_export(frozen, captured=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")))]
-    if argv[:2] == ["begin", "secret-commit"] and "--evidence" in argv and hasattr(sr, "split_guard"):
-        # Round 17: a test that gives exactly the well-formed guard gets the production_export begin now needs too.
+    if argv[:2] == ["close", "secret-commit"] and "--evidence" in argv:
+        # Round 18: a close evidence that has everything but live_variable_names gets the oracle's live names.
+        i = argv.index("--evidence") + 1
+        try:
+            e = json.loads(open(argv[i], "rb").read())
+        except (ValueError, OSError):
+            return argv
+        if type(e) is dict and "staged_names" in e and "live_variable_names" not in e and "--run" in argv:
+            from pathlib import Path
+            run_dir = Path(argv[argv.index("--run") + 1])
+            argv = argv[:i] + [write({**e, "live_variable_names": live_names(json.loads(open(frozen_path).read()), run_dir)})] + argv[i + 1:]
+    if argv[:2] == ["begin", "secret-commit"] and "--evidence" in argv:
+        # Round 17/18: a test that gives exactly the well-formed guard gets the production export begin needs, as its own
+        # file; a test's own {guard fields, production_export} object is given as the two files it stands for.
         i = argv.index("--evidence") + 1
         try:
             g = sr.strict_json(open(argv[i], "rb").read(), "EVIDENCE")[1]  # malformed guards stay as the test wrote them
         except (ValueError, OSError):
             return argv
-        if type(g) is dict and set(g) == set(sr.GUARD_KEYS):
+        if type(g) is dict and set(g) == set(O.GUARD_KEYS) | {"production_export"} and "--production-export" not in argv:
+            return argv[:i] + [write({k: v for k, v in g.items() if k != "production_export"}), "--production-export",
+                               write(g["production_export"])] + argv[i + 1:]
+        if type(g) is dict and set(g) == set(O.GUARD_KEYS) and "--production-export" not in argv:
             from pathlib import Path
             run_dir = Path(argv[argv.index("--run") + 1]) if "--run" in argv else None
             if run_dir is None:
                 return argv
-            argv = argv[:i] + [write(commit_guard(json.loads(open(frozen_path).read()), g, run_dir))] + argv[i + 1:]
+            export = commit_guard(json.loads(open(frozen_path).read()), g, run_dir)["production_export"]
+            argv = argv[:i + 1] + ["--production-export", write(export)] + argv[i + 1:]
     return argv
 
 

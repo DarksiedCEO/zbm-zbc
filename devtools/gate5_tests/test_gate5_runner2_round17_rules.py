@@ -54,22 +54,6 @@ class EvidenceShapes(T.Base):
             self.assertEqual(refused(sr.verify, "repoint", {**self.good["repoint"], "unrelated_staged_changes": n}, self.run,
                                      self.frozen), "REPOINT_SCHEMA")
 
-    def test_guard_and_export_are_split_only_where_the_step_has_one(self):
-        self.history("production-branch-repoint", "closed-configuration", "secret-provision")
-        guard = T.guard()
-        for ev, code in ((None, "GUARD_EVIDENCE_MALFORMED"), ([], "GUARD_EVIDENCE_MALFORMED"),
-                         (guard, "SECRET_COMMIT_EXPORT_REQUIRED"), ({**guard, "production_export": None},
-                                                                    "SECRET_COMMIT_EXPORT_REQUIRED"),
-                         ({**guard, "production_export": []}, "SECRET_COMMIT_EXPORT_SCHEMA"),
-                         ({**guard, "production_export": {"services": []}}, "BASELINE_SCHEMA"),
-                         ({**guard, "captured_at": "2026-12-22T00:00:00Z"}, "GUARD_NOT_FRESH")):
-            with self.subTest(code):
-                self.assertEqual(refused(sr.verify, "compliance_guard", ev, self.run, self.frozen, step="secret-commit"), code)
-        for ev in ({**guard, "production_export": {}}, None, []):  # only secret-commit's evidence has an export
-            self.assertEqual(sr.split_guard("commission_guard", ev), (ev, None))
-        self.assertEqual(refused(sr.verify, "commission_guard", {**T.commission_guard(), "production_export": {}}, self.run,
-                                 self.frozen, step="compliance-commission"), "GUARD_EVIDENCE_MALFORMED")
-
 
 class CaptureRules(unittest.TestCase):
     def test_each_step_kind_needs_its_begun_step_and_uses_its_own_code(self):
@@ -110,30 +94,10 @@ class ExpectedStates(r13.LiveBase):
             with self.subTest(rec):
                 self.assertEqual(refused(sr.expected_after, "secret-provision", self.frozen, {**facts, "secret-provision": rec}),
                                  "WRITER_STATE_NOT_RECORDED")
-                self.assertEqual(refused(sr.settle_writer_staged, {}, ctx(("secret-provision", "PASS", rec))),
-                                 "WRITER_STATE_NOT_RECORDED")
+                self.assertEqual(refused(sr.verify, "writer_export", {}, None, {}, step="secret-commit",
+                                         ctx=ctx(("secret-provision", "PASS", rec))), "WRITER_STATE_NOT_RECORDED")
         self.assertEqual(refused(sr.expected_after, "secret-provision", self.frozen, {
             **facts, "secret-provision": {"completed_names": ["nobody.X"]}}), "WRITER_STATE_SCHEMA")
-
-    def test_only_the_writers_own_staged_names_are_moved(self):
-        run = ctx(("secret-provision", "PASS", {"completed_names": ["legal.A", "legal.B", "seo.C"]}))
-
-        def export(staged, **k):
-            return {"environment": {"staged": True}, "services": [
-                {"service": {"name": "legal"}, "variableNames": ["A", "Z"], "stagedChanges": staged, "staged": True, **k},
-                {"service": {"name": "seo"}, "variableNames": [], "stagedChanges": [], "staged": True}]}
-        moved, n = sr.settle_writer_staged(export(["A", "B"]), run)
-        self.assertEqual((n, moved["services"][0], moved["environment"]), (
-            2, {"service": {"name": "legal"}, "variableNames": ["A", "Z", "B"], "stagedChanges": [], "staged": False},
-            {"staged": False}))
-        self.assertIs(moved["services"][1]["staged"], True)  # a flag without a list is left for the export check
-        for ev in (export([]), export(["C"]), export(["A", "A"]), export(["A", {}]), export(["A", 5]), export(5), export(None),
-                   export(["B"], variableNames=None), export(["A"], service=None), export(["A"], service={"name": 5}),
-                   {"services": None}, {"services": [None]}, {}, None, [], {**export(["B"]), "environment": None}):
-            with self.subTest(str(ev)[:90]):
-                got, n = sr.settle_writer_staged(ev, run)
-                self.assertIs(got, ev)
-                self.assertEqual(n, 0)
 
     def test_notes_with_nothing_left_out_and_without_limitations(self):
         import export_rows as X
@@ -144,9 +108,11 @@ class ExpectedStates(r13.LiveBase):
         note = sr.compare_note(model, view)
         self.assertTrue(note.startswith("equal in every compared field. compared: "))
         self.assertIn(". not compared: nothing. ", note)
-        for lim, want in (([], "limitations the export states (0)"), (["a", "b"], "limitations the export states (2): a | b")):
-            self.assertTrue(sr.export_note({"limitations": lim}, model, view).endswith(want))
-        self.assertTrue(sr.export_note({}, model, view).endswith("limitations the export states (0)"))
+        for ev, want in (({}, 'authority: not stated (0 limitations)'), ({"limitations": []}, 'authority: not stated (0 limitations)'),
+                         ({"authority": "me", "limitations": ["a", "b"]},
+                          'authority: "me" | limitation: "a" | limitation: "b" (2 limitations)')):
+            self.assertTrue(sr.export_note(ev, model, view).endswith(
+                ". In the export's own words, not checked by the runner: " + want))
 
     def test_the_baseline_note_says_same_bytes_only_when_they_are(self):
         self.begin_open("baseline")
@@ -187,7 +153,7 @@ class CommandGuards(T.Base):
         asked = []
         with patch.object(sr, "open_blockers", lambda n: ["D99"]):
             self.assertEqual(self.close_with("merge", asked=asked), "OPEN_DECISIONS:D99")
-        with patch.object(sr, "evidence_claim", lambda i, ks: {"run_id": "other"}), patch.object(sr, "confirm", asked.append), \
+        with patch.object(sr, "evidence_claims", lambda ks: dict.fromkeys([sr.evidence_identity({"x": 1})], {"run_id": "other"})), patch.object(sr, "confirm", asked.append), \
                 patch.object(sr, "verify_close", lambda *a: ("n", None)):
             self.assertEqual(refused(sr.close, self.run, "merge", "PASS", self.ev({"x": 1}), str(self.plan)),
                              "EVIDENCE_ALREADY_USED")
@@ -351,7 +317,7 @@ class OtherRules(r11.Admission):
         run = types.SimpleNamespace(m={"run_id": "r"}, ks=None, chain=[{"evidence_sha256": "a" * 64, "facts": None, "step": "merge"}])
         for mk, code in (({"run_id": "r", "step": "merge"}, None), ({"run_id": "r", "step": "routing"}, "EVIDENCE_REGISTRY_CONFLICT"),
                          ({"run_id": "x", "step": "merge"}, "EVIDENCE_REGISTRY_CONFLICT")):
-            with patch.object(sr, "evidence_claim", lambda i, ks: mk):  # noqa: B023
+            with patch.object(sr, "evidence_claims", lambda ks: {"a" * 64: mk}):  # noqa: B023
                 self.assertEqual(refused(sr.repair_claims, run), code)
 
 

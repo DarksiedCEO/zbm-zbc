@@ -856,14 +856,15 @@ class EvidenceFuzzNeverCrashes(Base):
             "baseline": self.baseline, "repoint": repoint(self.frozen), "staged": staged("owner-limits"),
             "production_readback": merge_evidence(readback()),
             "secret_commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
-                              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
+                              "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
                               "services": readback()},
             "ledger_switch": {**staged("ledger-switch"), "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": compliance_names()},
             "routing": {**staged("routing"), "services": routing_rb()},
             "seo_activation": {"staged_services": ["seo"], "unrelated_staged_changes": 0,
                                "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "seo_capabilities_by_env": sorted(sr.SEO_KILLED),
                                **owner_ok()},  # R10-Q2
-            "compliance_guard": __import__("runner2_support").commit_guard(self.frozen, guard(), self.run), "commission_guard": commission_guard(), "commission": commission(),
+            "compliance_guard": guard(), "writer_export": __import__("runner2_support").commit_guard(self.frozen, guard(), self.run)["production_export"],
+            "commission_guard": commission_guard(), "commission": commission(),
             "crash": __import__("runner2_support").crash_evidence(),
             "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(), "first_due_utc_seconds": first_due()},
             "attest": att("backup-proof"), "inventory": __import__("runner2_support").inventory_export(self.frozen),
@@ -1801,7 +1802,7 @@ class ChainAndManifestRules(Base):
         from runner2_support import chain_begin
         chain_begin(self.run, self.plan, "secret-commit")  # round 7: the readback is captured after the begin
         good = {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
-                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
+                "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback()}
         self.assertTrue(sr.verify("secret_commit", good, self.run, self.frozen))
         for ev, code in (({**good, "staged_names": WRITER_NAMES[:2] + ["orchestrator.OTHER_NAME"]},
                           "SECRET_COMMIT_NAMES_NOT_WRITER_STATE"),
