@@ -93,8 +93,8 @@ class OneExportModel(r11.Admission):
         b = copy.deepcopy(self.baseline)
         b["environment"]["services"] = []
         self.assertEqual(refused(fp.freeze, json.dumps(b), "ab" * 20), "BASELINE_INCONSISTENT:ENVIRONMENT_SERVICES")
-        del b["environment"]["services"]
-        self.assertEqual(refused(fp.freeze, json.dumps(b), "ab" * 20), "BASELINE_SCHEMA")
+        del b["environment"]["services"]  # round 16: the missing field is named
+        self.assertEqual(refused(fp.freeze, json.dumps(b), "ab" * 20), "BASELINE_FIELD_MISSING:environment.services")
 
     def test_positive_control_consistent_environment_services_is_accepted(self):
         """Positive control (holds on cf1fe132 too): a non-empty environment.services that agrees is fine."""

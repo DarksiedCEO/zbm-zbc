@@ -292,9 +292,10 @@ class BaselineClosed(unittest.TestCase):
             with self.subTest(k=k):
                 self.b = T.baseline()
                 self.b["services"][0][k] = {"variables": {"DATABASE_URL": "plain"}}
-                self.refuses("BASELINE_UNKNOWN_KEY")
+                # round 16: latestDeployment is null or exactly {id, at}: any other object is a named value refusal
+                self.refuses("BASELINE_VALUE:latestDeployment" if k == "latestDeployment" else "BASELINE_UNKNOWN_KEY")
         self.b = T.baseline()
-        self.b["services"][0]["config"]["build"] = {"buildCommand": "x"}
+        self.b["services"][0]["config"]["build"] = {"variables": {"A": "b"}}  # round 16: build keys are documented ones
         self.refuses("BASELINE_UNKNOWN_KEY")
         self.b = T.baseline()
         self.b["services"][0]["config"]["deploy"] = {"variables": {"A": "b"}}

@@ -59,58 +59,39 @@ def model_of(export):
 
 # =========================================================================== 1. latestDeployment reported (high)
 class LatestDeploymentReported(r13.LiveBase):
-    """rt-counterfeit vacuous-success-condition:2417 (high): an export that leaves latestDeployment off every service
-    was accepted and the PASS note said 'client-portal has no deployment'. The live-shape baseline reports it on the
-    7 deployed services and not on the portal."""
+    """rt-counterfeit vacuous-success-condition:2417 (high, round 15), redesigned in round 16 (REDESIGN A): every
+    export states latestDeployment for every service (null = no deployment; the connector always shows a latest
+    deployment or "none"), so an export that leaves it off is refused, and the portal's "no deployment" is always
+    compared."""
 
     def adopt(self, export):
         return sr.verify("adopt", export, self.run, self.frozen)
 
-    def test_reported_by_the_baseline_but_not_by_the_export_refuses(self):
+    def test_an_export_without_the_key_refuses_naming_the_field(self):
         begun_at(self.run, self.plan, "new-resources")
         e = independent_export(self.frozen)
         for s in e["services"]:
-            s.pop("latestDeployment", None)
-        msg = refused(self.adopt, e)
-        self.assertTrue(msg.startswith("ADOPT_INCOMPLETE:"), msg)
-        self.assertIn("legal:latestDeployment-reported", msg)
+            s.pop("latestDeployment")
+        self.assertEqual(refused(self.adopt, e), "BASELINE_FIELD_MISSING:service.latestDeployment")
 
-    def test_reported_by_the_export_but_not_by_the_baseline_refuses(self):
-        begun_at(self.run, self.plan, "new-resources")
-        e = independent_export(self.frozen)
-        svc(e, "client-portal")["latestDeployment"] = None  # reported: no deployment; the baseline did not report it
-        self.assertEqual(refused(self.adopt, e), "ADOPT_INCOMPLETE:client-portal:latestDeployment-reported")
-
-    def test_unreported_portal_note_says_not_checked(self):
+    def test_the_portal_has_no_deployment_and_the_note_says_it_was_compared(self):
         begun_at(self.run, self.plan, "new-resources")
         note = self.adopt(independent_export(self.frozen))
-        self.assertIn("client-portal latest deployment not reported by the export; not checked", note)
-        self.assertNotIn("client-portal has no deployment", note)
-
-    def test_reported_portal_is_compared_and_the_note_says_so(self):
-        b = copy.deepcopy(self.baseline)
-        svc(b, "client-portal")["latestDeployment"] = {}  # reported: no deployment
-        self.frozen = fp.freeze(json.dumps(b), reviewed_head())
-        self.plan.write_text(json.dumps(self.frozen))
-        begun_at(self.run, self.plan, "new-resources")
-        note = self.adopt(independent_export(self.frozen))
-        self.assertIn("client-portal has no deployment (reported and compared)", note)
+        self.assertIn("service.latestDeployment (1)", note)
         deployed = independent_export(self.frozen)
         svc(deployed, "client-portal")["latestDeployment"] = {"id": str(uuid.uuid4()), "at": captured_at(-5)}
         self.assertEqual(refused(self.adopt, deployed), "ADOPT_PORTAL_NOT_EMPTY")
-        gone = independent_export(self.frozen)
-        svc(gone, "client-portal").pop("latestDeployment")
-        self.assertEqual(refused(self.adopt, gone), "ADOPT_INCOMPLETE:client-portal:latestDeployment-reported")
 
-    def test_the_model_keeps_whether_it_is_reported(self):
+    def test_empty_object_is_not_a_second_spelling(self):
         e = independent_export(self.frozen)
-        m = model_of(e)
-        self.assertTrue(m["services"]["legal"]["latestDeploymentReported"])
-        self.assertFalse(m["services"]["client-portal"]["latestDeploymentReported"])
-        self.assertIs(self.frozen["preserve"]["client-portal"]["latestDeploymentReported"], False)
-        self.assertIs(self.frozen["preserve"]["legal"]["latestDeploymentReported"], True)
-        svc(e, "legal")["latestDeployment"] = None
-        self.assertTrue(model_of(e)["services"]["legal"]["latestDeploymentReported"])  # null: reported, none
+        svc(e, "client-portal")["latestDeployment"] = {}
+        self.assertEqual(refused(fp.check_baseline, e), "BASELINE_VALUE:latestDeployment")
+
+    def test_the_model_keeps_the_value_as_stated(self):
+        m = model_of(independent_export(self.frozen))
+        self.assertIsNone(m["services"]["client-portal"]["latestDeployment"])
+        self.assertEqual(set(m["services"]["legal"]["latestDeployment"]), {"id", "at"})
+        self.assertNotIn("latestDeploymentReported", m["services"]["legal"])
 
 
 # =========================================================================== 2. secret-provision inventory converged
@@ -561,19 +542,27 @@ class PortalDefaults(r13.LiveBase):
                           "multiRegionConfig": {"us-west2": {"numReplicas": 1}}})
         self.assertIn("equal in every compared field", sr.verify("adopt", e, self.run, self.frozen))
         gone = copy.deepcopy(e)
-        svc(gone, "client-portal")["config"].pop("build")
+        svc(gone, "client-portal")["config"]["build"] = {}  # round 16: still EMPTY, but not the frozen block
         self.assertEqual(refused(sr.verify, "adopt", gone, self.run, self.frozen),
                          "ADOPT_INCOMPLETE:client-portal:build")
+        svc(gone, "client-portal")["config"].pop("build")
+        self.assertEqual(refused(sr.verify, "adopt", gone, self.run, self.frozen),
+                         "BASELINE_FIELD_MISSING:service.config.build")
 
     def test_any_other_build_content_refuses(self):
-        for build, code in (({"builder": "DOCKERFILE", "buildEnvironment": "V3"}, "BASELINE_VALUE:build"),
-                            ({"builder": "RAILPACK"}, "BASELINE_VALUE:build"),
-                            ({"builder": "RAILPACK", "buildEnvironment": "V3", "dockerfilePath": "x"},
-                             "BASELINE_UNKNOWN_KEY")):
+        """Round 16 (rt-inquisitor claim-falsified:checklist:1356): build blocks are kept as reported, so a portal
+        with any other build block is refused by the documented code, ADOPT_PORTAL_NOT_EMPTY (round 15: an earlier
+        schema code)."""
+        for build in ({"builder": "DOCKERFILE", "buildEnvironment": "V3"}, {"builder": "RAILPACK"},
+                      {"builder": "RAILPACK", "buildEnvironment": "V3", "dockerfilePath": "x"},
+                      {"builder": "NIXPACKS", "buildEnvironment": "V2"}):
             with self.subTest(build):
-                b = copy.deepcopy(self.baseline)
-                svc(b, "client-portal")["config"]["build"] = build
-                self.assertEqual(refused(fp.check_baseline, b), code)
+                self.fresh_run()
+                e = self.portal_baseline(lambda c: c.update(build=build))
+                self.assertEqual(refused(sr.verify, "adopt", e, self.run, self.frozen), "ADOPT_PORTAL_NOT_EMPTY")
+        b = copy.deepcopy(self.baseline)
+        svc(b, "client-portal")["config"]["build"] = {"builder": "RAILPACK", "nixpacksPlan": {}}
+        self.assertEqual(refused(fp.check_baseline, b), "BASELINE_UNKNOWN_KEY")
 
     def test_d01_text_and_fp_unchanged(self):
         rows = fp.check_decision_ids(fp.check_decisions(fp.parse_decisions(

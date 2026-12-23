@@ -318,6 +318,8 @@ def authorized(baseline):
     names = precheck_names()
     for s in baseline["services"]:
         n = s["service"]["name"]
+        if s.get("latestDeployment") == {}:
+            s["latestDeployment"] = None  # round 16: null is the one spelling of "no deployment"
         s["variableNames"] = sorted(set(s["variableNames"]) | names.get(n, set()))
         if n == "client-portal":
             s["config"]["source"] = None
@@ -483,6 +485,9 @@ _IMAGE = {
 # detection and stripe-gateway; the platform settings (useLegacyStacker, ipv6EgressEnabled, runtime, multiRegionConfig)
 # were seen on legal, ledger and the empty client-portal; config.build is stripped from the export (checklist).
 _LIMITS = {"limitOverride": {"containers": {"cpu": 1, "memoryBytes": 512000000}}}
+_BUILD = {"legal": {"builder": "DOCKERFILE", "buildEnvironment": "V3", "dockerfilePath": "services/legal-py/Dockerfile",
+                    "watchPatterns": ["services/legal-py/**"]},
+          "client-portal": {"builder": "RAILPACK", "buildEnvironment": "V3"}}
 _PLATFORM = {"useLegacyStacker": False, "ipv6EgressEnabled": False, "runtime": "V2",
              "multiRegionConfig": {"us-west2": {"numReplicas": 1}}}
 _ADMIN_DEPLOY = {**_LIMITS, "restartPolicyType": "NEVER", "drainingSeconds": 45, "overlapSeconds": 0}
@@ -551,7 +556,8 @@ def live_shape_export(kind="sitting", captured=None, ids=None):
     vids = dict(ids["volumes"]) if ids else {n: str(uuid.uuid4()) for n in sorted(fp.OWNERS + fp.NEW_VOLUMES)}
     volumes, services = [], []
     for n in sorted(vids):
-        volumes.append({"id": vids[n], "name": n + "-data", "state": "live", "region": "us-west2", "sizeMB": 5000,
+        # Round 16: volume name and state are not in the r14 facts file (not reported): null.
+        volumes.append({"id": vids[n], "name": None, "state": None, "region": "us-west2", "sizeMB": 5000,
                         "mountedOn": {"serviceId": sids[n], "serviceName": n, "mountPath": expect["mount"][n]},
                         "stagedChangeCount": 0})
     for n in names:
@@ -575,21 +581,27 @@ def live_shape_export(kind="sitting", captured=None, ids=None):
             if n == "legal":
                 deploy.update(_PLATFORM)
         vol = [{"id": vids[n], "mountPath": expect["mount"][n]}] if n in vids else []
-        services.append({"service": {"id": sids[n], "name": n, "state": "live"}, "staged": False,
-                         "config": {"source": source, "deploy": deploy,
+        # Round 16: every field explicit. Service state is not in the r14 facts file: null (not reported). Build
+        # blocks as reported: legal's DOCKERFILE block (facts: builder, watchPatterns, buildEnvironment V3,
+        # dockerfilePath; the path and pattern values here are fixture values), the portal's RAILPACK/V3 (addendum);
+        # the others are not in the facts file ({} in this fixture: a Mac dry-run item).
+        build = dict(_BUILD.get(n, {}))
+        services.append({"service": {"id": sids[n], "name": n, "state": None}, "staged": False,
+                         "config": {"source": source, "deploy": deploy, "build": build,
                                     "volumeMounts": {v["id"]: {"mountPath": v["mountPath"]} for v in vol}},
                          "stagedChanges": [], "variableNames": list(_LIVE_NAMES[n]), "volumes": vol,
                          "domains": {"serviceDomains": list(_DOMAINS.get(n, [])), "customDomains": []},
                          "tcpProxies": [],
-                         **({"latestDeployment": {"id": _LATEST[n][0], "at": _LATEST[n][1]}} if n in _LATEST else {})})
+                         "latestDeployment": ({"id": _LATEST[n][0], "at": _LATEST[n][1]} if n in _LATEST else None)})
     export = {"schema": 1, "captured_at": captured or captured_at(),
+              # Round 16: the environment-level facts are not in the r14 facts file: null (not reported).
               "environment": {"project": {"id": sr.provision_operator.AUTHORIZED_TARGET["project_id"],
-                                          "name": "zbm-zbc"},
+                                          "name": "zbm-zbc", "workspaceName": None},
                               "environment": {"id": sr.provision_operator.AUTHORIZED_TARGET["environment_id"],
-                                              "name": "production"},
-                              "staged": False, "region": "us-west2",
+                                              "name": "production", "isEphemeral": None},
+                              "staged": False, "region": None,
                               "services": [{"id": sids[n], "name": n} for n in names], "volumes": volumes,
-                              "buckets": [], "sharedVariableNames": []},
+                              "buckets": None, "sharedVariableNames": None},
               "services": services, "limitations": []}
     return export, {"services": sids, "volumes": vids}
 

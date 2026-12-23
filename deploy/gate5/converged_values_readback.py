@@ -27,6 +27,7 @@ import importlib.util  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
 import re  # noqa: E402
+import stat  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
@@ -67,6 +68,11 @@ def plan_names(frozen):
     auth = _load('provision_operator').AUTHORIZED_TARGET
     need(type(t) is dict and t.get('project_id') == auth['project_id'] and t.get('environment_id') == auth['environment_id'],
          'NOT_THE_AUTHORIZED_TARGET')
+    # Round 16 (rt-siphon amplification:94): the target is exactly the fixed 12 services (every service the writer's
+    # credential plan names, as provision_operator.validate requires), so the reads are bounded by that set however
+    # large a plan file is.
+    roles = {s for s, _ in c.REQUIRED | set(c.URLS)}
+    need(type(t.get('services')) is dict and set(t['services']) == roles and len(roles) == 12, 'PLAN')
     need(type(t.get('services')) is dict and all(type(n) is str and type(i) is str and SERVICE_SLOT.fullmatch(i)
                                                   for n, i in t['services'].items()), 'PLAN')
     by_id = {i: n for n, i in (t.get('services') or {}).items()}
@@ -161,14 +167,39 @@ def write_private(path, obj):
         os.close(dfd)
 
 
+def read_plan(path):
+    """Round 16 (rt-siphon unbounded-input:170): a regular file, size checked by fstat, at most PLAN_LIMIT + 1 bytes
+    read (a larger file refuses PLAN without being read whole)."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        st = os.fstat(fd)
+        need(stat.S_ISREG(st.st_mode) and st.st_size <= PLAN_LIMIT, 'PLAN')
+        chunks, left = [], PLAN_LIMIT + 1
+        while left > 0:
+            chunk = os.read(fd, min(left, 1 << 20))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+    finally:
+        os.close(fd)
+    data = b''.join(chunks)
+    need(len(data) <= PLAN_LIMIT, 'PLAN')
+    return data
+
+
+def safe_text(s):
+    """Round 16 (rt-puppeteer info): printable ASCII kept, everything else backslash-escaped."""
+    return str(s).encode('unicode_escape').decode('ascii')
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--plan', required=True)
     ap.add_argument('--out', required=True)
     a = ap.parse_args(argv)
-    raw = Path(a.plan).read_bytes()
-    need(len(raw) <= PLAN_LIMIT, 'PLAN')
+    raw = read_plan(a.plan)
     frozen = json.loads(raw)
     cli = ReadOnlyCLI(frozen)
     cli.version()
@@ -183,8 +214,8 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Refused as e:
-        print('STOP: ' + str(e), file=sys.stderr)
+        print('STOP: ' + safe_text(e), file=sys.stderr)
         raise SystemExit(2)
     except Exception as e:  # noqa: BLE001 - never a traceback that could carry a value
-        print('STOP: ' + type(e).__name__, file=sys.stderr)
+        print('STOP: ' + safe_text(type(e).__name__), file=sys.stderr)
         raise SystemExit(2)

@@ -393,7 +393,7 @@ class DeployValues(unittest.TestCase):
         """Positive control (holds on ff142996 too): the real coordinator settings are accepted."""
         b = copy.deepcopy(self.b)
         for s in b["services"]:
-            s.pop("latestDeployment", None)
+            s["latestDeployment"] = None  # round 16: null, the one spelling of "no deployment" (absent refuses)
             s["domains"] = {"serviceDomains": [h.split(":")[0] for h in s["domains"]["serviceDomains"]],
                             "customDomains": []}
         self.assertTrue(fp.check_baseline(b))
@@ -415,9 +415,15 @@ class RealShapeAndReview(LiveBase):
         self.assertEqual(refused(fp.freeze, json.dumps(bad), reviewed_head()), "BASELINE_VALUE:domains")
 
     def test_null_start_command_on_an_owner_is_absent(self):
+        """Round 16 (one spelling): inside the deploy block an unset key is omitted; a null refuses (it was accepted
+        as absent in rounds 13-15)."""
+        for svc_name, key in (("legal", "startCommand"), ("ledger", "restartPolicyType")):
+            with self.subTest(key):
+                b, _ = live_shape_export("sitting")
+                svc(b, svc_name)["config"]["deploy"][key] = None
+                self.assertTrue(refused(fp.freeze, json.dumps(b), reviewed_head()).startswith("BASELINE_VALUE:"))
         b, _ = live_shape_export("sitting")
-        svc(b, "legal")["config"]["deploy"]["startCommand"] = None
-        svc(b, "ledger")["config"]["deploy"]["restartPolicyType"] = None
+        self.assertNotIn("startCommand", svc(b, "legal")["config"]["deploy"])
         self.assertEqual(fp.freeze(json.dumps(b), reviewed_head())["kind"], "sitting")
 
     def test_sitting_admin_start_command_absent_or_plan(self):

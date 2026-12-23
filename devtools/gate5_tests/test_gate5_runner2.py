@@ -1154,11 +1154,15 @@ class FreezeInputsAndOutput(unittest.TestCase):
             self.assertEqual(r.returncode, 2)
 
     def test_schedule_observation_exposed(self):
+        """Round 16: an export carries no backup schedules (the connector never shows them, r14 facts file): a mount
+        that carries the key refuses, and every observation is UNKNOWN_NOT_EMPTY."""
         b = baseline()
         ledger = next(s for s in b["services"] if s["service"]["name"] == "ledger")
         vid = next(iter(ledger["config"]["volumeMounts"]))
+        self.assertEqual(fp.freeze(json.dumps(b))["preserve"]["ledger"]["schedule_observation"], "UNKNOWN_NOT_EMPTY")
         ledger["config"]["volumeMounts"][vid]["backupSchedules"] = ["DAILY"]
-        self.assertEqual(fp.freeze(json.dumps(b))["preserve"]["ledger"]["schedule_observation"], "EXPOSED")
+        with self.assertRaisesRegex(fp.Refused, "BASELINE_VALUE:volumeMounts"):
+            fp.freeze(json.dumps(b))
 
 
 # ================================================================== rt-revenant / rt-usurper: binding and replay

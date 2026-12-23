@@ -656,7 +656,10 @@ class FreezeWritesOnlyAcceptedPlans(unittest.TestCase):
     def test_overflow_and_depth_refuse_at_freeze(self):
         from test_sitting_runner import synthetic_baseline
         b = synthetic_baseline()
-        raw = json.dumps(b).replace('"latestDeployment": {}', '"latestDeployment": {"extra": 1e999}', 1)
+        raw = json.dumps(b)
+        spell = '"latestDeployment": null' if '"latestDeployment": null' in raw else '"latestDeployment": {}'
+        raw = raw.replace(spell, '"latestDeployment": {"extra": 1e999}', 1)  # round 16: null is the main spelling
+        self.assertIn("1e999", raw)
         deep = copy.deepcopy(b)
         deep["services"][0]["latestDeployment"] = {"extra": json.loads("[" * 70 + "]" * 70)}
         for case in (raw, json.dumps(deep)):

@@ -77,11 +77,12 @@ class CompareBothDirections(r13.LiveBase):
             ("legal:domains", lambda e: svc(e, "legal")["domains"].update(customDomains=["legal.example.com"])),
             ("legal:tcp", lambda e: svc(e, "legal").update(
                 tcpProxies=[{"domain": "x.proxy.rlwy.net", "proxyPort": 1234, "applicationPort": 8420}])),
-            ("orchestrator:state", lambda e: svc(e, "orchestrator")["service"].update(state="REMOVED")),
-            # Round 15: the live-shape baseline does not report the portal's latest deployment; an export that does
-            # differs in what it reports (both directions are compared).
-            ("client-portal:latestDeployment-reported", lambda e: svc(e, "client-portal").update(
+            # Round 16: the live-shape baseline does not report service state (null): reported on one side only.
+            ("orchestrator:state-reported", lambda e: svc(e, "orchestrator")["service"].update(state="REMOVED")),
+            ("client-portal:latestDeployment", lambda e: svc(e, "client-portal").update(
                 latestDeployment={"id": str(uuid.uuid4()), "at": "2026-12-22T10:00:00Z"})),
+            ("legal:build", lambda e: svc(e, "legal")["config"]["build"].update(builder="NIXPACKS")),
+            ("ledger:build", lambda e: svc(e, "ledger")["config"].update(build={"builder": "DOCKERFILE"})),
         ]
         for want, mutate in cases:
             with self.subTest(want):
@@ -93,19 +94,31 @@ class CompareBothDirections(r13.LiveBase):
         """compare() on the model directly (check_baseline already refuses a non-plan size/region/path: VOLUME_FACTS;
         compare must still report each field: M42)."""
         base = model_of(independent_export(self.frozen))
+        nullable = {"name": "renamed", "state": "deleting"}
         for field, value in (("region", "us-east4"), ("sizeMB", 10000), ("mountPath", "/elsewhere"),
-                             ("id", str(uuid.uuid4())), ("serviceId", str(uuid.uuid4())), ("name", "renamed"),
-                             ("state", "deleting")):
+                             ("id", str(uuid.uuid4())), ("serviceId", str(uuid.uuid4())), *nullable.items()):
             with self.subTest(field):
                 m = copy.deepcopy(base)
                 m["volumes"]["compliance"][field] = value
-                self.assertEqual(sr.compare(m, self.expected("new-resources")), ["volume:compliance:" + field])
+                # Round 16: name and state are null (not reported) in the live shape: one side only = -reported
+                want = "volume:compliance:" + field + ("-reported" if field in nullable else "")
+                self.assertEqual(sr.compare(m, self.expected("new-resources")), [want])
+        for field, value in nullable.items():  # both sides reported: a different value is a plain difference
+            with self.subTest("both-" + field):
+                m, e = copy.deepcopy(base), self.expected("new-resources")
+                e["volumes"]["compliance"][field] = "x"
+                m["volumes"]["compliance"][field] = value
+                self.assertEqual(sr.compare(m, e), ["volume:compliance:" + field])
         for field, value in (("region", "us-east4"), ("buckets", [["b", "bucket"]]), ("sharedVariableNames", ["X"]),
                              ("workspaceName", "other"), ("isEphemeral", True)):
             with self.subTest(field):
                 m = copy.deepcopy(base)
                 m["env"][field] = value
-                self.assertEqual(sr.compare(m, self.expected("new-resources")), ["environment:" + field])
+                self.assertEqual(sr.compare(m, self.expected("new-resources")), ["environment:" + field + "-reported"])
+                e = self.expected("new-resources")
+                e["env"][field] = {"region": "us-west2", "buckets": [], "sharedVariableNames": [],
+                                   "workspaceName": "w", "isEphemeral": False}[field]
+                self.assertEqual(sr.compare(m, e), ["environment:" + field])
 
     def test_flow_volume_state_and_shared_variable_refuse_adopt(self):
         for mutate, want in ((lambda e: e["environment"]["volumes"][0].update(state="deleting"), "volume:"),
@@ -130,74 +143,46 @@ class CompareBothDirections(r13.LiveBase):
         begun_at(self.run, self.plan, "new-resources")
         note = sr.verify("adopt", independent_export(self.frozen), self.run, self.frozen)
         self.assertNotIn("field by field", note)
-        self.assertIn("backup schedules not reported by the export; not checked", note)
-        self.assertIn("latest deployments of the other services not compared", note)
+        # Round 16: generated from comparison(): what was compared and what was not, with counts and reasons.
+        self.assertIn("compared: service.source (12), service.build (12), service.deploy (12)", note)
+        self.assertIn("service.latestDeployment (11: changes with every deploy", note)
+        self.assertIn("service.state (12: not reported by the export (null on both sides))", note)
+        self.assertIn("environment.workspaceName (1: not reported by the export (null on both sides))", note)
+        self.assertIn("service.latestDeployment (1)", note)  # client-portal: compared (null)
 
 
 class BackupSchedules(r13.LiveBase):
-    """rt-counterfeit/rt-gremlin/rt-inquisitor (high): volumeMounts.backupSchedules is kept by the model and compared
-    exactly when the export reports it; reported on one side only refuses; not reported on either side is said."""
+    """Round 16 (REDESIGN A item 3): the connector never shows backup schedules (r14 facts file), so they are not in
+    any export or the model: a mount carrying the key refuses, and no PASS note claims schedules were compared."""
 
-    def setUp(self):
-        super().setUp()
-        b, _ = live_shape_export("sitting", captured=captured_at(40))
-        for s in b["services"]:
-            for m in (s["config"].get("volumeMounts") or {}).values():
-                if s["service"]["name"] in ("ledger", "legal", "finance", "seo"):
-                    m["backupSchedules"] = ["DAILY", "WEEKLY"]
-        self.baseline = b
-        self.frozen = fp.freeze(json.dumps(b), reviewed_head())
-        self.plan.write_text(json.dumps(self.frozen))
+    def test_a_mount_with_schedules_refuses(self):
+        b = copy.deepcopy(self.baseline)
+        for m in svc(b, "legal")["config"]["volumeMounts"].values():
+            m["backupSchedules"] = ["DAILY"]
+        self.assertEqual(refused(fp.check_baseline, b), "BASELINE_VALUE:volumeMounts")
 
-    def adopt(self, mutate=None):
-        self.fresh_run()
+    def test_no_note_claims_schedules_compared(self):
         begun_at(self.run, self.plan, "new-resources")
-        e = independent_export(self.frozen)
-        if mutate:
-            mutate(e)
-        return e
-
-    def mounts(self, e, name):
-        return list(svc(e, name)["config"]["volumeMounts"].values())
-
-    def test_unchanged_schedules_pass_and_are_said_compared(self):
-        note = sr.verify("adopt", self.adopt(), self.run, self.frozen)
-        self.assertIn("backup schedules compared", note)
-
-    def test_removed_changed_or_unreported_schedules_refuse(self):
-        cases = [("legal:backupSchedules", lambda e: self.mounts(e, "legal")[0].update(backupSchedules=["DAILY"])),
-                 ("legal:backupSchedules", lambda e: self.mounts(e, "legal")[0].update(backupSchedules=[])),
-                 ("legal:backupSchedules-reported", lambda e: self.mounts(e, "legal")[0].pop("backupSchedules")),
-                 ("compliance:backupSchedules-reported",
-                  lambda e: self.mounts(e, "compliance")[0].update(backupSchedules=["DAILY"]))]
-        for want, mutate in cases:
-            with self.subTest(want):
-                msg = refused(sr.verify, "adopt", self.adopt(mutate), self.run, self.frozen)
-                self.assertIn(want, msg or "")
-
-    def test_converge_and_baseline_check_them_too(self):
-        names = [x["name"] for x in sr.STEPS if x["name"] != "admission"]
-        e = independent_export(self.frozen, converged=True)
-        self.mounts(e, "seo")[0]["backupSchedules"] = []
-        m = model_of(e)
-        self.assertIn("seo:backupSchedules", sr.compare(m, sr.expected_after("closed-configuration", self.frozen,
-                                                                             {"production-branch-repoint": {}})))
-        self.begin_open("baseline")
-        drift = copy.deepcopy(self.baseline)
-        drift["captured_at"] = captured_at(20)
-        for mm in (svc(drift, "ledger")["config"]["volumeMounts"].values()):
-            mm["backupSchedules"] = ["DAILY"]
-        self.assertTrue(refused(self.close, "baseline", drift).startswith("BASELINE_DRIFT_FIELDS:ledger:backupSchedules"))
-        del names
+        note = sr.verify("adopt", independent_export(self.frozen), self.run, self.frozen)
+        self.assertNotIn("schedules compared", note)
+        self.assertNotIn("backupSchedules", note)
 
 
 class BaselineAllFields(r13.LiveBase):
     def test_baseline_step_compares_every_kept_field(self):
+        """Round 16: the live-shape baseline reports no shared variable names (null): an export that reports them is
+        refused as reported on one side only; with both reported, a different list refuses as a difference."""
         self.begin_open("baseline")
         drift = copy.deepcopy(self.baseline)
         drift["captured_at"] = captured_at(20)
         drift["environment"]["sharedVariableNames"] = ["NEW_SHARED"]
-        self.assertEqual(refused(self.close, "baseline", drift), "BASELINE_DRIFT_FIELDS:environment:sharedVariableNames")
+        self.assertEqual(refused(self.close, "baseline", drift),
+                         "BASELINE_DRIFT_FIELDS:environment:sharedVariableNames-reported")
+        b = copy.deepcopy(self.baseline)
+        b["environment"]["sharedVariableNames"] = []
+        frozen = fp.freeze(json.dumps(b), reviewed_head())
+        m = model_of(dict(b, environment=dict(b["environment"], sharedVariableNames=["NEW_SHARED"])))
+        self.assertIn("environment:sharedVariableNames", sr.compare(m, sr.expected_after("baseline", frozen, {})))
 
 
 # =========================================================================== 1b. schema: exact values
@@ -214,12 +199,15 @@ class ExportValues(unittest.TestCase):
         return refused(fp.check_baseline, b)
 
     def test_latest_deployment(self):
-        for bad in (False, 0, "", []):
+        # Round 16: null is the one spelling of "no deployment"; {} and every other non-object value refuse, and the
+        # key itself is required (absent refuses with the field named).
+        for bad in (False, 0, "", [], {}):
             with self.subTest(bad=bad):
-                self.assertEqual(self.code(lambda b: svc(b, "legal").update(latestDeployment=bad)), "BASELINE_SCHEMA")
-        for good in (None, {}):
-            with self.subTest(good=good):
-                self.assertIsNone(self.code(lambda b: svc(b, "legal").update(latestDeployment=good)))
+                self.assertEqual(self.code(lambda b: svc(b, "legal").update(latestDeployment=bad)),
+                                 "BASELINE_VALUE:latestDeployment")
+        self.assertIsNone(self.code(lambda b: svc(b, "legal").update(latestDeployment=None)))
+        self.assertEqual(self.code(lambda b: svc(b, "legal").pop("latestDeployment")),
+                         "BASELINE_FIELD_MISSING:service.latestDeployment")
         ok_at = svc(self.b, "legal")["latestDeployment"]["at"]
         cases = {"M16 id": {"id": "not-a-uuid", "at": ok_at},
                  "M17 at not real": {"id": str(uuid.uuid4()), "at": "2026-13-45T99:99:99Z"},
@@ -268,9 +256,11 @@ class ExportValues(unittest.TestCase):
         self.assertIsNone(self.code(lambda b: svc(b, "legal")["config"]["deploy"].update(healthcheckTimeout=120)))
 
     def test_null_is_absent_for_every_deploy_key(self):
+        """Round 16 (one spelling): inside the deploy block an unset key is omitted; a null refuses for every key."""
         for k in fp.DEPLOY_FIELDS:
             with self.subTest(k):
-                self.assertIsNone(self.code(lambda b: svc(b, "legal")["config"]["deploy"].update({k: None})))
+                self.assertTrue(self.code(lambda b: svc(b, "legal")["config"]["deploy"].update({k: None}))
+                                .startswith("BASELINE_VALUE:"))
 
     def test_wrong_typed_values_are_named_never_a_crash(self):
         for k, v in (("startCommand", ["a"]), ("restartPolicyType", {"a": 1}), ("requiredMountPath", ["/data"]),
@@ -573,8 +563,11 @@ class LiveRailwayShape(r13.LiveBase):
         self.assertEqual(refused(self.close, "baseline", drift), "BASELINE_DEPLOY_DRIFT:legal")
 
     def test_build_is_stripped_and_cpu_has_one_spelling(self):
+        """Round 16: build blocks are kept as reported (documented keys, typed); an unknown build key refuses."""
         b = copy.deepcopy(self.baseline)
         svc(b, "legal")["config"]["build"] = {"builder": "DOCKERFILE", "dockerfilePath": "Dockerfile"}
+        self.assertTrue(fp.check_baseline(b))
+        svc(b, "legal")["config"]["build"]["nixpacksPlan"] = {"phases": {}}
         self.assertEqual(refused(fp.check_baseline, b), "BASELINE_UNKNOWN_KEY")
         b = copy.deepcopy(self.baseline)
         svc(b, "coordinator")["config"]["deploy"]["cpu"] = 1  # the flat spelling is not Railway's

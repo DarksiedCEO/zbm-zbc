@@ -2098,50 +2098,68 @@ def converge_target():
 def model_view(m):
     """The comparable view of one service of the export model (everything but its id; stagedChanges must be [] in
     every export the runner reads: check_baseline refuses STAGED_CHANGES_PRESENT)."""
-    return {'source': {k: v for k, v in m['source'].items() if v is not None}, 'deploy': dict(m['deploy']),
-            'build': dict(m['build']),
+    return {'source': dict(m['source']), 'deploy': dict(m['deploy']), 'build': dict(m['build']),
             'variableNames': sorted(m['variableNames']), 'domains': m['domains'], 'tcpProxies': m['tcpProxies'],
-            'mounts': dict(m['mounts']), 'state': m['state'], 'backupSchedules': dict(m['backupSchedules']),
-            'latestDeployment': m['latestDeployment'], 'latestDeploymentReported': m['latestDeploymentReported']}
+            'mounts': dict(m['mounts']), 'state': m['state'], 'latestDeployment': m['latestDeployment']}
 
 EXPECTED_STEPS = ('baseline', 'new-resources', 'closed-configuration')
 VOLUME_FIELDS = ('id', 'serviceId', 'mountPath', 'sizeMB', 'region', 'name', 'state')
 
+# Round 16 (REDESIGN A; rt-inquisitor claim-falsified:2209, rt-counterfeit vacuous-success-condition:2467): ONE table
+# of every field the comparison handles. comparison() walks it; compare() is its diffs; compare_note() (the PASS note)
+# and comparison_rules_text() (the checklist's rules, pinned by a test) are GENERATED from it and from what
+# comparison() actually compared. No hand-written list of compared fields exists anywhere else.
+# (scope, field, diff label, kind): kind 'eq' (equal), 'keys' (deploy: per key), 'names' (missing/extra names),
+# 'expected-only' (compared only where the expected state carries it: latestDeployment, client-portal after the
+# baseline step). A field listed in freeze_plan.NULLABLE_FIELDS may be null = not reported (see comparison()).
+FIELD_SPECS = (
+    ('service', 'source', 'source', 'eq'),
+    ('service', 'build', 'build', 'eq'),
+    ('service', 'deploy', 'deploy', 'keys'),
+    ('service', 'variableNames', 'names', 'names'),
+    ('service', 'domains', 'domains', 'eq'),
+    ('service', 'tcpProxies', 'tcp', 'eq'),
+    ('service', 'mounts', 'mounts', 'eq'),
+    ('service', 'state', 'state', 'eq'),
+    ('service', 'latestDeployment', 'latestDeployment', 'expected-only'),
+    *[('volume', f, f, 'eq') for f in VOLUME_FIELDS],
+    *[('environment', f, f, 'eq') for f in ('region', 'buckets', 'sharedVariableNames', 'workspaceName',
+                                            'isEphemeral')],
+)
+NOT_REPORTED = 'not reported by the export (null on both sides)'
+EXPECTED_ONLY_REASON = 'changes with every deploy (compared only for client-portal after the baseline step: null)'
+
+def nullable(scope, field):
+    return scope + '.' + field in freeze_plan.NULLABLE_FIELDS
+
 def expected_after(step, frozen, facts):
-    """Round 13/14 (brief item 1): the FULL expected state of all 12 services, 7 volumes and the environment after
-    `step`, in the export model's comparable shape. Start: the frozen preserve (source, deploy, names, domains, TCP
-    proxies, mounts, service state, backup schedules where the baseline reported them; volume id, attachment, path,
-    size, region, name, state; preserve_env). step 'baseline': that state. After production-branch-repoint (facts
-    present): the 4 repo services on DarksiedCEO/zbm-zbc branch production. step 'new-resources' (ADOPT): that state
-    with client-portal EMPTY (D01: no source, variables, domains, TCP, mounts, settings, deployment). step
-    'closed-configuration' (CONVERGE): plus, for each closed-configuration role, the plan image, the plan's settings
-    and names = preserved names | target names minus retired data-path names. latestDeployment is expected only for
-    client-portal (None); for the other services it is not compared (it changes with every deploy)."""
+    """Round 13/14/16: the FULL expected state of all 12 services, 7 volumes and the environment after `step`, in the
+    export model's comparable shape. Start: the frozen preserve (source, build, deploy, names, domains, TCP proxies,
+    mounts, service state; volume id, attachment, path, size, region, name, state; preserve_env). step 'baseline':
+    that state. After production-branch-repoint (facts present): the 4 repo services on DarksiedCEO/zbm-zbc branch
+    production. step 'new-resources' (ADOPT): that state with client-portal EMPTY (D01: no source, variables, domains,
+    TCP, mounts, settings) and no deployment (latestDeployment null). step 'closed-configuration' (CONVERGE): plus,
+    for each closed-configuration role, the plan image, the plan's settings and names = preserved names | target
+    names minus retired data-path names."""
     need(step in EXPECTED_STEPS, 'EXPECTED_STEP')
     t = plan_target(frozen)
     svc = {}
     for n in t['services']:
         p = frozen['preserve'][n]
         vol = p.get('volume')
-        svc[n] = {'source': {k: v for k, v in (p.get('source') or {}).items() if v is not None},
-                  'deploy': dict(p.get('deploy') or {}), 'build': dict(p['build']),
-                  'variableNames': list(p['variableNames']),
+        svc[n] = {'source': dict(p.get('source') or {}), 'deploy': dict(p.get('deploy') or {}),
+                  'build': dict(p['build']), 'variableNames': list(p['variableNames']),
                   'domains': p['domains'], 'tcpProxies': p['tcpProxies'],
-                  'mounts': {vol['id']: vol['mountedOn']['mountPath']} if vol else {},
-                  'state': p.get('state'), 'backupSchedules': dict(p.get('backupSchedules') or {}),
-                  'latestDeploymentReported': p['latestDeploymentReported']}
+                  'mounts': {vol['id']: vol['mountedOn']['mountPath']} if vol else {}, 'state': p['state']}
     if step != 'baseline' and facts.get('production-branch-repoint') is not None:
         for n in pt.REPO_SOURCED:
             svc[n]['source'] = {'repo': pt.REPO, 'branch': pt.PRODUCTION_BRANCH}
     if step != 'baseline':
         portal_platform = {k: v for k, v in svc['client-portal']['deploy'].items()
                            if k in freeze_plan.PLATFORM_DEPLOY_KEYS}  # platform defaults, pinned unchanged
-        reported = svc['client-portal']['latestDeploymentReported']
         svc['client-portal'] = {'source': {}, 'deploy': portal_platform, 'build': svc['client-portal']['build'],
-                                'variableNames': [], 'domains': EMPTY_DOMAINS,
-                                'tcpProxies': [], 'mounts': {}, 'state': svc['client-portal']['state'],
-                                'backupSchedules': {}, 'latestDeploymentReported': reported,
-                                **({'latestDeployment': None} if reported else {})}  # round 15: only if reported
+                                'variableNames': [], 'domains': EMPTY_DOMAINS, 'tcpProxies': [], 'mounts': {},
+                                'state': svc['client-portal']['state'], 'latestDeployment': None}
     if step == 'closed-configuration':
         for role, tt in converge_target().items():
             e = svc[role]
@@ -2160,59 +2178,93 @@ def expected_after(step, frozen, facts):
     for n, i in t['volumes'].items():
         raw = frozen['preserve'][n]['volume']
         vols[n] = {'id': i, 'serviceId': t['services'][n], 'mountPath': raw['mountedOn']['mountPath'],
-                   'sizeMB': raw['sizeMB'], 'region': raw['region'], 'name': raw.get('name'), 'state': raw.get('state')}
+                   'sizeMB': raw['sizeMB'], 'region': raw['region'], 'name': raw['name'], 'state': raw['state']}
     return {'services': svc, 'volumes': vols, 'env': dict(frozen['preserve_env'])}
 
-def compare(model, expected):
-    """Every difference between an export model and an expected state, labelled <service>:<class>[:<name>]:
-    source, deploy:<key>, names-missing:<n>, names-extra:<n>, domains, tcp, mounts, state, backupSchedules
-    (backupSchedules-reported when one side reports the key and the other does not), latestDeployment (only where
-    expected); volume:<owner>:<field>; environment:<field>. Every field the export model keeps is here, except
-    latestDeployment of services where it is not expected (it changes with every deploy) and stagedChanges /
-    stagedChangeCount (any staged change is refused by check_baseline before this compare)."""
-    out = []
+def _entities(model, expected):
+    """(scope, entity name, model view, expected view) for every compared entity, in a fixed order."""
     for n, e in sorted(expected['services'].items()):
-        m = model_view(model['services'][n])
-        out += [n + ':source'] if m['source'] != e['source'] else []
-        out += [n + ':build'] if m['build'] != e['build'] else []  # round 15
-        out += [n + ':deploy:' + k for k in sorted(set(m['deploy']) | set(e['deploy']))
-                if m['deploy'].get(k) != e['deploy'].get(k)]
-        out += [n + ':names-missing:' + x for x in e['variableNames'] if x not in m['variableNames']]
-        out += [n + ':names-extra:' + x for x in m['variableNames'] if x not in e['variableNames']]
-        out += [n + ':domains'] if m['domains'] != e['domains'] else []
-        out += [n + ':tcp'] if m['tcpProxies'] != e['tcpProxies'] else []
-        out += [n + ':mounts'] if m['mounts'] != e['mounts'] else []
-        out += [n + ':state'] if m['state'] != e['state'] else []
-        if set(m['backupSchedules']) != set(e['backupSchedules']):
-            out.append(n + ':backupSchedules-reported')
-        elif m['backupSchedules'] != e['backupSchedules']:
-            out.append(n + ':backupSchedules')
-        if m['latestDeploymentReported'] != e['latestDeploymentReported']:
-            out.append(n + ':latestDeployment-reported')  # round 15: reported on one side only
-        elif 'latestDeployment' in e and m['latestDeployment'] != e['latestDeployment']:
-            out.append(n + ':latestDeployment')
+        yield 'service', n, model_view(model['services'][n]), e
     for o, e in sorted(expected['volumes'].items()):
-        v = model['volumes'][o]
-        out += ['volume:' + o + ':' + k for k in VOLUME_FIELDS if v[k] != e[k]]
-    out += ['environment:' + k for k in sorted(expected['env']) if model['env'].get(k) != expected['env'][k]]
-    return out
+        yield 'volume', o, model['volumes'][o], e
+    yield 'environment', None, model['env'], expected['env']
+
+def _prefix(scope, entity):
+    if scope == 'service':
+        return entity + ':'
+    return 'volume:' + entity + ':' if scope == 'volume' else 'environment:'
+
+def comparison(model, expected):
+    """Round 16: walk FIELD_SPECS over every entity. Returns {'diffs': [...], 'compared': {path: count},
+    'not_compared': {path: [count, reason]}}. A nullable field (freeze_plan.NULLABLE_FIELDS) reported (non-null) on
+    one side only is the diff <prefix><label>-reported; null on both sides is NOT compared (reason NOT_REPORTED).
+    An 'expected-only' field is compared only where the expected state carries it."""
+    diffs, compared, skipped = [], {}, {}
+
+    def skip(path, why):
+        c = skipped.setdefault(path, [0, why])
+        c[0] += 1
+    for scope, name, m, e in _entities(model, expected):
+        pre = _prefix(scope, name)
+        for sc, field, label, kind in FIELD_SPECS:
+            if sc != scope:
+                continue
+            path = scope + '.' + field
+            if kind == 'expected-only' and field not in e:
+                skip(path, EXPECTED_ONLY_REASON)
+                continue
+            mv, ev = m.get(field), e.get(field)
+            if nullable(scope, field):
+                if (mv is None) != (ev is None):
+                    diffs.append(pre + label + '-reported')
+                    continue
+                if mv is None:
+                    skip(path, NOT_REPORTED)
+                    continue
+            compared[path] = compared.get(path, 0) + 1
+            if kind == 'keys':
+                diffs += [pre + label + ':' + k for k in sorted(set(mv) | set(ev)) if mv.get(k) != ev.get(k)]
+            elif kind == 'names':
+                diffs += [pre + 'names-missing:' + x for x in ev if x not in mv]
+                diffs += [pre + 'names-extra:' + x for x in mv if x not in ev]
+            elif mv != ev:
+                diffs.append(pre + label)
+    return {'diffs': diffs, 'compared': compared, 'not_compared': skipped}
+
+def compare(model, expected):
+    """Every difference between an export model and an expected state (comparison()'s diffs), labelled
+    <service>:<label>[:<name>] / volume:<owner>:<field> / environment:<field>, with -reported for a nullable field
+    reported on one side only. stagedChanges / stagedChangeCount are never compared: any staged change is refused by
+    check_baseline before this compare."""
+    return comparison(model, expected)['diffs']
 
 def compare_note(model, expected):
-    """Round 14/15: what a PASS compared, worded exactly (never 'field by field'). Round 15 (rt-counterfeit
-    vacuous-success-condition:2417): 'client-portal has no deployment' only when the export reported the portal's
-    latest deployment and it was compared; otherwise the note says it was not reported and not checked."""
-    reported = any(model['services'][n]['backupSchedules'] or e['backupSchedules']
-                   for n, e in expected['services'].items())
-    portal = expected['services'].get('client-portal', {})
-    return ('equal in every compared field: source, deploy settings, build, variable-name sets, domains, TCP proxies, '
-            'mounts, service state, whether each latest deployment is reported, volumes (id, attachment, path, size, '
-            'region, name, state), environment (region, buckets, shared variable names, workspace, ephemeral); no '
-            'staged change; '
-            + ('client-portal has no deployment (reported and compared); ' if 'latestDeployment' in portal else
-               'client-portal latest deployment not reported by the export; not checked; ')
-            + 'latest deployments of the other services not compared (they change with each deploy); '
-            + ('backup schedules compared' if reported else
-               'backup schedules not reported by the export; not checked'))
+    """Round 16: the PASS note, GENERATED from comparison(): exactly the fields compared (with how many entities) and
+    exactly the fields not compared (with how many and why)."""
+    c = comparison(model, expected)
+    done = ', '.join('%s (%d)' % (p, n) for p, n in c['compared'].items())
+    left = ', '.join('%s (%d: %s)' % (p, n, why) for p, (n, why) in c['not_compared'].items())
+    return ('equal in every compared field. compared: ' + done + '. not compared: ' + (left or 'nothing')
+            + '. stagedChanges/stagedChangeCount: none staged (refused before the comparison otherwise)')
+
+def comparison_rules_text():
+    """Round 16 (REDESIGN A item 4): the static comparison rules, generated from FIELD_SPECS and NULLABLE_FIELDS. The
+    checklist carries exactly these lines between its comparison-rules markers (a test pins doc == this)."""
+    lines = []
+    for scope in ('service', 'volume', 'environment'):
+        fields = [f for sc, f, _, k in FIELD_SPECS if sc == scope and k != 'expected-only' and not nullable(sc, f)]
+        if fields:
+            lines.append(scope + ': ' + ', '.join(fields) + ': always compared with the expected state')
+    nul = [sc + '.' + f for sc, f, _, _ in FIELD_SPECS if nullable(sc, f)]
+    lines.append('may be null (not reported): ' + ', '.join(nul) + ': compared when both sides report a value; '
+                 'refused (<entity>:<field>-reported) when only one side does; when both are null: not compared, '
+                 'and the PASS note says so (' + NOT_REPORTED + ')')
+    for sc, f, _, k in FIELD_SPECS:
+        if k == 'expected-only':
+            lines.append(sc + '.' + f + ': ' + EXPECTED_ONLY_REASON)
+    lines.append('stagedChanges, stagedChangeCount: never compared: any staged change refuses before the comparison')
+    lines.append('backup schedules: not in any export (the connector never shows them); never compared')
+    return lines
 
 def run_facts(run):
     """The PASS facts expected_after reads (round 13): the production-branch-repoint facts."""
@@ -2464,7 +2516,7 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
              # empty or Railway's default (RAILPACK/V3) exactly.
              and all(v == freeze_plan.PLATFORM_DEFAULTS[k] for k, v in portal['deploy'].items())
              and portal['build'] in ({}, freeze_plan.DEFAULT_BUILD)
-             and portal['latestDeployment'] is None and not portal['backupSchedules'],
+             and portal['latestDeployment'] is None,
              'ADOPT_PORTAL_NOT_EMPTY')  # round 14: no deployment either
         expected = expected_after('new-resources', frozen, run_facts(run))
         left = compare(model, expected)
@@ -2478,6 +2530,11 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         # to the target are the begin screen (converge_table, printed by begin) and a count summary in the note.
         run = run_of(d, ctx)
         model = export_for(ev, frozen, last_record_at(run), now, 'CONVERGE')
+        # Round 16 (REDESIGN A item 5; rt-inquisitor claim-falsified:checklist:1331): reporting is checked on every
+        # export kind, this begin export included: a field reported on one side only refuses before the table.
+        reported = [x for x in compare(model, expected_after('closed-configuration', frozen, run_facts(run)))
+                    if x.endswith('-reported')]
+        need(not reported, 'CONVERGE_BEGIN_REPORTED:' + ';'.join(reported)[:200])
         plan = converge_plan(model, frozen, run_facts(run))
         changes = sum(bool(x['source']) + len(x['settings']) + len(x['delete']) for x in plan.values())
         return ('converge: ' + str(changes) + ' source/setting/delete differences, ' + str(sum(len(x['set'])
@@ -2520,10 +2577,10 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             need(ev['control_health'] == 'healthy' and ev['control_authentication'] == 'PASS', 'CONTROL_NOT_HEALTHY')
             rid = ev['alert_delivery_receipt_id']
             need(type(rid) is str and RECEIPT_ID.fullmatch(rid) is not None, 'ALERT_RECEIPT_INVALID')
-            # Round 15 (rt-revenant stale-state-accepted:2474, info; brief item 15): an id already recorded in this
-            # run (any earlier record's facts, note or evidence digest: a deployment id, a commit, a receipt) refuses.
+            # Round 15/16: an id already recorded in this run (any earlier record's facts value, note or evidence digest:
+            # a deployment id, a commit, a receipt; compared case-insensitively, never against a facts key) refuses.
             # Offline the runner cannot prove the receipt is new to the alert provider; that stays the operator's.
-            need(rid not in recorded_strings(run_of(d, ctx)), 'ALERT_RECEIPT_REUSED')
+            need(rid.casefold() not in recorded_strings(run_of(d, ctx)), 'ALERT_RECEIPT_REUSED')
             health_fresh(ev, d, ctx, step, now)
             return (note + '; control health and authentication PASS (fresh); alert delivery receipt id well-formed '
                     'and not one recorded earlier in this run (recorded; its delivery is the operator\'s readback, '
@@ -2912,11 +2969,25 @@ def last_record_at(run):
 READBACK_STEPS = ('merge', 'secret-commit', 'routing')
 
 def recorded_strings(run):
-    """Round 15: every string this run's records hold (facts leaves, notes, evidence digests), for reuse checks."""
+    """Round 15/16: every string VALUE this run's records hold (facts values at any depth, notes, evidence digests;
+    never a facts key: rt-gremlin encoding-confusion:2526), case-folded, for reuse checks."""
     out = set()
+
+    def walk(o, depth=0):
+        need(depth <= 64, 'JSON_TOO_DEEP')
+        if type(o) is dict:
+            for v in o.values():
+                walk(v, depth + 1)
+        elif type(o) is list:
+            for v in o:
+                walk(v, depth + 1)
+        elif type(o) is str:
+            out.add(o.casefold())
     for r in run.chain:
-        out.update(x for x in (r.get('note'), r.get('evidence_sha256')) if type(x) is str)
-        out.update(v for v in leaves(r.get('facts')) if type(v) is str)
+        for x in (r.get('note'), r.get('evidence_sha256')):
+            if type(x) is str:
+                out.add(x.casefold())
+        walk(r.get('facts'))
     return out
 
 def recorded_deployments(run):

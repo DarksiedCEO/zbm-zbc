@@ -131,15 +131,24 @@ def uuid_ok(v):
 TOP_KEYS = ({'captured_at', 'environment', 'services'}, {'schema', 'authority', 'limitations'})
 # Round 12 (R12-Q3): environment.services is REQUIRED (the real export lists every service there; export_model then
 # requires it to equal services[]).
-ENV_KEYS = ({'project', 'environment', 'volumes', 'services'}, {'staged', 'region', 'buckets', 'sharedVariableNames'})
-PROJECT_KEYS = ({'id', 'name'}, {'workspaceName'})
-ENVIRONMENT_KEYS = ({'id', 'name'}, {'isEphemeral'})
-VOLUME_KEYS = ({'id', 'mountedOn', 'region', 'sizeMB', 'stagedChangeCount'}, {'name', 'state'})
+# Round 16 (REDESIGN A; rt-inquisitor claim-falsified:sitting_runner.py:2209, rt-gremlin encoding-confusion:614): an
+# export states EVERY field the export model keeps, explicitly: a missing key refuses BASELINE_FIELD_MISSING:<path>.
+# The one spelling of "none" / "not reported" is null. NULLABLE fields (Railway's describe output is not confirmed to
+# show them: r14 facts file) may be null = not reported; the runner compares them only when both sides report a value
+# and refuses when only one side does. Inside the config.source, config.build and config.deploy blocks Railway omits
+# unset keys: there an unset key is omitted (a null refuses).
+ENV_KEYS = ({'project', 'environment', 'volumes', 'services', 'region', 'buckets', 'sharedVariableNames'}, {'staged'})
+PROJECT_KEYS = ({'id', 'name', 'workspaceName'}, set())
+ENVIRONMENT_KEYS = ({'id', 'name', 'isEphemeral'}, set())
+VOLUME_KEYS = ({'id', 'mountedOn', 'region', 'sizeMB', 'stagedChangeCount', 'name', 'state'}, set())
 MOUNTED_KEYS = ({'serviceId', 'serviceName', 'mountPath'}, set())
-SERVICE_KEYS = ({'service', 'config', 'variableNames', 'stagedChanges', 'domains', 'tcpProxies'},
-                {'environment', 'staged', 'volumes', 'latestDeployment', 'tracing'})
-SERVICE_ID_KEYS = ({'id', 'name'}, {'state'})
-CONFIG_KEYS = (set(), {'source', 'build', 'deploy', 'volumeMounts'})
+SERVICE_KEYS = ({'service', 'config', 'variableNames', 'stagedChanges', 'domains', 'tcpProxies', 'latestDeployment',
+                 'volumes'}, {'environment', 'staged', 'tracing'})
+SERVICE_ID_KEYS = ({'id', 'name', 'state'}, set())
+CONFIG_KEYS = ({'source', 'build', 'deploy', 'volumeMounts'}, set())
+# The nullable fields (null = not reported), by path; the runner's FIELD_SPECS reads this list.
+NULLABLE_FIELDS = ('service.state', 'volume.name', 'volume.state', 'environment.region', 'environment.buckets',
+                   'environment.sharedVariableNames', 'environment.workspaceName', 'environment.isEphemeral')
 SOURCE_KEYS = (set(), {'repo', 'branch', 'image'})
 OPEN_OBJECTS = ('environment', 'tracing')  # closed to no keys (round 6)
 # Round 13 (rt-inquisitor/rt-counterfeit/rt-gremlin real shape): Railway reports a service's latest deployment as
@@ -171,14 +180,24 @@ PLATFORM_DEFAULTS = {'useLegacyStacker': False, 'ipv6EgressEnabled': False, 'run
 # either empty/absent (the operator strips any other build block, checklist) or EXACTLY this block; anything else
 # refuses. The export model keeps it and the runner pins it unchanged.
 DEFAULT_BUILD = {'builder': 'RAILPACK', 'buildEnvironment': 'V3'}
-BUILD_KEYS = (set(), set(DEFAULT_BUILD))
+# Round 16 (REDESIGN A item 2; rt-counterfeit vacuous-success-condition:2467): build blocks are kept AS REPORTED and
+# compared in full. The accepted keys are Railway's documented build fields
+# (deploy/platform_probe/input-contract/environment.schema.json), each with its type and value check; nixpacksPlan
+# (a free-form object) refuses; registryCredentials is a deploy key and refuses there. Unset keys are omitted.
+BUILD_FIELDS = ('builder', 'buildEnvironment', 'dockerfilePath', 'watchPatterns', 'buildCommand', 'nixpacksConfigPath',
+                'nixpacksVersion', 'railpackVersion')
+BUILDERS = ('NIXPACKS', 'DOCKERFILE', 'RAILPACK', 'HEROKU', 'PAKETO')
+BUILD_KEYS = (set(), set(BUILD_FIELDS))
 RUNTIME = re.compile('[A-Z][A-Z0-9_]{0,15}')
 DEPLOY_KEYS = (set(), set(DEPLOY_FIELDS))
 EMPTY_KEYS = (set(), set())
 
-def closed(obj, keys, code='BASELINE_SCHEMA'):
+def closed(obj, keys, code='BASELINE_SCHEMA', where=None):
+    """Round 16: a missing required key refuses BASELINE_FIELD_MISSING:<where>.<key> (the field named)."""
     required, optional = keys
-    need(type(obj) is dict and required <= set(obj), code)
+    need(type(obj) is dict, code)
+    missing = sorted(required - set(obj))
+    need(not missing, 'BASELINE_FIELD_MISSING:' + ((where + '.') if where else '') + (missing[0] if missing else ''))
     need(set(obj) <= required | optional, 'BASELINE_UNKNOWN_KEY')
     return obj
 
@@ -414,6 +433,21 @@ def _seconds(v):
     return type(v) is int and 0 <= v <= 3600
 
 # Round 14: one exact check per DEPLOY_FIELDS key (value after null == absent), with its refusal code.
+BUILD_PATH = re.compile(r'[A-Za-z0-9._/-]{1,255}')
+BUILD_VERSION = re.compile(r'[0-9]+(\.[0-9]+){0,2}')
+BUILD_COMMAND = re.compile(r'[ -~]{1,1024}')
+BUILD_CHECKS = {
+    'builder': lambda v: type(v) is str and v in BUILDERS,
+    'buildEnvironment': lambda v: type(v) is str and v in ('V2', 'V3'),
+    'dockerfilePath': lambda v: _str(v, BUILD_PATH) and all(seg not in ('.', '..') for seg in v.split('/')),
+    'nixpacksConfigPath': lambda v: _str(v, BUILD_PATH) and all(seg not in ('.', '..') for seg in v.split('/')),
+    'watchPatterns': lambda v: (type(v) is list and len(v) <= 64 and len(set(v)) == len(v)
+                                and all(_str(x, BUILD_COMMAND) and len(x) <= 255 for x in v)),
+    'buildCommand': lambda v: _str(v, BUILD_COMMAND),
+    'nixpacksVersion': lambda v: _str(v, BUILD_VERSION),
+    'railpackVersion': lambda v: _str(v, BUILD_VERSION),
+}
+
 DEPLOY_CHECKS = {
     'startCommand': (lambda v, mounts, starts: type(v) is str and (_str(v, START_COMMAND) or v in starts),
                      'BASELINE_VALUE:startCommand'),
@@ -482,49 +516,51 @@ def check_baseline_values(b, expect):
          'BASELINE_VALUE:limitations')
     env = b['environment']
     need(env.get('staged', False) is False, 'BASELINE_STAGED')
-    need('region' not in env or _str(env['region'], REGIONS), 'BASELINE_VALUE:region')
+    need(env['region'] is None or _str(env['region'], REGIONS), 'BASELINE_VALUE:region')
     need(all(type(x) is dict and set(x) == {'id', 'name'} and uuid_ok(x['id']) and _str(x['name'], SERVICE_NAME)
              for x in env.get('services', [])), 'BASELINE_VALUE:environment.services')
     need(all(type(x) is dict and set(x) == {'id', 'name'} and uuid_ok(x['id']) and _str(x['name'], LABEL)
-             for x in env.get('buckets', [])), 'BASELINE_VALUE:buckets')
-    need(all(_str(n, VARIABLE_NAME) for n in env.get('sharedVariableNames', [])), 'BASELINE_VARIABLE_NAME')
-    need(len(set(env.get('sharedVariableNames', []))) == len(env.get('sharedVariableNames', [])),
+             for x in env['buckets'] or []), 'BASELINE_VALUE:buckets')
+    need(all(_str(n, VARIABLE_NAME) for n in env['sharedVariableNames'] or []), 'BASELINE_VARIABLE_NAME')
+    need(len(set(env['sharedVariableNames'] or [])) == len(env['sharedVariableNames'] or []),
          'BASELINE_VARIABLE_NAME_DUPLICATE')
-    need(len({x['id'] for x in env.get('buckets', [])}) == len(env.get('buckets', [])), 'BASELINE_VALUE:buckets')
-    need('workspaceName' not in env['project'] or _str(env['project']['workspaceName'], LABEL),
+    need(len({x['id'] for x in env['buckets'] or []}) == len(env['buckets'] or []), 'BASELINE_VALUE:buckets')
+    need(env['project']['workspaceName'] is None or _str(env['project']['workspaceName'], LABEL),
          'BASELINE_VALUE:workspaceName')
-    need(env['environment'].get('isEphemeral', False) is False, 'BASELINE_EPHEMERAL')
+    need(env['environment']['isEphemeral'] in (None, False) and type(env['environment']['isEphemeral']) is not int,
+         'BASELINE_EPHEMERAL')  # round 16: False, or null (not reported); true refuses
     for v in env['volumes']:
-        need(_str(v.get('name', 'x'), LABEL) and _str(v.get('state', 'x'), STATE) and type(v['sizeMB']) is int
+        need((v['name'] is None or _str(v['name'], LABEL)) and (v['state'] is None or _str(v['state'], STATE))
+             and type(v['sizeMB']) is int
              and type(v['stagedChangeCount']) is int and _str(v['region'], REGIONS), 'BASELINE_VALUE:volume')
         m = v['mountedOn']
         need(uuid_ok(m['serviceId']) and _str(m['serviceName'], SERVICE_NAME) and m['mountPath'] in mounts,
              'BASELINE_VALUE:mountedOn')
     for s in b['services']:
         need(s.get('staged', False) is False, 'BASELINE_STAGED')
-        need(_str(s['service']['name'], SERVICE_NAME) and _str(s['service'].get('state', 'x'), STATE),
-             'BASELINE_VALUE:service')
+        need(_str(s['service']['name'], SERVICE_NAME)
+             and (s['service']['state'] is None or _str(s['service']['state'], STATE)), 'BASELINE_VALUE:service')
         cfg = s['config']
-        src = cfg.get('source') or {}
-        need(all(type(src.get(k)) in (str, type(None)) for k in SOURCE_KEYS[1])
+        src = cfg['source'] or {}
+        need(all(type(v) is str for v in src.values())  # round 16: an unset source key is omitted, never null
              and (src.get('repo') is None or _str(src['repo'], REPO_NAME))
              and (src.get('branch') is None or _str(src['branch'], BRANCH))
              and (src.get('image') is None or _str(src['image'], IMAGE)), 'BASELINE_VALUE:source')
         # Round 14: every set deploy key (null == absent, numeric keys too) passes its own exact check.
-        for k, v in sorted(deploy_set(cfg.get('deploy')).items()):
+        for k, v in sorted(cfg['deploy'].items()):
             check, code = DEPLOY_CHECKS[k]
-            need(check(v, mounts, starts), code)
-        for vid, m in (cfg.get('volumeMounts') or {}).items():
-            need(uuid_ok(vid) and type(m) is dict and set(m) <= {'mountPath', 'backupSchedules'}
-                 and type(m.get('mountPath')) is str and m.get('mountPath') in mounts
-                 and (type(m.get('backupSchedules', [])) is list
-                      and all(type(x) is str and x in BACKUP_SCHEDULES for x in m.get('backupSchedules', []))
-                      and len(set(m.get('backupSchedules', []))) == len(m.get('backupSchedules', []))),
-                 'BASELINE_VALUE:volumeMounts')
+            need(v is not None and check(v, mounts, starts), code)  # round 16: unset is omitted, a null refuses
+        for k, v in sorted(cfg['build'].items()):
+            need(v is not None and BUILD_CHECKS[k](v), 'BASELINE_VALUE:build')
+        # Round 16: a mount is exactly {mountPath}: Railway's connector never shows backup schedules (r14 facts file),
+        # so they are not in the export model at all (and not claimed compared anywhere).
+        for vid, m in cfg['volumeMounts'].items():
+            need(uuid_ok(vid) and type(m) is dict and set(m) == {'mountPath'}
+                 and type(m['mountPath']) is str and m['mountPath'] in mounts, 'BASELINE_VALUE:volumeMounts')
         need(all(type(x) is dict and set(x) == {'id', 'mountPath'} and uuid_ok(x['id']) and type(x['mountPath']) is str
-                 and x['mountPath'] in mounts for x in s.get('volumes', [])), 'BASELINE_VALUE:volumes')
-        ld = s.get('latestDeployment')
-        need(not ld or (uuid_ok(ld.get('id')) and _instant(ld.get('at'), latest)), 'BASELINE_VALUE:latestDeployment')
+                 and x['mountPath'] in mounts for x in s['volumes']), 'BASELINE_VALUE:volumes')
+        ld = s['latestDeployment']
+        need(ld is None or (uuid_ok(ld.get('id')) and _instant(ld.get('at'), latest)), 'BASELINE_VALUE:latestDeployment')
         d = s['domains']
         need(set(d) == {'serviceDomains', 'customDomains'}
              and all(type(d[k]) is list and all(_domain(h) for h in d[k]) for k in d), 'BASELINE_VALUE:domains')
@@ -533,41 +569,42 @@ def check_baseline_values(b, expect):
              'BASELINE_VALUE:tcpProxies')
 
 def check_baseline_shape(b, expect):
-    """The closed schema above, with types, before any value is used (named refusals only, never a crash)."""
+    """The closed schema above, with types, before any value is used (named refusals only, never a crash). Round 16:
+    every model field present (BASELINE_FIELD_MISSING:<path>); nullable fields null or typed; blocks objects."""
     closed(b, TOP_KEYS)
-    env = closed(b['environment'], ENV_KEYS)
-    closed(env['project'], PROJECT_KEYS)
-    closed(env['environment'], ENVIRONMENT_KEYS)
-    need(type(env['volumes']) is list and type(b['services']) is list, 'BASELINE_SCHEMA')
-    for k in ('services', 'buckets', 'sharedVariableNames'):
-        need(type(env.get(k, [])) is list, 'BASELINE_SCHEMA')
-    need(all(type(n) is str for n in env.get('sharedVariableNames', [])), 'BASELINE_SCHEMA')
+    env = closed(b['environment'], ENV_KEYS, where='environment')
+    closed(env['project'], PROJECT_KEYS, where='environment.project')
+    closed(env['environment'], ENVIRONMENT_KEYS, where='environment.environment')
+    need(type(env['volumes']) is list and type(b['services']) is list and type(env['services']) is list,
+         'BASELINE_SCHEMA')
+    for k in ('buckets', 'sharedVariableNames'):
+        need(env[k] is None or type(env[k]) is list, 'BASELINE_SCHEMA')
+    need(all(type(n) is str for n in env['sharedVariableNames'] or []), 'BASELINE_SCHEMA')
     for v in env['volumes']:
-        closed(v, VOLUME_KEYS)
-        m = closed(v['mountedOn'], MOUNTED_KEYS)
+        closed(v, VOLUME_KEYS, where='volume')
+        m = closed(v['mountedOn'], MOUNTED_KEYS, where='volume.mountedOn')
         need(all(type(m[k]) is str for k in MOUNTED_KEYS[0]), 'BASELINE_SCHEMA')
     for s in b['services']:
-        closed(s, SERVICE_KEYS)
-        closed(s['service'], SERVICE_ID_KEYS)
+        closed(s, SERVICE_KEYS, where='service')
+        closed(s['service'], SERVICE_ID_KEYS, where='service.service')
         need(type(s['service']['name']) is str and type(s['service']['id']) is str, 'BASELINE_SCHEMA')
-        cfg = closed(s['config'], CONFIG_KEYS)
-        need(all(type(cfg.get(k)) in (dict, type(None)) for k in CONFIG_KEYS[1]), 'BASELINE_SCHEMA')
-        closed(cfg.get('source') or {}, SOURCE_KEYS)
-        need(all(type(x) is dict for x in (cfg.get('volumeMounts') or {}).values()), 'BASELINE_SCHEMA')
+        cfg = closed(s['config'], CONFIG_KEYS, where='service.config')
+        # Round 16: source is an object or null (no source); build, deploy and volumeMounts are objects.
+        need(type(cfg['source']) in (dict, type(None)) and all(type(cfg[k]) is dict
+                                                             for k in ('build', 'deploy', 'volumeMounts')),
+             'BASELINE_SCHEMA')
+        closed(cfg['source'] or {}, SOURCE_KEYS)
+        need(all(type(x) is dict for x in cfg['volumeMounts'].values()), 'BASELINE_SCHEMA')
         need(all(type(s.get(k, {})) is dict for k in OPEN_OBJECTS) and type(s['domains']) is dict
-             and type(s['tcpProxies']) is list and type(s.get('volumes', [])) is list, 'BASELINE_SCHEMA')
+             and type(s['tcpProxies']) is list and type(s['volumes']) is list, 'BASELINE_SCHEMA')
         for k in OPEN_OBJECTS:
             closed(s.get(k, {}), EMPTY_KEYS)
-        # Round 14 (rt-gremlin :439): latestDeployment is absent, null, {} (no deployment, the round-6 form), or exactly
-        # {id, at}; any other value (false, 0, "", [], a string) refuses.
-        ld = s.get('latestDeployment')
-        need(ld is None or type(ld) is dict, 'BASELINE_SCHEMA')
-        if ld:
-            need(set(ld) <= LATEST_DEPLOYMENT_KEYS[0], 'BASELINE_UNKNOWN_KEY')
-            need(set(ld) == LATEST_DEPLOYMENT_KEYS[0], 'BASELINE_SCHEMA')
-        build = closed(cfg.get('build') or {}, BUILD_KEYS)
-        need(build in ({}, DEFAULT_BUILD), 'BASELINE_VALUE:build')  # round 15: empty, or Railway's default exactly
-        closed(cfg.get('deploy') or {}, DEPLOY_KEYS)
+        # Round 16: latestDeployment is null (no deployment) or exactly {id, at}; {} and any other value refuse.
+        ld = s['latestDeployment']
+        need(ld is None or (type(ld) is dict and set(ld) == LATEST_DEPLOYMENT_KEYS[0]),
+             'BASELINE_VALUE:latestDeployment')
+        closed(cfg['build'], BUILD_KEYS)
+        closed(cfg['deploy'], DEPLOY_KEYS)
         need(type(s['variableNames']) is list
              and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in s['variableNames']),
              'BASELINE_VARIABLE_NAME')
@@ -592,29 +629,17 @@ def export_model(b):
         n = s['service']['name']
         need(n not in services, 'EXISTING_SERVICE_SET')  # a name twice is a wrong service set
         cfg = s['config']
-        mounts = {vid: m['mountPath'] for vid, m in (cfg.get('volumeMounts') or {}).items()}
-        listed = {x['id']: x['mountPath'] for x in s.get('volumes', [])}
-        need(len(listed) == len(s.get('volumes', [])) and listed == mounts, 'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n)
-        services[n] = {'id': s['service']['id'], 'source': dict(cfg.get('source') or {}),
-                       # Round 13 (rt-gremlin encoding-confusion:509): a setting reported as null is the same as an
-                       # absent one (Railway omits unset keys); the model keeps only set values.
-                       'deploy': deploy_model(cfg.get('deploy')),
-                       'build': dict(cfg.get('build') or {}),  # round 15: {} or DEFAULT_BUILD (schema)
+        mounts = {vid: m['mountPath'] for vid, m in cfg['volumeMounts'].items()}
+        listed = {x['id']: x['mountPath'] for x in s['volumes']}
+        need(len(listed) == len(s['volumes']) and listed == mounts, 'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n)
+        services[n] = {'id': s['service']['id'], 'source': dict(cfg['source'] or {}),
+                       'deploy': deploy_model(cfg['deploy']),
+                       'build': dict(cfg['build']),  # round 16: the whole block, as reported
                        'variableNames': sorted(s['variableNames']),
                        'domains': s['domains'], 'tcpProxies': s['tcpProxies'], 'stagedChanges': s['stagedChanges'],
                        'mounts': mounts,
-                       # Round 14 (brief item 1; rt-counterfeit/rt-gremlin/rt-inquisitor :469): every other field the
-                       # closed schema accepts is kept: the service state, the latest deployment (None when absent),
-                       # and each mount's backupSchedules ONLY where the export reports the key ({volume id: sorted}).
-                       'state': s['service'].get('state'),
-                       'latestDeployment': s.get('latestDeployment') or None,  # null / {} / absent: none
-                       # Round 15 (rt-counterfeit vacuous-success-condition:2417, brief item 1): whether the export
-                       # REPORTS the key at all (null or {} reported: no deployment; absent: not reported). The
-                       # runner compares it both ways and never claims 'no deployment' for an unreported key.
-                       'latestDeploymentReported': 'latestDeployment' in s,
-                       'backupSchedules': {vid: sorted(m['backupSchedules'])
-                                           for vid, m in (cfg.get('volumeMounts') or {}).items()
-                                           if 'backupSchedules' in m}}
+                       'state': s['service']['state'],  # round 16: null = not reported
+                       'latestDeployment': s['latestDeployment']}  # round 16: null = no deployment
     by_id = {v['id']: n for n, v in services.items()}
     need(len(by_id) == len(services), 'SERVICE_IDS')
     # R12-Q3: environment.services is required (ENV_KEYS) and must list exactly services[] (an empty list refuses).
@@ -629,16 +654,18 @@ def export_model(b):
         need(owner not in volumes, 'VOLUME_OWNERS')
         volumes[owner] = {'id': v['id'], 'serviceId': m['serviceId'], 'mountPath': m['mountPath'],
                           'sizeMB': v['sizeMB'], 'region': v['region'], 'stagedChangeCount': v['stagedChangeCount'],
-                          'name': v.get('name'), 'state': v.get('state'), 'raw': v}
+                          'name': v['name'], 'state': v['state'], 'raw': v}
     need(len({v['id'] for v in volumes.values()}) == len(volumes), 'VOLUME_IDS')
     for n, s in services.items():
         want = {v['id']: v['mountPath'] for o, v in volumes.items() if o == n}
         need(s['mounts'] == want, 'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n)
     # Round 14: the environment-level facts, normalised (absent list = [], absent value = None).
-    env_facts = {'region': env.get('region'), 'workspaceName': env['project'].get('workspaceName'),
-                 'isEphemeral': env['environment'].get('isEphemeral', False),
-                 'buckets': sorted(([x['id'], x['name']] for x in env.get('buckets', []))),
-                 'sharedVariableNames': sorted(env.get('sharedVariableNames', []))}
+    # Round 16: the environment-level facts exactly as stated (null = not reported; lists sorted).
+    env_facts = {'region': env['region'], 'workspaceName': env['project']['workspaceName'],
+                 'isEphemeral': env['environment']['isEphemeral'],
+                 'buckets': None if env['buckets'] is None else sorted([x['id'], x['name']] for x in env['buckets']),
+                 'sharedVariableNames': None if env['sharedVariableNames'] is None
+                 else sorted(env['sharedVariableNames'])}
     return {'project': dict(env['project']), 'environment': dict(env['environment']), 'captured_at': b['captured_at'],
             'services': services, 'volumes': volumes, 'env': env_facts}
 
@@ -763,14 +790,14 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting'):
         preserve[name] = {
             'variableNames': s['variableNames'], 'domains': s['domains'], 'tcpProxies': s['tcpProxies'],
             'deploy': s['deploy'],  # round 13: every deploy setting pinned (None == absent)
-            'state': s['state'], 'backupSchedules': s['backupSchedules'],  # round 14
-            'latestDeploymentReported': s['latestDeploymentReported'], 'build': s['build'],  # round 15
+            'state': s['state'], 'build': s['build'],  # round 14-16
             'volume': vols.get(name), 'source': raw_source[name],
             # D07: what each service deploys from, compared again at the baseline step. Auto-deploy is not
             # observable here; the production branch replaces the old 'auto-deploy off' assumption.
             'source_repo': source.get('repo'), 'source_branch': source.get('branch'),
             'source_image': source.get('image'),
-            'schedule_observation': 'EXPOSED' if any('backupSchedules' in m for m in mounts.values()) else 'UNKNOWN_NOT_EMPTY',
+            # Round 16: an export carries no backup schedules (the connector never shows them): always UNKNOWN.
+            'schedule_observation': 'UNKNOWN_NOT_EMPTY',
             'restart_policy_observation': s['deploy'].get('restartPolicyType') or 'UNKNOWN'}
     if kind == 'admission':
         # Round 10: the admission run checks a fresh baseline against this one and runs no phase: no phases.
