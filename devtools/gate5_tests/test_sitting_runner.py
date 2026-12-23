@@ -22,7 +22,7 @@ def synthetic_baseline(captured=None):
                          'config': {'source': {'repo': 'example/repo', 'branch': 'main'}, 'build': {}, 'deploy': {},
                                     'volumeMounts': {v['id']: {'mountPath': v['mountPath']} for v in vol}},
                          'stagedChanges': [], 'variableNames': ['PORT'], 'volumes': vol,
-                         'domains': {'serviceDomains': [], 'customDomains': []}, 'tcpProxies': [], 'latestDeployment': {}, 'tracing': {}})
+                         'domains': {'serviceDomains': [], 'customDomains': []}, 'tcpProxies': [], 'latestDeployment': None, 'tracing': {}})
     return {'schema': 1, 'captured_at': captured or dt.datetime.now(dt.timezone.utc).isoformat(), 'authority': 'synthetic',
             'environment': {'project': {'id': str(uuid.uuid4()), 'name': 'zbm-zbc', 'workspaceName': 'w'},
                             'environment': {'id': str(uuid.uuid4()), 'name': 'production', 'isEphemeral': False},
