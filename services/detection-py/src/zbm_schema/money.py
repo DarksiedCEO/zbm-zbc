@@ -261,8 +261,8 @@ def percent_of(amount: Decimal, percent: float | int | Decimal) -> Decimal:
 # exponent is read only if it has at most _MAX_EXPONENT_DIGITS digits), so a 36 MB number costs a few C scans,
 # never a 36 MB Decimal.
 #
-# At most `max_suspect` suspect numbers are accepted (the most a LEGAL body can hold, from the schema: every int,
-# float and datetime field accepts a JSON number with a fraction or exponent, e.g. quantity 1e0; see
+# At most `max_suspect` suspect numbers are accepted (the most a LEGAL body can hold, from the schema: every float
+# and lax datetime field accepts one, while ExactInt and ExactBool refuse it; see
 # api.MAX_SUSPECT_NUMBERS = request_limits.max_number_values); one more is refused (SuspectNumberLimitError, a coded
 # 422) before any of them is checked.
 
@@ -316,7 +316,7 @@ _SIGNIFICANT_DIGITS = 17
 
 # The most suspect numbers a legal request body holds (see api.MAX_SUSPECT_NUMBERS, which is derived from the
 # schema with request_limits.max_number_values and pinned equal to this by tests/test_mq1_r5_rules.py).
-DEFAULT_MAX_SUSPECT_NUMBERS = 65_000
+DEFAULT_MAX_SUSPECT_NUMBERS = 14_000
 
 
 class InexactNumberError(ValueError):
@@ -547,3 +547,10 @@ PositiveMoney = Annotated[Decimal, BeforeValidator(_validate_money), _serialize,
 # rt-gremlin p80) and a boolean; ints and floats are kept. Every such field uses this one type
 # (tests/test_mq1_r5_rules.py walks every route model and fails on any float field that accepts a string).
 ExactRate = Annotated[float, Field(strict=True, ge=0, le=100, allow_inf_nan=False)]
+
+# Every int and bool field of a request model (money lane round 6, H-1 and R-1). strict=True takes a JSON integer /
+# true or false only. pydantic's lax int took an integral JSON float and kept the double's binary value (quantity
+# 1.999999999999999e16 became 19,999,999,999,999,992, two more than the text says: +$0.10 on a $0.05 item), and its
+# lax bool read 1e0 as True. A field adds its own bounds with Field(ge=..., le=...).
+ExactInt = Annotated[int, Field(strict=True)]
+ExactBool = Annotated[bool, Field(strict=True)]

@@ -654,9 +654,8 @@ SMALL_BODY_ROUTES = frozenset({"/stores/sync", "/stores/snapshot"}) | FIX_PLAN_R
 ROUTE_BODY_LIMITS: dict[str, int] = {path: body_limit_for(model) for path, model in ROUTE_REQUEST_MODELS.items()}
 MAX_BODY_BYTES = max(ROUTE_BODY_LIMITS.values())  # the largest limit of any route
 # MQ-1 bound (money lane round 5): the most JSON numbers with a fraction or exponent a legal body of any route holds,
-# from the schema's own list limits — every int, float and datetime field accepts one (quantity 1e0): 1,000 orders x
-# (placed_at + 50 line-item quantities + 10 percent_off + affiliate rate, 2 timestamps and window) = 65,000. A body
-# with more suspect numbers than this is refused with a coded 422 before any is checked.
+# from the schema's own list limits: every float and lax datetime field accepts one, ExactInt and ExactBool refuse it
+# (round 6). A body with more suspect numbers than this is refused with a coded 422 before any is checked.
 MAX_SUSPECT_NUMBERS = max(max_number_values(m) for m in ROUTE_REQUEST_MODELS.values())
 
 app.add_middleware(_BodyLimitMiddleware, route_limits=ROUTE_BODY_LIMITS)

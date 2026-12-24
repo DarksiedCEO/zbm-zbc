@@ -28,7 +28,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
 
 from .limits import HANDLE_PATTERN, Id
-from .money import Money
+from .money import ExactBool, ExactInt, Money
 
 MAX_CATALOG_PRODUCTS = 500
 MAX_VARIANTS_PER_PRODUCT = 50
@@ -101,7 +101,7 @@ class CatalogVariant(_Strict):
     """One variant: whether the storefront sells it, at what price, and what happens when it is out of stock."""
 
     variant_id: VariantId
-    available_for_sale: bool
+    available_for_sale: ExactBool
     price_usd: Money
     inventory_policy: InventoryPolicy
 
@@ -112,8 +112,8 @@ class CatalogProduct(_Strict):
     product_id: ProductId
     handle: Handle | None = None
     status: ProductStatus
-    online_store_published: bool
-    variants_complete: bool
+    online_store_published: ExactBool
+    variants_complete: ExactBool
     variants: list[CatalogVariant] = Field(max_length=MAX_VARIANTS_PER_PRODUCT)
 
     @property
@@ -130,8 +130,8 @@ class CatalogProduct(_Strict):
 class CatalogCollection(_Strict):
     collection_id: CollectionId
     handle: Handle | None = None
-    products_count: int = Field(ge=0, le=MAX_PRODUCTS_COUNT)
-    products_count_exact: bool
+    products_count: ExactInt = Field(ge=0, le=MAX_PRODUCTS_COUNT)
+    products_count_exact: ExactBool
 
 
 class CatalogMenuItem(_Strict):
@@ -141,7 +141,7 @@ class CatalogMenuItem(_Strict):
     menu_handle: Handle | None = None
     title: MenuItemTitle
     type: MenuItemType
-    depth: int = Field(ge=1, le=MAX_MENU_DEPTH)
+    depth: ExactInt = Field(ge=1, le=MAX_MENU_DEPTH)
     # shopify-product-<n> / shopify-collection-<n> for PRODUCT / COLLECTION items whose resourceId parsed; else None
     target_id: TargetId | None = None
 
@@ -162,9 +162,9 @@ class CatalogMenuItem(_Strict):
 class StoreCatalog(_Strict):
     """What was read of one store's catalog and navigation, and whether each part was read to its end."""
 
-    products_complete: bool
-    collections_complete: bool
-    menus_complete: bool
+    products_complete: ExactBool
+    collections_complete: ExactBool
+    menus_complete: ExactBool
     products: list[CatalogProduct] = Field(max_length=MAX_CATALOG_PRODUCTS)
     collections: list[CatalogCollection] = Field(max_length=MAX_CATALOG_COLLECTIONS)
     menu_items: list[CatalogMenuItem] = Field(max_length=MAX_CATALOG_MENU_ITEMS)

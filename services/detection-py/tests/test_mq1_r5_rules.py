@@ -41,6 +41,7 @@ from pydantic import BaseModel, ValidationError, create_model
 
 from conftest import TEST_SERVICE_TOKEN  # noqa: F401  (sets ZBM_SERVICE_TOKEN before api reads it)
 import api
+import rr_recheck
 from zbm_schema import AffiliateAttribution, DiscountApplication
 from zbm_schema import money as zm
 
@@ -284,6 +285,9 @@ _MINIMAL = {
     AffiliateAttribution: {"affiliate_id": "a1", "click_timestamp": "2026-11-30T00:00:00Z",
                            "order_timestamp": "2026-12-01T00:00:00Z", "attribution_window_hours": 48},
 }
+# The re-check route's subclasses (integration-8 merge): same fields.
+_MINIMAL[rr_recheck.StrictDiscount] = _MINIMAL[DiscountApplication]
+_MINIMAL[rr_recheck.StrictAffiliate] = _MINIMAL[AffiliateAttribution]
 
 
 def _all_route_float_fields():

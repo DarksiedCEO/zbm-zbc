@@ -84,6 +84,10 @@ def _leaves(tp, meta=(), path="", out=None):
 
 
 def _probe(ann, meta):
+    """A one-field model with the leaf's own type, strictness and validators. Its numeric bounds are left out (added at
+    the integration-8 merge: some rule fields start at 14, so a refusal of 1.0 there would only prove the bound)."""
+    meta = tuple(m for m in meta if not isinstance(m, (annotated_types.Ge, annotated_types.Gt, annotated_types.Le,
+                                                      annotated_types.Lt)))
     return create_model("Probe", x=(typing.Annotated[(ann, *meta)] if meta else ann, ...))
 
 

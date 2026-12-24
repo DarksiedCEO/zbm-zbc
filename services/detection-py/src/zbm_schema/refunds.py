@@ -14,7 +14,7 @@ from fractions import Fraction
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from zbm_schema.limits import DiscountCode, Id, Sku
-from zbm_schema.money import Money, money_context
+from zbm_schema.money import ExactBool, ExactInt, Money, money_context
 
 MAX_LINES = 50                  # store_connector.shopify_models.LINE_ITEMS_PER_ORDER
 MAX_CODES = 10                  # store_connector.shopify_models.DISCOUNT_APPLICATIONS_PER_ORDER
@@ -49,8 +49,8 @@ class RefundLine(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     sku: Sku = ""
-    quantity: int = Field(ge=0, le=MAX_LINE_QUANTITY)
-    current_quantity: int = Field(ge=0, le=MAX_LINE_QUANTITY)
+    quantity: ExactInt = Field(ge=0, le=MAX_LINE_QUANTITY)
+    current_quantity: ExactInt = Field(ge=0, le=MAX_LINE_QUANTITY)
     unit_price_usd: Money
     # Sum of the line's discountAllocations (Shopify records them for the whole line, refunded units included).
     # Absent means none was recorded: the net paid price is then the original price.
@@ -99,15 +99,15 @@ class OrderRefundRecord(BaseModel):
     order_id: Id
     placed_at: AwareDatetime
     financial_status: FinancialStatus
-    cancelled: bool
-    edited: bool
+    cancelled: ExactBool
+    edited: ExactBool
     refunded_usd: Money
     # False when the order has more line items than one page holds: lines is then empty (never a partial list).
-    lines_complete: bool
+    lines_complete: ExactBool
     lines: list[RefundLine] = Field(default_factory=list, max_length=MAX_LINES)
     # False when the order has more discount applications than one page holds, or a code the schema cannot hold:
     # codes is then empty.
-    codes_complete: bool
+    codes_complete: ExactBool
     codes: list[DiscountCode] = Field(default_factory=list, max_length=MAX_CODES)
 
     @model_validator(mode="after")
@@ -134,21 +134,21 @@ class RefundAnomalyRules(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     # R1: one SKU's refunded-unit rate against the rest of the store's.
-    sku_min_units_sold: int = Field(default=20, ge=1, le=MAX_RULE_COUNT)
-    sku_min_units_refunded: int = Field(default=5, ge=1, le=MAX_RULE_COUNT)
-    sku_baseline_min_units: int = Field(default=50, ge=1, le=MAX_RULE_COUNT)
+    sku_min_units_sold: ExactInt = Field(default=20, ge=1, le=MAX_RULE_COUNT)
+    sku_min_units_refunded: ExactInt = Field(default=5, ge=1, le=MAX_RULE_COUNT)
+    sku_baseline_min_units: ExactInt = Field(default=50, ge=1, le=MAX_RULE_COUNT)
     # R3: one discount code's refunded-order rate against orders without it.
-    code_min_orders: int = Field(default=20, ge=1, le=MAX_RULE_COUNT)
-    code_min_refunded_orders: int = Field(default=5, ge=1, le=MAX_RULE_COUNT)
-    code_baseline_min_orders: int = Field(default=50, ge=1, le=MAX_RULE_COUNT)
+    code_min_orders: ExactInt = Field(default=20, ge=1, le=MAX_RULE_COUNT)
+    code_min_refunded_orders: ExactInt = Field(default=5, ge=1, le=MAX_RULE_COUNT)
+    code_baseline_min_orders: ExactInt = Field(default=50, ge=1, le=MAX_RULE_COUNT)
     # R1 and R3: the rate must be at least this many times the baseline (percent) AND this many points above it.
-    rate_ratio_pct: int = Field(default=300, ge=101, le=MAX_RULE_PERCENT)
-    rate_min_gap_points: int = Field(default=10, ge=1, le=100)
+    rate_ratio_pct: ExactInt = Field(default=300, ge=101, le=MAX_RULE_PERCENT)
+    rate_min_gap_points: ExactInt = Field(default=10, ge=1, le=100)
     # R2: refund above the order's item value plus an allowance for the shipping and tax the connector does not read:
     # the fixed amount (shipping) PLUS this share of the item value (sales tax). Defaults: $90.00 covers shipping up
     # to $89.99 and 12% covers US combined sales tax up to 11.5% with its rounding (docs/rr/refund-anomalies.md R2).
-    over_refund_allowance_pct: int = Field(default=12, ge=0, le=MAX_RULE_PERCENT)
+    over_refund_allowance_pct: ExactInt = Field(default=12, ge=0, le=MAX_RULE_PERCENT)
     over_refund_allowance_usd: Money = Decimal("90.00")
     # R4: a refund with no unit refunded, of at least this share of the item value and at least this amount.
-    kept_items_min_share_pct: int = Field(default=50, ge=1, le=100)
+    kept_items_min_share_pct: ExactInt = Field(default=50, ge=1, le=100)
     kept_items_min_usd: Money = Decimal("25.00")

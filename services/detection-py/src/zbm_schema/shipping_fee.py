@@ -15,7 +15,7 @@ from enum import Enum
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from zbm_schema.limits import CURRENCY_PATTERN, DATE_PATTERN, FX_RATE_PATTERN, PRESENTMENT_AMOUNT_PATTERN, Id
-from zbm_schema.money import Money, PositiveMoney
+from zbm_schema.money import ExactBool, ExactInt, Money, PositiveMoney
 
 MAX_SHIPPING_LINES = 5              # store_connector.shopify_models.SHIPPING_LINES_PER_ORDER
 MAX_UNITS = 10**11                  # 50 lines x the connector's bound of 10^9 units per line
@@ -66,18 +66,18 @@ class ShipFeeOrderRecord(_Frozen):
     order_id: Id
     placed_at: AwareDatetime
     financial_status: OrderFinancialStatus
-    cancelled: bool
-    edited: bool
+    cancelled: ExactBool
+    edited: ExactBool
     refunded_usd: Money
     # False when the order has more line items than one page holds: every line total is then zero.
-    lines_complete: bool
+    lines_complete: ExactBool
     item_value_usd: Money               # sum of quantity x original unit price
     line_discounts_usd: Money           # sum of Shopify's recorded line discount allocations
     kept_item_value_usd: Money          # sum of current quantity x original unit price
-    units_ordered: int = Field(ge=0, le=MAX_UNITS)
-    units_kept: int = Field(ge=0, le=MAX_UNITS)
+    units_ordered: ExactInt = Field(ge=0, le=MAX_UNITS)
+    units_kept: ExactInt = Field(ge=0, le=MAX_UNITS)
     # False when the order has more shipping lines than one page holds: shipping_lines is then empty.
-    shipping_complete: bool
+    shipping_complete: ExactBool
     shipping_lines: list[ShippingCharge] = Field(default_factory=list, max_length=MAX_SHIPPING_LINES)
     presentment_currency: str = Field(pattern=CURRENCY_PATTERN, max_length=3)
     total_shop_usd: Money
@@ -140,12 +140,12 @@ class ShippingFeeRules(_Frozen):
     # SF-2
     free_shipping_threshold_usd: PositiveMoney | None = None
     threshold_band_usd: PositiveMoney = Decimal("10.00")
-    threshold_min_orders: int = Field(default=3, ge=1, le=MAX_RULE_COUNT)
+    threshold_min_orders: ExactInt = Field(default=3, ge=1, le=MAX_RULE_COUNT)
     standard_shipping_usd: PositiveMoney | None = None
     # SF-4
     fx_reference_rates: list[ReferenceRate] = Field(default_factory=list, max_length=MAX_REFERENCE_RATES)
     fx_min_loss_usd: PositiveMoney = Decimal("1.00")
-    fx_min_loss_bps: int = Field(default=200, ge=1, le=10_000)
+    fx_min_loss_bps: ExactInt = Field(default=200, ge=1, le=10_000)
 
     @model_validator(mode="after")
     def _unique_keys(self) -> "ShippingFeeRules":

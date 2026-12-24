@@ -12,7 +12,7 @@ from typing import Annotated
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 
 from zbm_schema.limits import DISCOUNT_CODE_MAX_CHARS, Id
-from zbm_schema.money import PositiveMoney
+from zbm_schema.money import ExactInt, PositiveMoney
 
 MAX_SURGE_WINDOW_DAYS = 30
 MAX_BASELINE_DAYS = 365
@@ -60,8 +60,8 @@ class CouponLeakRules(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    surge_window_days: int = Field(default=7, ge=1, le=MAX_SURGE_WINDOW_DAYS)
-    min_baseline_days: int = Field(default=21, ge=7, le=MAX_BASELINE_DAYS)
-    min_baseline_uses: int = Field(default=5, ge=1, le=MAX_RULE_USES)
-    min_surge_uses: int = Field(default=20, ge=2, le=MAX_RULE_USES)
-    min_rate_multiple: int = Field(default=4, ge=2, le=MAX_RATE_MULTIPLE)
+    surge_window_days: ExactInt = Field(default=7, ge=1, le=MAX_SURGE_WINDOW_DAYS)
+    min_baseline_days: ExactInt = Field(default=21, ge=7, le=MAX_BASELINE_DAYS)
+    min_baseline_uses: ExactInt = Field(default=5, ge=1, le=MAX_RULE_USES)
+    min_surge_uses: ExactInt = Field(default=20, ge=2, le=MAX_RULE_USES)
+    min_rate_multiple: ExactInt = Field(default=4, ge=2, le=MAX_RATE_MULTIPLE)

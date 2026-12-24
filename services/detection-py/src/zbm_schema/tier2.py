@@ -22,7 +22,7 @@ from zbm_schema.limits import (
     PeriodLabel,
     Slug,
 )
-from zbm_schema.money import Money, PositiveMoney, money_context, quantize_money
+from zbm_schema.money import ExactBool, ExactInt, Money, PositiveMoney, money_context, quantize_money
 
 
 class ServerSideAttributionEvent(BaseModel):
@@ -30,16 +30,16 @@ class ServerSideAttributionEvent(BaseModel):
     order_id: Id
     channel: Label
     order_value_usd: PositiveMoney
-    pixel_attributed: bool  # did client-side pixel tracking record this conversion?
-    server_confirmed: bool  # did server-side tracking independently confirm the order happened?
+    pixel_attributed: ExactBool  # did client-side pixel tracking record this conversion?
+    server_confirmed: ExactBool  # did server-side tracking independently confirm the order happened?
 
 
 class ChannelTouchpoint(BaseModel):
     order_id: Id
     channel: Label
-    touchpoint_sequence: int = Field(ge=1, le=MAX_TOUCHPOINT_SEQUENCE)  # 1 = first touch, higher = later
-    is_paid_channel: bool
-    is_credited_conversion_channel: bool  # the channel the store's current (last-click) model credits
+    touchpoint_sequence: ExactInt = Field(ge=1, le=MAX_TOUCHPOINT_SEQUENCE)  # 1 = first touch, higher = later
+    is_paid_channel: ExactBool
+    is_credited_conversion_channel: ExactBool  # the channel the store's current (last-click) model credits
 
 
 class PlatformConnectionStatus(BaseModel):
@@ -47,8 +47,8 @@ class PlatformConnectionStatus(BaseModel):
     # Normalized (E-11): "TikTok Shop" is tiktok_shop. It is the finding's
     # entity_id, so it must be a clean identifier.
     platform: Slug
-    client_reports_using_it: bool  # client told onboarding they use this platform
-    integration_connected: bool  # ZBM actually has a working data connection to it
+    client_reports_using_it: ExactBool  # client told onboarding they use this platform
+    integration_connected: ExactBool  # ZBM actually has a working data connection to it
 
 
 class ContractTermType(str, Enum):

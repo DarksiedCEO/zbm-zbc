@@ -117,7 +117,7 @@ from decimal import Decimal, InvalidOperation
 from enum import Enum
 from typing import Annotated, Callable, Iterator, Optional, Protocol
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 import rr_recheck_catalog
 import rr_recheck_ledger as rl
@@ -135,6 +135,7 @@ from zbm_schema import (
     ValueBasis,
 )
 from zbm_schema.catalog import StoreCatalog
+from zbm_schema.money import ExactBool, ExactInt
 from zbm_schema.limits import (
     CLIENT_ID_PATTERN,
     DATE_PATTERN,
@@ -183,8 +184,6 @@ DateText = Annotated[str, StringConstraints(min_length=10, max_length=10, patter
 NumberText = Annotated[str, StringConstraints(min_length=1, max_length=13, pattern=PLAIN_DECIMAL_PATTERN)]
 FactorName = Annotated[str, StringConstraints(min_length=1, max_length=64, pattern=SLUG_PATTERN)]
 PlanStep = Annotated[str, StringConstraints(min_length=1, max_length=MAX_PLAN_STEP_CHARS)]
-Cents = Annotated[int, Field(ge=0, le=recovery_reconciler.MAX_DAY_CENTS, strict=True)]
-OrderCount = Annotated[int, Field(ge=0, le=recovery_reconciler.MAX_ORDERS, strict=True)]
 
 
 class FixMode(str, Enum):
@@ -216,7 +215,7 @@ class FixRecord(_Strict):
     finding_id: FindingRef
     mode: FixMode
     plan_steps: list[PlanStep] = Field(min_length=1, max_length=MAX_PLAN_STEPS)
-    applied_by_human: StrictBool          # Falcon sweep C1-02 (class C1): only a real true, never "yes", 1, "true"
+    applied_by_human: ExactBool          # Falcon sweep C1-02 (class C1): only a real true, never "yes", 1, "true"
     applied_by: Ref                       # an operator reference id, never a name or an e-mail address
     applied_at: AwareDatetime
 
@@ -315,7 +314,7 @@ class NumberRange(_Strict):
 class PricingInput(_Strict):
     """RR-P3's client inputs for this finding (consent flag, business-level and finding-level numbers)."""
     vertical: Vertical
-    numbers_consented: bool
+    numbers_consented: ExactBool
     business_numbers: list[NumberRange] = Field(max_length=MAX_NUMBERS)
     finding_numbers: list[NumberRange] = Field(max_length=MAX_NUMBERS)
 
@@ -324,9 +323,9 @@ class DailyRow(_Strict):
     """One store segment's revenue on one day (RR-P2 ``daily`` row)."""
     segment: Ref
     date: DateText
-    revenue_cents: Cents
-    orders: OrderCount
-    complete: bool
+    revenue_cents: ExactInt = Field(ge=0, le=recovery_reconciler.MAX_DAY_CENTS)
+    orders: ExactInt = Field(ge=0, le=recovery_reconciler.MAX_ORDERS)
+    complete: ExactBool
 
 
 class OtherFix(_Strict):

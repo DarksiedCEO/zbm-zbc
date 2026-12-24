@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
 from pydantic import AwareDatetime, BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from zbm_schema.limits import Id
-from zbm_schema.money import Money
+from zbm_schema.money import ExactInt, Money
 
 # An IANA time zone name ("America/Los_Angeles", "UTC", "Etc/GMT+5"): letters first, then at most two more path
 # parts. No ".", so no relative path can reach the tz database loader.
@@ -132,15 +132,15 @@ class RevenueAnomalyRules(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     # LM-5: at least 14, so every weekday appears twice (the same-weekday check needs two of them)
-    baseline_days: int = Field(default=28, ge=14, le=90)
-    min_baseline_days: int = Field(default=14, ge=14, le=90)
-    z_threshold_tenths: int = Field(default=35, ge=20, le=100)
-    drop_min_percent: int = Field(default=30, ge=5, le=95)
-    min_baseline_median_orders: int = Field(default=5, ge=1, le=100_000)
-    aov_min_change_percent: int = Field(default=25, ge=5, le=500)
-    aov_min_orders: int = Field(default=10, ge=1, le=100_000)
-    zero_min_baseline_median_orders: int = Field(default=8, ge=1, le=100_000)
-    discount_share_min_increase_points: int = Field(default=10, ge=1, le=100)
+    baseline_days: ExactInt = Field(default=28, ge=14, le=90)
+    min_baseline_days: ExactInt = Field(default=14, ge=14, le=90)
+    z_threshold_tenths: ExactInt = Field(default=35, ge=20, le=100)
+    drop_min_percent: ExactInt = Field(default=30, ge=5, le=95)
+    min_baseline_median_orders: ExactInt = Field(default=5, ge=1, le=100_000)
+    aov_min_change_percent: ExactInt = Field(default=25, ge=5, le=500)
+    aov_min_orders: ExactInt = Field(default=10, ge=1, le=100_000)
+    zero_min_baseline_median_orders: ExactInt = Field(default=8, ge=1, le=100_000)
+    discount_share_min_increase_points: ExactInt = Field(default=10, ge=1, le=100)
 
     @model_validator(mode="after")
     def _history_fits_baseline(self) -> "RevenueAnomalyRules":

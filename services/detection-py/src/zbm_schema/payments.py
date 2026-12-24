@@ -14,7 +14,7 @@ from typing import Annotated
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, model_serializer, model_validator
 
 from zbm_schema.limits import MAX_LINE_ITEMS_PER_ORDER, SLUG_PATTERN, Id
-from zbm_schema.money import PositiveMoney
+from zbm_schema.money import ExactBool, ExactInt, PositiveMoney
 
 MAX_RULE_DAYS = 90
 MAX_OBSERVED_AUTH_AGE_DAYS = 30
@@ -113,7 +113,7 @@ class OrderPaymentState(BaseModel):
     # Lane I customer matching (Q-I8b): True when the store read compared customers to match paid orders to attempts
     # (the switch on and the customer field given on every page); the check's wording then says so. Only True or
     # absent: it is never serialized unset, so a record built with the switch off is byte-identical to before.
-    customer_compared: bool | None = Field(default=None, strict=True)
+    customer_compared: ExactBool | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unset_customer_flag(self, handler):
@@ -142,12 +142,12 @@ class FailedPaymentRules(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    authorized_min_age_days: int = Field(default=3, ge=1, le=MAX_RULE_DAYS)
-    pending_min_age_days: int = Field(default=7, ge=1, le=MAX_RULE_DAYS)
+    authorized_min_age_days: ExactInt = Field(default=3, ge=1, le=MAX_RULE_DAYS)
+    pending_min_age_days: ExactInt = Field(default=7, ge=1, le=MAX_RULE_DAYS)
     # When an EXPIRED / VOIDED order is due (the customer had this long to re-order). Completion by a paid order
     # follows the grouping window instead (AEGIS r3 F3).
-    reorder_window_days: int = Field(default=7, ge=1, le=MAX_RULE_DAYS)
+    reorder_window_days: ExactInt = Field(default=7, ge=1, le=MAX_RULE_DAYS)
     # FP-1 is OBSERVED only while the authorization is at most this old; past it the figure is dropped (UNKNOWN):
     # card authorizations commonly last about 7 days (provider-set; unverified tonight, needs a docs check).
-    authorized_observed_max_age_days: int = Field(default=7, ge=1, le=MAX_OBSERVED_AUTH_AGE_DAYS)
+    authorized_observed_max_age_days: ExactInt = Field(default=7, ge=1, le=MAX_OBSERVED_AUTH_AGE_DAYS)
 

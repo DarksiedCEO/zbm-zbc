@@ -53,6 +53,8 @@ from zbm_schema.limits import (
 )
 from zbm_schema.money import (
     CENT as CENT,
+    ExactBool,
+    ExactInt,
     ExactRate,
     MAX_MONEY,
     Money as Money,
@@ -127,7 +129,7 @@ class Customer(BaseModel):
     customer_id: Id
     email: str
     created_at: AwareDatetime
-    lifetime_order_count: int = Field(ge=0)
+    lifetime_order_count: ExactInt = Field(ge=0)
 
 
 class ExactJsonNumbers(BaseModel):
@@ -149,7 +151,7 @@ class ExactJsonNumbers(BaseModel):
 class OrderLineItem(BaseModel):
     sku: Sku
     unit_price_usd: PositiveMoney
-    quantity: int = Field(gt=0, le=MAX_QUANTITY)
+    quantity: ExactInt = Field(gt=0, le=MAX_QUANTITY)
 
 
 class DiscountApplication(ExactJsonNumbers):
@@ -190,7 +192,7 @@ class AffiliateAttribution(ExactJsonNumbers):
     # also an ambiguous instant, so it is rejected at validation (422).
     click_timestamp: AwareDatetime
     order_timestamp: AwareDatetime
-    attribution_window_hours: int = Field(gt=0, le=MAX_ATTRIBUTION_WINDOW_HOURS)
+    attribution_window_hours: ExactInt = Field(gt=0, le=MAX_ATTRIBUTION_WINDOW_HOURS)
 
     @property
     def within_window(self) -> bool:
@@ -211,7 +213,7 @@ class Order(ExactJsonNumbers):
     discounts: list[DiscountApplication] = Field(default_factory=list, max_length=MAX_DISCOUNTS_PER_ORDER)
     affiliate: Optional[AffiliateAttribution] = None
     source_platform: Label  # e.g. "shopify", "amazon", "tiktok_shop", "woocommerce" — informational only
-    recovery_attempted: bool = False  # abandoned-cart recovery flow (email/SMS) fired for this order
+    recovery_attempted: ExactBool = False  # abandoned-cart recovery flow (email/SMS) fired for this order
 
     @model_validator(mode="after")
     def _subtotal_within_money_bound(self):
@@ -255,7 +257,7 @@ class Subscription(BaseModel):
     subscription_id: Id
     customer_id: Id
     plan_price_usd: PositiveMoney
-    renewal_interval_days: int = Field(gt=0, le=MAX_RENEWAL_INTERVAL_DAYS)
+    renewal_interval_days: ExactInt = Field(gt=0, le=MAX_RENEWAL_INTERVAL_DAYS)
     # Timezone required (E-13): the renewal agent compares next_renewal_due_at
     # with the scan's as-of instant, which needs both to be real instants.
     last_renewal_at: Optional[AwareDatetime] = None

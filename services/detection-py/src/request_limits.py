@@ -49,7 +49,7 @@ from datetime import datetime
 from decimal import Decimal
 
 import annotated_types
-from pydantic import AwareDatetime, BaseModel, BeforeValidator
+from pydantic import AwareDatetime, BaseModel, BeforeValidator, TypeAdapter, ValidationError
 from pydantic.fields import FieldInfo
 
 from zbm_schema.limits import ASCII_SAFE_PATTERNS
@@ -168,12 +168,12 @@ def body_limit_for(model: type[BaseModel]) -> int:
 
 
 def max_number_values(tp, meta: list | tuple = (), where: str = "") -> int:
-    """The most JSON numbers with a fraction or an exponent a legal instance of `tp` holds: every int, float and
-    datetime field at its list limits (money lane round 5; round 4 counted floats only, but pydantic's int accepts
-    an integral float such as quantity 1e0 and its datetime accepts a Unix time such as 1.7648e9, so a legal batch
-    was refused, rt-inquisitor p90). It bounds MQ-1's exact-rate check (zbm_schema.money.refuse_inexact_json_numbers):
-    a body with more suspect numbers than this holds them outside any field the model keeps, so it is refused
-    unchecked. bool, str, enum and money (a JSON string) fields refuse a JSON number and count 0."""
+    """The most JSON numbers with a fraction or an exponent a legal instance of `tp` holds, at its list limits. It
+    bounds MQ-1's exact-rate check (zbm_schema.money.refuse_inexact_json_numbers): a body with more suspect numbers
+    than this holds them outside any field the model keeps, so it is refused unchecked. Money lane round 6 (R-1): no
+    list of types decides what counts (rounds 4 and 5 each forgot one). Each leaf is asked, by validating such a
+    number with the leaf's own type, strictness and before-validators. A float rate and a datetime (a Unix time)
+    accept one; ExactInt, ExactBool, str, enum, money and IsoInstant refuse it and count 0."""
     meta = _flatten(meta)
     origin = typing.get_origin(tp)
     if origin is typing.Annotated:
@@ -187,7 +187,23 @@ def max_number_values(tp, meta: list | tuple = (), where: str = "") -> int:
     if isinstance(tp, type) and issubclass(tp, BaseModel):
         return sum(max_number_values(f.annotation, f.metadata, f"{tp.__name__}.{name}")
                    for name, f in tp.model_fields.items())
-    return 1 if tp in _NUMBER_LEAVES else 0
+    return 1 if _accepts_exponent_number(tp, meta) else 0
 
 
-_NUMBER_LEAVES = (int, float, datetime, AwareDatetime)
+# JSON numbers with an exponent: 0, 1, 10 and a Unix time.
+_EXPONENT_NUMBERS = ("0e0", "1e0", "1E+1", "1.7648e9")
+
+
+def _accepts_exponent_number(tp, meta: list) -> bool:
+    """Whether a leaf accepts some JSON number with an exponent. Its numeric bounds are left out, so a bound none of
+    the four numbers meets can only make the count too high, never too low."""
+    kept = [m for m in meta if not isinstance(m, (annotated_types.Ge, annotated_types.Gt, annotated_types.Le,
+                                                  annotated_types.Lt, annotated_types.MultipleOf))]
+    adapter = TypeAdapter(typing.Annotated[(tp, *kept)] if kept else tp)
+    for number in _EXPONENT_NUMBERS:
+        try:
+            adapter.validate_json(number)
+            return True
+        except ValidationError:
+            pass
+    return False
