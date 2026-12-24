@@ -228,7 +228,7 @@ PINNED = {
             "abandoned-cart-coverage", "affiliate-coupon-extension", "contract-pricing-term-drift",
             "cross-channel-attribution", "discount-misuse", "platform-integration", "renewal-never-triggered",
             "server-side-attribution", "broken-store-flows", "failed-payments", "refund-anomalies",
-            "shipping-fee-leaks")),
+            "shipping-fee-leaks", "coupon-leaks", "revenue-anomalies")),
     },
     "onboarding": {
         ("POST", "/correlation/overlaps"),
@@ -256,8 +256,7 @@ def test_allowlist_is_pinned_exactly(caller):
 def test_no_route_is_held_by_no_caller_by_accident():
     # Every authed route either has a caller or is listed here as having none (so a new route is a decision).
     # /revenue-recovery/recheck: Lane W's orchestrator will call it (open item C6-04), nobody does today.
-    no_caller = {("GET", "/fixtures/customers"), ("POST", "/agents/coupon-leaks/detect"),
-                 ("POST", "/agents/revenue-anomalies/detect"), ("POST", "/revenue-recovery/recheck")}
+    no_caller = {("GET", "/fixtures/customers"), ("POST", "/revenue-recovery/recheck")}
     held = set().union(*(set(si.ROUTE_ALLOWLIST[c]) for c in CALLERS))
     authed = {r for r, a in R.app_routes(api.app).items() if a}
     assert authed - held == no_caller, sorted(authed - held)

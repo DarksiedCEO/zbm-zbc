@@ -24,7 +24,7 @@ Taking each id's largest claim, the same holds for any group of ids in any arriv
 ``rec_cents`` is at most what Shopify recorded on those days (a read sees a subset of the orders).
 
 Fail closed (C2): a ledger that cannot be read, an entry the book cannot parse, a claim the ledger did not record,
-an overall deadline passed (C3) or a ledger past ``max_entries`` (rt-siphon): ``ClaimsUnavailable`` with a code,
+an overall deadline passed (C3) or more claims than ``max_entries`` (rt-siphon): ``ClaimsUnavailable`` with a code,
 and nothing is reported. Unpriced findings need the read too: a code is reported whole or not at all.
 
 The ledger stores only a payload hash and the summary, so the summary carries the claim: ``ll1 <scope> <finding id>
@@ -298,12 +298,14 @@ class ClaimBook:
                 after = seq
                 if self._after is not None and seq <= self._after:
                     continue
-                if self._entries >= self._max_entries:
-                    raise ClaimsUnavailable("COUPON_LEDGER_TOO_LARGE", "more ledger entries than the book holds")
                 self._check_department(entry)
+                if not (_is_claim(entry) or _is_void(entry)):
+                    self._after = seq         # the department's other events (store reads): nothing to hold or count
+                    continue
+                if self._entries >= self._max_entries:
+                    raise ClaimsUnavailable("COUPON_LEDGER_TOO_LARGE", "more coupon claims than the book holds")
                 if self._waiting:
-                    if _is_claim(entry) or _is_void(entry):
-                        self._waiting.append((seq, entry))
+                    self._waiting.append((seq, entry))
                 else:
                     try:
                         self._take(entry, seq)
@@ -325,8 +327,6 @@ class ClaimBook:
         if _is_void(entry):
             self._take_void(entry, seq)
             return
-        if not _is_claim(entry):
-            return                            # the department's other events (store syncs): not claims
         _check_format(entry)
         try:
             claim = Claim.parse(entry.get("summary"))

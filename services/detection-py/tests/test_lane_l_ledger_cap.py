@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import random
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -490,13 +490,20 @@ def test_a_read_past_the_overall_deadline_fails_closed():
     assert e.value.code == "COUPON_LEDGER_DEADLINE" and led.records == 5     # only the five set up above
 
 
+def _record_claim(led: MemoryLedger, i: int) -> None:
+    """One claim on the ledger. Integration 8: the bound counts claims, not the department's other events."""
+    c = cc.Claim(scope="7" * 40, finding_id=f"rrf1-{i:040x}", lo=date(2026, 1, 1), hi=date(2026, 1, 1), rec_cents=1,
+                 cents=0)
+    led.record(c.event_id(), cc.EVENT_TYPE, c.finding_id, c.payload(), c.summary())
+
+
 def test_a_ledger_larger_than_the_bound_fails_closed():
     """rt-siphon: the book never holds more than ``max_entries`` entries; past that it refuses, never truncates
     (a dropped claim would raise later figures)."""
     uses, as_of = _surge_uses()
     led = MemoryLedger()
     for i in range(7):
-        led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
+        _record_claim(led, i)
     with pytest.raises(cc.ClaimsUnavailable) as e:
         cc.ClaimBook(led, page=3, max_entries=6).sync()
     assert e.value.code == "COUPON_LEDGER_TOO_LARGE"
@@ -588,7 +595,7 @@ def test_the_deadline_is_inclusive_and_a_read_at_exactly_the_deadline_goes_on():
 def test_a_ledger_of_exactly_max_entries_is_read():
     led = MemoryLedger()
     for i in range(6):
-        led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
+        _record_claim(led, i)
     cc.ClaimBook(led, page=3, max_entries=6).sync()
 
 
@@ -738,7 +745,7 @@ def test_a_page_another_sync_already_applied_is_skipped_not_counted_twice():
     are neither counted twice against max_entries nor read as out of order."""
     led = MemoryLedger()
     for i in range(4):
-        led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
+        _record_claim(led, i)
     book = cc.ClaimBook(led, page=10, max_entries=4)
     real = led.read_events
     nested = []

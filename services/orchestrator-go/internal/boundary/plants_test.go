@@ -215,8 +215,8 @@ import (
 	"net/http"
 )
 
-func (c *DetectionClient) PostAgentsCouponLeaksDetect(ctx context.Context, body, out any) error {
-	return c.doJSON(ctx, http.MethodPost, "/agents/coupon-leaks/detect", body, out)
+func (c *DetectionClient) PostRevenueRecoveryRecheck(ctx context.Context, body, out any) error {
+	return c.doJSON(ctx, http.MethodPost, "/revenue-recovery/recheck", body, out)
 }
 `,
 	"choke-wrong-literal": `package detectioncall
@@ -354,9 +354,12 @@ func TestSurfaceNamesEveryChokePlant(t *testing.T) {
 // TestSurfaceNamesARemovedRoute: dropping a route method (allowed, never sent) is named too.
 func TestSurfaceNamesARemovedRoute(t *testing.T) {
 	routes := inventoryRoutes(t)
-	routes["PostAgentsCouponLeaksDetect"] = routeSpec{"POST", "/agents/coupon-leaks/detect"}
+	if _, listed := routes["PostRevenueRecoveryRecheck"]; listed {
+		t.Fatal("the planted route is on the allowlist now: plant one that is not")
+	}
+	routes["PostRevenueRecoveryRecheck"] = routeSpec{"POST", "/revenue-recovery/recheck"}
 	probs := surfaceProblems(t, filepath.Join(moduleRoot(t), "internal", "detectioncall"), routes)
-	if len(probs) != 1 || !strings.Contains(probs[0], "PostAgentsCouponLeaksDetect") {
+	if len(probs) != 1 || !strings.Contains(probs[0], "PostRevenueRecoveryRecheck") {
 		t.Fatalf("an inventory route with no method must be named alone: %v", probs)
 	}
 }

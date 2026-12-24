@@ -26,6 +26,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from decimal import Decimal
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -43,7 +44,7 @@ from _coupon_store import EXPECTED_PLANTED, planted_store  # noqa: E402
 from _ledger_standin import TOKEN as LEDGER_TOKEN  # noqa: E402
 from _ledger_standin import StandinLedger  # noqa: E402
 from _store_fakes import (  # noqa: E402
-    NOW, TOKEN, AllowCompliance, Clock, FakeShopify, conn, load_catalog_fixture, write_connections, write_secret)
+    NOW, TOKEN, AllowCompliance, Clock, FakeShopify, allocation, code_app, conn, load_catalog_fixture, write_connections, write_secret)
 from agents.coupon_claims import ClaimBook  # noqa: E402
 from store_connector.ledger import ledger_from_env  # noqa: E402
 from store_connector.service import StoreService  # noqa: E402
@@ -91,7 +92,16 @@ def store_nodes() -> list[dict]:
     """The coupon lane's planted store and the revenue lane's, as one store with distinct order ids, newest first."""
     extra = []
     for i, node in enumerate(planted_plan().nodes):
-        extra.append({**node, "legacyResourceId": str(700_000 + i)})
+        node = {**node, "legacyResourceId": str(700_000 + i)}
+        amount = node["totalDiscountsSet"]["shopMoney"]["amount"]
+        if Decimal(amount) > 0:
+            # The revenue lane sets a total discount and nothing that gave it, which Shopify never records. Give it the
+            # code it would come from: one application, allocated on the order's one line.
+            app = {"index": 0, **code_app("BASE5", amount=amount)}
+            line = {**node["lineItems"]["nodes"][0], "discountAllocations": [allocation(0, amount)]}
+            node["discountApplications"] = {**node["discountApplications"], "nodes": [app]}
+            node["lineItems"] = {**node["lineItems"], "nodes": [line]}
+        extra.append(node)
     return sorted(planted_store() + extra, key=lambda n: n["createdAt"], reverse=True)
 
 
@@ -165,6 +175,8 @@ def main(argv: list[str] | None = None) -> int:
             check("the checks fed by the store ran", ORDER_CHECKS <= ran, sorted(ORDER_CHECKS - ran))
             covered = {k for k, v in first["store_coverage"]["agents"].items() if v["covered"]}
             check("every check called covered ran", covered <= ran, sorted(covered - ran))
+            counts = first["store_coverage"]["counts"]
+            check("most of the store is analysed", counts["orders_analysed"] > 0.9 * counts["orders_read"], counts)
             by = {a: [f for f in first["findings"] if f["agent_id"] == a] for a in ran}
             coupons = {f["entity_id"]: (f["recoverable_value"] or {}).get("amount_usd") for f in by["coupon-leaks-v1"]}
             want = {k: v["amount_usd"] for k, v in EXPECTED_PLANTED.items()}

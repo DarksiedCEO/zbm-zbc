@@ -235,7 +235,7 @@ def test_switch_off_changes_nothing(client, tmp_path, monkeypatch):
     assert "revenue_orders" not in snap_default and "revenue" not in snap_default["coverage"]
     assert AGENT not in snap_default["coverage"]["agents"]
     rep = rr_report.build_report(scan_dict(snap_default, []))
-    assert all(a["agent_id"] != AGENT for a in rep["agents"]) and rep["revenue_counts"] is None
+    assert all(a["agent_id"] != AGENT for a in rep["agents"]) and "revenue_counts" not in rep
     assert "revenue-anomaly" not in rr_report.render_markdown(rep)
     # the environment switch: anything but exactly "1" is off
     for value in ("", "0", "true", "yes", "on", " 2", "1 1"):

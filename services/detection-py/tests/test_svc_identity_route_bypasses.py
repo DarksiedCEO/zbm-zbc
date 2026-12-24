@@ -68,10 +68,11 @@ import (
 func ScanCouponLeaks(ctx context.Context, c *DetectionClient, clientID string) error {
 	var out findingsResponse
 	body := map[string]string{"client_id": clientID}
-	return c.doJSON(ctx, http.MethodPost, "/agents/coupon-leaks"+"/detect", body, &out)
+	return c.doJSON(ctx, http.MethodPost, "/revenue-recovery"+"/recheck", body, &out)
 }
 ''', encoding="utf-8")
-    route = ("POST", "/agents/coupon-leaks/detect")
+    route = ("POST", "/revenue-recovery/recheck")
+    assert route not in si.ROUTE_ALLOWLIST["orchestrator"]      # else the plant proves nothing
     assert _refused_or_derived("orchestrator", route), FOOLED.format(caller="orchestrator", route=route)
 
 
@@ -90,12 +91,13 @@ const rtNoteOpen = "/*"
 func (c *DetectionClient) {name}(ctx context.Context, clientID string) error {{
 	var out findingsResponse
 	body := map[string]string{{"client_id": clientID}}
-	return c.doJSON(ctx, http.MethodPost, "/agents/revenue-anomalies/detect", body, &out)
+	return c.doJSON(ctx, http.MethodPost, "/revenue-recovery/recheck", body, &out)
 }}
 
 const rtNoteClose = "*/"
 ''', encoding="utf-8")
-    route = ("POST", "/agents/revenue-anomalies/detect")
+    route = ("POST", "/revenue-recovery/recheck")
+    assert route not in si.ROUTE_ALLOWLIST["orchestrator"]      # else the plant proves nothing
     assert _refused_or_derived("orchestrator", route), FOOLED.format(caller="orchestrator", route=route)
 
 
