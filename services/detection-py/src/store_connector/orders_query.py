@@ -83,7 +83,8 @@ class Selection:
 class FieldGroup:
     name: str
     lane: str
-    switches: tuple          # the environment switches that turn the group on (all of them, per the contract)
+    switches: tuple          # every lane's switch names for this group (contract table); one lane's set turns it on
+                             # (customer_id: Lane I's two, or, once Lane J is merged, Lane J's two). Metadata only.
     selections: tuple        # keys of SELECTIONS
     wired: bool              # sent by shopify_client on this branch (False: declared for a lane not merged here)
     soft: bool               # a refusal of this group drops the group and re-asks the page (else the read fails)
@@ -205,8 +206,23 @@ def selections_for(groups: AbstractSet[str]) -> tuple:
     return tuple(s.key for s in _SELECTION_LIST if s.key in keys and s.subsumed_by not in keys)
 
 
+def _refuse_unwired(on: frozenset) -> None:
+    unwired = sorted(g for g in on if not GROUPS[g].wired)
+    if unwired:
+        raise LookupError("orders query group not wired on this branch: " + ", ".join(unwired))
+
+
 def compose(groups: AbstractSet[str]) -> str:
-    """The orders query for the enabled ``groups``: main's ``ORDERS_QUERY`` plus exactly their selections."""
+    """The orders query for the enabled ``groups``: main's ``ORDERS_QUERY`` plus exactly their selections. A group
+    that is declared but not wired on this branch (``refunds``: Lane J is not merged) is refused with LookupError, as
+    ``groups_for_switches`` and ``shopify_models.orders_form`` refuse it: no code path can send its fields."""
+    _refuse_unwired(group_set(groups))
+    return compose_declared(groups)
+
+
+def compose_declared(groups: AbstractSet[str]) -> str:
+    """``compose`` for any DECLARED group, wired or not: only for the contract's cost table and the pins of a lane not
+    merged yet (tests). No source module calls it (tests/test_orders_read_local_fixes.py checks)."""
     by_anchor: dict = {}
     for key in selections_for(groups):
         sel = SELECTIONS[key]
@@ -223,9 +239,11 @@ def compose(groups: AbstractSet[str]) -> str:
 
 def groups_for_switches(*, shipping_fee: bool, customer: bool, refunds: bool = False) -> frozenset:
     """The groups for the lane switches as the caller has already combined them (Lane N: environment switch AND a
-    configured rule; customer: a lane's checks AND its customer-matching switch). Only real booleans (C1)."""
+    configured rule; customer: a lane's checks AND its customer-matching switch). Only real booleans (C1): anything
+    else is a TypeError. A switch for a group not wired on this branch (``refunds``) is a LookupError."""
     for v in (shipping_fee, customer, refunds):
         if type(v) is not bool:
             raise TypeError("orders query switches must be bool")
-    return frozenset(g for g, on in ((SHIPPING_FEE, shipping_fee), (CUSTOMER_ID, customer), (REFUNDS, refunds))
-                     if on)
+    on = frozenset(g for g, on in ((SHIPPING_FEE, shipping_fee), (CUSTOMER_ID, customer), (REFUNDS, refunds)) if on)
+    _refuse_unwired(on)                       # refunds=True: LookupError until Lane J is merged and wires it
+    return on

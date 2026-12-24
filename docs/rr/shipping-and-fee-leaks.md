@@ -64,6 +64,14 @@ Orders every rule skips: test orders (left out at translation), cancelled orders
 `displayFinancialStatus` is not one where money was taken (`PAID`, `PARTIALLY_PAID`, `PARTIALLY_REFUNDED`,
 `REFUNDED`).
 
+**One order, one set of facts (Dec 11 2026; docs/rr/contracts/order-identity.md).** A paged read is not a transaction:
+an order can come back on a later page. The store sync hands this check only its order view: identical copies are
+one order (`left_out.duplicate_in_read` counts the extra copies), and an order whose copies DISAGREE (say no refund on
+page 1 and a full refund on page 2) gets no record and no figure from either copy (`left_out.order_copies_conflict`).
+This replaces "the first copy of an order read twice decides", which reported $28.89 for four orders a later copy
+showed as refunded in full (AEGIS rt-gremlin, int7 7585e14). Leaving such an order out can only lower SF-2's pattern
+count, never raise a figure: every figure is per order.
+
 **Money that moved (every rule; AEGIS data round 1, Dec 9 2026).** Andre's rule: a dollar figure must never exceed
 money that actually moved; lower the class when in doubt. One rule, applied to SF-1, SF-2 and SF-4 alike:
 

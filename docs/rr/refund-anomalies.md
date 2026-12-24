@@ -27,10 +27,12 @@ What the brief listed that is **not** fetched: the order's **customer**. The con
 `FORBIDDEN_FIELDS`), and every order carries `customer_id = "not-collected"`. Repeat refunders are therefore not
 built (see "Needs a query change").
 
-Left out of the records, and counted in `coverage.refunds.left_out`: test orders, a second copy of an order read
-twice (the first copy decides), non-USD orders or money the connector cannot read exactly, and records the schema
+Left out of the records, and counted in `coverage.refunds.left_out`: test orders, an extra identical copy of an order
+read twice (`duplicate_in_read`; the store sync's order view collapses it, docs/rr/contracts/order-identity.md), non-USD orders or money the connector cannot read exactly, and records the schema
 refuses (a line whose recorded discounts exceed its value is `schema_refused`; a non-USD allocation is
-`money_format_or_currency`). Kept but marked: an order with more line items (50) or discount applications (10) than one page holds has
+`money_format_or_currency`). When any order's copies in one read disagree (`order_copies_conflict`), the check is NOT
+COVERED for that read and the snapshot carries no refund records: its rates compare an order with the rest of the store,
+so leaving the order out could raise another figure (Dec 11 2026). Kept but marked: an order with more line items (50) or discount applications (10) than one page holds has
 `lines_complete` / `codes_complete` false and that list empty, never cut.
 
 Semantics relied on, **unverified tonight (no web; needs a docs check)**: `currentQuantity` is "the number of units
