@@ -271,3 +271,11 @@ Measured (eng-leak-45; Dec 11 red team's `own_oracle.py`, unchanged, seeds 0-149
 Not wired: department `rr_store` is detection-py's one write grant (`devtools/ledger_callers.py`); whether that grant
 may read its own department through `GET /ledger/entries?department=rr_store` in the deployed ledger is the same
 open item as Lane C's `read_events` (same file content). orchestrator-go does not call the route yet.
+
+**Format, recovery and time (integration 8).** The number after `ll` is the entry's format; another format is refused
+with `COUPON_LEDGER_FORMAT_UNSUPPORTED` and cannot be voided. A claim entry that cannot be read blocks the book
+(`COUPON_LEDGER_STATE_UNREADABLE`). The way out is a void entry, `llv1 <seq> <event id> UNPARSEABLE_ENTRY <operator>`,
+that names exactly that entry; it can never name a readable claim, so it never lifts a cap. **It is off:** who may write
+one is not decided, the book refuses any void it finds (`COUPON_VOID_NOT_AUTHORISED`), and
+`devtools/coupon_claim_void.py` only prints the entry. One deadline covers a whole request: both ledger reads and every
+record. All records of a request are checked before the first claim, so a request refused with 422 leaves none.
