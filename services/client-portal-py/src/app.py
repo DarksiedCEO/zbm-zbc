@@ -11,6 +11,8 @@ Routes (anything else: the uniform 404 page; any other method: 405):
   POST /accept/{token}                       -> record the acceptance at Legal; the confirmation page
   GET  /accept/{token}/document/{n}          -> document n's exact registered text (text/plain, inline)
   GET  /accept/{token}/document/{n}/download -> the same bytes as an attachment
+  GET  /report/{token}                       -> the client's audit report behind its private link (the audit service
+                                                resolves it; the page is off, and a 404, without PORTAL_REPORT_URL)
 
 Defenses:
 - every unusable token gets the SAME 404 page (malformed, unknown, expired, revoked, used, documents changed): the
@@ -56,11 +58,13 @@ from config import Settings
 from legal_client import AcceptOutcome, Gone, LegalClient, LegalUnavailable, PortalView
 from mail import Attachment, ConfirmationMailer, ConfirmationMessage, NotWiredMailer
 from ratelimit import DeadLinks, Limiter, Once
+from report_client import NoReport, ReportClient, ReportUnavailable
 
 log = logging.getLogger("client_portal")
 
 ACCEPT_RE = re.compile(r"^/accept/([^/]{1,200})$")
 DOC_RE = re.compile(r"^/accept/([^/]{1,200})/document/([12])(/download)?$")
+REPORT_RE = re.compile(r"^/report/([^/]{1,200})$")
 MAX_TARGET = 2048
 MAX_HEAD = 8 * 1024
 MAX_BODY = 8 * 1024
@@ -68,10 +72,15 @@ BODY_TIMEOUT_S = 10.0
 FIELD_MAX = {"full_name": 120, "title": 120, "company": 200}
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f  \ud800-\udfff]")
 
+
+def _csp(style_hash: str, form_action: str) -> tuple[bytes, bytes]:
+    return (b"content-security-policy",
+            (f"default-src 'none'; style-src '{style_hash}'; img-src 'none'; form-action {form_action}; "
+             "base-uri 'none'; frame-ancestors 'none'").encode("ascii"))
+
+
 SECURITY_HEADERS = [
-    (b"content-security-policy",
-     (f"default-src 'none'; style-src '{V.CSS_HASH}'; img-src 'none'; form-action 'self'; base-uri 'none'; "
-      "frame-ancestors 'none'").encode("ascii")),
+    _csp(V.CSS_HASH, "'self'"),
     (b"x-content-type-options", b"nosniff"),
     (b"referrer-policy", b"same-origin"),
     (b"x-frame-options", b"DENY"),
@@ -110,7 +119,9 @@ def rate_key(ip: str) -> str:
 class PortalApp:
     def __init__(self, settings: Settings, legal: LegalClient, mailer: Optional[ConfirmationMailer] = None,
                  clock: Callable[[], float] = time.time, monotonic: Callable[[], float] = time.monotonic,
-                 mail_postal_line: Optional[str] = None, mail_next_step: Optional[str] = None):
+                 mail_postal_line: Optional[str] = None, mail_next_step: Optional[str] = None,
+                 reports: Optional[ReportClient] = None):
+        self.reports = reports if settings.report_link_key else None
         self.s, self.legal, self.mailer = settings, legal, mailer or NotWiredMailer()
         if not isinstance(self.mailer, NotWiredMailer) and not (mail_postal_line and mail_next_step):
             raise RuntimeError("a confirmation mailer needs ZBM's postal line and the next-step sentence (Part D)")
@@ -125,6 +136,8 @@ class PortalApp:
         self.not_found = Limiter(settings.not_found_per_minute, 60, clock=monotonic)
         # AEGIS M-3: one ceiling on EVERY call to Legal (resolve, accept, receipt), charged before the call
         self.legal_calls = Limiter(settings.legal_per_minute, 60, clock=monotonic)
+        # The report page's own ceiling: neither page can use up the other's calls
+        self.report_calls = Limiter(settings.legal_per_minute, 60, clock=monotonic)
 
     # --- ASGI ----------------------------------------------------------------------------------------------------
 
@@ -148,7 +161,7 @@ class PortalApp:
             status, headers, body = 500, [(b"content-type", b"text/html; charset=utf-8")], \
                 V.UNAVAILABLE.html().encode("utf-8")
         await send({"type": "http.response.start", "status": status,
-                    "headers": SECURITY_HEADERS + headers + [(b"content-length", str(len(body)).encode())]})
+                    "headers": _with_defaults(headers) + [(b"content-length", str(len(body)).encode())]})
         await send({"type": "http.response.body",
                     "body": b"" if scope.get("method") == "HEAD" else body})
         log.info("%s %s %d %.0fms", scope.get("method", "?")[:7], route, status, (time.monotonic() - t0) * 1000)
@@ -204,6 +217,9 @@ class PortalApp:
             return ("robots", 200, [(b"content-type", b"text/plain; charset=utf-8")], b"User-agent: *\nDisallow: /\n")
         if path == "/accept/not-now" and method in ("GET", "HEAD"):
             return ("not_now", *self._page(200, V.NOT_NOW))
+        m_rep = REPORT_RE.match(path)
+        if m_rep and self.reports:
+            return ("report", *await self._report(scope, method, m_rep.group(1)))
         m_doc, m_acc = DOC_RE.match(path), ACCEPT_RE.match(path)
         if not (m_doc or m_acc):
             return ("other", *self._page(404, V.NOT_FOUND))
@@ -236,6 +252,39 @@ class PortalApp:
             doc = docs[n - 1]
             return (name, 200, V.document_text_headers(n, doc, bool(m_doc.group(3))), doc.text.encode("utf-8"))
         return (name, *self._form(view, token))
+
+    # --- the report page -------------------------------------------------------------------------------------------
+
+    async def _report(self, scope, method: str, token: str):
+        """The report behind its link, with the acceptance page's limits in the same order: the tag, the address, the
+        link, then the ceiling, and only then the audit service. Every link that does not open gives the same page."""
+        if method not in ("GET", "HEAD"):
+            return 405, [(b"allow", b"GET, HEAD")], b""
+        if not LT.valid(token, self.s.report_link_key):
+            return self._page(404, V.REPORT_GONE)
+        ok, retry = self.by_ip.hit(_mac(self.s.evidence_key, "rl-ip", rate_key(self._client_ip(scope))))
+        if not ok:
+            return self._page(429, V.RATE_LIMITED, [(b"retry-after", str(retry).encode())])
+        limited = self._link_limited(token, "the audit service's report links")
+        if limited:
+            return limited
+        dead = _mac(self.s.evidence_key, "dead-report", token)
+        if dead in self.dead:
+            return self._page(404, V.REPORT_GONE)
+        ok, retry = self.report_calls.hit("global")
+        if not ok:
+            return self._page(429, V.RATE_LIMITED, [(b"retry-after", str(retry).encode())])
+        try:
+            got = await asyncio.to_thread(self.reports.open, token, method == "GET")
+        except ReportUnavailable as exc:
+            log.warning("report not shown: %s", exc)             # our own fixed words
+            return self._page(503, V.REPORT_UNAVAILABLE, [(b"retry-after", b"60")])
+        if isinstance(got, NoReport):
+            if got.final:
+                self.dead.add(dead)
+            return self._page(404, V.REPORT_GONE)
+        return 200, [(b"content-type", b"text/html; charset=utf-8"), _csp(got.style_hash, "'none'"),
+                     (b"referrer-policy", b"no-referrer")], got.html
 
     # --- helpers ---------------------------------------------------------------------------------------------------
 
@@ -277,7 +326,7 @@ class PortalApp:
         ok, retry = self.legal_calls.hit("global")
         return None if ok else self._page(429, V.RATE_LIMITED, [(b"retry-after", str(retry).encode())])
 
-    def _link_limited(self, token: str):
+    def _link_limited(self, token: str, where: str = "Legal: client-acceptance-invitations/by-fingerprint"):
         """Per-link limit (AEGIS r3 N3-M1: charged BEFORE the Legal call). Only tag-valid tokens get here, so junk
         cannot fill or evict the table (r2 N-M1). At the limit, the log names the link by its fingerprint (once a
         minute) so Andre can find it at Legal and revoke it."""
@@ -286,8 +335,7 @@ class PortalApp:
             return None
         fp = LT.log_fingerprint(token)
         if self.log_once("429 " + fp):
-            log.warning("link rate-limited: link %s (look it up at Legal: client-acceptance-invitations/"
-                        "by-fingerprint/%s)", fp, fp)
+            log.warning("link rate-limited: link %s (look it up at %s/%s)", fp, where, fp)
         return self._page(429, V.RATE_LIMITED, [(b"retry-after", str(retry).encode())])
 
     def _dead(self, token: str) -> None:
@@ -485,6 +533,12 @@ class PortalApp:
         return self._page(200, pg)
 
 
+def _with_defaults(headers: list) -> list:
+    """The security headers, each replaced where the answer sets its own (a report page's policy), never doubled."""
+    own = {k for k, _ in headers}
+    return [h for h in SECURITY_HEADERS if h[0] not in own] + headers
+
+
 DEAD_LINK_TTL_S = 900          # AEGIS r3 N3-M1: how long a link Legal answered 404 for is not asked about again
 _INVISIBLE = frozenset({"Cc", "Cf", "Cs", "Zl", "Zp", "Co", "Cn"})
 
@@ -531,4 +585,5 @@ def create_app(settings: Settings, legal: Optional[LegalClient] = None,
                mailer: Optional[ConfirmationMailer] = None) -> PortalApp:
     legal = legal or LegalClient(settings.legal_url, settings.legal_service_token, settings.legal_caller_token,
                                  timeout=settings.legal_timeout_s)
-    return PortalApp(settings, legal, mailer)
+    reports = ReportClient(settings.report_url, settings.report_token) if settings.report_url else None
+    return PortalApp(settings, legal, mailer, reports=reports)

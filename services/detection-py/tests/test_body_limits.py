@@ -277,7 +277,23 @@ def worst_recheck() -> dict:
     }
 
 
+def worst_report_request() -> dict:
+    """POST /revenue-recovery/report: a legal scan result padded with JSON whitespace to the largest size allowed."""
+    import base64
+    import hashlib
+    cov = {"shop": "example-store", "taken_at": "2026-10-24T12:00:00+00:00", "window": {}, "counts": {},
+           "agents": {}, "customer_data": "none"}
+    scan = compact({"scan_id": "s", "client_id": TENANT_WORST, "as_of": DT, "data_source": "shopify:snap-x",
+                    "non_live_data_source": False, "store_coverage": cov, "store_snapshot_id": "snap-x",
+                    "findings": [], "ledger_verify": {"valid": True}, "agents_run": []})
+    raw = scan + b" " * (L.SCAN_RESULT_MAX_BYTES - len(scan))
+    return {"client_id": TENANT_WORST, "result_b64": base64.b64encode(raw).decode("ascii"),
+            "result_sha256": hashlib.sha256(raw).hexdigest()}
+
+
 def worst_body(field: str) -> bytes:
+    if field == "result_b64" and field not in _BODY_CACHE:
+        _BODY_CACHE[field] = compact(worst_report_request())
     if field == "finding" and field not in _BODY_CACHE:
         _BODY_CACHE[field] = compact(worst_recheck())
     if field not in _BODY_CACHE:
