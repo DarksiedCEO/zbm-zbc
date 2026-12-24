@@ -1668,13 +1668,27 @@ SKIPPED, NEEDS_APPROVAL (`SERVICE_NOT_RUNNING`: redeploy and export again). Any 
 `{"captured_at": <instant>, "services": {"detection": {"deployment_commit": <40 characters>, "image_sha256": <64 characters>,
 "deployment_id": <UUID>, "deployment_created_at": <instant>}, "ledger": ..., "orchestrator": ..., "stripe-gateway": ...}}`. Take each row from
 the page of its own service. Two equal digests refuse (`IMAGE_DIGEST_OF_TWO_SERVICES`: each of the four has its own Dockerfile). The screen
-shows each digest with its service: compare it with Railway before you confirm. A digest that is wrong in the same way in both
+shows each digest with its service: compare it with Railway before you confirm.
+
+**When the file of the begin and the file of the close disagree** (`REPOINT_IMAGE_DISAGREES:<services>`; the screen shows both digests of each):
+one of them was copied wrong. The step stays open. If the close file is wrong, correct it. If the file of the begin is wrong, look again: open
+the SAME deployments the file of the begin names (also where a newer one runs by now), take the four rows once more and add them to the
+close file as `"images_again": {"captured_at": <a moment after the close file's own>, "services": {the four rows as in the file of the
+begin}}`. It must agree with the close file; the record then says which file was wrong. It is no way around a real change: an image that is
+not the same before and after the repoint refuses as before (`REPOINT_IMAGE_CHANGED`). A digest that is wrong in the same way in both
 files is not noticed, and merge then refuses for good.
+
+**One wrong copy in a file, seen later.** The other values a later file is compared with are a deployment's id and its creation time
+(`DEPLOYMENT_CREATED_AT_CHANGED:<service>`, `DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:<service>`). First look whether the NEW file is wrong. If
+an earlier file was, the way out is one more deployment of that service (redeploy its current one: same image, same settings), then the
+files again.
 
 **Evidence is claimed before the record.** A close that is refused after that keeps the evidence for this run and this step: give the same
 command again. No other step or run can use it. A claim whose step was then closed with other evidence harms nothing.
 
 **Also.**
+- On a Mac every file and record of a sitting is written through to the disk itself (`F_FULLFSYNC`), not only to the drive's cache. A whole
+  sitting does this about 350 times.
 - `provision_operator.py --apply` typed by hand refuses (`WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY`).
 - `CLOCK_IS_BEHIND_THE_LAST_RECORD`: set the Mac's clock, then again.
 - A run directory is bound by its path and inode. A restart changes neither. A restored backup is another directory: `status` says what

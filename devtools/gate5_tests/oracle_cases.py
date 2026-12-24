@@ -288,16 +288,17 @@ CASES = {
         ('sitting_runner.STEPS', (), 'list', 22), ('sitting_runner.STEPS', (22,), 'dict', 0), ('sitting_runner.STEPS', (22,), 'dict', 3),
         ('sitting_runner.STEPS', (22,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 22), ('sitting_runner.BY_NAME', (22, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (22, 1), 'dict', 4),]),
-    'begin shows|sitting production-branch-repoint': ('{"actions": ["Branch production exists on DarksiedCEO/zbm-zbc with head 569b029 (D07)", "Custody check (round 15), before this first step that cannot be undone: begin lists every value the writer could ask for at secret-provision (the new backup/alert values and every existing credential: the runner cannot see which are Sealed) and asks, one by one, HELD <name> <chain head>: you hold a copy in the password manager. Anything else refuses CUSTODY_NOT_CONFIRMED and nothing is begun", "Before begin (round 20): the image digest each of the four services runs now, with its deployment_commit (all 40 characters), deployment_id and deployment_created_at, in a file of its own (begin --evidence); take each digest from the page of that service", "Stage source branch=production for detection, ledger, orchestrator, stripe-gateway only; nothing else staged; approve; commit", "If the commit started a new build, redeploy each service\'s recorded pre-repoint deployment (same image)", "Read back per service: branch production, branch head and deployment commit 569b029, image digest unchanged; Ledger: same volume at /data, LEDGER_LOG_PATH under /data, variable names, restart policy and all other settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own creation time; either the deployment the baseline export showed or a newer one)", "Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built from the frozen plan and local git, goes through each step\'s own begin and close checks. A refusal there is a refusal here, before anything is typed: NOT_READY:<step>:<code>. It also refuses when the baseline PASS is more than 3 h 30 min old (6 h minus 2 h 30 min for the steps up to the next full comparison, new-resources). Fetch main first: the lane must not be merged yet and main must not have moved past the reviewed head. What cannot be known early is listed in the checklist (Round 18)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Stage source branch back to its frozen value for the affected service; redeploy its recorded pre-repoint deployment; read back commit 569b029.", "run_kind": "sitting", "step": "production-branch-repoint"}', [
+    'begin shows|sitting production-branch-repoint': ('{"actions": ["Branch production exists on DarksiedCEO/zbm-zbc with head 569b029 (D07)", "Custody check (round 15), before this first step that cannot be undone: begin lists every value the writer could ask for at secret-provision (the new backup/alert values and every existing credential: the runner cannot see which are Sealed) and asks, one by one, HELD <name> <chain head>: you hold a copy in the password manager. Anything else refuses CUSTODY_NOT_CONFIRMED and nothing is begun", "Before begin (round 20): the image digest each of the four services runs now, with its deployment_commit (all 40 characters), deployment_id and deployment_created_at, in a file of its own (begin --evidence); take each digest from the page of that service", "Stage source branch=production for detection, ledger, orchestrator, stripe-gateway only; nothing else staged; approve; commit", "If the commit started a new build, redeploy each service\'s recorded pre-repoint deployment (same image)", "Read back per service: branch production, branch head and deployment commit 569b029, image digest unchanged; Ledger: same volume at /data, LEDGER_LOG_PATH under /data, variable names, restart policy and all other settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own creation time; either the deployment the baseline export showed or a newer one)", "If this file and the one of the begin name two digests for a service (REPOINT_IMAGE_DISAGREES, round 20): open the deployments of the begin file again (also where a newer one runs), take the four rows once more with their own captured_at and add them to this file as images_again; the note then says which file was wrong", "Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built from the frozen plan and local git, goes through each step\'s own begin and close checks. A refusal there is a refusal here, before anything is typed: NOT_READY:<step>:<code>. It also refuses when the baseline PASS is more than 3 h 30 min old (6 h minus 2 h 30 min for the steps up to the next full comparison, new-resources). Fetch main first: the lane must not be merged yet and main must not have moved past the reviewed head. What cannot be known early is listed in the checklist (Round 18)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Stage source branch back to its frozen value for the affected service; redeploy its recorded pre-repoint deployment; read back commit 569b029.", "run_kind": "sitting", "step": "production-branch-repoint"}', [
         ('sitting_runner.STEPS', (), 'list', 2), ('sitting_runner.STEPS', (2,), 'dict', 0), ('sitting_runner.STEPS', (2,), 'dict', 3),
         ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 3),
         ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 4), ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 5),
-        ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 6), ('sitting_runner.STEPS', (2,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 2),
-        ('sitting_runner.BY_NAME', (2, 1), 'dict', 3), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 0),
-        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 1), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 2),
-        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 3), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 4),
-        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 5), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 6),
+        ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 6), ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 7), ('sitting_runner.STEPS', (2,), 'dict', 4),
+        ('sitting_runner.BY_NAME', (), 'dict', 2), ('sitting_runner.BY_NAME', (2, 1), 'dict', 3),
+        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 1),
+        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 2), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 3),
+        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 4), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 5),
+        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 6), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 7),
         ('sitting_runner.BY_NAME', (2, 1), 'dict', 4),]),
     'begin shows|sitting routing': ('{"actions": ["Staged routing phase is the only URL writer (D02); existing public domains stay (D08); compare the raw staged diff, not CLI list output (D05); approve; commit", "Redeploy CURRENT deployments of orchestrator, stripe-gateway, detection (production@569b029); never rebuild from main; read back repo DarksiedCEO/zbm-zbc, branch production, deployment commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image digest recorded at the repoint (D07)", "Read back the Ledger: image-sourced, digest equal to the owner image the ledger-switch phase set", "All four deployments are new: created after this begin (deployment_created_at, round 19), ids never seen before"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Restore recorded URL names to their pre-sitting references; redeploy affected services.", "run_kind": "sitting", "step": "routing"}', [
         ('sitting_runner.STEPS', (), 'list', 10), ('sitting_runner.STEPS', (10,), 'dict', 0), ('sitting_runner.STEPS', (10,), 'dict', 3),
@@ -917,7 +918,7 @@ CASES = {
         ('freeze_plan.DECISION_ROW_KEYS', (), 'tuple', 0), ('freeze_plan.DECISION_ROW_KEYS', (0,), 'set', 0),
         ('freeze_plan.DECISION_ROW_KEYS', (0,), 'set', 2), ('freeze_plan.DECISION_ROW_KEYS', (), 'tuple', 1),]),
     'decision|admission change of backup-trigger': ('ok', [
-        ('freeze_plan.ALL_SERVICES', (), 'tuple', 0), ('freeze_plan.ADMISSION_NEVER', (), 'dict', 3),]),
+        ('freeze_plan.ALL_SERVICES', (), 'tuple', 0),]),
     'decision|admission change of client-portal': ('ok', [
         ('freeze_plan.ALL_SERVICES', (), 'tuple', 1),]),
     'decision|admission change of compliance': ('ok', [
@@ -939,7 +940,7 @@ CASES = {
     'decision|admission change of stripe-gateway': ('ok', [
         ('freeze_plan.ALL_SERVICES', (), 'tuple', 11),]),
     'decision|admission change of volume:compliance': ('ok', [
-        ('freeze_plan.ALL_VOLUMES', (), 'tuple', 0), ('freeze_plan.ADMISSION_NEVER', (), 'dict', 0),]),
+        ('freeze_plan.ALL_VOLUMES', (), 'tuple', 0),]),
     'decision|admission change of volume:coordinator': ('ok', [
         ('freeze_plan.ALL_VOLUMES', (), 'tuple', 1),]),
     'decision|admission change of volume:finance': ('ok', [
@@ -1019,7 +1020,7 @@ CASES = {
     'decision|with admission_changes': ('ok', [
         ('freeze_plan.ALL_SERVICES', (), 'tuple', 10), ('freeze_plan.DECISION_ROW_KEYS', (1,), 'set', 0),
         ('freeze_plan.ADMISSION_CHANGE_KEYS', (), 'set', 0), ('freeze_plan.ADMISSION_CHANGE_KEYS', (), 'set', 1),
-        ('freeze_plan.ADMISSION_CHANGE_KEYS', (), 'set', 2), ('freeze_plan.ADMISSION_NEVER', (), 'dict', 2),]),
+        ('freeze_plan.ADMISSION_CHANGE_KEYS', (), 'set', 2),]),
     'decision|with decided_by': ('ok', [
         ('freeze_plan.DECISION_ROW_KEYS', (1,), 'set', 1),]),
     'decision|with question': ('ok', [
@@ -1250,6 +1251,12 @@ CASES = {
         ('sitting_runner.GUARD_FATAL', (), 'set', 2),]),
     'halts on|RAILWAY_CONFIG_APPLY_USED': ('refused:RAILWAY_CONFIG_APPLY_USED|halted:RAILWAY_CONFIG_APPLY_USED', [
         ('sitting_runner.GUARD_FATAL', (), 'set', 3),]),
+    'in the run directory|STOP': ('[["STOP"], false]', [
+        ('sitting_runner.RUN_DIR_FIXED', (), 'set', 0),]),
+    'in the run directory|manifest.json': ('[["manifest.json"], false]', [
+        ('sitting_runner.RUN_DIR_FIXED', (), 'set', 1),]),
+    'in the run directory|writer-state.json': ('[["writer-state.json"], false]', [
+        ('sitting_runner.RUN_DIR_FIXED', (), 'set', 2),]),
     'latest full comparison|admission': ('2026-12-23 00:01:00+00:00', [
         ('sitting_runner.FULL_COMPARISON_STEPS', (), 'tuple', 0),]),
     'latest full comparison|sitting': ('2026-12-23 00:09:00+00:00', [
@@ -1415,16 +1422,21 @@ CASES = {
         ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 2),
         ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 4), ('freeze_plan.NEW', (), 'tuple', 1),
         ('freeze_plan.NEW', (), 'tuple', 2),]),
+    'no decision can allow|backup-trigger deploy:startCommand': ('true', [
+        ('freeze_plan.ADMIN_ROLES', (), 'tuple', 2),]),
+    'no decision can allow|coordinator deploy:startCommand': ('true', [
+        ('freeze_plan.ADMIN_ROLES', (), 'tuple', 0),]),
     'no decision can allow|environment id': ('false', [
         ('freeze_plan.ADMISSION_NEVER', (), 'dict', 1),]),
     'no decision can allow|environment isEphemeral': ('true', [
         ('freeze_plan.ADMISSION_NEVER', (1, 1), 'tuple', 0),]),
     'no decision can allow|observer deploy:startCommand': ('true', [
-        ('freeze_plan.ADMIN_ROLES', (), 'tuple', 1), ('freeze_plan.ADMISSION_NEVER', (3, 1), 'tuple', 0),]),
+        ('freeze_plan.ADMIN_ROLES', (), 'tuple', 1), ('freeze_plan.ADMISSION_NEVER', (), 'dict', 2), ('freeze_plan.ADMISSION_NEVER', (), 'dict', 3),
+        ('freeze_plan.ADMISSION_NEVER', (3, 1), 'tuple', 0),]),
     'no decision can allow|seo mounts': ('true', [
         ('freeze_plan.ADMISSION_NEVER', (2, 1), 'tuple', 0),]),
     'no decision can allow|volume:legal id': ('true', [
-        ('freeze_plan.ADMISSION_NEVER', (0, 1), 'tuple', 0),]),
+        ('freeze_plan.ADMISSION_NEVER', (), 'dict', 0), ('freeze_plan.ADMISSION_NEVER', (0, 1), 'tuple', 0),]),
     'no decision can allow|volume:legal mountPath': ('true', [
         ('freeze_plan.ADMISSION_NEVER', (0, 1), 'tuple', 2),]),
     'no decision can allow|volume:legal region': ('true', [
@@ -1631,6 +1643,10 @@ CASES = {
         ('sitting_runner.RECORD_KEYS', (), 'set', 11),]),
     'record|without step': ('refused:RECORD_SCHEMA', [
         ('sitting_runner.RECORD_KEYS', (), 'set', 12),]),
+    'refused after a record landed|PASS': ('["PASS_COMMITTED_THEN_X", []]', [
+        ('sitting_runner.LANDED', (), 'dict', 0),]),
+    'refused after a record landed|UNKNOWN': ('["STEP_IS_BEGUN_THEN_X", [["the_step_is_begun"]]]', [
+        ('sitting_runner.LANDED', (), 'dict', 1), ('sitting_runner.SEE_STATUS', (), 'dict', 0),]),
     'registry marker|without n': ('refused:EVIDENCE_REGISTRY_BROKEN', [
         ('sitting_runner.MARKER_KEYS', (), 'set', 0),]),
     'registry marker|without prev': ('refused:EVIDENCE_REGISTRY_BROKEN', [
@@ -1802,6 +1818,14 @@ CASES = {
         ('sitting_runner.SITTING1_ENDS', (), 'dict', 1),]),
     'sitting 1 answered|SITTING1_STOPPED': ('"SITTING1_STOPPED"', [
         ('sitting_runner.SITTING1_ENDS', (), 'dict', 0),]),
+    'sitting 1 says|END_STATE_NOT_RECORDED': ('"SITTING1_CHANGED"', [
+        ('sitting_runner.SITTING1_ENDS', (), 'dict', 5),]),
+    'sitting 1 says|NOT_A_SITTING_RUN': ('"SITTING1_CHANGED"', [
+        ('sitting_runner.SITTING1_ENDS', (), 'dict', 2),]),
+    'sitting 1 says|NOT_COMPLETE': ('"SITTING1_CHANGED"', [
+        ('sitting_runner.SITTING1_ENDS', (), 'dict', 3),]),
+    'sitting 1 says|TARGET_MISMATCH': ('"SITTING1_CHANGED"', [
+        ('sitting_runner.SITTING1_ENDS', (), 'dict', 4),]),
     'statement|admission': ('ok', [
         ('sitting_runner.ATTEST_STEPS', (), 'tuple', 4),]),
     'step|admission': ('{"evidence": "attest", "kind": "operator", "name": "admission", "needs": ["capacity"], "pre": null, "pre_export": null}', [
@@ -1989,6 +2013,16 @@ CASES = {
     'the export inside': ('[1, 1]', [
         ('sitting_runner.NESTED_EXPORTS', (), 'dict', 0), ('sitting_runner.NESTED_EXPORTS', (0, 1), 'tuple', 0),
         ('sitting_runner.NESTED_EXPORTS', (), 'dict', 1), ('sitting_runner.NESTED_EXPORTS', (1, 1), 'tuple', 0),]),
+    'the full sync is refused with|EINVAL': ('fsync [7]', [
+        ('credential_plan.NO_FULL_SYNC', (), 'tuple', 3),]),
+    'the full sync is refused with|ENOSYS': ('fsync [7]', [
+        ('credential_plan.NO_FULL_SYNC', (), 'tuple', 4),]),
+    'the full sync is refused with|ENOTSUP': ('fsync [7]', [
+        ('credential_plan.NO_FULL_SYNC', (), 'tuple', 0),]),
+    'the full sync is refused with|ENOTTY': ('fsync [7]', [
+        ('credential_plan.NO_FULL_SYNC', (), 'tuple', 2),]),
+    'the full sync is refused with|EOPNOTSUPP': ('fsync [7]', [
+        ('credential_plan.NO_FULL_SYNC', (), 'tuple', 1),]),
     'unpinned|sitting decisions': ('refused:PLAN_REVIEWED_HEAD_NOT_PINNED', [
         ('sitting_runner.PINNED_PLAN_STEPS', (), 'tuple', 0),]),
     'unpinned|sitting merge': ('refused:PLAN_REVIEWED_HEAD_NOT_PINNED', [
@@ -2131,7 +2165,6 @@ CASES = {
 }
 WITHOUT = {
     'credential_plan.REQUIRED': [((), 'set', 0), ((), 'set', 1), ((), 'set', 3), ((), 'set', 4), ((), 'set', 5), ((), 'set', 6), ((), 'set', 7)],
-    'freeze_plan.ADMIN_ROLES': [((), 'tuple', 0), ((), 'tuple', 2)],
     'freeze_plan.BUILD_FIELDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
     'freeze_plan.DEPLOY_EXCLUDED': [((), 'tuple', 0)],
     'freeze_plan.DEPLOY_FIELDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16)],
@@ -2145,10 +2178,6 @@ WITHOUT = {
     'sitting_runner.GUARD_KEY_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
     'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1)],
     'sitting_runner.HEALTH_STEPS': [((), 'tuple', 5)],
-    'sitting_runner.LANDED': [((), 'dict', 0), ((), 'dict', 1)],
     'sitting_runner.OWNER_ORDER': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4)],
-    'sitting_runner.RUN_DIR_FIXED': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
-    'sitting_runner.SEE_STATUS': [((), 'dict', 0)],
-    'sitting_runner.SITTING1_ENDS': [((), 'dict', 2), ((), 'dict', 3), ((), 'dict', 4), ((), 'dict', 5)],
     'sitting_runner.STEP_OF_KIND': [((), 'dict', 9), ((), 'dict', 21)],
 }

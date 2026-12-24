@@ -216,6 +216,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              "deployment_id and deployment_created_at (round 19: Railway's own "
                                                              'creation time; either the deployment the baseline export showed '
                                                              'or a newer one)',
+                                                             'If this file and the one of the begin name two digests for a '
+                                                             'service (REPOINT_IMAGE_DISAGREES, round 20): open the '
+                                                             'deployments of the begin file again (also where a newer one '
+                                                             'runs), take the four rows once more with their own captured_at '
+                                                             'and add them to this file as images_again; the note then says '
+                                                             'which file was wrong',
                                                              'Begin first rehearses every later step in memory (round 18): the '
                                                              'evidence an honest operator would give, built from the frozen '
                                                              "plan and local git, goes through each step's own begin and close "
@@ -687,6 +693,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'per service deployment_id and deployment_created_at (round '
                                                                 "19: Railway's own creation time; either the deployment the "
                                                                 'baseline export showed or a newer one)',
+                                                                'If this file and the one of the begin name two digests for a '
+                                                                'service (REPOINT_IMAGE_DISAGREES, round 20): open the '
+                                                                'deployments of the begin file again (also where a newer one '
+                                                                'runs), take the four rows once more with their own '
+                                                                'captured_at and add them to this file as images_again; the '
+                                                                'note then says which file was wrong',
                                                                 'Begin first rehearses every later step in memory (round 18): '
                                                                 'the evidence an honest operator would give, built from the '
                                                                 "frozen plan and local git, goes through each step's own begin "
@@ -1775,7 +1787,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                            'export against the plan (every id, attachment, mount, size, region; client-portal '
                                            'empty, D01)']]},
                  'DATA_PATH_NAME': {'re': '[A-Z][A-Z0-9_]*(_DATA_DIR|_LOG_PATH)', 'flags': 32}},
- 'credential_plan': {'GENERATED': {'set': [{'tuple': ['client-portal', 'PORTAL_EVIDENCE_KEY']},
+ 'credential_plan': {'NO_FULL_SYNC': {'tuple': ['ENOTSUP', 'EOPNOTSUPP', 'ENOTTY', 'EINVAL', 'ENOSYS']},
+                     'GENERATED': {'set': [{'tuple': ['client-portal', 'PORTAL_EVIDENCE_KEY']},
                                            {'tuple': ['client-portal', 'PORTAL_LEGAL_CALLER_TOKEN']},
                                            {'tuple': ['compliance', 'COMPLIANCE_ANDRE_APPROVAL_TOKEN']},
                                            {'tuple': ['compliance', 'COMPLIANCE_LEGAL_CALLER_TOKEN']},

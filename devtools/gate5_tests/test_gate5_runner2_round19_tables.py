@@ -33,8 +33,9 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "freeze_plan.LATEST_DEPLOYMENT_KEYS": (1, "the empty set of optional keys: there is nothing in it to enforce"),
     "credential_plan.REQUIRED": (7, "names forbidden on backup-trigger: plan() and names_precheck refuse any name there but its two, before REQUIRED is asked"),
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
+    "sitting_runner.ENDS": (30, "the class and the text of each of the 15 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
     "sitting_runner.STEP_OF_KIND": (2, "the step a direct call without a step name means; for staged and attest every caller names it"),
-    "sitting_runner.EVIDENCE_KINDS": (10, "captured_at of three exports and of writer_export: export_for checks the same instant itself; code and ids "
+    "sitting_runner.EVIDENCE_KINDS": (11, "captured_at of four exports and of writer_export: export_for checks the same instant itself; code and ids "
                                           "of decisions, writer_state and attest: empty or unused, these kinds have no instant and no id"),
 }
 
@@ -81,16 +82,16 @@ class EveryEntryIsEnforced(unittest.TestCase):
                     silent.append((c, table, place))
                 crashed += got.startswith("CRASH")
         self.assertEqual(silent, [])
-        self.assertLess(crashed, 110)  # the rest change the answer itself: another refusal, or none
+        self.assertLess(crashed, 120)  # the rest change the answer itself: another refusal, or none
 
     def test_a_check_that_is_removed_is_noticed(self):
         """The entry kept, the check gone: need() no longer refuses the code a refusal case expects."""
         real, silent, n = {m: m.need for m in (sr, sr.freeze_plan)}, [], 0
         for c, (want, _) in OC.CASES.items():
             code = re.sub("^refused:", "", want)
-            if not want.startswith(("refused:", "BASELINE_", "STAGED_")) or c.startswith("credential"):
+            if not want.startswith(("refused:", "BASELINE_", "STAGED_")) or c.startswith("credential") or code == "ENDED":
                 continue
-            n += 1
+            n += 1  # (ENDED: the case's own stand-in for the end of a run, not a need())
             with patch.object(sr, "need", lambda ok, k, r=real[sr], code=code: None if str(k)[:160] == code else r(ok, k)), \
                     patch.object(sr.freeze_plan, "need", lambda ok, k, r=real[sr.freeze_plan], code=code: None if str(k)[:160] == code else r(ok, k)):
                 if self.cases[c]() == want:

@@ -13,7 +13,7 @@ def need(ok):
 # freeze and the converged-values helper all load, from checked bytes). On macOS os.fsync hands the data to the drive and does not make
 # the drive write its cache; F_FULLFSYNC does. A file system that does not have it (a network or foreign disk) gets os.fsync; any other
 # error is an error of the disk and is raised like one of os.fsync.
-NO_FULL_SYNC=frozenset({errno.ENOTSUP,errno.EOPNOTSUPP,errno.ENOTTY,errno.EINVAL,errno.ENOSYS})
+NO_FULL_SYNC=('ENOTSUP','EOPNOTSUPP','ENOTTY','EINVAL','ENOSYS')  # names: the numbers differ between Linux and macOS
 def to_disk(fd):
  full=getattr(fcntl,'F_FULLFSYNC',None)
  if full is not None:
@@ -21,7 +21,7 @@ def to_disk(fd):
    fcntl.fcntl(fd,full)
    return
   except OSError as e:
-   if e.errno not in NO_FULL_SYNC:raise
+   if errno.errorcode.get(e.errno) not in NO_FULL_SYNC:raise
  os.fsync(fd)
 @dataclass(frozen=True,repr=False)
 class Cell:

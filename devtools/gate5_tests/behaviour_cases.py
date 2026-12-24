@@ -14,6 +14,7 @@ import sys
 import tempfile
 import types
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parents[1] / "deploy/gate5"))
@@ -512,6 +513,33 @@ REGISTRY = ("EVIDENCE_REGISTRY", "EVIDENCE_REGISTRY_BROKEN", "EVIDENCE_REGISTRY_
 STATUS = ("SUCCESS", "SLEEPING", "FAILED", "CRASHED", "REMOVED", "REMOVING", "SKIPPED", "BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "WAITING", "NEEDS_APPROVAL", "COMPLETED")
 
 
+def listed(name):
+    """What the runner makes of a run directory with this one entry."""
+    with tempfile.TemporaryDirectory() as d:
+        (Path(d) / name).touch()
+        return sr.entries(d)
+
+
+def synced(name):
+    """What credential_plan.to_disk does on a platform with F_FULLFSYNC whose file system answers this error (names as on that platform)."""
+    cp, done = sr.credential_plan, []
+
+    def full(fd, cmd):
+        raise OSError(999, "x")
+    fake = types.SimpleNamespace(fcntl=full, F_FULLFSYNC=51), types.SimpleNamespace(errorcode={999: name}), types.SimpleNamespace(fsync=done.append)
+    with patch.object(cp, "fcntl", fake[0]), patch.object(cp, "errno", fake[1]), patch.object(cp, "os", fake[2]):
+        try:
+            cp.to_disk(7)
+        except OSError:
+            return "raised"
+    return "fsync %s" % done
+
+
+def refusal_after(landed):
+    e = sr.Command.how_it_stands(types.SimpleNamespace(halted=False, landed=landed), sr.Refused("X"))
+    return str(e), [sorted(m) for m in getattr(e, "more", ())]
+
+
 def round20_cases(frozen, seen):
     out = {}
     for c in CAUSES:
@@ -531,7 +559,15 @@ def round20_cases(frozen, seen):
         out["changed last|" + run.chain[i]["step"]] = lambda part=part: answer(lambda: {n: s for n, (s, _) in sr.last_changes(frozen, part).items()})
     for step in [r["step"] for r in run.chain if r["status"] == "UNKNOWN"]:
         out["must run at|" + step] = lambda step=step: answer(sr.must_run, step, ["backup-trigger", "detection", "legal"])
-    for service in ("seo", "observer", "volume:legal", "environment"):
+    for c in ("STOPPED", "CHANGED", "NOT_A_SITTING_RUN", "NOT_COMPLETE", "TARGET_MISMATCH", "END_STATE_NOT_RECORDED", "RUN_LOCKED"):
+        out["sitting 1 says|" + c] = lambda c="SITTING1_" + c: answer(sr.sitting1_stops, c)
+    for name in ("manifest.json", "STOP", "writer-state.json", "something-else"):
+        out["in the run directory|" + name] = lambda name=name: answer(listed, name)
+    for e in ("ENOTSUP", "EOPNOTSUPP", "ENOTTY", "EINVAL", "ENOSYS", "EIO", "ENOSPC"):
+        out["the full sync is refused with|" + e] = lambda e=e: synced(e)
+    for landed in ("PASS", "UNKNOWN", None):
+        out["refused after a record landed|%s" % landed] = lambda landed=landed: answer(refusal_after, landed)
+    for service in ("seo", "observer", "coordinator", "backup-trigger", "volume:legal", "environment"):
         for field in ("id", "serviceId", "mountPath", "sizeMB", "region", "isEphemeral", "mounts", "deploy:startCommand", "source"):
             out["no decision can allow|%s %s" % (service, field)] = lambda s=service, f=field: answer(fp.never_passes, s, f)
     return out
