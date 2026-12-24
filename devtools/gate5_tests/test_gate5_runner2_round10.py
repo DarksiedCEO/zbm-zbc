@@ -376,9 +376,12 @@ class GuardKeyNamesHalt(Exact, r4.Base):
 
     def test_any_quoting_or_case_of_a_key_is_fatal(self):
         for text in ("Railway-Config-Apply-Used: no", "{'STOPPED_AT': 'config.load'", "deployment status = CRASHED",
-                     "captured_at 2026-12-21"):
+                     "captured_at 2026-12-21, stoppedAt"):
             with self.subTest(text):
                 self.assertEqual(sr.guard_fatal_scan(text.encode()), "GUARD_EVIDENCE_MALFORMED")
+        # round 19: every export and readback has these two; one cut short in the guard slot must not end the run
+        for text in ("captured_at 2026-12-21", "unrelated_staged_changes: 0"):
+            self.assertIsNone(sr.guard_fatal_scan(text.encode()), text)
 
     def test_positive_control_text_naming_no_guard_key_leaves_the_run_open(self):
         """Positive control (holds on 3fa06c7a too): unparsable text that names no guard key is a plain refusal."""

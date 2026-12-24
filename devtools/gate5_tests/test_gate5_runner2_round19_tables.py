@@ -24,7 +24,7 @@ import test_gate5_runner2_round18_tables as r18  # noqa: E402
 WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     **{t: (n, "read only while the module loads, to build " + into + ", whose entries have their cases") for t, n, into in (
         ("sitting_runner.OWNER_ORDER", 5, "STEPS and HEALTH_STEPS"), ("sitting_runner.CONTROL_KEYS", 3, "STAGED_EXTRA"),
-        ("sitting_runner.GUARD_KEY_NAMES", 8, "_GUARD_MARKS and _GUARD_KEY_SQUASHED"), ("sitting_runner.GUARD_SHARED_KEYS", 2, "_GUARD_MARKS"),
+        ("sitting_runner.GUARD_KEY_NAMES", 8, "_GUARD_MARKS"), ("sitting_runner.GUARD_SHARED_KEYS", 2, "_GUARD_MARKS"),
         ("freeze_plan.EXISTING", 4, "ALL_SERVICES (the other three also name the untouched services of a plan)"),
         ("freeze_plan.STEP_NAMES", 25, "BLOCK_NAMES"), ("freeze_plan.DEPLOY_FIELDS", 17, "DEPLOY_KEYS and NULLABLE_FIELDS"),
         ("freeze_plan.BUILD_FIELDS", 8, "BUILD_KEYS and NULLABLE_FIELDS"))},
