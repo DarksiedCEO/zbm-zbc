@@ -16,7 +16,9 @@ from store import LOCK_NAME, DataDirBusy, DataDirLock, StoreCorrupt
 CALLER_NAMES = ("onboarding", "creative_production", "finance_31", "verification_integrity", "legal_37",
                 "cybersecurity_22", "people_43", "vendor_33", "scheduler",
                 # ADR 0024: readers of a client's activation status (seo-py; detection-py, Revenue Recovery)
-                "seo_02", "revenue_recovery")
+                "seo_02", "revenue_recovery",
+                # the audit job: asks for one client's activation and reads it, on its own two routes only
+                "audit_desk")
 CALLER_TOKEN_MIN = 32
 UNRESOLVED_REF_MARKERS = ("${{", "{{")
 # The pinned seed hash; service.SPEC_SEED_SHA256 is the same value. Seed v2 (ADR 0024: the founder decisions of Oct

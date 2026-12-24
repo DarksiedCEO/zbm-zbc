@@ -68,7 +68,7 @@ ERROR_MAX_STR = 120
 # largest legal ones (facts + 8 KB caller_context); a register proposal
 # carries one row; the seed is never posted (it is read from disk).
 ROUTE_LIMITS: list[tuple[re.Pattern, int]] = [
-    (re.compile(r"^/compliance/v1/(rule|review|gates/(activation|payout|publish))$"), 256 * 1024),
+    (re.compile(r"^/compliance/v1/(rule|review|gates/(activation|payout|publish)|audit-desk/activations)$"), 256 * 1024),
     (re.compile(r"^/compliance/v1/register/proposals$"), 128 * 1024),
     (re.compile(r"^/compliance/v1/register/decisions$"), 64 * 1024),
     (re.compile(r"^/compliance/v1/reconcile$"), 1024 * 1024),   # up to 10,000 voided ids (AEGIS N15-1)
@@ -233,6 +233,9 @@ class Callers:
         return found
 
 
+# Callers that reach only the routes that name them (a route open to any caller refuses them)
+NARROW_CALLERS = frozenset({"audit_desk"})
+
 GENERIC_REFUSAL = "the client is not activated (the reasons go to Andre)"
 
 
@@ -293,6 +296,8 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
             if name is None:
                 raise Forbidden("caller token missing or not recognised")
             if allowed and name not in allowed:
+                raise Forbidden("this caller is not authorized for this route")
+            if not allowed and name in NARROW_CALLERS:
                 raise Forbidden("this caller is not authorized for this route")
             return name
         return dep
@@ -371,6 +376,20 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
                         req: m.RuleRequest = Depends(body(m.RuleRequest))) -> dict:
         return generic_ruling(svc.gate(who, "activation", req.request_id, req.subject_id, req.facts, lane=req.lane,
                                        route="gates/activation"))
+
+    @app.post("/compliance/v1/audit-desk/activations", dependencies=auth)
+    def audit_desk_activation(who: str = Depends(caller("audit_desk")),
+                              req: m.AuditDeskActivation = Depends(body(m.AuditDeskActivation))) -> dict:
+        """The audit job asks for one client's activation: the same gate, every rule judged as for anyone. Which OFAC
+        search counts is Compliance's own record (the newest one), never the caller's choice."""
+        return generic_ruling(svc.audit_desk_activation(who, req.request_id, req.client_id, req.facts))
+
+    @app.get("/compliance/v1/audit-desk/clients/{client_id}/activation", dependencies=auth)
+    def audit_desk_status(client_id: str, _: str = Depends(caller("audit_desk"))) -> dict:
+        """The client's current activation decision; a refusal reads the same whatever the reason (R9-4)."""
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", client_id):
+            raise Invalid("client id format")
+        return generic_activation(svc.activation_status(client_id, "client"))
 
     def _native(gate: str, kind: str):
         def handler(who: str = Depends(caller("creative_production")),
