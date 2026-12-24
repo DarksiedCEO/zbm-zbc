@@ -201,6 +201,9 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
             f = {'ids': {'deployment': running(frozen)}}  # round 19: what the baseline export showed
         if n == 'capacity' and f is None and frozen.get('kind') == 'sitting':
             f = {'end_state': fixture_end_state(frozen)}  # round 19: what sitting 1's last step records
+        if (n in COMMITTED or n == 'schedule-activation') and frozen.get('kind') == 'sitting' and 'committed_at' not in (f or {}):
+            at = _dt.datetime.fromisoformat(run.chain[-1]['at']) + _dt.timedelta(microseconds=1)  # round 21: what those closes record
+            f = {**(f or {}), 'committed_at': at.strftime('%Y-%m-%dT%H:%M:%S.%fZ')}
         if n == 'decisions' and f is None:
             f = decisions_facts()  # round 9: what a real decisions PASS records (DECISIONS_CHANGED reads it)
         run.append(n, 'PASS', facts=f)

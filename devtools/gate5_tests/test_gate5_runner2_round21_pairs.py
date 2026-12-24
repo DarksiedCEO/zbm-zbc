@@ -141,6 +141,13 @@ class Walked(run20.Base):
                 self.deploy(ev, name, self.new(at + late))
                 self.assertEqual(self.verify("capacity", "capacity", ev, run, now), code, (name, step))
 
+    def test_a_pass_without_the_instant_assumes_nothing(self):
+        for step in (*COMMITTED, "schedule-activation"):
+            ev, run, now = self.at("capacity", "capacity")
+            run = copy.copy(run)
+            run.chain = sr.Chain([{**r, "facts": {k: v for k, v in (r["facts"] or {}).items() if k != "committed_at"}} if r["step"] == step else r for r in run.chain], "0" * 64, False)
+            self.assertIn("COMMITTED_AT_NOT_RECORDED:" + step, self.verify("capacity", "capacity", ev, run, now) or "")
+
     def test_the_steps_own_close_asks_the_same(self):
         for step, kind, rows, code in (("closed-configuration", "staged", run20.SEVEN, "NOT_DEPLOYED_SINCE:closed-configuration:"),
                                        ("secret-commit", "secret_commit", ("ledger",), "DEPLOYMENT_NOT_AFTER_THE_COMMIT:"),

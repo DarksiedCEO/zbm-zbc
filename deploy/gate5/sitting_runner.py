@@ -2460,8 +2460,9 @@ def open_blockers(name):
                   and (name in d['blocks'] or name.split(':')[0] in d['blocks']
                        or (name == 'decisions' and d['status'] not in ('DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED'))))
 
-def writer_word(d):
-    """What the writer's state file says: None without one, '' if it gives no answer, else its status."""
+def writer_word(chain, d):
+    """What the writer's state file says: None without one, '' if it gives no answer, else COMPLETE_HOLD only if the close would take it
+    (writer_result, the close's own judgement), else its status or that judgement's refusal."""
     there = _there(d / 'writer-state.json')
     if not there:
         return None if there is False else ''
@@ -2469,6 +2470,11 @@ def writer_word(d):
         word = strict_json(bounded_read(d / 'writer-state.json', WRITER_STATE_LIMIT, 'WRITER_STATE'), 'WRITER_STATE')[1].get('status')
     except Refused:
         return ''
+    if word == 'COMPLETE_HOLD':
+        try:
+            writer_result(types.SimpleNamespace(chain=chain), d)
+        except Refused as e:
+            return '' if str(e) == 'WRITER_STATE_UNREADABLE' else str(e)
     return word if type(word) is str and word else 'no status'
 
 def next_of(name, writer):
@@ -2484,7 +2490,7 @@ def next_of(name, writer):
     if writer == '':
         return 'the writer was started, and its state file cannot be read now: free the disk or look at the directory, then give status again'
     if writer is not None:  # round 21 (J16): it was released and did not finish
-        return ('the writer did NOT finish (its state file says ' + json.dumps(safe_text(writer)[:40]) + '): some values may be written in production, and it can be started '
+        return ('the writer did NOT finish (its state file says ' + json.dumps(safe_text(writer)[:80]) + '): some values may be written in production, and it can be started '
                 'only once; close ' + name + ' --result FAIL and contact the coordinator')
     return ('no writer-state.json: the writer was never released, and it can be started only once (R6-Q1): this run cannot go on; close '
             + name + ' --result FAIL and contact the coordinator')
@@ -2601,7 +2607,7 @@ def status(d):
         if opened is not None and out['stopped'] is False:
             # Round 20: a step that is begun although its command could not say so (a terminal gone, no answer): its actions again.
             s = BY_NAME[opened]
-            out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, writer_word(d)),
+            out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, writer_word(chain, d)),
                                 **({'before_you_commit': NOTE_THE_TIME} if opened in COMMITTED_STEPS else {})}
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
@@ -3638,8 +3644,9 @@ def at_the_commit(run, step, ev, now):
 
 def changed_at(run, step):
     """Since when a deployment can run what `step` changed: the commit its close gives (the PASS record, or the file being checked), else
-    the begin of the step."""
+    the begin of the step. A PASS of a step with a commit has it recorded: without it nothing is assumed."""
     given = (chain_facts(run.chain, step) or {}).get('committed_at')
+    need(given is not None or step not in (*COMMITTED_STEPS, 'schedule-activation') or chain_state(run.chain).get(step) != 'PASS', 'COMMITTED_AT_NOT_RECORDED:' + step)
     if given is None and getattr(run, 'committed', (None,))[0] == step:
         given = run.committed[1]
     return given or chain_record(run.chain, step, 'UNKNOWN')['at']
@@ -4963,7 +4970,7 @@ def json_unescaped(text):
 QUOTED = {'"': re.compile(r'"((?:[^"\\]|\\.)*)"', re.S), "'": re.compile(r"'((?:[^'\\]|\\.)*)'", re.S)}
 KEY_COLON = re.compile(r'\s{0,64}:')
 ANY_QUOTE = re.compile('["\']')
-PLACED = {q: re.compile(r'(?=' + q + r'((?:[^"\'\\\r\n]|\\.){1,200})' + q + r'\s{0,64}:)') for q in ('"', "'")}
+PLACED = {q: re.compile(r'(?<!\\)(?=' + q + r'((?:[^"\'\\\r\n]|\\.){1,200})' + q + r'\s{0,64}:)') for q in ('"', "'")}
 KEY_PLACE = re.compile(r'(?:^|[\r\n{}\[\],"\x27]|[0-9]|true|false|null)[ \t]{0,64}\Z')
 
 def paired_keys(text):
@@ -4978,7 +4985,7 @@ def paired_keys(text):
         mo = ANY_QUOTE.search(text, mo.end() if token is None else token.end())
 
 def placed_keys(text):
-    """Linear: a token ends at the next quote. Keys in double quotes; in single ones only where the text's first quote is one (a Python
+    """Linear: a token ends at the next quote no backslash stands before, and only such a quote starts one. Keys in double quotes; in single ones only where the text's first quote is one (a Python
     print), so that such a print inside a string of a damaged export stays a value."""
     first = ANY_QUOTE.search(text)
     for q in ('"',) if first is None or first.group() == '"' else ('"', "'"):

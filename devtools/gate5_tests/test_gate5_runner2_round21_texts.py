@@ -94,7 +94,11 @@ class Advice(landed.Landed):
         self.history(*STEPS[:STEPS.index("secret-provision")])
         rs.chain_begin(self.run, self.plan, "secret-provision")
         f = self.run / "writer-state.json"
-        for text, says, never in ((None, "the writer was never released", "PASS"), ('{"status": "COMPLETE_HOLD"}', "close secret-provision --result PASS", "FAIL"),
+        for text, says, never in ((None, "the writer was never released", "PASS"),
+                                  ('{"status": "COMPLETE_HOLD", "completed_names": ["ledger.LEDGER_CALLERS"]}', "close secret-provision --result PASS", "FAIL"),
+                                  ('{"status": "COMPLETE_HOLD", "completed_names": ["ledger.LEDGER_CALLERS", "legal.LEGAL_LINK_TAG_KEY"]}', "WRITER_NOT_COMPLETE:2_OF_1_WRITES", "--result PASS"),
+                                  ('{"status": "COMPLETE_HOLD", "completed_names": ["ledger.NOBODY"]}', "WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:ledger.NOBODY", "--result PASS"),
+                                  ('{"status": "COMPLETE_HOLD"}', "did NOT finish", "--result PASS"),
                                   ('{"status": "UNKNOWN"}', 'did NOT finish (its state file says "UNKNOWN")', "PASS"), ('{"status": "PREFLIGHT"}', 'did NOT finish (its state file says "PREFLIGHT")', "PASS"),
                                   ('{"status": 5}', "did NOT finish", "PASS"), ("{}", "did NOT finish", "PASS"), ('{"status": "CLOSE PASS\\nNOW"}', "did NOT finish", "--result PASS"),
                                   ('{"status": "COMP', "cannot be read now", "PASS")):
@@ -182,6 +186,19 @@ class GuardReader(r19f.Files):
                 self.assertEqual(self.begin_step(step, self.text(self.damaged()[name]), self.ev(self.export)), "RAILWAY_CONFIG_APPLY_USED", (name, step))
                 self.assertOpen(step, False, name)
 
+    def test_a_quote_behind_a_backslash_starts_no_token(self):
+        """1.9 MB of quote and backslash took 8 s: each quote read 200 characters ahead. Compared with an ordinary text of the same size."""
+        import time
+
+        def work(unit):
+            took = []
+            for _ in range(4):
+                t0 = time.process_time()
+                list(sr.placed_keys(unit * (200_000 // len(unit))))
+                took.append(time.process_time() - t0)
+            return min(took)
+        self.assertLess(work('"\\') / work('"a": 1, '), 3)
+
     def test_one_character_less_or_more_anywhere(self):
         self.at("secret-commit")
         text = json.dumps({**self.guard, "railway_config_apply_used": True})
@@ -233,7 +250,7 @@ LAST_WORD = {
         DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:* ID_IS_A_*_ID:*:* ID_IS_A_*_ID:deployment:* IMAGES_BEFORE_COMMIT:* IMAGE_DIGEST:* IMAGE_DIGEST_OF_ANOTHER_SERVICE:*:* IMAGE_DIGEST_OF_ANOTHER_SERVICE:client-portal:*
         IMAGE_DIGEST_OF_TWO_SERVICES:*:* NOT_DEPLOYED:* NOT_DEPLOYED:*:* NOT_DEPLOYED_SINCE:*:* READBACK_DEPLOYMENT_ID:* READBACK_ID_OF_OTHER_SERVICE:*:* READBACK_IMAGE_NOT_REPOINT_IMAGE:*
         READBACK_NOT_PRODUCTION_*:* READBACK_REPLAYED:*:* READBACK_SCHEMA:* REPLACEMENT_NOT_CONFIRMED:* REPOINT_COMMIT:* REPOINT_IMAGE_CHANGED:* REPOINT_SCHEMA:* REPOINT_SOURCE:* ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN:*
-        OPEN_DECISIONS:* ADMISSION_BLOCKED_BY_DECISIONS:* CONVERGE_VALUES_SCHEMA:* BINDING_NOT_INVENTORY:*""",
+        COMMITTED_AT_NOT_RECORDED:* OPEN_DECISIONS:* ADMISSION_BLOCKED_BY_DECISIONS:* CONVERGE_VALUES_SCHEMA:* BINDING_NOT_INVENTORY:*""",
     "a field of the comparison; a variable's name stands behind names-missing: or names-extra:": """
         BASELINE_DRIFT_FIELDS:* COMMISSION_DRIFT:* CONVERGE_BEGIN_DRIFT:* END_STATE_NOT_THE_PLANS:* PLAN_DOES_NOT_CONVERGE:* ADMISSION_UNNAMED_CHANGE:*:*:* *:*""",
     "a variable's name, behind missing. or extra., or one the plan or the writer has": """
