@@ -1,8 +1,9 @@
 // Pure Railway3.13.1 constructors supplied by caller. No CLI/API/network/apply.
 // Returns a PARTIAL definition set, never a project safe to apply by itself.
 import {createHash} from 'node:crypto';
-export function buildSdkDefinitions(proposal, registryImages, existingVariableNames, sdk) {
-  const refuse = code => { throw new Error(code); };
+import {Refused, refusing} from './project_assembly.mjs';
+export const buildSdkDefinitions = refusing((proposal, registryImages, existingVariableNames, sdk) => {
+  const refuse = code => { throw new Refused(code); };
   if (proposal?.schema !== 'gate5-non-sdk-binding-proposal-v1' || proposal.status !== 'HOLD' || proposal.executable !== false) refuse('PROPOSAL_REQUIRED');
   if (!Array.isArray(proposal.blockers) || proposal.blockers.some(x => ['RUNTIME_PRODUCTION_LIMITS_UNRESOLVED','COMPLIANCE_INITIALIZATION_UNRESOLVED'].includes(x))) refuse('IMPLEMENTATION_EVIDENCE_REQUIRED');
   const names = ['ledger','legal','compliance','finance','seo','coordinator','observer','backup-trigger'];
@@ -52,4 +53,4 @@ export function buildSdkDefinitions(proposal, registryImages, existingVariableNa
   if (gateway.proposed_name!=='coordinator') refuse('GATEWAY_PRIVATE_NAME');
   (routing['stripe-gateway']??={})[gateway.variable_name]=gateway.proposed_name;
   return {status:'HOLD',executable:false,partial_only:true,sdk_version:'3.13.1',definitions,identity_sidecar:identities,cutover_variable_fragments:routing,disabled_schedule_proposal:proposal.schedule_proposal,blockers:['EXISTING_BACKUP_SCHEDULES_REQUIRE_EXACT_PRESERVATION_BINDING','SDK_PRUNES_NULL_CRON_EXISTING_SCHEDULE_REMOVAL_UNPROVEN','NOT_A_COMPLETE_PROJECT_DO_NOT_APPLY','EXISTING_IDENTITY_BINDINGS_REQUIRE_LIVE_PLAN_RECONCILIATION','PID_LIMIT_NOT_SUPPORTED_BY_SDK_DEPLOY_TYPE','NEW_ADMIN_VOLUMES_REQUIRE_SEPARATE_APPROVED_PROVISIONING','CRON_AND_BACKUP_ENABLE_REQUIRE_EXPLICIT_CUTOVER','PRODUCTION_APPROVAL_AND_EVIDENCE_NOT_ESTABLISHED']};
-}
+});

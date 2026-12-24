@@ -1,6 +1,10 @@
 // Pure observed-state conservation proposal. NOT a Railway SDK/API/apply payload.
 import {createHash} from 'node:crypto';
-const fail=code=>{throw new Error(code);};
+// Round 22: a refusal of ours is a fixed code. Whatever else goes wrong on a strange file (an error of the language itself, whose text quotes
+// the file) leaves an exported function as INVALID_INPUT; the error stays its cause.
+export class Refused extends Error {}
+const fail=code=>{throw new Refused(code);};
+export const refusing=f=>(...args)=>{try{return f(...args);}catch(e){throw e instanceof Refused?e:new Refused('INVALID_INPUT',{cause:e});}};
 const object=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const own=(x,k)=>Object.hasOwn(x,k);
 function stable(x) {
@@ -10,7 +14,7 @@ function stable(x) {
   if(object(x)&&Object.getPrototypeOf(x)===Object.prototype) return '{'+Object.keys(x).sort().map(k=>JSON.stringify(k)+':'+stable(x[k])).join(',')+'}';
   fail('PLAIN_JSON_REQUIRED');
 }
-export const digest=x=>createHash('sha256').update(stable(x)).digest('hex');
+export const digest=refusing(x=>createHash('sha256').update(stable(x)).digest('hex'));
 const copy=x=>JSON.parse(stable(x));
 const equal=(a,b)=>stable(a)===stable(b);
 const exact=(x,keys)=>object(x)&&equal(Object.keys(x).sort(),[...keys].sort());
@@ -57,7 +61,7 @@ const PATHS=new Set(['source/image','source/repo','source/branch','source/autoUp
  'deploy/healthcheckTimeout','deploy/startCommand','deploy/cronSchedule',
  'deploy/restartPolicyType','deploy/restartPolicyMaxRetries','deploy/numReplicas']);
 const NEW_ROLES=new Set(['compliance','coordinator','observer','backup-trigger','client-portal']);
-export function assemble(baseline,request) {
+export const assemble=refusing((baseline,request)=>{
   const b=copy(baseline),r=copy(request);
   if(!exact(r,['schema','status','executable','baseline_sha256','changes','new_role_intents'])||r.schema!=='gate5-observed-deltas-v1'||r.status!=='HOLD'||r.executable!==false)fail('DELTA_REQUEST_REQUIRED');
   if(r.baseline_sha256!==digest(b))fail('BASELINE_DIGEST_MISMATCH');
@@ -94,8 +98,8 @@ export function assemble(baseline,request) {
       'OMITTED_FIELDS_ARE_UNKNOWN_NOT_DEFAULTS','IDENTITY_LOCK_BINDINGS_AND_APPLY_SEMANTICS_UNPROVEN',
       'PROVIDER_SNAPSHOT_FRESHNESS_AND_ATOMICITY_UNPROVEN','NEW_RESOURCES_NOT_PROVISIONED',
       'EXPLICIT_FIELD_DELTAS_ARE_PROPOSALS_NOT_DEPLOYMENT_APPROVAL','NO_PROVIDER_WRITES_AUTHORIZED']};
-}
-export function verifyConservation(baseline,request,artifact) {
+});
+export const verifyConservation=refusing((baseline,request,artifact)=>{
   if(!equal(assemble(baseline,request),artifact))fail('CONSERVATION_MISMATCH');
   return true;
-}
+});

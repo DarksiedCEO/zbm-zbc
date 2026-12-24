@@ -64,5 +64,5 @@ def load(path):
 if __name__=='__main__':
  try:
   require(len(sys.argv)==3,'TWO_INPUT_FILES_REQUIRED');print(json.dumps(propose(load(sys.argv[1]),load(sys.argv[2])),sort_keys=True,indent=2))
- except (Refused,ValueError,OSError,TypeError,KeyError) as exc:
+ except (Exception,KeyboardInterrupt) as exc:  # round 22: also a file nested too deep for the parser (RecursionError); never a traceback
   print(json.dumps({'status':'HOLD','executable':False,'category':str(exc) if isinstance(exc,Refused) else 'INVALID_INPUT'}));raise SystemExit(2)
