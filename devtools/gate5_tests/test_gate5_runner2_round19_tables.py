@@ -34,7 +34,6 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "credential_plan.REQUIRED": (7, "names forbidden on backup-trigger: plan() and names_precheck refuse any name there but its two, before REQUIRED is asked"),
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
     "sitting_runner.ENDS": (30, "the class and the text of each of the 15 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
-    "sitting_runner.STEP_OF_KIND": (2, "the step a direct call without a step name means; for staged and attest every caller names it"),
     "sitting_runner.EVIDENCE_KINDS": (12, "captured_at of four exports, of writer_export and of commission_export: export_for checks the same instant itself; code and ids "
                                           "of decisions, writer_state and attest: empty or unused, these kinds have no instant and no id"),
 }
