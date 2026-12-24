@@ -151,6 +151,9 @@ READBACK_FIELDS = frozenset({'source_repo', 'source_branch', 'deployment_commit'
 LEDGER_FIELDS = frozenset({'volume_id', 'volume_mount_path', 'ledger_log_path', 'variable_names',
                            'restart_policy_before', 'restart_policy_after', 'settings_changed'})
 STOPPED_STATUSES = frozenset({'CRASHED', 'FAILED', 'REMOVED'})
+# Round 22 (Q-f, Andre 2026-12-24 07:09 PT): a Compliance deployment that is still starting has shown nothing yet: wait and read the guard again. Not SKIPPED,
+# NEEDS_APPROVAL or REMOVING: these stay fatal, like a word of a running service.
+STILL_STARTING = frozenset({'BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING'})
 # A pre-check finding that the store may already be dirty, or that the IaC was applied, ends the run.
 GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED', 'GUARD_EVIDENCE_MALFORMED',
                          'GUARD_EVIDENCE_UNDECODABLE'})
@@ -4798,11 +4801,14 @@ def guard_fatal_first(ev, extra=frozenset()):
     """Round 6: the guard evidence of secret-commit and compliance-commission is parsed strictly FIRST, and any
     schema or type failure is itself fatal (GUARD_EVIDENCE_MALFORMED: STOP), like the fatal facts that follow
     (railway_config_apply_used must be the JSON boolean false; every deployment row stopped at config.load with a
-    stopped status). A truthy non-boolean config-apply value is malformed, hence fatal."""
+    stopped status). A truthy non-boolean config-apply value is malformed, hence fatal. Round 22 (Q-f): when the ONLY fault is a deployment that is still
+    starting (it stopped nowhere yet), the refusal is plain (it is not in GUARD_FATAL): nothing begun, the run goes on."""
     need(guard_shaped(ev, extra), 'GUARD_EVIDENCE_MALFORMED')
     need(ev['railway_config_apply_used'] is False, 'RAILWAY_CONFIG_APPLY_USED')
-    need(all(x['stopped_at'] == 'config.load' and x['deployment_status'] in STOPPED_STATUSES
+    starting = [x for x in ev['compliance_deployments'] if x['deployment_status'] in STILL_STARTING and x['stopped_at'] in ('', 'config.load')]
+    need(all(x in starting or x['stopped_at'] == 'config.load' and x['deployment_status'] in STOPPED_STATUSES
              for x in ev['compliance_deployments']), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD')
+    need(not starting, 'COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN')
 
 def guard_shaped(ev, extra):
     """Whether ev is a well-formed guard: exactly its keys, each with its type."""
@@ -5255,7 +5261,8 @@ def guard_first(run, name, evidence, kind):
     try:
         guard_fatal_first(obj, GUARD_KINDS[kind])
     except Refused as e:
-        halt(run, name, str(e))
+        if str(e) in GUARD_FATAL:
+            halt(run, name, str(e))
         raise
     need(not marked, 'EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE')  # round 20: good otherwise; nothing begun
 

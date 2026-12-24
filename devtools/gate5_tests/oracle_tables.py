@@ -52,6 +52,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'LEDGER_FIELDS': {'set': ['ledger_log_path', 'restart_policy_after', 'restart_policy_before',
                                               'settings_changed', 'variable_names', 'volume_id', 'volume_mount_path']},
                     'STOPPED_STATUSES': {'set': ['CRASHED', 'FAILED', 'REMOVED']},
+                    'STILL_STARTING': {'set': ['BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING']},
                     'GUARD_FATAL': {'set': ['COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'GUARD_EVIDENCE_MALFORMED',
                                             'GUARD_EVIDENCE_UNDECODABLE', 'RAILWAY_CONFIG_APPLY_USED']},
                     'IMAGE_SOURCE_FILES': {'tuple': ['services/compliance-py/Dockerfile', 'deploy/python/requirements.lock.txt',

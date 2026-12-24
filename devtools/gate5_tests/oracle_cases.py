@@ -1165,12 +1165,22 @@ CASES = {
         ('credential_plan.SINGLE', (), 'set', 0), ('credential_plan.SINGLE', (0,), 'tuple', 0), ('credential_plan.SINGLE', (0,), 'tuple', 1),]),
     'guard|as it is': ('ok', [
         ('sitting_runner.GUARD_KINDS', (), 'dict', 0),]),
+    'guard|deployment BUILDING': ('refused:COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN', [
+        ('sitting_runner.STILL_STARTING', (), 'set', 0),]),
     'guard|deployment CRASHED': ('ok', [
         ('sitting_runner.STOPPED_STATUSES', (), 'set', 0),]),
+    'guard|deployment DEPLOYING': ('refused:COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN', [
+        ('sitting_runner.STILL_STARTING', (), 'set', 1),]),
     'guard|deployment FAILED': ('ok', [
         ('sitting_runner.STOPPED_STATUSES', (), 'set', 1),]),
+    'guard|deployment INITIALIZING': ('refused:COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN', [
+        ('sitting_runner.STILL_STARTING', (), 'set', 2),]),
+    'guard|deployment QUEUED': ('refused:COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN', [
+        ('sitting_runner.STILL_STARTING', (), 'set', 3),]),
     'guard|deployment REMOVED': ('ok', [
         ('sitting_runner.STOPPED_STATUSES', (), 'set', 2),]),
+    'guard|deployment WAITING': ('refused:COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN', [
+        ('sitting_runner.STILL_STARTING', (), 'set', 4),]),
     'halts on|COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('refused:COMPLIANCE_STARTED_PAST_CONFIG_LOAD|halted:COMPLIANCE_STARTED_PAST_CONFIG_LOAD', [
         ('sitting_runner.GUARD_FATAL', (), 'set', 0),]),
     'halts on|GUARD_EVIDENCE_MALFORMED': ('refused:GUARD_EVIDENCE_MALFORMED|halted:GUARD_EVIDENCE_MALFORMED', [

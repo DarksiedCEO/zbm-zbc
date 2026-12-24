@@ -20,7 +20,7 @@ LOST_RUNS = (  # (what happens, the test that shows it)
      "Before you start it: the Ledger runs and is healthy.", "test_gate5_runner2_round21_texts.Advice.test_a_commissioning_that_did_not_finish"),
     ("Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.",
      "test_gate5_runner2_round21_texts.Lost.test_ctrl_c_at_the_question_of_a_close"),
-    ("A guard file with a fatal fact, a guard of a wrong shape, or a guard file that is no text.", "test_gate5_runner2_round20_ends.GuardText.test_each_kind_of_file"),
+    ("A guard file with a fatal fact (a Compliance that is still starting is none: wait and read the guard again), a guard of a wrong shape, or a guard file that is no text.", "test_gate5_runner2_round20_ends.GuardText.test_each_kind_of_file"),
     ("A file of the run (the manifest, a record), its directory, the registry of used evidence or an item of the run in the key store (`KEYSTORE_ITEM_MISSING`: the "
      "keychain was reset, or this is another Mac or another user: then go back to the first) is damaged or gone, and there is no exact copy. Nothing is ended by it: every "
      "command refuses, and with the exact files back in the same directory the run goes on. `stop` stops the run all the same.",

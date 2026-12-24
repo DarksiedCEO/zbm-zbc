@@ -781,6 +781,10 @@ keychain; the founder ledger was tested with synthetic files only):
   `deployment_status` other than CRASHED/FAILED/REMOVED halts the run (`RAILWAY_CONFIG_APPLY_USED` /
   `COMPLIANCE_STARTED_PAST_CONFIG_LOAD`). Without a fatal fact the strict refusal stays a plain refusal (run open).
   A guard `captured_at` of the right shape that is not a real instant is malformed: fatal.
+  [Round 22, approved by Andre 2026-12-24] A guard whose ONLY fault is a Compliance deployment that is still starting (`deployment_status` BUILDING, DEPLOYING,
+  INITIALIZING, QUEUED or WAITING; `stopped_at` is `""`, it stopped nowhere yet) refuses plainly, `COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN`: nothing is
+  begun and the run goes on. Wait until it has crashed at `config.load`, then read the guard and the export again. SUCCESS and SLEEPING still end the run, and so do SKIPPED,
+  NEEDS_APPROVAL, REMOVING, any other `stopped_at`, and any other fatal fact in the same guard.
 - **`stop` completes a half-written halt.** If a halt wrote the STOP record but not the FAIL of an open step (full
   disk, crash, power loss between them), `stop` writes the missing FAIL (also over an anchored FAIL intent whose
   record never landed), then removes crash-leftover temporary files of the runner's own name pattern
@@ -1685,7 +1689,8 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
    stopped). Its store is no longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again: close FAIL and contact the
    coordinator. Before you start it: the Ledger runs and is healthy.
 5. Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.
-6. A guard file with a fatal fact, a guard of a wrong shape, or a guard file that is no text.
+6. A guard file with a fatal fact (a Compliance that is still starting is none: wait and read the guard again), a guard of a wrong shape, or
+   a guard file that is no text.
 7. A file of the run (the manifest, a record), its directory, the registry of used evidence or an item of the run in the key store
    (`KEYSTORE_ITEM_MISSING`: the keychain was reset, or this is another Mac or another user: then go back to the first) is damaged or gone,
    and there is no exact copy. Nothing is ended by it: every command refuses, and with the exact files back in the same directory the run

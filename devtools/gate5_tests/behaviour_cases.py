@@ -258,7 +258,7 @@ def text_cases():
         out[name + "|as it is"] = lambda g=g, ex=ex: told(lambda: sr.guard_fatal_first(copy.deepcopy(g), ex()))
         for k in g:
             out["%s|without %s" % (name, k)] = lambda g=g, k=k, ex=ex: told(lambda: sr.guard_fatal_first({a: b for a, b in g.items() if a != k}, ex()))
-        for status in ("CRASHED", "FAILED", "REMOVED", "SUCCESS"):
+        for status in ("CRASHED", "FAILED", "REMOVED", "SUCCESS", "BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "WAITING"):
             out["%s|deployment %s" % (name, status)] = lambda g=g, s=status, ex=ex: told(
                 lambda: sr.guard_fatal_first({**g, "compliance_deployments": [{"deployment_status": s, "stopped_at": "config.load"}]}, ex()))
     for k in ("COMPLIANCE_LEGAL_TOKEN", "COMPLIANCE_LEGAL_CALLER_TOKEN"):
