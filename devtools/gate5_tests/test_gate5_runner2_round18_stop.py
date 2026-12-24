@@ -99,16 +99,10 @@ class OnePrimitive(unittest.TestCase):
 
 
 FILE_QUESTIONS = {
-    "lstat:exists": 1, "listdir:open_run": 1, "stat:bound_here": 1, "exists:keystore": 1, "exists:run_dir": 1, "exists:writer_state_check": 1,
-    "is_dir:RegistryLock.__enter__": 1, "is_dir:code_entries": 1, "is_dir:image_source_files": 1,
-    "is_dir:registry_state": 1, "is_dir:run_dir": 1, "is_file:_begin": 1, "is_file:code_entries": 1,
-    "is_file:image_source_check": 1, "is_symlink:RegistryLock.__enter__": 1, "is_symlink:_begin": 1,
-    "is_symlink:code_entries": 1, "is_symlink:image_source_check": 1, "is_symlink:image_source_files": 2,
-    "is_symlink:registry_state": 1, "is_symlink:run_dir": 2, "is_symlink:writer_state_check": 1,
-    "listdir:entries": 1,
-    "listdir:registry_state": 1, "listdir:stop": 1, "lstat:same_file": 2, "samestat:same_file": 1,
-    "scandir:code_entries": 1, "stat:create_manifest": 1, "stat:run_dir": 1,
-    "walk:image_source_files": 1,}
+    "exists:keystore": 1, "exists:writer_state_check": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1,
+    "is_symlink:writer_state_check": 1, "listdir:entries": 1, "listdir:open_run": 1, "listdir:registry_state": 1, "listdir:stop": 1,
+    "lstat:exists": 1, "lstat:is_kind": 1, "lstat:same_file": 2, "samestat:same_file": 1, "scandir:code_entries": 1, "stat:bound_here": 1,
+    "stat:create_manifest": 1, "stat:is_kind": 1, "stat:run_dir": 1, "walk:image_source_files": 1}
 CHILD_PROCESSES = {
     "sitting_runner.py": {("run", "run_tool"): 1, ("Popen", "run_writer_process"): 1},
     "provision_operator.py": {("run", "CLI.call"): 1, ("run", "openssl"): 1},  # each checks returncode itself

@@ -912,7 +912,7 @@ def path_key(path):
     normalisation-insensitive file system (APFS default on the sitting Mac) every spelling of one directory gives one
     key. On a case-sensitive file system two directories differing only in case share a key: the second refuses
     (fail closed). Device and inode were not chosen because a removed and recreated directory gets a new inode, which
-    would hide RUN_DIR_MISSING."""
+    would look like a place no run was ever in."""
     return sha(unicodedata.normalize('NFC', str(path)).casefold().encode())
 
 def dir_id(d):
@@ -924,14 +924,14 @@ def run_dir(path):
     need(p.is_absolute(), 'RUN_DIR_MUST_BE_PRIVATE')
     r = p.resolve()
     need(str(r).startswith(str(PRIVATE_ROOT.resolve()) + '/'), 'RUN_DIR_MUST_BE_PRIVATE')
-    if not r.exists() and not p.is_symlink():
+    if not exists(r) and not exists(p):
         # A run directory that was bound once and is gone (deleted or moved away) refuses as missing.
         try:
             anchored = keystore().get_dir(dir_id(r)) is not None
         except Refused:
             anchored = False
         need(not anchored, 'RUN_DIR_MISSING')
-    need(r.is_dir() and not p.is_symlink() and (r.stat().st_mode & 0o077) == 0, 'RUN_DIR_MODE_0700')
+    need(is_kind(r, stat.S_ISDIR) and not is_kind(p, stat.S_ISLNK) and (r.stat().st_mode & 0o077) == 0, 'RUN_DIR_MODE_0700')
     return r
 
 STATUS_LOCK_WAIT_SECONDS = 3.0
@@ -1060,6 +1060,14 @@ def exists(p):
     except FileNotFoundError:
         return False
 
+def is_kind(p, test, follow=False):
+    """Round 21: whether there is an entry at p of this kind (stat.S_ISDIR, S_ISREG, S_ISLNK). Path.is_dir and its like answer False when
+    they got no answer (which errors, depends on the Python version); here only "not there" is False and any other error is raised."""
+    try:
+        return test((os.stat if follow else os.lstat)(p).st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
 STOP_UNREADABLE = 'STOP_FILE_UNREADABLE:NOT_KNOWN_WHETHER_STOPPED_TRY_AGAIN'
 
 def _there(p):
@@ -1132,12 +1140,14 @@ STATE_STOPS = {code: stops for stops, codes in (
             'RECORD_TOO_LARGE', 'RECORD_NOT_UTF8', 'RECORD_MALFORMED', 'RECORD_DUPLICATE_KEY', 'RECORD_NON_FINITE_NUMBER',
             'RECORD_NOT_AN_OBJECT', 'RECORD_TOO_MANY_VALUES', 'RECORD_BAD_CHARACTER', 'RECORD_SCHEMA', 'RECORD_HMAC_INVALID',
             'RECORD_NOT_BOUND_TO_RUN', 'RECORD_TRANSITION', 'EVIDENCE_REUSED_IN_CHAIN', 'JSON_TOO_DEEP', 'CHAIN_BROKEN', 'CHAIN_GAP',
-            'CHAIN_HEAD_INVALID', 'CHAIN_HEAD_MISMATCH', 'RUN_DIR_NOT_EMPTY', 'RUN_DIR_MISSING', 'RUN_DIR_ANCHOR_MISMATCH')),
+            'CHAIN_HEAD_INVALID', 'CHAIN_HEAD_MISMATCH', 'RUN_DIR_NOT_EMPTY', 'RUN_DIR_ANCHOR_MISMATCH')),
     # KEYSTORE_, *_UNREADABLE: no answer (a locked keychain, a failed read): UNKNOWN, asked again
     # RUN_DIR_UNEXPECTED_ENTRY: a foreign file (Finder's .DS_Store): refuses until it is removed, the records are untouched
-    # RUN_DIR_NOT_BOUND_TO_MANIFEST: the directory was renamed: refuses until it is put back (a stop seen before keeps its marker)
+    # RUN_DIR_NOT_BOUND_TO_MANIFEST: this is not the run's directory (renamed, a copy, a backup, an empty one in its place: round 21):
+    # it says nothing about the run; refuses until the original is put back (a stop seen before keeps its marker)
+    # INIT_HALF_DONE...: anchored by an init that never wrote the manifest: nothing was begun there
     (False, ('KEYSTORE_', 'MANIFEST_UNREADABLE', 'RECORD_UNREADABLE', 'RUN_STATE_UNREADABLE', 'RUN_DIR_UNEXPECTED_ENTRY',
-             'RUN_DIR_NOT_BOUND_TO_MANIFEST'))) for code in codes}
+             'RUN_DIR_NOT_BOUND_TO_MANIFEST', 'INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY'))) for code in codes}
 
 def state_stops(code):
     """Whether a refusal of the run's own state is damage (a code nobody listed is not)."""
@@ -1417,9 +1427,9 @@ def bound_here(d, m):
     """The run directory is the one that was initialised: path and inode (asked by status too). Round 20 (rt-labyrinth device): the
     device number is not asked for: a restart or another disk may change it; the anchor and the chain head in the key store
     bind the contents."""
-    need(m['run_dir'] == str(d) and m['run_dir_ino'] == d.stat().st_ino, 'RUN_DIR_NOT_BOUND_TO_MANIFEST:' + PUT_IT_BACK)
+    need(m['run_dir'] == str(d) and m['run_dir_ino'] == d.stat().st_ino, NOT_THE_RUNS_DIRECTORY)
 
-PUT_IT_BACK = 'PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON'
+NOT_THE_RUNS_DIRECTORY = 'RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON'
 
 def verify_binding(d, m, plan_sha, frozen, code):
     """Every begin and close: same directory, same plan bytes, same code, same inputs, same target. Called only
@@ -1523,7 +1533,8 @@ def _load_chain(d, m, m_sha, key=None, head=None, ks=None):
     """Verify the whole record chain: contiguous, linked by sha256, every record (and the manifest) HMAC'd with this
     run's key, bound to this run and plan, legal transitions (UNKNOWN once, then exactly one PASS or FAIL; a STOP
     record ends the run: afterwards only FAIL records), evidence never reused, and the run directory anchored to
-    this run in the key store (a wiped directory refuses RUN_DIR_MISSING).
+    this run in the key store. Round 21: first of all, whether this IS the run's directory (path and inode; no manifest and no record in
+    a place the key store knows): another directory is no damage of the run, whatever it holds (RUN_DIR_NOT_BOUND_TO_MANIFEST).
 
     Chain end (round 4, intent-then-commit): the key store's head names the last record (COMMITTED). Two crash
     shapes are binding, never erasable: the head names a record that is not on disk (INTENT_WITHOUT_RECORD, the
@@ -1532,7 +1543,8 @@ def _load_chain(d, m, m_sha, key=None, head=None, ks=None):
     anchored UNKNOWN/PASS intent that never landed, which it supersedes). Both load as STOPPED: only STOP and FAIL
     records can follow. Anything else refuses CHAIN_HEAD_MISMATCH. Round 7: a stray temporary file (a write that crashed
     before its link) also loads as STOPPED: the head shape above if the head moved, otherwise UNCOMMITTED_WRITE."""
-    need(m is None or m['run_dir'] == str(d), 'RUN_DIR_NOT_BOUND_TO_MANIFEST:' + PUT_IT_BACK)  # renamed: nothing is judged until it is back
+    if m is not None:
+        bound_here(d, m)  # nothing is judged until the run's own directory is back
     names, foreign = entries(d)
     stray = [n for n in names if STRAY_TMP.fullmatch(n)]
     recs = sorted(n for n in names if RECORD_FILE.fullmatch(n))
@@ -1540,7 +1552,11 @@ def _load_chain(d, m, m_sha, key=None, head=None, ks=None):
     anchor = ks.get_dir(dir_id(d))
     if m is None:
         need(not recs and MANIFEST not in names, 'RUN_DIR_NOT_EMPTY')
-        need(anchor is None, 'RUN_DIR_MISSING')
+        if anchor is not None:
+            # The anchor names the run. Its head still at INIT: an init that stopped half way, or a run with nothing begun.
+            head = ks.get_head(anchor.split(':')[0])
+            need(not head.endswith(':INIT'), 'INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY')
+            raise Refused(NOT_THE_RUNS_DIRECTORY)
         need(not foreign, 'RUN_DIR_UNEXPECTED_ENTRY')
         return Chain([], ZERO, False, COMMITTED)
     if key is None:
@@ -1581,8 +1597,8 @@ def _load_chain(d, m, m_sha, key=None, head=None, ks=None):
         tail = UNANCHORED_RECORD
     else:
         raise Refused('CHAIN_HEAD_MISMATCH')
-    # Round 20: a temporary name that is still the same file as a record is that record's (its removal failed), no lost write.
-    if tail == COMMITTED and [n for n in stray if not any([same_file(d / n, d / x) for x in recs])]:
+    # Round 20/21: a temporary name that is still the same file as a record or the manifest is that one's (its removal failed), no lost write.
+    if tail == COMMITTED and [n for n in stray if not any([same_file(d / n, d / x) for x in [MANIFEST, *recs]])]:
         tail = UNCOMMITTED_WRITE
     out = Chain(chain, prev, stopped, tail)
     need(not foreign or out.stopped, 'RUN_DIR_UNEXPECTED_ENTRY')  # round 20: last, so that a foreign file hides no stop
@@ -1866,7 +1882,7 @@ class RegistryLock:
                 pass
         elif not exists(reg):
             return self  # round 7 (status): nothing to lock and nothing created; registry_state reads the anchor
-        need(reg.is_dir() and not reg.is_symlink(), 'EVIDENCE_REGISTRY')
+        need(is_kind(reg, stat.S_ISDIR), 'EVIDENCE_REGISTRY')
         self.fd = os.open(reg, os.O_RDONLY | os.O_DIRECTORY)
         deadline = time.monotonic() + REGISTRY_LOCK_WAIT_SECONDS
         while True:
@@ -1913,7 +1929,7 @@ def registry_state(ks, heal=True):
     if not exists(reg):
         need(anchor is None, 'EVIDENCE_REGISTRY_MISSING')
         return {}, 0, ZERO, 0
-    need(reg.is_dir() and not reg.is_symlink(), 'EVIDENCE_REGISTRY')
+    need(is_kind(reg, stat.S_ISDIR), 'EVIDENCE_REGISTRY')
     markers, by_n = {}, {}
     for e in os.listdir(reg):
         if e.startswith('.tmp-'):
@@ -3414,12 +3430,12 @@ def first_due_ahead(run, now):
 def image_source_files():
     out = list(IMAGE_SOURCE_FILES)
     for d in IMAGE_SOURCE_DIRS:
-        need((REPO_ROOT / d).is_dir() and not (REPO_ROOT / d).is_symlink(), 'IMAGE_SOURCE_MISSING:' + d)
+        need(is_kind(REPO_ROOT / d, stat.S_ISDIR), 'IMAGE_SOURCE_MISSING:' + d)
         for dirpath, dirnames, filenames in os.walk(REPO_ROOT / d):
             # Round 7 (rt-inquisitor/rt-counterfeit): Docker's COPY would copy all of these, so none may be there: a
             # __pycache__ entry, a symlinked directory, or an empty directory refuses (clean checkout only).
             need('__pycache__' not in dirnames and '__pycache__' not in filenames, 'IMAGE_SOURCE_DRIFT:PYCACHE')
-            need(not any((Path(dirpath) / n).is_symlink() for n in dirnames), 'IMAGE_SOURCE_DRIFT:SYMLINKED_DIR')
+            need(not any(is_kind(Path(dirpath) / n, stat.S_ISLNK) for n in dirnames), 'IMAGE_SOURCE_DRIFT:SYMLINKED_DIR')
             need(dirnames or filenames, 'IMAGE_SOURCE_DRIFT:EMPTY_DIR')
             dirnames.sort()
             for n in filenames:
@@ -3432,7 +3448,7 @@ def image_source_check():
     files = image_source_files()
     need(len(files) == IMAGE_SOURCE_COUNT, 'IMAGE_SOURCE_DRIFT:FILE_SET')
     for f in files:
-        need((REPO_ROOT / f).is_file() and not (REPO_ROOT / f).is_symlink(), 'IMAGE_SOURCE_DRIFT:' + f[:120])
+        need(is_kind(REPO_ROOT / f, stat.S_ISREG), 'IMAGE_SOURCE_DRIFT:' + f[:120])
     digest = sha(canonical({f: sha(snap(REPO_ROOT / f, CODE_LIMIT, 'IMAGE_SOURCE')) for f in files}))
     need(digest == IMAGE_SOURCE_DIGEST, 'IMAGE_SOURCE_DRIFT')
 
@@ -4976,8 +4992,8 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
     if s['kind'] == 'writer':
         need(binding is not None, 'BINDING_REQUIRED')
         b = Path(binding)
-        need(b.is_absolute() and str(b.resolve()).startswith(str(PRIVATE_ROOT.resolve()) + '/') and b.is_file()
-             and not b.is_symlink(), 'BINDING_MUST_BE_PRIVATE')
+        need(b.is_absolute() and str(b.resolve()).startswith(str(PRIVATE_ROOT.resolve()) + '/')
+             and is_kind(b, stat.S_ISREG), 'BINDING_MUST_BE_PRIVATE')
         need(not exists(d / 'writer-state.json'), 'WRITER_STATE_ALREADY_PRESENT')
         asks = []
         writer_target_check(run, b, asks, inventory=pre_ev)

@@ -145,20 +145,21 @@ DONE = {"init": (None, None, "RUN_ALREADY_INITIALISED"), "first begin": (None, "
 STEP = {"init": "baseline", "first begin": "baseline", "begin": "merge", "close PASS": "backup-proof", "close FAIL": "backup-proof", "stop": "backup-proof"}
 
 # (stopped, the step now, the same command again: "done" or its refusal, the step after that). Stopped only: a typed FAIL or a STOP file
-# (close FAIL, stop), a signal in a begun step or inside the write of a record, and a disk that failed after the head of a record or the anchor of the directory was
-# written (RECORD_UNCERTAIN; a half-made run directory). Never: a key store, a lock, a file or an output that gave no answer.
+# (close FAIL, stop), a signal in a begun step or inside the write of a record, and a disk that failed after the head of a record was
+# written (RECORD_UNCERTAIN). Never: a key store, a lock, a file or an output that gave no answer, and (round 21) an init that stopped half way.
 EXPECTED = {
     ("init", "key store does not answer"): [(False, None, "RUN_ALREADY_INITIALISED", None), (False, None, "done", None)],
     ("init", "key store takes no write"): [(False, None, "done", None)],
     ("init", "file unreadable"): [(False, None, "RUN_ALREADY_INITIALISED", None)],
-    ("init", "disk full"): [(False, None, "RUN_ALREADY_INITIALISED", None), (False, None, "done", None), (True, None, "RUN_DIR_MISSING", None)],
+    ("init", "disk full"): [("UNKNOWN", None, "INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY", None), (False, None, "RUN_ALREADY_INITIALISED", None),
+        (False, None, "done", None)],
     ("init", "output gone"): [(False, None, "RUN_ALREADY_INITIALISED", None)],
     ("init", "signal"): [(False, None, "RUN_ALREADY_INITIALISED", None), (False, None, "done", None)],
     ("first begin", "key store does not answer"): [(False, None, "done", "UNKNOWN")],
     ("first begin", "key store takes no write"): [(False, None, "done", "UNKNOWN")],
     ("first begin", "file unreadable"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN")],
-    ("first begin", "disk full"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN"),
-        (True, None, "RUN_DIR_MISSING", None), (True, None, "RUN_STOPPED", None)],
+    ("first begin", "disk full"): [("UNKNOWN", None, "INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY", None),
+        (False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN"), (True, None, "RUN_STOPPED", None)],
     ("first begin", "output gone"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN")],
     ("first begin", "signal"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN"),
         (True, "FAIL", "RUN_STOPPED", "FAIL"), (True, None, "RUN_STOPPED", None)],

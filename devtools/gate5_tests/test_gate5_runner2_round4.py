@@ -1281,7 +1281,7 @@ class CliEndToEnd(R3Base):
             p.unlink()
         rc, out, _ = self.cli(*self.args("status"))
         self.assertEqual(rc, 2)
-        self.assertIn("RUN_DIR_MISSING", json.loads(out)["chain"])
+        self.assertIn("RUN_DIR_NOT_BOUND_TO_MANIFEST", json.loads(out)["chain"])
         rc, _, err = self.cli(*self.args("init"))
         self.assertEqual(rc, 2)
         self.assertIn("RUN_DIR", err)

@@ -436,7 +436,8 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
   a step is begun, any signal or error ends it FAIL + STOP. A signal that arrives after a transition is committed
   does not undo it.
 - **Run-directory anchor.** The key store also holds, per run directory, its run id and manifest sha256 (created
-  once). A wiped or removed run directory refuses `RUN_DIR_MISSING`; `init` or a first `begin` in an anchored
+  once). A removed run directory refuses `RUN_DIR_MISSING`; [Round 21: any other directory in its place, also an empty one,
+  refuses `RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK...` and leaves no mark;] `init` or a first `begin` in an anchored
   directory refuses. Every new run needs a new directory.
 - **status** takes a shared lock: it never reports INVALID because a write is in progress; if a `begin`/`close` holds
   the directory longer than 3 s (e.g. at its typed confirmation) it reports `BUSY` and exits 3.
@@ -1692,7 +1693,9 @@ command again. No other step or run can use it. A claim whose step was then clos
 - `provision_operator.py --apply` typed by hand refuses (`WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY`).
 - `CLOCK_IS_BEHIND_THE_LAST_RECORD`: set the Mac's clock, then again.
 - A run directory is bound by its path and inode. A restart changes neither. A restored backup is another directory: `status` says what
-  every command will say, `RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON`.
+  every command will say, `RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON`. [Round 21: looking at such a
+  directory never ends the run, whatever it holds: a backup, another run, nothing. Only a STOP file in it counts: it cannot be told from a
+  person's stop.]
 - `INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY`: nothing was begun; make a new directory.
 - An entry of `admission_changes` that could never pass (a volume's id, service, path, size or region; mounts; the start command of
   coordinator, observer or backup-trigger; isEphemeral) refuses where it is written: `NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK`. Put

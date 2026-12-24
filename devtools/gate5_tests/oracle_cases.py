@@ -23,10 +23,12 @@ CASES = {
         ('sitting_runner.STATE_STOPS', (), 'dict', 29),]),
     'a stop|EVIDENCE_REUSED_IN_CHAIN': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 24),]),
+    'a stop|INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY': ('false', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 38),]),
     'a stop|JSON_TOO_DEEP': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 25),]),
     'a stop|KEYSTORE_': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 33),]),
+        ('sitting_runner.STATE_STOPS', (), 'dict', 32),]),
     'a stop|MANIFEST_BAD_CHARACTER': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 8),]),
     'a stop|MANIFEST_DUPLICATE_KEY': ('true', [
@@ -50,7 +52,7 @@ CASES = {
     'a stop|MANIFEST_TOO_MANY_VALUES': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 7),]),
     'a stop|MANIFEST_UNREADABLE': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 34),]),
+        ('sitting_runner.STATE_STOPS', (), 'dict', 33),]),
     'a stop|RECORD_BAD_CHARACTER': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 19),]),
     'a stop|RECORD_DUPLICATE_KEY': ('true', [
@@ -78,19 +80,17 @@ CASES = {
     'a stop|RECORD_TRANSITION': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 23),]),
     'a stop|RECORD_UNREADABLE': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 35),]),
+        ('sitting_runner.STATE_STOPS', (), 'dict', 34),]),
     'a stop|RUN_DIR_ANCHOR_MISMATCH': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 32),]),
-    'a stop|RUN_DIR_MISSING': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 31),]),
     'a stop|RUN_DIR_NOT_BOUND_TO_MANIFEST': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 38),]),
+        ('sitting_runner.STATE_STOPS', (), 'dict', 37),]),
     'a stop|RUN_DIR_NOT_EMPTY': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 30),]),
     'a stop|RUN_DIR_UNEXPECTED_ENTRY': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 37),]),
-    'a stop|RUN_STATE_UNREADABLE': ('false', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 36),]),
+    'a stop|RUN_STATE_UNREADABLE': ('false', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 35),]),
     'backup-proof|attest|as it is': ('ok', [
         ('sitting_runner.STEPS', (20, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (20, 1, 3, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 21), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 0),
