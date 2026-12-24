@@ -43,7 +43,7 @@ with open(_SELF_PATH, 'rb') as _self_file:
 # import, e.g. zoneinfo, can resolve a module after the code manifest was checked).
 import argparse, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re, shutil  # noqa: E402,F401
 import importlib.abc, importlib.util, secrets, signal, stat, subprocess, time, types, unicodedata, uuid  # noqa: E402
-import codecs, posixpath, textwrap  # noqa: E402
+import codecs, contextlib, posixpath, textwrap  # noqa: E402
 from pathlib import Path  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
 # Codec lookups import encodings.* lazily: resolve the one safe_text uses now, before arguments are parsed.
@@ -980,7 +980,7 @@ def _tmp_with(d, data):
         os.fsync(fd)
     except BaseException:
         os.close(fd)
-        os.unlink(tmp)
+        _drop(tmp)
         raise
     os.close(fd)
     return tmp
@@ -997,7 +997,7 @@ def write_atomic(f, data):
         except FileExistsError:
             raise Refused('RECORD_EXISTS') from None
     finally:
-        os.unlink(tmp)
+        _drop(tmp)
     fsync_dir(f.parent)
 
 # Round 7: the exact names _tmp_with and the writer's checkpoint give a temporary file. One left behind is a write
@@ -1005,14 +1005,12 @@ def write_atomic(f, data):
 STRAY_TMP = re.compile(r'\.tmp-(?:[0-9a-f]{32}|writer-[0-9a-f]{16})')
 
 def entries(d):
-    """Round 4: the refusal never echoes a run-directory entry name (an attacker who can write the directory but
-    holds no key could otherwise put text in front of the operator). Round 7: a crash leftover (STRAY_TMP) is
-    listed, not refused; load_chain makes it a stop condition."""
-    names = []
-    for e in os.listdir(d):
-        need(e in RUN_DIR_FIXED or RECORD_FILE.fullmatch(e) or STRAY_TMP.fullmatch(e), 'RUN_DIR_UNEXPECTED_ENTRY')
-        names.append(e)
-    return names
+    """(the runner's own entries, whether there is a foreign one). Round 4: a refusal never echoes a run-directory entry name (an
+    attacker who can write the directory but holds no key could otherwise put text in front of the operator). Round 7: a
+    crash leftover (STRAY_TMP) is listed; load_chain makes it a stop condition."""
+    names = os.listdir(d)
+    own = [e for e in names if e in RUN_DIR_FIXED or RECORD_FILE.fullmatch(e) or STRAY_TMP.fullmatch(e)]
+    return own, len(own) != len(names)
 
 # Round 18/19 (class B): ONE function answers "is this run stopped, and why": stop_sighted. It looks at the STOP file, then at
 # the markers; every source that is COMPUTED reports to it where it is computed (found=...): the chain (a chained STOP, a tail
@@ -1026,16 +1024,47 @@ STOP_FILE = 'STOP'
 STOP_MARKERS = '.gate5-stops'
 NOTHING_DURABLE = 'NOTHING_DURABLE_TREAT_RUN_AS_STOPPED'
 
-def _there(p):
-    """Whether an entry of that name exists (a dangling symlink too). Only ENOENT means absent: any other error is read as
-    present (fail closed)."""
+
+# Round 20 (REDESIGN; H2, H3): the closed table of what may END a run. Everything else that goes wrong is a refusal that leaves
+# the run and the step as the records say, to be tried again: "could not read", "busy", "locked", "timed out" and "could not
+# print" never end a run. halt() is the one function that ends one, and takes only a cause named here (a test lists every use).
+#   operator: a person said stop. fact: evidence that was read says something fatal. begun: a change that cannot be taken back was
+#   started and its outcome is not known. damage: two full reads, one after the other, both prove it (never an answer that failed).
+ENDS = {
+    'STOP_SEEN': ('operator', 'a STOP file, a marker, the key-store latch or a STOP record'),
+    'STOP_COMMAND': ('operator', 'the typed `stop`'),
+    'OPERATOR_FAIL': ('operator', 'the typed CLOSE <step> FAIL'),
+    'SIGNAL': ('operator', 'TERM, HUP or INT while a step is begun'),
+    'SITTING1_STOPPED': ('operator', 'the sitting-1 run of an admission run is stopped'),
+    'RAILWAY_CONFIG_APPLY_USED': ('fact', 'the guard says so'),
+    'COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('fact', 'the guard says so'),
+    'GUARD_EVIDENCE_MALFORMED': ('fact', "a file with a key of the guard's own that is no well-formed guard"),
+    'GUARD_EVIDENCE_UNDECODABLE': ('fact', 'the guard file is no text in any encoding (approved, round 6)'),
+    'RECORD_UNCERTAIN': ('begun', 'a record announced in the key store that did not land, or a write a crash left half done'),
+    'WRITER_UNFINISHED': ('begun', 'the writer was released, or left a state file, and did not finish'),
+    'RUN_DAMAGED': ('damage', 'the manifest or the records are not what this runner wrote'),
+    'REGISTRY_DAMAGED': ('damage', 'the evidence registry is not what this runner wrote'),
+    'EVIDENCE_CLAIMED_ELSEWHERE': ('damage', "this run's evidence is claimed by another run or step"),
+    'SITTING1_CHANGED': ('damage', 'sitting 1 is not the run this admission run is bound to'),
+}
+
+def exists(p):
+    """Whether an entry of that name exists (a dangling symlink too). Only ENOENT means absent; any other error is no answer and is
+    raised (os.path.lexists would call it absent)."""
     try:
         os.lstat(p)
+        return True
     except FileNotFoundError:
         return False
+
+STOP_UNREADABLE = 'STOP_FILE_UNREADABLE:NOT_KNOWN_WHETHER_STOPPED_TRY_AGAIN'
+
+def _there(p):
+    """True, False, or None when the question got no answer."""
+    try:
+        return exists(p)
     except OSError:
-        return True
-    return True
+        return None
 
 def _mark_stop(marker, where):
     """The marker created (O_EXCL) and fsynced with its directory; one that exists already (another process may have died
@@ -1076,47 +1105,56 @@ def bound_run_id(d):
 
 def stop_sighted(d, where, decided=False, found=()):
     """None if the run directory `d` has no STOP file and no marker (looked at in that order); otherwise a Sighting, with the
-    markers already on disk (or .durable False: every caller then says NOTHING_DURABLE). decided=True: this command itself
-    stops the run (halt, a typed FAIL or STOP). found: the computed sources that say the run is stopped (round 19)."""
+    markers already on disk (or .durable False: every caller then says NOTHING_DURABLE). decided: this command itself
+    stops the run, for this cause (halt, a typed FAIL or STOP; a row of ENDS). found: the computed sources that say the run is stopped
+    (round 19). Round 20: a place that cannot be looked at is neither: STOP_UNREADABLE refuses, unless another place says yes."""
+    need(decided is False or decided in ENDS, 'CAUSE_WITHOUT_A_ROW')
     base, run_id = PRIVATE_ROOT.resolve() / STOP_MARKERS, bound_run_id(d)
     markers = [base / dir_id(d)] + ([] if run_id is None else [base / ('run-' + run_id)])
-    filed = _there(Path(d) / STOP_FILE)
-    if not (filed or any([_there(m) for m in markers]) or decided or found):
+    looks = [_there(Path(d) / STOP_FILE)] + [_there(m) for m in markers]
+    filed = looks[0]
+    if not (any(looks) or decided or found):
+        need(None not in looks, STOP_UNREADABLE)
         return None
     durable = all([_mark_stop(m, where) for m in markers])
     return Sighting(durable, (['STOP_FILE'] if filed else []) + (['MARKER'] if durable else []) + sorted(found))
 
-# Round 19: every refusal of load_manifest and load_chain, and whether it means the run is stopped. A code without a row
-# fails a test. By the first word of the code; KEYSTORE_ codes by that prefix.
+# Round 19/20: every refusal of load_manifest and load_chain, and whether it is DAMAGE (the bytes were read and are not what this
+# runner wrote). A code without a row fails a test and is no damage. By the first word of the code; KEYSTORE_ by that prefix.
 STATE_STOPS = {code: stops for stops, codes in (
-    # the record of what was done cannot be read, or is not what this runner wrote
-    (True, ('MANIFEST_UNREADABLE', 'MANIFEST_NOT_A_REGULAR_FILE', 'MANIFEST_TOO_LARGE', 'MANIFEST_NOT_UTF8', 'MANIFEST_MALFORMED',
+    (True, ('MANIFEST_NOT_A_REGULAR_FILE', 'MANIFEST_TOO_LARGE', 'MANIFEST_NOT_UTF8', 'MANIFEST_MALFORMED',
             'MANIFEST_DUPLICATE_KEY', 'MANIFEST_NON_FINITE_NUMBER', 'MANIFEST_NOT_AN_OBJECT', 'MANIFEST_TOO_MANY_VALUES',
-            'MANIFEST_BAD_CHARACTER', 'MANIFEST_SCHEMA', 'MANIFEST_HMAC_INVALID', 'RECORD_UNREADABLE', 'RECORD_NOT_A_REGULAR_FILE',
+            'MANIFEST_BAD_CHARACTER', 'MANIFEST_SCHEMA', 'MANIFEST_HMAC_INVALID', 'RECORD_NOT_A_REGULAR_FILE',
             'RECORD_TOO_LARGE', 'RECORD_NOT_UTF8', 'RECORD_MALFORMED', 'RECORD_DUPLICATE_KEY', 'RECORD_NON_FINITE_NUMBER',
             'RECORD_NOT_AN_OBJECT', 'RECORD_TOO_MANY_VALUES', 'RECORD_BAD_CHARACTER', 'RECORD_SCHEMA', 'RECORD_HMAC_INVALID',
             'RECORD_NOT_BOUND_TO_RUN', 'RECORD_TRANSITION', 'EVIDENCE_REUSED_IN_CHAIN', 'JSON_TOO_DEEP', 'CHAIN_BROKEN', 'CHAIN_GAP',
-            'CHAIN_HEAD_INVALID', 'CHAIN_HEAD_MISMATCH', 'RUN_DIR_NOT_EMPTY', 'RUN_DIR_MISSING', 'RUN_DIR_ANCHOR_MISMATCH',
-            'RUN_STATE_UNREADABLE')),
-    # KEYSTORE_: the key store does not answer (a locked keychain); the answer is UNKNOWN, and asked again
+            'CHAIN_HEAD_INVALID', 'CHAIN_HEAD_MISMATCH', 'RUN_DIR_NOT_EMPTY', 'RUN_DIR_MISSING', 'RUN_DIR_ANCHOR_MISMATCH')),
+    # KEYSTORE_, *_UNREADABLE: no answer (a locked keychain, a failed read): UNKNOWN, asked again
     # RUN_DIR_UNEXPECTED_ENTRY: a foreign file (Finder's .DS_Store): refuses until it is removed, the records are untouched
     # RUN_DIR_NOT_BOUND_TO_MANIFEST: the directory was renamed: refuses until it is put back (a stop seen before keeps its marker)
-    (False, ('KEYSTORE_', 'RUN_DIR_UNEXPECTED_ENTRY', 'RUN_DIR_NOT_BOUND_TO_MANIFEST'))) for code in codes}
+    (False, ('KEYSTORE_', 'MANIFEST_UNREADABLE', 'RECORD_UNREADABLE', 'RUN_STATE_UNREADABLE', 'RUN_DIR_UNEXPECTED_ENTRY',
+             'RUN_DIR_NOT_BOUND_TO_MANIFEST'))) for code in codes}
 
 def state_stops(code):
-    """Whether a refusal of the run's own state is a stop (an unknown code is one)."""
+    """Whether a refusal of the run's own state is damage (a code nobody listed is not)."""
     word = code.split(':')[0]
-    return STATE_STOPS.get('KEYSTORE_' if word.startswith('KEYSTORE_') else word, True)
+    return STATE_STOPS.get('KEYSTORE_' if word.startswith('KEYSTORE_') else word, False)
 
-def state_read(d, read):
-    """read() of the run's own state; a refusal that means "stopped" is durable before it leaves."""
-    try:
-        return read()
-    except (Refused, OSError) as e:
-        code = str(e) if isinstance(e, Refused) else 'RUN_STATE_UNREADABLE:' + type(e).__name__
-        if not state_stops(code):
-            raise
-        raise Refused(code + undurable(stop_sighted(d, 'STATE:' + code, found=('CHAIN',)))) from None
+def state_read(d, read, again=None):
+    """read() of the run's own state. A refusal that says damage is believed when a second full read (again: from the disk and
+    the key store, nothing kept from the first) says damage too; it is then durable before it leaves. No answer is no damage."""
+    for once_more in (again or read, None):
+        try:
+            return read()
+        except OSError as e:
+            raise Refused('RUN_STATE_UNREADABLE:' + type(e).__name__) from None
+        except Refused as e:
+            code = str(e)
+            if not state_stops(code):
+                raise
+            if once_more is None:
+                raise Refused(code + undurable(stop_sighted(d, 'RUN_DAMAGED:' + code, found=('CHAIN',)))) from None
+        read = once_more
 
 def undurable(sighting, latched=False):
     """The suffix of a refusal when neither the marker nor the key-store latch holds the stop."""
@@ -1354,7 +1392,7 @@ def load_manifest(d):
 
 def _load_manifest(d):
     f = d / MANIFEST
-    if not os.path.lexists(f):
+    if not exists(f):
         return None, None
     data = bounded_read(f, RECORD_LIMIT, 'MANIFEST')
     _, m = strict_json(data, 'MANIFEST')
@@ -1368,12 +1406,18 @@ def _load_manifest(d):
              and is_int(b['head_seq'])), 'MANIFEST_SCHEMA')
     return m, sha(data)
 
+def bound_here(d, m):
+    """The run directory is the one that was initialised: path and inode (asked by status too). Round 20 (rt-labyrinth device): the
+    device number is not asked for: a restart or another disk may change it; the anchor and the chain head in the key store
+    bind the contents."""
+    need(m['run_dir'] == str(d) and m['run_dir_ino'] == d.stat().st_ino, 'RUN_DIR_NOT_BOUND_TO_MANIFEST:' + PUT_IT_BACK)
+
+PUT_IT_BACK = 'PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON'
+
 def verify_binding(d, m, plan_sha, frozen, code):
     """Every begin and close: same directory, same plan bytes, same code, same inputs, same target. Called only
     after the manifest HMAC verified (round 4), and the refusal names only files from our own code list."""
-    st = d.stat()
-    need(m['run_dir'] == str(d) and m['run_dir_dev'] == st.st_dev and m['run_dir_ino'] == st.st_ino,
-         'RUN_DIR_NOT_BOUND_TO_MANIFEST')
+    bound_here(d, m)
     need(m['plan_sha256'] == plan_sha, 'PLAN_NOT_BOUND_TO_RUN')
     need(m['kind'] == frozen.get('kind'), 'PLAN_KIND_NOT_RUN_KIND')
     # Independent value: the executing runner's own hash against the manifest's pinned one.
@@ -1389,7 +1433,9 @@ def create_manifest(d, plan_sha, frozen, code, sitting1=None):
     anchor, then link the manifest. A crash after the directory anchor leaves an anchored directory without a
     manifest, which refuses RUN_DIR_MISSING (use a new run directory), never a manifest without its anchors."""
     stop_seen_unbound(d)  # round 17: a STOP that landed since open_run (e.g. during the typed confirmation)
-    need(not entries(d), 'RUN_DIR_NOT_EMPTY')
+    own, foreign = entries(d)
+    need(not foreign, 'RUN_DIR_UNEXPECTED_ENTRY')
+    need(not own, 'RUN_DIR_NOT_EMPTY')
     kind = frozen.get('kind')
     need(kind in KINDS and (sitting1 is None) == (kind == 'sitting'), 'ADMISSION_RUN_INIT_REQUIRED'
          if kind == 'admission' else 'RUN_KIND')
@@ -1414,7 +1460,7 @@ def create_manifest(d, plan_sha, frozen, code, sitting1=None):
             except FileExistsError:
                 raise Refused('RUN_ALREADY_INITIALISED') from None
         finally:
-            os.unlink(tmp)
+            _drop(tmp)
         fsync_dir(d)
     return m, sha(data)
 
@@ -1453,7 +1499,7 @@ def read_record(data, m, key, seq, prev, state, stopped, used):
 
 def load_chain(d, m, m_sha, key=None, head=None, ks=None):
     """_load_chain; round 19: a chain that says "stopped", in whatever way, is durable before the answer leaves."""
-    chain = state_read(d, lambda: _load_chain(d, m, m_sha, key, head, ks))
+    chain = state_read(d, lambda: _load_chain(d, m, m_sha, key, head, ks), lambda: _load_chain(d, *_load_manifest(d), ks=ks))
     if chain.stopped:
         stop_sighted(d, 'CHAIN:' + ('STOP_RECORDED' if chain.tail == COMMITTED else chain.tail), found=('CHAIN',))
     return chain
@@ -1471,15 +1517,16 @@ def _load_chain(d, m, m_sha, key=None, head=None, ks=None):
     anchored UNKNOWN/PASS intent that never landed, which it supersedes). Both load as STOPPED: only STOP and FAIL
     records can follow. Anything else refuses CHAIN_HEAD_MISMATCH. Round 7: a stray temporary file (a write that crashed
     before its link) also loads as STOPPED: the head shape above if the head moved, otherwise UNCOMMITTED_WRITE."""
-    need(m is None or m['run_dir'] == str(d), 'RUN_DIR_NOT_BOUND_TO_MANIFEST')  # renamed: nothing is judged until it is back
-    names = entries(d)
-    stray = any(STRAY_TMP.fullmatch(n) for n in names)
+    need(m is None or m['run_dir'] == str(d), 'RUN_DIR_NOT_BOUND_TO_MANIFEST:' + PUT_IT_BACK)  # renamed: nothing is judged until it is back
+    names, foreign = entries(d)
+    stray = [n for n in names if STRAY_TMP.fullmatch(n)]
     recs = sorted(n for n in names if RECORD_FILE.fullmatch(n))
     ks = ks or keystore()
     anchor = ks.get_dir(dir_id(d))
     if m is None:
         need(not recs and MANIFEST not in names, 'RUN_DIR_NOT_EMPTY')
         need(anchor is None, 'RUN_DIR_MISSING')
+        need(not foreign, 'RUN_DIR_UNEXPECTED_ENTRY')
         return Chain([], ZERO, False, COMMITTED)
     if key is None:
         key = ks.get_key(m['run_id'])
@@ -1519,9 +1566,12 @@ def _load_chain(d, m, m_sha, key=None, head=None, ks=None):
         tail = UNANCHORED_RECORD
     else:
         raise Refused('CHAIN_HEAD_MISMATCH')
-    if stray and tail == COMMITTED:
+    # Round 20: a temporary name that is still the same file as a record is that record's (its removal failed), no lost write.
+    if tail == COMMITTED and [n for n in stray if not any([same_file(d / n, d / x) for x in recs])]:
         tail = UNCOMMITTED_WRITE
-    return Chain(chain, prev, stopped, tail)
+    out = Chain(chain, prev, stopped, tail)
+    need(not foreign or out.stopped, 'RUN_DIR_UNEXPECTED_ENTRY')  # round 20: last, so that a foreign file hides no stop
+    return out
 
 class Chain(list):
     """Verified records plus the chain-end state. stop_recorded: a chained STOP record exists. tail: COMMITTED,
@@ -1568,6 +1618,8 @@ class Run:
         self.key = key if key is not None or m is None else self.ks.get_key(m['run_id'])
         self.latched = False  # round 6: the key-store STOP latch (read by open_run, set by halt)
         self.later = []  # round 19: what this command says on success, printed by its frame after the last look
+        self.landed = None  # round 20: the status of the last record this command committed
+        self.writer_released = False  # round 20: from GO until the writer ended well
         self.passed = None  # round 19: the step this command closed PASS; not announced yet, so a stop seen at the end revokes it
         self.halted = False  # round 17: this command already halted or refused on a stop (Command's exit adds nothing)
     @property
@@ -1589,7 +1641,7 @@ class Run:
             if status not in ('FAIL', 'STOP') and stop_sighted(self.d, 'STOP_FILE_DURING_RECORD') is not None:
                 # Round 6: a STOP that arrived while this record was written ends the command non-zero (never
                 # 'perform actions' or PASS); the halt (latch, STOP record, FAIL of a begun step) goes through halt.
-                halt(self, name, 'STOP_FILE_DURING_RECORD', revoke=status == 'PASS')
+                halt(self, name, 'STOP_SEEN', 'STOP_FILE_DURING_RECORD', revoke=status == 'PASS')
                 raise Refused('RUN_STOPPED_DURING_RECORD')
             return r
     def _append(self, name, status, evidence_sha, note, facts):
@@ -1613,18 +1665,29 @@ class Run:
              'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'prev_record_sha256': self.chain.head_sha}
         r['hmac'] = mac(self.key, r)
         data = canonical(r)
-        if evidence_sha is not None:
-            # Round 5: checked here, claimed only AFTER the record is committed (a refused or crashed transition
-            # never burns evidence). Round 6b: a claim that fails after the commit halts the run (below); open_run
-            # repairs only a claim lost to a crash between commit and claim. Round 7: a registry that breaks here
-            # halts the run like at open_run (only a lock timeout is a plain refusal). Round 17: the record's own
-            # evidence AND every export nested in it (record_identities).
-            evidence_unused(self, record_identities(r), name)
-        # Round 18b: the loader's own check of these very bytes, before anything is anchored or written.
-        used = {i for x in self.chain for i in record_identities(x)}
-        read_record(data, self.m, self.key, seq, self.chain.head_sha, chain_state(self.chain), self.chain.stop_recorded, used)
-        rsha = sha(data)
-        f = self.d / ('rec-%04d.json' % seq)
+        # Round 20: ONE order. Everything that can fail comes before the anchor, the commit point: the registry's lock (held until
+        # the claims are made, so that BUSY can only be answered here), the evidence unused, the record's own check, its bytes on disk.
+        # Round 5: evidence is claimed only AFTER the record is committed (a refused transition never burns evidence). Round 17: the
+        # record's own evidence AND every export nested in it (record_identities).
+        with RegistryLock() if evidence_sha is not None else contextlib.nullcontext():
+            if evidence_sha is not None:
+                evidence_unused(self, record_identities(r), name, held=True)
+            # Round 18b: the loader's own check of these very bytes, before anything is anchored or written.
+            used = {i for x in self.chain for i in record_identities(x)}
+            read_record(data, self.m, self.key, seq, self.chain.head_sha, chain_state(self.chain), self.chain.stop_recorded, used)
+            tmp = _tmp_with(self.d, data)
+            try:
+                self._commit(tmp, r, seq, sha(data), live)
+            finally:
+                _drop(tmp)
+            fsync_dir(self.d)
+            if evidence_sha is not None:
+                self._claim(r, name)
+        return r
+
+    def _commit(self, tmp, r, seq, rsha, live):
+        """The anchor, then the link of the record's bytes (tmp)."""
+        name, status, f = r['step'], r['status'], self.d / ('rec-%04d.json' % seq)
         try:
             self._anchor(seq, rsha, status)  # intent first
         except Refused:
@@ -1632,7 +1695,9 @@ class Run:
                 raise  # nothing anchored, nothing written: the transition did not happen
             # A STOP/FAIL whose anchor cannot be written even after retries: the record is still written, unanchored
             # (it loads as stopped), next to the plain STOP file; the refusal says the halt is not key-store backed.
-            write_atomic(f, data)
+            need(not exists(f), 'RECORD_EXISTS')
+            os.link(tmp, f)
+            fsync_dir(self.d)
             raise Refused('STOP_NOT_ANCHORED:' + name) from None
         self.chain.pending = (seq, status)
         if live:
@@ -1641,49 +1706,45 @@ class Run:
             sig = take_pending()
             if sig is not None:
                 raise Interrupted(sig)
-        if live and stop_sighted(self.d, 'STOP_FILE_BEFORE_COMMIT') is not None:
-            # STOP appeared after the anchor: the intent is replaced by a chained STOP record (through halt).
-            self.chain.pending = None
-            halt(self, name, 'STOP_FILE_BEFORE_COMMIT')
-            raise Refused('RUN_STOPPED')
-        tmp = _tmp_with(self.d, data)
+            try:
+                sighted = stop_sighted(self.d, 'STOP_FILE_BEFORE_COMMIT') is not None
+            except Refused:
+                sighted = False  # no answer: looked at again after the record (append)
+            if sighted:
+                # STOP appeared after the anchor: the intent is replaced by a chained STOP record (through halt).
+                self.chain.pending = None
+                halt(self, name, 'STOP_SEEN', 'STOP_FILE_BEFORE_COMMIT')
+                raise Refused('RUN_STOPPED')
+        link_error = None
         try:
-            link_error = None
-            try:
-                os.link(tmp, f)
-            except FileExistsError:
-                raise Refused('RECORD_EXISTS') from None
-            except OSError as e:
-                # Round 17 (rt-blackout partial-write-left:1454): an error reported although the record DID appear (a
-                # network file system). The complete, fsynced record is on disk under its name (same inode as tmp),
-                # so it is part of the chain: in memory too, so that the halt below follows it and `stop` can finish.
-                if not same_file(tmp, f):
-                    raise
-                link_error = type(e).__name__
-            self.chain.append(r)
-            self.chain.head_sha, self.chain.pending, self.chain.tail = rsha, None, COMMITTED
-            if status == 'STOP':
-                self.chain.stop_recorded = True
-        finally:
-            os.unlink(tmp)
+            os.link(tmp, f)
+        except FileExistsError:
+            raise Refused('RECORD_EXISTS') from None
+        except OSError as e:
+            # Round 17 (rt-blackout partial-write-left:1454): an error reported although the record DID appear (a
+            # network file system). The complete, fsynced record is on disk under its name (same inode as tmp),
+            # so it is part of the chain: in memory too, so that the halt below follows it and `stop` can finish.
+            if not same_file(tmp, f):
+                raise
+            link_error = type(e).__name__
+        self.chain.append(r)
+        self.chain.head_sha, self.chain.pending, self.chain.tail = rsha, None, COMMITTED
+        self.landed = status
+        if status == 'STOP':
+            self.chain.stop_recorded = True
         if link_error is not None and live:
-            halt(self, name, 'RECORD_LINK_ERROR:' + link_error, revoke=status == 'PASS')
+            halt(self, name, 'RECORD_UNCERTAIN', 'RECORD_LINK_ERROR:' + link_error, revoke=status == 'PASS')
             raise Refused('RECORD_LINK_ERROR_RUN_STOPPED:' + link_error)
-        fsync_dir(self.d)
-        if evidence_sha is not None:
-            # Round 6b: ANY failure to claim after the commit (claimed by another run, disk, lock timeout, key store,
-            # anchor) halts the run through halt, and a PASS that was just committed is revoked (FAIL after STOP).
-            try:
-                for identity in record_identities(r):
-                    claim_evidence(identity, self.m['run_id'], name, self.ks)
-            except (Refused, OSError) as e:
-                code = str(e) if isinstance(e, Refused) else type(e).__name__
-                elsewhere = code == 'EVIDENCE_ALREADY_USED'
-                halt(self, name, 'EVIDENCE_CLAIMED_ELSEWHERE' if elsewhere else 'EVIDENCE_CLAIM_FAILED:' + code,
-                     revoke=status == 'PASS')
-                raise Refused('EVIDENCE_ALREADY_USED_RUN_STOPPED' if elsewhere
-                              else 'EVIDENCE_CLAIM_FAILED_RUN_STOPPED:' + safe_text(code)[:80]) from None
-        return r
+
+    def _claim(self, r, name):
+        """The claims of a committed record, under the registry lock taken before its anchor. Round 20: a claim that cannot be written
+        now (disk, key store) ends nothing: the record stands and says whose evidence it is; every later command of this run
+        writes the claim before anything else (repair_claims), as after a crash between the two."""
+        try:
+            for identity in record_identities(r):
+                claim_held(identity, self.m['run_id'], name, self.ks)
+        except (Refused, OSError):
+            pass
 
     ANCHOR_RETRY_SECONDS = (0.2, 0.5, 1.0, 2.0, 4.0)
 
@@ -1696,8 +1757,25 @@ class Run:
                 self.ks.set_head(self.m['run_id'], head_value(seq, rsha, status))
                 return
             except Refused:
+                # Round 20: a write that was refused or timed out may have landed: the head is read back.
+                try:
+                    if self.ks.get_head(self.m['run_id']) == head_value(seq, rsha, status):
+                        return
+                except (Refused, OSError):
+                    pass  # no answer: the next load reads the head and decides (a head without its record is a crash)
                 if delay is None or not retry_wait(delay):
                     raise
+
+def _drop(tmp):
+    """Remove a temporary file of this process; a second try, then it is left (load_chain knows a record's other name)."""
+    for _ in range(2):
+        try:
+            os.unlink(tmp)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            continue
 
 def same_file(a, b):
     try:
@@ -1727,12 +1805,12 @@ def record_identities(r):
     parts = r['facts'].get('evidence_parts') if type(r['facts']) is dict else None
     return ([r['evidence_sha256']] if r['evidence_sha256'] is not None else []) + (parts or [])
 
-def evidence_unused(run, identities, name):
+def evidence_unused(run, identities, name, held=False):
     """EVIDENCE_ALREADY_USED if any identity is used by a record of this run or claimed in the cross-run registry. Also
-    called before the typed confirmation, so a used export refuses before anything is typed."""
+    called before the typed confirmation, so a used export refuses before anything is typed. held: the caller holds RegistryLock."""
     used = {i for x in run.chain for i in record_identities(x)}
     need(not used & set(identities), 'EVIDENCE_ALREADY_USED')
-    claimed = registry_guard(run, lambda: evidence_claims(run.ks), name)  # round 18: one registry load for all of them
+    claimed = registry_guard(run, lambda: registry_state(run.ks)[0] if held else evidence_claims(run.ks), name)  # round 18: one registry load for all of them
     need(not any(i in claimed for i in identities), 'EVIDENCE_ALREADY_USED')
 
 REGISTRY_NAME = '.gate5-evidence-used'
@@ -1763,7 +1841,7 @@ class RegistryLock:
                 os.mkdir(reg, 0o700)
             except FileExistsError:
                 pass
-        elif not os.path.lexists(reg):
+        elif not exists(reg):
             return self  # round 7 (status): nothing to lock and nothing created; registry_state reads the anchor
         need(reg.is_dir() and not reg.is_symlink(), 'EVIDENCE_REGISTRY')
         self.fd = os.open(reg, os.O_RDONLY | os.O_DIRECTORY)
@@ -1793,14 +1871,14 @@ def registry_check(ks, create=True):
             if lock.fd is not None:
                 return registry_state(ks)
             try:
-                return registry_state(ks)
+                return registry_state(ks, heal=False)  # round 20 (rt-splitsecond p12): nothing shared is written without its lock
             except Refused:
-                if not os.path.lexists(registry_dir()):
+                if not exists(registry_dir()):
                     raise
     with RegistryLock(create=create):
         return registry_state(ks)
 
-def registry_state(ks):
+def registry_state(ks, heal=True):
     """Round 5: the registry verified against its key-store anchor ('<count>:<chain hash>'). Every marker carries
     its number and the previous chain hash; markers 1..N must be contiguous and chained. The anchor names N, or N-1
     after a crash between the marker and the anchor update (an extra marker only marks more evidence used). Round 19
@@ -1809,7 +1887,7 @@ def registry_state(ks):
     removed, emptied or rolled-back registry refuses EVIDENCE_REGISTRY_MISSING. Returns ({evidence sha: marker}, number of
     markers, chain hash, number of markers the anchor covered when it was read)."""
     reg, anchor = registry_dir(), ks.get_registry(registry_id())
-    if not os.path.lexists(reg):
+    if not exists(reg):
         need(anchor is None, 'EVIDENCE_REGISTRY_MISSING')
         return {}, 0, ZERO, 0
     need(reg.is_dir() and not reg.is_symlink(), 'EVIDENCE_REGISTRY')
@@ -1817,7 +1895,7 @@ def registry_state(ks):
     for e in os.listdir(reg):
         if e.startswith('.tmp-'):
             continue  # round 6b: a marker write that crashed before its link (never a marker)
-        need(HEX64.fullmatch(e) is not None, 'EVIDENCE_REGISTRY_ENTRY')
+        need(HEX64.fullmatch(e) is not None, 'EVIDENCE_REGISTRY_ENTRY:REMOVE_THE_FOREIGN_FILE')
         _, mk = strict_json(bounded_read(reg / e, RECORD_LIMIT, 'EVIDENCE_MARKER'), 'EVIDENCE_MARKER')
         need(set(mk) == MARKER_KEYS and is_int(mk['n']) and mk['n'] >= 1 and mk['n'] not in by_n, 'EVIDENCE_REGISTRY_BROKEN')
         markers[e], by_n[mk['n']] = mk, e
@@ -1836,7 +1914,7 @@ def registry_state(ks):
         need(m is not None, 'EVIDENCE_REGISTRY_ANCHOR_INVALID')
         a_n, a_h = int(m.group(1)), m.group(2)
         need(a_n <= total <= a_n + 1 and hashes[a_n] == a_h, 'EVIDENCE_REGISTRY_MISSING')
-    if total > a_n:
+    if total > a_n and heal:
         try:
             anchor_registry(ks, total, h)
         except Refused:
@@ -1860,25 +1938,28 @@ def registry_claims(ks):
 def claim_evidence(evidence_sha, run_id, name, ks=None):
     """Single use across runs: an O_EXCL marker per evidence identity sha256 under the private root, chained and
     anchored in the key store (round 5). Called only after the record that uses the evidence is committed."""
-    ks = ks or keystore()
     with RegistryLock():
-        markers, total, h, anchored = registry_state(ks)
-        need(evidence_sha not in markers, 'EVIDENCE_ALREADY_USED')
-        if anchored < total:
-            anchor_registry(ks, total, h)  # round 19: refuses here, before a second marker past the anchor could exist
-        # Round 6b: written like a record (tmp, fsync, link, directory fsync): a crash or a full disk never leaves a
-        # torn marker at its final name.
-        reg = registry_dir()
-        tmp = _tmp_with(reg, (json.dumps({'run_id': run_id, 'step': name, 'n': total + 1, 'prev': h},
-                                         sort_keys=True) + '\n').encode())
-        try:
-            os.link(tmp, reg / evidence_sha)
-        except FileExistsError:
-            raise Refused('EVIDENCE_ALREADY_USED') from None
-        finally:
-            os.unlink(tmp)
-        fsync_dir(reg)
-        anchor_registry(ks, total + 1, registry_link(h, evidence_sha))
+        claim_held(evidence_sha, run_id, name, ks or keystore())
+
+def claim_held(evidence_sha, run_id, name, ks):
+    """claim_evidence for a caller that holds RegistryLock."""
+    markers, total, h, anchored = registry_state(ks)
+    need(evidence_sha not in markers, 'EVIDENCE_ALREADY_USED')
+    if anchored < total:
+        anchor_registry(ks, total, h)  # round 19: refuses here, before a second marker past the anchor could exist
+    # Round 6b: written like a record (tmp, fsync, link, directory fsync): a crash or a full disk never leaves a
+    # torn marker at its final name.
+    reg = registry_dir()
+    tmp = _tmp_with(reg, (json.dumps({'run_id': run_id, 'step': name, 'n': total + 1, 'prev': h},
+                                     sort_keys=True) + '\n').encode())
+    try:
+        os.link(tmp, reg / evidence_sha)
+    except FileExistsError:
+        raise Refused('EVIDENCE_ALREADY_USED') from None
+    finally:
+        _drop(tmp)
+    fsync_dir(reg)
+    anchor_registry(ks, total + 1, registry_link(h, evidence_sha))
 
 def repair_claims(run, claims=None):
     """Round 5, at every open_run under the run lock: each committed record's evidence must be claimed by this run
@@ -1908,7 +1989,6 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
         return None, frozen, plan_sha, code
     ks = keystore()
     key = ks.get_key(m['run_id'])
-    state_read(d, lambda: need(mac_ok(key, m), 'MANIFEST_HMAC_INVALID'))
     # Round 10/11: the sitting-1 run an admission run is bound to is verified by begin and close (sitting1_check),
     # AFTER their own STOP-file halt (round 11: an admission STOP file is made durable first), and again under
     # sitting 1's shared lock by every PASS/UNKNOWN record (Run.append). Never at `stop`, which must always work.
@@ -1925,8 +2005,7 @@ def open_run(d, plan_path, create=False, allow_unanchored=False):
     if not allow_unanchored:
         # Round 6: `stop` must always be able to record a STOP, whatever state the shared registry is in.
         # Round 7: for every other command the shared registry is verified for EVERY run (not only runs with
-        # evidence), and any break but a lock timeout (unreadable or torn marker, missing or invalid anchor,
-        # conflict, a KEYSTORE_ refusal or an OSError reading it) is a STOP condition: halt, then refuse.
+        # evidence); proven damage or a conflict ends the run (registry_guard).
         registry_guard(run, lambda: (registry_check(ks), repair_claims(run)))
     return run, frozen, plan_sha, code
 
@@ -1953,7 +2032,10 @@ class sitting1_held:
     def __enter__(self):
         need(type(self.path) is str and self.path, 'SITTING1_REQUIRED')
         try:
-            d1 = run_dir(self.path)
+            try:
+                d1 = run_dir(self.path)
+            except Refused as e:
+                raise Refused('SITTING1_NOT_FOUND:' + str(e)) from None  # moved, or a disk that is not mounted
             sitting1_seen_stopped(d1)  # round 19: before its lock and before any key-store call, like the run's own
             lock = RunLock(d1, shared=True)
             lock.__enter__()
@@ -1994,10 +2076,11 @@ def sitting1_seen_stopped(d1):
 
 def _sitting1_read(d1, target):
     m1, m1_sha = load_manifest(d1)
+    if m1 is None:
+        load_chain(d1, None, None)  # an anchored directory without its manifest is damage
     need(m1 is not None and m1['kind'] == 'sitting', 'SITTING1_NOT_A_SITTING_RUN')
     ks = keystore()
     key = ks.get_key(m1['run_id'])
-    need(mac_ok(key, m1), 'SITTING1_MANIFEST_HMAC_INVALID')
     chain = load_chain(d1, m1, m1_sha, key, ks.get_head(m1['run_id']), ks)
     # Round 17/18/19: a stop seen in sitting 1, whatever its source, stops sitting 1 durably too (marker and latch).
     stop_latched_read_only(d1, m1, ks, stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN'))
@@ -2032,14 +2115,17 @@ def sitting1_check(run, name):
         with sitting1_bound(run, name):
             pass
 
-SITTING1_ASK_AGAIN = ('SITTING1_LOCKED', 'KEYSTORE_')  # no answer (yet): refused, asked again; anything else is an answer
+# Round 20: what a sitting 1 that was read says about the admission run bound to it. Any other refusal is no answer.
+SITTING1_ENDS = {'SITTING1_STOPPED': 'SITTING1_STOPPED', **{c: 'SITTING1_CHANGED' for c in (
+    'SITTING1_CHANGED', 'SITTING1_NOT_A_SITTING_RUN', 'SITTING1_NOT_COMPLETE', 'SITTING1_TARGET_MISMATCH', 'SITTING1_END_STATE_NOT_RECORDED')}}
 
 def sitting1_stops(code):
-    return not code.startswith(SITTING1_ASK_AGAIN)
+    """The cause (ENDS) a refusal of sitting 1 is for its admission run, or None."""
+    return SITTING1_ENDS.get(code.split(':')[0]) or ('SITTING1_CHANGED' if state_stops(code) else None)
 
 class sitting1_bound:
     """Round 19: sitting 1 of an admission run, held as in sitting1_held and still the run it is bound to. A sitting 1 that is
-    stopped, changed, gone or unreadable stops this run too, durably (halt), before the refusal leaves."""
+    stopped or changed stops this run too, durably (halt), before the refusal leaves; one that gave no answer only refuses."""
     def __init__(self, run, name):
         self.run, self.name = run, name
         self.held = sitting1_held(run.m['sitting1']['run_dir'], run.m['target'])
@@ -2052,8 +2138,9 @@ class sitting1_bound:
                 self.held.__exit__()
                 raise
         except Refused as e:
-            if sitting1_stops(str(e)):
-                halt(self.run, self.name, 'SITTING1:' + str(e))
+            cause = sitting1_stops(str(e))
+            if cause is not None:
+                halt(self.run, self.name, cause, str(e))
             raise
         return binding
     def __exit__(self, *exc):
@@ -2067,23 +2154,35 @@ def stop_step(run, name=None, revoke=()):
     last = [run.chain[-1]['step']] if run.chain else []
     return next(n for n in (name, *open_steps, *sorted(revoke), *last, steps[0]) if n in steps)
 
+# Round 20: which refusals of the evidence registry prove damage; any other (KEYSTORE_, BUSY, a failed read, a foreign file) is no answer.
+REGISTRY_DAMAGE = ('EVIDENCE_REGISTRY', 'EVIDENCE_REGISTRY_BROKEN', 'EVIDENCE_REGISTRY_MISSING', 'EVIDENCE_REGISTRY_UNANCHORED',
+                   'EVIDENCE_REGISTRY_ANCHOR_INVALID', 'JSON_TOO_DEEP', *('EVIDENCE_MARKER_' + x for x in (
+                       'NOT_A_REGULAR_FILE', 'TOO_LARGE', 'NOT_UTF8', 'MALFORMED', 'DUPLICATE_KEY', 'NON_FINITE_NUMBER', 'NOT_AN_OBJECT',
+                       'TOO_MANY_VALUES', 'BAD_CHARACTER')))
+CLAIMED_ELSEWHERE = ('EVIDENCE_REGISTRY_CONFLICT', 'EVIDENCE_ALREADY_USED')
+
 def registry_guard(run, fn, name=None):
-    """Round 7: run fn; a broken registry (anything but EVIDENCE_REGISTRY_BUSY) halts the run, then refuses
-    EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED. BUSY is a plain retryable refusal."""
-    try:
-        return fn()
-    except (Refused, OSError) as e:
-        code = str(e) if isinstance(e, Refused) else type(e).__name__
-        if code == 'EVIDENCE_REGISTRY_BUSY':
-            raise
+    """Run fn, a full read of the evidence registry. Damage that a second read confirms ends the run (round 7: for every run);
+    anything else is a plain refusal."""
+    for last in (False, True):
+        try:
+            return fn()
+        except OSError as e:
+            raise Refused('EVIDENCE_REGISTRY_UNREADABLE:' + type(e).__name__) from None
+        except Refused as e:
+            code = str(e)
+            if code not in REGISTRY_DAMAGE + CLAIMED_ELSEWHERE:
+                raise
+            if not last:
+                continue
         name = stop_step(run, name)
-        if code in ('EVIDENCE_REGISTRY_CONFLICT', 'EVIDENCE_ALREADY_USED'):
+        if code in CLAIMED_ELSEWHERE:
             # Round 13 (rt-splitsecond S4 wording): another run holds this run's evidence: a claim conflict between
-            # runs (the registry itself reads VALID), named as such. Still a STOP.
-            halt(run, name, 'EVIDENCE_CLAIMED_BY_ANOTHER_RUN:' + code)
-            raise Refused('EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED') from None
-        halt(run, name, 'EVIDENCE_REGISTRY_BROKEN:' + code)
-        raise Refused('EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:' + safe_text(code)[:100]) from None
+            # runs (the registry itself reads VALID), named as such.
+            halt(run, name, 'EVIDENCE_CLAIMED_ELSEWHERE', code)
+            raise Refused('EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED')
+        halt(run, name, 'REGISTRY_DAMAGED', code)
+        raise Refused('EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:' + safe_text(code)[:100])
 
 def record(d, name):
     """Latest status of a step from the verified chain ({'step', 'status'}), or None if never begun. For
@@ -2102,14 +2201,18 @@ def write_stop(d, name, reason):
         return False
 
 def confirm(phrase):
-    need(sys.stdin.isatty(), 'TERMINAL_REQUIRED')
     began = time.monotonic()
     try:
+        need(sys.stdin.isatty(), 'TERMINAL_REQUIRED')
         typed = input(f'Chain head {phrase.rsplit(" ", 1)[-1]}. Type exactly "{phrase}" to continue: ')
     except (EOFError, UnicodeError):
         # Round 8 (rt-gremlin crash-on-input:1549): a line the terminal cannot decode is a wrong confirmation (the
         # step stays open), never an exception inside a begun step.
         raise Refused('NOT_APPROVED') from None
+    except Refused:
+        raise
+    except (OSError, ValueError, AttributeError) as e:
+        raise Refused('TERMINAL_UNAVAILABLE:' + type(e).__name__) from None  # round 20: nobody was asked, nothing was typed
     finally:
         if _DEADLINE[0] is not None:
             _DEADLINE[0] += time.monotonic() - began  # round 19: the operator's typing is not key-store time
@@ -2152,12 +2255,16 @@ def decision_listing(rows):
 def read_fingerprint(row_id, row_status='RESOLVED'):
     """One typed line for one decision (round 10: every row, whatever its status). A real terminal is required; a
     line the terminal cannot decode (or end of input) is NOT_APPROVED, never an exception."""
-    need(sys.stdin.isatty(), 'TERMINAL_REQUIRED')
     try:
+        need(sys.stdin.isatty(), 'TERMINAL_REQUIRED')
         return input('Decision ' + safe_text(row_id) + ' (' + safe_text(row_status) + '): check its status and the '
                      'steps it blocks in the list above, then type its fp: ')
     except (EOFError, UnicodeError):
         raise Refused('NOT_APPROVED') from None
+    except Refused:
+        raise
+    except (OSError, ValueError, AttributeError) as e:
+        raise Refused('TERMINAL_UNAVAILABLE:' + type(e).__name__) from None
 
 DECISION_TEXT_WIDTH = freeze_plan.DECISION_TEXT_WIDTH
 DECISION_TEXT_PREFIX = freeze_plan.DECISION_TEXT_PREFIX
@@ -2203,9 +2310,9 @@ def confirm_decisions(rows):
     except freeze_plan.Refused as e:
         raise Refused(str(e)) from None
     for r in rows:
-        print(decision_text_block(r), flush=True)
-    print(json.dumps({'decisions': decision_listing(rows),
-                      'founder': 'check every row, and what each one blocks, before typing'}, indent=1), flush=True)
+        show(decision_text_block(r))
+    show(json.dumps({'decisions': decision_listing(rows),
+                     'founder': 'check every row, and what each one blocks, before typing'}, indent=1))
     typed = {}
     need(len(rows) > 0, 'DECISIONS_EMPTY')
     for r in rows:
@@ -2248,14 +2355,22 @@ def status(d):
     steps = lambda state: [{'step': n, 'status': state.get(n, 'NOT_STARTED')}
                            for n in (KIND_STEPS[kind_of[0]] if kind_of[0] else [s['name'] for s in STEPS])]
     named = lambda e: safe_text(e if isinstance(e, Refused) else type(e).__name__)  # noqa: E731
-    stop_sighted(d, where)  # round 18: before the lock, durable whatever follows
+
+    def look():
+        """A stop seen, or None; a STOP file that cannot be looked at makes the answer UNKNOWN (round 20)."""
+        try:
+            return stop_sighted(d, where, found=tuple(found))
+        except Refused:
+            unknown.append('stop')
+            return None
+    look()  # round 18: before the lock, durable whatever follows
 
     def latch_of(m):
         """The latch, always asked for when there is a run: a key store that does not answer is UNREADABLE, never NOT_READ."""
         if m is None:
             return 'NOT_READ'  # no run yet: there is no latch
         try:
-            if not stop_latched_read_only(d, m, keystore(), stop_sighted(d, where, found=tuple(found))):
+            if not stop_latched_read_only(d, m, keystore(), look()):
                 return 'NOT_SET'
             found.add('KEY_STORE')
             return 'SET'
@@ -2264,7 +2379,7 @@ def status(d):
             return 'UNREADABLE:' + named(e)[:80]
 
     def answered(out, latch):
-        sighting = stop_sighted(d, where, found=tuple(found))
+        sighting = look()
         out['stopped'] = True if sighting is not None else 'UNKNOWN' if unknown else False
         out['stop_held_by'] = [] if sighting is None else list(sighting.layers) + (
             [] if sighting.durable or latch == 'SET' else [NOTHING_DURABLE])
@@ -2287,6 +2402,8 @@ def status(d):
             m, m_sha = load_manifest(d)
             kind_of[0] = m['kind'] if m is not None else None
             chain = load_chain(d, m, m_sha)
+            if m is not None and not chain.stopped:
+                bound_here(d, m)  # round 20: what begin and close will say
             state, tail = chain_state(chain), chain.tail
             if chain.stopped:
                 found.add('CHAIN')
@@ -2302,8 +2419,8 @@ def status(d):
         except (Refused, OSError) as e:
             if str(e) == 'EVIDENCE_REGISTRY_BUSY':
                 registry = 'BUSY'  # another run holds it longer than the lock wait: retry status (exit 3)
-            else:  # round 7: any break, KEYSTORE_ refusals included, is a STOP condition: the next command halts, not status
-                registry = 'BROKEN:' + named(e)[:100]
+            else:  # BROKEN: the next begin or close reads it twice and, if it is still so, ends its run; UNREADABLE: no answer now
+                registry = ('BROKEN:' if str(e) in REGISTRY_DAMAGE else 'UNREADABLE:') + named(e)[:100]
                 unknown.append('registry')
         if kind_of[0] == 'admission':
             # Round 11 (rt-counterfeit vacuous-success-condition:1846): status of an admission run reads and verifies
@@ -2315,7 +2432,7 @@ def status(d):
             except Refused as e:
                 if str(e) == 'SITTING1_LOCKED':
                     sitting1 = 'BUSY'
-                elif sitting1_stops(str(e)):
+                elif sitting1_stops(str(e)) is not None:
                     sitting1 = 'BINDING_BROKEN:' + safe_text(e)[:100]
                 else:
                     sitting1 = 'UNREADABLE:' + safe_text(e)[:100]
@@ -4034,17 +4151,18 @@ def latch_stop(run):
             if delay is None or not retry_wait(delay):
                 return False
 
-def halt(run, name, reason, revoke=False, revoke_steps=()):
-    """Round 6: the ONE function every STOP decision goes through (fail_step, a fatal guard fact at begin, close
-    FAIL, a signal, a STOP file seen during a record). Round 18 order, with signals blocked: FIRST the local marker and
+def halt(run, name, cause, detail='', revoke=False, revoke_steps=()):
+    """Round 6: the ONE function every STOP decision goes through. Round 20: for a cause that has a row in ENDS, and no other. Round 18 order, with signals blocked: FIRST the local marker and
     the plain STOP file (no key store, no lock: they survive a kill or a hung keychain), then, all under one total
     deadline (HALT_DEADLINE_SECONDS), the key-store latch, the chained STOP record and the FAIL of a begun step. If
     neither the marker nor the latch could be written the refusal says NOTHING_DURABLE. A crash between the writes
     leaves a stopped run; the next command (or `stop`) completes the later layers."""
+    need(cause in ENDS, 'CAUSE_WITHOUT_A_ROW')
+    reason = cause + (':' + detail if detail and detail != cause else '')
     run.halted = True
     name = stop_step(run, name)  # round 18b: `stop`, `init` or a step of the other kind is no step of this run
     with signals_blocked():
-        marked = stop_sighted(run.d, name + ':' + reason, decided=True)
+        marked = stop_sighted(run.d, name + ':' + reason, decided=cause)
         filed = write_stop(run.d, name, reason)
         with key_store_deadline(HALT_DEADLINE_SECONDS):
             latched = latch_stop(run)
@@ -4082,7 +4200,7 @@ def stop_seen(run, name, where, code='RUN_STOPPED', revoke_steps=()):
     if sighting is None and not (run.chain.stopped or run.latched):
         return
     if not stop_complete(run):
-        halt(run, name, where, revoke_steps=revoke_steps)
+        halt(run, name, 'STOP_SEEN', where, revoke_steps=revoke_steps)
     run.halted = True  # Command's exit has nothing to add
     raise Refused(code + undurable(sighting, run.latched))
 
@@ -4111,20 +4229,26 @@ def stop_latched_read_only(d, m, ks, sighting):
         return True
     return False
 
+CANNOT_PRINT = 'CANNOT_PRINT'
+
+def show(text):
+    """print; a terminal or pipe that is gone is a refusal that names it, never an exception inside a step."""
+    try:
+        print(text, flush=True)
+    except (OSError, ValueError) as e:
+        raise Refused(CANNOT_PRINT + ':' + type(e).__name__) from None
+
 def said(run):
     """What the command says on success, after the frame's last look."""
     for obj, indent in (run.later if run is not None else ()):
-        try:
-            print(json.dumps(obj, indent=indent), flush=True)
-        except (OSError, ValueError) as e:
-            if obj.get('status') == 'PASS':
-                raise Refused('PASS_COMMITTED_THEN_' + type(e).__name__) from None
-            raise
+        show(json.dumps(obj, indent=indent))
 
 def say(d, run, name, text):
     """Anything a command prints before it is finished: a look first, then the text."""
     stop_seen_unbound(d) if run is None else stop_seen(run, name, 'STOP_SEEN_BEFORE_PRINT')
-    print(text, flush=True)
+    show(text)
+
+LANDED = {'PASS': 'PASS_COMMITTED_THEN_', 'UNKNOWN': 'STEP_IS_BEGUN_THEN_'}
 
 class Command:
     """Round 18: the ONE frame of every command that changes a run (init, begin, close, stop). On entry, BEFORE the lock
@@ -4139,37 +4263,100 @@ class Command:
         sighting = stop_sighted(self.d, 'STOP_SEEN_AT_START_OF_COMMAND')
         try:
             self.lock.__enter__()
-            stop_sighted(self.d, 'STOP_SEEN_AFTER_LOCK_WAIT')
+        except OSError as e:
+            raise Refused('RUN_DIR_UNREADABLE:' + type(e).__name__) from None
         except Refused as e:
             sighting = sighting or stop_sighted(self.d, 'STOP_SEEN_AFTER_LOCK_WAIT')
             raise Refused(str(e) + undurable(sighting)) from None
         try:
+            stop_sighted(self.d, 'STOP_SEEN_AFTER_LOCK_WAIT')
             self.trap.__enter__()
         except BaseException:
             self.lock.__exit__()
             raise
         return self.seen
     def __exit__(self, kind, error, tb):
+        run = self.seen[0] if self.seen else None
         try:
             with signals_blocked():
-                sighting = stop_sighted(self.d, 'STOP_SEEN_AT_END_OF_COMMAND')
-                run = self.seen[0] if self.seen else None
+                if run is None and kind is not None:
+                    self.look_at_the_run()
+                try:
+                    sighting = stop_sighted(self.d, 'STOP_SEEN_AT_END_OF_COMMAND')
+                except Refused:
+                    if kind is not None:
+                        raise error from None  # the command refuses already, with its own reason
+                    raise
                 if run is not None and not run.halted and not stop_complete(run):  # stop_seen looks again
-                    stop_seen(run, self.name, 'STOP_SEEN_AT_END_OF_COMMAND', 'RUN_STOPPED_DURING_COMMAND',
-                              revoke_steps=() if run.passed is None else (run.passed,))
+                    stop_seen(run, self.name, 'STOP_SEEN_AT_END_OF_COMMAND', 'RUN_STOPPED_DURING_COMMAND', revoke_steps=self.passed(run))
                 left = undurable(sighting, run is not None and run.latched)
                 if left and NOTHING_DURABLE not in str(error):
                     raise Refused((str(error) if isinstance(error, Refused) else 'RUN_STOPPED') + left)
                 if kind is None:
+                    self.look_at_sitting1(run)
                     said(run)
+        except Refused as e:
+            raise self.how_it_stands(run, e) from None
         finally:
             self.trap.__exit__()
             self.lock.__exit__()
+        if isinstance(error, Exception):
+            raise self.how_it_stands(run, error) from None
         return False
 
-def fail_step(run, name, reason):
-    """FAIL + STOP of a step (or STOP only, if the step is not begun): see halt."""
-    halt(run, name, reason)
+    @staticmethod
+    def passed(run):
+        return () if run.passed is None else (run.passed,)
+
+    @staticmethod
+    def how_it_stands(run, error):
+        """Round 20: a refusal of a command that had already committed its record says so."""
+        text = str(error) if isinstance(error, Refused) else type(error).__name__
+        if run is None or run.halted or run.landed not in LANDED or 'LEFT_OPEN' in text:
+            return error if isinstance(error, Refused) else Refused('NOT_DONE:' + text + ':TRY_AGAIN')
+        new = Refused(LANDED[run.landed] + text)
+        new.more = getattr(error, 'more', ())
+        return new
+
+    def look_at_the_run(self):
+        """Round 20 (rt-inquisitor p8): a refusal that came before the run was read (a mistyped plan path, a foreign file) hides no
+        stop: the run's own state and its latch are looked at now; a stop is durable when they are. No answer adds nothing."""
+        with contextlib.suppress(Refused, OSError):
+            m, m_sha = load_manifest(self.d)
+            if m is not None:
+                load_chain(self.d, m, m_sha)
+                latch_read(self.d, m, keystore())
+
+    def look_at_sitting1(self, run):
+        """Round 20 (rt-splitsecond p16): the last look of an admission run covers sitting 1's STOP file and markers too."""
+        if run is None or run.m['kind'] != 'admission' or run.halted:
+            return
+        if stop_sighted(Path(run.m['sitting1']['run_dir']), 'STOP_SEEN_BY_ADMISSION_RUN') is not None:
+            halt(run, self.name, 'SITTING1_STOPPED', 'STOP_SEEN_AT_END_OF_COMMAND', revoke_steps=self.passed(run))
+            raise Refused('SITTING1_STOPPED')
+
+def ends_for(run, name, error):
+    """Round 20: the ONE decision about an exception that leaves a begin or close once the run is loaded: (cause, detail) of ENDS, or
+    None: then the run and the step are as the records say, and the command is run again."""
+    if run is None or run.halted:
+        return None
+    if isinstance(error, Interrupted):
+        begun = run.status(name) == 'UNKNOWN' or run.chain.pending is not None
+        return ('SIGNAL', str(error)) if begun else None
+    detail = str(error) if isinstance(error, Refused) else type(error).__name__
+    if run.chain.pending is not None:
+        return 'RECORD_UNCERTAIN', detail
+    return ('WRITER_UNFINISHED', detail) if run.writer_released else None
+
+def end_or_leave(run, name, error):
+    """What a begin or close does with an exception: ends the run for a cause of ENDS, or lets the refusal go. Never returns. A
+    refusal while a signal is pending is a signal (round 4)."""
+    sig = take_pending() if isinstance(error, Refused) else None
+    ends = ends_for(run, name, error) or (ends_for(run, name, Interrupted(sig)) if sig is not None else None)
+    if ends is not None:
+        halt(run, name, *ends)
+        raise Refused('STEP_FAILED_STOPPED:' + name + ':' + ('Interrupted' if ends[0] == 'SIGNAL' else type(error).__name__)) from None
+    raise error
 
 GUARD_KINDS = {'compliance_guard': frozenset(), 'commission_guard': COMMISSION_GUARD_EXTRA}
 
@@ -4231,40 +4418,52 @@ def json_unescaped(text):
         return chr(int(e[1:], 16)) if len(e) == 5 and e[0] == 'u' else _JSON_SIMPLE_ESCAPES.get(e, e)
     return _JSON_ESCAPE.sub(one, text)
 
+# Round 20 (rt-gremlin words_halt, rt-inquisitor p1, rt-puppeteer guardtext): in text that is no JSON only a KEY counts: a quoted
+# token (its escapes decoded) followed by a colon. Quoted tokens are read left to right, so a word, a quote or a colon inside a
+# value is part of that value's token. Text so broken that a key is no longer quoted names none: refused, nothing begun.
+QUOTED = {'"': re.compile(r'"((?:[^"\\]|\\.)*)"', re.S), "'": re.compile(r"'((?:[^'\\]|\\.)*)'", re.S)}
+KEY_COLON = re.compile(r'\s{0,64}:')
+
+def quoted_keys(text):
+    """Every quoted token followed by a colon, escapes decoded. Linear: a quote that never closes is not tried again."""
+    at, kinds = 0, dict(QUOTED)
+    while kinds:
+        found = [(i, q) for i, q in ((text.find(q, at), q) for q in kinds) if i != -1]
+        if not found:
+            return
+        i, q = min(found)
+        mo = kinds[q].match(text, i)
+        if mo is None:
+            del kinds[q]
+            at = i + 1
+            continue
+        at = mo.end()
+        if KEY_COLON.match(text, at):
+            yield json_unescaped(mo.group(1))
+
 def guard_key_named(text):
-    """Whether the text names a guard key, as written or with its JSON escapes decoded (round 11), compared
-    lower-cased with everything but letters and digits removed."""
-    for t in (text, json_unescaped(text)):
-        squashed = re.sub('[^a-z0-9]', '', t.lower())
-        if any(k in squashed for k in _GUARD_MARKS):  # round 19: not the shared keys: an export cut off in the middle has one
-            return True
-    return False
+    """Whether the text has a key of the guard's own (GUARD_SHARED_KEYS are not), in any letter case or with other separators."""
+    return any(re.sub('[^a-z0-9]', '', k.lower()) in _GUARD_MARKS for k in quoted_keys(text))
 
 def guard_fatal_scan(data):
-    """Round 8, reworked in round 9: the fatal guard facts looked for in evidence bytes that strict_json refused
-    (duplicate key, bad character, NaN, broken or non-UTF-8 encoding, truncated JSON...). Returns the fatal code, or
-    None when the text cannot carry one:
-      - text: guard_text; undecodable (or NUL-holding) bytes are fatal: the fact they show if any (scanned with
-        invalid UTF-8 replaced and NULs dropped), else GUARD_EVIDENCE_UNDECODABLE;
-      - lenient parse (NaN, bad characters and duplicate keys accepted, EVERY occurrence of a key looked at):
+    """The guard facts looked for in evidence bytes that strict_json refused (duplicate key, bad character, NaN, byte-order mark, broken
+    encoding, cut short...). Bytes that are no text are fatal. Text (round 20): None, whatever else is wrong with it, unless one of
+    the guard's own keys is there as a key (the approved rule for a damaged guard: it ends the run). Then the fatal fact it shows, or GUARD_EVIDENCE_MALFORMED:
+      - text that parses leniently (NaN, bad characters and duplicate keys accepted, EVERY occurrence of a key looked at):
         railway_config_apply_used anything but the JSON false -> RAILWAY_CONFIG_APPLY_USED; stopped_at anything but
         the string "config.load", or deployment_status anything but one of the strings CRASHED/FAILED/REMOVED (any
         type: a list or object is not a stopped status) -> COMPLIANCE_STARTED_PAST_CONFIG_LOAD;
-      - text that does not parse even leniently: GUARD_FATAL_RAW; and if it holds a backslash-u escape anywhere
-        (an escaped key would hide from the raw patterns), GUARD_EVIDENCE_MALFORMED (fatal);
-      - round 10: otherwise, text that names any guard key (guard_key_named) -> GUARD_EVIDENCE_MALFORMED (fatal).
-    guard_first halts on any non-None result, and on ANY exception raised in here."""
+      - text that does not: GUARD_FATAL_RAW."""
     text = guard_text(data)
     if text is None:
-        # Still looked at (invalid UTF-8 replaced, NULs dropped) so the refusal can name a fatal fact it shows; with
-        # none found it is GUARD_EVIDENCE_UNDECODABLE: fatal either way.
-        return _guard_fatal_text(data.decode('utf-8', 'replace').replace('\x00', '')) or 'GUARD_EVIDENCE_UNDECODABLE'
-    fact = _guard_fatal_text(text)
-    if fact is None and guard_key_named(text):
-        return 'GUARD_EVIDENCE_MALFORMED'  # round 10: names a guard key but did not parse strictly
-    return fact
+        # Bytes that are no text at all (Andre, round 6: "guard evidence unreadable => fatal"): looked at with invalid bytes replaced
+        # and NULs dropped so that the refusal can name a fact they show; fatal either way.
+        return _guard_fatal_text(data.decode('utf-8', 'replace').replace('\x00', ''))[0] or 'GUARD_EVIDENCE_UNDECODABLE'
+    fact, named = _guard_fatal_text(text)
+    return fact or ('GUARD_EVIDENCE_MALFORMED' if named else None)
 
 def _guard_fatal_text(text):
+    """(the fatal fact shown or None, whether a key of the guard's own is there)."""
     pairs = []
     def hook(ps):
         pairs.extend(ps)
@@ -4272,18 +4471,17 @@ def _guard_fatal_text(text):
     try:
         json.loads(text, object_pairs_hook=hook)
     except (ValueError, RecursionError):
-        for pattern, code in GUARD_FATAL_RAW:
-            if pattern.search(text) is not None:
-                return code
-        return 'GUARD_EVIDENCE_MALFORMED' if '\\u' in text else None
+        named = guard_key_named(text)
+        return next((code for pattern, code in GUARD_FATAL_RAW if named and pattern.search(text) is not None), None), named
+    named = names_guard_key([{k: None} for k, _ in pairs])
     for k, v in pairs:
         if k == 'railway_config_apply_used' and v is not False:
-            return 'RAILWAY_CONFIG_APPLY_USED'
+            return 'RAILWAY_CONFIG_APPLY_USED', named
     for k, v in pairs:
         if (k == 'stopped_at' and not (type(v) is str and v == 'config.load')) or (
                 k == 'deployment_status' and not (type(v) is str and v in STOPPED_STATUSES)):
-            return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
-    return None
+            return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', named
+    return None, named
 
 NOT_A_GUARD = 'THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence'
 GUARD_IN_EXPORT = 'THE_EXPORT_FILE_IS_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_EXPORT_WITH_--production-export'
@@ -4294,35 +4492,27 @@ def guard_first(run, name, evidence, kind):
       - it parses strictly and has no guard key (names_guard_key): another file was given by mistake (the export, a readback, any
         JSON): a plain refusal, nothing begun; after the one-time writer such a mistake must not end the run;
       - it parses strictly and has one: the guard's own rules; a fatal fact and a wrong shape halt;
-      - it does not parse strictly: guard_fatal_scan decides; a guard key named in any spelling, or bytes that are no text,
-        halt; text that names none stays a plain refusal.
-    Round 9: ANY exception in here halts (GUARD_EVIDENCE_MALFORMED:<type>). File-level refusals before anything is read
-    (missing, unreadable, not a regular file, too large) leave the run open."""
+      - it does not parse strictly: guard_fatal_scan decides: bytes that are no text, or a key of the guard's own, halt; anything else is a plain refusal.
+    Round 20: an unexpected error in here is no fact: a plain refusal (load_evidence, verify_pre). File-level refusals before anything
+    is read (missing, unreadable, not a regular file, too large) leave the run open."""
     data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
     try:
-        try:
-            _, obj = strict_json(data, 'EVIDENCE')
-        except Refused as refusal:
-            fatal = guard_fatal_scan(data)
-            if fatal is not None:
-                halt(run, name, fatal + ':MALFORMED_EVIDENCE')
-                raise Refused(fatal) from None
-            raise refusal
-        need(names_guard_key(obj), NOT_A_GUARD)
-        try:
-            guard_fatal_first(obj, GUARD_KINDS[kind])
-        except Refused as e:
-            halt(run, name, str(e))
-            raise
+        _, obj = strict_json(data, 'EVIDENCE')
     except Refused:
+        fatal = guard_fatal_scan(data)
+        if fatal is None:
+            raise
+        halt(run, name, fatal, 'MALFORMED_EVIDENCE')
+        raise Refused(fatal) from None
+    need(names_guard_key(obj), NOT_A_GUARD)
+    try:
+        guard_fatal_first(obj, GUARD_KINDS[kind])
+    except Refused as e:
+        halt(run, name, str(e))
         raise
-    except Exception as e:  # noqa: BLE001 - round 9: any unexpected error in the guard evaluation halts
-        halt(run, name, 'GUARD_EVIDENCE_MALFORMED:' + type(e).__name__)
-        raise Refused('GUARD_EVIDENCE_MALFORMED') from None
 
 def verify_pre(run, name, kind, ev, d, frozen, ev_sha):
-    """verify_facts() of pre-evidence at begin: a fatal guard finding halts; an unexpected error halts for a guard kind
-    and is a plain refusal (step not begun) for any other kind (round 6b)."""
+    """verify_facts() of pre-evidence at begin: a fatal guard finding halts; an unexpected error is a plain refusal (nothing is begun)."""
     try:
         return verify_facts(kind, ev, d, frozen, step=name, ctx=run, evidence_sha=ev_sha)
     except Refused as e:
@@ -4330,9 +4520,6 @@ def verify_pre(run, name, kind, ev, d, frozen, ev_sha):
             halt(run, name, str(e))
         raise
     except Exception as e:  # noqa: BLE001
-        if kind in GUARD_KINDS:
-            halt(run, name, 'GUARD_EVIDENCE_MALFORMED:' + type(e).__name__)
-            raise Refused('GUARD_EVIDENCE_MALFORMED') from None
         raise Refused('EVIDENCE_MALFORMED:' + type(e).__name__) from None
 
 # R6-Q1 (A1): steps that may start at most once per Railway target, in any run: a one-way latch in the key store keyed
@@ -4376,10 +4563,6 @@ def repair_onetime(run, best_effort=False):
             if not best_effort:
                 raise
 
-def _begun(run, name):
-    """A step counts as begun once its UNKNOWN record landed or an intent for it is anchored."""
-    return run is not None and (run.status(name) == 'UNKNOWN' or run.chain.pending is not None)
-
 def stop(d, plan_path):
     """R4-Q2: the dedicated `stop` command. Under the lock, once the key store works again: anchor a record that is
     past the head (STOP_NOT_ANCHORED), then make sure a chained STOP record exists and every begun step is FAIL.
@@ -4387,8 +4570,9 @@ def stop(d, plan_path):
     partial-write-left:2328): it also completes a halt that wrote its STOP record but not the FAIL of an open step
     (an anchored FAIL intent without its record, or no FAIL at all), and then removes crash-leftover temporary files
     of the runner's own name pattern (STRAY_TMP), so the run reads stopped with a committed chain."""
-    print('stop: reading the key store; macOS may ask for the keychain password. All key-store calls together end within %d '
-          'seconds.' % STOP_DEADLINE_SECONDS, file=sys.stderr, flush=True)
+    with contextlib.suppress(OSError, ValueError):  # `stop` works without a terminal to say it to
+        print('stop: reading the key store; macOS may ask for the keychain password. All key-store calls together end within %d '
+              'seconds.' % STOP_DEADLINE_SECONDS, file=sys.stderr, flush=True)
     with key_store_deadline(STOP_DEADLINE_SECONDS), Command(d, 'stop') as seen:
         with key_store_deadline(HALT_DEADLINE_SECONDS):  # the halt below keeps its own half
             run, _, _, _ = open_run(d, plan_path, allow_unanchored=True)
@@ -4405,7 +4589,7 @@ def stop(d, plan_path):
              or ((sighted or run.latched) and not run.chain.stop_recorded), 'NOTHING_TO_ANCHOR')
         with interruptible():
             confirm('STOP ' + run.head_code())
-        stop_sighted(d, 'STOP_COMMAND', decided=True)  # round 18: typed and accepted: durable before anything else
+        stop_sighted(d, 'STOP_COMMAND', decided='STOP_COMMAND')  # round 18: typed and accepted: durable before anything else
         if unanchored:
             last = run.chain[-1]
             with key_store_deadline(HALT_DEADLINE_SECONDS):
@@ -4422,7 +4606,7 @@ def stop(d, plan_path):
         # left only a temporary file, never a record: remove it (STRAY_TMP names only) so status reads VALID+stopped.
         for e in os.listdir(d):
             if STRAY_TMP.fullmatch(e):
-                os.unlink(d / e)
+                _drop(d / e)
         fsync_dir(d)
         run.later.append(({'run': 'STOPPED', 'anchored': True, 'step': name, 'revoked': sorted(revoke),
                            'evidence_claims': written}, None))
@@ -4547,15 +4731,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
         need(evidence is not None, 'PRE_EVIDENCE_REQUIRED')
         if s['pre'] in GUARD_KINDS:
             guard_first(run, name, evidence, s['pre'])  # round 6b: fatal facts before identity or anything else
-            try:
-                pre_ev, pre_sha = load_evidence(evidence)
-            except Refused:
-                raise
-            except Exception as e:  # noqa: BLE001 - round 9: any unexpected error reading guard evidence halts
-                halt(run, name, 'GUARD_EVIDENCE_MALFORMED:' + type(e).__name__)
-                raise Refused('GUARD_EVIDENCE_MALFORMED') from None
-        else:
-            pre_ev, pre_sha = load_evidence(evidence)
+        pre_ev, pre_sha = load_evidence(evidence)
         pre, pre_facts = verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
         if s['pre_export']:
             need(export is not None, 'SECRET_COMMIT_EXPORT_REQUIRED')
@@ -4579,7 +4755,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
         b = Path(binding)
         need(b.is_absolute() and str(b.resolve()).startswith(str(PRIVATE_ROOT.resolve()) + '/') and b.is_file()
              and not b.is_symlink(), 'BINDING_MUST_BE_PRIVATE')
-        need(not os.path.lexists(d / 'writer-state.json'), 'WRITER_STATE_ALREADY_PRESENT')
+        need(not exists(d / 'writer-state.json'), 'WRITER_STATE_ALREADY_PRESENT')
         asks = []
         writer_target_check(run, b, asks, inventory=pre_ev)
     head = run.head_code() if run is not None else ZERO[:8]
@@ -4651,8 +4827,8 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
         binding_sha = writer_target_check(run, Path(binding), inventory=pre_ev)
     if run is not None:
         onetime_free(run, name)
-    # One guarded region (round 4): from the UNKNOWN intent on, ANY exception or signal closes the step FAIL and
-    # writes STOP (a plain STOP file if the key store is down). Signals stay blocked except in interruptible windows.
+    # One guarded region (round 4): from the UNKNOWN intent on, a signal, an uncertain record or an unfinished writer ends the
+    # run (ends_for). Signals stay blocked except in interruptible windows.
     try:
         if run is None:
             m, m_sha = create_manifest(d, plan_sha, frozen, code)
@@ -4671,19 +4847,12 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
             return _close_locked(run, frozen, name, 'PASS', None, confirmed=True, typed=typed)
     except BaseException as e:
         if (isinstance(e, Refused) and str(e) == 'SITTING1_LOCKED' and run is not None and run.chain.pending is None
-                and run.status(name) == 'UNKNOWN' and take_pending() is None):
+                and run.status(name) == 'UNKNOWN' and not signal.sigpending() & set(TRAP) and not _HELD):
             # Round 12 (rt-inquisitor claim-falsified:checklist:976): sitting 1 locked past the wait at the PASS of
             # decisions inside begin refused before anything was anchored: a plain retryable refusal. The step stays
             # UNKNOWN (nothing else was written); `close decisions --result PASS` asks for the fps again.
             raise Refused('SITTING1_LOCKED:' + name + '_LEFT_OPEN:RETRY_WITH_CLOSE_PASS') from None
-        if _begun(run, name):
-            fail_step(run, name, 'EXCEPTION:' + type(e).__name__)
-            raise Refused('STEP_FAILED_STOPPED:' + name + ':' + type(e).__name__) from None
-        # Round 8 (rt-blackout failure-unhandled:2437): a step that closes inside begin (decisions, the writer step)
-        # and whose PASS record is committed reports an error after the commit exactly like close does.
-        if not isinstance(e, Refused) and run is not None and run.status(name) == 'PASS':
-            raise Refused('PASS_COMMITTED_THEN_' + type(e).__name__) from None
-        raise
+        end_or_leave(run, name, e)  # round 20: only a cause of ENDS ends the run
     run.later.append(({'step': name, 'status': 'UNKNOWN', 'next': 'perform actions, then close with evidence'}, None))
     return 'UNKNOWN'
 
@@ -5115,7 +5284,7 @@ def repoint_readiness(run, frozen, now=None):
     at = last_full_comparison(run)
     need(at is not None and now - at <= BASELINE_MAX_GAP - REPOINT_TIME_RESERVE,
          'NOT_READY:' + CUSTODY_STEP + ':BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD')
-    need(not os.path.lexists(run.d / 'writer-state.json'), 'NOT_READY:secret-provision:WRITER_STATE_ALREADY_PRESENT')
+    need(not exists(run.d / 'writer-state.json'), 'NOT_READY:secret-provision:WRITER_STATE_ALREADY_PRESENT')
     latches = {}
     for n in ONE_TIME_STEPS:
         lid = onetime_id(run, n)
@@ -5173,7 +5342,7 @@ def six_hour_rule(run, name, now=None):
         for step, code in (('baseline', ADMISSION_BASELINE_STALE), ('capacity', ADMISSION_CAPACITY_STALE)):
             r = chain_record(run.chain, step, 'PASS')
             need(r is not None, 'PREVIOUS_STEP_NOT_PASS')
-            need(dt.timedelta(0) <= now - dt.datetime.fromisoformat(r['at']) <= BASELINE_MAX_GAP, code)
+            within_six_hours(dt.datetime.fromisoformat(r['at']), now, code)
 
 def last_full_comparison(run):
     """The instant of the latest PASS that compared production in full (None if there is none)."""
@@ -5185,7 +5354,14 @@ def baseline_fresh(run, now=None):
     and now (begin AND close of closed-configuration, round 4: the no-pause block cannot pause after its start either)."""
     at = last_full_comparison(run)
     need(at is not None, 'PREVIOUS_STEP_NOT_PASS')
-    need(dt.timedelta(0) <= (now or dt.datetime.now(dt.timezone.utc)) - at <= BASELINE_MAX_GAP, BASELINE_STALE)
+    within_six_hours(at, now or dt.datetime.now(dt.timezone.utc), BASELINE_STALE)
+
+CLOCK_BEHIND = 'CLOCK_IS_BEHIND_THE_LAST_RECORD:SET_THE_CLOCK_AND_TRY_AGAIN'
+
+def within_six_hours(at, now, code):
+    """Round 20 (rt-nemesis): a clock that shows a time before the record is a wrong clock, not a stale comparison."""
+    need(now >= at, CLOCK_BEHIND)
+    need(now - at <= BASELINE_MAX_GAP, code)
 
 def writer_argv(run, binding, binding_sha):
     # From the per-process snapshot (the bytes the manifest check hashed): no second read in this process. The
@@ -5215,14 +5391,33 @@ def _kill_group(p):
 WRITER_STOP_POLL_SECONDS = 0.1
 STOP_DURING_WRITER = 'STOP_DURING_WRITER'
 
+STOP_LOOK_PATIENCE_SECONDS = 2.0
+
+class StopWatch:
+    """The look for a stop every WRITER_STOP_POLL_SECONDS while the writer runs. Round 20: a look that gets no answer is repeated; no
+    answer for STOP_LOOK_PATIENCE_SECONDS ends the writer (a stop could not be seen any more)."""
+    def __init__(self, d):
+        self.d, self.blind_since = d, None
+    def look(self):
+        if self.d is None:
+            return
+        try:
+            seen = stop_sighted(self.d, STOP_DURING_WRITER) is not None
+        except Refused:
+            self.blind_since = self.blind_since or time.monotonic()
+            need(time.monotonic() - self.blind_since < STOP_LOOK_PATIENCE_SECONDS, STOP_UNREADABLE)
+            return
+        self.blind_since = None
+        need(not seen, STOP_DURING_WRITER)
+
 def _wait_watching_stop(p, timeout, stop_dir):
     """Round 5: while the writer runs, a plain STOP file in the run directory (out of band, unlocked) ends it: the
     group is killed and the runner fails the step. Without a run directory this is a plain wait."""
     if stop_dir is None:
         return p.wait(timeout=timeout)
-    deadline = time.monotonic() + timeout
+    deadline, watch = time.monotonic() + timeout, StopWatch(stop_dir)
     while True:
-        need(stop_sighted(stop_dir, STOP_DURING_WRITER) is None, STOP_DURING_WRITER)
+        watch.look()
         try:
             return p.wait(timeout=min(WRITER_STOP_POLL_SECONDS, max(0.0, deadline - time.monotonic())))
         except subprocess.TimeoutExpired:
@@ -5300,10 +5495,10 @@ def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=Non
     partial-write-left:3654): READY after the preflight deadline refuses WRITER_TIMEOUT before on_ready (nothing is
     recorded, no latch, no GO); when GO is answered a new deadline starts: write_seconds(n) for the n planned writes."""
     import select
-    deadline = time.monotonic() + timeout
+    deadline, watch = time.monotonic() + timeout, StopWatch(stop_dir)
     buf, answered = b'', False
     while True:
-        need(stop_dir is None or stop_sighted(stop_dir, STOP_DURING_WRITER) is None, STOP_DURING_WRITER)
+        watch.look()
         need(time.monotonic() < deadline, 'WRITER_TIMEOUT')
         with interruptible():
             readable = select.select([ready_r] if not answered else [], [], [], WRITER_STOP_POLL_SECONDS)[0]
@@ -5369,7 +5564,9 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=
             raise Interrupted(sig)
         # An out-of-band STOP that landed with the record: no GO (the step then fails FAIL + STOP).
         stop_seen(run, name, 'STOP_SEEN_BEFORE_GO', 'STEP_FAILED_STOPPED:' + name + ':RUN_STOPPED_BEFORE_GO')
-        print(json.dumps({'step': name, 'status': 'UNKNOWN', 'latch': 'taken', 'planned_writes': writes}), flush=True)
+        with contextlib.suppress(Refused):  # round 20: a line nobody can see is no reason to end a step that took its latch
+            show(json.dumps({'step': name, 'status': 'UNKNOWN', 'latch': 'taken', 'planned_writes': writes}))
+        run.writer_released = True
         return True
 
     try:
@@ -5378,12 +5575,12 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=
         if str(e) == STOP_DURING_WRITER and not begun:
             # Round 17: the 0.1 s watch saw the STOP file during the preflight. Nothing is begun, but the run is
             # stopped durably even if the file is gone by now. (Once begun, _begin's own handler does FAIL + STOP.)
-            halt(run, name, STOP_DURING_WRITER)
+            halt(run, name, 'STOP_SEEN', STOP_DURING_WRITER)
         raise
     if not begun:
-        if os.path.lexists(run.d / 'writer-state.json'):
+        if exists(run.d / 'writer-state.json'):
             # Only a writer that ignored the protocol could leave a state file without GO: stop, never retry.
-            halt(run, name, 'WRITER_STATE_WITHOUT_LATCH')
+            halt(run, name, 'WRITER_UNFINISHED', 'WRITER_STATE_WITHOUT_LATCH')
             raise Refused('WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED')
         raise Refused('WRITER_PREFLIGHT_NOTHING_BEGUN:' + str(rc))
     if rc != 0:
@@ -5391,7 +5588,10 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=
     try:
         writer_state_check(run.d)
     except Refused as e:
-        return _close_locked(run, frozen, name, 'FAIL', None, confirmed=True, reason=str(e))
+        if str(e) != 'WRITER_STATE_UNREADABLE':
+            return _close_locked(run, frozen, name, 'FAIL', None, confirmed=True, reason=str(e))
+    # Round 20: the writer ended well. If its result cannot be read or recorded now, the step stays open: close it by hand.
+    run.writer_released = False
     return _close_locked(run, frozen, name, 'PASS', None, confirmed=True)
 
 def close(d, name, result, evidence, frozen_path, confirmed=False):
@@ -5415,10 +5615,10 @@ def _close(d, name, result, evidence, frozen_path, confirmed, seen):
         if sig is not None:
             raise Interrupted(sig)
         need(result in ('PASS', 'FAIL'), 'RESULT')
-        if result == 'PASS' and s['kind'] == 'writer' and not os.path.lexists(d / 'writer-state.json'):
+        if result == 'PASS' and s['kind'] == 'writer' and not exists(d / 'writer-state.json'):
             # Round 6 (A5): a writer step closed by hand (e.g. after a runner crash) with no writer-state at all
             # is FAIL + STOP, never PASS and never left open.
-            fail_step(run, name, 'WRITER_STATE_ABSENT')
+            halt(run, name, 'WRITER_UNFINISHED', 'WRITER_STATE_ABSENT')
             raise Refused('STEP_FAILED_STOPPED:' + name + ':WRITER_STATE_ABSENT')
         if result == 'PASS':
             stop_seen(run, name, 'STOP_SEEN_AT_CLOSE')  # round 6b/17: durable before refusing
@@ -5429,19 +5629,8 @@ def _close(d, name, result, evidence, frozen_path, confirmed, seen):
             blockers = open_blockers(name)
             need(not blockers, 'OPEN_DECISIONS:' + ','.join(blockers))
         return _close_locked(run, frozen, name, result, evidence, confirmed)
-    except Refused:
-        sig = take_pending()
-        if sig is None or not _begun(run, name):
-            raise  # a refused close leaves the step open: fix the evidence and close again
-        fail_step(run, name, 'SIGNAL_' + str(sig))
-        raise Refused('STEP_FAILED_STOPPED:' + name + ':Interrupted') from None
     except BaseException as e:
-        if _begun(run, name):
-            fail_step(run, name, 'EXCEPTION:' + type(e).__name__)
-            raise Refused('STEP_FAILED_STOPPED:' + name + ':' + type(e).__name__) from None
-        if run is not None and run.status(name) == 'PASS':
-            raise Refused('PASS_COMMITTED_THEN_' + type(e).__name__) from None
-        raise
+        end_or_leave(run, name, e)  # a refused close leaves the step open: fix the evidence and close again
 
 def verify_close(kind, ev, run, frozen, name, raw_sha):
     """Round 6b: malformed close evidence is a refusal that leaves the step open (EVIDENCE_MALFORMED), never an
@@ -5488,12 +5677,12 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
             export = ev if s['evidence'] in ('baseline', 'adopt') else next(
                 (ev[k] for k in NESTED_EXPORTS.get(s['evidence'], ()) if ev and k in ev), None)
             for line in export_words(export) if export else ():
-                print(json.dumps({'export_says': line}), flush=True)  # one line each, quoted
+                show(json.dumps({'export_says': line}))  # one line each, quoted
         with interruptible():
             confirm(f'CLOSE {name} {result} {run.head_code()}')
         if result == 'FAIL':
             # Round 18: a typed and accepted FAIL is durable before anything else happens (a kill cannot lose it).
-            stop_sighted(run.d, 'OPERATOR_FAIL:' + name, decided=True)
+            stop_sighted(run.d, 'OPERATOR_FAIL:' + name, decided='OPERATOR_FAIL')
     if result == 'PASS':
         # Round 5 (check-then-confirm): every verifier runs again with the clock at the commit instant (D12 first
         # due, BASELINE_STALE, freshness windows, files on disk); a different outcome refuses and leaves the step open.
@@ -5515,7 +5704,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
     if sig is not None:
         raise Interrupted(sig)
     if result == 'FAIL':
-        fail_step(run, name, note or 'OPERATOR_FAIL')
+        halt(run, name, 'OPERATOR_FAIL' if reason is None else 'WRITER_UNFINISHED', reason or '')
         run.later.append(({'step': name, 'status': 'FAIL', 'stop': True, 'rollback': s['rollback']}, 1))
     else:
         run.append(name, 'PASS', evidence_sha=ev_sha, note=note, facts=with_parts(facts, parts))
@@ -5580,5 +5769,5 @@ if __name__ == '__main__':
             print(json.dumps(line), file=sys.stderr)
         print('SITTING_REFUSED: ' + safe_text(e)[:300], file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths, ever
-        print('SITTING_REFUSED: unexpected ' + type(e).__name__ + '; no retry', file=sys.stderr)
+        print('SITTING_REFUSED: unexpected ' + type(e).__name__ + '; run status', file=sys.stderr)
         raise SystemExit(2)
