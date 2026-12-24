@@ -1283,8 +1283,11 @@ class MacKeychain:
                  env={'PATH': '/usr/bin:/bin'})
 
     def _read(self, service, missing_ok=False):
-        rc, out = run_tool([self.SECURITY, 'find-generic-password', '-a', self.ACCOUNT, '-s', service, '-w'],
-                           'KEYSTORE_READ_FAILED', ok=(0, self.NOT_FOUND), env={'PATH': '/usr/bin:/bin'})
+        for _ in range(1 if missing_ok else 2):  # round 21 (J6): an item that has to be there is said to be missing only after a second look
+            rc, out = run_tool([self.SECURITY, 'find-generic-password', '-a', self.ACCOUNT, '-s', service, '-w'],
+                               'KEYSTORE_READ_FAILED', ok=(0, self.NOT_FOUND), env={'PATH': '/usr/bin:/bin'})
+            if rc != self.NOT_FOUND:
+                break
         if rc == self.NOT_FOUND and missing_ok:
             return None
         need(rc != self.NOT_FOUND, 'KEYSTORE_ITEM_MISSING')
@@ -2457,14 +2460,32 @@ def open_blockers(name):
                   and (name in d['blocks'] or name.split(':')[0] in d['blocks']
                        or (name == 'decisions' and d['status'] not in ('DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED'))))
 
-def next_of(name, writer_state):
-    """What the operator does with a step that is open."""
+def writer_word(d):
+    """What the writer's state file says: None without one, '' if it gives no answer, else its status."""
+    there = _there(d / 'writer-state.json')
+    if not there:
+        return None if there is False else ''
+    try:
+        word = strict_json(bounded_read(d / 'writer-state.json', WRITER_STATE_LIMIT, 'WRITER_STATE'), 'WRITER_STATE')[1].get('status')
+    except Refused:
+        return ''
+    return word if type(word) is str and word else 'no status'
+
+def next_of(name, writer):
+    """What the operator does with a step that is open. writer: writer_word."""
     if name == 'decisions':
         return 'close decisions --result PASS (it asks for the fingerprints again)'
     if BY_NAME[name]['kind'] != 'writer':
-        return 'perform the actions that are not done yet, then close with evidence'
-    if writer_state:
+        return 'perform the actions that are not done yet, then close with evidence' + ('' if name != 'compliance-commission' else (
+            '. If the one-shot was started and did not print COMMISSIONED_CLOSED: do NOT run it again (its store is no longer empty: '
+            'EMPTY_STORE_REQUIRED for ever); close ' + name + ' --result FAIL and contact the coordinator'))
+    if writer == 'COMPLETE_HOLD':
         return 'the writer ran: close ' + name + ' --result PASS reads its state file'
+    if writer == '':
+        return 'the writer was started, and its state file cannot be read now: free the disk or look at the directory, then give status again'
+    if writer is not None:  # round 21 (J16): it was released and did not finish
+        return ('the writer did NOT finish (its state file says ' + json.dumps(safe_text(writer)[:40]) + '): some values may be written in production, and it can be started '
+                'only once; close ' + name + ' --result FAIL and contact the coordinator')
     return ('no writer-state.json: the writer was never released, and it can be started only once (R6-Q1): this run cannot go on; close '
             + name + ' --result FAIL and contact the coordinator')
 
@@ -2580,7 +2601,7 @@ def status(d):
         if opened is not None and out['stopped'] is False:
             # Round 20: a step that is begun although its command could not say so (a terminal gone, no answer): its actions again.
             s = BY_NAME[opened]
-            out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, _there(d / 'writer-state.json') is not False),
+            out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, writer_word(d)),
                                 **({'before_you_commit': NOTE_THE_TIME} if opened in COMMITTED_STEPS else {})}
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
@@ -3288,7 +3309,11 @@ def ids_are_what_they_say(ids, run):
     for role, name, i, created in ids:
         was = known.get(i.casefold())
         if was is not None:
-            need(was[0] == role, 'ID_IS_A_' + was[0].upper() + '_ID:' + role + ':' + name)
+            if was[0] != role:
+                raise refused_with('ID_IS_A_' + was[0].upper() + '_ID:' + role + ':' + name, [{
+                    'this_id': i, 'was_recorded_as': 'the ' + was[0] + ' of ' + was[1], 'how':
+                    'it was given as the receipt of the test alert, and that is recorded. Redeploy ' + name + ' (same configuration): its new deployment has an id of its '
+                    'own; then a fresh export or readback' if was[0] == 'receipt' else 'copy the id of the ' + role + ' of ' + name}])
             need(was[1] == name, 'READBACK_ID_OF_OTHER_SERVICE:' + name + ':' + was[1])
             need(created is None or second_of(created) == second_of(was[2]), 'DEPLOYMENT_CREATED_AT_CHANGED:' + name)
 
@@ -3755,7 +3780,8 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             # a deployment id, a commit, a receipt; compared case-insensitively, never against a facts key) refuses.
             # Offline the runner cannot prove the receipt is new to the alert provider; that stays the operator's.
             need(rid.casefold() not in recorded_strings(run_of(d, ctx)), 'ALERT_RECEIPT_REUSED')
-            return (note + '; control health and authentication PASS as read back; alert delivery receipt id well-formed '
+            return (note + '; control health and authentication PASS as read back; alert delivery receipt id ' + json.dumps(rid) + ' (compare it with the alert '
+                    'mail, not with a deployment) well-formed '
                     'and not one recorded earlier in this run (recorded; its delivery is the operator\'s readback, '
                     'not verified by the runner)', {'alert_delivery_receipt_id': rid})
         if extra == OWNER_HEALTH_KEYS:
@@ -4928,31 +4954,41 @@ def json_unescaped(text):
     return _JSON_ESCAPE.sub(one, text)
 
 # Round 20 (rt-gremlin words_halt, rt-inquisitor p1, rt-puppeteer guardtext): in text that is no JSON only a KEY counts: a quoted
-# token (its escapes decoded) followed by a colon. Quoted tokens are read left to right, so a word, a quote or a colon inside a
-# value is part of that value's token. Text so broken that a key is no longer quoted names none: refused, nothing begun.
+# token (its escapes decoded) followed by a colon, never a word in a value. Two readers; a key either of them sees is a key.
+#   paired_keys: quoted tokens read left to right, so what stands inside a value is part of that value's token. One quote too many or too
+#     few in front turns the pairs round, and every key behind it is lost (round 21: rt-gremlin guard_shift, rt-puppeteer p1).
+#   placed_keys (round 21): no pairs: at EVERY quote a token and a colon, where a key can stand: at the start of
+#     the text or of a line, or behind { [ } ] , another quote, a number, true, false or null. A word before it: running text; a backslash: inside a value.
+# Text so broken that a key is no longer quoted names none: refused, nothing begun.
 QUOTED = {'"': re.compile(r'"((?:[^"\\]|\\.)*)"', re.S), "'": re.compile(r"'((?:[^'\\]|\\.)*)'", re.S)}
 KEY_COLON = re.compile(r'\s{0,64}:')
+ANY_QUOTE = re.compile('["\']')
+PLACED = {q: re.compile(r'(?=' + q + r'((?:[^"\'\\\r\n]|\\.){1,200})' + q + r'\s{0,64}:)') for q in ('"', "'")}
+KEY_PLACE = re.compile(r'(?:^|[\r\n{}\[\],"\x27]|[0-9]|true|false|null)[ \t]{0,64}\Z')
 
-def quoted_keys(text):
+def paired_keys(text):
     """Every quoted token followed by a colon, escapes decoded. Linear: a quote that never closes is not tried again."""
-    at, kinds = 0, dict(QUOTED)
-    while kinds:
-        found = [(i, q) for i, q in ((text.find(q, at), q) for q in kinds) if i != -1]
-        if not found:
-            return
-        i, q = min(found)
-        mo = kinds[q].match(text, i)
-        if mo is None:
-            del kinds[q]
-            at = i + 1
-            continue
-        at = mo.end()
-        if KEY_COLON.match(text, at):
-            yield json_unescaped(mo.group(1))
+    kinds, mo = dict(QUOTED), ANY_QUOTE.search(text)
+    while mo is not None and kinds:
+        token = kinds[mo.group()].match(text, mo.start()) if mo.group() in kinds else None
+        if token is None:
+            kinds.pop(mo.group(), None)
+        elif KEY_COLON.match(text, token.end()):
+            yield json_unescaped(token.group(1))
+        mo = ANY_QUOTE.search(text, mo.end() if token is None else token.end())
+
+def placed_keys(text):
+    """Linear: a token ends at the next quote. Keys in double quotes; in single ones only where the text's first quote is one (a Python
+    print), so that such a print inside a string of a damaged export stays a value."""
+    first = ANY_QUOTE.search(text)
+    for q in ('"',) if first is None or first.group() == '"' else ('"', "'"):
+        for mo in PLACED[q].finditer(text):
+            if KEY_PLACE.search(text[max(0, mo.start() - 70):mo.start()]):
+                yield json_unescaped(mo.group(1))
 
 def guard_key_named(text):
     """Whether the text has a key of the guard's own (GUARD_SHARED_KEYS are not), in any letter case or with other separators."""
-    return any(re.sub('[^a-z0-9]', '', k.lower()) in _GUARD_MARKS for k in quoted_keys(text))
+    return any(re.sub('[^a-z0-9]', '', k.lower()) in _GUARD_MARKS for read in (paired_keys, placed_keys) for k in read(text))
 
 def guard_fatal_scan(data):
     """The guard facts looked for in evidence bytes that strict_json refused (duplicate key, bad character, NaN, byte-order mark, broken
@@ -5092,7 +5128,12 @@ def stop(d, plan_path):
               'seconds.' % STOP_DEADLINE_SECONDS, file=sys.stderr, flush=True)
     with key_store_deadline(STOP_DEADLINE_SECONDS), Command(d, 'stop') as seen:
         with key_store_deadline(HALT_DEADLINE_SECONDS):  # the halt below keeps its own half
-            run, _, _, _ = open_run(d, plan_path, allow_unanchored=True)
+            try:
+                run, _, _, _ = open_run(d, plan_path, allow_unanchored=True)
+            except Refused as e:
+                if str(e) != 'KEYSTORE_ITEM_MISSING':
+                    raise
+                return stop_without_the_key_store(d)
             seen.append(run)
             claims, anchored = stop_claims(run)
             revoke = revoke_due(run, claims, anchored)  # round 9
@@ -5127,6 +5168,22 @@ def stop(d, plan_path):
         fsync_dir(d)
         run.later.append(({'run': 'STOPPED', 'anchored': True, 'step': name, 'revoked': sorted(revoke),
                            'evidence_claims': written}, None))
+    return 'FAIL'
+
+def stop_without_the_key_store(d):
+    """Round 21 (J6): the key store answered, twice, that an item of this run is not there (a keychain that was reset, another Mac or another
+    user): the run can never go on, and no record can be written. A person can still stop it: the marker and the STOP file."""
+    run_id = bound_run_id(d)
+    need(run_id is not None, 'KEYSTORE_ITEM_MISSING')
+    show(json.dumps({'key_store': 'HAS_NO_RECORD_OF_THIS_RUN', 'run_id': run_id, 'what_it_means':
+                     'this run cannot go on with this key store. If this is not the Mac and the user it was begun with: go back to them. Otherwise stop it '
+                     'here and contact the coordinator'}))
+    with interruptible():
+        confirm('STOP ' + run_id[:8])
+    held = stop_sighted(d, 'STOP_COMMAND', decided='STOP_COMMAND')
+    filed = write_stop(d, 'stop', 'STOP_COMMAND:KEYSTORE_ITEM_MISSING') or 'STOP_FILE' in held.layers
+    need(held.durable or filed, 'STOP_NOT_WRITTEN' + undurable(held))
+    show(json.dumps({'run': 'STOPPED', 'anchored': False, 'key_store': 'HAS_NO_RECORD_OF_THIS_RUN', 'held_by': (['MARKER'] if held.durable else []) + (['STOP_FILE'] if filed else [])}))
     return 'FAIL'
 
 def stop_claims(run):

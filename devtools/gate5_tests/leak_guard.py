@@ -4,7 +4,7 @@ imports every *.py here; runner2_support imports it for a module run alone) make
 it found before that test, and after every class (its setUpClass and tearDownClass included) what was there when the first test began.
 What is compared: every attribute, by identity, of each gate5 module and of the classes they define, of builtins and of the standard
 modules tests patch (the list below, and every other module the tests' own sources patch: patched_by_the_tests); the contents of
-the lists, dicts and sets a gate5 module holds; the standard streams, the whole environment, the current directory, the umask, the
+the lists, dicts and sets a gate5 module holds; the same of runner2_support and oracle_facts (round 21); the standard streams, the whole environment, the current directory, the umask, the
 signal handlers, the signal mask and the core-dump limit. A file that is dropped without being closed is a failure too. A
 difference is a failure that names the test (or class) and what it changed; it is put back, so that no other test is blamed for it."""
 import ast
@@ -34,8 +34,11 @@ STREAMS = ("stdin", "stdout", "stderr", "argv", "exit", "excepthook", "getrecurs
 GONE = object()
 OWN = {("tempfile", "_name_sequence"), ("builtins", "_")}  # assigned by the library itself at first use
 tempfile.gettempdir()  # the same: tempfile.tempdir is set by the first call
-# The runner's own cache of the gate5 files, filled at the first read (tests that need it empty say so: _reset_snapshot)
-FILLED = {("sitting_runner", "_SNAP")}
+HELD = ("runner2_support", "oracle_facts")  # round 21 (rt-counterfeit J29): what every test here builds on and expects
+# Filled on purpose while tests run: these caches of the support module hold answers by what was asked, or the latest thing a test made.
+FILLED = {("runner2_support", k) for k in ("_RAW_BASELINES", "_FROZEN", "_LAST_RUN", "_GIT_ANSWERS", "_PARSED", "_BEFORE", "_MERGE_FIXTURE")}
+# The runner's own cache of the gate5 files, filled at the first read, emptied by _reset_snapshot: what it holds must be the file (snapshot_wrong).
+SNAPSHOT = ("contents of sitting_runner", "_SNAP")
 DROPPED = []  # what the interpreter could not raise: a file that was dropped open (one_test empties it)
 _PATCHED = {}  # patched_by_the_tests(), once
 _OWNERS = {}  # {name of a loaded module: {name: object}, empty when it is not compared}
@@ -49,7 +52,7 @@ def owners():
     for name in [n for n in list(sys.modules) if n not in _OWNERS]:
         m = sys.modules[name]
         file = getattr(m, "__file__", None)
-        mine = file and os.path.dirname(os.path.realpath(file)) == GATE5 and name != "__main__"
+        mine = file and (os.path.dirname(os.path.realpath(file)) == GATE5 and name != "__main__" or name in HELD)
         _OWNERS[name] = {name: m, **{name + "." + k: v for k, v in vars(m).items() if type(v) is type and v.__module__ == name}} if mine else {}
     for found in _OWNERS.values():
         out.update(found)
@@ -142,6 +145,16 @@ def equal(owner, a, b):
     return same(a, b) or ((owner.startswith("contents of ") or owner == "process") and type(a) is type(b) and a == b)
 
 
+def snapshot_wrong(was, now):
+    """The paths whose kept bytes were changed, or are not those of the file there. An emptied cache, or a file of a test that is gone, is no leak."""
+    def on_disk(p):
+        try:
+            return Path(p).read_bytes()
+        except OSError:
+            return None
+    return [p for p, x in now.items() if (p in was and x != was[p] and x != on_disk(p)) or (p not in was and on_disk(p) not in (None, x))]
+
+
 def changed(before, after):
     """[(owner, attribute)] that differ. An owner that was not loaded before (a module imported by the test) is no change."""
     out = []
@@ -149,7 +162,7 @@ def changed(before, after):
         now = after.get(n, {})
         if was.keys() == now.keys() and all(map(operator.is_, was.values(), map(now.__getitem__, was))):
             continue  # quick: nearly always
-        out += [(n, k) for k in {**was, **now} if not equal(n, was.get(k, GONE), now.get(k, GONE)) and (n, k) not in OWN
+        out += [(n, k) for k in {**was, **now} if (snapshot_wrong(was.get(k, {}), now.get(k, {})) if (n, k) == SNAPSHOT else not equal(n, was.get(k, GONE), now.get(k, GONE))) and (n, k) not in OWN
                 and (n == "builtins" or not (k.startswith("__") and k.endswith("__")))]
     return sorted(out)
 
@@ -169,6 +182,8 @@ def put_back(before, keys):
         elif (owner, k) == ("process", "core-dump limit"):
             with contextlib.suppress(ValueError, OSError):  # a lowered hard limit cannot be raised again: said, not mended
                 resource.setrlimit(resource.RLIMIT_CORE, v)
+        elif (owner, k) == SNAPSHOT:
+            sys.modules["sitting_runner"]._reset_snapshot()
         elif owner.startswith("contents of "):
             held = getattr(sys.modules[owner[len("contents of "):]], k, None)
             if v is not GONE and type(held) in (list, bytearray):

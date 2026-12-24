@@ -143,6 +143,8 @@ class Landed(r4.Base):
                             self.assertIn(WAY, more)
                         st = sr.status(self.run)
                         self.assertEqual((st["stopped"], self.status_of(step)), (False, "UNKNOWN"))
+                        if step == "compliance-commission":  # round 21: and more (round21_texts.Advice)
+                            st["open_step"]["next"] = st["open_step"]["next"].split(". If the one-shot")[0]
                         self.assertEqual(st["open_step"], {"step": step, "actions": BY_NAME[step]["actions"], "rollback": BY_NAME[step]["rollback"],
                                                            "next": "perform the actions that are not done yet, then close with evidence",
                                                            **({"before_you_commit": sr.NOTE_THE_TIME} if step in rs.COMMITTED else {})})

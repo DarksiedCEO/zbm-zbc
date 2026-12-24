@@ -49,7 +49,8 @@ HALTS = {("Command.look_at_sitting1", "'SITTING1_STOPPED'"), ("Run._commit", "'R
          ("registry_guard", "'EVIDENCE_CLAIMED_ELSEWHERE'"), ("registry_guard", "'REGISTRY_DAMAGED'"), ("sitting1_bound.__enter__", "cause"),
          ("stop", "'STOP_COMMAND'"), ("stop_seen", "'STOP_SEEN'"), ("verify_pre", "str(e)")}
 SEEN = {("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"), ("latch_read", "found=('KEY_STORE',)"), ("load_chain", "found=('CHAIN',)"),
-        ("state_read", "found=('CHAIN',)"), ("status.look", "found=tuple(found)"), ("stop", "decided='STOP_COMMAND'")}
+        ("state_read", "found=('CHAIN',)"), ("status.look", "found=tuple(found)"), ("stop", "decided='STOP_COMMAND'"),
+        ("stop_without_the_key_store", "decided='STOP_COMMAND'")}  # round 21 (J6): the same typed stop; no record can be written
 
 
 def nodes(tree=TREE, where=()):
@@ -85,7 +86,7 @@ class OneFunctionEnds(unittest.TestCase):
                 f = getattr(n.func, "id", getattr(n.func, "attr", ""))
                 if f in ("write_stop", "latch_stop", "_mark_stop", "set_stop") or (f == "append" and len(n.args) > 1 and getattr(n.args[1], "value", "") in ("STOP", "FAIL")):
                     writers[f].add(where)
-        self.assertEqual(writers, {"write_stop": {"halt"}, "latch_stop": {"halt"}, "_mark_stop": {"stop_sighted"}, "append": {"halt"},
+        self.assertEqual(writers, {"write_stop": {"halt", "stop_without_the_key_store"}, "latch_stop": {"halt"}, "_mark_stop": {"stop_sighted"}, "append": {"halt"},
                                    "set_stop": {"latch_stop", "stop_latched_read_only"}})  # a stop that is already seen gets its latch
 
     def test_every_except_clause(self):
@@ -153,11 +154,11 @@ CLAUSES = {
     "sitting1_held.__enter__": ["Refused raise", "OSError raise", "Refused raise", "OSError raise", "Refused raise", "BaseException raise"],
     "sitting1_seen_stopped": ["(Refused, OSError) answer"], "state_read": ["OSError raise", "Refused raise"],
     "status": ["Refused answer", "Refused answer", "Refused answer", "(Refused, OSError) answer", "Refused answer", "Refused answer"],
-    "status.latch_of": ["(Refused, OSError) answer"], "status.look": ["Refused answer"], "stop": ["(Refused, OSError) answer"],
+    "status.latch_of": ["(Refused, OSError) answer"], "status.look": ["Refused answer"], "stop": ["Refused raise", "(Refused, OSError) answer"],
     "stop_claims": ["(Refused, OSError, ValueError) answer"],
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"],
     "typed_instant": ["Refused raise"], "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"],
-    "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"]}
+    "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"], "writer_word": ["Refused answer"]}
 
 
 class Killed(BaseException):
@@ -514,6 +515,7 @@ class GuardText(r13.LiveBase):
             return refused(sr.main, ["begin", "secret-commit", "--run", str(self.run), "--plan", str(self.plan), "--evidence", str(f)]), sr.status(self.run)["stopped"]
 
     def test_each_kind_of_file(self):
+        """On the lost-run list: the guard's fatal facts, its wrong shape, and bytes that are no text."""
         good = json.dumps(T.guard()).encode()
         fatal, bom = good.replace(b'"railway_config_apply_used": false', b'"railway_config_apply_used": true'), b"\xef\xbb\xbf"
         self.assertNotEqual(good, fatal)
@@ -533,7 +535,7 @@ class GuardText(r13.LiveBase):
         for text, keys in (('{"a": 1, "b" : [2', ["a", "b"]), ("{'a': \"b: c\", 'd':", ["a", "d"]), ('"a\\u0062": 1', ["ab"]), ('"a" "b": 1', ["b"]),
                            ('"x: y', []), ("a: 1", []), ("", []), ('"' * 50001, [])):
             began = time.monotonic()
-            self.assertEqual(list(sr.quoted_keys(text)), keys, text[:40])
+            self.assertEqual(list(sr.paired_keys(text)), keys, text[:40])
             self.assertLess(time.monotonic() - began, 1)
 
 

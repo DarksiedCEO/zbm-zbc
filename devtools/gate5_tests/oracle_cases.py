@@ -554,7 +554,7 @@ CASES = {
         ('sitting_runner.STAGED_EXTRA', (1, 1), 'set', 2),]),
     'control-activation|staged|captured_at two hours old': ('refused:HEALTH_NOT_FRESH', [
         ('sitting_runner.HEALTH_STEPS', (), 'tuple', 0),]),
-    'control-activation|staged|what it says': ('["staged/committed services: coordinator,observer; control health and authentication PASS as read back; alert delivery receipt id well-formed and not one recorded earlier in this run (recorded; its de ... f8d4b8a7718610deacce149fb28b69bb2b0af81d8f0a290e6ef4ed92de00e336', [
+    'control-activation|staged|what it says': ('["staged/committed services: coordinator,observer; control health and authentication PASS as read back; alert delivery receipt id \\"rehearsal-receipt\\" (compare it with the alert mail, not with a depl ... e00cba1ba2d3277f02e84e13da4b5f0cd16dc23ea49623b5587da6540d47f9e9', [
         ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1), 'tuple', 1),]),
     'crash-notification|crash|as it is': ('ok', [
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 15), ('sitting_runner.CRASH_KEYS', (), 'set', 0), ('sitting_runner.CRASH_KEYS', (), 'set', 3),
@@ -899,8 +899,7 @@ CASES = {
         ('credential_plan.DIRECT', (1, 1), 'tuple', 1), ('credential_plan.DIRECT', (1, 1, 1), 'tuple', 1),
         ('credential_plan.REQUIRED', (80,), 'tuple', 1),]),
     'cut off text|apply': ('"RAILWAY_CONFIG_APPLY_USED"', [
-        ('sitting_runner.GUARD_FATAL_RAW', (), 'tuple', 0), ('sitting_runner.GUARD_FATAL_RAW', (0,), 'tuple', 1),
-        ('sitting_runner.QUOTED', (), 'dict', 0),]),
+        ('sitting_runner.GUARD_FATAL_RAW', (), 'tuple', 0), ('sitting_runner.GUARD_FATAL_RAW', (0,), 'tuple', 1),]),
     'cut off text|status': ('"COMPLIANCE_STARTED_PAST_CONFIG_LOAD"', [
         ('sitting_runner.GUARD_FATAL_RAW', (), 'tuple', 2), ('sitting_runner.GUARD_FATAL_RAW', (2,), 'tuple', 1),]),
     'cut off text|stopped': ('"COMPLIANCE_STARTED_PAST_CONFIG_LOAD"', [
@@ -1391,8 +1390,10 @@ CASES = {
     'must run at|schedule-activation': ('[]', [
         ('sitting_runner.STEP_CHANGES', (14, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (14, 1), 'tuple', 1),
         ('sitting_runner.STEP_CHANGES', (14, 1), 'tuple', 2),]),
+    'named in text|captured_at': ('null', [
+        ('sitting_runner.PLACED', (), 'dict', 0), ('sitting_runner.PLACED', (), 'dict', 1),]),
     'named in text|compliance_deployments': ('"GUARD_EVIDENCE_MALFORMED"', [
-        ('sitting_runner.GUARD_FATAL_RAW', (1,), 'tuple', 0), ('sitting_runner.QUOTED', (), 'dict', 1),]),
+        ('sitting_runner.GUARD_FATAL_RAW', (1,), 'tuple', 0),]),
     'named in text|deployment_status': ('"GUARD_EVIDENCE_MALFORMED"', [
         ('sitting_runner.GUARD_FATAL_RAW', (2,), 'tuple', 0),]),
     'named in text|railway_config_apply_used': ('"GUARD_EVIDENCE_MALFORMED"', [
@@ -1563,6 +1564,10 @@ CASES = {
         ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 2),
         ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 4),]),
+    'read by pairs|double': ('"COMPLIANCE_STARTED_PAST_CONFIG_LOAD"', [
+        ('sitting_runner.QUOTED', (), 'dict', 0),]),
+    'read by pairs|single': ('"GUARD_EVIDENCE_MALFORMED"', [
+        ('sitting_runner.QUOTED', (), 'dict', 1),]),
     'record|admission admission': ('ok', [
         ('sitting_runner.KIND_STEPS', (1, 1), 'tuple', 3),]),
     'record|admission baseline': ('ok', [

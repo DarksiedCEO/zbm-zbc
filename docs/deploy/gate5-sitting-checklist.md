@@ -1593,7 +1593,7 @@ run id, so that renaming the directory loses nothing. Deleting the leftover late
 - Guard slot (`--evidence` of secret-commit and compliance-commission): JSON without any guard key (the export, a readback, another
   file) is a plain refusal, `THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE`: nothing is begun, give the right file. JSON with a guard
   key is judged as the guard: a fatal fact or a wrong shape stops the run. Text that is not valid JSON stops the run if it has a
-  key of the guard's own as a key [Round 20: a quoted name followed by a colon, escapes decoded; not a word in a value or in running text] (a
+  key of the guard's own as a key [Round 20: a quoted name followed by a colon, escapes decoded; not a word in a value or in running text; Round 21: a quote too many or too few in front hides none] (a
   guard cut short does) or is not text in any encoding; otherwise it is a plain refusal (an export cut
   short: `captured_at` and `unrelated_staged_changes`, which other files have too, do not count).
 - Export slot: a guard there is a plain refusal (`THE_EXPORT_FILE_IS_GUARD_EVIDENCE`).
@@ -1644,18 +1644,40 @@ A merge commit made on a moved main cannot be repaired in this run.
 "Could not read", "busy", "locked", "timed out" and "could not print" never end a run. They refuse, with what to do: `NOT_DONE:...:TRY_AGAIN`,
 `EVIDENCE_REGISTRY_UNREADABLE`, `KEYSTORE_READ_FAILED`: unlock the keychain or free the disk, and give the same command again.
 
+**What `status` says about an open secret-provision** [Round 21]. The writer ran to its end: close PASS. The writer did NOT finish (its state file has
+another word than COMPLETE_HOLD): some values may be written; close FAIL, contact the coordinator. The state file cannot be read now: free the disk, `status` again.
+
+**`ID_IS_A_RECEIPT_ID:deployment:<service>`** [Round 21]. A deployment's id was given as the receipt of the test alert. The screen of control-activation shows the
+receipt before you confirm: compare it with the alert mail. If it happened: redeploy that service (same configuration) and take the export again.
+
+**What counts as a key of the guard in a damaged file** [Round 21]. A quoted name followed by a colon, wherever a key can stand (at the start, behind a brace, a comma,
+another quote, a number, true, false, null). A quote too many or too few in front hides nothing any more. The word inside a sentence is no key.
+
 **A step that is begun, and nothing was shown.** A refusal that starts with `STEP_IS_BEGUN_THEN_` came after the step's record: do not begin
 it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its actions, its rollback and what comes next.
 `PASS_COMMITTED_THEN_` means the PASS stands.
 
 **How a run can still be lost** (a new run directory and the coordinator are needed; after the repoint there is no fresh-run recovery):
+<!-- lost runs: begin -->
 1. A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file.
 2. The key store takes that head, does not say so, and does not show it when asked four more times over 3.5 seconds (all within 30 seconds).
-3. secret-provision: anything that ends the writer after GO before it is done; or, between its record and GO (a few milliseconds), a kill,
-   a run directory that cannot be looked at for 2 seconds, or a directory sync that fails four times in 3.5 seconds. The writer starts once per project, whatever happened (R6-Q1).
-4. Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.
-5. A guard file with a fatal fact, a guard of a wrong shape, or a guard file that is no text.
-6. The first due passes before control-activation and schedule-activation are done, or the 6 hours before closed-configuration pass.
+3. secret-provision: anything that ends the writer after GO before it is done; or, between its record and GO (a few milliseconds), a kill, a
+   run directory that cannot be looked at for 2 seconds, or a directory sync that fails four times in 3.5 seconds. The writer starts once
+   per project, whatever happened (R6-Q1).
+4. compliance-commission: the one-shot was started and did not print COMMISSIONED_CLOSED (the Ledger did not answer, the service was
+   stopped). Its store is no longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again: close FAIL and contact the
+   coordinator. Before you start it: the Ledger runs and is healthy.
+5. Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.
+6. A guard file with a fatal fact, a guard of a wrong shape, or a guard file that is no text.
+7. An item of this run is gone from the key store: `KEYSTORE_ITEM_MISSING` at every command (the keychain was reset, or this is another Mac
+   or another user: then go back to the first). `stop` still stops the run: it writes the marker and the STOP file, and says that the key
+   store has no record of it.
+8. control-activation or schedule-activation is not closed 60 minutes before the first due (11:00 UTC on the day after closed-configuration,
+   Los Angeles date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer.
+9. More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.
+<!-- lost runs: end -->
+
+While production-branch-repoint is only begun there is a way back: see "The way back while the repoint is only begun" below.
 
 **Which services must run a step's change.** A setting or a name that is only staged does nothing. The runner asks for a deployment it did
 not know before the step, created after the step's begin:
@@ -1689,7 +1711,7 @@ back, then deploy backup-trigger.
 `BASELINE_FIELD_MISSING:service.latestDeployment.status`). Known words: SUCCESS; SLEEPING (running only where app sleeping is on);
 BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING, REMOVING (`SERVICE_NOT_RUNNING_YET`: wait and export again); FAILED, CRASHED, REMOVED,
 SKIPPED, NEEDS_APPROVAL (`SERVICE_NOT_RUNNING`: redeploy and export again). Any other word refuses by name,
-`DEPLOYMENT_STATUS_NOT_KNOWN:<service>:<word>`. What Railway really shows for each case is a dry-run item (item 4); it was not seen yet.
+`DEPLOYMENT_STATUS_NOT_KNOWN:<service>:"<word>":ASK_THE_COORDINATOR`. What Railway really shows for each case is a dry-run item (item 4); it was not seen yet.
 
 **No deployment is later than the export that shows it** (`BASELINE_DEPLOYMENT_AFTER_THE_EXPORT`): take the export again.
 

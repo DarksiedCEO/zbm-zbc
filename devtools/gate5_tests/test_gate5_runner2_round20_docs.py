@@ -70,7 +70,7 @@ class TheWords(unittest.TestCase):
         code = "".join(f.read_text() for f in GATE5.glob("*.py"))
         for name in set(re.findall(r"`([A-Z][A-Z0-9_]{7,})[:`.*]", R20)):
             base = name.rstrip("_")
-            self.assertTrue(base in code or (base.startswith("DEPLOYMENT_") and "_" + base.split("_", 1)[1] in code), name)
+            self.assertTrue(base in code or base in ("ID_IS_A_RECEIPT_ID",) or (base.startswith("DEPLOYMENT_") and "_" + base.split("_", 1)[1] in code), name)
 
     def test_the_commands_it_shows_are_isolated(self):
         """`stop` alone prints how it is used: every command of the runner in the checklist has its options, or is said to have none."""

@@ -271,6 +271,9 @@ def text_cases():
         out["named in text|" + k] = lambda k=k: answer(sr.guard_fatal_scan, ("{'%s': 1, x" % k.title()).encode())
     for n, t in (("apply", '{"railway_config_apply_used": true, '), ("stopped", '{"stopped_at": "listener", '), ("status", '{"deployment_status": "RUNNING", ')):
         out["cut off text|" + n] = lambda t=t: answer(sr.guard_fatal_scan, t.encode())
+    # round 21: what only the reader by pairs sees: a key behind a word, a key in the other kind of quotes
+    out["read by pairs|double"] = lambda: answer(sr.guard_fatal_scan, b'{"a": 1 word "stopped_at": 1, x')
+    out["read by pairs|single"] = lambda: answer(sr.guard_fatal_scan, b"{\"a\": 1 word 'stopped_at': 1, x")
     for e, c in (("b", "\b"), ("f", "\f"), ("n", "\n"), ("r", "\r"), ("t", "\t")):
         out["escape|" + e] = lambda e=e: answer(lambda: [ord(x) for x in sr.json_unescaped("\\" + e)])
     for code in ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "RAILWAY_CONFIG_APPLY_USED", "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE"):

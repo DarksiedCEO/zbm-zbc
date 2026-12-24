@@ -694,7 +694,8 @@ def check_baseline_values(b, expect, staged=None):
         ld = s['latestDeployment']
         need(ld is None or (uuid_ok(ld.get('id')) and _instant(ld.get('at')) and _str(ld.get('status'), DEPLOYMENT_STATUS)),
              'BASELINE_VALUE:latestDeployment')
-        need(ld is None or ld['status'] in DEPLOYMENT_STATUSES, 'DEPLOYMENT_STATUS_NOT_KNOWN:' + s['service']['name'] + ':' + str(ld and ld['status']))
+        need(ld is None or ld['status'] in DEPLOYMENT_STATUSES, 'DEPLOYMENT_STATUS_NOT_KNOWN:' + s['service']['name'] + ':'
+             + json.dumps(ld and ld['status']) + ':ASK_THE_COORDINATOR')  # round 21 (J15): a word of the export's is quoted and never the last: it is no advice
         need(ld is None or _instant(ld['at'], latest), 'BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:' + s['service']['name'])
         d = s['domains']
         need(set(d) == {'serviceDomains', 'customDomains'}

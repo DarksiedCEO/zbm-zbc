@@ -240,7 +240,7 @@ class Table(r18.Base):
 O_ATTESTED = {"merge"}
 
 
-SHOWS = {"said": 1, "say": 1, "confirm_decisions": 2, "_run_writer.on_ready": 1, "_close_locked": 1}
+SHOWS = {"stop_without_the_key_store": 2, "said": 1, "say": 1, "confirm_decisions": 2, "_run_writer.on_ready": 1, "_close_locked": 1}
 
 
 class EveryState(unittest.TestCase):

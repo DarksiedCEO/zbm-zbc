@@ -159,10 +159,10 @@ class EndState(Base):
         for step, kind in (("baseline", "baseline"), *sorted(EXPORTS)):
             ev, run, now = self.at(step, kind)
             svc(export_of(ev), "legal")["latestDeployment"]["status"] = "COMPLETED"
-            self.assertEqual(self.verify(step, kind, ev, run, now), "DEPLOYMENT_STATUS_NOT_KNOWN:legal:COMPLETED", (step, kind))
+            self.assertEqual(self.verify(step, kind, ev, run, now), "DEPLOYMENT_STATUS_NOT_KNOWN:legal:\"COMPLETED\":ASK_THE_COORDINATOR", (step, kind))
         b, _ = rs.live_shape_export("sitting", captured="2026-12-22T18:00:00Z")
         svc(b, "legal")["latestDeployment"]["status"] = "COMPLETED"
-        self.assertEqual(refused(fp.check_baseline, b, "sitting"), "DEPLOYMENT_STATUS_NOT_KNOWN:legal:COMPLETED")
+        self.assertEqual(refused(fp.check_baseline, b, "sitting"), "DEPLOYMENT_STATUS_NOT_KNOWN:legal:\"COMPLETED\":ASK_THE_COORDINATOR")
 
     def test_the_service_that_is_crashed_on_purpose(self):
         """crash-notification makes a deployment of backup-trigger crash; schedule-activation, the next step, deploys it again, so the

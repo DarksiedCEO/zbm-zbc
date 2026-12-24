@@ -17,7 +17,9 @@ sys.path.insert(0, str(TESTS.parents[1] / "deploy/gate5"))
 sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import leak_guard  # noqa: E402
+import oracle_facts as O  # noqa: E402
 import provision_operator as po  # noqa: E402
+import runner2_support as rs  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 
@@ -46,7 +48,12 @@ LEFT = {  # what a test leaves -> (how, the name the guard gives it)
     "an entry of a table": (lambda: sr.ENDS.__setitem__("x", ()), "contents of sitting_runner.ENDS"),
     "an entry of a table gone": (lambda: sr.STATE_STOPS.pop("KEYSTORE_"), "contents of sitting_runner.STATE_STOPS"),
     "a longer list": (lambda: sr.STEPS.append({}), "contents of sitting_runner.STEPS"),
-    "subprocess.run": (lambda: patch.object(subprocess, "run", None).start(), "subprocess.run")}
+    "subprocess.run": (lambda: patch.object(subprocess, "run", None).start(), "subprocess.run"),
+    # Round 21 (rt-counterfeit J29): three places it did not see
+    "the runner's snapshot of a file": (lambda: (sr.gate5_text("open_decisions.json"), sr._SNAP.__setitem__(str(sr.DECISIONS), b"{}")), "contents of sitting_runner._SNAP"),
+    "a function of the support module": (lambda: patch.object(rs, "own_latches", None).start(), "runner2_support.own_latches"),
+    "a table of the support module": (lambda: rs.IMAGES.__setitem__("ledger", "0" * 64), "contents of runner2_support.IMAGES"),
+    "a literal of the oracle": (lambda: O.OPERATIONS.pop("portal"), "contents of oracle_facts.OPERATIONS")}
 
 
 def outcome(*cases):
