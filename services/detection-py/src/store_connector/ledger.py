@@ -29,6 +29,7 @@ answers locally.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import re
 import socket
@@ -62,6 +63,11 @@ class LedgerUnreadable(Exception):
 
 
 READ_PAGE_MAX = 10_000                        # ledger-rust MAX_PAGE (server.rs)
+
+
+def takes_budget(call) -> bool:
+    """Whether a ledger client's method takes ``budget``: the seconds its caller has left (HttpLedger's do)."""
+    return "budget" in inspect.signature(call).parameters
 
 
 def payload_sha256(payload: dict) -> str:
@@ -200,11 +206,15 @@ class HttpLedger:
         finally:
             watchdog.cancel()
 
-    def record(self, event_id, event_type, subject_id, payload, summary) -> None:
+    def _end(self, budget: Optional[float]) -> float:
+        """When this call must be over: its own deadline, or the caller's remaining ``budget`` when that is less."""
+        return time.monotonic() + (self._deadline if budget is None else min(self._deadline, budget))
+
+    def record(self, event_id, event_type, subject_id, payload, summary, budget: Optional[float] = None) -> None:
         _check(event_id, event_type, subject_id, summary)
         body = {"event_id": event_id, "department": self._department, "event_type": event_type, "actor": ACTOR,
                 "subject_id": subject_id, "payload_sha256": payload_sha256(payload), "summary": summary}
-        end = time.monotonic() + self._deadline
+        end = self._end(budget)
         for _ in range(2):                        # deterministic id: a retry is idempotent on the ledger
             got = self._try("POST", "/ledger/events", end, json=body,
                             headers={"Authorization": f"Bearer {self._token.reveal()}"})
@@ -219,7 +229,7 @@ class HttpLedger:
                 break
         raise LedgerNotRecorded("the ledger did not record the event")
 
-    def read_events(self, after_seq: Optional[int], limit: int) -> list:
+    def read_events(self, after_seq: Optional[int], limit: int, budget: Optional[float] = None) -> list:
         """One page of this client's department: ``GET /ledger/entries?department=&limit=[&after_seq=]`` (ledger-rust
         sweep F-2: entries with seq > after_seq, in seq order; fewer than ``limit`` means the end). LedgerUnreadable
         on anything but a 200 with a JSON list, within the call's overall deadline."""
@@ -230,7 +240,7 @@ class HttpLedger:
         params = {"department": self._department, "limit": str(limit)}
         if after_seq is not None:
             params["after_seq"] = str(after_seq)
-        end = time.monotonic() + self._deadline
+        end = self._end(budget)
         for _ in range(2):                        # a read has no side effect: one retry on a transport error
             got = self._try("GET", "/ledger/entries", end, params=params,
                             headers={"Authorization": f"Bearer {self._token.reveal()}"})

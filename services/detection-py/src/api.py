@@ -43,6 +43,7 @@ from agents import (
     broken_store_flows,
     contract_pricing_term_drift,
     coupon_claims,
+    coupon_leaks,
     cross_channel_attribution,
     discount_misuse,
     failed_payments,
@@ -794,10 +795,6 @@ def _run_agent(detect: Callable[[list[_T]], list[Finding]], items: list[_T], fie
             msg = _agent_error_message(members[0], err)
             errors.extend({"type": "agent_value_error", "loc": ["body", field, i], "msg": msg} for i in indexes)
             continue
-        except coupon_claims.ClaimsUnavailable:
-            # integration-7: Lane L's claim-book refusal is not an agent bug; its route answers its own coded 503
-            # (COUPON_LEDGER_*), at the first refusal, so no later group records a claim (docs/rr/coupon-leaks.md s6)
-            raise
         except Exception as err:  # noqa: BLE001 - fail closed: an agent bug is a closed 503, never a 500
             kind = type(err).__name__
             _LOG.error("agent raised %s on %s; answered 503 agent_internal_error", kind, field)
@@ -879,14 +876,31 @@ def detect_coupon_leaks(req: CouponLeaksRequest = Depends(wire_body(CouponLeaksR
     its figure capped by earlier claims (agents/coupon_claims.py); the ledger unreadable or a claim not recorded:
     503 with a reason code and no findings at all (fail closed)."""
     keys = frozenset(code_key(u.code) for u in req.coupon_uses)
-    report = functools.partial(coupon_claim_book().report, client_id=req.client_id, as_of=req.as_of,
-                               rules=req.rules, request_keys=keys)
-    try:
-        findings = _run_agent(report, req.coupon_uses, "coupon_uses", group_by=lambda u: code_key(u.code))
-    except coupon_claims.ClaimsUnavailable as e:
+    ask = {"as_of": req.as_of, "rules": req.rules, "request_keys": keys}
+
+    def check(uses: list[CouponUse]) -> list[Finding]:
+        coupon_leaks.episodes(uses, **ask)
+        return []
+
+    # First every code's records are checked, so a refused code names its own rows and nothing has been claimed yet.
+    # Then the whole request makes one claim-book call, with one deadline.
+    _run_agent(check, req.coupon_uses, "coupon_uses", group_by=lambda u: code_key(u.code))
+    refused: list[coupon_claims.ClaimsUnavailable] = []
+
+    def report(uses: list[CouponUse]) -> list[Finding]:
+        try:
+            return coupon_claim_book().report(uses, client_id=req.client_id, **ask)
+        except coupon_claims.ClaimsUnavailable as e:
+            refused.append(e)
+            return []
+
+    findings = _run_agent(report, req.coupon_uses, "coupon_uses", group_by=lambda _u: "request")
+    if refused:
         return JSONResponse(status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                            content={"detail": {"reason": e.code, "message": COUPON_REFUSAL_MESSAGE}})
-    return _findings_json(findings)
+                            content={"detail": {"reason": refused[0].code, "message": COUPON_REFUSAL_MESSAGE}})
+    order = {code: n for n, code in enumerate(dict.fromkeys(code_key(u.code) for u in req.coupon_uses))}
+    entity_order = {eid: order[key] for key, eid in coupon_leaks.entity_ids_for(keys - {""}).items()}
+    return _findings_json(sorted(findings, key=lambda f: entity_order[f.entity_id]))
 
 
 @app.post("/agents/revenue-anomalies/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])

@@ -118,7 +118,11 @@ CENT = Decimal("0.01")
 
 
 class ReportInputError(ValueError):
-    pass
+    """The scan cannot be reported; ``code`` names the reason where a caller may need to tell it apart."""
+
+    def __init__(self, message: str, code: str = "REPORT_INPUT_INVALID") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 def _title(agent_id: str) -> str:
@@ -136,14 +140,30 @@ def _entity_text(r: dict) -> str:
     return f"order `{r['entity_id']}`"
 
 
+def _entity_type(f: dict) -> str:
+    """What a finding is about: absent or null means an order (main's findings). The one place that decides it; any
+    other value that is not a known type is refused, a falsy one too."""
+    value = f.get("entity_type")
+    if value is None:
+        return "order"
+    if not isinstance(value, str) or value not in ENTITY_LABELS:
+        raise ReportInputError("a finding names an unknown entity type", "REPORT_ENTITY_TYPE_INVALID")
+    return value
+
+
 def _entity_fields(f: dict) -> dict:
     """Extra report-row keys for a finding whose entity is not an order: its entity type and period. Integration-7:
     Lane L's rule (C4) applied to every lane's non-order entity (Lane L's discount code, Lane J's SKU / discount code,
     Lane A's product / variant / link, Lane M's store days), so each lane's Markdown still reads its own keys. Order
-    findings keep exactly main's keys, so with every switch off the report JSON is byte-for-byte main's."""
-    if f.get("entity_type") not in (None, "order"):
-        return {"entity_type": f["entity_type"], "period_label": f.get("period_label")}
-    return {}
+    findings keep exactly main's keys."""
+    entity_type = _entity_type(f)
+    return {} if entity_type == "order" else {"entity_type": entity_type, "period_label": f.get("period_label")}
+
+
+# The connector writes a lane's counts only when that lane's switch is on; the report's key follows it. With every
+# switch off the report JSON is byte-for-byte main's.
+LANE_COUNTS = {"catalog": "catalog_counts", "refunds": "refund_counts", "revenue": "revenue_counts",
+               "shipping_fee": "shipping_fee_counts", "payments": "payment_counts"}
 
 
 def _money(s: object) -> Decimal:
@@ -426,9 +446,6 @@ def _build_scan_report(scan: dict) -> dict:
             # one is refused here too, so it can never be shown, summed or projected
             raise ReportInputError("a revenue-anomaly finding carries a dollar figure; it never has one")
         amount = _money(rv["amount_usd"]) if rv else None
-        entity_type = f.get("entity_type") or "order"
-        if entity_type not in ENTITY_LABELS:
-            raise ReportInputError("a finding names an unknown entity type")
         row = {"finding_id": f["finding_id"], "agent_id": f["agent_id"], "entity_id": f["entity_id"],
                **_entity_fields(f),
                "evidence_class": ev, "amount_usd": str(amount) if amount is not None else None,
@@ -478,11 +495,7 @@ def _build_scan_report(scan: dict) -> dict:
         "client_id": client, "shop": cov.get("shop"), "scan_id": scan["scan_id"], "as_of": scan["as_of"],
         "data_source": src, "snapshot_id": scan.get("store_snapshot_id"), "api_version": cov.get("api_version"),
         "window": window, "window_days": window_days, "window_basis": window_basis, "counts": cov.get("counts") or {},
-        "catalog_counts": cov.get("catalog") if isinstance(cov.get("catalog"), dict) else None,
-        "refund_counts": cov.get("refunds") if isinstance(cov.get("refunds"), dict) else None,
-        "revenue_counts": cov.get("revenue") if isinstance(cov.get("revenue"), dict) else None,
-        "shipping_fee_counts": cov.get("shipping_fee") if isinstance(cov.get("shipping_fee"), dict) else None,
-        "payment_counts": cov.get("payments") if isinstance(cov.get("payments"), dict) else None,
+        **{key: cov[lane] for lane, key in LANE_COUNTS.items() if isinstance(cov.get(lane), dict)},
         "agents": agents, "findings": rows, "projections": projections,
         "overlapping_entities": sorted(overlap_entities),
         "evidence_counts": {k: sum(1 for r in rows if r["evidence_class"] == k)
