@@ -78,6 +78,17 @@ paid time and whether anything was refunded or charged back — no amounts, line
 reaches no other route but the token-free `GET /health` (403 everywhere else, `tests/test_seo_route_allowlist.py`; ADR 0009 decision 2, ADR 0017
 W3-2 / W3-5).
 
+## The audit job (`audit_desk`): three routes
+
+- `POST /fin/v1/invoices`: one line for a SOW the client accepted, at the price Legal reads from it. Andre still issues it.
+- `POST /fin/v1/invoices/{id}/stripe-checkout`: the payment page, only for its own invoice, never once money was seen on it.
+- `GET /fin/v1/invoices/{id}/audit-status`: money seen and taken back, an open dispute, a hold (no reason), the page and the
+  status, from one moment. Read `held`, `taken_back` and `dispute` before `status`: a refunded or charged-back invoice reads
+  `issued` again, a disputed one still reads `paid`. 503 means nobody knows yet, never "no".
+
+It never approves, voids or refunds (403). `src/svc_audit_desk.py`, `tests/test_audit_desk_*.py`. Not deployed: no token for
+this caller is set anywhere.
+
 ## Gateway callers: one route each (ADR 0023)
 
 `rail_gateway` (the internet-facing `stripe-gateway`'s caller) reaches exactly `POST /fin/v1/stripe/events`;

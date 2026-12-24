@@ -1,5 +1,5 @@
 """
-The audit desk's reads and requests (caller ``audit_desk``: the audit job, ADR draft in rr-audit-path DESIGN section 5).
+The audit desk's reads and requests (caller ``audit_desk``: the audit job).
 
 The job never approves, voids, refunds or signs. Here it reads one answer about its OWN invoice, taken at one moment:
 what was taken back, whether a dispute is open and whether Compliance holds the money, besides the invoice's status.
@@ -10,7 +10,6 @@ again), and an open dispute leaves it ``paid``.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import Optional
 
 import money as M
 from clock import iso, parse_iso
@@ -120,7 +119,7 @@ class AuditDeskMixin:
         return [] if ok else [R.item("JOURNAL_INVALID", "the audit desk drafts one ZBM service invoice: one line of the "
                                      f"SOW's own kind, quantity 1, card or ACH, due in {DUE_DAYS} days, no free text")]
 
-    def _desk_known_draft(self, request_id: str, body: dict) -> Optional[dict]:
+    def _desk_known_draft(self, request_id: str, body: dict) -> dict | None:
         """The invoice this request already made, at any time after (the job may ask again hours after a crash). Under
         the lock. One live invoice per accepted SOW: another request for the same acceptance is refused."""
         inv = self.db["invoices"].get(rid("inv", AUDIT_DESK, request_id))
@@ -139,7 +138,7 @@ class AuditDeskMixin:
             raise Conflict("this accepted SOW already has an invoice")
         return None
 
-    def _desk_draft_check(self, request_id: str, body: dict) -> Optional[dict]:
+    def _desk_draft_check(self, request_id: str, body: dict) -> dict | None:
         problems = self._desk_shape(body)
         if problems:
             raise InvalidReasons("invoice draft refused", problems)
@@ -192,7 +191,7 @@ class AuditDeskMixin:
         if applied or unapplied:
             raise Conflict("money was already seen on this invoice; no new payment page")
 
-    def _page_state(self, s: dict) -> Optional[str]:
+    def _page_state(self, s: dict) -> str | None:
         """``open`` | ``being_paid`` | ``ended``, or None when only Stripe can say."""
         pi = s.get("payment_intent")
         if s["status"] in ("expired", "payment_failed") or (pi and rid("rct", "stripe", pi) in self.db["receipts"]):
