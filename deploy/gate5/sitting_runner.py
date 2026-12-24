@@ -1248,8 +1248,10 @@ class MacKeychain:
         if rc == self.NOT_FOUND and missing_ok:
             return None
         need(rc != self.NOT_FOUND, 'KEYSTORE_ITEM_MISSING')
-        # Round 18: bytes that are not ASCII never raise here; the value's own grammar then refuses it by name.
-        return out.decode('ascii', 'replace').strip()
+        # Round 18: bytes that are not ASCII never raise here; the value's own grammar then refuses it by name. No item is empty.
+        value = out.decode('ascii', 'replace').strip()
+        need(value, 'KEYSTORE_READ_FAILED')
+        return value
 
     def create_key(self, run_id):
         key = secrets.token_hex(32)
@@ -1286,7 +1288,9 @@ class MacKeychain:
 
     def get_onetime(self, lid):
         need(type(lid) is str and HEX64.fullmatch(lid) is not None, 'KEYSTORE_ONETIME_ID')
-        return self._read('zbm-gate5-sitting.onetime.' + lid, missing_ok=True)
+        held = self._read('zbm-gate5-sitting.onetime.' + lid, missing_ok=True)
+        need(held is None or freeze_plan.UUID.fullmatch(held) is not None, 'KEYSTORE_READ_FAILED')  # round 21: a cut answer is nobody's id
+        return held
 
     def create_onetime(self, lid, value):
         need(type(lid) is str and HEX64.fullmatch(lid) is not None, 'KEYSTORE_ONETIME_ID')
@@ -1719,8 +1723,21 @@ class Run:
                 self._commit(tmp, r, seq, sha(data), live)
             finally:
                 _drop(tmp)
-            fsync_dir(self.d)
+            self._sync_record()
         return r
+
+    SYNC_RETRY_SECONDS = (0.5, 1.0, 2.0)
+
+    def _sync_record(self):
+        """The directory sync after a record's link. Round 21 (rt-blackout p1_dirsync): the record is committed by now, and at secret-provision an
+        error here withholds GO for good, so one failed sync is tried again. If it still fails, the error goes on as before: a
+        refusal that says that the record stands (at secret-provision: on the lost-run list)."""
+        for delay in (*self.SYNC_RETRY_SECONDS, None):
+            try:
+                return fsync_dir(self.d)
+            except OSError:
+                if delay is None or not retry_wait(delay):
+                    raise
 
     def _commit(self, tmp, r, seq, rsha, live):
         """The anchor, then the link of the record's bytes (tmp)."""
@@ -1778,10 +1795,15 @@ class Run:
     def _anchor(self, seq, rsha, status):
         """Write the head intent. A STOP or FAIL anchor is retried (about 8 s in all: a locked keychain can be
         unlocked at its prompt) because only an anchored halt survives deletion of the run directory's files."""
-        delays = () if status not in ('FAIL', 'STOP') else self.ANCHOR_RETRY_SECONDS
-        for delay in (*delays, None):
+        live = status not in ('FAIL', 'STOP')
+        if live and _DEADLINE[0] is None:
+            # Round 21 (rt-siphon landed): one total for the write and its read-backs, whatever the key store does; a STOP has halt's own.
+            with key_store_deadline(self.HEAD_SECONDS):
+                return self._anchor(seq, rsha, status)
+        for delay in (*(() if live else self.ANCHOR_RETRY_SECONDS), None):
             try:
-                self.ks.set_head(self.m['run_id'], head_value(seq, rsha, status))
+                with key_store_deadline(self.HEAD_WRITE_SECONDS) if live else contextlib.nullcontext():
+                    self.ks.set_head(self.m['run_id'], head_value(seq, rsha, status))
                 return
             except Refused:
                 # Round 20: a write that was refused or timed out may have landed: the head is read back.
@@ -1790,15 +1812,18 @@ class Run:
                 if delay is None or not retry_wait(delay):
                     raise
 
+    HEAD_SECONDS, HEAD_WRITE_SECONDS = 30.0, 20.0  # in all, and of them at most for the write itself
+
     def _landed(self, head):
-        """Whether the head is there after all. No answer is asked again (about 4 s); still none: the next load reads the head and
-        decides (a head without its record is an uncertain write, R4-Q5 a)."""
+        """Whether the head is there after all: asked again for 3.5 s, inside the total, also when the answer is the old head (round 21,
+        rt-blackout p5_late_head: a write that was given up can still land). Not there by then: the next load reads the head and
+        decides (a head without its record is an uncertain write, R4-Q5 a; on the lost-run list)."""
         for delay in (0.5, 1.0, 2.0, None):
-            try:
-                return self.ks.get_head(self.m['run_id']) == head
-            except (Refused, OSError):
-                if delay is None or not retry_wait(delay):
-                    return False
+            with contextlib.suppress(Refused, OSError):
+                if self.ks.get_head(self.m['run_id']) == head:
+                    return True
+            if delay is None or not retry_wait(delay):
+                return False
 
 def _drop(tmp):
     """Remove a temporary file of this process; a second try, then it is left (load_chain knows a record's other name)."""
@@ -3506,7 +3531,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
                 + '; decision set pinned; frozen inputs match'), {**decision_set(obj, rows),
                                                                   'founder_typed_fp': dict(sorted(every.items()))}
     if kind == 'writer_state':
-        note, names, state_sha = writer_state_check(d)
+        note, names, state_sha = writer_result(run_of(d, ctx), d)
         return note + ' (' + str(len(names)) + ' names)', {'writer_state_sha256': state_sha,
                                                          'completed_names': sorted(names)}
     if kind == 'inventory':
@@ -4237,7 +4262,11 @@ def writer_state_check(d):
         need(data is not None, 'WRITER_NOT_COMPLETE')
     else:
         f = d / 'writer-state.json'
-        need(f.exists() or f.is_symlink(), 'WRITER_NOT_COMPLETE')
+        try:
+            there = exists(f)  # round 21: no answer is not "not there"
+        except OSError:
+            raise Refused('WRITER_STATE_UNREADABLE') from None
+        need(there, 'WRITER_NOT_COMPLETE')
         data = bounded_read(f, WRITER_STATE_LIMIT, 'WRITER_STATE')
     text, st = strict_json(data, 'WRITER_STATE')
     secret_scan(text, st, 'WRITER_STATE_MAY_CONTAIN_SECRET')
@@ -4246,6 +4275,19 @@ def writer_state_check(d):
     need(len(names) > 0, 'WRITER_STATE_NO_NAMES')
     need(len(names) <= WRITER_NAMES_LIMIT, 'WRITER_STATE_TOO_MANY_NAMES')
     return 'writer COMPLETE_HOLD', names, sha(data)
+
+def writer_result(run, d):
+    """writer_state_check of secret-provision's own writer. Round 21 (rt-counterfeit planned_writes): and it did what it announced: as many
+    completed names as it said it would write when it asked for GO (recorded with the begin; one name per write), each a name the
+    credential plan has. That no name is missing in production afterwards is asked at secret-commit (the whole export)."""
+    note, names, state_sha = writer_state_check(d)
+    begun = chain_record(run.chain, 'secret-provision', 'UNKNOWN')
+    planned = (begun['facts'] or {}).get('planned_writes') if begun is not None else None
+    need(is_int(planned), 'WRITER_PLANNED_WRITES_NOT_RECORDED')
+    need(len(names) == planned, 'WRITER_NOT_COMPLETE:%d_OF_%d_WRITES' % (len(names), planned))
+    strange = sorted(set(names) - {s + '.' + n for s, n in credential_plan.REQUIRED})
+    need(not strange, 'WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:' + ','.join(strange)[:200])
+    return note, names, state_sha
 
 def live_names_check(live, written, frozen, run):
     """Round 18: the names each written service has in production AFTER the commit, read back by the operator, are exactly
@@ -4449,8 +4491,10 @@ def stop_seen_unbound(d):
 
 def latch_read(d, m, ks):
     """The key-store STOP latch of this run; one that is set is a stop like any other (round 19: its marker is written)."""
-    if ks.get_stop(m['run_id']) is None:
+    held = ks.get_stop(m['run_id'])
+    if held is None:
         return False
+    need(held == 'STOP', 'KEYSTORE_READ_FAILED')  # round 21 (rt-blackout p3): an empty or cut answer is no answer, and no stop
     stop_sighted(d, 'KEY_STORE_LATCH', found=('KEY_STORE',))
     return True
 
@@ -4587,8 +4631,8 @@ def ends_for(run, name, error):
 
 def end_or_leave(run, name, error):
     """What a begin or close does with an exception: ends the run for a cause of ENDS, or lets the refusal go. Never returns. A
-    refusal while a signal is pending is a signal (round 4)."""
-    sig = take_pending() if isinstance(error, Refused) else None
+    refusal or an error while a signal is pending is a signal (round 4)."""
+    sig = take_pending() if isinstance(error, Exception) else None  # round 21 (J31): an OSError forgets it no more than a refusal
     ends = ends_for(run, name, error) or (ends_for(run, name, Interrupted(sig)) if sig is not None else None)
     if ends is not None:
         halt(run, name, *ends)
@@ -4774,7 +4818,18 @@ def onetime_free(run, name):
     """Free, or held by this very run (its begin was killed between the latch and the record; nothing was started). Whether
     this run already began the step is step_ready's question (STEP_ALREADY_BEGUN_NO_RETRY)."""
     if name in ONE_TIME_STEPS:
-        need(run.ks.get_onetime(onetime_id(run, name)) in (None, run.m['run_id']), 'ONE_TIME_STEP_ALREADY_STARTED')
+        need(onetime_holder(run, name) in (None, run.m['run_id']), 'ONE_TIME_STEP_ALREADY_STARTED')
+
+def onetime_holder(run, name):
+    """The run id the latch holds, or None."""
+    return run.ks.get_onetime(onetime_id(run, name))
+
+def latch_onetime(run, name):
+    """Create the latch if it is free, then READ IT BACK (round 21, rt-splitsecond J30: between a look and the create another run can
+    take it): the run id it holds now. create_onetime never replaces an item, so whoever reads its own id holds it for good."""
+    if onetime_holder(run, name) is None:
+        run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])
+    return onetime_holder(run, name)
 
 def take_onetime(run, name):
     """Round 18: the latch is taken BEFORE the UNKNOWN record (it was after it), so that no kill leaves a begun one-time step
@@ -4782,9 +4837,7 @@ def take_onetime(run, name):
     holds this run's id, so this run can begin again. Another run's value refuses. Never released, never cleared: a run
     that stops between the latch and the record keeps every other run out."""
     if name in ONE_TIME_STEPS:
-        onetime_free(run, name)
-        if run.ks.get_onetime(onetime_id(run, name)) is None:
-            run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])
+        need(latch_onetime(run, name) == run.m['run_id'], 'ONE_TIME_STEP_ALREADY_STARTED')
 
 def repair_onetime(run, best_effort=False):
     """Round 18 (rt-blackout latch_gap): at every load, under the run lock, before anything else: a one-time step of THIS run
@@ -4794,10 +4847,7 @@ def repair_onetime(run, best_effort=False):
         if run.status(name) not in ('UNKNOWN', 'PASS'):
             continue  # never begun, or FAIL (closed by a halt that let nothing start)
         try:
-            held = run.ks.get_onetime(onetime_id(run, name))
-            if held is None:
-                run.ks.create_onetime(onetime_id(run, name), run.m['run_id'])
-            need(held in (None, run.m['run_id']), 'ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN:' + name)
+            need(latch_onetime(run, name) == run.m['run_id'], 'ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN:' + name)
         except (Refused, OSError):
             if not best_effort:
                 raise
@@ -5467,6 +5517,7 @@ class Rehearsal:
         for s, n in changes:
             self.state['services'][s]['variableNames'] = sorted(set(self.names(s)) | {n})
         self.run.d.writer_state = canonical({'status': 'COMPLETE_HOLD', 'completed_names': done, 'attempted_name': None})
+        return len(done)
 
     # ---- one step
     def step(self, name):
@@ -5492,10 +5543,9 @@ class Rehearsal:
         if s['kind'] == 'writer':
             data = self.binding(ev)
             binding_check(run, data, inventory=ev)
+            facts = {**(facts or {}), 'planned_writes': self.write_secrets(data)}  # announced with READY, before the record
         self.tick()
         run.record(name, 'UNKNOWN', self.now, with_parts(facts, ids[1:]), ids[0] if ids else None, '; '.join(notes) or None)
-        if s['kind'] == 'writer':
-            self.write_secrets(data)
         self.tick()
         note, facts = None, None if s['evidence'] is None else facts
         if s['evidence'] == 'production_readback' and run.git is None:
@@ -5859,13 +5909,14 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=
         raise Refused('WRITER_PREFLIGHT_NOTHING_BEGUN:' + str(rc))
     if rc != 0:
         return _close_locked(run, frozen, name, 'FAIL', None, confirmed=True, reason='WRITER_EXIT_' + str(rc))
+    # Round 20: the writer ended well. If its result cannot be read or recorded now, the step stays open: close it by hand. Round 21
+    # (rt-blackout p2_stat): from here only what its state file SAYS can end the step, never a look that got no answer.
+    run.writer_released = False
     try:
-        writer_state_check(run.d)
+        writer_result(run, run.d)
     except Refused as e:
         if str(e) != 'WRITER_STATE_UNREADABLE':
             return _close_locked(run, frozen, name, 'FAIL', None, confirmed=True, reason=str(e))
-    # Round 20: the writer ended well. If its result cannot be read or recorded now, the step stays open: close it by hand.
-    run.writer_released = False
     return _close_locked(run, frozen, name, 'PASS', None, confirmed=True)
 
 def close(d, name, result, evidence, frozen_path, confirmed=False):

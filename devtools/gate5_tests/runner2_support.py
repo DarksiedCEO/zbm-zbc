@@ -331,6 +331,8 @@ def begin_facts(name, frozen, run):
     converge_roles / converge_begin."""
     if name == 'production-branch-repoint':
         return {'images_before': dict(IMAGES), 'main_tip': str(sr.MERGE_BASE_COMMIT), 'ids': {'deployment': running_four(frozen)}}  # round 20
+    if name == 'secret-provision':
+        return {'planned_writes': 1}  # round 21: what the writer announced with READY
     if name != 'closed-configuration' or not hasattr(sr, 'converge_roles'):
         return None
     return {'converge_roles': independent_converge_roles(frozen)}
@@ -351,6 +353,73 @@ def independent_converge_roles(frozen):
         if src(b) != src(a) or dep(b) != dep(a) or set(b["variableNames"]) - set(a["variableNames"]):
             out.append(r)
     return out
+
+
+class FileKeyStore:
+    """A key store real processes share: one file an item (create-only and replace are atomic, like keychain items)."""
+
+    def __init__(self, d):
+        self.d = d
+        d.mkdir(mode=0o700, exist_ok=True)
+
+    def _get(self, n):
+        try:
+            return (self.d / n).read_text()
+        except FileNotFoundError:
+            return None
+
+    def _must(self, n):
+        v = self._get(n)
+        if v is None:
+            raise sr.Refused('KEYSTORE_ITEM_MISSING')
+        return v
+
+    def _put(self, n, v, new=False):
+        t = self.d / ('tmp-%d-%s' % (os.getpid(), os.urandom(4).hex()))
+        t.write_text(v)
+        try:
+            os.link(t, self.d / n) if new else os.replace(t, self.d / n)
+        except FileExistsError:
+            raise sr.Refused('KEYSTORE_WRITE_FAILED') from None
+        finally:
+            t.unlink(missing_ok=True)
+
+    def create_key(self, r):
+        self._put('key.' + r, os.urandom(32).hex(), True)
+        return self.get_key(r)
+
+    def get_key(self, r):
+        return bytes.fromhex(self._must('key.' + r))
+
+    def set_head(self, r, h):
+        self._put('head.' + r, h)
+
+    def get_head(self, r):
+        return self._must('head.' + r)
+
+    def get_dir(self, i):
+        return self._get('dir.' + i)
+
+    def create_dir(self, i, v):
+        self._put('dir.' + i, v, True)
+
+    def get_registry(self, i):
+        return self._get('reg.' + i)
+
+    def set_registry(self, i, v):
+        self._put('reg.' + i, v)
+
+    def get_stop(self, r):
+        return self._get('stop.' + r)
+
+    def set_stop(self, r):
+        self._put('stop.' + r, 'STOP')
+
+    def get_onetime(self, i):
+        return self._get('once.' + i)
+
+    def create_onetime(self, i, v):
+        self._put('once.' + i, v, True)
 
 
 class PipeKeyStore:

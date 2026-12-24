@@ -64,7 +64,7 @@ class OnePrimitive(unittest.TestCase):
             # the record status or the key-store value 'STOP', never a path
             ("literal", "MacKeychain.set_stop"): 1, ("literal", "Run._anchor"): 1, ("literal", "Run._append"): 1,
             ("literal", "Run._commit"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,
-            ("literal", "halt"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
+            ("literal", "halt"): 1, ("literal", "latch_read"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
             ("literal", "revoke_due"): 1})
 
     def test_every_file_system_question(self):
@@ -99,10 +99,10 @@ class OnePrimitive(unittest.TestCase):
 
 
 FILE_QUESTIONS = {
-    "exists:keystore": 1, "exists:writer_state_check": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1,
-    "is_symlink:writer_state_check": 1, "listdir:entries": 1, "listdir:open_run": 1, "listdir:registry_state": 1, "listdir:stop": 1,
-    "lstat:exists": 1, "lstat:is_kind": 1, "lstat:same_file": 2, "samestat:same_file": 1, "scandir:code_entries": 1, "stat:bound_here": 1,
-    "stat:create_manifest": 1, "stat:is_kind": 1, "stat:run_dir": 1, "walk:image_source_files": 1}
+    "exists:keystore": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1, "listdir:entries": 1,
+    "listdir:open_run": 1, "listdir:registry_state": 1, "listdir:stop": 1, "lstat:exists": 1, "lstat:is_kind": 1, "lstat:same_file": 2,
+    "samestat:same_file": 1, "scandir:code_entries": 1, "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1,
+    "stat:run_dir": 1, "walk:image_source_files": 1}
 CHILD_PROCESSES = {
     "sitting_runner.py": {("run", "run_tool"): 1, ("Popen", "run_writer_process"): 1},
     "provision_operator.py": {("run", "CLI.call"): 1, ("run", "openssl"): 1},  # each checks returncode itself

@@ -184,10 +184,10 @@ class Base(unittest.TestCase):
         if with_key and R3:
             self.ks.set_head(m["run_id"], sr.head_value(len(recs), prev))
 
-    def writer_patch(self, fake):
+    def writer_patch(self, fake, writes=1):
         """Patch the writer launch seam (round 3: run_writer_process; 10cada66: subprocess.run)."""
         if hasattr(sr, "run_writer_process"):
-            return patch.object(sr, "run_writer_process", side_effect=__import__("runner2_support").began(fake))
+            return patch.object(sr, "run_writer_process", side_effect=__import__("runner2_support").began(fake, writes))
         return patch.object(sr.subprocess, "run", side_effect=fake)
 
 
@@ -232,7 +232,7 @@ class WriterStateBinding(Base):
                 {"status": "COMPLETE_HOLD", "completed_names": names, "attempted_name": None}))
             return type("R", (), {"returncode": 0})()
 
-        with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(writer):
+        with patch.object(sr, "open_blockers", lambda n: []), self.writer_patch(writer, len(names)):
             self.assertEqual(self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
                                        self.ev(__import__("runner2_support").inventory_export(self.frozen))), 0)
         with patch.object(sr, "open_blockers", lambda n: []):
@@ -775,7 +775,7 @@ from runner2_support import PipeKeyStore
 from pathlib import Path
 sr.KEYSTORE = PipeKeyStore(int(r), int(w))
 sr.PRIVATE_ROOT = Path(private); sr.confirm = lambda p: None; sr.open_blockers = lambda n: []
-sr.WRITER_TIMEOUT_SECONDS = float(timeout)
+sr.WRITER_TIMEOUT_SECONDS = 3600.0  # the preflight: never what a test here waits for
 sr.WRITER_WRITE_TIMEOUT_SECONDS = float(timeout)  # round 15: the write phase's own deadline (from GO)
 try:
     rc = sr.main(sys.argv[7:])

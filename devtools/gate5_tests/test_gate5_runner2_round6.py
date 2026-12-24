@@ -382,13 +382,21 @@ class UrlCredentialLinear(r4.Base):
                 sr.load_evidence(self.ev({"note": s}))
 
     def test_linear_up_to_the_cap(self):
+        """Round 21: judged by the growth of this process's own CPU time (8 times the text: 8 times the work when linear, 64 when
+        quadratic), never by a clock on the wall, which a busy machine moves."""
         n = sr.EVIDENCE_LIMIT - 20
+
+        def work(unit, size):
+            s = (unit * (size // len(unit) + 1))[:size]
+            took = []
+            for _ in range(5):
+                t0 = time.process_time()
+                sr.url_credential(s)
+                sr.secretish(s)
+                took.append(time.process_time() - t0)
+            return min(took)
         for unit in ("a", "a.", "://", "a://b"):
-            s = (unit * (n // len(unit)))[:n]
-            t0 = time.monotonic()
-            sr.url_credential(s)
-            sr.secretish(s)
-            self.assertLess(time.monotonic() - t0, 2.0, unit)
+            self.assertLess((work(unit, n) - 0.005) / work(unit, n // 8), 24, unit)
 
 
 # =========================================================================== B3/B4/B7. decisions

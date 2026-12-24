@@ -100,6 +100,8 @@ class Landed(r4.Base):
                 x.enter_context(store(n, "KEYSTORE_WRITE_FAILED", "key store takes no write"))
             x.enter_context(patch.multiple(sr.os, link=link, lstat=lstat, open=opened))
             x.enter_context(patch.object(sr, "print", show, create=True))
+            if not lasting:  # one fault: how long the next look takes on a busy machine must not decide
+                x.enter_context(patch.object(sr, "STOP_LOOK_PATIENCE_SECONDS", 600))
             yield on
 
     def say(self, step, kind, lasting):

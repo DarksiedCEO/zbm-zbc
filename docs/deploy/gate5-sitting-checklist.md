@@ -1632,9 +1632,9 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
 
 **How a run can still be lost** (a new run directory and the coordinator are needed; after the repoint there is no fresh-run recovery):
 1. A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file.
-2. The key store takes that head, does not say so, and gives no answer for the next 3.5 seconds.
-3. secret-provision: anything that ends the writer after GO before it is done; or a kill, or a run directory that cannot be looked at
-   for 2 seconds, between its record and GO (a few milliseconds). The writer starts once per project, whatever happened (R6-Q1).
+2. The key store takes that head, does not say so, and does not show it when asked four more times over 3.5 seconds (all within 30 seconds).
+3. secret-provision: anything that ends the writer after GO before it is done; or, between its record and GO (a few milliseconds), a kill,
+   a run directory that cannot be looked at for 2 seconds, or a directory sync that fails four times in 3.5 seconds. The writer starts once per project, whatever happened (R6-Q1).
 4. Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.
 5. A guard file with a fatal fact, a guard of a wrong shape, or a guard file that is no text.
 6. The first due passes before control-activation and schedule-activation are done, or the 6 hours before closed-configuration pass.

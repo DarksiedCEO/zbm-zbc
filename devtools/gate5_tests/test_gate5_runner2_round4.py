@@ -1037,14 +1037,14 @@ class LaneMSurvivorsRound4(R3Base):
         real = sr.fsync_dir
         armed = []
 
-        def fsync_dir(d):
-            if any(p.name.startswith("rec-") for p in Path(d).iterdir()) and len(armed) == 0 and \
+        def fsync_dir(d):  # round 21: the sync is tried four times
+            if any(p.name.startswith("rec-") for p in Path(d).iterdir()) and len(armed) < 4 and \
                     sum(1 for p in Path(d).iterdir() if p.name.startswith("rec-")) == 2:
                 armed.append(1)
                 raise OSError(5, "synthetic")
             return real(d)
 
-        with patch.object(sr, "fsync_dir", fsync_dir):
+        with patch.object(sr, "fsync_dir", fsync_dir), patch.object(sr, "retry_wait", lambda s: True):
             self.assertRefused("PASS_COMMITTED_THEN_OSError", self.close, "baseline", self.baseline)
         self.assertEqual(self.status_of("baseline"), "PASS")
 

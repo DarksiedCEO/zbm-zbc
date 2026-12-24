@@ -146,8 +146,9 @@ class RegistryCrashProof(Refuses, r4.Base):
         real = sr.evidence_unused
 
         def then_busy(*a, **k):  # the check before the typed confirmation is over: the next lock is the record's own
+            out = real(*a, **k)
             sr.RegistryLock.__enter__ = busy
-            return real(*a, **k)
+            return out
 
         enter = sr.RegistryLock.__enter__
         try:

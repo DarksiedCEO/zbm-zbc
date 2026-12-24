@@ -251,7 +251,7 @@ class FullSync(unittest.TestCase):
 SYNCS = {
     "credential_plan.py:to_disk": 1,
     "sitting_runner.py:fsync_dir": 1, "sitting_runner.py:write_new": 2, "sitting_runner.py:_tmp_with": 1, "sitting_runner.py:_mark_stop": 3,
-    "sitting_runner.py:create_manifest": 1, "sitting_runner.py:_write": 1, "sitting_runner.py:_commit": 1, "sitting_runner.py:claim_held": 1,
+    "sitting_runner.py:create_manifest": 1, "sitting_runner.py:_sync_record": 1, "sitting_runner.py:_commit": 1, "sitting_runner.py:claim_held": 1,
     "sitting_runner.py:stop": 1, "provision_operator.py:checkpoint": 2, "freeze_plan.py:main": 2, "converged_values_readback.py:write_private": 2,
     "writer_binding.py:main": 1}  # the last: a private file made before the sitting; without it nothing begins
 

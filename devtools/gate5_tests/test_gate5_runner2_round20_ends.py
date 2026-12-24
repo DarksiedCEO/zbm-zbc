@@ -119,7 +119,7 @@ CLAUSES = {
     "Command.__enter__": ["OSError raise", "Refused raise", "BaseException raise"], "Command.__exit__": ["Refused raise", "Refused raise"],
     "RegistryLock.__enter__": ["FileExistsError answer", "BlockingIOError raise"],
     "Rehearsal.write_secrets": ["(provision_operator.Refused, credential_plan.Refused) raise"], "Run._anchor": ["Refused raise"],
-    "Run._commit": ["Refused raise", "Refused answer", "FileExistsError raise", "OSError raise"], "Run._landed": ["(Refused, OSError) answer"],
+    "Run._commit": ["Refused raise", "Refused answer", "FileExistsError raise", "OSError raise"], "Run._sync_record": ["OSError raise"],
     "Run.append": ["Refused answer"], "RunLock.__enter__": ["OSError raise"], "StopWatch.look": ["Refused answer"], "_begin": ["BaseException raise"],
     "_close": ["BaseException answer"], "_drop": ["FileNotFoundError answer", "OSError answer"], "_git": ["UnicodeDecodeError raise"],
     "_guard_fatal_text": ["(ValueError, RecursionError) answer"],
@@ -157,7 +157,8 @@ CLAUSES = {
     "status.latch_of": ["(Refused, OSError) answer"], "status.look": ["Refused answer"], "stop": ["(Refused, OSError) answer"],
     "stop_claims": ["(Refused, OSError, ValueError) answer"],
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"],
-    "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"], "write_stop": ["OSError answer"]}
+    "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"], "write_stop": ["OSError answer"],
+    "writer_state_check": ["OSError raise"]}
 
 
 class Killed(BaseException):
@@ -455,7 +456,7 @@ class HeadAnswer(r18.Base):
         return got, waits, self.status()[1]
 
     def test_with_and_without_an_answer(self):
-        for landed, silent, waits, want in ((False, 0, [], "KEYSTORE_WRITE_FAILED"), (False, 3, [0.5, 1.0, 2.0], "KEYSTORE_WRITE_FAILED")):
+        for landed, silent, waits, want in ((False, 0, [0.5, 1.0, 2.0], "KEYSTORE_WRITE_FAILED"), (False, 3, [0.5, 1.0, 2.0], "KEYSTORE_WRITE_FAILED")):
             got, waited, st = self.begin(landed, silent)
             self.assertEqual((got, waited, st["stopped"], self.status_of("decisions")), (want, waits, False, None))
             self.assertIsNone(refused(self.call, "begin", "decisions"))
