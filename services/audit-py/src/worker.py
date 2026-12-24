@@ -31,6 +31,7 @@ RETRY = (1, 5, 15, 60)  # minutes; then hourly
 WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED, st.CLOSING, st.REFUND_DUE)
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
 REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7)}
+PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while it is paid in full
 RUNS_A_DAY = 3
 DOC_REF = ("doc_id", "version", "doc_sha256", "acceptance_id")
 MAIL_KEY_LIFE = timedelta(hours=23)
@@ -257,13 +258,15 @@ class Worker:
         extra = _cents(s["unapplied"]) > 0  # money that names this invoice and pays for nothing: a second payment
         if extra:
             self._alert(j, "EXTRA_MONEY_IS_WITH_US")
-        if s["taken_back"] == "full" and extra:
+        if extra:
             yield st.EV_PART_BACK, "EXTRA_MONEY_IS_WITH_US"
         elif s["taken_back"] == "full":
             all_charged = _cents(s["charged_back"]) >= _cents(s["total"])
             yield (st.EV_CHARGED_BACK, "CHARGED_BACK") if all_charged else (st.EV_ALL_BACK, "ALL_MONEY_BACK")
         elif s["taken_back"] == "part":
             yield st.EV_PART_BACK, "PARTLY_TAKEN_BACK"
+        elif j.state in PAID_FOR and not s["paid_in_full"]:
+            yield st.EV_PART_BACK, "NOT_PAID_IN_FULL"
         if s["dispute"] == "open" or (s["dispute"] == "lost" and s["taken_back"] == "none"):
             yield st.EV_DISPUTE, "DISPUTE_OPEN"
         if s["held"]:
@@ -559,16 +562,25 @@ class Worker:
                 self._ask(j, "links", lambda: links.revoke(j.id))
             return {"token": links.mint(), "expires_at": iso(self.now() + KEEP)}
 
-        link = self._call(
-            j,
-            "link",
-            "links",
-            lambda b: links.publish(b["token"], j.id, j.report_sha, b["expires_at"]),
-            lambda a: {},
-            token,
-        )
+        def publish(b: Any) -> None:
+            self._last_look(j)
+            links.publish(b["token"], j.id, j.report_sha, b["expires_at"])
+
+        link = self._call(j, "link", "links", publish, lambda a: {}, token)
         self._mail(j, "report", "report_is_ready", token=self._saved(j, link.request)["token"])
         return st.EV_YES, "DELIVERED"
+
+    def _last_look(self, j: Job) -> None:
+        """Money and ALLOW once more, right before the link goes live. Anything wrong: begin again, and the new look finds it and acts by the table."""
+        self._status_now = None
+        try:
+            found = [e for e, _ in self._money_events(j, self._status(j)) if e != st.EV_MONEY_ARRIVED]
+            fine = not found and self._allowed(j) and not self.killed(j.id)
+        except No:
+            fine = False
+        self._fresh(j)
+        if not fine:
+            raise LookAgain()
 
     def _step_delivered(self, j: Job) -> Found | None:
         if not self._access_gone(j) or self.now() - j.since < KEEP:

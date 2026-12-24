@@ -30,6 +30,12 @@ PRICES = {"store_audit": "750.00", "site_audit": "350.00"}
 
 
 MSA = {"doc_id": "client_msa", "version": "5.0", "doc_sha256": "c" * 64, "acceptance_id": "acc-msa", "in_force": True}
+FACTS = {
+    "country": "US",
+    "legal_name": "Marked Name Example LLC",
+    "flags": {"sells_to_children": False},
+    "claims": {"health": False},
+}
 LINE = {"sow_revenue_recovery": "revenue_recovery_services", "sow_seo_audit": "seo_audit_services"}
 DRAFT = {"client_id", "entity", "kind", "due_days", "payment_methods", "legal_ref", "lines"}
 
@@ -45,7 +51,7 @@ def order(order_id="order-0001", client="shop-1", product="store_audit", **more)
         "product": product,
         "price": PRICES[product],
         "contact": {"email": MARKED},
-        "facts": {"country": "US", "legal_name": "Marked Name Example LLC"},
+        "facts": dict(FACTS),
         **more,
     }
 
@@ -85,6 +91,7 @@ class World:
         self.live: list[tuple[str, str]] = []
         self.late_try: int | None = None
         self.other_sync = False
+        self.scan_on_ledger = True
         self.scan_client: str | None = None
         self.auto = True
 
@@ -378,7 +385,7 @@ class OrchestratorS(_S):
                 {
                     "client_id": self.w.scan_client or client,
                     "scan_id": f"scan-{k}",
-                    "ledger_ok": True,
+                    "ledger_ok": self.w.scan_on_ledger,
                     "snapshot_id": f"snap-{client}-{self.w.snapshots.get(client, 0)}",
                     "findings": [{"dollars": "12.00", "who": "Marked Name"}],
                 }

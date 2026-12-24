@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import states as st
 from errors import FounderRefused, Refused
-from standins import ANDRE, World, order, private_texts
+from standins import ANDRE, FACTS, World, order, private_texts
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 STRAIGHT = [
@@ -607,8 +607,12 @@ def test_a_refund_is_never_suggested_without_allow(w):
         ({"extra": 1}, "FORM"),
         ({"price": 750}, "FORM"),
         ({"order_id": "x"}, "FORM"),
-        ({"facts": {"x": "y" * 60_000}}, "FORM"),
-        ({"facts": {"x": {1}}}, "FORM"),
+        ({"facts": {**FACTS, "x": "y" * 60_000}}, "FORM"),
+        ({"facts": {**FACTS, "x": {1}}}, "FORM"),
+        ({"facts": {**FACTS, "flags": {}}}, "STATEMENT_MISSING"),
+        ({"facts": {**FACTS, "claims": {"health": None}}}, "STATEMENT_MISSING"),
+        ({"facts": {k: v for k, v in FACTS.items() if k != "flags"}}, "STATEMENT_MISSING"),
+        ({"facts": {**FACTS, "country": None}}, "STATEMENT_MISSING"),
         ({"facts": {"legal_documents": []}}, "FORM"),
         ({"facts": {"sanctions_attestation_id": "x"}}, "FORM"),
     ],
@@ -625,7 +629,7 @@ def test_one_open_job_per_client_and_one_job_per_order(w):
     job = desk.take(order())
     assert desk.take(order()) == job
     with pytest.raises(Refused, match="ORDER_ID_USED"):
-        desk.take(order(facts={"country": "DE"}))
+        desk.take(order(facts={**FACTS, "country": "DE"}))
     with pytest.raises(Refused, match="OPEN_JOB"):
         desk.take(order("order-0002"))
     for i in range(19):
@@ -685,18 +689,69 @@ def test_legal_without_its_pinned_rules_is_no_answer(w):
     assert (desk.book.jobs[job].state, desk.book.jobs[job].silent) == ("CONTRACT", "legal")
 
 
-def test_a_second_payment_is_never_kept_behind_an_end(w):
-    """Finance shows it as ``unapplied``: the report is delivered, but no end while that money is with us."""
-    desk, job = at(w, "AUDIT")
+@pytest.mark.parametrize("state", ["PAYMENT", "AUDIT", "DOCUMENT", "RELEASE", "DELIVERY"])
+def test_a_second_payment_holds_the_job_until_it_is_settled(w, state):
+    desk, job = at(w, state)
+    if state == "PAYMENT":
+        w.pay(w.invoice(desk, job))
     inv = w.invoice(desk, job)
     inv["unapplied"] = "750.00"
-    w.walk(desk, job, to="DELIVERED")
+    run(w, desk, times=3)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold, j.hold_detail) == (state, "PARTLY_TAKEN_BACK", "EXTRA_MONEY_IS_WITH_US") and w.live == []
+    inv["unapplied"] = "0.00"
+    w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT
+
+
+def test_a_second_payment_found_after_delivery_keeps_the_job_from_ending(w):
+    desk, job = at(w, "DELIVERED")
+    inv = w.invoice(desk, job)
+    inv["unapplied"] = "750.00"
     w.connected["shop-1"] = False
     run(w, desk, minutes=60 * 24 * 40, times=5)
     assert desk.book.jobs[job].state == "DELIVERED" and "EXTRA_MONEY_IS_WITH_US" in desk.book.jobs[job].alerts
     inv["unapplied"] = "0.00"
     run(w, desk, times=2)
     assert desk.book.jobs[job].state == "DONE"
+
+
+@pytest.mark.parametrize("state", ["AUDIT", "DOCUMENT", "RELEASE", "DELIVERY"])
+def test_an_invoice_no_longer_paid_in_full_stops_the_job(w, state):
+    desk, job = at(w, state)
+    w.invoice(desk, job).update(paid_in_full=False, status="issued")
+    run(w, desk, times=3)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold_detail) == (state, "NOT_PAID_IN_FULL") and w.live == []
+
+
+@pytest.mark.parametrize("change", ["dispute", "unpaid", "extra", "allow", "kill", "silent"])
+def test_what_changes_during_the_look_itself_still_stops_the_link(w, change):
+    """Everything is fine when the look begins. It changes while the intent of the link is being recorded."""
+    desk, job = at(w, "DELIVERY")
+    j, inv = desk.book.jobs[job], w.invoice(desk, job)
+    real = desk.journal.commit
+
+    def commit(kind, at_, data):
+        real(kind, at_, data)
+        if kind == "intended" and data["key"].endswith(":link"):
+            if change == "allow":
+                w.allow["shop-1"] = False
+            elif change == "kill":
+                w.killed_jobs.add(job)
+            elif change == "silent":
+                w.always["finance.status"] = "silent"
+            else:
+                inv.update(
+                    {"dispute": {"dispute": "open"}, "unpaid": {"paid_in_full": False}, "extra": {"unapplied": "1.00"}}[
+                        change
+                    ]
+                )
+
+    desk.journal.commit = commit
+    run(w, desk, times=2)
+    assert j.state == "DELIVERY" and w.live == [] and w.wrong == [] and mails(w, "report_is_ready") == []
+    assert bool(j.hold) is (change != "silent")
 
 
 def test_all_of_one_payment_back_and_a_second_one_still_here_is_not_refunded(w):
@@ -740,3 +795,12 @@ def test_an_invoice_made_by_a_call_that_later_looked_refused_is_found_again(w, t
     assert j.invoice == "inv-1" and len(w.invoices) == 1 and j.state == ("INVOICE" if then == "continue" else "CLOSING")
     w.walk(desk, job)
     assert j.state == ("DONE" if then == "continue" else "CLOSED_UNPAID") and w.wrong == []
+
+
+@pytest.mark.parametrize("value", [False, None, "true"])
+def test_a_scan_that_is_not_on_the_ledger_is_never_used(w, value):
+    desk, job = at(w, "AUDIT")
+    w.scan_on_ledger = value
+    run(w, desk, times=2)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold_detail, j.result_sha) == ("AUDIT", "SCAN_NOT_ON_LEDGER", None)

@@ -126,6 +126,9 @@ class AuditDesk:
         )
         if not ok:
             raise Refused("ORDER_FORM")
+        said = [o["facts"].get("flags"), o["facts"].get("claims")]
+        if not all(isinstance(v, dict) and v and None not in v.values() for v in said) or None in o["facts"].values():
+            raise Refused("CLIENT_STATEMENT_MISSING")  # a question back to the client: never a value of ours
         if o["product"] not in SOW_OF or o["product"] not in self.near.audits:
             raise Refused("PRODUCT_NOT_SOLD")
         if self.prices.get(o["product"]) != o["price"]:
