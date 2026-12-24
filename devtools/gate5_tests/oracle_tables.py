@@ -525,6 +525,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                   {'tuple': ['Enable coordinator, then observer and alerts; deploy each after '
                                                              'this begin (round 20: the end state must show it); authenticated '
                                                              'control health; alert delivery receipt',
+                                                             'Two ways, and capacity asks for no redeploy after either (round '
+                                                             '22): commit both once without deploying, then deploy the '
+                                                             'coordinator, look at it, then the observer with its alerts; or '
+                                                             'commit and deploy the coordinator, look at it, then commit and '
+                                                             'deploy the observer with its alerts, and give committed_at for '
+                                                             'each: {service: time}',
                                                              'Close evidence: staged coordinator and observer, control_health '
                                                              '"healthy", control_authentication "PASS", '
                                                              'alert_delivery_receipt_id of the delivered test alert']}],
@@ -1043,6 +1049,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                      {'tuple': ['Enable coordinator, then observer and alerts; deploy each '
                                                                 'after this begin (round 20: the end state must show it); '
                                                                 'authenticated control health; alert delivery receipt',
+                                                                'Two ways, and capacity asks for no redeploy after either '
+                                                                '(round 22): commit both once without deploying, then deploy '
+                                                                'the coordinator, look at it, then the observer with its '
+                                                                'alerts; or commit and deploy the coordinator, look at it, '
+                                                                'then commit and deploy the observer with its alerts, and give '
+                                                                'committed_at for each: {service: time}',
                                                                 'Close evidence: staged coordinator and observer, '
                                                                 'control_health "healthy", control_authentication "PASS", '
                                                                 'alert_delivery_receipt_id of the delivered test alert']}],
@@ -1798,7 +1810,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                  'DECISION_ROW_KEYS': {'tuple': [{'set': ['blocks', 'id', 'status']},
                                                  {'set': ['admission_changes', 'decided_by', 'question', 'resolution']}]},
                  'ADMISSION_CHANGE_KEYS': {'set': ['field', 'service', 'value']},
-                 'ADMISSION_CHANGE_FIELD': {'re': '[A-Za-z][A-Za-z-]{0,40}(:[A-Za-z_][A-Za-z0-9_]{0,127})?', 'flags': 32},
+                 'ADMISSION_CHANGE_FIELD': {'re': '[A-Za-z][A-Za-z-]{0,40}(:[A-Za-z_][A-Za-z0-9_]{0,127}(:removed)?)?',
+                                            'flags': 32},
                  'ADMISSION_CHANGES_MAX': 32,
                  'DECISION_TEXT_MAX': 4000,
                  'DECISIONS_LIMIT': 1000000,

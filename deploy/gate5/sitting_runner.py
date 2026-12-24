@@ -604,6 +604,8 @@ STEPS = [
            'seo_activation' if o == 'seo' else 'staged') for i, o in enumerate(OWNER_ORDER)],
     step('control-activation', 'operator', ['owner-activation:seo'], ['Enable coordinator, then observer and alerts; deploy each after this begin (round 20: the end state must show it); '
         'authenticated control health; alert delivery receipt',
+        'Two ways, and capacity asks for no redeploy after either (round 22): commit both once without deploying, then deploy the coordinator, look at it, then the observer '
+        'with its alerts; or commit and deploy the coordinator, look at it, then commit and deploy the observer with its alerts, and give committed_at for each: {service: time}',
         'Close evidence: staged coordinator and observer, control_health "healthy", control_authentication "PASS", '
         'alert_delivery_receipt_id of the delivered test alert'],
         'Disable observer alerts and coordinator launch; redeploy.', 'staged'),
@@ -3166,7 +3168,8 @@ def comparable(model):
 
 def change_of(now, label):
     """A difference label of compare() as (service, field, new value): the value production has now, as the export shows it;
-    'present' or 'absent' for a variable name and for a deploy setting that is gone; None when the export does not report it."""
+    'present' or 'absent' for a variable name; None when the export does not report it. Round 22: a deploy setting that is gone is a field of
+    its own, deploy:<key>:removed, true: a start command can really be called absent."""
     parts = label.split(':')
     at = 2 if parts[0] == 'volume' else 1
     place, field = ':'.join(parts[:at]), ':'.join(parts[at:])
@@ -3176,7 +3179,7 @@ def change_of(now, label):
     if head in ('names-missing', 'names-extra'):
         return place, field, 'absent' if head == 'names-missing' else 'present'
     if head == 'deploy':
-        return place, field, e['deploy'].get(key, 'absent')
+        return (place, field, e['deploy'][key]) if key in e['deploy'] else (place, field + ':removed', True)
     source = next(f for sc, f, name, _ in FIELD_SPECS if sc == scope and name == head.removesuffix('-reported'))
     return place, field, e[source]
 
@@ -4539,10 +4542,13 @@ def merge_commit_check(main, reviewed, since=None, git=None):
     # Round 19 (rt-labyrinth r_merge): a true merge too: a file added while merging was reviewed by nobody. (Main did not move
     # past the reviewed head: MAIN_MOVED_NOT_IN_REVIEWED_HEAD at the repoint, so a clean merge has exactly this tree.)
     need(git.tree(main) == git.tree(reviewed), 'MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD')
+    # Round 22 (K24): and it is the commit that brought that content, not a later one that changed nothing. "The first with this tree" would refuse
+    # the second squash after a revert, which the checklist asks for.
+    need(git.tree(p1) != git.tree(reviewed), 'MERGE_COMMIT_CHANGED_NOTHING:GIVE_THE_COMMIT_THAT_BROUGHT_THE_LANE')
     # The tree effect is still on the tip.
     at_tip, at_head = git.blobs(tip), git.blobs(reviewed)
     need(all(at_tip.get(x) == at_head.get(x) for x in paths), 'MERGE_REVERTED_ON_MAIN')
-    return ('merge commit is on main\'s first-parent line, brings in exactly the pinned reviewed head, and main\'s '
+    return ('merge commit is on main\'s first-parent line, its tree is exactly the pinned reviewed head\'s and its first parent\'s is not, and main\'s '
             'tip still holds every file the lane changed (local git)')
 
 def attest_step(ev, step_name):
@@ -5222,6 +5228,15 @@ def say(d, run, name, text):
     """Anything a command prints before it is finished: a look first, then the text."""
     stop_seen_unbound(d) if run is None else stop_seen(run, name, 'STOP_SEEN_BEFORE_PRINT')
     show(text)
+
+def show_facts(facts):
+    """Round 22 (rule 48): what the record will hold, one fact a line, before the last answer. No line: the fingerprints of files; what is shown and answered
+    row by row (the decisions, the custody list); the end state, which equals the frozen plan in every field its note names as compared;
+    and the ids of services and volumes, which are the plan's (they are never printed)."""
+    bookkeeping = ('services', 'volumes', 'evidence_parts', 'binding_sha256', 'writer_state_sha256', 'decisions_sha256', 'decisions', 'founder_typed_fp', 'custody_confirmed', 'end_state')
+    for k, v in sorted((facts or {}).items()):
+        if k not in bookkeeping:
+            show(json.dumps({'will_be_recorded': k, 'value': v}))
 
 LANDED = {'PASS': 'PASS_COMMITTED_THEN_', 'UNKNOWN': 'STEP_IS_BEGUN_THEN_'}
 SEE_STATUS = {'the_step_is_begun': 'do not begin it again: status --run <run> shows its actions and what comes next'}
@@ -5905,7 +5920,9 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
             pre, parts = pre + '; ' + more, [exp_sha]
         if s['pre'] == 'converge':
             # Round 13 (rt-puppeteer): the readable begin screen, one row per difference (current vs target).
-            say(d, run, name, converge_table(*converge_begin(pre_ev, frozen, run, dt.datetime.now(dt.timezone.utc)), frozen))
+            begun = converge_begin(pre_ev, frozen, run, dt.datetime.now(dt.timezone.utc))
+            say(d, run, name, converge_table(*begun, frozen))
+            pre_facts = {**pre_facts, 'converge_roles': converge_roles(begun[0])}
     else:
         need(evidence is None, 'STEP_TAKES_NO_PRE_EVIDENCE')
     if run is not None:
@@ -5913,7 +5930,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
         if pre_sha is not None:
             evidence_unused(run, [pre_sha, *parts], name)  # round 17: before anything is typed
     if name == CUSTODY_STEP:
-        repoint_readiness(run, frozen)
+        pre_facts = {**pre_facts, 'main_tip': repoint_readiness(run, frozen)}
     if s['kind'] == 'writer':
         need(binding is not None, 'BINDING_REQUIRED')
         b = Path(binding)
@@ -5953,6 +5970,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
         shown['writer_budget'] = {**writer_budget(), 'inventory_export_max_age_seconds_at_ready':
                                   int(inventory_max_age_at_ready().total_seconds())}
     say(d, run, name, json.dumps(shown, indent=1))
+    show_facts(exp_facts if s['pre_export'] else pre_facts)
     with interruptible():
         confirm('BEGIN ' + name + ' ' + head)
     need(take_pending() is None, 'INTERRUPTED_NOTHING_BEGUN')
@@ -5974,17 +5992,17 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
     begin_facts = None
     if name == CUSTODY_STEP:
         begin_facts = {**verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)[1], 'main_tip': repoint_readiness(run, frozen)}
-        need({k: v for k, v in begin_facts.items() if k != 'main_tip'} == pre_facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')
+        need(begin_facts == pre_facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')
     elif s['pre']:
         begin_facts = verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)[1]  # round 19: the ids it shows
-        need(begin_facts == pre_facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')
-        if s['pre_export']:
-            begin_facts = verify_close(s['pre_export'], exp, run, frozen, name, parts[0])[1]
-            need(begin_facts == exp_facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')
         if s['pre'] == 'converge':
             # Round 14: the roles whose converge diff is non-empty are recorded; the close must stage at least these.
             diffs, _, _ = converge_begin(pre_ev, frozen, run, dt.datetime.now(dt.timezone.utc))
             begin_facts = {**begin_facts, 'converge_roles': converge_roles(diffs)}
+        need(begin_facts == pre_facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')
+        if s['pre_export']:
+            begin_facts = verify_close(s['pre_export'], exp, run, frozen, name, parts[0])[1]
+            need(begin_facts == exp_facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')
     if custody is not None:
         begin_facts['custody_confirmed'] = custody
     binding_sha = None
@@ -6932,6 +6950,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
             # Round 17 (class B): what the PASS will record (what was compared, what was not, the export's own
             # limitations, whose statement it is) is on the screen before it is confirmed.
             say(run.d, run, name, json.dumps({'step': name, 'pass_will_record': note}))
+            show_facts(facts)
             export = ev if s['evidence'] in ('baseline', 'adopt') else next(
                 (ev[k] for k in NESTED_EXPORTS.get(s['evidence'], ()) if ev and k in ev), None)
             for line in export_words(export) if export else ():

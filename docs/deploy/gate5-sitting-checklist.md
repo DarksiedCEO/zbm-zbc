@@ -1445,7 +1445,8 @@ operations. Checked again after the typed confirmation.
 **What a PASS note says.** Every note about an export (the baseline and the admission baseline included) is generated from
 the comparison. It ends with the export's own `authority` and `limitations` (at most 16), quoted: they are the export's words, not the
 runner's. `close ... PASS` prints the note
-(`pass_will_record`) before you type the confirmation: read it. Every note then says who vouches for the evidence
+(`pass_will_record`) before you type the confirmation: read it. [Round 22: and every fact the record will hold, one a line (`will_be_recorded`), at the begin
+too: deployment ids and times, main's tip, the time a health was read.] Every note then says who vouches for the evidence
 (`source: ...`): the runner never reads Railway itself.
 
 **When evidence was captured.** Every readback of production carries `captured_at`: the instant of the readback, after the
@@ -1627,13 +1628,15 @@ admission run (decisions, capacity and admission read no export). Look at all se
 **The admission run compares production with that record.** Freeze its plan with `--sitting1 <sitting-1 run dir>`; `init` refuses
 another one. Any difference since sitting 1 refuses `ADMISSION_UNNAMED_CHANGE` and prints the entry
 `{"service", "field", "value"}`. It passes only if a RESOLVED decision in open_decisions.json has exactly that entry in
-`admission_changes`; the decision text Andre reads and its fingerprint cover it. Then freeze again. A value the export does not
+`admission_changes`; the decision text Andre reads and its fingerprint cover it. Then freeze again. [Round 22: a deploy
+setting that production no longer has is the field `deploy:<key>:removed` with the value `true`.] A value the export does not
 report cannot be approved. Changes that pass, and deployment ids that differ, are shown before the typed confirmation. No exception is
 recorded today: a new SEO image (D16) needs its own decision. An export shows variable NAMES only: a changed VALUE (the SEO
 kill switch) is not seen by any export comparison; it is read back at owner-activation:seo.
 
 **Freeze and repoint.** The reviewed head must hold exactly the gate5 files this checkout runs (`REVIEWED_HEAD_HAS_OTHER_CODE:<file>`).
-The merge, squash or two-parent, must have exactly the reviewed head's tree. A `writer-state.json` already in the run directory
+The merge, squash or two-parent, must have exactly the reviewed head's tree, and its first parent must not have it (round 22: a later commit that
+changed nothing refuses `MERGE_COMMIT_CHANGED_NOTHING`; a second squash after a revert passes). A `writer-state.json` already in the run directory
 refuses at the repoint.
 
 **Between the repoint and the merge nobody pushes to main.** Right before you merge, `git fetch origin main` and check that its tip is

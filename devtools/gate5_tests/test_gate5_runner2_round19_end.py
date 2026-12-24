@@ -53,7 +53,7 @@ CHANGES = {
     "image": (put("seo", "config", "source", {"image": SEO_NEW}), "seo:source", ("seo", "source", {"image": SEO_NEW})),
     "a setting": (put("legal", "config", "deploy", "drainingSeconds", 46), "legal:deploy:drainingSeconds", ("legal", "deploy:drainingSeconds", 46)),
     "a setting gone": (lambda b: svc(b, "legal")["config"]["deploy"].pop("restartPolicyType"), "legal:deploy:restartPolicyType",
-                       ("legal", "deploy:restartPolicyType", "absent")),
+                       ("legal", "deploy:restartPolicyType:removed", True)),
     "the schedule": (put("backup-trigger", "config", "deploy", "cronSchedule", "0 12 * * *"), "backup-trigger:deploy:cronSchedule",
                      ("backup-trigger", "deploy:cronSchedule", "0 12 * * *")),
     "a name more": (names("stripe-gateway", add=["NEW_NAME"]), "stripe-gateway:names-extra:NEW_NAME", ("stripe-gateway", "names-extra:NEW_NAME", "present")),

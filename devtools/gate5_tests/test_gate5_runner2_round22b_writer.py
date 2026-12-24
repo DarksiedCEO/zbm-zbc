@@ -193,19 +193,21 @@ import json, os, sys
 d = %r
 a = sys.argv[1:]
 null = os.fstat(0).st_rdev == os.stat("/dev/null").st_rdev
-with open(d + "/stdin", "a") as f:
-    f.write("%%s %%s\\n" %% (a[1] if a[0] == "variable" else a[0], "null" if null else "a terminal" if os.isatty(0) else "a value"))
+def note():  # a set is noted when its value is in the file: a count of sets is a count of writes, also when the tool is killed
+    with open(d + "/stdin", "a") as f:
+        f.write("%%s %%s\\n" %% (a[1] if a[0] == "variable" else a[0], "null" if null else "a terminal" if os.isatty(0) else "a value"))
 if a == ["--version"]:
-    print("railway 5.71.0"); raise SystemExit
+    note(); print("railway 5.71.0"); raise SystemExit
 at = d + "/" + a[a.index("--service") + 1]
 with open(at) as f:
     have = json.load(f)
 if a[1] == "list":
-    print(json.dumps(have)); raise SystemExit
+    note(); print(json.dumps(have)); raise SystemExit
 have[a[a.index("--stdin") - 1]] = sys.stdin.read()
 with open(at + ".new", "w") as f:
     json.dump(have, f)
 os.replace(at + ".new", at)
+note()
 """
 
 

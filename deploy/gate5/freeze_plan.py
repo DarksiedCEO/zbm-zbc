@@ -296,7 +296,7 @@ DECISION_ROW_KEYS = (frozenset({'id', 'status', 'blocks'}), frozenset({'question
 # (or volume:<owner>, or environment), which field (the comparison's own label) and exactly which new value. Only a RESOLVED
 # row counts (sitting_runner.approved_changes); it is part of the row, so of the fingerprint Andre types.
 ADMISSION_CHANGE_KEYS = frozenset({'service', 'field', 'value'})
-ADMISSION_CHANGE_FIELD = re.compile(r'[A-Za-z][A-Za-z-]{0,40}(:[A-Za-z_][A-Za-z0-9_]{0,127})?')  # round 20: every variable name (128)
+ADMISSION_CHANGE_FIELD = re.compile(r'[A-Za-z][A-Za-z-]{0,40}(:[A-Za-z_][A-Za-z0-9_]{0,127}(:removed)?)?')  # round 20: every variable name (128)
 ADMISSION_CHANGES_MAX = 32
 DECISION_TEXT_MAX = 4000
 DECISIONS_LIMIT = 1_000_000
@@ -412,6 +412,7 @@ ADMISSION_NEVER = {'volume': ('id', 'serviceId', 'mountPath', 'sizeMB', 'region'
 
 def never_passes(service, field):
     scope = 'volume' if service.startswith('volume:') else 'environment' if service == 'environment' else 'service'
+    field = field.removesuffix(':removed')  # round 22: a deploy setting that is gone
     return field in ADMISSION_NEVER[scope] or (service in ADMIN_ROLES and field in ADMISSION_NEVER['admin service'])
 
 def check_admission_changes(r, named):

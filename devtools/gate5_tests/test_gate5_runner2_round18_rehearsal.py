@@ -178,6 +178,7 @@ LATE = {
         WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:*
         WRITER_STATE_CHANGED WRITER_STATE_NO_NAMES WRITER_STATE_SCHEMA WRITER_STATE_TOO_MANY_NAMES""",
     "PEOPLE: the merge as it will really be made, and every statement of the operator": """
+        MERGE_COMMIT_CHANGED_NOTHING:GIVE_THE_COMMIT_THAT_BROUGHT_THE_LANE
         MERGE_COMMIT_IS_REVIEWED_HEAD MERGE_COMMIT_NOT_AFTER_BASE MERGE_COMMIT_NOT_ON_MAIN MERGE_COMMIT_NOT_THE_MERGE
         MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD MERGE_DONE_BEFORE_REPOINT MERGE_REVERTED_ON_MAIN
         MERGE_SECOND_PARENT_NOT_REVIEWED_HEAD MERGE_REVIEWED_HEAD_NOT_PLAN ATTESTATION_CHECKS_NOT_STEP
@@ -456,7 +457,7 @@ class Rehearsed(unittest.TestCase):
             self.assertEqual(refused(sr.PlannedMerge, base), "MERGE_LANE_EMPTY")
             self.assertEqual(refused(sr.PlannedMerge, "0" * 40), "MERGE_COMMIT_UNVERIFIABLE")
             planned = sr.PlannedMerge(reviewed)
-            self.assertIn("brings in exactly", sr.merge_commit_check(K.sitting_runner.PLANNED_MERGE, reviewed, base, planned))
+            self.assertIn("its tree is exactly", sr.merge_commit_check(K.sitting_runner.PLANNED_MERGE, reviewed, base, planned))
         # the real merge must be newer than main's tip at the repoint
         self.assertIsNone(refused(sr.merge_commit_check, squash, reviewed, base))
         for since in (squash, tip):
