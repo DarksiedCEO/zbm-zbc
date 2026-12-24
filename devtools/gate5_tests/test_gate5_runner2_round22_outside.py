@@ -20,6 +20,7 @@ import freeze_plan as fp  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
 import test_gate5_runner2_round19_files as r19f  # noqa: E402
+import test_gate5_runner2_round21_claim as claim  # noqa: E402
 import test_gate5_runner2_round22b_words as words  # noqa: E402
 from test_gate5_runner2_round13 import refused  # noqa: E402
 
@@ -84,6 +85,14 @@ class Names(r13.LiveBase):
                     v["mountedOn"]["serviceName"] = "run-stop-first"
             s["latestDeployment"].update(change)
             self.assertEqual(refused(fp.check_baseline, b, "sitting"), code)
+
+
+class AStatus(claim.Commands):
+    def test_a_status_nobody_knows_is_quoted(self):
+        truth = self.seen_at_baseline
+        self.assertEqual(self.begin(truth, status=ADVICE), 'IMAGES_BEFORE_NOT_RUNNING:detection:"%s":NOT_OUR_WORDS:TAKE_THE_ROW_OF_THE_DEPLOYMENT_THAT_RUNS' % ADVICE)
+        self.assertEqual(self.begin(truth, status="FAILED"), "IMAGES_BEFORE_NOT_RUNNING:detection:FAILED:TAKE_THE_ROW_OF_THE_DEPLOYMENT_THAT_RUNS")
+        self.assertIsNone(self.begin(truth))
 
 
 class NoTerminal(unittest.TestCase):
@@ -200,7 +209,7 @@ class TheLastNet(unittest.TestCase):
             self.assertEqual((r.returncode, r.stdout, r.stderr), (2, b"", want), name)
 
 
-for _c, _base in ((GuardText, r19f.Files), (Processes, words.Screens), (Names, r13.LiveBase)):
+for _c, _base in ((AStatus, claim.Commands), (GuardText, r19f.Files), (Processes, words.Screens), (Names, r13.LiveBase)):
     for _n in [n for n in dir(_c) if n.startswith("test") and n not in vars(_c)]:
         setattr(_c, _n, None)
 del _c, _base, _n

@@ -4697,7 +4697,7 @@ def images_before_check(ev, frozen, run):
         need(freeze_plan.DEPLOYMENT_STATUS.fullmatch(word) is not None, 'IMAGES_BEFORE_SCHEMA')
         state = freeze_plan.DEPLOYMENT_STATUSES.get(word)
         asleep = state == 'asleep' and (frozen['preserve'][n].get('deploy') or {}).get('sleepApplication') is True
-        need(state == 'running' or asleep, 'IMAGES_BEFORE_NOT_RUNNING:' + n + ':' + word + ':TAKE_THE_ROW_OF_THE_DEPLOYMENT_THAT_RUNS')
+        need(state == 'running' or asleep, 'IMAGES_BEFORE_NOT_RUNNING:' + n + ':' + (word if state else credential_plan.outside(word)) + ':TAKE_THE_ROW_OF_THE_DEPLOYMENT_THAT_RUNS')
     images = {n: r['image_sha256'] for n, r in rows.items()}
     shown = four_images(images)
     image_of_its_own(images, frozen)
