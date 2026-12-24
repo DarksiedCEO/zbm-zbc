@@ -726,7 +726,7 @@ class ImportedCodeIsHashedCode(Base):
             f.write("\nPRODUCTION_BRANCH = 'main'\n")
         ev = {"services": {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "main",
                                "branch_head_commit": "569b029", "deployment_commit": "569b029",
-                               "image_before_sha256": IMAGES[s], "image_after_sha256": IMAGES[s]}
+                               "image_sha256": IMAGES[s]}
                            for s in FOUR},
               "ledger": {"volume_id": self.frozen["preserve"]["ledger"]["volume"]["id"], "volume_mount_path": "/data",
                          "ledger_log_path": "/data/ledger/l.jsonl",

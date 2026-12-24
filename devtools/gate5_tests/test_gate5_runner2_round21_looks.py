@@ -10,6 +10,7 @@ import multiprocessing
 import os
 import shutil
 import signal
+import stat
 import sys
 import time
 import types
@@ -28,6 +29,7 @@ import test_gate5_runner2_round18_rehearsal as r18r  # noqa: E402
 import test_gate5_runner2_round18_stop as r18  # noqa: E402
 import test_gate5_runner2_round20_landed as landed  # noqa: E402
 
+LOOK_AGAIN, SYNC_AGAIN = sr.Run.LOOK_AGAIN_SECONDS, sr.Run.SYNC_RETRY_SECONDS  # the real ones: the fixtures do not wait
 refused = r18.refused
 STEPS = landed.STEPS
 STORE = ("get_head", "get_stop", "get_registry", "get_key", "get_dir", "get_onetime", "set_head", "set_stop", "set_registry", "create_onetime")
@@ -204,11 +206,11 @@ class Looks(landed.Landed):
 
     def test_no_kind_without_an_answer(self):
         (self.root / "link").symlink_to(self.root)
-        for name, test, want in (("link", sr.stat.S_ISLNK, True), ("link", sr.stat.S_ISDIR, False), ("nothing", sr.stat.S_ISDIR, False), ("link/x/y", sr.stat.S_ISREG, False)):
+        for name, test, want in (("link", stat.S_ISLNK, True), ("link", stat.S_ISDIR, False), ("nothing", stat.S_ISDIR, False), ("link/x/y", stat.S_ISREG, False)):
             self.assertIs(sr.is_kind(self.root / name, test), want)
         for code in (errno.EIO, errno.EACCES, errno.ELOOP):
             with patch.object(sr.os, "lstat", side_effect=OSError(code, "x")), self.assertRaises(OSError):
-                sr.is_kind(self.root, sr.stat.S_ISDIR)
+                sr.is_kind(self.root, stat.S_ISDIR)
 
     def test_the_latch_of_a_stop_has_one_value(self):
         """rt-blackout p3_security: an empty or cut answer is no answer: no stop, and nothing goes on."""
@@ -277,7 +279,7 @@ class HeadWrite(landed.Landed):
     def anchor(self, *patches, status="UNKNOWN"):
         run = sr.open_run(self.run, self.plan)[0]
         with contextlib.ExitStack() as x:
-            for p in patches:
+            for p in (*patches, patch.object(sr.Run, "LOOK_AGAIN_SECONDS", LOOK_AGAIN)):
                 x.enter_context(p)
             return refused(run._anchor, 99, "0" * 64, status)
 
@@ -300,6 +302,7 @@ class HeadWrite(landed.Landed):
 
     def test_the_text_says_the_same(self):
         self.assertEqual((sr.Run.HEAD_SECONDS, sr.Run.HEAD_WRITE_SECONDS), (30.0, 20.0))
+        self.assertEqual((LOOK_AGAIN, SYNC_AGAIN), ((0.5, 1.0, 2.0), (0.5, 1.0, 2.0)))
         text = (TESTS.parents[1] / "docs/deploy/gate5-sitting-checklist.md").read_text()
         self.assertIn("within 30 seconds", text[text.index("**How a run can still be lost**"):][:2500])
 
@@ -310,7 +313,7 @@ class OneTimeLatch(landed.Landed):
 
     def test_whoever_reads_its_own_id_is_the_only_one(self):
         other = str(uuid.uuid4())
-        for step in sr.ONE_TIME_STEPS:
+        for step in ("secret-provision", "compliance-commission"):
             self.fresh_run()
             self.history(*STEPS[:STEPS.index(step)])
             lid = sr.onetime_id(sr.open_run(self.run, self.plan)[0], step)
@@ -477,7 +480,7 @@ class RehearsedSizes(r18r.Rehearsed):
         real = sr.verify_facts
         with rs.before_the_merge():
             frozen = r18r.frozen_with()
-        self.assertEqual([(s["name"], k) for s in sr.STEPS for k in (s["pre"], s["pre_export"]) if k], list(self.BEGINS))
+        self.assertEqual([(s["name"], k) for s in r18.K.sitting_runner.STEPS for k in (s["pre"], s["pre_export"]) if k], list(self.BEGINS))
         for step, kind in self.BEGINS:
             def long(k, *a, at=(step, kind), **kw):
                 note, facts = real(k, *a, **kw)

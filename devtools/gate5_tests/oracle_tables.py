@@ -44,11 +44,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                            'railway_config_apply_used']},
                     'STAGED_KEYS': {'set': ['captured_at', 'readback_matches_frozen_plan', 'staged_services',
                                             'unrelated_staged_changes']},
-                    'IMAGE_BEFORE_FIELDS': {'set': ['deployment_commit', 'deployment_created_at', 'deployment_id',
-                                                    'image_sha256']},
-                    'REPOINT_FIELDS': {'set': ['branch_head_commit', 'deployment_commit', 'deployment_created_at',
-                                               'deployment_id', 'image_after_sha256', 'image_before_sha256', 'source_branch',
-                                               'source_repo']},
+                    'DEPLOYMENT_ROW': {'set': ['deployment_commit', 'deployment_created_at', 'deployment_id', 'image_sha256']},
+                    'REPOINT_FIELDS': {'set': ['before', 'branch_head_commit', 'deployment_commit', 'deployment_created_at',
+                                               'deployment_id', 'image_sha256', 'source_branch', 'source_repo']},
                     'READBACK_FIELDS': {'set': ['captured_at', 'deployment_commit', 'deployment_created_at', 'deployment_id',
                                                 'image_sha256', 'source_branch', 'source_repo']},
                     'LEDGER_FIELDS': {'set': ['ledger_log_path', 'restart_policy_after', 'restart_policy_before',
@@ -201,7 +199,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'services runs now, with its deployment_commit (all 40 '
                                                              'characters), deployment_id and deployment_created_at, in a file '
                                                              'of its own (begin --evidence); take each digest from the page of '
-                                                             'that service',
+                                                             'that service, with its deployment_status (it must be the '
+                                                             'deployment that RUNS), and the value of LEDGER_LOG_PATH that the '
+                                                             'service ledger has now (ledger_log_path)',
                                                              'Stage source branch=production for detection, ledger, '
                                                              'orchestrator, stripe-gateway only; nothing else staged; approve; '
                                                              'commit',
@@ -209,19 +209,19 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'recorded pre-repoint deployment (same image)',
                                                              'Read back per service: branch production, branch head and '
                                                              'deployment commit 569b029, image digest unchanged; Ledger: same '
-                                                             'volume at /data, LEDGER_LOG_PATH under /data, variable names, '
-                                                             'restart policy and all other settings unchanged; captured_at = '
-                                                             'the instant of this readback (after this begin, at most 30 '
-                                                             'minutes old); record new rollback deployment IDs: per service '
-                                                             "deployment_id and deployment_created_at (round 19: Railway's own "
-                                                             'creation time; either the deployment the baseline export showed '
-                                                             'or a newer one)',
-                                                             'If this file and the one of the begin name two digests for a '
-                                                             'service (REPOINT_IMAGE_DISAGREES, round 20): open the '
-                                                             'deployments of the begin file again (also where a newer one '
-                                                             'runs), take the four rows once more with their own captured_at '
-                                                             'and add them to this file as images_again; the note then says '
-                                                             'which file was wrong',
+                                                             'volume at /data, LEDGER_LOG_PATH as ledger-switch sets it, '
+                                                             'variable names, restart policy and all other settings unchanged; '
+                                                             'captured_at = the instant of this readback (after this begin, at '
+                                                             'most 30 minutes old); record new rollback deployment IDs: per '
+                                                             'service deployment_id and deployment_created_at (round 19: '
+                                                             "Railway's own creation time; either the deployment the baseline "
+                                                             'export showed or a newer one)',
+                                                             'Per service also `before`: the deployment that ran when you gave '
+                                                             'this begin (id, creation time, commit, image digest), read on '
+                                                             'Railway once more, not copied from the file of the begin. Where '
+                                                             'it differs from that file, the close asks about it (round 21): a '
+                                                             'file copied wrong at the begin is no obstacle, a changed image '
+                                                             'is',
                                                              'Begin first rehearses every later step in memory (round 18): the '
                                                              'evidence an honest operator would give, built from the frozen '
                                                              "plan and local git, goes through each step's own begin and close "
@@ -678,7 +678,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'services runs now, with its deployment_commit (all 40 '
                                                                 'characters), deployment_id and deployment_created_at, in a '
                                                                 'file of its own (begin --evidence); take each digest from the '
-                                                                'page of that service',
+                                                                'page of that service, with its deployment_status (it must be '
+                                                                'the deployment that RUNS), and the value of LEDGER_LOG_PATH '
+                                                                'that the service ledger has now (ledger_log_path)',
                                                                 'Stage source branch=production for detection, ledger, '
                                                                 'orchestrator, stripe-gateway only; nothing else staged; '
                                                                 'approve; commit',
@@ -686,19 +688,20 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'recorded pre-repoint deployment (same image)',
                                                                 'Read back per service: branch production, branch head and '
                                                                 'deployment commit 569b029, image digest unchanged; Ledger: '
-                                                                'same volume at /data, LEDGER_LOG_PATH under /data, variable '
-                                                                'names, restart policy and all other settings unchanged; '
-                                                                'captured_at = the instant of this readback (after this begin, '
-                                                                'at most 30 minutes old); record new rollback deployment IDs: '
-                                                                'per service deployment_id and deployment_created_at (round '
-                                                                "19: Railway's own creation time; either the deployment the "
-                                                                'baseline export showed or a newer one)',
-                                                                'If this file and the one of the begin name two digests for a '
-                                                                'service (REPOINT_IMAGE_DISAGREES, round 20): open the '
-                                                                'deployments of the begin file again (also where a newer one '
-                                                                'runs), take the four rows once more with their own '
-                                                                'captured_at and add them to this file as images_again; the '
-                                                                'note then says which file was wrong',
+                                                                'same volume at /data, LEDGER_LOG_PATH as ledger-switch sets '
+                                                                'it, variable names, restart policy and all other settings '
+                                                                'unchanged; captured_at = the instant of this readback (after '
+                                                                'this begin, at most 30 minutes old); record new rollback '
+                                                                'deployment IDs: per service deployment_id and '
+                                                                "deployment_created_at (round 19: Railway's own creation time; "
+                                                                'either the deployment the baseline export showed or a newer '
+                                                                'one)',
+                                                                'Per service also `before`: the deployment that ran when you '
+                                                                'gave this begin (id, creation time, commit, image digest), '
+                                                                'read on Railway once more, not copied from the file of the '
+                                                                'begin. Where it differs from that file, the close asks about '
+                                                                'it (round 21): a file copied wrong at the begin is no '
+                                                                'obstacle, a changed image is',
                                                                 'Begin first rehearses every later step in memory (round 18): '
                                                                 'the evidence an honest operator would give, built from the '
                                                                 "frozen plan and local git, goes through each step's own begin "
@@ -1321,9 +1324,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                            "source: the writer's own state file in the run directory; "
                                                            'production is checked at begin of secret-commit']]}],
                                                 ['images_before',
-                                                 {'row': [['ids', {'tuple': [{'tuple': ['rows', 'services']}]}],
-                                                          ['when', 'last'], ['fields', {'tuple': ['captured_at']}],
-                                                          ['code', 'IMAGES_BEFORE'],
+                                                 {'row': [['ids', {'tuple': []}], ['when', 'last'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'IMAGES_BEFORE'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
@@ -1484,6 +1486,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'PARTIAL_CLONE_KEYS': '^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$',
                     'CODE_IN_REPO': 'deploy/gate5/',
                     'PLANNED_MERGE': 'ffffffffffffffffffffffffffffffffffffffff',
+                    'CLAIMED': {'tuple': ['deployment_id', 'deployment_created_at', 'image_sha256']},
+                    'LOOKED_UP': 'typed: the last 12 characters of its digest, looked up on Railway',
+                    'TYPED_NAME': 'typed: REPLACE and the name of the service',
+                    'DIGEST_TAIL': 12,
                     'CAPTURE_WINDOW': {'seconds': 1800.0},
                     'CAPTURE_SKEW': {'seconds': 60.0},
                     'COMMISSION_GUARD_EXTRA': {'set': ['staged_on_compliance', 'unrelated_staged_changes']},

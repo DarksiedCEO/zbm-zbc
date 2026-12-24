@@ -288,7 +288,7 @@ CASES = {
         ('sitting_runner.STEPS', (), 'list', 22), ('sitting_runner.STEPS', (22,), 'dict', 0), ('sitting_runner.STEPS', (22,), 'dict', 3),
         ('sitting_runner.STEPS', (22,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 22), ('sitting_runner.BY_NAME', (22, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (22, 1), 'dict', 4),]),
-    'begin shows|sitting production-branch-repoint': ('{"actions": ["Branch production exists on DarksiedCEO/zbm-zbc with head 569b029 (D07)", "Custody check (round 15), before this first step that cannot be undone: begin lists every value the writer could ask for at secret-provision (the new backup/alert values and every existing credential: the runner cannot see which are Sealed) and asks, one by one, HELD <name> <chain head>: you hold a copy in the password manager. Anything else refuses CUSTODY_NOT_CONFIRMED and nothing is begun", "Before begin (round 20): the image digest each of the four services runs now, with its deployment_commit (all 40 characters), deployment_id and deployment_created_at, in a file of its own (begin --evidence); take each digest from the page of that service", "Stage source branch=production for detection, ledger, orchestrator, stripe-gateway only; nothing else staged; approve; commit", "If the commit started a new build, redeploy each service\'s recorded pre-repoint deployment (same image)", "Read back per service: branch production, branch head and deployment commit 569b029, image digest unchanged; Ledger: same volume at /data, LEDGER_LOG_PATH under /data, variable names, restart policy and all other settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own creation time; either the deployment the baseline export showed or a newer one)", "If this file and the one of the begin name two digests for a service (REPOINT_IMAGE_DISAGREES, round 20): open the deployments of the begin file again (also where a newer one runs), take the four rows once more with their own captured_at and add them to this file as images_again; the note then says which file was wrong", "Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built from the frozen plan and local git, goes through each step\'s own begin and close checks. A refusal there is a refusal here, before anything is typed: NOT_READY:<step>:<code>. It also refuses when the baseline PASS is more than 3 h 30 min old (6 h minus 2 h 30 min for the steps up to the next full comparison, new-resources). Fetch main first: the lane must not be merged yet and main must not have moved past the reviewed head. What cannot be known early is listed in the checklist (Round 18)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Stage source branch back to its frozen value for the affected service; redeploy its recorded pre-repoint deployment; read back commit 569b029.", "run_kind": "sitting", "step": "production-branch-repoint"}', [
+    'begin shows|sitting production-branch-repoint': ('{"actions": ["Branch production exists on DarksiedCEO/zbm-zbc with head 569b029 (D07)", "Custody check (round 15), before this first step that cannot be undone: begin lists every value the writer could ask for at secret-provision (the new backup/alert values and every existing credential: the runner cannot see which are Sealed) and asks, one by one, HELD <name> <chain head>: you hold a copy in the password manager. Anything else refuses CUSTODY_NOT_CONFIRMED and nothing is begun", "Before begin (round 20): the image digest each of the four services runs now, with its deployment_commit (all 40 characters), deployment_id and deployment_created_at, in a file of its own (begin --evidence); take each digest from the page of that service, with its deployment_status (it must be the deployment that RUNS), and the value of LEDGER_LOG_PATH that the service ledger has now (ledger_log_path)", "Stage source branch=production for detection, ledger, orchestrator, stripe-gateway only; nothing else staged; approve; commit", "If the commit started a new build, redeploy each service\'s recorded pre-repoint deployment (same image)", "Read back per service: branch production, branch head and deployment commit 569b029, image digest unchanged; Ledger: same volume at /data, LEDGER_LOG_PATH as ledger-switch sets it, variable names, restart policy and all other settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own creation time; either the deployment the baseline export showed or a newer one)", "Per service also `before`: the deployment that ran when you gave this begin (id, creation time, commit, image digest), read on Railway once more, not copied from the file of the begin. Where it differs from that file, the close asks about it (round 21): a file copied wrong at the begin is no obstacle, a changed image is", "Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built from the frozen plan and local git, goes through each step\'s own begin and close checks. A refusal there is a refusal here, before anything is typed: NOT_READY:<step>:<code>. It also refuses when the baseline PASS is more than 3 h 30 min old (6 h minus 2 h 30 min for the steps up to the next full comparison, new-resources). Fetch main first: the lane must not be merged yet and main must not have moved past the reviewed head. What cannot be known early is listed in the checklist (Round 18)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Stage source branch back to its frozen value for the affected service; redeploy its recorded pre-repoint deployment; read back commit 569b029.", "run_kind": "sitting", "step": "production-branch-repoint"}', [
         ('sitting_runner.STEPS', (), 'list', 2), ('sitting_runner.STEPS', (2,), 'dict', 0), ('sitting_runner.STEPS', (2,), 'dict', 3),
         ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 3),
@@ -1209,7 +1209,7 @@ CASES = {
         ('sitting_runner.FIRST_DUE_STEPS', (), 'tuple', 0),]),
     'first due gone|sitting schedule-activation': ('refused:FIRST_DUE_IN_PAST', [
         ('sitting_runner.FIRST_DUE_STEPS', (), 'tuple', 1),]),
-    'freeze|sitting': ('"40bd143a8ade56aff824222f551e5db92c9bec5e6f16356fc22f72af5dafb8d0"', [
+    'freeze|sitting': ('"8b3d3fa213a58b911e6a44481edd7f5850b8a0678bbd88dde53677213b4e0c3f"', [
         ('freeze_plan.EXISTING', (), 'tuple', 0), ('freeze_plan.EXISTING', (), 'tuple', 4), ('freeze_plan.EXISTING', (), 'tuple', 6),
         ('freeze_plan.ADOPT_PHASE', (), 'dict', 0), ('freeze_plan.ADOPT_PHASE', (), 'dict', 1), ('freeze_plan.ADOPT_PHASE', (), 'dict', 2),
         ('credential_plan.GENERATED', (), 'set', 2), ('credential_plan.GENERATED', (2,), 'tuple', 0), ('credential_plan.GENERATED', (), 'set', 3),
@@ -1514,18 +1514,18 @@ CASES = {
         ('sitting_runner.BY_NAME', (22, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (22, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.ATTEST_STEPS', (), 'tuple', 3),]),
     'production-branch-repoint|images_before|as it is': ('ok', [
-        ('sitting_runner.IMAGE_BEFORE_FIELDS', (), 'set', 0), ('sitting_runner.IMAGE_BEFORE_FIELDS', (), 'set', 1),
-        ('sitting_runner.IMAGE_BEFORE_FIELDS', (), 'set', 2), ('sitting_runner.IMAGE_BEFORE_FIELDS', (), 'set', 3),
+        ('sitting_runner.DEPLOYMENT_ROW', (), 'set', 0), ('sitting_runner.DEPLOYMENT_ROW', (), 'set', 1),
+        ('sitting_runner.DEPLOYMENT_ROW', (), 'set', 2), ('sitting_runner.DEPLOYMENT_ROW', (), 'set', 3),
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 6),]),
     'production-branch-repoint|images_before|captured_at from the future': ('refused:IMAGES_BEFORE_NOT_FRESH', [
         ('sitting_runner.EVIDENCE_KINDS', (6, 1, 2, 1), 'tuple', 0),]),
     'production-branch-repoint|images_before|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 6),]),
-    'production-branch-repoint|images_before|what it says': ('["images before the repoint: detection <sha>, ledger <sha>, orchestrator <sha>, stripe-gateway <sha>; source: the operator\'s readback; the runner checks its form, names, flags and capture time, it doe ... 5a01e47de73473b598eba8919058d469fde1b59fe7e157f684d058ec915bf05e', [
-        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (6, 1, 0, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (6, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (6, 1, 0, 1, 0), 'tuple', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 2),
-        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 4),]),
+    'production-branch-repoint|images_before|what it says': ('["images before the repoint, as claimed: detection <sha>, ledger <sha>, orchestrator <sha>, stripe-gateway <sha>; LEDGER_LOG_PATH /data/ledger/ledger.jsonl, as ledger-switch sets it; source: the opera ... e87127238e3ce0a4fcd2d7fe86b2017ae0d7c949cbb1631d7023b1a7083d89fe', [
+        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 3),
+        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 4), ('sitting_runner.CLAIMED', (), 'tuple', 0), ('sitting_runner.CLAIMED', (), 'tuple', 1),
+        ('sitting_runner.CLAIMED', (), 'tuple', 2),]),
     'production-branch-repoint|repoint|as it is': ('ok', [
         ('sitting_runner.LEDGER_FIELDS', (), 'set', 0), ('sitting_runner.LEDGER_FIELDS', (), 'set', 1),
         ('sitting_runner.LEDGER_FIELDS', (), 'set', 2), ('sitting_runner.LEDGER_FIELDS', (), 'set', 3),
@@ -1535,11 +1535,10 @@ CASES = {
         ('sitting_runner.EVIDENCE_KINDS', (7, 1, 2, 1), 'tuple', 0),]),
     'production-branch-repoint|repoint|services/detection/deployment_created_at two hours old': ('refused:DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:detection', [
         ('sitting_runner.REPOINT_FIELDS', (), 'set', 0), ('sitting_runner.REPOINT_FIELDS', (), 'set', 1),
-        ('sitting_runner.REPOINT_FIELDS', (), 'set', 2), ('sitting_runner.REPOINT_FIELDS', (), 'set', 4),
-        ('sitting_runner.REPOINT_FIELDS', (), 'set', 5), ('sitting_runner.REPOINT_FIELDS', (), 'set', 6),
-        ('sitting_runner.REPOINT_FIELDS', (), 'set', 7), ('phase_templates.REPO_SOURCED', (), 'tuple', 0),]),
-    'production-branch-repoint|repoint|services/detection|without deployment_id': ('refused:REPOINT_SCHEMA:detection', [
-        ('sitting_runner.REPOINT_FIELDS', (), 'set', 3),]),
+        ('sitting_runner.REPOINT_FIELDS', (), 'set', 2), ('sitting_runner.REPOINT_FIELDS', (), 'set', 3),
+        ('sitting_runner.REPOINT_FIELDS', (), 'set', 4), ('sitting_runner.REPOINT_FIELDS', (), 'set', 5),
+        ('sitting_runner.REPOINT_FIELDS', (), 'set', 6), ('sitting_runner.REPOINT_FIELDS', (), 'set', 7),
+        ('phase_templates.REPO_SOURCED', (), 'tuple', 0),]),
     'production-branch-repoint|repoint|services/ledger/deployment_created_at two hours old': ('refused:DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:ledger', [
         ('phase_templates.REPO_SOURCED', (), 'tuple', 1),]),
     'production-branch-repoint|repoint|services/orchestrator/deployment_created_at two hours old': ('refused:DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:orchestrator', [
@@ -1548,7 +1547,7 @@ CASES = {
         ('phase_templates.REPO_SOURCED', (), 'tuple', 3),]),
     'production-branch-repoint|repoint|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 7),]),
-    'production-branch-repoint|repoint|what it says': ('["repointed to production@569b029, same image as in the file taken at begin: detection <sha>, ledger <sha>, orchestrator <sha>, stripe-gateway <sha>; source: the operator\'s readback; the runner checks ... 439240bb4881f66bf440c540041545838c9ad953ce90efc275e74e12aaf264bc', [
+    'production-branch-repoint|repoint|what it says': ('["repointed to production@569b029, per service the same image as the deployment that ran at the begin: detection <sha>, ledger <sha>, orchestrator <sha>, stripe-gateway <sha>; LEDGER_LOG_PATH /data/le ... 4ffd18736ac7ff84000857ef1e61fe73a2c09c223c216b63e72f5cd6da8e818b', [
         ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 2),

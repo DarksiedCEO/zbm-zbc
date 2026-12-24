@@ -19,7 +19,9 @@ def fixture_patches():
     from unittest.mock import patch
     # Durability on disk cannot be seen by a test: the call is made (tests that fail or count it patch it themselves), a bad descriptor
     # still fails, and the disk is not waited for (250,000 calls).
-    return [patch.object(sr, "WRITER_SETTLE_SECONDS", 0.01), patch.object(os, "fsync", lambda fd: os.fstat(fd) and None)]
+    # Round 21: the pauses between the looks for a head and between the tries of a sync (their real values: round21_looks).
+    return [patch.object(sr.Run, "LOOK_AGAIN_SECONDS", (0, 0, 0)), patch.object(sr.Run, "SYNC_RETRY_SECONDS", (0, 0, 0)),
+            patch.object(sr, "WRITER_SETTLE_SECONDS", 0.01), patch.object(os, "fsync", lambda fd: os.fstat(fd) and None)]
 
 
 def restart(case):
@@ -188,8 +190,8 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
         # Round 15/16: a real production-branch-repoint begin records the values confirmed held: the literal list.
         held = custody_for(frozen, custody_extra) if n == 'production-branch-repoint' else None
         # Round 18: and main's tip as fetched then (the lane is not merged yet: the lane's base).
-        run.append(n, 'UNKNOWN', facts={**({'custody_confirmed': held} if held is not None else {}), 'images_before': dict(images or IMAGES),
-                                        'main_tip': str(sr.MERGE_BASE_COMMIT), 'ids': {'deployment': running_four(frozen)}} if n == 'production-branch-repoint' else None)
+        run.append(n, 'UNKNOWN', facts={**({'custody_confirmed': held} if held is not None else {}), 'images_claimed': claimed(frozen, images),
+                                        'ledger_log_path': LEDGER_LOG, 'main_tip': str(sr.MERGE_BASE_COMMIT)} if n == 'production-branch-repoint' else None)
         f = facts.get(n)
         if n == 'production-branch-repoint' and f is None:
             f = {'images': images or dict(IMAGES)}
@@ -205,15 +207,26 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
     return run
 
 
-def running_four(frozen):
-    """The deployments a real begin of production-branch-repoint records: those in the file of the four images."""
-    return {n: list(v) for n, v in running(frozen).items() if n in IMAGES}
+LEDGER_LOG = '/data/ledger/ledger.jsonl'  # what ledger-switch sets (docs/deploy/railway.md)
+PRODUCTION = '569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a'
+
+
+def claimed(frozen, images=None):
+    """What a real begin of production-branch-repoint records: the claims of its file."""
+    return {n: {'deployment_id': i, 'deployment_created_at': at, 'image_sha256': (images or IMAGES)[n]} for n, (i, at) in running(frozen).items()}
+
+
+def repoint_row(n, i, at, image=None, before=None):
+    """One service of the close file of the repoint: what runs now, and what ran at the begin (the same, unless `before` is given)."""
+    row = {'deployment_commit': PRODUCTION, 'image_sha256': image or IMAGES[n], 'deployment_id': i, 'deployment_created_at': at}
+    return {**row, 'source_repo': 'DarksiedCEO/zbm-zbc', 'source_branch': 'production', 'branch_head_commit': PRODUCTION, 'before': before or dict(row)}
 
 
 def images_before(frozen=None, **change):
     """Round 20: the evidence of begin production-branch-repoint: the images the four services run, taken before it."""
-    return {"captured_at": captured_at(), "services": {n: {"deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a", "image_sha256": change.get(n.replace("-", "_"), IMAGES[n]), "deployment_id": i,
-                                                           "deployment_created_at": at} for n, (i, at) in running(frozen).items()}}
+    return {"captured_at": captured_at(), "ledger_log_path": LEDGER_LOG, "services": {n: {
+        "deployment_commit": PRODUCTION, "image_sha256": change.get(n.replace("-", "_"), IMAGES[n]), "deployment_id": i, "deployment_created_at": at,
+        "deployment_status": "SUCCESS"} for n, (i, at) in running(frozen).items()}}
 
 
 def deployed_now(b, names, just_before=False):
@@ -330,7 +343,7 @@ def begin_facts(name, frozen, run):
     runner2_support.py:133): computed by this module alone (independent_converge_roles), never by the runner's
     converge_roles / converge_begin."""
     if name == 'production-branch-repoint':
-        return {'images_before': dict(IMAGES), 'main_tip': str(sr.MERGE_BASE_COMMIT), 'ids': {'deployment': running_four(frozen)}}  # round 20
+        return {'images_claimed': claimed(frozen), 'ledger_log_path': LEDGER_LOG, 'main_tip': str(sr.MERGE_BASE_COMMIT)}  # round 21
     if name == 'secret-provision':
         return {'planned_writes': 1}  # round 21: what the writer announced with READY
     if name != 'closed-configuration' or not hasattr(sr, 'converge_roles'):

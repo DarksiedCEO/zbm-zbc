@@ -136,11 +136,9 @@ def commission_guard():
 
 def repoint(frozen):
     vol = frozen["preserve"]["ledger"]["volume"]
-    return {"services": {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production",
-                             "branch_head_commit": FULL, "deployment_commit": FULL, "image_before_sha256": IMAGES[s],
-                             "image_after_sha256": IMAGES[s], "deployment_id": i, "deployment_created_at": at}
-                         for s, (i, at) in __import__("runner2_support").running(frozen).items()},
-            "ledger": {"volume_id": vol["id"], "volume_mount_path": "/data", "ledger_log_path": "/data/ledger/l.jsonl",
+    rs = __import__("runner2_support")
+    return {"services": {s: rs.repoint_row(s, i, at) for s, (i, at) in rs.running(frozen).items()},
+            "ledger": {"volume_id": vol["id"], "volume_mount_path": "/data", "ledger_log_path": "/data/ledger/ledger.jsonl",
                        "variable_names": frozen["preserve"]["ledger"]["variableNames"],
                        # round 15: the frozen Ledger deploy block's policy (absent: null)
                        "restart_policy_before": frozen["preserve"]["ledger"]["deploy"].get("restartPolicyType"),
@@ -1591,15 +1589,15 @@ class GuardAndRuleTable(Base):
         self.assertIn("repointed", sr.verify("repoint", repoint(self.frozen), self.run, self.frozen))
         cases = []
         for path, value in ((("services", "ledger", "source_repo"), "someone-else/fork"),
-                            (("services", "ledger", "image_before_sha256"), "not-read"),
+                            (("services", "ledger", "image_sha256"), "not-read"),
                             (("ledger", "ledger_log_path"), "/data/x\x00y"), (("ledger", "ledger_log_path"), "/data/x\ny")):
             e = repoint(self.frozen)
             node = e
             for key in path[:-1]:
                 node = node[key]
             node[path[-1]] = value
-            if path[-1] == "image_before_sha256":
-                node["image_after_sha256"] = value
+            if path[-1] == "image_sha256":
+                node["before"]["image_sha256"] = value
             cases.append(e)
         for e in cases:
             with self.subTest(e=str(e)[:40]), self.assertRaises(sr.Refused):

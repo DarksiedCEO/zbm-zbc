@@ -144,9 +144,8 @@ GUARD_KEYS = frozenset({'compliance_deployments', 'compliance_variable_names', '
 # Round 17 (class C): captured_at on every staged readback: the instant of the readback taken AFTER the commit (it can be
 # taken again at any time, so a slow step never strands the operator).
 STAGED_KEYS = frozenset({'staged_services', 'unrelated_staged_changes', 'readback_matches_frozen_plan', 'captured_at'})
-IMAGE_BEFORE_FIELDS = frozenset({'deployment_commit', 'image_sha256', 'deployment_id', 'deployment_created_at'})  # round 20: at begin of the repoint
-REPOINT_FIELDS = frozenset({'source_repo', 'source_branch', 'branch_head_commit', 'deployment_commit',
-                            'image_before_sha256', 'image_after_sha256', 'deployment_id', 'deployment_created_at'})  # round 19: the last two
+DEPLOYMENT_ROW = frozenset({'deployment_commit', 'image_sha256', 'deployment_id', 'deployment_created_at'})  # one deployment as Railway's page shows it
+REPOINT_FIELDS = DEPLOYMENT_ROW | {'source_repo', 'source_branch', 'branch_head_commit', 'before'}  # round 21: before = the row of the deployment that ran at the begin
 READBACK_FIELDS = frozenset({'source_repo', 'source_branch', 'deployment_commit', 'image_sha256', 'deployment_id',
                              'deployment_created_at', 'captured_at'})  # round 7: deployment_id, captured_at; round 19: when it was created
 LEDGER_FIELDS = frozenset({'volume_id', 'volume_mount_path', 'ledger_log_path', 'variable_names',
@@ -418,17 +417,19 @@ STEPS = [
         'manager. Anything else refuses CUSTODY_NOT_CONFIRMED and nothing is begun',
         'Before begin (round 20): the image digest each of the four services runs now, with its deployment_commit (all 40 '
         'characters), deployment_id and deployment_created_at, in a file of its own (begin --evidence); take each digest from the '
-        'page of that service',
+        'page of that service, with its deployment_status (it must be the deployment that RUNS), and the value of LEDGER_LOG_PATH that the service '
+        'ledger has now (ledger_log_path)',
         'Stage source branch=production for detection, ledger, orchestrator, stripe-gateway only; nothing else '
         'staged; approve; commit',
         'If the commit started a new build, redeploy each service\'s recorded pre-repoint deployment (same image)',
         'Read back per service: branch production, branch head and deployment commit 569b029, image digest unchanged; '
-        'Ledger: same volume at /data, LEDGER_LOG_PATH under /data, variable names, restart policy and all other '
+        'Ledger: same volume at /data, LEDGER_LOG_PATH as ledger-switch sets it, variable names, restart policy and all other '
         'settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); '
         'record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own '
         'creation time; either the deployment the baseline export showed or a newer one)',
-        'If this file and the one of the begin name two digests for a service (REPOINT_IMAGE_DISAGREES, round 20): open the deployments of '
-        'the begin file again (also where a newer one runs), take the four rows once more with their own captured_at and add them to this file as images_again; the note then says which file was wrong',
+        'Per service also `before`: the deployment that ran when you gave this begin (id, creation time, commit, image digest), read on Railway once more, '
+        'not copied from the file of the begin. Where it differs from that file, the close asks about it (round 21): a file copied '
+        'wrong at the begin is no obstacle, a changed image is',
         'Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built '
         'from the frozen plan and local git, goes through each step\'s own begin and close checks. A refusal there is a '
         'refusal here, before anything is typed: NOT_READY:<step>:<code>. It also refuses when the baseline PASS is more '
@@ -1814,11 +1815,13 @@ class Run:
 
     HEAD_SECONDS, HEAD_WRITE_SECONDS = 30.0, 20.0  # in all, and of them at most for the write itself
 
+    LOOK_AGAIN_SECONDS = (0.5, 1.0, 2.0)
+
     def _landed(self, head):
         """Whether the head is there after all: asked again for 3.5 s, inside the total, also when the answer is the old head (round 21,
         rt-blackout p5_late_head: a write that was given up can still land). Not there by then: the next load reads the head and
         decides (a head without its record is an uncertain write, R4-Q5 a; on the lost-run list)."""
-        for delay in (0.5, 1.0, 2.0, None):
+        for delay in (*self.LOOK_AGAIN_SECONDS, None):
             with contextlib.suppress(Refused, OSError):
                 if self.ks.get_head(self.m['run_id']) == head:
                     return True
@@ -1852,8 +1855,6 @@ def nested_exports(kind, ev):
     """Identities of the evidence the verified evidence of `kind` carries inside it: its exports, and (round 19) the
     commissioning output without the readback beside it, so that another capture time does not make the output new."""
     inside = [ev[k] for k in NESTED_EXPORTS.get(kind, ()) if k in ev]
-    if kind == 'repoint' and 'images_again' in ev:
-        inside.append(ev['images_again'])  # round 20: a capture of its own; the begin file given again is EVIDENCE_ALREADY_USED
     if kind == 'commission':
         inside.append({k: ev[k] for k in COMMISSION_KEYS})
     return sorted({evidence_identity(x) for x in inside})
@@ -2271,10 +2272,14 @@ def write_stop(d, name, reason):
         return False
 
 def confirm(phrase):
+    need(ask(f'Chain head {phrase.rsplit(" ", 1)[-1]}. Type exactly "{phrase}" to continue: ') == phrase, 'NOT_APPROVED')
+
+def ask(prompt):
+    """One line typed at the terminal."""
     began = time.monotonic()
     try:
         need(sys.stdin.isatty(), 'TERMINAL_REQUIRED')
-        typed = input(f'Chain head {phrase.rsplit(" ", 1)[-1]}. Type exactly "{phrase}" to continue: ')
+        return input(prompt)
     except (EOFError, UnicodeError):
         # Round 8 (rt-gremlin crash-on-input:1549): a line the terminal cannot decode is a wrong confirmation (the
         # step stays open), never an exception inside a begun step.
@@ -2286,7 +2291,6 @@ def confirm(phrase):
     finally:
         if _DEADLINE[0] is not None:
             _DEADLINE[0] += time.monotonic() - began  # round 19: the operator's typing is not key-store time
-    need(typed == phrase, 'NOT_APPROVED')
 
 # Round 9 (REDESIGN C; R9-Q1 approved by Andre 2026-12-21 19:21 PT): founder approval of the decisions is typed by
 # Andre on the sitting Mac at the decisions step. No coordinator-written text (ledger, quote, founder_approval field)
@@ -2958,6 +2962,11 @@ def end_state_check(ev, frozen, run, after, now):
     """Round 19 (class D): (note, comparable model) of the export that shows what sitting 1 left: fresh after the capacity begin, on
     the plan's target, equal to expected_end in every compared field."""
     model = export_for(ev, frozen, after, now, 'END_STATE', kind='admission')
+    image = model['services']['client-portal']['source'].get('image')
+    if type(image) is str and IMAGE_REF.fullmatch(image) is not None:  # round 21 (J17): taken by its form, but never another service's image
+        digest, repoint = image.rsplit(':', 1)[1], (chain_facts(run.chain, CUSTODY_STEP) or {}).get('images') or {}
+        need(digest not in repoint.values(), 'IMAGE_DIGEST_OF_ANOTHER_SERVICE:client-portal:' + ','.join([n for n, x in sorted(repoint.items()) if x == digest]))
+        image_of_its_own({'client-portal': digest}, frozen)
     expected = expected_end(frozen, run_facts(run), model)
     left = compare(model, expected)
     need(not left, 'END_STATE_NOT_THE_PLANS:' + ';'.join(left)[:200])
@@ -3121,8 +3130,8 @@ EVIDENCE_KINDS = {
                               'fingerprints typed at this terminal; production is not read'),
     'writer_state': EvidenceKind(ids=(), when='none', fields=(), code='WRITER', source='source: the writer\'s own state file in the '
                                  'run directory; production is checked at begin of secret-commit'),
-    # Round 20 (H4): the four images before the repoint, in a file of their own, taken before the begin.
-    'images_before': EvidenceKind(ids=(('rows', 'services'),), when='last', fields=('captured_at',), code='IMAGES_BEFORE', source=READBACK_SOURCE),
+    # Round 20 (H4): the four images before the repoint, in a file of their own, taken before the begin. Round 21: a claim; no id of it is known.
+    'images_before': EvidenceKind(ids=(), when='last', fields=('captured_at',), code='IMAGES_BEFORE', source=READBACK_SOURCE),
     'repoint': EvidenceKind(ids=(('rows', 'services'),), when='step', fields=('captured_at',), code='REPOINT', source=READBACK_SOURCE),
     'production_readback': EvidenceKind(ids=(('rows', 'services'),), when='step', fields=('services.*.captured_at',), code='READBACK', source=
                                         READBACK_SOURCE + '; the merge commit is checked with local git'),
@@ -3723,7 +3732,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         first_due_ahead(run_of(d, ctx), now)
         return 'schedule read back; first due equals the value recorded at closed-configuration (D12)', None
     if kind == 'images_before':
-        return images_before_check(ev, run_of(d, ctx))
+        return images_before_check(ev, frozen, run_of(d, ctx))
     if kind == 'repoint':
         return repoint_check(ev, frozen, run_of(d, ctx), now)
     if kind == 'production_readback':
@@ -4106,82 +4115,175 @@ def four_images(images):
         need(not same, 'IMAGE_DIGEST_OF_TWO_SERVICES:' + n + ':' + ','.join(same))
     return ', '.join(n + ' ' + x for n, x in sorted(images.items()))
 
-def image_rows(ev):
-    """The four rows of a capture of the images (the begin file; images_again), well formed."""
-    need(type(ev) is dict and set(ev) == {'services', 'captured_at'}, 'IMAGES_BEFORE_SCHEMA')
+def held_images(frozen):
+    """{image digest: the services that run it or will} of every image the frozen plan names: those production ran at the baseline and
+    those a phase sets."""
+    state, by_id, out = expected_after('baseline', frozen, {})['services'], {i: n for n, i in plan_target(frozen)['services'].items()}, {}
+
+    def note(role):
+        image = (state[role].get('source') or {}).get('image')
+        if type(image) is str and IMAGE_REF.fullmatch(image) is not None:
+            out.setdefault(image.rsplit(':', 1)[1], set()).add(role)
+    for role in state:
+        note(role)
+    for p in frozen['phases']:
+        for o in p.get('operations', ()):
+            if o['tool'] == 'connect_service_source':
+                role = by_id[o['arguments']['serviceId']]
+                apply_operation(state[role], o['tool'], o['arguments'])
+                note(role)
+    return out
+
+def image_of_its_own(images, frozen):
+    """No digest of {service: digest} is the image of another service (round 21, J19/J17): it was copied from that service's row."""
+    held = held_images(frozen)
+    for n, x in sorted(images.items()):
+        others = sorted(held.get(x, set()) - {n})
+        need(not others, 'IMAGE_DIGEST_OF_ANOTHER_SERVICE:' + n + ':' + ','.join(others))
+
+def plan_ledger_path(frozen):
+    """The LEDGER_LOG_PATH the frozen plan's ledger-switch sets."""
+    sid = plan_target(frozen)['services']['ledger']
+    values = [o['arguments']['variables']['LEDGER_LOG_PATH'] for p in frozen['phases'] if p['name'] == 'ledger-switch' for o in p['operations']
+              if o['tool'] == 'set_variables' and o['arguments']['serviceId'] == sid and 'LEDGER_LOG_PATH' in o['arguments']['variables']]
+    need(len(values) == 1, 'PLAN_LEDGER_LOG_PATH')
+    return values[0]
+
+def ledger_path_is_the_plans(path, frozen):
+    """Round 21 (J12): the live LEDGER_LOG_PATH is the one ledger-switch sets. With another one the Ledger would open a new, empty ledger there."""
+    need(type(path) is str and LEDGER_PATH.fullmatch(path) is not None and posixpath.normpath(path) == path, 'LEDGER_LOG_PATH_NOT_ON_VOLUME')
+    want = plan_ledger_path(frozen)
+    if path != want:
+        raise refused_with('LEDGER_LOG_PATH_NOT_THE_PLANS', [{
+            'in_your_file': path, 'ledger_switch_will_set': want,
+            'how': 'look up LEDGER_LOG_PATH of the service ledger on Railway once more. If the file is wrong: correct it. If production has another path than '
+                   'the plan, the sitting cannot go on: the topology file has to be changed and a new plan frozen; contact the coordinator'}])
+
+def images_before_check(ev, frozen, run):
+    """Round 20/21 (H4, J9, J19, J23): before anything is begun, the deployment each of the four services runs and its image, and the Ledger's
+    log path. Round 21 (REDESIGN): this file is a gate and a first opinion, never a fact: it is recorded as images_claimed, its ids are not known
+    afterwards (known_ids), and no later check refuses because of it. The close states the whole truth itself, and what differs
+    from the claim is asked at the terminal (replaced_rows, confirm_replaced)."""
+    need(type(ev) is dict and set(ev) == {'services', 'ledger_log_path', 'captured_at'}, 'IMAGES_BEFORE_SCHEMA')
     rows = ev['services']
     need(type(rows) is dict and set(rows) == set(pt.REPO_SOURCED), 'IMAGES_BEFORE_SERVICE_SET')
-    need(all(type(r) is dict and set(r) == IMAGE_BEFORE_FIELDS for r in rows.values()), 'IMAGES_BEFORE_SCHEMA')
-    # The commit that runs now is the one the branch is pinned to (D07): the close demands it after the repoint, with the same image.
-    for n in sorted(rows):
-        need(rows[n]['deployment_commit'] == PRODUCTION_COMMIT_FULL, 'IMAGES_BEFORE_COMMIT:' + n)
-        need(type(rows[n]['deployment_id']) is str and type(rows[n]['deployment_created_at']) is str, 'IMAGES_BEFORE_SCHEMA')
-    return rows
-
-def images_before_check(ev, run):
-    """Round 20 (rt-labyrinth repoint_image): before anything is begun, the image each of the four services runs, with the deployment
-    that runs it (whose id the registry knows as that service's). The close compares its own two digests with these, so a
-    digest of the wrong row has to be copied twice, into two files, to get through."""
-    rows = image_rows(ev)
+    need(all(type(r) is dict and set(r) == DEPLOYMENT_ROW | {'deployment_status'} and all(type(v) is str for v in r.values()) for r in rows.values()),
+         'IMAGES_BEFORE_SCHEMA')
+    for n, r in sorted(rows.items()):
+        # The commit that runs now is the one the branch is pinned to (D07): the close demands it after the repoint, with the same image.
+        need(r['deployment_commit'] == PRODUCTION_COMMIT_FULL, 'IMAGES_BEFORE_COMMIT:' + n)
+        word = r['deployment_status']
+        need(freeze_plan.DEPLOYMENT_STATUS.fullmatch(word) is not None, 'IMAGES_BEFORE_SCHEMA')
+        state = freeze_plan.DEPLOYMENT_STATUSES.get(word)
+        asleep = state == 'asleep' and (frozen['preserve'][n].get('deploy') or {}).get('sleepApplication') is True
+        need(state == 'running' or asleep, 'IMAGES_BEFORE_NOT_RUNNING:' + n + ':' + word + ':TAKE_THE_ROW_OF_THE_DEPLOYMENT_THAT_RUNS')
     images = {n: r['image_sha256'] for n, r in rows.items()}
     shown = four_images(images)
+    image_of_its_own(images, frozen)
+    ledger_path_is_the_plans(ev['ledger_log_path'], frozen)
     others = deployments_rule(run, CUSTODY_STEP, {n: {**r, 'captured_at': ev['captured_at']} for n, r in rows.items()}, ())
-    return 'images before the repoint: ' + shown + others, {'images_before': images}
+    return ('images before the repoint, as claimed: ' + shown + others + '; LEDGER_LOG_PATH ' + ev['ledger_log_path'] + ', as ledger-switch sets it',
+            {'images_claimed': {n: {k: r[k] for k in CLAIMED} for n, r in rows.items()}, 'ledger_log_path': ev['ledger_log_path']})
 
-def images_disagree(images, ev, begun, run, now):
-    """Round 20 (coordinator, H4): the begin file and the close file name another digest for a service. An image belongs to a deployment
-    and never changes for it; so one of the two files was copied wrong, and a third look decides: images_again, one more capture of the
-    SAME four deployments as the begin file (id and creation time; also where a newer one runs by now, the usual case after the
-    commit), taken after the close file, must give the close file's digest. Then two captures stand against the begin file, and
-    the note and the record say what was wrong. That the image is the same before and after the repoint is asked as ever.
-    Returns {service: the digest the begin file gave wrongly}."""
-    first, was = begun['facts']['images_before'], (begun['facts'].get('ids') or {}).get('deployment') or {}
-    need(set(first) == set(images) and set(images) <= set(was), 'IMAGES_BEFORE_NOT_RECORDED')
-    wrong = {n: first[n] for n in sorted(images) if images[n] != first[n]}
-    if 'images_again' in ev:
-        again = ev['images_again']
-        rows = image_rows(again)
-        need(fresh_capture(again['captured_at'], begun['at'], now, 'IMAGES_AGAIN')
-             > dt.datetime.fromisoformat(canonical_instant(ev['captured_at']).replace('Z', '+00:00')), 'IMAGES_AGAIN_NOT_AFTER_THE_CLOSE_FILE')
-        for n, r in sorted(rows.items()):
-            need(r['deployment_id'].casefold() == was[n][0].casefold() and second_of(r['deployment_created_at']) == second_of(was[n][1]),
-                 'IMAGES_AGAIN_OTHER_DEPLOYMENT:' + n)
-            need(r['image_sha256'] == images[n], 'IMAGES_AGAIN_DISAGREES:' + n)
-    elif wrong:
-        raise refused_with('REPOINT_IMAGE_DISAGREES:' + ','.join(wrong), [
-            {'service': n, 'deployment_id': was[n][0], 'digest_in_the_begin_file': x, 'digest_in_the_close_file': images[n]} for n, x in wrong.items()] + [
-            {'how': 'open the deployment of the begin file for each of the four services once more, also where a newer one runs now. If the close '
-             'file is right: take the four rows again as in the begin file, with their own captured_at, and add them to the close file as '
-             'images_again. If it is wrong: correct it. If the image really changed: redeploy the deployment of the begin file, and read back again'}])
-    return wrong
+CLAIMED = ('deployment_id', 'deployment_created_at', 'image_sha256')
+
+def same_value(key, a, b):
+    """Whether two files give a deployment the same value: an id in any case of letters, a time to the second."""
+    return second_of(a) == second_of(b) if key == 'deployment_created_at' else a.casefold() == b.casefold()
+
+def replaced_rows(before, begun, run):
+    """What the close file says about the deployments that ran at the begin, where an earlier file of this run says otherwise:
+    {service: [{field, earlier, source, now}]}. Never a refusal: an earlier file can be a wrong copy, or right and out of date, and a
+    true row must always have a way through; the operator confirms each at the terminal (confirm_replaced)."""
+    out = {}
+    for n, r in sorted(before.items()):
+        said = [{'field': k, 'earlier': begun['facts']['images_claimed'][n][k], 'source': 'the file of this begin', 'now': r[k]}
+                for k in CLAIMED if not same_value(k, begun['facts']['images_claimed'][n][k], r[k])]
+        for role, name, i, created, step in known_ids(run):
+            if i.casefold() != r['deployment_id'].casefold():
+                continue
+            if (role, name) != ('deployment', n):
+                said.append({'field': 'deployment_id', 'earlier': 'the ' + role + ' of ' + name, 'source': step, 'now': r['deployment_id']})
+            elif not same_value('deployment_created_at', created, r['deployment_created_at']):
+                said.append({'field': 'deployment_created_at', 'earlier': created, 'source': step, 'now': r['deployment_created_at']})
+        newest = newest_seen(run, n)
+        if newest is not None and not same_value('deployment_id', newest[0], r['deployment_id']) and canonical_instant(newest[1]) >= canonical_instant(r['deployment_created_at']):
+            said.append({'field': 'deployment_id', 'earlier': newest[0] + ', created later', 'source': newest[2], 'now': r['deployment_id']})
+        if said:
+            out[n] = said
+    return out
 
 def repoint_check(ev, frozen, run, now):
-    need(type(ev) is dict and set(ev) - {'images_again'} == {'services', 'ledger', 'unrelated_staged_changes', 'captured_at'}
+    """The close of the repoint. Per service: `before`, the deployment that ran at the begin, and the row itself, the one that runs now: same
+    image, both of the pinned commit. Each hard refusal looks at these rows only, or is cleared by one more deployment of the service; the claim of the
+    begin never refuses (images_before_check)."""
+    need(type(ev) is dict and set(ev) == {'services', 'ledger', 'unrelated_staged_changes', 'captured_at'}
          and is_int(ev['unrelated_staged_changes']), 'REPOINT_SCHEMA')
     need(type(ev['services']) is dict and set(ev['services']) == set(pt.REPO_SOURCED), 'REPOINT_SERVICE_SET')
-    images = {}
+    images, before, ids = {}, {}, []
     for name, r in sorted(ev['services'].items()):
-        need(type(r) is dict and set(r) == REPOINT_FIELDS and all(type(v) is str for v in r.values()),
-             'REPOINT_SCHEMA:' + name)
+        need(type(r) is dict and set(r) == REPOINT_FIELDS and type(r['before']) is dict and set(r['before']) == DEPLOYMENT_ROW
+             and all(type(v) is str for v in (*r['before'].values(), *[r[k] for k in REPOINT_FIELDS - {'before'}])), 'REPOINT_SCHEMA:' + name)
         need(r['source_repo'] == pt.REPO and r['source_branch'] == pt.PRODUCTION_BRANCH, 'REPOINT_SOURCE:' + name)
         # Round 6b: the full 40-hex commit only (one spelling, one evidence identity).
-        need(r['branch_head_commit'] == PRODUCTION_COMMIT_FULL and r['deployment_commit'] == PRODUCTION_COMMIT_FULL,
-             'REPOINT_COMMIT:' + name)
-        before, after = r['image_before_sha256'], r['image_after_sha256']
-        need(HEX64.fullmatch(before) is not None and before == after, 'REPOINT_IMAGE_CHANGED:' + name)
-        images[name] = after
+        was = before[name] = r['before']
+        need(r['branch_head_commit'] == r['deployment_commit'] == was['deployment_commit'] == PRODUCTION_COMMIT_FULL, 'REPOINT_COMMIT:' + name)
+        need(HEX64.fullmatch(was['image_sha256']) is not None and was['image_sha256'] == r['image_sha256'], 'REPOINT_IMAGE_CHANGED:' + name)
+        images[name] = r['image_sha256']
+        need(freeze_plan.UUID.fullmatch(was['deployment_id']) is not None, 'READBACK_DEPLOYMENT_ID:' + name)
+        need(ISO_INSTANT.fullmatch(was['deployment_created_at']) is not None, 'DEPLOYMENT_CREATED_AT_INVALID:' + name)
+        ids += sorted({r['deployment_id'].casefold(), was['deployment_id'].casefold()})
+    need(len(set(ids)) == len(ids), 'READBACK_DEPLOYMENT_IDS_NOT_DISTINCT')
     begun = chain_record(run.chain, CUSTODY_STEP, 'UNKNOWN')
-    need(begun is not None and type((begun['facts'] or {}).get('images_before')) is dict, 'IMAGES_BEFORE_NOT_RECORDED')
+    need(begun is not None and set((begun['facts'] or {}).get('images_claimed') or ()) == set(images), 'IMAGES_BEFORE_NOT_RECORDED')
     shown = four_images(images)
-    wrong = images_disagree(images, ev, begun, run, now)
+    image_of_its_own(images, frozen)
     need(ev['unrelated_staged_changes'] == 0, 'REPOINT_STAGED_MISMATCH')
-    ledger_unchanged(ev['ledger'], frozen['preserve']['ledger'])
+    ledger_unchanged(ev['ledger'], frozen)
     # Round 19: the deployment that runs after the repoint: the one the baseline export showed, or a new one.
     others = deployments_rule(run, CUSTODY_STEP, {n: {**r, 'captured_at': ev['captured_at']} for n, r in ev['services'].items()}, None)
-    return ('repointed to production@' + pt.PRODUCTION_COMMIT + ', same image as in the file taken at begin: ' + shown
-            + ''.join(['; the begin file was wrong for ' + n + ': it gave ' + x + ', the close file and a later capture of the same deployment (' + begun['facts']['ids']['deployment'][n][0] + ') give '
-                       + images[n] for n, x in wrong.items()]) + others,
-            {'images': images, **({'images_before_wrong': wrong} if wrong else {})})
+    bound = {i.casefold(): role for role, _, i, _, step in known_ids(run) if step == 'plan'}
+    for n, r in sorted(ev['services'].items()):
+        role = bound.get(before[n]['deployment_id'].casefold())
+        need(role is None, 'ID_IS_A_' + str(role).upper() + '_ID:deployment:' + n)
+        if same_value('deployment_id', r['deployment_id'], before[n]['deployment_id']):
+            need(same_value('deployment_created_at', r['deployment_created_at'], before[n]['deployment_created_at']), 'DEPLOYMENT_CREATED_AT_CHANGED:' + n)
+        else:
+            need(canonical_instant(r['deployment_created_at']) > canonical_instant(before[n]['deployment_created_at']), 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:' + n)
+    replaced = {n: {'differs': rows, 'deployment_id': before[n]['deployment_id'], 'confirmed_by': LOOKED_UP if any([x['field'] == 'image_sha256' for x in rows]) else TYPED_NAME}
+                for n, rows in replaced_rows(before, begun, run).items()}
+    return ('repointed to production@' + pt.PRODUCTION_COMMIT + ', per service the same image as the deployment that ran at the begin: ' + shown
+            + '; LEDGER_LOG_PATH ' + ev['ledger']['ledger_log_path'] + ', as ledger-switch sets it'
+            + ''.join(['; REPLACED for ' + n + ' (' + x['confirmed_by'] + '): ' + ', '.join([d['field'] + ' ' + d['now'] + ' in place of ' + d['earlier'] + ' (' + d['source'] + ')'
+                       for d in x['differs']]) for n, x in sorted(replaced.items())]) + others,
+            {'images': images, 'images_before': before, **({'images_replaced': replaced} if replaced else {})})
+
+LOOKED_UP = 'typed: the last 12 characters of its digest, looked up on Railway'
+TYPED_NAME = 'typed: REPLACE and the name of the service'
+DIGEST_TAIL = 12
+
+def confirm_replaced(run, images, replaced):
+    """Round 21: one question per service whose row differs from an earlier file, before the note of the close is shown. A changed image looks exactly
+    like a wrong copy of the begin file, so where the DIGEST differs from the claim the answer is something this screen does not
+    show: the end of the digest of the deployment that ran at the begin, looked up once more. Any other answer is a plain refusal."""
+    for n, x in sorted(replaced.items()):
+        hidden = lambda d, k: {**d, k: d[k][:-DIGEST_TAIL] + '*' * DIGEST_TAIL}  # noqa: E731
+        rows = [hidden(hidden(d, 'earlier'), 'now') if d['field'] == 'image_sha256' else d for d in x['differs']]
+        look = x['confirmed_by'] == LOOKED_UP
+        say(run.d, run, CUSTODY_STEP, json.dumps({
+            'service': n, 'deployment_that_ran_at_the_begin': x['deployment_id'], 'your_files_disagree': rows,
+            'before_you_answer': ('the two digests differ. An image that was changed looks exactly like this. Open this deployment of ' + n + ' on Railway now, '
+                                  'not one of your files, and type the last ' + str(DIGEST_TAIL) + ' characters of its image digest') if look else
+            'open this deployment of ' + n + ' on Railway and compare it with the close file; the image is the same in both files'}, indent=1))
+        with interruptible():
+            try:
+                if look:
+                    need(ask('Last ' + str(DIGEST_TAIL) + ' characters of the digest of deployment ' + x['deployment_id'] + ': ').strip().casefold()
+                         == images[n][-DIGEST_TAIL:], 'NOT_APPROVED')
+                else:
+                    confirm('REPLACE ' + n + ' ' + run.head_code())
+            except Refused as e:
+                raise Refused('REPLACEMENT_NOT_CONFIRMED:' + n) if str(e) == 'NOT_APPROVED' else e from None
 
 CAPTURE_WINDOW = dt.timedelta(minutes=30)
 CAPTURE_SKEW = dt.timedelta(seconds=60)
@@ -4334,8 +4436,9 @@ def secret_commit_check(ev, d, ctx, now, frozen):
             + ','.join(sorted(set(pt.REPO_SOURCED) - set(redeployed))) + '; written but not shown here (shown at capacity): '
             + (','.join(sorted(set(staged) - set(pt.REPO_SOURCED))) or 'none')) + others, facts
 
-def ledger_unchanged(led, p):
+def ledger_unchanged(led, frozen):
     """The Ledger holds the permanent records on /data: the repoint changes its source branch and nothing else."""
+    p = frozen['preserve']['ledger']
     need(type(led) is dict and set(led) == LEDGER_FIELDS, 'LEDGER_SCHEMA')
     vol = p.get('volume') or {}
     need(type(led['volume_id']) is str and led['volume_id'] == vol.get('id')
@@ -4344,9 +4447,7 @@ def ledger_unchanged(led, p):
     need(type(led['variable_names']) is list and all(type(n) is str for n in led['variable_names'])
          and sorted(led['variable_names']) == p['variableNames'], 'LEDGER_VARIABLES_CHANGED')
     need('LEDGER_LOG_PATH' in p['variableNames'], 'LEDGER_LOG_PATH_ABSENT')
-    path = led['ledger_log_path']
-    need(type(path) is str and LEDGER_PATH.fullmatch(path) is not None and posixpath.normpath(path) == path,
-         'LEDGER_LOG_PATH_NOT_ON_VOLUME')
+    ledger_path_is_the_plans(led['ledger_log_path'], frozen)
     # Round 15 (rt-counterfeit vacuous-success-condition:2966, brief item 5): the restart policy read back before and
     # after the repoint must both be the FROZEN plan's: the Ledger's frozen deploy block's restartPolicyType, and an
     # absent key there means no policy is set (the readback is null). Railway omits unset keys (facts file: the live
@@ -5368,8 +5469,9 @@ class Rehearsal:
             return self.guard(), self.export()
         if pre == 'images_before':
             running = {n: self.state['services'][n]['latestDeployment'] for n in pt.REPO_SOURCED}
-            return {'captured_at': self.tick(), 'services': {n: {
-                'deployment_commit': PRODUCTION_COMMIT_FULL, 'image_sha256': sha(n.encode()), 'deployment_id': x['id'], 'deployment_created_at': x['at']} for n, x in running.items()}}, None
+            return {'captured_at': self.tick(), 'ledger_log_path': plan_ledger_path(self.frozen), 'services': {n: {
+                'deployment_commit': PRODUCTION_COMMIT_FULL, 'image_sha256': sha(n.encode()), 'deployment_id': x['id'], 'deployment_created_at': x['at'],
+                'deployment_status': x['status']} for n, x in running.items()}}, None
         need(pre == 'commission_guard', 'REHEARSAL_HAS_NO_EVIDENCE')
         return {**self.guard(), 'unrelated_staged_changes': 0, 'staged_on_compliance': {
             **self.planned('compliance-commission', 'compliance'), 'start_command': COMMISSION_ONE_SHOT}}, None
@@ -5390,6 +5492,7 @@ class Rehearsal:
         if kind == 'decisions':
             return {r['id']: decision_fp(r) for r in decisions()}
         if kind == 'repoint':
+            claimed = chain_record(self.run.chain, name, 'UNKNOWN')['facts']['images_claimed']
             self.apply(name)
             e = self.state['services']['ledger']
             policy = e['deploy'].get('restartPolicyType')
@@ -5399,9 +5502,9 @@ class Rehearsal:
                 n: {'source_repo': self.state['services'][n]['source'].get('repo'),
                     'source_branch': self.state['services'][n]['source'].get('branch'),
                     'branch_head_commit': PRODUCTION_COMMIT_FULL, 'deployment_commit': PRODUCTION_COMMIT_FULL,
-                    'image_before_sha256': sha(n.encode()), 'image_after_sha256': sha(n.encode()),
-                    'deployment_id': running[n]['id'], 'deployment_created_at': running[n]['at']} for n in pt.REPO_SOURCED},
-                'ledger': {'volume_id': v['id'], 'volume_mount_path': v['mountPath'], 'ledger_log_path': '/data/ledger.jsonl',
+                    'image_sha256': sha(n.encode()), 'deployment_id': running[n]['id'], 'deployment_created_at': running[n]['at'],
+                    'before': {'deployment_commit': PRODUCTION_COMMIT_FULL, **claimed[n]}} for n in pt.REPO_SOURCED},
+                'ledger': {'volume_id': v['id'], 'volume_mount_path': v['mountPath'], 'ledger_log_path': plan_ledger_path(self.frozen),
                            'variable_names': self.names('ledger'), 'restart_policy_before': policy,
                            'restart_policy_after': policy, 'settings_changed': []}}
         if kind == 'production_readback':
@@ -5992,6 +6095,8 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
             # Round 18: identities only of evidence whose closed schema passed; still before anything is typed.
             parts = nested_exports(s['evidence'], ev)
             evidence_unused(run, [ev_sha, *parts], name)
+            if s['evidence'] == 'repoint':
+                confirm_replaced(run, facts['images'], facts.get('images_replaced') or {})  # round 21: before the note, which shows the digests
     if result == 'PASS' and name in SIX_HOUR_STEPS:
         six_hour_rule(run, name)
     if not confirmed:

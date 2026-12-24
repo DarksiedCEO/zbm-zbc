@@ -117,8 +117,8 @@ def templates(read_text=None):
                     'exactly these four source changes, nothing else; approve; commit. If the commit starts a new '
                     'build, redeploy each service\'s recorded pre-repoint deployment so the same image runs. Read '
                     'back per service: source branch production, branch head and deployment commit 569b029, image '
-                    'digest unchanged. Ledger: same volume id mounted at /data, LEDGER_LOG_PATH present and under '
-                    '/data, variable names, restart policy and every other setting unchanged'),
+                    'digest unchanged. Ledger: same volume id mounted at /data, LEDGER_LOG_PATH exactly the '
+                    'value ledger-switch sets, variable names, restart policy and every other setting unchanged'),
           dict(name='new-empty-resources', operations=resources, gate='Explicit resource/cost approval; preserve all existing volumes'),
           dict(name='closed-configuration', operations=settings, gate='Per-role scoped stage/readback/approval; launch stays disabled'),
           dict(name='secret-custody', manifest=secrets, gate='Hidden input and memory only; preserve existing credentials; no secret references; the writer writes no URLs (D02)'),

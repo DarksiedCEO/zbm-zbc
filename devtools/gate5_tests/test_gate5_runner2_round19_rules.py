@@ -206,7 +206,8 @@ ALLOWED_NAMES = {
 ALLOWED_TEXTS = {
     "set_variables": "the plan's tool name: finds its operations", "cronSchedule": "the name of a field", ":": "joins a name", ".": "joins a name",
     "healthy": "the operator's statement about health", "PASS": "the operator's statement", "CRASHED": "the crash the operator makes",
-    "COMMISSIONED_CLOSED": "the commissioning program's output", "image": "the form of a source", "ledger": "a service's name"}
+    "COMMISSIONED_CLOSED": "the commissioning program's output", "image": "the form of a source", "ledger": "a service's name",
+    "UNKNOWN": "the status of a begin record: finds what the operator gave at the begin"}
 
 
 class ListOrder(unittest.TestCase):

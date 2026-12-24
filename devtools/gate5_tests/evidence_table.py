@@ -23,8 +23,8 @@ def keys(ev):
         elif k == "services":
             rows = {}
             for name in sorted(v):
-                rows.setdefault(tuple(sorted(v[name])), []).append(name)
-            out.append("`services`: " + "; ".join("%s (%s)" % (", ".join(names), ", ".join("`%s`" % x for x in row)) for row, names in rows.items()))
+                rows.setdefault(", ".join("`%s`" % x + (" (%s)" % keys(y) if type(y) is dict else "") for x, y in sorted(v[name].items())), []).append(name)
+            out.append("`services`: " + "; ".join("%s (%s)" % (", ".join(names), row) for row, names in rows.items()))
         elif type(v) is dict and k != "live_variable_names" and k != "stores":
             out.append("`%s` (%s)" % (k, ", ".join("`%s`" % x for x in sorted(v))))
         else:

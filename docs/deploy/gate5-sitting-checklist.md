@@ -282,7 +282,7 @@ Andre approved a `production` branch pinned at 569b029 (Ledger added 20:35 PT).
 New runner step `production-branch-repoint`, between `decisions` and `merge`:
 stage source branch `production` for those four only, commit, and read back by
 commit (branch head and deployment commit 569b029, image digest unchanged; Ledger
-volume, `LEDGER_LOG_PATH` under `/data`, variable names and settings unchanged).
+volume, `LEDGER_LOG_PATH` under `/data` [Round 21: exactly the one ledger-switch sets], variable names and settings unchanged).
 The baseline step now compares each service's source with the frozen plan; merge
 and secret-commit read back production@569b029 by commit. The writer flag is now
 `--confirm-production-branch-pinned`.
@@ -390,7 +390,7 @@ and compared with them by a test. This table explains what they mean.]
 |---|---|
 | baseline | (round 10b: captured after `begin baseline`, at most 30 minutes old) the raw baseline export: IDs equal the frozen target (round 4: each owner volume's `mountedOn.serviceId` equals that owner's bound service ID), names/domains/TCP proxies/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the 126 image source files (the Compliance Dockerfile and the files it copies into the image; IMAGE_SOURCE_COUNT) in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
 | decisions | none; no OPEN/RECOMMENDED entry. Round 9: every entry is printed (id, status, blocks, fp). Round 10: Andre types the fp of EVERY entry, whatever its status; zero entries refuse `DECISIONS_EMPTY`; the note names every entry with its status and what each unresolved one still blocks (today DEFERRED D14, D16: admission). In an admission run, no entry may still block admission (`ADMISSION_BLOCKED_BY_DECISIONS:<ids>`, before anything is begun) |
-| production-branch-repoint | begin (round 20): the file of the four images as they run now, `services` with `deployment_commit`, `image_sha256`, `deployment_id`, `deployment_created_at` per service, and `captured_at`. close: `services` (source, branch, branch head, commit, `image_before_sha256`, `image_after_sha256`, `deployment_id`, `deployment_created_at`), `ledger`, `unrelated_staged_changes`, `captured_at`; both digests must be the one of the begin file |
+| production-branch-repoint | begin (round 20): the file of the four images as they run now, `services` with `deployment_commit`, `image_sha256`, `deployment_id`, `deployment_created_at`, `deployment_status` per service, `ledger_log_path` and `captured_at`. close: `services` (`source_repo`, `source_branch`, `branch_head_commit`, the row of the deployment that runs now, and `before`, the row of the one that ran at the begin), `ledger`, `unrelated_staged_changes`, `captured_at`; both digests of a service must be equal; where they are not the ones of the begin file, the close asks (round 21) |
 | merge | `services` (four: repo, branch `production`, full commit, image digest = repoint), `result` PASS, `checked` |
 | new-resources | [Round 12, path A: ADOPT] a production export captured after this begin, on exactly the plan's target (every service and volume id, attachments), adopted volumes at the plan's path/size/region, client-portal empty (D01). Replaces the round-3 'new UUIDs' rule |
 | closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true, `captured_at` (round 17: on every staged readback). closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. Round 10: both also `captured_at`, after the step's UNKNOWN record, at most 30 minutes old (`HEALTH_NOT_FRESH`). owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20), and (round 10b, R10-Q2) `captured_at` like the other owners |
@@ -1666,18 +1666,33 @@ SKIPPED, NEEDS_APPROVAL (`SERVICE_NOT_RUNNING`: redeploy and export again). Any 
 **No deployment is later than the export that shows it** (`BASELINE_DEPLOYMENT_AFTER_THE_EXPORT`): take the export again.
 
 **The four images before the repoint.** `begin production-branch-repoint` needs `--evidence <file>`:
-`{"captured_at": <instant>, "services": {"detection": {"deployment_commit": <40 characters>, "image_sha256": <64 characters>,
-"deployment_id": <UUID>, "deployment_created_at": <instant>}, "ledger": ..., "orchestrator": ..., "stripe-gateway": ...}}`. Take each row from
-the page of its own service. Two equal digests refuse (`IMAGE_DIGEST_OF_TWO_SERVICES`: each of the four has its own Dockerfile). The screen
+`{"captured_at": <instant>, "ledger_log_path": <LEDGER_LOG_PATH as the service ledger has it now>, "services": {"detection":
+{"deployment_commit": <40 characters>, "image_sha256": <64 characters>, "deployment_id": <UUID>, "deployment_created_at": <instant>,
+"deployment_status": <Railway's word>}, "ledger": ..., "orchestrator": ..., "stripe-gateway": ...}}`. Take each row from the page of its own
+service, of the deployment that RUNS (a newer one can have failed: `IMAGES_BEFORE_NOT_RUNNING`). Two equal digests refuse
+(`IMAGE_DIGEST_OF_TWO_SERVICES`: each of the four has its own Dockerfile), and so does the image of any other service
+(`IMAGE_DIGEST_OF_ANOTHER_SERVICE:<service>:<whose it is>`; the portal's image is asked the same at the close of capacity). The screen
 shows each digest with its service: compare it with Railway before you confirm.
 
-**When the file of the begin and the file of the close disagree** (`REPOINT_IMAGE_DISAGREES:<services>`; the screen shows both digests of each):
-one of them was copied wrong. The step stays open. If the close file is wrong, correct it. If the file of the begin is wrong, look again: open
-the SAME deployments the file of the begin names (also where a newer one runs by now), take the four rows once more and add them to the
-close file as `"images_again": {"captured_at": <a moment after the close file's own>, "services": {the four rows as in the file of the
-begin}}`. It must agree with the close file; the record then says which file was wrong. It is no way around a real change: an image that is
-not the same before and after the repoint refuses as before (`REPOINT_IMAGE_CHANGED`). A digest that is wrong in the same way in both
-files is not noticed, and merge then refuses for good.
+**The Ledger's path** [Round 21]. `ledger_log_path` must be the value ledger-switch will set, at the begin and at the close
+(`LEDGER_LOG_PATH_NOT_THE_PLANS`; the screen shows both). With another one the new Ledger would open a new, empty file. Look at it before the
+sitting: if production has another path, the topology file must change and a new plan be frozen.
+
+**The file of the begin is a claim** [Round 21; it replaces `images_again`]. The close says for itself, per service, what runs now and, under `before`,
+the deployment that ran when you gave the begin (`deployment_id`, `deployment_created_at`, `deployment_commit`, `image_sha256`). Read `before` on Railway
+again (open the earlier deployment); do not copy it from the file of the begin. Where it differs from that file or from the baseline export, the close asks,
+service by service:
+- the DIGEST differs: the screen hides the last 12 characters of both. Either the file of the begin was copied wrong, or the image was CHANGED: both look
+  the same here. Open that deployment on Railway, and type the last 12 characters of its digest. If they are not those of your close file, the close refuses
+  (`REPLACEMENT_NOT_CONFIRMED:<service>`) and the step stays open: correct the close file. If the image really changed, the right file says
+  so (`REPOINT_IMAGE_CHANGED`): redeploy the deployment that ran before, and read back again.
+- only the id or the creation time differs: type `REPLACE <service> <chain head>`.
+The record keeps what was replaced and how it was confirmed. A digest that is wrong in the same way in both files is not noticed, and merge then
+refuses for good.
+
+**The way back while the repoint is only begun** [Round 21, tested]. As long as production-branch-repoint has not PASSED, the run can be given up: put the
+source branch back (the rollback of the step), redeploy, then a new run in a new directory with a new baseline export. The old run may be closed FAIL or left as it
+is. After the PASS there is no fresh-run recovery, as before.
 
 **One wrong copy in a file, seen later.** The other values a later file is compared with are a deployment's id and its creation time
 (`DEPLOYMENT_CREATED_AT_CHANGED:<service>`, `DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:<service>`). First look whether the NEW file is wrong. If
@@ -1708,8 +1723,8 @@ command again. No other step or run can use it. A claim whose step was then clos
 | Step | File | Keys |
 |---|---|---|
 | baseline | close `--evidence` | a full export |
-| production-branch-repoint | begin `--evidence` | `captured_at`, `services`: detection, ledger, orchestrator, stripe-gateway (`deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`) |
-| production-branch-repoint | close `--evidence` | `captured_at`, `ledger` (`ledger_log_path`, `restart_policy_after`, `restart_policy_before`, `settings_changed`, `variable_names`, `volume_id`, `volume_mount_path`), `services`: detection, ledger, orchestrator, stripe-gateway (`branch_head_commit`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_after_sha256`, `image_before_sha256`, `source_branch`, `source_repo`), `unrelated_staged_changes` |
+| production-branch-repoint | begin `--evidence` | `captured_at`, `ledger_log_path`, `services`: detection, ledger, orchestrator, stripe-gateway (`deployment_commit`, `deployment_created_at`, `deployment_id`, `deployment_status`, `image_sha256`) |
+| production-branch-repoint | close `--evidence` | `captured_at`, `ledger` (`ledger_log_path`, `restart_policy_after`, `restart_policy_before`, `settings_changed`, `variable_names`, `volume_id`, `volume_mount_path`), `services`: detection, ledger, orchestrator, stripe-gateway (`before` (`deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`), `branch_head_commit`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`), `unrelated_staged_changes` |
 | merge | close `--evidence` | `checked`, `main_merge_commit`, `result`, `reviewed_head_commit`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`) |
 | new-resources | close `--evidence` | a full export |
 | closed-configuration | begin `--evidence` | a full export |

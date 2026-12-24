@@ -142,7 +142,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
         "the row holds the function under test or its input, not an answer": """
             test_input_map_must_be_exactly_the_code_owned_list test_plan_and_evidence_size_limits_are_exact
             test_chain_head_must_name_the_last_record test_an_unexpected_error_does_not_skip_it test_the_tries_of_the_latch_and_of_an_anchor
-            test_every_rule_mutant_is_noticed_by_a_row test_rows_and_every_rule_mutant
+            test_every_rule_mutant_is_noticed_by_a_row test_a_signal_is_not_forgotten_for_an_error test_rows_and_every_rule_mutant
             test_blockers_and_hash_come_from_one_read""",
         "copies the image's source files for the fixture; their number and digest are pinned": """
             setUp test_baseline_refuses_when_an_image_source_file_differs""",
@@ -156,20 +156,21 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_keychain_key_never_in_argv test_phrases_carry_the_chain_head_code test_every_identity_of_a_read_is_checked
             test_check_entry_applies_plans_ledger_rules test_the_real_close_passes_and_records_the_digest
             test_phases_and_pins_from_the_same_bytes test_every_row_printed_and_each_resolved_row_typed
-            test_a_wrong_time_of_a_deployment_the_run_had_not_seen test_both_digests_are_shown_and_recorded""",
+            test_a_wrong_time_of_a_deployment_the_run_had_not_seen test_every_value_is_listed_and_confirmed_one_by_one
+            test_a_failed_deployment_typed_as_running test_two_rows_swapped_after_a_redeploy_of_both test_whoever_reads_its_own_id_is_the_only_one""",
         "two sides are counted or ordered against each other, or against this module's own computation; the literals are beside it": """
             test_screen_is_framed_exact_and_within_100_columns test_the_cli_path_lists_every_prompt_first_and_execute_is_silent
             test_a_change_on_an_unwritten_service_is_caught_at_the_end test_plan_and_check_entry_refuse_the_same_ledger_maps
             test_recorded_roles_equal_the_independent_ones test_the_allowed_differences_are_exactly_the_frozen_operations
             test_the_clock_and_the_order_of_the_records test_writer_timeout_is_the_computed_budget""",
         "the evidence identity (as above), held in a variable": """
-            test_a_nested_export_is_claimed_and_cannot_be_used_again test_the_file_of_the_begin_is_no_third_look""",
+            test_a_nested_export_is_claimed_and_cannot_be_used_again""",
         "both expected codes are literals; what the check follows is the command that is run": """
             test_an_object_or_an_odd_flag_never_reads_as_present test_no_word_exempts_a_file
             test_an_ordinary_wrong_file_ends_nothing test_bytes_that_are_no_text_halt test_each_kind_of_file""",
         "round 20: walks what an honest run recorded or was shown (the subject, not an answer)": """
             test_what_stop_says_about_the_claims evidence_of_every_record_is_taken test_a_claim_without_a_record_harms_nobody test_the_rehearsal_applies_the_limit_of_every_record
-            own test_an_honest_sitting_satisfies_it_and_its_text_says_so test_each_digest_is_shown_with_its_service_at_both_ends""",
+            own test_an_honest_sitting_satisfies_it_and_its_text_says_so test_each_digest_is_shown_with_its_service_at_both_ends test_the_ids_of_the_claim_are_not_known""",
     }.items() for n in names.split()}}
 
     @classmethod

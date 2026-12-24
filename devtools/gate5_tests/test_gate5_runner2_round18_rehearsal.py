@@ -90,6 +90,8 @@ EARLY = {
     "COMPLIANCE_LEGAL_URL_PRESENT": ("secret-commit", lambda: frozen_with(name("compliance", "COMPLIANCE_LEGAL_URL"))),
     "LEDGER_SWITCH_COMPLIANCE_NAMES": ("ledger-switch", lambda: frozen_with(name("compliance", "COMPLIANCE_BIND_ADDR"))),
     "LEDGER_LOG_PATH_ABSENT": (REPOINT, lambda: frozen_with(name("ledger", drop=["LEDGER_LOG_PATH"]))),
+    "PLAN_LEDGER_LOG_PATH": (REPOINT, lambda: plan_with(lambda f: next(o for o in ops(f, "ledger-switch") if "LEDGER_LOG_PATH" in o["arguments"].get("variables", {}))[
+        "arguments"]["variables"].pop("LEDGER_LOG_PATH"))),
     "WRITER_PRECHECK:*": ("secret-provision", lambda: frozen_with(name("ledger", drop=["LEDGER_CALLERS"]))),
     "ONE_TIME_STEP_ALREADY_STARTED": ("compliance-commission", frozen_with, (), {"latches": latch("compliance-commission")}),
     "OPEN_DECISIONS:*": ("routing", frozen_with, lambda: [patch.object(sr, "open_blockers", lambda n: ["D99"] if n == "routing" else [])]),
@@ -118,12 +120,12 @@ EARLY = {
     "REPOINT_SOURCE:*": (REPOINT, lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main"))),
     "ADOPT_INCOMPLETE:*": ("new-resources", lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main")),
                            lambda: [patch.object(sr, "repoint_check", lambda ev, f, r, now: ("n", {"images": {
-                               n: r["image_after_sha256"] for n, r in ev["services"].items()}})),
+                               n: r["image_sha256"] for n, r in ev["services"].items()}})),
                                     patch.object(sr, "merge_commit_check", lambda *a: "n"),
                                     patch.object(sr, "production_readback", lambda *a, **k: ("", {}))]),
     "READBACK_NOT_PRODUCTION_*:*": ("merge", lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main")),
                                     lambda: [patch.object(sr, "repoint_check", lambda ev, f, r, now: ("n", {"images": {
-                                        n: r["image_after_sha256"] for n, r in ev["services"].items()}}))]),
+                                        n: r["image_sha256"] for n, r in ev["services"].items()}}))]),
     "READBACK_LEDGER_NOT_OWNER_IMAGE": ("routing", lambda: plan_with(set_op(
         "ledger-switch", "connect_service_source", "image", "ghcr.io/x/ledger@sha256:" + "1" * 64))),
     "STAGED_SERVICES_NOT_FROZEN_PHASE": ("owner-limits", lambda: plan_with(
@@ -159,7 +161,8 @@ GIT_EARLY = ("MERGE_COMMIT_UNVERIFIABLE", "MERGE_LANE_EMPTY", "MERGE_ALREADY_ON_
 # the rehearsal cannot know"); a test pins that. '*' stands for a computed part of a code.
 LATE = {
     "PRODUCTION: only production can show it after the step (what the operator reads back or copies)": """
-        *_NOT_PLAN_TARGET *:* REPOINT_IMAGE_DISAGREES:* IMAGES_AGAIN_DISAGREES:* IMAGES_AGAIN_OTHER_DEPLOYMENT:* DEPLOYMENT_GONE:* NOT_DEPLOYED:* NOT_DEPLOYED:*:* NOT_DEPLOYED_SINCE:*:*
+        LEDGER_LOG_PATH_NOT_THE_PLANS IMAGES_BEFORE_NOT_RUNNING:*:*:TAKE_THE_ROW_OF_THE_DEPLOYMENT_THAT_RUNS IMAGE_DIGEST_OF_ANOTHER_SERVICE:*:*
+        IMAGE_DIGEST_OF_ANOTHER_SERVICE:client-portal:* ID_IS_A_*_ID:deployment:* *_NOT_PLAN_TARGET *:* DEPLOYMENT_GONE:* NOT_DEPLOYED:* NOT_DEPLOYED:*:* NOT_DEPLOYED_SINCE:*:*
         SERVICE_NOT_RUNNING:*:*:REDEPLOY_AND_EXPORT_AGAIN SERVICE_NOT_RUNNING_YET:*:*:WAIT_AND_EXPORT_AGAIN IMAGE_DIGEST_OF_TWO_SERVICES:*:* END_STATE_NOT_THE_PLANS:* ALERT_RECEIPT_INVALID ALERT_RECEIPT_REUSED BINDING_NOT_INVENTORY:* BINDING_NOT_NEW_RESOURCES
         BINDING_NOT_RUN_TARGET CAPACITY_* CAPACITY_EMPTY_MEASUREMENT CAPACITY_HOLD COMMISSION_LEDGER_URL_NOT_STAGED
         COMMISSION_NOT_CLOSED COMMISSION_RESTART_PROOF COMMISSION_STAGED_MISMATCH COMMISSION_START_COMMAND_NOT_RESTORED
@@ -183,7 +186,7 @@ LATE = {
         CLOCK_IS_BEHIND_THE_LAST_RECORD:SET_THE_CLOCK_AND_TRY_AGAIN
         *_NOT_FRESH *_NOT_AFTER_BEGIN *_NOT_AFTER_LAST_RECORD CONVERGED_VALUES_NOT_AFTER_BEGIN CRASH_NOT_AFTER_BEGIN""",
     "FORM: a mistake in the operator's file: a plain refusal, corrected and given again": """
-        IMAGES_AGAIN_NOT_AFTER_THE_CLOSE_FILE IMAGES_BEFORE_COMMIT:* IMAGES_BEFORE_SCHEMA IMAGES_BEFORE_SERVICE_SET IMAGE_DIGEST:* *_* CAPACITY_END_STATE_EXPORT_REQUIRED *_BAD_CHARACTER *_MALFORMED *_NON_FINITE_NUMBER *_NOT_AN_OBJECT *_NOT_A_REGULAR_FILE *_NOT_UTF8 *_SCHEMA
+        IMAGES_BEFORE_COMMIT:* IMAGES_BEFORE_SCHEMA IMAGES_BEFORE_SERVICE_SET IMAGE_DIGEST:* *_* CAPACITY_END_STATE_EXPORT_REQUIRED *_BAD_CHARACTER *_MALFORMED *_NON_FINITE_NUMBER *_NOT_AN_OBJECT *_NOT_A_REGULAR_FILE *_NOT_UTF8 *_SCHEMA
         *_TOO_LARGE *_TOO_MANY_VALUES *_UNREADABLE *_CAPTURED_AT_INVALID BINDING_INVALID CAPACITY_MEASURED_AT_NOT_CANONICAL
         CAPACITY_SCHEMA COMMISSION_SCHEMA CONVERGE_VALUES_SCHEMA CRASH_DEPLOYMENT_ID CRASH_SCHEMA EVIDENCE_KEY_COLLISION
         EVIDENCE_TIMESTAMP_INVALID EVIDENCE_TIMESTAMP_NOT_CANONICAL JSON_TOO_DEEP LEDGER_SCHEMA READBACK_DEPLOYMENT_ID:*
@@ -223,7 +226,7 @@ LATE = {
         CAUSE_WITHOUT_A_ROW INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY:* RUN_LOCKED RUN_NOT_INITIALISED WRITER_CODE_DRIFT:*""",
     "COMMAND: how the command was typed: an option missing or too many, another file, a wrong confirmation: plain refusals": """
         EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE
-        BINDING_MUST_BE_PRIVATE BINDING_REQUIRED BINDING_SHA_MISSING EVIDENCE_REQUIRED INTERRUPTED_NOTHING_BEGUN NOT_APPROVED
+        BINDING_MUST_BE_PRIVATE BINDING_REQUIRED BINDING_SHA_MISSING EVIDENCE_REQUIRED INTERRUPTED_NOTHING_BEGUN NOT_APPROVED REPLACEMENT_NOT_CONFIRMED:*
         PRE_EVIDENCE_REQUIRED RESULT SECRET_COMMIT_EXPORT_REQUIRED STEP_NOT_IN_RUN_KIND STEP_NOT_OPEN STEP_TAKES_NO_EVIDENCE
         STEP_TAKES_NO_PRE_EVIDENCE STEP_TAKES_NO_PRODUCTION_EXPORT TERMINAL_REQUIRED TERMINAL_UNAVAILABLE:* CANNOT_PRINT:* UNKNOWN_STEP EVIDENCE_ALREADY_USED
         EVIDENCE_CHANGED_AT_CONFIRMATION EVIDENCE_MALFORMED:*

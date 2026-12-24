@@ -354,7 +354,7 @@ class BeginPassCommitted(Exact, r4.Base):
         def flaky(p):
             passed = any('"status":"PASS"' in f.read_text() and '"step":"decisions"' in f.read_text()
                          for f in Path(p).glob("rec-*.json")) if Path(p) == self.run else False
-            if passed and not hit:
+            if passed and len(hit) < 4:  # round 21: a single failure is tried again
                 hit.append(1)
                 raise OSError(errno.EIO, "Input/output error")
             return real_fsync(p)

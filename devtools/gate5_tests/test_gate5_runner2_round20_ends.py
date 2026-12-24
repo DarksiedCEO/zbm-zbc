@@ -128,16 +128,15 @@ CLAUSES = {
     "_there": ["OSError answer"], "_tmp_with": ["BaseException raise"],
     "_verify_kind": ["freeze_plan.Refused raise", "(ValueError, TypeError, AttributeError, KeyError) raise"],
     "_wait_watching_stop": ["subprocess.TimeoutExpired raise"],
+    "ask": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
     "baseline_check": ["Refused raise", "freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError) raise"],
     "begin": ["Interrupted raise"],
     "binding_check": ["(provision_operator.Refused, ValueError, TypeError, KeyError, AttributeError) raise", "freeze_plan.Refused raise"],
     "bound_run_id": ["(Refused, ValueError, RecursionError, AttributeError) answer"],
     "bounded_read": ["(OSError, TypeError, ValueError) raise", "OSError raise"], "canonical_instant": ["(ValueError, OverflowError) raise"],
-    "claim_held": ["FileExistsError raise"],
-    "confirm": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
-    "confirm_custody": ["Refused raise"], "confirm_decisions": ["freeze_plan.Refused raise"],
-    "create_manifest": ["Refused raise", "FileExistsError raise", "OSError raise"], "decisions_obj": ["freeze_plan.Refused raise"],
-    "exists": ["FileNotFoundError answer"],
+    "claim_held": ["FileExistsError raise"], "confirm_custody": ["Refused raise"], "confirm_decisions": ["freeze_plan.Refused raise"],
+    "confirm_replaced": ["Refused raise"], "create_manifest": ["Refused raise", "FileExistsError raise", "OSError raise"],
+    "decisions_obj": ["freeze_plan.Refused raise"], "exists": ["FileNotFoundError answer"],
     "export_for": ["freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError) raise"],
     "guard_first": ["Refused raise", "Refused raise"], "guard_shaped": ["Refused answer"], "guard_text": ["UnicodeDecodeError answer"],
     "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
@@ -451,7 +450,7 @@ class HeadAnswer(r18.Base):
             return real_get(r)
         waits = []
         with patch.object(self.ks, "set_head", set_head), patch.object(self.ks, "get_head", get_head), patch.object(
-                sr, "retry_wait", lambda s: waits.append(s) or True):
+                sr, "retry_wait", lambda s: waits.append(s) or True), patch.object(sr.Run, "LOOK_AGAIN_SECONDS", (0.5, 1.0, 2.0)):
             got = refused(self.call, "begin", "decisions")
         return got, waits, self.status()[1]
 

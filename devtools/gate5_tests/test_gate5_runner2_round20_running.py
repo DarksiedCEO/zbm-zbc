@@ -273,7 +273,7 @@ class ImagesBefore(Base):
         for change, want in (
                 (row(image_sha256=theirs["image_sha256"]), "IMAGE_DIGEST_OF_TWO_SERVICES:detection:ledger"),
                 (row(**theirs), "IMAGE_DIGEST_OF_TWO_SERVICES:detection:ledger"),
-                (row(image_sha256="A" * 64), "IMAGE_DIGEST:ledger"), (row(image_sha256=None), "IMAGE_DIGEST:ledger"),
+                (row(image_sha256="A" * 64), "IMAGE_DIGEST:ledger"), (row(image_sha256=None), "IMAGES_BEFORE_SCHEMA"),
                 (row(deployment_commit="569b029"), "IMAGES_BEFORE_COMMIT:ledger"), (row(deployment_commit="0" * 40), "IMAGES_BEFORE_COMMIT:ledger"),
                 (row(deployment_id=self.frozen["target"]["services"]["ledger"]), "ID_IS_A_SERVICE_ID:deployment:ledger"),
                 (row(deployment_id=theirs["deployment_id"], deployment_created_at=theirs["deployment_created_at"]), "READBACK_DEPLOYMENT_IDS_NOT_DISTINCT"),
@@ -286,24 +286,26 @@ class ImagesBefore(Base):
                 self.assertEqual(self.verify("production-branch-repoint", "images_before", ev, run, now), want)
 
     def test_each_digest_is_shown_with_its_service_at_both_ends(self):
-        for kind, fact, key in (("images_before", "images_before", "image_sha256"), ("repoint", "images", "image_after_sha256")):
+        for kind, fact, key in (("images_before", "images_claimed", "image_sha256"), ("repoint", "images", "image_sha256")):
             note, facts, ev = self.note("production-branch-repoint", kind)
             shown = {n: r[key] for n, r in ev["services"].items()}
             self.assertIn(", ".join(n + " " + shown[n] for n in FOUR), note)
-            self.assertEqual(facts[fact], shown)
+            self.assertEqual({n: x if kind == "repoint" else x["image_sha256"] for n, x in facts[fact].items()}, shown)
 
     def test_the_close_is_compared_with_the_file_of_the_begin(self):
-        """One slip, in one file, refuses: a digest that is not the one of the begin, also when the two columns agree."""
-        columns = ("image_before_sha256", "image_after_sha256")
+        """One slip, in one file, is asked about at the terminal: a digest that is not the one of the begin, also when the two rows agree."""
         for name in FOUR:
             for how in ("wrong", "another service's"):
                 ev, run, now = self.at("production-branch-repoint", "repoint")
                 other = "ledger" if name != "ledger" else "detection"
-                ev["services"][name].update({k: ev["services"][other][k] if how == "another service's" else "9" * 64 for k in columns})
-                want = "REPOINT_IMAGE_DISAGREES:" + name
+                for row in (ev["services"][name], ev["services"][name]["before"]):
+                    row["image_sha256"] = ev["services"][other]["image_sha256"] if how == "another service's" else "9" * 64
                 if how != "wrong":
-                    want = "IMAGE_DIGEST_OF_TWO_SERVICES:%s:%s" % tuple(sorted((name, other)))
-                self.assertEqual(self.verify("production-branch-repoint", "repoint", ev, run, now), want)
+                    self.assertEqual(self.verify("production-branch-repoint", "repoint", ev, run, now), "IMAGE_DIGEST_OF_TWO_SERVICES:%s:%s" % tuple(sorted((name, other))))
+                    continue
+                with rs.before_the_merge():
+                    facts = sr.verify_facts("repoint", ev, run.d, self.frozen, step="production-branch-repoint", ctx=run, now=now)[1]
+                self.assertEqual({n: [d["field"] for d in x["differs"]] for n, x in facts["images_replaced"].items()}, {name: ["image_sha256"]})
 
     def test_the_four_are_built_from_four_files(self):
         """Why four different digests is no dead end: docs/deploy/railway.md gives each of the four its own Dockerfile."""
@@ -404,7 +406,7 @@ class FormsBeforeTheRepoint(Base):
 
     def test_the_keys_of_a_row_read_back_later(self):
         """The rows of merge, secret-commit and routing hold nothing the export or the file of the begin did not already show."""
-        first = set(self.at("production-branch-repoint", "images_before")[0]["services"]["ledger"])
+        first = set(self.at("production-branch-repoint", "images_before")[0]["services"]["ledger"]) - {"deployment_status"}
         for step, kind in (("merge", "production_readback"), ("secret-commit", "secret_commit"), ("routing", "routing")):
             for name, row in self.at(step, kind)[0]["services"].items():
                 self.assertEqual(set(row) - first - {"captured_at"}, {"source"} if row.get("source") else {"source_repo", "source_branch"}, (step, name))

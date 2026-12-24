@@ -308,6 +308,8 @@ class EveryId(Walk):
             got = sr.shown_ids(kind, ev)
             shown = {i for _, _, i, _ in got}
             missing = {path for i, path in uuids(ev) if i not in shown} - {("ledger", "volume_id")}
+            if step == "production-branch-repoint":  # round 21: a claim (the begin) and history (`before`): recorded, never known
+                missing -= {("services", n, *x, "deployment_id") for n in FOUR for x in ((() if kind == "images_before" else ("before",)),)}
             self.assertEqual(missing, set(), (step, kind))
             kinds.add(kind)
         self.assertEqual(kinds | {"decisions", "writer_state"}, set(K.sitting_runner.EVIDENCE_KINDS))

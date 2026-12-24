@@ -313,16 +313,7 @@ def good_repoint(frozen):
     vol = frozen["preserve"]["ledger"]["volume"]
     return {
         "services": {
-            s: {
-                "source_repo": "DarksiedCEO/zbm-zbc",
-                "source_branch": "production",
-                "branch_head_commit": sr.PRODUCTION_COMMIT_FULL,  # round 6b: the full commit only
-                "deployment_commit": sr.PRODUCTION_COMMIT_FULL,
-                "image_before_sha256": IMAGES[s],
-                "image_after_sha256": IMAGES[s],
-                "deployment_id": i,
-                "deployment_created_at": at,
-            }
+            s: __import__("runner2_support").repoint_row(s, i, at)
             for s, (i, at) in __import__("runner2_support").running(frozen).items()
         },
         "ledger": {
@@ -362,7 +353,7 @@ class RepointEvidence(Base):
             (lambda e: e["services"]["detection"].update(branch_head_commit="a1b2c3d"), "REPOINT_COMMIT:detection"),
             (lambda e: e["services"]["orchestrator"].update(source_branch="main"), "REPOINT_SOURCE:orchestrator"),
             (
-                lambda e: e["services"]["stripe-gateway"].update(image_after_sha256="b" * 64),
+                lambda e: e["services"]["stripe-gateway"].update(image_sha256="b" * 64),
                 "REPOINT_IMAGE_CHANGED:stripe-gateway",
             ),
             (lambda e: e["services"].pop("ledger"), "REPOINT_SERVICE_SET"),
