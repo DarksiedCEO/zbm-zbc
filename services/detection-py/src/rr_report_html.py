@@ -13,6 +13,11 @@ Rules of this file:
   - Money: figures of different kinds are never added, and there is no grand total. No yearly projection: a year's
     figure is more than the money that moved in the window. A check in ``NO_DOLLAR_AGENTS`` shows a count only:
     money that was never captured has not moved.
+  - Plain words first: a finding the renderer knows is told in a shop owner's words; the check's own sentence stays,
+    unchanged but for the money rule above, in the full list. A product is named by its web address, because the store
+    read holds no product title.
+  - Weight (``WEIGHTS``) is only what the finding itself shows: shoppers cannot buy there, or it has a dollar figure or
+    a price of $0.00, or neither. It is no score.
   - What was not checked is said, on the first screen and in its own section. "Found nothing" is only ever said of a
     check that ran.
   - Bounded: ``MAX_HTML_BYTES``. A very long list is cut, and the report says how many lines are missing; totals
@@ -27,10 +32,12 @@ import html
 import json
 import re
 import unicodedata
+from dataclasses import dataclass
 from decimal import Decimal
 
 import rr_report as R
 from agents.discount_misuse import ASSUMPTION as ONE_CODE_ASSUMPTION
+from store_connector.translate import AGENT_COVERAGE
 from zbm_schema.catalog import catalog_gaps
 
 HTML_VERSION = "rr-html-1"
@@ -52,13 +59,14 @@ CHECK_TEXT: dict[str, tuple[str, str, str]] = {
     "broken-store-flows-v1": (
         "Dead ends in your store",
         "These are places where a shopper cannot buy, or gets an item for nothing. We can see the fault, but not how "
-        "many shoppers met it, so we give no dollar figure.", ""),
+        "many shoppers met it, so we give no dollar figure.",
+        "Open each one in your store and see what a shopper sees."),
     "failed-payments-v1": (
         "Payments that never completed",
         "Customers placed these orders, but the store never received the full payment. We give a count and no dollar "
         "figure, because money that was never collected has not moved.",
-        "Open each order in Shopify. Where a payment is only authorized, capture it before it lapses. Otherwise ask "
-        "the customer to pay, or cancel the order."),
+        "Open each order in Shopify. Where a payment was approved but not taken, capture it before the approval runs "
+        "out. Otherwise ask the customer to pay, or cancel the order."),
     "refund-anomalies-v1": (
         "Unusual refunds",
         "These refunds stand out from the rest of your store. An amount here is an estimate of the part above your "
@@ -86,16 +94,27 @@ CHECK_TEXT: dict[str, tuple[str, str, str]] = {
     "platform-integration-v1": ("Connections between your tools", "", ""),
     "contract-pricing-term-drift-v1": ("Prices agreed in contracts", "", ""),
 }
-# method of a finding -> (sub-heading, what the owner can do)
-GROUP_TEXT: dict[str, tuple[str, str]] = {
-    "bsf_dead_menu_link": ("Menu links that lead nowhere",
-                           "Point each link to a live page, or remove it from the menu."),
-    "bsf_empty_collection": ("Menu links to empty collections",
-                             "Add products to the collection, or remove the link."),
-    "bsf_unbuyable_product": ("Products shoppers can open but not buy",
-                              "Restock them, allow sales while out of stock, or take them off the store."),
-    "bsf_zero_price_variant": ("Items on sale for $0.00",
-                               "Set the right price, unless you give the item away on purpose."),
+_UNSEEN = "We can see the fault, but not how many shoppers met it, so we give no dollar figure."
+# weight -> (shape, words). The shapes differ, so the weight never rests on colour.
+BLOCKS, COSTS, LOOK = 0, 1, 2
+WEIGHTS = {BLOCKS: ("\u25a0", "Shoppers cannot buy here"), COSTS: ("\u25b2", "May cost you money"),
+           LOOK: ("\u25cb", "Look at it")}
+# method of a finding -> (heading, what it means, what the owner can do, one, many, weight)
+GROUP_TEXT: dict[str, tuple[str, str, str, str, str, int]] = {
+    "bsf_unbuyable_product": (
+        "Products shoppers can open but not buy", f"The page opens, but nothing on it can be bought. {_UNSEEN}",
+        "Restock them, allow sales while out of stock, or take them off the store.", "product", "products", BLOCKS),
+    "bsf_dead_menu_link": (
+        "Menu links that lead nowhere", "These links are in your store's menu, but shoppers who follow them cannot "
+        f"get to what they point to. {_UNSEEN}",
+        "Point each link to a live page, or remove it from the menu.", "link", "links", BLOCKS),
+    "bsf_empty_collection": (
+        "Menu links to empty collections", f"The page opens, but there is nothing on it to buy. {_UNSEEN}",
+        "Add products to the collection, or remove the link.", "link", "links", BLOCKS),
+    "bsf_zero_price_variant": (
+        "Items on sale for $0.00", "Anyone can order these for nothing. We do not know how many were ordered this "
+        "way, so we give no dollar figure.",
+        "Set the right price, unless you give the item away on purpose.", "item", "items", COSTS),
 }
 ENTITY_NAMES = {"order": "Order", "product": "Product", "product_variant": "Variant", "menu_item": "Menu link",
                 "sku": "SKU", "discount_code": "Code", "platform": "Platform", "subscription": "Subscription",
@@ -118,8 +137,8 @@ EXCLUDED_TEXT = {
     "financial_status_refunded": "refunded orders", "financial_status_voided": "orders with a voided payment",
     "financial_status_expired": "orders whose payment authorization expired",
 }
-CLASS_WORDS = {"OBSERVED": "read from your store's records", "ESTIMATED": "estimate",
-               "MODELED": "estimate from a statistical model"}
+CLASS_WORDS = {"OBSERVED": "read from your store's records", "ESTIMATED": "",
+               "MODELED": "from a statistical model"}
 _CLASS_FIELDS = (("OBSERVED", "observed_usd_in_window"), ("ESTIMATED", "estimated_usd_in_window"),
                  ("MODELED", "modeled_usd_in_window"))
 
@@ -147,7 +166,9 @@ CSS = (
     ".do{border-left:4px solid var(--deep);padding-left:.875rem;margin:.75rem 0 1rem}"
     ".rows li{padding:.625rem 0;border-top:1px solid var(--rule)}"
     ".rows .what{flex:1 1 100%;color:var(--soft);font-size:.9375rem;overflow-wrap:anywhere}"
-    ".id{font-weight:600;overflow-wrap:anywhere;min-width:0}"
+    ".id{font-weight:600;overflow-wrap:anywhere;min-width:0}.id small{font-weight:400;font-size:.875rem;"
+    "color:var(--soft);display:inline-block;margin-left:.5rem}"
+    ".weight{font-weight:600;color:var(--deep);margin:0 0 .375rem}.sum .weight{flex:1 1 100%}"
     ".list li{padding:.5rem 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}"
     ".small{font-size:.9375rem;color:var(--soft);overflow-wrap:anywhere}"
     "@media (max-width:34rem){.sum .amt{text-align:left}}"
@@ -204,27 +225,121 @@ def _plain(md_line: str) -> str:
 _STACKED = re.compile(r"[0-9]+ discount codes on one order \((.*)\)\. The store recorded (\$[0-9,.]+) of discount from "
                       r"them; the most valuable code alone would have given at most (\$[0-9,.]+), so \$[^$]*",
                       re.DOTALL)
+# broken_store_flows.py's sentences. The link's text is the store's own and may hold anything, so it is taken up to
+# the LAST place our own words can start: what follows it is only handles, ids and our words.
+_LINK = re.compile(r'The navigation link "(.*)" \(menu [^"]*, level [0-9]\) points to (product|collection) '
+                   r"([A-Za-z0-9-]+), which ([^\"]*)", re.DOTALL)
+_UNBUYABLE = re.compile(r"Product ([a-z0-9-]+) is (live on the Online Store|linked from the store navigation) but "
+                        r"cannot be added to a cart: (.*) \(([0-9]+) variant\(s\)\)\.")
+_FREE = re.compile(r"Variant [a-z0-9-]+ of product ([a-z0-9-]+) is available for sale at \$0\.00: .*")
+_PLACED = re.compile(r"\(placed ([0-9]{4}-[0-9]{2}-[0-9]{2}) UTC, [0-9]+ days before the store read\)")
+_PAID_TOO = re.compile(r"a paid order of the same items placed ([0-9]{4}-[0-9]{2}-[0-9]{2}) UTC was matched")
+_LINK_STATE = (("is DRAFT:", "is still a draft"), ("is ARCHIVED:", "is archived"),
+               ("is not published to the Online Store:", "is not published to your online store"))
+_PAYMENT_TEXT = {
+    "Payment authorized but never captured": "The payment was approved but never taken.",
+    "Order still waiting for payment": "Still waiting for payment.",
+    "Order only partly paid": "Only part of it was paid. The rest was never collected.",
+    "Payment authorization expired": "The payment was approved but never taken, and the approval has run out.",
+    "Payment authorization voided": "The payment approval was cancelled, but the order was not. That can be on "
+                                     "purpose.",
+}
+_PAYMENT_NOTE = {
+    "fp_auth_likely_lapsed": "The approval has probably run out.",
+    "fp_auth_maybe_paid": "Another paid order may already have settled this purchase.",
+    "fp_auth_maybe_same_cart": "It may be the same purchase as another unpaid order.",
+}
 
 
-def _what(row: dict) -> str:
-    """A finding's own sentence, without the assumption the check's text already states, and without any dollar
+@dataclass(frozen=True)
+class Told:
+    """A finding in a shop owner's words: its name, its id (small, behind the name) and one or two sentences."""
+    name: str
+    ident: str
+    text: str
+
+
+def _own_words(row: dict) -> str:
+    """The check's own sentence, without the assumption the report states next to the amount, and without any dollar
     amount for a check that must not show one."""
     text = row["cause"].replace(ONE_CODE_ASSUMPTION, "").strip()
-    stacked = _STACKED.fullmatch(text) if row["agent_id"] == "discount-misuse-v1" else None
-    if stacked:
-        codes, given, best = stacked.groups()
-        return f"Codes {codes} gave {given} together. The best single code would have given {best} at most."
     if row["agent_id"] in NO_DOLLAR_AGENTS and "$" in text:
         text = " ".join(s for s in re.split(r"(?<=[.;]) ", text) if "$" not in s) or "The payment never completed."
     return text
 
 
-def _label(row: dict) -> str:
-    kind = row.get("entity_type") or "order"
+def _ident(row: dict) -> str:
     if row["agent_id"] in R.REVENUE_AGENT_TITLES:
         return f"Store days from {row.get('period_label')}"
-    ident = re.sub(r"^shopify-[a-z-]+-(?=[0-9]+$)", "", row["entity_id"])
-    return f"{ENTITY_NAMES.get(kind, 'Item')} {ident}"
+    number = re.sub(r"^shopify-[a-z-]+-(?=[0-9]+$)", "", row["entity_id"])
+    return f"{ENTITY_NAMES.get(row.get('entity_type') or 'order', 'Item')} {number}"
+
+
+def _from_address(handle: str) -> str | None:
+    """A readable name from a product's web address; None for a bare id."""
+    if re.fullmatch(r"shopify-(product|collection)-[0-9]+", handle):
+        return None
+    return re.sub("-+", " ", handle).strip().capitalize() or None
+
+
+def _told_payment(cause: str, method: str) -> str | None:
+    known = next((v for k, v in _PAYMENT_TEXT.items() if cause.startswith(k)), None)
+    placed = _PLACED.search(cause)
+    if not known or not placed:
+        return None
+    out = [f"Ordered {_day(placed.group(1) + 'T00:00:00Z')}.", known]
+    out += [v for k, v in _PAYMENT_NOTE.items() if method.startswith(k)]
+    paid = _PAID_TOO.search(cause)
+    if paid:
+        out.append(f"The same items were paid for in an order of {_day(paid.group(1) + 'T00:00:00Z')}, so check "
+                   "before you act.")
+    return " ".join(out)
+
+
+def _tell(row: dict, method: str) -> Told:
+    """The finding in plain words. Anything this file does not know keeps the check's own sentence."""
+    cause, ident = row["cause"], _ident(row)
+    own = Told(ident, "", _own_words(row))
+    if row["agent_id"] == "discount-misuse-v1":
+        m = _STACKED.fullmatch(own.text)
+        return Told(ident, "", f"Codes {m[1]} gave {m[2]} together. The best single code would have given {m[3]} at "
+                               "most.") if m else own
+    if row["agent_id"] in R.PAYMENT_AGENT_TITLES:
+        text = _told_payment(cause, method)
+        return Told(ident, "", text) if text else own
+    if method in ("bsf_dead_menu_link", "bsf_empty_collection"):
+        m = _LINK.fullmatch(cause)
+        if not m:
+            return own
+        name, kind, rest = m[1].strip() or "A link without text", m[2], m[4]
+        state = next((v for k, v in _LINK_STATE if rest.startswith(k)), None)
+        if method == "bsf_empty_collection":
+            text = "This menu link points to a collection with no products in it."
+        elif rest.startswith("is not in the store's"):
+            text = f"This menu link points to a {kind} that is not in your store, so there is nothing to buy."
+        elif state:
+            text = f"This menu link points to a {kind} that {state}, so shoppers cannot open it."
+        else:
+            return own
+        return Told(name, ident, text)
+    if method == "bsf_unbuyable_product":
+        m = _UNBUYABLE.fullmatch(cause)
+        if not m:
+            return own
+        k = int(m[4])
+        which = "It" if k == 1 else f"All {k} versions of it"
+        why = (f"{which} {'is' if k == 1 else 'are'} sold out, and your store is set not to sell it without stock."
+               if m[3].startswith("every variant is sold out") else
+               f"{'It is' if k == 1 else f'None of its {k} versions is'} {'not ' if k == 1 else ''}available for sale.")
+        menu = " Your menu links to it." if m[2].startswith("linked") else ""
+        return Told(_from_address(m[1]) or ident, ident if _from_address(m[1]) else "", why + menu)
+    if method == "bsf_zero_price_variant":
+        m = _FREE.fullmatch(cause)
+        if not m or not _from_address(m[1]):
+            return own
+        return Told(_from_address(m[1]), ident, "A version of this product is on sale for $0.00, so every one ordered "
+                                                "is given away.")
+    return own
 
 
 def _amount(row: dict) -> str | None:
@@ -233,13 +348,14 @@ def _amount(row: dict) -> str | None:
     return R._amount_text(row)
 
 
-def _row_html(row: dict) -> str:
+def _row_html(row: dict, told: Told) -> str:
     amount = _amount(row)
     both = (" Another check also flagged this one. Do not add the two amounts."
             if row["also_claimed_by_another_agent"] else "")
-    return (f'<li><bdi class="id">{_t(_label(row), 300)}</bdi>'
+    small = f" <small>{_t(told.ident, 300)}</small>" if told.ident else ""
+    return (f'<li><bdi class="id">{_t(told.name, 300)}{small}</bdi>'
             + (f'<span class="amt">{_t(amount)}</span>' if amount else "")
-            + f'<span class="what" dir="ltr">{_t(_what(row))}{both}</span></li>')
+            + f'<span class="what" dir="ltr">{_t(told.text)}{both}</span></li>')
 
 
 def _sort_key(row: dict) -> tuple:
@@ -248,6 +364,20 @@ def _sort_key(row: dict) -> tuple:
 
 
 # --- the sections ----------------------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Group:
+    """What the reader sees as one kind of finding: one method of the store-flow check, or one whole other check."""
+    agent: dict
+    title: str
+    meaning: str
+    action: str
+    things: str                     # "14 orders"
+    weight: int
+    rank: int                       # among groups of the same weight
+    totals: list[tuple[str, str]]
+    rows: list[dict]
+
 
 def _totals(agent: dict) -> list[tuple[str, str]]:
     """[(amount text, kind of figure)]: one entry per evidence class, never added together."""
@@ -259,55 +389,69 @@ def _totals(agent: dict) -> list[tuple[str, str]]:
 
 def _things(rows: list[dict]) -> str:
     kinds = {r.get("entity_type") or "order" for r in rows}
-    if kinds == {"order"}:
-        return _n(len({r["entity_id"] for r in rows}), "order")
-    if kinds == {"discount_code"}:
-        return _n(len({r["entity_id"] for r in rows}), "code")
-    return _n(len(rows), "place" if {r["agent_id"] for r in rows} <= set(R.CATALOG_AGENT_TITLES) else "finding")
+    words = {"order": "order", "discount_code": "code"}
+    if len(kinds) == 1 and kinds <= set(words):
+        return _n(len({r["entity_id"] for r in rows}), words[kinds.pop()])
+    return _n(len(rows), "finding")
 
 
-def _summary(agents: list[dict], rows: dict[str, list[dict]]) -> str:
+def _groups(rep: dict, methods: dict[str, str]) -> list[Group]:
+    """Every finding, in groups: first where shoppers cannot buy, then what may cost money (dollar figures first),
+    then the rest."""
+    out = []
+    for agent in rep["agents"]:
+        by: dict[str, list[dict]] = {}
+        for r in rep["findings"]:
+            if r["agent_id"] == agent["agent_id"]:
+                m = methods.get(r["finding_id"], "")
+                by.setdefault(m if m in GROUP_TEXT and r["amount_usd"] is None else "", []).append(r)
+        for m, rows in by.items():
+            rows.sort(key=_sort_key)
+            if m:
+                title, meaning, action, one, many, weight = GROUP_TEXT[m]
+                out.append(Group(agent, title, meaning, action, _n(len(rows), one, many), weight,
+                                 list(GROUP_TEXT).index(m), [], rows))
+                continue
+            title, meaning, action = CHECK_TEXT.get(agent["agent_id"], (_name(agent["agent_id"]), "", ""))
+            totals = _totals(agent)
+            out.append(Group(agent, title, meaning, action, _things(rows), COSTS if totals else LOOK,
+                             len(GROUP_TEXT), totals, rows))
+    return sorted(out, key=lambda g: (g.weight, not g.totals, g.rank, g.title))
+
+
+def _weight_html(weight: int, tag: str) -> str:
+    shape, words = WEIGHTS[weight]
+    return f'<{tag} class="weight"><span aria-hidden="true">{shape}</span> {words}</{tag}>'
+
+
+def _summary(groups: list[Group]) -> str:
     items = []
-    for a in agents:
-        totals = _totals(a)
-        amt = "".join(f'<div class="amt">{_t(text)}<span>{_t(kind)}</span></div>' for text, kind in totals) \
-            or '<div class="amt"><span>no dollar figure</span></div>'
-        items.append(f'<li><div class="name">{_t(_name(a["agent_id"]))}<span>{_things(rows[a["agent_id"]])}</span>'
-                     f"</div><div>{amt}</div></li>")
-    return f'<ul class="sum">{"".join(items)}</ul>'
+    for i, g in enumerate(groups):
+        amt = "".join(f'<div class="amt">{_t(text)}{f"<span>{_t(kind)}</span>" if kind else ""}</div>'
+                      for text, kind in g.totals) or '<div class="amt"><span>no dollar figure</span></div>'
+        head = _weight_html(g.weight, "div") if not i or groups[i - 1].weight != g.weight else ""
+        items.append(f'<li>{head}<div class="name">{_t(g.title)}<span>{_t(g.things)}</span></div><div>{amt}</div></li>')
+    return (f'<ul class="sum">{"".join(items)}</ul><p class="soft">The order: first where shoppers cannot buy, then '
+            "what may cost you money, then what only needs a look. It is not a score.</p>")
 
 
-def _groups(rows: list[dict], methods: dict[str, str]) -> list[tuple[str, list[dict]]]:
-    by: dict[str, list[dict]] = {}
-    for r in rows:
-        m = methods.get(r["finding_id"], "")
-        by.setdefault(m if m in GROUP_TEXT else "", []).append(r)
-    order = [*GROUP_TEXT, ""]
-    return [(m, sorted(by[m], key=_sort_key)) for m in order if m in by]
-
-
-def _found_section(agent: dict, rows: list[dict], methods: dict[str, str]) -> str:
-    aid = agent["agent_id"]
-    _, meaning, action = CHECK_TEXT.get(aid, ("", "", ""))
-    out = [f"<h3>{_t(_name(aid))}</h3>"]
-    if meaning:
-        out.append(f"<p>{_t(meaning)}</p>")
-    for text, kind in _totals(agent):
-        out.append(f'<p><span class="amt">{_t(text)}</span> on {_things(rows)} ({_t(kind)}).</p>')
-    if not agent["covered"]:
-        out.append(f"<p><strong>We saw only part of your store for this check.</strong> "
-                   f"{_t(_sentence(agent['why']))}</p>")
-    if action:
-        out.append(f'<p class="do"><strong>What you can do.</strong> {_t(action)}</p>')
-    for method, group in _groups(rows, methods):
-        if method:
-            title, fix = GROUP_TEXT[method]
-            out.append(f'<h4>{_t(title)} ({len(group):,})</h4><p class="do"><strong>What you can do.</strong> '
-                       f"{_t(fix)}</p>")
-        out.append(f'<ul class="rows">{"".join(_row_html(r) for r in group[:SHOWN_ROWS])}</ul>')
-        if len(group) > SHOWN_ROWS:
-            out.append(f'<p class="soft">{_n(len(group) - SHOWN_ROWS, "more is", "more are")} in the full list at '
-                       "the end of this report.</p>")
+def _found_section(g: Group, methods: dict[str, str]) -> str:
+    out = [f"<h3>{_t(g.title)}</h3>", _weight_html(g.weight, "p")]
+    if g.meaning:
+        out.append(f"<p>{_t(g.meaning)}</p>")
+    for text, kind in g.totals:
+        out.append(f'<p><span class="amt">{_t(text)}</span> on {_t(g.things)}{f" ({_t(kind)})" if kind else ""}.</p>')
+    if not g.agent["covered"]:
+        out.append("<p><strong>We saw only part of your store for this check.</strong> "
+                   f"{_t(_sentence(g.agent['why']))}</p>")
+    if g.action:
+        out.append(f'<p class="do"><strong>What you can do.</strong> {_t(g.action)}</p>')
+    shown = g.rows[:SHOWN_ROWS]
+    out.append('<ul class="rows">'
+               + "".join(_row_html(r, _tell(r, methods.get(r["finding_id"], ""))) for r in shown) + "</ul>")
+    if len(g.rows) > SHOWN_ROWS:
+        out.append(f'<p class="soft">{_n(len(g.rows) - SHOWN_ROWS, "more is", "more are")} in the full list at '
+                   "the end of this report.</p>")
     return "".join(out)
 
 
@@ -375,6 +519,22 @@ def _period(rep: dict) -> str:
     return f"Store read on {end}" if end else "The dates of the orders read are not known"
 
 
+def _gap_text(missing: list[dict]) -> str:
+    """Why checks could not run, for the first screen. A check no Shopify store read ever feeds is one thing; one that
+    saw a part of this store, or was not run, is another, and is said as such."""
+    never = [a for a in missing if AGENT_COVERAGE.get(a["agent_id"], (True, ""))[0] is False
+             and a["why"] != R.NOT_RUN_WHY]
+    other = len(missing) - len(never)
+    out = ""
+    if never:
+        needs = "it needs" if len(never) == 1 else "they need"
+        out += (f" {_n(len(never), 'more check')} could not run, because {needs} data that we do not "
+                "read from your store, such as ad clicks or abandoned carts.")
+    if other:
+        out += f" {_n(other, 'check')} did not run, or saw only part of your store."
+    return out + (" That costs you nothing extra. See \u201cWhat we did not check\u201d below." if missing else "")
+
+
 def _answer(rep: dict, ran: list[dict], found: list[dict], missing: list[dict]) -> str:
     c, cc = rep["counts"], rep["catalog_counts"]
     read = []
@@ -394,9 +554,7 @@ def _answer(rep: dict, ran: list[dict], found: list[dict], missing: list[dict]) 
         text = ("The one check we ran found something." if k == 1 else
                 f"{'All' if len(found) == k else len(found)} {'' if len(found) == k else 'of the '}{k} checks we ran "
                 "found something.")
-    gap = (f" {_n(len(missing), 'check')} could not run on your full store. See "
-           "\u201cWhat we did not check\u201d below." if missing else "")
-    return f'<p class="lead">{_t(seen + text + gap)}</p>'
+    return f'<p class="lead">{_t(seen + text)}</p><p>{_t(_gap_text(missing).strip())}</p>'
 
 
 def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[str]], row_cap: int,
@@ -416,16 +574,17 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                    "are real.</p>")
     out.append(f'<header><p class="by">Z Best Media store audit</p><h1><bdi>{shop}</bdi></h1>'
                f'<p class="soft">{_t(_period(rep))}</p></header>')
+    groups = _groups(rep, methods)
     out.append("<section><h2>The short answer</h2>" + _answer(rep, ran, found, missing))
     if found:
-        out.append(_summary(found, rows))
-        if sum(len(_totals(a)) for a in found) > 1:
+        out.append(_summary(groups))
+        if sum(len(g.totals) for g in groups) > 1:
             out.append('<p class="soft">There is no overall total on purpose. The amounts are of different kinds, or '
                        "can count the same order twice.</p>")
     out.append("</section>")
     if found:
-        out.append("<section><h2>What we found</h2>"
-                   + "".join(_found_section(a, rows[a["agent_id"]], methods) for a in found) + "</section>")
+        out.append("<section><h2>What we found</h2>" + "".join(_found_section(g, methods) for g in groups)
+                   + "</section>")
     if clean:
         no_orders = "orders_analysed" in rep["counts"] and not _count(rep["counts"]["orders_analysed"])
         items = "".join(
@@ -437,8 +596,8 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
 
     out.append("<section><h2>How to read the amounts</h2>"
                "<p>An amount without a mark is read directly from your store's records. An amount marked "
-               "<strong>est.</strong> is an estimate. It rests on an assumption that we state next to it, and it is "
-               "only right if that assumption is.</p>"
+               "<strong>est.</strong> is an estimate. It rests on an assumption that we state with it, and it is only "
+               "right if that assumption is.</p>"
                "<p>We never add up amounts from different checks, and we do not stretch them to a year. Where the "
                "data cannot support an amount, we give none.</p>")
     notes = [f"<li><strong>{_t(_name(a['agent_id']))}.</strong> {' '.join(_t(m) for m in methodologies[a['agent_id']])}"
@@ -450,26 +609,27 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                "<p>We only read. We made no change to your store, and we refuse any access that would let us.</p>"
                f"<p>Customer data: {_t(rep['customer_data'] or 'not stated')}.</p>"
                "<p>To open an order from this report in Shopify, look for the order whose web address ends with the "
-               "number shown here. It is Shopify's own number, not the short one on the receipt.</p>"
+               "number shown here. It is Shopify's own number, not the short one on the receipt. We name a product by "
+               "its web address in your store, because we do not read product titles.</p>"
                "<p>To keep this report, print it or save it. Your private link stops working after a time.</p>"
                f'<p class="small">Proof of this audit: scan {_t(rep["scan_id"], 200)}, store read '
                f'{_t(rep["snapshot_id"], 200)}, taken {_t(_day(rep["taken_at"]) or "on an unknown date")} (UTC), '
                f'{_n(rep["ledger"]["scan_events"], "entry", "entries")} on our tamper-evident record, checked and '
                "unbroken.</p></section>")
 
-    long_ = [a for a in found if any(len(g) > SHOWN_ROWS for _, g in _groups(rows[a["agent_id"]], methods))]
-    if long_:
-        out.append("<section><h2>Full list</h2>")
+    if found:
+        out.append("<section><h2>Full list</h2><p>Every finding, with Shopify's own number and in the check's own "
+                   "words.</p>")
         left = row_cap
-        for a in long_:
-            all_rows = [r for _, g in _groups(rows[a["agent_id"]], methods) for r in g]
-            shown = all_rows[:left]
+        for g in groups:
+            shown = g.rows[:left]
             left -= len(shown)
-            out.append(f"<h3>{_t(_name(a['agent_id']))} ({len(all_rows):,})</h3>")
+            out.append(f"<h3>{_t(g.title)} ({len(g.rows):,})</h3>")
             if shown:
-                out.append(f'<ul class="rows">{"".join(_row_html(r) for r in shown)}</ul>')
-            if len(shown) < len(all_rows):
-                out.append(f"<p><strong>{_n(len(all_rows) - len(shown), 'more line is', 'more lines are')} not shown, "
+                out.append('<ul class="rows">'
+                           + "".join(_row_html(r, Told(_ident(r), "", _own_words(r))) for r in shown) + "</ul>")
+            if len(shown) < len(g.rows):
+                out.append(f"<p><strong>{_n(len(g.rows) - len(shown), 'more line is', 'more lines are')} not shown, "
                            "to keep this report readable.</strong> The amounts above include them. Ask us for the "
                            "complete list.</p>")
         out.append("</section>")

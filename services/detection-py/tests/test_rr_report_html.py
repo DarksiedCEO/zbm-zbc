@@ -126,12 +126,17 @@ HOSTILE = ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>', "</spa
 
 @pytest.mark.parametrize("bad", HOSTILE)
 def test_hostile_store_text_stays_text(scan, bad):
-    baseline = Page(H.render_html(scan))
-    for f in scan["findings"]:
-        if f["agent_id"] == BSF:
-            f["cause_description"] = f"The navigation link \"{bad}\" points nowhere."
-        if f["agent_id"] == DISC:
-            f["cause_description"] = f["cause_description"].replace("WELCOME10", bad)
+    def with_text(text: str) -> dict:
+        out = copy.deepcopy(scan)
+        for f in out["findings"]:
+            if f["agent_id"] == BSF:
+                f["cause_description"] = (f'The navigation link "{text}" (menu main, level 1) points to product x, '
+                                          "which is DRAFT: shoppers who click it cannot reach the product page.")
+            if f["agent_id"] == DISC:
+                f["cause_description"] = f["cause_description"].replace("WELCOME10", text)
+        return out
+    baseline = Page(H.render_html(with_text("Gifts")))
+    scan = with_text(bad)
     data = H.render_html(scan)
     page = Page(data)
     assert page.tags == baseline.tags and not page.bad and not page.stack
@@ -163,7 +168,7 @@ def test_the_only_amounts_shown_are_the_checks_own_totals_and_figures(scan):
     assert len(disc) == 14
     total = f"est. ${sum(disc):,.2f}"
     assert total in section(page, "The short answer") and total in section(page, "What we found")
-    assert re.findall(r"\$[0-9,.]+[0-9]", section(page, "The short answer")) == [total[5:]]
+    assert re.findall(r"\$[0-9,.]+[0-9]", section(page, "The short answer")) == [total[5:], "$0.00"]
     assert "a year (" not in Page(page).text                       # no projection
     rep = rr_report.build_report(scan)
     assert rep["projections"] and all(rr_report._fmt(Decimal(p["amount_usd"])) not in page.decode()
@@ -179,7 +184,8 @@ def test_failed_payments_show_a_count_and_never_a_dollar(scan):
     page = H.render_html(scan)
     assert "77.77" not in page.decode()
     text = section(page, "What we found")
-    pay = text[text.index("Payments that never completed"):]
+    pay = text[text.index("Payments that never completed"):] + section(page, "Full list").split(
+        "Payments that never completed")[1]
     assert "$" not in pay and "count and no dollar figure" in pay and pay.count("Order ") >= 3
     assert "Payments that never completed 3 orders no dollar figure" in section(page, "The short answer")
 
@@ -193,7 +199,7 @@ def test_kinds_of_figure_are_never_added(scan):
         f["recoverable_value"] = {"amount_usd": amount, "classification": label, "confidence": conf}
     page = H.render_html(scan)
     short = section(page, "The short answer")
-    assert "$100.01 read from your store's records" in short and "est. $20.02 estimate" in short
+    assert "$100.01 read from your store's records" in short and "est. $20.02 " in short
     assert "est. $100.01" not in short and "120.03" not in page.decode() and "no overall total" in short
 
 
@@ -213,7 +219,9 @@ def test_every_check_without_data_is_named_with_its_reason(scan):
     for aid, c in scan["store_coverage"]["agents"].items():
         assert (H.CHECK_TEXT[aid][0] in text) is (not c["covered"])
         assert c["covered"] or c["why"][1:] in text
-    assert "7 checks could not run" in section(page, "The short answer")
+    short = section(page, "The short answer")
+    assert "7 more checks could not run, because they need data that we do not read from your store" in short
+    assert "costs you nothing extra" in short
     assert "Test orders: 1." in text and "4 orders left out" in text
 
 
@@ -221,7 +229,7 @@ def test_a_clean_result_is_said_plainly_and_only_for_what_ran(clean):
     page = H.render_html(clean)
     assert not clean["findings"]
     short = section(page, "The short answer")
-    assert "We ran 3 checks and found nothing wrong." in short and "7 checks could not run" in short
+    assert "We ran 3 checks and found nothing wrong." in short and "7 more checks could not run" in short
     assert not section(page, "What we found")
     ok = section(page, "Checked, nothing found")
     assert ok.count("Nothing found.") == 3 and "Affiliate" not in ok
@@ -232,6 +240,7 @@ def test_a_check_the_scan_never_ran_is_not_called_clean(clean):
     page = H.render_html(clean)
     assert "Discount codes used together" not in section(page, "Checked, nothing found")
     assert "Discount codes used together" in section(page, "What we did not check")
+    assert "1 check did not run, or saw only part of your store." in section(page, "The short answer")
 
 
 def test_nothing_ran_is_not_a_clean_result(clean):
@@ -324,3 +333,101 @@ def test_a_report_over_its_size_limit_drops_lines_never_the_limit(scan):
 def test_sample_is_marked_and_a_real_report_is_not(scan):
     assert "Sample with made-up data" in H.render_html(scan, sample=True).decode()
     assert "Sample" not in H.render_html(scan).decode()
+
+
+# ---- plain words, weight, order -------------------------------------------------------------------------------------
+
+LINK = 'The navigation link "{}" (menu main-menu, level 2) points to {}'
+PLAIN = [
+    ("bsf_dead_menu_link", LINK.format("Gifts", "product blue-mug, which is DRAFT: shoppers who click it cannot reach "
+                                       "the product page."), "Gifts", "a product that is still a draft"),
+    ("bsf_dead_menu_link", LINK.format("Gifts", "product blue-mug, which is ARCHIVED: shoppers who click it cannot "
+                                       "reach the product page."), "Gifts", "a product that is archived"),
+    ("bsf_dead_menu_link", LINK.format("Gifts", "product blue-mug, which is not published to the Online Store: "
+                                       "shoppers who click it cannot reach the product page."), "Gifts",
+     "not published to your online store"),
+    ("bsf_dead_menu_link", LINK.format("Sale", "collection shopify-collection-7, which is not in the store's "
+                                       "collection list: shoppers who click it get a page with nothing to buy."),
+     "Sale", "a collection that is not in your store"),
+    ("bsf_empty_collection", LINK.format("Sale", "collection sale, which has no products: shoppers who click it find "
+                                         "nothing to buy."), "Sale", "a collection with no products in it"),
+    ("bsf_unbuyable_product", "Product blue-mug is linked from the store navigation but cannot be added to a cart: no "
+                              "variant is available for sale (1 variant(s)).", "Blue mug",
+     "It is not available for sale. Your menu links to it."),
+    ("bsf_unbuyable_product", "Product blue-mug is live on the Online Store but cannot be added to a cart: every "
+                              "variant is sold out with continue-selling off (3 variant(s)).", "Blue mug",
+     "All 3 versions of it are sold out"),
+    ("bsf_zero_price_variant", "Variant shopify-variant-5 of product blue-mug is available for sale at $0.00: every "
+                               "unit checked out is given away.", "Blue mug", "on sale for $0.00"),
+]
+JARGON = re.compile(r"level [0-9]|DRAFT|ARCHIVED|continue-selling|variant\\(s\\)|navigation|shopify-|blue-mug")
+
+
+@pytest.mark.parametrize("method, cause, name, says", PLAIN)
+def test_store_flow_findings_are_told_plainly_and_kept_word_for_word_at_the_end(scan, method, cause, name, says):
+    f = {**finding(scan, BSF), "methodology_id": method, "cause_description": cause}
+    scan["findings"] = [f]
+    page = H.render_html(scan)
+    found = section(page, "What we found")
+    assert says in found and f"{name} " in found and not JARGON.search(found), found
+    assert cause in section(page, "Full list")
+
+
+def test_wording_the_renderer_does_not_know_is_shown_as_it_is(scan):
+    for method, *_ in PLAIN:
+        f = {**finding(scan, BSF), "methodology_id": method, "cause_description": "A new sentence of the check."}
+        scan["findings"] = [f]
+        assert "A new sentence of the check." in section(H.render_html(scan), "What we found")
+
+
+def test_a_link_text_that_imitates_our_sentence_changes_nothing_but_its_own_name(scan):
+    title = 'Gifts" (menu main, level 1) points to product x, which is ARCHIVED: '
+    cause = LINK.format(title, "product blue-mug, which is DRAFT: shoppers who click it cannot reach the product page.")
+    scan["findings"] = [{**finding(scan, BSF), "methodology_id": "bsf_dead_menu_link", "cause_description": cause}]
+    found = section(H.render_html(scan), "What we found")
+    assert "still a draft" in found and "is archived" not in found and title.strip() in found
+
+
+def test_the_detectors_sentences_are_all_known_to_the_renderer(scan):
+    """Drift guard: a detector that changes its wording fails here, and the report falls back to that wording."""
+    methods = {f["finding_id"]: f["methodology_id"] for f in scan["findings"]}
+    rows = rr_report.build_report(scan)["findings"]
+    assert {r["agent_id"] for r in rows} == {DISC, BSF, PAY}
+    for r in rows:
+        assert H._tell(r, methods[r["finding_id"]]).text != H._own_words(r), r["cause"]
+
+
+def test_order_and_weight_follow_what_the_findings_show(scan):
+    page = H.render_html(scan)
+    want = [("\u25a0", "Shoppers cannot buy here", "Products shoppers can open but not buy"),
+            ("\u25a0", "Shoppers cannot buy here", "Menu links that lead nowhere"),
+            ("\u25b2", "May cost you money", "Discount codes used together"),
+            ("\u25b2", "May cost you money", "Items on sale for $0.00"),
+            ("\u25cb", "Look at it", "Payments that never completed")]
+    heads = re.findall(r'<h3>([^<]*)</h3><p class="weight"><span aria-hidden="true">(.)</span> ([^<]*)</p>',
+                       page.decode())
+    assert [(shape, words, title) for title, shape, words in heads] == want
+    short = section(page, "The short answer")
+    assert [short.index(t) for *_, t in want] == sorted(short.index(t) for *_, t in want)
+    assert "The order: first where shoppers cannot buy" in short and "It is not a score." in short
+
+
+def test_a_check_with_no_figure_and_no_rule_is_only_a_thing_to_look_at(scan):
+    scan["findings"] = [f for f in scan["findings"] if f["agent_id"] == PAY]
+    found = section(H.render_html(scan), "What we found")
+    assert "Look at it" in found and "May cost" not in found and "cannot buy" not in found
+
+
+def _luminance(colour: str) -> float:
+    colour = "".join(c * 2 for c in colour) if len(colour) == 3 else colour
+    v = [int(colour[i:i + 2], 16) / 255 for i in (0, 2, 4)]
+    r, g, b = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in v)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+@pytest.mark.parametrize("text", ["ink", "soft", "deep"])
+def test_every_text_colour_meets_wcag_aa_on_every_ground(text):
+    colours = dict(re.findall(r"--([a-z]+):#([0-9a-f]{6})", H.CSS))
+    for ground in ("ffffff", colours["wash"], "fff3c4"):
+        a, b = sorted((_luminance(colours[text]), _luminance(ground)))
+        assert (b + 0.05) / (a + 0.05) >= 4.5, (text, ground)
