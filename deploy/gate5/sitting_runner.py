@@ -1448,9 +1448,10 @@ def verify_binding(d, m, plan_sha, frozen, code):
     need(plan_target(frozen) == m['target'], 'PLAN_TARGET_NOT_BOUND_TO_RUN')
 
 def create_manifest(d, plan_sha, frozen, code, sitting1=None):
-    """Round 4 order: key, manifest bytes to a temp file (fsync), the run-directory anchor (create-only), the head
-    anchor, then link the manifest. A crash after the directory anchor leaves an anchored directory without a
-    manifest, which refuses RUN_DIR_MISSING (use a new run directory), never a manifest without its anchors."""
+    """Order (round 4; round 20: the head before the directory's anchor): key, manifest bytes to a temp file (fsync), the head, both
+    under a run id nothing else knows, so a failure up to here leaves nothing and init is simply given again; then the
+    run-directory anchor (create-only), the commit point; then the link of the manifest. A crash or a full disk between those two
+    leaves an anchored directory without a manifest, which refuses for good: a new run directory (nothing was begun in this one)."""
     stop_seen_unbound(d)  # round 17: a STOP that landed since open_run (e.g. during the typed confirmation)
     own, foreign = entries(d)
     need(not foreign, 'RUN_DIR_UNEXPECTED_ENTRY')
@@ -1472,15 +1473,22 @@ def create_manifest(d, plan_sha, frozen, code, sitting1=None):
         data = canonical(m)
         tmp = _tmp_with(d, data)  # written and fsynced before any anchor: a full disk here anchors nothing
         try:
-            ks.create_dir(did, dir_anchor_value(m, sha(data)))
             ks.set_head(m['run_id'], head_value(0, sha(data), 'INIT'))
             try:
+                ks.create_dir(did, dir_anchor_value(m, sha(data)))
+            except Refused:
+                if ks.get_dir(did) != dir_anchor_value(m, sha(data)):  # refused or timed out, and it did not land
+                    raise
+            try:
                 os.link(tmp, d / MANIFEST)
+                fsync_dir(d)
             except FileExistsError:
                 raise Refused('RUN_ALREADY_INITIALISED') from None
+            except OSError as e:
+                if not same_file(tmp, d / MANIFEST):
+                    raise Refused('INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY:' + type(e).__name__) from None
         finally:
             _drop(tmp)
-        fsync_dir(d)
     return m, sha(data)
 
 COMMITTED, UNANCHORED_RECORD, INTENT_WITHOUT_RECORD = 'COMMITTED', 'UNANCHORED_RECORD', 'INTENT_WITHOUT_RECORD'

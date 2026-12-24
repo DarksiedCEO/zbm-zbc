@@ -308,8 +308,30 @@ RELAYS = {"_verify_kind": 1, "export_for": 1, "within_six_hours": 1, "sitting1_h
           "state_read": 1, "confirm_decisions": 1}
 
 
+# Round 20 (coordinator's review): a code whose end is computed could hide a new one. Each, with every place that makes it (one more
+# place fails) and the test that lists what can fill it.
+OPEN_ENDED = {
+    "*_*": ({"strict_json": 1}, "the two refusals of the parser itself: DUPLICATE_KEY and NON_FINITE_NUMBER (test_the_parsers_own_refusals)"),
+    "SITTING1_*": ({"sitting1_held.__enter__": 1}, "a refusal of loading sitting 1: STATE_STOPS lists every one (test_every_refusal_of_the_state_has_a_row)"),
+    "CAPACITY_*": ({"_verify_kind": 1}, "capacity_report's own refusals (behaviour_cases capacity|...)"),
+    "INVENTORY_*": ({"binding_check": 1}, "freeze_plan.check_baseline's refusals: the export rows (export_rows.py)"),
+    "SECRET_COMMIT_*": ({"export_for": 1}, "STAGED_INCOMPLETE:<service> of the same check"),
+    "*:*": ({"proven_export": 1}, "the comparison's labels: FIELD_SPECS lists every one")}
+
+
 class Rehearsed(unittest.TestCase):
     maxDiff = None
+
+    def test_the_parsers_own_refusals(self):
+        self.assertEqual([refused(sr.strict_json, x, "X") for x in (b'{"a": 1, "a": 2}', b'{"a": NaN}')], ["X_DUPLICATE_KEY", "X_NON_FINITE_NUMBER"])
+        tree = ast.parse((GATE5 / "sitting_runner.py").read_text())
+        inner = {n.args[-1].value for f in tree.body if isinstance(f, ast.FunctionDef) and f.name in ("_no_dupes", "_no_constants")
+                 for n in ast.walk(f) if isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("need", "Refused")}
+        self.assertEqual(inner, {"DUPLICATE_KEY", "NON_FINITE_NUMBER"})
+
+    def test_a_code_with_an_open_end_comes_from_its_place_only(self):
+        got = Codes(ast.parse((GATE5 / "sitting_runner.py").read_text())).codes()
+        self.assertEqual({c: dict(n) for c, n in got.items() if re.fullmatch(r"\*[_:]\*|[A-Z0-9_]+_\*", c)}, {c: n for c, (n, _) in OPEN_ENDED.items()})
 
     def setUp(self):
         for p in rs.merge_patches():

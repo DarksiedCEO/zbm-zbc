@@ -729,7 +729,7 @@ def check_baseline_shape(b, expect, staged=None):
             closed(s.get(k, {}), EMPTY_KEYS)
         # Round 16: latestDeployment is null (no deployment) or exactly {id, at, status}; {} and any other value refuse.
         ld = s['latestDeployment']
-        need(type(ld) is not dict or not ld or 'status' in ld, 'BASELINE_FIELD_MISSING:service.latestDeployment.status')
+        need(type(ld) is not dict or set(ld) != {'id', 'at'}, 'BASELINE_FIELD_MISSING:service.latestDeployment.status')
         need(ld is None or (type(ld) is dict and set(ld) == LATEST_DEPLOYMENT_KEYS[0]),
              'BASELINE_VALUE:latestDeployment')
         closed(cfg['build'], BUILD_KEYS)
