@@ -249,6 +249,7 @@ def _sanitize(errors: list[dict]) -> dict:
 
 ID_RE = m.ID_RE
 SEO_STATUS_ROUTE = re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/status")
+AUDIT_STATUS_ROUTE = re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/audit-status")
 STRIPE_EVENTS_ROUTE = re.compile(r"/fin/v1/stripe/events")
 PAYOUT_RAIL_EVENTS_ROUTE = re.compile(r"/fin/v1/rails/(?:%s)/events" % "|".join(config_mod.RAILS))
 # Route allowlist per narrow caller: each reaches EXACTLY these (method, path) pairs, plus GET /health (open to anyone
@@ -256,6 +257,7 @@ PAYOUT_RAIL_EVENTS_ROUTE = re.compile(r"/fin/v1/rails/(?:%s)/events" % "|".join(
 # names does not admit them, so no route that forgot to name its callers and no Andre-only route can answer them
 # anything but 403.
 #   - seo_02 (AEGIS SEO Wave 3 M2): the narrow invoice status read.
+#   - audit_desk (the audit job): the money-first status of the invoices it drafted itself.
 #   - rail_gateway (ADR 0023, AEGIS A1 M1): the internet-facing stripe-gateway's caller; Stripe webhooks only. It
 #     used to reach every ``caller()`` route (invoices, treasury, breaks, audit export, payables) and the dispute
 #     opener.
@@ -266,6 +268,7 @@ NAMED_ROUTES: dict[str, tuple[tuple[str, re.Pattern], ...]] = {
     "seo_02": (("GET", SEO_STATUS_ROUTE),),
     "rail_gateway": (("POST", STRIPE_EVENTS_ROUTE),),
     "payout_rail_gateway": (("POST", PAYOUT_RAIL_EVENTS_ROUTE),),
+    "audit_desk": (("GET", AUDIT_STATUS_ROUTE),),
     "ops_cron": (("POST", re.compile(r"/fin/v1/jobs/stripe-sessions/run")),),
     "ops_alerts": (("POST", re.compile(r"/fin/v1/ops/observations/run")),),
 }
@@ -554,6 +557,12 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
         """AEGIS SEO Wave 3 M2: what Search & Answer Intelligence (2) needs to verify a paid audit's invoice and
         nothing more (no lines, amounts, descriptions, template variables or legal references)."""
         return svc.invoice_status(_id(invoice_id))
+
+    @app.get("/fin/v1/invoices/{invoice_id}/audit-status", dependencies=auth)
+    def invoice_audit_status(invoice_id: str, _: str = Depends(caller("audit_desk"))) -> dict:
+        """What the audit job needs before it goes on: money taken back, an open dispute, a hold, the payment page and
+        the status, all from one moment, for an invoice this caller drafted (any other: 404)."""
+        return svc.audit_status(_id(invoice_id))
 
     @app.get("/fin/v1/invoices/{invoice_id}", dependencies=auth)
     def invoice_get(invoice_id: str, who: str = Depends(andre_or_any_caller("invoices/get"))) -> dict:
