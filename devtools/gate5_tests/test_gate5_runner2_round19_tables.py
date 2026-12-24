@@ -1,0 +1,113 @@
+"""Round 19, class F (brief gate5-runner2-round19.md): the deletion mutants of round 18 prove only that a changed table differs from its
+pin. Here, per table entry, a behavioural case: the real code on one input has the literal outcome of oracle_cases.py, and another
+outcome when it reads the table without the entry (the entry stays in the file: the rule is simply not enforced). The entries
+that no case notices are listed below, each with its reason."""
+import collections
+import datetime as dt
+import re
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS.parents[1] / "deploy/gate5"))
+sys.path.insert(0, str(TESTS))
+import behaviour_cases as B  # noqa: E402
+import oracle_cases as OC  # noqa: E402
+import oracle_tables as O  # noqa: E402
+import runner2_support as rs  # noqa: E402
+import sitting_runner as sr  # noqa: E402
+import table_pins as P  # noqa: E402
+import test_gate5_runner2_round18_tables as r18  # noqa: E402
+
+WHY_NOT = {  # table -> (how many of its entries no case notices, why)
+    **{t: (n, "read only while the module loads, to build " + into + ", whose entries have their cases") for t, n, into in (
+        ("sitting_runner.OWNER_ORDER", 5, "STEPS and HEALTH_STEPS"), ("sitting_runner.CONTROL_KEYS", 3, "STAGED_EXTRA"),
+        ("sitting_runner.GUARD_KEY_NAMES", 8, "_GUARD_MARKS and _GUARD_KEY_SQUASHED"), ("sitting_runner.GUARD_SHARED_KEYS", 2, "_GUARD_MARKS"),
+        ("freeze_plan.EXISTING", 4, "ALL_SERVICES (the other three also name the untouched services of a plan)"),
+        ("freeze_plan.STEP_NAMES", 25, "BLOCK_NAMES"), ("freeze_plan.DEPLOY_FIELDS", 17, "DEPLOY_KEYS and NULLABLE_FIELDS"),
+        ("freeze_plan.BUILD_FIELDS", 8, "BUILD_KEYS and NULLABLE_FIELDS"))},
+    "freeze_plan.DEPLOY_EXCLUDED": (1, "a note for the reader: no code reads it (a test compares it with Railway's documented schema)"),
+    "freeze_plan.DEPLOY_OBSERVED": (2, "a note for the reader: no code reads it (a test compares it with Railway's documented schema)"),
+    "freeze_plan.LATEST_DEPLOYMENT_KEYS": (1, "the empty set of optional keys: there is nothing in it to enforce"),
+    "credential_plan.REQUIRED": (7, "names forbidden on backup-trigger: plan() and names_precheck refuse any name there but its two, before REQUIRED is asked"),
+    "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
+    "sitting_runner.STEP_OF_KIND": (2, "the step a direct call without a step name means; for staged and attest every caller names it"),
+    "sitting_runner.EVIDENCE_KINDS": (10, "captured_at of three exports and of writer_export: export_for checks the same instant itself; code and ids "
+                                          "of decisions, writer_state and attest: empty or unused, these kinds have no instant and no id"),
+}
+
+
+class EveryEntryIsEnforced(unittest.TestCase):
+    maxDiff = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls.patches = rs.merge_patches()
+        for p in cls.patches:
+            p.start()
+        cls.cases = B.all_cases()
+
+    @classmethod
+    def tearDownClass(cls):
+        for p in cls.patches:
+            p.stop()
+
+    def test_every_case_has_its_literal_outcome(self):
+        self.assertEqual({c: self.cases[c]() for c in OC.CASES}, {c: want for c, (want, _) in OC.CASES.items()})
+
+    def test_the_outcomes_do_not_depend_on_the_day(self):
+        later = B.all_cases(dt.datetime(2027, 7, 2, 6, 58, tzinfo=dt.timezone.utc))  # another season, just before a Los Angeles midnight
+        self.assertEqual({c: later[c]() for c in OC.CASES}, {c: want for c, (want, _) in OC.CASES.items()})
+
+    def test_every_entry_has_a_case_or_a_reason(self):
+        every = collections.Counter((m + "." + n, *place) for m, t in O.TABLES.items() for n, v in t.items() for place in P.parts(v))
+        proven = collections.Counter(e for _, entries in OC.CASES.values() for e in entries)
+        without = collections.Counter((t, *place) for t, places in OC.WITHOUT.items() for place in places)
+        self.assertEqual(proven + without, every)
+        self.assertEqual({t: len(places) for t, places in OC.WITHOUT.items()}, {t: n for t, (n, _) in WHY_NOT.items()})
+        self.assertGreater(sum(proven.values()), 2300)
+
+    def test_an_entry_that_is_not_enforced_is_noticed(self):
+        """The mutants: one per entry, the table read without it."""
+        silent, crashed = [], 0
+        for c, (want, entries) in OC.CASES.items():
+            for table, *place in entries:
+                module, _, name = table.partition(".")
+                with B.without(r18.MODULES[module], name, *place):
+                    got = self.cases[c]()
+                if got == want:
+                    silent.append((c, table, place))
+                crashed += got.startswith("CRASH")
+        self.assertEqual(silent, [])
+        self.assertLess(crashed, 110)  # the rest change the answer itself: another refusal, or none
+
+    def test_a_check_that_is_removed_is_noticed(self):
+        """The entry kept, the check gone: need() no longer refuses the code a refusal case expects."""
+        real, silent, n = {m: m.need for m in (sr, sr.freeze_plan)}, [], 0
+        for c, (want, _) in OC.CASES.items():
+            code = re.sub("^refused:", "", want)
+            if not want.startswith(("refused:", "BASELINE_", "STAGED_")) or c.startswith("credential"):
+                continue
+            n += 1
+            with patch.object(sr, "need", lambda ok, k, r=real[sr], code=code: None if str(k)[:160] == code else r(ok, k)), \
+                    patch.object(sr.freeze_plan, "need", lambda ok, k, r=real[sr.freeze_plan], code=code: None if str(k)[:160] == code else r(ok, k)):
+                if self.cases[c]() == want:
+                    silent.append(c)
+        self.assertGreater(n, 180)
+        self.assertEqual({c: OC.CASES[c][0] for c in silent}, RAISED_ELSEWHERE)
+
+
+# These codes do not come from need() of the two modules, so this mutant cannot take their check away; the mutant above (the entry not
+# enforced) covers them: capacity_report has a need() of its own, freeze_plan raises the text one directly, the case raises the halting ones.
+RAISED_ELSEWHERE = {
+    **{"capacity|" + c: "refused:CAPACITY_" + c for c in (
+        "ALL_FIVE_STORES_REQUIRED", "FRESH_MEASUREMENT_REQUIRED", "MEASUREMENT_SCHEMA", "NONNEGATIVE_BYTE_COUNTS_REQUIRED", "STORE_MEASUREMENT_SCHEMA")},
+    **{"decision|bad text in " + k: "refused:DECISIONS_TEXT_CHARACTER:D01-a" for k in ("decided_by", "question", "resolution")},
+    **{"halts on|" + c: "refused:%s|halted:%s" % (c, c) for c in (
+        "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE", "RAILWAY_CONFIG_APPLY_USED")}}
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -387,6 +387,7 @@ def digest(plan):
     """What the plan says, without the ids and hashes that differ from run to run."""
     plan = {k: v for k, v in plan.items() if k not in ("target", "preserve", "input_sha256", "baseline_sha256")}
     text = re.sub(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "<id>", json.dumps(plan, sort_keys=True))
+    text = re.sub(r"\b[0-9a-f]{40}\b", "<commit>", text)  # the reviewed head is the commit these tests run at
     return hashlib.sha256(text.encode()).hexdigest()
 
 
