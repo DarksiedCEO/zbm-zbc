@@ -120,7 +120,7 @@ EARLY = {
                            lambda: [patch.object(sr, "repoint_check", lambda ev, f, r: ("n", {"images": {
                                n: r["image_after_sha256"] for n, r in ev["services"].items()}})),
                                     patch.object(sr, "merge_commit_check", lambda *a: "n"),
-                                    patch.object(sr, "production_readback", lambda *a, **k: {})]),
+                                    patch.object(sr, "production_readback", lambda *a, **k: ("", {}))]),
     "READBACK_NOT_PRODUCTION_*:*": ("merge", lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main")),
                                     lambda: [patch.object(sr, "repoint_check", lambda ev, f, r: ("n", {"images": {
                                         n: r["image_after_sha256"] for n, r in ev["services"].items()}}))]),
@@ -168,7 +168,7 @@ LATE = {
         LEDGER_VARIABLES_CHANGED LEDGER_VOLUME_CHANGED OWNER_NOT_HEALTHY RAILWAY_CONFIG_APPLY_USED
         READBACK_DEPLOYMENT_IDS_NOT_DISTINCT READBACK_ID_OF_OTHER_SERVICE:*:* READBACK_IMAGE_NOT_REPOINT_IMAGE:*
         READBACK_REPLAYED:*:* DEPLOYMENT_CREATED_AT_CHANGED:* DEPLOYMENT_CREATED_AFTER_READBACK:* DEPLOYMENT_NOT_AFTER_BEGIN:*
-        DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:* COMMISSION_GUARD_COMPLIANCE_NAMES ID_IS_A_*_ID:*:* REPOINT_COMMIT:* REPOINT_IMAGE_CHANGED:* REPOINT_STAGED_MISMATCH SECRET_COMMIT_*
+        DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:* DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:* COMMISSION_GUARD_COMPLIANCE_NAMES ID_IS_A_*_ID:*:* REPOINT_COMMIT:* REPOINT_IMAGE_CHANGED:* REPOINT_STAGED_MISMATCH SECRET_COMMIT_*
         SECRET_COMMIT_LIVE_NAMES:*:* SECRET_COMMIT_NAMES_NOT_BEGIN_EXPORT SECRET_COMMIT_NAMES_NOT_WRITER_STATE
         SECRET_COMMIT_SERVICES_NOT_WRITER_STATE SEO_KILL_SWITCH_NOT_ENGAGED STAGED_MISMATCH WRITER_NOT_COMPLETE
         WRITER_STATE_CHANGED WRITER_STATE_NO_NAMES WRITER_STATE_SCHEMA WRITER_STATE_TOO_MANY_NAMES""",
@@ -457,7 +457,7 @@ class TheRecordedTip(T.Base):
             for facts in ({"main_tip": tip}, *((None,) if tip is None else ())):
                 begun = {"step": REPOINT, "status": "UNKNOWN", "facts": facts, "note": None, "evidence_sha256": None}
                 run = type("R", (), {"chain": [begun], "d": None, "m": None})()
-                with self.subTest(facts=facts), patch.object(sr, "production_readback", lambda *a: {}), patch.object(sr, "shown_ids", lambda *a: []), \
+                with self.subTest(facts=facts), patch.object(sr, "production_readback", lambda *a: ("", {})), patch.object(sr, "shown_ids", lambda *a: []), \
                         patch.object(sr, "capture_gate", lambda *a: None):
                     self.assertEqual(refused(sr.verify, "production_readback", ev, None, self.frozen, step="merge", ctx=run), code)
 

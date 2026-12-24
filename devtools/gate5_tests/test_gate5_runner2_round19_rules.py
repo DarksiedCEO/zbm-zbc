@@ -92,6 +92,22 @@ class Git(unittest.TestCase):
             self.main_is(bad)
             self.assertEqual(refused(sr.merge_commit_check, bad, self.reviewed), "MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD")
 
+    def test_main_moved_after_the_repoint(self):
+        """Somebody pushed to main between the repoint and the merge. The squash then has a tree nobody reviewed and refuses. The way
+        forward: take the push back on main, then squash (also when the lane was squashed on top of it already)."""
+        def commit(tree, parent):
+            return self.git("commit-tree", tree, "-p", parent, "-m", "m")
+
+        def merged(main):
+            self.main_is(main)
+            return refused(sr.merge_commit_check, main, self.reviewed, self.base)
+        base, lane = (self.git("rev-parse", c + "^{tree}") for c in (self.base, self.reviewed))
+        pushed = commit(self.with_file(self.base, "other", b"pushed\n"), self.base)
+        on_top = commit(self.with_file(self.reviewed, "other", b"pushed\n"), pushed)
+        self.assertEqual(merged(on_top), "MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD")
+        self.assertIsNone(merged(commit(lane, commit(base, pushed))))  # taken back before the squash
+        self.assertIsNone(merged(commit(lane, commit(base, on_top))))  # both taken back, then the squash again
+
     def test_a_partial_clone_is_no_answer(self):
         """rt-siphon lazygit: git would fetch what is missing. Each key that marks one refuses; and no git call may fetch."""
         for key, value in (("extensions.partialClone", "origin"), ("remote.origin.promisor", "true"),

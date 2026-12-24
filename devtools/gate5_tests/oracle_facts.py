@@ -133,7 +133,7 @@ NAMED_CHECKS = {
         "one deployment id per service, all different (an id recorded earlier for another service refuses)",
         "each row captured after this begin, at most 30 minutes old",
         "the ids are recorded",
-        "each is still the deployment the repoint readback showed, with its deployment_created_at (round 19)",
+        "each with its deployment_created_at: the deployment the repoint readback showed, or a newer one if something redeployed the service since (it is named, round 19)",
         "operator attestation result PASS",
     ],
     "backup-proof": [

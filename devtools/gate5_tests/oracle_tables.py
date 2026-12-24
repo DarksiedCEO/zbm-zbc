@@ -208,7 +208,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'minutes old); record new rollback deployment IDs: per service '
                                                              "deployment_id and deployment_created_at (round 19: Railway's own "
                                                              'creation time; either the deployment the baseline export showed '
-                                                             'or one created after this begin)',
+                                                             'or a newer one)',
                                                              'Begin first rehearses every later step in memory (round 18): the '
                                                              'evidence an honest operator would give, built from the frozen '
                                                              "plan and local git, goes through each step's own begin and close "
@@ -234,9 +234,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'image digest recorded at the repoint; one deployment id per '
                                                              'service, all different (an id recorded earlier for another '
                                                              'service refuses); each row captured after this begin, at most 30 '
-                                                             'minutes old; the ids are recorded; each is still the deployment '
-                                                             'the repoint readback showed, with its deployment_created_at '
-                                                             '(round 19); operator attestation result PASS']}],
+                                                             'minutes old; the ids are recorded; each with its '
+                                                             'deployment_created_at: the deployment the repoint readback '
+                                                             'showed, or a newer one if something redeployed the service since '
+                                                             '(it is named, round 19); operator attestation result PASS']}],
                                                  ['rollback',
                                                   'Revert commit on main; redeploy the recorded post-repoint deployment of any '
                                                   'service that left production@569b029.'],
@@ -357,8 +358,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'must show a deployment id not recorded at any earlier step '
                                                              '(READBACK_REPLAYED) nor shown by the begin export, created after '
                                                              'this begin (deployment_created_at, round 19); a service the '
-                                                             'commit did not touch still shows the deployment seen last; the '
-                                                             'ids are recorded; zero staged changes remain']}],
+                                                             'commit did not touch shows the deployment seen last, or a newer '
+                                                             'one (it is named); the ids are recorded; zero staged changes '
+                                                             'remain']}],
                                                  ['rollback',
                                                   'Do not discard: writes are durable. Reconcile names against '
                                                   'writer-state.json; redeploy recorded rollback deployments if a build '
@@ -657,7 +659,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'at most 30 minutes old); record new rollback deployment IDs: '
                                                                 'per service deployment_id and deployment_created_at (round '
                                                                 "19: Railway's own creation time; either the deployment the "
-                                                                'baseline export showed or one created after this begin)',
+                                                                'baseline export showed or a newer one)',
                                                                 'Begin first rehearses every later step in memory (round 18): '
                                                                 'the evidence an honest operator would give, built from the '
                                                                 "frozen plan and local git, goes through each step's own begin "
@@ -685,9 +687,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'image digest recorded at the repoint; one deployment id per '
                                                                 'service, all different (an id recorded earlier for another '
                                                                 'service refuses); each row captured after this begin, at most '
-                                                                '30 minutes old; the ids are recorded; each is still the '
-                                                                'deployment the repoint readback showed, with its '
-                                                                'deployment_created_at (round 19); operator attestation result '
+                                                                '30 minutes old; the ids are recorded; each with its '
+                                                                'deployment_created_at: the deployment the repoint readback '
+                                                                'showed, or a newer one if something redeployed the service '
+                                                                'since (it is named, round 19); operator attestation result '
                                                                 'PASS']}],
                                                     ['rollback',
                                                      'Revert commit on main; redeploy the recorded post-repoint deployment of '
@@ -820,8 +823,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'must show a deployment id not recorded at any earlier step '
                                                                 '(READBACK_REPLAYED) nor shown by the begin export, created '
                                                                 'after this begin (deployment_created_at, round 19); a service '
-                                                                'the commit did not touch still shows the deployment seen '
-                                                                'last; the ids are recorded; zero staged changes remain']}],
+                                                                'the commit did not touch shows the deployment seen last, or a '
+                                                                'newer one (it is named); the ids are recorded; zero staged '
+                                                                'changes remain']}],
                                                     ['rollback',
                                                      'Do not discard: writes are durable. Reconcile names against '
                                                      'writer-state.json; redeploy recorded rollback deployments if a build '
@@ -1380,9 +1384,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'GUARD_SHARED_KEYS': {'set': ['captured_at', 'unrelated_staged_changes']},
                     '_GUARD_MARKS': {'set': ['compliancedeployments', 'compliancevariablenames', 'deploymentstatus',
                                              'railwayconfigapplyused', 'stagedoncompliance', 'stoppedat']},
-                    '_GUARD_KEY_SQUASHED': {'tuple': ['capturedat', 'compliancedeployments', 'compliancevariablenames',
-                                                      'deploymentstatus', 'railwayconfigapplyused', 'stagedoncompliance',
-                                                      'stoppedat', 'unrelatedstagedchanges']},
                     '_JSON_ESCAPE': {'re': '\\\\(u[0-9A-Fa-f]{4}|.)', 'flags': 48},
                     '_JSON_SIMPLE_ESCAPES': {'dict': [['b', '\x08'], ['f', '\x0c'], ['n', '\n'], ['r', '\r'], ['t', '\t']]},
                     'NOT_A_GUARD': 'THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence',

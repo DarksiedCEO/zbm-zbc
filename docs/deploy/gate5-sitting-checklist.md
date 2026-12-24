@@ -960,7 +960,7 @@ python3 -I -B -P deploy/gate5/sitting_runner.py begin baseline --run /absolute/p
   `railway_config_apply_used`, `staged_on_compliance`, `stopped_at`, `unrelated_staged_changes`) in any quoting,
   letter case or separator (compared lower-cased with everything but letters and digits removed), the run halts
   (`GUARD_EVIDENCE_MALFORMED`). Only unparsable text that names no guard key (and file-level refusals before reading)
-  leaves the run open.
+  leaves the run open. [Round 19: `captured_at` and `unrelated_staged_changes` no longer count: exports and readbacks have them.]
 - **Wording.** decisions: `CODE_DRIFT:open_decisions.json` vs `DECISIONS_CHANGED` (see the bracket in round 9); the
   freeze command now shows `--reviewed-head`; the secret-provision example shows `captured_at`; the R6-Q1 one-time
   latch is described in the Writer bullet.
@@ -1540,8 +1540,12 @@ the coordinator address is `http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001
 - A service this step must redeploy (secret-commit: the repo services the writer wrote to; routing: all four; crash: the
   target): a deployment id this run was never shown, created after this step's begin. Not newer: `READBACK_REPLAYED`,
   `DEPLOYMENT_NOT_AFTER_BEGIN`. There is no allowance for clock differences: a refusal costs one more redeploy.
-- Every other service: exactly the deployment seen last (`DEPLOYMENT_NOT_THE_ONE_SEEN_LAST`). If a repo service redeploys between
-  the repoint and the merge by accident, the merge cannot be closed: contact the coordinator.
+- Every other service: the deployment seen last, or a NEWER one the run was never shown. Railway or a person can redeploy a service at
+  any time; that never blocks the sitting. The note shown before your confirmation names it: `<service> was redeployed since <step>,
+  not by this step`. Find out who or what did it before you confirm. An earlier deployment (`DEPLOYMENT_NOT_THE_ONE_SEEN_LAST`) or an
+  unknown one that is not newer (`DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST`) refuses: redeploy that service and read back again.
+  If a rebuild changed its image, redeploy the recorded deployment (same image) and read back again. A full export never refuses
+  because of a deployment; its note lists `redeployed since <step>: ...`.
 - An id that is a service, volume, project, environment or receipt of this run is refused as a deployment (`ID_IS_A_..._ID`).
 - secret-commit also needs `live_names_captured_at`; compliance-commission `start_command_captured_at`; its guard must list
   EVERY variable name Compliance has (without `RAILWAY_...`), not only the Legal ones (`COMMISSION_GUARD_COMPLIANCE_NAMES`).
@@ -1562,7 +1566,8 @@ run id, so that renaming the directory loses nothing. Deleting the leftover late
 - Guard slot (`--evidence` of secret-commit and compliance-commission): JSON without any guard key (the export, a readback, another
   file) is a plain refusal, `THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE`: nothing is begun, give the right file. JSON with a guard
   key is judged as the guard: a fatal fact or a wrong shape stops the run. Text that is not valid JSON stops the run if it names a
-  guard key in any spelling (`captured_at` is one, so a cut-off export does too) or is not text; otherwise it is a plain refusal.
+  key of the guard's own in any spelling (a guard cut short does) or is not text; otherwise it is a plain refusal (an export cut
+  short: `captured_at` and `unrelated_staged_changes`, which other files have too, do not count).
 - Export slot: a guard there is a plain refusal (`THE_EXPORT_FILE_IS_GUARD_EVIDENCE`).
 
 **Sitting 1 ends with proof of its end state** (approved by Andre 2026-12-23). The capacity close of a sitting run also needs
@@ -1581,5 +1586,10 @@ kill switch) is not seen by any export comparison; it is read back at owner-acti
 **Freeze and repoint.** The reviewed head must hold exactly the gate5 files this checkout runs (`REVIEWED_HEAD_HAS_OTHER_CODE:<file>`).
 The merge, squash or two-parent, must have exactly the reviewed head's tree. A `writer-state.json` already in the run directory
 refuses at the repoint.
+
+**Between the repoint and the merge nobody pushes to main.** Right before you merge, `git fetch origin main` and check that its tip is
+still the one of the repoint. Use "Squash and merge", never "Create a merge commit". If somebody did push: revert that push on main
+first, then squash. If you squashed on top of it already (`MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD`): revert both on main, squash again.
+A merge commit made on a moved main cannot be repaired in this run.
 
 **Decision fingerprints.** No decision text changed in Round 19: D01 stays `b50b1a14`, D07 stays `f391adba`.

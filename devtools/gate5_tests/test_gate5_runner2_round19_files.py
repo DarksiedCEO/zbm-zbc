@@ -126,6 +126,28 @@ class Files(r18.Base):
                 self.assertIn(got, HALTS, name)
                 self.assertOpen(step, False, (step, name))
 
+    def test_a_file_cut_off_in_the_middle(self):
+        """An export or a readback cut short in the guard slot (a full disk, a broken copy): it names captured_at, which every
+        evidence has, and no key of the guard's own: plain, at every length. (A guard cut short halts once a key of its own shows: the next test.)"""
+        for step in self.STEPS:
+            self.at(step)
+            for what, text in (("export", json.dumps(self.export)), ("readback", json.dumps(self.close_evidence()))):
+                self.assertTrue("captured_at" in text or "unrelated_staged_changes" in text)
+                for k in (1, 2, 3, 4):
+                    cut = text[:len(text) * k // 4 - 1]
+                    got = self.begin_step(step, self.text(cut), self.ev(self.export) if step == "secret-commit" else None)
+                    self.assertEqual((got, sr.status(self.run)["stopped"]), ("EVIDENCE_MALFORMED", False), (step, what, k))
+            self.assertIsNone(self.begin_step(step, self.ev(self.guard), self.ev(self.export) if step == "secret-commit" else None))
+
+    def test_a_guard_cut_off_in_the_middle(self):
+        for step in self.STEPS:
+            for own in ("railway_config_apply_used", "compliance_deployments", "compliance_variable_names"):
+                self.at(step)
+                got = self.begin_step(step, self.text(json.dumps({"captured_at": self.guard["captured_at"], own: self.guard[own]})[:-1]),
+                                      self.ev(self.export) if step == "secret-commit" else None)
+                self.assertEqual(got, "GUARD_EVIDENCE_MALFORMED", own)
+                self.assertOpen(step, False, (step, own))
+
     def test_bytes_that_are_no_text_halt(self):
         for step in self.STEPS:
             self.at(step)

@@ -3,6 +3,7 @@ state; the admission plan is frozen against it and the admission baseline is com
 decision names exactly that service, field and new value. Synthetic data only."""
 import contextlib
 import copy
+import datetime as dt
 import io
 import json
 import sys
@@ -96,6 +97,26 @@ class Base(r4.Base):
             change(export)
             ev["end_state_export"] = export
         return ev
+
+
+class Unplanned(Base):
+    def test_the_operator_sees_it_before_the_confirmation(self):
+        """The real close of the merge with one service redeployed since the repoint, and the record it leaves."""
+        self.history(*r10.before("merge"))
+        self.call("begin", "merge")
+        images = sr.chain_facts(sr.open_run(self.run, self.plan)[0].chain, "production-branch-repoint")["images"]
+        rows = rs.merge_evidence({n: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+                                      "image_sha256": images[n], "deployment_id": i, "deployment_created_at": at, "captured_at": rs.captured_at()}
+                                  for n, (i, at) in rs.running(self.frozen).items()})
+        new, now = str(uuid.uuid4()), dt.datetime.now(dt.timezone.utc)
+        rows["services"]["detection"].update(deployment_id=new, deployment_created_at=now.isoformat(), captured_at=rs.captured_at())
+        got, said = self.printed("close", "merge", "--result", "PASS", "--evidence", self.ev(rows))
+        self.assertIsNone(got)
+        line = "detection was redeployed since production-branch-repoint, not by this step (deployment " + new + ")"
+        self.assertIn(line, said)
+        run = sr.open_run(self.run, self.plan)[0]
+        self.assertIn(line, run.chain[-1]["note"])
+        self.assertEqual(sr.deployments_seen(run)["detection"][-1][::2], (new, "merge"))
 
 
 class EndOfSittingOne(Base):

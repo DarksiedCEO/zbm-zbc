@@ -422,7 +422,7 @@ STEPS = [
         'Ledger: same volume at /data, LEDGER_LOG_PATH under /data, variable names, restart policy and all other '
         'settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); '
         'record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own '
-        'creation time; either the deployment the baseline export showed or one created after this begin)',
+        'creation time; either the deployment the baseline export showed or a newer one)',
         'Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built '
         'from the frozen plan and local git, goes through each step\'s own begin and close checks. A refusal there is a '
         'refusal here, before anything is typed: NOT_READY:<step>:<code>. It also refuses when the baseline PASS is more '
@@ -437,8 +437,8 @@ STEPS = [
         'Read back: detection, ledger, orchestrator, stripe-gateway still deploy DarksiedCEO/zbm-zbc '
         'production@' + PRODUCTION_COMMIT_FULL + ' with the image digest recorded at the repoint; one deployment id '
         'per service, all different (an id recorded earlier for another service refuses); each row captured after '
-        'this begin, at most 30 minutes old; the ids are recorded; each is still the deployment the repoint readback '
-        'showed, with its deployment_created_at (round 19); operator attestation result PASS'],
+        'this begin, at most 30 minutes old; the ids are recorded; each with its deployment_created_at: the deployment the '
+        'repoint readback showed, or a newer one if something redeployed the service since (it is named, round 19); operator attestation result PASS'],
         'Revert commit on main; redeploy the recorded post-repoint deployment of any service that left '
         'production@569b029.', 'production_readback'),
     step('new-resources', 'operator', ['merge'], ['ADOPT (round 12, path A): the first sitting (Nov 21) already created '
@@ -505,7 +505,8 @@ STEPS = [
         'captured_at after this begin and at most 30 minutes old; the four ids must differ, an id recorded earlier '
         'for another service refuses, and each of the four that this commit staged must show a deployment id not '
         'recorded at any earlier step (READBACK_REPLAYED) nor shown by the begin export, created after this begin '
-        '(deployment_created_at, round 19); a service the commit did not touch still shows the deployment seen last; the '
+        '(deployment_created_at, round 19); a service the commit did not touch shows the deployment seen last, or a newer one (it is '
+        'named); the '
         'ids are recorded; zero staged changes remain'],
         'Do not discard: writes are durable. Reconcile names against writer-state.json; redeploy recorded rollback '
         'deployments if a build changed.', 'secret_commit', 'compliance_guard', 'writer_export'),
@@ -3013,38 +3014,65 @@ def ids_are_what_they_say(ids, run):
             need(was[1] == name, 'READBACK_ID_OF_OTHER_SERVICE:' + name + ':' + was[1])
             need(created is None or second_of(created) == second_of(was[2]), 'DEPLOYMENT_CREATED_AT_CHANGED:' + name)
 
+def deployments_seen(run):
+    """{service: [(deployment id, creation time, step that showed it)]}, oldest record first."""
+    out = {}
+    for role, name, i, created, step in known_ids(run):
+        if role == 'deployment':
+            out.setdefault(name, []).append((i, created, step))
+    return out
+
 def deployments_rule(run, step, rows, redeployed):
     """Round 19: every row {service: {deployment_id, deployment_created_at, captured_at}} of one readback: well formed, what it
-    says it is, then deployment_rule. redeployed: the services the step must have deployed (None: either is right)."""
+    says it is, then deployment_rule. redeployed: the services the step must have deployed (None: it may have deployed any).
+    Returns the end of the note: every service redeployed by something else."""
     for name, r in sorted(rows.items()):
         need(type(r['deployment_id']) is str and freeze_plan.UUID.fullmatch(r['deployment_id']) is not None,
              'READBACK_DEPLOYMENT_ID:' + name)
         need(type(r['deployment_created_at']) is str and ISO_INSTANT.fullmatch(r['deployment_created_at']) is not None,
              'DEPLOYMENT_CREATED_AT_INVALID:' + name)
     ids_are_what_they_say([('deployment', n, r['deployment_id'], r['deployment_created_at']) for n, r in sorted(rows.items())], run)
-    for name, r in sorted(rows.items()):
-        deployment_rule(run, step, name, r['deployment_id'], r['deployment_created_at'], r['captured_at'],
-                        None if redeployed is None else name in redeployed)
+    return ''.join(['; ' + x for x in [deployment_rule(run, step, name, r['deployment_id'], r['deployment_created_at'], r['captured_at'],
+                    None if redeployed is None else name in redeployed) for name, r in sorted(rows.items())] if x])
 
 def deployment_rule(run, step, name, i, created, captured, redeployed):
-    """One service's deployment in a readback at the close of `step`. redeployed True: the step must have deployed it: no id
-    the run was shown before (its begin export included; READBACK_REPLAYED:<service>:<step that showed it>), created after
-    the step's begin (DEPLOYMENT_NOT_AFTER_BEGIN). False: the very deployment seen last (DEPLOYMENT_NOT_THE_ONE_SEEN_LAST).
-    None (repoint): either. Always created no later than the readback. No clock allowance on either side: a wrong refusal
-    costs one more redeploy or a later readback, an allowance would accept a deployment made just before the begin."""
+    """One service's deployment in a readback at the close of `step`; always created no later than the readback.
+      - redeployed True, the step must have deployed it: no id the run was shown before (its begin export included;
+        READBACK_REPLAYED:<service>:<step that showed it>), created after the step's begin (DEPLOYMENT_NOT_AFTER_BEGIN);
+      - otherwise the deployment seen last, or a new one: Railway or a person can redeploy a service at any time, and that must not
+        leave the run without a way forward. New: an id the run was never shown (DEPLOYMENT_NOT_THE_ONE_SEEN_LAST: an earlier
+        one), created after every deployment of the service seen so far (DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST). It is
+        named in the note before the confirmation (None, the repoint: only if it is older than the step's begin).
+    No clock allowance: a redeploy (or a later readback) clears every one of these refusals; an allowance would accept a
+    deployment made just before the begin. Returns the line for the note, or None."""
     need(type(captured) is str and ISO_INSTANT.fullmatch(captured) is not None, 'READBACK_CAPTURED_AT_INVALID')
     at = canonical_instant(created)
     need(at <= canonical_instant(captured), 'DEPLOYMENT_CREATED_AFTER_READBACK:' + name)
     begun = chain_record(run.chain, step, 'UNKNOWN')
     need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
-    seen = [(n, j, st) for role, n, j, _, st in known_ids(run) if role == 'deployment']
-    before = next((st for _, j, st in reversed(seen) if j == i), None)
-    last = next((j for n, j, _ in reversed(seen) if n == name), None)
-    if redeployed is False or (redeployed is None and i == last):
-        need(i == last, 'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:' + name)
-        return
-    need(before is None, 'READBACK_REPLAYED:' + name + ':' + str(before))
-    need(at > canonical_instant(begun['at']), 'DEPLOYMENT_NOT_AFTER_BEGIN:' + name)
+    seen = deployments_seen(run).get(name, [])
+    before = next((st for j, _, st in reversed(seen) if j == i), None)
+    after_begin = at > canonical_instant(begun['at'])
+    if redeployed:
+        need(before is None, 'READBACK_REPLAYED:' + name + ':' + str(before))
+        need(after_begin, 'DEPLOYMENT_NOT_AFTER_BEGIN:' + name)
+        return None
+    if seen and i == seen[-1][0]:
+        return None
+    need(before is None, 'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:' + name)
+    need(all([at > canonical_instant(c) for _, c, _ in seen]), 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:' + name)
+    if redeployed is None and after_begin:
+        return None  # the step's own action can have deployed it
+    return name + ' was redeployed since ' + (seen[-1][2] if seen else 'the plan') + ', not by this step (deployment ' + i + ')'
+
+def redeployed_since(ids, run):
+    """The end of an export's note: the services whose deployment is not the one seen last, by the step that showed that one. An
+    export compares no deployment (they change with every deploy) and refuses none; it does not say who made them."""
+    seen, since = deployments_seen(run), {}
+    for role, name, i, _ in ids:
+        if role == 'deployment' and name in seen and seen[name][-1][0] != i:
+            since.setdefault(seen[name][-1][2], []).append(name)
+    return ''.join(['; redeployed since ' + st + ': ' + ', '.join(sorted(names)) for st, names in since.items()])
 
 def capture_values(ev, path):
     """The instants at `path` of an evidence object; a missing one, or no row at all, is None (fresh_capture refuses)."""
@@ -3164,6 +3192,8 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
     ids = shown_ids(kind, ev)
     if ids:
         ids_are_what_they_say(ids, run_of(d, ctx))
+        if any([reader == 'export' for reader, _ in EVIDENCE_KINDS[kind].ids]):
+            note += redeployed_since(ids, run_of(d, ctx))
         facts = with_ids(facts, ids)
     capture_gate(kind, ev, None if EVIDENCE_KINDS[kind].when == 'none' else run_of(d, ctx), step or STEP_OF_KIND[kind], now)
     return note + '; ' + EVIDENCE_KINDS[kind].source, facts
@@ -3342,11 +3372,11 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
              and led['image_sha256'] == ledger_owner_digest(), 'READBACK_LEDGER_NOT_OWNER_IMAGE')
         begun = chain_record(run.chain, 'routing', 'UNKNOWN')
         need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
-        facts = production_readback({k: v for k, v in services.items() if k != 'ledger'}, run,
-                                    ROUTING_REDEPLOYED, 'routing', now, (*ROUTING_REDEPLOYED, 'ledger'), led)
+        others, facts = production_readback({k: v for k, v in services.items() if k != 'ledger'}, run,
+                                            ROUTING_REDEPLOYED, 'routing', now, (*ROUTING_REDEPLOYED, 'ledger'), led)
         return (note + '; ' + ','.join(ROUTING_REDEPLOYED) + ' read back production@' + PRODUCTION_COMMIT_FULL
                 + ' (fresh; new deployment ids); ledger on the owner image set at ledger-switch (fresh; new deployment '
-                'id)'), facts
+                'id)' + others), facts
     if kind == 'commission':
         return commission_check(ev), None
     if kind == 'crash':
@@ -3398,9 +3428,9 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         since = begun['facts'].get('main_tip') if begun is not None and begun['facts'] else None
         need(type(since) is str and COMMIT.fullmatch(since) is not None, 'MERGE_MAIN_TIP_NOT_RECORDED')
         note += '; ' + merge_commit_check(ev['main_merge_commit'], ev['reviewed_head_commit'], since, getattr(run, 'git', None))
-        facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'merge', now)  # record only
-        return (note + '; production@' + PRODUCTION_COMMIT_FULL + ' read back: ' + ','.join(sorted(ev['services'])),
-                facts)
+        others, facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'merge', now)  # record only
+        return (note + '; production@' + PRODUCTION_COMMIT_FULL + ' read back: ' + ','.join(sorted(ev['services']))
+                + others, facts)
     if kind == 'secret_commit':
         return secret_commit_check(ev, d, ctx, now, frozen)
     if kind == 'compliance_guard':
@@ -3773,9 +3803,9 @@ def repoint_check(ev, frozen, run):
     need(ev['unrelated_staged_changes'] == 0, 'REPOINT_STAGED_MISMATCH')
     ledger_unchanged(ev['ledger'], frozen['preserve']['ledger'])
     # Round 19: the deployment that runs after the repoint: the one the baseline export showed, or a new one.
-    deployments_rule(run, CUSTODY_STEP, {n: {**r, 'captured_at': ev['captured_at']} for n, r in ev['services'].items()}, None)
-    return ('repointed to production@' + pt.PRODUCTION_COMMIT + ', same image: ' + ','.join(sorted(ev['services'])),
-            {'images': images})
+    others = deployments_rule(run, CUSTODY_STEP, {n: {**r, 'captured_at': ev['captured_at']} for n, r in ev['services'].items()}, None)
+    return ('repointed to production@' + pt.PRODUCTION_COMMIT + ', same image: ' + ','.join(sorted(ev['services']))
+            + others, {'images': images})
 
 CAPTURE_WINDOW = dt.timedelta(minutes=30)
 CAPTURE_SKEW = dt.timedelta(seconds=60)
@@ -3803,7 +3833,7 @@ def last_record_at(run):
 # For each such service its deployment_id must never have been recorded for ANY service by any earlier step of the
 # run (round 9; READBACK_REPLAYED:<service>:<earlier step>). In every readback the deployment ids are distinct across
 # services (READBACK_DEPLOYMENT_IDS_NOT_DISTINCT): Railway ids are per service, so one id for two services is a
-# copied row. Round 19: a service the step does not redeploy must show exactly the deployment seen last (deployments_rule).
+# copied row. Round 19: a service the step does not redeploy shows the deployment seen last or a newer one, which is disclosed (deployment_rule).
 
 def recorded_strings(run):
     """Round 15/16: every string VALUE this run's records hold (facts values at any depth, notes, evidence digests;
@@ -3830,7 +3860,8 @@ def recorded_strings(run):
 def production_readback(services, run, names, step, now, redeployed=(), ledger=None):
     """Per service: repo, production branch, full production commit, the repoint image digest, and its deployment (see
     deployment_rule; the readback's capture time is capture_gate's). `redeployed`: the services this step must have
-    (re)deployed. ledger: routing's Ledger row, image-sourced by then, whose deployment is checked with the others. Returns the facts to record: {'readback_deployments': {service: deployment id}}."""
+    (re)deployed. ledger: routing's Ledger row, image-sourced by then, whose deployment is checked with the others. Returns (the end of the note, the
+    facts to record: {'readback_deployments': {service: deployment id}})."""
     need(type(services) is dict and set(services) == set(names), 'READBACK_SERVICE_SET')
     images = (chain_facts(run.chain, 'production-branch-repoint') or {}).get('images')
     need(type(images) is dict, 'REPOINT_IMAGES_NOT_RECORDED')
@@ -3844,9 +3875,9 @@ def production_readback(services, run, names, step, now, redeployed=(), ledger=N
         need(type(r['image_sha256']) is str and r['image_sha256'] == images.get(name),
              'READBACK_IMAGE_NOT_REPOINT_IMAGE:' + name)
     rows = {**services, **({'ledger': ledger} if ledger is not None else {})}
-    deployments_rule(run, step, rows, redeployed)
+    others = deployments_rule(run, step, rows, redeployed)
     ids = {n: r['deployment_id'] for n, r in rows.items()}
-    return {'readback_deployments': ids}
+    return others, {'readback_deployments': ids}
 
 def writer_state_check(d):
     """(note, completed names, sha256 of the exact writer-state.json bytes). Zero names refuse."""
@@ -3902,11 +3933,11 @@ def secret_commit_check(ev, d, ctx, now, frozen):
     live_names_check(ev['live_variable_names'], written, frozen, run_of(d, ctx))
     # Round 8: the repo-sourced services the commit touches (its staged set) must show new deployment ids.
     redeployed = sorted(set(staged) & set(pt.REPO_SOURCED))
-    facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'secret-commit', now, redeployed)
+    others, facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'secret-commit', now, redeployed)
     return (str(len(written)) + ' writer names committed, exactly writer-state.json, and read back in production by name (a name '
             'does not prove its value); production@'
             + PRODUCTION_COMMIT_FULL + ' read back (commit, repoint image, fresh deployment ids); new deployment ids: '
-            + (','.join(redeployed) or 'none required (no repo-sourced service staged)')), facts
+            + (','.join(redeployed) or 'none required (no repo-sourced service staged)')) + others, facts
 
 def ledger_unchanged(led, p):
     """The Ledger holds the permanent records on /data: the repoint changes its source branch and nothing else."""
@@ -4187,7 +4218,6 @@ GUARD_KEY_NAMES = tuple(sorted(GUARD_KEYS | COMMISSION_GUARD_EXTRA | {'deploymen
 # unrelated_staged_changes (every staged readback has it) do not: they say nothing a guard is asked for.
 GUARD_SHARED_KEYS = frozenset({'captured_at', 'unrelated_staged_changes'})
 _GUARD_MARKS = frozenset(re.sub('[^a-z0-9]', '', k) for k in GUARD_KEY_NAMES if k not in GUARD_SHARED_KEYS)
-_GUARD_KEY_SQUASHED = tuple(re.sub('[^a-z0-9]', '', k) for k in GUARD_KEY_NAMES)
 
 _JSON_ESCAPE = re.compile(r'\\(u[0-9A-Fa-f]{4}|.)', re.S)
 _JSON_SIMPLE_ESCAPES = {'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
@@ -4206,7 +4236,7 @@ def guard_key_named(text):
     lower-cased with everything but letters and digits removed."""
     for t in (text, json_unescaped(text)):
         squashed = re.sub('[^a-z0-9]', '', t.lower())
-        if any(k in squashed for k in _GUARD_KEY_SQUASHED):
+        if any(k in squashed for k in _GUARD_MARKS):  # round 19: not the shared keys: an export cut off in the middle has one
             return True
     return False
 

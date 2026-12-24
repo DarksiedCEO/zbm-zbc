@@ -71,12 +71,19 @@ class Walk(unittest.TestCase):
         with rs.before_the_merge():
             return refused(sr.verify_facts, kind, ev, run.d, self.frozen, step=step, ctx=run, now=now)
 
+    def rows(self, kind, ev):
+        return {ev["service"]: ev} if kind == "crash" else ev["services"]
+
+    def last(self, run, service):
+        """The deployments of a service the run was shown, oldest first: [(step, id, creation time)]."""
+        return [(r["step"], *v) for r in run.chain for n, v in (((r["facts"] or {}).get("ids") or {}).get("deployment") or {}).items() if n == service]
+
     @staticmethod
     def begun(run, step):
         return next(dt.datetime.fromisoformat(r["at"]) for r in run.chain if (r["step"], r["status"]) == (step, "UNKNOWN"))
 
 
-ROWS = {  # step -> (kind, services it must have deployed, services whose deployment must be the one seen last)
+ROWS = {  # step -> (kind, services it must have deployed, services it did not touch: the deployment seen last, or a newer one)
     "production-branch-repoint": ("repoint", (), ()),
     "merge": ("production_readback", (), FOUR),
     "secret-commit": ("secret_commit", STAGED, ("detection", "orchestrator", "stripe-gateway")),
@@ -85,9 +92,6 @@ ROWS = {  # step -> (kind, services it must have deployed, services whose deploy
 
 
 class Deployments(Walk):
-    def rows(self, kind, ev):
-        return {ev["service"]: ev} if kind == "crash" else ev["services"]
-
     def test_the_table_names_every_kind_that_shows_a_deployment(self):
         self.assertEqual({(s, k) for s, k, ev, _, _ in self.seen if "deployment_id" in str(ev)},
                          {(s, row[0]) for s, row in ROWS.items()})
@@ -138,30 +142,43 @@ class Deployments(Walk):
                 read = {"repoint": ev, "crash": {"captured_at": ev.get("crashed_at")}}.get(kind, row)["captured_at"]
                 late = stamp(dt.datetime.fromisoformat(read) + dt.timedelta(milliseconds=1))
                 fresh = str(uuid.uuid4())
-                for at, code in ((stamp(begun), "DEPLOYMENT_NOT_AFTER_BEGIN:"), (stamp(begun - dt.timedelta(seconds=30)), "DEPLOYMENT_NOT_AFTER_BEGIN:"),
+                early = "DEPLOYMENT_NOT_AFTER_BEGIN:" if new else None  # not this step's: disclosed, see Unplanned
+                for at, code in ((stamp(begun), early), (stamp(begun - dt.timedelta(seconds=30)), early),
                                  (stamp(begun + dt.timedelta(milliseconds=1)), None), (read, None), (late, "DEPLOYMENT_CREATED_AFTER_READBACK:"),
                                  ("yesterday", "DEPLOYMENT_CREATED_AT_INVALID:"), (None, "REPOINT_SCHEMA:" if kind == "repoint" else "DEPLOYMENT_CREATED_AT_INVALID:")):
                     row.update(deployment_id=fresh, deployment_created_at=at)
-                    if step == "merge":
-                        code = {None: "DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:", "DEPLOYMENT_NOT_AFTER_BEGIN:": "DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:"}.get(code, code)
                     self.assertEqual(self.verify(step, kind, ev, run, now), code and code + service, (step, service, at))
 
-    def test_a_service_the_step_left_alone_keeps_its_deployment(self):
+    def test_a_service_the_step_left_alone(self):
+        """The deployment seen last, or one that is new AND newer: an earlier one, or an unknown one that is not newer, refuses."""
         self.assertEqual({n for n in FOUR if any(w.startswith(n + ".") for w in O.REHEARSED_WRITES)}, set(STAGED))
-        ev, run, now = self.at("secret-commit", "secret_commit")
-        ev["services"]["detection"].update(deployment_id=str(uuid.uuid4()), deployment_created_at=stamp(self.begun(run, "secret-commit") + dt.timedelta(seconds=1)))
-        self.assertEqual(self.verify("secret-commit", "secret_commit", ev, run, now), "DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:detection")
-        for service in FOUR:
-            ev, run, now = self.at("merge", "production_readback")
-            old = next(r for r in run.chain if (r["step"], r["status"]) == ("baseline", "PASS"))["facts"]["ids"]["deployment"][service]
-            ev["services"][service].update(deployment_id=old[0], deployment_created_at=old[1])  # known, but not the last one
-            self.assertEqual(self.verify("merge", "production_readback", ev, run, now), "DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:" + service)
-        # the repoint: the baseline's deployment is right too (the commit started no new build)
-        ev, run, now = self.at("production-branch-repoint", "repoint")
-        shown = next(r for r in run.chain if (r["step"], r["status"]) == ("baseline", "PASS"))["facts"]["ids"]["deployment"]
-        for service in FOUR:
-            ev["services"][service].update(deployment_id=shown[service][0], deployment_created_at=shown[service][1])
-        self.assertIsNone(self.verify("production-branch-repoint", "repoint", ev, run, now))
+        ms = dt.timedelta(milliseconds=1)
+        for step, (kind, new, _) in ROWS.items():
+            for service in sorted(set(self.rows(kind, self.at(step, kind)[0])) - set(new)):
+                ev, run, now = self.at(step, kind)
+                seen = self.last(run, service)
+                _, i, created = seen[-1]
+                newest = max(dt.datetime.fromisoformat(c) for _, _, c in seen)
+                older = [(j, c, "DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:") for _, j, c in seen if j != i]
+                if step in ("merge", "secret-commit"):
+                    self.assertGreater(len(older), 0, (step, service))
+                for j, c, code in [*older, (i, created, None), (str(uuid.uuid4()), stamp(newest), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:"),
+                                   (str(uuid.uuid4()), stamp(newest - ms), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:"), (str(uuid.uuid4()), stamp(newest + ms), None)]:
+                    self.rows(kind, ev)[service].update(deployment_id=j, deployment_created_at=c)
+                    self.assertEqual(self.verify(step, kind, ev, run, now), code and code + service, (step, service, c))
+
+    def test_an_older_one_shown_in_between_does_not_lower_the_bar(self):
+        """An export that shows an earlier deployment again (the latest was removed): newer still means newer than all of them."""
+        ev, run, now = self.at("merge", "production_readback")
+        seen = self.last(run, "detection")
+        run = copy.copy(run)
+        run.chain = sr.Chain([*run.chain[:-1], {**run.chain[-1], "facts": {**(run.chain[-1]["facts"] or {}), "ids": {"deployment": {"detection": list(seen[0][1:])}}}}], "0" * 64, False)
+        between = dt.datetime.fromisoformat(seen[0][2]) + dt.timedelta(milliseconds=1)
+        self.assertTrue(between < dt.datetime.fromisoformat(seen[-1][2]))
+        ev["services"]["detection"].update(deployment_id=str(uuid.uuid4()), deployment_created_at=stamp(between))
+        self.assertEqual(self.verify("merge", "production_readback", ev, run, now), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:detection")
+        ev["services"]["detection"].update(deployment_id=seen[0][1], deployment_created_at=seen[0][2])
+        self.assertIsNone(self.verify("merge", "production_readback", ev, run, now))
 
     def test_one_deployment_has_one_creation_time_and_one_service(self):
         ev, run, now = self.at("merge", "production_readback")
@@ -184,6 +201,84 @@ class Deployments(Walk):
         for i, code in ((self.frozen["target"]["services"]["legal"].upper(), "ID_IS_A_SERVICE_ID:receipt:alert delivery"),
                         (self.frozen["target"]["project_id"], "ID_IS_A_PROJECT_ID:receipt:alert delivery")):
             self.assertEqual(self.verify("control-activation", "staged", {**ev, "alert_delivery_receipt_id": i}, run, now), code)
+
+
+# What an unplanned redeploy (a platform restart that deploys again, a click) does to each evidence that shows a deployment. The step
+# that showed the service last is the one named. "again": the step's own redeploy is the answer, so it says nothing.
+SAID = " was redeployed since %s, not by this step (deployment %s)"
+UNPLANNED = {  # (step, kind): (said about each service the step did not touch, said about each service it must deploy itself)
+    ("production-branch-repoint", "repoint"): (SAID, None), ("merge", "production_readback"): (SAID, None),
+    ("secret-commit", "secret_commit"): (SAID, "again"), ("routing", "routing"): (None, "again"), ("crash-notification", "crash"): (None, "again")}
+EXPORTS = "; redeployed since %s: %s"
+
+
+class Unplanned(Walk):
+    """No step may be left without a way forward by a redeploy it did not ask for: one just before each step, one service at a time."""
+
+    def note(self, step, kind, ev, run, now):
+        with rs.before_the_merge():
+            return sr.verify_facts(kind, ev, run.d, self.frozen, step=step, ctx=run, now=now)
+
+    def test_every_evidence_that_shows_a_deployment_is_here(self):
+        shows = {(s, k) for s, k, ev, _, _ in self.seen if "deployment_id" in str(ev) or "latestDeployment" in str(ev)}
+        self.assertEqual({x for x in shows if x not in UNPLANNED}, {
+            ("baseline", "baseline"), ("new-resources", "adopt"), ("closed-configuration", "staged"), ("closed-configuration", "converge"),
+            ("secret-provision", "inventory"), ("secret-commit", "writer_export"), ("capacity", "capacity")})
+
+    def test_readbacks(self):
+        n = 0
+        for (step, kind), (left_alone, must) in UNPLANNED.items():
+            for service in self.rows(kind, self.at(step, kind)[0]):
+                ev, run, now = self.at(step, kind)
+                st, _, created = self.last(run, service)[-1]
+                begun, new = self.begun(run, step), str(uuid.uuid4())
+                at = begun - (begun - dt.datetime.fromisoformat(created)) / 2  # after the one seen last, before this step began
+                self.assertLess(dt.datetime.fromisoformat(created), at)
+                own = copy.deepcopy(self.rows(kind, ev)[service])
+                self.rows(kind, ev)[service].update(deployment_id=new, deployment_created_at=stamp(at))
+                if must == "again" and service in ROWS[step][1]:
+                    self.assertEqual(self.verify(step, kind, ev, run, now), "DEPLOYMENT_NOT_AFTER_BEGIN:" + service)
+                    self.rows(kind, ev)[service].update(own)  # the step's own redeploy, after its begin
+                    self.assertNotIn("was redeployed", self.note(step, kind, ev, run, now)[0])
+                else:
+                    note, facts = self.note(step, kind, ev, run, now)
+                    self.assertIn("; " + service + left_alone % (st, new), note)
+                    self.assertEqual(note.count("was redeployed"), 1)
+                    self.assertEqual(facts["ids"]["deployment"][service], [new, stamp(at)])
+                n += 1
+        self.assertEqual(n, 17)
+
+    def test_exports(self):
+        """An export refuses no deployment: it says which services have another one than the last seen, and the run knows it from then on."""
+        n = 0
+        for step, kind, ev, run, now in self.seen:
+            if (step, kind) in UNPLANNED or "latestDeployment" not in str(ev) or step == "baseline":
+                continue
+            before, _ = self.note(step, kind, copy.deepcopy(ev), run, now)
+            for service in FOUR:
+                e = copy.deepcopy(ev)
+                export = e if "services" in e else next(v for v in e.values() if type(v) is dict and "services" in v)
+                st, i, created = self.last(run, service)[-1]
+                new = {"id": str(uuid.uuid4()), "at": stamp(dt.datetime.fromisoformat(created) + dt.timedelta(milliseconds=1))}
+                next(s for s in export["services"] if s["service"]["name"] == service)["latestDeployment"] = new
+                note, facts = self.note(step, kind, e, run, now)
+                line = next(x for x in note.split("; ") if x.startswith("redeployed since " + st + ": "))
+                self.assertIn(service, line.split(": ")[1].split(", "), (step, kind))
+                self.assertEqual(facts["ids"]["deployment"][service], [new["id"], new["at"]])
+                n += 1
+            if kind in ("inventory", "writer_export"):  # nothing was deployed since the export before it
+                self.assertNotIn("redeployed since", before)
+        self.assertEqual(n, 6 * 4)
+
+    def test_what_a_wrong_build_leaves_is_repaired_by_a_redeploy(self):
+        """A rebuild has another image: refused; the recorded image deployed again is a new deployment, and passes."""
+        ev, run, now = self.at("merge", "production_readback")
+        row, begun = ev["services"]["detection"], self.begun(run, "merge")
+        image = row["image_sha256"]
+        row.update(deployment_id=str(uuid.uuid4()), deployment_created_at=stamp(begun - dt.timedelta(seconds=5)), image_sha256="9" * 64)
+        self.assertEqual(self.verify("merge", "production_readback", ev, run, now), "READBACK_IMAGE_NOT_REPOINT_IMAGE:detection")
+        row.update(deployment_id=str(uuid.uuid4()), deployment_created_at=stamp(begun + dt.timedelta(seconds=5)), image_sha256=image)
+        self.assertIsNone(self.verify("merge", "production_readback", ev, run, now))
 
 
 class EveryId(Walk):
