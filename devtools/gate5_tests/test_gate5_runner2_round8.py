@@ -249,8 +249,7 @@ class GuardFatalAlways(Exact, r4.Base):
     def test_fatal_fact_halts_even_when_strictly_malformed(self):
         for case, raw, code in self.fatal_variants():
             with self.subTest(case):
-                self.tearDown()
-                self.setUp()
+                __import__("runner2_support").restart(self)
                 self.at_secret_commit()
                 path = self.ev(None, "")
                 Path(path).write_bytes(raw.encode("latin-1") if case == "not_utf8+past" else raw.encode())

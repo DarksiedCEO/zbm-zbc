@@ -3,11 +3,20 @@ import datetime as _dt
 import os
 import uuid as _uuid
 
+import leak_guard  # noqa: F401  round 19b: every test leaves the process as it found it
 import sitting_runner as sr
 from table_pins import K  # round 18: every constant of the code as a pinned literal
 import oracle_facts as O  # round 16 (REDESIGN B): the literal oracle (imports nothing)
 
 IMAGE = 'a' * 64
+
+
+def restart(case):
+    """Round 19b: a fresh fixture inside one test, the only way to get one (test_gate5_runner2_leaks): everything the old one started
+    is stopped first. setUp() alone, or after only one of the other two, leaves patches started for every later test."""
+    case.tearDown()
+    case.doCleanups()
+    case.setUp()
 
 
 class MemoryKeyStore:

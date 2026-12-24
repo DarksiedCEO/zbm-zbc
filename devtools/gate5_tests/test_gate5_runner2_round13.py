@@ -746,8 +746,7 @@ class RealWriterWalk(T.Base):
                  "coordinator.BACKUP_B2_APPLICATION_KEY (new)": ""}
         for label, bad in cases.items():
             with self.subTest(label):
-                self.tearDown()
-                self.setUp()
+                __import__("runner2_support").restart(self)
                 msg = self.walk_to_writer(add=[DETECTION], typed=dict(TYPED, **{label: bad}))
                 # R14-Q1: three wrong entries end the writer in its preflight: nothing begun, no writer state, the
                 # one-time latch free, no write; the step can be begun again.

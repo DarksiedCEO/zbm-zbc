@@ -177,13 +177,11 @@ class DecisionSetPinned(Exact, r4.Base):
                              ("blocks emptied", lambda f: f["decisions"][-1].__setitem__(2, [])),
                              ("other file", lambda f: f.__setitem__("decisions_sha256", "0" * 64))):
             with self.subTest(name):
-                self.tearDown()
-                self.setUp()
+                __import__("runner2_support").restart(self)
                 self.changed_history(mutate)
                 with patch.object(sr, "open_blockers", lambda n: []):
                     self.assertExact("DECISIONS_CHANGED", self.call, "begin", "production-branch-repoint")
-        self.tearDown()
-        self.setUp()
+        __import__("runner2_support").restart(self)
         self.history("baseline", "decisions", "production-branch-repoint", "merge", "new-resources",
                      facts={"decisions": {"decisions_sha256": "0" * 64, "decisions": []}})
         run, _, _, _ = sr.open_run(self.run, self.plan)
@@ -397,8 +395,7 @@ class GuardHaltsOnAnything(Exact, r4.Base):
                            ("utf-16-be no BOM", text.encode("utf-16-be")),
                            ("utf-16-le no BOM", text.encode("utf-16-le"))):
             with self.subTest(case):
-                self.tearDown()
-                self.setUp()
+                __import__("runner2_support").restart(self)
                 self.at_secret_commit()
                 self.assertExact("RAILWAY_CONFIG_APPLY_USED", self.begin_bytes, data)
                 self.assertHalted()
@@ -495,8 +492,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
     def test_lost_revoke_is_written_by_stop(self):
         for mode in ("diskfull", "ksdown"):
             with self.subTest(mode):
-                self.tearDown()
-                self.setUp()
+                __import__("runner2_support").restart(self)
                 self.closed_with_lasting_outage(mode)
                 self.assertEqual(self.stop_cmd(), 2)
                 st = sr.status(self.run)

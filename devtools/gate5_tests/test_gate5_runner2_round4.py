@@ -868,6 +868,7 @@ class MutagenSurvivorsFreezeAndWriter(unittest.TestCase):
 
     def test_po247_main_installs_the_signal_handlers(self):
         seen = {}
+        self.addCleanup(os.umask, os.umask(0o077))  # round 19b: the writer's main sets 0o077 for its process, here the tests'
 
         def execute(*a, **k):
             seen.update({s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT)})

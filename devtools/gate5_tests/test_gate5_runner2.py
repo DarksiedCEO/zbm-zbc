@@ -190,6 +190,7 @@ class Base(unittest.TestCase):
                         patch.object(sr, "KEYSTORE", MemoryKeyStore()), *merge_patches()]
         for p in self.patches:
             p.start()
+            self.addCleanup(p.stop)  # round 19b: in reverse order with the subclasses' own
         if hasattr(sr, "_reset_snapshot"):
             sr._reset_snapshot()  # no snapshot leaks from one test into the next
             self.addCleanup(sr._reset_snapshot)
@@ -202,8 +203,6 @@ class Base(unittest.TestCase):
         self.out = io.StringIO()
 
     def tearDown(self):
-        for p in self.patches:
-            p.stop()
         self.tmp.cleanup()
 
     def ev(self, obj, raw=None):

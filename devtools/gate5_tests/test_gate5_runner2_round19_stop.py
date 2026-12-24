@@ -432,8 +432,7 @@ class SittingOne(r11.Admission):
         ks = type(self.ks)
         for how in ("busy", "busy, lands during the wait", "key store down"):
             for act in ("begin", "status"):
-                self.doCleanups()
-                self.setUp()
+                rs.restart(self)
                 self.bound(upto="capacity")
                 stop, real = self.run / "STOP", sr.RunLock.__enter__
 
