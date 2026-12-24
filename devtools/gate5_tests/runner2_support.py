@@ -675,18 +675,17 @@ _REAL_JSON = getattr(sr, "strict_json", None)
 def parsed_once():
     """For a test that gives hundreds of commands: the same bytes are parsed and checked once (strict_json is a function of its bytes and
     its code alone); each caller gets an object of its own. The files are read each time as ever. A refusal is not kept."""
-    import pickle
+    import json
     from unittest.mock import patch
 
     def once(data, code):
         key = (bytes(data), code)
         if key not in _PARSED:
-            text, obj = _REAL_JSON(data, code)
+            text = _REAL_JSON(data, code)[0]
             if len(_PARSED) > 5000:
                 _PARSED.clear()
-            _PARSED[key] = text, pickle.dumps(obj, -1)
-        text, obj = _PARSED[key]
-        return text, pickle.loads(obj)
+            _PARSED[key] = text
+        return _PARSED[key], json.loads(_PARSED[key])
     return patch.object(sr, "strict_json", once)
 
 
