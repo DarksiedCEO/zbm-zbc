@@ -117,12 +117,12 @@ EARLY = {
         next(p for p in f["phases"] if p["name"] == "closed-configuration")))),
     "REPOINT_SOURCE:*": (REPOINT, lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main"))),
     "ADOPT_INCOMPLETE:*": ("new-resources", lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main")),
-                           lambda: [patch.object(sr, "repoint_check", lambda ev, f, r: ("n", {"images": {
+                           lambda: [patch.object(sr, "repoint_check", lambda ev, f, r, now: ("n", {"images": {
                                n: r["image_after_sha256"] for n, r in ev["services"].items()}})),
                                     patch.object(sr, "merge_commit_check", lambda *a: "n"),
                                     patch.object(sr, "production_readback", lambda *a, **k: ("", {}))]),
     "READBACK_NOT_PRODUCTION_*:*": ("merge", lambda: plan_with(set_op(REPOINT, "connect_service_source", "branch", "main")),
-                                    lambda: [patch.object(sr, "repoint_check", lambda ev, f, r: ("n", {"images": {
+                                    lambda: [patch.object(sr, "repoint_check", lambda ev, f, r, now: ("n", {"images": {
                                         n: r["image_after_sha256"] for n, r in ev["services"].items()}}))]),
     "READBACK_LEDGER_NOT_OWNER_IMAGE": ("routing", lambda: plan_with(set_op(
         "ledger-switch", "connect_service_source", "image", "ghcr.io/x/ledger@sha256:" + "1" * 64))),

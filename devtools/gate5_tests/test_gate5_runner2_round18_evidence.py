@@ -279,7 +279,7 @@ COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
     "_verify_kind": 9, "images_before_check": 3,
     "changes_since": 3, "comparable": 3, "expected_end": 1,  # models that check_baseline returned, for the comparison
-    "repoint_check": 2, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
+    "repoint_check": 3, "production_readback": 2,  # the rows (and, round 20, the facts with what the begin file gave wrongly), each with its instant, for the one deployment rule
     "with_ids": 2,  # facts, not evidence
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
     "": 3, "_begin": 4, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,

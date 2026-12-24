@@ -4094,7 +4094,8 @@ def images_disagree(images, ev, begun, run, now):
     commit), taken after the close file, must give the close file's digest. Then two captures stand against the begin file, and
     the note and the record say what was wrong. That the image is the same before and after the repoint is asked as ever.
     Returns {service: the digest the begin file gave wrongly}."""
-    first, was = begun['facts']['images_before'], begun['facts']['ids']['deployment']
+    first, was = begun['facts']['images_before'], (begun['facts'].get('ids') or {}).get('deployment') or {}
+    need(set(first) == set(images) and set(images) <= set(was), 'IMAGES_BEFORE_NOT_RECORDED')
     wrong = {n: first[n] for n in sorted(images) if images[n] != first[n]}
     if 'images_again' in ev:
         again = ev['images_again']

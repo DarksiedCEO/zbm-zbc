@@ -332,6 +332,17 @@ class AnotherLook(Slips):
                 ev["services"]["ledger"]["image_after_sha256"] = "9" * 64
             self.assertEqual(self.close(self.one, changed)[0], "REPOINT_IMAGE_CHANGED:ledger")
 
+    def test_a_begin_record_without_these_facts_refuses_by_name(self):
+        """No begin of this runner writes such a record; it is refused, and never an exception."""
+        close, run, now = self.at(REPOINT, "repoint")
+        for change in (lambda f: f.pop("ids"), lambda f: f.update(ids=None), lambda f: f.update(ids={}), lambda f: f["ids"]["deployment"].pop("ledger"),
+                       lambda f: f.pop("images_before"), lambda f: f["images_before"].pop("ledger")):
+            chain = copy.deepcopy(run.chain[:])
+            change(next(r["facts"] for r in chain if (r["step"], r["status"]) == (REPOINT, "UNKNOWN")))
+            broken = copy.copy(run)
+            broken.chain = sr.Chain(chain, "0" * 64, False)
+            self.assertEqual(self.verify(REPOINT, "repoint", close, broken, now), "IMAGES_BEFORE_NOT_RECORDED")
+
     def test_a_third_look_that_was_not_asked_for_is_checked_too(self):
         self.assertIsNone(self.close(lambda s: None)[0])
         self.assertEqual(self.close(lambda s: None, lambda ev: ev["images_again"]["services"]["ledger"].update(image_sha256="8" * 64))[0], "IMAGES_AGAIN_DISAGREES:ledger")

@@ -155,7 +155,7 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
         held = custody_for(frozen, custody_extra) if n == 'production-branch-repoint' else None
         # Round 18: and main's tip as fetched then (the lane is not merged yet: the lane's base).
         run.append(n, 'UNKNOWN', facts={**({'custody_confirmed': held} if held is not None else {}), 'images_before': dict(images or IMAGES),
-                                        'main_tip': str(sr.MERGE_BASE_COMMIT)} if n == 'production-branch-repoint' else None)
+                                        'main_tip': str(sr.MERGE_BASE_COMMIT), 'ids': {'deployment': running_four(frozen)}} if n == 'production-branch-repoint' else None)
         f = facts.get(n)
         if n == 'production-branch-repoint' and f is None:
             f = {'images': images or dict(IMAGES)}
@@ -169,6 +169,11 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
             f = decisions_facts()  # round 9: what a real decisions PASS records (DECISIONS_CHANGED reads it)
         run.append(n, 'PASS', facts=f)
     return run
+
+
+def running_four(frozen):
+    """The deployments a real begin of production-branch-repoint records: those in the file of the four images."""
+    return {n: list(v) for n, v in running(frozen).items() if n in IMAGES}
 
 
 def images_before(frozen=None, **change):
@@ -291,7 +296,7 @@ def begin_facts(name, frozen, run):
     runner2_support.py:133): computed by this module alone (independent_converge_roles), never by the runner's
     converge_roles / converge_begin."""
     if name == 'production-branch-repoint':
-        return {'images_before': dict(IMAGES), 'main_tip': str(sr.MERGE_BASE_COMMIT)}  # round 20
+        return {'images_before': dict(IMAGES), 'main_tip': str(sr.MERGE_BASE_COMMIT), 'ids': {'deployment': running_four(frozen)}}  # round 20
     if name != 'closed-configuration' or not hasattr(sr, 'converge_roles'):
         return None
     return {'converge_roles': independent_converge_roles(frozen)}

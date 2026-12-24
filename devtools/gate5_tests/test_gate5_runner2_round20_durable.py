@@ -30,7 +30,7 @@ HEX = re.compile(r"[0-9a-f]{16,64}")
 class Base(r18.Base):
     def trace(self, act):
         """What act() did, in order: "sync <file or directory>", "link <from> <to>", "rename", "remove", and each write to the key store."""
-        log, real = [], {n: getattr(os, n) for n in ("fsync", "link", "replace", "unlink")}
+        log, real = [], {"fsync": os.fsync, "link": os.link, "replace": os.replace, "unlink": os.unlink}
 
         def name(p):
             p = Path(os.path.realpath(p)) if not str(p).startswith("/proc") else Path(p)
