@@ -110,12 +110,20 @@ CURRENCY_PATTERN = r"^[A-Z]{3}$"
 PRESENTMENT_AMOUNT_PATTERN = r"^(0|[1-9][0-9]{0,14})(\.[0-9]{1,6})?$"
 FX_RATE_PATTERN = r"^(0|[1-9][0-9]{0,5})\.[0-9]{1,10}$"
 
+# The report route (docs/rr/wiring-lane-reportdoc.md): a stored scan result travels as base64, so the exact bytes the
+# caller holds arrive whatever they contain, with their SHA-256.
+BASE64_PATTERN = r"^[A-Za-z0-9+/]+={0,2}$"
+SHA256_PATTERN = r"^[0-9a-f]{64}$"
+SCAN_RESULT_MAX_BYTES = 20 * 1024 * 1024
+SCAN_RESULT_B64_MAX_CHARS = 4 * ((SCAN_RESULT_MAX_BYTES + 2) // 3)
+
 # Patterns that admit only printable ASCII no JSON encoder escapes (Python's
 # json and Go's encoding/json alike): a string matching one is at most one
 # byte per character on the wire (request_limits.py).
 ASCII_SAFE_PATTERNS = frozenset({ID_PATTERN, CLIENT_ID_PATTERN, SLUG_PATTERN, AGENT_ID_PATTERN, FINDING_ID_PATTERN,
                                  RATE_PERCENT_PATTERN, HANDLE_PATTERN, DATE_PATTERN, PLAIN_DECIMAL_PATTERN,
-                                 CURRENCY_PATTERN, PRESENTMENT_AMOUNT_PATTERN, FX_RATE_PATTERN})
+                                 CURRENCY_PATTERN, PRESENTMENT_AMOUNT_PATTERN, FX_RATE_PATTERN,
+                                 BASE64_PATTERN, SHA256_PATTERN})
 
 Id = Annotated[str, StringConstraints(min_length=1, max_length=ID_MAX_CHARS, pattern=ID_PATTERN)]
 ClientId = Annotated[str, StringConstraints(min_length=1, max_length=ID_MAX_CHARS, pattern=CLIENT_ID_PATTERN)]

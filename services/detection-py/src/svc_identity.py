@@ -83,6 +83,9 @@ ROUTE_ALLOWLIST: Mapping[str, frozenset[tuple[str, str]]] = {
     }),
     "onboarding": _AGENT_ROUTES,
     "operator": frozenset({("GET", "/stores/{client_id}/status"), ("POST", "/stores/sync")}),
+    # The audit job (services/audit-py): the client's report from a result it already holds. The store status and
+    # store read it also needs (DESIGN-audit-job.md section 6) are added when that neighbour is wired.
+    "audit_desk": frozenset({("POST", "/revenue-recovery/report")}),
 }
 KNOWN_CALLERS = tuple(ROUTE_ALLOWLIST)
 

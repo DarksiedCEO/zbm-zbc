@@ -13,7 +13,9 @@ dev/testing convenience only and are explicitly labeled non-live.
 from __future__ import annotations
 
 import asyncio
+import base64
 import functools
+import hashlib
 import hmac
 import logging
 import os
@@ -55,6 +57,8 @@ from agents import (
 )
 from request_limits import body_limit_for
 import rr_recheck
+import rr_report_html
+from rr_report import ReportInputError
 from fixtures_loader import (
     load_channel_touchpoints,
     load_contract_terms,
@@ -67,7 +71,7 @@ from fixtures_loader import (
 from zbm_schema import Finding, Order, Subscription
 from zbm_schema.catalog import StoreCatalog
 from zbm_schema.coupons import CouponLeakRules, CouponUse, code_key
-from zbm_schema.limits import ClientId
+from zbm_schema.limits import BASE64_PATTERN, SCAN_RESULT_B64_MAX_CHARS, SHA256_PATTERN, ClientId
 from zbm_schema.revenue import (
     DEFAULT_TIMEZONE,
     TIMEZONE_MAX_CHARS,
@@ -613,6 +617,14 @@ class StoreRequest(BaseModel):
     client_id: ClientId
 
 
+# The client's report (docs/rr/wiring-lane-reportdoc.md): the stored bytes of one scan result, and what they must be.
+class ReportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    client_id: ClientId
+    result_b64: str = Field(min_length=4, max_length=SCAN_RESULT_B64_MAX_CHARS, pattern=BASE64_PATTERN)
+    result_sha256: str = Field(min_length=64, max_length=64, pattern=SHA256_PATTERN)
+
+
 # Every route that takes a body, and its request model. The body limit of
 # each is computed from the model (request_limits.body_limit_for); a route
 # missing here would get DEFAULT_BODY_BYTES (64 KiB).
@@ -633,6 +645,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/broken-store-flows/detect": BrokenStoreFlowsRequest,
     "/correlation/overlaps": FindingsRequest,
     "/revenue-recovery/recheck": rr_recheck.RecheckRequest,
+    "/revenue-recovery/report": ReportRequest,
 }
 # Body routes deliberately NOT in the table: they take only {"client_id"} (ADR 0020 /stores routes), so the
 # 64 KiB DEFAULT_BODY_BYTES is their limit (tests/test_body_limits.py checks the two sets cover every POST route).
@@ -1039,6 +1052,33 @@ def revenue_recovery_recheck(req: rr_recheck.RecheckRequest = Depends(wire_body(
     except rr_recheck.RecheckError as e:
         return JSONResponse(status_code=e.http_status, content={"detail": e.detail()})
     return JSONResponse(result, headers={"Idempotent-Replay": "true" if replayed else "false"})
+
+
+# --- the client's report (docs/rr/wiring-lane-reportdoc.md) ----------------------------------------------------------
+#
+# One stored scan result in, the client's HTML report out. It reads nothing else, stores nothing and calls nothing.
+# The same bytes in give the same bytes out for one X-Report-Version. A refusal is final for these bytes.
+
+def _report_refused(reason: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                        content={"detail": {"reason": reason, "message": message}})
+
+
+@app.post("/revenue-recovery/report", dependencies=[Depends(require_auth)])
+def revenue_recovery_report(req: ReportRequest = Depends(wire_body(ReportRequest))) -> Response:
+    try:
+        raw = base64.b64decode(req.result_b64, validate=True)
+    except ValueError:
+        return _report_refused("RESULT_NOT_READABLE", "the result is not base64")
+    if hashlib.sha256(raw).hexdigest() != req.result_sha256:
+        return _report_refused("RESULT_HASH_MISMATCH", "the result is not the one its SHA-256 names")
+    try:
+        page = rr_report_html.html_from_bytes(raw, client_id=req.client_id)
+    except ReportInputError:           # its text can quote the input, so it is not passed on
+        return _report_refused("REPORT_REFUSED", "no client report may be made from this result")
+    return Response(page, media_type="text/html; charset=utf-8",
+                    headers={"X-Report-SHA256": hashlib.sha256(page).hexdigest(),
+                             "X-Report-Version": rr_report_html.HTML_VERSION, "Cache-Control": "no-store"})
 
 
 # --- Revenue Recovery fixer (Lane B, Dec 8 2026; docs/rr/wiring-lane-b.md) ------------------------------------------
