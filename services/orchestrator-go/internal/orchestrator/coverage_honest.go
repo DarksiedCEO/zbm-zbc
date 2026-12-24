@@ -3,8 +3,8 @@ package orchestrator
 // Falcon sweep fix C6-01 (class C6, cross-lane drift), Dec 11 2026.
 //
 // detection-py's coverage note says which checks the store's DATA feeds. A
-// check can be fed and still not run: coupon-leaks-v1 and
-// revenue-anomalies-v1 have no orchestrator call yet (an open item). Such a
+// check can be fed and still not run: a check with no orchestrator call, or
+// one whose records are missing from the snapshot. Such a
 // check found nothing because it never looked, so the scan result must not
 // pass it on as covered: a report would show it as a clean check ("yes | 0").
 // The ledger's started record already names only the checks that ran.
@@ -25,7 +25,7 @@ import (
 
 // NotRunWhy is the reason given for a covered check the scan did not run.
 // detection-py's rr_report.NOT_RUN_WHY is the same text (contract test).
-const NotRunWhy = "this scan did not run this check (the orchestrator has no call for it yet), so it could not find anything"
+const NotRunWhy = "this scan did not run this check, so it could not find anything"
 
 var errAmbiguousCoverage = errors.New("the coverage note is ambiguous (duplicate or case-variant keys, " +
 	"or a missing or non-boolean covered flag)")

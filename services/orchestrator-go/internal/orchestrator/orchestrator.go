@@ -492,6 +492,24 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 		}})
 	}
 
+	// Lanes L and M (docs/rr/coupon-leaks.md, docs/rr/revenue-anomalies.md):
+	// each runs when detection-py's switch for it is on, the read covers it
+	// and its records are in the snapshot (client.StoreSnapshot decides).
+	// Last in the list: a coupon answer has put a claim on the ledger, so
+	// every check that could still fail the scan for less has run before it.
+	if snap != nil && snap.Revenue != nil {
+		revenue := *snap.Revenue
+		agents = append(agents, agentCall{client.RevenueAnomaliesAgent, func(ctx context.Context) ([]client.Finding, error) {
+			return d.DetectRevenueAnomalies(ctx, tenant, revenue)
+		}})
+	}
+	if snap != nil && snap.CouponsAsOf != "" {
+		uses, usesAsOf := snap.CouponUses, snap.CouponsAsOf
+		agents = append(agents, agentCall{client.CouponLeaksAgent, func(ctx context.Context) ([]client.Finding, error) {
+			return d.DetectCouponLeaks(ctx, tenant, usesAsOf, uses)
+		}})
+	}
+
 	all := []client.Finding{} // never nil: a clean store is [] on the wire (E-1)
 	agentsRun := []string{}
 	// agentsRecorded (AEGIS golive-rr L5): the agents the started event

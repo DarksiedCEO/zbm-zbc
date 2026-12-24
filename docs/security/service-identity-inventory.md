@@ -52,7 +52,7 @@ means rotating all.
 | `GET /fixtures/tier2/{server-side-events,channel-touchpoints,platform-connections,contract-terms}` | yes (`tier2.go`) | - | - |
 | `POST /agents/{affiliate-coupon-extension,discount-misuse,abandoned-cart-coverage,renewal-never-triggered}/detect` | yes | yes | - |
 | `POST /agents/{server-side-attribution,cross-channel-attribution,platform-integration,contract-pricing-term-drift}/detect` | yes | yes | - |
-| `POST /agents/{broken-store-flows,failed-payments,refund-anomalies,shipping-fee-leaks}/detect` | yes (`client.go`, store snapshot step of `RunFullScan`; Q-I7-1) | - | - |
+| `POST /agents/{broken-store-flows,coupon-leaks,failed-payments,refund-anomalies,revenue-anomalies,shipping-fee-leaks}/detect` | yes (`client.go`, store snapshot step of `RunFullScan`; Q-I7-1) | - | - |
 | `POST /agents/{coupon-leaks,revenue-anomalies}/detect` | **no caller** | - | - |
 | `POST /correlation/overlaps` | yes | yes | - |
 | `POST /stores/snapshot` | yes (`store.go` `StoreSnapshot`) | - | - |

@@ -855,6 +855,9 @@ def detect_refund_anomalies(req: RefundAnomaliesRequest = Depends(wire_body(Refu
 # finding is refused (503 COUPON_LEDGER_UNREADABLE), never answered with an uncapped figure.
 _COUPON_BOOK: coupon_claims.ClaimBook | None = None
 _COUPON_BOOK_LOCK = threading.Lock()
+# Under the 10 s orchestrator-go gives one call (detectioncall upstreamCallTimeout), so a slow ledger is answered with
+# the coded 503 while the caller is still there.
+COUPON_BOOK_DEADLINE_S = 8.0
 COUPON_REFUSAL_MESSAGE = ("Coupon findings are not reported: the evidence ledger's earlier claims could not be read "
                           "or this claim could not be recorded, and a figure is never reported uncapped.")
 
@@ -863,7 +866,7 @@ def coupon_claim_book() -> coupon_claims.ClaimBook:
     global _COUPON_BOOK
     with _COUPON_BOOK_LOCK:
         if _COUPON_BOOK is None:
-            _COUPON_BOOK = coupon_claims.ClaimBook(ledger_from_env(os.environ))
+            _COUPON_BOOK = coupon_claims.ClaimBook(ledger_from_env(os.environ), deadline_s=COUPON_BOOK_DEADLINE_S)
         return _COUPON_BOOK
 
 

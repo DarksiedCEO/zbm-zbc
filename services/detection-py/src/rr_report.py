@@ -238,10 +238,9 @@ def _md(text: str) -> str:
 
 # Falcon sweep C6-01 (class C6, cross-lane drift): the store's coverage note says which checks the store's DATA feeds;
 # only the scan's ``agents_run`` says which checks the orchestrator actually RAN. A check the note marks covered but the
-# scan never ran found nothing because it never looked: it is shown NOT COVERED, never "yes | 0" (coupon-leaks-v1 and
-# revenue-anomalies-v1 have no orchestrator call yet). Local fix; the shared registry contract is an open item.
-NOT_RUN_WHY = ("this scan did not run this check (the orchestrator has no call for it yet), "
-               "so it could not find anything")
+# scan never ran found nothing because it never looked: it is shown NOT COVERED, never "yes | 0".
+# The shared registry contract is an open item.
+NOT_RUN_WHY = "this scan did not run this check, so it could not find anything"
 
 
 def _agents_run(scan: dict) -> frozenset:

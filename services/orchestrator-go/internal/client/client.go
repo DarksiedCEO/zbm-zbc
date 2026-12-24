@@ -147,6 +147,44 @@ func (c *DetectionClient) DetectFailedPayments(ctx context.Context, clientID, as
 	return out.Findings, err
 }
 
+// couponLeaksRequest carries a store snapshot's discount-code uses unchanged
+// (Lane L, docs/rr/coupon-leaks.md); asOf is the snapshot's taken_at.
+type couponLeaksRequest struct {
+	ClientID   string          `json:"client_id"`
+	AsOf       string          `json:"as_of"`
+	CouponUses json.RawMessage `json:"coupon_uses"`
+}
+
+// DetectCouponLeaks runs the coupon-leak agent on a snapshot's code uses (at
+// most 1,000). One request, never batched: a code is judged against its own
+// whole history. detection-py records a claim on the evidence ledger before
+// it answers; asking again with the same records gives the same figures.
+func (c *DetectionClient) DetectCouponLeaks(ctx context.Context, clientID, asOf string, uses json.RawMessage) ([]Finding, error) {
+	var out findingsResponse
+	err := c.call.PostAgentsCouponLeaksDetect(ctx,
+		couponLeaksRequest{ClientID: clientID, AsOf: asOf, CouponUses: uses}, &out)
+	return out.Findings, err
+}
+
+// revenueAnomaliesRequest carries a store snapshot's revenue records and the
+// facts of its read unchanged (Lane M, docs/rr/revenue-anomalies.md).
+type revenueAnomaliesRequest struct {
+	ClientID      string          `json:"client_id"`
+	AsOf          string          `json:"as_of"`
+	RevenueOrders json.RawMessage `json:"revenue_orders"`
+	CompleteFrom  string          `json:"complete_from"`
+	StoreTimezone string          `json:"store_timezone"`
+}
+
+// DetectRevenueAnomalies runs the revenue-anomaly agent on a snapshot's
+// revenue records (at most 1,000). One request: days are compared with days.
+func (c *DetectionClient) DetectRevenueAnomalies(ctx context.Context, clientID string, r RevenueRead) ([]Finding, error) {
+	var out findingsResponse
+	err := c.call.PostAgentsRevenueAnomaliesDetect(ctx, revenueAnomaliesRequest{ClientID: clientID, AsOf: r.AsOf,
+		RevenueOrders: r.Orders, CompleteFrom: r.CompleteFrom, StoreTimezone: r.StoreTimezone}, &out)
+	return out.Findings, err
+}
+
 // DetectRenewalNeverTriggered: asOf is the scan's instant (RFC 3339 with an
 // offset). A renewal counts as missed only if it was due at or before it
 // (E-13).

@@ -70,7 +70,8 @@ _AGENT_ROUTES = frozenset(("POST", f"/agents/{name}/detect") for name in (
 )) | {("POST", "/correlation/overlaps")}
 # Store-snapshot agents only orchestrator-go calls (RunFullScan, Q-I7-1); onboarding-py never does.
 _STORE_AGENT_ROUTES = frozenset(("POST", f"/agents/{name}/detect") for name in (
-    "broken-store-flows", "failed-payments", "refund-anomalies", "shipping-fee-leaks",
+    "broken-store-flows", "coupon-leaks", "failed-payments", "refund-anomalies", "revenue-anomalies",
+    "shipping-fee-leaks",
 ))
 
 # caller -> (METHOD, route template). Fixed in code so configuration can never widen it (ADR 0055). Equal, per caller,

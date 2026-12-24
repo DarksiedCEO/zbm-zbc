@@ -64,9 +64,36 @@ type StoreSnapshot struct {
 	// PaymentsAsOf is the coverage note's taken_at (RFC 3339), the instant
 	// the payment states were read; set only when Payments is. Never on the wire.
 	PaymentsAsOf string `json:"-"`
+	// CouponUses (Lane L, docs/rr/coupon-leaks.md) and RevenueOrders (Lane M,
+	// docs/rr/revenue-anomalies.md) are present only when detection-py runs
+	// with that check's switch on. The orchestrator does not interpret them:
+	// they go, unchanged, to the check's detect route, which validates them.
+	CouponUses    json.RawMessage `json:"coupon_uses,omitempty"`
+	RevenueOrders json.RawMessage `json:"revenue_orders,omitempty"`
+	// CouponsAsOf (the coverage note's taken_at) and Revenue are set only when
+	// the note marks the check covered and its records are there: the scan
+	// runs a check exactly then. Never on the wire.
+	CouponsAsOf string       `json:"-"`
+	Revenue     *RevenueRead `json:"-"`
 	// CoveredAgents: the agent ids the coverage note marks covered (AEGIS
 	// golive-rr L5). Parsed from Coverage; never on the wire.
 	CoveredAgents map[string]bool `json:"-"`
+}
+
+// Checks that run only on a read their coverage note calls covered.
+const (
+	CouponLeaksAgent      = "coupon-leaks-v1"
+	RevenueAnomaliesAgent = "revenue-anomalies-v1"
+)
+
+// RevenueRead is what the revenue-anomaly check needs of a store read: the
+// records, when they were read, from when every order was read, and the time
+// zone that draws the store's days.
+type RevenueRead struct {
+	Orders        json.RawMessage
+	AsOf          string
+	CompleteFrom  string
+	StoreTimezone string
 }
 
 // StoreRefusal is detection-py's answer that no snapshot can be served:
@@ -145,6 +172,10 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 			Covered *bool `json:"covered"`
 		} `json:"agents"`
 		TakenAt string `json:"taken_at"`
+		Revenue struct {
+			CompleteFrom  any `json:"complete_from"`
+			StoreTimezone any `json:"store_timezone"`
+		} `json:"revenue"`
 	}
 	if err := json.Unmarshal(snap.Coverage, &cov); err != nil || cov.Agents == nil {
 		return nil, fmt.Errorf("%w: coverage lists no agents", ErrBadSnapshot)
@@ -170,7 +201,68 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 	if err := checkPayments(&snap, cov.TakenAt); err != nil {
 		return nil, err
 	}
+	if err := checkCoupons(&snap, cov.TakenAt); err != nil {
+		return nil, err
+	}
+	if err := checkRevenue(&snap, cov.TakenAt, cov.Revenue.CompleteFrom, cov.Revenue.StoreTimezone); err != nil {
+		return nil, err
+	}
 	return &snap, nil
+}
+
+// recordList is a snapshot's list of one check's records: nil when absent or
+// null, otherwise a JSON array of at most MaxSnapshotOrders items.
+func recordList(raw json.RawMessage, name string) (json.RawMessage, error) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, nil
+	}
+	var items []json.RawMessage
+	if raw[0] != '[' || json.Unmarshal(raw, &items) != nil {
+		return nil, fmt.Errorf("%w: %s is not a list", ErrBadSnapshot, name)
+	}
+	if len(items) > MaxSnapshotOrders {
+		return nil, fmt.Errorf("%w: %d %s records", ErrBadSnapshot, len(items), name)
+	}
+	return raw, nil
+}
+
+func isInstant(s string) bool {
+	_, err := time.Parse(time.RFC3339Nano, s)
+	return err == nil
+}
+
+// checkCoupons decides whether the coupon-leak check runs on this snapshot.
+func checkCoupons(snap *StoreSnapshot, takenAt string) (err error) {
+	if snap.CouponUses, err = recordList(snap.CouponUses, "coupon_uses"); err != nil {
+		return err
+	}
+	if snap.CouponUses == nil || !snap.CoveredAgents[CouponLeaksAgent] {
+		return nil
+	}
+	if !isInstant(takenAt) {
+		return fmt.Errorf("%w: coupon_uses without a coverage taken_at", ErrBadSnapshot)
+	}
+	snap.CouponsAsOf = takenAt
+	return nil
+}
+
+// checkRevenue decides whether the revenue-anomaly check runs on this
+// snapshot. A read detection-py could not use for it is marked not covered
+// and carries no facts; one marked covered must carry them.
+func checkRevenue(snap *StoreSnapshot, takenAt string, completeFrom, timezone any) (err error) {
+	if snap.RevenueOrders, err = recordList(snap.RevenueOrders, "revenue_orders"); err != nil {
+		return err
+	}
+	if snap.RevenueOrders == nil || !snap.CoveredAgents[RevenueAnomaliesAgent] {
+		return nil
+	}
+	from, _ := completeFrom.(string)
+	tz, _ := timezone.(string)
+	if !isInstant(takenAt) || !isInstant(from) || tz == "" {
+		return fmt.Errorf("%w: revenue_orders without taken_at, complete_from and store_timezone", ErrBadSnapshot)
+	}
+	snap.Revenue = &RevenueRead{Orders: snap.RevenueOrders, AsOf: takenAt, CompleteFrom: from, StoreTimezone: tz}
+	return nil
 }
 
 // checkRefunds validates the shape the scan relies on when a snapshot

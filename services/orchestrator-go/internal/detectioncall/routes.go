@@ -31,6 +31,11 @@ func (c *DetectionClient) PostAgentsContractPricingTermDriftDetect(ctx context.C
 	return c.doJSON(ctx, http.MethodPost, "/agents/contract-pricing-term-drift/detect", body, out)
 }
 
+// PostAgentsCouponLeaksDetect sends POST /agents/coupon-leaks/detect with body as JSON; the JSON answer is decoded into out.
+func (c *DetectionClient) PostAgentsCouponLeaksDetect(ctx context.Context, body, out any) error {
+	return c.doJSON(ctx, http.MethodPost, "/agents/coupon-leaks/detect", body, out)
+}
+
 // PostAgentsCrossChannelAttributionDetect sends POST /agents/cross-channel-attribution/detect with body as JSON; the JSON answer is decoded into out.
 func (c *DetectionClient) PostAgentsCrossChannelAttributionDetect(ctx context.Context, body, out any) error {
 	return c.doJSON(ctx, http.MethodPost, "/agents/cross-channel-attribution/detect", body, out)
@@ -59,6 +64,11 @@ func (c *DetectionClient) PostAgentsRefundAnomaliesDetect(ctx context.Context, b
 // PostAgentsRenewalNeverTriggeredDetect sends POST /agents/renewal-never-triggered/detect with body as JSON; the JSON answer is decoded into out.
 func (c *DetectionClient) PostAgentsRenewalNeverTriggeredDetect(ctx context.Context, body, out any) error {
 	return c.doJSON(ctx, http.MethodPost, "/agents/renewal-never-triggered/detect", body, out)
+}
+
+// PostAgentsRevenueAnomaliesDetect sends POST /agents/revenue-anomalies/detect with body as JSON; the JSON answer is decoded into out.
+func (c *DetectionClient) PostAgentsRevenueAnomaliesDetect(ctx context.Context, body, out any) error {
+	return c.doJSON(ctx, http.MethodPost, "/agents/revenue-anomalies/detect", body, out)
 }
 
 // PostAgentsServerSideAttributionDetect sends POST /agents/server-side-attribution/detect with body as JSON; the JSON answer is decoded into out.
