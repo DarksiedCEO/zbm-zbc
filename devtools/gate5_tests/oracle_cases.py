@@ -430,6 +430,8 @@ CASES = {
     'closed-configuration|staged|converged_values/roles|without observer': ('refused:CONVERGE_VALUES_SCHEMA', [
         ('freeze_plan.NEW', (), 'tuple', 4), ('freeze_plan.NEW_VOLUMES', (), 'tuple', 2), ('freeze_plan.KIND_SERVICES', (0, 1), 'tuple', 8),
         ('freeze_plan.KIND_SERVICES', (0, 1), 'tuple', 10), ('freeze_plan.KIND_VOLUMES', (0, 1), 'tuple', 5),]),
+    'closed-configuration|staged|step not named': ('refused:STAGED_SCHEMA', [
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 9),]),
     'closed-configuration|staged|what it says': ('["staged/committed services: backup-trigger,compliance,coordinator,finance,legal,observer,seo; converged: equal in every compared field. compared: service.source (12), service.build (12), service.depl ... 470783025d35bcc16140fb67173131b8f1bbfb99bc3f98d4f6def7c02c56af98', [
         ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1, 0), 'tuple', 1),
@@ -508,6 +510,8 @@ CASES = {
         ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 2), ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 3),]),
     'compliance-commission|commission_export|as it is': ('ok', [
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 21), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 0),]),
+    'compliance-commission|commission_export|step not named': ('ok', [
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 21),]),
     'compliance-commission|commission_export|what it says': ('["production against the state after secret-commit: equal in every compared field. compared: service.source (12), service.build (12), service.deploy (12), service.variableNames (12), service.domains ( ... f2f2d136fe3a2800ed798240eec499cf5d87c73a9bf32d187f7b173a7a998f67', [
         ('sitting_runner.EVIDENCE_KINDS', (21, 1, 0, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (21, 1, 0, 1, 0), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (21, 1, 0, 1, 0), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 1),
@@ -2194,5 +2198,4 @@ WITHOUT = {
     'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1)],
     'sitting_runner.HEALTH_STEPS': [((), 'tuple', 5)],
     'sitting_runner.OWNER_ORDER': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4)],
-    'sitting_runner.STEP_OF_KIND': [((), 'dict', 9), ((), 'dict', 21)],
 }
