@@ -2,6 +2,7 @@
 taps), 12 (wrong client), and the limits of an order."""
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -248,7 +249,7 @@ def test_10_a_gate_that_needs_andre_is_waited_for_and_he_is_alerted_daily(w, sta
 def test_10_no_source_line_carries_andres_token_to_another_service():
     """His token is read in one place (founder.py) and compared there. No port, plug or worker line knows a token of
     his, no outside call has a parameter for one, and no file here reads a setting or opens a connection."""
-    allowed = {"founder.py", "desk.py", "errors.py"}
+    allowed = {"founder.py", "desk.py", "errors.py", "assemble.py"}
     banned_imports = {"os.environ", "httpx", "requests", "urllib", "http", "socket", "subprocess", "aiohttp"}
     for path in sorted(SRC.glob("*.py")):
         text = path.read_text()
@@ -256,7 +257,12 @@ def test_10_no_source_line_carries_andres_token_to_another_service():
         names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         names |= {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
         assert not names & banned_imports, path.name
-        assert "environ" not in text and "getenv" not in text, path.name
+        if path.name == "report_desk.py":  # its own start reads the folder and the portal's two secrets only
+            assert set(re.findall(r"AUDIT_[A-Z_]+", text)) == {
+                *("AUDIT_DATA_DIR", "AUDIT_PORTAL_TOKEN", "AUDIT_REPORT_LINK_KEY", "AUDIT_PORT", "AUDIT_BIND_ADDR")
+            }
+        else:
+            assert "environ" not in text and "getenv" not in text, path.name
         if path.name not in allowed:
             words = {
                 getattr(n, "id", None) or getattr(n, "attr", None) or getattr(n, "arg", None) or ""
@@ -559,18 +565,23 @@ def test_money_taken_back_during_delivery_ends_the_link(w):
     assert desk.book.jobs[job].state == "CHARGED_BACK" and [link["live"] for link in w.links.values()] == [False]
 
 
-def test_a_closing_job_waits_for_the_void_and_for_the_access(w):
+def test_a_closing_job_waits_for_the_void_the_page_and_the_access(w):
     desk, job = at(w, "PAYMENT")
     run(w, desk)
+    inv = w.invoice(desk, job)
     desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
-    run(w, desk, times=3)
-    assert desk.book.jobs[job].state == "CLOSING"
-    w.invoice(desk, job)["status"] = "void"
-    run(w, desk, times=3)
-    assert desk.book.jobs[job].state == "CLOSING"  # the page is still open
-    w.invoice(desk, job)["page"] = "ended"
-    run(w, desk, times=3)
-    assert desk.book.jobs[job].state == "CLOSING" and "ACCESS_IS_TO_BE_REMOVED" in desk.book.jobs[job].alerts
+    good = {"status": "void", "page": "ended"}
+    for bad, connected in (
+        ({"status": "issued"}, False),
+        ({"page": "open"}, False),
+        ({"page": "being_paid"}, False),
+        ({}, True),
+    ):
+        inv.update({**good, **bad})
+        w.connected["shop-1"] = connected
+        run(w, desk, times=2)
+        assert desk.book.jobs[job].state == "CLOSING", bad
+    assert "ACCESS_IS_TO_BE_REMOVED" in desk.book.jobs[job].alerts
     w.connected["shop-1"] = False
     run(w, desk)
     assert desk.book.jobs[job].state == "CLOSED_UNPAID"

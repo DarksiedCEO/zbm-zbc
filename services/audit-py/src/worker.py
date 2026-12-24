@@ -557,7 +557,7 @@ class Worker:
         def token() -> dict:
             if j.tries.get(j.state):  # Andre said continue: the link of the earlier try ends first
                 self._ask(j, "links", lambda: links.revoke(j.id))
-            return {"token": links.mint(j.id), "expires_at": iso(self.now() + KEEP)}
+            return {"token": links.mint(), "expires_at": iso(self.now() + KEEP)}
 
         link = self._call(
             j,
@@ -620,6 +620,7 @@ class Worker:
     def _delete(self, j: Job) -> None:
         self._ask(j, "links", lambda: self.near.links.revoke(j.id))
         self._file(j, lambda f: f.delete_job(j.id))
+        self._ask(j, "links", lambda: self.near.links.forget(j.id))
 
     def _after_end(self, j: Job) -> bool:
         if j.wiped or (j.state != st.DONE and self.now() - j.since < KEEP):

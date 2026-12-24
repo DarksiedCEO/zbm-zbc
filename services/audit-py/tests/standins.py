@@ -69,6 +69,7 @@ class World:
         self.events: dict[str, dict] = {}
         self.docs: dict[str, dict] = {}
         self.allow: dict[str, bool] = {}
+        self.judged: dict[str, bool] = {}
         self.requests: dict[str, bytes] = {}
         self.connected: dict[str, bool] = {}
         self.invoices: dict[str, dict] = {}
@@ -273,12 +274,13 @@ class ComplianceS(_S):
                 raise No("FACTS_MISSING")
             if self.w.requests.setdefault(request_id, facts) != facts:
                 raise No("REQUEST_ID_USED")
+            self.w.judged[client] = self.w.allow.get(client, False)  # read answers with the latest judgement
             return {"decision": "ALLOW" if self.w.allow.get(client) else "NOT_YET"}
 
         return self.w.step("compliance.request", effect)
 
     def read(self, client):
-        yes = self.w.allow.get(client, False)
+        yes = self.w.allow.get(client, False) and self.w.judged.get(client, False)
         return self.w.step(
             "compliance.read",
             lambda: {
@@ -446,7 +448,7 @@ class FilesS(_S):
 
 
 class LinksS(_S):
-    def mint(self, key):
+    def mint(self):
         self.w.count["tokens"] = n = self.w.count.get("tokens", 0) + 1
         return hashlib.sha256(f"secret-token-{n}".encode()).hexdigest()
 
@@ -487,6 +489,10 @@ class LinksS(_S):
                     link["live"] = False
 
         self.w.step("links.revoke", effect)
+
+    def forget(self, job):
+        if any(link["live"] and link["job"] == job for link in self.w.links.values()):
+            raise No("LINK_IS_LIVE")
 
 
 def private_texts(w: World) -> list[str]:

@@ -21,16 +21,17 @@ class Target:
             raise self.answer
         return self.answer
 
-    put = get = delete_job = mint = publish = revoke = _do
+    put = get = delete_job = mint = publish = revoke = forget = _do
 
 
 CALLS = [
     ("files", "put", ("aj", "result", b"x")),
     ("files", "get", ("aj", "result", "s")),
     ("files", "delete_job", ("aj",)),
-    ("links", "mint", ("aj",)),
+    ("links", "mint", ()),
     ("links", "publish", ("t", "aj", "s", "2027-01-01T00:00:00Z")),
     ("links", "revoke", ("aj",)),
+    ("links", "forget", ("aj",)),
 ]
 
 

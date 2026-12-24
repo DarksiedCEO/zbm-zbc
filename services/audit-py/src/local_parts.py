@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+from clock import parse_iso
 from ports import No, Silent
 
 
@@ -37,11 +38,14 @@ class LocalFiles(_Local):
 
 
 class LocalLinks(_Local):
-    def mint(self, key: str) -> str:
-        return self._do("LINK", lambda: self._target.mint(key))
+    def mint(self) -> str:
+        return self._do("LINK", lambda: self._target.mint())
 
     def publish(self, token: str, job: str, report_sha256: str, expires_at: str) -> None:
-        self._do("LINK", lambda: self._target.publish(token, job, report_sha256, expires_at))
+        self._do("LINK", lambda: self._target.publish(token, job, report_sha256, parse_iso(expires_at)))
 
     def revoke(self, job: str) -> None:
         self._do("LINK", lambda: self._target.revoke(job))
+
+    def forget(self, job: str) -> None:
+        self._do("LINK", lambda: self._target.forget(job))
