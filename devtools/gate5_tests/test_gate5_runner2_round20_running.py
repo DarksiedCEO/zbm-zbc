@@ -296,11 +296,14 @@ class ImagesBefore(Base):
         """One slip, in one file, refuses: a digest that is not the one of the begin, also when the two columns agree."""
         columns = ("image_before_sha256", "image_after_sha256")
         for name in FOUR:
-            for foreign in (False, True):
+            for how in ("wrong", "another service's"):
                 ev, run, now = self.at("production-branch-repoint", "repoint")
-                other = ev["services"]["ledger" if name != "ledger" else "detection"]
-                ev["services"][name].update({k: other[k] if foreign else "9" * 64 for k in columns})
-                self.assertEqual(self.verify("production-branch-repoint", "repoint", ev, run, now), "REPOINT_IMAGE_NOT_THE_ONE_AT_BEGIN:" + name)
+                other = "ledger" if name != "ledger" else "detection"
+                ev["services"][name].update({k: ev["services"][other][k] if how == "another service's" else "9" * 64 for k in columns})
+                want = "REPOINT_IMAGE_DISAGREES:" + name
+                if how != "wrong":
+                    want = "IMAGE_DIGEST_OF_TWO_SERVICES:%s:%s" % tuple(sorted((name, other)))
+                self.assertEqual(self.verify("production-branch-repoint", "repoint", ev, run, now), want)
 
     def test_the_four_are_built_from_four_files(self):
         """Why four different digests is no dead end: docs/deploy/railway.md gives each of the four its own Dockerfile."""

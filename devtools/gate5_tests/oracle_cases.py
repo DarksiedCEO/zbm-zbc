@@ -14,87 +14,87 @@ CASES = {
     'a commit may stand at|reviewed_head_commit': ('true', [
         ('sitting_runner.COMMIT_KEYS', (), 'set', 4),]),
     'a stop|CHAIN_BROKEN': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 28),]),
-    'a stop|CHAIN_GAP': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 29),]),
-    'a stop|CHAIN_HEAD_INVALID': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 30),]),
-    'a stop|CHAIN_HEAD_MISMATCH': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 31),]),
-    'a stop|EVIDENCE_REUSED_IN_CHAIN': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 26),]),
-    'a stop|JSON_TOO_DEEP': ('true', [
+    'a stop|CHAIN_GAP': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 27),]),
-    'a stop|KEYSTORE_': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 36),]),
-    'a stop|MANIFEST_BAD_CHARACTER': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 9),]),
-    'a stop|MANIFEST_DUPLICATE_KEY': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 5),]),
-    'a stop|MANIFEST_HMAC_INVALID': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 11),]),
-    'a stop|MANIFEST_MALFORMED': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 4),]),
-    'a stop|MANIFEST_NON_FINITE_NUMBER': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 6),]),
-    'a stop|MANIFEST_NOT_AN_OBJECT': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 7),]),
-    'a stop|MANIFEST_NOT_A_REGULAR_FILE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 1),]),
-    'a stop|MANIFEST_NOT_UTF8': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 3),]),
-    'a stop|MANIFEST_SCHEMA': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 10),]),
-    'a stop|MANIFEST_TOO_LARGE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 2),]),
-    'a stop|MANIFEST_TOO_MANY_VALUES': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 8),]),
-    'a stop|MANIFEST_UNREADABLE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 0),]),
-    'a stop|RECORD_BAD_CHARACTER': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 21),]),
-    'a stop|RECORD_DUPLICATE_KEY': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 17),]),
-    'a stop|RECORD_HMAC_INVALID': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 23),]),
-    'a stop|RECORD_MALFORMED': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 16),]),
-    'a stop|RECORD_NON_FINITE_NUMBER': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 18),]),
-    'a stop|RECORD_NOT_AN_OBJECT': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 19),]),
-    'a stop|RECORD_NOT_A_REGULAR_FILE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 13),]),
-    'a stop|RECORD_NOT_BOUND_TO_RUN': ('true', [
+    'a stop|CHAIN_HEAD_INVALID': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 28),]),
+    'a stop|CHAIN_HEAD_MISMATCH': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 29),]),
+    'a stop|EVIDENCE_REUSED_IN_CHAIN': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 24),]),
-    'a stop|RECORD_NOT_UTF8': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 15),]),
-    'a stop|RECORD_SCHEMA': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 22),]),
-    'a stop|RECORD_TOO_LARGE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 14),]),
-    'a stop|RECORD_TOO_MANY_VALUES': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 20),]),
-    'a stop|RECORD_TRANSITION': ('true', [
+    'a stop|JSON_TOO_DEEP': ('true', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 25),]),
-    'a stop|RECORD_UNREADABLE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 12),]),
-    'a stop|RUN_DIR_ANCHOR_MISMATCH': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 34),]),
-    'a stop|RUN_DIR_MISSING': ('true', [
+    'a stop|KEYSTORE_': ('false', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 33),]),
+    'a stop|MANIFEST_BAD_CHARACTER': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 8),]),
+    'a stop|MANIFEST_DUPLICATE_KEY': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 4),]),
+    'a stop|MANIFEST_HMAC_INVALID': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 10),]),
+    'a stop|MANIFEST_MALFORMED': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 3),]),
+    'a stop|MANIFEST_NON_FINITE_NUMBER': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 5),]),
+    'a stop|MANIFEST_NOT_AN_OBJECT': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 6),]),
+    'a stop|MANIFEST_NOT_A_REGULAR_FILE': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 0),]),
+    'a stop|MANIFEST_NOT_UTF8': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 2),]),
+    'a stop|MANIFEST_SCHEMA': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 9),]),
+    'a stop|MANIFEST_TOO_LARGE': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 1),]),
+    'a stop|MANIFEST_TOO_MANY_VALUES': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 7),]),
+    'a stop|MANIFEST_UNREADABLE': ('false', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 34),]),
+    'a stop|RECORD_BAD_CHARACTER': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 19),]),
+    'a stop|RECORD_DUPLICATE_KEY': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 15),]),
+    'a stop|RECORD_HMAC_INVALID': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 21),]),
+    'a stop|RECORD_MALFORMED': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 14),]),
+    'a stop|RECORD_NON_FINITE_NUMBER': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 16),]),
+    'a stop|RECORD_NOT_AN_OBJECT': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 17),]),
+    'a stop|RECORD_NOT_A_REGULAR_FILE': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 11),]),
+    'a stop|RECORD_NOT_BOUND_TO_RUN': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 22),]),
+    'a stop|RECORD_NOT_UTF8': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 13),]),
+    'a stop|RECORD_SCHEMA': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 20),]),
+    'a stop|RECORD_TOO_LARGE': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 12),]),
+    'a stop|RECORD_TOO_MANY_VALUES': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 18),]),
+    'a stop|RECORD_TRANSITION': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 23),]),
+    'a stop|RECORD_UNREADABLE': ('false', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 35),]),
+    'a stop|RUN_DIR_ANCHOR_MISMATCH': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 32),]),
+    'a stop|RUN_DIR_MISSING': ('true', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 31),]),
     'a stop|RUN_DIR_NOT_BOUND_TO_MANIFEST': ('false', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 38),]),
     'a stop|RUN_DIR_NOT_EMPTY': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 32),]),
+        ('sitting_runner.STATE_STOPS', (), 'dict', 30),]),
     'a stop|RUN_DIR_UNEXPECTED_ENTRY': ('false', [
         ('sitting_runner.STATE_STOPS', (), 'dict', 37),]),
-    'a stop|RUN_STATE_UNREADABLE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 35),]),
+    'a stop|RUN_STATE_UNREADABLE': ('false', [
+        ('sitting_runner.STATE_STOPS', (), 'dict', 36),]),
     'backup-proof|attest|as it is': ('ok', [
         ('sitting_runner.STEPS', (20, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (20, 1, 3, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 20), ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 4),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 21), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 4),
         ('sitting_runner.ATTEST_STEPS', (), 'tuple', 1),]),
     'baseline|baseline|as it is': ('ok', [
         ('sitting_runner.IMAGE_SOURCE_FILES', (), 'tuple', 0), ('sitting_runner.IMAGE_SOURCE_FILES', (), 'tuple', 1),
@@ -118,34 +118,35 @@ CASES = {
         ('freeze_plan.MOUNTED_KEYS', (), 'tuple', 1), ('freeze_plan.SERVICE_ID_KEYS', (0,), 'set', 0), ('freeze_plan.SOURCE_KEYS', (), 'tuple', 0),
         ('freeze_plan.SOURCE_KEYS', (), 'tuple', 1), ('freeze_plan.SOURCE_KEYS', (1,), 'set', 0), ('freeze_plan.SOURCE_KEYS', (1,), 'set', 2),
         ('freeze_plan.LATEST_DEPLOYMENT_KEYS', (), 'tuple', 0), ('freeze_plan.LATEST_DEPLOYMENT_KEYS', (0,), 'set', 0),
-        ('freeze_plan.LATEST_DEPLOYMENT_KEYS', (0,), 'set', 1), ('freeze_plan.BUILD_KEYS', (), 'tuple', 0),
-        ('freeze_plan.BUILD_KEYS', (), 'tuple', 1), ('freeze_plan.DEPLOY_KEYS', (), 'tuple', 0), ('freeze_plan.DEPLOY_KEYS', (), 'tuple', 1),
-        ('freeze_plan.EMPTY_KEYS', (), 'tuple', 0), ('freeze_plan.EMPTY_KEYS', (), 'tuple', 1), ('freeze_plan.BUILD_CHECKS', (), 'dict', 0),
-        ('freeze_plan.BUILD_CHECKS', (), 'dict', 1), ('freeze_plan.BUILD_CHECKS', (), 'dict', 2), ('freeze_plan.BUILD_CHECKS', (), 'dict', 4),
-        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 0), ('freeze_plan.DEPLOY_CHECKS', (0, 1), 'tuple', 0),
-        ('freeze_plan.DEPLOY_CHECKS', (0, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 3),
-        ('freeze_plan.DEPLOY_CHECKS', (3, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (3, 1), 'tuple', 1),
-        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 4), ('freeze_plan.DEPLOY_CHECKS', (4, 1), 'tuple', 0),
-        ('freeze_plan.DEPLOY_CHECKS', (4, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 6),
-        ('freeze_plan.DEPLOY_CHECKS', (6, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (6, 1), 'tuple', 1),
-        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 9), ('freeze_plan.DEPLOY_CHECKS', (9, 1), 'tuple', 0),
-        ('freeze_plan.DEPLOY_CHECKS', (9, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 10),
-        ('freeze_plan.DEPLOY_CHECKS', (10, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (10, 1), 'tuple', 1),
-        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 11), ('freeze_plan.DEPLOY_CHECKS', (11, 1), 'tuple', 0),
-        ('freeze_plan.DEPLOY_CHECKS', (11, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 12),
-        ('freeze_plan.DEPLOY_CHECKS', (12, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (12, 1), 'tuple', 1),
-        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 13), ('freeze_plan.DEPLOY_CHECKS', (13, 1), 'tuple', 0),
-        ('freeze_plan.DEPLOY_CHECKS', (13, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 14),
-        ('freeze_plan.DEPLOY_CHECKS', (14, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (14, 1), 'tuple', 1),
-        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 15), ('freeze_plan.DEPLOY_CHECKS', (15, 1), 'tuple', 0),
-        ('freeze_plan.DEPLOY_CHECKS', (15, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 16),
-        ('freeze_plan.DEPLOY_CHECKS', (16, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (16, 1), 'tuple', 1),
-        ('credential_plan.OWNERS', (), 'tuple', 0), ('credential_plan.LEDGER', (0, 1), 'tuple', 0), ('credential_plan.LEDGER', (0, 1), 'tuple', 1),
+        ('freeze_plan.LATEST_DEPLOYMENT_KEYS', (0,), 'set', 1), ('freeze_plan.LATEST_DEPLOYMENT_KEYS', (0,), 'set', 2),
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 0), ('freeze_plan.BUILD_KEYS', (), 'tuple', 0), ('freeze_plan.BUILD_KEYS', (), 'tuple', 1),
+        ('freeze_plan.DEPLOY_KEYS', (), 'tuple', 0), ('freeze_plan.DEPLOY_KEYS', (), 'tuple', 1), ('freeze_plan.EMPTY_KEYS', (), 'tuple', 0),
+        ('freeze_plan.EMPTY_KEYS', (), 'tuple', 1), ('freeze_plan.BUILD_CHECKS', (), 'dict', 0), ('freeze_plan.BUILD_CHECKS', (), 'dict', 1),
+        ('freeze_plan.BUILD_CHECKS', (), 'dict', 2), ('freeze_plan.BUILD_CHECKS', (), 'dict', 4), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 0),
+        ('freeze_plan.DEPLOY_CHECKS', (0, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (0, 1), 'tuple', 1),
+        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 3), ('freeze_plan.DEPLOY_CHECKS', (3, 1), 'tuple', 0),
+        ('freeze_plan.DEPLOY_CHECKS', (3, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 4),
+        ('freeze_plan.DEPLOY_CHECKS', (4, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (4, 1), 'tuple', 1),
+        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 6), ('freeze_plan.DEPLOY_CHECKS', (6, 1), 'tuple', 0),
+        ('freeze_plan.DEPLOY_CHECKS', (6, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 9),
+        ('freeze_plan.DEPLOY_CHECKS', (9, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (9, 1), 'tuple', 1),
+        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 10), ('freeze_plan.DEPLOY_CHECKS', (10, 1), 'tuple', 0),
+        ('freeze_plan.DEPLOY_CHECKS', (10, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 11),
+        ('freeze_plan.DEPLOY_CHECKS', (11, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (11, 1), 'tuple', 1),
+        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 12), ('freeze_plan.DEPLOY_CHECKS', (12, 1), 'tuple', 0),
+        ('freeze_plan.DEPLOY_CHECKS', (12, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 13),
+        ('freeze_plan.DEPLOY_CHECKS', (13, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (13, 1), 'tuple', 1),
+        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 14), ('freeze_plan.DEPLOY_CHECKS', (14, 1), 'tuple', 0),
+        ('freeze_plan.DEPLOY_CHECKS', (14, 1), 'tuple', 1), ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 15),
+        ('freeze_plan.DEPLOY_CHECKS', (15, 1), 'tuple', 0), ('freeze_plan.DEPLOY_CHECKS', (15, 1), 'tuple', 1),
+        ('freeze_plan.DEPLOY_CHECKS', (), 'dict', 16), ('freeze_plan.DEPLOY_CHECKS', (16, 1), 'tuple', 0),
+        ('freeze_plan.DEPLOY_CHECKS', (16, 1), 'tuple', 1), ('credential_plan.OWNERS', (), 'tuple', 0),
+        ('credential_plan.LEDGER', (0, 1), 'tuple', 0), ('credential_plan.LEDGER', (0, 1), 'tuple', 1),
         ('credential_plan.LEDGER', (1, 1), 'tuple', 0), ('credential_plan.LEDGER', (1, 1), 'tuple', 1),
         ('credential_plan.LEDGER', (2, 1), 'tuple', 0), ('credential_plan.LEDGER', (5, 1), 'tuple', 1),]),
-    'baseline|baseline|captured_at two hours old': ('refused:BASELINE_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (0, 1, 2, 1), 'tuple', 0), ('freeze_plan.TOP_KEYS', (), 'tuple', 0),
-        ('freeze_plan.TOP_KEYS', (0,), 'set', 0), ('freeze_plan.TOP_KEYS', (0,), 'set', 2), ('freeze_plan.TOP_KEYS', (), 'tuple', 1),]),
+    'baseline|baseline|captured_at two hours old': ('refused:BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:backup-trigger', [
+        ('freeze_plan.TOP_KEYS', (), 'tuple', 0), ('freeze_plan.TOP_KEYS', (0,), 'set', 0), ('freeze_plan.TOP_KEYS', (0,), 'set', 2),
+        ('freeze_plan.TOP_KEYS', (), 'tuple', 1),]),
     'baseline|baseline|step not named': ('ok', [
         ('sitting_runner.FIELD_SPECS', (14,), 'tuple', 1), ('sitting_runner.FIELD_SPECS', (14,), 'tuple', 2),
         ('sitting_runner.FIELD_SPECS', (14,), 'tuple', 3), ('sitting_runner.STEP_OF_KIND', (), 'dict', 0),
@@ -188,11 +189,12 @@ CASES = {
         ('sitting_runner.BY_NAME', (0, 1, 3, 1), 'tuple', 1), ('sitting_runner.BY_NAME', (0, 1, 3, 1), 'tuple', 2),
         ('sitting_runner.BY_NAME', (0, 1, 3, 1), 'tuple', 3), ('sitting_runner.BY_NAME', (0, 1, 3, 1), 'tuple', 4),
         ('sitting_runner.BY_NAME', (0, 1, 3, 1), 'tuple', 5), ('sitting_runner.BY_NAME', (0, 1), 'dict', 4),]),
-    'begin shows|sitting capacity': ('{"actions": ["Run capacity_report on fresh all-five source sizes and measured one-client growth; begin only with that evidence in hand", "Close evidence: measured_at, stores and (round 19) end_state_export, a full production export taken after this begin: it must equal what the frozen plan leaves; the admission run later compares production with it"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "None: read-only. Admission stays closed.", "run_kind": "sitting", "step": "capacity"}', [
+    'begin shows|sitting capacity': ('{"actions": ["Run capacity_report on fresh all-five source sizes and measured one-client growth; begin only with that evidence in hand", "Close evidence: measured_at, stores and (round 19) end_state_export, a full production export taken after this begin: it must equal what the frozen plan leaves; the admission run later compares production with it", "The end state must show, for every service, a deployment created after the begin of the last step that changed it (round 20). NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, DEPLOYMENT_GONE or an OLDER deployment names the service: redeploy its current configuration (a removed one too), look at its health again, take a fresh export and close again; for SERVICE_NOT_RUNNING_YET only wait and export again. SLEEPING counts as running only where app sleeping is on. No earlier step is closed again: what it proved is recorded and compares nothing with the later deployment"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "None: read-only. Admission stays closed.", "run_kind": "sitting", "step": "capacity"}', [
         ('sitting_runner.STEPS', (), 'list', 23), ('sitting_runner.STEPS', (23,), 'dict', 0), ('sitting_runner.STEPS', (23,), 'dict', 3),
         ('sitting_runner.STEPS', (23, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (23, 3, 1), 'tuple', 1),
-        ('sitting_runner.STEPS', (23,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 23), ('sitting_runner.BY_NAME', (23, 1), 'dict', 3),
-        ('sitting_runner.BY_NAME', (23, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (23, 1, 3, 1), 'tuple', 1),
+        ('sitting_runner.STEPS', (23, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (23,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 23),
+        ('sitting_runner.BY_NAME', (23, 1), 'dict', 3), ('sitting_runner.BY_NAME', (23, 1, 3, 1), 'tuple', 0),
+        ('sitting_runner.BY_NAME', (23, 1, 3, 1), 'tuple', 1), ('sitting_runner.BY_NAME', (23, 1, 3, 1), 'tuple', 2),
         ('sitting_runner.BY_NAME', (23, 1), 'dict', 4),]),
     'begin shows|sitting closed-configuration': ('{"actions": ["Begin and close refuse if the latest full comparison of production (the new-resources PASS) is more than 6 hours old (BASELINE_STALE). Sitting 1 is one continuous session (D12): after production-branch-repoint there is NO fresh-run recovery (its readback evidence is single-use); if BASELINE_STALE appears, stop and contact the coordinator", "At this PASS the runner prints the deadline for control-activation and schedule-activation (one hour before the first due: 02:00 PST / 03:00 PDT on the next Los Angeles morning); status shows it too", "CONVERGE (round 12-14, path A): begin needs a fresh production export (after the last record); the runner compares it in full with the state the phase must reach. Every difference must be one the frozen plan\'s own closed-configuration operations remove; any other refuses CONVERGE_BEGIN_DRIFT:<what>, nothing begun (round 17). The table shows exactly those differences, one row each (DELETE only for the frozen plan\'s delete operations), then every variable to stage (all again: the Nov 22 staging is not trusted)", "Stage the frozen plan\'s closed-configuration operations: per-role source/settings/disabled variables (BACKUP_LAUNCH_ENABLED=0) and the deletes; Ledger is NOT staged (D06); observer BACKUP_FIRST_DUE_UTC_SECONDS = 11:00 UTC on the day after the America/Los_Angeles date of THIS close (D12; the Nov 22 value is not reused). The staged services must include every role with a difference in the table (recorded at begin)", "Compare staged diff to the printed diff; separate approval; commit; close evidence: the staged readback, the chosen backup_first_due_utc_seconds (checked and recorded), converged_export (a fresh export after the commit, compared with the plan by the one comparison: the PASS note names exactly the fields compared and not compared; checklist \\"Comparison rules\\") and converged_values (written by deploy/gate5/converged_values_readback.py after the commit: the plan\'s non-secret values, read back)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Discard staged changes; redeploy recorded rollback deployments for touched owners.", "run_kind": "sitting", "step": "closed-configuration"}', [
         ('sitting_runner.STEPS', (), 'list', 5), ('sitting_runner.STEPS', (5,), 'dict', 0), ('sitting_runner.STEPS', (5,), 'dict', 3),
@@ -211,7 +213,7 @@ CASES = {
         ('sitting_runner.BY_NAME', (8, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (8, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (8, 1, 3, 1), 'tuple', 2), ('sitting_runner.BY_NAME', (8, 1, 3, 1), 'tuple', 3),
         ('sitting_runner.BY_NAME', (8, 1), 'dict', 4),]),
-    'begin shows|sitting control-activation': ('{"actions": ["Enable coordinator, then observer and alerts; authenticated control health; alert delivery receipt", "Close evidence: staged coordinator and observer, control_health \\"healthy\\", control_authentication \\"PASS\\", alert_delivery_receipt_id of the delivered test alert"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Disable observer alerts and coordinator launch; redeploy.", "run_kind": "sitting", "step": "control-activation"}', [
+    'begin shows|sitting control-activation': ('{"actions": ["Enable coordinator, then observer and alerts; deploy each after this begin (round 20: the end state must show it); authenticated control health; alert delivery receipt", "Close evidence: staged coordinator and observer, control_health \\"healthy\\", control_authentication \\"PASS\\", alert_delivery_receipt_id of the delivered test alert"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Disable observer alerts and coordinator launch; redeploy.", "run_kind": "sitting", "step": "control-activation"}', [
         ('sitting_runner.STEPS', (), 'list', 17), ('sitting_runner.STEPS', (17,), 'dict', 0), ('sitting_runner.STEPS', (17,), 'dict', 3),
         ('sitting_runner.STEPS', (17, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (17, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (17,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 17), ('sitting_runner.BY_NAME', (17, 1), 'dict', 3),
@@ -277,7 +279,7 @@ CASES = {
         ('sitting_runner.BY_NAME', (16, 1), 'dict', 3), ('sitting_runner.BY_NAME', (16, 1, 3, 1), 'tuple', 0),
         ('sitting_runner.BY_NAME', (16, 1, 3, 1), 'tuple', 1), ('sitting_runner.BY_NAME', (16, 1, 3, 1), 'tuple', 2),
         ('sitting_runner.BY_NAME', (16, 1), 'dict', 4),]),
-    'begin shows|sitting owner-limits': ('{"actions": ["Stage approved limits on ledger, legal, finance, seo; the operator reads back effective byte limits (not checked by the runner: close evidence is the staged-services readback only); approve; commit"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Restore pre-sitting limit settings (recorded at baseline as UNKNOWN unless exposed).", "run_kind": "sitting", "step": "owner-limits"}', [
+    'begin shows|sitting owner-limits': ('{"actions": ["Stage approved limits on ledger, legal, finance, seo; the operator reads back effective byte limits (not checked by the runner: close evidence is the staged-services readback only); approve; commit; no deployment is needed here: each owner is deployed at its activation"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Restore pre-sitting limit settings (recorded at baseline as UNKNOWN unless exposed).", "run_kind": "sitting", "step": "owner-limits"}', [
         ('sitting_runner.STEPS', (), 'list', 11), ('sitting_runner.STEPS', (11,), 'dict', 0), ('sitting_runner.STEPS', (11,), 'dict', 3),
         ('sitting_runner.STEPS', (11, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (11,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 11),
         ('sitting_runner.BY_NAME', (11, 1), 'dict', 3), ('sitting_runner.BY_NAME', (11, 1, 3, 1), 'tuple', 0),
@@ -286,15 +288,16 @@ CASES = {
         ('sitting_runner.STEPS', (), 'list', 22), ('sitting_runner.STEPS', (22,), 'dict', 0), ('sitting_runner.STEPS', (22,), 'dict', 3),
         ('sitting_runner.STEPS', (22,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 22), ('sitting_runner.BY_NAME', (22, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (22, 1), 'dict', 4),]),
-    'begin shows|sitting production-branch-repoint': ('{"actions": ["Branch production exists on DarksiedCEO/zbm-zbc with head 569b029 (D07)", "Custody check (round 15), before this first step that cannot be undone: begin lists every value the writer could ask for at secret-provision (the new backup/alert values and every existing credential: the runner cannot see which are Sealed) and asks, one by one, HELD <name> <chain head>: you hold a copy in the password manager. Anything else refuses CUSTODY_NOT_CONFIRMED and nothing is begun", "Stage source branch=production for detection, ledger, orchestrator, stripe-gateway only; nothing else staged; approve; commit", "If the commit started a new build, redeploy each service\'s recorded pre-repoint deployment (same image)", "Read back per service: branch production, branch head and deployment commit 569b029, image digest unchanged; Ledger: same volume at /data, LEDGER_LOG_PATH under /data, variable names, restart policy and all other settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own creation time; either the deployment the baseline export showed or a newer one)", "Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built from the frozen plan and local git, goes through each step\'s own begin and close checks. A refusal there is a refusal here, before anything is typed: NOT_READY:<step>:<code>. It also refuses when the baseline PASS is more than 3 h 30 min old (6 h minus 2 h 30 min for the steps up to the next full comparison, new-resources). Fetch main first: the lane must not be merged yet and main must not have moved past the reviewed head. What cannot be known early is listed in the checklist (Round 18)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Stage source branch back to its frozen value for the affected service; redeploy its recorded pre-repoint deployment; read back commit 569b029.", "run_kind": "sitting", "step": "production-branch-repoint"}', [
+    'begin shows|sitting production-branch-repoint': ('{"actions": ["Branch production exists on DarksiedCEO/zbm-zbc with head 569b029 (D07)", "Custody check (round 15), before this first step that cannot be undone: begin lists every value the writer could ask for at secret-provision (the new backup/alert values and every existing credential: the runner cannot see which are Sealed) and asks, one by one, HELD <name> <chain head>: you hold a copy in the password manager. Anything else refuses CUSTODY_NOT_CONFIRMED and nothing is begun", "Before begin (round 20): the image digest each of the four services runs now, with its deployment_commit (all 40 characters), deployment_id and deployment_created_at, in a file of its own (begin --evidence); take each digest from the page of that service", "Stage source branch=production for detection, ledger, orchestrator, stripe-gateway only; nothing else staged; approve; commit", "If the commit started a new build, redeploy each service\'s recorded pre-repoint deployment (same image)", "Read back per service: branch production, branch head and deployment commit 569b029, image digest unchanged; Ledger: same volume at /data, LEDGER_LOG_PATH under /data, variable names, restart policy and all other settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own creation time; either the deployment the baseline export showed or a newer one)", "Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built from the frozen plan and local git, goes through each step\'s own begin and close checks. A refusal there is a refusal here, before anything is typed: NOT_READY:<step>:<code>. It also refuses when the baseline PASS is more than 3 h 30 min old (6 h minus 2 h 30 min for the steps up to the next full comparison, new-resources). Fetch main first: the lane must not be merged yet and main must not have moved past the reviewed head. What cannot be known early is listed in the checklist (Round 18)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Stage source branch back to its frozen value for the affected service; redeploy its recorded pre-repoint deployment; read back commit 569b029.", "run_kind": "sitting", "step": "production-branch-repoint"}', [
         ('sitting_runner.STEPS', (), 'list', 2), ('sitting_runner.STEPS', (2,), 'dict', 0), ('sitting_runner.STEPS', (2,), 'dict', 3),
         ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 3),
-        ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 4), ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 5), ('sitting_runner.STEPS', (2,), 'dict', 4),
-        ('sitting_runner.BY_NAME', (), 'dict', 2), ('sitting_runner.BY_NAME', (2, 1), 'dict', 3),
-        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 1),
-        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 2), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 3),
-        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 4), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 5),
+        ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 4), ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 5),
+        ('sitting_runner.STEPS', (2, 3, 1), 'tuple', 6), ('sitting_runner.STEPS', (2,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 2),
+        ('sitting_runner.BY_NAME', (2, 1), 'dict', 3), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 0),
+        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 1), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 2),
+        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 3), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 4),
+        ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 5), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 6),
         ('sitting_runner.BY_NAME', (2, 1), 'dict', 4),]),
     'begin shows|sitting routing': ('{"actions": ["Staged routing phase is the only URL writer (D02); existing public domains stay (D08); compare the raw staged diff, not CLI list output (D05); approve; commit", "Redeploy CURRENT deployments of orchestrator, stripe-gateway, detection (production@569b029); never rebuild from main; read back repo DarksiedCEO/zbm-zbc, branch production, deployment commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image digest recorded at the repoint (D07)", "Read back the Ledger: image-sourced, digest equal to the owner image the ledger-switch phase set", "All four deployments are new: created after this begin (deployment_created_at, round 19), ids never seen before"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Restore recorded URL names to their pre-sitting references; redeploy affected services.", "run_kind": "sitting", "step": "routing"}', [
         ('sitting_runner.STEPS', (), 'list', 10), ('sitting_runner.STEPS', (10,), 'dict', 0), ('sitting_runner.STEPS', (10,), 'dict', 3),
@@ -304,10 +307,11 @@ CASES = {
         ('sitting_runner.BY_NAME', (10, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (10, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (10, 1, 3, 1), 'tuple', 2), ('sitting_runner.BY_NAME', (10, 1, 3, 1), 'tuple', 3),
         ('sitting_runner.BY_NAME', (10, 1), 'dict', 4),]),
-    'begin shows|sitting schedule-activation': ('{"actions": ["Set trigger launch, cron 0 11 * * *; read back trigger launch, cron and the observer first due; first due must equal the value recorded at closed-configuration (D12: 11:00 UTC on the day after the America/Los_Angeles date of that close); captured_at = the instant of this readback"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.", "run_kind": "sitting", "step": "schedule-activation"}', [
+    'begin shows|sitting schedule-activation': ('{"actions": ["Set trigger launch, cron 0 11 * * *; read back trigger launch, cron and the observer first due; first due must equal the value recorded at closed-configuration (D12: 11:00 UTC on the day after the America/Los_Angeles date of that close); captured_at = the instant of this readback", "Then deploy backup-trigger (round 20): its latest deployment is the one that crashed at the step before; the end state must show a deployment created after this begin"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.", "run_kind": "sitting", "step": "schedule-activation"}', [
         ('sitting_runner.STEPS', (), 'list', 19), ('sitting_runner.STEPS', (19,), 'dict', 0), ('sitting_runner.STEPS', (19,), 'dict', 3),
-        ('sitting_runner.STEPS', (19, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (19,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 19),
-        ('sitting_runner.BY_NAME', (19, 1), 'dict', 3), ('sitting_runner.BY_NAME', (19, 1, 3, 1), 'tuple', 0),
+        ('sitting_runner.STEPS', (19, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (19, 3, 1), 'tuple', 1),
+        ('sitting_runner.STEPS', (19,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 19), ('sitting_runner.BY_NAME', (19, 1), 'dict', 3),
+        ('sitting_runner.BY_NAME', (19, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (19, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (19, 1), 'dict', 4),]),
     'begin shows|sitting schedule-removal': ('{"actions": ["Separately approved removal of platform backupSchedules on the four owner volumes; read back"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Re-add the recorded schedules if readback differs.", "run_kind": "sitting", "step": "schedule-removal"}', [
         ('sitting_runner.STEPS', (), 'list', 21), ('sitting_runner.STEPS', (21,), 'dict', 0), ('sitting_runner.STEPS', (21,), 'dict', 3),
@@ -340,7 +344,7 @@ CASES = {
         ('sitting_runner.CAPACITY_CODES', (), 'set', 4),]),
     'capacity|capacity|as it is': ('ok', [
         ('sitting_runner.PORTAL_UNKNOWN', (), 'dict', 0), ('sitting_runner.PORTAL_UNKNOWN', (), 'dict', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 16), ('freeze_plan.KINDS', (), 'tuple', 1), ('freeze_plan.KIND_SERVICES', (), 'dict', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 17), ('freeze_plan.KINDS', (), 'tuple', 1), ('freeze_plan.KIND_SERVICES', (), 'dict', 1),
         ('freeze_plan.KIND_SERVICES', (1, 1), 'tuple', 0), ('freeze_plan.KIND_SERVICES', (1, 1), 'tuple', 1),
         ('freeze_plan.KIND_SERVICES', (1, 1), 'tuple', 2), ('freeze_plan.KIND_SERVICES', (1, 1), 'tuple', 3),
         ('freeze_plan.KIND_SERVICES', (1, 1), 'tuple', 4), ('freeze_plan.KIND_SERVICES', (1, 1), 'tuple', 5),
@@ -356,27 +360,39 @@ CASES = {
         ('freeze_plan.CRON_FIELDS', (3,), 'tuple', 0), ('freeze_plan.CRON_FIELDS', (3,), 'tuple', 1), ('freeze_plan.CRON_FIELDS', (4,), 'tuple', 0),
         ('freeze_plan.CRON_FIELDS', (4,), 'tuple', 1), ('capacity_report.MEMBERS', (), 'set', 0), ('capacity_report.MEMBERS', (), 'set', 1),
         ('capacity_report.MEMBERS', (), 'set', 2), ('capacity_report.MEMBERS', (), 'set', 3), ('capacity_report.MEMBERS', (), 'set', 4),]),
-    'capacity|capacity|end_state_export/captured_at two hours old': ('refused:END_STATE_NOT_FRESH', [
+    'capacity|capacity|end_state_export/captured_at two hours old': ('refused:BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:backup-trigger', [
         ('freeze_plan.VOLUME_KEYS', (0,), 'set', 6), ('freeze_plan.SERVICE_ID_KEYS', (0,), 'set', 2),]),
     'capacity|capacity|measured_at twenty minutes old, before the step began': ('refused:CAPACITY_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (16, 1, 2, 1), 'tuple', 0),]),
+        ('sitting_runner.EVIDENCE_KINDS', (17, 1, 2, 1), 'tuple', 0),]),
     'capacity|capacity|step not named': ('ok', [
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 16),]),
-    'capacity|capacity|what it says': ('["capacity below manual threshold for all five stores (measured after begin); end state of sitting 1: equal in every compared field. compared: service.source (12), service.build (12), service.deploy ( ... 8342457e92904def41eaa2790773b5dd2e8b84545081f3a52afbff55af91ed7d', [
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 17),]),
+    'capacity|capacity|what it says': ('["capacity below manual threshold for all five stores (measured after begin); end state of sitting 1: equal in every compared field. compared: service.source (12), service.build (12), service.deploy ( ... 47b66cefb973c483c4b237fc793f17b28220ca1ed4481e7b5cc4db680573e011', [
         ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 0), ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 1),
         ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 2), ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 3),
         ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 4), ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 5),
-        ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 6), ('sitting_runner.EVIDENCE_KINDS', (16, 1), 'row', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (16, 1, 0, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (16, 1, 0, 1, 0), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (16, 1, 0, 1, 0), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (16, 1), 'row', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (16, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (16, 1), 'row', 3),
-        ('sitting_runner.EVIDENCE_KINDS', (16, 1), 'row', 4),]),
+        ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 6), ('sitting_runner.EVIDENCE_KINDS', (17, 1), 'row', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (17, 1, 0, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (17, 1, 0, 1, 0), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (17, 1, 0, 1, 0), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (17, 1), 'row', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (17, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (17, 1), 'row', 3),
+        ('sitting_runner.EVIDENCE_KINDS', (17, 1), 'row', 4), ('sitting_runner.STEP_CHANGES', (), 'dict', 7),
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 8), ('sitting_runner.STEP_CHANGES', (), 'dict', 9),
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 10), ('sitting_runner.STEP_CHANGES', (), 'dict', 11),
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 12), ('sitting_runner.STEP_CHANGES', (), 'dict', 14),
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 15),]),
+    'changed last|compliance-commission': ('{"backup-trigger": "secret-commit", "client-portal": "secret-commit", "compliance": "compliance-commission", "coordinator": "secret-commit", "detection": "production-branch-repoint", "finance": "secret-commit", "ledger": "secret-commit", "legal": "secret-commit", "observer": "secret-commit", "orchestrator": "production-branch-repoint", "seo": "secret-commit", "stripe-gateway": "production-branch-repoint"}', [
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 3),]),
+    'changed last|ledger-switch': ('{"backup-trigger": "secret-commit", "client-portal": "secret-commit", "compliance": "ledger-switch", "coordinator": "secret-commit", "detection": "production-branch-repoint", "finance": "secret-commit", "ledger": "ledger-switch", "legal": "secret-commit", "observer": "secret-commit", "orchestrator": "production-branch-repoint", "seo": "secret-commit", "stripe-gateway": "production-branch-repoint"}', [
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 4),]),
+    'changed last|owner-limits': ('{"backup-trigger": "secret-commit", "client-portal": "secret-commit", "compliance": "routing", "coordinator": "secret-commit", "detection": "routing", "finance": "owner-limits", "ledger": "owner-limits", "legal": "owner-limits", "observer": "secret-commit", "orchestrator": "routing", "seo": "owner-limits", "stripe-gateway": "routing"}', [
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 6),]),
+    'changed last|production-branch-repoint': ('{"detection": "production-branch-repoint", "ledger": "production-branch-repoint", "orchestrator": "production-branch-repoint", "stripe-gateway": "production-branch-repoint"}', [
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 0),]),
     'closed-configuration|converge|as it is': ('ok', [
         ('sitting_runner.EXPECTED_STEPS', (), 'tuple', 2), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 2),
         ('freeze_plan.SERVICE_KEYS', (), 'tuple', 0), ('freeze_plan.SERVICE_KEYS', (0,), 'set', 0),]),
     'closed-configuration|converge|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 2),]),
-    'closed-configuration|converge|what it says': ('["converge: 1 differences, every one removed by a frozen closed-configuration operation (table above); against the state after them: 1 differences (finance:names-extra:FINANCE_DATA_DIR). compared: ser ... 88fa914383397aa77a29ff17d6cb80183b9ca76949fee3f867254a1e2ad0c05d', [
+    'closed-configuration|converge|what it says': ('["converge: 1 differences, every one removed by a frozen closed-configuration operation (table above); against the state after them: 1 differences (finance:names-extra:FINANCE_DATA_DIR). compared: ser ... fe5a9ca84941962f573824c19d2962fa3126ce19103925736dfaba80c0fcb179', [
         ('sitting_runner.CONVERGE_SETTINGS', (), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (2, 1), 'row', 0),
         ('sitting_runner.EVIDENCE_KINDS', (2, 1, 0, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (2, 1, 0, 1, 0), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (2, 1, 0, 1, 0), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (2, 1), 'row', 1),
@@ -384,13 +400,13 @@ CASES = {
         ('sitting_runner.EVIDENCE_KINDS', (2, 1), 'row', 4),]),
     'closed-configuration|staged|as it is': ('ok', [
         ('sitting_runner.STAGED_EXTRA', (), 'dict', 0), ('sitting_runner.STAGED_EXTRA', (0, 1), 'set', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 8), ('freeze_plan.ENV_KEYS', (), 'tuple', 1), ('freeze_plan.ENV_KEYS', (1,), 'set', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 9), ('freeze_plan.ENV_KEYS', (), 'tuple', 1), ('freeze_plan.ENV_KEYS', (1,), 'set', 0),
         ('freeze_plan.SERVICE_KEYS', (), 'tuple', 1), ('freeze_plan.SERVICE_KEYS', (1,), 'set', 1),]),
     'closed-configuration|staged|captured_at two hours old': ('refused:STAGED_NOT_FRESH', [
         ('sitting_runner.STAGED_KEYS', (), 'set', 0), ('sitting_runner.STAGED_KEYS', (), 'set', 1), ('sitting_runner.STAGED_KEYS', (), 'set', 2),
         ('sitting_runner.STAGED_KEYS', (), 'set', 3), ('sitting_runner.CONVERGED_VALUES_KEYS', (), 'set', 0),
-        ('sitting_runner.CONVERGED_VALUES_KEYS', (), 'set', 1), ('sitting_runner.EVIDENCE_KINDS', (8, 1, 2, 1), 'tuple', 0),]),
-    'closed-configuration|staged|converged_export/captured_at two hours old': ('refused:CONVERGED_NOT_FRESH', [
+        ('sitting_runner.CONVERGED_VALUES_KEYS', (), 'set', 1), ('sitting_runner.EVIDENCE_KINDS', (9, 1, 2, 1), 'tuple', 0),]),
+    'closed-configuration|staged|converged_export/captured_at two hours old': ('refused:BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:backup-trigger', [
         ('sitting_runner.STAGED_EXTRA', (0, 1), 'set', 1),]),
     'closed-configuration|staged|converged_values/captured_at two hours old': ('refused:CONVERGED_VALUES_NOT_FRESH', [
         ('sitting_runner.STAGED_EXTRA', (0, 1), 'set', 2),]),
@@ -411,12 +427,14 @@ CASES = {
     'closed-configuration|staged|converged_values/roles|without observer': ('refused:CONVERGE_VALUES_SCHEMA', [
         ('freeze_plan.NEW', (), 'tuple', 4), ('freeze_plan.NEW_VOLUMES', (), 'tuple', 2), ('freeze_plan.KIND_SERVICES', (0, 1), 'tuple', 8),
         ('freeze_plan.KIND_SERVICES', (0, 1), 'tuple', 10), ('freeze_plan.KIND_VOLUMES', (0, 1), 'tuple', 5),]),
-    'closed-configuration|staged|what it says': ('["staged/committed services: backup-trigger,compliance,coordinator,finance,legal,observer,seo; converged: equal in every compared field. compared: service.source (12), service.build (12), service.depl ... f29670e041d0bca630443fb5e5ea44c13a95640b46b60156d392dc2ab2d705ff', [
-        ('sitting_runner.EVIDENCE_KINDS', (8, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (8, 1, 0, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (8, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (8, 1, 0, 1, 0), 'tuple', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (8, 1, 0, 1, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (8, 1), 'row', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (8, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (8, 1), 'row', 3),
-        ('sitting_runner.EVIDENCE_KINDS', (8, 1), 'row', 4),]),
+    'closed-configuration|staged|what it says': ('["staged/committed services: backup-trigger,compliance,coordinator,finance,legal,observer,seo; converged: equal in every compared field. compared: service.source (12), service.build (12), service.depl ... dcc820c5184818d3949c6623616126a9207f367b42a799354359f999508a4680', [
+        ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1, 0), 'tuple', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1, 1), 'tuple', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 4),
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 1), ('sitting_runner.STEP_CHANGES', (1, 1), 'tuple', 0),
+        ('sitting_runner.STEP_CHANGES', (1, 1), 'tuple', 1), ('sitting_runner.STEP_CHANGES', (1, 1), 'tuple', 2),]),
     'commission guard|as it is': ('ok', [
         ('sitting_runner.GUARD_KINDS', (), 'dict', 1), ('sitting_runner.GUARD_KINDS', (1, 1), 'set', 0),
         ('sitting_runner.GUARD_KINDS', (1, 1), 'set', 1),]),
@@ -486,26 +504,26 @@ CASES = {
         ('sitting_runner.FIELD_SPECS', (), 'tuple', 12), ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 1),
         ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 2), ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 3),]),
     'compliance-commission|commission_guard|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 19), ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 4),]),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 20), ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 4),]),
     'compliance-commission|commission_guard|captured_at two hours old': ('refused:GUARD_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (19, 1, 2, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 3),]),
+        ('sitting_runner.EVIDENCE_KINDS', (20, 1, 2, 1), 'tuple', 0),]),
     'compliance-commission|commission_guard|step not named': ('ok', [
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 19),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 20),]),
     'compliance-commission|commission_guard||without staged_on_compliance': ('refused:GUARD_EVIDENCE_MALFORMED', [
         ('sitting_runner.COMMISSION_GUARD_EXTRA', (), 'set', 0),]),
     'compliance-commission|commission_guard||without unrelated_staged_changes': ('refused:GUARD_EVIDENCE_MALFORMED', [
         ('sitting_runner.COMMISSION_GUARD_EXTRA', (), 'set', 1),]),
     'compliance-commission|commission|as it is': ('ok', [
         ('sitting_runner.PASS_KEYS', (), 'set', 0), ('sitting_runner.PASS_KEYS', (), 'set', 1), ('sitting_runner.PASS_KEYS', (), 'set', 2),
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 13), ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 0),]),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 14), ('sitting_runner.EVIDENCE_KINDS', (14, 1), 'row', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (14, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (14, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (14, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (14, 1), 'row', 4),]),
     'compliance-commission|commission|start_command_captured_at two hours old': ('refused:COMMISSION_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (13, 1, 2, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 3),]),
+        ('sitting_runner.EVIDENCE_KINDS', (14, 1, 2, 1), 'tuple', 0),]),
     'compliance-commission|commission|step not named': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 4),
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 13),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 14),]),
     'compliance-commission|commission||without listener_started': ('refused:COMMISSION_SCHEMA', [
         ('sitting_runner.COMMISSION_KEYS', (), 'set', 0),]),
     'compliance-commission|commission||without log_sha256': ('refused:COMMISSION_SCHEMA', [
@@ -526,23 +544,25 @@ CASES = {
     'control-activation|staged|captured_at two hours old': ('refused:HEALTH_NOT_FRESH', [
         ('sitting_runner.HEALTH_STEPS', (), 'tuple', 0),]),
     'control-activation|staged|what it says': ('["staged/committed services: coordinator,observer; control health and authentication PASS as read back; alert delivery receipt id well-formed and not one recorded earlier in this run (recorded; its de ... 19683301b9cd6900ba95b6fb3d58622c27bffe226189d8e5ea8b612f0f448dda', [
-        ('sitting_runner.EVIDENCE_KINDS', (8, 1, 0, 1), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (8, 1, 0, 1, 1), 'tuple', 1),]),
+        ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1), 'tuple', 1),]),
     'crash-notification|crash|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 14), ('sitting_runner.CRASH_KEYS', (), 'set', 0), ('sitting_runner.CRASH_KEYS', (), 'set', 3),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 15), ('sitting_runner.CRASH_KEYS', (), 'set', 0), ('sitting_runner.CRASH_KEYS', (), 'set', 3),
         ('sitting_runner.CRASH_KEYS', (), 'set', 4), ('sitting_runner.CRASH_KEYS', (), 'set', 5),]),
     'crash-notification|crash|captured_at from the future': ('refused:CRASH_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (14, 1, 2, 1), 'tuple', 0),]),
+        ('sitting_runner.EVIDENCE_KINDS', (15, 1, 2, 1), 'tuple', 0),]),
     'crash-notification|crash|crashed_at two hours old': ('refused:DEPLOYMENT_CREATED_AFTER_READBACK:backup-trigger', [
         ('sitting_runner.CRASH_KEYS', (), 'set', 1),]),
     'crash-notification|crash|deployment_created_at two hours old': ('refused:DEPLOYMENT_NOT_AFTER_BEGIN:backup-trigger', [
         ('sitting_runner.CRASH_KEYS', (), 'set', 2), ('sitting_runner.CRASH_KEYS', (), 'set', 6),]),
     'crash-notification|crash|step not named': ('ok', [
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 14),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 15),]),
     'crash-notification|crash|what it says': ('["synthetic crash of backup-trigger (D09) and its email reported; OOM and child-failure delivery remain unproven; source: the operator\'s statement that the deployment crashed and that the matching email arrived; the runner checks the target, the new deployment id and the times only", {"crash_deployment_id": "<id>", "ids": {"deployment": {"backup-trigger": ["<id>", "<t>"]}}}]', [
-        ('sitting_runner.EVIDENCE_KINDS', (14, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (14, 1, 0, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (14, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (14, 1, 0, 1, 0), 'tuple', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (14, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (14, 1), 'row', 2),
-        ('sitting_runner.EVIDENCE_KINDS', (14, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (14, 1), 'row', 4),]),
+        ('sitting_runner.EVIDENCE_KINDS', (15, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (15, 1, 0, 1), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (15, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (15, 1, 0, 1, 0), 'tuple', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (15, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (15, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (15, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (15, 1), 'row', 4),
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 13), ('sitting_runner.STEP_CHANGES', (13, 1), 'tuple', 0),
+        ('sitting_runner.STEP_CHANGES', (13, 1), 'tuple', 1), ('sitting_runner.STEP_CHANGES', (13, 1), 'tuple', 2),]),
     'credential asks|role coordinator.BACKUP_B2_APPLICATION_KEY nowhere': ('[[["compliance", "COMPLIANCE_CALLER_TOKENS"], ["finance", "FIN_CALLER_TOKENS"], ["ledger", "LEDGER_CALLERS"], ["legal", "LEGAL_CALLER_TOKENS"], ["seo", "SEO_CALLER_TOKENS"], ["backup-trigger", "BACKUP_COORD_TOKEN"], ["client-portal", "PORTAL_EVIDENCE_KEY"], ["client-portal", "PORTAL_LEGAL_CALLER_TOKEN"], ["client-portal", "PORTAL_LEGAL_SERVICE_TOKEN"], ["client-portal", "PORTAL_LINK_TAG_KEY"], ["compliance", "BACKUP_B2_KEY_ID"], ["compliance", "BACKUP_COORD_TOKEN"], ["compliance", "BACKUP_RESTIC_PASSWORD"], ["compliance", "COMPLIANCE_ANDRE_APPROVAL_TOKEN"], ["compliance", "COMPLIANCE_LEGAL_CALLER_TOKEN"], ["compliance", "COMPLIANCE_LEGAL_TOKEN"], ["compliance", "COMPLIANCE_ONBOARDING_CALLER_TOKEN"], ["compliance", "COMPLIANCE_SERVICE_TOKEN"], ["compliance", "LEDGER_SERVICE_TOKEN"], ["coordinator", "BACKUP_B2_KEY_ID"], ["coordinator", "BACKUP_COORD_TOKEN"], ["coordinator", "BACKUP_RESTIC_PASSWORD"], ["detection", "DETECTION_LEDGER_TOKEN"], ["detection", "ZBM_SERVICE_TOKEN"], ["finance", "BACKUP_B2_KEY_ID"], ["finance", "BACKUP_COORD_TOKEN"], ["finance", "BACKUP_RESTIC_PASSWORD"], ["finance", "FIN_COMPLIANCE_CALLER_TOKEN"], ["finance", "FIN_COMPLIANCE_TOKEN"], ["finance", "FIN_LEGAL_CALLER_TOKEN"], ["finance", "FIN_LEGAL_TOKEN"], ["finance", "FIN_ONBOARDING_CALLER_TOKEN"], ["finance", "FIN_SERVICE_TOKEN"], ["finance", "LEDGER_SERVICE_TOKEN"], ["ledger", "BACKUP_B2_KEY_ID"], ["ledger", "BACKUP_COORD_TOKEN"], ["ledger", "BACKUP_RESTIC_PASSWORD"], ["legal", "BACKUP_B2_KEY_ID"], ["legal", "BACKUP_COORD_TOKEN"], ["legal", "BACKUP_RESTIC_PASSWORD"], ["legal", "LEDGER_SERVICE_TOKEN"], ["legal", "LEGAL_COMPLIANCE_CALLER_TOKEN"], ["legal", "LEGAL_COMPLIANCE_TOKEN"], ["legal", "LEGAL_LINK_TAG_KEY"], ["legal", "LEGAL_ONBOARDING_CALLER_TOKEN"], ["legal", "LEGAL_SERVICE_TOKEN"], ["observer", "BACKUP_COORD_TOKEN"], ["observer", "BACKUP_RESEND_API_KEY"], ["orchestrator", "DETECTION_SERVICE_TOKEN"], ["orchestrator", "LEDGER_SERVICE_TOKEN"], ["seo", "BACKUP_B2_KEY_ID"], ["seo", "BACKUP_COORD_TOKEN"], ["seo", "BACKUP_RESTIC_PASSWORD"], ["seo", "LEDGER_SERVICE_TOKEN"], ["seo", "SEO_COMPLIANCE_CALLER_TOKEN"], ["seo", "SEO_COMPLIANCE_TOKEN"], ["seo", "SEO_FINANCE_CALLER_TOKEN"], ["seo", "SEO_FINANCE_TOKEN"], ["stripe-gateway", "STRIPE_GATEWAY_CALLER_TOKEN"], ["stripe-gateway", "STRIPE_GATEWAY_FINANCE_TOKEN"]], [["coordinator", "BACKUP_B2_APPLICATION_KEY"]]]', [
         ('credential_plan.OPERATOR_ENTERED', (1,), 'tuple', 0), ('credential_plan.OPERATOR_ENTERED', (2,), 'tuple', 0),]),
     'credential entry|compliance.LEDGER_SERVICE_TOKEN': ('ok', [
@@ -868,7 +888,8 @@ CASES = {
         ('credential_plan.DIRECT', (1, 1), 'tuple', 1), ('credential_plan.DIRECT', (1, 1, 1), 'tuple', 1),
         ('credential_plan.REQUIRED', (80,), 'tuple', 1),]),
     'cut off text|apply': ('"RAILWAY_CONFIG_APPLY_USED"', [
-        ('sitting_runner.GUARD_FATAL_RAW', (), 'tuple', 0), ('sitting_runner.GUARD_FATAL_RAW', (0,), 'tuple', 1),]),
+        ('sitting_runner.GUARD_FATAL_RAW', (), 'tuple', 0), ('sitting_runner.GUARD_FATAL_RAW', (0,), 'tuple', 1),
+        ('sitting_runner.QUOTED', (), 'dict', 0),]),
     'cut off text|status': ('"COMPLIANCE_STARTED_PAST_CONFIG_LOAD"', [
         ('sitting_runner.GUARD_FATAL_RAW', (), 'tuple', 2), ('sitting_runner.GUARD_FATAL_RAW', (2,), 'tuple', 1),]),
     'cut off text|stopped': ('"COMPLIANCE_STARTED_PAST_CONFIG_LOAD"', [
@@ -896,7 +917,7 @@ CASES = {
         ('freeze_plan.DECISION_ROW_KEYS', (), 'tuple', 0), ('freeze_plan.DECISION_ROW_KEYS', (0,), 'set', 0),
         ('freeze_plan.DECISION_ROW_KEYS', (0,), 'set', 2), ('freeze_plan.DECISION_ROW_KEYS', (), 'tuple', 1),]),
     'decision|admission change of backup-trigger': ('ok', [
-        ('freeze_plan.ALL_SERVICES', (), 'tuple', 0),]),
+        ('freeze_plan.ALL_SERVICES', (), 'tuple', 0), ('freeze_plan.ADMISSION_NEVER', (), 'dict', 3),]),
     'decision|admission change of client-portal': ('ok', [
         ('freeze_plan.ALL_SERVICES', (), 'tuple', 1),]),
     'decision|admission change of compliance': ('ok', [
@@ -918,7 +939,7 @@ CASES = {
     'decision|admission change of stripe-gateway': ('ok', [
         ('freeze_plan.ALL_SERVICES', (), 'tuple', 11),]),
     'decision|admission change of volume:compliance': ('ok', [
-        ('freeze_plan.ALL_VOLUMES', (), 'tuple', 0),]),
+        ('freeze_plan.ALL_VOLUMES', (), 'tuple', 0), ('freeze_plan.ADMISSION_NEVER', (), 'dict', 0),]),
     'decision|admission change of volume:coordinator': ('ok', [
         ('freeze_plan.ALL_VOLUMES', (), 'tuple', 1),]),
     'decision|admission change of volume:finance': ('ok', [
@@ -998,19 +1019,43 @@ CASES = {
     'decision|with admission_changes': ('ok', [
         ('freeze_plan.ALL_SERVICES', (), 'tuple', 10), ('freeze_plan.DECISION_ROW_KEYS', (1,), 'set', 0),
         ('freeze_plan.ADMISSION_CHANGE_KEYS', (), 'set', 0), ('freeze_plan.ADMISSION_CHANGE_KEYS', (), 'set', 1),
-        ('freeze_plan.ADMISSION_CHANGE_KEYS', (), 'set', 2),]),
+        ('freeze_plan.ADMISSION_CHANGE_KEYS', (), 'set', 2), ('freeze_plan.ADMISSION_NEVER', (), 'dict', 2),]),
     'decision|with decided_by': ('ok', [
         ('freeze_plan.DECISION_ROW_KEYS', (1,), 'set', 1),]),
     'decision|with question': ('ok', [
         ('freeze_plan.DECISION_ROW_KEYS', (1,), 'set', 2),]),
     'decision|with resolution': ('ok', [
         ('freeze_plan.DECISION_ROW_KEYS', (1,), 'set', 3),]),
-    'entry|STOP': ('ok', [
-        ('sitting_runner.RUN_DIR_FIXED', (), 'set', 0),]),
-    'entry|manifest.json': ('ok', [
-        ('sitting_runner.RUN_DIR_FIXED', (), 'set', 1),]),
-    'entry|writer-state.json': ('ok', [
-        ('sitting_runner.RUN_DIR_FIXED', (), 'set', 2),]),
+    'ends|COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 6),]),
+    'ends|EVIDENCE_CLAIMED_ELSEWHERE': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 13),]),
+    'ends|GUARD_EVIDENCE_MALFORMED': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 7),]),
+    'ends|GUARD_EVIDENCE_UNDECODABLE': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 8),]),
+    'ends|OPERATOR_FAIL': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 2),]),
+    'ends|RAILWAY_CONFIG_APPLY_USED': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 5),]),
+    'ends|RECORD_UNCERTAIN': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 9),]),
+    'ends|REGISTRY_DAMAGED': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 12),]),
+    'ends|RUN_DAMAGED': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 11),]),
+    'ends|SIGNAL': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 3),]),
+    'ends|SITTING1_CHANGED': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 14),]),
+    'ends|SITTING1_STOPPED': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 4),]),
+    'ends|STOP_COMMAND': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 1),]),
+    'ends|STOP_SEEN': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 0),]),
+    'ends|WRITER_UNFINISHED': ('refused:ENDED', [
+        ('sitting_runner.ENDS', (), 'dict', 10),]),
     'escape|b': ('[8]', [
         ('sitting_runner._JSON_SIMPLE_ESCAPES', (), 'dict', 0),]),
     'escape|f': ('[12]', [
@@ -1105,6 +1150,8 @@ CASES = {
         ('freeze_plan.PLATFORM_DEFAULTS', (), 'dict', 0),]),
     'export|deploy.useLegacyStacker#0': ('BASELINE_VALUE:deploy', [
         ('freeze_plan.DEPLOY_KEYS', (1,), 'set', 16),]),
+    'export|deployment differs#2': ("['detection:latestDeployment']", [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 9),]),
     'export|image digest#0': ("['legal:source']", [
         ('freeze_plan.SOURCE_KEYS', (1,), 'set', 1),]),
     'export|limitations#0': ('BASELINE_VALUE:limitations', [
@@ -1208,14 +1255,15 @@ CASES = {
     'latest full comparison|sitting': ('2026-12-23 00:09:00+00:00', [
         ('sitting_runner.FULL_COMPARISON_STEPS', (), 'tuple', 1),]),
     'ledger-switch|ledger_switch|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 11), ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 4),]),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 12), ('sitting_runner.EVIDENCE_KINDS', (12, 1), 'row', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (12, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (12, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (12, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (12, 1), 'row', 4),]),
     'ledger-switch|ledger_switch|captured_at two hours old': ('refused:LEDGER_SWITCH_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (11, 1, 2, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 3),]),
+        ('sitting_runner.EVIDENCE_KINDS', (12, 1, 2, 1), 'tuple', 0),]),
     'ledger-switch|ledger_switch|compliance_names_captured_at two hours old': ('refused:LEDGER_SWITCH_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (11, 1, 2, 1), 'tuple', 1),]),
+        ('sitting_runner.EVIDENCE_KINDS', (12, 1, 2, 1), 'tuple', 1),]),
     'ledger-switch|ledger_switch|step not named': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 1), ('sitting_runner.STEP_OF_KIND', (), 'dict', 11),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 12),]),
     'legal tokens|without COMPLIANCE_LEGAL_CALLER_TOKEN': ('refused:COMPLIANCE_LEGAL_TOKENS_ABSENT', [
         ('sitting_runner.LEGAL_TOKENS', (), 'tuple', 1),]),
     'legal tokens|without COMPLIANCE_LEGAL_TOKEN': ('refused:COMPLIANCE_LEGAL_TOKENS_ABSENT', [
@@ -1270,9 +1318,9 @@ CASES = {
         ('sitting_runner._GUARD_MARKS', (), 'set', 5),]),
     'merge|production_readback|as it is': ('ok', [
         ('sitting_runner.STEPS', (3, 3, 1), 'tuple', 1), ('sitting_runner.BY_NAME', (3, 1, 3, 1), 'tuple', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 7), ('sitting_runner.ATTEST_STEPS', (), 'tuple', 0),]),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 8), ('sitting_runner.ATTEST_STEPS', (), 'tuple', 0),]),
     'merge|production_readback|services/detection/captured_at from the future': ('refused:READBACK_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (7, 1, 2, 1), 'tuple', 0),]),
+        ('sitting_runner.EVIDENCE_KINDS', (8, 1, 2, 1), 'tuple', 0),]),
     'merge|production_readback|services/detection/captured_at two hours old': ('refused:DEPLOYMENT_CREATED_AFTER_READBACK:detection', [
         ('sitting_runner.READBACK_FIELDS', (), 'set', 0), ('sitting_runner.READBACK_FIELDS', (), 'set', 1),
         ('sitting_runner.READBACK_FIELDS', (), 'set', 4), ('sitting_runner.READBACK_FIELDS', (), 'set', 5),
@@ -1282,16 +1330,52 @@ CASES = {
     'merge|production_readback|services/detection|without deployment_id': ('refused:READBACK_SCHEMA:detection', [
         ('sitting_runner.READBACK_FIELDS', (), 'set', 3),]),
     'merge|production_readback|step not named': ('ok', [
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 7),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 8),]),
     'merge|production_readback|what it says': ('["operator attested 8 checks (exactly the step\'s 8 named checks); merge commit is on main\'s first-parent line, brings in exactly the pinned reviewed head, and main\'s tip still holds every file the lan ... 485c0d7828a85bb2b4472877423da556ff86f0d7e93ae5703dc2eab84d144338', [
-        ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1, 0), 'tuple', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 2),
-        ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 4),]),
+        ('sitting_runner.EVIDENCE_KINDS', (8, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (8, 1, 0, 1), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (8, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (8, 1, 0, 1, 0), 'tuple', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (8, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (8, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (8, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (8, 1), 'row', 4),]),
     'merge|production_readback||wrong reviewed_head_commit': ('refused:MERGE_REVIEWED_HEAD_NOT_PLAN', [
         ('sitting_runner.STEPS', (3, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (3, 1, 3, 1), 'tuple', 0),]),
+    'must run at|compliance-commission': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (3, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (3, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (3, 1), 'tuple', 2),]),
+    'must run at|control-activation': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (12, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (12, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (12, 1), 'tuple', 2),]),
+    'must run at|ledger-switch': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (4, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (4, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (4, 1), 'tuple', 2),]),
+    'must run at|owner-activation:compliance': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (9, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (9, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (9, 1), 'tuple', 2),]),
+    'must run at|owner-activation:finance': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (10, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (10, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (10, 1), 'tuple', 2),]),
+    'must run at|owner-activation:ledger': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (7, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (7, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (7, 1), 'tuple', 2),]),
+    'must run at|owner-activation:legal': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (8, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (8, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (8, 1), 'tuple', 2),]),
+    'must run at|owner-activation:seo': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (11, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (11, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (11, 1), 'tuple', 2),]),
+    'must run at|owner-limits': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (6, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (6, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (6, 1), 'tuple', 2),]),
+    'must run at|portal': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (15, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (15, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (15, 1), 'tuple', 2),]),
+    'must run at|production-branch-repoint': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (0, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (0, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (0, 1), 'tuple', 2),]),
+    'must run at|schedule-activation': ('[]', [
+        ('sitting_runner.STEP_CHANGES', (14, 1), 'tuple', 0), ('sitting_runner.STEP_CHANGES', (14, 1), 'tuple', 1),
+        ('sitting_runner.STEP_CHANGES', (14, 1), 'tuple', 2),]),
     'named in text|compliance_deployments': ('"GUARD_EVIDENCE_MALFORMED"', [
-        ('sitting_runner.GUARD_FATAL_RAW', (1,), 'tuple', 0),]),
+        ('sitting_runner.GUARD_FATAL_RAW', (1,), 'tuple', 0), ('sitting_runner.QUOTED', (), 'dict', 1),]),
     'named in text|deployment_status': ('"GUARD_EVIDENCE_MALFORMED"', [
         ('sitting_runner.GUARD_FATAL_RAW', (2,), 'tuple', 0),]),
     'named in text|railway_config_apply_used': ('"GUARD_EVIDENCE_MALFORMED"', [
@@ -1325,12 +1409,30 @@ CASES = {
         ('freeze_plan.PLATFORM_DEPLOY_KEYS', (), 'set', 3),]),
     'new-resources|adopt|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 1),]),
-    'new-resources|adopt|what it says': ('["adopted 5 services and 3 volumes; against the plan\'s state after the repoint: equal in every compared field. compared: service.source (12), service.build (12), service.deploy (12), service.variableN ... 0ce7010ebcd5f5ac09984d84857c58197d83d3c42801226e06a990134722ef17', [
+    'new-resources|adopt|what it says': ('["adopted 5 services and 3 volumes; against the plan\'s state after the repoint: equal in every compared field. compared: service.source (12), service.build (12), service.deploy (12), service.variableN ... 6ae8ed3671b445d13ae9a7c4f0cabc295224ba7a270a7fdb38ca30ff4ce32a46', [
         ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (1, 1, 0, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (1, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (1, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 2),
         ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 4), ('freeze_plan.NEW', (), 'tuple', 1),
         ('freeze_plan.NEW', (), 'tuple', 2),]),
+    'no decision can allow|environment id': ('false', [
+        ('freeze_plan.ADMISSION_NEVER', (), 'dict', 1),]),
+    'no decision can allow|environment isEphemeral': ('true', [
+        ('freeze_plan.ADMISSION_NEVER', (1, 1), 'tuple', 0),]),
+    'no decision can allow|observer deploy:startCommand': ('true', [
+        ('freeze_plan.ADMIN_ROLES', (), 'tuple', 1), ('freeze_plan.ADMISSION_NEVER', (3, 1), 'tuple', 0),]),
+    'no decision can allow|seo mounts': ('true', [
+        ('freeze_plan.ADMISSION_NEVER', (2, 1), 'tuple', 0),]),
+    'no decision can allow|volume:legal id': ('true', [
+        ('freeze_plan.ADMISSION_NEVER', (0, 1), 'tuple', 0),]),
+    'no decision can allow|volume:legal mountPath': ('true', [
+        ('freeze_plan.ADMISSION_NEVER', (0, 1), 'tuple', 2),]),
+    'no decision can allow|volume:legal region': ('true', [
+        ('freeze_plan.ADMISSION_NEVER', (0, 1), 'tuple', 4),]),
+    'no decision can allow|volume:legal serviceId': ('true', [
+        ('freeze_plan.ADMISSION_NEVER', (0, 1), 'tuple', 1),]),
+    'no decision can allow|volume:legal sizeMB': ('true', [
+        ('freeze_plan.ADMISSION_NEVER', (0, 1), 'tuple', 3),]),
     'one time|sitting compliance-commission': ('refused:ONE_TIME_STEP_ALREADY_STARTED', [
         ('sitting_runner.ONE_TIME_STEPS', (), 'tuple', 1),]),
     'one time|sitting secret-provision': ('refused:ONE_TIME_STEP_ALREADY_STARTED', [
@@ -1380,10 +1482,11 @@ CASES = {
     'owner-activation:legal|staged||without native_health': ('refused:STAGED_SCHEMA', [
         ('sitting_runner.STAGED_EXTRA', (3, 1), 'set', 1),]),
     'owner-activation:seo|seo_activation|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 9), ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 3),]),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 10), ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 4),]),
     'owner-activation:seo|seo_activation|captured_at two hours old': ('refused:HEALTH_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (9, 1, 2, 1), 'tuple', 0),]),
+        ('sitting_runner.EVIDENCE_KINDS', (10, 1, 2, 1), 'tuple', 0),]),
     'owner-activation:seo|seo_activation|seo_capabilities_by_env|without #0': ('refused:SEO_KILL_SWITCH_NOT_ENGAGED', [
         ('sitting_runner.SEO_KILLED', (), 'set', 1),]),
     'owner-activation:seo|seo_activation|seo_capabilities_by_env|without #1': ('refused:SEO_KILL_SWITCH_NOT_ENGAGED', [
@@ -1393,19 +1496,31 @@ CASES = {
     'owner-activation:seo|seo_activation|seo_capabilities_by_env|without #3': ('refused:SEO_KILL_SWITCH_NOT_ENGAGED', [
         ('sitting_runner.SEO_KILLED', (), 'set', 0),]),
     'owner-activation:seo|seo_activation|step not named': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 4),
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 9),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 10),]),
     'portal|attest|as it is': ('ok', [
         ('sitting_runner.STEPS', (22, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (22, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (22, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (22, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.ATTEST_STEPS', (), 'tuple', 3),]),
+    'production-branch-repoint|images_before|as it is': ('ok', [
+        ('sitting_runner.IMAGE_BEFORE_FIELDS', (), 'set', 0), ('sitting_runner.IMAGE_BEFORE_FIELDS', (), 'set', 1),
+        ('sitting_runner.IMAGE_BEFORE_FIELDS', (), 'set', 2), ('sitting_runner.IMAGE_BEFORE_FIELDS', (), 'set', 3),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 6),]),
+    'production-branch-repoint|images_before|captured_at from the future': ('refused:IMAGES_BEFORE_NOT_FRESH', [
+        ('sitting_runner.EVIDENCE_KINDS', (6, 1, 2, 1), 'tuple', 0),]),
+    'production-branch-repoint|images_before|step not named': ('ok', [
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 6),]),
+    'production-branch-repoint|images_before|what it says': ('["images before the repoint: detection <sha>, ledger <sha>, orchestrator <sha>, stripe-gateway <sha>; source: the operator\'s readback; the runner checks its form, names, flags and capture time, it doe ... 5a01e47de73473b598eba8919058d469fde1b59fe7e157f684d058ec915bf05e', [
+        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (6, 1, 0, 1), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (6, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (6, 1, 0, 1, 0), 'tuple', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 4),]),
     'production-branch-repoint|repoint|as it is': ('ok', [
         ('sitting_runner.LEDGER_FIELDS', (), 'set', 0), ('sitting_runner.LEDGER_FIELDS', (), 'set', 1),
         ('sitting_runner.LEDGER_FIELDS', (), 'set', 2), ('sitting_runner.LEDGER_FIELDS', (), 'set', 3),
         ('sitting_runner.LEDGER_FIELDS', (), 'set', 4), ('sitting_runner.LEDGER_FIELDS', (), 'set', 5),
-        ('sitting_runner.LEDGER_FIELDS', (), 'set', 6), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 6),]),
+        ('sitting_runner.LEDGER_FIELDS', (), 'set', 6), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 7),]),
     'production-branch-repoint|repoint|captured_at from the future': ('refused:REPOINT_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (6, 1, 2, 1), 'tuple', 0),]),
+        ('sitting_runner.EVIDENCE_KINDS', (7, 1, 2, 1), 'tuple', 0),]),
     'production-branch-repoint|repoint|services/detection/deployment_created_at two hours old': ('refused:DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:detection', [
         ('sitting_runner.REPOINT_FIELDS', (), 'set', 0), ('sitting_runner.REPOINT_FIELDS', (), 'set', 1),
         ('sitting_runner.REPOINT_FIELDS', (), 'set', 2), ('sitting_runner.REPOINT_FIELDS', (), 'set', 4),
@@ -1420,12 +1535,12 @@ CASES = {
     'production-branch-repoint|repoint|services/stripe-gateway/deployment_created_at two hours old': ('refused:DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:stripe-gateway', [
         ('phase_templates.REPO_SOURCED', (), 'tuple', 3),]),
     'production-branch-repoint|repoint|step not named': ('ok', [
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 6),]),
-    'production-branch-repoint|repoint|what it says': ('["repointed to production@569b029, same image: detection,ledger,orchestrator,stripe-gateway; source: the operator\'s readback; the runner checks its form, names, flags and capture time, it does not rea ... ab2e502b79ddc822c77942c78ba2c98db22cc580ea1ea588c24f62037d9ce0f6', [
-        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (6, 1, 0, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (6, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (6, 1, 0, 1, 0), 'tuple', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 2),
-        ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (6, 1), 'row', 4),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 7),]),
+    'production-branch-repoint|repoint|what it says': ('["repointed to production@569b029, same image as in the file taken at begin: detection <sha>, ledger <sha>, orchestrator <sha>, stripe-gateway <sha>; source: the operator\'s readback; the runner checks ... 439240bb4881f66bf440c540041545838c9ad953ce90efc275e74e12aaf264bc', [
+        ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (7, 1, 0, 1, 0), 'tuple', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 4),]),
     'record|admission admission': ('ok', [
         ('sitting_runner.KIND_STEPS', (1, 1), 'tuple', 3),]),
     'record|admission baseline': ('ok', [
@@ -1524,6 +1639,40 @@ CASES = {
         ('sitting_runner.MARKER_KEYS', (), 'set', 2),]),
     'registry marker|without step': ('refused:EVIDENCE_REGISTRY_BROKEN', [
         ('sitting_runner.MARKER_KEYS', (), 'set', 3),]),
+    'registry says|EVIDENCE_ALREADY_USED': ('refused:ENDED', [
+        ('sitting_runner.CLAIMED_ELSEWHERE', (), 'tuple', 1),]),
+    'registry says|EVIDENCE_MARKER_BAD_CHARACTER': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 14),]),
+    'registry says|EVIDENCE_MARKER_DUPLICATE_KEY': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 10),]),
+    'registry says|EVIDENCE_MARKER_MALFORMED': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 9),]),
+    'registry says|EVIDENCE_MARKER_NON_FINITE_NUMBER': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 11),]),
+    'registry says|EVIDENCE_MARKER_NOT_AN_OBJECT': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 12),]),
+    'registry says|EVIDENCE_MARKER_NOT_A_REGULAR_FILE': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 6),]),
+    'registry says|EVIDENCE_MARKER_NOT_UTF8': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 8),]),
+    'registry says|EVIDENCE_MARKER_TOO_LARGE': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 7),]),
+    'registry says|EVIDENCE_MARKER_TOO_MANY_VALUES': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 13),]),
+    'registry says|EVIDENCE_REGISTRY': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 0),]),
+    'registry says|EVIDENCE_REGISTRY_ANCHOR_INVALID': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 4),]),
+    'registry says|EVIDENCE_REGISTRY_BROKEN': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 1),]),
+    'registry says|EVIDENCE_REGISTRY_CONFLICT': ('refused:ENDED', [
+        ('sitting_runner.CLAIMED_ELSEWHERE', (), 'tuple', 0),]),
+    'registry says|EVIDENCE_REGISTRY_MISSING': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 2),]),
+    'registry says|EVIDENCE_REGISTRY_UNANCHORED': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 3),]),
+    'registry says|JSON_TOO_DEEP': ('refused:ENDED', [
+        ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 5),]),
     'rehearsal|a good plan': ('["baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration", "secret-provision", "secret-commit", "compliance-commission", "ledger-switch", "routing", "owner-limits", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance", "owner-activation:finance", "owner-activation:seo", "control-activation", "crash-notification", "schedule-activation", "backup-proof", "schedule-removal", "portal", "capacity"]', [
         ('sitting_runner.SITTING_STEPS', (), 'tuple', 0), ('sitting_runner.SITTING_STEPS', (), 'tuple', 1),
         ('sitting_runner.SITTING_STEPS', (), 'tuple', 2), ('sitting_runner.SITTING_STEPS', (), 'tuple', 3),
@@ -1540,12 +1689,12 @@ CASES = {
         ('provision_operator.AUTHORIZED_TARGET', (), 'dict', 0), ('provision_operator.AUTHORIZED_TARGET', (), 'dict', 1),
         ('provision_operator.AUTHORIZED_TARGET', (), 'dict', 2), ('provision_operator.AUTHORIZED_TARGET', (), 'dict', 3),]),
     'routing|routing|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 12), ('sitting_runner.ROUTING_REDEPLOYED', (), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 13), ('sitting_runner.ROUTING_REDEPLOYED', (), 'tuple', 0),
         ('sitting_runner.LEDGER_READBACK_FIELDS', (), 'set', 0),]),
     'routing|routing|captured_at two hours old': ('refused:READBACK_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (12, 1, 2, 1), 'tuple', 0),]),
+        ('sitting_runner.EVIDENCE_KINDS', (13, 1, 2, 1), 'tuple', 0),]),
     'routing|routing|services/detection/captured_at from the future': ('refused:READBACK_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (12, 1, 2, 1), 'tuple', 1),]),
+        ('sitting_runner.EVIDENCE_KINDS', (13, 1, 2, 1), 'tuple', 1),]),
     'routing|routing|services/detection/deployment_created_at two hours old': ('refused:DEPLOYMENT_NOT_AFTER_BEGIN:detection', [
         ('sitting_runner.LEDGER_READBACK_FIELDS', (), 'set', 1),]),
     'routing|routing|services/detection|without deployment_id': ('refused:READBACK_SCHEMA:detection', [
@@ -1560,44 +1709,47 @@ CASES = {
     'routing|routing|services/stripe-gateway/deployment_created_at two hours old': ('refused:DEPLOYMENT_NOT_AFTER_BEGIN:stripe-gateway', [
         ('sitting_runner.ROUTING_REDEPLOYED', (), 'tuple', 2),]),
     'routing|routing|step not named': ('ok', [
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 12),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 13),]),
     'routing|routing|what it says': ('["staged/committed services: compliance,detection,finance,legal,orchestrator,seo,stripe-gateway; detection,orchestrator,stripe-gateway read back production@569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a (fr ... b34bba6d2a382973946292a055de9fb8412c2d23ab6dd06068a8899dea1fd049', [
-        ('sitting_runner.EVIDENCE_KINDS', (12, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (12, 1, 0, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (12, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (12, 1, 0, 1, 0), 'tuple', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (12, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (12, 1), 'row', 2),
-        ('sitting_runner.EVIDENCE_KINDS', (12, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (12, 1), 'row', 4),]),
+        ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (13, 1, 0, 1), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (13, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (13, 1, 0, 1, 0), 'tuple', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 4),
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 5), ('sitting_runner.STEP_CHANGES', (5, 1), 'tuple', 0),
+        ('sitting_runner.STEP_CHANGES', (5, 1), 'tuple', 1), ('sitting_runner.STEP_CHANGES', (5, 1), 'tuple', 2),
+        ('sitting_runner.STEP_CHANGES', (5, 1, 2), 'tuple', 0),]),
     'schedule-activation|schedule|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 15), ('sitting_runner.EVIDENCE_KINDS', (15, 1), 'row', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (15, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (15, 1), 'row', 3),]),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 16), ('sitting_runner.EVIDENCE_KINDS', (16, 1), 'row', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (16, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (16, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (16, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (16, 1), 'row', 4),]),
     'schedule-activation|schedule|captured_at two hours old': ('refused:SCHEDULE_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (15, 1, 2, 1), 'tuple', 0),]),
+        ('sitting_runner.EVIDENCE_KINDS', (16, 1, 2, 1), 'tuple', 0),]),
     'schedule-activation|schedule|step not named': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (15, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (15, 1), 'row', 4),
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 15),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 16),]),
     'schedule-removal|attest|as it is': ('ok', [
         ('sitting_runner.STEPS', (21, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (21, 1, 3, 1), 'tuple', 0),
         ('sitting_runner.ATTEST_STEPS', (), 'tuple', 2),]),
     'secret-commit|compliance_guard|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 17),]),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 18),]),
     'secret-commit|compliance_guard|captured_at two hours old': ('refused:GUARD_NOT_FRESH', [
         ('sitting_runner.GUARD_KEYS', (), 'set', 0), ('sitting_runner.GUARD_KEYS', (), 'set', 1), ('sitting_runner.GUARD_KEYS', (), 'set', 2),
-        ('sitting_runner.GUARD_KEYS', (), 'set', 3), ('sitting_runner.EVIDENCE_KINDS', (17, 1, 2, 1), 'tuple', 0),]),
+        ('sitting_runner.GUARD_KEYS', (), 'set', 3), ('sitting_runner.EVIDENCE_KINDS', (18, 1, 2, 1), 'tuple', 0),]),
     'secret-commit|compliance_guard|step not named': ('ok', [
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 17),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 18),]),
     'secret-commit|compliance_guard|what it says': ('["compliance guard: 0 deployment(s), each stopped at config.load; Legal triple incomplete; no config apply; source: the operator\'s readback; the runner checks its form, names, flags and capture time, it does not read Railway itself", null]', [
-        ('sitting_runner.EVIDENCE_KINDS', (17, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (17, 1), 'row', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (17, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (17, 1), 'row', 3),
-        ('sitting_runner.EVIDENCE_KINDS', (17, 1), 'row', 4),]),
+        ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 3),
+        ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 4),]),
     'secret-commit|secret_commit|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 10),]),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 11),]),
     'secret-commit|secret_commit|captured_at two hours old': ('refused:READBACK_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (10, 1, 2, 1), 'tuple', 0),]),
+        ('sitting_runner.EVIDENCE_KINDS', (11, 1, 2, 1), 'tuple', 0),]),
     'secret-commit|secret_commit|live_names_captured_at two hours old': ('refused:READBACK_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (10, 1, 2, 1), 'tuple', 2),]),
+        ('sitting_runner.EVIDENCE_KINDS', (11, 1, 2, 1), 'tuple', 2),]),
     'secret-commit|secret_commit|live_variable_names|wrong client-portal': ('refused:SECRET_COMMIT_SCHEMA', [
         ('freeze_plan.KIND_SERVICES', (0, 1), 'tuple', 1),]),
     'secret-commit|secret_commit|services/detection/captured_at from the future': ('refused:READBACK_NOT_FRESH', [
-        ('sitting_runner.EVIDENCE_KINDS', (10, 1, 2, 1), 'tuple', 1),]),
+        ('sitting_runner.EVIDENCE_KINDS', (11, 1, 2, 1), 'tuple', 1),]),
     'secret-commit|secret_commit|services/detection/deployment_created_at two hours old': ('refused:DEPLOYMENT_CREATED_AT_CHANGED:detection', [
         ('freeze_plan.KIND_SERVICES', (0, 1), 'tuple', 4),]),
     'secret-commit|secret_commit|services/ledger/deployment_created_at two hours old': ('refused:DEPLOYMENT_NOT_AFTER_BEGIN:ledger', [
@@ -1607,26 +1759,28 @@ CASES = {
     'secret-commit|secret_commit|services/stripe-gateway/deployment_created_at two hours old': ('refused:DEPLOYMENT_CREATED_AT_CHANGED:stripe-gateway', [
         ('freeze_plan.KIND_SERVICES', (0, 1), 'tuple', 11),]),
     'secret-commit|secret_commit|step not named': ('ok', [
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 10),]),
-    'secret-commit|secret_commit|what it says': ('["47 writer names committed, exactly writer-state.json, and read back in production by name (a name does not prove its value); production@569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a read back (commit, re ... ec7a8224f899938438fde167b7ba8bb7ff65a02a3115b3e537ec8747fe2098c5', [
-        ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (10, 1, 0, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (10, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (10, 1, 0, 1, 0), 'tuple', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 2),
-        ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 4),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 11),]),
+    'secret-commit|secret_commit|what it says': ('["47 writer names committed, exactly writer-state.json, and read back in production by name (a name does not prove its value); production@569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a read back (commit, re ... 8bbd500416aed38f94e8f7ab95e763d10e5efe6b2dbba4f9ebc8adc87b46d893', [
+        ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (11, 1, 0, 1), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (11, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (11, 1, 0, 1, 0), 'tuple', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 4),
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 2), ('sitting_runner.STEP_CHANGES', (2, 1), 'tuple', 0),
+        ('sitting_runner.STEP_CHANGES', (2, 1), 'tuple', 1), ('sitting_runner.STEP_CHANGES', (2, 1), 'tuple', 2),]),
     'secret-commit|writer_export|as it is': ('ok', [
-        ('sitting_runner.EXPECTED_STEPS', (), 'tuple', 3), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 18),]),
+        ('sitting_runner.EXPECTED_STEPS', (), 'tuple', 3), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 19),]),
     'secret-commit|writer_export|step not named': ('ok', [
-        ('sitting_runner.STEP_OF_KIND', (), 'dict', 18),]),
-    'secret-commit|writer_export|what it says': ('["production against the state after secret-provision (names only: a name does not prove its value): equal in every compared field. compared: service.source (12), service.build (12), service.deploy (1 ... 38895de18f8dedf0eb7ad9dfc418df2e4fb68005eb1fab1756ee2684ea6fae78', [
-        ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (18, 1, 0, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (18, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (18, 1, 0, 1, 0), 'tuple', 1),
-        ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 2),
-        ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 4),]),
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 19),]),
+    'secret-commit|writer_export|what it says': ('["production against the state after secret-provision (names only: a name does not prove its value): equal in every compared field. compared: service.source (12), service.build (12), service.deploy (1 ... f97d7c0d66f59b91ca9be00e4b107557a0a4875f8a8bebebb3c6ff09aa64915c', [
+        ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (19, 1, 0, 1), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (19, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (19, 1, 0, 1, 0), 'tuple', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 2),
+        ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 4),]),
     'secret-provision|inventory|as it is': ('ok', [
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 3),]),
     'secret-provision|inventory|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 3),]),
-    'secret-provision|inventory|what it says': ('["inventory export fresh, nothing staged environment-wide (D04); against the closed-configuration state: equal in every compared field. compared: service.source (12), service.build (12), service.deplo ... dc392401ef51a59a438583ddf8975ae1ad79bba52539fcebec67076c88269b90', [
+    'secret-provision|inventory|what it says': ('["inventory export fresh, nothing staged environment-wide (D04); against the closed-configuration state: equal in every compared field. compared: service.source (12), service.build (12), service.deplo ... e05d6fe5ffe4faaaa5f4fec33232695a077718a4bbc2b2495401aba337c8cf12', [
         ('sitting_runner.EVIDENCE_KINDS', (3, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (3, 1, 0, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (3, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (3, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (3, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (3, 1), 'row', 2),
@@ -1644,10 +1798,10 @@ CASES = {
         ('sitting_runner.SIX_HOUR_STEPS', (), 'tuple', 0),]),
     'signals trapped': ('{"SIGHUP": true, "SIGINT": true, "SIGTERM": true}', [
         ('sitting_runner.TRAP', (), 'tuple', 0), ('sitting_runner.TRAP', (), 'tuple', 1), ('sitting_runner.TRAP', (), 'tuple', 2),]),
-    'sitting 1 answered|KEYSTORE_READ_FAILED': ('false', [
-        ('sitting_runner.SITTING1_ASK_AGAIN', (), 'tuple', 1),]),
-    'sitting 1 answered|SITTING1_LOCKED': ('false', [
-        ('sitting_runner.SITTING1_ASK_AGAIN', (), 'tuple', 0),]),
+    'sitting 1 answered|SITTING1_CHANGED': ('"SITTING1_CHANGED"', [
+        ('sitting_runner.SITTING1_ENDS', (), 'dict', 1),]),
+    'sitting 1 answered|SITTING1_STOPPED': ('"SITTING1_STOPPED"', [
+        ('sitting_runner.SITTING1_ENDS', (), 'dict', 0),]),
     'statement|admission': ('ok', [
         ('sitting_runner.ATTEST_STEPS', (), 'tuple', 4),]),
     'step|admission': ('{"evidence": "attest", "kind": "operator", "name": "admission", "needs": ["capacity"], "pre": null, "pre_export": null}', [
@@ -1768,7 +1922,7 @@ CASES = {
         ('sitting_runner.BY_NAME', (22, 1), 'dict', 1), ('sitting_runner.BY_NAME', (22, 1, 2, 1), 'tuple', 0),
         ('sitting_runner.BY_NAME', (22, 1), 'dict', 5), ('sitting_runner.BY_NAME', (22, 1), 'dict', 6),
         ('sitting_runner.BY_NAME', (22, 1), 'dict', 7),]),
-    'step|production-branch-repoint': ('{"evidence": "repoint", "kind": "operator", "name": "production-branch-repoint", "needs": ["decisions"], "pre": null, "pre_export": null}', [
+    'step|production-branch-repoint': ('{"evidence": "repoint", "kind": "operator", "name": "production-branch-repoint", "needs": ["decisions"], "pre": "images_before", "pre_export": null}', [
         ('sitting_runner.STEPS', (2,), 'dict', 1), ('sitting_runner.STEPS', (2,), 'dict', 2), ('sitting_runner.STEPS', (2, 2, 1), 'tuple', 0),
         ('sitting_runner.STEPS', (2,), 'dict', 5), ('sitting_runner.STEPS', (2,), 'dict', 6), ('sitting_runner.STEPS', (2,), 'dict', 7),
         ('sitting_runner.BY_NAME', (2, 1), 'dict', 0), ('sitting_runner.BY_NAME', (2, 1), 'dict', 1), ('sitting_runner.BY_NAME', (2, 1), 'dict', 2),
@@ -1810,6 +1964,28 @@ CASES = {
     'the end state': ('["deployments", "env", "services", "volumes"]', [
         ('sitting_runner.END_STATE_KEYS', (), 'set', 0), ('sitting_runner.END_STATE_KEYS', (), 'set', 1),
         ('sitting_runner.END_STATE_KEYS', (), 'set', 2), ('sitting_runner.END_STATE_KEYS', (), 'set', 3),]),
+    'the end state runs|BUILDING': ('refused:SERVICE_NOT_RUNNING_YET:legal:BUILDING:WAIT_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 2),]),
+    'the end state runs|DEPLOYING': ('refused:SERVICE_NOT_RUNNING_YET:legal:DEPLOYING:WAIT_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 3),]),
+    'the end state runs|FAILED': ('refused:SERVICE_NOT_RUNNING:legal:FAILED:REDEPLOY_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 8),]),
+    'the end state runs|INITIALIZING': ('refused:SERVICE_NOT_RUNNING_YET:legal:INITIALIZING:WAIT_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 4),]),
+    'the end state runs|NEEDS_APPROVAL': ('refused:SERVICE_NOT_RUNNING:legal:NEEDS_APPROVAL:REDEPLOY_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 12),]),
+    'the end state runs|QUEUED': ('refused:SERVICE_NOT_RUNNING_YET:legal:QUEUED:WAIT_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 5),]),
+    'the end state runs|REMOVED': ('refused:SERVICE_NOT_RUNNING:legal:REMOVED:REDEPLOY_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 10),]),
+    'the end state runs|REMOVING': ('refused:SERVICE_NOT_RUNNING_YET:legal:REMOVING:WAIT_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 7),]),
+    'the end state runs|SKIPPED': ('refused:SERVICE_NOT_RUNNING:legal:SKIPPED:REDEPLOY_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 11),]),
+    'the end state runs|SLEEPING': ('refused:SERVICE_NOT_RUNNING:legal:SLEEPING:REDEPLOY_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 1),]),
+    'the end state runs|WAITING': ('refused:SERVICE_NOT_RUNNING_YET:legal:WAITING:WAIT_AND_EXPORT_AGAIN', [
+        ('freeze_plan.DEPLOYMENT_STATUSES', (), 'dict', 6),]),
     'the export inside': ('[1, 1]', [
         ('sitting_runner.NESTED_EXPORTS', (), 'dict', 0), ('sitting_runner.NESTED_EXPORTS', (0, 1), 'tuple', 0),
         ('sitting_runner.NESTED_EXPORTS', (), 'dict', 1), ('sitting_runner.NESTED_EXPORTS', (1, 1), 'tuple', 0),]),
@@ -1955,6 +2131,7 @@ CASES = {
 }
 WITHOUT = {
     'credential_plan.REQUIRED': [((), 'set', 0), ((), 'set', 1), ((), 'set', 3), ((), 'set', 4), ((), 'set', 5), ((), 'set', 6), ((), 'set', 7)],
+    'freeze_plan.ADMIN_ROLES': [((), 'tuple', 0), ((), 'tuple', 2)],
     'freeze_plan.BUILD_FIELDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
     'freeze_plan.DEPLOY_EXCLUDED': [((), 'tuple', 0)],
     'freeze_plan.DEPLOY_FIELDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16)],
@@ -1963,10 +2140,15 @@ WITHOUT = {
     'freeze_plan.LATEST_DEPLOYMENT_KEYS': [((), 'tuple', 1)],
     'freeze_plan.STEP_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16), ((), 'tuple', 17), ((), 'tuple', 18), ((), 'tuple', 19), ((), 'tuple', 20), ((), 'tuple', 21), ((), 'tuple', 22), ((), 'tuple', 23), ((), 'tuple', 24)],
     'sitting_runner.CONTROL_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
-    'sitting_runner.EVIDENCE_KINDS': [((1, 1, 2, 1), 'tuple', 0), ((2, 1, 2, 1), 'tuple', 0), ((3, 1, 2, 1), 'tuple', 0), ((4, 1), 'row', 2), ((4, 1), 'row', 3), ((5, 1), 'row', 2), ((5, 1), 'row', 3), ((18, 1, 2, 1), 'tuple', 0), ((20, 1), 'row', 2), ((20, 1), 'row', 3)],
+    'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1), ((9, 1), 'tuple', 0), ((9, 1), 'tuple', 1), ((10, 1), 'tuple', 0), ((10, 1), 'tuple', 1), ((11, 1), 'tuple', 0), ((11, 1), 'tuple', 1), ((12, 1), 'tuple', 0), ((12, 1), 'tuple', 1), ((13, 1), 'tuple', 0), ((13, 1), 'tuple', 1), ((14, 1), 'tuple', 0), ((14, 1), 'tuple', 1)],
+    'sitting_runner.EVIDENCE_KINDS': [((0, 1, 2, 1), 'tuple', 0), ((1, 1, 2, 1), 'tuple', 0), ((2, 1, 2, 1), 'tuple', 0), ((3, 1, 2, 1), 'tuple', 0), ((4, 1), 'row', 2), ((4, 1), 'row', 3), ((5, 1), 'row', 2), ((5, 1), 'row', 3), ((19, 1, 2, 1), 'tuple', 0), ((21, 1), 'row', 2), ((21, 1), 'row', 3)],
     'sitting_runner.GUARD_KEY_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
     'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1)],
     'sitting_runner.HEALTH_STEPS': [((), 'tuple', 5)],
+    'sitting_runner.LANDED': [((), 'dict', 0), ((), 'dict', 1)],
     'sitting_runner.OWNER_ORDER': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4)],
-    'sitting_runner.STEP_OF_KIND': [((), 'dict', 8), ((), 'dict', 20)],
+    'sitting_runner.RUN_DIR_FIXED': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
+    'sitting_runner.SEE_STATUS': [((), 'dict', 0)],
+    'sitting_runner.SITTING1_ENDS': [((), 'dict', 2), ((), 'dict', 3), ((), 'dict', 4), ((), 'dict', 5)],
+    'sitting_runner.STEP_OF_KIND': [((), 'dict', 9), ((), 'dict', 21)],
 }

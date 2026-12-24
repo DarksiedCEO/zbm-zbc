@@ -165,7 +165,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_an_object_or_an_odd_flag_never_reads_as_present test_no_word_exempts_a_file
             test_an_ordinary_wrong_file_ends_nothing test_bytes_that_are_no_text_halt test_each_kind_of_file""",
         "round 20: walks what an honest run recorded or was shown (the subject, not an answer)": """
-            evidence_of_every_record_is_taken test_a_claim_without_a_record_harms_nobody test_the_rehearsal_applies_the_limit_of_every_record
+            test_what_stop_says_about_the_claims evidence_of_every_record_is_taken test_a_claim_without_a_record_harms_nobody test_the_rehearsal_applies_the_limit_of_every_record
             own test_an_honest_sitting_satisfies_it_and_its_text_says_so test_each_digest_is_shown_with_its_service_at_both_ends""",
     }.items() for n in names.split()}}
 

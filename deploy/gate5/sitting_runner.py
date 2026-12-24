@@ -427,6 +427,8 @@ STEPS = [
         'settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); '
         'record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own '
         'creation time; either the deployment the baseline export showed or a newer one)',
+        'If this file and the one of the begin name two digests for a service (REPOINT_IMAGE_DISAGREES, round 20): open the deployments of '
+        'the begin file again (also where a newer one runs), take the four rows once more with their own captured_at and add them to this file as images_again; the note then says which file was wrong',
         'Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built '
         'from the frozen plan and local git, goes through each step\'s own begin and close checks. A refusal there is a '
         'refusal here, before anything is typed: NOT_READY:<step>:<code>. It also refuses when the baseline PASS is more '
@@ -1809,6 +1811,8 @@ def nested_exports(kind, ev):
     """Identities of the evidence the verified evidence of `kind` carries inside it: its exports, and (round 19) the
     commissioning output without the readback beside it, so that another capture time does not make the output new."""
     inside = [ev[k] for k in NESTED_EXPORTS.get(kind, ()) if k in ev]
+    if kind == 'repoint' and 'images_again' in ev:
+        inside.append(ev['images_again'])  # round 20: a capture of its own; the begin file given again is EVIDENCE_ALREADY_USED
     if kind == 'commission':
         inside.append({k: ev[k] for k in COMMISSION_KEYS})
     return sorted({evidence_identity(x) for x in inside})
@@ -3680,7 +3684,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
     if kind == 'images_before':
         return images_before_check(ev, run_of(d, ctx))
     if kind == 'repoint':
-        return repoint_check(ev, frozen, run_of(d, ctx))
+        return repoint_check(ev, frozen, run_of(d, ctx), now)
     if kind == 'production_readback':
         # Round 5 (merge): the step's own named checks, plus merge-only data the runner verifies with git.
         need(type(ev) is dict and set(ev) == {'services', 'result', 'checked', 'main_merge_commit',
@@ -4061,10 +4065,8 @@ def four_images(images):
         need(not same, 'IMAGE_DIGEST_OF_TWO_SERVICES:' + n + ':' + ','.join(same))
     return ', '.join(n + ' ' + x for n, x in sorted(images.items()))
 
-def images_before_check(ev, run):
-    """Round 20 (rt-labyrinth repoint_image): before anything is begun, the image each of the four services runs, with the deployment
-    that runs it (whose id the registry knows as that service's). The close compares its own two digests with these, so a
-    digest of the wrong row has to be copied twice, into two files, to get through."""
+def image_rows(ev):
+    """The four rows of a capture of the images (the begin file; images_again), well formed."""
     need(type(ev) is dict and set(ev) == {'services', 'captured_at'}, 'IMAGES_BEFORE_SCHEMA')
     rows = ev['services']
     need(type(rows) is dict and set(rows) == set(pt.REPO_SOURCED), 'IMAGES_BEFORE_SERVICE_SET')
@@ -4072,13 +4074,47 @@ def images_before_check(ev, run):
     # The commit that runs now is the one the branch is pinned to (D07): the close demands it after the repoint, with the same image.
     for n in sorted(rows):
         need(rows[n]['deployment_commit'] == PRODUCTION_COMMIT_FULL, 'IMAGES_BEFORE_COMMIT:' + n)
+        need(type(rows[n]['deployment_id']) is str and type(rows[n]['deployment_created_at']) is str, 'IMAGES_BEFORE_SCHEMA')
+    return rows
+
+def images_before_check(ev, run):
+    """Round 20 (rt-labyrinth repoint_image): before anything is begun, the image each of the four services runs, with the deployment
+    that runs it (whose id the registry knows as that service's). The close compares its own two digests with these, so a
+    digest of the wrong row has to be copied twice, into two files, to get through."""
+    rows = image_rows(ev)
     images = {n: r['image_sha256'] for n, r in rows.items()}
     shown = four_images(images)
     others = deployments_rule(run, CUSTODY_STEP, {n: {**r, 'captured_at': ev['captured_at']} for n, r in rows.items()}, ())
     return 'images before the repoint: ' + shown + others, {'images_before': images}
 
-def repoint_check(ev, frozen, run):
-    need(type(ev) is dict and set(ev) == {'services', 'ledger', 'unrelated_staged_changes', 'captured_at'}
+def images_disagree(images, ev, begun, run, now):
+    """Round 20 (coordinator, H4): the begin file and the close file name another digest for a service. An image belongs to a deployment
+    and never changes for it; so one of the two files was copied wrong, and a third look decides: images_again, one more capture of the
+    SAME four deployments as the begin file (id and creation time; also where a newer one runs by now, the usual case after the
+    commit), taken after the close file, must give the close file's digest. Then two captures stand against the begin file, and
+    the note and the record say what was wrong. That the image is the same before and after the repoint is asked as ever.
+    Returns {service: the digest the begin file gave wrongly}."""
+    first, was = begun['facts']['images_before'], begun['facts']['ids']['deployment']
+    wrong = {n: first[n] for n in sorted(images) if images[n] != first[n]}
+    if 'images_again' in ev:
+        again = ev['images_again']
+        rows = image_rows(again)
+        need(fresh_capture(again['captured_at'], begun['at'], now, 'IMAGES_AGAIN')
+             > dt.datetime.fromisoformat(canonical_instant(ev['captured_at']).replace('Z', '+00:00')), 'IMAGES_AGAIN_NOT_AFTER_THE_CLOSE_FILE')
+        for n, r in sorted(rows.items()):
+            need(r['deployment_id'].casefold() == was[n][0].casefold() and second_of(r['deployment_created_at']) == second_of(was[n][1]),
+                 'IMAGES_AGAIN_OTHER_DEPLOYMENT:' + n)
+            need(r['image_sha256'] == images[n], 'IMAGES_AGAIN_DISAGREES:' + n)
+    elif wrong:
+        raise refused_with('REPOINT_IMAGE_DISAGREES:' + ','.join(wrong), [
+            {'service': n, 'deployment_id': was[n][0], 'digest_in_the_begin_file': x, 'digest_in_the_close_file': images[n]} for n, x in wrong.items()] + [
+            {'how': 'open the deployment of the begin file for each of the four services once more, also where a newer one runs now. If the close '
+             'file is right: take the four rows again as in the begin file, with their own captured_at, and add them to the close file as '
+             'images_again. If it is wrong: correct it. If the image really changed: redeploy the deployment of the begin file, and read back again'}])
+    return wrong
+
+def repoint_check(ev, frozen, run, now):
+    need(type(ev) is dict and set(ev) - {'images_again'} == {'services', 'ledger', 'unrelated_staged_changes', 'captured_at'}
          and is_int(ev['unrelated_staged_changes']), 'REPOINT_SCHEMA')
     need(type(ev['services']) is dict and set(ev['services']) == set(pt.REPO_SOURCED), 'REPOINT_SERVICE_SET')
     images = {}
@@ -4093,17 +4129,17 @@ def repoint_check(ev, frozen, run):
         need(HEX64.fullmatch(before) is not None and before == after, 'REPOINT_IMAGE_CHANGED:' + name)
         images[name] = after
     begun = chain_record(run.chain, CUSTODY_STEP, 'UNKNOWN')
-    first = begun['facts'].get('images_before') if begun is not None and begun['facts'] else None
-    need(type(first) is dict, 'IMAGES_BEFORE_NOT_RECORDED')
-    for name in sorted(images):
-        need(images[name] == first.get(name), 'REPOINT_IMAGE_NOT_THE_ONE_AT_BEGIN:' + name)
+    need(begun is not None and type((begun['facts'] or {}).get('images_before')) is dict, 'IMAGES_BEFORE_NOT_RECORDED')
     shown = four_images(images)
+    wrong = images_disagree(images, ev, begun, run, now)
     need(ev['unrelated_staged_changes'] == 0, 'REPOINT_STAGED_MISMATCH')
     ledger_unchanged(ev['ledger'], frozen['preserve']['ledger'])
     # Round 19: the deployment that runs after the repoint: the one the baseline export showed, or a new one.
     others = deployments_rule(run, CUSTODY_STEP, {n: {**r, 'captured_at': ev['captured_at']} for n, r in ev['services'].items()}, None)
     return ('repointed to production@' + pt.PRODUCTION_COMMIT + ', same image as in the file taken at begin: ' + shown
-            + others, {'images': images})
+            + ''.join(['; the begin file was wrong for ' + n + ': it gave ' + x + ', the close file and a later capture of the same deployment (' + begun['facts']['ids']['deployment'][n][0] + ') give '
+                       + images[n] for n, x in wrong.items()]) + others,
+            {'images': images, **({'images_before_wrong': wrong} if wrong else {})})
 
 CAPTURE_WINDOW = dt.timedelta(minutes=30)
 CAPTURE_SKEW = dt.timedelta(seconds=60)
