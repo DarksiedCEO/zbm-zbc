@@ -251,7 +251,8 @@ def _scan(amount) -> dict:
          "evidence_class": "OBSERVED",
          "recoverable_value": {"amount_usd": amount, "classification": "observed", "confidence": "high"}}
     return {"scan_id": "s", "client_id": "acme", "as_of": "2026-10-24T12:00:00Z", "data_source": "shopify:snap-x",
-            "non_live_data_source": False, "store_coverage": cov, "store_snapshot_id": "snap-x", "findings": [f],
+            "non_live_data_source": False, "agents_run": ["discount-misuse-v1"],     # integration-7 input contract (Q-SF1-1)
+            "store_coverage": cov, "store_snapshot_id": "snap-x", "findings": [f],
             "ledger_verify": {"valid": True}}
 
 
