@@ -1,0 +1,106 @@
+"""Made-up scans for the HTML report tests (docs/rr/wiring-lane-reportdoc.md). Fake store, real code: Lane D's store
+generator, the real store connector on a fake Shopify, the real detection routes in the order RunFullScan calls them.
+``python3 tests/_report_html_fx.py OUT.json`` writes the sample scan. Fake data only, no network."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+if __name__ == "__main__":
+    sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1] / "src")]
+    import conftest  # noqa: F401  (sets the test service token before api is imported)
+
+from fastapi.testclient import TestClient
+
+import api
+from _sandbox_admin import admin_catalog, admin_orders, load_store
+from _store_fakes import (CATALOG_SCOPES, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, code_app, conn,
+                          order, write_connections, write_secret)
+from conftest import TEST_SERVICE_TOKEN
+from store_connector.service import StoreService
+
+SERVICE_DIR = Path(__file__).resolve().parents[1]
+CLIENT = "example-client"
+SHOP = "example-made-up-store"
+AT = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+AUTH = {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
+ORDER_AGENTS = ("affiliate-coupon-extension", "discount-misuse", "abandoned-cart-coverage")
+EMPTY_AGENTS = {"renewal-never-triggered": "subscriptions", "server-side-attribution": "events",
+                "cross-channel-attribution": "touchpoints", "platform-integration": "statuses",
+                "contract-pricing-term-drift": "terms"}
+
+
+def extra_orders(stacked: int = 14) -> list[dict]:
+    """Orders with two codes, and payments that never completed."""
+    out = [order(100 + i, codes=[code_app("WELCOME10", pct=10.0), code_app("HOLIDAY", amount=f"{4 + i}.50")],
+                 created=AT - timedelta(days=2 + i)) for i in range(stacked)]
+    out += [order(200 + i, status=s, created=AT - timedelta(days=(3, 10, 11)[i]),
+                  lines=[{"sku": f"PAY-{i}", "quantity": 1,
+                          "originalUnitPriceSet": {"shopMoney": {"amount": "77.77", "currencyCode": "USD"}}}])
+            for i, s in enumerate(("AUTHORIZED", "AUTHORIZED", "PENDING"))]
+    out.append(order(300, test=True, created=AT - timedelta(days=5)))
+    return out
+
+
+def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: dict | None = None,
+              clean: bool = False) -> dict:
+    """One scan result as orchestrator-go answers it. ``monkey``: setattr(obj, name, value). ``clean``: no leak."""
+    if catalog is None and not clean:
+        out = work / "store"
+        done = subprocess.run([sys.executable, "devtools/sandbox_store.py", "generate", "--seed", "4242", "--out",
+                               str(out)], cwd=SERVICE_DIR, capture_output=True, text=True, timeout=120, check=False)
+        if done.returncode:
+            raise RuntimeError(done.stderr)
+        store = load_store(out)
+        catalog, orders = admin_catalog(store), (admin_orders(store) + extra_orders() if orders is None else orders)
+    elif clean:
+        catalog, orders = {"products": [], "collections": [], "menus": []}, [
+            order(i, created=AT - timedelta(days=i)) for i in range(1, 31)]
+    fake = FakeShopify(scopes=CATALOG_SCOPES, shops={SHOP: orders or []}, tokens={SHOP: TOKEN},
+                       catalogs={SHOP: catalog})
+    c = conn(CLIENT, SHOP, write_secret(work, "fake.token", TOKEN))
+    c["catalog_reads"] = True
+    service = StoreService(connections_file=write_connections(work, [c]), ledger=MemoryLedger(),
+                           transport=fake.transport, monotonic=Clock().monotonic, sleep=Clock().sleep,
+                           now=lambda: AT, compliance=AllowCompliance(), catalog_reads_enabled=True,
+                           payment_checks_enabled=True)
+    monkey(api, "STORE", service)
+    http = TestClient(api.app, headers=AUTH)
+
+    def post(path: str, body: dict) -> dict:
+        r = http.post(path, json=body)
+        if r.status_code != 200:
+            raise RuntimeError(f"{path}: {r.status_code} {r.text[:400]}")
+        return r.json()
+
+    post("/stores/sync", {"client_id": CLIENT})
+    snap = post("/stores/snapshot", {"client_id": CLIENT})
+    findings, ran = [], []
+
+    def run(agent: str, body: dict) -> None:
+        findings.extend(post(f"/agents/{agent}/detect", {"client_id": CLIENT, **body})["findings"])
+        ran.append(f"{agent}-v1")
+
+    for agent in ORDER_AGENTS:
+        run(agent, {"orders": snap["orders"]})
+    for agent, field in EMPTY_AGENTS.items():
+        run(agent, {field: [], **({"as_of": AT.isoformat()} if field == "subscriptions" else {})})
+    run("broken-store-flows", {"catalog": snap["catalog"]})
+    run("failed-payments", {"as_of": snap["coverage"]["taken_at"], "payments": snap["payments"]})
+    overlaps = post("/correlation/overlaps", {"findings": findings}) if findings else {}
+    return {"scan_id": "5a" * 16, "client_id": CLIENT, "tenant_defaulted": False,
+            "data_source": f"shopify:{snap['snapshot_id']}", "as_of": AT.isoformat(), "findings": findings,
+            "overlapping_claims": overlaps, "agents_run": ran, "non_live_data_source": False,
+            "ledger_entries_written": len(findings), "ledger_events_created": len(findings) + 2,
+            "ledger_events_already_present": 0, "ledger_append_retries": 0, "ledger_verify": {"valid": True},
+            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"]}
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        Path(sys.argv[1]).write_text(json.dumps(make_scan(Path(tmp), setattr), indent=1), encoding="utf-8")

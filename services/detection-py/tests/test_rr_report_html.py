@@ -1,0 +1,326 @@
+"""The client's HTML report (rr_report_html.py). The scans come from the real connector and detectors on a made-up
+store (_report_html_fx.py). No network."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import random
+import re
+import subprocess
+import sys
+from decimal import Decimal
+from html.parser import HTMLParser
+from pathlib import Path
+
+import pytest
+
+import rr_report
+import rr_report_html as H
+from _report_html_fx import CLIENT, make_scan
+
+DISC, BSF, PAY = "discount-misuse-v1", "broken-store-flows-v1", "failed-payments-v1"
+
+
+@pytest.fixture(scope="module")
+def _scans(tmp_path_factory):
+    mp = pytest.MonkeyPatch()
+    try:
+        yield {"leaks": make_scan(tmp_path_factory.mktemp("leaks"), mp.setattr),
+               "clean": make_scan(tmp_path_factory.mktemp("clean"), mp.setattr, clean=True)}
+    finally:
+        mp.undo()
+
+
+@pytest.fixture
+def scan(_scans):
+    return copy.deepcopy(_scans["leaks"])
+
+
+@pytest.fixture
+def clean(_scans):
+    return copy.deepcopy(_scans["clean"])
+
+
+class Page(HTMLParser):
+    VOID = {"meta", "br", "hr", "img", "link", "input", "base"}
+
+    def __init__(self, data: bytes):
+        super().__init__(convert_charrefs=True)
+        self.tags, self.attrs, self.stack, self.parts, self.bad = [], [], [], [], []
+        self.feed(data.decode("utf-8"))
+        self.close()
+        self.text = re.sub(r"\s+", " ", " ".join(self.parts))
+
+    def handle_starttag(self, tag, attrs):
+        self.tags.append(tag)
+        self.attrs += [(tag, k, v) for k, v in attrs]
+        if tag not in self.VOID:
+            self.stack.append(tag)
+
+    def handle_endtag(self, tag):
+        if not self.stack or self.stack.pop() != tag:
+            self.bad.append(tag)
+
+    def handle_data(self, data):
+        if not self.stack or self.stack[-1] not in ("style", "title"):
+            self.parts.append(data)
+
+
+def section(page: bytes, title: str) -> str:
+    """The text of one <section> by its heading."""
+    m = re.search(rf"<section><h2>{re.escape(title)}</h2>(.*?)</section>", page.decode(), re.DOTALL)
+    return Page(m.group(1).encode()).text if m else ""
+
+
+def finding(scan: dict, agent: str) -> dict:
+    return next(f for f in scan["findings"] if f["agent_id"] == agent)
+
+
+# ---- same result, same bytes ------------------------------------------------------------------------------------
+
+def test_same_result_gives_the_same_bytes_whatever_the_order_of_lists_and_keys(scan):
+    first = H.render_html(scan)
+    assert H.render_html(copy.deepcopy(scan)) == first
+    shuffled = json.loads(json.dumps(scan, sort_keys=True))
+    random.Random(7).shuffle(shuffled["findings"])
+    assert H.render_html(shuffled) == first
+    raw = json.dumps(scan).encode()
+    assert H.html_from_bytes(raw) == first
+
+
+def test_same_bytes_in_another_process_with_another_hash_seed(scan, tmp_path):
+    (tmp_path / "s.json").write_text(json.dumps(scan))
+    code = ("import sys, hashlib, rr_report_html as H;"
+            "print(hashlib.sha256(H.html_from_bytes(open(sys.argv[1], 'rb').read())).hexdigest())")
+    src = str(Path(H.__file__).parent)
+    got = set()
+    for seed, tz in (("1", "UTC"), ("2", "Asia/Tokyo")):
+        done = subprocess.run([sys.executable, "-c", code, str(tmp_path / "s.json")], capture_output=True, text=True,
+                              timeout=60, check=True, env={"PYTHONPATH": src, "PYTHONHASHSEED": seed, "TZ": tz})
+        got.add(done.stdout.strip())
+    assert got == {hashlib.sha256(H.render_html(scan)).hexdigest()}
+
+
+# ---- self-contained ---------------------------------------------------------------------------------------------
+
+def test_page_is_self_contained_and_well_formed(scan):
+    data = H.render_html(scan)
+    page = Page(data)
+    assert not page.bad and not page.stack
+    assert not set(page.tags) & {"script", "a", "img", "link", "iframe", "object", "embed", "form", "svg", "base",
+                                 "video", "audio", "source"}
+    assert not [x for x in page.attrs if x[1] in ("src", "href", "style", "action", "srcset") or x[1].startswith("on")]
+    text = data.decode()
+    assert "http://" not in text and "https://" not in text and "url(" not in text and "@import" not in text
+    assert text.count("<style>") == 1 and f"<style>{H.CSS}</style>" in text
+    csp = next(v for t, k, v in page.attrs if t == "meta" and k == "content" and "default-src" in v)
+    assert csp.startswith("default-src 'none'; style-src 'sha256-") and H.CSS_HASH in csp and "unsafe" not in csp
+    assert 'name="viewport"' in text and "@media print" in H.CSS
+
+
+HOSTILE = ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>', "</span></li></ul><h1>Refund due</h1>",
+           "\u202egnp.exe\u202c", "a\u200bb\u2066c", "x\x00\x1b[31m", "Z" + "\u0301" * 60, "\ud800lone", "&lt;b&gt;"]
+
+
+@pytest.mark.parametrize("bad", HOSTILE)
+def test_hostile_store_text_stays_text(scan, bad):
+    baseline = Page(H.render_html(scan))
+    for f in scan["findings"]:
+        if f["agent_id"] == BSF:
+            f["cause_description"] = f"The navigation link \"{bad}\" points nowhere."
+        if f["agent_id"] == DISC:
+            f["cause_description"] = f["cause_description"].replace("WELCOME10", bad)
+    data = H.render_html(scan)
+    page = Page(data)
+    assert page.tags == baseline.tags and not page.bad and not page.stack
+    text = data.decode("utf-8")
+    assert not re.search("[\u200b\u202a-\u202e\u2066-\u2069\x00-\x08\x0b-\x1f]", text)
+    assert "\u0301" * 5 not in text
+
+
+def test_hostile_text_in_every_other_text_field_stays_text(scan):
+    bad = "<b onclick=x>\u202e</b>"
+    baseline = Page(H.render_html(scan)).tags
+    cov = scan["store_coverage"]
+    cov["shop"], cov["customer_data"] = bad, bad
+    cov["agents"]["renewal-never-triggered-v1"]["why"] = bad
+    cov["counts"]["orders_excluded"][bad] = 2
+    scan["scan_id"] = scan["store_snapshot_id"] = bad
+    for f in scan["findings"]:
+        f["entity_id"], f["methodology"] = bad, bad
+    scan["overlapping_claims"] = {}
+    page = Page(H.render_html(scan))
+    assert page.tags == baseline and page.text.count("<b onclick=x>") > 8
+
+
+# ---- money --------------------------------------------------------------------------------------------------------
+
+def test_the_only_amounts_shown_are_the_checks_own_totals_and_figures(scan):
+    page = H.render_html(scan)
+    disc = [Decimal(f["recoverable_value"]["amount_usd"]) for f in scan["findings"] if f["agent_id"] == DISC]
+    assert len(disc) == 14
+    total = f"est. ${sum(disc):,.2f}"
+    assert total in section(page, "The short answer") and total in section(page, "What we found")
+    assert re.findall(r"\$[0-9,.]+[0-9]", section(page, "The short answer")) == [total[5:]]
+    assert "a year (" not in Page(page).text                       # no projection
+    rep = rr_report.build_report(scan)
+    assert rep["projections"] and all(rr_report._fmt(Decimal(p["amount_usd"])) not in page.decode()
+                                      for p in rep["projections"])
+    # every estimate says so
+    for m in re.finditer(r'class="amt">([^<]*)<', page.decode()):
+        assert m.group(1) == "" or m.group(1).startswith("est. $")
+
+
+def test_failed_payments_show_a_count_and_never_a_dollar(scan):
+    f = next(f for f in scan["findings"] if f["agent_id"] == PAY and f["recoverable_value"])
+    assert f["recoverable_value"]["amount_usd"] == "77.77" and "$77.77" in f["cause_description"]
+    page = H.render_html(scan)
+    assert "77.77" not in page.decode()
+    text = section(page, "What we found")
+    pay = text[text.index("Payments that never completed"):]
+    assert "$" not in pay and "count and no dollar figure" in pay and pay.count("Order ") >= 3
+    assert "Payments that never completed 3 orders no dollar figure" in section(page, "The short answer")
+
+
+def test_kinds_of_figure_are_never_added(scan):
+    fs = [f for f in scan["findings"] if f["agent_id"] == DISC][:2]
+    scan["findings"] = fs
+    for f, (cls, amount, label, conf) in zip(fs, (("OBSERVED", "100.01", "observed", "high"),
+                                                  ("ESTIMATED", "20.02", "attributed", "medium"))):
+        f["evidence_class"] = cls
+        f["recoverable_value"] = {"amount_usd": amount, "classification": label, "confidence": conf}
+    page = H.render_html(scan)
+    short = section(page, "The short answer")
+    assert "$100.01 read from your store's records" in short and "est. $20.02 estimate" in short
+    assert "est. $100.01" not in short and "120.03" not in page.decode() and "no overall total" in short
+
+
+def test_an_order_flagged_twice_says_do_not_add(scan):
+    f = finding(scan, DISC)
+    scan["overlapping_claims"] = {f"{CLIENT}|order|{f['entity_id']}": [f]}
+    assert "Do not add the two amounts." in Page(H.render_html(scan)).text
+    scan["overlapping_claims"] = {}
+    assert "Do not add the two amounts." not in Page(H.render_html(scan)).text
+
+
+# ---- what was and was not checked ------------------------------------------------------------------------------------
+
+def test_every_check_without_data_is_named_with_its_reason(scan):
+    page = H.render_html(scan)
+    text = section(page, "What we did not check")
+    for aid, c in scan["store_coverage"]["agents"].items():
+        assert (H.CHECK_TEXT[aid][0] in text) is (not c["covered"])
+        assert c["covered"] or c["why"][1:] in text
+    assert "7 checks could not run" in section(page, "The short answer")
+    assert "Test orders: 1." in text and "4 orders left out" in text
+
+
+def test_a_clean_result_is_said_plainly_and_only_for_what_ran(clean):
+    page = H.render_html(clean)
+    assert not clean["findings"]
+    short = section(page, "The short answer")
+    assert "We ran 3 checks and found nothing wrong." in short and "7 checks could not run" in short
+    assert not section(page, "What we found")
+    ok = section(page, "Checked, nothing found")
+    assert ok.count("Nothing found.") == 3 and "Affiliate" not in ok
+
+
+def test_a_check_the_scan_never_ran_is_not_called_clean(clean):
+    clean["agents_run"].remove(DISC)
+    page = H.render_html(clean)
+    assert "Discount codes used together" not in section(page, "Checked, nothing found")
+    assert "Discount codes used together" in section(page, "What we did not check")
+
+
+def test_nothing_ran_is_not_a_clean_result(clean):
+    clean["agents_run"] = []
+    text = Page(H.render_html(clean)).text
+    assert "None of our checks could run" in text and "found nothing wrong" not in text
+    assert "Checked, nothing found" not in text
+
+
+def test_no_orders_is_said_not_called_clean(clean):
+    clean["store_coverage"]["counts"].update(orders_read=0, orders_analysed=0)
+    assert "There were no orders to check." in section(H.render_html(clean), "Checked, nothing found")
+
+
+def test_a_read_cut_short_is_said(scan):
+    cov = scan["store_coverage"]
+    cov["window"].update(truncated_by="max_orders", lookback_limited_by_scope=True)
+    cov["catalog"].update(products_truncated_by="max_products", menu_items_unresolved=3)
+    cov["agents"][BSF] = {"covered": False, "why": "the product list was cut short"}
+    cov["payments"].update(matched_to_paid={"authorized": 2}, left_out={"schema_refused": 4},
+                           customer_matching_not_covered="customer_field_access_denied")
+    page = H.render_html(scan)
+    text = section(page, "What we did not check")
+    assert "older orders were not read" in text and "last 60 days only" in text
+    assert "The product list was cut short." in text and "3 " in text
+    for gap in H.catalog_gaps(cov["catalog"]):
+        assert gap[1:].rstrip(".") in text
+    assert "2 unpaid orders had a later paid order" in text and "4 unpaid orders could not be read" in text
+    assert "did not let us compare customers" in text
+    assert "We saw only part of your store" in section(page, "What we found")
+    assert "Orders from September 3, 2026 to December 1, 2026" in Page(page).text
+
+
+# ---- refusals and limits ---------------------------------------------------------------------------------------------
+
+def _set(path, value):
+    def change(s):
+        *head, last = path
+        for k in head:
+            s = s[k]
+        s[last] = value
+    return change
+
+
+@pytest.mark.parametrize("change", [
+    _set(("ledger_verify",), {"valid": False}), _set(("data_source",), "fixtures"),
+    _set(("non_live_data_source",), True), _set(("findings", 0, "client_id"), "someone-else"),
+    _set(("findings", 0, "recoverable_value"), None), _set(("agents_run",), None), _set(("scan_id",), None),
+    _set(("store_snapshot_id",), ""), _set(("store_coverage", "shop"), None),
+    _set(("store_coverage", "taken_at"), "yesterday"), _set(("store_coverage", "agents", DISC), {"covered": "no"}),
+    _set(("findings",), 7), _set(("findings", 0, "entity_id"), 5), _set(("store_coverage", "window"), "x")])
+def test_a_result_no_report_may_be_made_from_is_refused(scan, change):
+    change(scan)
+    with pytest.raises(rr_report.ReportInputError):
+        H.html_from_bytes(json.dumps(scan).encode())
+
+
+@pytest.mark.parametrize("raw", [b"", b"[]", b"null", b"{", b"\xff\xfe", b'{"a":1,"a":2}', b"[" * 200_000, b"{}"])
+def test_bytes_that_are_not_a_scan_are_refused(raw):
+    with pytest.raises(rr_report.ReportInputError):
+        H.html_from_bytes(raw)
+
+
+def many(scan: dict, n: int) -> dict:
+    f = finding(scan, DISC)
+    scan["findings"] = [{**f, "finding_id": f"rrf1-{i:040x}", "entity_id": f"shopify-order-{i}",
+                         "recoverable_value": {**f["recoverable_value"], "amount_usd": "1.00"}} for i in range(n)]
+    return scan
+
+
+def test_a_long_list_is_cut_and_the_report_says_so_while_totals_cover_all(scan):
+    page = H.render_html(many(scan, H.MAX_LIST_ROWS + 123))
+    text = Page(page).text
+    assert "123 more lines are not shown" in text and f"est. ${H.MAX_LIST_ROWS + 123:,}.00" in text
+    assert section(page, "Full list").count("est. $1.00") == H.MAX_LIST_ROWS
+
+
+def test_a_report_over_its_size_limit_drops_lines_never_the_limit(scan):
+    many(scan, 1500)
+    for f in scan["findings"]:
+        f["cause_description"] = "&" * 1024
+    big = len(H.render_html(scan))
+    small = H.render_html(scan, max_bytes=big // 3)
+    assert len(small) <= big // 3 and "not shown, to keep this report readable" in small.decode()
+    assert "est. $1,500.00" in small.decode()
+    with pytest.raises(rr_report.ReportInputError):
+        H.render_html(scan, max_bytes=1000)
+
+
+def test_sample_is_marked_and_a_real_report_is_not(scan):
+    assert "Sample with made-up data" in H.render_html(scan, sample=True).decode()
+    assert "Sample" not in H.render_html(scan).decode()
