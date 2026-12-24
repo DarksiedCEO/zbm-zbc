@@ -1,5 +1,6 @@
 """Acceptance tests 3 (kill at every write and every call), 4 (every answer lost once), 6 (random lives)."""
 
+import json
 import os
 import random
 from datetime import timedelta
@@ -7,6 +8,7 @@ from datetime import timedelta
 import pytest
 import states as st
 from book import Book
+from clock import iso, parse_iso
 from errors import Refused, Unavailable
 from standins import ANDRE, Killed, World, order
 from test_03_walks import STRAIGHT, mails
@@ -97,17 +99,37 @@ def test_3_real_processes_that_really_die(tmp_path):
             life(w)
             os._exit(1)
         assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 9
-        import pickle
-
         w = World(folder)
-        w.__dict__.update(pickle.loads((folder / "world").read_bytes()))
+        w.__dict__.update(_plain(json.loads((folder / "world").read_text())))
+        w.clock.at = parse_iso(w.__dict__.pop("time"))
         the_same_end(w, *life(w))
 
 
-def _leave(folder, w):
-    import pickle
+def _tagged(v):
+    """JSON has no bytes, sets, tuples or tuple keys: each container becomes [its name, its items]."""
+    if isinstance(v, bytes):
+        return ["bytes", v.hex()]
+    if isinstance(v, dict):
+        return ["dict", [[_tagged(k), _tagged(x)] for k, x in v.items()]]
+    if isinstance(v, (list, tuple, set)):
+        return [type(v).__name__, [_tagged(x) for x in v]]
+    return v
 
-    (folder / "world").write_bytes(pickle.dumps({k: v for k, v in w.__dict__.items() if k not in ("die", "kill_at")}))
+
+def _plain(v):
+    if not isinstance(v, list):
+        return v
+    name, items = v
+    if name == "bytes":
+        return bytes.fromhex(items)
+    if name == "dict":
+        return {_plain(k): _plain(x) for k, x in items}
+    return {"list": list, "tuple": tuple, "set": set}[name](_plain(x) for x in items)
+
+
+def _leave(folder, w):
+    keep = {k: v for k, v in w.__dict__.items() if k not in ("die", "kill_at", "clock")}
+    (folder / "world").write_text(json.dumps(_tagged({**keep, "time": iso(w.clock.now())})))
     os._exit(9)
 
 

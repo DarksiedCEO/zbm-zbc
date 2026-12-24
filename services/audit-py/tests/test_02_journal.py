@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from errors import BrokenLog, Unavailable
+from book import Book
 from standins import START, FixedClock, World, order
 from store import LOG_NAME, PENDING_NAME, DataDirBusy, StoreCorrupt
 
@@ -99,7 +100,7 @@ def test_13_a_log_behind_or_beside_the_ledger_does_not_start(w, tmp_path, cut):
         shutil.copytree(old, w.folder)
     else:
         log.write_bytes(raw.replace(b"CONTRACT", b"CONTRACX", 1))
-    with pytest.raises((BrokenLog, StoreCorrupt)):
+    with pytest.raises((BrokenLog, StoreCorrupt), match="chain|hash" if cut == "changed line" else "KNOWS_MORE"):
         w.desk()
     log.write_bytes(raw)  # the newer disk back in its place: it starts, the lock was given back
     w.desk().close()
@@ -156,3 +157,49 @@ def test_a_clock_that_runs_back_writes_no_earlier_time(w):
     times = [r["at"] for r in desk.log.records]
     assert times == sorted(times) and desk.book.jobs[job].state == "CLEARANCE"
     assert isinstance(w.clock, FixedClock) and os.path.exists(w.folder)
+
+
+def test_a_second_record_first_completes_the_one_that_was_set_aside(w):
+    desk = w.desk()
+    job = desk.take(order())
+    w.faults["ledger.record"] = ["", "lost"]
+    move = {"job": job, "n": 1, "from": "TAKEN", "to": "CONTRACT", "event": "yes", "why": "X", "proof": "0"}
+    with pytest.raises(Unavailable):
+        desk.journal.commit("moved", "2027-01-04T09:00:00Z", move)
+    desk.journal.commit("cancel", "2027-01-04T09:00:00Z", {"job": job})
+    assert [r["kind"] for r in desk.log.records] == ["job_taken", "moved", "cancel"]
+    assert desk.book.jobs[job].state == "CONTRACT" and desk.book.jobs[job].cancelled
+
+
+@pytest.mark.parametrize("line", [b"not json", b"{}", b"[]"])
+def test_a_line_set_aside_that_is_not_ours_stops_the_start(w, line):
+    desk = w.desk()
+    desk.take(order())
+    desk.close()
+    Path(w.folder, PENDING_NAME).write_bytes(line)
+    with pytest.raises(BrokenLog, match="DOES_NOT_FIT"):
+        w.desk()
+
+
+def test_a_line_set_aside_for_another_place_in_the_log_stops_the_start(w):
+    desk = w.desk()
+    desk.take(order())
+    first = lines(w)[0]
+    desk.tick()
+    desk.close()
+    Path(w.folder, PENDING_NAME).write_bytes(first)
+    with pytest.raises(BrokenLog, match="DOES_NOT_FIT"):
+        w.desk()
+    assert first == lines(w)[0]
+
+
+@pytest.mark.parametrize("change", [{"to": "DELIVERY"}, {"from": "CONTRACT", "to": "CLEARANCE"}, {"n": 2}])
+def test_a_move_that_is_not_in_the_table_is_never_applied(w, change):
+    desk = w.desk()
+    job = desk.take(order())
+    book = Book()
+    book.apply(desk.log.records[0])
+    move = {"job": job, "n": 1, "from": "TAKEN", "to": "CONTRACT", **change}
+    with pytest.raises(BrokenLog, match="MOVE_NOT_ALLOWED"):
+        book.apply({"kind": "moved", "at": "2027-01-04T09:00:00Z", "data": move})
+    assert book.jobs[job].state == "TAKEN"

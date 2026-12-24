@@ -383,7 +383,7 @@ def test_12_an_answer_about_another_client_stops_the_job(w, where, product):
         ({"price": None}, "WRONG_PRICE"),
         ({"currency": "EUR"}, "WRONG_PRICE"),
         ({"doc_id": "sow_seo_audit"}, "WRONG_DOCUMENT"),
-        ({"msa_version": "4"}, "WRONG_DOCUMENT"),
+        ({"msa_version": "4.0"}, "WRONG_DOCUMENT"),
         ({"in_force": False}, "NOT_IN_FORCE"),
     ],
 )
@@ -598,6 +598,8 @@ def test_a_refund_is_never_suggested_without_allow(w):
         ({"order_id": "x"}, "FORM"),
         ({"facts": {"x": "y" * 60_000}}, "FORM"),
         ({"facts": {"x": {1}}}, "FORM"),
+        ({"facts": {"legal_documents": []}}, "FORM"),
+        ({"facts": {"sanctions_attestation_id": "x"}}, "FORM"),
     ],
 )
 def test_1_an_order_that_is_not_valid_is_not_taken(w, bad, why):
@@ -644,6 +646,7 @@ def test_an_error_nobody_expected_in_one_job_does_not_stop_the_other(w):
         if client == "shop-1":
             raise ZeroDivisionError("text that must stay here")
         return real(client)
+
     desk.near.legal.accepted = accepted
     w.clock.advance(hours=2)
     desk.tick()
@@ -653,3 +656,76 @@ def test_an_error_nobody_expected_in_one_job_does_not_stop_the_other(w):
     w.clock.advance(hours=2)
     run(w, desk)
     assert desk.book.jobs[a].state == "CLEARANCE" and desk.health()["ok"]
+
+
+def test_two_providers_that_are_silent_in_turn_are_one_silence(w):
+    desk, job = at(w, "INVOICE")
+    for i in range(30):
+        w.always = {"finance.draft" if i % 2 else "compliance.read": "silent"}
+        run(w, desk)
+    assert [r for r in desk.log.records if r["kind"] == "held" and r["data"]["code"] == "PROVIDER_SILENT"]
+
+
+def test_legal_without_its_pinned_rules_is_no_answer(w):
+    desk, job = at(w, "CONTRACT")
+    w.accept(desk, job)
+    w.docs["shop-1"]["rules_pinned"] = False
+    run(w, desk, times=3)
+    assert (desk.book.jobs[job].state, desk.book.jobs[job].silent) == ("CONTRACT", "legal")
+
+
+def test_a_second_payment_is_never_kept_behind_an_end(w):
+    """Finance shows it as ``unapplied``: the report is delivered, but no end while that money is with us."""
+    desk, job = at(w, "AUDIT")
+    inv = w.invoice(desk, job)
+    inv["unapplied"] = "750.00"
+    w.walk(desk, job, to="DELIVERED")
+    w.connected["shop-1"] = False
+    run(w, desk, minutes=60 * 24 * 40, times=5)
+    assert desk.book.jobs[job].state == "DELIVERED" and "EXTRA_MONEY_IS_WITH_US" in desk.book.jobs[job].alerts
+    inv["unapplied"] = "0.00"
+    run(w, desk, times=2)
+    assert desk.book.jobs[job].state == "DONE"
+
+
+def test_all_of_one_payment_back_and_a_second_one_still_here_is_not_refunded(w):
+    desk, job = at(w, "RELEASE")
+    inv = w.invoice(desk, job)
+    w.take_back(inv)
+    inv["unapplied"] = "750.00"
+    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    run(w, desk, times=3)
+    assert desk.book.jobs[job].state == "REFUND_DUE"
+    inv["unapplied"] = "0.00"
+    run(w, desk)
+    assert desk.book.jobs[job].state == "REFUNDED"
+
+
+def test_11_a_stop_during_the_look_that_would_release_is_not_lost(w):
+    desk, job = at(w, "RELEASE")
+    j = desk.book.jobs[job]
+    desk.act(ANDRE, "release", job, j.n, sha256=j.report_sha)
+    real = desk.near.compliance.read
+
+    def read(client):
+        desk.near.compliance.read = real
+        desk.act(ANDRE, "stop", job, j.n)
+        return real(client)
+
+    desk.near.compliance.read = read
+    desk.tick()
+    assert w.states_of(desk, job)[-2:] == ["RELEASE", "REFUND_DUE"] and w.live == []
+
+
+@pytest.mark.parametrize("then", ["continue", "stop"])
+def test_an_invoice_made_by_a_call_that_later_looked_refused_is_found_again(w, then):
+    desk, job = at(w, "INVOICE")
+    w.faults["finance.draft"] = ["lost", "no REFUSED_THERE"]
+    run(w, desk, times=3)
+    j = desk.book.jobs[job]
+    assert j.hold_detail == "REFUSED_THERE" and j.invoice is None and len(w.invoices) == 1
+    desk.act(ANDRE, then, job, j.n)
+    run(w, desk)
+    assert j.invoice == "inv-1" and len(w.invoices) == 1 and j.state == ("INVOICE" if then == "continue" else "CLOSING")
+    w.walk(desk, job)
+    assert j.state == ("DONE" if then == "continue" else "CLOSED_UNPAID") and w.wrong == []

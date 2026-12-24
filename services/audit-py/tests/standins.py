@@ -29,6 +29,11 @@ MARKED = "marked.person@example.com"
 PRICES = {"store_audit": "750.00", "site_audit": "350.00"}
 
 
+MSA = {"doc_id": "client_msa", "version": "5.0", "doc_sha256": "c" * 64, "acceptance_id": "acc-msa", "in_force": True}
+LINE = {"sow_revenue_recovery": "revenue_recovery_services", "sow_seo_audit": "seo_audit_services"}
+DRAFT = {"client_id", "entity", "kind", "due_days", "payment_methods", "legal_ref", "lines"}
+
+
 class Killed(BaseException):
     """The process dies here. Nothing in the service may catch it."""
 
@@ -145,17 +150,17 @@ class World:
         j = desk.book.jobs[job]
         sow = {
             "doc_id": {"store_audit": "sow_revenue_recovery", "site_audit": "sow_seo_audit"}[j.product],
-            "version": "3",
+            "version": "3.0",
             "doc_sha256": "a" * 64,
             "acceptance_id": f"acc-{job[-6:]}",
             "in_force": True,
             "sow_number": sow_number(job),
             "price": PRICES[j.product],
             "currency": "USD",
-            "msa_version": "5",
+            "msa_version": "5.0",
             **more,
         }
-        self.docs[j.client] = {"client_id": j.client, "msa": {"version": "5", "in_force": True}, "sows": [sow]}
+        self.docs[j.client] = {"client_id": j.client, "rules_pinned": True, "msa": dict(MSA), "sows": [sow]}
 
     def invoice(self, desk, job):
         return self.invoices[desk.book.jobs[job].invoice]
@@ -255,13 +260,17 @@ class LedgerS(_S):
 class LegalS(_S):
     def accepted(self, client):
         return self.w.step(
-            "legal.accepted", lambda: self.w.docs.get(client, {"client_id": client, "msa": None, "sows": []})
+            "legal.accepted",
+            lambda: self.w.docs.get(client, {"client_id": client, "rules_pinned": True, "msa": None, "sows": []}),
         )
 
 
 class ComplianceS(_S):
     def request(self, request_id, client, facts):
         def effect():
+            want = {k: MSA[k] for k in ("doc_id", "version", "doc_sha256", "acceptance_id")}
+            if facts.get("legal_documents") != [want] or "country" not in facts:
+                raise No("FACTS_MISSING")
             if self.w.requests.setdefault(request_id, facts) != facts:
                 raise No("REQUEST_ID_USED")
             return {"decision": "ALLOW" if self.w.allow.get(client) else "NOT_YET"}
@@ -291,6 +300,11 @@ class FinanceS(_S):
                 if old != body:
                     raise No("REQUEST_ID_USED")
                 return dict(self.w.invoices[inv])
+            ref, line = body["legal_ref"], body["lines"][0]
+            if set(body) != DRAFT or body["due_days"] != 15 or line["line_code"] != LINE[ref["doc_id"]]:
+                raise No("NOT_THE_SHAPE")
+            if any(v["legal_ref"] == ref and v["status"] != "void" for v in self.w.invoices.values()):
+                raise No("ONE_INVOICE_PER_ACCEPTANCE")
             inv = f"inv-{len(self.w.invoices) + 1}"
             self.w.by_request[request_id] = (body, inv)
             self.w.invoices[inv] = {
@@ -305,6 +319,7 @@ class FinanceS(_S):
                 "paid_in_full": False,
                 "refunded": "0.00",
                 "charged_back": "0.00",
+                "unapplied": "0.00",
                 "taken_back": "none",
                 "dispute": "none",
                 "held": False,

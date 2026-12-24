@@ -17,7 +17,7 @@ import hashlib
 import json
 import os
 import threading
-from typing import Iterator, Optional
+from typing import Iterator
 
 GENESIS = "0" * 64
 LOG_NAME = "audit_log.jsonl"
@@ -65,14 +65,14 @@ def verify_lines(lines: list[bytes]) -> list[dict]:
 
 
 class RecordLog:
-    def __init__(self, data_dir: Optional[str]):
+    def __init__(self, data_dir: str | None):
         self.lock = threading.RLock()
         self.data_dir = data_dir
         self.in_memory = not data_dir
         self._lines: list[bytes] = []
-        self.path: Optional[str] = None
+        self.path: str | None = None
         self.fail_next_append = False  # tests: simulate a disk failure
-        self.fault: Optional[str] = None   # bug sweep E: a failed write could not be cut back (fail closed)
+        self.fault: str | None = None   # bug sweep E: a failed write could not be cut back (fail closed)
         self.closed = False            # V5r-Info: set by the service's close(); every write then refuses
         if data_dir:
             os.makedirs(data_dir, mode=0o700, exist_ok=True)
@@ -109,7 +109,7 @@ class RecordLog:
             return list(self._lines[start:])
 
     @property
-    def epoch(self) -> Optional[str]:
+    def epoch(self) -> str | None:
         """Identity of THIS log: the first 16 hex of its first line's SHA-256 (None while empty).
         Ledger anchors carry it, so another log's anchors are never mistaken for ours."""
         with self.lock:
@@ -212,10 +212,10 @@ class RecordLog:
     # ------------------------------------------------------------------ pending line (ADR 0012 decision 7)
 
     @property
-    def pending_path(self) -> Optional[str]:
+    def pending_path(self) -> str | None:
         return os.path.join(self.data_dir, PENDING_NAME) if self.data_dir else None
 
-    _mem_pending: Optional[bytes] = None
+    _mem_pending: bytes | None = None
 
     def write_pending(self, line: bytes) -> None:
         """Fsync the exact next line aside before its ledger anchor is recorded."""
@@ -240,7 +240,7 @@ class RecordLog:
                 except OSError as exc:
                     raise StoreWriteError(f"pending line could not be removed: {type(exc).__name__}") from exc
 
-    def read_pending(self) -> Optional[bytes]:
+    def read_pending(self) -> bytes | None:
         if not self.data_dir:
             return self._mem_pending
         try:
@@ -299,10 +299,10 @@ class DataDirLock:
     service's ``close()``) gives it back. V5-I1: ``audit.lock`` must be a regular file (``lstat``: a symlink, FIFO
     or directory planted there refuses with a clear message, never a raw OSError)."""
 
-    def __init__(self, data_dir: Optional[str]):
+    def __init__(self, data_dir: str | None):
         self._fd = None
         self.claimed = False
-        self._token: Optional[str] = None
+        self._token: str | None = None
         self._adopted = False
         self._mutex = threading.Lock()   # AEGIS a5dd261 L3: claim / holds / adopt / release_claim are atomic
         if not data_dir:
@@ -333,7 +333,7 @@ class DataDirLock:
             raise DataDirBusy(BUSY)
         self._fd = fd
 
-    def claim(self) -> Optional[str]:
+    def claim(self) -> str | None:
         """Claim the directory for one service instance; returns the claim's ownership token (None when there is no
         data directory). Only the holder of the token can release the claim or hand it to a service."""
         if self._fd is None:
@@ -348,17 +348,17 @@ class DataDirLock:
             self.claimed = True
             return self._token
 
-    def _holds(self, token: Optional[str]) -> bool:
+    def _holds(self, token: str | None) -> bool:
         import hmac as hmac_mod
         current = self._token
         return bool(self.claimed and token and current and hmac_mod.compare_digest(token, current))
 
-    def holds(self, token: Optional[str]) -> bool:
+    def holds(self, token: str | None) -> bool:
         """True only for the token of the CURRENT claim (AEGIS round 5c item 1)."""
         with self._mutex:
             return self._holds(token)
 
-    def adopt(self, token: Optional[str]) -> Optional[str]:
+    def adopt(self, token: str | None) -> str | None:
         """Hand the current claim to ONE service instance: only for the current claim's token, and only once
         (AEGIS a5dd261 L4: a second service handed the same token is refused). Returns a NEW token that only the
         adopting service holds; the claimer's token stops working, so it can no longer release the adopted claim
@@ -371,7 +371,7 @@ class DataDirLock:
             self._token = secrets.token_hex(16)
             return self._token
 
-    def release_claim(self, token: Optional[str] = None) -> bool:
+    def release_claim(self, token: str | None = None) -> bool:
         """Give the claim back. Only the current claim's token releases it: a stale or wrong token is a no-op (it
         never releases another instance's claim). Returns whether it released."""
         with self._mutex:

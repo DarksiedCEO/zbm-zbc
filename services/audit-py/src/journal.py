@@ -15,7 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from typing import Callable, Optional
+from typing import Callable
 
 from errors import BrokenLog, Unavailable
 from ledger import Ledger, LedgerRefused, LedgerSilent, sha
@@ -33,7 +33,7 @@ class Journal:
     def __init__(self, log: RecordLog, ledger: Ledger, apply: Callable[[dict], None]):
         self.log, self.ledger, self._apply = log, ledger, apply
         self.lock = threading.RLock()
-        self.broken: Optional[str] = None
+        self.broken: str | None = None
         with self.lock:
             for rec in log.records:
                 apply(rec)

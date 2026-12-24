@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hmac
 from dataclasses import dataclass
-from typing import Iterable, Optional
+from typing import Iterable
 
 from errors import FounderRefused
 
@@ -21,10 +21,10 @@ HEADER = "X-Andre-Approval-Token"
 
 @dataclass(frozen=True)
 class FounderGate:
-    token: Optional[str]
+    token: str | None
 
     @classmethod
-    def build(cls, founder_token: Optional[str], service_token: Optional[str],
+    def build(cls, founder_token: str | None, service_token: str | None,
               caller_tokens: Iterable[str] = ()) -> "FounderGate":
         if not founder_token or founder_token == service_token or founder_token in set(caller_tokens):
             return cls(None)
@@ -34,7 +34,7 @@ class FounderGate:
     def configured(self) -> bool:
         return self.token is not None
 
-    def verify(self, supplied: Optional[str]) -> None:
+    def verify(self, supplied: str | None) -> None:
         if self.token is None:
             raise FounderRefused("ANDRE_NOT_CONFIGURED")
         if not supplied:

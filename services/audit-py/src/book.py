@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Optional
 
 from clock import parse_iso
 from errors import BrokenLog
@@ -22,8 +21,8 @@ class Call:
     """One outside call: intended, and perhaps answered (``yes``, ``no``, ``later``)."""
 
     at: datetime
-    request: Optional[str]
-    answer: Optional[str] = None
+    request: str | None
+    answer: str | None = None
     code: str = ""
     facts: dict = field(default_factory=dict)
 
@@ -31,7 +30,7 @@ class Call:
 @dataclass
 class Act:
     what: str
-    sha256: Optional[str]
+    sha256: str | None
     reason: str
 
 
@@ -47,24 +46,25 @@ class Job:
     n: int = 0  # moves made
     money_seen: bool = False  # never goes back
     cancelled: bool = False
-    act: Optional[Act] = None  # Andre's word in this state
+    act: Act | None = None  # Andre's word in this state
     asked_again: bool = False
     words: int = 0  # acts and wishes so far: the worker sees that a new one came in
     rejects: int = 0
-    hold: Optional[str] = None
+    hold: str | None = None
     hold_detail: str = ""
-    hold_since: Optional[datetime] = None
+    hold_since: datetime | None = None
     held: timedelta = timedelta(0)  # in this state: a deadline does not run during a hold
-    silent: Optional[str] = None  # who does not answer
-    silent_since: Optional[datetime] = None
+    silent: str | None = None  # who does not answer
+    silent_since: datetime | None = None
     calls: dict[str, Call] = field(default_factory=dict)
     tries: dict[str, int] = field(default_factory=dict)
     alerts: dict[str, str] = field(default_factory=dict)
-    legal_ref: Optional[dict] = None
-    invoice: Optional[str] = None
-    invoice_sha: Optional[str] = None
-    result_sha: Optional[str] = None
-    report_sha: Optional[str] = None
+    legal_ref: dict | None = None
+    msa_ref: dict | None = None
+    invoice: str | None = None
+    invoice_sha: str | None = None
+    result_sha: str | None = None
+    report_sha: str | None = None
     wiped: bool = False
 
     @property
@@ -87,7 +87,7 @@ class Job:
 class Book:
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
-        self.latest: Optional[datetime] = None
+        self.latest: datetime | None = None
 
     def apply(self, rec: dict) -> None:
         d, at = rec["data"], parse_iso(rec["at"])
@@ -129,7 +129,7 @@ class Book:
         j.asked_again = False
 
     def _on_contract(self, j: Job, d: dict, at: datetime) -> None:
-        j.legal_ref = d["legal_ref"]
+        j.legal_ref, j.msa_ref = d["legal_ref"], d["msa_ref"]
 
     def _on_held(self, j: Job, d: dict, at: datetime) -> None:
         j._lift(at)

@@ -10,7 +10,7 @@ import json
 import re
 import secrets
 import threading
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Callable, Mapping
 
 import states as st
 from book import Book, Job
@@ -97,7 +97,7 @@ class AuditDesk:
             )
             return job
 
-    def _kept_order(self, j: Job) -> Optional[dict]:
+    def _kept_order(self, j: Job) -> dict | None:
         """None: deleted at the end of the job, so there is nothing left to compare with."""
         try:
             return json.loads(self.near.files.get(j.id, "order", j.order_sha))["body"]
@@ -122,6 +122,7 @@ class AuditDesk:
             and isinstance(contact["email"], str)
             and _EMAIL.match(contact["email"])
             and isinstance(o["facts"], dict)
+            and not {"legal_documents", "sanctions_attestation_id"} & set(o["facts"])  # Legal's and Compliance's own
         )
         if not ok:
             raise Refused("ORDER_FORM")
@@ -149,12 +150,12 @@ class AuditDesk:
     # ---- Andre
     def act(
         self,
-        token: Optional[str],
+        token: str | None,
         what: str,
         job: str,
         move: int,
         *,
-        sha256: Optional[str] = None,
+        sha256: str | None = None,
         reason: str = "NO_REASON_GIVEN",
     ) -> None:
         """``move`` is the number on the screen he tapped, ``sha256`` the report he looked at. An old screen does

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Any, Optional, Protocol
+from typing import Any, Protocol
 
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{1,48}\Z")
 
@@ -30,7 +30,7 @@ class No(Exception):
 class NotYet(Exception):
     """``until``: an RFC 3339 time before which asking again is of no use."""
 
-    def __init__(self, why: str, until: Optional[str] = None, alert: bool = True):
+    def __init__(self, why: str, until: str | None = None, alert: bool = True):
         self.code, self.until, self.alert = code(why), until, alert
         super().__init__(self.code)
 
