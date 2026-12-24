@@ -63,6 +63,10 @@ def test_the_search_of_another_client_or_lane_does_not_count():
     attest(h, "globex-2")
     attest(h, "acme-1", lane="zbc_brand")
     assert ask(h)["allowed"] is False
+    attest(h, "acme-1")
+    h.clock.advance(minutes=1)
+    attest(h, "globex-2")                                                       # newer, and still not this client's
+    assert ask(h)["allowed"] is True
 
 
 def test_every_other_rule_is_judged_as_for_anyone():

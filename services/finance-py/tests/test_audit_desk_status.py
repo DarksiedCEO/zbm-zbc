@@ -166,6 +166,27 @@ def test_a_dispute_too_large_that_is_won_and_given_back_is_won(st):
     assert view(st, iid, "dispute", "taken_back") == ("won", "none")
 
 
+def test_a_dispute_too_large_that_is_won_but_not_given_back_is_open(st):
+    iid, _, pi = paid(st)
+    du = st.sim.dispute(pi, amount=75001)
+    st.sim.disputes[du]["status"] = "won"
+    st.ok(dispute_event(st, "closed", du))
+    assert view(st, iid, "dispute") == ("open",)
+
+
+def test_news_of_a_closed_dispute_that_cannot_be_read_opens_it_again(st):
+    iid, _, pi = paid(st)
+    du = st.sim.dispute(pi)
+    st.sim.close_dispute(du, won=True)
+    st.ok(dispute_event(st, "closed", du))
+    assert view(st, iid, "dispute") == ("won",)
+    st.sim.fail_next = [500]
+    assert dispute_event(st, "updated", du).status_code == 503
+    assert view(st, iid, "dispute") == ("open",)
+    st.ok(dispute_event(st, "updated", du))
+    assert view(st, iid, "dispute") == ("won",)
+
+
 def test_a_dispute_finance_refuses_to_book_is_open(st):
     iid, _, pi = paid(st)
     du = st.sim.dispute(pi, amount=1000)
@@ -214,7 +235,7 @@ def test_a_dispute_closed_as_an_inquiry_and_then_escalated_is_open_again(st):
     assert view(st, iid, "dispute") == ("open",)
     st.sim.disputes[du]["status"] = "lost"
     st.ok(dispute_event(st, "closed", du))
-    assert view(st, iid, "dispute")[0] in ("open", "lost")                      # never "won"
+    assert view(st, iid, "dispute") == ("open",)       # lost after a first close: Finance did not book it; Andre does
 
 
 def test_a_dispute_andre_opened_by_hand_counts(st):
