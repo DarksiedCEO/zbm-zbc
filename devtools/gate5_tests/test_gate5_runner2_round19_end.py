@@ -320,7 +320,7 @@ class Admission(Base):
         for change in (lambda b: None, names("legal", add=["X_Y"])):
             self.assertIsNotNone(self.close_baseline(d, self.production(*(() if change is None else (change,))))[0])
         new = str(uuid.uuid4())
-        got, said = self.close_baseline(d, self.production(seo, lambda b: put("seo", "latestDeployment", {"id": new, "at": b["captured_at"]})(b)))
+        got, said = self.close_baseline(d, self.production(seo, lambda b: put("seo", "latestDeployment", {"id": new, "at": b["captured_at"], "status": "SUCCESS"})(b)))
         self.assertIsNone(got)
         self.assertIn("pass_will_record", said)
         for text in ("changed since sitting 1, approved by D16-seo: seo source = ", SEO_NEW, "approved by D16-seo but not found in production: legal names-extra:NOT_THERE",

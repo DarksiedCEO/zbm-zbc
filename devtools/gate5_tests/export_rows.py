@@ -362,15 +362,17 @@ def rows():
     bad("tcp differs", ["detection:tcp"], *put(tcp, "domain", "y.proxy.rlwy.net"), *put(tcp, "proxyPort", 1, 65535),
         *put(tcp, "applicationPort", 8421), lambda b: det(b)["tcpProxies"].clear())
     bad("deployment", "BASELINE_VALUE:latestDeployment", *put(
-        det, "latestDeployment", {}, "x", 0, {"id": U1}, {"id": "x", "at": "2026-12-22T10:00:00Z"},
-        {"id": U1, "at": "x"}, {"id": U1, "at": "2019-01-01T00:00:00Z"},
-        {"id": U1, "at": "2026-02-30T00:00:00Z"}, {"id": U1, "at": "2026-12-22T10:00:00Z", "zz": 1},
+        det, "latestDeployment", {}, "x", 0, {"id": U1, "status": "SUCCESS"}, {"id": "x", "at": "2026-12-22T10:00:00Z", "status": "SUCCESS"},
+        {"id": U1, "at": "x", "status": "SUCCESS"}, {"id": U1, "at": "2019-01-01T00:00:00Z", "status": "SUCCESS"},
+        {"id": U1, "at": "2026-02-30T00:00:00Z", "status": "SUCCESS"}, {"id": U1, "at": "2026-12-22T10:00:00Z", "zz": 1, "status": "SUCCESS"},
         *({"id": U1, "at": "2026-12-22T10:00:00Z", "status": x} for x in ("", "success", "S", None, 1, "SUCCESS "))))
+    bad("deployment without its status", "BASELINE_FIELD_MISSING:service.latestDeployment.status", *put(
+        det, "latestDeployment", {"id": U1, "at": "2026-12-22T10:00:00Z"}))
     # round 20: a deployment that did not exist when the export was taken; to the microsecond
     bad("deployment after the export", "BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:detection", *put(
-        det, "latestDeployment", {"id": U1, "at": "2026-12-24T18:00:00Z"}, {"id": U1, "at": "2026-12-23T17:00:00Z"},
-        {"id": U1, "at": AFTER_CAPTURE}))
-    bad("deployment differs", ["detection:latestDeployment"], *put(det, "latestDeployment", None, {"id": U1, "at": AT_CAPTURE},
+        det, "latestDeployment", {"id": U1, "at": "2026-12-24T18:00:00Z", "status": "SUCCESS"}, {"id": U1, "at": "2026-12-23T17:00:00Z", "status": "SUCCESS"},
+        {"id": U1, "at": AFTER_CAPTURE, "status": "SUCCESS"}))
+    bad("deployment differs", ["detection:latestDeployment"], *put(det, "latestDeployment", None, {"id": U1, "at": AT_CAPTURE, "status": "SUCCESS"},
                                                                   {"id": U1, "at": "2026-12-22T10:00:00Z", "status": "CRASHED"}))
     # ---- the plan's own expectations
     bad("owner start", "OWNER_START_COMMAND_PRESENT:legal", lambda b: cfg(b, "legal")["deploy"].update(startCommand="x"))
@@ -386,7 +388,7 @@ def rows():
         *put(portal, "variableNames", ["PORT"]), *put(lambda b: portal(b)["domains"], "serviceDomains", ["x.com"]),
         *put(lambda b: portal(b)["domains"], "customDomains", ["x.com"]),
         *put(portal, "tcpProxies", [{"domain": "x.y", "proxyPort": 1, "applicationPort": 1}]),
-        *put(portal, "latestDeployment", {"id": U1, "at": "2026-12-22T10:00:00Z"}),
+        *put(portal, "latestDeployment", {"id": U1, "at": "2026-12-22T10:00:00Z", "status": "SUCCESS"}),
         lambda b: cfg(b, "client-portal").update(build={"builder": "RAILPACK"}),
         *put(pdep, "healthcheckPath", "/health"), *put(pdep, "runtime", "V3"), *put(pdep, "ipv6EgressEnabled", True))
     bad("portal build absent", ["client-portal:build"], lambda b: cfg(b, "client-portal").update(build={}))

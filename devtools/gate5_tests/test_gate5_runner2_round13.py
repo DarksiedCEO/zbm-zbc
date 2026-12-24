@@ -415,7 +415,7 @@ class RealShapeAndReview(LiveBase):
         self.assertTrue(any(":" in h for s in b["services"] for h in s["domains"]["serviceDomains"]))
         self.assertEqual(fp.freeze(json.dumps(b), reviewed_head())["kind"], "sitting")
         bad = copy.deepcopy(b)
-        svc(bad, "legal")["latestDeployment"] = {"id": "x", "at": "y"}
+        svc(bad, "legal")["latestDeployment"] = {"id": "x", "at": "y", "status": "SUCCESS"}
         self.assertEqual(refused(fp.freeze, json.dumps(bad), reviewed_head()), "BASELINE_VALUE:latestDeployment")
         bad = copy.deepcopy(b)
         svc(bad, "orchestrator")["domains"]["serviceDomains"] = ["orchestrator.up.railway.app:99999"]

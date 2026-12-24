@@ -213,7 +213,9 @@ SOURCE_KEYS = (set(), {'repo', 'branch', 'image'})
 OPEN_OBJECTS = ('environment', 'tracing')  # closed to no keys (round 6)
 # Round 13 (rt-inquisitor/rt-counterfeit/rt-gremlin real shape): Railway reports a service's latest deployment as
 # {id, at}; accepted exactly so (or absent, or {}), typed, and never compared (it changes with every deploy).
-LATEST_DEPLOYMENT_KEYS = ({'id', 'at'}, {'status'})  # round 20: status, the word Railway shows; required where the runner says 'runs'
+# Round 20 (H5): and status, the word Railway shows. The end of the sitting needs it, so the baseline must show it already: a format
+# that a later step needs is never first demanded after the repoint.
+LATEST_DEPLOYMENT_KEYS = ({'id', 'at', 'status'}, set())
 DEPLOYMENT_STATUS = re.compile('[A-Z][A-Z_]{1,31}')
 # Round 14 (rt-nemesis unowned-surface:phase_templates.py:164; brief item 1; the coordinator's read-only Railway check
 # 2026-12-22 08:40 PT, r14/live-railway-readonly-20261222b.md): the deploy settings an export may carry are DERIVED,
@@ -684,7 +686,7 @@ def check_baseline_values(b, expect, staged=None):
         need(all(type(x) is dict and set(x) == {'id', 'mountPath'} and uuid_ok(x['id']) and type(x['mountPath']) is str
                  and x['mountPath'] in mounts for x in s['volumes']), 'BASELINE_VALUE:volumes')
         ld = s['latestDeployment']
-        need(ld is None or (uuid_ok(ld.get('id')) and _instant(ld.get('at')) and _str(ld.get('status', 'SUCCESS'), DEPLOYMENT_STATUS)),
+        need(ld is None or (uuid_ok(ld.get('id')) and _instant(ld.get('at')) and _str(ld.get('status'), DEPLOYMENT_STATUS)),
              'BASELINE_VALUE:latestDeployment')
         need(ld is None or _instant(ld['at'], latest), 'BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:' + s['service']['name'])
         d = s['domains']
@@ -725,9 +727,10 @@ def check_baseline_shape(b, expect, staged=None):
              and type(s['tcpProxies']) is list and type(s['volumes']) is list, 'BASELINE_SCHEMA')
         for k in OPEN_OBJECTS:
             closed(s.get(k, {}), EMPTY_KEYS)
-        # Round 16: latestDeployment is null (no deployment) or exactly {id, at}; {} and any other value refuse.
+        # Round 16: latestDeployment is null (no deployment) or exactly {id, at, status}; {} and any other value refuse.
         ld = s['latestDeployment']
-        need(ld is None or (type(ld) is dict and LATEST_DEPLOYMENT_KEYS[0] <= set(ld) <= LATEST_DEPLOYMENT_KEYS[0] | LATEST_DEPLOYMENT_KEYS[1]),
+        need(type(ld) is not dict or not ld or 'status' in ld, 'BASELINE_FIELD_MISSING:service.latestDeployment.status')
+        need(ld is None or (type(ld) is dict and set(ld) == LATEST_DEPLOYMENT_KEYS[0]),
              'BASELINE_VALUE:latestDeployment')
         closed(cfg['build'], BUILD_KEYS)
         closed(cfg['deploy'], DEPLOY_KEYS)

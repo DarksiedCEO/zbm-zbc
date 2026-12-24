@@ -173,7 +173,7 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
 
 def images_before(frozen=None, **change):
     """Round 20: the evidence of begin production-branch-repoint: the images the four services run, taken before it."""
-    return {"captured_at": captured_at(), "services": {n: {"image_sha256": change.get(n.replace("-", "_"), IMAGES[n]), "deployment_id": i,
+    return {"captured_at": captured_at(), "services": {n: {"deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a", "image_sha256": change.get(n.replace("-", "_"), IMAGES[n]), "deployment_id": i,
                                                            "deployment_created_at": at} for n, (i, at) in running(frozen).items()}}
 
 
@@ -482,7 +482,7 @@ def authorized(baseline):
             s["config"]["source"] = None
             s["variableNames"] = []
         if n in REPO_SERVICES and s["latestDeployment"] is None:
-            s["latestDeployment"] = {"id": RUNNING[n][0], "at": RUNNING[n][1]}  # round 19: these four run today
+            s["latestDeployment"] = {"id": RUNNING[n][0], "at": RUNNING[n][1], "status": "SUCCESS"}  # round 19: these four run today
         if n == "backup-trigger":  # the trigger holds only its coordinator token (names_precheck: trigger-extra)
             s["variableNames"] = sorted(names.get(n, set()))
     return baseline
@@ -823,7 +823,7 @@ def live_shape_export(kind="sitting", captured=None, ids=None):
                          "stagedChanges": [], "variableNames": list(_LIVE_NAMES[n]), "volumes": vol,
                          "domains": {"serviceDomains": list(_DOMAINS.get(n, [])), "customDomains": []},
                          "tcpProxies": [],
-                         "latestDeployment": ({"id": _LATEST[n][0], "at": _LATEST[n][1]} if n in _LATEST else None)})
+                         "latestDeployment": ({"id": _LATEST[n][0], "at": _LATEST[n][1], "status": "SUCCESS"} if n in _LATEST else None)})
     export = {"schema": 1, "captured_at": captured or captured_at(), "authority": "live-shape-fixture",
               # Round 16: the environment-level facts are not in the r14 facts file: null (not reported).
               "environment": {"project": {"id": K.provision_operator.AUTHORIZED_TARGET["project_id"],
@@ -930,7 +930,7 @@ def independent_export(frozen, converged=False, captured=None, repointed=True):
             if x["service"]["name"] in REPOINT_SERVICES:
                 x["config"]["source"] = dict(REPOINT_SOURCE)
                 i, at = running(frozen)[x["service"]["name"]]
-                x["latestDeployment"] = {"id": i, "at": at}
+                x["latestDeployment"] = {"id": i, "at": at, "status": "SUCCESS"}
     if converged:
         by_name = {x["service"]["name"]: x for x in b["services"]}
         # Round 17 (class F): the operations are oracle_facts' literals, never the plan's own (so a wrong value in the

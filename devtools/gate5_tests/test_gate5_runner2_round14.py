@@ -92,7 +92,7 @@ class CompareBothDirections(r13.LiveBase):
         # Round 17: the portal's deployment refuses in the export check itself (EMPTY, D01), and in the comparison too.
         e = independent_export(self.frozen)
         m = model_of(e)
-        m["services"]["client-portal"]["latestDeployment"] = {"id": str(uuid.uuid4()), "at": "2026-12-22T10:00:00Z"}
+        m["services"]["client-portal"]["latestDeployment"] = {"id": str(uuid.uuid4()), "at": "2026-12-22T10:00:00Z", "status": "SUCCESS"}
         for step in ("baseline", "new-resources", "closed-configuration"):
             self.assertIn("client-portal:latestDeployment", sr.compare(m, self.expected(step)))
         svc(e, "client-portal")["latestDeployment"] = m["services"]["client-portal"]["latestDeployment"]
@@ -144,7 +144,7 @@ class CompareBothDirections(r13.LiveBase):
     def test_portal_with_a_deployment_is_not_empty(self):
         begun_at(self.run, self.plan, "new-resources")
         e = independent_export(self.frozen)
-        svc(e, "client-portal")["latestDeployment"] = {"id": str(uuid.uuid4()), "at": "2026-12-22T10:00:00Z"}
+        svc(e, "client-portal")["latestDeployment"] = {"id": str(uuid.uuid4()), "at": "2026-12-22T10:00:00Z", "status": "SUCCESS"}
         self.assertEqual(refused(sr.verify, "adopt", e, self.run, self.frozen), "ADOPT_PORTAL_NOT_EMPTY")
 
     def test_pass_text_is_exact(self):
@@ -217,10 +217,10 @@ class ExportValues(unittest.TestCase):
         self.assertEqual(self.code(lambda b: svc(b, "legal").pop("latestDeployment")),
                          "BASELINE_FIELD_MISSING:service.latestDeployment")
         ok_at = svc(self.b, "legal")["latestDeployment"]["at"]
-        cases = {"M16 id": {"id": "not-a-uuid", "at": ok_at},
-                 "M17 at not real": {"id": str(uuid.uuid4()), "at": "2026-13-45T99:99:99Z"},
-                 "at too early": {"id": str(uuid.uuid4()), "at": "0001-01-01T00:00:00Z"},
-                 "at after capture": {"id": str(uuid.uuid4()), "at": "2099-01-01T00:00:00Z"}}
+        cases = {"M16 id": {"id": "not-a-uuid", "at": ok_at, "status": "SUCCESS"},
+                 "M17 at not real": {"id": str(uuid.uuid4()), "at": "2026-13-45T99:99:99Z", "status": "SUCCESS"},
+                 "at too early": {"id": str(uuid.uuid4()), "at": "0001-01-01T00:00:00Z", "status": "SUCCESS"},
+                 "at after capture": {"id": str(uuid.uuid4()), "at": "2099-01-01T00:00:00Z", "status": "SUCCESS"}}
         for name, ld in cases.items():
             with self.subTest(name):
                 self.assertEqual(self.code(lambda b: svc(b, "legal").update(latestDeployment=ld)),

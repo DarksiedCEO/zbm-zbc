@@ -144,7 +144,7 @@ GUARD_KEYS = frozenset({'compliance_deployments', 'compliance_variable_names', '
 # Round 17 (class C): captured_at on every staged readback: the instant of the readback taken AFTER the commit (it can be
 # taken again at any time, so a slow step never strands the operator).
 STAGED_KEYS = frozenset({'staged_services', 'unrelated_staged_changes', 'readback_matches_frozen_plan', 'captured_at'})
-IMAGE_BEFORE_FIELDS = frozenset({'image_sha256', 'deployment_id', 'deployment_created_at'})  # round 20: at begin of the repoint
+IMAGE_BEFORE_FIELDS = frozenset({'deployment_commit', 'image_sha256', 'deployment_id', 'deployment_created_at'})  # round 20: at begin of the repoint
 REPOINT_FIELDS = frozenset({'source_repo', 'source_branch', 'branch_head_commit', 'deployment_commit',
                             'image_before_sha256', 'image_after_sha256', 'deployment_id', 'deployment_created_at'})  # round 19: the last two
 READBACK_FIELDS = frozenset({'source_repo', 'source_branch', 'deployment_commit', 'image_sha256', 'deployment_id',
@@ -416,8 +416,9 @@ STEPS = [
         'could ask for at secret-provision (the new backup/alert values and every existing credential: the runner '
         'cannot see which are Sealed) and asks, one by one, HELD <name> <chain head>: you hold a copy in the password '
         'manager. Anything else refuses CUSTODY_NOT_CONFIRMED and nothing is begun',
-        'Before begin (round 20): the image digest each of the four services runs now, with its deployment id and '
-        'deployment_created_at, in a file of its own (begin --evidence); take each digest from the page of that service',
+        'Before begin (round 20): the image digest each of the four services runs now, with its deployment_commit (all 40 '
+        'characters), deployment_id and deployment_created_at, in a file of its own (begin --evidence); take each digest from the '
+        'page of that service',
         'Stage source branch=production for detection, ledger, orchestrator, stripe-gateway only; nothing else '
         'staged; approve; commit',
         'If the commit started a new build, redeploy each service\'s recorded pre-repoint deployment (same image)',
@@ -546,7 +547,7 @@ STEPS = [
     step('owner-limits', 'operator', ['routing'], ['Stage approved limits on ledger, legal, finance, seo; the operator '
                                                    'reads back effective byte limits (not checked by the runner: '
                                                    'close evidence is the staged-services readback only); approve; '
-                                                   'commit'],
+                                                   'commit; no deployment is needed here: each owner is deployed at its activation'],
         'Restore pre-sitting limit settings (recorded at baseline as UNKNOWN unless exposed).', 'staged'),
     *[step('owner-activation:' + o, 'operator', ['owner-limits'] if i == 0 else ['owner-activation:' + OWNER_ORDER[i - 1]],
            [f'Set BACKUP_LAUNCH_ENABLED=1 on {o}; deploy; native health and control authentication pass before next owner',
@@ -555,7 +556,8 @@ STEPS = [
            + (['D16: authenticated /seo/v1/status kill_switches.capabilities_by_env includes audit, fetch, render, ai_probe'] if o == 'seo' else []),
            f'Set BACKUP_LAUNCH_ENABLED=0 on {o}; redeploy; stop activation order.',
            'seo_activation' if o == 'seo' else 'staged') for i, o in enumerate(OWNER_ORDER)],
-    step('control-activation', 'operator', ['owner-activation:seo'], ['Enable coordinator, then observer and alerts; authenticated control health; alert delivery receipt',
+    step('control-activation', 'operator', ['owner-activation:seo'], ['Enable coordinator, then observer and alerts; deploy each after this begin (round 20: the end state must show it); '
+        'authenticated control health; alert delivery receipt',
         'Close evidence: staged coordinator and observer, control_health "healthy", control_authentication "PASS", '
         'alert_delivery_receipt_id of the delivered test alert'],
         'Disable observer alerts and coordinator launch; redeploy.', 'staged'),
@@ -566,7 +568,9 @@ STEPS = [
         'Redeploy the recorded healthy deployment of the crash target.', 'crash'),
     step('schedule-activation', 'operator', ['crash-notification'], ['Set trigger launch, cron 0 11 * * *; read back trigger launch, cron and the observer first due; first due must equal '
         'the value recorded at closed-configuration (D12: 11:00 UTC on the day after the America/Los_Angeles date of '
-        'that close); captured_at = the instant of this readback'],
+        'that close); captured_at = the instant of this readback',
+        'Then deploy backup-trigger (round 20): its latest deployment is the one that crashed at the step before; the end state must show a '
+        'deployment created after this begin'],
         'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.', 'schedule'),
     step('backup-proof', 'operator', ['schedule-activation'], ['All-five seal/verify/restart/reopen; B2 snapshots and catalog; restore to approved empty isolated targets; reconcile; delete targets; report cost'],
         'Keep platform backup schedules; delete only approved restore targets; preservation repository untouched.', 'attest'),
@@ -579,7 +583,11 @@ STEPS = [
     # the portal is live. A HOLD leaves the step unclosed and admission closed; nothing else waits on it.
     step('capacity', 'local', ['portal'], ['Run capacity_report on fresh all-five source sizes and measured one-client growth; begin only with that evidence in hand',
         'Close evidence: measured_at, stores and (round 19) end_state_export, a full production export taken after this begin: it must '
-        'equal what the frozen plan leaves; the admission run later compares production with it'],
+        'equal what the frozen plan leaves; the admission run later compares production with it',
+        'The end state must show, for every service, a deployment created after the begin of the last step that changed it (round 20). '
+        'NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, DEPLOYMENT_GONE or an OLDER deployment names the service: redeploy its '
+        'current configuration (a removed one too), look at its health again, take a fresh export and close again. SLEEPING is accepted. '
+        'No earlier step is closed again: what it proved is recorded and compares nothing with the later deployment'],
         'None: read-only. Admission stays closed.', 'capacity'),
     step('admission', 'operator', ['capacity'], ['Alert inbox evidence, operator-run report, live Stripe configuration, SOW 4.1 price, capacity report, explicit founder GO'],
         'Admission stays closed.', 'attest'),
@@ -3226,31 +3234,38 @@ def export_deployments(ev, run):
         if newest_seen(run, name) is not None:
             step = not_older(run, name, ld['id'], ld['at'])
             same.append(name) if step is None else since.setdefault(step, []).append(name)
-        if ld.get('status', 'SUCCESS') != 'SUCCESS':
+        if ld['status'] != 'SUCCESS':
             words.append(name + ' ' + ld['status'])
     out = ''.join(['; redeployed since ' + st + ': ' + ', '.join(sorted(names)) for st, names in since.items()])
     out += '; same deployment as last seen: ' + ', '.join(sorted(same)) if same else ''
     out += '; deployment status not SUCCESS: ' + ', '.join(sorted(words)) if words else ''
-    return out + ('' if [s for s in ev['services'] if (s['latestDeployment'] or {}).get('status')] else '; the export shows no deployment status')
+    return out
 
-# Round 20 (H5): which services a step changes, and what shows that they RUN the change: a deployment created after that step began. The
-# services: 'phase' those the frozen phase of the step touches, 'writer' those the writer wrote names on, or named. Shown 'here': the
-# step's own evidence must show it, for those listed; every other one, and all of them again, at the close of capacity (runs_the_plan):
-# a variable set without a deployment (routing on the owners) runs from the owner's activation on.
+# Round 20 (H5): which services a step changes, and which of them its own evidence must show RUNNING the change: a deployment the run
+# did not know, created after the step began (must_run). (the services: 'phase' those the frozen phase of the step touches, 'writer'
+# those the writer wrote names on, 'crash target'; must run here: 'all' of them, the 'repo-sourced' ones, or 'later'; services a
+# step before it only staged, deployed here). 'later', and all of them again: at the close of capacity (runs_the_plan) every service
+# runs a deployment made after the LAST step that changed it began. ledger-switch and owner-limits only stage: routing deploys the
+# Ledger, the owner activations the owners; a variable routing sets on an owner runs from the owner's activation on.
 STEP_CHANGES = {
-    'production-branch-repoint': ('phase', ()),  # the source branch only: merge reads back commit and image
-    'closed-configuration': ('phase', 'staged_services'),
-    'secret-commit': ('writer', 'the repo-sourced ones'),
-    'compliance-commission': ('phase', ()),
-    'ledger-switch': ('phase', ()),
-    'routing': ('phase', 'detection, orchestrator, stripe-gateway, ledger'),
-    'owner-limits': ('phase', ()),
-    **{'owner-activation:' + o: ('phase', ()) for o in OWNER_ORDER},
-    'control-activation': ('phase', ()),
-    'crash-notification': ('crash target', 'backup-trigger'),
-    'schedule-activation': ('phase', ()),
-    'portal': ('phase', ()),
+    'production-branch-repoint': ('phase', 'later', ()),  # the source branch only: merge reads back commit and image
+    'closed-configuration': ('phase', 'all', ()),
+    'secret-commit': ('writer', 'repo-sourced', ()),
+    'compliance-commission': ('phase', 'later', ()),
+    'ledger-switch': ('phase', 'later', ()),
+    'routing': ('phase', 'repo-sourced', ('ledger',)),
+    'owner-limits': ('phase', 'later', ()),
+    **{'owner-activation:' + o: ('phase', 'later', ()) for o in OWNER_ORDER},
+    'control-activation': ('phase', 'later', ()),
+    'crash-notification': ('crash target', 'all', ()),
+    'schedule-activation': ('phase', 'later', ()),
+    'portal': ('phase', 'later', ()),
 }
+
+def must_run(step, changed):
+    """The services the evidence of `step` must show deployed by it; changed: the services it changed."""
+    _, here, also = STEP_CHANGES[step]
+    return sorted({'all': set(changed), 'repo-sourced': set(changed) & set(pt.REPO_SOURCED), 'later': set()}[here] | set(also))
 
 def services_changed(frozen, run, step):
     how = STEP_CHANGES[step][0]
@@ -3278,7 +3293,6 @@ def made_after(ev, name, step, begun):
     """The deployment an export shows of `name`: there is one, with its status, created after `begun` (the begin of `step`)."""
     ld = next(s['latestDeployment'] for s in ev['services'] if s['service']['name'] == name)
     need(ld is not None, 'NOT_DEPLOYED:' + name + ':' + step)
-    need('status' in ld, 'DEPLOYMENT_STATUS_NOT_IN_THE_EXPORT:' + name)
     need(canonical_instant(ld['at']) > canonical_instant(begun), 'NOT_DEPLOYED_SINCE:' + step + ':' + name)
     return ld
 
@@ -3537,7 +3551,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             proven = proven_export(ev['converged_export'], frozen, 'closed-configuration', run, begun['at'], now,
                                    'CONVERGED', 'CONVERGE_INCOMPLETE', skew_after=True)
             need(evidence_identity(ev['converged_export']) != begun['evidence_sha256'], 'CONVERGED_SAME_AS_BEGIN')
-            ran = ['%s (%s)' % (n, made_after(ev['converged_export'], n, step, begun['at'])['status']) for n in sorted(ev['staged_services'])]
+            ran = ['%s (%s)' % (n, made_after(ev['converged_export'], n, step, begun['at'])['status']) for n in must_run(step, ev['staged_services'])]
             converge_values(ev['converged_values'], frozen, due, begun['at'], now)
             return (note + '; converged: ' + proven + '; deployed after this step began, with the status Railway shows: ' + ', '.join(ran)
                     + '; the plan\'s non-secret values read back after the begin (converged_values); observer first due '
@@ -3595,7 +3609,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         begun = chain_record(run.chain, 'routing', 'UNKNOWN')
         need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
         others, facts = production_readback({k: v for k, v in services.items() if k != 'ledger'}, run,
-                                            ROUTING_REDEPLOYED, 'routing', now, (*ROUTING_REDEPLOYED, 'ledger'), led)
+                                            ROUTING_REDEPLOYED, 'routing', now, must_run('routing', services_changed(frozen, run, 'routing')), led)
         return (note + '; ' + ','.join(ROUTING_REDEPLOYED) + ' read back production@' + PRODUCTION_COMMIT_FULL
                 + ' (fresh; new deployment ids); ledger on the owner image set at ledger-switch (fresh; new deployment '
                 'id)' + others), facts
@@ -3614,7 +3628,8 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         need(begun is not None, 'CRASH_STEP_NOT_BEGUN')
         need(type(ev['crashed_at']) is str and ISO_INSTANT.fullmatch(ev['crashed_at']) is not None
              and type(ev['captured_at']) is str and ISO_INSTANT.fullmatch(ev['captured_at']) is not None, 'CRASH_SCHEMA')
-        deployments_rule(run, 'crash-notification', {CRASH_TARGET: {**ev, 'captured_at': ev['crashed_at']}}, (CRASH_TARGET,))
+        deployments_rule(run, 'crash-notification', {CRASH_TARGET: {**ev, 'captured_at': ev['crashed_at']}},
+                         must_run('crash-notification', {CRASH_TARGET}))
         need(i not in recorded_strings(run), 'CRASH_DEPLOYMENT_ALREADY_RECORDED')
         at = [dt.datetime.fromisoformat(canonical_instant(ev[k]).replace('Z', '+00:00')) for k in ('crashed_at', 'captured_at')]
         need(dt.datetime.fromisoformat(begun['at']) < at[0] <= at[1], 'CRASH_NOT_AFTER_BEGIN')
@@ -4026,6 +4041,9 @@ def images_before_check(ev, run):
     rows = ev['services']
     need(type(rows) is dict and set(rows) == set(pt.REPO_SOURCED), 'IMAGES_BEFORE_SERVICE_SET')
     need(all(type(r) is dict and set(r) == IMAGE_BEFORE_FIELDS for r in rows.values()), 'IMAGES_BEFORE_SCHEMA')
+    # The commit that runs now is the one the branch is pinned to (D07): the close demands it after the repoint, with the same image.
+    for n in sorted(rows):
+        need(rows[n]['deployment_commit'] == PRODUCTION_COMMIT_FULL, 'IMAGES_BEFORE_COMMIT:' + n)
     images = {n: r['image_sha256'] for n, r in rows.items()}
     shown = four_images(images)
     others = deployments_rule(run, CUSTODY_STEP, {n: {**r, 'captured_at': ev['captured_at']} for n, r in rows.items()}, ())
@@ -4184,7 +4202,7 @@ def secret_commit_check(ev, d, ctx, now, frozen):
     need(set(staged) == {n.split('.', 1)[0] for n in written}, 'SECRET_COMMIT_SERVICES_NOT_WRITER_STATE')
     live_names_check(ev['live_variable_names'], written, frozen, run_of(d, ctx))
     # Round 8: the repo-sourced services the commit touches (its staged set) must show new deployment ids.
-    redeployed = sorted(set(staged) & set(pt.REPO_SOURCED))
+    redeployed = must_run('secret-commit', staged)
     others, facts = production_readback(ev['services'], run_of(d, ctx), pt.REPO_SOURCED, 'secret-commit', now, redeployed)
     return (str(len(written)) + ' writer names committed, exactly writer-state.json, and read back in production by name (a name '
             'does not prove its value); production@'
@@ -5217,7 +5235,7 @@ class Rehearsal:
         if pre == 'images_before':
             running = {n: self.state['services'][n]['latestDeployment'] for n in pt.REPO_SOURCED}
             return {'captured_at': self.tick(), 'services': {n: {
-                'image_sha256': sha(n.encode()), 'deployment_id': x['id'], 'deployment_created_at': x['at']} for n, x in running.items()}}, None
+                'deployment_commit': PRODUCTION_COMMIT_FULL, 'image_sha256': sha(n.encode()), 'deployment_id': x['id'], 'deployment_created_at': x['at']} for n, x in running.items()}}, None
         need(pre == 'commission_guard', 'REHEARSAL_HAS_NO_EVIDENCE')
         return {**self.guard(), 'unrelated_staged_changes': 0, 'staged_on_compliance': {
             **self.planned('compliance-commission', 'compliance'), 'start_command': COMMISSION_ONE_SHOT}}, None

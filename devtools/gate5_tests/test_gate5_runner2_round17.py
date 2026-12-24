@@ -74,7 +74,7 @@ class ConvergeBegin(r13.LiveBase):
 
     def test_drift_in_every_compared_field_refuses_before_anything_is_begun(self):
         """One change per compared field, on a service the phase does not touch, on one it does, and on a volume."""
-        dep = {"id": str(uuid.uuid4()), "at": "2026-12-22T10:00:00Z"}
+        dep = {"id": str(uuid.uuid4()), "at": "2026-12-22T10:00:00Z", "status": "SUCCESS"}
         cases = {
             "service.source": lambda e: svc(e, "orchestrator")["config"].update(source={"repo": "a/b", "branch": "main"}),
             "service.build": lambda e: svc(e, "legal")["config"]["build"].update(builder="NIXPACKS"),

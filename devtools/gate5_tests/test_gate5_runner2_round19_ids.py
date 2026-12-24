@@ -263,7 +263,7 @@ class Unplanned(Walk):
                 e = copy.deepcopy(ev)
                 export = e if "services" in e else next(v for v in e.values() if type(v) is dict and "services" in v)
                 st, i, created = self.last(run, service)[-1]
-                new = {"id": str(uuid.uuid4()), "at": stamp(dt.datetime.fromisoformat(created) + dt.timedelta(milliseconds=1))}
+                new = {"id": str(uuid.uuid4()), "at": stamp(dt.datetime.fromisoformat(created) + dt.timedelta(milliseconds=1)), "status": "SUCCESS"}
                 if kind == "capacity":  # round 20 (H5): the end state shows that each service runs the plan
                     new = {"id": new["id"], "at": export["captured_at"], "status": "SUCCESS"}
                 next(s for s in export["services"] if s["service"]["name"] == service)["latestDeployment"] = new

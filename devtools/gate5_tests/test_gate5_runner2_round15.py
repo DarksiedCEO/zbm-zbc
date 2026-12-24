@@ -81,7 +81,7 @@ class LatestDeploymentReported(r13.LiveBase):
         note = self.adopt(independent_export(self.frozen))
         self.assertIn("service.latestDeployment (1)", note)
         deployed = independent_export(self.frozen)
-        svc(deployed, "client-portal")["latestDeployment"] = {"id": str(uuid.uuid4()), "at": captured_at(-5)}
+        svc(deployed, "client-portal")["latestDeployment"] = {"id": str(uuid.uuid4()), "at": captured_at(-5), "status": "SUCCESS"}
         self.assertEqual(refused(self.adopt, deployed), "ADOPT_PORTAL_NOT_EMPTY")
 
     def test_empty_object_is_not_a_second_spelling(self):
@@ -92,7 +92,7 @@ class LatestDeploymentReported(r13.LiveBase):
     def test_the_model_keeps_the_value_as_stated(self):
         m = model_of(independent_export(self.frozen))
         self.assertIsNone(m["services"]["client-portal"]["latestDeployment"])
-        self.assertEqual(set(m["services"]["legal"]["latestDeployment"]), {"id", "at"})
+        self.assertEqual(set(m["services"]["legal"]["latestDeployment"]), {"id", "at", "status"})
         self.assertNotIn("latestDeploymentReported", m["services"]["legal"])
 
 

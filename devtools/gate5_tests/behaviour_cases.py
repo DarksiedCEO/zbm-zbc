@@ -288,7 +288,7 @@ def text_cases():
     for code in ("KEYSTORE_READ_FAILED", "SITTING1_LOCKED", "SITTING1_STOPPED", "SITTING1_CHANGED"):
         out["sitting 1 answered|" + code] = lambda code=code: answer(sr.sitting1_stops, code)
     for code in sorted(STATES):
-        out["a stop|" + code] = lambda code=code: answer(lambda: sr.STATE_STOPS[code]) if code in OTHERWISE_STOPS else answer(sr.state_stops, code + ("X" if code[-1] == "_" else ""))
+        out["a stop|" + code] = lambda code=code: answer(lambda: sr.STATE_STOPS[code]) if code in NO_DAMAGE else answer(sr.state_stops, code + ("X" if code[-1] == "_" else ""))
     out["image sources"] = lambda: told(sr.image_source_check)
     out["writer flags"] = lambda: answer(writer_line)
     for c in ("MEASUREMENT_SCHEMA", "FRESH_MEASUREMENT_REQUIRED", "ALL_FIVE_STORES_REQUIRED", "STORE_MEASUREMENT_SCHEMA", "NONNEGATIVE_BYTE_COUNTS_REQUIRED"):
@@ -306,7 +306,7 @@ def text_cases():
 
 
 STATES = [k for k in sr.STATE_STOPS]
-OTHERWISE_STOPS = {k for k, v in sr.STATE_STOPS.items() if v}  # an unknown code stops too: the row itself is what is asked
+NO_DAMAGE = {k for k, v in sr.STATE_STOPS.items() if not v}  # an unknown code is no damage either: the row itself is what is asked
 
 
 def writer_line():
@@ -495,6 +495,48 @@ def credential_cases():
     return out
 
 
+class Ends(types.SimpleNamespace):
+    """A run whose first use after halt accepted the cause says so."""
+    @property
+    def m(self):
+        raise sr.Refused("ENDED")
+
+
+CAUSES = ("STOP_SEEN", "STOP_COMMAND", "OPERATOR_FAIL", "SIGNAL", "SITTING1_STOPPED", "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD",
+          "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE", "RECORD_UNCERTAIN", "WRITER_UNFINISHED", "RUN_DAMAGED", "REGISTRY_DAMAGED",
+          "EVIDENCE_CLAIMED_ELSEWHERE", "SITTING1_CHANGED", "KEYSTORE_READ_FAILED")
+REGISTRY = ("EVIDENCE_REGISTRY", "EVIDENCE_REGISTRY_BROKEN", "EVIDENCE_REGISTRY_MISSING", "EVIDENCE_REGISTRY_UNANCHORED", "EVIDENCE_REGISTRY_ANCHOR_INVALID",
+            "JSON_TOO_DEEP", *("EVIDENCE_MARKER_" + x for x in ("NOT_A_REGULAR_FILE", "TOO_LARGE", "NOT_UTF8", "MALFORMED", "DUPLICATE_KEY", "NON_FINITE_NUMBER",
+                                                                "NOT_AN_OBJECT", "TOO_MANY_VALUES", "BAD_CHARACTER", "UNREADABLE")),
+            "EVIDENCE_REGISTRY_CONFLICT", "EVIDENCE_ALREADY_USED", "KEYSTORE_READ_FAILED", "EVIDENCE_REGISTRY_BUSY")
+STATUS = ("SUCCESS", "SLEEPING", "FAILED", "CRASHED", "REMOVED", "REMOVING", "SKIPPED", "BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "WAITING", "NEEDS_APPROVAL")
+
+
+def round20_cases(frozen, seen):
+    out = {}
+    for c in CAUSES:
+        out["ends|" + c] = lambda c=c: told(sr.halt, Ends(), "merge", c)
+    for c in REGISTRY:
+        out["registry says|" + c] = lambda c=c: told(sr.registry_guard, Ends(), lambda: sr.need(False, c), "merge")  # noqa: B023
+    capacity, run, now = next((ev, run, now) for step, _, ev, run, now in seen if step == "capacity")
+    for s in STATUS:
+        def ends(s=s):
+            ev = copy.deepcopy(capacity["end_state_export"])
+            next(x for x in ev["services"] if x["service"]["name"] == "legal")["latestDeployment"]["status"] = s
+            return told(sr.runs_the_plan, ev, frozen, run)
+        out["the end state runs|" + s] = ends
+    begun = [i for i, r in enumerate(run.chain) if r["status"] == "UNKNOWN" and r["step"] not in ("baseline", "decisions")]
+    for i in begun:
+        part = types.SimpleNamespace(chain=run.chain[:i + 1])
+        out["changed last|" + run.chain[i]["step"]] = lambda part=part: answer(lambda: {n: s for n, (s, _) in sr.last_changes(frozen, part).items()})
+    for step in [r["step"] for r in run.chain if r["status"] == "UNKNOWN"]:
+        out["must run at|" + step] = lambda step=step: answer(sr.must_run, step, ["backup-trigger", "detection", "legal"])
+    for service in ("seo", "observer", "volume:legal", "environment"):
+        for field in ("id", "serviceId", "mountPath", "sizeMB", "region", "isEphemeral", "mounts", "deploy:startCommand", "source"):
+            out["no decision can allow|%s %s" % (service, field)] = lambda s=service, f=field: answer(fp.never_passes, s, f)
+    return out
+
+
 def whole_cases(frozen):
     """The rehearsal of the whole sitting, and what the runner says it wants."""
     def go():
@@ -510,7 +552,7 @@ def all_cases(now=None):
     frozen, seen = ids.walk(now)
     out = {}
     for group in (evidence_cases(frozen, seen), store_cases(), step_cases(frozen), text_cases(), decision_cases(), freeze_cases(), compare_cases(),
-                  export_cases(), credential_cases(), whole_cases(frozen)):
+                  export_cases(), credential_cases(), whole_cases(frozen), round20_cases(frozen, seen)):
         assert not set(group) & set(out)
         out.update(group)
     return out

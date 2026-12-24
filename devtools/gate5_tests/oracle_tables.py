@@ -44,7 +44,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                            'railway_config_apply_used']},
                     'STAGED_KEYS': {'set': ['captured_at', 'readback_matches_frozen_plan', 'staged_services',
                                             'unrelated_staged_changes']},
-                    'IMAGE_BEFORE_FIELDS': {'set': ['deployment_created_at', 'deployment_id', 'image_sha256']},
+                    'IMAGE_BEFORE_FIELDS': {'set': ['deployment_commit', 'deployment_created_at', 'deployment_id',
+                                                    'image_sha256']},
                     'REPOINT_FIELDS': {'set': ['branch_head_commit', 'deployment_commit', 'deployment_created_at',
                                                'deployment_id', 'image_after_sha256', 'image_before_sha256', 'source_branch',
                                                'source_repo']},
@@ -197,9 +198,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'password manager. Anything else refuses CUSTODY_NOT_CONFIRMED '
                                                              'and nothing is begun',
                                                              'Before begin (round 20): the image digest each of the four '
-                                                             'services runs now, with its deployment id and '
-                                                             'deployment_created_at, in a file of its own (begin --evidence); '
-                                                             'take each digest from the page of that service',
+                                                             'services runs now, with its deployment_commit (all 40 '
+                                                             'characters), deployment_id and deployment_created_at, in a file '
+                                                             'of its own (begin --evidence); take each digest from the page of '
+                                                             'that service',
                                                              'Stage source branch=production for detection, ledger, '
                                                              'orchestrator, stripe-gateway only; nothing else staged; approve; '
                                                              'commit',
@@ -436,7 +438,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                   {'tuple': ['Stage approved limits on ledger, legal, finance, seo; the '
                                                              'operator reads back effective byte limits (not checked by the '
                                                              'runner: close evidence is the staged-services readback only); '
-                                                             'approve; commit']}],
+                                                             'approve; commit; no deployment is needed here: each owner is '
+                                                             'deployed at its activation']}],
                                                  ['rollback',
                                                   'Restore pre-sitting limit settings (recorded at baseline as UNKNOWN unless '
                                                   'exposed).'],
@@ -498,7 +501,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                        {'dict': [['name', 'control-activation'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['owner-activation:seo']}],
                                                  ['actions',
-                                                  {'tuple': ['Enable coordinator, then observer and alerts; authenticated '
+                                                  {'tuple': ['Enable coordinator, then observer and alerts; deploy each after '
+                                                             'this begin (round 20: the end state must show it); authenticated '
                                                              'control health; alert delivery receipt',
                                                              'Close evidence: staged coordinator and observer, control_health '
                                                              '"healthy", control_authentication "PASS", '
@@ -525,7 +529,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'cron and the observer first due; first due must equal the value '
                                                              'recorded at closed-configuration (D12: 11:00 UTC on the day '
                                                              'after the America/Los_Angeles date of that close); captured_at = '
-                                                             'the instant of this readback']}],
+                                                             'the instant of this readback',
+                                                             'Then deploy backup-trigger (round 20): its latest deployment is '
+                                                             'the one that crashed at the step before; the end state must show '
+                                                             'a deployment created after this begin']}],
                                                  ['rollback',
                                                   'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.'],
                                                  ['evidence', 'schedule'], ['pre', None], ['pre_export', None]]},
@@ -564,7 +571,15 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Close evidence: measured_at, stores and (round 19) '
                                                              'end_state_export, a full production export taken after this '
                                                              'begin: it must equal what the frozen plan leaves; the admission '
-                                                             'run later compares production with it']}],
+                                                             'run later compares production with it',
+                                                             'The end state must show, for every service, a deployment created '
+                                                             'after the begin of the last step that changed it (round 20). '
+                                                             'NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, '
+                                                             'DEPLOYMENT_GONE or an OLDER deployment names the service: '
+                                                             'redeploy its current configuration (a removed one too), look at '
+                                                             'its health again, take a fresh export and close again. SLEEPING '
+                                                             'is accepted. No earlier step is closed again: what it proved is '
+                                                             'recorded and compares nothing with the later deployment']}],
                                                  ['rollback', 'None: read-only. Admission stays closed.'],
                                                  ['evidence', 'capacity'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'admission'], ['kind', 'operator'],
@@ -652,9 +667,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'copy in the password manager. Anything else refuses '
                                                                 'CUSTODY_NOT_CONFIRMED and nothing is begun',
                                                                 'Before begin (round 20): the image digest each of the four '
-                                                                'services runs now, with its deployment id and '
-                                                                'deployment_created_at, in a file of its own (begin '
-                                                                '--evidence); take each digest from the page of that service',
+                                                                'services runs now, with its deployment_commit (all 40 '
+                                                                'characters), deployment_id and deployment_created_at, in a '
+                                                                'file of its own (begin --evidence); take each digest from the '
+                                                                'page of that service',
                                                                 'Stage source branch=production for detection, ledger, '
                                                                 'orchestrator, stripe-gateway only; nothing else staged; '
                                                                 'approve; commit',
@@ -910,7 +926,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                      {'tuple': ['Stage approved limits on ledger, legal, finance, seo; the '
                                                                 'operator reads back effective byte limits (not checked by the '
                                                                 'runner: close evidence is the staged-services readback only); '
-                                                                'approve; commit']}],
+                                                                'approve; commit; no deployment is needed here: each owner is '
+                                                                'deployed at its activation']}],
                                                     ['rollback',
                                                      'Restore pre-sitting limit settings (recorded at baseline as UNKNOWN '
                                                      'unless exposed).'],
@@ -979,8 +996,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                           {'dict': [['name', 'control-activation'], ['kind', 'operator'],
                                                     ['needs', {'tuple': ['owner-activation:seo']}],
                                                     ['actions',
-                                                     {'tuple': ['Enable coordinator, then observer and alerts; authenticated '
-                                                                'control health; alert delivery receipt',
+                                                     {'tuple': ['Enable coordinator, then observer and alerts; deploy each '
+                                                                'after this begin (round 20: the end state must show it); '
+                                                                'authenticated control health; alert delivery receipt',
                                                                 'Close evidence: staged coordinator and observer, '
                                                                 'control_health "healthy", control_authentication "PASS", '
                                                                 'alert_delivery_receipt_id of the delivered test alert']}],
@@ -1010,7 +1028,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'launch, cron and the observer first due; first due must equal '
                                                                 'the value recorded at closed-configuration (D12: 11:00 UTC on '
                                                                 'the day after the America/Los_Angeles date of that close); '
-                                                                'captured_at = the instant of this readback']}],
+                                                                'captured_at = the instant of this readback',
+                                                                'Then deploy backup-trigger (round 20): its latest deployment '
+                                                                'is the one that crashed at the step before; the end state '
+                                                                'must show a deployment created after this begin']}],
                                                     ['rollback',
                                                      'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.'],
                                                     ['evidence', 'schedule'], ['pre', None], ['pre_export', None]]}],
@@ -1054,7 +1075,16 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Close evidence: measured_at, stores and (round 19) '
                                                                 'end_state_export, a full production export taken after this '
                                                                 'begin: it must equal what the frozen plan leaves; the '
-                                                                'admission run later compares production with it']}],
+                                                                'admission run later compares production with it',
+                                                                'The end state must show, for every service, a deployment '
+                                                                'created after the begin of the last step that changed it '
+                                                                '(round 20). NOT_DEPLOYED, NOT_DEPLOYED_SINCE, '
+                                                                'SERVICE_NOT_RUNNING, DEPLOYMENT_GONE or an OLDER deployment '
+                                                                'names the service: redeploy its current configuration (a '
+                                                                'removed one too), look at its health again, take a fresh '
+                                                                'export and close again. SLEEPING is accepted. No earlier step '
+                                                                'is closed again: what it proved is recorded and compares '
+                                                                'nothing with the later deployment']}],
                                                     ['rollback', 'None: read-only. Admission stays closed.'],
                                                     ['evidence', 'capacity'], ['pre', None], ['pre_export', None]]}],
                                          ['admission',
@@ -1395,23 +1425,22 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                            "source: the operator's statement only: the runner checks that "
                                                            "exactly this step's named checks are listed, not that they are "
                                                            'true']]}]]},
-                    'STEP_CHANGES': {'dict': [['production-branch-repoint', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['closed-configuration', {'tuple': ['phase', 'staged_services']}],
-                                              ['secret-commit', {'tuple': ['writer', 'the repo-sourced ones']}],
-                                              ['compliance-commission', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['ledger-switch', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['routing',
-                                               {'tuple': ['phase', 'detection, orchestrator, stripe-gateway, ledger']}],
-                                              ['owner-limits', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['owner-activation:ledger', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['owner-activation:legal', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['owner-activation:compliance', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['owner-activation:finance', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['owner-activation:seo', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['control-activation', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['crash-notification', {'tuple': ['crash target', 'backup-trigger']}],
-                                              ['schedule-activation', {'tuple': ['phase', {'tuple': []}]}],
-                                              ['portal', {'tuple': ['phase', {'tuple': []}]}]]},
+                    'STEP_CHANGES': {'dict': [['production-branch-repoint', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['closed-configuration', {'tuple': ['phase', 'all', {'tuple': []}]}],
+                                              ['secret-commit', {'tuple': ['writer', 'repo-sourced', {'tuple': []}]}],
+                                              ['compliance-commission', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['ledger-switch', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['routing', {'tuple': ['phase', 'repo-sourced', {'tuple': ['ledger']}]}],
+                                              ['owner-limits', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['owner-activation:ledger', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['owner-activation:legal', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['owner-activation:compliance', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['owner-activation:finance', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['owner-activation:seo', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['control-activation', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['crash-notification', {'tuple': ['crash target', 'all', {'tuple': []}]}],
+                                              ['schedule-activation', {'tuple': ['phase', 'later', {'tuple': []}]}],
+                                              ['portal', {'tuple': ['phase', 'later', {'tuple': []}]}]]},
                     'NOT_RUNNING': {'tuple': ['FAILED', 'CRASHED', 'REMOVED', 'REMOVING', 'SKIPPED', 'BUILDING', 'DEPLOYING',
                                               'INITIALIZING', 'QUEUED', 'WAITING', 'NEEDS_APPROVAL']},
                     'FIRST_DUE_MARGIN': {'seconds': 3600.0},
@@ -1580,7 +1609,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                'environment.workspaceName', 'environment.isEphemeral']},
                  'SOURCE_KEYS': {'tuple': [{'set': []}, {'set': ['branch', 'image', 'repo']}]},
                  'OPEN_OBJECTS': {'tuple': ['environment', 'tracing']},
-                 'LATEST_DEPLOYMENT_KEYS': {'tuple': [{'set': ['at', 'id']}, {'set': ['status']}]},
+                 'LATEST_DEPLOYMENT_KEYS': {'tuple': [{'set': ['at', 'id', 'status']}, {'set': []}]},
                  'DEPLOYMENT_STATUS': {'re': '[A-Z][A-Z_]{1,31}', 'flags': 32},
                  'DEPLOY_FIELDS': {'tuple': ['startCommand', 'preDeployCommand', 'preDeployTimeoutSeconds', 'healthcheckPath',
                                              'healthcheckTimeout', 'sleepApplication', 'restartPolicyType',
