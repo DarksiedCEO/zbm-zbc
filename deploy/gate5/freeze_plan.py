@@ -1074,12 +1074,10 @@ def rehearsed(frozen):
 
 def since_sitting1(raw, frozen):
     """Round 19: what an admission plan's baseline shows changed since sitting 1 (sitting_runner.changes_since): every change
-    named by a RESOLVED decision, or a refusal that prints the entry to record. [] for a sitting plan."""
+    named by a RESOLVED decision, or a refusal that prints the entry to record; and every service runs. [] for a sitting plan."""
     if frozen['kind'] != 'admission':
         return []
-    sitting_runner = _sibling('sitting_runner')
-    model = check_baseline(decode_baseline(raw), 'admission')
-    return sitting_runner.changes_since(sitting_runner.comparable(model), frozen['sitting1']['end_state'])
+    return _sibling('sitting_runner').since_sitting1(raw, frozen)
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)

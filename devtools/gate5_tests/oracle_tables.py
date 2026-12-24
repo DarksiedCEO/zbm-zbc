@@ -1137,7 +1137,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                             ['admission', {'tuple': ['baseline', 'decisions', 'capacity', 'admission']}]]},
                     'ADMISSION_RUN_NOTE': 'Admission run (round 10): bound to the completed sitting-1 run; this step checks '
                                           'production as it is after sitting 1 against the admission plan (frozen with '
-                                          'freeze_plan --kind admission)',
+                                          'freeze_plan --kind admission). The baseline export of this run is the last look at '
+                                          'the services (round 21): every one must run in it; one that dies later is not seen '
+                                          'by this run',
                     'JSON_VALUES_LIMIT': 100000,
                     'JSON_STRING': {'re': '"(?:[^"\\\\]|\\\\.)*"', 'flags': 32},
                     'ISO_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})',

@@ -279,7 +279,8 @@ class HeadWrite(landed.Landed):
     def anchor(self, *patches, status="UNKNOWN"):
         run = sr.open_run(self.run, self.plan)[0]
         with contextlib.ExitStack() as x:
-            for p in (*patches, patch.object(sr.Run, "LOOK_AGAIN_SECONDS", LOOK_AGAIN)):
+            x.enter_context(patch.object(sr.Run, "LOOK_AGAIN_SECONDS", LOOK_AGAIN))
+            for p in patches:
                 x.enter_context(p)
             return refused(run._anchor, 99, "0" * 64, status)
 

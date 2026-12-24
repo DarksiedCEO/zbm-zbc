@@ -365,7 +365,7 @@ class FormsBeforeTheRepoint(Base):
         tree = ast.parse((GATE5 / "sitting_runner.py").read_text())
         callers = {f.name for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) for n in ast.walk(f)
                    if isinstance(n, ast.Call) and getattr(n.func, "attr", "") == "check_baseline"}
-        self.assertEqual(callers, {"_baseline_check", "export_for", "binding_check"})
+        self.assertEqual(callers, {"_baseline_check", "export_for", "binding_check", "since_sitting1"})  # the last: the freeze of an admission plan
 
     def shapes(self, o, path=()):
         """One path per shape of place in an export (the first of like-shaped rows)."""

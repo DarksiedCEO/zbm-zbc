@@ -613,7 +613,8 @@ SITTING_STEPS = tuple(s['name'] for s in STEPS if s['name'] != 'admission')
 ADMISSION_RUN_STEPS = ('baseline', 'decisions', 'capacity', 'admission')
 KIND_STEPS = {'sitting': SITTING_STEPS, 'admission': ADMISSION_RUN_STEPS}
 ADMISSION_RUN_NOTE = ('Admission run (round 10): bound to the completed sitting-1 run; this step checks production as '
-                      'it is after sitting 1 against the admission plan (frozen with freeze_plan --kind admission)')
+                      'it is after sitting 1 against the admission plan (frozen with freeze_plan --kind admission). The baseline export of this run is the '
+                      'last look at the services (round 21): every one must run in it; one that dies later is not seen by this run')
 
 def step_needs(kind, name):
     """The steps that must be PASS before `name` in a run of `kind`."""
@@ -2826,7 +2827,7 @@ def changes_since(now, end):
     """Round 19 (class D; approved by Andre 2026-12-23): production now against sitting 1's recorded end state. Every difference must
     be named, with exactly its new value, by a RESOLVED decision; any other refuses and prints the entry to record. A value the
     export does not report cannot be approved. Returns the lines to show: each approved change, each approved change that is
-    not in production, each deployment id that differs (allowed)."""
+    not in production, each deployment that is another one or has another status (judge_deployments decides whether it may)."""
     approved, seen, lines, unnamed = approved_changes(), set(), [], []
     for label in compare({**now, 'services': {n: {**v, 'latestDeployment': None} for n, v in now['services'].items()}}, end):
         place, field, value = change_of(now, label)
@@ -2843,14 +2844,19 @@ def changes_since(now, end):
              'admission_changes of a RESOLVED decision in open_decisions.json, then freeze the admission plan again; otherwise put it '
              'back as sitting 1 left it'} for u in unnamed])
     lines += ['approved by %s but not found in production: %s %s' % (by, *k) for k, (_, by) in sorted(approved.items()) if k not in seen]
-    for n, was in sorted(end['deployments'].items()):
-        d = now['deployments'].get(n)
-        need(was is None or d is not None, 'DEPLOYMENT_GONE:' + n)  # round 20: a rollback is no change to allow: redeploy, export again
-        need(was is None or d['id'] == was['id'] or canonical_instant(d['at']) > canonical_instant(was['at']), 'DEPLOYMENT_OLDER_THAN_SITTING1_LEFT:' + n)
-    lines += ['deployment since sitting 1 (allowed): %s %s, was %s' % (n, d and d['id'], was and was['id'])
-              for (n, d), was in zip(sorted(now['deployments'].items()), [end['deployments'].get(n) for n in sorted(now['deployments'])])
-              if (d and d['id']) != (was and was['id'])]
-    return lines
+    told = lambda x: '%s %s' % (x['id'], x['status']) if x else 'none'  # noqa: E731
+    return lines + ['deployment since sitting 1: %s %s, was %s' % (n, told(d), told(end['deployments'].get(n)))
+                    for n, d in sorted(now['deployments'].items()) if told(d) != told(end['deployments'].get(n))]
+
+def since_sitting1(raw, frozen):
+    """What the baseline an admission plan is frozen from shows since sitting 1: its changes (changes_since), and its deployments judged as every
+    export's are."""
+    ev = freeze_plan.decode_baseline(raw)
+    since = changes_since(comparable(freeze_plan.check_baseline(ev, 'admission')), frozen['sitting1']['end_state'])
+    known = known_before(frozen)
+    ids_are_what_they_say(shown_ids('baseline', ev), known)
+    judge_deployments(ev, known, frozen)
+    return since
 
 def written_names(facts):
     """The names the secret-provision PASS recorded (its facts), never empty."""
@@ -3297,9 +3303,20 @@ def deployment_rule(run, step, name, i, created, captured, redeployed):
         return None  # unchanged, or the step's own action can have deployed it
     return name + ' was redeployed since ' + since + ', not by this step (deployment ' + i + ')'
 
-def export_deployments(ev, run):
-    """The end of an export's note, about the deployment of each service (round 20): unchanged, or redeployed since the step that
-    showed the newest one. An older one, or none where there was one, refuses (not_older)."""
+def known_before(frozen, run=None):
+    """What the deployments of an export are judged against (round 21, J1/J18): the run's own target and records and, for an admission plan, first what
+    sitting 1 recorded at its end. run None: at the freeze of an admission plan."""
+    m, chain = (run.m, list(run.chain)) if run is not None else ({'target': plan_target(frozen)}, [])
+    if frozen['kind'] == 'admission':
+        end = frozen['sitting1']['end_state']['deployments']
+        chain = [{'step': 'sitting 1', 'facts': {'ids': {'deployment': {n: [x['id'], x['at']] for n, x in end.items() if x is not None}}}}, *chain]
+    return types.SimpleNamespace(m=m, chain=chain)
+
+def judge_deployments(ev, run, frozen):
+    """The ONE judgement of the deployments an export shows (round 21): every export of a sitting run, the freeze of an admission plan and the
+    baseline of its run. run: known_before. The deployment of each service is unchanged, or redeployed since the step that showed the newest
+    one; an older one, or none where there was one, refuses (not_older). In an admission run nothing is deployed any more, so
+    every service must also run now (runs_now); a sitting asks that at its end (runs_the_plan). Returns the end of the note."""
     same, since, words = [], {}, []
     for s in ev['services']:
         name, ld = s['service']['name'], s['latestDeployment']
@@ -3309,6 +3326,8 @@ def export_deployments(ev, run):
         if newest_seen(run, name) is not None:
             step = not_older(run, name, ld['id'], ld['at'])
             same.append(name) if step is None else since.setdefault(step, []).append(name)
+        if frozen['kind'] == 'admission':
+            runs_now(ev, name, ld['status'])
         if ld['status'] != 'SUCCESS':
             words.append(name + ' ' + ld['status'])
     out = ''.join(['; redeployed since ' + st + ': ' + ', '.join(sorted(names)) for st, names in since.items()])
@@ -3507,10 +3526,11 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
     note, facts = _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now)
     ids = shown_ids(kind, ev)
     if ids:
-        ids_are_what_they_say(ids, run_of(d, ctx))
+        known = known_before(frozen, run_of(d, ctx))
+        ids_are_what_they_say(ids, known)
         for reader, key in EVIDENCE_KINDS[kind].ids:
             if reader == 'export' and (key is None or key in ev):
-                note += export_deployments(ev if key is None else ev[key], run_of(d, ctx))
+                note += judge_deployments(ev if key is None else ev[key], known, frozen)
         facts = with_ids(facts, ids)
     capture_gate(kind, ev, None if EVIDENCE_KINDS[kind].when == 'none' else run_of(d, ctx), step or STEP_OF_KIND[kind], now)
     return note + '; ' + EVIDENCE_KINDS[kind].source, facts

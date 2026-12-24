@@ -324,7 +324,7 @@ class Admission(Base):
         self.assertIsNone(got)
         self.assertIn("pass_will_record", said)
         for text in ("changed since sitting 1, approved by D16-seo: seo source = ", SEO_NEW, "approved by D16-seo but not found in production: legal names-extra:NOT_THERE",
-                     "deployment since sitting 1 (allowed): seo " + new + ", was "):
+                     "deployment since sitting 1: seo " + new + " SUCCESS, was ", "redeployed since sitting 1: seo"):
             self.assertIn(text, said.replace("\\\"", "\""))
 
     def test_a_deployment_that_is_gone_or_older_than_sitting_1_left(self):
@@ -333,8 +333,8 @@ class Admission(Base):
         older = {"id": str(uuid.uuid4()), "at": "2026-12-01T00:00:00Z", "status": "SUCCESS"}
         now = lambda d: self.freeze(self.production(put("seo", "latestDeployment", d)))[0]  # noqa: E731
         self.assertEqual(now(None), "DEPLOYMENT_GONE:seo")
-        self.assertEqual(now(older), "DEPLOYMENT_OLDER_THAN_SITTING1_LEFT:seo")
-        self.assertEqual(now({**older, "at": left["at"]}), "DEPLOYMENT_OLDER_THAN_SITTING1_LEFT:seo")  # another id of the same instant
+        self.assertEqual(now(older), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:seo")
+        self.assertEqual(now({**older, "at": left["at"]}), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:seo")  # another id of the same instant
         self.assertIsNone(now(left))
 
     def test_the_baseline_itself_compares_with_sitting_1(self):

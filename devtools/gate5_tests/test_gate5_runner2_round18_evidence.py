@@ -277,12 +277,12 @@ class Order(Base):
 
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
-    "_verify_kind": 9, "images_before_check": 3,
+    "_verify_kind": 9, "images_before_check": 4, "held_images": 1,
     "changes_since": 3, "comparable": 3, "expected_end": 1,  # models that check_baseline returned, for the comparison
-    "repoint_check": 3, "production_readback": 2,  # the rows (and, round 20, the facts with what the begin file gave wrongly), each with its instant, for the one deployment rule
-    "with_ids": 2,  # facts, not evidence
+    "repoint_check": 4, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
+    "with_ids": 2, "known_before": 1,  # facts, not evidence
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
-    "": 3, "_begin": 4, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
+    "": 3, "_begin": 4, "confirm_replaced": 1, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
     "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1,
     # the rehearsal makes evidence; it takes none
     "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 3, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 7,

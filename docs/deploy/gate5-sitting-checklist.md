@@ -1593,6 +1593,14 @@ run id, so that renaming the directory loses nothing. Deleting the leftover late
 (`END_STATE_NOT_THE_PLANS:<what>`). The portal image and domain, which no plan knows, are taken from it by their form only (a
 digest-pinned image; one `<host>:8480` service domain) and shown to you. It is recorded in the run.
 
+**Every service must run at the admission run too** [Round 21]. The freeze of the admission plan and the baseline of its run judge the deployments as
+the sitting does: each id and creation time belongs to that service, none is gone or older than the one sitting 1 recorded, and Railway
+calls each service running (`SERVICE_NOT_RUNNING`, `SERVICE_NOT_RUNNING_YET`, `DEPLOYMENT_GONE`,
+`DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST`). The way out: redeploy the service, look at its health, take a new export; at the baseline no new
+freeze is needed. The word Railway shows for backup-trigger, a cron service, between two runs is a dry-run item.
+Accepted limit: **the baseline export is the last look.** A service that dies after the baseline's close is seen by no later step of the
+admission run (decisions, capacity and admission read no export). Look at all services yourself right before the GO.
+
 **The admission run compares production with that record.** Freeze its plan with `--sitting1 <sitting-1 run dir>`; `init` refuses
 another one. Any difference since sitting 1 refuses `ADMISSION_UNNAMED_CHANGE` and prints the entry
 `{"service", "field", "value"}`. It passes only if a RESOLVED decision in open_decisions.json has exactly that entry in
@@ -1750,6 +1758,9 @@ command again. No other step or run can use it. A claim whose step was then clos
 | schedule-removal | close `--evidence` | `checked`, `result` |
 | portal | close `--evidence` | `checked`, `result` |
 | capacity | close `--evidence` | `end_state_export` (a full export), `measured_at`, `stores` |
+| baseline (admission run) | close `--evidence` | a full export |
+| capacity (admission run) | close `--evidence` | `measured_at`, `stores` |
+| admission (admission run) | close `--evidence` | `admission_run_id`, `checked`, `result` |
 <!-- evidence table: end -->
 
 **Decision fingerprints.** No decision text changed in Round 20: D01 stays `b50b1a14`, D07 stays `f391adba`.
