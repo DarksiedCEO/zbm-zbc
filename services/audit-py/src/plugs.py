@@ -1,0 +1,95 @@
+"""The two audits behind one plug (D1 is open: which one is sold is Andre's decision). A job never changes from one to the other."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from ports import NewTry, No, NotYet, Result, Silent
+
+
+def _text(body: Any, *names: str) -> list[str]:
+    if not isinstance(body, dict):
+        raise Silent("UNREADABLE")
+    out = [body.get(n) for n in names]
+    if not all(isinstance(v, str) and v for v in out):
+        raise Silent("UNREADABLE")
+    return out
+
+
+def _connected(body: Any, client: str) -> bool:
+    if _text(body, "client_id") != [client]:
+        raise No("WRONG_CLIENT")
+    if not isinstance(body.get("connected"), bool):
+        raise Silent("UNREADABLE")
+    return body["connected"]
+
+
+class StoreAudit:
+    """detection-py reads the store (sync), orchestrator-go scans it. Neither has a key: each call is a new one."""
+
+    repeatable = False
+
+    def __init__(self, detection: Any, orchestrator: Any):
+        self.detection, self.orchestrator = detection, orchestrator
+
+    def check_access(self, client: str) -> bool:
+        return _connected(self.detection.status(client), client)
+
+    def access_gone(self, client: str) -> bool:
+        return not self.check_access(client)
+
+    def run(self, client: str, job: str, try_no: int) -> Result:
+        owner, ours = _text(self.detection.sync(client), "client_id", "snapshot_id")
+        if owner != client:
+            raise No("WRONG_CLIENT")
+        data = self.orchestrator.scan(client)
+        try:
+            scan = json.loads(data)
+        except (ValueError, TypeError):
+            raise Silent("UNREADABLE") from None
+        who, scan_id, snapshot = _text(scan, "client_id", "scan_id", "snapshot_id")
+        if who != client:
+            raise No("WRONG_CLIENT")
+        if snapshot != ours:
+            raise Silent("ANOTHER_SNAPSHOT")          # somebody else read the store in between: read it again
+        if scan.get("ledger_ok") is not True:
+            raise No("SCAN_NOT_ON_LEDGER")
+        return Result(who, try_no, {"scan_id": scan_id, "snapshot_id": snapshot}, data)
+
+    def document(self, result: bytes) -> bytes:
+        return self.detection.report(result)
+
+
+class SiteAudit:
+    """seo-py: the same request id is the same audit. Andre starts the paid run and the render there."""
+
+    repeatable = True
+
+    def __init__(self, seo: Any):
+        self.seo = seo
+
+    def check_access(self, client: str) -> bool:
+        return _connected(self.seo.domain(client), client)
+
+    def access_gone(self, client: str) -> bool:
+        return True                                   # a public site is read: there is no access to give back
+
+    def run(self, client: str, job: str, try_no: int) -> Result:
+        body = self.seo.audit(f"{job}:site:{try_no}", client)
+        who, status, audit_id = _text(body, "client_id", "status", "audit_id")
+        if who != client:
+            raise No("WRONG_CLIENT")
+        if status == "interrupted":
+            raise NewTry()
+        if status == "needs_andre":
+            raise NotYet("NEEDS_ANDRE")
+        if status == "running":
+            raise NotYet("RUNNING", alert=False)
+        if status != "completed":
+            raise Silent("UNREADABLE")
+        data = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+        return Result(who, body.get("try_no", try_no), {"audit_id": audit_id}, data)
+
+    def document(self, result: bytes) -> bytes:
+        return self.seo.document(json.loads(result)["audit_id"])

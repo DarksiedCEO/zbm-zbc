@@ -1,0 +1,547 @@
+"""Acceptance tests 2 (walks), 5 (repeats, late events), 8 (refunded reads ``issued``), 10 (no approval), 11 (old taps), 12 (wrong
+client), and the limits of an order."""
+
+import ast
+from pathlib import Path
+
+import pytest
+import states as st
+from errors import FounderRefused, Refused
+from standins import ANDRE, World, order, private_texts
+
+SRC = Path(__file__).resolve().parents[1] / "src"
+STRAIGHT = ["TAKEN", "CONTRACT", "CLEARANCE", "ACCESS", "INVOICE", "PAYMENT", "AUDIT", "DOCUMENT", "RELEASE", "DELIVERY",
+            "DELIVERED", "DONE"]
+
+
+@pytest.fixture
+def w(tmp_path):
+    return World(tmp_path / "data")
+
+
+def at(w, state, product="store_audit"):
+    desk = w.desk()
+    job = desk.take(order(product=product))
+    assert w.walk(desk, job, to=state).state == state
+    return desk, job
+
+
+def run(w, desk, minutes=61, times=1):
+    for _ in range(times):
+        desk.tick()
+        w.clock.advance(minutes=minutes)
+
+
+def mails(w, kind):
+    return [b for b in w.sent.values() if b["kind"] == kind]
+
+
+@pytest.mark.parametrize("product", ["store_audit", "site_audit"])
+def test_2_an_honest_order_is_delivered_and_ends(w, product):
+    desk = w.desk()
+    job = desk.take(order(product=product))
+    j = w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT and j.wiped
+    assert w.wrong == [] and len(w.live) == 1 and len(w.invoices) == 1
+    assert len(mails(w, "payment_page")) == 1 and len(mails(w, "report_is_ready")) == 1
+    assert not [k for k in w.kept if k[0] == job] and not any(link["live"] for link in w.links.values())
+    text = Path(w.folder, "audit_log.jsonl").read_text() + repr(w.events)
+    assert [p for p in private_texts(w) if p in text] == []
+    assert ANDRE not in repr((w.requests, w.by_request, w.sent, w.links, w.kept))
+    desk.close()
+    w.desk().close()                           # the log still verifies after the deletion
+
+
+def test_2_the_other_two_states_and_all_five_ends(tmp_path):
+    seen, ends = set(), set()
+
+    def life(name, state, then):
+        w = World(tmp_path / name)
+        desk, job = at(w, state)
+        then(w, desk, job)
+        w.walk(desk, job)
+        seen.update(w.states_of(desk, job))
+        ends.add(desk.book.jobs[job].state)
+        assert w.wrong == [] and not [k for k in w.kept if k[0] == job]
+    life("done", "DELIVERED", lambda w, d, j: None)
+    life("unpaid", "PAYMENT", lambda w, d, j: d.cancel(j))
+    life("refunded", "RELEASE", lambda w, d, j: w.take_back(w.invoice(d, j)))
+    life("charged", "RELEASE", lambda w, d, j: w.take_back(w.invoice(d, j), "charged_back"))
+
+    def twice(w, d, j):
+        d.act(ANDRE, "stop", j, d.book.jobs[j].n, reason="CLIENT_IN_TROUBLE")
+        d.tick()
+        with pytest.raises(Refused, match="REASON_NEEDED"):
+            d.act(ANDRE, "stop", j, d.book.jobs[j].n)
+        d.act(ANDRE, "stop", j, d.book.jobs[j].n, reason="MONEY_MAY_NOT_GO_BACK")
+    life("closed", "RELEASE", twice)
+    assert seen == set(st.STATES) | set(st.ENDS) and ends == set(st.ENDS)
+
+
+@pytest.mark.parametrize("state", st.STATES[1:11])
+def test_5_repeated_and_late_events_make_no_extra_move(w, state):
+    desk, job = at(w, state)
+    if state in ("PAYMENT", "INVOICE"):
+        run(w, desk)
+    n = desk.book.jobs[job].n
+    for _ in range(4):
+        desk.nudge(job)
+        assert desk.take(order()) == job       # the order page sends the same order again
+        desk.nudge(job)
+        if state not in ("AUDIT", "DOCUMENT", "DELIVERY"):        # these need nobody and go on by themselves
+            desk.tick()
+            assert desk.book.jobs[job].n == n
+    w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT and len(w.invoices) == len(w.live) == 1 and w.count["detection.sync"] == 1
+    assert len(mails(w, "payment_page")) == len(mails(w, "report_is_ready")) == 1
+
+
+def test_5_events_after_an_end_change_nothing(w):
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job)
+    size = len(desk.log)
+    desk.nudge(job)
+    desk.cancel(job)
+    assert desk.take(order()) == job
+    run(w, desk, times=5)
+    with pytest.raises(Refused):
+        desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    assert len(desk.log) == size
+
+
+def test_8_a_refunded_invoice_reads_issued_again_and_no_second_page_is_made(w):
+    desk, job = at(w, "AUDIT")
+    pages = w.count["finance.page"]
+    w.take_back(w.invoice(desk, job))
+    assert w.invoice(desk, job)["status"] == "issued"
+    run(w, desk, times=5)
+    assert desk.book.jobs[job].state == "REFUNDED" and w.count["finance.page"] == pages and w.live == []
+
+
+def test_8_money_seen_never_goes_back(w):
+    """Finance says once that money was seen, then forgets it: the job does not ask for payment again, and does not end unpaid."""
+    desk, job = at(w, "PAYMENT")
+    inv = w.invoice(desk, job)
+    run(w, desk)
+    inv.update(money_seen=True)
+    run(w, desk)
+    inv.update(money_seen=False, page="ended")
+    pages = w.count["finance.page"]
+    run(w, desk, minutes=60 * 24, times=20)
+    j = desk.book.jobs[job]
+    assert j.money_seen and j.state == "PAYMENT" and w.count["finance.page"] == pages
+    desk.cancel(job)
+    run(w, desk)
+    assert desk.book.jobs[job].state == "PAYMENT"
+    desk.act(ANDRE, "stop", job, j.n)
+    run(w, desk)
+    assert desk.book.jobs[job].state == "REFUND_DUE"
+
+
+def test_cancelled_but_paid_on_the_open_page(w):
+    desk, job = at(w, "PAYMENT")
+    run(w, desk)
+    desk.cancel(job)
+    desk.tick()
+    assert desk.book.jobs[job].state == "CLOSING"
+    w.pay(w.invoice(desk, job))
+    w.connected["shop-1"] = False
+    run(w, desk, times=2)
+    assert desk.book.jobs[job].state == "REFUND_DUE" and w.live == []
+    w.take_back(w.invoice(desk, job))
+    run(w, desk)
+    assert desk.book.jobs[job].state == "REFUNDED"
+
+
+@pytest.mark.parametrize("change,hold", [({"dispute": "open"}, "DISPUTE_OPEN"), ({"held": True}, "MONEY_HELD"),
+                                         ({"refunded": "10.00", "taken_back": "part"}, "PARTLY_TAKEN_BACK"),
+                                         ({"dispute": "lost"}, "DISPUTE_OPEN")])
+@pytest.mark.parametrize("state", ["AUDIT", "DOCUMENT", "RELEASE", "DELIVERY"])
+def test_trouble_with_the_money_stops_everything_and_continue_does_not_help(w, state, change, hold):
+    desk, job = at(w, state)
+    if state == "RELEASE":
+        run(w, desk)
+        desk.act(ANDRE, "release", job, desk.book.jobs[job].n, sha256=desk.book.jobs[job].report_sha)
+    w.invoice(desk, job).update(change)
+    before = {k: v for k, v in w.count.items() if k not in ("ledger.record", "finance.status")}
+    for _ in range(3):
+        run(w, desk, minutes=60 * 24)
+        desk.act(ANDRE, "continue", job, desk.book.jobs[job].n)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold) == (state, hold) and w.live == []
+    assert {k: v for k, v in w.count.items() if k not in ("ledger.record", "finance.status")} == before
+    w.invoice(desk, job).update(dispute="won", held=False, refunded="0.00", taken_back="none")
+    w.walk(desk, job)
+    assert w.wrong == [] and w.states_of(desk, job) == STRAIGHT
+
+
+@pytest.mark.parametrize("state", ["ACCESS", "INVOICE", "PAYMENT", "AUDIT", "DOCUMENT", "RELEASE", "DELIVERY"])
+@pytest.mark.parametrize("gate", ["allow", "kill"])
+def test_10_continue_does_not_replace_a_gate_that_says_no(w, state, gate):
+    desk, job = at(w, state)
+    if state == "RELEASE":
+        run(w, desk)
+        desk.act(ANDRE, "release", job, desk.book.jobs[job].n, sha256=desk.book.jobs[job].report_sha)
+    if gate == "allow":
+        w.allow["shop-1"] = False
+    else:
+        w.killed_jobs.add(job)
+    reads = ("ledger.record", "finance.status", "compliance.read")
+    before = {k: v for k, v in w.count.items() if k not in reads}
+    for _ in range(4):
+        run(w, desk, minutes=60 * 24 * 6)
+        desk.act(ANDRE, "continue", job, desk.book.jobs[job].n)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold) == (state, "NOT_ALLOWED" if gate == "allow" else "KILL_SWITCH")
+    assert {k: v for k, v in w.count.items() if k not in reads} == before
+    w.allow["shop-1"] = True
+    w.killed_jobs.clear()
+    desk.nudge(job)
+    desk.tick()                                # 24 days on hold do not count for a deadline
+    assert desk.book.jobs[job].state != "CLOSING"
+    w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT and w.wrong == []
+
+
+@pytest.mark.parametrize("state,product,alert", [("INVOICE", "store_audit", "INVOICE_NEEDS_ANDRE"),
+                                                 ("AUDIT", "site_audit", "NEEDS_ANDRE"), ("DOCUMENT", "site_audit", "NEEDS_ANDRE"),
+                                                 ("RELEASE", "store_audit", "REPORT_NEEDS_ANDRE")])
+def test_10_a_gate_that_needs_andre_is_waited_for_and_he_is_alerted_daily(w, state, product, alert):
+    desk, job = at(w, state, product)
+    run(w, desk, minutes=60 * 24, times=40)
+    desk.act(ANDRE, "continue", job, desk.book.jobs[job].n)
+    run(w, desk, minutes=60 * 24, times=5)
+    assert desk.book.jobs[job].state == state and w.live == []
+    owed = [r for r in desk.log.records if r["kind"] == "alert" and r["data"]["code"] == alert]
+    assert len(owed) >= 44 and len({r["data"]["day"] for r in owed}) == len(owed)
+
+
+def test_10_no_source_line_carries_andres_token_to_another_service():
+    """His token is read in one place (founder.py) and compared there. No port, plug or worker line knows a token of his, no
+    outside call has a parameter for one, and no file here reads a setting or opens a connection."""
+    allowed = {"founder.py", "desk.py", "errors.py"}
+    banned_imports = {"os.environ", "httpx", "requests", "urllib", "http", "socket", "subprocess", "aiohttp"}
+    for path in sorted(SRC.glob("*.py")):
+        text = path.read_text()
+        tree = ast.parse(text)
+        names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+        names |= {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        assert not names & banned_imports, path.name
+        assert "environ" not in text and "getenv" not in text, path.name
+        if path.name not in allowed:
+            words = {getattr(n, "id", None) or getattr(n, "attr", None) or getattr(n, "arg", None) or "" for n in ast.walk(tree)}
+            words |= {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str) and "\n" not in n.value}
+            assert not [x for x in words if isinstance(x, str) and ("approval" in x.lower() or "founder" in x.lower())], path.name
+    desk = ast.parse((SRC / "desk.py").read_text())
+    uses = [ast.unparse(n) for n in ast.walk(desk) if isinstance(n, ast.Call) and "token" in ast.unparse(n)]
+    assert {u for u in uses if not u.startswith("secrets.")} <= {"self.founder.verify(token)"} | {
+        u for u in uses if "secrets.token_hex" in u}
+
+
+@pytest.mark.parametrize("token,why", [(None, "REQUIRED"), ("", "REQUIRED"), ("wrong", "INVALID"), ("\u00e9", "INVALID")])
+def test_andres_acts_need_his_token(w, token, why):
+    desk, job = at(w, "CONTRACT")
+    size = len(desk.log)
+    for what in ("continue", "stop", "release", "reject"):
+        with pytest.raises(FounderRefused, match=why):
+            desk.act(token, what, job, 1)
+    assert len(desk.log) == size
+
+
+def test_11_old_taps_do_nothing(w):
+    desk, job = at(w, "RELEASE")
+    j = desk.book.jobs[job]
+    first, n = j.report_sha, j.n
+    size = len(desk.log)
+    for move, digest, why in ((n - 1, first, "OLD_MOVE"), (n + 1, first, "OLD_MOVE"), (n, "0" * 64, "ANOTHER"), (n, None, "ANOTHER"),
+                              (True, first, "ACT_FORM")):
+        with pytest.raises(Refused, match=why):
+            desk.act(ANDRE, "release", job, move, sha256=digest)
+    assert len(desk.log) == size
+    desk.act(ANDRE, "reject", job, n, sha256=first, reason="WRONG_NUMBERS")
+    desk.tick()
+    j = desk.book.jobs[job]
+    assert j.state == "RELEASE" and j.report_sha != first and j.n == n + 3
+    with pytest.raises(Refused, match="OLD_MOVE"):
+        desk.act(ANDRE, "release", job, n, sha256=first)
+    with pytest.raises(Refused, match="ANOTHER"):
+        desk.act(ANDRE, "release", job, j.n, sha256=first)
+    desk.act(ANDRE, "reject", job, j.n, sha256=j.report_sha)
+    desk.tick()
+    with pytest.raises(Refused, match="TWICE"):
+        desk.act(ANDRE, "reject", job, j.n, sha256=j.report_sha)
+    desk.act(ANDRE, "stop", job, j.n)
+    with pytest.raises(Refused, match="ALREADY_STOPPED"):
+        desk.act(ANDRE, "release", job, j.n, sha256=j.report_sha)
+    desk.tick()
+    assert desk.book.jobs[job].state == "REFUND_DUE" and w.live == []
+
+
+def test_11_a_word_that_comes_in_during_a_look_stops_the_next_effect(w):
+    desk, job = at(w, "DELIVERY")
+    j = desk.book.jobs[job]
+    real, taps = w.step, [1]
+
+    def step(name, effect, silent=None):
+        if name == "compliance.read" and taps:
+            taps.clear()
+            desk.act(ANDRE, "stop", job, j.n)
+        return real(name, effect, *([silent] if silent else []))
+    w.step = step
+    desk.tick()
+    assert j.state == "REFUND_DUE" and w.live == [] and mails(w, "report_is_ready") == []
+
+
+@pytest.mark.parametrize("where", ["contract", "invoice", "result", "access", "allow"])
+@pytest.mark.parametrize("product", ["store_audit", "site_audit"])
+def test_12_an_answer_about_another_client_stops_the_job(w, where, product):
+    state = {"contract": "CONTRACT", "invoice": "PAYMENT", "result": "AUDIT", "access": "ACCESS", "allow": "ACCESS"}[where]
+    desk, job = at(w, state, product)
+    if where == "contract":
+        w.accept(desk, job)
+        w.docs["shop-1"]["client_id"] = "shop-2"
+    elif where == "invoice":
+        w.pay(w.invoice(desk, job))
+        w.invoice(desk, job)["client_id"] = "shop-2"
+    elif where == "result":
+        w.site_started.add("shop-1")
+        w.scan_client = "shop-2"
+    else:
+        name = "read" if where == "allow" else {"store_audit": "status", "site_audit": "domain"}[product]
+        near = desk.near.compliance if where == "allow" else getattr(
+            desk.near.audits[product], {"store_audit": "detection", "site_audit": "seo"}[product])
+        real = getattr(near, name)
+        setattr(near, name, lambda c: {**real(c), "client_id": "shop-2", "connected": True})
+    run(w, desk, times=4)
+    j = desk.book.jobs[job]
+    assert j.state == state and j.hold and j.hold_detail == "WRONG_CLIENT" and w.live == []
+
+
+@pytest.mark.parametrize("more,why", [({"price": "749.99"}, "WRONG_PRICE"), ({"price": None}, "WRONG_PRICE"),
+                                      ({"currency": "EUR"}, "WRONG_PRICE"), ({"doc_id": "sow_seo_audit"}, "WRONG_DOCUMENT"),
+                                      ({"msa_version": "4"}, "WRONG_DOCUMENT"), ({"in_force": False}, "NOT_IN_FORCE")])
+def test_a_contract_that_is_not_this_order_holds_until_it_fits(w, more, why):
+    desk, job = at(w, "CONTRACT")
+    w.accept(desk, job, **more)
+    run(w, desk, times=2)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold, j.hold_detail) == ("CONTRACT", "CONTRACT_DOES_NOT_FIT", why)
+    w.accept(desk, job)
+    run(w, desk)
+    assert j.state != "CONTRACT" and j.hold != "CONTRACT_DOES_NOT_FIT"
+
+
+def test_a_sow_of_another_order_is_not_ours(w):
+    desk, job = at(w, "CONTRACT")
+    w.accept(desk, job, sow_number="AJ-000000000000")
+    run(w, desk)
+    assert desk.book.jobs[job].state == "CONTRACT" and desk.book.jobs[job].hold is None
+
+
+@pytest.mark.parametrize("change", [{"total": "749.00"}, {"legal_ref": None}, {"content_sha256": "b" * 64}])
+def test_an_invoice_that_is_not_the_order_is_never_put_before_the_client(w, change):
+    desk, job = at(w, "INVOICE")
+    run(w, desk)
+    w.invoice(desk, job).update(status="issued", **change)
+    run(w, desk, times=3)
+    assert desk.book.jobs[job].hold == "INVOICE_REFUSED" and "finance.page" not in w.count
+
+
+def test_a_void_invoice_needs_andre_and_then_a_new_draft(w):
+    desk, job = at(w, "INVOICE")
+    run(w, desk)
+    w.invoice(desk, job)["status"] = "void"
+    run(w, desk, times=3)
+    assert desk.book.jobs[job].hold_detail == "INVOICE_VOID" and len(w.invoices) == 1
+    desk.act(ANDRE, "continue", job, desk.book.jobs[job].n)
+    run(w, desk)
+    assert len(w.invoices) == 2
+    w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT and len(w.invoices) == 2
+
+
+@pytest.mark.parametrize("state,name,hold", [("INVOICE", "finance.draft", "INVOICE_REFUSED"), ("PAYMENT", "finance.page", "PAGE_REFUSED"),
+                                             ("AUDIT", "detection.sync", "AUDIT_CANNOT"), ("DOCUMENT", "detection.report", "REPORT_REFUSED"),
+                                             ("DELIVERY", "links.publish", "DELIVERY_REFUSED"), ("DELIVERY", "mail.send", "DELIVERY_REFUSED")])
+def test_a_refusal_is_not_tried_again_until_andre_says_so(w, state, name, hold):
+    desk, job = at(w, state)
+    w.faults[name] = ["no REFUSED_THERE"]
+    before = w.count.get(name, 0)
+    run(w, desk, times=6)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold, j.hold_detail) == (state, hold, "REFUSED_THERE") and w.count[name] == before + 1
+    desk.act(ANDRE, "continue", job, j.n)
+    w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT and w.wrong == []
+
+
+def test_a_silent_provider_alert_after_an_hour_hold_after_a_day_and_on_by_itself(w):
+    desk, job = at(w, "INVOICE")
+    w.always["finance.draft"] = "silent"
+    desk.tick()
+    asked = [w.count["finance.draft"]]
+    for minutes in (1, 5, 15, 60, 60):
+        w.clock.advance(minutes=minutes)
+        desk.tick()
+        asked.append(w.count["finance.draft"])
+    assert asked == [asked[0] + i for i in range(6)]
+    assert "PROVIDER_SILENT" in desk.book.jobs[job].alerts and desk.book.jobs[job].hold is None
+    run(w, desk, times=25)
+    assert desk.book.jobs[job].hold == "PROVIDER_SILENT"
+    more = w.count["finance.draft"]
+    run(w, desk, times=3)
+    assert w.count["finance.draft"] == more + 3 and w.invoices == {}
+    w.always.clear()
+    w.walk(desk, job)
+    assert len(w.invoices) == 1 and w.states_of(desk, job) == STRAIGHT
+
+
+def test_three_store_reads_in_a_day_then_a_hold(w):
+    desk, job = at(w, "AUDIT")
+    w.other_sync = True
+    run(w, desk, times=30)
+    j = desk.book.jobs[job]
+    assert w.count["detection.sync"] == 3 and (j.hold, j.hold_detail) == ("AUDIT_CANNOT", "TOO_MANY_TRIES")
+    run(w, desk, minutes=60 * 24, times=3)
+    assert w.count["detection.sync"] == 3
+    w.other_sync = False
+    desk.act(ANDRE, "continue", job, j.n)
+    w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT
+
+
+def test_the_answer_of_an_earlier_try_is_dropped(w):
+    desk, job = at(w, "AUDIT", "site_audit")
+    w.site_started.add("shop-1")
+    w.late_try = 77
+    run(w, desk, times=2)
+    assert desk.book.jobs[job].state == "AUDIT" and desk.book.jobs[job].result_sha is None
+    w.late_try = None
+    run(w, desk)
+    assert desk.book.jobs[job].state != "AUDIT"
+
+
+def test_a_mail_whose_fate_is_unknown_for_23_hours_is_not_sent_again_by_itself(w):
+    desk, job = at(w, "DELIVERY")
+    w.always["mail.send"] = "lost"
+    for _ in range(30):
+        run(w, desk)
+    j, sent = desk.book.jobs[job], w.count["mail.send"]
+    assert (j.hold, j.hold_detail) == ("DELIVERY_REFUSED", "OUTCOME_UNKNOWN") and len(mails(w, "report_is_ready")) == 1
+    w.always.clear()
+    run(w, desk, times=5)
+    assert w.count["mail.send"] == sent and j.state == "DELIVERY"
+
+
+@pytest.mark.parametrize("state", ["CONTRACT", "ACCESS", "PAYMENT"])
+def test_a_client_who_does_nothing_is_reminded_and_the_job_closes_after_14_days(w, state):
+    desk, job = at(w, state)
+    run(w, desk, minutes=60 * 24, times=13)
+    assert desk.book.jobs[job].state == state
+    if state != "PAYMENT":
+        assert len(mails(w, "reminder_" + state.lower())) == (2 if state == "CONTRACT" else 3)
+    run(w, desk, minutes=60 * 24, times=3)
+    assert desk.book.jobs[job].state in ("CLOSING", "CLOSED_UNPAID")
+
+
+def test_a_bank_payment_on_its_way_is_waited_for(w):
+    desk, job = at(w, "PAYMENT")
+    run(w, desk)
+    w.invoice(desk, job)["page"] = "being_paid"
+    run(w, desk, minutes=60 * 24, times=20)
+    assert desk.book.jobs[job].state == "PAYMENT" and len(mails(w, "payment_page")) == 1
+    w.pay(w.invoice(desk, job))
+    run(w, desk)
+    assert desk.book.jobs[job].state not in ("PAYMENT", "CLOSING")
+
+
+def test_an_ended_page_is_replaced_by_one_new_page_and_one_new_notice(w):
+    desk, job = at(w, "PAYMENT")
+    run(w, desk)
+    w.invoice(desk, job)["page"] = "ended"
+    run(w, desk, times=3)
+    assert w.invoice(desk, job)["pages"] == 2 and len(mails(w, "payment_page")) == 2
+
+
+def test_a_dispute_after_delivery_stops_the_deletion(w):
+    desk, job = at(w, "DELIVERED")
+    w.connected["shop-1"] = False
+    w.invoice(desk, job)["dispute"] = "open"
+    run(w, desk, minutes=60 * 24 * 40, times=5)
+    assert desk.book.jobs[job].state == "DELIVERED" and [k for k in w.kept if k[0] == job]
+    w.invoice(desk, job)["dispute"] = "won"
+    run(w, desk, times=2)
+    assert desk.book.jobs[job].state == "DONE" and not [k for k in w.kept if k[0] == job]
+
+
+def test_money_taken_back_during_delivery_ends_the_link(w):
+    desk, job = at(w, "DELIVERY")
+    w.always["mail.send"] = "lost"
+    run(w, desk)
+    assert [link["live"] for link in w.links.values()] == [True]
+    w.take_back(w.invoice(desk, job), "charged_back")
+    run(w, desk)
+    assert desk.book.jobs[job].state == "CHARGED_BACK" and [link["live"] for link in w.links.values()] == [False]
+
+
+def test_a_closing_job_waits_for_the_void_and_for_the_access(w):
+    desk, job = at(w, "PAYMENT")
+    run(w, desk)
+    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    run(w, desk, times=3)
+    assert desk.book.jobs[job].state == "CLOSING"
+    w.invoice(desk, job)["status"] = "void"
+    run(w, desk, times=3)
+    assert desk.book.jobs[job].state == "CLOSING"      # the page is still open
+    w.invoice(desk, job)["page"] = "ended"
+    run(w, desk, times=3)
+    assert desk.book.jobs[job].state == "CLOSING" and "ACCESS_IS_TO_BE_REMOVED" in desk.book.jobs[job].alerts
+    w.connected["shop-1"] = False
+    run(w, desk)
+    assert desk.book.jobs[job].state == "CLOSED_UNPAID"
+
+
+def test_a_refund_is_never_suggested_without_allow(w):
+    desk, job = at(w, "RELEASE")
+    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    w.allow["shop-1"] = False
+    run(w, desk, times=3)
+    j = desk.book.jobs[job]
+    assert j.state == "REFUND_DUE" and "REFUND_IS_DUE" not in j.alerts and "NOT_ALLOWED" in j.alerts
+
+
+@pytest.mark.parametrize("bad,why", [
+    ({"price": "749.00"}, "FIXED_PRICE"), ({"product": "other"}, "NOT_SOLD"), ({"client_id": "../x"}, "FORM"),
+    ({"contact": {"email": "no address"}}, "FORM"), ({"contact": {}}, "FORM"), ({"extra": 1}, "FORM"), ({"price": 750}, "FORM"),
+    ({"order_id": "x"}, "FORM"), ({"facts": {"x": "y" * 60_000}}, "FORM"), ({"facts": {"x": {1}}}, "FORM")])
+def test_1_an_order_that_is_not_valid_is_not_taken(w, bad, why):
+    desk = w.desk()
+    with pytest.raises(Refused, match=why):
+        desk.take({**order(), **bad})
+    assert len(desk.log) == 0 and w.kept == {}
+
+
+def test_one_open_job_per_client_and_one_job_per_order(w):
+    desk = w.desk()
+    job = desk.take(order())
+    assert desk.take(order()) == job
+    with pytest.raises(Refused, match="ORDER_ID_USED"):
+        desk.take(order(facts={"country": "DE"}))
+    with pytest.raises(Refused, match="OPEN_JOB"):
+        desk.take(order("order-0002"))
+    for i in range(19):
+        desk.take(order(f"order-1{i:03}", client=f"shop-x{i}"))
+    with pytest.raises(Refused, match="TOO_MANY"):
+        desk.take(order("order-2000", client="shop-y"))
+
+
+def test_two_jobs_do_not_mix(w):
+    desk = w.desk()
+    a, b = desk.take(order()), desk.take(order("order-0002", client="shop-2", product="site_audit"))
+    for _ in range(40):
+        for job in (a, b):
+            w.turn(desk, job, 600)
+    for job in (a, b):
+        assert w.states_of(desk, job)[:11] == STRAIGHT[:11]
+    assert w.wrong == [] and {i["client_id"] for i in w.invoices.values()} == {"shop-1", "shop-2"}

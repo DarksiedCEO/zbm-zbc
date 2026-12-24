@@ -1,0 +1,596 @@
+"""One look at one job: ask the gates, make at most one move (design sections 1, 3, 4 and 5).
+
+``look`` finds events in the order of ``states.EVENTS`` and does what ``states.outcome`` says. Three things hold everywhere:
+- the intent of every outside call that has an effect is committed before the call (``_call``); a call without an answer is made
+  again with the same key and the same saved bytes;
+- the gates are read in the SAME look, before the effect. Nothing decided earlier is trusted instead;
+- a word of Andre or of the client that comes in during a look stops the next effect and the next move (``_fresh``).
+"""
+
+from __future__ import annotations
+
+import json
+import secrets
+from datetime import datetime, timedelta
+from typing import Any, Callable, Iterator, Optional
+
+import states as st
+from book import Book, Call, Job
+from clock import Clock, iso, parse_iso
+from errors import Unavailable
+from journal import Journal
+from ledger import canonical, sha
+from ports import Neighbours, NewTry, No, NotYet, Silent
+
+DEADLINE = timedelta(days=14)
+KEEP = timedelta(days=90)                 # how long a report is kept: a question for Andre
+SOW_OF = {"store_audit": "sow_revenue_recovery", "site_audit": "sow_seo_audit"}
+LINE_OF = {"store_audit": "revenue_recovery_services", "site_audit": "seo_audit_services"}
+RETRY = (1, 5, 15, 60)                    # minutes; then hourly
+WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED, st.CLOSING, st.REFUND_DUE)
+ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
+REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7)}
+RUNS_A_DAY = 3
+MAIL_KEY_LIFE = timedelta(hours=23)
+
+Found = tuple[str, str]
+
+
+class LookAgain(Exception):
+    """Something changed during this look: begin again."""
+
+
+def sow_number(job_id: str) -> str:
+    return "AJ-" + job_id[3:15].upper()
+
+
+class Worker:
+    def __init__(self, journal: Journal, book: Book, near: Neighbours, clock: Clock,
+                 killed: Callable[[str], bool] = lambda job: False):
+        self.journal, self.book, self.near, self.clock, self.killed = journal, book, near, clock, killed
+        self.next_look: dict[str, datetime] = {}
+        self._misses: dict[str, int] = {}
+        self._words, self._answers, self._status_now = 0, [], None
+
+    # ---- time, records
+    def now(self) -> datetime:
+        """Never before the latest time in the log: a clock that runs back ends nothing early and nothing twice."""
+        t = self.clock.now()
+        return max(t, self.book.latest or t)
+
+    def write(self, kind: str, j: Job, **data: Any) -> None:
+        self.journal.commit(kind, iso(self.now()), {"job": j.id, **data})
+
+    def _fresh(self, j: Job) -> None:
+        if j.words != self._words:
+            raise LookAgain()
+
+    def _alert(self, j: Job, why: str) -> None:
+        """A record, owed to Andre: once per job, cause and day. Sending it is not in this version."""
+        day = self.now().date().isoformat()
+        if j.alerts.get(why) != day:
+            self.write("alert", j, code=why, day=day)
+
+    def _hold(self, j: Job, why: str, detail: str) -> None:
+        if (j.hold, j.hold_detail) != (why, detail):
+            self.write("held", j, code=why, detail=detail)
+        self._alert(j, why)
+
+    def _move(self, j: Job, to: str, event: str, why: str) -> None:
+        with self.journal.lock:
+            self._fresh(j)
+            if j.state == st.DELIVERY and to != st.DELIVERED:
+                self._ask(j, "links", lambda: self.near.links.revoke(j.id))
+            self.write("moved", j, n=j.n + 1, **{"from": j.state}, to=to, event=event, why=why, proof=sha(self._answers))
+
+    # ---- one look
+    def look(self, job_id: str) -> bool:
+        """True when it should be looked at again at once."""
+        self.journal.settle()
+        j = self.book.jobs[job_id]
+        self._words, self._answers, self._status_now = j.words, [], None
+        try:
+            again = self._after_end(j) if j.ended else self._judge(j)
+        except LookAgain:
+            self.next_look.pop(j.id, None)
+            return True
+        except Silent as s:
+            self._nobody_answers(j, s)
+            return False
+        if j.silent and not again:
+            self._heard(j)
+        self._misses.pop(j.id, None)
+        if again:
+            self.next_look.pop(j.id, None)
+        else:
+            self.next_look[j.id] = self.now() + timedelta(minutes=60 if j.hold or j.ended else 10)
+        return again
+
+    def _judge(self, j: Job) -> bool:
+        for event, why in self._events(j):
+            o = st.outcome(j.state, event)
+            if isinstance(o, st.Move):
+                self._move(j, o.to, event, why)
+                return True
+            if isinstance(o, st.Hold):
+                self._hold(j, o.code, why)
+                break
+            if isinstance(o, st.Stay) and o.alert:
+                self._alert(j, why)
+        else:
+            if j.hold:
+                self.write("lifted", j)
+        if j.asked_again:
+            self.write("again", j, new_try=False)
+        return False
+
+    def _nobody_answers(self, j: Job, s: Silent) -> None:
+        who = s.args[1] if len(s.args) > 1 else "UNKNOWN"
+        if j.silent != who:
+            self.write("silent", j, who=who, code=s.code)
+        for_ = self.now() - j.silent_since
+        if for_ >= timedelta(hours=24) and not j.ended:
+            o = st.outcome(j.state, st.EV_SILENT)
+            assert isinstance(o, st.Hold)
+            self._hold(j, o.code, who)
+        elif for_ >= timedelta(hours=1):
+            self._alert(j, "PROVIDER_SILENT")
+        k = self._misses[j.id] = self._misses.get(j.id, 0) + 1
+        self.next_look[j.id] = self.now() + timedelta(minutes=RETRY[min(k, len(RETRY)) - 1])
+
+    def _heard(self, j: Job) -> None:
+        self.write("heard", j)
+        if j.hold == "PROVIDER_SILENT":
+            self.write("lifted", j)
+
+    def _ask(self, j: Job, who: str, fn: Callable[[], Any]) -> Any:
+        try:
+            out = fn()
+        except Silent as s:
+            raise _named(s, who) from None
+        except (No, NotYet, NewTry):
+            if j.silent == who:
+                self._heard(j)
+            raise
+        if j.silent == who:
+            self._heard(j)
+        return out
+
+    # ---- what there is to find, in the order it is judged
+    def _events(self, j: Job) -> Iterator[Found]:
+        if j.act and j.act.what in ("stop", "reject"):
+            if j.act.what == "reject":
+                yield st.EV_REJECT, j.act.reason
+            else:
+                yield (st.EV_STOP_PAID if self._paid(j) else st.EV_STOP), j.act.reason
+        if j.state in WITH_INVOICE and j.invoice:
+            try:
+                yield from self._money_events(self._status(j))
+            except No as n:
+                yield st.EV_CANNOT, n.code
+                return
+        if j.cancelled:
+            yield (st.EV_CANCEL_PAID if self._paid(j) else st.EV_CANCEL), "CLIENT_CANCELS"
+        if self.killed(j.id):
+            yield st.EV_KILLED, "KILL_SWITCH"
+        if j.state in ASKS_ALLOW:
+            try:
+                allowed = self._allowed(j)
+            except No as n:
+                yield st.EV_NOT_ALLOWED, n.code
+                allowed = False
+            else:
+                if not allowed:
+                    yield st.EV_NOT_ALLOWED, "NOT_ALLOWED"
+            if j.state == st.REFUND_DUE:
+                if allowed:
+                    self._alert(j, "REFUND_IS_DUE")
+                return
+        if self._too_late(j):
+            yield st.EV_DEADLINE, "DEADLINE"
+        self._lift_before_step(j)
+        try:
+            found = getattr(self, "_step_" + j.state.lower())(j)
+        except No as n:
+            found = (st.EV_CANNOT, n.code)
+        except NotYet as n:
+            found = None
+            if n.alert:
+                self._alert(j, n.code)
+        if found:
+            yield found
+
+    def _lift_before_step(self, j: Job) -> None:
+        """The gates above say yes again: a hold of theirs ends before anything goes out. A hold of the step itself, or of a
+        silent provider, ends in the step."""
+        own = st.outcome(j.state, st.EV_CANNOT)
+        if j.hold and j.hold != "PROVIDER_SILENT" and not (isinstance(own, st.Hold) and own.code == j.hold):
+            self.write("lifted", j)
+
+    def _too_late(self, j: Job) -> bool:
+        if not isinstance(st.outcome(j.state, st.EV_DEADLINE), st.Move) or j.money_seen:
+            return False
+        if j.state == st.PAYMENT and self._status(j)["page"] == "being_paid":
+            return False
+        return self._age(j) >= DEADLINE
+
+    def _age(self, j: Job) -> timedelta:
+        held = j.held + (self.now() - j.hold_since if j.hold_since else timedelta(0))
+        return self.now() - j.since - held
+
+    # ---- the money
+    def _paid(self, j: Job) -> bool:
+        if j.money_seen or j.state not in WITH_INVOICE or not j.invoice:
+            return j.money_seen
+        try:
+            return self._status(j)["money_seen"]
+        except No:
+            return False
+
+    def _status(self, j: Job) -> dict:
+        """Finance's answer, once per look. No(...) when it is about another invoice or client."""
+        if self._status_now is None:
+            s = self._ask(j, "finance", lambda: _status_form(self.near.finance.status(j.invoice)))
+            if (s["invoice_id"], s["client_id"]) != (j.invoice, j.client):
+                raise No("WRONG_CLIENT")
+            if s["content_sha256"] != j.invoice_sha:
+                raise No("INVOICE_CHANGED")
+            self._answers.append(s)
+            self._status_now = s
+            if s["money_seen"] and not j.money_seen:
+                self.write("money_seen", j)
+        return self._status_now
+
+    def _money_events(self, s: dict) -> Iterator[Found]:
+        if s["taken_back"] == "full":
+            all_charged = _cents(s["charged_back"]) >= _cents(s["total"])
+            yield (st.EV_CHARGED_BACK, "CHARGED_BACK") if all_charged else (st.EV_ALL_BACK, "ALL_MONEY_BACK")
+        elif s["taken_back"] == "part":
+            yield st.EV_PART_BACK, "PARTLY_TAKEN_BACK"
+        if s["dispute"] == "open" or (s["dispute"] == "lost" and s["taken_back"] == "none"):
+            yield st.EV_DISPUTE, "DISPUTE_OPEN"
+        if s["held"]:
+            yield st.EV_MONEY_HELD, "MONEY_HELD"
+        if s["money_seen"]:
+            yield st.EV_MONEY_ARRIVED, "MONEY_ARRIVED"
+
+    # ---- Compliance
+    def _allowed(self, j: Job) -> bool:
+        a = self._ask(j, "compliance", lambda: _form(self.near.compliance.read(j.client), client_id=str, lane=str,
+                                                     decision=str, current=bool, seed_pinned=bool))
+        self._answers.append(a)
+        if a["client_id"] != j.client or a["lane"] != "client":
+            raise No("WRONG_CLIENT")
+        ruling = a.get("ruling_id")
+        return a["decision"] == "ALLOW" and a["current"] and a["seed_pinned"] and isinstance(ruling, str) and bool(ruling)
+
+    # ---- outside calls with an effect
+    def _call(self, j: Job, name: str, who: str, fn: Callable[[Any], Any], keep: Callable[[Any], dict],
+              body: Optional[Callable[[], Any]] = None, life: Optional[timedelta] = None) -> Call:
+        """Intended, made, answered. ``body`` is built once and saved; every repeat sends the saved one."""
+        key = j.key(name)
+        c = j.calls.get(key)
+        if c and c.answer == "yes":
+            return c
+        if c and c.answer == "no":
+            self._again_or(j, No(c.code))
+        if c is None:
+            saved = self._save(j, body()) if body else None
+            with self.journal.lock:
+                self._fresh(j)
+                self.write("intended", j, key=key, request=saved)
+            c = j.calls[key]
+        elif life and self.now() - c.at >= life:
+            self._answer(j, key, "no", "OUTCOME_UNKNOWN")
+            raise No("OUTCOME_UNKNOWN")
+        sent = self._saved(j, c.request) if c.request else None
+        self._fresh(j)
+        try:
+            facts = keep(self._ask(j, who, lambda: fn(sent)))
+        except No as n:
+            self._answer(j, key, "no", n.code)
+            raise
+        self._answer(j, key, "yes", "", facts)
+        return j.calls[key]
+
+    def _answer(self, j: Job, key: str, answer: str, why: str, facts: Optional[dict] = None) -> None:
+        self.write("answered", j, key=key, answer=answer, code=why, facts=facts or {})
+
+    def _again_or(self, j: Job, no: No) -> None:
+        """A recorded no stands until Andre says ``continue``: then a new try, under a new key."""
+        if not j.asked_again:
+            raise no
+        self.write("again", j, new_try=True)
+        raise LookAgain()
+
+    def _save(self, j: Job, body: Any) -> str:
+        """With a nonce: the hash of a small private body in the log would otherwise tell somebody who guesses it."""
+        return self._file(j, lambda f: f.put(j.id, "request", canonical({"nonce": secrets.token_hex(16), "body": body})))
+
+    def _saved(self, j: Job, sha256: str, kind: str = "request") -> Any:
+        return json.loads(self._file(j, lambda f: f.get(j.id, kind, sha256)))["body"]
+
+    def _file(self, j: Job, fn: Callable[[Any], Any]) -> Any:
+        return self._ask(j, "files", lambda: fn(self.near.files))
+
+    def _mail(self, j: Job, name: str, kind: str, **more: Any) -> None:
+        def body() -> dict:
+            return {"to": self._saved(j, j.order_sha, "order")["contact"]["email"], "kind": kind, **more}
+        self._call(j, "mail-" + name, "mail", lambda b: self.near.mail.send(f"{j.id}:{j.key(name)}", b),
+                   lambda a: {"message_id": code_free(a, "message_id")}, body, MAIL_KEY_LIFE)
+
+    def _remind(self, j: Job) -> None:
+        due = [d for d in REMIND[j.state] if self._age(j) >= timedelta(days=d)]
+        if due:
+            try:
+                self._mail(j, f"day{due[-1]}", "reminder_" + j.state.lower())
+            except No:
+                self._alert(j, "REMINDER_NOT_SENT")
+
+    # ---- the ten steps, the keeping time, the closing
+    def _step_taken(self, j: Job) -> Found:
+        self._saved(j, j.order_sha, "order")
+        return st.EV_YES, "ORDER_IS_VALID"
+
+    def _step_contract(self, j: Job) -> Optional[Found]:
+        a = self._ask(j, "legal", lambda: _form(self.near.legal.accepted(j.client), client_id=str, sows=list))
+        self._answers.append(a)
+        if a["client_id"] != j.client:
+            raise No("WRONG_CLIENT")
+        msa, sows = a.get("msa"), [s for s in a["sows"] if isinstance(s, dict) and s.get("sow_number") == sow_number(j.id)]
+        if not msa or not sows:
+            self._alert(j, "CONTRACT_IS_AWAITED")
+            self._remind(j)
+            return None
+        live = [s for s in sows if s.get("in_force") is True]
+        if not live or not isinstance(msa, dict) or msa.get("in_force") is not True:
+            raise No("NOT_IN_FORCE")
+        if len(live) > 1:
+            raise No("MORE_THAN_ONE_SOW")
+        sow, order = live[0], self._saved(j, j.order_sha, "order")
+        if sow.get("doc_id") != SOW_OF[j.product] or sow.get("msa_version") != msa.get("version"):
+            raise No("WRONG_DOCUMENT")
+        if (sow.get("price"), sow.get("currency")) != (order["price"], "USD"):
+            raise No("WRONG_PRICE")
+        ref = {k: code_free(sow, k) for k in ("doc_id", "version", "doc_sha256", "acceptance_id")}
+        if j.legal_ref != ref:
+            self.write("contract", j, legal_ref=ref)
+        return st.EV_YES, "ACCEPTED"
+
+    def _step_clearance(self, j: Job) -> Found:
+        """Asked for once on the record, then with the same id at every look: Compliance judges a repeat afresh."""
+        def ask(b: Any) -> Any:
+            return self.near.compliance.request(f"{j.id}:activation", j.client, b)
+        was = j.calls.get(j.key("activation"))
+        c = self._call(j, "activation", "compliance", ask, lambda a: {},
+                       lambda: self._saved(j, j.order_sha, "order")["facts"])
+        if was and was.answer == "yes":
+            self._ask(j, "compliance", lambda: ask(self._saved(j, c.request)))
+        return (st.EV_YES, "ALLOW") if self._allowed(j) else (st.EV_CANNOT, "NOT_ALLOWED")
+
+    def _step_access(self, j: Job) -> Optional[Found]:
+        if self._ask(j, "audit", lambda: self.near.audits[j.product].check_access(j.client)):
+            return st.EV_YES, "CONNECTED"
+        self._remind(j)
+        return None
+
+    def _draft(self, j: Job) -> None:
+        def body() -> dict:
+            order = self._saved(j, j.order_sha, "order")
+            return {"client_id": j.client, "entity": "zbm", "kind": "service", "currency": "USD", "due_days": 15,
+                    "payment_methods": ["card", "ach"], "legal_ref": j.legal_ref,
+                    "lines": [{"line_code": LINE_OF[j.product], "quantity": 1, "unit_price": order["price"]}]}
+        self._call(j, "invoice", "finance", lambda b: _form(self.near.finance.draft(f"{j.id}:{j.key('invoice')}", b),
+                                                            invoice_id=str, content_sha256=str),
+                   _invoice_facts, body)
+
+    def _step_invoice(self, j: Job) -> Optional[Found]:
+        self._draft(j)
+        s = self._status(j)
+        order = self._saved(j, j.order_sha, "order")
+        if (s["total"], s["currency"]) != (order["price"], "USD") or s.get("legal_ref") != j.legal_ref:
+            raise No("INVOICE_IS_NOT_THE_ORDER")
+        if s["status"] == "void":
+            self._again_or(j, No("INVOICE_VOID"))
+        if s["status"] == "draft":
+            self._alert(j, "INVOICE_NEEDS_ANDRE")
+            return None
+        return st.EV_YES, "ISSUED"
+
+    def _step_payment(self, j: Job) -> Optional[Found]:
+        s = self._status(j)
+        if s["paid_in_full"]:
+            return st.EV_YES, "PAID"
+        if s["page"] == "being_paid":
+            return None
+        if j.money_seen:                       # never a second page for an order on which money was seen
+            self._alert(j, "PAYMENT_NOT_COMPLETE")
+            return None
+        if s["status"] != "issued":
+            raise No("INVOICE_NOT_ISSUED")
+        done = sum(1 for k, c in j.calls.items() if k.startswith(j.key("page")) and c.answer == "yes")
+        last = done - 1 if s["page"] == "open" and done else done
+        page = self._call(j, f"page{last}", "finance",
+                          lambda b: _form(self.near.finance.page(f"{j.id}:{j.key(f'page{last}')}", j.invoice), url=str),
+                          lambda a: {"url_file": self._save(j, {"url": a["url"]})})
+        self._mail(j, f"page{last}", "payment_page", **self._saved(j, page.facts["url_file"]))
+        return None
+
+    def _step_audit(self, j: Job) -> Optional[Found]:
+        plug, t = self.near.audits[j.product], j.tries.get(j.state, 0)
+        mine = [(k, c) for k, c in j.calls.items() if k.startswith(j.key("run"))]
+        if mine and mine[-1][1].answer == "yes":
+            return st.EV_YES, "RESULT"
+        if j.hold_detail == "TOO_MANY_TRIES":  # a hold never ends because time passed
+            self._again_or(j, No("TOO_MANY_TRIES"))
+        if mine and mine[-1][1].answer == "no":
+            self._again_or(j, No(mine[-1][1].code))
+        if mine and mine[-1][1].answer == "later" and self.now() < parse_iso(mine[-1][1].facts["until"]):
+            return None
+        if self._age(j) >= timedelta(days=7):
+            self._alert(j, "AUDIT_TAKES_LONG")
+        k = len(mine)
+        if plug.repeatable and mine and mine[-1][1].answer is None:
+            k -= 1
+        elif sum(1 for _, c in mine if self.now() - c.at < timedelta(days=1)) >= RUNS_A_DAY:
+            self._again_or(j, No("TOO_MANY_TRIES"))
+        no = 1000 * t + k                      # one number for each try of this job, never used twice
+
+        def keep(r: Any) -> dict:
+            if r.try_no != no:
+                raise _named(Silent("LATE_ANSWER"), "audit")
+            if r.client_id != j.client:
+                raise No("WRONG_CLIENT")
+            return {"result_sha": self._file(j, lambda f: f.put(j.id, "result", r.data)), "source": r.source}
+        name = f"run{k}"
+        try:
+            self._call(j, name, "audit", lambda b: plug.run(j.client, j.id, no), keep)
+        except NewTry:
+            self._answer(j, j.key(name), "later", "INTERRUPTED", {"until": iso(self.now())})
+            return None
+        except NotYet as n:
+            if n.until:
+                self._answer(j, j.key(name), "later", n.code, {"until": n.until})
+            raise
+        return st.EV_YES, "RESULT"
+
+    def _step_document(self, j: Job) -> Found:
+        plug = self.near.audits[j.product]
+        self._call(j, "document", "audit",
+                   lambda b: plug.document(self._file(j, lambda f: f.get(j.id, "result", j.result_sha))),
+                   lambda d: {"report_sha": self._file(j, lambda f: f.put(j.id, "report", d))})
+        return st.EV_YES, "REPORT"
+
+    def _step_release(self, j: Job) -> Optional[Found]:
+        if not (j.act and j.act.what == "release"):
+            self._alert(j, "REPORT_NEEDS_ANDRE")
+            return None
+        if j.act.sha256 != j.report_sha:
+            raise No("ANOTHER_REPORT")
+        self._file(j, lambda f: f.get(j.id, "report", j.report_sha))
+        return st.EV_YES, "RELEASED"
+
+    def _step_delivery(self, j: Job) -> Found:
+        links = self.near.links
+
+        def token() -> dict:
+            return {"token": links.mint(j.id), "expires_at": iso(self.now() + KEEP)}
+        link = self._call(j, "link", "links",
+                          lambda b: links.publish(b["token"], j.id, j.report_sha, b["expires_at"]), lambda a: {}, token)
+        self._mail(j, "report", "report_is_ready", token=self._saved(j, link.request)["token"])
+        return st.EV_YES, "DELIVERED"
+
+    def _step_delivered(self, j: Job) -> Optional[Found]:
+        if not self._access_gone(j) or self.now() - j.since < KEEP or self._status(j)["dispute"] == "open":
+            return None
+        self._delete(j)
+        return st.EV_YES, "KEEPING_TIME_OVER"
+
+    def _step_closing(self, j: Job) -> Optional[Found]:
+        for k, c in list(j.calls.items()):     # was an invoice made? Only the same request can tell
+            if k.startswith(st.INVOICE + ":") and c.answer is None:
+                try:
+                    a = self._ask(j, "finance", lambda: _form(
+                        self.near.finance.draft(f"{j.id}:{k}", self._saved(j, c.request)), invoice_id=str, content_sha256=str))
+                except No as n:
+                    self._answer(j, k, "no", n.code)
+                else:
+                    self._answer(j, k, "yes", "", _invoice_facts(a))
+                    raise LookAgain()
+        if j.invoice:
+            s = self._status(j)
+            if s["status"] != "void" or s["page"] in ("open", "being_paid"):
+                self._alert(j, "INVOICE_IS_TO_BE_VOIDED")
+                return None
+        return (st.EV_YES, "NO_MONEY_CAN_ARRIVE") if self._access_gone(j) else None
+
+    def _step_refund_due(self, j: Job) -> None:
+        raise AssertionError("REFUND_DUE has no step: the money and Andre decide")
+
+    # ---- afterwards
+    def _access_gone(self, j: Job) -> bool:
+        """An open job of the same client still needs the access."""
+        if any(o.open and o.client == j.client and o.id != j.id for o in self.book.jobs.values()):
+            return True
+        if self._ask(j, "audit", lambda: self.near.audits[j.product].access_gone(j.client)):
+            return True
+        self._alert(j, "ACCESS_IS_TO_BE_REMOVED")
+        return False
+
+    def _delete(self, j: Job) -> None:
+        self._ask(j, "links", lambda: self.near.links.revoke(j.id))
+        self._file(j, lambda f: f.delete_job(j.id))
+
+    def _after_end(self, j: Job) -> bool:
+        if j.wiped or (j.state != st.DONE and self.now() - j.since < KEEP):
+            return False
+        try:
+            if j.state != st.DONE and (not self._access_gone(j) or (j.invoice and self._status(j)["dispute"] == "open")):
+                return False
+            self._delete(j)
+        except (No, NotYet) as n:
+            self._alert(j, n.code)
+            return False
+        self.write("wiped", j)
+        return False
+
+    # ---- all jobs
+    def tick(self) -> int:
+        """Looks at every job that is due. Returns how many looks were made."""
+        looks = 0
+        for job_id in list(self.book.jobs):
+            for _ in range(40):
+                due = self.next_look.get(job_id)
+                if self.book.jobs[job_id].wiped or (due and self.now() < due):
+                    break
+                looks += 1
+                try:
+                    if not self.look(job_id):
+                        break
+                except Unavailable:
+                    self.next_look[job_id] = self.now() + timedelta(minutes=1)
+                    break
+        return looks
+
+
+def _named(s: Silent, who: str) -> Silent:
+    s.args = (s.code, who if len(s.args) < 2 else s.args[1])
+    return s
+
+
+def _form(body: Any, **fields: type) -> dict:
+    """The named fields with exactly these types, or: no answer that can be read."""
+    if not isinstance(body, dict) or any(type(body.get(k)) is not t for k, t in fields.items()):
+        raise Silent("UNREADABLE")
+    return body
+
+
+def code_free(body: Any, name: str) -> str:
+    """An id from outside that goes into the log: short and without spaces, so never a sentence."""
+    v = body.get(name) if isinstance(body, dict) else None
+    if not isinstance(v, str) or not 0 < len(v) <= 128 or not all(ch.isalnum() or ch in "._:-" for ch in v):
+        raise Silent("UNREADABLE")
+    return v
+
+
+def _invoice_facts(a: dict) -> dict:
+    return {"invoice": code_free(a, "invoice_id"), "invoice_sha": code_free(a, "content_sha256")}
+
+
+def _cents(v: str) -> int:
+    whole, _, part = v.partition(".")
+    if not (whole.isascii() and whole.isdigit() and len(part) == 2 and part.isascii() and part.isdigit()):
+        raise Silent("UNREADABLE")
+    return int(whole) * 100 + int(part)
+
+
+def _status_form(body: Any) -> dict:
+    s = _form(body, invoice_id=str, client_id=str, content_sha256=str, status=str, total=str, currency=str, money_seen=bool,
+              paid_in_full=bool, refunded=str, charged_back=str, taken_back=str, dispute=str, held=bool, page=str)
+    for name in ("total", "refunded", "charged_back"):
+        _cents(s[name])
+    if (s["status"] not in ("draft", "issued", "paid", "void") or s["taken_back"] not in ("none", "part", "full")
+            or s["dispute"] not in ("none", "open", "won", "lost") or s["page"] not in ("none", "open", "being_paid", "ended")
+            or ((s["paid_in_full"] or s["taken_back"] != "none") and not s["money_seen"])):
+        raise Silent("UNREADABLE")
+    return s

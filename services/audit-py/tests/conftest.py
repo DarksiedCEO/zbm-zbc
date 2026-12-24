@@ -11,6 +11,15 @@ for p in (TESTS.parent / "src", TESTS):
 
 
 @pytest.fixture(autouse=True)
+def _fsync_is_counted(monkeypatch):
+    """The tests kill processes, never the machine: what was written is there without fsync. test_02 checks that it is called."""
+    import os
+    calls = []
+    monkeypatch.setattr(os, "fsync", calls.append)
+    return calls
+
+
+@pytest.fixture(autouse=True)
 def _no_network(monkeypatch):
     import socket
 
