@@ -261,6 +261,11 @@ class Runner(unittest.TestCase):
         good_commission = {'state': 'COMMISSIONED_CLOSED', 'seed_sha256': sr.SEED_SHA256, 'log_sha256': 'b' * 64,
                            'seed_approved': False, 'listener_started': False, 'scheduler_started': False,
                            'passes': passes, 'start_command_readback': None}
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from runner2_support import chain_begin, chain_pass
+        chain_pass(self.run, self.plan)
+        chain_begin(self.run, self.plan, 'compliance-commission')  # round 19: the start command is read back after the step's begin
+        good_commission['start_command_captured_at'] = dt.datetime.now(dt.timezone.utc).isoformat()
         self.assertTrue(sr.verify('commission', good_commission, self.run, frozen))
         self.assertFalse(sr.SECRETISH.search(sr.DIGEST.sub('', json.dumps(good_commission))))
         for bad in ({**good_commission, 'seed_approved': True}, {**good_commission, 'state': 'DRY_RUN'}, {**good_commission, 'seed_sha256': 'c' * 64}):
