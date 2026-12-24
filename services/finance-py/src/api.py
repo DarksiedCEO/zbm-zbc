@@ -257,7 +257,8 @@ PAYOUT_RAIL_EVENTS_ROUTE = re.compile(r"/fin/v1/rails/(?:%s)/events" % "|".join(
 # names does not admit them, so no route that forgot to name its callers and no Andre-only route can answer them
 # anything but 403.
 #   - seo_02 (AEGIS SEO Wave 3 M2): the narrow invoice status read.
-#   - audit_desk (the audit job): the money-first status of the invoices it drafted itself.
+#   - audit_desk (the audit job): drafts the invoice of an accepted SOW, makes its payment page, reads its status
+#     (its own invoices only). It never approves, voids or refunds.
 #   - rail_gateway (ADR 0023, AEGIS A1 M1): the internet-facing stripe-gateway's caller; Stripe webhooks only. It
 #     used to reach every ``caller()`` route (invoices, treasury, breaks, audit export, payables) and the dispute
 #     opener.
@@ -268,7 +269,8 @@ NAMED_ROUTES: dict[str, tuple[tuple[str, re.Pattern], ...]] = {
     "seo_02": (("GET", SEO_STATUS_ROUTE),),
     "rail_gateway": (("POST", STRIPE_EVENTS_ROUTE),),
     "payout_rail_gateway": (("POST", PAYOUT_RAIL_EVENTS_ROUTE),),
-    "audit_desk": (("GET", AUDIT_STATUS_ROUTE),),
+    "audit_desk": (("GET", AUDIT_STATUS_ROUTE), ("POST", re.compile(r"/fin/v1/invoices")),
+                   ("POST", re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/stripe-checkout"))),
     "ops_cron": (("POST", re.compile(r"/fin/v1/jobs/stripe-sessions/run")),),
     "ops_alerts": (("POST", re.compile(r"/fin/v1/ops/observations/run")),),
 }
@@ -548,7 +550,7 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
     # --- receivables ------------------------------------------------------------------------------------------------
 
     @app.post("/fin/v1/invoices", dependencies=auth, status_code=201)
-    def invoice_draft(who: str = Depends(caller("onboarding", "scheduler")),
+    def invoice_draft(who: str = Depends(caller("onboarding", "scheduler", "audit_desk")),
                       req: m.InvoiceDraft = Depends(body(m.InvoiceDraft))) -> dict:
         return svc.draft_invoice(who, req.request_id, dump(req))
 
@@ -654,7 +656,8 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
     # --- Stripe incoming (ADR 0009 amendment, Oct 5 2026) -----------------------------------------------------------
 
     @app.post("/fin/v1/invoices/{invoice_id}/stripe-checkout", dependencies=auth)
-    def stripe_checkout(invoice_id: str, who: str = Depends(andre_or_caller("stripe/checkout", "onboarding")),
+    def stripe_checkout(invoice_id: str,
+                        who: str = Depends(andre_or_caller("stripe/checkout", "onboarding", "audit_desk")),
                         req: m.StripeCheckoutRequest = Depends(body(m.StripeCheckoutRequest))) -> dict:
         return svc.stripe_checkout(who, req.request_id, _id(invoice_id))
 

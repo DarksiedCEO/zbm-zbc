@@ -32,7 +32,7 @@ import httpx
 from clock import parse_iso
 
 from ports import (Certification, ClawbackPage, ClientActivation, ComplianceRuling, HoldsAnswer, JurisdictionAnswer,
-                   LegalAnswer, RegisterParameters, RegisterRow, SanctionsAnswer)
+                   LegalAnswer, RegisterParameters, RegisterRow, SanctionsAnswer, SowPrice)
 
 TIMEOUT_S = 10.0
 MAX_RESPONSE_BYTES = 1024 * 1024
@@ -373,3 +373,22 @@ class HttpLegal(_Base):
         return LegalAnswer(True, current, accepted, renew_by=renew_by, renewal_lapsed=lapsed,
                            version_basis_in_force=v_basis, acceptance_basis_in_force=a_basis,
                            doc_type=v.get("doc_type"), acceptance_via=a.get("via"))
+
+    def sow_price(self, client_id, doc_id, version, doc_sha256, acceptance_id):
+        """The price in the SOW this client accepted (Legal's accepted-documents read). A SOW Legal does not list is
+        "not accepted"; anything Finance cannot read is unavailable."""
+        if not (isinstance(client_id, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,100}", client_id)):
+            return SowPrice(False)
+        d = self._get(f"/legal/v1/clients/{client_id}/accepted-documents")
+        try:
+            if d["client_id"] != client_id or d["rules_pinned"] is not True or not isinstance(d["sows"], list):
+                return SowPrice(False)
+            want = (doc_id, version, doc_sha256, acceptance_id)
+            for s in d["sows"]:
+                if (s["doc_id"], s["version"], s["doc_sha256"], s["acceptance_id"]) == want:
+                    if s["currency"] != "USD":
+                        return SowPrice(False)
+                    return SowPrice(True, True, s["in_force"], s["price"])
+        except (KeyError, TypeError):
+            return SowPrice(False)
+        return SowPrice(True)

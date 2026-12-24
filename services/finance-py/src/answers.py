@@ -26,7 +26,7 @@ from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, StringConstr
 
 from clock import parse_iso
 from ports import (BankBalance, BankTransfer, Certification, ClawbackPage, ClientActivation, ComplianceRuling, GLAnswer,
-                   HoldsAnswer, JurisdictionAnswer, LegalAnswer, RegisterParameters, RailAccount, RailBalance, RailLookup, RailSubmit, RegisterRow,
+                   HoldsAnswer, JurisdictionAnswer, LegalAnswer, RegisterParameters, RailAccount, RailBalance, RailLookup, RailSubmit, RegisterRow, SowPrice,
                    ReceiptDeliveryOutcome, SanctionsAnswer, StripeCheckout, StripeDispute, StripePayment, StripePayout, StripeSession,
                    TaxAgentAnswer, TierAnswer)
 
@@ -169,6 +169,13 @@ class LegalAnswerM(_S):
     acceptance_basis_in_force: Optional[bool] = None
     doc_type: Optional[Word] = None
     acceptance_via: Optional[Word] = None
+
+
+class SowPriceM(_S):
+    available: Literal[True]
+    accepted: bool
+    in_force: bool
+    price: Optional[Annotated[str, StringConstraints(pattern=r"^[1-9][0-9]{0,8}\.[0-9]{2}$")]] = None
 
 
 class RailAccountM(_S):
@@ -345,7 +352,7 @@ MODELS: dict[type, type[BaseModel]] = {
     ReceiptDeliveryOutcome: ReceiptDeliveryOutcomeM,
     Certification: CertificationM, ClawbackPage: ClawbackPageM, ComplianceRuling: ComplianceRulingM,
     HoldsAnswer: HoldsAnswerM, SanctionsAnswer: SanctionsAnswerM, RegisterRow: RegisterRowM,
-    JurisdictionAnswer: JurisdictionAnswerM, TierAnswer: TierAnswerM, LegalAnswer: LegalAnswerM,
+    JurisdictionAnswer: JurisdictionAnswerM, TierAnswer: TierAnswerM, LegalAnswer: LegalAnswerM, SowPrice: SowPriceM,
     ClientActivation: ClientActivationM, RegisterParameters: RegisterParametersM,
     RailAccount: RailAccountM, RailSubmit: RailSubmitM, RailLookup: RailLookupM, RailBalance: BalanceM,
     BankBalance: BalanceM, BankTransfer: BankTransferM, TaxAgentAnswer: TaxAgentAnswerM, GLAnswer: GLAnswerM,

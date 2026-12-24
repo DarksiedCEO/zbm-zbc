@@ -393,7 +393,8 @@ def test_everything_survives_a_restart(tmp_path, keys):  # noqa: F811
     b.svc.close()
 
 
-ROUTES = {("GET", "/fin/v1/invoices/{invoice_id}/audit-status")}
+ROUTES = {("GET", "/fin/v1/invoices/{invoice_id}/audit-status"), ("POST", "/fin/v1/invoices"),
+          ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout")}
 
 
 def test_audit_desk_reaches_its_own_routes_and_nothing_else():

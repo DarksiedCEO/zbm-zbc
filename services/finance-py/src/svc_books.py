@@ -500,7 +500,15 @@ class BooksMixin:
 
     def draft_invoice(self, principal: str, request_id: str, body: dict) -> dict:
         self._refuse_test_client(body.get("client_id"))
+        if principal == "audit_desk":
+            known = self._desk_draft_check(request_id, body)
+            if known is not None:
+                return known
         with self.lock:
+            if principal == "audit_desk":
+                known = self._desk_known_draft(request_id, body)       # again, now under the lock that drafts
+                if known is not None:
+                    return known
             key, h, ent = self._idem(principal, request_id, "invoices", body)
             if ent:
                 return ent["response"]

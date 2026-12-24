@@ -14,14 +14,19 @@ from typing import Optional
 
 import money as M
 from clock import iso, parse_iso
-from errors import NotFound, Unavailable
-from ports import StripePayment, StripeSession
-from service import Gather, Op, rid
+import reasons as R
+from errors import Conflict, NotFound, Unavailable
+from intelligences import i02_receivables as I2
+from ports import SowPrice, StripePayment, StripeSession
+from service import Gather, InvalidReasons, Op, Refused, rid, sha
 
 AUDIT_DESK = "audit_desk"
 ACTOR = "intel_02_receivables"
 # Stripe's final dispute states; every other state, known or new, counts as open (fail closed)
 DISPUTE_WON = ("won", "warning_closed", "prevented")
+# the one line of an audit invoice, by the SOW it is for
+SOW_LINES = {"sow_revenue_recovery": "revenue_recovery_services", "sow_seo_audit": "seo_audit_services"}
+DUE_DAYS = 15
 PAYMENT_DEAD = ("requires_payment_method", "canceled")      # AEGIS N6: a completed page whose payment then failed
 
 
@@ -101,6 +106,91 @@ class AuditDeskMixin:
                 "refunded": M.fmt(M.q(refunded)), "charged_back": M.fmt(M.q(charged)),
                 "failed_after_success": M.fmt(M.q(failed)), "unapplied": M.fmt(M.q(kept["unapplied"])),
                 "taken_back": taken}
+
+    # --- the draft: one line, for a SOW this client accepted, at that SOW's price ----------------------------------
+
+    @staticmethod
+    def _desk_shape(body: dict) -> list[dict]:
+        lines, ref = body["lines"], body["legal_ref"]
+        ok = (body["entity"] == "zbm" and body["kind"] == "service" and len(lines) == 1
+              and lines[0]["line_code"] == SOW_LINES.get(ref["doc_id"]) and lines[0]["quantity"] == 1
+              and set(body["payment_methods"]) <= {"card", "ach"} and body["due_days"] == DUE_DAYS
+              and not lines[0].get("description")
+              and not any(body.get(k) for k in ("campaign_id", "recurring", "notes", "template_vars")))
+        return [] if ok else [R.item("JOURNAL_INVALID", "the audit desk drafts one ZBM service invoice: one line of the "
+                                     f"SOW's own kind, quantity 1, card or ACH, due in {DUE_DAYS} days, no free text")]
+
+    def _desk_known_draft(self, request_id: str, body: dict) -> Optional[dict]:
+        """The invoice this request already made, at any time after (the job may ask again hours after a crash). Under
+        the lock. One live invoice per accepted SOW: another request for the same acceptance is refused."""
+        inv = self.db["invoices"].get(rid("inv", AUDIT_DESK, request_id))
+        ref = dict(body["legal_ref"])
+        if inv is not None:
+            same = (inv["client_id"], inv["legal_ref"], inv["payment_methods"], inv["total"],
+                    [ln["line_code"] for ln in inv["lines"]]) == \
+                (body["client_id"], ref, sorted(set(body["payment_methods"])), M.fmt(I2.lines_total(body["lines"])),
+                 [ln["line_code"] for ln in body["lines"]])
+            if not same:
+                raise Conflict("request_id already used with a different body")
+            return {"invoice": self.get_invoice(inv["invoice_id"], full=False), "ledger_event_ids": [],
+                    "request_id": request_id}
+        if any(x.get("drafted_by") == AUDIT_DESK and x["status"] != "void"
+               and x["legal_ref"]["acceptance_id"] == ref["acceptance_id"] for x in self.db["invoices"].values()):
+            raise Conflict("this accepted SOW already has an invoice")
+        return None
+
+    def _desk_draft_check(self, request_id: str, body: dict) -> Optional[dict]:
+        problems = self._desk_shape(body)
+        if problems:
+            raise InvalidReasons("invoice draft refused", problems)
+        with self.lock:
+            known = self._desk_known_draft(request_id, body)
+            if known is not None:
+                return known
+            self.require_rules()
+        ref, legal = body["legal_ref"], self.ports.legal
+        ver = ref["version"] if isinstance(ref["version"], str) else f"{ref['version']}.0"
+        args = (body["client_id"], ref["doc_id"], ver, ref["doc_sha256"], ref["acceptance_id"])
+        g = Gather(self, f"desk-draft|{request_id}|{iso(self._now())}", ACTOR, body["client_id"])
+        ans = g.call("legal_37", "sow_price", args, lambda: legal.sow_price(*args), SowPrice(False))
+        if not ans.available:
+            raise Unavailable("Legal (37) cannot say what this client accepted; nothing was drafted",
+                              ledger_event_ids=g.events)
+        why = None
+        if not ans.accepted:
+            why = R.item("LEGAL_NOT_CURRENT", "this client has not accepted this SOW")
+        elif not ans.in_force:
+            why = R.item("LEGAL_NOT_CURRENT", "the accepted SOW is no longer in force")
+        elif ans.price is None:
+            why = R.item("LEGAL_NOT_CURRENT", "the accepted SOW has no price Legal can read")
+        elif M.D(ans.price) != I2.lines_total(body["lines"]):
+            why = R.item("AMOUNT_OUT_OF_RANGE", f"the accepted SOW says {ans.price}, not "
+                                                f"{M.fmt(I2.lines_total(body['lines']))}")
+        if why:
+            raise Refused("invoice draft refused", [why], ledger_event_ids=g.events)
+        return None
+
+    # --- the payment page -----------------------------------------------------------------------------------------
+
+    def _desk_checkout_key(self, request_id: str, invoice_id: str) -> tuple[tuple, str]:
+        """Only for its own invoice; the same request id never means another invoice. No age limit: Finance keeps one
+        live page per invoice, so asking again is always safe."""
+        key, h = (AUDIT_DESK, request_id), sha({"route": f"stripe-checkout/{invoice_id}", "body": invoice_id})
+        with self.lock:
+            self._desk_invoice(invoice_id)
+            ent = self.idem.get(key)
+        if ent is not None and ent["h"] != h:
+            raise Conflict("request_id already used with a different body")
+        return key, h
+
+    def _desk_payable(self, invoice_id: str) -> None:
+        """A refunded or charged-back invoice reads ``issued`` again. The audit desk never asks the client to pay twice:
+        once money was seen, or while a dispute is open, only Andre decides what happens next. Under the lock."""
+        applied, unapplied = self._invoice_receipts(invoice_id)
+        if self._invoice_dispute(invoice_id, applied + unapplied) == "open":
+            raise Refused("no payment page for this invoice", [R.item("DISPUTE_OPEN", "a dispute is open on it")])
+        if applied or unapplied:
+            raise Conflict("money was already seen on this invoice; no new payment page")
 
     def _page_state(self, s: dict) -> Optional[str]:
         """``open`` | ``being_paid`` | ``ended``, or None when only Stripe can say."""

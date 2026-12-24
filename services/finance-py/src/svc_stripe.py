@@ -179,6 +179,9 @@ class StripeMixin:
         finally:
             lk.release()
 
+    def _booked(self, payment_intent: Optional[str]) -> bool:
+        return bool(payment_intent) and rid("rct", "stripe", payment_intent) in self.db["receipts"]
+
     def _expire_page(self, g: Gather, session_id: str) -> StripeSession:
         port = self.ports.stripe_in
         return g.call("stripe", "expire_session", (session_id,), lambda: port.expire_session(session_id),
@@ -239,7 +242,11 @@ class StripeMixin:
         raise Refused("no Stripe checkout for this invoice", act_reasons, ledger_event_ids=ga.events)
 
     def stripe_checkout(self, principal: str, request_id: str, invoice_id: str) -> dict:
-        key, h, ent = self._idem(principal, request_id, f"stripe-checkout/{invoice_id}", invoice_id)
+        if principal == "audit_desk":
+            key, h = self._desk_checkout_key(request_id, invoice_id)
+            ent = None                               # never an old answer: the page open now, or a new one
+        else:
+            key, h, ent = self._idem(principal, request_id, f"stripe-checkout/{invoice_id}", invoice_id)
         self._checkout_gate(principal, request_id, invoice_id)
         if ent:
             return ent["response"]
@@ -286,6 +293,8 @@ class StripeMixin:
                     raise NotFound("no such invoice")
                 if inv["status"] != "issued":
                     raise Conflict(f"only an issued invoice can be paid; this one is {inv['status']}")
+                if principal == "audit_desk":
+                    self._desk_payable(invoice_id)
                 methods, reasons = self._stripe_methods(inv)
                 if reasons:
                     raise Refused("no Stripe checkout for this invoice", reasons)
@@ -297,7 +306,10 @@ class StripeMixin:
                     if s["status"] == "open" and s["methods"] == list(methods) and s["total"] == inv["total"] \
                             and s["expires_at"] > iso(now + timedelta(minutes=30)):
                         return {"checkout": s, "reused": True, "ledger_event_ids": [], "request_id": request_id}
-                stale = [s for s in mine if s["status"] == "open"]
+                # a completed page whose payment is not booked yet (a bank debit on its way) counts too: a second page
+                # beside it could take the money twice
+                stale = [s for s in mine if s["status"] == "open"
+                         or (s["status"] == "complete" and not self._booked(s.get("payment_intent")))]
                 attempt = len(mine)
                 total = inv["total"]
             g = Gather(self, f"chk|{principal}|{request_id}", ACTOR, invoice_id)
@@ -329,6 +341,8 @@ class StripeMixin:
                     raise Refused("an earlier Stripe page for this invoice could not be closed; no new page is made",
                                   [R.item(STRIPE_DEP, "Stripe did not confirm the earlier page is closed")],
                                   ledger_event_ids=g.events)
+                if a.status == "complete" and s["status"] == "complete" and self._booked(a.payment_intent):
+                    continue                         # its payment is in the books (and was given back since)
                 if a.status == "complete":
                     # AEGIS N6: a page that was paid on, but whose payment then failed, no longer blocks a new page
                     p = g.call("stripe", "payment", (a.payment_intent,), lambda pi=a.payment_intent:
