@@ -24,9 +24,11 @@ approves, pays, refunds or signs.
 7. **Private data is in files that can be deleted.** The log and the ledger carry ids, codes, hashes and times.
 
 ## Wiring in this version
-`AuditDesk` (`src/desk.py`) is the entry point: `take`, `cancel`, `act`, `nudge`, `tick`, `health`. It opens `RecordLog` and the lock
-(`store.py`), checks the log against the ledger (`journal.py`), rebuilds the jobs (`book.py`) and runs `Worker` (`worker.py`), which calls the
-neighbours in `ports.py` through the two audits in `plugs.py` and the local parts in `local_parts.py`.
+`open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` and `ReportLinks` (real), `ReportDesk` (the portal's
+route, an ASGI app to mount in the same process) and `AuditDesk` (`src/desk.py`: `take`, `cancel`, `act`, `nudge`, `tick`, `health`).
+`AuditDesk` opens the log and the lock (`store.py`), checks the log against the ledger (`journal.py`), rebuilds the jobs (`book.py`) and
+runs `Worker` (`worker.py`), which calls the neighbours in `ports.py` through the two audits in `plugs.py` and the local parts in
+`local_parts.py`. The neighbours over the network are stand-ins in the tests.
 
 **Not there yet:** HTTP routes, a clock thread, a config, real clients for the eight neighbours and the ledger, sending the alerts
 (they are recorded only), the notice to a paid client who waits 7 days, a way to correct a wrong address, the outside watcher,
