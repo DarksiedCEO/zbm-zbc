@@ -33,7 +33,7 @@ def _typist_patch():
         return []
     return [patch.object(sr, "read_fingerprint", runner2_support.fingerprint_typist())]
 from test_sitting_runner import synthetic_baseline  # noqa: E402
-from runner2_support import chain_pass  # noqa: E402
+from runner2_support import IMAGES, chain_pass  # noqa: E402
 from table_pins import K  # noqa: E402
 
 FOUR = ("detection", "ledger", "orchestrator", "stripe-gateway")
@@ -318,8 +318,8 @@ def good_repoint(frozen):
                 "source_branch": "production",
                 "branch_head_commit": sr.PRODUCTION_COMMIT_FULL,  # round 6b: the full commit only
                 "deployment_commit": sr.PRODUCTION_COMMIT_FULL,
-                "image_before_sha256": "a" * 64,
-                "image_after_sha256": "a" * 64,
+                "image_before_sha256": IMAGES[s],
+                "image_after_sha256": IMAGES[s],
                 "deployment_id": i,
                 "deployment_created_at": at,
             }
@@ -398,7 +398,7 @@ class RepointEvidence(Base):
         def rows(new=()):
             ids = {**running(self.frozen), **{s: [deployment_id(), captured_at(15)] for s in new}}
             return {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": full,
-                        "image_sha256": "a" * 64, "deployment_id": ids[s][0], "deployment_created_at": ids[s][1],
+                        "image_sha256": IMAGES[s], "deployment_id": ids[s][0], "deployment_created_at": ids[s][1],
                         "captured_at": captured_at()} for s in FOUR}
         svc = rows()
         from runner2_support import merge_evidence

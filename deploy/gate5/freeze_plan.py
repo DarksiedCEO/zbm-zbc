@@ -213,7 +213,8 @@ SOURCE_KEYS = (set(), {'repo', 'branch', 'image'})
 OPEN_OBJECTS = ('environment', 'tracing')  # closed to no keys (round 6)
 # Round 13 (rt-inquisitor/rt-counterfeit/rt-gremlin real shape): Railway reports a service's latest deployment as
 # {id, at}; accepted exactly so (or absent, or {}), typed, and never compared (it changes with every deploy).
-LATEST_DEPLOYMENT_KEYS = ({'id', 'at'}, set())
+LATEST_DEPLOYMENT_KEYS = ({'id', 'at'}, {'status'})  # round 20: status, the word Railway shows; required where the runner says 'runs'
+DEPLOYMENT_STATUS = re.compile('[A-Z][A-Z_]{1,31}')
 # Round 14 (rt-nemesis unowned-surface:phase_templates.py:164; brief item 1; the coordinator's read-only Railway check
 # 2026-12-22 08:40 PT, r14/live-railway-readonly-20261222b.md): the deploy settings an export may carry are DERIVED,
 # not hand-picked: every update_service argument phase_templates stages (its 'limits' as Railway reports them:
@@ -287,7 +288,7 @@ DECISION_ROW_KEYS = (frozenset({'id', 'status', 'blocks'}), frozenset({'question
 # (or volume:<owner>, or environment), which field (the comparison's own label) and exactly which new value. Only a RESOLVED
 # row counts (sitting_runner.approved_changes); it is part of the row, so of the fingerprint Andre types.
 ADMISSION_CHANGE_KEYS = frozenset({'service', 'field', 'value'})
-ADMISSION_CHANGE_FIELD = re.compile(r'[A-Za-z][A-Za-z-]{0,40}(:[A-Za-z_][A-Za-z0-9_]{0,100})?')
+ADMISSION_CHANGE_FIELD = re.compile(r'[A-Za-z][A-Za-z-]{0,40}(:[A-Za-z_][A-Za-z0-9_]{0,127})?')  # round 20: every variable name (128)
 ADMISSION_CHANGES_MAX = 32
 DECISION_TEXT_MAX = 4000
 DECISIONS_LIMIT = 1_000_000
@@ -395,6 +396,16 @@ def check_decisions(obj):
         need(r['status'] not in LISTED_BLOCKERS or r['blocks'], 'DECISIONS_BLOCKS_EMPTY:' + r['id'][:40])
     return rows
 
+# Round 20 (rt-gremlin approved_refused): what every export must show whatever a decision says (check_baseline): an entry for one of
+# these could never pass, so it is refused where it is written. The way out is another one: put it back as the plan has it.
+ADMIN_ROLES = ('coordinator', 'observer', 'backup-trigger')
+ADMISSION_NEVER = {'volume': ('id', 'serviceId', 'mountPath', 'sizeMB', 'region'), 'environment': ('isEphemeral',), 'service': ('mounts',),
+                   'admin service': ('deploy:startCommand',)}
+
+def never_passes(service, field):
+    scope = 'volume' if service.startswith('volume:') else 'environment' if service == 'environment' else 'service'
+    return field in ADMISSION_NEVER[scope] or (service in ADMIN_ROLES and field in ADMISSION_NEVER['admin service'])
+
 def check_admission_changes(r, named):
     """Round 19: the optional admission_changes of one decision row: a list of {service, field, value}; no change named twice in the
     whole file (named collects them); a value is stated (null is no value) and is no credential."""
@@ -410,6 +421,7 @@ def check_admission_changes(r, named):
         need(not any(PRINTABLE_ASCII.fullmatch(s) is None or secretish(IMAGE_DIGEST.sub(r'\1', s)) for s in texts_of(c['value'])), code)
         need((c['service'], c['field']) not in named, code + ':NAMED_TWICE')
         named.add((c['service'], c['field']))
+        need(not never_passes(c['service'], c['field']), code + ':NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK:' + c['service'] + ':' + c['field'])
 
 def texts_of(v):
     """Every string (keys too) of a JSON value."""
@@ -604,10 +616,9 @@ def check_baseline_values(b, expect, staged=None):
     starts = set(expect['start_command'].values())
     need(b.get('schema', 1) == 1 and type(b.get('schema', 1)) is int, 'BASELINE_VALUE:schema')
     need(_instant(b['captured_at']), 'CAPTURED_AT_NOT_CANONICAL')
-    try:  # round 15 (rt-gremlin crash-on-input:465): a date at the end of the calendar is a named refusal
-        latest = dt.datetime.fromisoformat(b['captured_at'].replace('Z', '+00:00')) + dt.timedelta(days=1)
-    except OverflowError:
-        raise Refused('CAPTURED_AT_NOT_CANONICAL') from None
+    # Round 20 (rt-nemesis future_at, rt-revenant p1): a deployment an export shows was made before the export was taken. No allowance:
+    # a time after it would make every true deployment of that service look older for the rest of the sitting.
+    latest = dt.datetime.fromisoformat(b['captured_at'].replace('Z', '+00:00'))
     need('authority' not in b or _str(b['authority'], LABEL), 'BASELINE_VALUE:authority')
     need(type(b.get('limitations', [])) is list and len(b.get('limitations', [])) <= LIMITATIONS_LIMIT and all(_str(x, LIMITATION_TEXT) for x in b.get('limitations', [])),
          'BASELINE_VALUE:limitations')
@@ -672,7 +683,9 @@ def check_baseline_values(b, expect, staged=None):
         need(all(type(x) is dict and set(x) == {'id', 'mountPath'} and uuid_ok(x['id']) and type(x['mountPath']) is str
                  and x['mountPath'] in mounts for x in s['volumes']), 'BASELINE_VALUE:volumes')
         ld = s['latestDeployment']
-        need(ld is None or (uuid_ok(ld.get('id')) and _instant(ld.get('at'), latest)), 'BASELINE_VALUE:latestDeployment')
+        need(ld is None or (uuid_ok(ld.get('id')) and _instant(ld.get('at')) and _str(ld.get('status', 'SUCCESS'), DEPLOYMENT_STATUS)),
+             'BASELINE_VALUE:latestDeployment')
+        need(ld is None or _instant(ld['at'], latest), 'BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:' + s['service']['name'])
         d = s['domains']
         need(set(d) == {'serviceDomains', 'customDomains'}
              and all(type(d[k]) is list and all(_domain(h) for h in d[k]) for k in d), 'BASELINE_VALUE:domains')
@@ -713,7 +726,7 @@ def check_baseline_shape(b, expect, staged=None):
             closed(s.get(k, {}), EMPTY_KEYS)
         # Round 16: latestDeployment is null (no deployment) or exactly {id, at}; {} and any other value refuse.
         ld = s['latestDeployment']
-        need(ld is None or (type(ld) is dict and set(ld) == LATEST_DEPLOYMENT_KEYS[0]),
+        need(ld is None or (type(ld) is dict and LATEST_DEPLOYMENT_KEYS[0] <= set(ld) <= LATEST_DEPLOYMENT_KEYS[0] | LATEST_DEPLOYMENT_KEYS[1]),
              'BASELINE_VALUE:latestDeployment')
         closed(cfg['build'], BUILD_KEYS)
         closed(cfg['deploy'], DEPLOY_KEYS)

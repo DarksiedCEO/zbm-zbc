@@ -8,7 +8,8 @@ import sitting_runner as sr
 from table_pins import K  # round 18: every constant of the code as a pinned literal
 import oracle_facts as O  # round 16 (REDESIGN B): the literal oracle (imports nothing)
 
-IMAGE = 'a' * 64
+# Round 20: the four repo-sourced services run four different images (one Dockerfile each).
+IMAGES = {n: '%064x' % (0xa1b2c3 * (i + 7) ** 9) for i, n in enumerate(('detection', 'ledger', 'orchestrator', 'stripe-gateway'))}
 
 
 def fixture_patches():
@@ -153,11 +154,11 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
         # Round 15/16: a real production-branch-repoint begin records the values confirmed held: the literal list.
         held = custody_for(frozen, custody_extra) if n == 'production-branch-repoint' else None
         # Round 18: and main's tip as fetched then (the lane is not merged yet: the lane's base).
-        run.append(n, 'UNKNOWN', facts={**({'custody_confirmed': held} if held is not None else {}),
+        run.append(n, 'UNKNOWN', facts={**({'custody_confirmed': held} if held is not None else {}), 'images_before': dict(images or IMAGES),
                                         'main_tip': str(sr.MERGE_BASE_COMMIT)} if n == 'production-branch-repoint' else None)
         f = facts.get(n)
         if n == 'production-branch-repoint' and f is None:
-            f = {'images': images or {s: IMAGE for s in K.phase_templates.REPO_SOURCED}}
+            f = {'images': images or dict(IMAGES)}
         if n == 'production-branch-repoint' and 'ids' not in f:
             f = {**f, 'ids': {'deployment': running(frozen)}}  # round 19: what the repoint readback showed
         if n == 'baseline' and f is None and frozen.get('kind') == 'sitting':
@@ -168,6 +169,20 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
             f = decisions_facts()  # round 9: what a real decisions PASS records (DECISIONS_CHANGED reads it)
         run.append(n, 'PASS', facts=f)
     return run
+
+
+def images_before(frozen=None, **change):
+    """Round 20: the evidence of begin production-branch-repoint: the images the four services run, taken before it."""
+    return {"captured_at": captured_at(), "services": {n: {"image_sha256": change.get(n.replace("-", "_"), IMAGES[n]), "deployment_id": i,
+                                                           "deployment_created_at": at} for n, (i, at) in running(frozen).items()}}
+
+
+def deployed_now(b, names):
+    """Round 20: the named services of an export run a deployment made just before the export was taken."""
+    at = _dt.datetime.fromisoformat(b["captured_at"].replace("Z", "+00:00")) - _dt.timedelta(milliseconds=1)
+    for x in b["services"]:
+        if x["service"]["name"] in names:
+            x["latestDeployment"] = {"id": str(_uuid.uuid4()), "at": at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "status": "SUCCESS"}
 
 
 def fixture_end_state(frozen):
@@ -263,6 +278,8 @@ def begin_facts(name, frozen, run):
     diff from the plan target has a source, setting or delete row). Round 15 (FALCON rule; rt-mutagen M11
     runner2_support.py:133): computed by this module alone (independent_converge_roles), never by the runner's
     converge_roles / converge_begin."""
+    if name == 'production-branch-repoint':
+        return {'images_before': dict(IMAGES), 'main_tip': str(sr.MERGE_BASE_COMMIT)}  # round 20
     if name != 'closed-configuration' or not hasattr(sr, 'converge_roles'):
         return None
     return {'converge_roles': independent_converge_roles(frozen)}
@@ -907,6 +924,7 @@ def independent_export(frozen, converged=False, captured=None, repointed=True):
         # Round 17 (class F): the operations are oracle_facts' literals, never the plan's own (so a wrong value in the
         # plan gives an export the runner refuses), plus the one documented delete where the baseline has the name.
         _apply_oracle(by_name, (*O.OPERATIONS["closed-configuration"], O.FROZEN_DELETE))
+        deployed_now(b, O.CONVERGE_PHASE_ROLES)
     for x in b["services"]:
         x["stagedChanges"] = []
         x["staged"] = False
@@ -939,7 +957,7 @@ def end_export(frozen, run_dir, captured=None):
     portal = by_name["client-portal"]
     assert portal["config"]["source"] == {"image": "<approved-public-portal-digest>"}
     portal["config"]["source"] = {"image": PORTAL_IMAGE}
-    portal["latestDeployment"] = {"id": "0d0d0d0d-0000-4000-8000-00000000000d", "at": "2026-12-20T10:00:00.000Z"}
+    deployed_now(b, list(by_name))  # round 20 (H5): every service was changed by some step, and deployed after it
     return b
 
 
@@ -988,6 +1006,12 @@ def with_converge_evidence(argv, frozen_path, write):
         frozen = json.loads(open(frozen_path).read())
         now = sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=20)  # the runner's clock seam (tests patch sr.dt)
         argv = argv + ["--evidence", write(plan_export(frozen, captured=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")))]
+    if argv[:2] == ["begin", "production-branch-repoint"] and "--evidence" not in argv:
+        # Round 20 (H4): the images the four services run before the step. A test of the missing file calls sr.main itself.
+        now = sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=20)
+        frozen = json.loads(open(frozen_path).read())
+        if frozen.get("kind") == "sitting":
+            argv = argv + ["--evidence", write({**images_before(frozen), "captured_at": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")})]
     if argv[:2] == ["begin", "compliance-commission"] and "--evidence" in argv and "--run" in argv:
         # Round 19: the guard as the tests build it lists five names; the real one lists all Compliance has at that point.
         i = argv.index("--evidence") + 1

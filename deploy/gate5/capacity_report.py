@@ -52,6 +52,16 @@ def report(observation, now, profile=None, future_skew_seconds=0):
                 stores=rows, production_changed=False)
 
 
+def strict(raw):
+    """Round 20: the JSON the sitting runner would accept: no key twice, no NaN or Infinity."""
+    def no_dupes(pairs):
+        if len({k for k, _ in pairs}) != len(pairs):
+            raise ValueError('DUPLICATE_KEY')
+        return dict(pairs)
+    def no_constant(name):
+        raise ValueError('NON_FINITE_NUMBER')
+    return json.loads(raw, object_pairs_hook=no_dupes, parse_constant=no_constant)
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('measurement', help='Private JSON byte-count export, no client content')
@@ -59,7 +69,7 @@ def main():
     raw = Path(args.measurement).read_bytes()
     if len(raw) > 8192:
         raise ValueError('MEASUREMENT_BOUND')
-    result = report(json.loads(raw), dt.datetime.now(dt.timezone.utc))
+    result = report(strict(raw), dt.datetime.now(dt.timezone.utc))
     print(json.dumps(result, indent=2))
     return 2 if result['status'] == 'HOLD' else 0
 

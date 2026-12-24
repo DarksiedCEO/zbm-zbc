@@ -41,8 +41,8 @@ def _typist_patch():
     if not hasattr(sr, "read_fingerprint"):
         return []
     return [patch.object(sr, "read_fingerprint", runner2_support.fingerprint_typist())]
-from runner2_support import att as att_for, MemoryKeyStore, binding_for, chain_pass, share_keystore  # noqa: E402
-from test_gate5_runner2 import (FOUR, IMG, WRITER_NAMES, baseline, commission, commission_guard, guard,  # noqa: E402
+from runner2_support import IMAGES, att as att_for, MemoryKeyStore, binding_for, chain_pass, share_keystore  # noqa: E402
+from test_gate5_runner2 import (FOUR, WRITER_NAMES, baseline, commission, commission_guard, guard,  # noqa: E402
                                 readback, routing_rb, staged)
 from test_provision_operator import Fake  # noqa: E402
 from table_pins import K  # noqa: E402
@@ -726,7 +726,7 @@ class ImportedCodeIsHashedCode(Base):
             f.write("\nPRODUCTION_BRANCH = 'main'\n")
         ev = {"services": {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "main",
                                "branch_head_commit": "569b029", "deployment_commit": "569b029",
-                               "image_before_sha256": IMG, "image_after_sha256": IMG}
+                               "image_before_sha256": IMAGES[s], "image_after_sha256": IMAGES[s]}
                            for s in FOUR},
               "ledger": {"volume_id": self.frozen["preserve"]["ledger"]["volume"]["id"], "volume_mount_path": "/data",
                          "ledger_log_path": "/data/ledger/l.jsonl",

@@ -40,14 +40,13 @@ def _typist_patch():
         return []
     return [patch.object(sr, "read_fingerprint", runner2_support.fingerprint_typist())]
 from test_sitting_runner import synthetic_baseline  # noqa: E402
-from runner2_support import att, binding_for, fresh_registry, MemoryKeyStore, merge_evidence, merge_patches  # noqa: E402
+from runner2_support import IMAGES, att, binding_for, fresh_registry, MemoryKeyStore, merge_evidence, merge_patches  # noqa: E402
 from table_pins import K  # noqa: E402
 
 HEAD = hasattr(sr, "open_run")
 FOUR = ("detection", "ledger", "orchestrator", "stripe-gateway")
 FULL = "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a"
 SHORT = "569b029"
-IMG = "a" * 64
 LEGAL = ("COMPLIANCE_LEGAL_TOKEN", "COMPLIANCE_LEGAL_CALLER_TOKEN")
 URL_8090 = "http://ledger.railway.internal:8090"
 # Independent statement of each phase's service set (from the plan text, not from the runner's code).
@@ -96,13 +95,13 @@ def staged(step):
             "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at()}
 
 
-def readback(names=FOUR, commit=FULL, image=IMG, new=()):
+def readback(names=FOUR, commit=FULL, image=None, new=()):
     # Round 7: every row carries a deployment id and captured_at (see runner2_support.captured_at). Round 19: the deployment
     # the run saw last, or (new) one created after the step's begin.
     from runner2_support import captured_at, deployment_id, running
     ids = {**running(), **{s: [deployment_id(), captured_at(15)] for s in new}}
     return {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production", "deployment_commit": commit,
-                "image_sha256": image, "deployment_id": ids[s][0], "deployment_created_at": ids[s][1],
+                "image_sha256": image or IMAGES[s], "deployment_id": ids[s][0], "deployment_created_at": ids[s][1],
                 "captured_at": captured_at()} for s in names}
 
 
@@ -138,8 +137,8 @@ def commission_guard():
 def repoint(frozen):
     vol = frozen["preserve"]["ledger"]["volume"]
     return {"services": {s: {"source_repo": "DarksiedCEO/zbm-zbc", "source_branch": "production",
-                             "branch_head_commit": FULL, "deployment_commit": FULL, "image_before_sha256": IMG,
-                             "image_after_sha256": IMG, "deployment_id": i, "deployment_created_at": at}
+                             "branch_head_commit": FULL, "deployment_commit": FULL, "image_before_sha256": IMAGES[s],
+                             "image_after_sha256": IMAGES[s], "deployment_id": i, "deployment_created_at": at}
                          for s, (i, at) in __import__("runner2_support").running(frozen).items()},
             "ledger": {"volume_id": vol["id"], "volume_mount_path": "/data", "ledger_log_path": "/data/ledger/l.jsonl",
                        "variable_names": frozen["preserve"]["ledger"]["variableNames"],

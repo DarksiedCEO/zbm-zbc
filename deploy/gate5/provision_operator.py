@@ -416,6 +416,15 @@ def read_binding(path):
     finally:os.close(fd)
     return data.decode('utf-8')
 
+BY_HAND='WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY'
+
+def is_pipe(fd):
+    """Whether fd is an open pipe (the runner's --ready-fd and --go-fd)."""
+    try:
+        return type(fd) is int and stat.S_ISFIFO(os.fstat(fd).st_mode)
+    except OSError:
+        return False
+
 def main(argv=None):
     # allow_abbrev=False: every --confirm-* flag must be typed in full; a prefix is an unknown argument.
     parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
@@ -430,6 +439,9 @@ def main(argv=None):
         print('HOLD: no CLI access, generation, prompt or writes. Apply requires separately authorized operator sitting.');return 0
     need(all(getattr(args,'confirm_'+f) for f in
              ('exclusive_sitting','production_branch_pinned','manual_sealing','presence_manifest_current')))
+    # Round 20 (rt-usurper p2_direct_writer): started by hand it would write with no run, no order and no one-time latch.
+    if not (is_pipe(args.ready_fd) and is_pipe(args.go_fd)):
+        raise Refused(BY_HAND)
     need(args.binding and args.state and type(args.binding_sha256) is str
          and re.fullmatch('[0-9a-f]{64}',args.binding_sha256) is not None)
     STOPPING[0]=False
@@ -442,12 +454,8 @@ def main(argv=None):
         if not hmac.compare_digest(hashlib.sha256(raw.encode('utf-8')).hexdigest(),args.binding_sha256):
             raise Refused('BINDING_SHA_MISMATCH')
         binding=decode(raw);cli=CLI(binding);cli.version()
-        if args.ready_fd is None and args.go_fd is None:
-            result=execute(binding,args.state,cli.read,cli.write,hidden,openssl,say=announce)
-        else:
-            need(args.ready_fd is not None and args.go_fd is not None)
-            result=execute_latched(binding,args.state,cli.read,cli.write,hidden,openssl,
-                                   ready_fd=args.ready_fd,go_fd=args.go_fd,say=announce)
+        result=execute_latched(binding,args.state,cli.read,cli.write,hidden,openssl,
+                               ready_fd=args.ready_fd,go_fd=args.go_fd,say=announce)
     finally:
         for s,h in saved.items():signal.signal(s,h)
         STOPPING[0]=False  # the flag lives only while main's handlers are installed
@@ -457,6 +465,6 @@ if __name__=='__main__':
     try:raise SystemExit(main())
     except BaseException as exc:
         if isinstance(exc,SystemExit):raise
-        why=' (BINDING_SHA_MISMATCH)' if isinstance(exc,Refused) and str(exc)=='BINDING_SHA_MISMATCH' else ''
+        why=' ('+str(exc)+')' if isinstance(exc,Refused) and str(exc) in ('BINDING_SHA_MISMATCH',BY_HAND) else ''
         print('STOP: provisioning refused or uncertain'+why+'; rollout HOLD; no automatic retry.',file=sys.stderr)
         raise SystemExit(2) from None
