@@ -101,7 +101,7 @@ class Advice(landed.Landed):
                                   ('{"status": "COMPLETE_HOLD"}', "did NOT finish", "--result PASS"),
                                   ('{"status": "UNKNOWN"}', 'did NOT finish (its state file says "UNKNOWN")', "PASS"), ('{"status": "PREFLIGHT"}', 'did NOT finish (its state file says "PREFLIGHT")', "PASS"),
                                   ('{"status": 5}', "did NOT finish", "PASS"), ("{}", "did NOT finish", "PASS"), ('{"status": "CLOSE PASS\\nNOW"}', "did NOT finish", "--result PASS"),
-                                  ('{"status": "COMP', "cannot be read now", "PASS")):
+                                  ('{"status": "COMP', "is damaged: it does not say what the writer did", "give status again")):
             if text is not None:
                 f.write_text(text)
             self.assertIn(says, self.next(), text)
@@ -255,7 +255,7 @@ LAST_WORD = {
     "a field of the comparison; a variable's name stands behind names-missing: or names-extra:": """
         BASELINE_DRIFT_FIELDS:* COMMISSION_DRIFT:* CONVERGE_BEGIN_DRIFT:* END_STATE_NOT_THE_PLANS:* PLAN_DOES_NOT_CONVERGE:* ADMISSION_UNNAMED_CHANGE:*:*:* *:*""",
     "a variable's name, behind missing. or extra., or one the plan or the writer has": """
-        SECRET_COMMIT_LIVE_NAMES:*:* CUSTODY_NOT_CONFIRMED:* CONVERGE_VALUE:*:* WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:* WRITER_PRECHECK:*""",
+        SECRET_COMMIT_LIVE_NAMES:*:* CUSTODY_NOT_CONFIRMED:* CONVERGE_VALUE:*:* WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:* WRITER_NAMES_THAT_WERE_THERE_BEFORE:* WRITER_PRECHECK:*""",
     "a file of this repository or a run directory": """
         CODE_DRIFT:* CODE_FILE_MISSING:* CODE_UNLISTED:* IMAGE_SOURCE_DRIFT:* IMAGE_SOURCE_MISSING:* INPUT_DRIFT:* REVIEWED_HEAD_HAS_OTHER_CODE:* SITTING1_NOT_FOUND:* WRITER_CODE_DRIFT:*""",
     "another refusal of ours": """

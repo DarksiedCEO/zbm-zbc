@@ -2715,16 +2715,18 @@ def open_blockers(name):
                   and (name in d['blocks'] or name.split(':')[0] in d['blocks']
                        or (name == 'decisions' and d['status'] not in ('DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED'))))
 
+DAMAGED_STATE = 'DAMAGED'
+
 def writer_word(chain, d):
-    """What the writer's state file says: None without one, '' if it gives no answer, else COMPLETE_HOLD only if the close would take it
-    (writer_result, the close's own judgement), else its status or that judgement's refusal."""
+    """What the writer's state file says: None without one, '' if it gives no answer, DAMAGED if it is there and is not what the writer writes (rule 32: asking again does
+    not help), else COMPLETE_HOLD only if the close would take it (writer_result, the close's own judgement), else its status or that judgement's refusal."""
     there = _there(d / 'writer-state.json')
     if not there:
         return None if there is False else ''
     try:
         word = strict_json(bounded_read(d / 'writer-state.json', WRITER_STATE_LIMIT, 'WRITER_STATE'), 'WRITER_STATE')[1].get('status')
-    except Refused:
-        return ''
+    except Refused as e:
+        return '' if no_answer(str(e)) else DAMAGED_STATE
     if word == 'COMPLETE_HOLD':
         try:
             writer_result(types.SimpleNamespace(chain=chain), d)
@@ -2744,6 +2746,9 @@ def next_of(name, writer):
         return 'the writer ran: close ' + name + ' --result PASS reads its state file'
     if writer == '':
         return 'the writer was started, and its state file cannot be read now: free the disk or look at the directory, then give status again'
+    if writer == DAMAGED_STATE:
+        return ('the state file of the writer (writer-state.json) is damaged: it does not say what the writer did. If you have the exact file: put it back and give close ' + name +
+                ' --result PASS. Otherwise some values may be written in production, and the writer can be started only once: close ' + name + ' --result FAIL and contact the coordinator')
     if writer is not None:  # round 21 (J16): it was released and did not finish
         return ('the writer did NOT finish (its state file says ' + json.dumps(safe_text(writer)[:80]) + '): some values may be written in production, and it can be started '
                 'only once; close ' + name + ' --result FAIL and contact the coordinator')
@@ -3322,6 +3327,10 @@ def commission_export_check(ev, frozen, run, now):
     own['variableNames'] = sorted({*own['variableNames'], *model['services']['compliance']['stagedChanges']})
     left = compare(model, want)
     need(not left, 'COMMISSION_DRIFT:' + ';'.join(left)[:200])
+    for n in MUST_RUN_FIRST['compliance-commission'][0]:  # rule 33 (K30): the one-shot asks the Ledger, and can be spent only once
+        ld = next(s['latestDeployment'] for s in ev['services'] if s['service']['name'] == n)
+        need(ld is not None, 'DEPLOYMENT_GONE:' + n)
+        runs_now(ev, n, ld['status'])
     return 'production against the state after secret-commit: ' + export_note(ev, model, want)
 
 def end_state_check(ev, frozen, run, after, now):
@@ -4019,6 +4028,10 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
                                                                   'founder_typed_fp': dict(sorted(every.items()))}
     if kind == 'writer_state':
         note, names, state_sha = writer_result(run_of(d, ctx), d)
+        # Rule 34: a name the inventory showed at the begin was not written, except the maps of callers: the writer adds its own callers to these.
+        had = {s + '.' + n for s, x in expected_after('closed-configuration', frozen, run_facts(run_of(d, ctx)))['services'].items() for n in x['variableNames']}
+        there = sorted(set(names) & had - {s + '.' + n for s, n in {*credential_plan.CALLERS, credential_plan.LEDGER_MAP}})
+        need(not there, 'WRITER_NAMES_THAT_WERE_THERE_BEFORE:' + ','.join(there)[:200])
         return note + ' (' + str(len(names)) + ' names)', {'writer_state_sha256': state_sha,
                                                          'completed_names': sorted(names)}
     if kind == 'inventory':
@@ -4866,6 +4879,29 @@ def state_is_here(d):
         raise Refused('WRITER_STATE_UNREADABLE') from None
 
 STATE_MISSING = 'WRITER_STATE_MISSING'
+
+def wrote_it_all(run, ended):
+    """Rule 28: after an exit that is not 0, a kill or a timeout: nothing of the writer's group is left, its state file says COMPLETE_HOLD with as many names as it
+    announced, and two reads, one after the other, find the same bytes."""
+    if not getattr(ended, 'gone', False):
+        return False
+    try:
+        return writer_result(run, run.d) == writer_result(run, run.d)
+    except Refused:
+        return False
+
+def writer_state_to_disk(d):
+    """Rule 31 (K16): the writer's own directory sync may have failed for good after its last word: the runner syncs the file and the directory before the PASS."""
+    try:
+        name, where = inside(d / 'writer-state.json')
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, **where)
+        try:
+            credential_plan.to_disk(fd)
+        finally:
+            os.close(fd)
+        fsync_dir(d)
+    except OSError as e:
+        raise Refused('WRITER_STATE_NOT_ON_DISK:' + type(e).__name__ + ':TRY_AGAIN') from None
 
 def writer_state_check(d):
     """(note, completed names, sha256 of the exact writer-state.json bytes). Zero names refuse."""
@@ -5759,12 +5795,33 @@ def step_in_time(run, name, now):
     if name in FIRST_DUE_STEPS:
         first_due_ahead(run, now)  # round 6/6b: before and after the confirmation
 
+# Rule 33 (K30): for every step, the services its action needs running before it, and what else to know. compliance-commission is checked at its begin: only there a
+# service that is down spends something that cannot be repeated. The repoint checks its four by its own file. Elsewhere a failed try is repeated in the same step, so
+# the screen says it and no file is asked for.
+_CORE = (*OWNER_ORDER, 'coordinator', 'observer', 'backup-trigger')
+MUST_RUN_FIRST = {
+    'baseline': ((), ''), 'decisions': ((), ''),
+    'production-branch-repoint': (tuple(sorted(pt.REPO_SOURCED)), 'checked from the file of this begin'),
+    'merge': ((), ''), 'new-resources': ((), ''), 'closed-configuration': ((), ''), 'secret-provision': ((), ''), 'secret-commit': ((), ''),
+    'compliance-commission': (('ledger',), 'checked in the export of this begin. A service that runs is not yet healthy: look at the health of the ledger right before you commit the '
+                                           'one-shot. It can be started only once: with the ledger down it is spent for nothing'),
+    'ledger-switch': ((), ''), 'routing': ((), 'deploy the ledger first and look at its health, then the other three'), 'owner-limits': ((), ''),
+    **{'owner-activation:' + o: (('coordinator', *OWNER_ORDER[:i]), 'a try that fails is repeated in this step') for i, o in enumerate(OWNER_ORDER)},
+    'control-activation': (OWNER_ORDER, 'the coordinator first, then the observer; a try that fails is repeated in this step'),
+    'crash-notification': (('observer',), 'its alerts; a try that fails is repeated in this step'), 'schedule-activation': (('coordinator', 'observer'), ''),
+    'backup-proof': (_CORE, 'a run of the schedule that is missed costs a day'), 'schedule-removal': ((), ''), 'portal': (('legal', 'coordinator'), ''),
+    'capacity': (tuple(sorted(freeze_plan.KIND_SERVICES['admission'])), 'checked in the export of the close'), 'admission': ((), '')}
+
+def must_run_first(name):
+    services, more = MUST_RUN_FIRST[name]
+    return {**({'these_must_run_before_you_act': list(services)} if services else {}), **({'about_the_services': more} if more else {})}
+
 def begin_screen(name, kind, head, pre):
     """What every begin shows before its typed confirmation: the step's actions and rollback, word for word."""
     s = BY_NAME[name]
     return {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ()),
             'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
-            **({'before_you_commit': NOTE_THE_TIME} if name in COMMITTED_STEPS else {})}
+            **({'before_you_commit': NOTE_THE_TIME} if name in COMMITTED_STEPS else {}), **must_run_first(name)}
 
 def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
@@ -6553,6 +6610,22 @@ def _wait_watching_stop(p, timeout, stop_dir):
 
 READY_LINE = re.compile(rb'READY (0|[1-9][0-9]{0,3})\n')
 
+def group_gone(pid):
+    """Whether no process of the writer's group is left. Only "there is none" is a yes; one that is a zombie, or may not be signalled, is there."""
+    end = time.monotonic() + WRITER_GONE_SECONDS
+    while True:
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            return True
+        except PermissionError:
+            pass
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.05)
+
+WRITER_GONE_SECONDS = 2.0
+
 def run_writer_process(args, timeout, on_ready=None, write_seconds=None):
     """Start the writer in its OWN process group (setpgid), made the terminal's foreground group when there is a
     terminal so its hidden prompts still work (a new session would lose the controlling terminal). Round 4: TERM/HUP/
@@ -6562,7 +6635,8 @@ def run_writer_process(args, timeout, on_ready=None, write_seconds=None):
     `READY <n>` to after its preflight, --go-fd it reads `GO` from); on_ready(n) runs with signals blocked and, when it
     returns True, GO is written; if on_ready raises, the pipe is closed (the writer exits without writing) and the
     group is killed. Round 15: `timeout` runs until READY; from GO the write phase has its own deadline,
-    write_seconds(planned writes) (default writer_write_seconds)."""
+    write_seconds(planned writes) (default writer_write_seconds). Round 22: a refusal carries `gone`, the result too: whether nothing of the writer's
+    group is left, so that what its state file says now is its last word."""
     try:
         tty = sys.stdin.fileno() if sys.stdin is not None and sys.stdin.isatty() else None
     except (ValueError, OSError):
@@ -6594,9 +6668,10 @@ def run_writer_process(args, timeout, on_ready=None, write_seconds=None):
         else:
             with interruptible():
                 rc = _wait_watching_stop(p, timeout, stop_dir)
-    except BaseException:
+    except BaseException as e:
         if p is not None:
             _kill_group(p)
+            e.gone = group_gone(p.pid)
         raise
     finally:
         for fd in fds:
@@ -6613,7 +6688,7 @@ def run_writer_process(args, timeout, on_ready=None, write_seconds=None):
                 pass
             finally:
                 signal.signal(signal.SIGTTOU, old)
-    return types.SimpleNamespace(returncode=rc)
+    return types.SimpleNamespace(returncode=rc, gone=group_gone(p.pid))
 
 def _wait_ready(p, timeout, stop_dir, ready_r, go_w, on_ready, write_seconds=None):
     """R14-Q1: wait for the writer, watching the STOP file and the deadline (interruptible windows of at most
@@ -6697,14 +6772,21 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=
         run.writer_released = True
         return True
 
+    ended = None
     try:
-        rc = run_writer_process(args, timeout=writer_budget()['timeout_seconds'], on_ready=on_ready).returncode
+        ended = run_writer_process(args, timeout=writer_budget()['timeout_seconds'], on_ready=on_ready)
+        rc = ended.returncode
     except Refused as e:
         if str(e) == STOP_DURING_WRITER and not begun:
             # Round 17: the 0.1 s watch saw the STOP file during the preflight. Nothing is begun, but the run is
             # stopped durably even if the file is gone by now. (Once begun, _begin's own handler does FAIL + STOP.)
             halt(run, name, 'STOP_SEEN', STOP_DURING_WRITER)
-        raise
+        # Round 22 (rules 28, 29): out of time, or an error of the runner's own while it waited. A STOP or a signal ends the step whatever the writer did.
+        if not (run.writer_released and str(e) != STOP_DURING_WRITER and wrote_it_all(run, e)):
+            raise
+        ended, rc = e, 0
+    if begun and rc != 0 and wrote_it_all(run, ended):
+        rc = 0
     if not begun:
         if exists(run.d / 'writer-state.json'):
             # Only a writer that ignored the protocol could leave a state file without GO: stop, never retry.
@@ -6713,6 +6795,7 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=
         raise Refused('WRITER_PREFLIGHT_NOTHING_BEGUN:' + str(rc))
     if rc != 0:
         return _close_locked(run, frozen, name, 'FAIL', None, confirmed=True, reason='WRITER_EXIT_' + str(rc))
+    # Round 22 (K15): the state file decides, not how the process ended: its last look at production is in it (COMPLETE_HOLD), and nothing replaces that word.
     # Round 20: the writer ended well. If its result cannot be read or recorded now, the step stays open: close it by hand. Round 21
     # (rt-blackout p2_stat): from here only what its state file SAYS can end the step, never a look that got no answer.
     run.writer_released = False
@@ -6822,6 +6905,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
         if s['evidence'] == 'decisions':
             again = verify_facts('decisions', typed, run.d, frozen, step=name, ctx=run)
         elif s['evidence'] == 'writer_state':
+            writer_state_to_disk(run.d)
             again = verify_facts(s['evidence'], None, run.d, frozen, step=name, ctx=run)
         elif s['evidence']:
             again = verify_close(s['evidence'], ev, run, frozen, name, raw_sha)

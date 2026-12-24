@@ -269,12 +269,8 @@ OWED = (
     ("K34: the clock an hour behind the last record", "owner-limits", "begin", None, None),
     ("K14: the time of the commit without the seconds", "owner-activation:legal", "close", 0, put("committed_at", lambda v, op: v[:16] + "Z")),
 )
-# Those that are still accepted. When an item lands, the test names what to take out here; at the end of round 22 this is ().
-NOT_REFUSED_YET = ("K30",)
-# The same two tables on a runner without item A (the base of this branch, a99f1d9e): what differs. To be deleted once this file stands on item A.
-NOT_REFUSED_BEFORE_ITEM_A = ("K4", "K13", "K1", "K2", "K3", "K30", "K34", "K14")
-BEFORE_ITEM_A = {"read 31 minutes ago": ("CRASH_AFTER_THE_READBACK", "CRASH_NOT_AFTER_BEGIN"), "another JSON": ("SECRET_COMMIT_SCHEMA", "COMMISSION_SCHEMA"),
-                 "Los Angeles time written as UTC": ("CRASH_AFTER_THE_READBACK", "CRASH_NOT_AFTER_BEGIN"), "the file of the begin, close": ("SECRET_COMMIT_SCHEMA", "COMMISSION_SCHEMA")}
+# Those that are still accepted: none since items A and C.
+NOT_REFUSED_YET = ()
 
 
 class HonestSitting(Sitting):
@@ -328,8 +324,6 @@ class Mistakes(Sitting):
             self.before = self.ev(ev)
         self.assertIn("SITTING1_COMPLETE", self.screen)
         want = {what: set(codes.split()) for what, *_, codes in MISTAKES} | {what + ", " + at: set(codes.split()) for what, at, _, codes in COMMANDS}
-        for what, (now, then) in () if self.item_a() else BEFORE_ITEM_A.items():
-            want[what] = want[what] - {now} | {then}
         self.maxDiff = None
         self.assertEqual(dict(self.seen), want)
         self.assertGreater(self.count, 700)
@@ -365,7 +359,7 @@ class Mistakes(Sitting):
                 ev = self.close_file(step)
                 if not owed(step, "close", [ev], lambda xs: self.close(step, xs[0])):
                     self.assertIsNone(self.close(step, ev), step)
-        self.assertEqual(tuple(accepted), NOT_REFUSED_YET if self.item_a() else NOT_REFUSED_BEFORE_ITEM_A, "take what is refused now out of NOT_REFUSED_YET")
+        self.assertEqual(tuple(accepted), NOT_REFUSED_YET)
 
 
 class RealLife(Sitting):

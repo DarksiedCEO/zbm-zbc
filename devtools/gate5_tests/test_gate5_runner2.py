@@ -57,7 +57,7 @@ PHASE_SET = {
     "owner-limits": ["finance", "ledger", "legal", "seo"],
     "control-activation": ["coordinator", "observer"],
 }
-WRITER_NAMES = ["compliance.COMPLIANCE_LEGAL_CALLER_TOKEN", "compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "orchestrator.LEDGER_SERVICE_TOKEN"]
+WRITER_NAMES = ["compliance.COMPLIANCE_LEGAL_CALLER_TOKEN", "compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "orchestrator.DETECTION_SERVICE_TOKEN"]
 
 
 def compliance_names(written=WRITER_NAMES):

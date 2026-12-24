@@ -594,6 +594,12 @@ defended.
   empty (or absent). Strip them from the export. Every `variableNames` entry must be a variable name
   (`BASELINE_VARIABLE_NAME`). Round 6b tightens values and timestamps further (see below). [Superseded for deploy
   keys, `latestDeployment` and `config.build`: see Round 14 "Export shape" and Round 15.]
+- **How the writer ended** [Round 22]. Its state file decides, not its exit status: `COMPLETE_HOLD` with as many names as it announced closes the step PASS also when the writer was
+  killed or ran out of time, if nothing of it is left and the file reads the same twice. A STOP file or a signal (Ctrl-C) while it runs ends the run all the same. A damaged
+  state file refuses; `status` says what to do. `WRITER_STATE_NOT_ON_DISK`: give the same close again.
+  Tested with the real writer and a stand-in for Railway: started a second time after a whole or a half-finished run, it stops before its first write, because names it wrote are there.
+- **What must run first** [Round 22]. The begin screen names the services each step needs (`these_must_run_before_you_act`). compliance-commission refuses unless its export shows
+  the ledger running; right before you commit the one-shot, look at the ledger's health yourself: running is not healthy, and the one-shot can be started only once.
 - **Writer step closed by hand.** `close secret-provision --result PASS` with no writer-state.json at all is FAIL +
   STOP (`WRITER_STATE_ABSENT`), never PASS. [Round 22: it only refuses, `WRITER_STATE_MISSING`: put the exact file back, or close FAIL. The runner cannot tell whether the writer was released.]
 - **Evidence registry.** One marker with no key-store anchor yet no longer wedges the run; `stop` works whatever
@@ -1676,8 +1682,9 @@ yet is the run's own; then the keychain is the older one, and there are two ways
 - **`stop` always works**: without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
   `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
-  command halts at its next look; then give `stop` again, which writes the records. Exit status: 0 stopped; 3 the STOP is in place and the other command is still to halt; 2 refused:
-  this `stop` stopped nothing.
+  command halts at its next look; then give `stop` again, which writes the records. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but another
+  command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0. **2** refused: this `stop`
+  stopped nothing: read the line and give it again.
 - **While a command waits for an answer, leave the run directory where it is.** If it is moved, the command refuses; no record ever goes into another directory.
 - **After a keychain reset** (or on another Mac) `init` refuses `EVIDENCE_REGISTRY_UNANCHORED:NOTHING_WAS_WRITTEN`: the record of the one-time steps was in that keychain too. It says what to look at on
   Railway and which directory to put away. If the old registry shows that a one-time step was used, or it cannot be read whole, no way is offered: contact the coordinator.

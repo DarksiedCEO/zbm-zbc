@@ -140,8 +140,9 @@ CLAUSES = {
     "confirm_replaced": ["Refused raise"], "create_manifest": ["Refused raise", "FileExistsError raise", "OSError raise"],
     "decisions_obj": ["freeze_plan.Refused raise"], "exists": ["FileNotFoundError answer"],
     "export_for": ["freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError) raise"],
-    "for_each": ["Refused raise"], "guard_first": ["Refused raise", "Refused raise"], "guard_shaped": ["Refused answer"],
-    "guard_text": ["UnicodeDecodeError answer"], "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
+    "for_each": ["Refused raise"], "group_gone": ["ProcessLookupError answer", "PermissionError answer"],
+    "guard_first": ["Refused raise", "Refused raise"], "guard_shaped": ["Refused answer"], "guard_text": ["UnicodeDecodeError answer"],
+    "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
     "interruptible.__enter__": ["BaseException raise"], "is_kind": ["(FileNotFoundError, NotADirectoryError) answer"],
     "keep_plan": ["(Refused, OSError) answer"], "latch_stop": ["(Refused, OSError) answer"],
     "load_evidence_full": ["Refused raise", "Exception raise"], "look_patiently": ["Refused raise"], "open_run": ["Refused raise"],
@@ -163,7 +164,8 @@ CLAUSES = {
     "stop_without_the_records": ["Refused answer", "OSError answer"],
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"],
     "typed_instant": ["Refused raise"], "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"],
-    "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"], "writer_word": ["Refused answer", "Refused answer"]}
+    "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"], "writer_state_to_disk": ["OSError raise"],
+    "writer_word": ["Refused answer", "Refused answer"], "wrote_it_all": ["Refused answer"]}
 
 
 class Killed(BaseException):
