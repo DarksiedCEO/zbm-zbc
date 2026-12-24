@@ -2,8 +2,9 @@
 Revenue Recovery client for intelligence 6 (Audit and Baseline).
 
 Onboarding NEVER re-implements a detection agent. It calls detection-py's
-real routes (services/detection-py/src/api.py) over HTTP and consumes the
-Finding JSON. Route map, read from detection-py's api.py:
+real routes (services/detection-py/src/api.py) over HTTP, through
+integrations/detection_call.py (the one module that may send to detection-py,
+ADR 0055), and consumes the Finding JSON. Route map, read from detection-py's api.py:
 
     orders         -> /agents/affiliate-coupon-extension/detect   {"orders": [...]}
                       /agents/discount-misuse/detect             {"orders": [...]}
@@ -26,7 +27,7 @@ from __future__ import annotations
 
 from typing import Any, Optional, Protocol
 
-import httpx
+from integrations.detection_call import DetectionCall, DetectionUnreachable
 
 ROUTES: dict[str, list[tuple[str, str]]] = {
     "orders": [
@@ -54,18 +55,32 @@ class RevenueRecoveryClient(Protocol):
 
 
 class HttpRevenueRecoveryClient:
-    def __init__(self, base_url: str, token: str, timeout_s: float = 10.0, transport: Optional[httpx.BaseTransport] = None):
+    """Calls detection-py through integrations.detection_call (ADR 0055, creds-4 redesign #2): this module holds no
+    HTTP library and can send nothing itself (tests/test_http_boundary.py)."""
+
+    def __init__(self, base_url: str, token: str, timeout_s: float = 10.0, transport: Optional[Any] = None):
         if not base_url or not token:
             raise ValueError("HttpRevenueRecoveryClient needs DETECTION_SERVICE_URL and DETECTION_SERVICE_TOKEN")
-        self._client = httpx.Client(
-            base_url=base_url.rstrip("/"), headers={"Authorization": f"Bearer {token}"}, timeout=timeout_s, transport=transport
-        )
+        c = DetectionCall(base_url, token, timeout_s=timeout_s, transport=transport)
+        self._client = c
+        # Each route of ROUTES / CORRELATION_ROUTE -> its function on the choke point, spelled out.
+        self._functions = {
+            "/agents/affiliate-coupon-extension/detect": c.post_agents_affiliate_coupon_extension_detect,
+            "/agents/discount-misuse/detect": c.post_agents_discount_misuse_detect,
+            "/agents/abandoned-cart-coverage/detect": c.post_agents_abandoned_cart_coverage_detect,
+            "/agents/renewal-never-triggered/detect": c.post_agents_renewal_never_triggered_detect,
+            "/agents/server-side-attribution/detect": c.post_agents_server_side_attribution_detect,
+            "/agents/cross-channel-attribution/detect": c.post_agents_cross_channel_attribution_detect,
+            "/agents/platform-integration/detect": c.post_agents_platform_integration_detect,
+            "/agents/contract-pricing-term-drift/detect": c.post_agents_contract_pricing_term_drift_detect,
+            CORRELATION_ROUTE: c.post_correlation_overlaps,
+        }
 
     def _post(self, path: str, body: dict) -> Any:
         try:
-            r = self._client.post(path, json=body)
-        except httpx.HTTPError as exc:
-            raise RevenueRecoveryError(f"Revenue Recovery unreachable ({type(exc).__name__})") from None
+            r = self._functions[path](body)
+        except DetectionUnreachable as exc:
+            raise RevenueRecoveryError(f"Revenue Recovery unreachable ({exc.kind})") from None
         if r.status_code != 200:
             raise RevenueRecoveryError(f"Revenue Recovery {path} returned HTTP {r.status_code}")
         return r.json()

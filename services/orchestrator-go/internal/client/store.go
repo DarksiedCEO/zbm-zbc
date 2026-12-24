@@ -6,9 +6,23 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"time"
+
+	"github.com/DarksiedCEO/zbm-zbc/services/orchestrator-go/internal/detectioncall"
+)
+
+// HTTP names this package needs without importing net/http (it may not: internal/boundary). The values are fixed
+// by RFC 9110.
+const (
+	httpOK           = 200
+	httpCreated      = 201
+	httpNotFound     = 404
+	httpConflict     = 409
+	methodGet        = "GET"
+	methodPost       = "POST"
+	detectionService = "detection-py"
+	ledgerService    = "ledger-rust"
 )
 
 // StoreSnapshot is detection-py's held snapshot of a connected store (ADR
@@ -86,24 +100,11 @@ const MaxSnapshotOrders = 1000
 func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*StoreSnapshot, error) {
 	const path = "/stores/snapshot"
 	b, _ := json.Marshal(map[string]string{"client_id": clientID})
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(b))
-	if err != nil {
-		return nil, c.upstreamErr(UpstreamBadRequest, http.MethodPost, path, 0, err.Error())
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if err := c.authorize(req, b); err != nil {
-		return nil, c.upstreamErr(UpstreamBadRequest, http.MethodPost, path, 0, err.Error())
-	}
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, c.upstreamErr(UpstreamUnreachable, http.MethodPost, path, 0, err.Error())
-	}
-	defer resp.Body.Close()
-	body, err := c.readBody(http.MethodPost, path, resp)
+	status, body, err := c.call.PostStoresSnapshot(ctx, b)
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode != http.StatusOK {
+	if status != httpOK {
 		var ref struct {
 			Detail struct {
 				Reason  string `json:"reason"`
@@ -111,16 +112,16 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 			} `json:"detail"`
 		}
 		if json.Unmarshal(body, &ref) == nil && reasonCodeRE.MatchString(ref.Detail.Reason) &&
-			len(ref.Detail.Message) <= 200 && resp.StatusCode >= 400 && resp.StatusCode < 600 {
-			return nil, &StoreRefusal{Status: resp.StatusCode, Reason: ref.Detail.Reason, Message: ref.Detail.Message}
+			len(ref.Detail.Message) <= 200 && status >= 400 && status < 600 {
+			return nil, &StoreRefusal{Status: status, Reason: ref.Detail.Reason, Message: ref.Detail.Message}
 		}
-		return nil, c.upstreamErr(UpstreamStatus, http.MethodPost, path, resp.StatusCode, snippet(body))
+		return nil, upstreamErr(detectionService, UpstreamStatus, methodPost, path, status, detectioncall.Snippet(body))
 	}
 	var snap StoreSnapshot
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	if err := dec.Decode(&snap); err != nil {
-		return nil, c.upstreamErr(UpstreamBadResponse, http.MethodPost, path, resp.StatusCode, "unmarshal snapshot: "+err.Error())
+		return nil, upstreamErr(detectionService, UpstreamBadResponse, methodPost, path, status, "unmarshal snapshot: "+err.Error())
 	}
 	switch {
 	case snap.ClientID != clientID:

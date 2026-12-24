@@ -93,7 +93,83 @@ Every failure except steps 5 and 6's 403/503 is the same response: `401 {"detail
 
 The allowlist lives in code (`svc_identity.ROUTE_ALLOWLIST`), not in env, so a configuration change cannot widen
 it. Today's table is in the inventory, section 1: onboarding gets the 8 agent routes and `/correlation/overlaps`;
-operator gets `GET /stores/{client_id}/status` and `POST /stores/sync`; orchestrator gets everything it calls.
+operator gets `GET /stores/{client_id}/status`, `POST /stores/sync` and, since Dec 11 (sweep C6-03), Lane B's
+fix-plan path (`POST /revenue-recovery/fix-plans`, `.../approve`, `.../applied`, `.../undo` and `GET
+/revenue-recovery/fix-plans/{plan_id}`; approve and applied still also need the `X-Andre-Approval-Token`), whose call
+sites are the runbook's steps 15-19; orchestrator gets everything it calls,
+which since Dec 11 includes the four store-snapshot agents `broken-store-flows`, `failed-payments`,
+`refund-anomalies` and `shipping-fee-leaks` (Q-I7-1: the first table, written from main's call sites, lacked them,
+so a signed scan on the integration branch would have been refused 403).
+
+Drift rule: for every caller, the allowlist equals the routes that caller's code calls, no more and no fewer.
+
+**The guarantee is the receiving side.** In signed mode detection-py refuses (403) any route that is not on the
+signing caller's allowlist (`svc_identity.ROUTE_ALLOWLIST`), whatever the caller's code does, and the allowlists are
+pinned literally (`test_svc_identity_route_drift.py`, sweep C7-01). Four red-team rounds on Dec 11-12 never widened a
+route past the verifier. Operator access in particular is enforced by the verifier allowlist for the `operator`
+identity, not by any doc check or tool.
+
+What the rounds did defeat, every round and a different way each time, was every attempt at a CI promise that no
+caller code reaches detection-py except through an approved path: a static reading of the call sites (round 1-2: 9
+bypasses), runtime evidence with a coverage gate (round 3: 8), and a static import/type boundary (round 4: 12, among
+them `os.StartProcess`, `syscall` in an exempt package, a nested module under `testdata`, Go assembly,
+`getattr(os, "system")`, `inspect.getclosurevars`, `logging.handlers.HTTPHandler`). A static analysis of Go or Python
+cannot prove that no code reaches the network. **So the caller-side checks below are lints (defence in depth),
+not the guarantee.** They catch drift early for code that uses the supported APIs; they do not prove the absence of
+other network paths.
+
+Caller side, as built (creds-4 redesigns #2 and round 5):
+- orchestrator-go: `internal/detectioncall` is the choke point. Its exported surface is one typed method per route
+  of the orchestrator's entry in `docs/security/service-identity-routes.json` (body exactly `return
+  c.doJSON|exchange(ctx, http.MethodX, "<route>", ...)`), the four ledger-rust methods and a fixed list of
+  constructors, types and test hooks (`TestDetectionCallSurface`). Its base URL is parsed and validated once at
+  construction (http/https, host, optional numeric port, empty path, no query, no fragment, no userinfo); a client
+  on a bad base sends nothing, and every request URL is the base with its path set as a `url.URL`, never a string
+  concatenation (rt-labyrinth GO-E, round 4). `internal/client` keeps its API on top of it. `internal/boundary` is
+  the import/type lint over the rest of the module (imports of every file whatever its build tag; types per build
+  configuration; exceptions by package with their reason).
+- onboarding-py: `src/integrations/detection_call.py` is the choke point: one function per route of onboarding's
+  entry, as `__slots__`, with its httpx client in a closure and its routes frozen at import (`FROZEN_ROUTES`, a
+  `MappingProxyType`, captured with the httpx names by `_make_choke`), so rebinding a module attribute later changes
+  nothing it sends (rt-labyrinth PY-D). `tests/test_http_boundary.py` is the import/name lint over the rest.
+- operator: `devtools/det-call` refuses routes off the operator allowlist and runs `/usr/bin/curl -q --noproxy '*'
+  --proto =http` with a scrubbed environment, so no curl config file or proxy variable can re-aim the request
+  (rt-counterfeit O1/O2). The doc lint (`services/detection-py/tests/_svcid_doccheck.py`) scans `docs/`,
+  `devtools/` and every repository markdown file they link to, and flags detection's address or credential outside
+  det-call: the tunnel port, any local port a doc forwards to detection's `:8000`, a tunnel to a detection instance,
+  the operator's header file, and detection's private host on a line that runs an HTTP client.
+- Gate integrity: the gate packages (`internal/boundary`, `internal/client`) may not have a `TestMain` or an
+  external test package, and may not use `Skip`/`Skipf`/`SkipNow`, `os.Exit` or any environment read, through any
+  alias or helper (judged on types, `gate_test.go`), except the one `childEnv` function that builds a child go
+  command's environment from a fixed list of names and sets `GOFLAGS` itself. Child runs are judged on their
+  `go test -json` result.
+
+The runtime evidence (`internal/client/route_evidence_test.go`: `TestRecordedRouteEvidence`,
+`TestRouteEvidenceCoverageGate`; `test_svc_identity_route_evidence.py`, which runs every runbook det-call line for
+real against a local recorder) and the static deriver (`tests/_svcid_routes.py`) stay, each as a secondary check.
+
+What is guaranteed, and what is not:
+- Guaranteed: in signed mode, detection-py serves each caller identity only the routes on its allowlist; the
+  allowlists are pinned in tests. For code that uses the supported APIs (the choke points), the requests sent are
+  exactly the choke points' route functions, whose surfaces equal the inventory in both directions, and the
+  orchestrator's base URL cannot redirect them.
+- NOT guaranteed (the lints may miss these; the verifier still refuses an off-allowlist route): other network paths
+  in caller code, by class:
+  - process and system-call escapes: `os.StartProcess`, `syscall` (also inside an exempt package), Go assembly,
+    cgo or `//go:linkname` the import lint does not see (rt-labyrinth GO-A, GO-B, GO-F);
+  - code the lint does not load: a nested module under `testdata/` or `_`-prefixed directories, files excluded by
+    build constraints it does not evaluate in a type pass (GO-C, GO-C2), and test files;
+  - values handed out through exported test hooks or combined build tags (GO-D);
+  - Python reflection and other libraries: `getattr(os, "system")`, `inspect.getclosurevars` on the choke point's
+    closure, `logging.handlers.HTTPHandler` or any library that opens a connection (PY-A, PY-B, PY-C);
+  - code inside the exempt packages and modules: `cmd/orchestrator` (a server exemption that DOES hold the
+    detection bearer and the svcid signer, so a call planted there would be authenticated as the orchestrator and
+    limited only by the orchestrator's allowlist), `internal/edge`, `cmd/stripe-gateway`, onboarding's `ledger.py`,
+    `compliance38.py`, the server modules and the four reflection-reviewed modules;
+  - the environment of the CI job itself (a `GOFLAGS` set on the job), and the operator's own shell outside the docs.
+  Lane W's re-check calls (`GET /revenue-recovery/fix-plans/{plan_id}`, `POST /revenue-recovery/recheck`, open item
+  C6-04) must add a route method to the choke point and move the allowlist with it, or the surface lint fails at W's
+  merge.
 
 ### Keys: issuance, storage, rotation, revocation
 
@@ -162,5 +238,6 @@ time.
   corrected makes requests signed before the jump's high-water mark `STALE` until real time catches up (fail closed).
 - Signing hashes the whole body (up to 40 MiB) once per request on each side. SHA-256 at around 1 GB/s is tens of ms
   at worst, and hashing runs off the event loop for large bodies.
-- Out of this slice: onboarding-py and the operator signing helper, IaC and Dockerfile wiring of the new variables,
-  and the other shared bearers (inventory section 2), which reuse this format with their own audience and switch.
+- Out of this slice: onboarding-py and the operator signing helper (CQ-1), IaC and Dockerfile wiring of the new
+  variables (CQ-4), a replay store shared across replicas (CQ-3, see the first point), and the other shared bearers
+  (inventory section 2), which reuse this format with their own audience and switch.
