@@ -1,0 +1,53 @@
+{
+ "checked": [
+  "Approve exact reviewed head and CI",
+  "squash merge: main no longer reaches the four production-branch services (D07)",
+  "Read back: detection, ledger, orchestrator, stripe-gateway still deploy DarksiedCEO/zbm-zbc production@569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a with the image digest recorded at the repoint",
+  "one deployment id per service, all different (an id recorded earlier for another service refuses)",
+  "each row captured after this begin, at most 30 minutes old",
+  "the ids are recorded",
+  "each with its deployment_created_at: the deployment the repoint readback showed, or a newer one if something redeployed the service since (it is named, round 19)",
+  "operator attestation result PASS"
+ ],
+ "main_merge_commit": "0000000000000000000000000000000000000001",
+ "result": "PASS",
+ "reviewed_head_commit": "0000000000000000000000000000000000000002",
+ "services": {
+  "detection": {
+   "captured_at": "2026-12-28T17:16:35.000000Z",
+   "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_created_at": "2026-12-28T17:11:24.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000033",
+   "image_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+   "source_branch": "production",
+   "source_repo": "DarksiedCEO/zbm-zbc"
+  },
+  "ledger": {
+   "captured_at": "2026-12-28T17:16:35.000000Z",
+   "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_created_at": "2026-12-28T17:11:24.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000034",
+   "image_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+   "source_branch": "production",
+   "source_repo": "DarksiedCEO/zbm-zbc"
+  },
+  "orchestrator": {
+   "captured_at": "2026-12-28T17:16:35.000000Z",
+   "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_created_at": "2026-12-28T17:11:24.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000035",
+   "image_sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+   "source_branch": "production",
+   "source_repo": "DarksiedCEO/zbm-zbc"
+  },
+  "stripe-gateway": {
+   "captured_at": "2026-12-28T17:16:35.000000Z",
+   "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_created_at": "2026-12-28T17:11:24.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000036",
+   "image_sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+   "source_branch": "production",
+   "source_repo": "DarksiedCEO/zbm-zbc"
+  }
+ }
+}

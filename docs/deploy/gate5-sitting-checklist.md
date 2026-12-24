@@ -426,8 +426,8 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
 - **Intent then commit.** For every record the key-store head (number, sha256, status) is written FIRST, then the
   record file. A crash or a key-store/disk failure in between leaves an anchored intent without its record; the run
   then loads as STOPPED (`status` shows `UNCOMMITTED_TAIL:...`, exit 2), never as something to repair, so the step
-  cannot be closed PASS in that run. A refused `close` committed nothing. A STOP/FAIL anchor is retried for about
-  8 s (unlock the keychain if it prompts); if the key store still refuses, the STOP record is written unanchored next
+  cannot be closed PASS in that run. A refused `close` committed nothing. A STOP/FAIL anchor is retried
+  while the 30 seconds of the halt last (unlock the keychain if it prompts); if the key store still refuses, the STOP record is written unanchored next
   to the plain STOP file and the refusal says `STOP_NOT_ANCHORED`: treat the run as stopped. Residual: in that
   case only, someone who deletes BOTH the plain STOP file and that record before the next runner call could resume
   the run; nothing on disk can prevent that without the key store.
@@ -1852,14 +1852,14 @@ command again. No other step or run can use it. A claim whose step was then clos
 | merge | close `--evidence` | `checked`, `main_merge_commit`, `result`, `reviewed_head_commit`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`) |
 | new-resources | close `--evidence` | a full export |
 | closed-configuration | begin `--evidence` | a full export |
-| closed-configuration | close `--evidence` | `backup_first_due_utc_seconds`, `captured_at`, `committed_at`, `converged_export` (a full export), `converged_values` (`captured_at`, `roles`), `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| closed-configuration | close `--evidence` | `backup_first_due_utc_seconds`, `captured_at`, `committed_at`, `converged_export` (a full export), `converged_values` (`captured_at`, `roles` (by service: name and value)), `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
 | secret-provision | begin `--evidence` | a full export |
-| secret-commit | begin `--evidence` | `captured_at`, `compliance_deployments`, `compliance_variable_names`, `railway_config_apply_used` |
+| secret-commit | begin `--evidence` | `captured_at`, `compliance_deployments` (a list; each row: `deployment_status`, `stopped_at`), `compliance_variable_names`, `railway_config_apply_used` |
 | secret-commit | begin `--production-export` | a full export |
-| secret-commit | close `--evidence` | `captured_at`, `committed_at`, `live_names_captured_at`, `live_variable_names`, `readback_matches_frozen_plan`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`), `staged_names`, `staged_services`, `unrelated_staged_changes` |
-| compliance-commission | begin `--evidence` | `captured_at`, `compliance_deployments`, `compliance_variable_names`, `railway_config_apply_used`, `staged_on_compliance` (`LEDGER_SERVICE_URL`, `start_command`), `unrelated_staged_changes` |
+| secret-commit | close `--evidence` | `captured_at`, `committed_at`, `live_names_captured_at`, `live_variable_names` (by service: names), `readback_matches_frozen_plan`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`), `staged_names`, `staged_services`, `unrelated_staged_changes` |
+| compliance-commission | begin `--evidence` | `captured_at`, `compliance_deployments` (a list; each row: `deployment_status`, `stopped_at`), `compliance_variable_names`, `railway_config_apply_used`, `staged_on_compliance` (`LEDGER_SERVICE_URL`, `start_command`), `unrelated_staged_changes` |
 | compliance-commission | begin `--production-export` | a full export |
-| compliance-commission | close `--evidence` | `committed_at`, `listener_started`, `log_sha256`, `passes`, `scheduler_started`, `seed_approved`, `seed_sha256`, `start_command_captured_at`, `start_command_readback`, `state` |
+| compliance-commission | close `--evidence` | `committed_at`, `listener_started`, `log_sha256`, `passes` (a list; each row: `existing_store`, `log_records`, `proposal_id`), `scheduler_started`, `seed_approved`, `seed_sha256`, `start_command_captured_at`, `start_command_readback`, `state` |
 | ledger-switch | close `--evidence` | `captured_at`, `compliance_names_captured_at`, `compliance_variable_names`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
 | routing | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `services`: detection, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`); ledger (`captured_at`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source`), `staged_services`, `unrelated_staged_changes` |
 | owner-limits | close `--evidence` | `captured_at`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
@@ -1874,10 +1874,17 @@ command again. No other step or run can use it. A claim whose step was then clos
 | backup-proof | close `--evidence` | `checked`, `result` |
 | schedule-removal | close `--evidence` | `checked`, `result` |
 | portal | close `--evidence` | `checked`, `committed_at`, `result` |
-| capacity | close `--evidence` | `end_state_export` (a full export), `measured_at`, `stores` |
+| capacity | close `--evidence` | `end_state_export` (a full export), `measured_at`, `stores` (by owner: `one_client_growth_bytes`, `source_bytes`) |
 | baseline (admission run) | close `--evidence` | a full export |
-| capacity (admission run) | close `--evidence` | `measured_at`, `stores` |
+| capacity (admission run) | close `--evidence` | `measured_at`, `stores` (by owner: `one_client_growth_bytes`, `source_bytes`) |
 | admission (admission run) | close `--evidence` | `admission_run_id`, `checked`, `result` |
 <!-- evidence table: end -->
+
+**An example of every file** is in `docs/deploy/gate5-examples/`: `<step>.begin.json`, `<step>.production-export.json` or `<step>.close.json`, and
+`full-export.json` for every full export. They are written by the same tool; a test gives each of them, with the ids, digests and times of that
+sitting put in, to the real begin and close. The ids and digests in them are numbered (`...0001`): never copy one into a real file.
+
+**The rows of the Compliance guard** (`compliance_deployments`) take exactly `deployment_status` and `stopped_at`, both text. A row as Railway shows it, with
+an id, a time or any other key, is a malformed guard and ends the run (`GUARD_EVIDENCE_MALFORMED`). Write the rows as in `secret-commit.begin.json`.
 
 **Decision fingerprints.** No decision text changed in Round 20: D01 stays `b50b1a14`, D07 stays `f391adba`.

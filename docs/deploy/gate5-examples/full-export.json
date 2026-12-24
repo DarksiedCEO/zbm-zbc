@@ -1,0 +1,803 @@
+{
+ "schema": 1,
+ "captured_at": "2026-12-28T17:04:08.000000Z",
+ "authority": "rehearsal",
+ "limitations": [],
+ "services": [
+  {
+   "config": {
+    "build": {},
+    "deploy": {
+     "drainingSeconds": 45,
+     "limitOverride": {
+      "containers": {
+       "cpu": 1,
+       "memoryBytes": 512000000
+      }
+     },
+     "overlapSeconds": 0,
+     "restartPolicyType": "NEVER",
+     "startCommand": "/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py trigger"
+    },
+    "source": {
+     "image": "ghcr.io/darksiedceo/zbm-gate5-admin@sha256:f9cd97f88f168a90b848499d7f978448c1d7904202f68e163df0e62d2496f76a"
+    },
+    "volumeMounts": {}
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": []
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000001",
+    "status": "SUCCESS"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "name": "backup-trigger",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "BACKUP_LAUNCH_ENABLED"
+   ],
+   "volumes": []
+  },
+  {
+   "config": {
+    "build": {
+     "buildEnvironment": "V3",
+     "builder": "RAILPACK"
+    },
+    "deploy": {
+     "ipv6EgressEnabled": false,
+     "multiRegionConfig": {
+      "us-west2": {
+       "numReplicas": 1
+      }
+     },
+     "runtime": "V2",
+     "useLegacyStacker": false
+    },
+    "source": null,
+    "volumeMounts": {}
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": []
+   },
+   "latestDeployment": null,
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "name": "client-portal",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [],
+   "volumes": []
+  },
+  {
+   "config": {
+    "build": {},
+    "deploy": {
+     "drainingSeconds": 45,
+     "limitOverride": {
+      "containers": {
+       "cpu": 1,
+       "memoryBytes": 512000000
+      }
+     },
+     "overlapSeconds": 0,
+     "restartPolicyType": "NEVER"
+    },
+    "source": {
+     "image": "ghcr.io/darksiedceo/zbm-gate5-compliance@sha256:fee2c2d2793658ac7124d36e80cde981a2e980512f7381c9c9c1bbac9da99a5e"
+    },
+    "volumeMounts": {
+     "00000000-0000-4000-8000-000000000004": {
+      "mountPath": "/data"
+     }
+    }
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": []
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000005",
+    "status": "CRASHED"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "name": "compliance",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "BACKUP_CAPACITY_POLICY",
+    "BACKUP_LAUNCH_ENABLED",
+    "BACKUP_MEMBER",
+    "BACKUP_RECOVERY_MODE",
+    "BACKUP_VOLUME",
+    "COMPLIANCE_DATA_DIR",
+    "PORT",
+    "RAILWAY_RUN_UID"
+   ],
+   "volumes": [
+    {
+     "id": "00000000-0000-4000-8000-000000000004",
+     "mountPath": "/data"
+    }
+   ]
+  },
+  {
+   "config": {
+    "build": {},
+    "deploy": {
+     "drainingSeconds": 45,
+     "limitOverride": {
+      "containers": {
+       "cpu": 1,
+       "memoryBytes": 512000000
+      }
+     },
+     "overlapSeconds": 0,
+     "restartPolicyType": "NEVER",
+     "startCommand": "/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py coordinator"
+    },
+    "source": {
+     "image": "ghcr.io/darksiedceo/zbm-gate5-admin@sha256:f9cd97f88f168a90b848499d7f978448c1d7904202f68e163df0e62d2496f76a"
+    },
+    "volumeMounts": {
+     "00000000-0000-4000-8000-000000000007": {
+      "mountPath": "/volume"
+     }
+    }
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": []
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000008",
+    "status": "SUCCESS"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000009",
+    "name": "coordinator",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "BACKUP_CAPACITY_POLICY",
+    "BACKUP_LAUNCH_ENABLED"
+   ],
+   "volumes": [
+    {
+     "id": "00000000-0000-4000-8000-000000000007",
+     "mountPath": "/volume"
+    }
+   ]
+  },
+  {
+   "config": {
+    "build": {},
+    "deploy": {
+     "drainingSeconds": 15,
+     "healthcheckPath": "/health",
+     "healthcheckTimeout": 120
+    },
+    "source": {
+     "branch": "main",
+     "repo": "DarksiedCEO/zbm-zbc"
+    },
+    "volumeMounts": {}
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": []
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000010",
+    "status": "SUCCESS"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000011",
+    "name": "detection",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "DETECTION_BIND_ADDR",
+    "DETECTION_LEDGER_URL",
+    "PORT",
+    "RAILWAY_RUN_UID",
+    "ZBM_SERVICE_TOKEN"
+   ],
+   "volumes": []
+  },
+  {
+   "config": {
+    "build": {},
+    "deploy": {
+     "drainingSeconds": 45,
+     "healthcheckPath": "/health",
+     "healthcheckTimeout": 120,
+     "overlapSeconds": 0,
+     "requiredMountPath": "/data",
+     "restartPolicyType": "NEVER"
+    },
+    "source": {
+     "image": "ghcr.io/darksiedceo/zbm-gate5-finance@sha256:b7423f8373626b1cadadea83bd9ca0b565e0a2e8b5f99688b87091573989c765"
+    },
+    "volumeMounts": {
+     "00000000-0000-4000-8000-000000000012": {
+      "mountPath": "/data"
+     }
+    }
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": []
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000013",
+    "status": "SUCCESS"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000014",
+    "name": "finance",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "BACKUP_CAPACITY_POLICY",
+    "BACKUP_LAUNCH_ENABLED",
+    "BACKUP_MEMBER",
+    "BACKUP_RECOVERY_MODE",
+    "BACKUP_VOLUME",
+    "FINANCE_DATA_DIR",
+    "FIN_ANDRE_APPROVAL_TOKEN",
+    "FIN_BIND_ADDR",
+    "FIN_CALLER_TOKENS",
+    "FIN_DATA_DIR",
+    "FIN_LEGAL_CALLER_TOKEN",
+    "FIN_LEGAL_TOKEN",
+    "FIN_LEGAL_URL",
+    "FIN_ONBOARDING_CALLER_TOKEN",
+    "FIN_SERVICE_TOKEN",
+    "FIN_STRIPE_CANCEL_URL",
+    "FIN_STRIPE_INCOMING",
+    "FIN_STRIPE_LIVE",
+    "FIN_STRIPE_SECRET_KEY",
+    "FIN_STRIPE_SUCCESS_URL",
+    "FIN_STRIPE_WEBHOOK_SECRET",
+    "LEDGER_SERVICE_TOKEN",
+    "LEDGER_SERVICE_URL",
+    "PORT",
+    "RAILWAY_RUN_UID"
+   ],
+   "volumes": [
+    {
+     "id": "00000000-0000-4000-8000-000000000012",
+     "mountPath": "/data"
+    }
+   ]
+  },
+  {
+   "config": {
+    "build": {},
+    "deploy": {
+     "drainingSeconds": 15,
+     "healthcheckPath": "/health",
+     "healthcheckTimeout": 120,
+     "multiRegionConfig": {
+      "us-west2": {
+       "numReplicas": 1
+      }
+     },
+     "requiredMountPath": "/data",
+     "runtime": "V2"
+    },
+    "source": {
+     "branch": "main",
+     "repo": "DarksiedCEO/zbm-zbc"
+    },
+    "volumeMounts": {
+     "00000000-0000-4000-8000-000000000015": {
+      "mountPath": "/data"
+     }
+    }
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": []
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000016",
+    "status": "SUCCESS"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000017",
+    "name": "ledger",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "LEDGER_BIND_ADDR",
+    "LEDGER_CALLERS",
+    "LEDGER_LOG_PATH",
+    "PORT",
+    "RAILWAY_RUN_UID"
+   ],
+   "volumes": [
+    {
+     "id": "00000000-0000-4000-8000-000000000015",
+     "mountPath": "/data"
+    }
+   ]
+  },
+  {
+   "config": {
+    "build": {
+     "buildEnvironment": "V3",
+     "builder": "DOCKERFILE",
+     "dockerfilePath": "services/legal-py/Dockerfile",
+     "watchPatterns": [
+      "services/legal-py/**"
+     ]
+    },
+    "deploy": {
+     "drainingSeconds": 45,
+     "healthcheckPath": "/health",
+     "healthcheckTimeout": 120,
+     "ipv6EgressEnabled": false,
+     "multiRegionConfig": {
+      "us-west2": {
+       "numReplicas": 1
+      }
+     },
+     "overlapSeconds": 0,
+     "requiredMountPath": "/data",
+     "restartPolicyType": "NEVER",
+     "runtime": "V2",
+     "useLegacyStacker": false
+    },
+    "source": {
+     "image": "ghcr.io/darksiedceo/zbm-gate5-legal@sha256:78e4a776ba6cdd8115ed5dd5aafaf5fe2275de92168c6c0a317a9ea306ced9c4"
+    },
+    "volumeMounts": {
+     "00000000-0000-4000-8000-000000000018": {
+      "mountPath": "/data"
+     }
+    }
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": []
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000019",
+    "status": "SUCCESS"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000020",
+    "name": "legal",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "BACKUP_CAPACITY_POLICY",
+    "BACKUP_LAUNCH_ENABLED",
+    "BACKUP_MEMBER",
+    "BACKUP_RECOVERY_MODE",
+    "BACKUP_VOLUME",
+    "LEDGER_SERVICE_TOKEN",
+    "LEDGER_SERVICE_URL",
+    "LEGAL_ANDRE_APPROVAL_TOKEN",
+    "LEGAL_BIND_ADDR",
+    "LEGAL_CALLER_TOKENS",
+    "LEGAL_DATA_DIR",
+    "LEGAL_ONBOARDING_CALLER_TOKEN",
+    "LEGAL_SERVICE_TOKEN",
+    "PORT",
+    "RAILWAY_RUN_UID"
+   ],
+   "volumes": [
+    {
+     "id": "00000000-0000-4000-8000-000000000018",
+     "mountPath": "/data"
+    }
+   ]
+  },
+  {
+   "config": {
+    "build": {},
+    "deploy": {
+     "drainingSeconds": 45,
+     "limitOverride": {
+      "containers": {
+       "cpu": 1,
+       "memoryBytes": 512000000
+      }
+     },
+     "overlapSeconds": 0,
+     "restartPolicyType": "NEVER",
+     "startCommand": "/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py observer"
+    },
+    "source": {
+     "image": "ghcr.io/darksiedceo/zbm-gate5-admin@sha256:f9cd97f88f168a90b848499d7f978448c1d7904202f68e163df0e62d2496f76a"
+    },
+    "volumeMounts": {
+     "00000000-0000-4000-8000-000000000021": {
+      "mountPath": "/volume"
+     }
+    }
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": []
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000022",
+    "status": "SUCCESS"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000023",
+    "name": "observer",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "BACKUP_ALERTS_ENABLED",
+    "BACKUP_ALERT_FROM",
+    "BACKUP_FIRST_DUE_UTC_SECONDS",
+    "BACKUP_LAUNCH_ENABLED"
+   ],
+   "volumes": [
+    {
+     "id": "00000000-0000-4000-8000-000000000021",
+     "mountPath": "/volume"
+    }
+   ]
+  },
+  {
+   "config": {
+    "build": {},
+    "deploy": {
+     "drainingSeconds": 15,
+     "healthcheckPath": "/health",
+     "healthcheckTimeout": 120
+    },
+    "source": {
+     "branch": "main",
+     "repo": "DarksiedCEO/zbm-zbc"
+    },
+    "volumeMounts": {}
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": [
+     "orchestrator-production-70bd.up.railway.app:8080"
+    ]
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000024",
+    "status": "SUCCESS"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000025",
+    "name": "orchestrator",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "DETECTION_SERVICE_TOKEN",
+    "DETECTION_SERVICE_URL",
+    "LEDGER_SERVICE_TOKEN",
+    "LEDGER_SERVICE_URL",
+    "ORCHESTRATOR_BIND_ADDR",
+    "ORCHESTRATOR_SERVICE_TOKEN",
+    "PORT"
+   ],
+   "volumes": []
+  },
+  {
+   "config": {
+    "build": {},
+    "deploy": {
+     "drainingSeconds": 45,
+     "healthcheckPath": "/health",
+     "healthcheckTimeout": 120,
+     "overlapSeconds": 0,
+     "requiredMountPath": "/data",
+     "restartPolicyType": "NEVER"
+    },
+    "source": {
+     "image": "ghcr.io/darksiedceo/zbm-gate5-seo@sha256:07c3937978a477d2d8f72e633a6f21053b85178528ef67e0f785d58a7f9300c9"
+    },
+    "volumeMounts": {
+     "00000000-0000-4000-8000-000000000026": {
+      "mountPath": "/data"
+     }
+    }
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": []
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000027",
+    "status": "SUCCESS"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000028",
+    "name": "seo",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "BACKUP_CAPACITY_POLICY",
+    "BACKUP_LAUNCH_ENABLED",
+    "BACKUP_MEMBER",
+    "BACKUP_RECOVERY_MODE",
+    "BACKUP_VOLUME",
+    "LEDGER_SERVICE_TOKEN",
+    "LEDGER_SERVICE_URL",
+    "PORT",
+    "RAILWAY_RUN_UID",
+    "SEO_ANDRE_APPROVAL_TOKEN",
+    "SEO_BIND_ADDR",
+    "SEO_CALLER_TOKENS",
+    "SEO_DATA_DIR",
+    "SEO_FINANCE_CALLER_TOKEN",
+    "SEO_FINANCE_TOKEN",
+    "SEO_FINANCE_URL",
+    "SEO_KILLED_CAPABILITIES",
+    "SEO_LOG_HASH_KEY",
+    "SEO_SERVICE_TOKEN"
+   ],
+   "volumes": [
+    {
+     "id": "00000000-0000-4000-8000-000000000026",
+     "mountPath": "/data"
+    }
+   ]
+  },
+  {
+   "config": {
+    "build": {},
+    "deploy": {
+     "drainingSeconds": 15,
+     "healthcheckPath": "/health",
+     "healthcheckTimeout": 120
+    },
+    "source": {
+     "branch": "main",
+     "repo": "DarksiedCEO/zbm-zbc"
+    },
+    "volumeMounts": {}
+   },
+   "domains": {
+    "customDomains": [],
+    "serviceDomains": [
+     "stripe-gateway-production-30cf.up.railway.app:8470"
+    ]
+   },
+   "latestDeployment": {
+    "at": "2026-12-28T17:00:00.000000Z",
+    "id": "00000000-0000-4000-8000-000000000029",
+    "status": "SUCCESS"
+   },
+   "service": {
+    "id": "00000000-0000-4000-8000-000000000030",
+    "name": "stripe-gateway",
+    "state": null
+   },
+   "staged": false,
+   "stagedChanges": [],
+   "tcpProxies": [],
+   "variableNames": [
+    "PORT",
+    "STRIPE_GATEWAY_ALLOW_RAILWAY_PRIVATE_HTTP",
+    "STRIPE_GATEWAY_BIND_ADDR",
+    "STRIPE_GATEWAY_CALLER_TOKEN",
+    "STRIPE_GATEWAY_FINANCE_PRIVATE_NAME",
+    "STRIPE_GATEWAY_FINANCE_TOKEN",
+    "STRIPE_GATEWAY_FINANCE_URL"
+   ],
+   "volumes": []
+  }
+ ],
+ "environment": {
+  "buckets": null,
+  "environment": {
+   "id": "00000000-0000-4000-8000-000000000031",
+   "isEphemeral": null,
+   "name": "production"
+  },
+  "project": {
+   "id": "00000000-0000-4000-8000-000000000032",
+   "name": "zbm-zbc",
+   "workspaceName": null
+  },
+  "region": null,
+  "services": [
+   {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "name": "backup-trigger"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000003",
+    "name": "client-portal"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000006",
+    "name": "compliance"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000009",
+    "name": "coordinator"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000011",
+    "name": "detection"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000014",
+    "name": "finance"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000017",
+    "name": "ledger"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000020",
+    "name": "legal"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000023",
+    "name": "observer"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000025",
+    "name": "orchestrator"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000028",
+    "name": "seo"
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000030",
+    "name": "stripe-gateway"
+   }
+  ],
+  "sharedVariableNames": null,
+  "staged": false,
+  "volumes": [
+   {
+    "id": "00000000-0000-4000-8000-000000000004",
+    "mountedOn": {
+     "mountPath": "/data",
+     "serviceId": "00000000-0000-4000-8000-000000000006",
+     "serviceName": "compliance"
+    },
+    "name": null,
+    "region": "us-west2",
+    "sizeMB": 5000,
+    "stagedChangeCount": 0,
+    "state": null
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000007",
+    "mountedOn": {
+     "mountPath": "/volume",
+     "serviceId": "00000000-0000-4000-8000-000000000009",
+     "serviceName": "coordinator"
+    },
+    "name": null,
+    "region": "us-west2",
+    "sizeMB": 5000,
+    "stagedChangeCount": 0,
+    "state": null
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000012",
+    "mountedOn": {
+     "mountPath": "/data",
+     "serviceId": "00000000-0000-4000-8000-000000000014",
+     "serviceName": "finance"
+    },
+    "name": null,
+    "region": "us-west2",
+    "sizeMB": 5000,
+    "stagedChangeCount": 0,
+    "state": null
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000015",
+    "mountedOn": {
+     "mountPath": "/data",
+     "serviceId": "00000000-0000-4000-8000-000000000017",
+     "serviceName": "ledger"
+    },
+    "name": null,
+    "region": "us-west2",
+    "sizeMB": 5000,
+    "stagedChangeCount": 0,
+    "state": null
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000018",
+    "mountedOn": {
+     "mountPath": "/data",
+     "serviceId": "00000000-0000-4000-8000-000000000020",
+     "serviceName": "legal"
+    },
+    "name": null,
+    "region": "us-west2",
+    "sizeMB": 5000,
+    "stagedChangeCount": 0,
+    "state": null
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000021",
+    "mountedOn": {
+     "mountPath": "/volume",
+     "serviceId": "00000000-0000-4000-8000-000000000023",
+     "serviceName": "observer"
+    },
+    "name": null,
+    "region": "us-west2",
+    "sizeMB": 5000,
+    "stagedChangeCount": 0,
+    "state": null
+   },
+   {
+    "id": "00000000-0000-4000-8000-000000000026",
+    "mountedOn": {
+     "mountPath": "/data",
+     "serviceId": "00000000-0000-4000-8000-000000000028",
+     "serviceName": "seo"
+    },
+    "name": null,
+    "region": "us-west2",
+    "sizeMB": 5000,
+    "stagedChangeCount": 0,
+    "state": null
+   }
+  ]
+ }
+}

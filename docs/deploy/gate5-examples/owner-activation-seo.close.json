@@ -1,0 +1,17 @@
+{
+ "captured_at": "2026-12-28T18:23:14.000000Z",
+ "committed_at": "2026-12-28T18:22:11.000000Z",
+ "control_authentication": "PASS",
+ "native_health": "healthy",
+ "readback_matches_frozen_plan": true,
+ "seo_capabilities_by_env": [
+  "audit",
+  "fetch",
+  "render",
+  "ai_probe"
+ ],
+ "staged_services": [
+  "seo"
+ ],
+ "unrelated_staged_changes": 0
+}

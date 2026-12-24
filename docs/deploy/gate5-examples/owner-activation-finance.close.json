@@ -1,0 +1,11 @@
+{
+ "captured_at": "2026-12-28T18:19:03.000000Z",
+ "committed_at": "2026-12-28T18:18:00.000000Z",
+ "control_authentication": "PASS",
+ "native_health": "healthy",
+ "readback_matches_frozen_plan": true,
+ "staged_services": [
+  "finance"
+ ],
+ "unrelated_staged_changes": 0
+}

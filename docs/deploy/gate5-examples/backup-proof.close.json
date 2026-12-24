@@ -1,0 +1,11 @@
+{
+ "checked": [
+  "All-five seal/verify/restart/reopen",
+  "B2 snapshots and catalog",
+  "restore to approved empty isolated targets",
+  "reconcile",
+  "delete targets",
+  "report cost"
+ ],
+ "result": "PASS"
+}

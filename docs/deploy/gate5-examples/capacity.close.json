@@ -1,0 +1,26 @@
+{
+ "end_state_export": "<a full export: see full-export.json>",
+ "measured_at": "2026-12-28T18:51:20.000000Z",
+ "stores": {
+  "compliance": {
+   "one_client_growth_bytes": 1,
+   "source_bytes": 1
+  },
+  "finance": {
+   "one_client_growth_bytes": 1,
+   "source_bytes": 1
+  },
+  "ledger": {
+   "one_client_growth_bytes": 1,
+   "source_bytes": 1
+  },
+  "legal": {
+   "one_client_growth_bytes": 1,
+   "source_bytes": 1
+  },
+  "seo": {
+   "one_client_growth_bytes": 1,
+   "source_bytes": 1
+  }
+ }
+}

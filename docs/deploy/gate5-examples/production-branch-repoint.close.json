@@ -1,0 +1,81 @@
+{
+ "captured_at": "2026-12-28T17:12:26.000000Z",
+ "ledger": {
+  "ledger_log_path": "/data/ledger/ledger.jsonl",
+  "restart_policy_after": null,
+  "restart_policy_before": null,
+  "settings_changed": [],
+  "variable_names": [
+   "LEDGER_BIND_ADDR",
+   "LEDGER_CALLERS",
+   "LEDGER_LOG_PATH",
+   "PORT",
+   "RAILWAY_RUN_UID"
+  ],
+  "volume_id": "00000000-0000-4000-8000-000000000015",
+  "volume_mount_path": "/data"
+ },
+ "services": {
+  "detection": {
+   "before": {
+    "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+    "deployment_created_at": "2026-12-28T17:00:00.000000Z",
+    "deployment_id": "00000000-0000-4000-8000-000000000010",
+    "image_sha256": "0000000000000000000000000000000000000000000000000000000000000001"
+   },
+   "branch_head_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_created_at": "2026-12-28T17:11:24.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000033",
+   "image_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+   "source_branch": "production",
+   "source_repo": "DarksiedCEO/zbm-zbc"
+  },
+  "ledger": {
+   "before": {
+    "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+    "deployment_created_at": "2026-12-28T17:00:00.000000Z",
+    "deployment_id": "00000000-0000-4000-8000-000000000016",
+    "image_sha256": "0000000000000000000000000000000000000000000000000000000000000002"
+   },
+   "branch_head_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_created_at": "2026-12-28T17:11:24.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000034",
+   "image_sha256": "0000000000000000000000000000000000000000000000000000000000000002",
+   "source_branch": "production",
+   "source_repo": "DarksiedCEO/zbm-zbc"
+  },
+  "orchestrator": {
+   "before": {
+    "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+    "deployment_created_at": "2026-12-28T17:00:00.000000Z",
+    "deployment_id": "00000000-0000-4000-8000-000000000024",
+    "image_sha256": "0000000000000000000000000000000000000000000000000000000000000003"
+   },
+   "branch_head_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_created_at": "2026-12-28T17:11:24.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000035",
+   "image_sha256": "0000000000000000000000000000000000000000000000000000000000000003",
+   "source_branch": "production",
+   "source_repo": "DarksiedCEO/zbm-zbc"
+  },
+  "stripe-gateway": {
+   "before": {
+    "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+    "deployment_created_at": "2026-12-28T17:00:00.000000Z",
+    "deployment_id": "00000000-0000-4000-8000-000000000029",
+    "image_sha256": "0000000000000000000000000000000000000000000000000000000000000004"
+   },
+   "branch_head_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_commit": "569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a",
+   "deployment_created_at": "2026-12-28T17:11:24.000000Z",
+   "deployment_id": "00000000-0000-4000-8000-000000000036",
+   "image_sha256": "0000000000000000000000000000000000000000000000000000000000000004",
+   "source_branch": "production",
+   "source_repo": "DarksiedCEO/zbm-zbc"
+  }
+ },
+ "unrelated_staged_changes": 0
+}

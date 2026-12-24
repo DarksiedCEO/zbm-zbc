@@ -350,15 +350,16 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                  ['needs', {'tuple': ['secret-provision']}],
                                                  ['actions',
                                                   {'tuple': ['Begin needs Compliance guard evidence: every Compliance '
-                                                             'deployment stopped at config.load; COMPLIANCE_LEGAL_URL absent '
-                                                             'and both Legal tokens present; no railway config apply. And, as '
-                                                             'its own file (--production-export, round 18), a fresh full '
-                                                             'production export, more than 60 s after the writer PASS and '
-                                                             'right before or after the guard (round 21: both must show the '
-                                                             'same status and names of Compliance), equal to the '
-                                                             "closed-configuration state plus exactly the writer's names (all "
-                                                             'in variableNames, or all listed as plain names in stagedChanges '
-                                                             'if Railway shows them staged)',
+                                                             'deployment stopped at config.load, one row each with exactly the '
+                                                             'keys deployment_status and stopped_at (a row with any other key '
+                                                             'ends the run); COMPLIANCE_LEGAL_URL absent and both Legal tokens '
+                                                             'present; no railway config apply. And, as its own file '
+                                                             '(--production-export, round 18), a fresh full production export, '
+                                                             'more than 60 s after the writer PASS and right before or after '
+                                                             'the guard (round 21: both must show the same status and names of '
+                                                             'Compliance), equal to the closed-configuration state plus '
+                                                             "exactly the writer's names (all in variableNames, or all listed "
+                                                             'as plain names in stagedChanges if Railway shows them staged)',
                                                              'Staged diff contains exactly the writer names from '
                                                              'writer-state.json and nothing else (D04); approve; commit; close '
                                                              'evidence lists those staged names (compared with '
@@ -394,12 +395,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and start '
                                                              'command = the exact compliance_README one-shot; begin refuses '
                                                              'unless the staged readback shows both and nothing else, plus the '
-                                                             'Compliance guard. And, as its own file (--production-export, '
-                                                             'round 21), a fresh full production export, taken after the '
-                                                             'secret-commit PASS and right before or after the guard: both '
-                                                             'must show the same status and the same names of Compliance. Take '
-                                                             'it before you stage the one-shot, or list the staged name '
-                                                             'LEDGER_SERVICE_URL in stagedChanges (names only)',
+                                                             'Compliance guard (its rows as at secret-commit: exactly '
+                                                             'deployment_status and stopped_at). And, as its own file '
+                                                             '(--production-export, round 21), a fresh full production export, '
+                                                             'taken after the secret-commit PASS and right before or after the '
+                                                             'guard: both must show the same status and the same names of '
+                                                             'Compliance. Take it before you stage the one-shot, or list the '
+                                                             'staged name LEDGER_SERVICE_URL in stagedChanges (names only)',
                                                              'Legacy Ledger runs production@569b029 with the committed '
                                                              'compliance-py grant; redeploy its CURRENT deployment only if the '
                                                              'commit did not restart it (D06)',
@@ -851,15 +853,17 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                     ['needs', {'tuple': ['secret-provision']}],
                                                     ['actions',
                                                      {'tuple': ['Begin needs Compliance guard evidence: every Compliance '
-                                                                'deployment stopped at config.load; COMPLIANCE_LEGAL_URL '
-                                                                'absent and both Legal tokens present; no railway config '
-                                                                'apply. And, as its own file (--production-export, round 18), '
-                                                                'a fresh full production export, more than 60 s after the '
-                                                                'writer PASS and right before or after the guard (round 21: '
-                                                                'both must show the same status and names of Compliance), '
-                                                                'equal to the closed-configuration state plus exactly the '
-                                                                "writer's names (all in variableNames, or all listed as plain "
-                                                                'names in stagedChanges if Railway shows them staged)',
+                                                                'deployment stopped at config.load, one row each with exactly '
+                                                                'the keys deployment_status and stopped_at (a row with any '
+                                                                'other key ends the run); COMPLIANCE_LEGAL_URL absent and both '
+                                                                'Legal tokens present; no railway config apply. And, as its '
+                                                                'own file (--production-export, round 18), a fresh full '
+                                                                'production export, more than 60 s after the writer PASS and '
+                                                                'right before or after the guard (round 21: both must show the '
+                                                                'same status and names of Compliance), equal to the '
+                                                                "closed-configuration state plus exactly the writer's names "
+                                                                '(all in variableNames, or all listed as plain names in '
+                                                                'stagedChanges if Railway shows them staged)',
                                                                 'Staged diff contains exactly the writer names from '
                                                                 'writer-state.json and nothing else (D04); approve; commit; '
                                                                 'close evidence lists those staged names (compared with '
@@ -897,13 +901,14 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and '
                                                                 'start command = the exact compliance_README one-shot; begin '
                                                                 'refuses unless the staged readback shows both and nothing '
-                                                                'else, plus the Compliance guard. And, as its own file '
-                                                                '(--production-export, round 21), a fresh full production '
-                                                                'export, taken after the secret-commit PASS and right before '
-                                                                'or after the guard: both must show the same status and the '
-                                                                'same names of Compliance. Take it before you stage the '
-                                                                'one-shot, or list the staged name LEDGER_SERVICE_URL in '
-                                                                'stagedChanges (names only)',
+                                                                'else, plus the Compliance guard (its rows as at '
+                                                                'secret-commit: exactly deployment_status and stopped_at). '
+                                                                'And, as its own file (--production-export, round 21), a fresh '
+                                                                'full production export, taken after the secret-commit PASS '
+                                                                'and right before or after the guard: both must show the same '
+                                                                'status and the same names of Compliance. Take it before you '
+                                                                'stage the one-shot, or list the staged name '
+                                                                'LEDGER_SERVICE_URL in stagedChanges (names only)',
                                                                 'Legacy Ledger runs production@569b029 with the committed '
                                                                 'compliance-py grant; redeploy its CURRENT deployment only if '
                                                                 'the commit did not restart it (D06)',
@@ -1227,6 +1232,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                   'the writer was released, or left a state file, and did not finish']}]]},
                     'STOP_UNREADABLE': 'STOP_FILE_UNREADABLE:NOT_KNOWN_WHETHER_STOPPED_TRY_AGAIN',
                     'KEYSTORE_VALUE': {'re': '[0-9A-Za-z:-]{1,200}', 'flags': 32},
+                    'KEYCHAIN_MAY_ASK': 'writing the record: macOS may ask for the keychain password now. There are %d seconds '
+                                        'for it. If the command then refuses KEYSTORE_WRITE_FAILED, unlock the keychain and '
+                                        'give the same command again.',
                     'DIR_ANCHOR': {'re': '([0-9a-f-]{36}):([0-9a-f]{64}):([0-9]{1,20})', 'flags': 32},
                     'TRAP': {'tuple': [15, 1, 2]},
                     'NOT_THE_RUNS_DIRECTORY': 'RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON',
@@ -1634,6 +1642,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                        'observer', 'orchestrator', 'seo', 'stripe-gateway']},
                                                             'checked in the export of the close']}],
                                                 ['admission', {'tuple': [{'tuple': []}, '']}]]},
+                    'STARTS_ONLY_ONCE': 'this step can be begun only once for this project, in this run or any other. Once it '
+                                        'is begun, nothing gives a second start: not a new run, not `stop`, not a FAIL. If it '
+                                        'goes wrong after that, only the coordinator can plan what comes next. If you are not '
+                                        'ready to finish it now, do not type the phrase',
                     'BINDING_LIMIT': 2000000,
                     'CUSTODY_STEP': 'production-branch-repoint',
                     'REHEARSAL_PAUSE': {'seconds': 62.0},

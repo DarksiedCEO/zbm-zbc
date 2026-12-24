@@ -61,6 +61,7 @@ OURS = "a refusal or a code that is judged where it is made"
 UNDURABLE = "nothing, or NOTHING_DURABLE; what stands before it is a refusal judged where it is made"
 FINAL = "one of the refusals above, escaped; its end is never cut off"
 LINES = "a line of JSON: foreign words stand quoted and escaped in it"
+SECONDS = "a number of seconds of ours, and more of our words behind it"
 NUMBER = "the exit status of the writer"
 KEYS = "a key every export must have"
 FIELDS = "question, resolution or decided_by"
@@ -72,6 +73,7 @@ PROGRAMS = {
                                      "'STOP: ' + safe_text(e)": "one of the refusals above", "'STOP: ' + safe_text(type(e).__name__)": KIND},
     "provision_operator.py": {"json.dumps(result)": "the result, not a refusal: names of the credential plan, on stdout"}, "binding_proposal.py": {}, "capacity_report.py": {}, "credential_plan.py": {}, "provisioning_session.py": {},
     "sitting_runner.py": {
+        "KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS": SECONDS,
         **dict.fromkeys((
             "'ADMISSION_BLOCKED_BY_DECISIONS:' + ','.join(blocking)",
             "'OPEN_DECISIONS:' + ','.join(blockers)",

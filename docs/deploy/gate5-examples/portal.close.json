@@ -1,0 +1,13 @@
+{
+ "checked": [
+  "Packages-only session: publish approved portal image",
+  "verify digest and anonymous pull",
+  "logout",
+  "Approved service/domain/cost",
+  "settings before first deploy",
+  "public health",
+  "acceptance flow"
+ ],
+ "committed_at": "2026-12-28T18:46:08.000000Z",
+ "result": "PASS"
+}

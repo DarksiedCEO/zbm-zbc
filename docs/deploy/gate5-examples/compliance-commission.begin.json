@@ -1,0 +1,36 @@
+{
+ "captured_at": "2026-12-28T17:42:34.000000Z",
+ "compliance_deployments": [
+  {
+   "deployment_status": "CRASHED",
+   "stopped_at": "config.load"
+  }
+ ],
+ "compliance_variable_names": [
+  "BACKUP_B2_APPLICATION_KEY",
+  "BACKUP_B2_KEY_ID",
+  "BACKUP_CAPACITY_POLICY",
+  "BACKUP_COORD_TOKEN",
+  "BACKUP_LAUNCH_ENABLED",
+  "BACKUP_MEMBER",
+  "BACKUP_RECOVERY_MODE",
+  "BACKUP_RESTIC_PASSWORD",
+  "BACKUP_VOLUME",
+  "COMPLIANCE_ANDRE_APPROVAL_TOKEN",
+  "COMPLIANCE_CALLER_TOKENS",
+  "COMPLIANCE_DATA_DIR",
+  "COMPLIANCE_LEGAL_CALLER_TOKEN",
+  "COMPLIANCE_LEGAL_TOKEN",
+  "COMPLIANCE_ONBOARDING_CALLER_TOKEN",
+  "COMPLIANCE_SERVICE_TOKEN",
+  "LEDGER_SERVICE_TOKEN",
+  "PORT",
+  "RAILWAY_RUN_UID"
+ ],
+ "railway_config_apply_used": false,
+ "staged_on_compliance": {
+  "LEDGER_SERVICE_URL": "http://ledger.railway.internal:8090",
+  "start_command": "/usr/local/bin/zbm-entrypoint --port-var COMPLIANCE_PORT --state-dir-var COMPLIANCE_DATA_DIR -- /opt/venv/bin/python -B /app/deploy/gate5/compliance_commission.py --store /data/compliance --execute --confirm-empty-store --confirm-ingress-closed --ledger-phase legacy-pre-supervisor"
+ },
+ "unrelated_staged_changes": 0
+}

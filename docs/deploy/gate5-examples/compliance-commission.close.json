@@ -1,0 +1,23 @@
+{
+ "committed_at": "2026-12-28T17:45:41.000000Z",
+ "listener_started": false,
+ "log_sha256": "0000000000000000000000000000000000000000000000000000000000000005",
+ "passes": [
+  {
+   "existing_store": false,
+   "log_records": 1,
+   "proposal_id": "rehearsal"
+  },
+  {
+   "existing_store": true,
+   "log_records": 1,
+   "proposal_id": "rehearsal"
+  }
+ ],
+ "scheduler_started": false,
+ "seed_approved": false,
+ "seed_sha256": "bc6d371aa2703a231e03180b1c09907fc25a20dc09f44cdeb5a82f854df070f5",
+ "start_command_captured_at": "2026-12-28T17:46:44.000000Z",
+ "start_command_readback": null,
+ "state": "COMMISSIONED_CLOSED"
+}

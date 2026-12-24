@@ -531,7 +531,9 @@ STEPS = [
         'Reconcile names-only state against fresh remote names; never rerun; prepare separately approved continuation.', 'writer_state',
         'inventory'),
     step('secret-commit', 'operator', ['secret-provision'], ['Begin needs Compliance guard evidence: every Compliance '
-                                                             'deployment stopped at config.load; COMPLIANCE_LEGAL_URL '
+                                                             'deployment stopped at config.load, one row each with '
+                                                             'exactly the keys deployment_status and stopped_at (a row '
+                                                             'with any other key ends the run); COMPLIANCE_LEGAL_URL '
                                                              'absent and both Legal tokens present; no railway config '
                                                              'apply. And, as its own file (--production-export, '
                                                              'round 18), a fresh full production export, more than 60 s '
@@ -559,7 +561,7 @@ STEPS = [
     step('compliance-commission', 'operator', ['secret-commit'], [
         'Before begin, staged only (not committed): on Compliance, LEDGER_SERVICE_URL=' + pt.COMMISSION_LEDGER_URL
         + ' and start command = the exact compliance_README one-shot; begin refuses unless the staged readback shows '
-        'both and nothing else, plus the Compliance guard. And, as its own file (--production-export, round 21), a fresh full production export, taken '
+        'both and nothing else, plus the Compliance guard (its rows as at secret-commit: exactly deployment_status and stopped_at). And, as its own file (--production-export, round 21), a fresh full production export, taken '
         'after the secret-commit PASS and right before or after the guard: both must show the same status and the same names of Compliance. Take it before '
         'you stage the one-shot, or list the staged name LEDGER_SERVICE_URL in stagedChanges (names only)',
         'Legacy Ledger runs production@569b029 with the committed compliance-py grant; redeploy its CURRENT '
@@ -1453,6 +1455,10 @@ class MacKeychain:
     def set_stop(self, run_id):
         self._write(self._service(run_id, 'stop'), 'STOP', update=True)
 
+# Round 22, rule 41 (K12): said before every record but a STOP or FAIL (a halt says nothing first: it writes).
+KEYCHAIN_MAY_ASK = ('writing the record: macOS may ask for the keychain password now. There are %d seconds for it. If the command then refuses KEYSTORE_WRITE_FAILED, unlock the keychain '
+                    'and give the same command again.')
+
 def keystore():
     if KEYSTORE is not None:
         return KEYSTORE
@@ -2067,11 +2073,14 @@ class Run:
     ANCHOR_RETRY_SECONDS = (0.2, 0.5, 1.0, 2.0, 4.0)
 
     def _anchor(self, seq, rsha, status):
-        """Write the head intent. A STOP or FAIL anchor is retried (about 8 s in all: a locked keychain can be
-        unlocked at its prompt) because only an anchored halt survives deletion of the run directory's files."""
+        """Write the head intent. A STOP or FAIL anchor is retried (within halt's HALT_DEADLINE_SECONDS: a locked keychain
+        can be unlocked at its prompt) because only an anchored halt survives deletion of the run directory's files."""
         live = status not in ('FAIL', 'STOP')
         if live and _DEADLINE[0] is None:
             # Round 21 (rt-siphon landed): one total for the write and its read-backs, whatever the key store does; a STOP has halt's own.
+            if isinstance(self.ks, MacKeychain):
+                with contextlib.suppress(OSError, ValueError):  # a record is written without a terminal to say it to
+                    print(KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS, file=sys.stderr, flush=True)
             with key_store_deadline(self.HEAD_SECONDS):
                 return self._anchor(seq, rsha, status)
         for delay in (*(() if live else self.ANCHOR_RETRY_SECONDS), None):
@@ -4657,14 +4666,18 @@ def plan_ledger_path(frozen):
     need(len(values) == 1, 'PLAN_LEDGER_LOG_PATH')
     return values[0]
 
-def ledger_path_is_the_plans(path, frozen):
-    """Round 21 (J12): the live LEDGER_LOG_PATH is the one ledger-switch sets. With another one the Ledger would open a new, empty ledger there."""
+def ledger_path_is_the_plans(path, frozen, begun=False):
+    """Round 21 (J12): the live LEDGER_LOG_PATH is the one ledger-switch sets. With another one the Ledger would open a new, empty ledger there.
+    begun (round 22, rule 41, K9): at the close, where the begin has already seen the plan's path: whoever changed it since can put it back."""
     need(type(path) is str and LEDGER_PATH.fullmatch(path) is not None and posixpath.normpath(path) == path, 'LEDGER_LOG_PATH_NOT_ON_VOLUME')
     want = plan_ledger_path(frozen)
     if path != want:
         raise refused_with('LEDGER_LOG_PATH_NOT_THE_PLANS', [{
             'in_your_file': path, 'ledger_switch_will_set': want,
-            'how': 'look up LEDGER_LOG_PATH of the service ledger on Railway once more. If the file is wrong: correct it. If production has another path than '
+            'how': 'look up LEDGER_LOG_PATH of the service ledger on Railway once more. If the file is wrong: correct it. If production has another path now: it was '
+                   'changed after the begin, which saw the right one. Put the path back to the one ledger-switch will set, let the ledger deploy, read everything back again and give '
+                   'the close once more. The step stays begun meanwhile' if begun else
+                   'look up LEDGER_LOG_PATH of the service ledger on Railway once more. If the file is wrong: correct it. If production has another path than '
                    'the plan, the sitting cannot go on: the topology file has to be changed and a new plan frozen; contact the coordinator'}])
 
 def images_before_check(ev, frozen, run):
@@ -5004,7 +5017,7 @@ def ledger_unchanged(led, frozen):
     need(type(led['variable_names']) is list and all(type(n) is str for n in led['variable_names'])
          and sorted(led['variable_names']) == p['variableNames'], 'LEDGER_VARIABLES_CHANGED')
     need('LEDGER_LOG_PATH' in p['variableNames'], 'LEDGER_LOG_PATH_ABSENT')
-    ledger_path_is_the_plans(led['ledger_log_path'], frozen)
+    ledger_path_is_the_plans(led['ledger_log_path'], frozen, begun=True)
     # Round 15 (rt-counterfeit vacuous-success-condition:2966, brief item 5): the restart policy read back before and
     # after the repoint must both be the FROZEN plan's: the Ledger's frozen deploy block's restartPolicyType, and an
     # absent key there means no policy is set (the readback is null). Railway omits unset keys (facts file: the live
@@ -5842,11 +5855,16 @@ def must_run_first(name):
     services, more = MUST_RUN_FIRST[name]
     return {**({'these_must_run_before_you_act': list(services)} if services else {}), **({'about_the_services': more} if more else {})}
 
+# Round 22, rule 47 (K25): the same words for both steps.
+STARTS_ONLY_ONCE = ('this step can be begun only once for this project, in this run or any other. Once it is begun, nothing gives a second start: not a new run, not `stop`, not a FAIL. If it goes wrong '
+                    'after that, only the coordinator can plan what comes next. If you are not ready to finish it now, do not type the phrase')
+
 def begin_screen(name, kind, head, pre):
     """What every begin shows before its typed confirmation: the step's actions and rollback, word for word."""
     s = BY_NAME[name]
     return {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ()),
             'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
+            **({'starts_only_once': STARTS_ONLY_ONCE} if name in ONE_TIME_STEPS else {}),
             **({'before_you_commit': NOTE_THE_TIME} if name in COMMITTED_STEPS else {}), **must_run_first(name)}
 
 def _begin(d, name, frozen_path, binding, evidence, seen, export=None):

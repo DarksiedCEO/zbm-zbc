@@ -1,0 +1,76 @@
+{
+ "backup_first_due_utc_seconds": 1798542000,
+ "captured_at": "2026-12-28T17:28:01.000000Z",
+ "committed_at": "2026-12-28T17:24:54.000000Z",
+ "converged_export": "<a full export: see full-export.json>",
+ "converged_values": {
+  "captured_at": "2026-12-28T17:26:59.000000Z",
+  "roles": {
+   "backup-trigger": {
+    "BACKUP_LAUNCH_ENABLED": "0"
+   },
+   "compliance": {
+    "BACKUP_CAPACITY_POLICY": "{\"sources\":{\"compliance\":2097152,\"finance\":524288,\"ledger\":2097152,\"legal\":524288,\"seo\":524288},\"version\":1}",
+    "BACKUP_LAUNCH_ENABLED": "0",
+    "BACKUP_MEMBER": "compliance",
+    "BACKUP_RECOVERY_MODE": "0",
+    "BACKUP_VOLUME": "/data",
+    "COMPLIANCE_DATA_DIR": "/data/compliance",
+    "PORT": "27001",
+    "RAILWAY_RUN_UID": "0"
+   },
+   "coordinator": {
+    "BACKUP_CAPACITY_POLICY": "{\"sources\":{\"compliance\":2097152,\"finance\":524288,\"ledger\":2097152,\"legal\":524288,\"seo\":524288},\"version\":1}",
+    "BACKUP_LAUNCH_ENABLED": "0"
+   },
+   "finance": {
+    "BACKUP_CAPACITY_POLICY": "{\"sources\":{\"compliance\":2097152,\"finance\":524288,\"ledger\":2097152,\"legal\":524288,\"seo\":524288},\"version\":1}",
+    "BACKUP_LAUNCH_ENABLED": "0",
+    "BACKUP_MEMBER": "finance",
+    "BACKUP_RECOVERY_MODE": "0",
+    "BACKUP_VOLUME": "/data",
+    "FIN_DATA_DIR": "/data/finance",
+    "PORT": "27001",
+    "RAILWAY_RUN_UID": "0"
+   },
+   "legal": {
+    "BACKUP_CAPACITY_POLICY": "{\"sources\":{\"compliance\":2097152,\"finance\":524288,\"ledger\":2097152,\"legal\":524288,\"seo\":524288},\"version\":1}",
+    "BACKUP_LAUNCH_ENABLED": "0",
+    "BACKUP_MEMBER": "legal",
+    "BACKUP_RECOVERY_MODE": "0",
+    "BACKUP_VOLUME": "/data",
+    "LEGAL_DATA_DIR": "/data/legal",
+    "PORT": "27001",
+    "RAILWAY_RUN_UID": "0"
+   },
+   "observer": {
+    "BACKUP_ALERTS_ENABLED": "0",
+    "BACKUP_ALERT_FROM": "andre@zbestmedia.com",
+    "BACKUP_FIRST_DUE_UTC_SECONDS": "1798542000",
+    "BACKUP_LAUNCH_ENABLED": "0"
+   },
+   "seo": {
+    "BACKUP_CAPACITY_POLICY": "{\"sources\":{\"compliance\":2097152,\"finance\":524288,\"ledger\":2097152,\"legal\":524288,\"seo\":524288},\"version\":1}",
+    "BACKUP_LAUNCH_ENABLED": "0",
+    "BACKUP_MEMBER": "seo",
+    "BACKUP_RECOVERY_MODE": "0",
+    "BACKUP_VOLUME": "/data",
+    "PORT": "27001",
+    "RAILWAY_RUN_UID": "0",
+    "SEO_DATA_DIR": "/data/seo",
+    "SEO_KILLED_CAPABILITIES": "audit,fetch,render,ai_probe"
+   }
+  }
+ },
+ "readback_matches_frozen_plan": true,
+ "staged_services": [
+  "backup-trigger",
+  "compliance",
+  "coordinator",
+  "finance",
+  "legal",
+  "observer",
+  "seo"
+ ],
+ "unrelated_staged_changes": 0
+}

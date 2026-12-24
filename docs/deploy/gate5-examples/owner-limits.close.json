@@ -1,0 +1,11 @@
+{
+ "captured_at": "2026-12-28T18:02:19.000000Z",
+ "readback_matches_frozen_plan": true,
+ "staged_services": [
+  "finance",
+  "ledger",
+  "legal",
+  "seo"
+ ],
+ "unrelated_staged_changes": 0
+}

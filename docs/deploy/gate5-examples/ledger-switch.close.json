@@ -1,0 +1,31 @@
+{
+ "captured_at": "2026-12-28T17:50:53.000000Z",
+ "compliance_names_captured_at": "2026-12-28T17:51:55.000000Z",
+ "compliance_variable_names": [
+  "BACKUP_B2_APPLICATION_KEY",
+  "BACKUP_B2_KEY_ID",
+  "BACKUP_CAPACITY_POLICY",
+  "BACKUP_COORD_TOKEN",
+  "BACKUP_LAUNCH_ENABLED",
+  "BACKUP_MEMBER",
+  "BACKUP_RECOVERY_MODE",
+  "BACKUP_RESTIC_PASSWORD",
+  "BACKUP_VOLUME",
+  "COMPLIANCE_ANDRE_APPROVAL_TOKEN",
+  "COMPLIANCE_CALLER_TOKENS",
+  "COMPLIANCE_DATA_DIR",
+  "COMPLIANCE_LEGAL_CALLER_TOKEN",
+  "COMPLIANCE_LEGAL_TOKEN",
+  "COMPLIANCE_ONBOARDING_CALLER_TOKEN",
+  "COMPLIANCE_SERVICE_TOKEN",
+  "LEDGER_SERVICE_TOKEN",
+  "PORT",
+  "RAILWAY_RUN_UID"
+ ],
+ "readback_matches_frozen_plan": true,
+ "staged_services": [
+  "compliance",
+  "ledger"
+ ],
+ "unrelated_staged_changes": 0
+}
