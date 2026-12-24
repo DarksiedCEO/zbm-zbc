@@ -505,6 +505,52 @@ def _build_scan_report(scan: dict) -> dict:
     }
 
 
+# The first client audit (PLAN piece 1, Dec 24 2026): which checks it shows, and the one it shows as a count only.
+FIRST_REPORT_AGENTS = ("discount-misuse-v1", "broken-store-flows-v1", "failed-payments-v1")
+COUNT_ONLY_AGENTS = frozenset({"failed-payments-v1"})
+NOT_IN_FIRST_REPORT_WHY = "not part of this first audit"
+COUNT_ONLY_CAUSE = ("The payment for this order was not complete when the store was read. No dollar figure is given: "
+                    "money that never moved is not counted as a loss.")
+COUNT_ONLY_METHODOLOGY = ("The payment status the store recorded for the order, its age, and whether a later paid "
+                          "order of the same items was found. Counted, not priced.")
+
+
+def first_report(scan: dict) -> dict:
+    """``build_report`` held to the first audit's scope, in the same shape, so every renderer can use it.
+
+    Only FIRST_REPORT_AGENTS are shown; any other check is listed as not covered and its findings and counts are left
+    out. A failed payment keeps its row and has no figure anywhere, its text included: an authorized amount never
+    captured is money that has not moved. No projection: a year's figure is more than moved in the window. "Also
+    claimed" looks only at the findings that are shown."""
+    rep = build_report(scan)
+    shown = set(FIRST_REPORT_AGENTS)
+    rows = [dict(r) for r in rep["findings"] if r["agent_id"] in shown]
+    claims = defaultdict(set)
+    for r in rows:
+        claims[(r.get("entity_type", "order"), r["entity_id"])].add(r["agent_id"])
+    for r in rows:
+        r["also_claimed_by_another_agent"] = len(claims[(r.get("entity_type", "order"), r["entity_id"])]) > 1
+        if r["agent_id"] in COUNT_ONLY_AGENTS:
+            r.update(evidence_class="UNKNOWN", amount_usd=None, classification=None, confidence=None, quotable=False,
+                     cause=COUNT_ONLY_CAUSE, methodology=COUNT_ONLY_METHODOLOGY)
+    no_figures = {"observed_usd_in_window": None, "estimated_usd_in_window": None, "modeled_usd_in_window": None}
+    agents = []
+    for a in rep["agents"]:
+        if a["agent_id"] not in shown:
+            a = {**a, **no_figures, "covered": False, "findings": 0, "findings_without_figure": 0,
+                 "why": NOT_IN_FIRST_REPORT_WHY if a["covered"] or a["findings"] else a["why"]}
+        elif a["agent_id"] in COUNT_ONLY_AGENTS:
+            a = {**a, **no_figures, "findings_without_figure": a["findings"]}
+        agents.append(a)
+    left_out = {LANE_COUNTS[lane] for lane in ("refunds", "revenue", "shipping_fee")}
+    out = {k: v for k, v in rep.items() if k not in left_out}
+    out.update(report_version="rr-first-report-1", findings=rows, projections=[],
+               agents=sorted(agents, key=lambda a: not a["covered"]),
+               overlapping_entities=sorted({r["entity_id"] for r in rows if r["also_claimed_by_another_agent"]}),
+               evidence_counts={k: sum(1 for r in rows if r["evidence_class"] == k) for k in rep["evidence_counts"]})
+    return out
+
+
 def _check_catalog_counts(cov: dict) -> None:
     """Fail closed on catalog counts whose gaps cannot be stated (AEGIS Gremlin 4c9d75a R7).
 
@@ -828,15 +874,18 @@ def _payment_lines(pc: dict | None) -> list[str]:
     return lines
 
 
-def report_from_file(path: str, rechecks_path: str | None = None) -> tuple[dict, str]:
-    """(report, Markdown) from a scan result file and, optionally, a file holding a JSON list of re-check results."""
+def report_from_file(path: str, rechecks_path: str | None = None, first: bool = False) -> tuple[dict, str]:
+    """(report, Markdown) from a scan result file and, optionally, a file holding a JSON list of re-check results.
+    ``first``: the first client audit's scope (``first_report``), which has no re-checks."""
+    if first and rechecks_path is not None:
+        raise ReportInputError("the first audit has no re-checks")
     with open(path, "rb") as f:
         scan = json.loads(f.read(), object_pairs_hook=_no_duplicate_keys)
     rechecks = None
     if rechecks_path is not None:
         with open(rechecks_path, "rb") as f:
             rechecks = json.loads(f.read())
-    rep = build_report(scan, rechecks)
+    rep = first_report(scan) if first else build_report(scan, rechecks)
     return rep, render_markdown(rep)
 
 
