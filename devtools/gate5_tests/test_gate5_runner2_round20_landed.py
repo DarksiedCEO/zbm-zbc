@@ -183,6 +183,22 @@ class WriterGo(Landed):
                         self.assertIsNone(refused(self.call, "close", "secret-provision", "--result", "PASS"))
                     self.assertIn(self.status_of("secret-provision"), ("PASS",) if not st["stopped"] else ("UNKNOWN", "FAIL"))
 
+    def test_a_look_that_gets_no_answer_is_repeated(self):
+        """Only that answer, and only for STOP_LOOK_PATIENCE_SECONDS; a stop that is seen counts at once."""
+        for answers, want, looks in ((["STOP_FILE_UNREADABLE"] * 2 + [None], None, 3), (["RUN_STOPPED"], "RUN_STOPPED", 1), (["STOP_FILE_UNREADABLE"] * 999, "STOP_FILE_UNREADABLE", None)):
+            left = iter(answers)
+            n = []
+
+            def look(left=left, n=n):
+                n.append(1)
+                code = next(left)
+                if code:
+                    raise sr.Refused(sr.STOP_UNREADABLE if code == "STOP_FILE_UNREADABLE" else code)
+            with patch.object(sr, "WRITER_STOP_POLL_SECONDS", 0.001):
+                got = refused(sr.look_patiently, look)
+            self.assertEqual(got and got.split(":")[0], want)
+            self.assertIn(len(n), (looks,) if looks else range(3, 999))
+
     def test_what_stands_between_the_record_and_go(self):
         """The order in on_ready, by its own calls: nothing that can fail without anyone's doing was added after the record."""
         order = []

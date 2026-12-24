@@ -327,6 +327,16 @@ class Admission(Base):
                      "deployment since sitting 1 (allowed): seo " + new + ", was "):
             self.assertIn(text, said.replace("\\\"", "\""))
 
+    def test_a_deployment_that_is_gone_or_older_than_sitting_1_left(self):
+        """Round 20: a rollback is no change a decision could name."""
+        left = svc(self.end, "seo")["latestDeployment"]
+        older = {"id": str(uuid.uuid4()), "at": "2026-12-01T00:00:00Z", "status": "SUCCESS"}
+        now = lambda d: self.freeze(self.production(put("seo", "latestDeployment", d)))[0]  # noqa: E731
+        self.assertEqual(now(None), "DEPLOYMENT_GONE:seo")
+        self.assertEqual(now(older), "DEPLOYMENT_OLDER_THAN_SITTING1_LEFT:seo")
+        self.assertEqual(now({**older, "at": left["at"]}), "DEPLOYMENT_OLDER_THAN_SITTING1_LEFT:seo")  # another id of the same instant
+        self.assertIsNone(now(left))
+
     def test_the_baseline_itself_compares_with_sitting_1(self):
         """Even if the plan's own frozen baseline had the change (a plan that never went through the freeze's check)."""
         b = self.production(put("seo", "config", "source", {"image": SEO_NEW}))
