@@ -99,7 +99,7 @@ class OnePrimitive(unittest.TestCase):
 
 
 FILE_QUESTIONS = {
-    "lstat:exists": 1, "listdir:open_run": 1, "stat:bound_here": 1, "exists:keystore": 1, "exists:run_dir": 1, "exists:write_atomic": 1, "exists:writer_state_check": 1,
+    "lstat:exists": 1, "listdir:open_run": 1, "stat:bound_here": 1, "exists:keystore": 1, "exists:run_dir": 1, "exists:writer_state_check": 1,
     "is_dir:RegistryLock.__enter__": 1, "is_dir:code_entries": 1, "is_dir:image_source_files": 1,
     "is_dir:registry_state": 1, "is_dir:run_dir": 1, "is_file:_begin": 1, "is_file:code_entries": 1,
     "is_file:image_source_check": 1, "is_symlink:RegistryLock.__enter__": 1, "is_symlink:_begin": 1,

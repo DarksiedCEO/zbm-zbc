@@ -156,8 +156,7 @@ CLAUSES = {
     "status.latch_of": ["(Refused, OSError) answer"], "status.look": ["Refused answer"], "stop": ["(Refused, OSError) answer"],
     "stop_claims": ["(Refused, OSError, ValueError) answer"],
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"],
-    "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"],
-    "write_atomic": ["FileExistsError raise"], "write_stop": ["OSError answer"]}
+    "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"], "write_stop": ["OSError answer"]}
 
 
 class Killed(BaseException):

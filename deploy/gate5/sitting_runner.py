@@ -997,21 +997,6 @@ def _tmp_with(d, data, prefix='.tmp-'):
     os.close(fd)
     return tmp
 
-def write_atomic(f, data):
-    """tmp (O_EXCL) + fsync + link + directory fsync: the file appears complete or not at all and never replaces an
-    existing one. The tmp file is removed in every non-crash path; a crash can leave a stray .tmp-* entry, which
-    makes the run load as stopped (round 7, STRAY_TMP)."""
-    need(not f.exists(), 'RECORD_EXISTS')
-    tmp = _tmp_with(f.parent, data)
-    try:
-        try:
-            os.link(tmp, f)
-        except FileExistsError:
-            raise Refused('RECORD_EXISTS') from None
-    finally:
-        _drop(tmp)
-    fsync_dir(f.parent)
-
 # Round 7: the exact names _tmp_with and the writer's checkpoint give a temporary file. One left behind is a write
 # that crashed before its link: the run loads as STOPPED (UNCOMMITTED_TAIL), never as unreadable, so `stop` works.
 STRAY_TMP = re.compile(r'\.tmp-(?:[0-9a-f]{32}|writer-[0-9a-f]{16})')

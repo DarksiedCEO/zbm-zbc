@@ -23,6 +23,7 @@ from table_pins import K  # noqa: E402
 
 refused = r13.refused
 STEPS = [s["name"] for s in K.sitting_runner.STEPS if s["name"] != "admission"]
+BY_NAME = {s["name"]: s for s in K.sitting_runner.STEPS}
 WAY = {"the_step_is_begun": "do not begin it again: status --run <run> shows its actions and what comes next"}
 
 
@@ -136,7 +137,7 @@ class Landed(r4.Base):
                             self.assertIn(WAY, more)
                         st = sr.status(self.run)
                         self.assertEqual((st["stopped"], self.status_of(step)), (False, "UNKNOWN"))
-                        self.assertEqual(st["open_step"], {"step": step, "actions": sr.BY_NAME[step]["actions"], "rollback": sr.BY_NAME[step]["rollback"],
+                        self.assertEqual(st["open_step"], {"step": step, "actions": BY_NAME[step]["actions"], "rollback": BY_NAME[step]["rollback"],
                                                            "next": "perform the actions that are not done yet, then close with evidence"})
                         n += 1
         self.assertEqual(n, 22 * 10)

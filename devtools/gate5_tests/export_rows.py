@@ -368,6 +368,8 @@ def rows():
         *({"id": U1, "at": "2026-12-22T10:00:00Z", "status": x} for x in ("", "success", "S", None, 1, "SUCCESS "))))
     bad("deployment without its status", "BASELINE_FIELD_MISSING:service.latestDeployment.status", *put(
         det, "latestDeployment", {"id": U1, "at": "2026-12-22T10:00:00Z"}))
+    bad("deployment with a word nobody listed", "DEPLOYMENT_STATUS_NOT_KNOWN:detection:COMPLETED", *put(
+        det, "latestDeployment", {"id": U1, "at": "2026-12-22T10:00:00Z", "status": "COMPLETED"}))
     # round 20: a deployment that did not exist when the export was taken; to the microsecond
     bad("deployment after the export", "BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:detection", *put(
         det, "latestDeployment", {"id": U1, "at": "2026-12-24T18:00:00Z", "status": "SUCCESS"}, {"id": U1, "at": "2026-12-23T17:00:00Z", "status": "SUCCESS"},
