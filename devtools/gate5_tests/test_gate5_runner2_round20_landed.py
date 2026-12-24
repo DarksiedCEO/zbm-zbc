@@ -31,8 +31,11 @@ class Landed(r4.Base):
     """The faults start with the record on disk."""
     FAULTS = ("key store does not answer", "key store takes no write", "no answer to a look for STOP", "output gone", "disk full")
 
+    made = (None, None)  # the step before which the run stands, and what puts it back there
+
     def setUp(self):
         super().setUp()
+        self.enterContext(rs.parsed_once())
         for p in (patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "STOP_LOOK_PATIENCE_SECONDS", 0.05),
                   patch.object(sr, "WRITER_STOP_POLL_SECONDS", 0.01), patch.object(sr, "retry_wait", lambda s: True)):
             p.start()
@@ -101,8 +104,9 @@ class Landed(r4.Base):
 
     def say(self, step, kind, lasting):
         """(refusal or None, what it adds) of a begin whose fault starts when its record has landed."""
-        self.fresh_run()
-        self.history(*STEPS[:STEPS.index(step)])
+        if self.made[0] != step:
+            self.made = step, rs.once_made(self, lambda: (self.fresh_run(), self.history(*STEPS[:STEPS.index(step)])))
+        self.made[1]()
         argv = self.argv(step)
         with self.fault(kind, lasting) as on, rs.before_the_merge() if step == "production-branch-repoint" else contextlib.nullcontext(), \
                 patch.object(sr, "run_writer_process", self.writer):

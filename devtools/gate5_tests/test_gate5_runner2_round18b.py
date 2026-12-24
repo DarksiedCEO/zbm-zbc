@@ -119,8 +119,13 @@ class Runs(r11.Admission, r18.Base):
 
 
 class EveryCommandEveryName(Runs):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(rs.parsed_once())
+
     def sweep(self, prepare, commands):
         landed, prompts = 0, 0
+        prepare = rs.once_made(self, prepare, lambda: dict.fromkeys([self.d, getattr(self, "sitting1", self.d)]))
         for argv in commands:
             prepare()
             _, asked = self.run_with_stop(argv, None)

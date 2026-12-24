@@ -165,6 +165,10 @@ class Base(r4.Base):
         """The STOP file is gone: status and every later command still say stopped."""
         with contextlib.suppress(FileNotFoundError):
             os.unlink(self.stop_file)
+        with rs.parsed_once():
+            self.later_commands(note)
+
+    def later_commands(self, note):
         rc, st = self.status()
         self.assertEqual((rc, st["stopped"]), (2, True), note)
         self.assertNotEqual(st["chain"], "INVALID", note)  # round 18b
@@ -181,6 +185,7 @@ class SeenOnce(Base):
         """A STOP file created at a check of the runner (sampled over all of them) and deleted when the command ends."""
         real, checked = sr.need, 0
         for name, (prepare, act) in self.commands().items():
+            prepare = rs.once_made(self, prepare)
             prepare()
             n = [0]
 

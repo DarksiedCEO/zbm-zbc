@@ -200,6 +200,10 @@ EXPECTED = {
 class Matrix(Faults):
     maxDiff = None
 
+    def setUp(self):
+        super().setUp()
+        self.enterContext(rs.parsed_once())
+
     def outcome(self, name, act):
         """(stopped, the step's status, what the same command says now)."""
         st = self.status()[1]
@@ -220,6 +224,7 @@ class Matrix(Faults):
         with patch.object(sr.Run, "ANCHOR_RETRY_SECONDS", (0.0,)), patch.object(sr, "retry_wait", lambda s: True), \
                 contextlib.redirect_stderr(io.StringIO()):
             for name, (prepare, act) in commands.items():
+                prepare = rs.once_made(self, prepare)
                 for fault, put in self.faults().items():
                     prepare()
                     count = Fault(None, False)

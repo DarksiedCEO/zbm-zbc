@@ -34,6 +34,10 @@ HEX = "%064x" % 7
 class Table(r18.Base):
     """The run has `merge` open. how -> (make it, undo what can be undone)."""
 
+    def setUp(self):
+        super().setUp()
+        self.enterContext(rs.parsed_once())
+
     def last(self):
         return sorted(self.run.glob("rec-*.json"))[-1]
 

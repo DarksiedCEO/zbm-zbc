@@ -1,4 +1,5 @@
 """Shared offline helpers for the Gate 5 sitting-runner tests (no TestCase here). Synthetic data only."""
+import copy
 import datetime as _dt
 import os
 import uuid as _uuid
@@ -27,6 +28,39 @@ def restart(case):
     case.tearDown()
     case.doCleanups()
     case.setUp()
+
+
+def once_made(case, prepare, runs=None):
+    """prepare() for a test that needs the same run hundreds of times: made by the runner's own writer the first time, then put back as it
+    was: the files of case.run (or of each directory that runs() names; the same directory: a run is bound to its inode), of the registry and of the markers, and the key store."""
+    made, runs = {}, runs or (lambda: [case.run])
+
+    def places():
+        return [*runs(), case.root / sr.REGISTRY_NAME, case.root / sr.STOP_MARKERS]
+
+    def bound():
+        return [(p, os.stat(p).st_ino) for p in runs()]
+
+    def go():
+        if not made:
+            prepare()
+            made.update(files={p: {f.name: f.read_bytes() for f in p.iterdir()} if p.exists() else None for p in places()}, bound=bound(), ks=copy.deepcopy(vars(case.ks)))
+            return
+        assert bound() == made["bound"]
+        for p, files in made["files"].items():
+            for f in p.iterdir() if p.exists() else ():
+                f.unlink()
+            if files is None:
+                if p.exists():
+                    p.rmdir()
+                continue
+            p.mkdir(mode=0o700, exist_ok=True)
+            for n, data in files.items():
+                with open(os.open(p / n, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+                    f.write(data)
+        vars(case.ks).clear()
+        vars(case.ks).update(copy.deepcopy(made["ks"]))
+    return go
 
 
 class MemoryKeyStore:
@@ -594,11 +628,10 @@ def before_the_merge():
     """Round 18: a `with` block in which the fixture's fetched main is the lane's base: the state a real sitting is in when
     production-branch-repoint begins (the runner refuses MERGE_ALREADY_ON_MAIN otherwise). After it, main holds the merge."""
     import contextlib
-    import subprocess
     repo, base, _, _, merged = merge_fixture()
 
-    def main_is(commit):
-        subprocess.run(["git", "-C", str(repo), "update-ref", "refs/heads/main", commit], check=True, capture_output=True)
+    def main_is(commit):  # what `git update-ref refs/heads/main` writes (the branch is a loose ref)
+        (repo / ".git/refs/heads/main").write_text(commit + "\n")
 
     @contextlib.contextmanager
     def block():
@@ -615,13 +648,55 @@ def before_the_merge():
     return block()
 
 
+_GIT_ANSWERS = {}
+_REAL_GIT, _REAL_RUN_TOOL, _REAL_RUN = getattr(sr, "_git", None), getattr(sr, "run_tool", None), __import__("subprocess").run
+
+
+def git_once(*args):
+    """sr._git, asked once per question while the fixture repository is as it was: a commit never changes, and everything a commit does
+    not fix (each ref, HEAD, the config, a shallow or packed state) is part of the question. Any other repository, and a test that
+    replaces run_tool or subprocess.run, gets the real call. The suite asked git 15000 times for a few hundred answers."""
+    repo = merge_fixture()[0]
+    if str(sr.GIT_REPO) != str(repo) or sr.run_tool is not _REAL_RUN_TOOL or sr.subprocess.run is not _REAL_RUN or sr._DEADLINE[0] is not None:
+        return _REAL_GIT(*args)
+    at = repo / ".git"
+    state = [p.read_bytes() if p.is_file() else None for p in (at / "HEAD", at / "config", at / "shallow", at / "packed-refs", at / "info/grafts")]
+    state += [(str(p), p.read_bytes()) for p in sorted((at / "refs").rglob("*")) if p.is_file()]
+    key = (args, repr(state))
+    if key not in _GIT_ANSWERS:
+        _GIT_ANSWERS[key] = _REAL_GIT(*args)
+    return _GIT_ANSWERS[key]
+
+
+_PARSED = {}
+_REAL_JSON = getattr(sr, "strict_json", None)
+
+
+def parsed_once():
+    """For a test that gives hundreds of commands: the same bytes are parsed and checked once (strict_json is a function of its bytes and
+    its code alone); each caller gets an object of its own. The files are read each time as ever. A refusal is not kept."""
+    import pickle
+    from unittest.mock import patch
+
+    def once(data, code):
+        key = (bytes(data), code)
+        if key not in _PARSED:
+            text, obj = _REAL_JSON(data, code)
+            if len(_PARSED) > 5000:
+                _PARSED.clear()
+            _PARSED[key] = text, pickle.dumps(obj, -1)
+        text, obj = _PARSED[key]
+        return text, pickle.loads(obj)
+    return patch.object(sr, "strict_json", once)
+
+
 def merge_patches():
     """Patches pointing the runner's merge proof at the fixture repo and its base commit (start them in setUp)."""
     from unittest.mock import patch
     repo, base, _, _, _ = merge_fixture()
     # Round 6: the fixture's local main stands for the fetched origin/main.
     return [patch.object(sr, "GIT_REPO", repo, create=True), patch.object(sr, "MERGE_BASE_COMMIT", base, create=True),
-            patch.object(sr, "MAIN_REF", "refs/heads/main", create=True)]
+            patch.object(sr, "MAIN_REF", "refs/heads/main", create=True), patch.object(sr, "_git", git_once, create=True)]
 
 
 def reviewed_head():
