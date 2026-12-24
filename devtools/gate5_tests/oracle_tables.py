@@ -1270,6 +1270,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'DECISION_TEXT_WIDTH': 100,
                     'DECISION_TEXT_PREFIX': '  | ',
                     'DAMAGED_STATE': 'DAMAGED',
+                    'STOP_OF_A_PATH': 'nothing proves which run is here, so this stop holds for this path only. Leave the STOP '
+                                      'file where it is, and give status again when the key store answers, or when the '
+                                      'directory is back at its own place',
                     'STAGED_EXTRA': {'dict': [['closed-configuration',
                                                {'set': ['backup_first_due_utc_seconds', 'converged_export',
                                                         'converged_values']}],

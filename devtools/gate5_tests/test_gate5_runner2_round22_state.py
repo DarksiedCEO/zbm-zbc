@@ -334,7 +334,7 @@ class StopAlwaysWorks(r18.Base):
         by_id = rs.stop_marker(self.root, self.run, by_id=True)
         with patch.object(self.ks, "get_dir", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
             rc, typed, said = self.typed_stop()
-        self.assertEqual((rc, typed, said["held_by"]), (0, ["STOP " + rs.stop_marker(self.root, self.run).name[:8]], ["MARKER", "STOP_FILE"]))
+        self.assertEqual((rc, typed, said["held_by"]), (0, ["STOP " + rs.stop_marker(self.root, self.run).name[:8]], ["MARKER_OF_THIS_PATH", "STOP_FILE"]))
         self.assertEqual((self.stop_file.exists(), by_id.exists(), getattr(self.ks, "stops", {})), (True, False, {}))
         self.assertIs(self.status()[1]["stopped"], True)
         self.assertEqual((by_id.exists(), len(self.ks.stops)), (True, 1))

@@ -1536,7 +1536,8 @@ together. It does not say that production will do what the plan expects.
 file is deleted, the command is killed, the run is busy or the keychain hangs. A typed FAIL or `stop` writes the marker as
 soon as you confirm. The key-store latch and the STOP and FAIL records follow; the key store gets at most 30 seconds for them
 (a whole `stop` command: at most 60 seconds of key-store time, your typing not counted). If they are missing, `stop` completes them. [Round 20: a place that cannot be looked at (any answer but "it is not there") is no answer: the command refuses `STOP_FILE_UNREADABLE...TRY_AGAIN` and `status` says UNKNOWN; a STOP file that is there counts whatever is in it.] Nothing removes the marker.
-`status` shows `stop_held_by`, every layer that holds the stop: STOP_FILE, MARKER, CHAIN, KEY_STORE, SITTING1, and
+`status` shows `stop_held_by`, every layer that holds the stop: STOP_FILE, MARKER (MARKER_OF_THIS_PATH when nothing
+proves which run is there: it does not go with a directory that is moved), CHAIN, KEY_STORE, SITTING1, and
 `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED` (the disk refuses: use this run no more, whatever a later command says). A stopped run exits 2, also while busy.
 A mistyped or interrupted `stop`, or a begin or close that names a step this run does not have, records the stop against the
 open step, else the last recorded step (Round 18b). The record log stays readable and `stop` can be given again.
@@ -1670,7 +1671,8 @@ yet is the run's own; then the keychain is the older one, and there are two ways
   inside a record write, R4-Q6 a); (d) what the running command itself did or read. A file name, a file of another run, or a file that cannot be read stops nothing.
 - **The last record is missing** (`RECORD_MISSING`; R22-Q1, Andre 2026-12-24 08:54 PT): without such leftover bytes nothing is ended; no command goes on until the exact file is back.
 - **After a stop that says `STOP_NOT_ANCHORED`**: give `stop` or `status` again as soon as the keychain answers, BEFORE anything is restored. **Limit:** a stop the key store never took, and
-  that no command looked at afterwards, is lost if the run directory and `.gate5-stops` are BOTH put back to an older state together.
+  that no command looked at afterwards, is lost if the run directory and `.gate5-stops` are BOTH put back to an older state together. **Limit:** a STOP file in a renamed run directory that is
+  removed by hand before the key store could say which run it is (`status` then says `MARKER_OF_THIS_PATH`) does not hold the run once the directory is back at its own place.
 - **Before you restore the keychain, or the whole Mac, from a backup: stop, and look on Railway first** whether the credential writer or the one-shot of Compliance ran. Begin nothing before
   the coordinator answered. The runner refuses `ONE_TIME_LATCH_LOST:<step>` when a step that runs once per project was begun and the key store forgot it, and
   `ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:<step>` when its record is gone: there is no way around either. **Limit:** if the registry of used evidence AND the keychain are both put

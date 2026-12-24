@@ -104,7 +104,7 @@ FILE_QUESTIONS = {
     "listdir:names_in": 2, "listdir:registry_is_sound": 1, "listdir:registry_state": 1, "lstat:_there_by_path": 1, "lstat:exists": 1,
     "lstat:is_kind": 1, "lstat:same_file": 2, "samestat:same_file": 1, "samestat:still_here": 1, "scandir:code_entries": 1, "stat:": 1,
     "stat:_key_store_first": 1, "stat:_load_chain": 1, "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1,
-    "stat:run_dir": 1, "stat:still_here": 2, "stat:stop_without_the_records": 1, "walk:image_source_files": 1}
+    "stat:proven_here": 1, "stat:run_dir": 1, "stat:still_here": 2, "stat:stop_without_the_records": 1, "walk:image_source_files": 1}
 CHILD_PROCESSES = {
     "sitting_runner.py": {("run", "run_tool"): 1, ("Popen", "run_writer_process"): 1},
     "provision_operator.py": {("run", "CLI.call"): 1, ("run", "openssl"): 1},  # each checks returncode itself
@@ -221,7 +221,7 @@ class SeenOnce(Base):
                         rc, st = self.status()
                 finally:
                     os.close(fd)
-                self.assertEqual((rc, st["stopped"], st["stop_held_by"]), (2, True, ["STOP_FILE", "MARKER", *(["KEY_STORE"] if bound else [])]))
+                self.assertEqual((rc, st["stopped"], st["stop_held_by"]), (2, True, ["STOP_FILE", *(["MARKER", "KEY_STORE"] if bound else ["MARKER_OF_THIS_PATH"])]))
                 self.assertEqual(st["chain"] == "BUSY", held)
                 self.assertTrue(rs.stop_marker(self.root, self.run).exists())
                 self.assertStaysStopped((bound, held))

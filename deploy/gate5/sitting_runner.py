@@ -1627,11 +1627,14 @@ def named_run(d, ks):
     return None if bound is None else bound.group(1)
 
 def proven_here(d, ks):
-    """The run id of the manifest here, if this run's key proves the manifest and it names this very directory; else None."""
+    """The run id of the manifest here, if this run's key proves the manifest and this is the run's very directory; else None. Under another name too (rt-labyrinth r_stop of round
+    19): the key store's anchor of the manifest's own path then names this run and this inode. A copy has another inode."""
     with contextlib.suppress(Refused):
         m, _ = _load_manifest(d)
         if m is not None and mac_ok(ks.get_key(m['run_id']), m):
-            bound_here(d, m)
+            own = DIR_ANCHOR.fullmatch(ks.get_dir(path_key(m['run_dir'])) or '')
+            if own is None or (own.group(1), int(own.group(3))) != (m['run_id'], os.stat(held(d)).st_ino):
+                bound_here(d, m)
             return m['run_id']
     return None
 
@@ -2769,6 +2772,9 @@ def next_of(name, writer):
             'started only once (R6-Q1). If you have the exact file, put it back and give close ' + name + ' --result PASS. Otherwise some values may be written in production: close '
             + name + ' --result FAIL and contact the coordinator')
 
+STOP_OF_A_PATH = ('nothing proves which run is here, so this stop holds for this path only. Leave the STOP file where it is, and give status again when the key store answers, or when the '
+                  'directory is back at its own place')
+
 def status(d):
     """Round 4: taken under a SHARED lock, so it never reads a transition half written (no false INVALID while a
     begin or close writes). A writer holding the lock past STATUS_LOCK_WAIT_SECONDS (e.g. waiting at a typed
@@ -2776,7 +2782,7 @@ def status(d):
     Round 19: stopped is true, false, or "UNKNOWN" (the key store, the registry or the directory gave no answer): exit 2 for
     true and UNKNOWN, BUSY too. Every source that says "stopped" is durable before this returns; the last act is a look.
     stop_held_by names every layer that holds the stop."""
-    where, kind_of, found, unknown = 'STOP_SEEN_BY_STATUS', [None], set(), []
+    where, kind_of, found, unknown, proven = 'STOP_SEEN_BY_STATUS', [None], set(), [], []
     steps = lambda state: [{'step': n, 'status': state.get(n, 'NOT_STARTED')}
                            for n in (KIND_STEPS[kind_of[0]] if kind_of[0] else [s['name'] for s in STEPS])]
     named = lambda e: safe_text(e if isinstance(e, Refused) else type(e).__name__)  # noqa: E731
@@ -2796,6 +2802,7 @@ def status(d):
             run_id = which()
             if run_id is None:
                 return 'NOT_READ'  # no run yet, or nothing says which one: there is no latch to ask for
+            proven.append(run_id)
             if not stop_latched_read_only(d, run_id, keystore(), look()):
                 return 'NOT_SET'
             found.add('KEY_STORE')
@@ -2807,7 +2814,11 @@ def status(d):
     def answered(out, latch):
         sighting = look()
         out['stopped'] = True if sighting is not None else 'UNKNOWN' if unknown else False
-        out['stop_held_by'] = [] if sighting is None else list(sighting.layers) + (
+        # Round 22: with no run proven the marker is of this path alone; it does not go with a directory that is moved.
+        layers = [] if sighting is None else [x if proven or x != 'MARKER' else 'MARKER_OF_THIS_PATH' for x in sighting.layers]
+        if 'MARKER_OF_THIS_PATH' in layers:
+            out['this_path_only'] = STOP_OF_A_PATH
+        out['stop_held_by'] = [] if sighting is None else layers + (
             [] if sighting.durable or latch == 'SET' else [NOTHING_DURABLE])
         return out
     try:
@@ -3980,6 +3991,8 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
             if reader == 'export' and (key is None or key in ev):
                 note += judge_deployments(ev if key is None else ev[key], known, frozen)
         facts = with_ids(facts, ids)
+    if closing == 'control-activation':  # round 22 (K38): last, because an id of the plan is named by the rule before it
+        need(ev['alert_delivery_receipt_id'].casefold() not in known_values(run_of(d, ctx), frozen), 'ALERT_RECEIPT_REUSED')
     capture_gate(kind, ev, None if EVIDENCE_KINDS[kind].when == 'none' else run_of(d, ctx), step or STEP_OF_KIND[kind], now)
     if closing in HEALTH_STEPS:
         facts = {**(facts or {}), 'health_read_at': instant_of(ev['captured_at'])}
@@ -4162,7 +4175,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             # Round 15/16: an id already recorded in this run (any earlier record's facts value, note or evidence digest:
             # a deployment id, a commit, a receipt; compared case-insensitively, never against a facts key) refuses.
             # Offline the runner cannot prove the receipt is new to the alert provider; that stays the operator's.
-            need(rid.casefold() not in known_values(run_of(d, ctx), frozen), 'ALERT_RECEIPT_REUSED')
+            need(rid.casefold() not in recorded_strings(run_of(d, ctx)), 'ALERT_RECEIPT_REUSED')  # and known_values, after the ids have been named (verify_facts)
             return (note + '; control health and authentication PASS as read back; alert delivery receipt id ' + json.dumps(rid) + ' (compare it with the alert '
                     'mail, not with a deployment) well-formed '
                     'and not one recorded earlier in this run (recorded; its delivery is the operator\'s readback, '
@@ -5731,7 +5744,7 @@ def stop_without_the_records(d, code):
     filed = own and (write_stop(d, 'stop', 'STOP_COMMAND:' + code) or 'STOP_FILE' in sighted.layers)
     need(sighted.durable or latched or filed, 'STOP_NOT_WRITTEN' + undurable(sighted))
     show(json.dumps({'run': 'STOPPING' if locked else 'STOPPED', 'anchored': False, 'why': code,
-                     'held_by': (['MARKER'] if sighted.durable else []) + (['KEY_STORE'] if latched else []) + (['STOP_FILE'] if filed else []),
+                     'held_by': (['MARKER_OF_THIS_PATH' if run_id is None else 'MARKER'] if sighted.durable else []) + (['KEY_STORE'] if latched else []) + (['STOP_FILE'] if filed else []),
                      **({'next': 'when the other command has ended: give `stop` again, it writes the records'} if locked else {})}))
     return 'STOPPING' if locked else 'STOPPED'
 

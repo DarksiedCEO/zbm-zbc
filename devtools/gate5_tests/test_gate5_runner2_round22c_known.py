@@ -62,9 +62,16 @@ class Known(o22.Sitting):
         self.assertGreater(len(ids), 40)
         names = [n for n in self.frozen["target"]["services"] if len(n) > 7]
         own = [*ids, *map(str.upper, ids[:3]), head[:8], rs.PRODUCTION, *names, *[x for x in o22.STEPS if len(x) > 7], "alert delivery"]
-        self.refused_each(CONTROL, ev, "alert_delivery_receipt_id", own, (REUSED, "ALERT_RECEIPT_INVALID"))
+        # An id of the plan is named by the older rule, unless a record holds it as well (the ids of new-resources).
+        t = self.frozen["target"]
+        planned = {**{i: "SERVICE" for i in t["services"].values()}, **{i: "VOLUME" for i in t["volumes"].values()}, t["project_id"]: "PROJECT", t["environment_id"]: "ENVIRONMENT"}
+        recorded = {i for r in self.chain() if r["step"] == "new-resources" for k in ("services", "volumes") for i in ((r["facts"] or {}).get(k) or {}).values()}
+        self.assertEqual((len(planned), len(recorded)), (21, 8))
+        before = self.state()
         for v in own[:-1]:
-            self.assertEqual(self.close(CONTROL, {**ev, "alert_delivery_receipt_id": v}), REUSED, v)
+            role = None if v.lower() in recorded else planned.get(v.lower())
+            self.assertEqual(self.close(CONTROL, {**ev, "alert_delivery_receipt_id": v}), REUSED if role is None else "ID_IS_A_%s_ID:receipt:alert delivery" % role, v)
+        self.assertEqual((self.close(CONTROL, {**ev, "alert_delivery_receipt_id": own[-1]}), self.state()), ("ALERT_RECEIPT_INVALID", before))
         self.assertIsNone(self.close(CONTROL, ev))
         record = self.chain()[-1]
         self.assertEqual(record["facts"]["alert_delivery_receipt_id"], ev["alert_delivery_receipt_id"])

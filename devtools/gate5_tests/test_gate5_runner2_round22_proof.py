@@ -69,6 +69,177 @@ class WhoWritesAStop(unittest.TestCase):
                                ("Command.look_at_sitting1", "run.m['sitting1']['run_id']"), ("stop_without_the_records", "run_id")})
 
 
+class UnderAnotherName(r18.Base):
+    """rt-labyrinth r_stop (round 19): the run's own directory, renamed, with a STOP file in it: what `status` and `stop` say is held there holds the run."""
+
+    def looked_at(self, make, act):
+        """A look at the run's directory (or a copy of it) elsewhere, with a STOP file; then everything as it was. (what it said, what the run says)."""
+        self.new_run("baseline")
+        away = self.root / "away"
+        shutil.rmtree(away, ignore_errors=True)
+        make(self.run, away)
+        (away / "STOP").touch()
+        said = act(away)
+        (away / "STOP").unlink()
+        if not self.run.exists():
+            away.rename(self.run)
+        return said, sr.status(self.run)["stopped"], refused(self.call, "begin", "decisions") if act is not self.typed_stop else None
+
+    @staticmethod
+    def renamed(run, away):
+        run.rename(away)
+
+    @staticmethod
+    def what_status_says(d):
+        st = sr.status(d)
+        UnderAnotherName.advice = st.get("this_path_only", "")
+        return st["stopped"], st["chain"], st["stop_held_by"]
+
+    @staticmethod
+    def typed_stop(d):
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), patch.object(sr, "confirm", lambda phrase: None):
+            return sr.stop(d)
+
+    def marks(self):
+        d = self.root / ".gate5-stops"
+        return sorted(p.name for p in d.iterdir()) if d.exists() else []
+
+    def rid(self):
+        return json.loads((self.run / "manifest.json").read_text())["run_id"]
+
+    def test_the_same_directory(self):
+        """(a): held by the key store, whoever removes the file."""
+        said, stopped, begin = self.looked_at(self.renamed, self.what_status_says)
+        self.assertEqual(said, (True, "INVALID:RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON", ["STOP_FILE", "MARKER", "KEY_STORE"]))
+        self.assertEqual((stopped, begin, self.ks.get_stop(self.rid())), (True, "RUN_STOPPED", "STOP"))
+        said, stopped, _ = self.looked_at(self.renamed, self.typed_stop)
+        self.assertEqual((said, stopped, self.ks.get_stop(self.rid())), ("STOPPED", True, "STOP"))
+
+    def test_with_a_record_that_ends_it(self):
+        """(a): a run ended by its operator, its latch and its markers gone: the look under another name finds the records' word and keeps it."""
+        self.new_run("baseline", begun="decisions")
+        self.assertIsNone(refused(self.call, "close", "decisions", "--result", "FAIL"))
+        rid = self.rid()
+        shutil.rmtree(self.root / ".gate5-stops")
+        for kept in vars(self.ks).values():  # the latch, wherever this key store keeps it
+            if type(kept) is dict and kept.get(rid) == "STOP":
+                del kept[rid]
+        self.assertIsNone(self.ks.get_stop(rid))
+        (self.run / "STOP").unlink(missing_ok=True)
+        away = self.root / "ended"
+        self.run.rename(away)
+        said = self.what_status_says(away)
+        self.assertEqual((said[0], self.ks.get_stop(rid)), (True, "STOP"))
+        away.rename(self.run)
+        self.assertIs(sr.status(self.run)["stopped"], True)
+
+    def test_the_file_still_there_when_it_comes_back(self):
+        """(e): nobody looked while it was away."""
+        self.new_run("baseline")
+        self.run.rename(self.root / "elsewhere")
+        (self.root / "elsewhere/STOP").touch()
+        (self.root / "elsewhere").rename(self.run)
+        self.assertEqual(refused(self.call, "begin", "decisions"), "RUN_STOPPED")
+        self.stop_file.unlink()
+        self.assertEqual(refused(self.call, "begin", "decisions"), "RUN_STOPPED")
+
+    def test_a_move_alone_ends_nothing(self):
+        """(b)."""
+        self.new_run("baseline")
+        away = self.root / "moved"
+        self.run.rename(away)
+        self.assertEqual(self.what_status_says(away), ("UNKNOWN", "INVALID:RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON", []))
+        self.assertIsNotNone(refused(self.call, "begin", "decisions", run=away))
+        self.assertIsNotNone(refused(self.call, "close", "baseline", "--result", "FAIL", run=away))
+        away.rename(self.run)
+        self.assertEqual((self.marks(), self.ks.get_stop(self.rid()), sr.status(self.run)["stopped"]), ([], None, False))
+        self.assertIsNone(refused(self.call, "begin", "decisions"))
+
+    def test_a_copy_stops_nothing_but_itself(self):
+        """(c): another inode, at another path, and at the run's own path."""
+        for act in (self.what_status_says, self.typed_stop):
+            said, stopped, _ = self.looked_at(shutil.copytree, act)
+            self.assertIn(said if type(said) is str else said[0], ("STOPPED", True))
+            self.assertIs(stopped, False)
+            self.assertNotIn("run-" + self.rid(), self.marks())
+        self.new_run("baseline", begun="decisions")
+        self.assertIsNone(refused(self.call, "close", "decisions", "--result", "FAIL"))
+        ended = self.run
+        self.new_run("baseline")
+        other = self.root / "aside"
+        self.run.rename(other)
+        shutil.copytree(ended, self.run, ignore=shutil.ignore_patterns("STOP"))  # an ended run's files at the path of this one (a STOP file there is an order for this path, L2)
+        self.what_status_says(self.run)
+        shutil.rmtree(self.run)
+        other.rename(self.run)
+        self.assertIs(sr.status(self.run)["stopped"], False)
+
+    def test_two_directories_swapped(self):
+        """(c): one of them ended; a look at both; swapped back."""
+        self.new_run("baseline")
+        goes_on = self.run
+        self.new_run("baseline", begun="decisions")
+        self.assertIsNone(refused(self.call, "close", "decisions", "--result", "FAIL"))
+        ended, third = self.run, self.root / "third"
+
+        def swap():
+            goes_on.rename(third)
+            ended.rename(goes_on)
+            third.rename(ended)
+        (ended / "STOP").unlink(missing_ok=True)
+        swap()
+        for d in (goes_on, ended):
+            self.what_status_says(d)
+        swap()
+        self.assertEqual((sr.status(goes_on)["stopped"], sr.status(ended)["stopped"]), (False, True))
+
+    def test_no_answer_claims_nothing(self):
+        """(d): what the screen says is held is what holds afterwards."""
+        def silent(*a):
+            raise sr.Refused("KEYSTORE_READ_FAILED")
+        for what, held, after in (("get_dir", ["STOP_FILE", "MARKER_OF_THIS_PATH"], False), ("get_key", ["STOP_FILE", "MARKER_OF_THIS_PATH"], False)):
+            def look(d, what=what):
+                with patch.object(self.ks, what, silent):
+                    return self.what_status_says(d)
+            said, stopped, _ = self.looked_at(self.renamed, look)
+            self.assertEqual((said[0], said[2], stopped), (True, held, after), what)
+            self.assertIn("this stop holds for this path only. Leave the STOP file where it is", self.advice)
+            self.new_run("baseline")  # in place the path's marker is enough
+            self.stop_file.touch()
+            self.assertEqual(look(self.run)[2], held if what == "get_dir" else ["STOP_FILE", "MARKER", "KEY_STORE"])
+            self.stop_file.unlink()
+            self.assertIs(sr.status(self.run)["stopped"], True)
+        self.new_run()  # before init
+        self.stop_file.touch()
+        self.assertEqual(self.what_status_says(self.run)[::2], (True, ["STOP_FILE", "MARKER_OF_THIS_PATH"]))
+        self.assertIn("this path only", self.advice)
+        self.new_run("baseline")
+        self.stop_file.touch()
+        self.assertEqual((self.what_status_says(self.run)[2], self.advice), (["STOP_FILE", "MARKER", "KEY_STORE"], ""))
+
+    def test_without_the_key_or_the_anchor_nothing_is_proven(self):
+        """The manifest of nobody, of a run the key store does not know, and one whose own path is anchored to another directory."""
+        def forged(run, away):
+            run.rename(away)
+            m = json.loads((away / "manifest.json").read_text())
+            (away / "manifest.json").write_text(json.dumps({**m, "hmac": "0" * 64}))
+        self.new_run("baseline")
+        run_id = json.loads((self.run / "manifest.json").read_text())["run_id"]
+        forged(self.run, self.root / "away")
+        (self.root / "away/STOP").touch()
+        self.what_status_says(self.root / "away")
+        self.assertFalse((self.root / ".gate5-stops" / ("run-" + run_id)).exists())
+        self.new_run("baseline")
+        run_id = json.loads((self.run / "manifest.json").read_text())["run_id"]
+        key = sr.dir_id(self.run)
+        self.ks.dirs[key] = self.ks.dirs[key].rsplit(":", 1)[0] + ":1"
+        shutil.rmtree(self.root / "away")
+        self.run.rename(self.root / "away")
+        (self.root / "away/STOP").touch()
+        self.what_status_says(self.root / "away")
+        self.assertFalse((self.root / ".gate5-stops" / ("run-" + run_id)).exists())
+
+
 class Two(r11.Admission):
     """Sitting 1 complete and an admission run, by the real commands (rt-labyrinth r1, r3)."""
 

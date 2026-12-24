@@ -235,7 +235,7 @@ class Table(r18.Base):
                     x.callback(away.rename, here)
                 rc, st = self.status()
                 self.assertEqual((rc, st["stopped"], st["stop_held_by"]), (2, "UNKNOWN", []), how)
-                self.assertEqual(st["stop_latch"], {"key store": "UNREADABLE:KEYSTORE_READ_FAILED", "renamed": "NOT_READ"}.get(how, "NOT_SET"))
+                self.assertEqual(st["stop_latch"], {"key store": "UNREADABLE:KEYSTORE_READ_FAILED", "renamed": "NOT_SET"}.get(how, "NOT_SET"))
                 self.assertIsNotNone(refused(self.call, "begin", "secret-provision"))
                 self.assertIsNotNone(refused(self.mistyped))
             rc, st = self.status()
