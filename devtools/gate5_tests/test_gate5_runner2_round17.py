@@ -267,7 +267,8 @@ class CaptureTimes(T.Base):
                             msg = refused(sr.verify, kind, ev, self.run, self.frozen, step=step)
                             self.assertIsNotNone(msg)
                             if bad == old:
-                                self.assertRegex(msg, "_NOT_FRESH$|^CRASH_NOT_AFTER_BEGIN$|^DEPLOYMENT_CREATED_AFTER_READBACK:")  # crash: before crashed_at
+                                self.assertRegex(msg, "_NOT_FRESH$|^CRASH_NOT_AFTER_BEGIN$|^DEPLOYMENT_CREATED_AFTER_READBACK:"
+                                                 "|^BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:")  # crash: before crashed_at
         self.assertGreater(n, 60)
 
     def test_a_readback_kind_without_a_capture_rule_is_a_listed_exception(self):
@@ -336,8 +337,9 @@ class ExportsUsedOnce(r13.LiveBase):
     def test_used_in_this_run_and_used_by_another_run_are_both_refused(self):
         """Either source alone refuses: the chain (its marker lost) and the registry (another run's claim)."""
         run = types.SimpleNamespace(chain=[{"evidence_sha256": "a" * 64, "facts": {"evidence_parts": ["b" * 64]}},
-                                           {"evidence_sha256": None, "facts": None}], ks=sr.KEYSTORE)
-        with patch.object(sr, "evidence_claims", lambda ks: {"c" * 64: {"run_id": "other"}}):
+                                           {"evidence_sha256": None, "facts": None}], ks=sr.KEYSTORE,
+                                    m={"run_id": "mine"})
+        with patch.object(sr, "evidence_claims", lambda ks: {"c" * 64: {"run_id": "other", "step": "merge"}}):
             for i, code in (("a", "EVIDENCE_ALREADY_USED"), ("b", "EVIDENCE_ALREADY_USED"), ("c", "EVIDENCE_ALREADY_USED"),
                             ("d", None)):
                 self.assertEqual(refused(sr.evidence_unused, run, ["e" * 64, i * 64], "merge"), code, i)
@@ -783,9 +785,10 @@ class GitAnswers(unittest.TestCase):
 
 class BroadHandlers(unittest.TestCase):
     """Every handler of the runner that catches more than a named error, and what it does. A new one fails here."""
+    MODULE_LEVEL = 2
     EXPECTED = {
-        "<module>": 2, "load_evidence_full": 1, "_tmp_with": 1, "interruptible.__enter__": 1, "sitting1_held.__enter__": 1,
-        "guard_first": 1, "verify_pre": 1, "_begin": 2, "Command.__enter__": 1, "run_writer_process": 1, "_close": 1, "verify_close": 1, "rehearse": 1}
+        "load_evidence_full": 1, "_tmp_with": 1, "interruptible.__enter__": 1, "sitting1_held.__enter__": 1,
+        "verify_pre": 1, "_begin": 1, "Command.__enter__": 1, "run_writer_process": 1, "_close": 1, "verify_close": 1, "rehearse": 1}
 
     def test_the_list(self):
         got = {}
@@ -796,8 +799,8 @@ class BroadHandlers(unittest.TestCase):
             c = sum(isinstance(n, ast.ExceptHandler) and broad(n) for n in ast.walk(node))
             if c:
                 got[name] = c
-        got["<module>"] = sum(isinstance(n, ast.ExceptHandler) and broad(n) and id(n) not in inside for n in ast.walk(RUNNER)) - 1
-        self.assertEqual(got, self.EXPECTED)  # -1: the __main__ handler (no traceback, exit 2)
+        module = sum(isinstance(n, ast.ExceptHandler) and broad(n) and id(n) not in inside for n in ast.walk(RUNNER)) - 1
+        self.assertEqual((got, module), (self.EXPECTED, self.MODULE_LEVEL))  # -1: the __main__ handler (no traceback, exit 2)
 
     def test_none_of_them_passes_silently(self):
         for n in ast.walk(RUNNER):

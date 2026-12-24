@@ -384,6 +384,8 @@ class RepointEvidence(Base):
     def test_ledger_variables_must_include_log_path(self):
         b = synthetic_baseline()  # ledger without LEDGER_LOG_PATH
         frozen = fp.freeze(json.dumps(b))
+        self.pass_steps("baseline", "decisions")
+        __import__("runner2_support").chain_begin(self.run, self.plan, "production-branch-repoint")
         with self.assertRaisesRegex(sr.Refused, "LEDGER_LOG_PATH_ABSENT"):
             sr.verify("repoint", good_repoint(frozen), self.run, frozen)
 

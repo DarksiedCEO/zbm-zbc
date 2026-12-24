@@ -1681,15 +1681,15 @@ class Run:
         # (record_identities) belong to this run and step BEFORE a record says so. So no other run or step can use the evidence of
         # a committed record in any order, and nothing is left to do after the commit. A transition that then does not happen burns
         # nothing for its own step: a claim of this run and step is free for exactly that step (evidence_unused).
-        with RegistryLock() if evidence_sha is not None else contextlib.nullcontext():
-            if evidence_sha is not None:
-                claims = evidence_unused(self, record_identities(r), name, held=True)
+        identities = record_identities(r)
+        with RegistryLock() if identities else contextlib.nullcontext():
+            claims = evidence_unused(self, identities, name, held=True) if identities else ()
             # Round 18b: the loader's own check of these very bytes, before anything is anchored or written.
             used = {i for x in self.chain for i in record_identities(x)}
             read_record(data, self.m, self.key, seq, self.chain.head_sha, chain_state(self.chain), self.chain.stop_recorded, used)
             tmp = _tmp_with(self.d, data, '.new-')
             try:
-                for identity in record_identities(r):
+                for identity in identities:
                     if identity not in claims:
                         claim_held(identity, self.m['run_id'], name, self.ks)
                 self._commit(tmp, r, seq, sha(data), live)
@@ -3172,10 +3172,10 @@ def deployments_rule(run, step, rows, redeployed):
                     None if redeployed is None else name in redeployed) for name, r in sorted(rows.items())] if x])
 
 def newest_seen(run, name):
-    """(id, creation time, step that showed it) of the newest deployment of a service this run was shown (round 20: the one created
+    """(id, creation time, the last step that showed it) of the newest deployment of a service this run was shown (round 20: the one created
     last, not the one shown last), or None."""
     seen = deployments_seen(run).get(name)
-    return max(seen, key=lambda x: canonical_instant(x[1])) if seen else None
+    return max(reversed(seen), key=lambda x: canonical_instant(x[1])) if seen else None
 
 def not_older(run, name, i, created):
     """None if i is the newest deployment of the service this run was shown; else the step that showed that one: i is new, unknown
@@ -3290,7 +3290,8 @@ def runs_the_plan(ev, frozen, run):
         ld = made_after(ev, name, step, begun)
         need(ld['status'] not in NOT_RUNNING, 'SERVICE_NOT_RUNNING:' + name + ':' + ld['status'])
         said.append('%s (%s, %s)' % (name, step, ld['status']))
-    need({s['service']['name'] for s in ev['services']} == set(last_changes(frozen, run)), 'PLAN_LEAVES_A_SERVICE_UNCHANGED')
+    for s in ev['services']:  # the frozen plan changes every service (tested); one it did not change must run something all the same
+        need(s['latestDeployment'] is not None, 'NOT_DEPLOYED:' + s['service']['name'])
     return '. each service runs a deployment created after the last step that changed it began: ' + ', '.join(said)
 
 def capture_values(ev, path):

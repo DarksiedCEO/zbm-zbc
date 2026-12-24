@@ -140,8 +140,8 @@ class CommandGuards(T.Base):
                 self.assertEqual(self.close_with(name, result, asked), code)
         with patch.object(sr, "take_pending", lambda: 15):  # a pending signal never turns a step that is not open into a FAIL
             self.assertEqual(self.close_with("baseline", asked=asked), "STEP_NOT_OPEN")
-        with patch.object(sr, "decisions_pinned", side_effect=OSError("disk")), self.assertRaises(OSError):
-            self.close_with("merge", asked=asked)
+        with patch.object(sr, "decisions_pinned", side_effect=OSError("disk")):
+            self.assertEqual(self.close_with("merge", asked=asked), "NOT_DONE:OSError:TRY_AGAIN")
         self.assertFalse(sr.status(self.run)["stopped"])
         (self.run / "STOP").touch()
         with patch.object(sr, "confirm_decisions", asked.append):
@@ -154,7 +154,7 @@ class CommandGuards(T.Base):
         asked = []
         with patch.object(sr, "open_blockers", lambda n: ["D99"]):
             self.assertEqual(self.close_with("merge", asked=asked), "OPEN_DECISIONS:D99")
-        with patch.object(sr, "evidence_claims", lambda ks: dict.fromkeys([sr.evidence_identity({"x": 1})], {"run_id": "other"})), patch.object(sr, "confirm", asked.append), \
+        with patch.object(sr, "evidence_claims", lambda ks: dict.fromkeys([sr.evidence_identity({"x": 1})], {"run_id": "other", "step": "merge"})), patch.object(sr, "confirm", asked.append), \
                 patch.object(sr, "verify_close", lambda *a: ("n", None)):
             self.assertEqual(refused(sr.close, self.run, "merge", "PASS", self.ev({"x": 1}), str(self.plan)),
                              "EVIDENCE_ALREADY_USED")
@@ -194,7 +194,7 @@ class CommandGuards(T.Base):
         with patch.object(sr.Run, "append", append), patch.object(sr, "confirm_decisions", lambda d: {
                 r["id"]: sr.decision_fp(r) for r in d}), patch.object(sr, "open_blockers", lambda n: []):
             self.assertEqual(self.close_with("decisions"), "PASS_COMMITTED_THEN_OSError")
-        with self.assertRaises(IsADirectoryError):  # an error before the run is loaded is not reported as anything else
+        with self.assertRaisesRegex(sr.Refused, "^NOT_DONE:IsADirectoryError:TRY_AGAIN$"):  # before the run is loaded: nothing was done
             with patch.object(sr, "open_run", side_effect=IsADirectoryError):
                 sr.close(self.run, "decisions", "PASS", None, str(self.plan))
 
@@ -221,7 +221,7 @@ class CommandGuards(T.Base):
 
     def test_status_latches_a_marker_too(self):
         self.history("baseline")
-        sr.stop_sighted(self.run, "x", decided=True)
+        sr.stop_sighted(self.run, "x", decided="STOP_COMMAND")
         self.assertEqual(sr.status(self.run)["stop_latch"], "SET")
 
 

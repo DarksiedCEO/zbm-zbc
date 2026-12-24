@@ -375,10 +375,15 @@ class GuardKeyNamesHalt(Exact, r4.Base):
         self.assertTrue(self.stopped())
 
     def test_any_quoting_or_case_of_a_key_is_fatal(self):
-        for text in ("Railway-Config-Apply-Used: no", "{'STOPPED_AT': 'config.load'", "deployment status = CRASHED",
-                     "captured_at 2026-12-21, stoppedAt"):
+        for text in ("{'Railway-Config-Apply-Used': no", "{'STOPPED_AT': 'config.load'", '"deployment status" : CRASHED',
+                     '"captured_at" 2026-12-21, "stopped\\u0041t":'):
             with self.subTest(text):
                 self.assertEqual(sr.guard_fatal_scan(text.encode()), "GUARD_EVIDENCE_MALFORMED")
+        # round 20: a KEY is a quoted name with a colon after it. A name in a value or in running text is no key: refused, not ended
+        for text in ("Railway-Config-Apply-Used: no", "deployment status = CRASHED", '{"note": "stopped_at and deployment_status were read"',
+                     '["railway_config_apply_used", 1'):
+            with self.subTest(text):
+                self.assertIsNone(sr.guard_fatal_scan(text.encode()))
         # round 19: every export and readback has these two; one cut short in the guard slot must not end the run
         for text in ("captured_at 2026-12-21", "unrelated_staged_changes: 0"):
             self.assertIsNone(sr.guard_fatal_scan(text.encode()), text)
@@ -451,21 +456,22 @@ class MutagenRT10(Exact, r4.Base):
         finds the revoke only through the STOP record's facts.revoke."""
         self.baseline_pass()
         with self.failing("FAIL"):
-            self.assertRaises(sr.Refused, sr.halt, self.run_obj(), "baseline", "STOP_FILE_DURING_RECORD", revoke=True)
+            self.assertRaises(sr.Refused, sr.halt, self.run_obj(), "baseline", "STOP_SEEN", "STOP_FILE_DURING_RECORD", revoke=True)
         self.assertEqual(self.stop_record()["facts"], {"revoke": ["baseline"]})
         self.assertEqual(self.status_of("baseline"), "PASS")
         self.assertEqual(self.stop_cmd(), 2)
         self.assertEqual(self.status_of("baseline"), "FAIL")
 
     def unclaimed_pass_without_stop_record(self):
-        """A PASS committed, its evidence claim failed, and the halt's STOP and FAIL records could not be written
-        (latch and STOP file only): the real close path with the claim and the record writes failing."""
+        """A PASS committed whose evidence was never claimed (round 20: only an older runner, which claimed after the commit, left
+        one), and a stop whose STOP and FAIL records could not be written (latch and STOP file only)."""
         with patch.object(sr, "open_blockers", lambda n: []):
             self.assertEqual(self.call("begin", "baseline"), 0)
-        with patch.object(sr, "claim_evidence", side_effect=OSError(5, "I/O error")), self.failing("STOP"), \
-                patch.object(sr, "open_blockers", lambda n: []):
-            self.assertIsInstance(self.try_call("close", "baseline", "--result", "PASS", "--evidence",
-                                                self.ev(self.baseline)), BaseException)
+        with patch.object(sr, "claim_held", lambda *a: None), patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(self.close("baseline", self.baseline), 0)
+        run = sr.open_run
+        with self.failing("STOP"), patch.object(sr, "repair_claims", lambda *a, **k: None):
+            self.assertRaises(sr.Refused, sr.halt, run(self.run, self.plan)[0], "baseline", "STOP_COMMAND")
         self.assertEqual(self.status_of("baseline"), "PASS")
         self.assertTrue(self.stopped())
 

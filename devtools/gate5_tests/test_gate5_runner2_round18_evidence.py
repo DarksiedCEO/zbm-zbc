@@ -124,7 +124,7 @@ class ExportIsItsOwnFile(Base):
 
     def test_the_export_is_single_use_and_checked_again_after_the_confirmation(self):
         g, e = self.files()
-        with patch.object(sr, "evidence_claims", lambda ks: {sr.evidence_identity(e): {}}):
+        with patch.object(sr, "evidence_claims", lambda ks: {sr.evidence_identity(e): {"run_id": "other", "step": "secret-commit"}}):
             self.assertEqual(self.begin(self.ev(g), self.ev(e)), "EVIDENCE_ALREADY_USED")
         real, n = sr.verify_facts, []
 
@@ -277,16 +277,16 @@ class Order(Base):
 
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
-    "_verify_kind": 9,
+    "_verify_kind": 9, "images_before_check": 3,
     "changes_since": 3, "comparable": 3, "expected_end": 1,  # models that check_baseline returned, for the comparison
     "repoint_check": 2, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
     "with_ids": 2,  # facts, not evidence
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
-    "": 1, "_begin": 2, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
+    "": 3, "_begin": 4, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
     "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1,
     # the rehearsal makes evidence; it takes none
-    "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 2, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 6,
-    "Rehearsal.export": 1, "Rehearsal.staged": 1, "Rehearsal.staged_step": 3, "Rehearsal.step": 1,
+    "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 3, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 6,
+    "Rehearsal.export": 1, "Rehearsal.staged": 1, "Rehearsal.staged_step": 3, "Rehearsal.step": 2, "RehearsedRun.record": 1,
     "Rehearsal.write_secrets": 3, "Rehearsal.write_secrets.read": 1}
 
 

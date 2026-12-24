@@ -198,7 +198,7 @@ class WalkThroughLiveShape(T.WholeSittingWiring):
         with patch.object(sr, "open_blockers", lambda n: []):  # D14/D16 resolved by then (simulated)
             self.assertEqual(self.call("begin", "baseline", run=d, plan=adm_plan), 0)
             self.assertEqual(self.call("close", "baseline", "--result", "PASS", "--evidence",
-                                       self.ev(dict(post, captured_at=r10.now_canonical())), run=d, plan=adm_plan), 0)
+                                       self.ev(dict(post, captured_at=captured_at())), run=d, plan=adm_plan), 0)
             self.assertEqual(self.call("begin", "decisions", run=d, plan=adm_plan), 0)
             self.assertEqual(self.call("begin", "capacity", run=d, plan=adm_plan), 0)
             cap["measured_at"] = r10.now_canonical()
@@ -332,7 +332,7 @@ class MutagenRT12(r11.Admission):
     def test_M21_stop_marker_on_sitting1_is_stopped(self):
         ids = self.complete_sitting1()
         plan, _ = self.admission_plan(ids)
-        self.assertTrue(sr.stop_sighted(self.run, "double fault", decided=True).durable)
+        self.assertTrue(sr.stop_sighted(self.run, "double fault", decided="STOP_COMMAND").durable)
         self.assertExact("SITTING1_STOPPED", self.init_adm, plan, self.adm_dir(), self.run)
 
     def test_M26_one_new_volume_id_differs(self):

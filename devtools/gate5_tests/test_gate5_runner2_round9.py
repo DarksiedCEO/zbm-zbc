@@ -413,10 +413,13 @@ class GuardHaltsOnAnything(Exact, r4.Base):
         self.assertExact("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", self.begin_bytes, dup.encode())
         self.assertHalted()
 
-    def test_any_exception_in_the_guard_evaluation_halts(self):
+    def test_any_exception_in_the_guard_evaluation_is_a_plain_refusal(self):
+        """Round 20: an error of the runner is no fact about production; nothing is begun and nothing passes."""
         self.at_secret_commit()
         with patch.object(sr, "guard_fatal_scan", side_effect=TypeError("boom")):
-            self.assertExact("GUARD_EVIDENCE_MALFORMED", self.begin_bytes, b'{"x": 1, "x": 2}')
+            self.assertExact("NOT_DONE:TypeError:TRY_AGAIN", self.begin_bytes, b'{"x": 1, "x": 2}')
+        self.assertEqual((self.stopped(), self.status_of("secret-commit")), (False, None))
+        self.assertExact("RAILWAY_CONFIG_APPLY_USED", self.begin_bytes, self.fatal_text().encode())  # the same step, judged again
         self.assertHalted()
 
     def test_truncated_value_spared_only_as_an_exact_prefix(self):
@@ -439,7 +442,7 @@ class GuardHaltsOnAnything(Exact, r4.Base):
             with self.subTest(text):
                 # Round 10 (rt-inquisitor C6): the fact layer still spares an exact prefix, but text that names a guard
                 # key and does not parse strictly is now fatal as a whole (GUARD_EVIDENCE_MALFORMED).
-                self.assertIsNone(sr._guard_fatal_text(text))
+                self.assertEqual(sr._guard_fatal_text(text), (None, True))  # round 20: (no fact, a guard's own key)
                 if hasattr(sr, "guard_key_named"):
                     self.assertEqual(sr.guard_fatal_scan(text.encode()), "GUARD_EVIDENCE_MALFORMED")
 
@@ -464,7 +467,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
                 return real[n](*a, **k)
             return f
 
-        real_claim = sr.claim_evidence
+        real_claim = sr.claim_held
 
         def claim(*a, **k):
             if mode == "diskfull":
@@ -482,26 +485,33 @@ class RevokeCompletedByStop(Exact, r4.Base):
                 return ks_set[n](*a, **k)
             return f
 
-        with patch.object(sr, "claim_evidence", claim), \
+        with patch.object(sr, "claim_held", claim), \
                 patch.multiple(sr.os, **{n: guard(n) for n in real}), \
                 patch.multiple(self.ks, **{n: ks_guard(n) for n in ks_set}):
-            msg = self.assertRefusedIn("STEP_FAILED_STOPPED:baseline", self.close, "baseline", self.baseline)
+            self.assertExact({"diskfull": "NOT_DONE:OSError:TRY_AGAIN", "ksdown": "KEYSTORE_WRITE_FAILED"}[mode], self.close, "baseline",
+                             self.baseline)
         self.ks.down = False
-        return msg
 
-    def test_lost_revoke_is_written_by_stop(self):
+    def test_an_outage_from_the_claim_on_records_nothing(self):
+        """Round 20: the claims come before the commit: an outage that starts there leaves the step begun; the same close passes when
+        it is over, and `stop` works as ever."""
         for mode in ("diskfull", "ksdown"):
             with self.subTest(mode):
                 __import__("runner2_support").restart(self)
                 self.closed_with_lasting_outage(mode)
+                self.assertEqual((self.status_of("baseline"), sr.status(self.run)["stopped"]), ("UNKNOWN", False))
+                self.assertEqual(self.close("baseline", self.baseline), 0)
+                __import__("runner2_support").restart(self)
+                self.closed_with_lasting_outage(mode)
+                (self.run / "STOP").write_text("{}")
                 self.assertEqual(self.stop_cmd(), 2)
                 st = sr.status(self.run)
                 self.assertEqual((st["chain"], st["stopped"]), ("VALID", True))
                 self.assertEqual(self.status_of("baseline"), "FAIL")
 
-    def test_claim_marker_without_its_anchor_is_revoked_by_stop(self):
+    def test_claim_marker_without_its_anchor_is_completed_by_the_retry(self):
         """The marker linked, then the registry anchor write failed and the disk filled (sweep2 fullfrom k=184..187):
-        the claim did not complete, so `stop` revokes the PASS."""
+        round 20: nothing was committed; the marker is this step's own, so the same close goes on from it."""
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "baseline")
         real_link, down = os.link, []
@@ -516,11 +526,10 @@ class RevokeCompletedByStop(Exact, r4.Base):
             return real_link(a, b)
 
         with patch.object(self.ks, "set_registry", set_registry), patch.object(sr.os, "link", link):
-            self.assertRefusedIn("STEP_FAILED_STOPPED:baseline", self.close, "baseline", self.baseline)
-        self.assertEqual(self.status_of("baseline"), "PASS")
-        self.assertEqual(self.stop_cmd(), 2)
-        self.assertEqual(self.status_of("baseline"), "FAIL")
-        self.assertEqual(sr.status(self.run)["chain"], "VALID")
+            self.assertExact("KEYSTORE_WRITE_FAILED", self.close, "baseline", self.baseline)
+        self.assertEqual((self.status_of("baseline"), sr.status(self.run)["stopped"]), ("UNKNOWN", False))
+        self.assertEqual(self.close("baseline", self.baseline), 0)
+        self.assertEqual((sr.status(self.run)["chain"], sr.status(self.run)["registry"]), ("VALID", "VALID"))
 
     def test_stop_record_names_the_revoke(self):
         with patch.object(sr, "open_blockers", lambda n: []):
@@ -538,7 +547,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
         real_link, n = os.link, [0]
 
         def link_once(a, b):
-            n[0] += 1
+            n[0] += Path(b).name.startswith("rec-")
             if n[0] == 1:  # the PASS record's link, after its intent was anchored; the key store goes down too
                 self.ks.faults = ["fail"] * 50
                 raise OSError(errno.ENOSPC, "No space left on device")

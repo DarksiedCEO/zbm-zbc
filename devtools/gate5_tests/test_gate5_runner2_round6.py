@@ -34,15 +34,16 @@ U = real_dt.timezone.utc
 
 
 def drop_stop_on(run_dir, status):
-    """A _tmp_with wrapper that drops the operator's plain STOP file while the record with `status` is written
-    (after the STOP checks, before the link): the instant rt-splitsecond raced."""
-    real = sr._tmp_with
+    """An os.link wrapper that drops the operator's plain STOP file while the record with `status` is written
+    (after the STOP checks, before the link): the instant rt-splitsecond raced. Round 20: the bytes are written before the
+    checks now, so the instant is the link."""
+    real = os.link
 
-    def tmp_with(d, data):
-        if ('"status":"%s"' % status).encode() in data and not (run_dir / "STOP").exists():
+    def link(a, b, *more, **kw):
+        if ('"status":"%s"' % status).encode() in Path(a).read_bytes() and not (run_dir / "STOP").exists():
             (run_dir / "STOP").write_text("{}")
-        return real(d, data)
-    return patch.object(sr, "_tmp_with", tmp_with)
+        return real(a, b, *more, **kw)
+    return patch.object(sr.os, "link", link)
 
 
 # =========================================================================== A2. STOP through one function
@@ -68,6 +69,28 @@ class StopOrdering(r4.Base):
         self.assertIsInstance(r, sr.Refused)
         self.assertNotIn('"status": "PASS"', self.out.getvalue())
         self.assertTrue(self.stopped())
+
+    def test_a_stop_that_arrives_with_the_bytes_leaves_no_record(self):
+        """Round 20: the bytes are on disk before the last look, so this STOP is seen before the record is linked: the begin or the
+        PASS never happened; a begun step is FAIL as ever."""
+        for status, before_it, after in (("UNKNOWN", None, None), ("PASS", "UNKNOWN", "FAIL")):
+            with self.subTest(status):
+                __import__("runner2_support").restart(self)
+                if before_it:
+                    self.begin_open("owner-limits")
+                else:
+                    self.history(*before("owner-limits"))
+                real = sr._tmp_with
+
+                def tmp_with(d, data, *prefix, status=status, real=real):
+                    if ('"status":"%s"' % status).encode() in data:
+                        (self.run / "STOP").write_text("{}")
+                    return real(d, data, *prefix)
+                with patch.object(sr, "_tmp_with", tmp_with), patch.object(sr, "open_blockers", lambda n: []):
+                    r = self.try_call("begin", "owner-limits") if before_it is None else self.try_call(
+                        "close", "owner-limits", "--result", "PASS", "--evidence", self.ev(T.staged("owner-limits")))
+                self.assertEqual((str(r), self.status_of("owner-limits"), self.stopped()), ("RUN_STOPPED", after, True))
+                self.assertNotIn('"status": "PASS"' if before_it else "perform actions", self.out.getvalue())
 
     def test_stop_file_during_writer_begin_never_launches(self):
         launches = []
@@ -144,11 +167,10 @@ class RegistryWedgeAndLock(r4.Base):
             return real(rid, value)
 
         self.ks.set_registry = refuse_once
-        # Round 6b: the refused anchor after the commit halts this run (PASS revoked); the registry is not wedged.
+        # Round 20: the claim comes before the commit: a plain refusal, nothing recorded; the registry is not wedged.
         r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
-        self.assertIn("EVIDENCE_CLAIM_FAILED_RUN_STOPPED", str(r))
-        self.assertEqual(self.status_of("baseline"), "FAIL")
         self.assertIsNone(self.ks.get_registry(sr.registry_id()))
+        self.assertEqual((str(r), self.status_of("baseline"), self.stopped()), ("KEYSTORE_WRITE_FAILED", "UNKNOWN", False))
         self.assertEqual(len([e for e in os.listdir(self.root / K.sitting_runner.REGISTRY_NAME) if not e.startswith(".")]), 1)
         run2 = self.root / "run2"
         run2.mkdir(mode=0o700)
@@ -156,6 +178,7 @@ class RegistryWedgeAndLock(r4.Base):
             self.call("begin", "baseline", run=run2)
             other = dict(self.baseline, captured_at=real_dt.datetime.now(U).isoformat())  # R10-Q1: after begin
             self.assertEqual(self.close("baseline", other, run=run2), 0)  # not wedged
+        self.assertEqual(self.close("baseline", self.baseline), 0)  # and the first run's own step goes on
 
     def test_stop_works_whatever_the_registry_state(self):
         self.begin_open("baseline")
@@ -448,7 +471,7 @@ class MutagenR5(r4.Base):
 
     def test_m45_stop_marker_in_the_settle_window_refuses(self):
         run = self.guard_run()
-        self.assertTrue(sr.stop_sighted(self.run, "test", decided=True).durable)
+        self.assertTrue(sr.stop_sighted(self.run, "test", decided="STOP_COMMAND").durable)
         with patch.object(sr, "WRITER_SETTLE_SECONDS", 0):
             self.assertRefused("RUN_STOPPED_BEFORE_WRITER", sr.launch_guard, run)
 
@@ -463,7 +486,7 @@ class MutagenR5(r4.Base):
 
         shim = types.SimpleNamespace(datetime=Clock, timedelta=real_dt.timedelta, timezone=real_dt.timezone)
         with patch.object(sr, "dt", shim):
-            self.assertRefused("BASELINE_STALE", sr.baseline_fresh, run)
+            self.assertRefused("CLOCK_IS_BEHIND_THE_LAST_RECORD", sr.baseline_fresh, run)  # round 20: says what is wrong
 
     def assertRefused(self, code, fn, *a, **k):
         with self.assertRaises(sr.Refused) as cm:

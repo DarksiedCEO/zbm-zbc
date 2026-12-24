@@ -619,6 +619,7 @@ def check_baseline_values(b, expect, staged=None):
     # Round 20 (rt-nemesis future_at, rt-revenant p1): a deployment an export shows was made before the export was taken. No allowance:
     # a time after it would make every true deployment of that service look older for the rest of the sitting.
     latest = dt.datetime.fromisoformat(b['captured_at'].replace('Z', '+00:00'))
+    need(latest.year < 9999, 'CAPTURED_AT_NOT_CANONICAL')  # round 15 (rt-gremlin crash-on-input:465): the end of the calendar
     need('authority' not in b or _str(b['authority'], LABEL), 'BASELINE_VALUE:authority')
     need(type(b.get('limitations', [])) is list and len(b.get('limitations', [])) <= LIMITATIONS_LIMIT and all(_str(x, LIMITATION_TEXT) for x in b.get('limitations', [])),
          'BASELINE_VALUE:limitations')

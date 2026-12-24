@@ -177,12 +177,24 @@ def images_before(frozen=None, **change):
                                                            "deployment_created_at": at} for n, (i, at) in running(frozen).items()}}
 
 
-def deployed_now(b, names):
-    """Round 20: the named services of an export run a deployment made just before the export was taken."""
+def deployed_now(b, names, just_before=False):
+    """Round 20: the named services of an export run a deployment made now (never later than the export), or just before the export."""
     at = _dt.datetime.fromisoformat(b["captured_at"].replace("Z", "+00:00")) - _dt.timedelta(milliseconds=1)
+    at = at if just_before else min(sr.dt.datetime.now(sr.dt.timezone.utc), at)
     for x in b["services"]:
         if x["service"]["name"] in names:
             x["latestDeployment"] = {"id": str(_uuid.uuid4()), "at": at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "status": "SUCCESS"}
+
+
+def recaptured(b, at):
+    """Round 20: the same production, exported at another time: no deployment it shows is later than that."""
+    b = {**b, "captured_at": at, "services": [dict(x) for x in b["services"]]}
+    when = _dt.datetime.fromisoformat(at.replace("Z", "+00:00"))
+    for x in b["services"]:
+        ld = x["latestDeployment"]
+        if ld and _dt.datetime.fromisoformat(ld["at"].replace("Z", "+00:00")) > when:
+            x["latestDeployment"] = {**ld, "at": at}
+    return b
 
 
 def fixture_end_state(frozen):
@@ -957,7 +969,7 @@ def end_export(frozen, run_dir, captured=None):
     portal = by_name["client-portal"]
     assert portal["config"]["source"] == {"image": "<approved-public-portal-digest>"}
     portal["config"]["source"] = {"image": PORTAL_IMAGE}
-    deployed_now(b, list(by_name))  # round 20 (H5): every service was changed by some step, and deployed after it
+    deployed_now(b, list(by_name), just_before=True)  # round 20 (H5): every service was changed by some step, and deployed after it
     return b
 
 
@@ -1042,6 +1054,15 @@ def with_converge_evidence(argv, frozen_path, write):
             export = commit_guard(json.loads(open(frozen_path).read()), g, run_dir)["production_export"]
             argv = argv[:i + 1] + ["--production-export", write(export)] + argv[i + 1:]
     return argv
+
+
+def writer_pipes(case):
+    """Round 20: the writer's main refuses unless it was started with the runner's two open pipes: the arguments that name two."""
+    import os
+    fds = [*os.pipe(), *os.pipe()]
+    for fd in fds:
+        case.addCleanup(os.close, fd)
+    return ["--ready-fd", str(fds[1]), "--go-fd", str(fds[2])]
 
 
 def begun_at(run_dir, plan_path, name):

@@ -63,7 +63,7 @@ class OnePrimitive(unittest.TestCase):
             ("literal", ""): 4,
             # the record status or the key-store value 'STOP', never a path
             ("literal", "MacKeychain.set_stop"): 1, ("literal", "Run._anchor"): 1, ("literal", "Run._append"): 1,
-            ("literal", "Run._write"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,
+            ("literal", "Run._commit"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,
             ("literal", "halt"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
             ("literal", "revoke_due"): 1})
 
@@ -99,16 +99,15 @@ class OnePrimitive(unittest.TestCase):
 
 
 FILE_QUESTIONS = {
-    "exists:keystore": 1, "exists:run_dir": 1, "exists:write_atomic": 1, "exists:writer_state_check": 1,
+    "lstat:exists": 1, "listdir:open_run": 1, "stat:bound_here": 1, "exists:keystore": 1, "exists:run_dir": 1, "exists:write_atomic": 1, "exists:writer_state_check": 1,
     "is_dir:RegistryLock.__enter__": 1, "is_dir:code_entries": 1, "is_dir:image_source_files": 1,
     "is_dir:registry_state": 1, "is_dir:run_dir": 1, "is_file:_begin": 1, "is_file:code_entries": 1,
     "is_file:image_source_check": 1, "is_symlink:RegistryLock.__enter__": 1, "is_symlink:_begin": 1,
     "is_symlink:code_entries": 1, "is_symlink:image_source_check": 1, "is_symlink:image_source_files": 2,
     "is_symlink:registry_state": 1, "is_symlink:run_dir": 2, "is_symlink:writer_state_check": 1,
-    "lexists:RegistryLock.__enter__": 1, "lexists:_begin": 1, "lexists:_close": 1, "lexists:_run_writer": 1,
-    "lexists:_load_manifest": 1, "lexists:repoint_readiness": 1, "lexists:registry_check": 1, "lexists:registry_state": 1, "listdir:entries": 1,
-    "listdir:registry_state": 1, "listdir:stop": 1, "lstat:_there": 1, "lstat:same_file": 2, "samestat:same_file": 1,
-    "scandir:code_entries": 1, "stat:create_manifest": 1, "stat:run_dir": 1, "stat:verify_binding": 1,
+    "listdir:entries": 1,
+    "listdir:registry_state": 1, "listdir:stop": 1, "lstat:same_file": 2, "samestat:same_file": 1,
+    "scandir:code_entries": 1, "stat:create_manifest": 1, "stat:run_dir": 1,
     "walk:image_source_files": 1,}
 CHILD_PROCESSES = {
     "sitting_runner.py": {("run", "run_tool"): 1, ("Popen", "run_writer_process"): 1},
@@ -251,6 +250,8 @@ class SeenOnce(Base):
             self.assertStaysStopped(repr(error))
 
     def test_only_enoent_means_absent(self):
+        """Round 20: any other error is no answer. The command refuses and says that it does not know; status says UNKNOWN. A stop that
+        another place shows counts at once, and one behind the place that could not be read is found when it can."""
         real = os.lstat
         for code in (errno.EIO, errno.EACCES, errno.ELOOP, errno.ESTALE, errno.ENOTDIR, errno.ENOENT):
             for name in ("STOP", None):
@@ -263,9 +264,19 @@ class SeenOnce(Base):
                     return real(p, *a, **k)
                 with self.subTest(code=code, name=name or "marker"), patch.object(sr.os, "lstat", lstat):
                     rc, st = self.status()
-                    self.assertEqual((rc, st["stopped"]), (0, False) if code == errno.ENOENT else (2, True))
+                    self.assertEqual((rc, st["stopped"]), (0, False) if code == errno.ENOENT else (2, "UNKNOWN"))
                     got = refused(self.call, "begin", "merge")
-                    self.assertEqual(got, None if code == errno.ENOENT else "RUN_STOPPED")
+                    self.assertEqual(got, None if code == errno.ENOENT else "STOP_FILE_UNREADABLE:NOT_KNOWN_WHETHER_STOPPED_TRY_AGAIN")
+                    self.assertFalse(any(rs.stop_marker(self.root, self.run, by_id=b).exists() for b in (False, True)))
+                    if code != errno.ENOENT and name is None:  # the STOP file can be seen: that is an answer
+                        self.stop_file.touch()
+                        self.assertIn("RUN_STOPPED", refused(self.call, "begin", "merge"))
+                        self.stop_file.unlink()
+                if code != errno.ENOENT:
+                    if name:  # nothing was forgotten or made up: with an answer again, a STOP file stops and its absence does not
+                        self.assertEqual(self.status()[1]["stopped"], False)
+                        self.stop_file.touch()
+                    self.assertEqual(refused(self.call, "begin", "merge"), "RUN_STOPPED")
 
 
 class Killed(Base):
@@ -419,7 +430,7 @@ class Layers(Base):
                     if "latch" in have:
                         self.ks.set_stop(run.m["run_id"])
                     if "marker" in have:
-                        sr.stop_sighted(self.run, "x", decided=True)
+                        sr.stop_sighted(self.run, "x", decided="STOP_COMMAND")
                     if finish == "stop":
                         self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
                     elif have != ("record",):  # a chained STOP alone is durable; `stop` finishes it
@@ -474,7 +485,7 @@ class Layers(Base):
         self.new_run("baseline", "decisions")
         run = sr.open_run(self.run, self.plan)[0]
         for _ in range(2):
-            sr.halt(run, "decisions", "x", revoke=True)
+            sr.halt(run, "decisions", "STOP_COMMAND", revoke=True)
         self.assertEqual([r["status"] for r in run.chain if r["step"] == "decisions"], ["UNKNOWN", "PASS", "STOP", "FAIL"])
         self.assertEqual(sr.status(self.run)["chain"], "VALID")
 
@@ -489,7 +500,7 @@ class Layers(Base):
     def test_a_revoke_fails_that_step_only(self):
         self.new_run("baseline", "decisions", "production-branch-repoint")
         run = sr.open_run(self.run, self.plan)[0]
-        sr.halt(run, "production-branch-repoint", "x", revoke=True)
+        sr.halt(run, "production-branch-repoint", "STOP_COMMAND", revoke=True)
         self.assertEqual([(r["step"], r["status"]) for r in run.chain][-2:],
                          [("production-branch-repoint", "STOP"), ("production-branch-repoint", "FAIL")])
         self.assertEqual((self.status_of("baseline"), self.status_of("decisions")), ("PASS", "PASS"))

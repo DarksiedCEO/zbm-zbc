@@ -195,10 +195,9 @@ class ConvergeFullComparison(LiveBase):
             self.assertEqual(refused(self.close_cc, ev), "CONVERGED_SAME_AS_BEGIN")
         # captured right after the begin record (inside the skew): refused
         at = dt.datetime.fromisoformat(begun["at"]) + dt.timedelta(seconds=30)
-        early = dict(ev, captured_at=at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+        early = __import__("runner2_support").recaptured(ev, at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
         self.assertEqual(refused(self.close_cc, early), "CONVERGED_NOT_AFTER_BEGIN")
-        old = dict(ev, captured_at=(dt.datetime.fromisoformat(begun["at"]) - dt.timedelta(seconds=5)).strftime(
-            "%Y-%m-%dT%H:%M:%S.%fZ"))
+        old = __import__("runner2_support").recaptured(ev, (dt.datetime.fromisoformat(begun["at"]) - dt.timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
         self.assertEqual(refused(self.close_cc, old), "CONVERGED_NOT_FRESH")
 
     def test_volume_id_mismatch_refuses(self):

@@ -6,6 +6,7 @@ import uuid
 
 U1, U2, U3 = ("%s-1111-4111-8111-111111111111" % (c * 8) for c in "123")
 CTL = "\u0000"
+AT_CAPTURE, AFTER_CAPTURE = "2026-12-22T18:00:00.5Z", "2026-12-22T18:00:00.500001Z"  # full_export is captured at the first
 
 
 def svc(b, n):
@@ -362,10 +363,15 @@ def rows():
         *put(tcp, "applicationPort", 8421), lambda b: det(b)["tcpProxies"].clear())
     bad("deployment", "BASELINE_VALUE:latestDeployment", *put(
         det, "latestDeployment", {}, "x", 0, {"id": U1}, {"id": "x", "at": "2026-12-22T10:00:00Z"},
-        {"id": U1, "at": "x"}, {"id": U1, "at": "2026-12-24T18:00:00Z"}, {"id": U1, "at": "2019-01-01T00:00:00Z"},
-        {"id": U1, "at": "2026-02-30T00:00:00Z"}, {"id": U1, "at": "2026-12-22T10:00:00Z", "zz": 1}))
-    bad("deployment differs", ["detection:latestDeployment"], *put(det, "latestDeployment", None,
-                                                                  {"id": U1, "at": "2026-12-23T17:00:00Z"}))
+        {"id": U1, "at": "x"}, {"id": U1, "at": "2019-01-01T00:00:00Z"},
+        {"id": U1, "at": "2026-02-30T00:00:00Z"}, {"id": U1, "at": "2026-12-22T10:00:00Z", "zz": 1},
+        *({"id": U1, "at": "2026-12-22T10:00:00Z", "status": x} for x in ("", "success", "S", None, 1, "SUCCESS "))))
+    # round 20: a deployment that did not exist when the export was taken; to the microsecond
+    bad("deployment after the export", "BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:detection", *put(
+        det, "latestDeployment", {"id": U1, "at": "2026-12-24T18:00:00Z"}, {"id": U1, "at": "2026-12-23T17:00:00Z"},
+        {"id": U1, "at": AFTER_CAPTURE}))
+    bad("deployment differs", ["detection:latestDeployment"], *put(det, "latestDeployment", None, {"id": U1, "at": AT_CAPTURE},
+                                                                  {"id": U1, "at": "2026-12-22T10:00:00Z", "status": "CRASHED"}))
     # ---- the plan's own expectations
     bad("owner start", "OWNER_START_COMMAND_PRESENT:legal", lambda b: cfg(b, "legal")["deploy"].update(startCommand="x"))
     admin = "/opt/venv/bin/python -I -B /opt/zbm-maintenance/admin_launcher.py "

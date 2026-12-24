@@ -216,12 +216,30 @@ class ClaimAfterCommit(r4.Base):
         self.begin_open("compliance-commission", evidence=T.commission_guard())
         self.evf = self.ev(T.commission())
 
+    def claimed_for_this_step_only(self, before):
+        """Round 20: the claims come before the commit. A transition that did not happen leaves them, for this run and this step:
+        the same close works (asserted by the caller), and no other step or run can take the evidence."""
+        reg = self.root / sr.REGISTRY_NAME
+        rows = [json.loads(p.read_text()) for p in reg.iterdir() if not p.name.startswith(".")]
+        mine = json.loads((self.run / "manifest.json").read_text())["run_id"]
+        self.assertGreater(len(rows), before)
+        self.assertEqual({(r["run_id"], r["step"]) for r in rows if r["n"] > before}, {(mine, "compliance-commission")})
+        ids = [p.name for p in reg.iterdir() if not p.name.startswith(".") and json.loads(p.read_text())["n"] > before]
+        run = sr.open_run(self.run, self.plan)[0]
+        for i in ids:
+            with self.assertRaisesRegex(sr.Refused, "^EVIDENCE_ALREADY_USED$"):
+                sr.evidence_unused(run, [i], "ledger-switch")
+            run.m = {**run.m, "run_id": "another"}
+            with self.assertRaisesRegex(sr.Refused, "^EVIDENCE_ALREADY_USED$"):
+                sr.evidence_unused(run, [i], "compliance-commission")
+            run.m = {**run.m, "run_id": mine}
+
     def test_refused_anchor_burns_nothing(self):
         n = reg_count(self.root)
         self.ks.faults = ["fail"]
         self.assertIsInstance(self.try_call("close", "compliance-commission", "--result", "PASS", "--evidence",
                                             self.evf), sr.Refused)
-        self.assertEqual(reg_count(self.root), n)
+        self.claimed_for_this_step_only(n)
         self.assertEqual(self.try_call("close", "compliance-commission", "--result", "PASS", "--evidence", self.evf), 0)
 
     def test_killed_before_the_anchor_burns_nothing(self):
@@ -231,7 +249,7 @@ class ClaimAfterCommit(r4.Base):
 
         def set_head(run_id, head):
             if head.endswith(":PASS"):
-                kill_file.write_text(json.dumps({"heads": store.heads}))
+                kill_file.write_text(json.dumps({"heads": store.heads, "registry": store.registry}))
                 os.kill(os.getpid(), signal.SIGKILL)
             return type(store).set_head(store, run_id, head)
 
@@ -243,7 +261,8 @@ class ClaimAfterCommit(r4.Base):
             os._exit(0)
         _, wst = os.waitpid(pid, 0)
         self.assertTrue(os.WIFSIGNALED(wst))
-        self.assertEqual(reg_count(self.root), n)
+        store.registry.update(json.loads(kill_file.read_text())["registry"])  # the real key store keeps what the child wrote
+        self.claimed_for_this_step_only(n)
         self.assertEqual(self.try_call("close", "compliance-commission", "--result", "PASS", "--evidence", self.evf), 0)
 
 

@@ -1329,11 +1329,11 @@ class Round3MutationKills(Base):
             self.fail("round 3")
         self.call("begin", "baseline")
         run = sr.open_run(self.run, self.plan)[0]
-        sr.fail_step(run, "baseline", "R" * 300)
+        sr.halt(run, "baseline", "OPERATOR_FAIL", "R" * 300)
         recs = [json.loads(p.read_text()) for p in self.records()]
         self.assertEqual([r["status"] for r in recs], ["UNKNOWN", "STOP", "FAIL"])
-        self.assertEqual(recs[1]["note"], "R" * 200)
-        self.assertEqual(recs[2]["note"], "R" * 200)
+        self.assertEqual(recs[1]["note"], ("OPERATOR_FAIL:" + "R" * 300)[:200])  # round 20: the cause first
+        self.assertEqual(recs[2]["note"], ("OPERATOR_FAIL:" + "R" * 300)[:200])
 
     def test_guard_fatal_at_begin_writes_a_chained_stop(self):
         if not R3:
@@ -1365,7 +1365,7 @@ class Round3MutationKills(Base):
             self.assertEqual(self.call("begin", "secret-provision", "--binding", str(binding), "--evidence",
                                        self.ev(__import__("runner2_support").inventory_export(self.frozen))), 2)
         fail = [json.loads(p.read_text()) for p in self.records()][-1]
-        self.assertEqual((fail["status"], fail["note"]), ("FAIL", "WRITER_EXIT_3"))
+        self.assertEqual((fail["status"], fail["note"]), ("FAIL", "WRITER_UNFINISHED:WRITER_EXIT_3"))
 
     def test_close_rechecks_blockers(self):
         # Round 10: admission is no step of a sitting run any more; the same close re-check on backup-proof, with a

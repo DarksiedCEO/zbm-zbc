@@ -54,12 +54,17 @@ class CrashSafety(Refuses, r4.Base):
         self.assertIsInstance(r, sr.Refused)
         self.assertTrue(self.stopped())
 
-    def test_unexpected_error_in_guard_verification_halts(self):
+    def test_unexpected_error_in_guard_verification_is_a_plain_refusal(self):
+        """Round 20: an error of the runner proves no fatal fact. Nothing is begun, and the same guard is judged again."""
         self.history(*before("secret-commit"))
         with patch.object(sr, "compliance_guard", side_effect=TypeError("x")), \
                 patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", self.ev(T.guard()))
-        self.assertIn("GUARD_EVIDENCE_MALFORMED", str(r))
+        self.assertEqual(str(r), "EVIDENCE_MALFORMED:TypeError")
+        self.assertEqual((self.stopped(), self.status_of("secret-commit")), (False, None))
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertRefused("RAILWAY_CONFIG_APPLY_USED", self.call, "begin", "secret-commit", "--evidence",
+                               self.ev({**T.guard(), "railway_config_apply_used": True}))
         self.assertTrue(self.stopped())
 
     def test_malformed_close_evidence_leaves_the_step_open(self):
@@ -106,17 +111,17 @@ class RegistryCrashProof(Refuses, r4.Base):
         self.begin_open("baseline")
         real = sr._tmp_with
 
-        def full_disk(d, data):
+        def full_disk(d, data, *prefix):
             if Path(d).name == sr.REGISTRY_NAME:
                 raise OSError(errno.ENOSPC, "No space left on device")
-            return real(d, data)
+            return real(d, data, *prefix)
 
         with patch.object(sr, "_tmp_with", full_disk):
             r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
-        self.assertIn("EVIDENCE_CLAIM_FAILED_RUN_STOPPED", str(r))
+        self.assertEqual(str(r), "NOT_DONE:OSError:TRY_AGAIN")  # round 20: before the commit, so nothing is recorded
         self.assertEqual([e for e in os.listdir(self.root / K.sitting_runner.REGISTRY_NAME)], [])  # no torn marker
-        self.assertEqual(self.status_of("baseline"), "FAIL")  # the PASS is revoked
-        self.assertTrue(self.stopped())
+        self.assertEqual((self.status_of("baseline"), self.stopped()), ("UNKNOWN", False))
+        self.assertEqual(self.close("baseline", self.baseline), 0)
 
     def test_torn_marker_is_a_stop_condition_shown_by_status(self):
         self.begin_open("baseline")
@@ -131,26 +136,40 @@ class RegistryCrashProof(Refuses, r4.Base):
         self.assertIn("EVIDENCE_", str(r))
         self.assertNotEqual(self.status_of("baseline"), "PASS")
 
-    def test_busy_registry_after_commit_halts(self):
+    def test_busy_registry_refuses_before_the_commit(self):
+        """Round 20: the registry's lock is taken once, before the commit point, and held to the end."""
         self.begin_open("baseline")
-        real = sr.claim_evidence
 
         def busy(*a, **k):
             raise sr.Refused("EVIDENCE_REGISTRY_BUSY")
 
-        with patch.object(sr, "claim_evidence", busy):
-            r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
-        self.assertIn("EVIDENCE_CLAIM_FAILED_RUN_STOPPED", str(r))
-        self.assertEqual(self.status_of("baseline"), "FAIL")
-        m = json.loads((self.run / "manifest.json").read_text())
-        self.assertEqual(self.ks.get_stop(m["run_id"]), "STOP")
-        self.assertTrue(real)
+        real = sr.evidence_unused
+
+        def then_busy(*a, **k):  # the check before the typed confirmation is over: the next lock is the record's own
+            sr.RegistryLock.__enter__ = busy
+            return real(*a, **k)
+
+        enter = sr.RegistryLock.__enter__
+        try:
+            with patch.object(sr, "evidence_unused", then_busy):
+                self.assertRefused("EVIDENCE_REGISTRY_BUSY", self.close, "baseline", self.baseline)
+        finally:
+            sr.RegistryLock.__enter__ = enter
+        self.assertEqual((self.status_of("baseline"), self.stopped()), ("UNKNOWN", False))
+        self.assertEqual(self.close("baseline", self.baseline), 0)
 
     def test_claimed_elsewhere_goes_through_halt(self):
+        """Round 20: evidence of a RECORD of this run that the registry gives to another run (evidence not recorded yet is refused)."""
         self.begin_open("baseline")
-        with patch.object(sr, "claim_evidence", side_effect=sr.Refused("EVIDENCE_ALREADY_USED")):
-            r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
-        self.assertIn("EVIDENCE_ALREADY_USED_RUN_STOPPED", str(r))
+        with patch.object(sr, "claim_held", side_effect=sr.Refused("EVIDENCE_ALREADY_USED")):
+            self.assertRefused("EVIDENCE_ALREADY_USED", self.close, "baseline", self.baseline)
+        self.assertEqual((self.status_of("baseline"), self.stopped()), ("UNKNOWN", False))
+        real = sr.claim_held
+        with patch.object(sr, "claim_held", lambda i, run_id, name, ks: real(i, "another-run", name, ks)):
+            self.assertEqual(self.close("baseline", self.baseline), 0)
+        with patch.object(sr, "open_blockers", lambda n: []):
+            r = self.try_call("begin", "decisions")
+        self.assertIn("EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED", str(r))
         m = json.loads((self.run / "manifest.json").read_text())
         self.assertEqual(self.ks.get_stop(m["run_id"]), "STOP")
         self.assertTrue((self.run / "STOP").exists())

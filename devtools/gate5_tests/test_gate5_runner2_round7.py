@@ -40,7 +40,7 @@ import sitting_runner as sr  # noqa: E402
 import writer_binding as wb  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
-from runner2_support import captured_at, deployment_id  # noqa: E402
+from runner2_support import writer_pipes, captured_at, deployment_id  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from test_gate5_runner2_round4b import binding  # noqa: E402
 from table_pins import K  # noqa: E402
@@ -95,17 +95,22 @@ class RegistryStop(Exact, r4.Base):
         self.assertIsInstance(later, sr.Refused)
         self.assertEqual(self.status_of("baseline"), "FAIL")
 
-    def test_keystore_refusal_on_the_registry_is_a_stop_in_status_and_begin(self):
+    def test_keystore_refusal_on_the_registry_is_no_answer_in_status_and_begin(self):
+        """Round 20: a key store that does not answer says nothing about the registry: refused, tried again, never a stop."""
         self.history("baseline")
+        real = self.ks.get_registry
         self.ks.get_registry = lambda rid: (_ for _ in ()).throw(sr.Refused("KEYSTORE_READ_FAILED"))
         st = sr.status(self.run)
-        self.assertEqual(st["registry"], "BROKEN:KEYSTORE_READ_FAILED")
-        self.assertTrue(st["stopped"])
+        self.assertEqual((st["registry"], st["stopped"]), ("UNREADABLE:KEYSTORE_READ_FAILED", "UNKNOWN"))
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(sr.main(["status", "--run", str(self.run)]), 2)
         with patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "decisions")
-        self.assertIn("EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:KEYSTORE_READ_FAILED", str(r))
+        self.assertEqual(str(r), "KEYSTORE_READ_FAILED")
+        self.ks.get_registry = real
+        self.assertEqual((sr.status(self.run)["registry"], sr.status(self.run)["stopped"]), ("VALID", False))
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(self.try_call("begin", "decisions"), 0)
 
     def test_status_reads_the_registry_under_its_lock(self):
         self.history("baseline")
@@ -224,7 +229,7 @@ class BindingBytes(Exact, r4.Base):
             with patch.object(po, "CLI", CLI), patch.object(po.resource, "setrlimit", lambda *a: None), \
                     patch.object(po.os, "umask", lambda *a: 0):
                 try:
-                    po.main(args[args.index("--apply"):])
+                    po.main(args[args.index("--apply"):] + writer_pipes(self))
                     outcome.append("ran")
                 except po.Refused as e:
                     outcome.append(str(e))

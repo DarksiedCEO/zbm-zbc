@@ -763,8 +763,7 @@ class CrashConsistency(Base):
             raise OSError(28, "No space left on device")
 
         with patch.object(sr.os, "write", side_effect=full):
-            with self.assertRaises(OSError):
-                self.call("begin", "baseline")
+            self.assertRefused("NOT_DONE:OSError:TRY_AGAIN", self.call, "begin", "baseline")  # round 20: a plain refusal that says so
         st = sr.status(self.run)
         self.assertEqual(st["steps"][0]["status"], "NOT_STARTED")
         self.assertIs(os.write, real_write)
@@ -872,6 +871,7 @@ class EvidenceFuzzNeverCrashes(Base):
             "commission_guard": {**commission_guard(), "compliance_variable_names": __import__("runner2_support").guard_names()},
             "commission": commission(),
             "crash": __import__("runner2_support").crash_evidence(),
+            "images_before": __import__("runner2_support").images_before(self.frozen),
             "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(), "first_due_utc_seconds": first_due()},
             "attest": att("backup-proof"), "inventory": __import__("runner2_support").inventory_export(self.frozen),
             "capacity": {"end_state_export": __import__("runner2_support").end_export(self.frozen, self.run),
@@ -1586,6 +1586,9 @@ class GuardAndRuleTable(Base):
                 sr.verify("compliance_guard", e, self.run, self.frozen)
 
     def test_repoint_rules(self):
+        self.history("baseline", "decisions")
+        __import__("runner2_support").chain_begin(self.run, self.plan, "production-branch-repoint")  # round 20: begin records the images
+        self.assertIn("repointed", sr.verify("repoint", repoint(self.frozen), self.run, self.frozen))
         cases = []
         for path, value in ((("services", "ledger", "source_repo"), "someone-else/fork"),
                             (("services", "ledger", "image_before_sha256"), "not-read"),

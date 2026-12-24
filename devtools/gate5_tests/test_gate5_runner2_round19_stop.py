@@ -81,7 +81,7 @@ class Table(r18.Base):
         first, manifest = self.run / "rec-0001.json", self.run / "manifest.json"
         return {
             "STOP file": (self.stop_file.touch, self.stop_file.unlink),
-            "marker": (lambda: sr.stop_sighted(self.run, "x", decided=True), lambda: None),
+            "marker": (lambda: sr.stop_sighted(self.run, "x", decided="STOP_COMMAND"), lambda: None),
             "latch": (lambda: self.ks.set_stop(self.rid), lambda: self.ks.stops.pop(self.rid)),
             "chained STOP": (chained, lambda: None),
             "UNCOMMITTED_WRITE": (leftover, lambda: (self.run / (".tmp-" + "a" * 32)).unlink(missing_ok=True)),
@@ -207,8 +207,8 @@ class Table(r18.Base):
                     raise OSError(28, "x")
                 return real(path, *a, **k)
             with patch.object(sr.os, "open", refusing):
-                self.assertFalse(sr.stop_sighted(self.run, "x", decided=True).durable, bad)
-        self.assertTrue(sr.stop_sighted(self.run, "x", decided=True).durable)
+                self.assertFalse(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND").durable, bad)
+        self.assertTrue(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND").durable)
 
     def test_busy_reads_the_latch(self):
         self.prepare()
@@ -236,6 +236,9 @@ class Table(r18.Base):
 O_ATTESTED = {"merge"}
 
 
+SHOWS = {"said": 1, "say": 1, "confirm_decisions": 2, "_run_writer.on_ready": 1, "_close_locked": 1}
+
+
 class EveryState(unittest.TestCase):
     def test_every_refusal_of_the_state_has_a_row(self):
         """The codes load_manifest and load_chain can refuse, walked from the source, against STATE_STOPS."""
@@ -256,6 +259,7 @@ class EveryState(unittest.TestCase):
         got |= {p + "_" + c for p in ("MANIFEST", "RECORD") for c in ("DUPLICATE_KEY", "NON_FINITE_NUMBER")}
         self.assertIn("*", got)  # state_read and strict_json pass on what they caught
         got.discard("*")
+        got = {c.split(":PUT_THE")[0] for c in got}  # the way out, after the code
         got = {"KEYSTORE_" if c.startswith("KEYSTORE_") else c for c in got} - {"DUPLICATE_KEY", "NON_FINITE_NUMBER"}
         # RUN_STATE_UNREADABLE: state_read's own name for an OSError; RUN_DIR_NOT_EMPTY etc. come from the walk
         self.assertEqual(got | {"RUN_STATE_UNREADABLE", "KEYSTORE_"}, set(K.sitting_runner.STATE_STOPS))
@@ -267,7 +271,7 @@ class EveryState(unittest.TestCase):
                 word = code + ("READ_FAILED" if code == "KEYSTORE_" else "")
                 self.assertEqual(refused(sr.state_read, Path("/x"), lambda: sr.need(False, word)), word)  # noqa: B023
             self.assertEqual(marked, [("CHAIN",)] if stops else [], code)
-        self.assertTrue(sr.state_stops("SOMETHING_NEW"))
+        self.assertFalse(sr.state_stops("SOMETHING_NEW"))  # round 20: a code nobody listed is no proof of damage
 
     def test_only_these_ask_a_computed_source(self):
         """Who reads the chain's stopped state or the latch; each reports to stop_sighted or acts on a run that did."""
@@ -279,10 +283,10 @@ class EveryState(unittest.TestCase):
         for (what, where), n in r18.uses(TREE, pick).items():
             got.setdefault(what, set()).add(where)
         self.assertEqual(got["get_stop"], {"latch_read"})
-        self.assertEqual(got["stopped"], {"load_chain", "Run.stopped", "status", "stop_seen"})
+        self.assertEqual(got["stopped"], {"_load_chain", "load_chain", "Run.stopped", "status", "stop_seen"})
         self.assertEqual(got["latched"], {"Run.__init__", "Run.stopped", "open_run", "latch_stop", "stop_complete", "stop_seen", "Command.__exit__", "stop"})
-        self.assertEqual(got["tail"], {"load_chain", "Chain.__init__", "Chain.stopped", "Run._write", "open_run", "status", "stop"})
-        self.assertEqual(got["stop_recorded"], {"Chain.__init__", "Chain.stopped", "Run._write", "halt", "stop_complete", "stop"})
+        self.assertEqual(got["tail"], {"load_chain", "Chain.__init__", "Chain.stopped", "Run._commit", "open_run", "status", "stop"})
+        self.assertEqual(got["stop_recorded"], {"Chain.__init__", "Chain.stopped", "Run._write", "Run._commit", "halt", "stop_complete", "stop"})
 
     def test_what_is_printed_and_where(self):
         """A go-ahead or a PASS is printed by the frame after its last look (said); anything earlier through say, which looks
@@ -290,7 +294,9 @@ class EveryState(unittest.TestCase):
         look; and the line of `stop` before its first key-store call."""
         got = r18.uses(TREE, lambda n: "print" if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "print" else None)
         self.assertEqual({w: n for (_, w), n in got.items()}, {
-            "said": 1, "say": 1, "main": 2, "confirm_decisions": 2, "_run_writer.on_ready": 1, "stop": 1, "_close_locked": 1, "": 3})
+            "show": 1, "stop": 1, "main": 2, "": 3})  # round 20: show() is the one print of a command; stop's line comes before it
+        shows = r18.uses(TREE, lambda n: "show" if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "show" else None)
+        self.assertEqual({w: n for (_, w), n in shows.items()}, SHOWS)
 
 
 class LastLook(r18.Base):
@@ -344,7 +350,7 @@ class LastLook(r18.Base):
         prepare, act = self.commands()["close PASS"]
         prepare()
         with patch.object(sr, "print", side_effect=lambda t, **k: (_ for _ in ()).throw(BrokenPipeError(32, "x")) if '"status": "PASS"' in t else None, create=True):
-            self.assertEqual(act(), "PASS_COMMITTED_THEN_BrokenPipeError")
+            self.assertEqual(act(), "PASS_COMMITTED_THEN_CANNOT_PRINT:BrokenPipeError")
         self.assertEqual(self.status_of("backup-proof"), "PASS")
 
 

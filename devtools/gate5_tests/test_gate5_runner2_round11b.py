@@ -120,9 +120,9 @@ class AdmissionRunIdentity(r11.Admission):
                 raise sr.Refused("KEYSTORE_WRITE_FAILED")
             return real(rid, value)
         with patch.object(self.ks, "set_registry", outage):
-            self.assertRefusedIn("EVIDENCE_CLAIM_FAILED_RUN_STOPPED", self.adm, d1, self.adm_plan, "close",
+            self.assertRefusedIn("KEYSTORE_WRITE_FAILED", self.adm, d1, self.adm_plan, "close",
                                  "admission", "--result", "PASS", "--evidence", self.ev(att("admission", d1)))
-        self.assertEqual(sr.record(d1, "admission")["status"], "FAIL")
+        self.assertEqual(sr.record(d1, "admission")["status"], "UNKNOWN")  # round 20: refused before the commit
         d2 = self.adm_dir()  # a new admission run on the same complete, unstopped sitting 1
         self.assertEqual(self.init_adm(self.adm_plan, d2, self.run), 0)
         with patch.object(sr, "open_blockers", lambda n: []):

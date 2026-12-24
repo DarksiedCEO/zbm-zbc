@@ -233,7 +233,8 @@ class WhatIsWrittenCanBeRead(Runs):
                 self.assertEqual(self.write(run, fields), code)
                 self.assertEqual((sorted(os.listdir(self.d)), self.ks.get_head(run.m["run_id"])), (files, head))
                 self.assertEqual((self.shown()["chain"], self.shown()["stopped"]), ("VALID", False))
-                with patch.object(sr, "read_record"), patch.object(sr, "claim_evidence"):  # the same record, forged
+                with patch.object(sr, "read_record"), patch.object(sr, "claim_held"), patch.object(
+                        sr, "evidence_unused", return_value=()):  # the same record, forged
                     self.write(run, fields)
                 self.assertGreater(len(os.listdir(self.d)), len(files))
                 self.assertEqual(refused(sr.load_chain, self.d, *sr.load_manifest(self.d), None, "0:" + "0" * 64), code)
@@ -272,14 +273,14 @@ class WhatIsWrittenCanBeRead(Runs):
         self.sitting("baseline", "decisions", "production-branch-repoint")
         run = sr.open_run(self.d, self.p)[0]
         run.append("merge", "UNKNOWN", evidence_sha=HEX)
-        self.assertEqual(self.write(run, ("merge", "PASS", None, None, {"evidence_parts": [HEX]})), "EVIDENCE_REUSED_IN_CHAIN")
+        self.assertEqual(self.write(run, ("merge", "PASS", None, None, {"evidence_parts": [HEX]})), "EVIDENCE_ALREADY_USED")
         self.assertEqual(self.records()[-1], ("merge", "UNKNOWN"))
 
     def test_after_a_stop(self):
         for fields in (("merge", "STOP", None, None, None), ("merge", "UNKNOWN", None, None, None)):
             self.sitting("baseline")
             run = sr.open_run(self.d, self.p)[0]
-            sr.halt(run, "decisions", "x")
+            sr.halt(run, "decisions", "STOP_COMMAND")
             self.assertEqual(self.write(run, fields), "RECORD_TRANSITION")
         self.assertComplete("after")
 
@@ -292,9 +293,9 @@ class WhatIsWrittenCanBeRead(Runs):
                 return called if called == "read_record" or getattr(n.func.value, "id", "") == "self" else None
             return "RECORD_SCHEMA" if isinstance(n, ast.Name) and n.id == "RECORD_SCHEMA" else None
         got = {k: n for k, n in r18.uses(tree, pick).items() if not k[1].startswith("MacKeychain")}
-        self.assertEqual(got, {("read_record", "_load_chain"): 1, ("read_record", "Run._write"): 1,
+        self.assertEqual(got, {("read_record", "_load_chain"): 1, ("read_record", "Run._write"): 1, ("read_record", "RehearsedRun.record"): 1,
                                ("_write", "Run._append"): 2,
-                               ("RECORD_SCHEMA", ""): 1, ("RECORD_SCHEMA", "read_record"): 1, ("RECORD_SCHEMA", "Run._write"): 1})
+                               ("RECORD_SCHEMA", ""): 1, ("RECORD_SCHEMA", "read_record"): 1, ("RECORD_SCHEMA", "Run._write"): 1, ("RECORD_SCHEMA", "RehearsedRun.record"): 1})
 
 
 class NoRecordAtAll(Runs):

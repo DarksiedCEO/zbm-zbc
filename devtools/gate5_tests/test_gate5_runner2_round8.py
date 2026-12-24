@@ -147,7 +147,7 @@ class ReadbackPerService(Exact, r4.Base):
         self.to_secret_commit()
         self.assertEqual(self.close("secret-commit", self.secret_commit_ev(T.readback(new=("ledger", "orchestrator")))), 0)
         rec = sr.chain_record(sr.load_chain(self.run, *sr.load_manifest(self.run)), "secret-commit", "PASS")
-        self.assertIn("new deployment ids: ledger,orchestrator", rec["note"])
+        self.assertIn("deployed after this step began: ledger,orchestrator; not required to redeploy: detection,stripe-gateway;", rec["note"])
         self.assertNotIn("new deployments)", rec["note"])
 
     def test_one_id_for_several_services_refuses(self):
@@ -430,12 +430,15 @@ class MutantKills(Exact, r4.Base):
         self.assertTrue((self.run / "STOP").exists(), msg)
         self.assertEqual(self.status_of("new-resources"), "FAIL")
 
-    def test_positive_control_m19_registry_io_error_halts(self):
+    def test_m19_registry_io_error_is_no_answer(self):
+        """Round 20: refused before anything is recorded, and no stop."""
         self.history("baseline")
         with patch.object(sr, "registry_state", side_effect=OSError(errno.EIO, "Input/output error")), \
                 patch.object(sr, "open_blockers", lambda n: []):
-            self.assertExact("EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:OSError", self.call, "begin", "decisions")
-        self.assertTrue((self.run / "STOP").exists())
+            self.assertExact("EVIDENCE_REGISTRY_UNREADABLE:OSError", self.call, "begin", "decisions")
+        self.assertEqual((sr.status(self.run)["stopped"], self.status_of("decisions")), (False, None))
+        with patch.object(sr, "open_blockers", lambda n: []):
+            self.assertEqual(self.call("begin", "decisions"), 0)
 
     def test_positive_control_m22_status_exits_3_when_the_registry_is_busy(self):
         self.history("baseline")

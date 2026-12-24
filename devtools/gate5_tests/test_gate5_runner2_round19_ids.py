@@ -94,7 +94,7 @@ ROWS = {  # step -> (kind, services it must have deployed, services it did not t
 class Deployments(Walk):
     def test_the_table_names_every_kind_that_shows_a_deployment(self):
         self.assertEqual({(s, k) for s, k, ev, _, _ in self.seen if "deployment_id" in str(ev)},
-                         {(s, row[0]) for s, row in ROWS.items()})
+                         {(s, row[0]) for s, row in ROWS.items()} | {("production-branch-repoint", "images_before")})  # its rows: round 20
 
     def test_the_honest_rows_pass(self):
         for step, (kind, _, _) in ROWS.items():
@@ -178,6 +178,10 @@ class Deployments(Walk):
         ev["services"]["detection"].update(deployment_id=str(uuid.uuid4()), deployment_created_at=stamp(between))
         self.assertEqual(self.verify("merge", "production_readback", ev, run, now), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:detection")
         ev["services"]["detection"].update(deployment_id=seen[0][1], deployment_created_at=seen[0][2])
+        # round 20: the rolled back one itself is no way forward either; a redeploy is
+        self.assertEqual(self.verify("merge", "production_readback", ev, run, now), "DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:detection")
+        later = dt.datetime.fromisoformat(seen[-1][2]) + dt.timedelta(milliseconds=1)
+        ev["services"]["detection"].update(deployment_id=str(uuid.uuid4()), deployment_created_at=stamp(later))
         self.assertIsNone(self.verify("merge", "production_readback", ev, run, now))
 
     def test_one_deployment_has_one_creation_time_and_one_service(self):
@@ -222,7 +226,7 @@ class Unplanned(Walk):
     def test_every_evidence_that_shows_a_deployment_is_here(self):
         shows = {(s, k) for s, k, ev, _, _ in self.seen if "deployment_id" in str(ev) or "latestDeployment" in str(ev)}
         self.assertEqual({x for x in shows if x not in UNPLANNED}, {
-            ("baseline", "baseline"), ("new-resources", "adopt"), ("closed-configuration", "staged"), ("closed-configuration", "converge"),
+            ("production-branch-repoint", "images_before"), ("baseline", "baseline"), ("new-resources", "adopt"), ("closed-configuration", "staged"), ("closed-configuration", "converge"),
             ("secret-provision", "inventory"), ("secret-commit", "writer_export"), ("capacity", "capacity")})
 
     def test_readbacks(self):
@@ -260,6 +264,8 @@ class Unplanned(Walk):
                 export = e if "services" in e else next(v for v in e.values() if type(v) is dict and "services" in v)
                 st, i, created = self.last(run, service)[-1]
                 new = {"id": str(uuid.uuid4()), "at": stamp(dt.datetime.fromisoformat(created) + dt.timedelta(milliseconds=1))}
+                if kind == "capacity":  # round 20 (H5): the end state shows that each service runs the plan
+                    new = {"id": new["id"], "at": export["captured_at"], "status": "SUCCESS"}
                 next(s for s in export["services"] if s["service"]["name"] == service)["latestDeployment"] = new
                 note, facts = self.note(step, kind, e, run, now)
                 line = next(x for x in note.split("; ") if x.startswith("redeployed since " + st + ": "))
@@ -319,7 +325,7 @@ class EveryId(Walk):
 
 INSTANT = {  # kind -> {key of the evidence: where its instant is}; '=' the key is an instant; text in brackets: why it needs none
     "baseline": "captured_at", "adopt": "captured_at", "converge": "captured_at", "inventory": "captured_at", "writer_export": "captured_at",
-    "decisions": "(typed at this terminal)", "writer_state": "(the writer's own file)", "attest": "(a statement, not a readback)",
+    "images_before": "captured_at", "decisions": "(typed at this terminal)", "writer_state": "(the writer's own file)", "attest": "(a statement, not a readback)",
     "repoint": "captured_at", "seo_activation": "captured_at", "schedule": "captured_at", "compliance_guard": "captured_at",
     "commission_guard": "captured_at", "crash": "captured_at", "capacity": {"end_state_export": "(its own captured_at, checked by export_for)", "*": "measured_at"}, "routing": {"services": "services.*.captured_at", "*": "captured_at"},
     "production_readback": {"services": "services.*.captured_at", "result": "(a statement)", "checked": "(a statement)",

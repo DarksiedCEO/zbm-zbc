@@ -224,7 +224,7 @@ class ExportValues(unittest.TestCase):
         for name, ld in cases.items():
             with self.subTest(name):
                 self.assertEqual(self.code(lambda b: svc(b, "legal").update(latestDeployment=ld)),
-                                 "BASELINE_VALUE:latestDeployment")
+                                 "BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:legal" if name == "at after capture" else "BASELINE_VALUE:latestDeployment")
 
     def test_captured_at_must_be_a_real_instant(self):
         self.assertEqual(self.code(lambda b: b.update(captured_at="2026-02-30T10:00:00Z")), "CAPTURED_AT_NOT_CANONICAL")

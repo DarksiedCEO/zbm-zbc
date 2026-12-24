@@ -204,7 +204,7 @@ class Sitting1StatusAndOrder(Admission):
         self.bound(upto="baseline")
         with self.unreadable():
             self.assertExact("SITTING1_UNREADABLE", self.adm, self.d, self.adm_plan, "begin", "baseline")
-            self.assertEqual(sr.status(self.d)["sitting1"], "BINDING_BROKEN:SITTING1_UNREADABLE")
+            self.assertEqual(sr.status(self.d)["sitting1"], "UNREADABLE:SITTING1_UNREADABLE")
         self.assertNotIn("baseline", self.state())
 
     def test_close_fail_does_not_need_sitting1(self):
