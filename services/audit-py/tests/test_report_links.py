@@ -88,6 +88,19 @@ def test_a_link_ends_at_its_time_and_a_clock_that_runs_back_does_not_revive_it(r
         rig.links.publish(rig.token, "job-1", SHA, END)
 
 
+def test_the_latest_time_ever_seen_decides_also_for_a_link_nobody_opened(rig):
+    rig.files.put("job-2", "report", PAGE)
+    other = rig.links.mint()
+    rig.links.publish(rig.token, "job-1", SHA, END)
+    rig.links.publish(other, "job-2", SHA, END + timedelta(days=5))
+    rig.t = END
+    assert rig.links.open(other)[0] == PAGE                               # the only thing that happened at END
+    rig.t = T0
+    assert rig.links.open(rig.token).ended == "expired"
+    rig.links.open(other)
+    assert rig.links.status("job-2")[0].last_opened_at == "2027-01-23T12:00:00Z"
+
+
 def test_revoke_works_at_once_and_for_good(rig):
     rig.links.publish(rig.token, "job-1", SHA, END)
     assert rig.links.revoke("job-1") is True and rig.links.revoke("job-1") is False
@@ -229,6 +242,7 @@ def test_route_refuses_everyone_else_and_every_other_request(rig, monkeypatch):
     for bad in ({}, [], {"token": 1, "opened": True}, {"token": "x"}, {"token": "x", "opened": 1}, {**ok, "more": 1}):
         assert ask(app, bad)[0] == 422
     assert ask(app, raw=b"[" * 1000)[0] == 422 and ask(app, raw=b"x" * 2000)[0] == 422
+    assert ask(app, raw=json.dumps(ok).encode() + b" " * D.MAX_BODY)[0] == 422
     monkeypatch.setattr(D, "BODY_TIMEOUT_S", 0.05)
     assert ask(app, ok, hang=True)[0] == 408
     with pytest.raises(ValueError):

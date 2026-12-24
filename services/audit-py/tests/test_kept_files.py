@@ -109,7 +109,8 @@ def test_a_damaged_file_is_never_handed_out_and_is_repaired_by_the_good_bytes(st
         store.get("a", "report", sha)
     assert store.put("a", "report", b"good") == sha and store.get("a", "report", sha) == b"good"
     path.unlink()
-    path.symlink_to("/etc/hostname")
+    (store.root / "elsewhere").write_bytes(b"good")
+    path.symlink_to(store.root / "elsewhere")                  # the right bytes, but not our file
     with pytest.raises(CannotSay):
         store.get("a", "report", sha)
     path.unlink()

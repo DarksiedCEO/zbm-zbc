@@ -260,7 +260,8 @@ def test_a_read_cut_short_is_said(scan):
     cov["window"].update(truncated_by="max_orders", lookback_limited_by_scope=True)
     cov["catalog"].update(products_truncated_by="max_products", menu_items_unresolved=3)
     cov["agents"][BSF] = {"covered": False, "why": "the product list was cut short"}
-    cov["payments"].update(matched_to_paid={"authorized": 2}, left_out={"schema_refused": 4},
+    cov["payments"].update(matched_to_paid={"authorized": 2}, left_out={"schema_refused": 3, "a_new_reason": 1,
+                                                                             "test_order": 7},
                            customer_matching_not_covered="customer_field_access_denied")
     page = H.render_html(scan)
     text = section(page, "What we did not check")
@@ -268,7 +269,7 @@ def test_a_read_cut_short_is_said(scan):
     assert "The product list was cut short." in text and "3 " in text
     for gap in H.catalog_gaps(cov["catalog"]):
         assert gap[1:].rstrip(".") in text
-    assert "2 unpaid orders had a later paid order" in text and "4 unpaid orders could not be read" in text
+    assert "2 unpaid orders had a later paid order" in text and "4 unpaid orders could not be checked" in text
     assert "did not let us compare customers" in text
     assert "We saw only part of your store" in section(page, "What we found")
     assert "Orders from September 3, 2026 to December 1, 2026" in Page(page).text

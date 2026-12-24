@@ -122,6 +122,7 @@ ENTITY_NAMES = {"order": "Order", "product": "Product", "product_variant": "Vari
 EXCLUDED_TEXT = {
     "test_order": "test orders", "cancelled": "cancelled orders",
     "duplicate_in_read": "orders that appeared twice in the read",
+    "order_copies_conflict": "orders that came back twice with different content",
     "money_format_or_currency": "orders not in US dollars, or with an amount we could not read",
     "partially_refunded": "orders with a partial refund", "refund_recorded": "orders with a refund",
     "line_items_over_cap": "orders with too many lines to read in full",
@@ -137,6 +138,8 @@ EXCLUDED_TEXT = {
     "financial_status_refunded": "refunded orders", "financial_status_voided": "orders with a voided payment",
     "financial_status_expired": "orders whose payment authorization expired",
 }
+# coverage.payments.left_out: a test, cancelled or repeated copy is not a failed payment the store has.
+NO_FAILURE_REASONS = frozenset({"test_order", "cancelled", "duplicate_in_read"})
 CLASS_WORDS = {"OBSERVED": "read from your store's records", "ESTIMATED": "",
                "MODELED": "from a statistical model"}
 _CLASS_FIELDS = (("OBSERVED", "observed_usd_in_window"), ("ESTIMATED", "estimated_usd_in_window"),
@@ -465,10 +468,11 @@ def _payment_notes(pc: dict | None) -> list[str]:
                    "soon after, we took the purchase as completed and did not list it. The later order may be another "
                    "customer's.")
     left = pc.get("left_out") if isinstance(pc.get("left_out"), dict) else {}
-    unread = sum(_count(left.get(k)) for k in R.UNREAD_PAYMENT_REASONS)
+    # Any reason but the three that are no failure of the store: one this file does not know yet is said too.
+    unread = sum(_count(v) for k, v in left.items() if k not in NO_FAILURE_REASONS)
     if unread:
-        out.append(f"{_n(unread, 'unpaid order')} could not be read (not in US dollars, or an unreadable record). A "
-                   "failed payment among them is not in this report.")
+        out.append(f"{_n(unread, 'unpaid order')} could not be checked (not in US dollars, or a record that could not "
+                   "be read or did not agree with itself). A failed payment among them is not in this report.")
     if isinstance(pc.get("customer_matching_not_covered"), str) and pc["customer_matching_not_covered"]:
         out.append("Shopify did not let us compare customers between orders, so unpaid and paid orders were matched "
                    "by their items only.")
