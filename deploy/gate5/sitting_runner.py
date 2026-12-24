@@ -581,7 +581,6 @@ STEPS = [
         'Admission stays closed.', 'attest'),
 ]
 BY_NAME = {s['name']: s for s in STEPS}
-STEP_INDEX = {s['name']: i for i, s in enumerate(STEPS)}
 
 # Round 10 (two-sitting split, Andre approved 2026-12-21 20:28 PT). STEPS stays the whole 25-step list; a run has a
 # KIND, fixed by its frozen plan (freeze_plan --kind) and recorded in its manifest:
@@ -2273,8 +2272,7 @@ def status(d):
         lock = RunLock(d, shared=True)
         lock.__enter__()
     except Refused:
-        stop_sighted(d, where)  # the wait took up to STATUS_LOCK_WAIT_SECONDS
-        try:
+        try:  # the wait took up to STATUS_LOCK_WAIT_SECONDS: latch_of and answered look again
             m, _ = load_manifest(d)
             kind_of[0] = m['kind'] if m is not None else None
             latch = latch_of(m)
@@ -3805,8 +3803,7 @@ def last_record_at(run):
 # For each such service its deployment_id must never have been recorded for ANY service by any earlier step of the
 # run (round 9; READBACK_REPLAYED:<service>:<earlier step>). In every readback the deployment ids are distinct across
 # services (READBACK_DEPLOYMENT_IDS_NOT_DISTINCT): Railway ids are per service, so one id for two services is a
-# copied row. A service the step does not redeploy may keep its earlier id.
-READBACK_STEPS = ('merge', 'secret-commit', 'routing')
+# copied row. Round 19: a service the step does not redeploy must show exactly the deployment seen last (deployments_rule).
 
 def recorded_strings(run):
     """Round 15/16: every string VALUE this run's records hold (facts values at any depth, notes, evidence digests;

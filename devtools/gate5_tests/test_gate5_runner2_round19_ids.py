@@ -31,7 +31,7 @@ def stamp(t):
     return t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def walk():
+def walk(now=None):
     """Every evidence object of an honest sitting: [(step, kind, evidence, the run as it was then, now)]."""
     seen, real = [], sr.verify_facts
 
@@ -45,7 +45,7 @@ def walk():
     with rs.before_the_merge():
         frozen, git = r18.frozen_with(), sr.PlannedMerge(rs.reviewed_head())
         with patch.object(sr, "verify_facts", note):
-            walk.final = sr.rehearse(frozen, git=git).chain
+            walk.final = sr.rehearse(frozen, git=git, now=now).chain
     return frozen, seen
 
 

@@ -197,6 +197,19 @@ class Table(r18.Base):
             rc, st = self.status()
             self.assertEqual((rc, st["stopped"]), (0, False), how)
 
+    def test_both_markers_must_be_written(self):
+        """One of the two on disk is not enough to say "durable": a rename, or the manifest's loss, could still lose the stop."""
+        self.prepare()
+        real, by_path, by_id = os.open, rs.stop_marker(self.root, self.run).name, rs.stop_marker(self.root, self.run, by_id=True).name
+        for bad in (by_path, by_id):
+            def refusing(path, *a, bad=bad, **k):
+                if os.path.basename(os.fspath(path)) == bad:
+                    raise OSError(28, "x")
+                return real(path, *a, **k)
+            with patch.object(sr.os, "open", refusing):
+                self.assertFalse(sr.stop_sighted(self.run, "x", decided=True).durable, bad)
+        self.assertTrue(sr.stop_sighted(self.run, "x", decided=True).durable)
+
     def test_busy_reads_the_latch(self):
         self.prepare()
         with patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0), sr.RunLock(self.run):
@@ -287,31 +300,45 @@ class LastLook(r18.Base):
             if "mistyped" in name or name == "init":
                 continue
             prepare()
-            out, real = io.StringIO(), sr.Command.__exit__
+            real = sr.Command.__exit__
+            self.assertIn({"begin": "perform actions", "first begin": "perform actions", "close PASS": '"status": "PASS"'}.get(name, ""), self.said(act))  # control
+            prepare()
 
             def leaving(frame, *a, real=real):
                 self.stop_file.touch()
                 return real(frame, *a)
-            with patch.object(sr.Command, "__exit__", leaving), contextlib.redirect_stdout(out):
-                got = act()
+            got = []
+            with patch.object(sr.Command, "__exit__", leaving):
+                out = self.said(lambda: got.append(act()))
+            got = got[0]
             self.assertIsNotNone(got, name) if name not in ("close FAIL", "stop") else None
             for word in ('"PASS"', "perform actions", "INITIALISED"):
-                self.assertNotIn(word, out.getvalue().replace('"pass_will_record"', ""), name)
+                self.assertNotIn(word, out.replace('"pass_will_record"', ""), name)
             self.assertStaysStopped(name)
             if name == "close PASS":
                 self.assertEqual(self.status_of("backup-proof"), "FAIL")
 
+    def said(self, act):
+        """All that a command printed (the fixture keeps what goes through its own call in self.out)."""
+        start, out = len(self.out.getvalue()), io.StringIO()
+        with contextlib.redirect_stdout(out):
+            act()
+        return self.out.getvalue()[start:] + out.getvalue()
+
     def test_nothing_is_printed_after_a_stop_seen_before_it(self):
         self.new_run(*BEFORE)
-        real, out = sr.stop_seen, io.StringIO()
+        self.assertIn('"actions"', self.said(lambda: refused(self.call, "begin", "merge")))  # control
+        self.new_run(*BEFORE)
+        real = sr.stop_seen
 
         def seen(run, name, where, *a, **k):
             if where == "STOP_SEEN_BEFORE_PRINT":
                 self.stop_file.touch()
             return real(run, name, where, *a, **k)
-        with patch.object(sr, "stop_seen", seen), contextlib.redirect_stdout(out):
-            self.assertEqual(refused(self.call, "begin", "merge"), "RUN_STOPPED")
-        self.assertEqual(out.getvalue(), "")
+        got = []
+        with patch.object(sr, "stop_seen", seen):
+            self.assertEqual(self.said(lambda: got.append(refused(self.call, "begin", "merge"))), "")
+        self.assertEqual(got, ["RUN_STOPPED"])
 
     def test_a_pass_that_cannot_be_printed_is_said_to_be_committed(self):
         prepare, act = self.commands()["close PASS"]
@@ -338,10 +365,14 @@ class StopCommand(r18.Base):
         self.assertLess(order.count("key store"), 20)
 
     def test_one_deadline_for_the_whole_command(self):
-        """A key store that answers slowly: load and halt together stay inside the total; typing is not counted."""
-        self.new_run(*BEFORE, begun="merge")
+        """A key store that answers slowly: load, halt and the repair of a lost evidence claim together stay inside the total;
+        typing is not counted; and no call is made outside a deadline."""
+        names = [s["name"] for s in K.sitting_runner.STEPS]
+        self.new_run(*names[:names.index("backup-proof")], begun="backup-proof")
+        self.assertEqual(self.close("backup-proof", rs.att("backup-proof")), 0)
+        rs.fresh_registry(self.ks, self.root)  # its claim is gone: `stop` writes it again
         self.stop_file.touch()
-        clock, left = [1000.0], []
+        clock, left, unbounded = [1000.0], [], []
 
         def confirm_typed(prompt):
             clock[0] += 10_000  # the operator reads
@@ -354,7 +385,8 @@ class StopCommand(r18.Base):
                 f = getattr(ks, name)
 
                 def slow(s, *a, f=f):
-                    rest = sr._DEADLINE[0] - clock[0]
+                    unbounded.append(sr._DEADLINE[0] is None)
+                    rest = (sr._DEADLINE[0] or clock[0] + 99) - clock[0]
                     left.append(rest)
                     sr.need(rest > 0, "KEYSTORE_READ_FAILED")
                     clock[0] += min(4.0, rest)
@@ -365,7 +397,8 @@ class StopCommand(r18.Base):
             x.enter_context(patch("builtins.input", confirm_typed))
             began = clock[0]
             refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)])
-        self.assertTrue(left)
+        self.assertGreater(len(left), 10)
+        self.assertEqual(sum(unbounded), 0)
         self.assertLessEqual((clock[0] - began) % 10_000, 61.0)
         self.assertLessEqual(max(left), 60.0)
         self.assertTrue(rs.stop_marker(self.root, self.run).exists())

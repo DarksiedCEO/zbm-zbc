@@ -52,7 +52,8 @@ def answer(fn, *a, **k):
 def said(fn):
     """The whole answer (note and facts), without what differs from run to run: ids, digests, instants."""
     got = answer(fn)
-    for form, word in ((r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "<id>"), (r"[0-9a-f]{64}", "<sha>"), (r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+][0-9:]+)", "<t>")):
+    for form, word in ((r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "<id>"), (r"[0-9a-f]{64}", "<sha>"), (r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+(Z|[+][0-9:]+)", "<t>"),
+                       (r"\b[12][0-9]{9}\b", "<seconds>")):
         got = re.sub(form, word, got)
     return got if len(got) < 400 else got[:200] + " ... " + hashlib.sha256(got.encode()).hexdigest()
 
@@ -108,7 +109,7 @@ def evidence_cases(frozen, seen):
         out[base + "|step not named"] = lambda ev=ev, kind=kind, run=run, now=now: told(
             sr.verify_facts, kind, copy.deepcopy(ev), run.d, frozen, ctx=run, evidence_sha="0" * 64, now=now)
         for path in instants(ev):
-            for how, t in (("two hours old", now - dt.timedelta(hours=2)), ("from the future", now + dt.timedelta(minutes=5))):
+            for how, t in (("two hours old", now - dt.timedelta(hours=2)), ("twenty minutes old, before the step began", now - dt.timedelta(minutes=20)), ("from the future", now + dt.timedelta(minutes=5))):
                 def restamped(ev=ev, path=path, t=t, check=check):
                     e = copy.deepcopy(ev)
                     at(e, path[:-1])[path[-1]] = ids.stamp(t)
@@ -223,8 +224,12 @@ def step_cases(frozen):
             out["first due gone|%s %s" % (kind, n)] = lambda n=n, i=i, kind=kind, plan=plan, steps=steps: told(
                 sr.step_in_time, chain(kind, *steps[:i], facts={"closed-configuration": {"first_due_utc_seconds": 1_000_000_000}}), n, soon)
             out["one time|%s %s" % (kind, n)] = lambda n=n, kind=kind: told(sr.onetime_free, chain(kind), n)
-        out["latest full comparison|" + kind] = lambda kind=kind, steps=steps: answer(
-            lambda: [str(sr.last_full_comparison(chain(kind, *steps[:i]))) for i in range(len(steps))])
+        def latest(kind=kind, steps=steps):
+            run = chain(kind, *steps)
+            for i, r in enumerate(run.chain):
+                r["at"] = "2026-12-23T%02d:%02d:00+00:00" % divmod(i, 60)
+            return str(sr.last_full_comparison(run))
+        out["latest full comparison|" + kind] = latest
     for code in ("PASS", "UNKNOWN", "FAIL", "OTHER"):
         out["exit|" + code] = lambda code=code: answer(lambda: sr.EXIT[code])
     out["steps|kinds"] = lambda: answer(lambda: {k: list(v) for k, v in sr.KIND_STEPS.items()})
@@ -234,11 +239,11 @@ def step_cases(frozen):
                 out["needs|%s %s" % (kind, n)] = lambda n=n, kind=kind: answer(sr.step_needs, kind, n)
                 out["begin shows|%s %s" % (kind, n)] = lambda n=n, kind=kind: answer(sr.begin_screen, n, kind, "00000000", None)
         out["step|" + n] = lambda n=n: answer(lambda: {k: v for k, v in sr.BY_NAME[n].items() if k not in ("actions", "rollback")})
-        out["statement|" + n] = lambda n=n: told(sr.attest, {"result": "PASS", "checked": rs.att(n)["checked"]}, ) if n in ATTESTED else "none"
+        out["statement|" + n] = lambda n=n: told(sr.attest_step, {"result": "PASS", "checked": rs.att(n)["checked"]} if n in ATTESTED else {"result": "PASS", "checked": ["x"]}, n)
     return out
 
 
-ATTESTED = ("backup-proof", "schedule-removal", "portal")
+ATTESTED = ("backup-proof", "schedule-removal", "portal", "admission")
 
 
 # ------------------------------------------------------------------ guard texts, files, small answers
@@ -499,9 +504,9 @@ def whole_cases(frozen):
             "targets|authorized": lambda: answer(lambda: rs.live_shape_export("sitting")[0]["environment"]["project"]["id"] == sr.provision_operator.AUTHORIZED_TARGET["project_id"])}
 
 
-def all_cases():
-    """{name: callable}. rs.merge_patches() must be active."""
-    frozen, seen = ids.walk()
+def all_cases(now=None):
+    """{name: callable}. rs.merge_patches() must be active. now: the clock of the sitting whose evidence is judged."""
+    frozen, seen = ids.walk(now)
     out = {}
     for group in (evidence_cases(frozen, seen), store_cases(), step_cases(frozen), text_cases(), decision_cases(), freeze_cases(), compare_cases(),
                   export_cases(), credential_cases(), whole_cases(frozen)):
