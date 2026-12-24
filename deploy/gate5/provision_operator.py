@@ -151,7 +151,7 @@ def checkpoint(path,state):
         view=memoryview(data)
         while view:
             count=os.write(fd,view);need(count>0);view=view[count:]
-        os.fsync(fd)
+        c.to_disk(fd)
     except BaseException:
         os.close(fd);os.unlink(tmp);raise
     os.close(fd)
@@ -159,7 +159,7 @@ def checkpoint(path,state):
     except BaseException:
         os.unlink(tmp);raise
     parent=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
-    try:os.fsync(parent)
+    try:c.to_disk(parent)
     finally:os.close(parent)
 
 def execute(binding,state_path,read,write,prompt,generate,say=None):

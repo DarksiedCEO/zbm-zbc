@@ -2,11 +2,13 @@
 whole order of what makes it durable: the sync of its bytes, the link or rename to its name, the sync of its directory, and the writes to
 the key store between them. A sync that is gone, or in another place, changes the list. Synthetic data only."""
 import ast
+import errno
 import json
 import os
 import re
 import stat
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -182,16 +184,72 @@ class EveryFile(Base):
     def test_every_sync_of_the_sitting_is_one_of_these(self):
         """A new place that syncs is a new file: it needs its own list here."""
         got = {}
-        for f in ("sitting_runner.py", "provision_operator.py", "freeze_plan.py", "converged_values_readback.py", "writer_binding.py", "capacity_report.py"):
+        for f in ("sitting_runner.py", "provision_operator.py", "freeze_plan.py", "converged_values_readback.py", "writer_binding.py", "capacity_report.py",
+                  "credential_plan.py", "phase_templates.py"):
             for fn in ast.walk(ast.parse((GATE5 / f).read_text())):
                 if isinstance(fn, ast.FunctionDef):
-                    n = sum(isinstance(x, ast.Call) and getattr(x.func, "attr", getattr(x.func, "id", "")) in ("fsync", "fsync_dir") for x in ast.walk(fn))
+                    n = sum(isinstance(x, ast.Call) and getattr(x.func, "attr", getattr(x.func, "id", "")) in ("fsync", "to_disk", "fsync_dir") for x in ast.walk(fn))
                     if n:
                         got[f + ":" + fn.name] = n
         self.assertEqual(got, SYNCS)
 
+    def test_one_function_syncs(self):
+        """os.fsync alone leaves the data in the cache of a Mac's drive: nothing but credential_plan.to_disk calls it."""
+        for f in sorted(GATE5.glob("*.py")):
+            text = f.read_text()
+            calls = [x.lineno for x in ast.walk(ast.parse(text)) if isinstance(x, ast.Attribute) and x.attr in ("fsync", "fdatasync", "sync", "F_FULLFSYNC")]
+            self.assertEqual(len(calls), {"credential_plan.py": 1, "report_cli.py": 1, "report_delivery.py": 1}.get(f.name, 0), f.name)
+        # report_cli and report_delivery send SEO reports: no step of a sitting runs them
+
+
+class FullSync(unittest.TestCase):
+    """credential_plan.to_disk on a platform with F_FULLFSYNC (macOS), played here, and on one without."""
+
+    def sync(self, full, refuses=None, fsync=None):
+        """(what was called, the OSError that came out)"""
+        cp, calls = sr.credential_plan, []
+
+        def fcntl_(fd, cmd):
+            calls.append(("fcntl", fd, cmd))
+            if refuses:
+                raise OSError(refuses, "x")
+            return 0
+
+        def fsync_(fd):
+            calls.append(("fsync", fd))
+            if fsync:
+                raise OSError(fsync, "x")
+        fake = types.SimpleNamespace(fcntl=fcntl_, **({"F_FULLFSYNC": 51} if full else {}))
+        with patch.object(cp, "fcntl", fake), patch.object(cp.os, "fsync", fsync_):
+            try:
+                cp.to_disk(7)
+            except OSError as e:
+                return calls, e.errno
+        return calls, None
+
+    def test_the_full_sync_where_there_is_one(self):
+        self.assertEqual(self.sync(True), ([("fcntl", 7, 51)], None))
+        self.assertEqual(self.sync(False), ([("fsync", 7)], None))
+
+    def test_a_file_system_without_it_gets_the_plain_sync(self):
+        for e in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOTTY, errno.EINVAL, errno.ENOSYS):
+            self.assertEqual(self.sync(True, e), ([("fcntl", 7, 51), ("fsync", 7)], None))
+        self.assertEqual(self.sync(True, errno.ENOTSUP, errno.EIO)[1], errno.EIO)
+
+    def test_an_error_of_the_disk_is_an_error(self):
+        for e in (errno.EIO, errno.ENOSPC, errno.EBADF):
+            self.assertEqual(self.sync(True, e), ([("fcntl", 7, 51)], e))
+            self.assertEqual(self.sync(False, None, e)[1], e)
+
+    def test_every_module_has_the_same_one(self):
+        """The runner's, the freeze's and the writer's are one object; the helper scripts load the file next to them."""
+        self.assertIs(sr.freeze_plan.credential_plan, sr.credential_plan)
+        self.assertIs(sr.provision_operator.c, sr.credential_plan)
+        self.assertEqual({Path(m.__file__).resolve() for m in (sr.credential_plan, fp.credential_plan, po.c, wb.op.c, cv._load("credential_plan"))}, {GATE5 / "credential_plan.py"})
+
 
 SYNCS = {
+    "credential_plan.py:to_disk": 1,
     "sitting_runner.py:fsync_dir": 1, "sitting_runner.py:write_new": 2, "sitting_runner.py:_tmp_with": 1, "sitting_runner.py:_mark_stop": 3,
     "sitting_runner.py:create_manifest": 1, "sitting_runner.py:_write": 1, "sitting_runner.py:_commit": 1, "sitting_runner.py:claim_held": 1,
     "sitting_runner.py:stop": 1, "provision_operator.py:checkpoint": 2, "freeze_plan.py:main": 2, "converged_values_readback.py:write_private": 2,

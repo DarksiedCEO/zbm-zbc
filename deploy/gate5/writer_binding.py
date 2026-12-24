@@ -101,7 +101,7 @@ def main(argv=None):
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view):]
-        os.fsync(fd)
+        op.c.to_disk(fd)
     finally:
         os.close(fd)
     # Round 15 (rt-puppeteer untrusted-content-unseparated:65, brief item 4): every provider-derived string is printed

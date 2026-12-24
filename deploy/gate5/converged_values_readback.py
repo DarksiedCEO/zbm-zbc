@@ -152,7 +152,7 @@ def write_private(path, obj):
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view):]
-            os.fsync(fd)
+            _load('credential_plan').to_disk(fd)
         finally:
             os.close(fd)
         try:
@@ -163,7 +163,7 @@ def write_private(path, obj):
         os.unlink(tmp)
     dfd = os.open(p.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.fsync(dfd)
+        _load('credential_plan').to_disk(dfd)
     finally:
         os.close(dfd)
 

@@ -3,12 +3,26 @@
 Private fields contain sensitive in-memory objects: opaque repr is accidental
 logging protection, not isolation from code running in the same Python process.
 """
-import hashlib,json,re
+import errno,fcntl,hashlib,json,os,re
 from dataclasses import dataclass
 
 class Refused(ValueError):pass
 def need(ok):
  if not ok:raise Refused('credential preflight refused')
+# Round 20: the one place that syncs, for every file and directory of a sitting (this module is the one the runner, the writer, the
+# freeze and the converged-values helper all load, from checked bytes). On macOS os.fsync hands the data to the drive and does not make
+# the drive write its cache; F_FULLFSYNC does. A file system that does not have it (a network or foreign disk) gets os.fsync; any other
+# error is an error of the disk and is raised like one of os.fsync.
+NO_FULL_SYNC=frozenset({errno.ENOTSUP,errno.EOPNOTSUPP,errno.ENOTTY,errno.EINVAL,errno.ENOSYS})
+def to_disk(fd):
+ full=getattr(fcntl,'F_FULLFSYNC',None)
+ if full is not None:
+  try:
+   fcntl.fcntl(fd,full)
+   return
+  except OSError as e:
+   if e.errno not in NO_FULL_SYNC:raise
+ os.fsync(fd)
 @dataclass(frozen=True,repr=False)
 class Cell:
  presence:str

@@ -968,7 +968,7 @@ class RunLock:
 def fsync_dir(p):
     fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.fsync(fd)
+        credential_plan.to_disk(fd)
     finally:
         os.close(fd)
 
@@ -978,7 +978,7 @@ def write_new(f, obj):
         view = memoryview((json.dumps(obj, sort_keys=True) + '\n').encode())
         while view:
             view = view[os.write(fd, view):]
-        os.fsync(fd)
+        credential_plan.to_disk(fd)
     finally:
         os.close(fd)
     fsync_dir(f.parent)
@@ -991,7 +991,7 @@ def _tmp_with(d, data, prefix='.tmp-'):
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view):]
-        os.fsync(fd)
+        credential_plan.to_disk(fd)
     except BaseException:
         os.close(fd)
         _drop(tmp)
@@ -1085,7 +1085,7 @@ def _mark_stop(marker, where):
         except OSError:  # it exists, or it was created and could not be filled: its name is what counts
             fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW)
             try:
-                os.fsync(fd)
+                credential_plan.to_disk(fd)
             finally:
                 os.close(fd)
             fsync_dir(base)

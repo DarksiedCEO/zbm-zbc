@@ -1119,7 +1119,7 @@ def main(argv=None):
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view):]
-            os.fsync(fd)
+            credential_plan.to_disk(fd)
         finally:
             os.close(fd)
         try:
@@ -1130,7 +1130,7 @@ def main(argv=None):
         os.unlink(tmp)
     dfd = os.open(out.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
-        os.fsync(dfd)
+        credential_plan.to_disk(dfd)
     finally:
         os.close(dfd)
     print(json.dumps({'status': frozen['status'], 'kind': frozen['kind'], 'plan_sha256': sha(data),
