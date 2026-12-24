@@ -571,7 +571,8 @@ class Worker:
         return st.EV_YES, "DELIVERED"
 
     def _last_look(self, j: Job) -> None:
-        """Money and ALLOW once more, right before the link goes live. Anything wrong: begin again, and the new look finds it and acts by the table."""
+        """Money and ALLOW once more, right before the link goes live. Anything wrong: begin again, and the new look
+        finds it and acts by the table."""
         self._status_now = None
         try:
             found = [e for e, _ in self._money_events(j, self._status(j)) if e != st.EV_MONEY_ARRIVED]
