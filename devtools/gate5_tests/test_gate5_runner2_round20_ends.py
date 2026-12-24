@@ -21,6 +21,7 @@ TESTS = Path(__file__).resolve().parent
 GATE5 = TESTS.parents[1] / "deploy/gate5"
 sys.path.insert(0, str(GATE5))
 sys.path.insert(0, str(TESTS))
+import freeze_plan as fp  # noqa: E402
 import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import runner2_support as rs  # noqa: E402
@@ -426,6 +427,79 @@ class NoAnswer(r18.Base):
         self.new_run()
         with patch.object(sr.os, "link", side_effect=OSError(errno.ENOSPC, "x")):
             self.assertEqual(refused(self.call, "init"), "INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY:OSError")
+
+
+class HeadAnswer(r18.Base):
+    """A head whose write was refused or timed out: read back, and asked again when there is no answer."""
+
+    def begin(self, landed, silent):
+        """`begin` whose set_head raises (having written or not) and whose next `silent` reads of the head give no answer."""
+        self.new_run("baseline")
+        real_set, real_get, n = self.ks.set_head, self.ks.get_head, [None]
+
+        def set_head(r, h):
+            if landed:
+                real_set(r, h)
+            n[0] = silent
+            raise sr.Refused("KEYSTORE_WRITE_FAILED")
+
+        def get_head(r):
+            if n[0]:
+                n[0] -= 1
+                raise sr.Refused("KEYSTORE_READ_FAILED")
+            return real_get(r)
+        waits = []
+        with patch.object(self.ks, "set_head", set_head), patch.object(self.ks, "get_head", get_head), patch.object(
+                sr, "retry_wait", lambda s: waits.append(s) or True):
+            got = refused(self.call, "begin", "decisions")
+        return got, waits, self.status()[1]
+
+    def test_with_and_without_an_answer(self):
+        for landed, silent, waits, want in ((False, 0, [], "KEYSTORE_WRITE_FAILED"), (False, 3, [0.5, 1.0, 2.0], "KEYSTORE_WRITE_FAILED")):
+            got, waited, st = self.begin(landed, silent)
+            self.assertEqual((got, waited, st["stopped"], self.status_of("decisions")), (want, waits, False, None))
+            self.assertIsNone(refused(self.call, "begin", "decisions"))
+        for silent in (0, 1, 3):  # it had landed: with an answer the command goes on to the end
+            got, waited, st = self.begin(True, silent)
+            self.assertEqual((got, len(waited), st["stopped"], self.status_of("decisions")), (None, 2 * silent, False, "PASS"))
+        got, _, st = self.begin(True, 99)  # no answer in 3.5 s, and it had landed: the next load finds a head without its record (lost-run list)
+        self.assertEqual((got, st["stopped"], st["chain"]), ("KEYSTORE_WRITE_FAILED", True, "UNCOMMITTED_TAIL:INTENT_WITHOUT_RECORD"))
+
+
+class SmallTexts(r18.Base):
+    """rt-mutagen, addendum 2: each text and each limit that a mutant could change unseen."""
+
+    def test_what_stop_says_about_the_claims(self):
+        for error, want in ((sr.Refused("KEYSTORE_WRITE_FAILED"), "NOT_WRITTEN:KEYSTORE_WRITE_FAILED"), (OSError(errno.EIO, "secret words"), "NOT_WRITTEN:OSError"), (None, "COMPLETE")):
+            self.new_run("baseline", begun="decisions")
+            self.stop_file.touch()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), patch.object(sr, "repair_claims", side_effect=error):
+                sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])
+            self.assertIn('"evidence_claims": "%s"' % want, out.getvalue())
+
+    def test_the_registry_line_of_status_is_cut_at_100(self):
+        self.new_run("baseline")
+        with patch.object(sr, "registry_check", side_effect=sr.Refused("x" * 101)):
+            self.assertEqual(self.status()[1]["registry"], "UNREADABLE:" + "x" * 100)
+
+    def test_a_decision_id_in_a_refusal_is_cut_at_40(self):
+        row = {"id": "D16-" + "a" * 40, "status": "RESOLVED", "blocks": [], "admission_changes": []}
+        self.assertEqual(refused(fp.check_decisions, {"decisions": [row]}), "DECISIONS_ADMISSION_CHANGES:D16-" + "a" * 36)
+
+    def test_a_name_of_128_characters_can_be_named_in_a_decision(self):
+        """rt: names of 102 to 128 characters are names of variables; a decision could not name one."""
+        for n, ok in ((101, True), (102, True), (128, True), (129, False)):
+            row = {"id": "D16-a", "status": "RESOLVED", "blocks": [], "resolution": "yes",
+                   "admission_changes": [{"service": "seo", "field": "names-extra:" + "A" * n, "value": "present"}]}
+            self.assertEqual(refused(fp.check_decisions, {"decisions": [row]}), None if ok else "DECISIONS_ADMISSION_CHANGES:D16-a")
+            self.assertEqual(fp.VARIABLE_NAME.fullmatch("A" * n) is not None, ok)
+
+    def test_the_capacity_report_reads_strict_json_only(self):
+        for text in ('{"a": 1, "a": 2}', '{"a": NaN}', '{"a": Infinity}'):
+            with self.subTest(text), self.assertRaises(ValueError):
+                sr.capacity_report.strict(text)
+        self.assertEqual(sr.capacity_report.strict('{"a": [1]}'), {"a": [1]})
 
 
 class GuardText(r13.LiveBase):

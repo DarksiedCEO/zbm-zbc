@@ -383,21 +383,24 @@ Railway. Exactly what `deploy/gate5/sitting_runner.py` now enforces:
 
 Close evidence per step (names and status only):
 
+[Round 20: which KEYS each file has is in the table "Evidence files, key by key" (Round 20, below), written from the runner's own checks
+and compared with them by a test. This table explains what they mean.]
+
 | Step | Evidence the runner checks |
 |---|---|
 | baseline | (round 10b: captured after `begin baseline`, at most 30 minutes old) the raw baseline export: IDs equal the frozen target (round 4: each owner volume's `mountedOn.serviceId` equals that owner's bound service ID), names/domains/TCP proxies/source repo-branch-image per service equal the plan, captured within 2 h; the runner also checks that the 126 image source files (the Compliance Dockerfile and the files it copies into the image; IMAGE_SOURCE_COUNT) in this checkout match their f5fa44b6 sha256 (the image filesystem is not inspected) |
 | decisions | none; no OPEN/RECOMMENDED entry. Round 9: every entry is printed (id, status, blocks, fp). Round 10: Andre types the fp of EVERY entry, whatever its status; zero entries refuse `DECISIONS_EMPTY`; the note names every entry with its status and what each unresolved one still blocks (today DEFERRED D14, D16: admission). In an admission run, no entry may still block admission (`ADMISSION_BLOCKED_BY_DECISIONS:<ids>`, before anything is begun) |
-| production-branch-repoint | as before, plus `captured_at` (round 17); the image digests are recorded for later readbacks |
+| production-branch-repoint | begin (round 20): the file of the four images as they run now, `services` with `deployment_commit`, `image_sha256`, `deployment_id`, `deployment_created_at` per service, and `captured_at`. close: `services` (source, branch, branch head, commit, `image_before_sha256`, `image_after_sha256`, `deployment_id`, `deployment_created_at`), `ledger`, `unrelated_staged_changes`, `captured_at`; both digests must be the one of the begin file |
 | merge | `services` (four: repo, branch `production`, full commit, image digest = repoint), `result` PASS, `checked` |
 | new-resources | [Round 12, path A: ADOPT] a production export captured after this begin, on exactly the plan's target (every service and volume id, attachments), adopted volumes at the plan's path/size/region, client-portal empty (D01). Replaces the round-3 'new UUIDs' rule |
 | closed-configuration, owner-limits, control-activation, owner-activation:* | `staged_services` exactly the frozen phase's services (one owner per activation), `unrelated_staged_changes` 0, `readback_matches_frozen_plan` true, `captured_at` (round 17: on every staged readback). closed-configuration also `backup_first_due_utc_seconds` = 11:00 UTC on the day after the America/Los_Angeles date of this close (D12; recorded). owner-activation:ledger/legal/compliance/finance also `native_health` "healthy" and `control_authentication` "PASS". control-activation also `control_health` "healthy", `control_authentication` "PASS" and `alert_delivery_receipt_id`. Round 10: both also `captured_at`, after the step's UNKNOWN record, at most 30 minutes old (`HEALTH_NOT_FRESH`). owner-activation:seo also the four kill switches and the same two health fields (R3-Q2, Andre 2026-12-20), and (round 10b, R10-Q2) `captured_at` like the other owners |
-| secret-commit | begin: Compliance guard plus `production_export` (round 17). close: `captured_at`, `staged_names` exactly the names the secret-provision PASS recorded (writer-state.json must still have the recorded sha256), `staged_services` their services, readback of the four as for merge |
-| compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) |
+| secret-commit | begin: Compliance guard plus `production_export` (round 17). close: `captured_at`, `live_variable_names` with `live_names_captured_at` (rounds 18, 19), `staged_names` exactly the names the secret-provision PASS recorded (writer-state.json must still have the recorded sha256), `staged_services` their services, readback of the four as for merge |
+| compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) and `start_command_captured_at` (round 19) |
 | ledger-switch | staged ledger and compliance, `captured_at`, plus `compliance_variable_names` (after the commit) with its own `compliance_names_captured_at` (round 17): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
-| routing | staged routing services (`captured_at`) plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>, "deployment_id": <UUID>, "captured_at": <instant>}` (round 8: four fields; every row's `deployment_id` new, see rounds 8 and 9) |
-| capacity | `measured_at` (one canonical instant) and five stores as `capacity_report.py` reads them; every store's source bytes > 0 and one-client growth > 0; result `CAPACITY_ONLY_PASS`. Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`). Round 11: `capacity_report.py` inside the runner allows the same 60 s ahead (on its own, the command allows none and refuses `FRESH_MEASUREMENT_REQUIRED`); a `measured_at` more than 60 s ahead refuses `CAPACITY_FRESH_MEASUREMENT_REQUIRED` |
+| routing | staged routing services (`captured_at`) plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>, "deployment_id": <UUID>, "deployment_created_at": <instant>, "captured_at": <instant>}` (round 19: five fields; every row's `deployment_id` new, see rounds 8 and 9) |
+| capacity | a sitting run also: `end_state_export`, a full export taken after this begin (rounds 19, 20). `measured_at` (one canonical instant) and five stores as `capacity_report.py` reads them; every store's source bytes > 0 and one-client growth > 0; result `CAPACITY_ONLY_PASS`. Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`). Round 11: `capacity_report.py` inside the runner allows the same 60 s ahead (on its own, the command allows none and refuses `FRESH_MEASUREMENT_REQUIRED`); a `measured_at` more than 60 s ahead refuses `CAPACITY_FRESH_MEASUREMENT_REQUIRED` |
 | schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used); `captured_at` (round 17) |
-| crash-notification | (round 17) `{"service": "backup-trigger", "deployment_id": <UUID, not recorded before in this run>, "deployment_status": "CRASHED", "crashed_at": <instant after begin>, "matching_email_received": true, "captured_at": <instant>}` |
+| crash-notification | (round 17) `{"service": "backup-trigger", "deployment_id": <UUID, not recorded before in this run>, "deployment_created_at": <instant after begin (round 19)>, "deployment_status": "CRASHED", "crashed_at": <instant after begin>, "matching_email_received": true, "captured_at": <instant>}` |
 | backup-proof, schedule-removal, portal, admission | attestation `result` PASS with exactly the step's named checks, taken from its action text (each action split at `; `, admission's at `, `; order free; a missing, extra or other check refuses `ATTESTATION_CHECKS_NOT_STEP`; R4-Q4, Andre 2026-12-21). The runner still records the operator's typing, not a probe |
 
 ```sh
@@ -466,7 +469,16 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
 4. (Round 19) In Railway, open one deployment of each of the four repo services: find where the deployment's own CREATION time is
    shown, to the second, and write down where. Every readback needs it as `deployment_created_at` (an export shows the same instant
    as `latestDeployment.at`; check that the two agree). If Railway shows only "x minutes ago", or no seconds, stop: the
-   readbacks cannot be filled in. Also check `python3 /absolute/checkout/.../sitting_runner.py stop` prints its first line at once.
+   readbacks cannot be filled in. Also check that `stop` prints its first line at once, on the throwaway
+   run: `python3 -I -B -P deploy/gate5/sitting_runner.py stop --run <throwaway run dir> --plan <throwaway plan>` (without `--run` and
+   `--plan` it only prints how it is used).
+   (Round 20) Ask for the export of production the sitting will use and look at `latestDeployment` of every service: it needs
+   `id`, `at` and `status`. If the export has no status, or another key name for it, stop: the freeze refuses
+   `BASELINE_FIELD_MISSING:service.latestDeployment.status`, and nothing later can do without it. Write down the word shown for: a
+   service that runs; the cron service backup-trigger between two runs; a deployment that crashed; one that is building; a removed
+   one; a sleeping one. Every word must be in the list "Deployment status" of Round 20; another one refuses by name.
+   Find for one deployment of each of the four repo services its full 40-character commit and its image digest: the begin of the
+   repoint needs both.
 5. Delete the throwaway run directory and its keychain items (`zbm-gate5-sitting.*` for that run id and directory).
 
 ### Approved operating notes (R4-Q5, R4-Q6, Andre 2026-12-21)
@@ -1508,7 +1520,7 @@ together. It does not say that production will do what the plan expects.
 `~/.codex/private/.gate5-stops/`, before it takes a lock or asks the keychain. From then on the run is stopped, also if the
 file is deleted, the command is killed, the run is busy or the keychain hangs. A typed FAIL or `stop` writes the marker as
 soon as you confirm. The key-store latch and the STOP and FAIL records follow; the key store gets at most 30 seconds for them
-(a whole `stop` command: at most 60 seconds of key-store time, your typing not counted). If they are missing, `stop` completes them. A STOP file that cannot be read for any reason counts as a STOP. Nothing removes the marker.
+(a whole `stop` command: at most 60 seconds of key-store time, your typing not counted). If they are missing, `stop` completes them. [Round 20: a place that cannot be looked at (any answer but "it is not there") is no answer: the command refuses `STOP_FILE_UNREADABLE...TRY_AGAIN` and `status` says UNKNOWN; a STOP file that is there counts whatever is in it.] Nothing removes the marker.
 `status` shows `stop_held_by`, every layer that holds the stop: STOP_FILE, MARKER, CHAIN, KEY_STORE, SITTING1, and
 `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED` (the disk refuses: use this run no more, whatever a later command says). A stopped run exits 2, also while busy.
 A mistyped or interrupted `stop`, or a begin or close that names a step this run does not have, records the stop against the
@@ -1526,7 +1538,9 @@ start with the values is shown only by the later steps.
 **Text that looks like a credential** (`Bearer` or `Basic` and a value of 8 or more characters with a digit, a capital or a sign in it, a JSON web token,
 `--password X`, `-p X`, `-pX` when X has a digit or a capital, `curl -u name:X`, `ghp_...`,
 `github_pat_...`, `AKIA...`, `ASIA...`) refuses in exports and in
-evidence. A limitation has no `;`, `:` or `|`.
+evidence. [Round 20: what is NOT recognised: a password of digits only after `-p` or `-u` (`mysql -p48213`, `curl -u 4821:9931`), one that
+begins with a slash or a dot (`-p /Secret99x`, `-p.Secret99`, `curl -u name:/Secret9`: ports, paths and files look the same), and any
+value without one of these forms around it. The check is a net for slips, no proof: read every free text before you give it.] A limitation has no `;`, `:` or `|`.
 
 **Confirmed values (Andre, 2026-12-23).** BACKUP_ALERT_FROM is andre@zbestmedia.com; the portal's healthcheckTimeout is 120;
 the coordinator address is `http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001`.
@@ -1544,15 +1558,17 @@ the coordinator address is `http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001
   any time; that never blocks the sitting. The note shown before your confirmation names it: `<service> was redeployed since <step>,
   not by this step`. Find out who or what did it before you confirm. An earlier deployment (`DEPLOYMENT_NOT_THE_ONE_SEEN_LAST`) or an
   unknown one that is not newer (`DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST`) refuses: redeploy that service and read back again.
-  If a rebuild changed its image, redeploy the recorded deployment (same image) and read back again. A full export never refuses
-  because of a deployment; its note lists `redeployed since <step>: ...`.
+  If a rebuild changed its image, redeploy the recorded deployment (same image) and read back again. [Round 20: an export follows
+  the same rule: an earlier deployment, one that is not newer, or none where there was one refuses there too; a newer one is listed in
+  its note, `redeployed since <step>: ...`.]
 - An id that is a service, volume, project, environment or receipt of this run is refused as a deployment (`ID_IS_A_..._ID`).
 - secret-commit also needs `live_names_captured_at`; compliance-commission `start_command_captured_at`; its guard must list
   EVERY variable name Compliance has (without `RAILWAY_...`), not only the Legal ones (`COMMISSION_GUARD_COMPLIANCE_NAMES`).
 - Where Railway shows the creation time: a Mac dry-run item (see the dry run, item 4). It was not confirmed on Railway.
 
-**Stopped.** A run is stopped by a STOP file, a marker, the key-store latch, a STOP record, a crash that left a write half done, a
-run directory whose records cannot be read, and, for an admission run, by a sitting 1 that is stopped, changed or gone. Whoever sees
+**Stopped.** [Round 20: the closed list is in "What ends a run".] A run is stopped by a STOP file, a marker, the key-store latch, a STOP
+record, a crash that left a write half done, records that two full reads show to be damaged, and, for an admission run, by a sitting 1
+that is stopped or changed. Not by a file, a key store or a sitting 1 that could not be read. Whoever sees
 it first, `status` and a mistyped `stop` too, writes the markers before answering: one for the directory's path, one for the
 run id, so that renaming the directory loses nothing. Deleting the leftover later changes nothing.
 - `status` answers `stopped`: true, false or "UNKNOWN" (the key store, the registry or the directory gave no answer; ask again).
@@ -1565,8 +1581,9 @@ run id, so that renaming the directory loses nothing. Deleting the leftover late
 **Guard and export files.** What a file is, is decided by its keys, never by a word in it.
 - Guard slot (`--evidence` of secret-commit and compliance-commission): JSON without any guard key (the export, a readback, another
   file) is a plain refusal, `THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE`: nothing is begun, give the right file. JSON with a guard
-  key is judged as the guard: a fatal fact or a wrong shape stops the run. Text that is not valid JSON stops the run if it names a
-  key of the guard's own in any spelling (a guard cut short does) or is not text; otherwise it is a plain refusal (an export cut
+  key is judged as the guard: a fatal fact or a wrong shape stops the run. Text that is not valid JSON stops the run if it has a
+  key of the guard's own as a key [Round 20: a quoted name followed by a colon, escapes decoded; not a word in a value or in running text] (a
+  guard cut short does) or is not text in any encoding; otherwise it is a plain refusal (an export cut
   short: `captured_at` and `unrelated_staged_changes`, which other files have too, do not count).
 - Export slot: a guard there is a plain refusal (`THE_EXPORT_FILE_IS_GUARD_EVIDENCE`).
 
@@ -1593,3 +1610,114 @@ first, then squash. If you squashed on top of it already (`MERGE_DOES_NOT_CONTAI
 A merge commit made on a moved main cannot be repaired in this run.
 
 **Decision fingerprints.** No decision text changed in Round 19: D01 stays `b50b1a14`, D07 stays `f391adba`.
+
+### Round 20 (brief gate5-runner2-round20.md; DRAFT)
+
+**What ends a run.** One closed table in the runner (`ENDS`), one function that ends a run, and nothing else:
+- a person said stop: a STOP file, a marker, the latch or a STOP record; the typed `stop`; a typed FAIL; TERM, HUP or Ctrl-C while a step is
+  begun; a stopped sitting 1 (admission run)
+- evidence that was read says something fatal: the two guard facts, a guard of a wrong shape, a guard file that is no text at all
+- a change that cannot be taken back was started and its outcome is not known: a record announced in the key store that did not land, a
+  writer that was released and did not finish
+- damage that two full reads prove (files opened again, key store asked again): the records, the registry of used evidence, this run's
+  evidence claimed by another run, another run in the place of sitting 1
+
+"Could not read", "busy", "locked", "timed out" and "could not print" never end a run. They refuse, with what to do: `NOT_DONE:...:TRY_AGAIN`,
+`EVIDENCE_REGISTRY_UNREADABLE`, `KEYSTORE_READ_FAILED`: unlock the keychain or free the disk, and give the same command again.
+
+**A step that is begun, and nothing was shown.** A refusal that starts with `STEP_IS_BEGUN_THEN_` came after the step's record: do not begin
+it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its actions, its rollback and what comes next.
+`PASS_COMMITTED_THEN_` means the PASS stands.
+
+**How a run can still be lost** (a new run directory and the coordinator are needed; after the repoint there is no fresh-run recovery):
+1. A kill, a power cut or a full disk in the instant between a record's key-store head and its file.
+2. The key store takes that head, does not say so, and gives no answer for the next 3.5 seconds.
+3. secret-provision: anything that ends the writer after GO before it is done; or a kill, or a run directory that cannot be looked at
+   for 2 seconds, between its record and GO (a few milliseconds). The writer starts once per project, whatever happened (R6-Q1).
+4. Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.
+5. A guard file with a fatal fact, a guard of a wrong shape, or a guard file that is no text.
+6. The first due passes before control-activation and schedule-activation are done, or the 6 hours before closed-configuration pass.
+
+**Which services must run a step's change.** A setting or a name that is only staged does nothing. The runner asks for a deployment it did
+not know before the step, created after the step's begin:
+
+| Shown at | Services |
+|---|---|
+| closed-configuration close (`converged_export`) | all seven staged services, with the status Railway shows (Compliance may show CRASHED: it stops at config.load by design here) |
+| secret-commit close | those of the four repo services the writer wrote to |
+| routing close | detection, ledger, orchestrator, stripe-gateway |
+| crash-notification close | backup-trigger |
+| capacity close (`end_state_export`) | EVERY service: a deployment created after the begin of the last step that changed it, and running |
+
+ledger-switch and owner-limits only stage: routing deploys the Ledger, the owner activations the owners. An honest sitting needs no extra
+redeploy at the end, if each step that says "deploy" was deployed after its begin. After crash-notification backup-trigger is down:
+schedule-activation tells you to deploy it. If the capacity close names a service: redeploy its current configuration, look at its health
+again, take a fresh export, close again. No earlier step is judged again. A redeploy at that point changes none of what they recorded: the
+backup proof is about stored data, the crash email was received, the observer keeps its first due on its volume (to be confirmed
+on Railway). The runner does not check the health of a service redeployed there: that is your look.
+
+**Deployment status.** Every export must show `status` for every deployment, from the first one on (the freeze refuses
+`BASELINE_FIELD_MISSING:service.latestDeployment.status`). Known words: SUCCESS; SLEEPING (running only where app sleeping is on);
+BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING, REMOVING (`SERVICE_NOT_RUNNING_YET`: wait and export again); FAILED, CRASHED, REMOVED,
+SKIPPED, NEEDS_APPROVAL (`SERVICE_NOT_RUNNING`: redeploy and export again). Any other word refuses by name,
+`DEPLOYMENT_STATUS_NOT_KNOWN:<service>:<word>`. What Railway really shows for each case is a dry-run item (item 4); it was not seen yet.
+
+**No deployment is later than the export that shows it** (`BASELINE_DEPLOYMENT_AFTER_THE_EXPORT`): take the export again.
+
+**The four images before the repoint.** `begin production-branch-repoint` needs `--evidence <file>`:
+`{"captured_at": <instant>, "services": {"detection": {"deployment_commit": <40 characters>, "image_sha256": <64 characters>,
+"deployment_id": <UUID>, "deployment_created_at": <instant>}, "ledger": ..., "orchestrator": ..., "stripe-gateway": ...}}`. Take each row from
+the page of its own service. Two equal digests refuse (`IMAGE_DIGEST_OF_TWO_SERVICES`: each of the four has its own Dockerfile). The screen
+shows each digest with its service: compare it with Railway before you confirm. A digest that is wrong in the same way in both
+files is not noticed, and merge then refuses for good.
+
+**Evidence is claimed before the record.** A close that is refused after that keeps the evidence for this run and this step: give the same
+command again. No other step or run can use it. A claim whose step was then closed with other evidence harms nothing.
+
+**Also.**
+- `provision_operator.py --apply` typed by hand refuses (`WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY`).
+- `CLOCK_IS_BEHIND_THE_LAST_RECORD`: set the Mac's clock, then again.
+- A run directory is bound by its path and inode. A restart changes neither. A restored backup is another directory: `status` says what
+  every command will say, `RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON`.
+- `INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY`: nothing was begun; make a new directory.
+- An entry of `admission_changes` that could never pass (a volume's id, service, path, size or region; mounts; the start command of
+  coordinator, observer or backup-trigger; isEphemeral) refuses where it is written: `NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK`. Put
+  production back as sitting 1 left it. Whether a grown volume may be approved is a question for Andre.
+- A guard file that begins with a byte-order mark and is good otherwise: `EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE`, nothing begun.
+
+**Evidence files, key by key** (written by `devtools/gate5_tests/evidence_table.py` from what the runner accepts; a test compares them):
+
+<!-- evidence table: begin -->
+| Step | File | Keys |
+|---|---|---|
+| baseline | close `--evidence` | a full export |
+| production-branch-repoint | begin `--evidence` | `captured_at`, `services`: detection, ledger, orchestrator, stripe-gateway (`deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`) |
+| production-branch-repoint | close `--evidence` | `captured_at`, `ledger` (`ledger_log_path`, `restart_policy_after`, `restart_policy_before`, `settings_changed`, `variable_names`, `volume_id`, `volume_mount_path`), `services`: detection, ledger, orchestrator, stripe-gateway (`branch_head_commit`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_after_sha256`, `image_before_sha256`, `source_branch`, `source_repo`), `unrelated_staged_changes` |
+| merge | close `--evidence` | `checked`, `main_merge_commit`, `result`, `reviewed_head_commit`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`) |
+| new-resources | close `--evidence` | a full export |
+| closed-configuration | begin `--evidence` | a full export |
+| closed-configuration | close `--evidence` | `backup_first_due_utc_seconds`, `captured_at`, `converged_export` (a full export), `converged_values` (`captured_at`, `roles`), `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| secret-provision | begin `--evidence` | a full export |
+| secret-commit | begin `--evidence` | `captured_at`, `compliance_deployments`, `compliance_variable_names`, `railway_config_apply_used` |
+| secret-commit | begin `--production-export` | a full export |
+| secret-commit | close `--evidence` | `captured_at`, `live_names_captured_at`, `live_variable_names`, `readback_matches_frozen_plan`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`), `staged_names`, `staged_services`, `unrelated_staged_changes` |
+| compliance-commission | begin `--evidence` | `captured_at`, `compliance_deployments`, `compliance_variable_names`, `railway_config_apply_used`, `staged_on_compliance` (`LEDGER_SERVICE_URL`, `start_command`), `unrelated_staged_changes` |
+| compliance-commission | close `--evidence` | `listener_started`, `log_sha256`, `passes`, `scheduler_started`, `seed_approved`, `seed_sha256`, `start_command_captured_at`, `start_command_readback`, `state` |
+| ledger-switch | close `--evidence` | `captured_at`, `compliance_names_captured_at`, `compliance_variable_names`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| routing | close `--evidence` | `captured_at`, `readback_matches_frozen_plan`, `services`: detection, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`); ledger (`captured_at`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source`), `staged_services`, `unrelated_staged_changes` |
+| owner-limits | close `--evidence` | `captured_at`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| owner-activation:ledger | close `--evidence` | `captured_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| owner-activation:legal | close `--evidence` | `captured_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| owner-activation:compliance | close `--evidence` | `captured_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| owner-activation:finance | close `--evidence` | `captured_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| owner-activation:seo | close `--evidence` | `captured_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `seo_capabilities_by_env`, `staged_services`, `unrelated_staged_changes` |
+| control-activation | close `--evidence` | `alert_delivery_receipt_id`, `captured_at`, `control_authentication`, `control_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| crash-notification | close `--evidence` | `captured_at`, `crashed_at`, `deployment_created_at`, `deployment_id`, `deployment_status`, `matching_email_received`, `service` |
+| schedule-activation | close `--evidence` | `captured_at`, `cron`, `first_due_utc_seconds`, `trigger_launch_enabled` |
+| backup-proof | close `--evidence` | `checked`, `result` |
+| schedule-removal | close `--evidence` | `checked`, `result` |
+| portal | close `--evidence` | `checked`, `result` |
+| capacity | close `--evidence` | `end_state_export` (a full export), `measured_at`, `stores` |
+<!-- evidence table: end -->
+
+**Decision fingerprints.** No decision text changed in Round 20: D01 stays `b50b1a14`, D07 stays `f391adba`.
