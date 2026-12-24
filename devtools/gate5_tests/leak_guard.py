@@ -34,10 +34,8 @@ STREAMS = ("stdin", "stdout", "stderr", "argv", "exit", "excepthook", "getrecurs
 GONE = object()
 OWN = {("tempfile", "_name_sequence"), ("builtins", "_")}  # assigned by the library itself at first use
 tempfile.gettempdir()  # the same: tempfile.tempdir is set by the first call
-# A leak in a main test, which only Andre can let us edit: put back like any other, not reported. {test: exactly what it leaves}
 # The runner's own cache of the gate5 files, filled at the first read (tests that need it empty say so: _reset_snapshot)
 FILLED = {("sitting_runner", "_SNAP")}
-KNOWN = {"test_sitting_runner.Runner.test_writer_step_argv_and_proof": {("sitting_runner", "KEYSTORE"), ("sitting_runner", "PRIVATE_ROOT")}}
 DROPPED = []  # what the interpreter could not raise: a file that was dropped open (one_test empties it)
 _PATCHED = {}  # patched_by_the_tests(), once
 _OWNERS = {}  # {name of a loaded module: {name: object}, empty when it is not compared}
@@ -210,7 +208,6 @@ class Guard:
             keys = changed(before, state())
             if keys:
                 put_back(before, keys)
-            if keys and set(keys) != KNOWN.get(case.id()):
                 result.addFailure(case, (AssertionError, AssertionError(case.id() + " " + text(keys)), None))
 
     def one_class(self, tests, test, result):

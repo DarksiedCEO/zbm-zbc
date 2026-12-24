@@ -131,17 +131,6 @@ class TheGuard(unittest.TestCase):
                     pass
         self.assertEqual(outcome(Clean("test_1")), ([], 1))
 
-    def test_only_a_main_test_is_excused(self):
-        """One leak, in a main test (a patch started over setUp's, stopped after tearDown): the exact names, nothing else."""
-        self.assertEqual(leak_guard.KNOWN, {"test_sitting_runner.Runner.test_writer_step_argv_and_proof":
-                                            {("sitting_runner", "KEYSTORE"), ("sitting_runner", "PRIVATE_ROOT")}})
-        cls = planted(lambda: (LEFT["a key store"][0](), LEFT["a fake confirmation"][0]()), "test")
-        before = leak_guard.state()
-        for known, bad in (({("sitting_runner", "KEYSTORE")}, 1), ({("sitting_runner", "KEYSTORE"), ("sitting_runner", "confirm")}, 0)):
-            with patch.dict(leak_guard.KNOWN, {cls("test_1").id(): known}):
-                self.assertEqual(len(outcome(cls("test_1"))[0]), bad)
-            self.assertEqual(leak_guard.changed(before, leak_guard.state()), [])
-
     def test_it_watches_this_very_run(self):
         self.assertTrue(unittest.TestCase.run.leak_guard)
         self.assertIs(type(leak_guard.Guard.first), dict)  # taken before the first class of the run
