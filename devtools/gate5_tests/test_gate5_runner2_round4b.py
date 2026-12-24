@@ -136,7 +136,7 @@ class StopNotAnchoredLock(r4.Base):
                 self.assertIn("STOP_NOT_ANCHORED", str(self.try_call(*argv)))
         with contextlib.redirect_stdout(self.out):
             rc = sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])
-        self.assertEqual(rc, 2)
+        self.assertEqual(rc, 0)
         st = sr.status(self.run)
         self.assertEqual(st["chain"], "VALID")
         self.assertTrue(st["stopped"])
@@ -165,7 +165,7 @@ class StopCommandEndToEnd(r4.CliEndToEnd):
         self.assertEqual(rc, 2)
         self.assertIn("STOP_NOT_ANCHORED", err)
         rc, out, err = self.cli(*self.args("stop"))
-        self.assertEqual(rc, 2, err)
+        self.assertEqual(rc, 0, err)
         self.assertIn("STOPPED", out)
         rc, out, _ = self.cli(*self.args("status"))
         st = json.loads(out)
@@ -408,7 +408,7 @@ class LaneMRound4bRunner(r4.Base):
         with patch.object(sr, "confirm", side_effect=sr.Refused("NOT_APPROVED")):
             self.assertRefused("NOT_APPROVED", self.stop)
         self.assertEqual((len(self.records()), sr.status(self.run)["stopped"]), (n, False))
-        self.assertEqual(self.stop(), 2)
+        self.assertEqual(self.stop(), 0)
         self.assertEqual((len(self.records()), sr.status(self.run)["stopped"]), (n + 1, True))
 
     def test_stop_on_a_chained_stop_refuses(self):
@@ -428,7 +428,7 @@ class LaneMRound4bRunner(r4.Base):
             sr._HELD.append(15)
 
         with patch.object(sr, "confirm", confirm):
-            self.assertEqual(self.stop(), 2)  # round 18: a typed and accepted stop is finished
+            self.assertEqual(self.stop(), 0)  # round 18: a typed and accepted stop is finished
         self.assertEqual(len(self.records()), n + 2)  # STOP, FAIL of the open step
 
     def test_writer_target_needs_project_and_environment(self):

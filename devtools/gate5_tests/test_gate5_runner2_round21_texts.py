@@ -94,7 +94,7 @@ class Advice(landed.Landed):
         self.history(*STEPS[:STEPS.index("secret-provision")])
         rs.chain_begin(self.run, self.plan, "secret-provision")
         f = self.run / "writer-state.json"
-        for text, says, never in ((None, "the writer was never released", "PASS"),
+        for text, says, never in ((None, "cannot tell whether the writer was released", "it ran: close"),
                                   ('{"status": "COMPLETE_HOLD", "completed_names": ["ledger.LEDGER_CALLERS"]}', "close secret-provision --result PASS", "FAIL"),
                                   ('{"status": "COMPLETE_HOLD", "completed_names": ["ledger.LEDGER_CALLERS", "legal.LEGAL_LINK_TAG_KEY"]}', "WRITER_NOT_COMPLETE:2_OF_1_WRITES", "--result PASS"),
                                   ('{"status": "COMPLETE_HOLD", "completed_names": ["ledger.NOBODY"]}', "WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:ledger.NOBODY", "--result PASS"),
@@ -139,7 +139,7 @@ class KeyItemGone(r18.Base):
                 self.assertEqual(refused(self.call, "begin", "merge"), "KEYSTORE_ITEM_MISSING")
                 out, typed = io.StringIO(), []
                 with contextlib.redirect_stdout(out), patch.object(sr, "confirm", typed.append):
-                    self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+                    self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)
                 self.assertEqual(typed, ["STOP " + run_id[:8]])
                 self.assertEqual(json.loads(out.getvalue().splitlines()[-1]), {"run": "STOPPED", "anchored": False, "why": "KEYSTORE_ITEM_MISSING", "held_by": ["MARKER", "KEY_STORE", "STOP_FILE"]})
                 self.assertIs(self.status()[1]["stopped"], True)
@@ -151,9 +151,10 @@ class KeyItemGone(r18.Base):
         self.new_run("baseline")
         with patch.object(self.ks, "get_key", side_effect=sr.Refused("KEYSTORE_ITEM_MISSING")), patch.object(sr, "confirm", side_effect=sr.Refused("NOT_APPROVED")):
             self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)]), "NOT_APPROVED")
-        with patch.object(self.ks, "get_key", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):  # no answer is not "gone"
-            self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)]), "KEYSTORE_READ_FAILED")
         self.assertIs(self.status()[1]["stopped"], False)
+        with patch.object(self.ks, "get_key", side_effect=sr.Refused("KEYSTORE_READ_FAILED")), contextlib.redirect_stdout(io.StringIO()):  # round 22 (L13): the anchor is enough
+            self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)
+        self.assertIs(self.status()[1]["stopped"], True)
 
     def test_not_there_is_said_twice(self):
         for answers, want, calls in (([44, 44], "KEYSTORE_ITEM_MISSING", 2), ([44, 0], None, 2), ([0], None, 1)):
@@ -247,7 +248,7 @@ LAST_WORD = {
     "a service's name, a step's name or a decision's id": """
         BASELINE_DEPLOY_DRIFT:* BASELINE_DRIFT:* BASELINE_SERVICE_ID_DRIFT:* BASELINE_SOURCE_DRIFT:* BASELINE_TCP_PROXY_DRIFT:* CONVERGE_STAGED_MISSING:* DEPLOYMENT_CREATED_AFTER_READBACK:*
         DEPLOYMENT_CREATED_AT_CHANGED:* DEPLOYMENT_CREATED_AT_INVALID:* DEPLOYMENT_GONE:* DEPLOYMENT_NOT_AFTER_BEGIN:* DEPLOYMENT_NOT_AFTER_THE_COMMIT:* DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:*
-        DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:* BEFORE_WAS_MADE_AFTER_THE_BEGIN:* ID_IS_A_*_ID:*:* ID_IS_A_*_ID:deployment:* IMAGES_BEFORE_COMMIT:* IMAGE_DIGEST:* IMAGE_DIGEST_OF_ANOTHER_SERVICE:*:* IMAGE_DIGEST_OF_ANOTHER_SERVICE:client-portal:*
+        DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:* BEFORE_WAS_MADE_AFTER_THE_BEGIN:* ONE_TIME_LATCH_LOST:* ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:* ID_IS_A_*_ID:*:* ID_IS_A_*_ID:deployment:* IMAGES_BEFORE_COMMIT:* IMAGE_DIGEST:* IMAGE_DIGEST_OF_ANOTHER_SERVICE:*:* IMAGE_DIGEST_OF_ANOTHER_SERVICE:client-portal:*
         IMAGE_DIGEST_OF_TWO_SERVICES:*:* NOT_DEPLOYED:* NOT_DEPLOYED:*:* NOT_DEPLOYED_SINCE:*:* READBACK_DEPLOYMENT_ID:* READBACK_ID_OF_OTHER_SERVICE:*:* READBACK_IMAGE_NOT_REPOINT_IMAGE:*
         READBACK_NOT_PRODUCTION_*:* READBACK_REPLAYED:*:* READBACK_SCHEMA:* REPLACEMENT_NOT_CONFIRMED:* REPOINT_COMMIT:* REPOINT_IMAGE_CHANGED:* REPOINT_SCHEMA:* REPOINT_SOURCE:* ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN:*
         COMMITTED_AT_NOT_RECORDED:* OPEN_DECISIONS:* ADMISSION_BLOCKED_BY_DECISIONS:* CONVERGE_VALUES_SCHEMA:* BINDING_NOT_INVENTORY:*""",

@@ -151,7 +151,7 @@ class Init(r18.Base):
     def test_another_leftover_still_is(self):
         self.new_run("baseline")
         (self.run / (".tmp-" + "0" * 32)).write_text("x")
-        self.assertEqual(self.status()[1]["chain"], "UNCOMMITTED_TAIL:UNCOMMITTED_WRITE")
+        self.assertEqual((self.status()[1]["chain"], self.status()[1]["stopped"]), ("INVALID:RUN_DIR_UNEXPECTED_ENTRY", "UNKNOWN"))
 
     def test_an_init_that_stopped_half_way(self):
         self.new_run()

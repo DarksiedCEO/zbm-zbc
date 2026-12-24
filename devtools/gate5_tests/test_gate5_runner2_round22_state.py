@@ -27,7 +27,7 @@ from table_pins import K  # noqa: E402
 
 refused, STEPS = r18.refused, landed.STEPS
 BACK = "RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON"
-HEX = "a" * 64
+HEX, LEFT = "a" * 64, ".new-" + "0" * 32
 
 
 class WhoseDirectory(dirs.Swapped):
@@ -83,16 +83,18 @@ class Erase(r18.Base):
             assert "STOP_NOT_ANCHORED" in refused(self.halted, "OPERATOR_FAIL")
 
     def crashed_after(self):
-        self.ks.set_head(self.rid, "4:%s:PASS" % HEX)
+        """The head names a record whose prepared bytes were left behind (R22-Q1)."""
+        (self.run / LEFT).write_bytes(b"the record that did not land")
+        self.ks.set_head(self.rid, "4:%s:PASS" % sr.sha(b"the record that did not land"))
 
     STATES = {
         "a STOP file nobody looked at": lambda self: self.stop_file.touch(), "a STOP file that was seen": lambda self: (self.stop_file.touch(), self.status()),
         "stop": lambda self: self.halted("STOP_COMMAND"), "FAIL typed": lambda self: self.halted("OPERATOR_FAIL"), "a signal": lambda self: self.halted("SIGNAL"),
         "a fatal fact": lambda self: self.halted("RAILWAY_CONFIG_APPLY_USED"), "STOP_NOT_ANCHORED": not_anchored,
-        "crash before the head": lambda self: (self.run / (".tmp-" + "0" * 32)).write_text("{"), "crash after the head": crashed_after}
+        "crash after the head": crashed_after}
     PAIRS = ("FAIL typed", "STOP_NOT_ANCHORED", "crash after the head")  # and the one-time step, below
     # The whole trace is one entry of the directory and no command has looked: whoever removes it by hand erases it (as before this round).
-    EXCEPTIONS = {("a STOP file nobody looked at", "STOP"), ("crash before the head", ".tmp-" + "0" * 32)}
+    EXCEPTIONS = {("a STOP file nobody looked at", "STOP")}
 
     def places(self):
         """name -> (read, write, delete) of every file and key-store item of the run."""
@@ -191,15 +193,29 @@ class Erase(r18.Base):
                 places[name][1](data)
             self.assertIsNone(refused(self.call, "close", "decisions", "--result", "PASS"), way)
 
-    def test_the_last_record_gone_is_a_crash(self):
-        """On the lost-run list: nobody can tell it from a write that a crash cut off between the head and the file (R4-Q6 a)."""
-        self.open_step()
-        last = self.run / "rec-0003.json"
-        data = last.read_bytes()
-        last.unlink()
-        self.assertIs(self.status()[1]["stopped"], True)
-        last.write_bytes(data)
-        self.assertIs(self.status()[1]["stopped"], True)
+    def test_the_last_record_gone(self):
+        """R22-Q1 (Andre 2026-12-24 08:54 PT): without the leftover of a crashed write it is a missing file: refused until the exact file is back. With it: a crash (R4-Q6 a)."""
+        for left in (None, "of another write", "of this record"):
+            self.open_step()
+            last = self.run / "rec-0003.json"
+            data = last.read_bytes()
+            last.unlink()
+            if left:
+                (self.run / LEFT).write_bytes(data if left == "of this record" else data + b" ")
+            crash = left == "of this record"
+            st = self.status()[1]
+            self.assertEqual((st["stopped"], st["chain"]), (True, "UNCOMMITTED_TAIL:INTENT_WITHOUT_RECORD") if crash else ("UNKNOWN", "INVALID:RECORD_MISSING"), left)
+            self.assertEqual(rs.stop_marker(self.root, self.run).exists(), crash)
+            if crash:  # a command that is refused leaves the proof where it is, until a STOP record has taken its place
+                sr.open_run(self.run, self.plan)
+                self.assertTrue((self.run / LEFT).exists())
+            self.assertEqual(self.goes_on(), [])
+            self.assertEqual((self.run / LEFT).exists(), False if crash else bool(left))
+            last.write_bytes(data[:-1])
+            self.assertEqual(self.goes_on(), [])
+            last.write_bytes(data)  # the exact bytes
+            self.assertIs(self.status()[1]["stopped"], crash)
+            self.assertEqual(refused(self.call, "close", "decisions", "--result", "PASS") is None, not crash)
 
     def test_the_last_two_records_gone_are_no_crash(self):
         """No crash leaves that: damage, and with the files back the run goes on."""
@@ -208,14 +224,14 @@ class Erase(r18.Base):
         data = [p.read_bytes() for p in last]
         for p in last:
             p.unlink()
-        self.assertEqual((self.status()[1]["chain"], self.status()[1]["stopped"]), ("INVALID:CHAIN_HEAD_MISMATCH", "UNKNOWN"))
+        self.assertEqual((self.status()[1]["chain"], self.status()[1]["stopped"]), ("INVALID:RECORD_MISSING", "UNKNOWN"))
         for p, b in zip(last, data):
             p.write_bytes(b)
         self.assertIsNone(refused(self.call, "close", "decisions", "--result", "PASS"))
 
     def test_damage_hides_no_trace_in_another_file(self):
-        """Rule 20: the traces that are names only, with the manifest or a record damaged at the same time: one look marks the run."""
-        for state in ("crash before the head", "crash after the head", "STOP_NOT_ANCHORED"):
+        """Rule 20: the traces that are files only, with the manifest or a record damaged at the same time: one look marks the run."""
+        for state in ("crash after the head", "STOP_NOT_ANCHORED"):
             for other in ("manifest.json", "rec-0001.json", "rec-0002.json"):
                 self.open_step()
                 self.STATES[state](self)
@@ -297,19 +313,96 @@ class StopAlwaysWorks(r18.Base):
                 self.spoiled()[how]()
                 typed, out = [], io.StringIO()
                 with patch.object(sr, "confirm", typed.append), contextlib.redirect_stdout(out):
-                    self.assertEqual(sr.main(["stop", "--run", str(self.run)]), 2)
+                    self.assertEqual(sr.main(["stop", "--run", str(self.run)]), 0)
                 self.assertEqual([t.split()[0] for t in typed], ["STOP"])
                 self.assertIn('"run": "STOPPED"', out.getvalue())
                 st = self.status()[1]
                 self.assertIs(st["stopped"], True)
                 self.assertTrue(rs.stop_marker(self.root, self.run).exists() and by_id.exists() and self.stop_file.exists())
 
-    def test_no_answer_stops_nothing(self):
-        """The key store or the disk does not answer: asked again, not stopped."""
+    goes_on = Erase.goes_on
+
+    def typed_stop(self, d=None):
+        typed, out = [], io.StringIO()
+        with patch.object(sr, "confirm", typed.append), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            rc = sr.main(["stop", "--run", str(d or self.run)])
+        return rc, typed, json.loads(out.getvalue().splitlines()[-1])
+
+    def test_the_key_store_does_not_answer(self):
+        """L4: nothing says which run it is: the stop is of the path (its marker and the STOP file); the latch follows at the next look."""
         self.new_run("baseline")
+        by_id = rs.stop_marker(self.root, self.run, by_id=True)
         with patch.object(self.ks, "get_dir", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
-            self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run)]), "KEYSTORE_READ_FAILED")
-        self.assertIs(self.status()[1]["stopped"], False)
+            rc, typed, said = self.typed_stop()
+        self.assertEqual((rc, typed, said["held_by"]), (0, ["STOP " + rs.stop_marker(self.root, self.run).name[:8]], ["MARKER", "STOP_FILE"]))
+        self.assertEqual((self.stop_file.exists(), by_id.exists(), getattr(self.ks, "stops", {})), (True, False, {}))
+        self.assertIs(self.status()[1]["stopped"], True)
+        self.assertEqual((by_id.exists(), len(self.ks.stops)), (True, 1))
+        self.new_run("baseline")
+        (self.run / "manifest.json").unlink()  # nor does the directory
+        with patch.object(self.ks, "get_dir", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
+            self.assertEqual(self.typed_stop()[0], 0)
+        self.assertIs(self.status()[1]["stopped"], True)
+
+    def test_another_command_holds_the_run(self):
+        """L4: exit status 3, the STOP is beside the running command; `stop` again writes the records (0). A mistyped phrase: nothing."""
+        self.new_run("baseline", begun="decisions")
+        with sr.RunLock(self.run):
+            with patch.object(sr, "confirm", side_effect=sr.Refused("NOT_APPROVED")), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run)]), "NOT_APPROVED")
+            self.assertFalse(self.stop_file.exists() or rs.stop_marker(self.root, self.run).exists())
+            rc, typed, said = self.typed_stop()
+            self.assertEqual((rc, said["run"], said["held_by"]), (3, "STOPPING", ["MARKER", "KEY_STORE", "STOP_FILE"]))
+            with patch.object(sr, "confirm", side_effect=sr.Interrupted(2)), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run)]), "INTERRUPTED_NOTHING_STOPPED")
+        self.assertIs(self.status()[1]["stopped"], True)
+        self.assertEqual(self.typed_stop()[0], 0)
+        self.assertEqual((self.status_of("decisions"), self.goes_on()), ("FAIL", []))
+
+    def test_the_running_command_halts(self):
+        """`stop` typed in a second terminal while a close waits at its question."""
+        prepare, act = self.commands()["close PASS"]
+        prepare()
+        got = []
+
+        def confirm(phrase):
+            got.append(self.typed_stop()[0])
+        with patch.object(sr, "confirm", confirm):
+            self.assertIsNotNone(act())
+        self.assertEqual(got, [3])
+        st = self.status()[1]
+        self.assertEqual((st["stopped"], st["chain"], self.status_of("backup-proof")), (True, "VALID", "FAIL"))
+
+    def test_the_directory_is_away(self):
+        """L4: the latch and the markers from the key store's anchor; back again the run is stopped. A path no run was ever bound to refuses."""
+        self.new_run("baseline", begun="decisions")
+        by_id, aside = rs.stop_marker(self.root, self.run, by_id=True), self.root / "aside"
+        self.run.rename(aside)
+        rc, typed, said = self.typed_stop()
+        self.assertEqual((rc, typed, said["held_by"]), (0, ["STOP " + by_id.name[4:12]], ["MARKER", "KEY_STORE"]))
+        self.assertFalse(self.run.exists())
+        aside.rename(self.run)
+        self.assertIs(self.status()[1]["stopped"], True)
+        self.assertEqual(self.goes_on(), [])
+        with self.assertRaises(sr.Refused):
+            self.typed_stop(self.root / "never")
+        self.assertFalse(rs.stop_marker(self.root, self.root / "never").exists())
+
+    def test_what_cannot_be_read(self):
+        """L8, L13: a file that is a link to its own bytes, a cut key item: the typed stop needs none of them."""
+        for how in ("manifest.json", "rec-0001.json", "the key"):
+            self.new_run("baseline", begun="decisions")
+            with contextlib.ExitStack() as x:
+                if how == "the key":
+                    x.enter_context(patch.object(self.ks, "get_key", side_effect=sr.Refused("KEYSTORE_KEY_INVALID")))
+                else:
+                    f = self.run / how
+                    f.rename(self.root / "kept")
+                    f.symlink_to(self.root / "kept")
+                rc, typed, said = self.typed_stop()
+                self.assertEqual((rc, said["held_by"]), (0, ["MARKER", "KEY_STORE", "STOP_FILE"]), how)
+                self.assertIs(self.status()[1]["stopped"], True, how)
+            (self.root / "kept").unlink(missing_ok=True)
 
     def test_the_plan_that_is_gone(self):
         """Every other command names the copy the run keeps, and with it the run goes on."""

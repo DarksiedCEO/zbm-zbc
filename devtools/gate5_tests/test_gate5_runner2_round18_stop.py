@@ -57,15 +57,15 @@ class OnePrimitive(unittest.TestCase):
             return n.id if isinstance(n, ast.Name) and n.id in ("STOP_FILE", "STOP_MARKERS") else None
         self.assertEqual(uses(self.TREE, pick), {
             # the file and the marker: looked at in stop_sighted only; write_stop only creates
-            ("STOP_FILE", "stop_sighted"): 1, ("STOP_MARKERS", "stop_sighted"): 1, ("STOP_FILE", "write_stop"): 1,
-            ("STOP_MARKERS", "stop_without_the_records"): 1,  # the marker by the run id that the directory's anchor names
+            ("STOP_FILE", "stop_sighted"): 2, ("STOP_MARKERS", "stop_sighted"): 1, ("STOP_FILE", "write_stop"): 1,  # the file: in the run's directory and at its path
+            ("STOP_MARKERS", "run_dir"): 1,  # no run lives in it
             ("STOP_FILE", ""): 1, ("STOP_MARKERS", ""): 1,
             # module level: RUN_DIR_FIXED (the allowed name), the two names above, the record status list
             ("literal", ""): 4,
             # the record status or the key-store value 'STOP', never a path
             ("literal", "MacKeychain.set_stop"): 1, ("literal", "Run._anchor"): 1, ("literal", "Run._append"): 1,
             ("literal", "Run._commit"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,
-            ("literal", "halt"): 1, ("literal", "key_store_first"): 1, ("literal", "latch_read"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
+            ("literal", "halt"): 1, ("literal", "_key_store_first"): 1, ("literal", "own_end"): 1, ("literal", "Run._write"): 1, ("literal", "latch_read"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
             ("literal", "revoke_due"): 1})
 
     def test_every_file_system_question(self):
@@ -101,10 +101,10 @@ class OnePrimitive(unittest.TestCase):
 
 FILE_QUESTIONS = {
     "exists:keystore": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1, "listdir:": 1,
-    "listdir:_open_run": 1, "listdir:entries": 1, "listdir:registry_is_sound": 1, "listdir:registry_state": 1, "listdir:stop": 1,
-    "lstat:exists": 1, "lstat:is_kind": 1, "lstat:same_file": 2, "samestat:same_file": 1, "samestat:still_here": 1,
-    "scandir:code_entries": 1, "stat:": 1, "stat:_load_chain": 1, "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1,
-    "stat:key_store_first": 1, "stat:run_dir": 1, "stat:still_here": 2, "stat:stop_without_the_records": 1, "walk:image_source_files": 1}
+    "listdir:names_in": 2, "listdir:registry_is_sound": 1, "listdir:registry_state": 1, "lstat:_there_by_path": 1, "lstat:exists": 1,
+    "lstat:is_kind": 1, "lstat:same_file": 2, "samestat:same_file": 1, "samestat:still_here": 1, "scandir:code_entries": 1, "stat:": 1,
+    "stat:_key_store_first": 1, "stat:_load_chain": 1, "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1,
+    "stat:run_dir": 1, "stat:still_here": 2, "stat:stop_without_the_records": 1, "walk:image_source_files": 1}
 CHILD_PROCESSES = {
     "sitting_runner.py": {("run", "run_tool"): 1, ("Popen", "run_writer_process"): 1},
     "provision_operator.py": {("run", "CLI.call"): 1, ("run", "openssl"): 1},  # each checks returncode itself
@@ -433,7 +433,7 @@ class Layers(Base):
                     if "marker" in have:
                         sr.stop_sighted(self.run, "x", decided="STOP_COMMAND")
                     if finish == "stop":
-                        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+                        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)
                     elif have != ("record",):  # a chained STOP alone is durable; `stop` finishes it
                         self.assertEqual(refused(self.call, "close", "merge", "--result", "PASS"), "RUN_STOPPED")
                     else:
@@ -462,8 +462,8 @@ class Layers(Base):
         del self.ks.stops[rid]
         refused(self.call, "begin", "merge")
         self.assertEqual(self.ks.stops[rid], "STOP")
-        del self.ks.stops[rid]  # and by the stop command, with everything else complete
-        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+        del self.ks.stops[rid]  # and by the stop command, with everything else complete (round 22: by its first look)
+        self.assertEqual(refused(sr.main, ["stop", "--run", str(self.run), "--plan", str(self.plan)]), "NOTHING_TO_ANCHOR")
         self.assertEqual(self.ks.stops[rid], "STOP")
 
     def test_a_typed_fail_or_stop_is_marked_before_halt_even_starts(self):
@@ -508,7 +508,7 @@ class Layers(Base):
 
     def test_a_writer_state_that_is_a_dangling_link_is_not_an_absent_one(self):
         self.new_run("baseline")
-        self.assertEqual(refused(sr.writer_state_check, self.run), "WRITER_NOT_COMPLETE")
+        self.assertEqual(refused(sr.writer_state_check, self.run), "WRITER_STATE_MISSING")
         os.symlink("nowhere", self.run / "writer-state.json")
         self.assertEqual(refused(sr.writer_state_check, self.run), "WRITER_STATE_UNREADABLE")
 
@@ -615,7 +615,7 @@ class NothingDurable(Base):
         named = rs.stop_marker(self.root, self.run, by_id=True)
         synced, real = [], os.fsync
         with patch.object(sr.os, "fsync", lambda fd: (synced.append(os.fstat(fd).st_ino), real(fd))[1]):
-            self.assertTrue(sr.stop_sighted(self.run, "x").durable)
+            self.assertTrue(sr.stop_sighted(self.run, "x", run_id=named.name[4:]).durable)
         self.assertEqual({marker.stat().st_ino, named.stat().st_ino, marker.parent.stat().st_ino, self.root.resolve().stat().st_ino}, set(synced))
         with patch.object(sr.os, "fsync", side_effect=OSError(errno.EIO, "x")):
             self.assertFalse(sr.stop_sighted(self.run, "x").durable)
@@ -705,7 +705,7 @@ class OneTimeLatch(Base):
         self.assertEqual(refused(self.call, "close", self.STEP, "--result", "PASS"), want)
         self.assertEqual(self.ks.onetime[self.lid()], other)
         self.stop_file.touch()  # and `stop` still works
-        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)
         self.assertEqual(self.ks.onetime[self.lid()], other)
 
     def test_a_step_that_was_never_begun_or_failed_writes_none(self):

@@ -182,7 +182,7 @@ class WriterGo(Landed):
                     if kind == "no answer to a look for STOP" and lasting:  # no GO without a look: nothing written, and the step cannot start again
                         self.assertEqual((released, st["stopped"], self.status_of("secret-provision")), (False, False, "UNKNOWN"))
                         self.assertTrue(got.startswith("STEP_IS_BEGUN_THEN_STOP_FILE_UNREADABLE"), got)
-                        self.assertIn("this run cannot go on", st["open_step"]["next"])
+                        self.assertIn("cannot tell whether the writer was released", st["open_step"]["next"])
                         continue
                     self.assertTrue(released)  # the writer ran to its end
                     if st["stopped"]:

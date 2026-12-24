@@ -155,18 +155,21 @@ class RegistryStop(Exact, r4.Base):
         self.assertNotIn("BROKEN", st["registry"])
         self.assertFalse(st["stopped"])
 
-    def test_stray_tmp_is_an_uncommitted_tail_and_stop_works(self):
+    def test_stray_tmp_is_a_foreign_file_and_stop_works(self):
+        """Round 22 (L11): no write of a record leaves this name any more; it proves nothing, so it only refuses. `stop` works with it there."""
         self.begin_open("baseline")
-        (self.run / (".tmp-" + uuid.uuid4().hex)).write_bytes(b"{")  # a record write killed before its link
+        (self.run / (".tmp-" + uuid.uuid4().hex)).write_bytes(b"{")
         st = sr.status(self.run)
-        self.assertTrue(st["stopped"], st)
-        self.assertTrue(st["chain"].startswith("UNCOMMITTED_TAIL:"), st)
+        self.assertEqual((st["stopped"], st["chain"]), ("UNKNOWN", "INVALID:RUN_DIR_UNEXPECTED_ENTRY"))
         with contextlib.redirect_stdout(io.StringIO()):
             rc = sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])
-        self.assertEqual(rc, 2)
+        self.assertEqual(rc, 0)
         m = json.loads((self.run / "manifest.json").read_text())
         self.assertEqual(self.ks.get_stop(m["run_id"]), "STOP")
         self.assertTrue((self.run / "STOP").exists())
+        with contextlib.redirect_stdout(io.StringIO()):  # its file gone, `stop` writes the records too
+            next(self.run.glob(".tmp-*")).unlink()
+            self.assertEqual(sr.main(["stop", "--run", str(self.run)]), 0)
         self.assertEqual(self.status_of("baseline"), "FAIL")
         self.assertEqual(len(self.stop_records()), 1)
 
@@ -174,10 +177,11 @@ class RegistryStop(Exact, r4.Base):
         self.begin_open("baseline")
         m = json.loads((self.run / "manifest.json").read_text())
         seq, _, _ = sr.parse_head(self.ks.get_head(m["run_id"]))
-        self.ks.set_head(m["run_id"], sr.head_value(seq + 1, "d" * 64, "PASS"))  # killed after the PASS intent
+        (self.run / (".new-" + "d" * 32)).write_text("d")
+        self.ks.set_head(m["run_id"], sr.head_value(seq + 1, sr.sha(b"d"), "PASS"))  # killed after the PASS intent
         self.assertTrue(sr.status(self.run)["stopped"])
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+            self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)
         self.assertEqual(self.status_of("baseline"), "FAIL")
         self.assertEqual(sr.status(self.run)["chain"], "VALID")
 

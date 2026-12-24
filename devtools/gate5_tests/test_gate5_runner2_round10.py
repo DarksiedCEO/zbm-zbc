@@ -459,7 +459,7 @@ class MutagenRT10(Exact, r4.Base):
             self.assertRaises(sr.Refused, sr.halt, self.run_obj(), "baseline", "STOP_SEEN", "STOP_FILE_DURING_RECORD", revoke=True)
         self.assertEqual(self.stop_record()["facts"], {"revoke": ["baseline"]})
         self.assertEqual(self.status_of("baseline"), "PASS")
-        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.stop_cmd(), 0)
         self.assertEqual(self.status_of("baseline"), "FAIL")
 
     def unclaimed_pass_without_stop_record(self):
@@ -478,7 +478,7 @@ class MutagenRT10(Exact, r4.Base):
     def test_m23_stop_writes_its_revoke_steps_into_the_stop_record(self):
         """M23: `stop` finds the unclaimed PASS (registry path) and halt must name it in the STOP record it writes."""
         self.unclaimed_pass_without_stop_record()
-        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.stop_cmd(), 0)
         self.assertEqual(self.stop_record()["facts"], {"revoke": ["baseline"]})
         self.assertEqual(self.status_of("baseline"), "FAIL")
 
@@ -486,7 +486,7 @@ class MutagenRT10(Exact, r4.Base):
         """M36: the same state, the registry unreadable during `stop`: the last PASS-with-evidence is revoked."""
         self.unclaimed_pass_without_stop_record()
         with patch.object(sr, "registry_claims", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
-            self.assertEqual(self.stop_cmd(), 2)
+            self.assertEqual(self.stop_cmd(), 0)
         self.assertEqual(self.status_of("baseline"), "FAIL")
 
     def test_m02_a_fail_at_the_seq_of_a_lost_intent_refuses(self):

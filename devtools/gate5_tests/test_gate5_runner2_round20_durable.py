@@ -82,8 +82,8 @@ CLAIM = ["sync registry/.tmp-#", "link registry/.tmp-# registry/#", "remove regi
 
 
 def record(n, claims=0):
-    """Bytes, then the claims, then the head (the commit), then the name, then the directory."""
-    return ["sync .new-#"] + claims * CLAIM + ["key store: set_head", "link .new-# rec-%04d.json" % n, "remove .new-#", "sync run/"]
+    """Bytes and their name (round 22, R22-Q1), then the claims, then the head (the commit), then the record's name, then the directory."""
+    return ["sync .new-#", "sync run/"] + claims * CLAIM + ["key store: set_head", "link .new-# rec-%04d.json" % n, "remove .new-#", "sync run/"]
 
 
 MARKERS = ["sync root/", "sync stops/#", "sync stops/", "sync root/", "sync stops/run-UUID", "sync stops/"]
@@ -130,7 +130,7 @@ class EveryFile(Base):
                 self.ks, "set_head", side_effect=sr.Refused("KEYSTORE_WRITE_FAILED")):
             log = self.uuid(self.trace(act))
         at = log.index("key store: set_stop") + 1
-        self.assertEqual(log[at:at + 5], ["sync .new-#", "key store: set_head", "link .new-# rec-%04d.json" % n, "sync run/", "remove .new-#"])
+        self.assertEqual(log[at:at + 6], ["sync .new-#", "sync run/", "key store: set_head", "link .new-# rec-%04d.json" % n, "sync run/", "remove .new-#"])
         log = self.uuid(self.trace(lambda: sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])))
         head = log.index("key store: set_head")  # the record that is there gets its anchor before anything else is written
         self.assertEqual({x for x in log[:head] if not x.startswith("sync ")}, set())
@@ -254,7 +254,7 @@ SYNCS = {
     "credential_plan.py:to_disk": 1,
     "sitting_runner.py:fsync_dir": 2, "sitting_runner.py:keep_plan": 1, "sitting_runner.py:write_new": 2, "sitting_runner.py:_tmp_with": 1, "sitting_runner.py:_mark_stop": 3,
     "sitting_runner.py:create_manifest": 1, "sitting_runner.py:_sync_record": 1, "sitting_runner.py:_commit": 1, "sitting_runner.py:claim_held": 1,
-    "sitting_runner.py:stop": 1, "provision_operator.py:checkpoint": 2, "freeze_plan.py:main": 2, "converged_values_readback.py:write_private": 2,
+    "sitting_runner.py:_stop": 1, "sitting_runner.py:_write": 1, "provision_operator.py:checkpoint": 2, "freeze_plan.py:main": 2, "converged_values_readback.py:write_private": 2,
     "writer_binding.py:main": 1}  # the last: a private file made before the sitting; without it nothing begins
 
 

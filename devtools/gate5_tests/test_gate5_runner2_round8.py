@@ -317,7 +317,7 @@ class StopCompletesFail(Exact, r4.Base):
             msg = self.assertRefusedIn("FAIL_RECORD_UNWRITTEN:baseline", self.close, "baseline", None, "FAIL")
         self.assertNotIn("STOP_RECORD_UNWRITTEN", msg)
         self.assertEqual(sr.status(self.run)["tail"], K.sitting_runner.INTENT_WITHOUT_RECORD)
-        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.stop_cmd(), 0)
         st = sr.status(self.run)
         self.assertEqual((st["chain"], st["stopped"]), ("VALID", True))
         self.assertEqual(self.status_of("baseline"), "FAIL")
@@ -329,16 +329,18 @@ class StopCompletesFail(Exact, r4.Base):
         run, _, _, _ = sr.open_run(self.run, self.plan)
         run.append("baseline", "STOP", note="crash before the FAIL intent")  # nothing after it
         self.assertEqual(self.status_of("baseline"), "UNKNOWN")
-        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.stop_cmd(), 0)
         self.assertEqual(self.status_of("baseline"), "FAIL")
         self.assertEqual(sr.status(self.run)["chain"], "VALID")
 
-    def test_stray_temporary_file_is_removed_after_stop(self):
+    def test_stray_temporary_file_and_stop(self):
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "baseline")
         (self.run / (".tmp-" + "c" * 32)).write_text("{")
-        self.assertTrue(sr.status(self.run)["chain"].startswith("UNCOMMITTED_TAIL"))
-        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(sr.status(self.run)["chain"], "INVALID:RUN_DIR_UNEXPECTED_ENTRY")  # round 22: whose it is nobody can prove: moved away by the operator
+        self.assertEqual(self.stop_cmd(), 0)
+        (self.run / (".tmp-" + "c" * 32)).unlink()
+        self.assertEqual(self.stop_cmd(), 0)
         st = sr.status(self.run)
         self.assertEqual((st["chain"], st["stopped"]), ("VALID", True))
         self.assertEqual(self.status_of("baseline"), "FAIL")

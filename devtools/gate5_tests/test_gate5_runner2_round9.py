@@ -505,7 +505,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
                 __import__("runner2_support").restart(self)
                 self.closed_with_lasting_outage(mode)
                 (self.run / "STOP").write_text("{}")
-                self.assertEqual(self.stop_cmd(), 2)
+                self.assertEqual(self.stop_cmd(), 0)
                 st = sr.status(self.run)
                 self.assertEqual((st["chain"], st["stopped"]), ("VALID", True))
                 self.assertEqual(self.status_of("baseline"), "FAIL")
@@ -539,7 +539,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
         run, _, _, _ = sr.open_run(self.run, self.plan)
         run.append("baseline", "STOP", note="revoke whose FAIL never landed", facts={"revoke": ["baseline"]})
         self.assertEqual(self.status_of("baseline"), "PASS")
-        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.stop_cmd(), 0)
         self.assertEqual(self.status_of("baseline"), "FAIL")
 
     def test_stop_at_the_seq_of_an_anchored_intent_is_loadable_and_stop_works(self):
@@ -560,7 +560,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
         st = sr.status(self.run)
         self.assertTrue(st["stopped"])
         self.assertFalse(st["chain"].startswith("INVALID"), st["chain"])
-        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.stop_cmd(), 0)
         st = sr.status(self.run)
         self.assertEqual((st["chain"], st["stopped"]), ("VALID", True))
         self.assertEqual(self.status_of("baseline"), "FAIL")
@@ -572,7 +572,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
             self.call("begin", "baseline")
         self.assertEqual(self.close("baseline", self.baseline), 0)
         (self.run / "STOP").write_text("{}")
-        self.assertEqual(self.stop_cmd(), 2)
+        self.assertEqual(self.stop_cmd(), 0)
         self.assertEqual(self.status_of("baseline"), "PASS")
 
 

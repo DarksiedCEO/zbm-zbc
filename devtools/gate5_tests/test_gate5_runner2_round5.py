@@ -534,7 +534,7 @@ class MutagenR4(r4.Base):
         self.history("baseline", "decisions")
         for p in self.records()[-2:]:
             p.unlink()
-        self.assertIn("CHAIN_HEAD_MISMATCH", sr.status(self.run)["chain"])
+        self.assertIn("RECORD_MISSING", sr.status(self.run)["chain"])
 
     def test_M21_plain_stop_refuses_begin_before_the_confirmation(self):
         self.history("baseline")

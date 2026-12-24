@@ -43,12 +43,12 @@ CAUSES = {"STOP_SEEN": "operator", "STOP_COMMAND": "operator", "OPERATOR_FAIL": 
           "GUARD_EVIDENCE_UNDECODABLE": "fact", "RECORD_UNCERTAIN": "begun", "WRITER_UNFINISHED": "begun"}
 # every call that ends a run, and every one that makes a stop durable for a cause or a computed source: (function, as written)
 HALTS = {("Command.look_at_sitting1", "'SITTING1_STOPPED'"), ("Run._commit", "'RECORD_UNCERTAIN'"), ("Run._commit", "'STOP_SEEN'"), ("Run.append", "'STOP_SEEN'"),
-         ("_close", "'WRITER_UNFINISHED'"), ("_close_locked", "'OPERATOR_FAIL' if reason is None else 'WRITER_UNFINISHED'"), ("_run_writer", "'STOP_SEEN'"),
+         ("_close_locked", "'OPERATOR_FAIL' if reason is None else 'WRITER_UNFINISHED'"), ("_run_writer", "'STOP_SEEN'"),
          ("_run_writer", "'WRITER_UNFINISHED'"), ("end_or_leave", "*ends"), ("guard_first", "fatal"), ("guard_first", "str(e)"),
          ("sitting1_bound.__enter__", "'SITTING1_STOPPED'"),
-         ("stop", "'STOP_COMMAND'"), ("stop_seen", "'STOP_SEEN'"), ("verify_pre", "str(e)")}
+         ("_stop", "'STOP_COMMAND'"), ("stop_seen", "'STOP_SEEN'"), ("verify_pre", "str(e)")}
 SEEN = {("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"), ("latch_read", "found=('KEY_STORE',)"), ("load_chain", "found=('CHAIN',)"),
-        ("key_store_first", "found=('CHAIN',)"), ("key_store_first", "found=('KEY_STORE',)"), ("status.look", "found=tuple(found)"), ("stop", "decided='STOP_COMMAND'"),
+        ("_key_store_first", "found=('CHAIN',)"), ("_key_store_first", "found=('KEY_STORE',)"), ("status.look", "found=tuple(found)"), ("_stop", "decided='STOP_COMMAND'"),
         ("stop_without_the_records", "decided='STOP_COMMAND'")}  # round 21 (J6): the same typed stop; no record can be written
 
 
@@ -73,8 +73,10 @@ class OneFunctionEnds(unittest.TestCase):
             name = getattr(n.func, "id", "") if isinstance(n, ast.Call) else ""
             if name == "halt":
                 halts[where, ast.unparse(n.args[2])] += 1
-            elif name == "stop_sighted" and n.keywords:
-                seen[where, ",".join(k.arg + "=" + ast.unparse(k.value) for k in n.keywords)] += 1
+            elif isinstance(n, ast.Call) and "sighted" in (getattr(n.func, "id", ""), getattr(n.func, "attr", "")) or name == "stop_sighted":
+                more = [k for k in n.keywords if k.arg not in ("run_id", None)]  # whose marker: round22_proof
+                if more:
+                    seen[where, ",".join(k.arg + "=" + ast.unparse(k.value) for k in more)] += 1
         self.assertEqual((dict(halts), dict(seen)), (dict.fromkeys(HALTS, 1), dict.fromkeys(SEEN, 1)))
 
     def test_nothing_else_writes_a_stop(self):
@@ -85,8 +87,8 @@ class OneFunctionEnds(unittest.TestCase):
                 f = getattr(n.func, "id", getattr(n.func, "attr", ""))
                 if f in ("write_stop", "latch_stop", "_mark_stop", "set_stop") or (f == "append" and len(n.args) > 1 and getattr(n.args[1], "value", "") in ("STOP", "FAIL")):
                     writers[f].add(where)
-        self.assertEqual(writers, {"write_stop": {"halt", "stop_without_the_records"}, "latch_stop": {"halt"}, "_mark_stop": {"stop_sighted", "stop_without_the_records"}, "append": {"halt"},
-                                   "set_stop": {"latch_stop", "stop_latched_read_only", "stop_without_the_records"}})  # a stop that is already seen gets its latch
+        self.assertEqual(writers, {"write_stop": {"halt", "stop_without_the_records"}, "latch_stop": {"halt"}, "_mark_stop": {"stop_sighted"}, "append": {"halt"},
+                                   "set_stop": {"_key_store_first", "latch_stop", "stop_latched_read_only", "stop_without_the_records"}})  # a stop that is already seen gets its latch
 
     def test_every_except_clause(self):
         """Function -> what it catches and whether the exception goes on (raise) or is answered. A new one fails here."""
@@ -122,17 +124,17 @@ CLAUSES = {
     "Run._commit": ["Refused raise", "Refused answer", "FileExistsError raise", "OSError raise"], "Run._sync_record": ["OSError raise"],
     "Run.append": ["Refused answer"], "RunLock.__enter__": ["OSError raise"], "StopWatch.look": ["Refused answer"], "_begin": ["BaseException raise"],
     "_close": ["BaseException answer"], "_drop": ["FileNotFoundError answer", "OSError answer"], "_git": ["UnicodeDecodeError raise"],
-    "_guard_fatal_text": ["(ValueError, RecursionError) answer"],
+    "_guard_fatal_text": ["(ValueError, RecursionError) answer"], "_key_store_first": ["Refused answer", "Refused answer"],
     "_kill_group": ["(ProcessLookupError, PermissionError) answer", "subprocess.TimeoutExpired answer"],
     "_mark_stop": ["FileExistsError answer", "OSError answer", "OSError answer"], "_run_writer": ["Refused raise", "Refused answer"],
-    "_there": ["OSError answer"], "_tmp_with": ["BaseException raise"],
+    "_stop": ["Refused raise", "(Refused, OSError) answer"], "_there": ["OSError answer"],
+    "_there_by_path": ["FileNotFoundError answer", "OSError answer"], "_tmp_with": ["BaseException raise"],
     "_verify_kind": ["freeze_plan.Refused raise", "(ValueError, TypeError, AttributeError, KeyError) raise"],
     "_wait_watching_stop": ["subprocess.TimeoutExpired raise"],
     "ask": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
     "baseline_check": ["Refused raise", "freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError) raise"],
     "begin": ["Interrupted raise"],
     "binding_check": ["(provision_operator.Refused, ValueError, TypeError, KeyError, AttributeError) raise", "freeze_plan.Refused raise"],
-    "bound_run_id": ["(Refused, ValueError, RecursionError, AttributeError) answer"],
     "bounded_read": ["(OSError, TypeError, ValueError) raise", "OSError raise"], "canonical_instant": ["(ValueError, OverflowError) raise"],
     "claim_held": ["FileExistsError raise"], "confirm_custody": ["Refused raise"], "confirm_decisions": ["freeze_plan.Refused raise"],
     "confirm_replaced": ["Refused raise"], "create_manifest": ["Refused raise", "FileExistsError raise", "OSError raise"],
@@ -148,15 +150,17 @@ CLAUSES = {
     "registry_check": ["Refused raise"], "registry_guard": ["OSError raise", "Refused raise"], "registry_is_sound": ["Refused raise"],
     "registry_state": ["Refused answer"], "rehearse": ["(Refused, freeze_plan.Refused) raise", "Exception raise"],
     "rehearse_at_freeze": ["Refused raise"], "repair_onetime": ["(Refused, OSError) raise"], "repoint_readiness": ["Refused raise"],
-    "run_dir": ["Refused answer", "OSError raise"], "run_tool": ["(OSError, ValueError, subprocess.SubprocessError) raise"],
+    "run_dir": ["Refused raise", "OSError raise", "Refused answer", "OSError raise"],
+    "run_tool": ["(OSError, ValueError, subprocess.SubprocessError) raise"],
     "run_writer_process": ["(ValueError, OSError) answer", "BaseException raise", "OSError answer", "OSError answer"],
     "same_file": ["OSError answer"], "show": ["(OSError, ValueError) raise"], "signals_trapped.__enter__": ["ValueError answer"],
     "sitting1_bound.__enter__": ["Refused raise", "Refused raise"],
     "sitting1_held.__enter__": ["Refused raise", "OSError raise", "Refused raise", "OSError raise", "Refused raise", "BaseException raise"],
     "sitting1_seen_stopped": ["(Refused, OSError) answer"], "state_is_here": ["Refused raise"], "state_read": ["OSError raise", "Refused raise"],
-    "status": ["Refused answer", "Refused answer", "Refused answer", "Refused answer", "(Refused, OSError) answer", "Refused answer", "Refused answer"],
+    "status": ["OSError answer", "Refused answer", "Refused answer", "Refused answer", "Refused answer", "OSError answer", "(Refused, OSError) answer", "Refused answer", "Refused answer"],
     "status.latch_of": ["(Refused, OSError) answer"], "status.look": ["Refused answer"], "still_here": ["FileNotFoundError answer", "OSError raise"],
-    "stop": ["Refused raise", "(Refused, OSError) answer"], "stop_claims": ["(Refused, OSError, ValueError) answer"],
+    "stop": ["Refused raise", "Interrupted raise"], "stop_claims": ["(Refused, OSError, ValueError) answer"],
+    "stop_without_the_records": ["Refused answer", "OSError answer"],
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"],
     "typed_instant": ["Refused raise"], "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"],
     "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"], "writer_word": ["Refused answer", "Refused answer"]}
@@ -303,7 +307,7 @@ class Claims(r18.Base):
             self.assertIn("STOPPED", act())
         self.stop_file.unlink()
         self.assertEqual(self.status()[1]["stopped"], True)
-        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)
         self.assertEqual((self.status()[1]["chain"], self.status()[1]["stopped"]), ("VALID", True))
 
 
@@ -331,7 +335,9 @@ class Damage(r18.Base):
         return got, n[0], asked[0], self.status()[1]["stopped"]
 
     def test_a_bad_read_ends_nothing(self):
-        good, once = self.reads(()), self.reads((1,))
+        first = self.reads((1,))  # round 22: the first look asks each record only whether it proves a stop; one that cannot be read proves nothing
+        self.assertEqual((first[0], first[3]), (None, False))
+        good, once = self.reads(()), self.reads((2,))
         self.assertEqual((good[0], good[3], once[0], once[3]), (None, False, "RECORD_MALFORMED", False))
         self.assertIsNone(refused(self.call, "begin", "decisions"))
 
@@ -398,8 +404,9 @@ class NoAnswer(r18.Base):
         for foreign in (False, True):
             for command, more in (("stop", ()), ("begin", ("new-resources",)), ("close", ("merge", "--result", "PASS"))):
                 self.new_run("baseline", "decisions", "production-branch-repoint", begun="merge")
-                left = self.run / (".tmp-" + "a" * 32)
+                left = self.run / (".new-" + "a" * 32)  # round 22: the head names it, and it did not land
                 left.write_text("{")
+                self.ks.set_head(json.loads((self.run / "manifest.json").read_text())["run_id"], "%d:%s:PASS" % (len(list(self.run.glob("rec-*.json"))) + 1, sr.sha(b"{")))
                 with patch.object(sr, "code_manifest", side_effect=sr.Refused("CODE_UNLISTED:.DS_Store")) if foreign else contextlib.nullcontext():
                     got = refused(sr.main, [command, *more, "--run", str(self.run), "--plan", str(self.plan) + ("" if foreign else "x")])
                     self.assertEqual(got is None, command == "stop")  # round 22: a stop asks for no plan and no code

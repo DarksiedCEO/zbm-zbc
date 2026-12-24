@@ -2112,4 +2112,5 @@ WITHOUT = {
     'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1)],
     'sitting_runner.HEALTH_STEPS': [((), 'tuple', 5)],
     'sitting_runner.OWNER_ORDER': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4)],
+    'sitting_runner.STOP_EXIT': [((), 'dict', 0), ((), 'dict', 1)],
 }

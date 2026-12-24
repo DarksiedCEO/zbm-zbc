@@ -585,7 +585,7 @@ class SecretCommitBinding(Base):
         ws = self.run / "writer-state.json"
         kept = ws.read_bytes()
         ws.unlink()
-        self.assertExactRefusal("WRITER_NOT_COMPLETE", self.close, "secret-commit", ev)
+        self.assertExactRefusal("WRITER_STATE_MISSING", self.close, "secret-commit", ev)
         ws.write_bytes(kept.replace(b'"attempted_name": null', b'"attempted_name":  null'))  # other bytes, same names
         self.assertExactRefusal("WRITER_STATE_CHANGED", self.close, "secret-commit", {**ev, "services": readback(new=("ledger", "orchestrator"))})
         self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
@@ -1297,7 +1297,8 @@ class EvidenceSingleUse(Base):
         # Round 4: duplicates or reordering are the same evidence; a second deployment record is a different one.
         g2["compliance_deployments"] = g2["compliance_deployments"] + [{"deployment_status": "REMOVED",
                                                                         "stopped_at": "config.load"}]
-        getattr(self.ks if hasattr(self, "ks") else sr.KEYSTORE, "onetime", {}).clear()  # R6-Q1: evidence rule only
+        held = (self.ks if hasattr(self, "ks") else sr.KEYSTORE).onetime  # R6-Q1: evidence rule only: the latches as if they were the second run's
+        held.update(dict.fromkeys(held, sr.load_manifest(run2)[0]["run_id"]))
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "compliance-commission", "--evidence", self.ev(g2), run=run2)
         with self.assertRaises(sr.Refused):

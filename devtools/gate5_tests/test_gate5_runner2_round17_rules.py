@@ -169,7 +169,7 @@ class CommandGuards(T.Base):
                 self.assertEqual(self.call("status"), code)
 
     def test_a_writer_step_closed_by_hand(self):
-        for state, result, code, status in ((False, "PASS", "STEP_FAILED_STOPPED:secret-provision:WRITER_STATE_ABSENT", "FAIL"),
+        for state, result, code, status in ((False, "PASS", "WRITER_STATE_MISSING", "UNKNOWN"),
                                             (False, "FAIL", None, "FAIL"), (True, "PASS", None, "PASS"), (True, "FAIL", None, "FAIL")):
             with self.subTest(state=state, result=result):
                 self.run = self.root / ("run-%s-%s" % (state, result))

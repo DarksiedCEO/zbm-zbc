@@ -364,7 +364,9 @@ class MutagenRT12(r11.Admission):
     def test_M18_uncommitted_tail_on_sitting1_is_stopped(self):
         ids = self.complete_sitting1()
         plan, _ = self.admission_plan(ids)
-        sr._tmp_with(self.run, b"{}")  # a crashed write's leftover temporary file: tail UNCOMMITTED_WRITE
+        left = sr._tmp_with(self.run, b"{}", ".new-")  # a write that crashed between the head and the link
+        rid = json.loads((self.run / "manifest.json").read_text())["run_id"]
+        sr.KEYSTORE.set_head(rid, sr.head_value(len(list(self.run.glob("rec-*.json"))) + 1, sr.sha(left.read_bytes()), "PASS"))
         self.assertExact("SITTING1_STOPPED", self.init_adm, plan, self.adm_dir(), self.run)
 
     def test_M19_stop_record_without_latch_or_file_is_stopped(self):

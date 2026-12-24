@@ -291,12 +291,16 @@ class WriterStateAbsent(r4.Base):
     """rt-counterfeit evidence-forgeable:2262 (high), honest part: the runner died after the UNKNOWN record and
     before the writer; a manual close PASS with no writer-state at all is FAIL + STOP, never PASS or left open."""
 
-    def test_manual_close_without_writer_state_fails_and_stops(self):
+    def test_manual_close_without_writer_state_refuses(self):
+        """Round 22 (L14): it was FAIL + STOP; a file that is not there is no verdict. Never PASS, the step stays open, FAIL is the operator's own word."""
         run = self.history(*before("secret-provision"))
         (self.run / "writer-state.json").unlink(missing_ok=True)
         run.append("secret-provision", "UNKNOWN")  # the crash point: committed, no writer launched
         r = self.try_call("close", "secret-provision", "--result", "PASS")
-        self.assertIn("WRITER_STATE_ABSENT", str(r))
+        self.assertEqual(str(r), "WRITER_STATE_MISSING")
+        self.assertEqual((self.status_of("secret-provision"), sr.status(self.run)["stopped"]), ("UNKNOWN", False))
+        self.assertIn("cannot tell whether the writer was released", sr.status(self.run)["open_step"]["next"])
+        self.try_call("close", "secret-provision", "--result", "FAIL")
         self.assertEqual(self.status_of("secret-provision"), "FAIL")
         self.assertTrue(self.stopped())
 

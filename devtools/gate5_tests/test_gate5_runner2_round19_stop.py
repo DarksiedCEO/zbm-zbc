@@ -47,12 +47,12 @@ class Table(r18.Base):
     def ways(self):
         saved = {}
 
-        def leftover():
-            (self.run / (".tmp-" + "a" * 32)).write_text("{")
+        prepared = self.run / (".new-" + "a" * 32)  # round 22 (R22-Q1): what a crash between the head and the link leaves
 
         def intent():
             saved["head"] = self.head()
-            self.ks.set_head(self.rid, "%d:%s:PASS" % (len(list(self.run.glob("rec-*.json"))) + 1, HEX))
+            prepared.write_text("the record that did not land")
+            self.ks.set_head(self.rid, "%d:%s:PASS" % (len(list(self.run.glob("rec-*.json"))) + 1, sr.sha(prepared.read_bytes())))
 
         def unanchored():
             run = sr.open_run(self.run, self.plan)[0]
@@ -79,6 +79,7 @@ class Table(r18.Base):
 
         def head_back():
             self.ks.set_head(self.rid, saved["head"])
+            prepared.unlink(missing_ok=True)
 
         def chained():
             sr.open_run(self.run, self.plan)[0].append("merge", "STOP", note="x")
@@ -91,7 +92,6 @@ class Table(r18.Base):
             "marker": (lambda: sr.stop_sighted(self.run, "x", decided="STOP_COMMAND"), lambda: None),
             "latch": (lambda: self.ks.set_stop(self.rid), lambda: self.ks.stops.pop(self.rid)),
             "chained STOP": (chained, lambda: None),
-            "UNCOMMITTED_WRITE": (leftover, lambda: (self.run / (".tmp-" + "a" * 32)).unlink(missing_ok=True)),
             "INTENT_WITHOUT_RECORD": (intent, head_back),
             "UNANCHORED_RECORD": (unanchored, lambda: saved["file"].unlink()),
             "a record that cannot be read": (lambda: swap(self.last(), b"{"), lambda: back(self.last())),
@@ -137,7 +137,7 @@ class Table(r18.Base):
             os.close(fd)
 
     # a status that cannot take the lock does not read the chain (another command is writing it) and says BUSY
-    NOT_SEEN_LOCKED = {"UNCOMMITTED_WRITE", "INTENT_WITHOUT_RECORD", "UNANCHORED_RECORD", "chained STOP"}
+    NOT_SEEN_LOCKED = {"INTENT_WITHOUT_RECORD", "UNANCHORED_RECORD", "chained STOP"}
 
     def prepare(self):
         self.new_run(*BEFORE, begun="merge")
@@ -175,13 +175,14 @@ class Table(r18.Base):
                         self.run.rename(away)
                         with patch.object(self, "run", away):
                             rc, st = self.status()
-                            self.assertEqual((rc, st["stopped"]), (2, True), note)
+                            self.assertEqual(rc, 2, note)  # round 22 (L5): at another path nothing says which run this is: UNKNOWN, unless the STOP file is in it
+                            self.assertIn(st["stopped"], (True, "UNKNOWN"), note)
                         away.rename(self.run)
                     with contextlib.suppress(FileNotFoundError):
                         self.stop_file.unlink()
                     self.assertStopped(note)
                     n += 1
-        self.assertEqual(n, 118)
+        self.assertEqual(n, 102)
 
     def test_damage_is_no_stop(self):
         """Round 22 (K5, K8, K10), on the lost-run list (without an exact copy): every damage with every command: refused by name while it lasts, UNKNOWN, no trace; as it was before, the run goes on. Only the
@@ -213,7 +214,7 @@ class Table(r18.Base):
 
     def test_what_is_no_stop(self):
         """A key store that does not answer, a foreign file and a renamed directory: refused, UNKNOWN, and good again after."""
-        for how in ("key store", "foreign file", "renamed"):
+        for how in ("key store", "foreign file", "a temporary file of nobody", "renamed"):
             self.prepare()
             with contextlib.ExitStack() as x:
                 if how == "key store":
@@ -222,6 +223,10 @@ class Table(r18.Base):
                 elif how == "foreign file":
                     (self.run / ".DS_Store").touch()
                     x.callback((self.run / ".DS_Store").unlink)
+                elif how.startswith("a temporary"):  # round 22 (L11): a name proves nothing
+                    left = self.run / (".tmp-" + "a" * 32)
+                    left.write_text("{")
+                    x.callback(left.unlink)
                 else:
                     here, away = self.run, self.run.with_name(self.run.name + "-x")
                     self.run.rename(away)
@@ -230,7 +235,7 @@ class Table(r18.Base):
                     x.callback(away.rename, here)
                 rc, st = self.status()
                 self.assertEqual((rc, st["stopped"], st["stop_held_by"]), (2, "UNKNOWN", []), how)
-                self.assertEqual(st["stop_latch"], "UNREADABLE:KEYSTORE_READ_FAILED" if how == "key store" else "NOT_SET")
+                self.assertEqual(st["stop_latch"], {"key store": "UNREADABLE:KEYSTORE_READ_FAILED", "renamed": "NOT_READ"}.get(how, "NOT_SET"))
                 self.assertIsNotNone(refused(self.call, "begin", "secret-provision"))
                 self.assertIsNotNone(refused(self.mistyped))
             rc, st = self.status()
@@ -246,8 +251,8 @@ class Table(r18.Base):
                     raise OSError(28, "x")
                 return real(path, *a, **k)
             with rs.disk(open=refusing):
-                self.assertFalse(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND").durable, bad)
-        self.assertTrue(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND").durable)
+                self.assertFalse(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND", run_id=self.rid).durable, bad)
+        self.assertTrue(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND", run_id=self.rid).durable)
 
     def test_busy_reads_the_latch(self):
         self.prepare()
@@ -315,9 +320,9 @@ class EveryState(unittest.TestCase):
             got.setdefault(what, set()).add(where)
         self.assertEqual(got["get_stop"], {"latch_read"})
         self.assertEqual(got["stopped"], {"_load_chain", "load_chain", "Run.stopped", "status", "stop_seen"})
-        self.assertEqual(got["latched"], {"Run.__init__", "Run.stopped", "_open_run", "latch_stop", "stop_complete", "stop_seen", "Command.__exit__", "stop"})
-        self.assertEqual(got["tail"], {"load_chain", "Chain.__init__", "Chain.stopped", "Run._commit", "_open_run", "status", "stop"})
-        self.assertEqual(got["stop_recorded"], {"Chain.__init__", "Chain.stopped", "Run._write", "Run._commit", "halt", "stop_complete", "stop"})
+        self.assertEqual(got["latched"], {"Run.__init__", "Run.stopped", "_open_run", "latch_stop", "stop_complete", "stop_seen", "Command.__exit__", "_stop", "open_run", "_key_store_first"})
+        self.assertEqual(got["tail"], {"load_chain", "Chain.__init__", "Chain.stopped", "Run._commit", "_open_run", "status", "_stop"})
+        self.assertEqual(got["stop_recorded"], {"Chain.__init__", "Chain.stopped", "Run._write", "Run._commit", "halt", "stop_complete", "_stop"})
 
     def test_what_is_printed_and_where(self):
         """A go-ahead or a PASS is printed by the frame after its last look (said); anything earlier through say, which looks
@@ -397,7 +402,7 @@ class StopCommand(r18.Base):
                 x.enter_context(patch.object(ks, name, lambda s, *a, f=f: order.append("key store") or f(s, *a)))
             x.enter_context(patch.object(sr, "registry_state", lambda k: loads.append(1) or real(k)))
             x.enter_context(patch.object(sr, "print", lambda *a, **k: order.append("line") if k.get("file") is sys.stderr else None, create=True))
-            self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+            self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)
         self.assertEqual((order[0], order.count("line"), len(loads)), ("line", 1, 1))
         self.assertLess(order.count("key store"), 20)
 
@@ -449,8 +454,11 @@ class SittingOne(r11.Admission):
 
     def stops_with_it(self, how, act):
         self.bound(upto="capacity")
-        target = self.run / {"STOP": "STOP", "leftover": ".tmp-" + "a" * 32}[how]
+        target = self.run / {"STOP": "STOP", "leftover": ".new-" + "a" * 32}[how]
         target.write_bytes(b"{")
+        if how == "leftover":  # a write that a crash cut off between the head and the link
+            rid = json.loads((self.run / "manifest.json").read_text())["run_id"]
+            self.ks.set_head(rid, "%d:%s:PASS" % (len(list(self.run.glob("rec-*.json"))) + 1, sr.sha(b"{")))
         if act == "status":
             self.assertEqual(self.call("status", run=self.d), 2)
         else:

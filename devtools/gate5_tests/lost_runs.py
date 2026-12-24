@@ -7,13 +7,14 @@ from pathlib import Path
 CHECKLIST = Path(__file__).resolve().parents[2] / "docs/deploy/gate5-sitting-checklist.md"
 BEGIN, END = "<!-- lost runs: begin -->\n", "<!-- lost runs: end -->\n"
 LOST_RUNS = (  # (what happens, the test that shows it)
-    ("A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file. The file of the last record that is gone "
-     "(deleted, or a backup one record older put into the directory) looks exactly the same.",
+    ("A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file: the bytes of the record "
+     "are then left under a name that begins with `.new-`. (Without them a file is missing: nothing is ended, row 7.) A kill in the instant after the file is in place leaves the "
+     "same bytes too: if that file is then lost before the next command, it reads as such a crash.",
      "test_gate5_runner2_round21_looks.OneFault.test_secret_provision"),
     ("The key store takes that head, does not say so, and does not show it when asked four more times over 3.5 seconds (all within 30 seconds).",
      "test_gate5_runner2_round20_ends.HeadAnswer.test_with_and_without_an_answer"),
     ("secret-provision: anything that ends the writer after GO before it is done; or, between its record and GO (a few milliseconds), a kill, a run directory "
-     "that cannot be looked at for 2 seconds, or a directory sync that fails four times in 3.5 seconds. The writer starts once per project, "
+     "that cannot be looked at for 2 seconds, or a removal of the prepared bytes or a directory sync that fails four times in 3.5 seconds. The writer starts once per project, "
      "whatever happened (R6-Q1).", "test_gate5_runner2_round21_looks.Looks.test_the_sync_of_the_begin_record"),
     ("compliance-commission: the one-shot was started and did not print COMMISSIONED_CLOSED (the Ledger did not answer, the service was stopped). Its store is no "
      "longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again: close FAIL and contact the coordinator. "
@@ -21,7 +22,7 @@ LOST_RUNS = (  # (what happens, the test that shows it)
     ("Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.",
      "test_gate5_runner2_round21_texts.Lost.test_ctrl_c_at_the_question_of_a_close"),
     ("A guard file with a fatal fact (a Compliance that is still starting is none: wait and read the guard again), a guard of a wrong shape, or a guard file that is no text.", "test_gate5_runner2_round20_ends.GuardText.test_each_kind_of_file"),
-    ("A file of the run (the manifest, a record), its directory, the registry of used evidence or an item of the run in the key store (`KEYSTORE_ITEM_MISSING`: the "
+    ("A file of the run (the manifest, a record), its directory (`RUN_DIR_MISSING`), the registry of used evidence or an item of the run in the key store (`KEYSTORE_ITEM_MISSING`: the "
      "keychain was reset, or this is another Mac or another user: then go back to the first) is damaged or gone, and there is no exact copy. Nothing is ended by it: every "
      "command refuses, and with the exact files back in the same directory the run goes on. `stop` stops the run all the same.",
      "test_gate5_runner2_round19_stop.Table.test_damage_is_no_stop"),
@@ -29,6 +30,9 @@ LOST_RUNS = (  # (what happens, the test that shows it)
      "date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer.", "test_gate5_runner2_round21_texts.Lost.test_the_hour_before_the_first_due"),
     ("More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.",
      "test_gate5_runner2_round21_texts.Lost.test_the_six_hours"),
+    ("The keychain, or the Mac, is put back from a backup after secret-provision or compliance-commission was begun (`ONE_TIME_LATCH_LOST`), or the record of that step is gone "
+     "(`ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE`; also when a begin that was cut off before its record left no prepared bytes): the step can never start again, in any run. Look on Railway "
+     "first, then contact the coordinator.", "test_gate5_runner2_round22_proof.Once.test_after_go_whatever_is_put_back"),
 )
 
 # Round 22 (audit i): the causes that end a run (sitting_runner.ENDS) that no person asked for -> the rows that name them, and the rows nothing in the code ends:
@@ -36,7 +40,7 @@ LOST_RUNS = (  # (what happens, the test that shows it)
 CAUSES = {"RECORD_UNCERTAIN": (1, 2), "WRITER_UNFINISHED": (3,), "SIGNAL": (1, 5), "RAILWAY_CONFIG_APPLY_USED": (6,), "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": (6,),
           "GUARD_EVIDENCE_MALFORMED": (6,), "GUARD_EVIDENCE_UNDECODABLE": (6,)}
 ASKED_FOR = ("STOP_SEEN", "STOP_COMMAND", "OPERATOR_FAIL", "SITTING1_STOPPED")
-NO_CAUSE = (4, 7, 8, 9)
+NO_CAUSE = (4, 7, 8, 9, 10)
 
 
 def listed():

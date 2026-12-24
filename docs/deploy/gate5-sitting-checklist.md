@@ -595,7 +595,7 @@ defended.
   (`BASELINE_VARIABLE_NAME`). Round 6b tightens values and timestamps further (see below). [Superseded for deploy
   keys, `latestDeployment` and `config.build`: see Round 14 "Export shape" and Round 15.]
 - **Writer step closed by hand.** `close secret-provision --result PASS` with no writer-state.json at all is FAIL +
-  STOP (`WRITER_STATE_ABSENT`), never PASS.
+  STOP (`WRITER_STATE_ABSENT`), never PASS. [Round 22: it only refuses, `WRITER_STATE_MISSING`: put the exact file back, or close FAIL. The runner cannot tell whether the writer was released.]
 - **Evidence registry.** One marker with no key-store anchor yet no longer wedges the run; `stop` works whatever
   state the registry is in; the registry lock waits at most 5 s (`EVIDENCE_REGISTRY_BUSY`; before the record the step
   stays open: retry; after the record see round 6b).
@@ -690,7 +690,7 @@ The threat model above is unchanged. What changed, exactly as the code does it (
   `stopped: true` and exit 2; a lock still held after 5 s shows `"registry": "BUSY"` (exit 3: run status again).
 - **Crash leftovers.** A stray `.tmp-<32 hex>` (a record or marker write killed before its link) or
   `.tmp-writer-<16 hex>` (a killed writer checkpoint) in the run directory makes the run load as STOPPED:
-  `status` shows `UNCOMMITTED_TAIL:INTENT_WITHOUT_RECORD` (the head moved) or `UNCOMMITTED_TAIL:UNCOMMITTED_WRITE`,
+  `status` shows `UNCOMMITTED_TAIL:INTENT_WITHOUT_RECORD` (the head moved) or `UNCOMMITTED_TAIL:UNCOMMITTED_WRITE` [Round 22: not any more: such a file refuses, `RUN_DIR_UNEXPECTED_ENTRY`],
   `stopped: true`, exit 2. `stop` works with the file present: latch, STOP file, a chained STOP record (written over
   an anchored intent whose record never landed) and FAIL of the open step. Any other unexpected entry still refuses
   `RUN_DIR_UNEXPECTED_ENTRY`.
@@ -1654,12 +1654,30 @@ A merge commit made on a moved main cannot be repaired in this run.
 another directory at the run's path, or a sitting 1 in such a state, ends nothing. Every command refuses by name for as long as it lasts, says which file, and leaves no mark:
 `status` shows chain `INVALID:<code>`, `stopped: "UNKNOWN"` and `repair`. Put the exact file back into the SAME directory (a copy of the whole directory under its name is not the
 directory: `RUN_DIR_NOT_BOUND_TO_MANIFEST`) and give the same command again. Only the exact bytes let the run go on: the key store holds the sha256 of its last record.
-What the key store or the names of the files say of a stop, a FAIL or a crash is asked first, so no damage hides one. One damage cannot be told from a crash and does
-end the run: the file of the LAST record is gone (row 1 of the list below).
+Every damaged or missing file is named at once. **Put ALL of them back before you give any command.** Never delete a file of the run: a record that the key store does not know
+yet is the run's own; then the keychain is the older one, and there are two ways: the newer keychain back, or `stop`.
+- **What may stop a run for good** is only what is proven to be about this very run: (a) your own word (a STOP file, `stop`, a typed FAIL, Ctrl-C) for the run that the key store names
+  for this path; (b) the key store's own words; (c) a STOP or FAIL record with this run's signature, or the bytes of the last announced record left behind unfinished (`.new-...`: a crash
+  inside a record write, R4-Q6 a); (d) what the running command itself did or read. A file name, a file of another run, or a file that cannot be read stops nothing.
+- **The last record is missing** (`RECORD_MISSING`; R22-Q1, Andre 2026-12-24 08:54 PT): without such leftover bytes nothing is ended; no command goes on until the exact file is back.
+- **After a stop that says `STOP_NOT_ANCHORED`**: give `stop` or `status` again as soon as the keychain answers, BEFORE anything is restored. **Limit:** a stop the key store never took, and
+  that no command looked at afterwards, is lost if the run directory and `.gate5-stops` are BOTH put back to an older state together.
+- **Before you restore the keychain, or the whole Mac, from a backup: stop, and look on Railway first** whether the credential writer or the one-shot of Compliance ran. Begin nothing before
+  the coordinator answered. The runner refuses `ONE_TIME_LATCH_LOST:<step>` when a step that runs once per project was begun and the key store forgot it, and
+  `ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:<step>` when its record is gone: there is no way around either. **Limit:** if the registry of used evidence AND the keychain are both put
+  back and the record is gone, nothing on this Mac remembers the step; only Railway does.
+- **Limits that cannot be seen.** Somebody renames the leftover `.new-...` bytes into the place of the record before any command looked: the run goes on with that exact record (a one-time step
+  stays begun and never starts again). The runner is killed in the instant between the record's file and the removal of its `.new-...` bytes, and that file is lost before the next command: it
+  reads as a crash.
+- **The practice run** uses the same registry and the same keychain as the sitting. It only begins and fails `baseline`, which uses no evidence and is no one-time step, so it leaves nothing that
+  blocks the sitting. Never practise `secret-provision` or `compliance-commission` on the sitting Mac: the project's one start would be used up.
 - **Keep copies.** After each step copy the files of the run directory to another disk (`cp -p <run>/* <copy>/`). `init` keeps the plan as `plan.json` in the run directory: if your plan
   file is gone, begin and close say `PLAN_UNREADABLE` and name that copy.
 - **`stop` always works**: without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
-  `STOP <first 8 characters of the run id>` and says what holds the stop. It does not work when the key store or the disk gives no answer: then ask again.
+  `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
+  `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
+  command halts at its next look; then give `stop` again, which writes the records. Exit status: 0 stopped; 3 the STOP is in place and the other command is still to halt; 2 refused:
+  this `stop` stopped nothing.
 - **While a command waits for an answer, leave the run directory where it is.** If it is moved, the command refuses; no record ever goes into another directory.
 - **After a keychain reset** (or on another Mac) `init` refuses `EVIDENCE_REGISTRY_UNANCHORED:NOTHING_WAS_WRITTEN`: the record of the one-time steps was in that keychain too. It says what to look at on
   Railway and which directory to put away. If the old registry shows that a one-time step was used, or it cannot be read whole, no way is offered: contact the coordinator.
@@ -1679,25 +1697,30 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
 
 **How a run can still be lost** (a new run directory and the coordinator are needed; after the repoint there is no fresh-run recovery):
 <!-- lost runs: begin -->
-1. A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file. The file of the last
-   record that is gone (deleted, or a backup one record older put into the directory) looks exactly the same.
+1. A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file: the bytes of the
+   record are then left under a name that begins with `.new-`. (Without them a file is missing: nothing is ended, row 7.) A kill in the
+   instant after the file is in place leaves the same bytes too: if that file is then lost before the next command, it reads as such a
+   crash.
 2. The key store takes that head, does not say so, and does not show it when asked four more times over 3.5 seconds (all within 30 seconds).
 3. secret-provision: anything that ends the writer after GO before it is done; or, between its record and GO (a few milliseconds), a kill, a
-   run directory that cannot be looked at for 2 seconds, or a directory sync that fails four times in 3.5 seconds. The writer starts once
-   per project, whatever happened (R6-Q1).
+   run directory that cannot be looked at for 2 seconds, or a removal of the prepared bytes or a directory sync that fails four times in 3.5
+   seconds. The writer starts once per project, whatever happened (R6-Q1).
 4. compliance-commission: the one-shot was started and did not print COMMISSIONED_CLOSED (the Ledger did not answer, the service was
    stopped). Its store is no longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again: close FAIL and contact the
    coordinator. Before you start it: the Ledger runs and is healthy.
 5. Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.
 6. A guard file with a fatal fact (a Compliance that is still starting is none: wait and read the guard again), a guard of a wrong shape, or
    a guard file that is no text.
-7. A file of the run (the manifest, a record), its directory, the registry of used evidence or an item of the run in the key store
-   (`KEYSTORE_ITEM_MISSING`: the keychain was reset, or this is another Mac or another user: then go back to the first) is damaged or gone,
-   and there is no exact copy. Nothing is ended by it: every command refuses, and with the exact files back in the same directory the run
-   goes on. `stop` stops the run all the same.
+7. A file of the run (the manifest, a record), its directory (`RUN_DIR_MISSING`), the registry of used evidence or an item of the run in the
+   key store (`KEYSTORE_ITEM_MISSING`: the keychain was reset, or this is another Mac or another user: then go back to the first) is damaged
+   or gone, and there is no exact copy. Nothing is ended by it: every command refuses, and with the exact files back in the same directory
+   the run goes on. `stop` stops the run all the same.
 8. control-activation or schedule-activation is not closed 60 minutes before the first due (11:00 UTC on the day after closed-configuration,
    Los Angeles date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer.
 9. More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.
+10. The keychain, or the Mac, is put back from a backup after secret-provision or compliance-commission was begun (`ONE_TIME_LATCH_LOST`),
+   or the record of that step is gone (`ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE`; also when a begin that was cut off before its record
+   left no prepared bytes): the step can never start again, in any run. Look on Railway first, then contact the coordinator.
 <!-- lost runs: end -->
 
 While production-branch-repoint is only begun there is a way back: see "The way back while the repoint is only begun" below.
