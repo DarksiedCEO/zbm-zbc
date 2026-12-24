@@ -107,8 +107,8 @@ invitation id as the provider's idempotency key.
 - `tests/test_header_deadline.py`: real launcher protocol with deterministic timer advancement, initial and reused
   connections, pipelined requests, body handoff and cleanup; bounded loopback launcher controls.
 - `tests/test_launcher.py`: the real launcher (refusals; one live start on 127.0.0.1).
-- `tests/test_report_page.py`: the report page in process; `tests/test_report_e2e.py`: the real detection-py, audit-py
-  and portal programs on loopback, with a kill, a restart, a revoked and an ended link.
+- `tests/test_report_page.py`: the report page in process, with the committed bytes of a real rendered report. The walk
+  through the real programs is `services/detection-py/tests/test_rr_report_delivery_e2e.py`: its pins cover all three.
 - `tests/test_e2e_real.py` runs `tests/contract_e2e_real.py`: the REAL legal-py and finance-py apps with this page in
   one process (no network): invite -> accept -> Finance issues the invoice, and the negative cases (used, expired,
   wrong client, tampered hash, template changed after the invitation).

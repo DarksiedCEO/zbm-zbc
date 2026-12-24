@@ -255,6 +255,25 @@ def test_no_orders_is_said_not_called_clean(clean):
     assert "There were no orders to check." in section(H.render_html(clean), "Checked, nothing found")
 
 
+@pytest.mark.parametrize("absent", ["left out", "null"])
+def test_a_store_read_for_its_orders_only(scan, absent, monkeypatch):
+    """The catalog and payment switches are off by default: their counts are then not in the scan. ``build_report``
+    gives such a count as None or, in a later version, not at all: both are the same report."""
+    cov = scan["store_coverage"]
+    for key in ("catalog", "payments"):
+        del cov[key]
+    for agent in (BSF, PAY):
+        del cov["agents"][agent]
+        scan["agents_run"].remove(agent)
+    scan["findings"] = [f for f in scan["findings"] if f["agent_id"] == DISC]
+    if absent == "left out":
+        real = rr_report.build_report
+        monkeypatch.setattr(rr_report, "build_report", lambda s: {
+            k: v for k, v in real(s).items() if not (k.endswith("_counts") and v is None)})
+    short = section(H.render_html(scan), "The short answer")
+    assert "We read 58 orders. The one check we ran found something." in short
+
+
 def test_a_read_cut_short_is_said(scan):
     cov = scan["store_coverage"]
     cov["window"].update(truncated_by="max_orders", lookback_limited_by_scope=True)

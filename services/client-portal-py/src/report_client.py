@@ -10,7 +10,6 @@ import base64
 import hashlib
 import re
 from dataclasses import dataclass
-from typing import Optional, Union
 
 import httpx
 
@@ -55,7 +54,7 @@ def check(html: bytes, sha256: str) -> Report:
 
 class ReportClient:
     def __init__(self, base_url: str, token: str, timeout: float = 10.0,
-                 transport: Optional[httpx.BaseTransport] = None):
+                 transport: httpx.BaseTransport | None = None):
         self._url = base_url.rstrip("/") + PATH
         self._headers = {"Authorization": f"Bearer {token}"}
         self._client = httpx.Client(timeout=timeout, transport=transport, follow_redirects=False, trust_env=False)
@@ -63,7 +62,7 @@ class ReportClient:
     def close(self) -> None:
         self._client.close()
 
-    def open(self, token: str, opened: bool) -> Union[Report, NoReport]:
+    def open(self, token: str, opened: bool) -> Report | NoReport:
         """The report behind ``token``. ``opened``: count this as the page being handed out."""
         try:
             with self._client.stream("POST", self._url, json={"token": token, "opened": opened},

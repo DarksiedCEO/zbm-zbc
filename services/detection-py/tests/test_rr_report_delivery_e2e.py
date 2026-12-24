@@ -1,7 +1,10 @@
 """The report's whole way with the REAL programs on this machine: a scan by the real detectors on a made-up store ->
 detection-py ``POST /revenue-recovery/report`` (its launcher) -> audit-py's kept files and link -> audit-py's
-``report_desk`` program -> this portal's program -> the client's browser request. With a kill, a restart, a revoked
-and an ended link. Only the store, the evidence ledger and Compliance are stand-ins. Loopback only."""
+``report_desk`` program -> client-portal-py's program -> the client's browser request. With a kill, a restart, a
+revoked and an ended link. Only the store, the evidence ledger and Compliance are stand-ins. Loopback only.
+
+It lives here because this service's pins cover all three programs (the desk and the portal need uvicorn and httpx
+only); the portal's own tests hold the committed bytes of the same report (tests/fixtures/report.html there)."""
 
 from __future__ import annotations
 
@@ -21,7 +24,9 @@ from pathlib import Path
 
 import pytest
 
-from helpers import ENV
+import rr_report_html
+from _report_html_fx import CLIENT, make_scan
+from conftest import TEST_SERVICE_TOKEN as SERVICE_TOKEN
 
 SERVICES = Path(__file__).resolve().parents[2]
 sys.path.append(str(SERVICES / "audit-py" / "src"))
@@ -32,8 +37,12 @@ from report_links import ReportLinks  # noqa: E402
 OPEN = urllib.request.build_opener(urllib.request.ProxyHandler({})).open     # never through a proxy
 KEY = "test-report-link-key-do-not-use-0123456789"
 DESK_TOKEN = "test-audit-portal-token-do-not-use-01234567"
-SERVICE_TOKEN = "test-shared-secret-do-not-use-in-production"
-CLIENT, JOB = "example-client", "job-0001"
+JOB = "job-0001"
+ENV = {"PORTAL_LEGAL_URL": "http://127.0.0.1:9", "PORTAL_PUBLIC_ORIGIN": "https://accept.zbm.example",
+       "PORTAL_LEGAL_SERVICE_TOKEN": "test-portal-legal-service-token-do-not-use",
+       "PORTAL_LEGAL_CALLER_TOKEN": "test-portal-legal-caller-token-do-not-use-0",
+       "PORTAL_EVIDENCE_KEY": "test-portal-evidence-key-do-not-use-0123456789",
+       "PORTAL_LINK_TAG_KEY": "test-link-tag-key-shared-with-the-portal-do-not-use"}
 
 pytestmark = pytest.mark.live
 
@@ -88,13 +97,12 @@ def world(tmp_path_factory):
     def start(*a, **k) -> Program:
         running.append(Program(tmp, *a, **k))
         return running[-1]
-    detection = SERVICES / "detection-py"
-    done = subprocess.run([sys.executable, "tests/_report_html_fx.py", str(tmp / "scan.json")], cwd=detection,
-                          capture_output=True, text=True, timeout=180, check=False)
-    assert done.returncode == 0, done.stderr[-2000:]
+    mp = pytest.MonkeyPatch()
     try:
-        yield {"tmp": tmp, "start": start, "scan": (tmp / "scan.json").read_bytes(), "detection": detection}
+        scan = json.dumps(make_scan(tmp, mp.setattr)).encode()
+        yield {"tmp": tmp, "start": start, "scan": scan, "detection": SERVICES / "detection-py"}
     finally:
+        mp.undo()
         for p in running:
             p.stop(signal.SIGKILL)
 
@@ -174,6 +182,13 @@ def test_from_a_scan_to_the_clients_browser_through_a_kill_to_a_closed_link(worl
     logs = "".join(p.read_text() for p in tmp.glob("*.log"))
     for secret in (token, short, DESK_TOKEN, KEY, SERVICE_TOKEN, CLIENT, "example-made-up-store", JOB):
         assert secret not in logs
+
+
+def test_the_portals_committed_report_is_what_this_service_renders_today(world):
+    """A new layout fails here until client-portal-py/tests/fixtures/report.html is written again:
+    ``python3 tests/_report_html_fx.py S.json && python3 devtools/rr_report.py S.json --html <that file>``."""
+    committed = (SERVICES / "client-portal-py" / "tests" / "fixtures" / "report.html").read_bytes()
+    assert rr_report_html.html_from_bytes(world["scan"]) == committed
 
 
 def test_the_desk_refuses_to_start_without_its_settings(tmp_path):

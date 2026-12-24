@@ -500,9 +500,9 @@ def _not_checked(rep: dict, missing: list[dict]) -> str:
         total = sum(k for k, _ in parts)
         notes.append(f"{_n(total, 'order')} left out of the discount check. "
                      + " ".join(f"{_sentence(text)[:-1]}: {k:,}." for k, text in parts))
-    gaps = catalog_gaps(rep["catalog_counts"]) if rep["catalog_counts"] else []
+    gaps = catalog_gaps(rep["catalog_counts"]) if rep.get("catalog_counts") else []
     notes += [_sentence(g) for g in gaps]
-    notes += _payment_notes(rep["payment_counts"])
+    notes += _payment_notes(rep.get("payment_counts"))
     notes += [_plain(line) for fn, key in ((R._refund_lines, "refund_counts"), (R._revenue_lines, "revenue_counts"),
                                            (R._shipping_fee_lines, "shipping_fee_counts"))
               for line in fn(rep.get(key))]
@@ -540,7 +540,7 @@ def _gap_text(missing: list[dict]) -> str:
 
 
 def _answer(rep: dict, ran: list[dict], found: list[dict], missing: list[dict]) -> str:
-    c, cc = rep["counts"], rep["catalog_counts"]
+    c, cc = rep["counts"], rep.get("catalog_counts")
     read = []
     if "orders_read" in c:
         read.append(_n(_count(c["orders_read"]), "order"))

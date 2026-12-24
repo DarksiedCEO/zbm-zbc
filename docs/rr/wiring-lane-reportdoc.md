@@ -5,7 +5,7 @@ orchestrator-go POST /revenue-recovery/scan  (exists; not changed)
    | the exact answer bytes
 audit-py  KeptFiles.put(job, "result", bytes)                       src/kept_files.py
    | {client_id, result_b64, result_sha256}
-detection-py POST /revenue-recovery/report                          src/api.py, caller audit_desk
+detection-py POST /revenue-recovery/report                          src/api.py
    -> rr_report_html.html_from_bytes -> rr_report.build_report      src/rr_report_html.py, src/rr_report.py
    | text/html, X-Report-SHA256, X-Report-Version
 audit-py  KeptFiles.put(job, "report", page) ... Andre releases this SHA-256 (the job, not here)
@@ -19,7 +19,9 @@ the client's browser
 
 By hand: `python3 services/detection-py/devtools/rr_report.py SCAN.json --html OUT.html [--sample]`.
 
-**Not wired here.** The job that calls these parts (`services/audit-py`, another lane), the notice to the client, the
+**Not wired here.** The caller `audit_desk` in detection's allowlist (`src/svc_identity.py`): it comes with the job's real
+client, because the list holds only what a caller's code calls. With signed identity on, the route refuses everyone until
+then; with it off (the default) the service token opens it. Also not here: the job that calls these parts (`services/audit-py`, another lane), the notice to the client, the
 deployment settings, the backup of audit-py's folder.
 
 | Rule | Where it holds |

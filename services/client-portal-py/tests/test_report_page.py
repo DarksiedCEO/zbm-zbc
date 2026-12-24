@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import logging
+from pathlib import Path
 
 import httpx
 import pytest
@@ -20,6 +21,7 @@ PORTAL_TOKEN = "test-audit-portal-token-do-not-use-01234567"
 ON = {"PORTAL_REPORT_URL": "http://audit.railway.internal:8490", "PORTAL_REPORT_TOKEN": PORTAL_TOKEN,
       "PORTAL_REPORT_LINK_KEY": KEY}
 LINK = tok("the report", KEY)
+REAL_REPORT_SHA256 = "19af9ce5169e013bead50a54dcf3a481e3fc4d048fb965a9290d029e06dd52fc"
 CSS = "p{color:#17242e}"
 HTML = ('<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>Store audit</title>'
         f"<style>{CSS}</style></head><body><main><p>Two findings.</p></main></body></html>\n").encode()
@@ -66,6 +68,19 @@ def test_the_report_is_served_byte_for_byte_under_strict_headers():
     assert h["cache-control"] == "no-store" and h["referrer-policy"] == "no-referrer"
     assert h["x-robots-tag"] == "noindex, nofollow" and h["x-content-type-options"] == "nosniff"
     assert h["content-type"] == "text/html; charset=utf-8"
+
+
+def test_a_real_report_is_served_byte_for_byte():
+    """The committed bytes of a report detection-py rendered from a made-up store. detection-py's
+    test_rr_report_delivery_e2e.py checks that it still renders exactly these."""
+    page = (Path(__file__).parent / "fixtures" / "report.html").read_bytes()
+    assert hashlib.sha256(page).hexdigest() == REAL_REPORT_SHA256
+    app, desk, *_ = rig()
+    desk.answers[LINK], desk.sha = page, REAL_REPORT_SHA256
+    r = get(app)
+    assert r.status == 200 and r.body == page and b"The short answer" in r.body
+    style = page[page.index(b"<style>") + 7:page.index(b"</style>")]
+    assert base64.b64encode(hashlib.sha256(style).digest()).decode() in r.headers["content-security-policy"]
 
 
 def test_no_security_header_is_sent_twice():
