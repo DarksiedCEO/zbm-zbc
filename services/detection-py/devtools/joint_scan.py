@@ -44,7 +44,8 @@ from _coupon_store import EXPECTED_PLANTED, planted_store  # noqa: E402
 from _ledger_standin import TOKEN as LEDGER_TOKEN  # noqa: E402
 from _ledger_standin import StandinLedger  # noqa: E402
 from _store_fakes import (  # noqa: E402
-    NOW, TOKEN, AllowCompliance, Clock, FakeShopify, allocation, code_app, conn, load_catalog_fixture, write_connections, write_secret)
+    NOW, TOKEN, AllowCompliance, Clock, FakeShopify, allocation, code_app, conn, load_catalog_fixture,
+    write_connections, write_secret)
 from agents.coupon_claims import ClaimBook  # noqa: E402
 from store_connector.ledger import ledger_from_env  # noqa: E402
 from store_connector.service import StoreService  # noqa: E402
