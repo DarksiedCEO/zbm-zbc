@@ -1,0 +1,5 @@
+{
+ "go": false,
+ "service": "client-portal-py",
+ "shards": 2
+}
