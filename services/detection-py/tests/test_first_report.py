@@ -16,8 +16,8 @@ import rr_report
 from conftest import TEST_SERVICE_TOKEN
 import api
 from fastapi.testclient import TestClient
-from _store_fakes import (AllowCompliance, Clock, FakeShopify, MemoryLedger, TOKEN, code_app, conn, order, write_connections,
-                          write_secret)
+from _store_fakes import (AllowCompliance, Clock, FakeShopify, MemoryLedger, TOKEN, code_app, conn, order,
+                          write_connections, write_secret)
 from store_connector.service import StoreService
 
 NOW = datetime(2026, 10, 24, 12, tzinfo=timezone.utc)
@@ -47,7 +47,8 @@ def scan(tmp_path, monkeypatch) -> dict:
     c = TestClient(api.app, headers=AUTH)
     assert c.post("/stores/sync", json={"client_id": "acme"}).status_code == 200
     snap = c.post("/stores/snapshot", json={"client_id": "acme"}).json()
-    found = c.post("/agents/discount-misuse/detect", json={"client_id": "acme", "orders": snap["orders"]}).json()["findings"]
+    found = c.post("/agents/discount-misuse/detect",
+                   json={"client_id": "acme", "orders": snap["orders"]}).json()["findings"]
     found += c.post("/agents/failed-payments/detect", json={
         "client_id": "acme", "as_of": snap["coverage"]["taken_at"], "payments": snap["payments"]}).json()["findings"]
     return {"scan_id": "1" * 32, "client_id": "acme", "data_source": f"shopify:{snap['snapshot_id']}",
@@ -58,7 +59,7 @@ def scan(tmp_path, monkeypatch) -> dict:
 
 def test_failed_payments_are_counted_and_carry_no_dollar_figure_anywhere(scan):
     full = rr_report.build_report(scan)
-    assert any(r["agent_id"] == FAILED and r["amount_usd"] == "777.77" for r in full["findings"])     # the input has one
+    assert any(r["agent_id"] == FAILED and r["amount_usd"] == "777.77" for r in full["findings"])   # it had one
     rep = rr_report.first_report(scan)
     rows = [r for r in rep["findings"] if r["agent_id"] == FAILED]
     assert len(rows) == 3 and all(r["amount_usd"] is None and not r["quotable"] for r in rows)
