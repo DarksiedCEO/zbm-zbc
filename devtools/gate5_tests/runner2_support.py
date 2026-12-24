@@ -569,6 +569,7 @@ def git_repo(path):
 
 
 _MERGE_FIXTURE = []
+_BEFORE = []
 
 
 def merge_fixture():
@@ -596,10 +597,15 @@ def before_the_merge():
 
     @contextlib.contextmanager
     def block():
+        if _BEFORE:  # inside another such block: main is the base already
+            yield
+            return
         main_is(base)
+        _BEFORE.append(1)
         try:
             yield
         finally:
+            _BEFORE.clear()
             main_is(merged)
     return block()
 

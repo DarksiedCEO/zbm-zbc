@@ -65,6 +65,9 @@ def got(o, path):
 
 
 class Slips(run20.Base):
+    def setUp(self):
+        self.enterContext(rs.before_the_merge())  # once for a whole test
+
     def accepted(self, step, kind, ev):
         """The facts a begin with this file records, or None when it refuses."""
         _, run, now = self.at(step, kind)
@@ -77,15 +80,18 @@ class Slips(run20.Base):
             return None
         return facts
 
-    def rest(self, step, facts, change=lambda step, kind, ev: ev):
+    def rest(self, step, facts, change=lambda step, kind, ev: ev, status="UNKNOWN"):
         """Every evidence given after this begin, judged with the record the slip left: [(step, kind, refusal)] of those refused."""
         out, on = [], False
         for s, k, ev, run, now in self.seen:
-            on = on or (s == step and k not in [kind for x, kind in BEGIN_FILES if x == step])
+            if status == "PASS" and s == step:
+                on = True
+                continue  # the files of a closed step were judged: what follows is another step's
+            on = on or (s == step and (s, k) not in BEGIN_FILES)
             if not on:
                 continue
             run = copy.copy(run)
-            run.chain = sr.Chain([{**r, "facts": {**(r["facts"] or {}), **facts}} if (r["step"], r["status"]) == (step, "UNKNOWN") else {**r} for r in run.chain], "0" * 64, False)
+            run.chain = sr.Chain([{**r, "facts": {**(r["facts"] or {}), **facts}} if (r["step"], r["status"]) == (step, status) else {**r} for r in run.chain], "0" * 64, False)
             self.carry(run, change)
             r = self.verify(s, k, change(s, k, copy.deepcopy(ev)), run, now)
             if r is not None:
@@ -102,9 +108,9 @@ class Slips(run20.Base):
                 if ids.get(name) == since and when(r["at"]) > when(new[1]):
                     r["facts"] = {**r["facts"], "ids": {**r["facts"]["ids"], "deployment": {**ids, name: list(new)}}}
 
-    def shows(self, step, name, new):
-        """Every file given after this begin shows `new` ([id, creation time]) in place of the deployment that ran at the begin."""
-        since = self.newest(self.at(step, dict(BEGIN_FILES)[step])[1], name)
+    def shows(self, step, name, new, since=None):
+        """Every file given after this begin (or close) shows `new` ([id, creation time]) in place of the deployment that ran then."""
+        since = since or self.newest(self.at(step, dict(BEGIN_FILES)[step])[1], name)
 
         def change(s, k, ev):
             if type(ev) is not dict:
@@ -192,6 +198,56 @@ class Slips(run20.Base):
                         self.assertEqual(self.rest(step, facts, self.shows(step, name, again)), [])
         self.assertEqual(n, 3)  # where the slipped time is met again before that service is deployed anyway
 
+    def test_after_one_slip_in_a_close_file_the_right_files_finish(self):
+        """The same for every file a step closes with. Only a deployment (its id or its creation time) is compared with a later file; one
+        more deployment of that service is the way out, and it finishes the sitting."""
+        n, outs = 0, set()
+        for step, kind, good, run, now in self.seen:
+            if (step, kind) in BEGIN_FILES or type(good) is not dict:
+                continue
+            honest, shapes = self.facts_of(step, kind, good, run, now), set()
+            for path in leaves(good):
+                shape = tuple("#" if type(k) is int else k for k in path)
+                if "latestDeployment" in path:  # two of the twelve services: one a later step deploys, one it does not
+                    if got(good, path[:path.index("latestDeployment")])["service"]["name"] not in ("finance", "detection"):
+                        continue
+                elif "#" in shape:
+                    if shape in shapes:
+                        continue
+                    shapes.add(shape)
+                for wrong in slips(got(good, path))[:1]:
+                    ev = copy.deepcopy(good)
+                    put(ev, path, wrong)
+                    n += 1
+                    facts = self.facts_of(step, kind, ev, run, now)
+                    if facts is None or facts == honest:
+                        continue
+                    left = self.rest(step, facts, status="PASS")
+                    if not left:
+                        continue
+                    row = got(good, path[:-1])
+                    exported = "latestDeployment" in path
+                    name = got(good, path[:-2])["service"]["name"] if exported else path[1]
+                    since = ["", row["id"], row["at"]] if exported else ["", row["deployment_id"], row["deployment_created_at"]]
+                    with self.subTest(step=step, path=path, wrong=str(wrong)[:40]):
+                        key = (step, "time" if path[-1] in ("at", "deployment_created_at") else path[-1], left[0][2].split(":")[0])
+                        outs.add(key)
+                        self.assertEqual(left[0][2].split(":")[1], name)
+                        again = [str(uuid.uuid4()), stamp(now + dt.timedelta(milliseconds=5))]
+                        self.assertEqual(self.rest(step, facts, self.shows(step, name, again, since), "PASS"), [])
+        self.assertGreater(n, 250)
+        older, changed = "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST", "DEPLOYMENT_CREATED_AT_CHANGED"
+        self.assertEqual(outs, {("baseline", "id", older), ("baseline", "time", changed), (REPOINT, "deployment_id", older), (REPOINT, "time", changed),
+                                     ("closed-configuration", "id", older), ("closed-configuration", "time", changed),
+                                     ("routing", "deployment_id", older), ("routing", "time", changed)})
+
+    def facts_of(self, step, kind, ev, run, now):
+        try:
+            with rs.before_the_merge():
+                return sr.verify_facts(kind, copy.deepcopy(ev), run.d, self.frozen, step=step, ctx=run, now=now)[1] or {}
+        except sr.Refused:
+            return None
+
     def looked_again(self, s, k, ev, **change):
         """The way out of a wrong digest in the begin file: one more capture of the four rows, in the close file."""
         if (s, k) == (REPOINT, "repoint"):
@@ -203,7 +259,7 @@ class Slips(run20.Base):
 class AnotherLook(Slips):
     """images_again: what it must be, and what the record says."""
     test_the_list_of_begin_files_is_complete = test_the_honest_files_finish = test_after_one_slip_the_right_files_finish = None
-    test_a_wrong_time_of_a_deployment_the_run_had_not_seen = None
+    test_a_wrong_time_of_a_deployment_the_run_had_not_seen = test_after_one_slip_in_a_close_file_the_right_files_finish = None
 
     def close(self, slip, change=lambda ev: None, again=True):
         """(refusal or None, note, facts, the refusal's lines) of the close after a begin whose digests were changed by `slip`."""
