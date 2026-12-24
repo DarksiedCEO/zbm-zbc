@@ -4162,7 +4162,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             # Round 15/16: an id already recorded in this run (any earlier record's facts value, note or evidence digest:
             # a deployment id, a commit, a receipt; compared case-insensitively, never against a facts key) refuses.
             # Offline the runner cannot prove the receipt is new to the alert provider; that stays the operator's.
-            need(rid.casefold() not in recorded_strings(run_of(d, ctx)), 'ALERT_RECEIPT_REUSED')
+            need(rid.casefold() not in known_values(run_of(d, ctx), frozen), 'ALERT_RECEIPT_REUSED')
             return (note + '; control health and authentication PASS as read back; alert delivery receipt id ' + json.dumps(rid) + ' (compare it with the alert '
                     'mail, not with a deployment) well-formed '
                     'and not one recorded earlier in this run (recorded; its delivery is the operator\'s readback, '
@@ -4212,7 +4212,9 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
                 + ' (fresh; new deployment ids); ledger on the owner image set at ledger-switch (fresh; new deployment '
                 'id)' + others), facts
     if kind == 'commission':
-        return commission_check(ev), None
+        note, digest = commission_check(ev), ev['log_sha256']
+        need(digest not in known_values(run_of(d, ctx), frozen), 'COMMISSION_LOG_DIGEST_IS_ANOTHER_VALUE_OF_THIS_RUN:COPY_IT_FROM_THE_OUTPUT_OF_THE_ONE_SHOT')
+        return note + '; log digest ' + digest + ' as the one-shot printed it', {'log_sha256': digest}
     if kind == 'crash':
         # Round 17 (rt-revenant p4_old_crash): the approved target (D09), a deployment id this run has not recorded
         # before, and a crash after this step's begin.
@@ -4876,6 +4878,14 @@ def recorded_strings(run):
                 out.add(x.casefold())
         walk(r.get('facts'))
     return out
+
+def known_values(run, frozen):
+    """Round 22 (K38): every value this run knows that could be copied into the place of a new one: what its records hold (recorded_strings), each id, commit and
+    sha256 that stands anywhere in its plan, its manifest or its records, its chain head, the seed, and the names of services and steps."""
+    text = json.dumps([frozen, run.m, list(run.chain)]).casefold()
+    head = getattr(run.chain, 'head_sha', ZERO)
+    return {*recorded_strings(run), *re.findall('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|[0-9a-f]{40}', text), head, head[:8],
+            SEED_SHA256, *freeze_plan.ALL_SERVICES, *BY_NAME}
 
 def production_readback(services, run, names, step, now, redeployed=(), ledger=None):
     """Per service: repo, production branch, full production commit, the repoint image digest, and its deployment (see
@@ -6327,7 +6337,7 @@ class Rehearsal:
         if kind == 'commission':
             self.apply(name)
             row = {'proposal_id': 'rehearsal', 'log_records': 1}
-            return {'state': 'COMMISSIONED_CLOSED', 'seed_sha256': SEED_SHA256, 'log_sha256': ZERO, 'seed_approved': False,
+            return {'state': 'COMMISSIONED_CLOSED', 'seed_sha256': SEED_SHA256, 'log_sha256': sha(b'rehearsal: the log'), 'seed_approved': False,
                     'listener_started': False, 'scheduler_started': False,
                     'start_command_readback': self.state['services']['compliance']['deploy'].get('startCommand'),
                     'start_command_captured_at': self.tick(),
