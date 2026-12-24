@@ -204,13 +204,13 @@ class DecisionRules(DecisionsFile):
             d = live()
             d["decisions"].append({"id": "D17-new-question", "status": status, "blocks": []})
             with self.subTest(status):
-                self.assertExact("DECISIONS_BLOCKS_EMPTY:D17-new-question", fp.check_decisions, d)
+                self.assertExact("DECISIONS_BLOCKS_EMPTY:\"D17-new-question\":NOT_OUR_WORDS", fp.check_decisions, d)
                 inputs = fp.read_inputs()
                 inputs["open_decisions.json"] = json.dumps(d).encode()
-                self.assertExact("DECISIONS_BLOCKS_EMPTY:D17-new-question", fp.freeze,
+                self.assertExact("DECISIONS_BLOCKS_EMPTY:\"D17-new-question\":NOT_OUR_WORDS", fp.freeze,
                                  json.dumps(synthetic_baseline()), reviewed_head(), inputs)
                 self.use_decisions(d)
-                self.assertExact("DECISIONS_BLOCKS_EMPTY:D17-new-question", sr.open_blockers, "admission")
+                self.assertExact("DECISIONS_BLOCKS_EMPTY:\"D17-new-question\":NOT_OUR_WORDS", sr.open_blockers, "admission")
 
     def test_note_names_every_unresolved_id_by_status(self):
         d = live()
@@ -244,12 +244,12 @@ class DecisionRules(DecisionsFile):
     def test_ids_unique_and_in_grammar(self):
         d = live()
         d["decisions"].append(dict(d["decisions"][0]))
-        self.assertExact("DECISIONS_DUPLICATE_ID:D01-portal-before-writer", fp.check_decisions, d)
+        self.assertExact("DECISIONS_DUPLICATE_ID:\"D01-portal-before-writer\":NOT_OUR_WORDS", fp.check_decisions, d)
         d = live()
         d["decisions"][0]["id"] = "D01 portal"
         inputs = fp.read_inputs()
         inputs["open_decisions.json"] = json.dumps(d).encode()
-        self.assertExact("DECISIONS_ID:D01 portal", fp.freeze, json.dumps(synthetic_baseline()), reviewed_head(),
+        self.assertExact("DECISIONS_ID:\"D01 portal\":NOT_OUR_WORDS", fp.freeze, json.dumps(synthetic_baseline()), reviewed_head(),
                          inputs)
 
     def test_positive_control_ad_hoc_row_still_reports_what_it_blocks(self):
@@ -294,10 +294,10 @@ class DecisionTextOnScreen(DecisionsFile):
             with self.subTest(repr(bad)):
                 inputs = fp.read_inputs()
                 inputs["open_decisions.json"] = json.dumps(d).encode()
-                self.assertExact("DECISIONS_TEXT_CHARACTER:D14-audit-price", fp.freeze,
+                self.assertExact("DECISIONS_TEXT_CHARACTER:\"D14-audit-price\":NOT_OUR_WORDS", fp.freeze,
                                  json.dumps(synthetic_baseline()), reviewed_head(), inputs)
                 self.use_decisions(d)
-                self.assertExact("DECISIONS_TEXT_CHARACTER:D14-audit-price", sr.open_blockers, "admission")
+                self.assertExact("DECISIONS_TEXT_CHARACTER:\"D14-audit-price\":NOT_OUR_WORDS", sr.open_blockers, "admission")
 
     def test_positive_control_live_texts_are_printable_ascii(self):
         """Positive control (holds on 6266814f too): every live text field is already printable ASCII, and D07's text
@@ -347,10 +347,10 @@ class ReadbackCrossService(Exact, r4.Base):
         self.history("new-resources", "closed-configuration", "secret-provision")
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "secret-commit", "--evidence", self.ev(T.guard()))
-        new = T.readback(new=("ledger", "orchestrator"))
+        new = T.readback(new=("ledger",))
         new["ledger"] = self.again(rows["orchestrator"], new["ledger"])
         new["orchestrator"] = self.again(rows["ledger"], new["orchestrator"])
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
+        ev = {"staged_services": ["compliance", "ledger", "legal"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": new}
         self.assertExact("READBACK_ID_OF_OTHER_SERVICE:ledger:orchestrator", self.close, "secret-commit", ev)
 
@@ -359,9 +359,9 @@ class ReadbackCrossService(Exact, r4.Base):
         self.history("new-resources", "closed-configuration", "secret-provision")
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "secret-commit", "--evidence", self.ev(T.guard()))
-        new = T.readback(new=("ledger", "orchestrator"))
+        new = T.readback(new=("ledger",))
         new["detection"] = self.again(rows["stripe-gateway"], new["detection"])  # not redeployed, wrong service's id
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
+        ev = {"staged_services": ["compliance", "ledger", "legal"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
               "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": new}
         self.assertExact("READBACK_DEPLOYMENT_IDS_NOT_DISTINCT", self.close, "secret-commit", ev)  # round 19: the readback shows it twice
 

@@ -128,7 +128,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_templates_stage_fin_data_dir_not_the_inert_finance_data_dir
             test_values_target_names_are_not_credentials test_admission_freezes_with_the_portal_as_the_plan_stages_it
             test_d07_resolution_rewritten test_the_plans_own_commands_are_not_secrets
-            test_deploy_fields_are_the_derivation typed test_a_check_that_is_removed_is_noticed test_damage_is_no_stop whole test_before_anything_is_written""",
+            test_deploy_fields_are_the_derivation typed test_a_check_that_is_removed_is_noticed test_damage_is_no_stop whole test_before_anything_is_written ready""",
         "the subject is that several modules hold the same function: they are compared with each other": """
             test_every_module_has_the_same_one""",
         "a random run id, printed and stored: the two must be the same": """
@@ -138,7 +138,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
         "the length of the subject, compared with a literal": """
             test_read_baseline test_positive_control_live_file_parses
             test_writer_binding_reads_inventory_through_the_model_and_accepts_the_adopt_export
-            test_image_source_check_is_a_sitting_start_check""",
+            test_image_source_check_is_a_sitting_start_check test_production test_what_is_cut_is_said_and_the_end_stays""",
         "the row holds the function under test or its input, not an answer": """
             test_input_map_must_be_exactly_the_code_owned_list test_plan_and_evidence_size_limits_are_exact
             test_chain_head_must_name_the_last_record test_an_unexpected_error_does_not_skip_it test_the_tries_of_the_latch_and_of_an_anchor
@@ -158,7 +158,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_phases_and_pins_from_the_same_bytes test_every_row_printed_and_each_resolved_row_typed
             test_a_wrong_time_of_a_deployment_the_run_had_not_seen test_every_value_is_listed_and_confirmed_one_by_one
             test_a_failed_deployment_typed_as_running test_two_rows_swapped_after_a_redeploy_of_both test_whoever_reads_its_own_id_is_the_only_one
-            test_the_way_out_is_a_redeploy_and_a_new_export""",
+            test_the_way_out_is_a_redeploy_and_a_new_export test_a_second_start_writes_nothing""",
         "two sides are counted or ordered against each other, or against this module's own computation; the literals are beside it": """
             test_screen_is_framed_exact_and_within_100_columns test_the_cli_path_lists_every_prompt_first_and_execute_is_silent
             test_a_change_on_an_unwritten_service_is_caught_at_the_end test_plan_and_check_entry_refuse_the_same_ledger_maps

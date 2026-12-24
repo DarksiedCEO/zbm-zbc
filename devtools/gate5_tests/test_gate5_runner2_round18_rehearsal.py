@@ -469,7 +469,7 @@ class Rehearsed(unittest.TestCase):
             real = os.open
 
             def read_only(path, flags, *a, **k):
-                self.assertFalse(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT), path)
+                self.assertFalse(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT) and path != os.devnull, path)  # git's standard input is nothing (round 22)
                 return real(path, flags, *a, **k)
             asked = []
             real_run = subprocess.run

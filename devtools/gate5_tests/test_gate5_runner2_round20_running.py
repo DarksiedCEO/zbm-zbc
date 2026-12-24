@@ -434,8 +434,8 @@ class NeverPasses(r19e.Admission):
                     self.assertIsNone(self.freeze(self.production(change))[0])
         for name, (service, field, value, change) in self.MORE.items():
             with self.subTest(name):
-                self.assertEqual(refused(self.decide, (service, field, value)), "DECISIONS_ADMISSION_CHANGES:D16-seo:"
-                                 "NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK:%s:%s" % (service, field))
+                self.assertEqual(refused(self.decide, (service, field, value)), "DECISIONS_ADMISSION_CHANGES:\"D16-seo\":NOT_OUR_WORDS:"
+                                 "NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK:%s:\"%s\":NOT_OUR_WORDS" % (service, field))
                 with patch.object(fp, "never_passes", lambda s, f: False):  # were the entry allowed: production like that is refused all the same
                     self.decide((service, field, value))
                     got = self.freeze(self.production(change))[0]

@@ -107,7 +107,7 @@ class EveryEntryIsEnforced(unittest.TestCase):
 RAISED_ELSEWHERE = {
     **{"capacity|" + c: "refused:CAPACITY_" + c for c in (
         "ALL_FIVE_STORES_REQUIRED", "FRESH_MEASUREMENT_REQUIRED", "MEASUREMENT_SCHEMA", "NONNEGATIVE_BYTE_COUNTS_REQUIRED", "STORE_MEASUREMENT_SCHEMA")},
-    **{"decision|bad text in " + k: "refused:DECISIONS_TEXT_CHARACTER:D01-a" for k in ("decided_by", "question", "resolution")},
+    **{"decision|bad text in " + k: "refused:DECISIONS_TEXT_CHARACTER:\"D01-a\":NOT_OUR_WORDS" for k in ("decided_by", "question", "resolution")},
     **{"halts on|" + c: "refused:%s|halted:%s" % (c, c) for c in (
         "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE", "RAILWAY_CONFIG_APPLY_USED")},
     # round 22: the case itself says whether the refusal told what to do

@@ -141,7 +141,7 @@ class EndOfSittingOne(Base):
         self.at_capacity()
         for name, (change, label, _) in CHANGES.items():
             with self.subTest(name):
-                self.assertEqual(refused(self.close, "capacity", self.capacity(change=change)), "END_STATE_NOT_THE_PLANS:" + label)
+                self.assertEqual(refused(self.close, "capacity", self.capacity(change=change)), "END_STATE_NOT_THE_PLANS:" + rs.shown(label))
         self.assertEqual(self.close("capacity", self.capacity()), 0)
 
     def test_every_later_phase_counts(self):
@@ -267,7 +267,7 @@ class Admission(Base):
         for name, (change, label, _) in CHANGES.items():
             with self.subTest(name):
                 got, _ = self.freeze(self.production(change))
-                self.assertTrue(got.startswith("ADMISSION_UNNAMED_CHANGE:1:" + label), got)
+                self.assertTrue(got.startswith("ADMISSION_UNNAMED_CHANGE:1:" + rs.shown(label)), got)
                 self.assertFalse(self.adm_plan.exists())
 
     def test_the_refusal_says_what_to_record_and_recording_it_passes(self):
@@ -298,7 +298,7 @@ class Admission(Base):
                 self.assertEqual(self.freeze(self.production(seo))[0], "ADMISSION_UNNAMED_CHANGE:1:seo:source", status)
         self.decide(good)
         both = self.production(seo, names("legal", add=["X_Y"]))
-        self.assertEqual(self.freeze(both)[0], "ADMISSION_UNNAMED_CHANGE:1:legal:names-extra:X_Y")
+        self.assertEqual(self.freeze(both)[0], "ADMISSION_UNNAMED_CHANGE:1:legal:names-extra:\"X_Y\":NOT_OUR_WORDS")
         self.decide(("legal", "deploy:drainingSeconds", 46))
         for v in (46.0, "46", True, 47):  # exactly the value
             self.assertIsNotNone(self.freeze(self.production(put("legal", "config", "deploy", "drainingSeconds", v)))[0])
@@ -378,7 +378,7 @@ class DecisionEntries(unittest.TestCase):
         good = {"service": "seo", "field": "source", "value": {"image": SEO_NEW}}
         check = lambda *cs, **k: refused(fp.check_decisions, {"decisions": [{**row, "admission_changes": list(cs), **k}]})  # noqa: E731
         self.assertIsNone(check(good, {**good, "service": "volume:ledger", "field": "name-reported", "value": "x"}, {**good, "service": "environment", "field": "region"}))
-        bad = "DECISIONS_ADMISSION_CHANGES:D16-seo"
+        bad = "DECISIONS_ADMISSION_CHANGES:\"D16-seo\":NOT_OUR_WORDS"
         for c in ({**good, "value": None}, {**good, "service": "nobody"}, {**good, "service": "volume:seo-x"}, {**good, "service": ["seo"]}, {**good, "field": ""},
                   {**good, "field": "a b"}, {**good, "field": "*"}, {**good, "field": 5}, {**good, "x": 1}, {k: v for k, v in good.items() if k != "field"}, "seo",
                   {**good, "value": "x" * 4001}, {**good, "value": "a\u202eb"}, {**good, "value": "Bearer abcdef12"}, {**good, "value": {"a": ["sk_live_" + "Q" * 20]}}):
@@ -388,7 +388,7 @@ class DecisionEntries(unittest.TestCase):
         self.assertEqual(check(*[{**good, "field": "deploy:a%d" % i} for i in range(33)]), bad)
         self.assertEqual(check(good, {**good, "value": 1}), bad + ":NAMED_TWICE")
         two = [{**row, "admission_changes": [good]}, {**row, "id": "D17-x", "admission_changes": [good]}]
-        self.assertEqual(refused(fp.check_decisions, {"decisions": two}), "DECISIONS_ADMISSION_CHANGES:D17-x:NAMED_TWICE")
+        self.assertEqual(refused(fp.check_decisions, {"decisions": two}), "DECISIONS_ADMISSION_CHANGES:\"D17-x\":NOT_OUR_WORDS:NAMED_TWICE")
 
     def test_andre_sees_it_and_his_fingerprint_covers_it(self):
         row = {"id": "D16-seo", "status": "RESOLVED", "blocks": [], "resolution": "yes",

@@ -57,7 +57,7 @@ PHASE_SET = {
     "owner-limits": ["finance", "ledger", "legal", "seo"],
     "control-activation": ["coordinator", "observer"],
 }
-WRITER_NAMES = ["compliance.COMPLIANCE_LEGAL_CALLER_TOKEN", "compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "orchestrator.DETECTION_SERVICE_TOKEN"]
+WRITER_NAMES = ["compliance.COMPLIANCE_LEGAL_CALLER_TOKEN", "compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "legal.LEGAL_LINK_TAG_KEY"]  # absent in every world of these tests, but the map
 
 
 def compliance_names(written=WRITER_NAMES):
@@ -580,22 +580,22 @@ class SecretCommitBinding(Base):
     def test_vacuous_evidence_without_writer_state_refuses(self):
         # Round 7 (rt-counterfeit vacuous-success-condition:1456): well-formed evidence, so the refusal comes from the
         # writer-state binding itself (exact codes), not from the schema.
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES,
-              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
+        ev = {"staged_services": ["compliance", "ledger", "legal"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES,
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger",))}
         ws = self.run / "writer-state.json"
         kept = ws.read_bytes()
         ws.unlink()
         self.assertExactRefusal("WRITER_STATE_MISSING", self.close, "secret-commit", ev)
         ws.write_bytes(kept.replace(b'"attempted_name": null', b'"attempted_name":  null'))  # other bytes, same names
-        self.assertExactRefusal("WRITER_STATE_CHANGED", self.close, "secret-commit", {**ev, "services": readback(new=("ledger", "orchestrator"))})
+        self.assertExactRefusal("WRITER_STATE_CHANGED", self.close, "secret-commit", {**ev, "services": readback(new=("ledger",))})
         self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
 
     def test_mismatched_names_refuse(self):
         (self.run / "writer-state.json").write_text(json.dumps(
             {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
         for ev in (self.base_shape(["totally-unrelated-service"]),
-                   {**staged("ledger-switch"), **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES[:2], "services": readback(new=("ledger", "orchestrator"))},
-                   {**staged("ledger-switch"), **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES + ["seo.SEO_X"], "services": readback(new=("ledger", "orchestrator"))}):
+                   {**staged("ledger-switch"), **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES[:2], "services": readback(new=("ledger",))},
+                   {**staged("ledger-switch"), **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES + ["seo.SEO_X"], "services": readback(new=("ledger",))}):
             with self.subTest(ev=str(ev)[:60]), self.assertRaises(sr.Refused):
                 self.close("secret-commit", ev)
         self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
@@ -605,8 +605,8 @@ class SecretCommitBinding(Base):
             self.fail("base has no writer-state binding")
         (self.run / "writer-state.json").write_text(json.dumps(
             {"status": "COMPLETE_HOLD", "completed_names": WRITER_NAMES, "attempted_name": None}))
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": list(reversed(WRITER_NAMES)),
-              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
+        ev = {"staged_services": ["compliance", "ledger", "legal"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": list(reversed(WRITER_NAMES)),
+              "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger",))}
         self.assertEqual(self.close("secret-commit", ev), 0)
         self.assertEqual(self.status_of("secret-commit"), "PASS")
 
@@ -857,9 +857,9 @@ class EvidenceFuzzNeverCrashes(Base):
         return {
             "baseline": self.baseline, "repoint": repoint(self.frozen), "staged": staged("owner-limits"),
             "production_readback": merge_evidence(readback()),
-            "secret_commit": {"staged_services": ["compliance", "ledger", "orchestrator"], "staged_names": WRITER_NAMES,
+            "secret_commit": {"staged_services": ["compliance", "ledger", "legal"], "staged_names": WRITER_NAMES,
                               "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "live_names_captured_at": __import__("runner2_support").captured_at(), "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(),
-                              "services": readback(new=("ledger", "orchestrator"))},
+                              "services": readback(new=("ledger",))},
             "ledger_switch": {**staged("ledger-switch"), "compliance_names_captured_at": __import__("runner2_support").captured_at(), "compliance_variable_names": compliance_names()},
             "routing": {**staged("routing"), "services": routing_rb()},
             "seo_activation": {"staged_services": ["seo"], "unrelated_staged_changes": 0,
@@ -1810,8 +1810,8 @@ class ChainAndManifestRules(Base):
         self.history("production-branch-repoint", "secret-provision")
         from runner2_support import chain_begin
         chain_begin(self.run, self.plan, "secret-commit")  # round 7: the readback is captured after the begin
-        good = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES,
-                "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "live_names_captured_at": __import__("runner2_support").captured_at(), "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
+        good = {"staged_services": ["compliance", "ledger", "legal"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES,
+                "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "live_names_captured_at": __import__("runner2_support").captured_at(), "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger",))}
         self.assertTrue(sr.verify("secret_commit", good, self.run, self.frozen))
         for ev, code in (({**good, "staged_names": WRITER_NAMES[:2] + ["orchestrator.OTHER_NAME"]},
                           "SECRET_COMMIT_NAMES_NOT_WRITER_STATE"),

@@ -370,7 +370,7 @@ CASES = {
         ('freeze_plan.SERVICE_KEYS', (), 'tuple', 0), ('freeze_plan.SERVICE_KEYS', (0,), 'set', 0),]),
     'closed-configuration|converge|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 2),]),
-    'closed-configuration|converge|what it says': ('["converge: 1 differences, every one removed by a frozen closed-configuration operation (table above); against the state after them: 1 differences (finance:names-extra:FINANCE_DATA_DIR). compared: ser ... 7499bf7fa5e8665d499fbd2d5291b817eb11bb49376f8615d3e2aa0bdee9ff78', [
+    'closed-configuration|converge|what it says': ('["converge: 1 differences, every one removed by a frozen closed-configuration operation (table above); against the state after them: 1 differences (finance:names-extra:\\"FINANCE_DATA_DIR\\":NOT_OUR_WOR ... e28fbba4babaa9f91a6f8d78a5ba19daf8b25d3afabb3da5bb4ce6aee0ad1864', [
         ('sitting_runner.CONVERGE_SETTINGS', (), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (2, 1), 'row', 0),
         ('sitting_runner.EVIDENCE_KINDS', (2, 1, 0, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (2, 1, 0, 1, 0), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (2, 1, 0, 1, 0), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (2, 1), 'row', 1),
@@ -943,11 +943,11 @@ CASES = {
         ('freeze_plan.ALL_VOLUMES', (), 'tuple', 5),]),
     'decision|admission change of volume:seo': ('ok', [
         ('freeze_plan.ALL_VOLUMES', (), 'tuple', 6),]),
-    'decision|bad text in decided_by': ('refused:DECISIONS_TEXT_CHARACTER:D01-a', [
+    'decision|bad text in decided_by': ('refused:DECISIONS_TEXT_CHARACTER:"D01-a":NOT_OUR_WORDS', [
         ('freeze_plan.DECISION_TEXT_FIELDS', (), 'tuple', 2),]),
-    'decision|bad text in question': ('refused:DECISIONS_TEXT_CHARACTER:D01-a', [
+    'decision|bad text in question': ('refused:DECISIONS_TEXT_CHARACTER:"D01-a":NOT_OUR_WORDS', [
         ('freeze_plan.DECISION_TEXT_FIELDS', (), 'tuple', 0),]),
-    'decision|bad text in resolution': ('refused:DECISIONS_TEXT_CHARACTER:D01-a', [
+    'decision|bad text in resolution': ('refused:DECISIONS_TEXT_CHARACTER:"D01-a":NOT_OUR_WORDS', [
         ('freeze_plan.DECISION_TEXT_FIELDS', (), 'tuple', 1),]),
     'decision|blocks backup-proof': ('ok', [
         ('freeze_plan.BLOCK_NAMES', (), 'set', 1),]),
@@ -989,11 +989,11 @@ CASES = {
         ('freeze_plan.BLOCK_NAMES', (), 'set', 25),]),
     'decision|status DEFERRED': ('ok', [
         ('freeze_plan.DECISION_STATUSES', (), 'tuple', 1),]),
-    'decision|status DEFERRED blocks nothing': ('refused:DECISIONS_BLOCKS_EMPTY:D01-a', [
+    'decision|status DEFERRED blocks nothing': ('refused:DECISIONS_BLOCKS_EMPTY:"D01-a":NOT_OUR_WORDS', [
         ('freeze_plan.LISTED_BLOCKERS', (), 'tuple', 0),]),
     'decision|status FOUNDER_CONFIRMATION_REQUIRED': ('ok', [
         ('freeze_plan.DECISION_STATUSES', (), 'tuple', 2),]),
-    'decision|status FOUNDER_CONFIRMATION_REQUIRED blocks nothing': ('refused:DECISIONS_BLOCKS_EMPTY:D01-a', [
+    'decision|status FOUNDER_CONFIRMATION_REQUIRED blocks nothing': ('refused:DECISIONS_BLOCKS_EMPTY:"D01-a":NOT_OUR_WORDS', [
         ('freeze_plan.LISTED_BLOCKERS', (), 'tuple', 1),]),
     'decision|status OPEN': ('ok', [
         ('freeze_plan.DECISION_STATUSES', (), 'tuple', 4),]),

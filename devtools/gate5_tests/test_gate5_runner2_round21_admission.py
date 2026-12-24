@@ -140,7 +140,8 @@ class OneJudgement(unittest.TestCase):
                 for n in ast.walk(f):
                     if isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("not_older", "runs_now", "judge_deployments", "known_before"):
                         got.setdefault(n.func.id, set()).add(f.name)
-        self.assertEqual(got, {"not_older": {"deployment_rule", "judge_deployments"}, "runs_now": {"judge_deployments", "runs_the_plan"},
+        # commission_export_check asks it of the Ledger alone, before the one-shot: the other services need not run yet, so judge_deployments does not fit.
+        self.assertEqual(got, {"not_older": {"deployment_rule", "judge_deployments"}, "runs_now": {"judge_deployments", "runs_the_plan", "commission_export_check"},
                                "judge_deployments": {"verify_facts", "since_sitting1"}, "known_before": {"verify_facts", "since_sitting1"}})
 
 

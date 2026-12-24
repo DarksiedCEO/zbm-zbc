@@ -337,7 +337,7 @@ class ReadbackReplay(Exact, r4.Base):
     """rt-revenant replay-accepted:2012 and stale-state-accepted:1675."""
 
     def secret_commit_ev(self, services):
-        return {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
+        return {"staged_services": ["compliance", "ledger", "legal"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
                 "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": services}
 
     def merged(self):
@@ -359,7 +359,7 @@ class ReadbackReplay(Exact, r4.Base):
         # Round 8: per service (the first staged repo-sourced service, sorted, that kept merge's id).
         msg = self.assertRefused("READBACK_REPLAYED:", self.close, "secret-commit", self.secret_commit_ev(replay))
         self.assertTrue(msg.endswith(":secret-commit"), msg)  # round 19: its begin export showed them last
-        self.assertEqual(self.close("secret-commit", self.secret_commit_ev(T.readback(new=("ledger", "orchestrator")))), 0)
+        self.assertEqual(self.close("secret-commit", self.secret_commit_ev(T.readback(new=("ledger",)))), 0)
 
     def test_rows_replayed_into_routing_refuse(self):
         rows = self.merged()

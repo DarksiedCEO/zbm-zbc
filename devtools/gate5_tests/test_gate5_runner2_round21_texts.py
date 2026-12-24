@@ -97,7 +97,7 @@ class Advice(landed.Landed):
         for text, says, never in ((None, "cannot tell whether the writer was released", "it ran: close"),
                                   ('{"status": "COMPLETE_HOLD", "completed_names": ["ledger.LEDGER_CALLERS"]}', "close secret-provision --result PASS", "FAIL"),
                                   ('{"status": "COMPLETE_HOLD", "completed_names": ["ledger.LEDGER_CALLERS", "legal.LEGAL_LINK_TAG_KEY"]}', "WRITER_NOT_COMPLETE:2_OF_1_WRITES", "--result PASS"),
-                                  ('{"status": "COMPLETE_HOLD", "completed_names": ["ledger.NOBODY"]}', "WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:ledger.NOBODY", "--result PASS"),
+                                  ('{"status": "COMPLETE_HOLD", "completed_names": ["ledger.NOBODY"]}', 'WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:\\"ledger.NOBODY\\":NOT_OUR_WORDS"', "--result PASS"),
                                   ('{"status": "COMPLETE_HOLD"}', "did NOT finish", "--result PASS"),
                                   ('{"status": "UNKNOWN"}', 'did NOT finish (its state file says "UNKNOWN")', "PASS"), ('{"status": "PREFLIGHT"}', 'did NOT finish (its state file says "PREFLIGHT")', "PASS"),
                                   ('{"status": 5}', "did NOT finish", "PASS"), ("{}", "did NOT finish", "PASS"), ('{"status": "CLOSE PASS\\nNOW"}', "did NOT finish", "--result PASS"),

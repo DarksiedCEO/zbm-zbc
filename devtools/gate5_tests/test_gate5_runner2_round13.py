@@ -34,7 +34,7 @@ import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round10 as r10  # noqa: E402
 import test_gate5_runner2_round11 as r11  # noqa: E402
 import writer_binding as wb  # noqa: E402
-from runner2_support import (begin_facts, begun_at, captured_at, chain_pass, closed_configuration_close, converged_values, inventory_export,  # noqa
+from runner2_support import (shown, begin_facts, begun_at, captured_at, chain_pass, closed_configuration_close, converged_values, inventory_export,  # noqa
                              live_shape_export, plan_export, reviewed_head)
 from table_pins import K  # noqa: E402
 
@@ -111,7 +111,7 @@ class ConvergeFullComparison(LiveBase):
         mutate(ev)
         msg = refused(self.close_cc, ev)
         self.assertIsNotNone(msg)
-        self.assertTrue(msg.startswith("CONVERGE_INCOMPLETE:") and want_prefix in msg, msg)
+        self.assertTrue(msg.startswith("CONVERGE_INCOMPLETE:") and shown(want_prefix) in msg, msg)
 
     def test_every_field_class_refuses(self):
         cases = [

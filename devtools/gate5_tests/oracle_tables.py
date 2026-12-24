@@ -1565,6 +1565,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                          {'re': '(?<!\\\\)(?=\'((?:[^"\\\'\\\\\\r\\n]|\\\\.){1,200})\'\\s{0,64}:)',
                                           'flags': 32}]]},
                     'KEY_PLACE': {'re': '(?:^|[\\r\\n{}\\[\\],"\\x27]|[0-9]|true|false|null)[ \\t]{0,64}\\Z', 'flags': 32},
+                    'STATED': {'re': '(?:\\A|(?<=[\\r\\n]))[^\\w\\\\\\r\\n]*"(railway_config_apply_used|stopped_at|deployment_status)"\\s{0,64}:\\s{0,64}(?:(true|1)\\b|"([^"\\\\\\r\\n]{1,200})")',
+                               'flags': 32},
                     'NOT_A_GUARD': 'THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence',
                     'GUARD_IN_EXPORT': 'THE_EXPORT_FILE_IS_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_EXPORT_WITH_--production-export',
                     'ONE_TIME_STEPS': {'tuple': ['secret-provision', 'compliance-commission']},

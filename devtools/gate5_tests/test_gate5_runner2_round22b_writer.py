@@ -304,13 +304,14 @@ def tool_calls(source):
 class EveryTool(unittest.TestCase):
     # Every program of a sitting that may start a process, and how many starts it has. Round 22: the runner and the freeze belong here too, one line each.
     STARTS = {"provision_operator.py": 2, "converged_values_readback.py": 0, "writer_binding.py": 0, "binding_proposal.py": 0, "capacity_report.py": 0,
-              "credential_plan.py": 0, "provisioning_session.py": 0}
+              "credential_plan.py": 0, "provisioning_session.py": 0, "freeze_plan.py": 0, "sitting_runner.py": 2}
+    NEEDS_THE_TERMINAL = {"sitting_runner.py": 1}  # the writer: it asks the operator for GO and for the values
 
     def test_every_start_says_what_its_standard_input_is(self):
         for f, n in self.STARTS.items():
             calls = tool_calls((GATE5 / f).read_text())
             self.assertEqual((f, len(calls)), (f, n))
-            self.assertEqual([line for line, given in calls if not given], [], f)
+            self.assertEqual(len([line for line, given in calls if not given]), self.NEEDS_THE_TERMINAL.get(f, 0), f)
 
     def test_the_check_sees_a_start_that_does_not(self):
         self.assertEqual(tool_calls("subprocess.run(a, timeout=1)\nsubprocess.Popen(a, stdin=x)\nsubprocess.run(a, **more)"), [(1, []), (2, ["stdin"]), (3, [])])

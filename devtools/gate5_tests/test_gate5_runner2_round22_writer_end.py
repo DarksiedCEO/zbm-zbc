@@ -3,11 +3,15 @@ left; the one-shot starts only with a Ledger that runs. Real processes, the real
 import collections
 import contextlib
 import errno
+import hashlib
 import io
 import json
 import os
+import pty
+import re
 import signal
 import sys
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -16,6 +20,8 @@ from unittest.mock import patch
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS.parents[1] / "deploy/gate5"))
 sys.path.insert(0, str(TESTS))
+import credential_plan as cp  # noqa: E402
+import freeze_plan as fp  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import runner2_support as rs  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
@@ -25,6 +31,7 @@ import test_gate5_runner2_round20_running as run20  # noqa: E402
 import test_gate5_runner2_round21_looks as looks  # noqa: E402
 import test_gate5_runner2_round22b_writer as lane  # noqa: E402
 from table_pins import K  # noqa: E402
+from test_credential_plan import fixture  # noqa: E402
 from test_provision_operator import Fake  # noqa: E402
 
 refused, STEPS = r18.refused, landed.STEPS
@@ -382,6 +389,83 @@ class TheRealWriter(landed.Landed):
                 got = self.begin(argv, patch.object(sr, "onetime_not_lost", lambda *a, **k: None))
             self.assertRegex(got[0], "^WRITER_PREFLIGHT_NOTHING_BEGUN:")
             self.assertEqual(self.sets(), n)
+
+
+class OnTheNamesOfProduction(TheRealWriter):
+    """Rule 34 where the sitting meets it: the real writer on the names production really has (the pull of 2026-12-22): 20 of the 81 slots of the credential plan are there, four of them
+    maps of callers; one is sealed. A refusal here would sit on a step that starts only once."""
+    test_the_whole_way = test_one_failed_sync_and_one_failed_look = test_killed_after_its_last_word_and_before_it = test_a_second_start_writes_nothing = None
+    SEALED = ("legal", "LEGAL_SERVICE_TOKEN")
+
+    def ready(self):
+        rs.restart(self)
+        self.baseline, _ = rs.live_shape_export("sitting", captured=rs.captured_at(40))
+        self.frozen = fp.freeze(json.dumps(self.baseline), rs.reviewed_head())
+        self.plan.write_text(json.dumps(self.frozen))
+        b, inv = rs.binding_for(self.baseline), {k: c._value for k, c in fixture().items() if c._value is not None}
+        value = lambda slot: inv[slot if slot in inv else cp.role_of(slot)]  # noqa: E731
+        have = {(s, n) for s, r in b["services"].items() for n in r["names"]}
+        self.there = have & cp.REQUIRED
+        grants = {hashlib.sha256(value(role).encode()).hexdigest(): cp.grant(*to) for role, to in cp.LEDGER.items() if role in self.there}
+        inv[cp.LEDGER_MAP] = json.dumps(grants)
+        self.values, plan = {s + "." + n: value((s, n)) for s, n in cp.REQUIRED if (s, n) in inv or cp.role_of((s, n)) in inv}, rs.plan_values(1798023600)
+        self.box = Path(os.path.realpath(self.root / "tool"))
+        (self.box / "bin").mkdir(parents=True, exist_ok=True)
+        tool = self.box / "bin/railway"
+        tool.write_text(lane.RAILWAY % (sys.executable, str(self.box)))
+        tool.chmod(0o755)
+        for s, r in b["services"].items():
+            data = {"RAILWAY_PROJECT_ID": b["project_id"], "RAILWAY_ENVIRONMENT_ID": b["environment_id"], "RAILWAY_PROJECT_NAME": b["project_name"],
+                    "RAILWAY_ENVIRONMENT_NAME": b["environment_name"], "RAILWAY_SERVICE_ID": r["id"], "RAILWAY_SERVICE_NAME": s}
+            data.update({n: self.values[s + "." + n] if (s, n) in self.there else plan.get(s, {}).get(n, "0" if n == "BACKUP_LAUNCH_ENABLED" else "set") for n in r["names"] if (s, n) != self.SEALED})
+            (self.box / r["id"]).write_text(json.dumps(data))
+        (self.box / "stdin").write_text("")
+        self.binding = self.root / "binding.json"
+        self.binding.write_text(json.dumps(b))
+        self.history(*STEPS[:STEPS.index("secret-provision")])
+        return ["begin", "secret-provision", "--binding", str(self.binding), "--evidence", self.ev(rs.inventory_export(self.frozen, b))]
+
+    @contextlib.contextmanager
+    def operator(self):
+        """A terminal for the writer, and somebody who types what it asks for."""
+        ours, theirs = pty.openpty()
+        kept, self.asked, seen = (os.dup(0), os.dup(2)), [], [""]
+
+        def types():
+            with contextlib.suppress(OSError):
+                while True:
+                    seen[0] += os.read(ours, 4096).decode()
+                    for label in re.findall(r"([a-z-]+\.[A-Z0-9_]+) (?:existing value|NEW value from the password manager)(?: repeat)? \(hidden\): ", seen[0]):
+                        self.asked.append(label)
+                        seen[0] = ""
+                        os.write(ours, (self.values[label] + "\n").encode())
+        sys.stderr.flush()
+        os.dup2(theirs, 0)
+        os.dup2(theirs, 2)
+        t = threading.Thread(target=types, daemon=True)
+        t.start()
+        try:
+            yield
+        finally:
+            os.dup2(kept[0], 0)
+            os.dup2(kept[1], 2)
+            for fd in (*kept, theirs):
+                os.close(fd)
+            t.join(5)
+            os.close(ours)
+
+    def test_production(self):
+        argv = self.ready()
+        maps = {*cp.CALLERS, cp.LEDGER_MAP}
+        self.assertEqual((len(self.there), len(cp.REQUIRED), len(self.there & maps), self.SEALED in self.there), (20, 81, 4, True))
+        got = self.begin(argv, self.operator(), patch.object(sys, "stdin", io.StringIO()))
+        self.assertEqual(got, (None, "PASS", False), self.asked)
+        self.assertEqual(sorted(set(self.asked)), sorted(x for x in self.asked[::2]))  # each asked twice
+        self.assertEqual(set(self.asked), {"legal.LEGAL_SERVICE_TOKEN", "coordinator.BACKUP_B2_APPLICATION_KEY", "coordinator.BACKUP_B2_KEY_ID", "coordinator.BACKUP_RESTIC_PASSWORD",
+                                           "observer.BACKUP_RESEND_API_KEY"})  # the sealed one, and the four a person enters
+        begun, passed = (json.loads(f.read_text())["facts"] for f in sorted(self.run.glob("rec-*.json"))[-2:])
+        self.assertTrue(self.sets() == begun["planned_writes"] == len(passed["completed_names"]) > 40)
+        self.assertEqual({x for x in passed["completed_names"] if tuple(x.split(".")) in self.there} - {".".join(m) for m in maps}, set())
 
 
 class TheCloseOfTheOneShot(looks.OneFault):

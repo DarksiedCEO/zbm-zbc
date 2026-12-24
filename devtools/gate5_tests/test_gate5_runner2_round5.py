@@ -620,7 +620,7 @@ class MutagenR4(r4.Base):
         (d / "report_README.md").mkdir()
         with patch.object(sr, "ROOT", d), patch.object(sr, "DECISIONS", d / "open_decisions.json"):
             sr._reset_snapshot()
-            self.assertRefused("CODE_UNLISTED:report_README.md", sr.code_manifest)
+            self.assertRefused("CODE_UNLISTED:\"report_README.md\":NOT_OUR_WORDS", sr.code_manifest)
 
     def test_M79_secret_shaped_key_refuses(self):
         self.assertRefused("SECRET", sr.load_evidence, self.ev({"sk_live_" + "Q" * 20: "x"}))

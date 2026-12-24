@@ -934,7 +934,7 @@ def code_manifest():
                                                                    for n in listed), 'CODE_LIST_INVALID')
     seen = set()
     for rel, kind in code_entries(ROOT):
-        need(rel in listed and kind == 'file', 'CODE_UNLISTED:' + safe_text(rel)[:80])
+        need(rel in listed and kind == 'file', 'CODE_UNLISTED:' + credential_plan.outside(rel))
         seen.add(rel)
     missing = sorted(listed - seen)
     need(not missing, 'CODE_FILE_MISSING:' + (missing[0] if missing else ''))
@@ -1225,7 +1225,7 @@ def _mark_stop(marker, where):
             pass
         fsync_dir(base.parent)
         try:
-            write_new(marker, {'reason': safe_text(where)[:200]})
+            write_new(marker, {'reason': credential_plan.shortened(safe_text(where), 200)})
             return True
         except OSError:  # it exists, or it was created and could not be filled: its name is what counts
             fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW)
@@ -1359,7 +1359,8 @@ def run_tool(args, code, ok=(0,), timeout=30, quiet=False, data=None, env=None):
     left = timeout if _DEADLINE[0] is None else min(timeout, _DEADLINE[0] - time.monotonic())
     need(left > 0, code)
     try:
-        r = subprocess.run(args, input=data, capture_output=True, timeout=left, env=env)
+        # Round 22, rule 36: a tool that is given nothing to read gets no terminal either: it cannot stop and ask.
+        r = subprocess.run(args, stdin=subprocess.DEVNULL if data is None else None, input=data, capture_output=True, timeout=left, env=env)
     except (OSError, ValueError, subprocess.SubprocessError):
         raise Refused(code) from None
     need(r.returncode in ok and not (quiet and r.stderr.strip()), code)
@@ -2563,7 +2564,7 @@ def write_stop(d, name, reason):
     """The runner's own plain STOP file, never raising. True only if THIS call wrote it: an entry that is already there
     (the operator's own, which the operator may delete) is not this runner's durable write (round 18)."""
     try:
-        write_new(d / STOP_FILE, {'stopped_at': name, 'reason': safe_text(reason)[:200]})
+        write_new(d / STOP_FILE, {'stopped_at': name, 'reason': credential_plan.shortened(safe_text(reason), 200)})
         return True
     except OSError:
         return False
@@ -2750,7 +2751,7 @@ def next_of(name, writer):
         return ('the state file of the writer (writer-state.json) is damaged: it does not say what the writer did. If you have the exact file: put it back and give close ' + name +
                 ' --result PASS. Otherwise some values may be written in production, and the writer can be started only once: close ' + name + ' --result FAIL and contact the coordinator')
     if writer is not None:  # round 21 (J16): it was released and did not finish
-        return ('the writer did NOT finish (its state file says ' + json.dumps(safe_text(writer)[:80]) + '): some values may be written in production, and it can be started '
+        return ('the writer did NOT finish (its state file says ' + json.dumps(credential_plan.shortened(safe_text(writer), 80)) + '): some values may be written in production, and it can be started '
                 'only once; close ' + name + ' --result FAIL and contact the coordinator')
     # Round 22 (L14): the record of this step is written before the writer gets its go-ahead, so nothing here says whether it got it.
     return ('no writer-state.json in the run directory. The runner cannot tell whether the writer was released: either it never was, or it ran and its state file is gone. It can be '
@@ -2790,7 +2791,7 @@ def status(d):
             return 'SET'
         except (Refused, OSError) as e:
             unknown.append('latch')
-            return 'UNREADABLE:' + named(e)[:80]
+            return 'UNREADABLE:' + credential_plan.shortened(named(e), 80)
 
     def answered(out, latch):
         sighting = look()
@@ -2810,7 +2811,7 @@ def status(d):
             kind_of[0] = m['kind'] if m is not None else None
             latch = latch_of(lambda: named_run(d, keystore()))
         except Refused as e:
-            latch = 'UNREADABLE:' + named(e)[:80]
+            latch = 'UNREADABLE:' + credential_plan.shortened(named(e), 80)
             unknown.append('manifest')
         return answered({'stopped': None, 'chain': 'BUSY', 'tail': None, 'steps': steps({}), 'stop_latch': latch}, latch)
     try:
@@ -2835,7 +2836,7 @@ def status(d):
             if tail == UNANCHORED_RECORD:
                 chain_ok += ':STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST'
         except Refused as e:
-            chain_ok = 'INVALID:' + safe_text(e)[:200]
+            chain_ok = 'INVALID:' + credential_plan.shortened(safe_text(e), 200)
             try:
                 repair = getattr(all_damage(e, d, known), 'more', ())
             except OSError:
@@ -2850,7 +2851,7 @@ def status(d):
             if str(e) == 'EVIDENCE_REGISTRY_BUSY':
                 registry = 'BUSY'  # another run holds it longer than the lock wait: retry status (exit 3)
             else:  # BROKEN: every begin and close refuses until it is back as it was; UNREADABLE: no answer now
-                registry = ('BROKEN:' if str(e) in REGISTRY_DAMAGE or str(e).startswith((LATCH_LOST, RECORD_GONE)) else 'UNREADABLE:') + named(e)[:100]
+                registry = ('BROKEN:' if str(e) in REGISTRY_DAMAGE or str(e).startswith((LATCH_LOST, RECORD_GONE)) else 'UNREADABLE:') + credential_plan.shortened(named(e), 100)
                 repair = repair or getattr(e, 'more', ())
                 unknown.append('registry')
         if kind_of[0] == 'admission' and (known is None or known.anchor is None or known.anchor.split(':')[1] != m_sha):
@@ -2867,10 +2868,10 @@ def status(d):
                 if str(e) == 'SITTING1_LOCKED':
                     sitting1 = 'BUSY'
                 elif sitting1_stops(str(e)):
-                    sitting1 = 'BINDING_BROKEN:' + safe_text(e)[:100]
+                    sitting1 = 'BINDING_BROKEN:' + credential_plan.shortened(safe_text(e), 100)
                     found.add('SITTING1')
                 else:
-                    sitting1 = 'UNREADABLE:' + safe_text(e)[:100]
+                    sitting1 = 'UNREADABLE:' + credential_plan.shortened(safe_text(e), 100)
                     unknown.append('sitting1')
             if sitting1 == 'BINDING_BROKEN:SITTING1_CHANGED':
                 unknown.append('sitting1')
@@ -2887,7 +2888,7 @@ def status(d):
                 due = (chain_facts(chain, 'closed-configuration') or {}).get('first_due_utc_seconds')
                 out['control_schedule_activation_deadline'] = first_due_deadline(due)
             except Refused as e:
-                out['control_schedule_activation_deadline'] = 'UNAVAILABLE:' + safe_text(e)[:60]
+                out['control_schedule_activation_deadline'] = 'UNAVAILABLE:' + credential_plan.shortened(safe_text(e), 60)
         answered(out, latch)
         opened = next((n for n, st in state.items() if st == 'UNKNOWN'), None)
         if opened is not None and out['stopped'] is False:
@@ -3190,7 +3191,7 @@ def changes_since(now, end):
         else:
             unnamed.append({'service': place, 'field': field, 'value': value})
     if unnamed:
-        raise refused_with('ADMISSION_UNNAMED_CHANGE:%d:%s:%s' % (len(unnamed), unnamed[0]['service'], unnamed[0]['field']), [
+        raise refused_with('ADMISSION_UNNAMED_CHANGE:%d:%s:%s' % (len(unnamed), unnamed[0]['service'], labels_text([unnamed[0]['field']])), [
             {'changed_since_sitting1_without_a_decision': u, 'how': 'take a new export: this one does not report the value, and a value that '
              'is not reported cannot be approved' if u['value'] is None else 'if Andre approves exactly this change, add this object to '
              'admission_changes of a RESOLVED decision in open_decisions.json, then freeze the admission plan again; otherwise put it '
@@ -3280,6 +3281,14 @@ def staged_names_of(model):
     writer's own, and only begin of secret-commit accepts those)."""
     return sorted(n + '.' + x for n, s in model['services'].items() for x in s['stagedChanges'])
 
+def labels_text(labels, most=200, sep=';'):
+    """Round 22, rule 35 (K21): the labels of compare() for a person. They are our words but one: the name of a variable somebody gave production."""
+    out = []
+    for x in labels:
+        ours, mark, name = x.partition('-extra:')  # names-extra, and the writer's trigger-extra
+        out.append(ours + mark + credential_plan.outside(name) if mark else x)
+    return credential_plan.shortened(sep.join(out), most)
+
 def compare_note(model, expected):
     """Round 16: the PASS note, GENERATED from comparison(): exactly the fields compared (with how many entities) and
     exactly the fields not compared (with how many and why). Round 18: what is staged is stated from the export as given."""
@@ -3288,7 +3297,7 @@ def compare_note(model, expected):
     left = ', '.join('%s (%d: %s)' % (p, n, why) for p, (n, why) in c['not_compared'].items())
     staged = staged_names_of(model)
     head = ('equal in every compared field' if not c['diffs']
-            else str(len(c['diffs'])) + ' differences (' + ';'.join(c['diffs'])[:2000] + ')')
+            else str(len(c['diffs'])) + ' differences (' + labels_text(c['diffs'], 2000) + ')')
     return (head + '. compared: ' + done + '. not compared: ' + (left or 'nothing') + '. staged in the export: '
             + (str(len(staged)) + ' names, read as present: ' + ', '.join(staged) if staged else 'nothing'))
 
@@ -3314,7 +3323,7 @@ def proven_export(ev, frozen, step, run, after, now, code, incomplete, skew_afte
     model = export_for(ev, frozen, after, now, code, skew_after=skew_after,
                        portal_names=expected['services']['client-portal']['variableNames'], staged=staged)
     left = compare(model, expected)
-    need(not left, incomplete + ':' + ';'.join(left)[:200])
+    need(not left, incomplete + ':' + labels_text(left))
     return export_note(ev, model, expected)
 
 def commission_export_check(ev, frozen, run, now):
@@ -3326,7 +3335,7 @@ def commission_export_check(ev, frozen, run, now):
     own = want['services']['compliance']
     own['variableNames'] = sorted({*own['variableNames'], *model['services']['compliance']['stagedChanges']})
     left = compare(model, want)
-    need(not left, 'COMMISSION_DRIFT:' + ';'.join(left)[:200])
+    need(not left, 'COMMISSION_DRIFT:' + labels_text(left))
     for n in MUST_RUN_FIRST['compliance-commission'][0]:  # rule 33 (K30): the one-shot asks the Ledger, and can be spent only once
         ld = next(s['latestDeployment'] for s in ev['services'] if s['service']['name'] == n)
         need(ld is not None, 'DEPLOYMENT_GONE:' + n)
@@ -3344,7 +3353,7 @@ def end_state_check(ev, frozen, run, after, now):
         image_of_its_own({'client-portal': digest}, frozen)
     expected = expected_end(frozen, run_facts(run), model)
     left = compare(model, expected)
-    need(not left, 'END_STATE_NOT_THE_PLANS:' + ';'.join(left)[:200])
+    need(not left, 'END_STATE_NOT_THE_PLANS:' + labels_text(left))
     ran = runs_the_plan(ev, frozen, run)
     portal = expected['services']['client-portal']
     return (export_note(ev, model, expected) + ran + '. taken from the export, by their form only: the portal image '
@@ -3411,7 +3420,7 @@ def converge_begin(ev, frozen, run, now):
     diffs = compare(model, expected)
     planned = phase_effects(frozen, 'closed-configuration')
     drift = [x for x in diffs if x not in planned]
-    need(not drift, 'CONVERGE_BEGIN_DRIFT:' + ';'.join(drift)[:200])
+    need(not drift, 'CONVERGE_BEGIN_DRIFT:' + labels_text(drift))
     return diffs, model, expected
 
 def converge_roles(diffs):
@@ -3452,7 +3461,7 @@ def plan_converges(frozen):
     model = {**now, 'services': {n: {'latestDeployment': None, **e} for n, e in now['services'].items()}}
     planned = phase_effects(frozen, 'closed-configuration')
     left = [x for x in compare(model, goal) if x not in planned]
-    need(not left, 'PLAN_DOES_NOT_CONVERGE:' + ';'.join(left)[:200])
+    need(not left, 'PLAN_DOES_NOT_CONVERGE:' + labels_text(left))
 
 CONVERGED_VALUES_KEYS = {'captured_at', 'roles'}
 
@@ -3919,7 +3928,7 @@ def image_source_check():
     files = image_source_files()
     need(len(files) == IMAGE_SOURCE_COUNT, 'IMAGE_SOURCE_DRIFT:FILE_SET')
     for f in files:
-        need(is_kind(REPO_ROOT / f, stat.S_ISREG), 'IMAGE_SOURCE_DRIFT:' + f[:120])
+        need(is_kind(REPO_ROOT / f, stat.S_ISREG), 'IMAGE_SOURCE_DRIFT:' + credential_plan.outside(f))
     digest = sha(canonical({f: sha(snap(REPO_ROOT / f, CODE_LIMIT, 'IMAGE_SOURCE')) for f in files}))
     need(digest == IMAGE_SOURCE_DIGEST, 'IMAGE_SOURCE_DRIFT')
 
@@ -4031,7 +4040,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         # Rule 34: a name the inventory showed at the begin was not written, except the maps of callers: the writer adds its own callers to these.
         had = {s + '.' + n for s, x in expected_after('closed-configuration', frozen, run_facts(run_of(d, ctx)))['services'].items() for n in x['variableNames']}
         there = sorted(set(names) & had - {s + '.' + n for s, n in {*credential_plan.CALLERS, credential_plan.LEDGER_MAP}})
-        need(not there, 'WRITER_NAMES_THAT_WERE_THERE_BEFORE:' + ','.join(there)[:200])
+        need(not there, 'WRITER_NAMES_THAT_WERE_THERE_BEFORE:' + credential_plan.shortened(','.join(there), 200))
         return note + ' (' + str(len(names)) + ' names)', {'writer_state_sha256': state_sha,
                                                          'completed_names': sorted(names)}
     if kind == 'inventory':
@@ -4589,7 +4598,7 @@ def _baseline_check(ev, frozen, evidence_sha, now):
     # Round 14 (brief item 1): after the named checks, the ONE full comparison against the frozen baseline (every
     # field the export model keeps; latestDeployment is not compared: it changes with every deploy).
     left = compare(model, expected_after('baseline', frozen, {}))
-    need(not left, 'BASELINE_DRIFT_FIELDS:' + ';'.join(left)[:200])
+    need(not left, 'BASELINE_DRIFT_FIELDS:' + labels_text(left))
     if frozen.get('kind') == 'sitting':
         plan_converges(frozen)
     image_source_check()
@@ -4936,7 +4945,7 @@ def writer_result(run, d):
     need(is_int(planned), 'WRITER_PLANNED_WRITES_NOT_RECORDED')
     need(len(names) == planned, 'WRITER_NOT_COMPLETE:%d_OF_%d_WRITES' % (len(names), planned))
     strange = sorted(set(names) - {s + '.' + n for s, n in credential_plan.REQUIRED})
-    need(not strange, 'WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:' + ','.join(strange)[:200])
+    need(not strange, 'WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:' + credential_plan.shortened(','.join(map(credential_plan.outside, strange)), 200))
     return note, names, state_sha
 
 def live_names_check(live, written, frozen, run):
@@ -4947,8 +4956,8 @@ def live_names_check(live, written, frozen, run):
     for role in sorted(live):
         have = set(name_list(live[role], VARIABLE_NAME, 'SECRET_COMMIT_SCHEMA'))
         want = set(expected[role]['variableNames'])
-        off = ['missing.' + n for n in sorted(want - have)] + ['extra.' + n for n in sorted(have - want)]
-        need(not off, 'SECRET_COMMIT_LIVE_NAMES:' + role + ':' + ','.join(off)[:200])
+        off = ['missing.' + n for n in sorted(want - have)] + ['extra.' + credential_plan.outside(n) for n in sorted(have - want)]
+        need(not off, 'SECRET_COMMIT_LIVE_NAMES:' + role + ':' + credential_plan.shortened(','.join(off), 200))
 
 def secret_commit_check(ev, d, ctx, now, frozen):
     need(type(ev) is dict and set(ev) == STAGED_KEYS | {'staged_names', 'services', 'live_variable_names',
@@ -5125,16 +5134,16 @@ def halt(run, name, cause, detail='', revoke=False, revoke_steps=()):
                     # Round 9 (rt-blackout partial-write-left:2450): a revoke is named in the STOP record itself, so a
                     # `stop` run after the FAIL below could not be written still finds and writes it (revoke_due).
                     revoking = sorted(({name} if revoke else set()) | set(revoke_steps))
-                    run.append(name, 'STOP', note=safe_text(reason)[:200], facts={'revoke': revoking} if revoking else None)
+                    run.append(name, 'STOP', note=credential_plan.shortened(safe_text(reason), 200), facts={'revoke': revoking} if revoking else None)
                 # Round 6b: every open (UNKNOWN) step is FAIL, and a just-committed PASS of `name` when revoke is set.
                 # Round 9: also every PASS in revoke_steps (`stop` completing a revoke a halt could not write).
                 for n in [n for n, st in chain_state(run.chain).items()
                           if st == 'UNKNOWN' or (st == 'PASS' and ((revoke and n == name) or n in revoke_steps))]:
                     writing = 'FAIL_RECORD_UNWRITTEN:' + n
-                    run.append(n, 'FAIL', note=safe_text(reason)[:200])
+                    run.append(n, 'FAIL', note=credential_plan.shortened(safe_text(reason), 200))
             except (Refused, OSError) as e:
                 code = str(e) if isinstance(e, Refused) else type(e).__name__
-                raise Refused('STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + safe_text(code)[:80]
+                raise Refused('STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + credential_plan.shortened(safe_text(code), 80)
                               + undurable(marked, latched)) from None
         if not (latched or filed):
             raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_LATCHED:RUN_STOP_COMMAND_FIRST' + undurable(marked))
@@ -5409,6 +5418,21 @@ def guard_key_named(text):
     """Whether the text has a key of the guard's own (GUARD_SHARED_KEYS are not), in any letter case or with other separators."""
     return any(re.sub('[^a-z0-9]', '', k.lower()) in _GUARD_MARKS for read in (paired_keys, placed_keys) for k in read(text))
 
+# Round 22, rule 37 (K19): text whose keys stand where no reader above looks: behind the > or + of a mail or a diff or a no-break space, after a quote too
+# many. It ends the run for one thing only: a guard fact it STATES, whole, on a line with nothing but signs before the key. What it hides or cuts short is refused, plainly.
+STATED = re.compile(r'(?:\A|(?<=[\r\n]))[^\w\\\r\n]*"(railway_config_apply_used|stopped_at|deployment_status)"\s{0,64}:\s{0,64}(?:(true|1)\b|"([^"\\\r\n]{1,200})")')
+
+def stated_fatal(text):
+    """The first fatal fact such a line states, or None. A status Railway gives a deployment that never ran, or that is still starting, is none."""
+    for mo in STATED.finditer(text):
+        key, bare, quoted = mo.groups()
+        if key == 'railway_config_apply_used' and (bare or quoted == 'true'):
+            return 'RAILWAY_CONFIG_APPLY_USED'
+        if quoted and (key == 'stopped_at' and quoted != 'config.load'
+                       or key == 'deployment_status' and quoted not in STOPPED_STATUSES and quoted not in STILL_STARTING):
+            return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
+    return None
+
 def guard_fatal_scan(data):
     """The guard facts looked for in evidence bytes that strict_json refused (duplicate key, bad character, NaN, byte-order mark, broken
     encoding, cut short...). Bytes that are no text are fatal. Text (round 20): None, whatever else is wrong with it, unless one of
@@ -5417,7 +5441,7 @@ def guard_fatal_scan(data):
         railway_config_apply_used anything but the JSON false -> RAILWAY_CONFIG_APPLY_USED; stopped_at anything but
         the string "config.load", or deployment_status anything but one of the strings CRASHED/FAILED/REMOVED (any
         type: a list or object is not a stopped status) -> COMPLIANCE_STARTED_PAST_CONFIG_LOAD;
-      - text that does not: GUARD_FATAL_RAW."""
+      - text that does not: GUARD_FATAL_RAW; without such a key, stated_fatal."""
     text = guard_text(data)
     if text is None:
         # Bytes that are no text at all (Andre, round 6: "guard evidence unreadable => fatal"): looked at with invalid bytes replaced
@@ -5436,7 +5460,9 @@ def _guard_fatal_text(text):
         json.loads(text, object_pairs_hook=hook)
     except (ValueError, RecursionError):
         named = guard_key_named(text)
-        return next((code for pattern, code in GUARD_FATAL_RAW if named and pattern.search(text) is not None), None), named
+        if not named:
+            return stated_fatal(text), named
+        return next((code for pattern, code in GUARD_FATAL_RAW if pattern.search(text) is not None), None), named
     named = names_guard_key([{k: None} for k, _ in pairs])
     for k, v in pairs:
         if k == 'railway_config_apply_used' and v is not False:
@@ -5629,7 +5655,7 @@ def _stop(d):
         try:
             repair_claims(run, claims)  # round 9: best effort; the evidence of every committed record marked used
         except (Refused, OSError) as e:
-            written = 'NOT_WRITTEN:' + safe_text(str(e) if isinstance(e, Refused) else type(e).__name__)[:80]
+            written = 'NOT_WRITTEN:' + credential_plan.shortened(safe_text(str(e) if isinstance(e, Refused) else type(e).__name__), 80)
         fsync_dir(d)
         run.later.append(({'run': 'STOPPED', 'anchored': True, 'step': name, 'revoked': sorted(revoke),
                            'evidence_claims': written}, None))
@@ -6025,14 +6051,14 @@ def binding_check(run, data, asks=None, inventory=None):
             need(n in model['services'] and sorted(r['names']) == model['services'][n]['variableNames'],
                  'BINDING_NOT_INVENTORY:' + n)
     problems = credential_plan.names_precheck(names)
-    need(not problems, 'WRITER_PRECHECK:' + ','.join(problems)[:240])
+    need(not problems, 'WRITER_PRECHECK:' + labels_text(problems, 240, ','))
     if inventory is not None:
         # Round 15 (Nemesis list-and-confirm): every value the writer could ask for now was confirmed held at
         # production-branch-repoint, before anything that cannot be undone.
         held = custody_confirmed(run)
         existing, new = custody_list(names)
         missing = [x for x in existing + new if held is None or x not in held]
-        need(not missing, 'CUSTODY_NOT_CONFIRMED:' + ','.join(missing)[:200])
+        need(not missing, 'CUSTODY_NOT_CONFIRMED:' + credential_plan.shortened(','.join(missing), 200))
     if asks is not None:
         # Round 13 (option A) / round 15 (rt-nemesis unowned-surface:241): EVERY value the writer could ask for (names
         # only, shown at begin): every existing credential it may be unable to read (Sealed) and the operator-entered
@@ -6983,7 +7009,7 @@ if __name__ == '__main__':
         # Refusal text is escaped: no newline or control character from a file name or evidence reaches the terminal.
         for line in getattr(e, 'more', ()):
             print(json.dumps(line), file=sys.stderr)
-        print('SITTING_REFUSED: ' + safe_text(e)[:300], file=sys.stderr); raise SystemExit(2)
+        print('SITTING_REFUSED: ' + credential_plan.shortened(safe_text(e), 300), file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths, ever
         print('SITTING_REFUSED: unexpected ' + type(e).__name__ + '; run status', file=sys.stderr)
         raise SystemExit(2)

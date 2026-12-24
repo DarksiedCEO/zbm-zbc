@@ -201,7 +201,7 @@ class StagedForm(Base):
             ({"staged_names": self.WRITTEN[:2]}, "SECRET_COMMIT_NAMES_NOT_WRITER_STATE"),
             ({"live_variable_names": {**live, "legal": [n for n in live["legal"] if n != "LEGAL_LINK_TAG_KEY"]}},
              "SECRET_COMMIT_LIVE_NAMES:legal:missing.LEGAL_LINK_TAG_KEY"),
-            ({"live_variable_names": {**live, "ledger": live["ledger"] + ["NEW"]}}, "SECRET_COMMIT_LIVE_NAMES:ledger:extra.NEW"),
+            ({"live_variable_names": {**live, "ledger": live["ledger"] + ["NEW"]}}, "SECRET_COMMIT_LIVE_NAMES:ledger:extra.\"NEW\":NOT_OUR_WORDS"),
             ({"live_variable_names": {k: v for k, v in live.items() if k != "ledger"}}, "SECRET_COMMIT_LIVE_NAMES_SERVICES"),
             ({"live_variable_names": {**live, "seo": []}}, "SECRET_COMMIT_LIVE_NAMES_SERVICES"),
             ({"live_variable_names": {**live, "legal": {"A": None}}}, "SECRET_COMMIT_SCHEMA"),

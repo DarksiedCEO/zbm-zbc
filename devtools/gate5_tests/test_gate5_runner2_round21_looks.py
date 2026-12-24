@@ -178,7 +178,7 @@ class Looks(landed.Landed):
         """rt-counterfeit planned_writes."""
         names = T.WRITER_NAMES
         for said, done, status, note in ((24, names[:1], "FAIL", "WRITER_NOT_COMPLETE:1_OF_24_WRITES"), (3, names, "FAIL", "WRITER_NOT_COMPLETE:4_OF_3_WRITES"),
-                                         (4, [*names[:3], "ledger.NOBODY_KNOWS"], "FAIL", "WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:ledger.NOBODY_KNOWS"),
+                                         (4, [*names[:3], "ledger.NOBODY_KNOWS"], "FAIL", "WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:\"ledger.NOBODY_KNOWS\":NOT_OUR_WORDS"),
                                          (4, names, "PASS", None), (0, [], "FAIL", "WRITER_STATE_NO_NAMES")):
             def writer(args, timeout, on_ready=None, said=said, done=done):
                 on_ready(said)
@@ -189,7 +189,7 @@ class Looks(landed.Landed):
                 self.assertEqual(self.status_of("secret-provision"), status)
                 if note:
                     m, sha = sr.load_manifest(self.run)
-                    self.assertIn(note, json.dumps(sr._load_chain(self.run, m, sha)[-1]))
+                    self.assertIn(note, sr._load_chain(self.run, m, sha)[-1]["note"])
 
     def test_a_close_by_hand_asks_the_same(self):
         """The begin record is without the announced number, or another number than the file's one name."""

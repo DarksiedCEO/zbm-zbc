@@ -346,10 +346,10 @@ def check_decision_texts(obj):
             v = r.get(k)
             if type(v) is str and PRINTABLE_ASCII.fullmatch(v) is None:
                 rid = r.get('id') if type(r.get('id')) is str else '?'
-                raise Refused('DECISIONS_TEXT_CHARACTER:' + rid.encode('ascii', 'backslashreplace').decode()[:40])
+                raise Refused('DECISIONS_TEXT_CHARACTER:' + credential_plan.outside(rid))
             if type(v) is str and not decision_text_form_ok(v):
                 rid = r.get('id') if type(r.get('id')) is str else '?'
-                raise Refused('DECISIONS_TEXT_FORM:' + rid.encode('ascii', 'backslashreplace').decode()[:40] + ':' + k)
+                raise Refused('DECISIONS_TEXT_FORM:' + credential_plan.outside(rid) + ':' + k)
 
 def parse_decisions(data):
     """open_decisions.json bytes -> the decoded object. The ONE strict parser (freeze and runner): at most
@@ -397,11 +397,11 @@ def check_decisions(obj):
     check_decision_texts(obj)
     seen = set()
     for r in rows:
-        need(r['id'] not in seen, 'DECISIONS_DUPLICATE_ID:' + r['id'][:40])
+        need(r['id'] not in seen, 'DECISIONS_DUPLICATE_ID:' + credential_plan.outside(r['id']))
         seen.add(r['id'])
         need(all(type(b) is str and b in BLOCK_NAMES for b in r['blocks']) and len(set(r['blocks'])) == len(r['blocks']),
-             'DECISIONS_BLOCKS_NOT_A_STEP:' + r['id'][:40])
-        need(r['status'] not in LISTED_BLOCKERS or r['blocks'], 'DECISIONS_BLOCKS_EMPTY:' + r['id'][:40])
+             'DECISIONS_BLOCKS_NOT_A_STEP:' + credential_plan.outside(r['id']))
+        need(r['status'] not in LISTED_BLOCKERS or r['blocks'], 'DECISIONS_BLOCKS_EMPTY:' + credential_plan.outside(r['id']))
     return rows
 
 # Round 20 (rt-gremlin approved_refused): what every export must show whatever a decision says (check_baseline): an entry for one of
@@ -419,7 +419,7 @@ def check_admission_changes(r, named):
     whole file (named collects them); a value is stated (null is no value) and is no credential."""
     if 'admission_changes' not in r:
         return
-    changes, code = r['admission_changes'], 'DECISIONS_ADMISSION_CHANGES:' + r['id'][:40]
+    changes, code = r['admission_changes'], 'DECISIONS_ADMISSION_CHANGES:' + credential_plan.outside(r['id'])
     need(type(changes) is list and 1 <= len(changes) <= ADMISSION_CHANGES_MAX, code)
     places = {*ALL_SERVICES, *('volume:' + v for v in ALL_VOLUMES), 'environment'}
     for c in changes:
@@ -429,7 +429,7 @@ def check_admission_changes(r, named):
         need(not any(PRINTABLE_ASCII.fullmatch(s) is None or secretish(IMAGE_DIGEST.sub(r'\1', s)) for s in texts_of(c['value'])), code)
         need((c['service'], c['field']) not in named, code + ':NAMED_TWICE')
         named.add((c['service'], c['field']))
-        need(not never_passes(c['service'], c['field']), code + ':NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK:' + c['service'] + ':' + c['field'])
+        need(not never_passes(c['service'], c['field']), code + ':NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK:' + c['service'] + ':' + credential_plan.outside(c['field']))
 
 def texts_of(v):
     """Every string (keys too) of a JSON value."""
@@ -443,7 +443,7 @@ def check_decision_ids(rows):
     DECISION_ID_GRAMMAR_MAX characters and DECISION_ID_WORDS_MAX words after Dnn."""
     for r in rows:
         need(DECISION_ID.fullmatch(r['id']) is not None and len(r['id']) <= DECISION_ID_GRAMMAR_MAX
-             and r['id'].count('-') <= DECISION_ID_WORDS_MAX, 'DECISIONS_ID:' + r['id'][:40])
+             and r['id'].count('-') <= DECISION_ID_WORDS_MAX, 'DECISIONS_ID:' + credential_plan.outside(r['id']))
     return rows
 
 # Round 6b: every baseline VALUE has an exact type and an allowed set or grammar (third round on this: strict).
@@ -497,6 +497,11 @@ def _domain(v):
     return (m is not None and HOSTNAME.fullmatch(m.group(1)) is not None
             and (m.group(2) is None or 1 <= int(m.group(2)) <= 65535))
 SERVICE_NAME = re.compile('[a-z][a-z0-9-]{0,63}')
+
+def service_text(name):
+    """Round 22, rule 35: a service's name in a refusal made before the set of services is judged: one that is not ours is quoted."""
+    return name if name in ALL_SERVICES else credential_plan.outside(name)
+
 LABEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._'-]{0,63}")
 STATE = re.compile('[A-Za-z_]{1,32}')
 REPO_NAME = re.compile(r'[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}')
@@ -694,9 +699,9 @@ def check_baseline_values(b, expect, staged=None):
         ld = s['latestDeployment']
         need(ld is None or (uuid_ok(ld.get('id')) and _instant(ld.get('at')) and _str(ld.get('status'), DEPLOYMENT_STATUS)),
              'BASELINE_VALUE:latestDeployment')
-        need(ld is None or ld['status'] in DEPLOYMENT_STATUSES, 'DEPLOYMENT_STATUS_NOT_KNOWN:' + s['service']['name'] + ':'
+        need(ld is None or ld['status'] in DEPLOYMENT_STATUSES, 'DEPLOYMENT_STATUS_NOT_KNOWN:' + service_text(s['service']['name']) + ':'
              + json.dumps(ld and ld['status']) + ':ASK_THE_COORDINATOR')  # round 21 (J15): a word of the export's is quoted and never the last: it is no advice
-        need(ld is None or _instant(ld['at'], latest), 'BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:' + s['service']['name'])
+        need(ld is None or _instant(ld['at'], latest), 'BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:' + service_text(s['service']['name']))
         d = s['domains']
         need(set(d) == {'serviceDomains', 'customDomains'}
              and all(type(d[k]) is list and all(_domain(h) for h in d[k]) for k in d), 'BASELINE_VALUE:domains')
@@ -851,7 +856,7 @@ def check_baseline(b, kind='sitting', topology=None, portal_names=(), staged=Non
     else:
         # Round 18: the writer's names are committed as one staged change (D04): all of them are staged, or none is.
         have = {n + '.' + x for n, s in services.items() for x in s['stagedChanges']}
-        need(not have or have == set(staged), 'STAGED_INCOMPLETE:' + ','.join(sorted(set(staged) - have))[:200])
+        need(not have or have == set(staged), 'STAGED_INCOMPLETE:' + credential_plan.shortened(','.join(sorted(set(staged) - have)), 200))
     for s in services.values():
         s['variableNames'] = sorted(set(s['variableNames']) | set(s['stagedChanges']))
     need(all(v['stagedChangeCount'] == 0 for v in volumes.values()), 'STAGED_VOLUME_CHANGES')
@@ -1154,6 +1159,6 @@ if __name__ == '__main__':
         # no newline, carriage return, escape or other non-printable character from a file reaches the terminal.
         for line in getattr(e, 'more', ()):
             print(json.dumps(line), file=sys.stderr)
-        print('FREEZE_REFUSED: ' + safe_text(e)[:300], file=sys.stderr); raise SystemExit(2)
+        print('FREEZE_REFUSED: ' + credential_plan.shortened(safe_text(e), 300), file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths
         print('FREEZE_REFUSED: unexpected ' + type(e).__name__, file=sys.stderr); raise SystemExit(2)

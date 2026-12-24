@@ -106,8 +106,8 @@ class Commission(landed.Landed):
                 (guard, None, (), "COMMISSION_EXPORT_REQUIRED"),
                 (guard, export(), (lambda e: compliance(e)["latestDeployment"].update(status="SUCCESS"),), DISAGREE % "status"),
                 ({**guard, "compliance_deployments": []}, export(), (), DISAGREE % "status"),
-                (guard, export(), (lambda e: svc(e, "seo")["variableNames"].append("X_Y"),), "COMMISSION_DRIFT:seo:names-extra:X_Y"),
-                (guard, export(), (lambda e: compliance(e)["variableNames"].append("LEDGER_SERVICE_URL"),), "COMMISSION_DRIFT:compliance:names-extra:LEDGER_SERVICE_URL"),
+                (guard, export(), (lambda e: svc(e, "seo")["variableNames"].append("X_Y"),), "COMMISSION_DRIFT:seo:names-extra:\"X_Y\":NOT_OUR_WORDS"),
+                (guard, export(), (lambda e: compliance(e)["variableNames"].append("LEDGER_SERVICE_URL"),), "COMMISSION_DRIFT:compliance:names-extra:\"LEDGER_SERVICE_URL\":NOT_OUR_WORDS"),
                 (guard, export(), (staged("OTHER_NAME"),), "STAGED_CHANGES_PRESENT"),
                 (guard, {**export(), "captured_at": "2026-12-01T00:00:00Z"}, (), None)):
             got = begin(g, e, *change)

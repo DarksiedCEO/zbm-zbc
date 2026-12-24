@@ -494,18 +494,18 @@ class SmallTexts(r18.Base):
     def test_the_registry_line_of_status_is_cut_at_100(self):
         self.new_run("baseline")
         with patch.object(sr, "registry_check", side_effect=sr.Refused("x" * 101)):
-            self.assertEqual(self.status()[1]["registry"], "UNREADABLE:" + "x" * 100)
+            self.assertEqual(self.status()[1]["registry"], "UNREADABLE:" + "x" * 30 + "...[CUT:21]..." + "x" * 50)
 
-    def test_a_decision_id_in_a_refusal_is_cut_at_40(self):
+    def test_a_decision_id_in_a_refusal_is_quoted_whole(self):
         row = {"id": "D16-" + "a" * 40, "status": "RESOLVED", "blocks": [], "admission_changes": []}
-        self.assertEqual(refused(fp.check_decisions, {"decisions": [row]}), "DECISIONS_ADMISSION_CHANGES:D16-" + "a" * 36)
+        self.assertEqual(refused(fp.check_decisions, {"decisions": [row]}), "DECISIONS_ADMISSION_CHANGES:\"D16-" + "a" * 40 + "\":NOT_OUR_WORDS")
 
     def test_a_name_of_128_characters_can_be_named_in_a_decision(self):
         """rt: names of 102 to 128 characters are names of variables; a decision could not name one."""
         for n, ok in ((101, True), (102, True), (128, True), (129, False)):
             row = {"id": "D16-a", "status": "RESOLVED", "blocks": [], "resolution": "yes",
                    "admission_changes": [{"service": "seo", "field": "names-extra:" + "A" * n, "value": "present"}]}
-            self.assertEqual(refused(fp.check_decisions, {"decisions": [row]}), None if ok else "DECISIONS_ADMISSION_CHANGES:D16-a")
+            self.assertEqual(refused(fp.check_decisions, {"decisions": [row]}), None if ok else "DECISIONS_ADMISSION_CHANGES:\"D16-a\":NOT_OUR_WORDS")
             self.assertEqual(fp.VARIABLE_NAME.fullmatch("A" * n) is not None, ok)
 
     def test_the_capacity_report_reads_strict_json_only(self):

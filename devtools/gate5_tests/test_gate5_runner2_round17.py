@@ -105,7 +105,7 @@ class ConvergeBegin(r13.LiveBase):
 
     def test_an_added_credential_is_never_shown_as_a_delete(self):
         msg = self.begin(lambda e: svc(e, "legal")["variableNames"].append("LEGAL_NEW_SIGNING_KEY"))
-        self.assertEqual(msg, "CONVERGE_BEGIN_DRIFT:legal:names-extra:LEGAL_NEW_SIGNING_KEY")
+        self.assertEqual(msg, "CONVERGE_BEGIN_DRIFT:legal:names-extra:\"LEGAL_NEW_SIGNING_KEY\":NOT_OUR_WORDS")
         self.assertNotIn("LEGAL_NEW_SIGNING_KEY", self.out.getvalue())
 
     def test_drift_that_appears_at_the_confirmation_refuses(self):
@@ -227,7 +227,7 @@ class Notes(r13.LiveBase):
         with NOBLOCK():
             self.assertEqual(self.call("begin", "closed-configuration"), 0)
         note = sr.open_run(self.run, self.plan)[0].chain[-1]["note"]
-        self.assertIn("1 differences (finance:names-extra:FINANCE_DATA_DIR). compared: ", note)
+        self.assertIn("1 differences (finance:names-extra:\"FINANCE_DATA_DIR\":NOT_OUR_WORDS). compared: ", note)
         self.assertNotIn("equal in every", note)
 
 
@@ -442,7 +442,7 @@ class SecretCommitExport(r13.LiveBase):
                 (lambda e: svc(e, "seo")["config"]["deploy"].update(drainingSeconds=1), "SECRET_COMMIT_DRIFT:seo:deploy:drainingSeconds"),
                 (lambda e: svc(e, "legal")["variableNames"].remove("LEGAL_LINK_TAG_KEY"),
                  "SECRET_COMMIT_DRIFT:legal:names-missing:LEGAL_LINK_TAG_KEY"),
-                (lambda e: svc(e, "legal")["variableNames"].append("OTHER"), "SECRET_COMMIT_DRIFT:legal:names-extra:OTHER"),
+                (lambda e: svc(e, "legal")["variableNames"].append("OTHER"), "SECRET_COMMIT_DRIFT:legal:names-extra:\"OTHER\":NOT_OUR_WORDS"),
                 (lambda e: svc(e, "client-portal")["variableNames"].append("PORT"), "SECRET_COMMIT_EXPORT_PORTAL_NOT_EMPTY"),
                 (stage("legal", "OTHER"), "STAGED_CHANGES_PRESENT"), (stage("seo", "LEGAL_LINK_TAG_KEY"), "STAGED_CHANGES_PRESENT"),
                 (stage("legal", {"x": 1}), "BASELINE_VALUE:stagedChanges"),

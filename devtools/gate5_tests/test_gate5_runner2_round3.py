@@ -240,7 +240,7 @@ class WriterStateBinding(Base):
 
     def commit_ev(self, names):
         return {"staged_services": sorted({n.split(".")[0] for n in names}), **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": names,
-                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
+                "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger",))}
 
     def test_emptied_writer_state_cannot_commit_zero_names(self):
         self.provision()
@@ -994,7 +994,7 @@ class MutationSurvivors(Base):
         with patch.object(sr, "ROOT", d), patch.object(sr, "DECISIONS", d / "open_decisions.json"):
             if hasattr(sr, "_reset_snapshot"):
                 sr._reset_snapshot()
-            self.assertRefused("CODE_UNLISTED:planted.py", sr.code_manifest)  # round 4 code name
+            self.assertRefused("CODE_UNLISTED:\"planted.py\":NOT_OUR_WORDS", sr.code_manifest)  # round 4 code name
 
     def test_S08_replaced_run_directory_refuses(self):
         self.call("begin", "baseline")
@@ -1320,8 +1320,8 @@ class Round3MutationKills(Base):
 
     def test_secret_commit_with_unrelated_staged_changes_refuses(self):
         self.history("production-branch-repoint", "secret-provision")
-        ev = {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES,
-              "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "live_names_captured_at": __import__("runner2_support").captured_at(), "unrelated_staged_changes": 1, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger", "orchestrator"))}
+        ev = {"staged_services": ["compliance", "ledger", "legal"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": WRITER_NAMES,
+              "live_variable_names": __import__("runner2_support").live_names(self.frozen, self.run), "live_names_captured_at": __import__("runner2_support").captured_at(), "unrelated_staged_changes": 1, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": readback(new=("ledger",))}
         self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit", ev, self.run, self.frozen)
         self.assertRefused("STAGED_MISMATCH", sr.verify, "secret_commit",
                            {**ev, "unrelated_staged_changes": 0, "readback_matches_frozen_plan": False},
@@ -1335,8 +1335,8 @@ class Round3MutationKills(Base):
         sr.halt(run, "baseline", "OPERATOR_FAIL", "R" * 300)
         recs = [json.loads(p.read_text()) for p in self.records()]
         self.assertEqual([r["status"] for r in recs], ["UNKNOWN", "STOP", "FAIL"])
-        self.assertEqual(recs[1]["note"], ("OPERATOR_FAIL:" + "R" * 300)[:200])  # round 20: the cause first
-        self.assertEqual(recs[2]["note"], ("OPERATOR_FAIL:" + "R" * 300)[:200])
+        self.assertEqual(recs[1]["note"], "OPERATOR_FAIL:" + "R" * 86 + "...[CUT:134]..." + "R" * 80)  # round 20: the cause first; round 22: the cut is said
+        self.assertEqual(recs[2]["note"], "OPERATOR_FAIL:" + "R" * 86 + "...[CUT:134]..." + "R" * 80)
 
     def test_guard_fatal_at_begin_writes_a_chained_stop(self):
         if not R3:

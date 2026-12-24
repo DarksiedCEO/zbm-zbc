@@ -37,6 +37,13 @@ def outside(x,then='NOT_OUR_WORDS'):
   if len(shown)+len(one)>80:return '"'+shown+'"[CUT:%d]:'%len(text)+then
   shown+=one
  return '"'+shown+'":'+then
+def shortened(text,most):
+ """Round 22, rule 45: a text of at most `most` characters. What is cut is said where it was, and the end always stays (80 characters, or half of a short
+ text): the end is where a refusal says what to do."""
+ if len(text)<=most:return text
+ end=min(80,most//2)
+ cut=len(text)-(most-20)
+ return text[:most-20-end]+'...[CUT:%d]...'%cut+text[-end:]
 @dataclass(frozen=True,repr=False)
 class Cell:
  presence:str

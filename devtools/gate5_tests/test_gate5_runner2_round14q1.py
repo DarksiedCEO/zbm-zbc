@@ -54,7 +54,7 @@ class LatchAfterPreflight(r13.RealWriterWalk):
         with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "run_writer_process", writer):
             self.assertEqual(r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath),
                                          "--evidence", self.ev(inventory_export(self.frozen, binding2))),
-                             "INVENTORY_NOT_CONVERGED:coordinator:names-extra:BACKUP_RESTIC_PASSWORD")
+                             "INVENTORY_NOT_CONVERGED:coordinator:names-extra:\"BACKUP_RESTIC_PASSWORD\":NOT_OUR_WORDS")
         self.assertIsNone(self.status_of("secret-provision"))
         self.assertTrue(self.latch_free())
         self.assertEqual(prod.writes, [])
@@ -118,7 +118,7 @@ class LatchAfterPreflight(r13.RealWriterWalk):
         r13.svc(other, "legal")["variableNames"].append("NEW_NAME")
         with patch.object(sr, "open_blockers", lambda n: []):  # round 15: production drifted from the converged state
             self.assertEqual(r13.refused(self.call, "begin", "secret-provision", "--binding", str(bpath), "--evidence",
-                                         self.ev(other)), "INVENTORY_NOT_CONVERGED:legal:names-extra:NEW_NAME")
+                                         self.ev(other)), "INVENTORY_NOT_CONVERGED:legal:names-extra:\"NEW_NAME\":NOT_OUR_WORDS")
         extra = json.loads(json.dumps(binding))
         extra["services"]["legal"]["names"] = sorted(extra["services"]["legal"]["names"] + ["NEW_NAME"])
         bpath.write_text(json.dumps(extra))

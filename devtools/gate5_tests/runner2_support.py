@@ -24,6 +24,12 @@ def fixture_patches():
             patch.object(sr, "WRITER_SETTLE_SECONDS", 0.01), patch.object(os, "fsync", lambda fd: os.fstat(fd) and None)]
 
 
+def shown(label):
+    """Round 22: a label of the comparison as a refusal shows it: the name of a variable somebody gave production stands quoted."""
+    ours, mark, name = label.partition("names-extra:")
+    return ours + mark + '"%s":NOT_OUR_WORDS' % name if mark else label
+
+
 def restart(case):
     """Round 19b: a fresh fixture inside one test, the only way to get one (test_gate5_runner2_leaks): everything the old one started
     is stopped first. setUp() alone, or after only one of the other two, leaves patches started for every later test."""

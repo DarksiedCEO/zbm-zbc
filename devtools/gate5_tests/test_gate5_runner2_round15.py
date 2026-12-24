@@ -138,7 +138,7 @@ class InventoryConverged(r13.RealWriterWalk):
                 self.fresh_run()
                 msg, launched, prod = self.drifted(mutate)
                 self.assertTrue(msg.startswith("INVENTORY_NOT_CONVERGED:"), msg)
-                self.assertIn(want, msg)
+                self.assertIn(rs.shown(want), msg)
                 self.assertEqual((launched, prod.writes), ([], []))
                 self.assertIsNone(self.status_of("secret-provision"))
                 self.assertTrue(self.latch_free())

@@ -384,7 +384,7 @@ class SmallItems(Exact, r4.Base):
         long_ = "D16-status-resolved-founder-approved-admission-unblocked"
         for i in (long_, "D01-" + "a" * 37, "D01-a-b-c-d-e-f"):
             with self.subTest(i):
-                self.assertExact("DECISIONS_ID:" + i[:40], fp.check_decision_ids, [{"id": i}])
+                self.assertExact("DECISIONS_ID:\"" + i + "\":NOT_OUR_WORDS", fp.check_decision_ids, [{"id": i}])
         fp.check_decision_ids([{"id": "D01-" + "a" * 36}, {"id": "D01-a-b-c-d-e"}])
 
     def test_positive_control_live_ids_pass(self):

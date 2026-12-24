@@ -51,14 +51,187 @@ class Outside(unittest.TestCase):
 ROLE = "a service: one of our twelve by the check before"
 MODEL = "a refusal of freeze_plan; the line that prints it ends in a word of ours"
 KIND = "the class of an error"
-# {program: {what is said, as in the source: why its last part, which is computed, may stand there}}. To add a program is to add its line; the runner and
-# the freeze are the two that are missing.
+LABELS = "labels_text: our labels; the name of a variable in one is quoted"
+QUOTED = "ours, or quoted before the names are joined"
+DECISION_IDS = "ids of open_decisions.json, by check_decision_ids: the grammar has no sentence, and the file is reviewed and frozen"
+PLAN_NAMES = "names of variables of the credential plan or of the frozen plan"
+FILES = "files of the lists in freeze_plan and here"
+STEP = "a step of ours"
+OURS = "a refusal or a code that is judged where it is made"
+UNDURABLE = "nothing, or NOTHING_DURABLE; what stands before it is a refusal judged where it is made"
+FINAL = "one of the refusals above, escaped; its end is never cut off"
+LINES = "a line of JSON: foreign words stand quoted and escaped in it"
+NUMBER = "the exit status of the writer"
+KEYS = "a key every export must have"
+FIELDS = "question, resolution or decided_by"
+# {program: {what is said, as in the source: why its last part, which is computed, may stand there}}.
 PROGRAMS = {
     "writer_binding.py": {"'ID_MISMATCH:' + name": ROLE, "'STAGED_CHANGES_PRESENT:' + name": ROLE, "'NAMES:' + name": ROLE,
                           "'NEW_IDS_' + str(e)": MODEL, "'INVENTORY_' + str(e)": MODEL},
     "converged_values_readback.py": {"'NOT_THE_PLAN_SERVICE:' + role": ROLE, "'VALUE_MISSING:' + role + '.' + n": "a name our templates set: plan_names reads no other",
                                      "'STOP: ' + safe_text(e)": "one of the refusals above", "'STOP: ' + safe_text(type(e).__name__)": KIND},
     "provision_operator.py": {"json.dumps(result)": "the result, not a refusal: names of the credential plan, on stdout"}, "binding_proposal.py": {}, "capacity_report.py": {}, "credential_plan.py": {}, "provisioning_session.py": {},
+    "sitting_runner.py": {
+        **dict.fromkeys((
+            "'ADMISSION_BLOCKED_BY_DECISIONS:' + ','.join(blocking)",
+            "'OPEN_DECISIONS:' + ','.join(blockers)",
+        ), DECISION_IDS),
+        **dict.fromkeys((
+            "'ADMISSION_UNNAMED_CHANGE:%d:%s:%s' % (len(unnamed), unnamed[0]['service'], labels_text([unnamed[0]['field']]))",
+            "'BASELINE_DRIFT_FIELDS:' + labels_text(left)",
+            "'COMMISSION_DRIFT:' + labels_text(left)",
+            "'CONVERGE_BEGIN_DRIFT:' + labels_text(drift)",
+            "'END_STATE_NOT_THE_PLANS:' + labels_text(left)",
+            "'PLAN_DOES_NOT_CONVERGE:' + labels_text(left)",
+            "'WRITER_PRECHECK:' + labels_text(problems, 240, ',')",
+            "incomplete + ':' + labels_text(left)",
+        ), LABELS),
+        **dict.fromkeys((
+            "'BASELINE_DEPLOY_DRIFT:' + n",
+            "'BASELINE_DRIFT:' + n",
+            "'BASELINE_SERVICE_ID_DRIFT:' + n",
+            "'BASELINE_SOURCE_DRIFT:' + n",
+            "'BASELINE_TCP_PROXY_DRIFT:' + n",
+            "'BEFORE_WAS_MADE_AFTER_THE_BEGIN:' + n",
+            "'BINDING_NOT_INVENTORY:' + n",
+            "'CONVERGE_VALUES_SCHEMA:' + role",
+            "'DEPLOYMENT_CREATED_AFTER_READBACK:' + name",
+            "'DEPLOYMENT_CREATED_AT_CHANGED:' + n",
+            "'DEPLOYMENT_CREATED_AT_CHANGED:' + name",
+            "'DEPLOYMENT_CREATED_AT_INVALID:' + name",
+            "'DEPLOYMENT_GONE:' + n",
+            "'DEPLOYMENT_GONE:' + name",
+            "'DEPLOYMENT_NOT_AFTER_BEGIN:' + name",
+            "'DEPLOYMENT_NOT_AFTER_THE_COMMIT:' + name",
+            "'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:' + name",
+            "'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:' + n",
+            "'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:' + name",
+            "'ID_IS_A_' + str(role).upper() + '_ID:deployment:' + n",
+            "'ID_IS_A_' + was[0].upper() + '_ID:' + role + ':' + name",
+            "'IMAGES_BEFORE_COMMIT:' + n",
+            "'IMAGE_DIGEST:' + n",
+            "'IMAGE_DIGEST_OF_ANOTHER_SERVICE:' + n + ':' + ','.join(others)",
+            "'IMAGE_DIGEST_OF_ANOTHER_SERVICE:client-portal:' + ','.join([n for n, x in sorted(repoint.items()) if x == digest])",
+            "'IMAGE_DIGEST_OF_TWO_SERVICES:' + n + ':' + ','.join(same)",
+            "'NOT_DEPLOYED:' + s['service']['name']",
+            "'NOT_DEPLOYED_SINCE:' + step + ':' + name",
+            "'READBACK_DEPLOYMENT_ID:' + name",
+            "'READBACK_ID_OF_OTHER_SERVICE:' + name + ':' + was[1]",
+            "'READBACK_IMAGE_NOT_REPOINT_IMAGE:' + name",
+            "'READBACK_NOT_PRODUCTION_' + pt.PRODUCTION_COMMIT + ':' + name",
+            "'READBACK_SCHEMA:' + name",
+            "'REPLACEMENT_NOT_CONFIRMED:' + n",
+            "'REPOINT_COMMIT:' + name",
+            "'REPOINT_IMAGE_CHANGED:' + name",
+            "'REPOINT_SCHEMA:' + name",
+            "'REPOINT_SOURCE:' + name",
+        ), ROLE),
+        **dict.fromkeys((
+            "'CAPACITY_' + code",
+            "'INVENTORY_' + str(e)",
+            "'NOT_READY:' + name + ':' + str(e)",
+            "'NOT_READY:merge:' + str(e)",
+            "'RECORD_LINK_ERROR_RUN_STOPPED:' + link_error",
+            "'SECRET_COMMIT_' + str(e) if str(e).startswith('STAGED_INCOMPLETE:') else named.get(str(e), str(e))",
+            "'SITTING1_NOT_FOUND:' + str(e)",
+            "('' if str(e).startswith(('SITTING1_', 'KEYSTORE_')) else 'SITTING1_') + str(e)",
+            "LANDED[run.landed] + text",
+            "code + '_' + str(e)",
+            "fatal",
+            "first",
+            "str(e)",
+            "str(error)",
+        ), OURS),
+        **dict.fromkeys((
+            "'CODE_DRIFT:' + (','.join(drift) if drift else 'MANIFEST_FILE_SET')",
+            "'CODE_FILE_MISSING:' + (missing[0] if missing else '')",
+            "'IMAGE_SOURCE_MISSING:' + d",
+            "'INPUT_DRIFT:' + n",
+            "'REVIEWED_HEAD_HAS_OTHER_CODE:' + n",
+            "'WRITER_CODE_DRIFT:' + n",
+        ), FILES),
+        **dict.fromkeys((
+            "'COMMITTED_AT_NOT_RECORDED:' + step",
+            "'NOT_DEPLOYED:' + name + ':' + step",
+            "'ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN:' + name",
+            "'READBACK_REPLAYED:' + name + ':' + str(before)",
+            "'STOP_NOT_ANCHORED:' + name",
+            "LATCH_LOST + ':' + name",
+            "RECORD_GONE + ':' + name",
+        ), STEP),
+        **dict.fromkeys((
+            "'CONVERGE_FIRST_DUE_NOT_READ_BACK' if name == 'BACKUP_FIRST_DUE_UTC_SECONDS' else 'CONVERGE_VALUE:' + role + ':' + name",
+            "'CONVERGE_STAGED_MISSING:' + ','.join(missing)",
+            "'CUSTODY_NOT_CONFIRMED:' + credential_plan.shortened(','.join(missing), 200)",
+            "'CUSTODY_NOT_CONFIRMED:' + x",
+            "'WRITER_NAMES_THAT_WERE_THERE_BEFORE:' + credential_plan.shortened(','.join(there), 200)",
+        ), PLAN_NAMES),
+        **dict.fromkeys((
+            "'EVIDENCE_MALFORMED:' + type(e).__name__",
+            "'EVIDENCE_REGISTRY_UNREADABLE:' + type(e).__name__",
+            "'INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY:' + type(e).__name__",
+            "'NOT_READY:' + name + ':REHEARSAL_FAILED:' + type(e).__name__",
+            "'RUN_DIR_UNREADABLE:' + type(e).__name__",
+            "'RUN_STATE_UNREADABLE:' + type(e).__name__",
+            "'STEP_FAILED_STOPPED:' + name + ':' + ('Interrupted' if ends[0] == 'SIGNAL' else type(error).__name__)",
+            "'TERMINAL_UNAVAILABLE:' + type(e).__name__",
+            "CANNOT_PRINT + ':' + type(e).__name__",
+        ), KIND),
+        **dict.fromkeys((
+            "'RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY' + undurable(sighting)",
+            "'SITTING1_STOPPED' + undurable(sighting, latched)",
+            "'STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + credential_plan.shortened(safe_text(code), 80) + undurable(marked, latched)",
+            "'STEP_FAILED_STOPPED:' + name + ':STOP_NOT_LATCHED:RUN_STOP_COMMAND_FIRST' + undurable(marked)",
+            "'STOP_NOT_WRITTEN' + undurable(sighted)",
+            "(str(error) if isinstance(error, Refused) else 'RUN_STOPPED') + left",
+            "code + undurable(sighting, run.latched)",
+            "str(e) + ('' if NOTHING_DURABLE in str(e) else undurable(known.seen, known.latched))",
+            "str(e) + undurable(sighting)",
+        ), UNDURABLE),
+        **dict.fromkeys((
+            "'SECRET_COMMIT_LIVE_NAMES:' + role + ':' + credential_plan.shortened(','.join(off), 200)",
+            "'WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN:' + credential_plan.shortened(','.join(map(credential_plan.outside, strange)), 200)",
+        ), QUOTED),
+        **dict.fromkeys((
+            "'SITTING_REFUSED: ' + credential_plan.shortened(safe_text(e), 300)",
+        ), FINAL),
+        **dict.fromkeys((
+            "'WRITER_PREFLIGHT_NOTHING_BEGUN:' + str(rc)",
+        ), NUMBER),
+        **dict.fromkeys((
+            "json.dumps(line)",
+        ), LINES),
+    },
+    "freeze_plan.py": {
+        **dict.fromkeys((
+            "'BASELINE_INCONSISTENT:VOLUME_MOUNTS:' + n",
+            "'OWNER_START_COMMAND_PRESENT:' + name",
+            "'START_COMMAND_NOT_PLAN:' + name",
+            "'VOLUME_FACTS:' + name",
+        ), ROLE),
+        **dict.fromkeys((
+            "'BASELINE_FIELD_MISSING:' + (where + '.' if where else '') + (missing[0] if missing else '')",
+        ), KEYS),
+        **dict.fromkeys((
+            "'STAGED_INCOMPLETE:' + credential_plan.shortened(','.join(sorted(set(staged) - have)), 200)",
+        ), PLAN_NAMES),
+        **dict.fromkeys((
+            "'DECISIONS_TEXT_FORM:' + credential_plan.outside(rid) + ':' + k",
+        ), FIELDS),
+        **dict.fromkeys((
+            "'FREEZE_REFUSED: ' + credential_plan.shortened(safe_text(e), 300)",
+        ), FINAL),
+        **dict.fromkeys((
+            "'FREEZE_REFUSED: unexpected ' + type(e).__name__",
+        ), KIND),
+        **dict.fromkeys((
+            "json.dumps(line)",
+        ), LINES),
+        **dict.fromkeys((
+            "str(e)",
+        ), OURS),
+        "'BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:' + service_text(s['service']['name'])": "service_text: ours, or quoted",
+    },
 }
 OWED = {}  # {program: a refusal that still ends in such a word}
 
@@ -87,7 +260,7 @@ def said(tree):
         name, args = getattr(n.func, "attr", getattr(n.func, "id", "")), n.args
         if name in ("need", "require") and len(args) > 1:
             yield args[1]
-        elif name in ("Refused", "say_last", "announce") and args:
+        elif name in ("Refused", "refused_with", "say_last", "announce") and args:
             yield args[0]
         elif name == "print" and args and any(k.arg == "file" and ast.unparse(k.value) == "sys.stderr" for k in n.keywords) or ast.unparse(n.func) == "sys.stderr.write":
             yield args[-1]

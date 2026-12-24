@@ -74,7 +74,7 @@ class ReadbackPerService(Exact, r4.Base):
 
     def secret_commit_ev(self, services):
         # the writer staged compliance, ledger and orchestrator (T.WRITER_NAMES): ledger and orchestrator redeploy
-        return {"staged_services": ["compliance", "ledger", "orchestrator"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
+        return {"staged_services": ["compliance", "ledger", "legal"], **__import__("runner2_support").live_proof(self.frozen, self.run), "staged_names": T.WRITER_NAMES,
                 "unrelated_staged_changes": 0, "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "services": services}
 
     def merged(self):
@@ -127,9 +127,9 @@ class ReadbackPerService(Exact, r4.Base):
     def test_secret_commit_staged_service_not_redeployed_refuses(self):
         rows = self.merged()
         self.to_secret_commit()
-        new = T.readback(new=("ledger", "orchestrator"))
-        new["orchestrator"] = self.again(rows["orchestrator"])  # staged (writer names on it), kept merge's id
-        self.assertExact("READBACK_REPLAYED:orchestrator:secret-commit", self.close, "secret-commit", self.secret_commit_ev(new))
+        new = T.readback(new=("ledger",))
+        new["ledger"] = self.again(rows["ledger"])  # staged (writer names on it), kept merge's id
+        self.assertExact("READBACK_REPLAYED:ledger:secret-commit", self.close, "secret-commit", self.secret_commit_ev(new))
         self.assertEqual(self.status_of("secret-commit"), "UNKNOWN")
 
     def test_positive_control_unstaged_service_may_keep_its_id(self):
@@ -138,7 +138,7 @@ class ReadbackPerService(Exact, r4.Base):
         (kills rt-mutagen M34's over-refusal direction)."""
         rows = self.merged()
         self.to_secret_commit()
-        new = T.readback(new=("ledger", "orchestrator"))
+        new = T.readback(new=("ledger",))
         for n in ("detection", "stripe-gateway"):
             new[n] = self.again(rows[n])
         self.assertEqual(self.close("secret-commit", self.secret_commit_ev(new)), 0)
@@ -146,9 +146,9 @@ class ReadbackPerService(Exact, r4.Base):
     def test_secret_commit_note_names_only_checked_services(self):
         self.merged()
         self.to_secret_commit()
-        self.assertEqual(self.close("secret-commit", self.secret_commit_ev(T.readback(new=("ledger", "orchestrator")))), 0)
+        self.assertEqual(self.close("secret-commit", self.secret_commit_ev(T.readback(new=("ledger",)))), 0)
         rec = sr.chain_record(sr.load_chain(self.run, *sr.load_manifest(self.run)), "secret-commit", "PASS")
-        self.assertIn("deployed after this step began: ledger,orchestrator; not required to redeploy: detection,stripe-gateway;", rec["note"])
+        self.assertIn("deployed after this step began: ledger; not required to redeploy: detection,orchestrator,stripe-gateway;", rec["note"])
         self.assertNotIn("new deployments)", rec["note"])
 
     def test_one_id_for_several_services_refuses(self):
