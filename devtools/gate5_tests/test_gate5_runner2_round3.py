@@ -81,6 +81,7 @@ class Base(unittest.TestCase):
         if hasattr(sr, "GIT_REPO"):
             from runner2_support import merge_patches
             self.patches += merge_patches()
+        self.patches += __import__("runner2_support").fixture_patches()
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)  # round 19b: in reverse order with the subclasses' own; in tearDown they left KEYSTORE replaced
@@ -870,13 +871,13 @@ open(L,'a').write(role+'.'+n+chr(10))
         self.assert_fail_stop_and_quiet(p)
 
     def test_runner_timeout_kills_the_in_flight_cli_call(self):
-        self.fake_cli(6)
+        self.fake_cli(4.5)  # longer than the timeout: the call is in flight when it ends
         p = self.start(timeout=3)
         p.wait(timeout=60)
         self.collect()
         self.assertEqual(p.returncode, 2)
         self.assertTrue((self.run / "STOP").exists())
-        time.sleep(8)  # longer than the fake CLI's 6 s write
+        time.sleep(4.5)  # as long as the fake CLI's whole write
         self.assertEqual(self.writes(), 0, "the in-flight write landed after the timeout FAIL")
 
     def test_runner_sigkill_the_writer_dies_with_it(self):

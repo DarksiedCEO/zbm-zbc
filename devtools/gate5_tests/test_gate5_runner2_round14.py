@@ -368,10 +368,8 @@ class ClosedConfiguration(r13.LiveBase):
         printed = self.out.getvalue()
         self.assertIn("converged_values", printed)
         self.assertIn("Every difference must be one the frozen plan's own", printed)  # round 17: the step text
-        import time
-        time.sleep(0.6)
         due = T.first_due()
-        ev = closed_configuration_close(self.frozen, due, independent_export(self.frozen, True, captured_at(59.5)))
+        ev = closed_configuration_close(self.frozen, due, independent_export(self.frozen, True, __import__("runner2_support").after_record()))
         for staged, want in ((["finance"], None), (["finance", "observer"], None),
                              (["observer"], "CONVERGE_STAGED_MISSING:finance"),
                              (["finance", "ledger"], "STAGED_SERVICES_NOT_FROZEN_PHASE")):

@@ -11,6 +11,13 @@ import oracle_facts as O  # round 16 (REDESIGN B): the literal oracle (imports n
 IMAGE = 'a' * 64
 
 
+def fixture_patches():
+    """Round 19b: the real pauses a test need not sit through (each has its own test at its real value or with a counted clock:
+    test_gate5_runner2_leaks.TheSettleWindow)."""
+    from unittest.mock import patch
+    return [patch.object(sr, "WRITER_SETTLE_SECONDS", 0.01)]
+
+
 def restart(case):
     """Round 19b: a fresh fixture inside one test, the only way to get one (test_gate5_runner2_leaks): everything the old one started
     is stopped first. setUp() alone, or after only one of the other two, leaves patches started for every later test."""
@@ -604,10 +611,11 @@ def crash_evidence(**changes):
 
 def after_record():
     """Round 17: a captured_at more than CAPTURE_SKEW (60 s) after every record written so far and still inside the
-    runner's 60 s allowance ahead of now: waits 0.6 s, then stamps 59.5 s ahead."""
+    runner's 60 s allowance ahead of now. Both limits are exact, so any wait longer than what the stamp stays below 60 s is enough:
+    it waits 0.05 s, then stamps 59.97 s ahead (round 19b: it was 0.6 s, 3 minutes of the suite)."""
     import time
-    time.sleep(0.6)
-    return captured_at(59.5)
+    time.sleep(0.05)
+    return captured_at(59.97)
 
 
 def recorded_writer_names(run_dir):
@@ -939,9 +947,7 @@ def plan_export(frozen, converged=False, captured=None, repointed=True):
 
 
 def _converged_later(frozen):
-    import time
-    time.sleep(0.6)
-    return plan_export(frozen, converged=True, captured=captured_at(59.5))
+    return plan_export(frozen, converged=True, captured=after_record())
 
 
 def plan_values(due):

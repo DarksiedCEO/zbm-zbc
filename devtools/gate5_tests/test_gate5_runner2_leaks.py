@@ -16,6 +16,7 @@ sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import leak_guard  # noqa: E402
 import sitting_runner as sr  # noqa: E402
+import test_gate5_runner2_round4 as r4  # noqa: E402
 
 LEFT = {  # what a test leaves -> (how, the name the guard gives it)
     "a fake confirmation": (lambda: patch.object(sr, "confirm", lambda phrase: None).start(), "sitting_runner.confirm"),
@@ -89,6 +90,26 @@ class TheGuard(unittest.TestCase):
         self.assertTrue(unittest.TestCase.run.leak_guard)
         self.assertIs(type(leak_guard.Guard.first), dict)  # taken before the first class of the run
         self.assertEqual({"sitting_runner", "freeze_plan", "sitting_runner.Run", "sitting_runner.RunLock", "builtins"} - set(leak_guard.owners()), set())
+
+
+class TheSettleWindow(r4.Base):
+    """The other tests patch the 0.3 s pause before the writer down (runner2_support.fixture_patches): here it is the real one."""
+
+    def test_a_stop_that_lands_in_the_real_pause_is_seen(self):
+        self.history(*r4.before("secret-provision"))
+        run = sr.open_run(self.run, self.plan)[0]
+        run.append("secret-provision", "UNKNOWN")
+        real, slept = sr.time.sleep, []
+
+        def pause(seconds):
+            slept.append(seconds)
+            (self.run / "STOP").touch()
+        settle = next(p for p in self.patches if p.attribute == "WRITER_SETTLE_SECONDS").temp_original  # the module's own value
+        with patch.object(sr, "WRITER_SETTLE_SECONDS", settle), patch.object(sr.time, "sleep", pause), \
+                self.assertRaises(sr.Refused) as got:
+            sr.launch_guard(run)
+        self.assertEqual((slept, str(got.exception)), ([0.3], "RUN_STOPPED_BEFORE_WRITER"))
+        self.assertIs(sr.time.sleep, real)
 
 
 class OneWayToStartAgain(unittest.TestCase):

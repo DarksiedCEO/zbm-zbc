@@ -1191,6 +1191,8 @@ class Store:
         if fault in ('fail-stop-anchors', 'fail-stop-latch'):
             raise self.refused('KEYSTORE_WRITE_FAILED')
         self.stops[r] = 'STOP'; self.send('S', r, 'STOP')
+if fault == 'fail-stop-anchors':  # every retry is made; its pause (0.2 to 4 s) is not sat through (round 19b)
+    import time; pause = time.sleep; time.sleep = lambda s: pause(min(s, 0.02))
 sys.argv = [runner, *argv]
 runpy.run_path(runner, init_globals={'KEYSTORE': Store()}, run_name='__main__')
 """

@@ -67,6 +67,18 @@ def replaced(m, name, node):
     return original
 
 
+def remembered(m):
+    """Round 19b: secretish of module copy m answers a text it has seen from memory (it depends on the text only), so that hundreds of
+    rows over one export do not search the same few hundred texts again. Returns (the plain function, the remembering one)."""
+    plain, seen = m.secretish, {}
+
+    def secretish(s):
+        if s not in seen:
+            seen[s] = plain(s)
+        return seen[s]
+    return plain, secretish
+
+
 def is_need(n):
     return isinstance(n, ast.Expr) and isinstance(n.value, ast.Call) and getattr(n.value.func, "id", "") == "need"
 
@@ -187,14 +199,21 @@ class ExportGuards(unittest.TestCase):
             outcome(clean, r[1], where=lines[-1])
         alive, n = [], 0
         m = clean  # one statement of it is replaced per mutant, then restored
+        plain, quick = remembered(m)
+        killers = {}  # {function: rows that noticed an earlier mutant of it}: tried first; which rows are tried does not change
         for label, line, name, node in rule_mutants(fp.__file__, self.SCOPE, ("export_model",)):
             n += 1
+            m.secretish = plain if name in ("secretish", "url_credential") else quick  # a mutant of these is asked every time
             original = replaced(m, name, node)
             killed = False
             near = sorted(range(len(rows)), key=lambda i: min([abs(x - line) for x in lines[i]] or [10 ** 6]))
-            for i in near:
+            first = killers.setdefault(name, [])
+            for i in dict.fromkeys([*near[:5], *first, *near]):
                 if outcome(m, rows[i][1]) != rows[i][2]:
                     killed = True
+                    if i in first:
+                        first.remove(i)
+                    first.insert(0, i)
                     break
             if not killed and not any(outcome(m, f, "admission", base) != want for _, f, want in adm):
                 alive.append(label)

@@ -187,7 +187,7 @@ class Base(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.patches = [patch.object(sr, "PRIVATE_ROOT", self.root), patch.object(sr, "confirm", lambda phrase: None),
                         *_typist_patch(),  # round 9: the founder types each RESOLVED decision's fp
-                        patch.object(sr, "KEYSTORE", MemoryKeyStore()), *merge_patches()]
+                        patch.object(sr, "KEYSTORE", MemoryKeyStore()), *merge_patches(), *__import__("runner2_support").fixture_patches()]
         for p in self.patches:
             p.start()
             self.addCleanup(p.stop)  # round 19b: in reverse order with the subclasses' own
