@@ -104,9 +104,12 @@ class SimStripe:
                 return self._json(400, {"error": {"type": "idempotency_error"}})
             return self._json(200, resp)
         methods = [v for k, v in sorted(form.items()) if k.startswith("allowed_payment_method_types[")]
+        total = self._amount_total(form)
+        if total is None:
+            return self._json(400, {"error": {"type": "invalid_request_error", "code": "parameter_missing"}})
         sid = f"cs_test_{self.next_n():04d}abc"
         s = {"id": sid, "object": "checkout.session", "mode": form.get("mode"),
-             "amount_total": int(form["line_items[0][price_data][unit_amount]"]), "currency": "usd",
+             "amount_total": total, "currency": "usd",
              "client_reference_id": form.get("client_reference_id"), "expires_at": int(form["expires_at"]),
              "livemode": self.livemode, "status": "open", "payment_status": "unpaid", "payment_intent": None,
              "url": f"https://checkout.stripe.com/c/pay/{sid}#fidkdWxOYHwnPyd1blpxYHZxWjA0",
@@ -118,6 +121,21 @@ class SimStripe:
         self.sessions[sid] = s
         self.idem[key] = (form, {k: v for k, v in s.items() if not k.startswith("_")})
         return self._json(200, {k: v for k, v in s.items() if not k.startswith("_")})
+
+    @staticmethod
+    def _amount_total(form: dict) -> Optional[int]:
+        """What Stripe charges for a Checkout Session's line items: the sum of quantity x unit_amount over every
+        ``line_items[i]`` (money lane r2: it used to read line 0's unit_amount alone, so a wrong quantity passed the
+        whole finance suite). A line item without a quantity or a unit_amount -> None (Stripe answers 400)."""
+        total, i = 0, 0
+        while any(k.startswith(f"line_items[{i}]") for k in form):
+            qty = form.get(f"line_items[{i}][quantity]")
+            unit = form.get(f"line_items[{i}][price_data][unit_amount]")
+            if qty is None or unit is None:
+                return None
+            total += int(qty) * int(unit)
+            i += 1
+        return total if i else None
 
     def _pi_doc(self, pi_id: str, expand: list) -> httpx.Response:
         pi = self.pis.get(pi_id)

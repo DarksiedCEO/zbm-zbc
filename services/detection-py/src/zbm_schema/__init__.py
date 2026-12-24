@@ -26,9 +26,9 @@ import hashlib
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
 
-from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError, field_validator, model_validator
 
 from zbm_schema.limits import (
     MAX_ATTRIBUTION_WINDOW_HOURS,
@@ -53,14 +53,17 @@ from zbm_schema.limits import (
 )
 from zbm_schema.money import (
     CENT as CENT,
+    ExactRate,
     MAX_MONEY,
     Money as Money,
     PositiveMoney,
     MoneyRangeError as MoneyRangeError,
     format_money as format_money,
     money_context,
+    InexactNumberError,
     percent_of as percent_of,
     quantize_money,
+    refuse_inexact_json_numbers,
     to_money as to_money,
 )
 
@@ -127,18 +130,35 @@ class Customer(BaseModel):
     lifetime_order_count: int = Field(ge=0)
 
 
+class ExactJsonNumbers(BaseModel):
+    """A model that holds a float rate (directly or nested) refuses, when validated from JSON text, any JSON number
+    a binary double cannot hold exactly, instead of keeping a silently cut value (money lane r2, MQ-1; see
+    zbm_schema.money.refuse_inexact_json_numbers). Python-mode validation is unchanged."""
+
+    @classmethod
+    def model_validate_json(cls, json_data: Any, **kwargs: Any):
+        result = super().model_validate_json(json_data, **kwargs)   # the model's own errors first (known JSON after)
+        try:
+            refuse_inexact_json_numbers(json_data, known_json=True)
+        except InexactNumberError as e:
+            raise ValidationError.from_exception_data(
+                cls.__name__, [{"type": "value_error", "loc": (), "input": None, "ctx": {"error": e}}]) from None
+        return result
+
+
 class OrderLineItem(BaseModel):
     sku: Sku
     unit_price_usd: PositiveMoney
     quantity: int = Field(gt=0, le=MAX_QUANTITY)
 
 
-class DiscountApplication(BaseModel):
+class DiscountApplication(ExactJsonNumbers):
     code: DiscountCode
     # percent_off is a percentage, not money — it stays a plain number on the
     # wire. Any money computed from it goes through zbm_schema.money.percent_of,
     # which converts it to Decimal via str() so the arithmetic stays exact.
-    percent_off: Optional[float] = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    # ExactRate is strict: a JSON string is refused (money lane round 5, rt-gremlin p80).
+    percent_off: Optional[ExactRate] = None
     amount_off_usd: Optional[PositiveMoney] = None
     # H-1 (final go-live AEGIS, Oct 25 2026): the dollar amount the store itself
     # recorded as given by this code on this order (Shopify: the sum of the
@@ -157,14 +177,14 @@ class DiscountApplication(BaseModel):
         return self
 
 
-class AffiliateAttribution(BaseModel):
+class AffiliateAttribution(ExactJsonNumbers):
     affiliate_id: Id
     # The affiliate program's commission rate for this affiliate, in percent
     # of the order subtotal, when known (E-4, Oct 6 2026). Without it the
     # commission actually at risk cannot be computed, and the affiliate agent
     # claims no dollar figure at all — it used to claim the whole order
     # subtotal (probe P5: a $400 order "at risk" when a 10% commission is $40).
-    commission_rate_percent: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
+    commission_rate_percent: ExactRate | None = None   # strict: a JSON string is refused (round 5, p80)
     # Timezone required (fix wave 1): the affiliate agent subtracts these
     # two, and `aware - naive` raised TypeError -> 500. A naive timestamp is
     # also an ambiguous instant, so it is rejected at validation (422).
@@ -178,7 +198,7 @@ class AffiliateAttribution(BaseModel):
         return 0 <= elapsed_hours <= self.attribution_window_hours
 
 
-class Order(BaseModel):
+class Order(ExactJsonNumbers):
     # Field limits: zbm_schema/limits.py (LOW-C, fix wave 1).
     order_id: Id
     customer_id: Id

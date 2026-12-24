@@ -53,7 +53,7 @@ from agents import (
     server_side_attribution,
     shipping_fee_leaks,
 )
-from request_limits import body_limit_for
+from request_limits import body_limit_for, max_number_values
 import rr_recheck
 from fixtures_loader import (
     load_channel_touchpoints,
@@ -78,6 +78,7 @@ from zbm_schema.revenue import (
     resolve_timezone,
 )
 from zbm_schema.payments import FailedPaymentRules, OrderPaymentState
+from zbm_schema.money import InexactNumberError, refuse_inexact_json_numbers
 from zbm_schema.correlation import find_overlapping_entities
 from store_connector.ledger import ledger_from_env
 from zbm_schema.refunds import OrderRefundRecord, RefundAnomalyRules
@@ -377,12 +378,21 @@ def wire_body(model: type[_M]) -> Callable:
         # this reads; parsing happens off the event loop.
         raw = await request.body()
         try:
-            return await run_in_threadpool(model.model_validate_json, raw)
+            parsed = await run_in_threadpool(model.model_validate_json, raw)
         except ValidationError as e:
             errors = e.errors(include_url=False, include_input=False, include_context=False)
             raise RequestValidationError(
                 [{**err, "loc": ("body", *err["loc"])} for err in errors]
             ) from None
+        try:
+            # MQ-1 (money lane r2): a JSON number a double cannot hold exactly is refused, never silently cut.
+            # Checked after the model accepted the text (known JSON, no second parse) by one linear scan with O(cap)
+            # memory, cap = the schema's own count of numeric leaves (MAX_SUSPECT_NUMBERS). Every failure of the
+            # check, including a number Decimal cannot build (round 5, p84), is an InexactNumberError: a coded 422.
+            await run_in_threadpool(refuse_inexact_json_numbers, raw, MAX_SUSPECT_NUMBERS, True)
+        except InexactNumberError as e:
+            raise RequestValidationError([{"type": e.code, "loc": ("body",), "msg": str(e)}]) from None
+        return parsed
 
     return parse
 
@@ -643,6 +653,11 @@ FIX_PLAN_ROUTES = frozenset({"/revenue-recovery/fix-plans", "/revenue-recovery/f
 SMALL_BODY_ROUTES = frozenset({"/stores/sync", "/stores/snapshot"}) | FIX_PLAN_ROUTES
 ROUTE_BODY_LIMITS: dict[str, int] = {path: body_limit_for(model) for path, model in ROUTE_REQUEST_MODELS.items()}
 MAX_BODY_BYTES = max(ROUTE_BODY_LIMITS.values())  # the largest limit of any route
+# MQ-1 bound (money lane round 5): the most JSON numbers with a fraction or exponent a legal body of any route holds,
+# from the schema's own list limits — every int, float and datetime field accepts one (quantity 1e0): 1,000 orders x
+# (placed_at + 50 line-item quantities + 10 percent_off + affiliate rate, 2 timestamps and window) = 65,000. A body
+# with more suspect numbers than this is refused with a coded 422 before any is checked.
+MAX_SUSPECT_NUMBERS = max(max_number_values(m) for m in ROUTE_REQUEST_MODELS.values())
 
 app.add_middleware(_BodyLimitMiddleware, route_limits=ROUTE_BODY_LIMITS)
 

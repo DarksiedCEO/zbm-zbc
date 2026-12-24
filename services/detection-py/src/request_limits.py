@@ -165,3 +165,29 @@ def body_limit_for(model: type[BaseModel]) -> int:
     """The route's body limit: the worst case plus HEADROOM, rounded up to
     a whole MiB."""
     return math.ceil(worst_case_json_bytes(model) * HEADROOM / MIB) * MIB
+
+
+def max_number_values(tp, meta: list | tuple = (), where: str = "") -> int:
+    """The most JSON numbers with a fraction or an exponent a legal instance of `tp` holds: every int, float and
+    datetime field at its list limits (money lane round 5; round 4 counted floats only, but pydantic's int accepts
+    an integral float such as quantity 1e0 and its datetime accepts a Unix time such as 1.7648e9, so a legal batch
+    was refused, rt-inquisitor p90). It bounds MQ-1's exact-rate check (zbm_schema.money.refuse_inexact_json_numbers):
+    a body with more suspect numbers than this holds them outside any field the model keeps, so it is refused
+    unchecked. bool, str, enum and money (a JSON string) fields refuse a JSON number and count 0."""
+    meta = _flatten(meta)
+    origin = typing.get_origin(tp)
+    if origin is typing.Annotated:
+        base, *extra = typing.get_args(tp)
+        return max_number_values(base, [*meta, *extra], where)
+    if origin in (typing.Union, types.UnionType):
+        return max(max_number_values(a, meta, where) for a in typing.get_args(tp))
+    if origin is list:
+        (item,) = typing.get_args(tp)
+        return _max_len(meta, where) * max_number_values(item, (), f"{where}[]")
+    if isinstance(tp, type) and issubclass(tp, BaseModel):
+        return sum(max_number_values(f.annotation, f.metadata, f"{tp.__name__}.{name}")
+                   for name, f in tp.model_fields.items())
+    return 1 if tp in _NUMBER_LEAVES else 0
+
+
+_NUMBER_LEAVES = (int, float, datetime, AwareDatetime)
