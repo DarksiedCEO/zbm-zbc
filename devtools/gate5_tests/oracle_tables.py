@@ -348,10 +348,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'deployment stopped at config.load; COMPLIANCE_LEGAL_URL absent '
                                                              'and both Legal tokens present; no railway config apply. And, as '
                                                              'its own file (--production-export, round 18), a fresh full '
-                                                             'production export, more than 60 s after the writer PASS, equal '
-                                                             "to the closed-configuration state plus exactly the writer's "
-                                                             'names (all in variableNames, or all listed as plain names in '
-                                                             'stagedChanges if Railway shows them staged)',
+                                                             'production export, more than 60 s after the writer PASS and '
+                                                             'right before or after the guard (round 21: both must show the '
+                                                             'same status and names of Compliance), equal to the '
+                                                             "closed-configuration state plus exactly the writer's names (all "
+                                                             'in variableNames, or all listed as plain names in stagedChanges '
+                                                             'if Railway shows them staged)',
                                                              'Staged diff contains exactly the writer names from '
                                                              'writer-state.json and nothing else (D04); approve; commit; close '
                                                              'evidence lists those staged names (compared with '
@@ -387,7 +389,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and start '
                                                              'command = the exact compliance_README one-shot; begin refuses '
                                                              'unless the staged readback shows both and nothing else, plus the '
-                                                             'Compliance guard',
+                                                             'Compliance guard. And, as its own file (--production-export, '
+                                                             'round 21), a fresh full production export, taken after the '
+                                                             'secret-commit PASS and right before or after the guard: both '
+                                                             'must show the same status and the same names of Compliance. Take '
+                                                             'it before you stage the one-shot, or list the staged name '
+                                                             'LEDGER_SERVICE_URL in stagedChanges (names only)',
                                                              'Legacy Ledger runs production@569b029 with the committed '
                                                              'compliance-py grant; redeploy its CURRENT deployment only if the '
                                                              'commit did not restart it (D06)',
@@ -406,7 +413,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                   'Stop Compliance; leave store untouched for inspection; legacy Ledger '
                                                   'unchanged.'],
                                                  ['evidence', 'commission'], ['pre', 'commission_guard'],
-                                                 ['pre_export', None]]},
+                                                 ['pre_export', 'commission_export']]},
                                        {'dict': [['name', 'ledger-switch'], ['kind', 'operator'],
                                                  ['needs', {'tuple': ['compliance-commission']}],
                                                  ['actions',
@@ -536,9 +543,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'recorded at closed-configuration (D12: 11:00 UTC on the day '
                                                              'after the America/Los_Angeles date of that close); captured_at = '
                                                              'the instant of this readback',
-                                                             'Then deploy backup-trigger (round 20): its latest deployment is '
-                                                             'the one that crashed at the step before; the end state must show '
-                                                             'a deployment created after this begin']}],
+                                                             'Then, after that readback, deploy backup-trigger (round 20): its '
+                                                             'latest deployment is the one that crashed at the step before; '
+                                                             'the end state must show a deployment created after captured_at '
+                                                             '(round 21)']}],
                                                  ['rollback',
                                                   'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.'],
                                                  ['evidence', 'schedule'], ['pre', None], ['pre_export', None]]},
@@ -841,10 +849,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'absent and both Legal tokens present; no railway config '
                                                                 'apply. And, as its own file (--production-export, round 18), '
                                                                 'a fresh full production export, more than 60 s after the '
-                                                                'writer PASS, equal to the closed-configuration state plus '
-                                                                "exactly the writer's names (all in variableNames, or all "
-                                                                'listed as plain names in stagedChanges if Railway shows them '
-                                                                'staged)',
+                                                                'writer PASS and right before or after the guard (round 21: '
+                                                                'both must show the same status and names of Compliance), '
+                                                                'equal to the closed-configuration state plus exactly the '
+                                                                "writer's names (all in variableNames, or all listed as plain "
+                                                                'names in stagedChanges if Railway shows them staged)',
                                                                 'Staged diff contains exactly the writer names from '
                                                                 'writer-state.json and nothing else (D04); approve; commit; '
                                                                 'close evidence lists those staged names (compared with '
@@ -882,7 +891,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and '
                                                                 'start command = the exact compliance_README one-shot; begin '
                                                                 'refuses unless the staged readback shows both and nothing '
-                                                                'else, plus the Compliance guard',
+                                                                'else, plus the Compliance guard. And, as its own file '
+                                                                '(--production-export, round 21), a fresh full production '
+                                                                'export, taken after the secret-commit PASS and right before '
+                                                                'or after the guard: both must show the same status and the '
+                                                                'same names of Compliance. Take it before you stage the '
+                                                                'one-shot, or list the staged name LEDGER_SERVICE_URL in '
+                                                                'stagedChanges (names only)',
                                                                 'Legacy Ledger runs production@569b029 with the committed '
                                                                 'compliance-py grant; redeploy its CURRENT deployment only if '
                                                                 'the commit did not restart it (D06)',
@@ -901,7 +916,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                      'Stop Compliance; leave store untouched for inspection; legacy Ledger '
                                                      'unchanged.'],
                                                     ['evidence', 'commission'], ['pre', 'commission_guard'],
-                                                    ['pre_export', None]]}],
+                                                    ['pre_export', 'commission_export']]}],
                                          ['ledger-switch',
                                           {'dict': [['name', 'ledger-switch'], ['kind', 'operator'],
                                                     ['needs', {'tuple': ['compliance-commission']}],
@@ -1046,9 +1061,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'the value recorded at closed-configuration (D12: 11:00 UTC on '
                                                                 'the day after the America/Los_Angeles date of that close); '
                                                                 'captured_at = the instant of this readback',
-                                                                'Then deploy backup-trigger (round 20): its latest deployment '
-                                                                'is the one that crashed at the step before; the end state '
-                                                                'must show a deployment created after this begin']}],
+                                                                'Then, after that readback, deploy backup-trigger (round 20): '
+                                                                'its latest deployment is the one that crashed at the step '
+                                                                'before; the end state must show a deployment created after '
+                                                                'captured_at (round 21)']}],
                                                     ['rollback',
                                                      'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.'],
                                                     ['evidence', 'schedule'], ['pre', None], ['pre_export', None]]}],
@@ -1145,6 +1161,26 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'ISO_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})',
                                     'flags': 32},
                     'INSTANT_PREFIX': {'re': '[0-9]{4}', 'flags': 32},
+                    'COMMITTED_STEPS': {'tuple': ['closed-configuration', 'secret-commit', 'routing', 'owner-activation:ledger',
+                                                  'owner-activation:legal', 'owner-activation:compliance',
+                                                  'owner-activation:finance', 'owner-activation:seo', 'control-activation',
+                                                  'portal']},
+                    'COMMITTED_AT': 'committed_at: the clock time just BEFORE you approved the last commit of this step, with '
+                                    'the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z',
+                    'COMMITTED_HOW': 'committed_at: the clock time just BEFORE you approved the last commit of this step, with '
+                                     'the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
+                                     '2026-12-24T22:05:30Z. If you did not note it: look at the activity of the production '
+                                     'environment on Railway for the time of that commit, and give it, or a time a little '
+                                     'before it and after this begin. If a service was deployed before the commit, it does not '
+                                     'run the change: deploy it once more, then read back again',
+                    'TYPED_INSTANT': {'re': '([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt '
+                                            ']{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ '
+                                            ']?([Zz]|UTC|[+-][0-9]{2}:?[0-9]{2})',
+                                      'flags': 32},
+                    'NOTE_THE_TIME': 'note the time now, before you approve the last commit of this step: the close file needs '
+                                     'it. committed_at: the clock time just BEFORE you approved the last commit of this step, '
+                                     'with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
+                                     '2026-12-24T22:05:30Z. Deploy after the commit, not before it',
                     'CODE_NAME': {'re': '[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', 'flags': 32},
                     'PINNED_PLAN_STEPS': {'tuple': ['decisions', 'production-branch-repoint', 'merge']},
                     'STATUS_LOCK_WAIT_SECONDS': 3.0,
@@ -1438,6 +1474,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
                                                            'names, flags and capture time, it does not read Railway itself']]}],
+                                                ['commission_export',
+                                                 {'row': [['ids', {'tuple': [{'tuple': ['export', None]}]}], ['when', 'last'],
+                                                          ['fields', {'tuple': ['captured_at']}], ['code', 'COMMISSION_EXPORT'],
+                                                          ['source',
+                                                           "source: the operator's export of production; the runner compares "
+                                                           'its content and checks its capture time, it does not read Railway '
+                                                           'itself']]}],
                                                 ['attest',
                                                  {'row': [['ids', {'tuple': []}], ['when', 'none'], ['fields', {'tuple': []}],
                                                           ['code', 'ATTEST'],
@@ -1472,7 +1515,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['routing', 'routing'], ['commission', 'compliance-commission'],
                                               ['crash', 'crash-notification'], ['schedule', 'schedule-activation'],
                                               ['capacity', 'capacity'], ['compliance_guard', None], ['writer_export', None],
-                                              ['commission_guard', None], ['attest', None]]},
+                                              ['commission_guard', None], ['commission_export', None], ['attest', None]]},
                     'CRASH_TARGET': 'backup-trigger',
                     'CRASH_KEYS': {'set': ['captured_at', 'crashed_at', 'deployment_created_at', 'deployment_id',
                                            'deployment_status', 'matching_email_received', 'service']},

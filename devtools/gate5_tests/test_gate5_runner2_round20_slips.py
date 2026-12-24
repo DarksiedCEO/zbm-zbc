@@ -20,7 +20,8 @@ import test_gate5_runner2_round20_running as run20  # noqa: E402
 stamp, when, svc, export_of = r19.stamp, run20.when, run20.svc, run20.export_of
 REPOINT = "production-branch-repoint"
 BEGIN_FILES = {(REPOINT, "images_before"), ("closed-configuration", "converge"), ("secret-provision", "inventory"), ("secret-commit", "compliance_guard"),
-               ("secret-commit", "writer_export"), ("compliance-commission", "commission_guard")}
+               ("secret-commit", "writer_export"), ("compliance-commission", "commission_guard"),
+               ("compliance-commission", "commission_export")}
 SECOND = dt.timedelta(seconds=1)
 
 
@@ -219,6 +220,12 @@ class Slips(run20.Base):
                     left = self.rest(step, facts, status="PASS")
                     if not left:
                         continue
+                    if path in (("committed_at",), ("captured_at",)):  # round 21: a time later than the commit (at schedule-activation its readback): one more deployment, seen by the end state
+                        self.assertEqual({r[2].split(":")[0] for r in left}, {"NOT_DEPLOYED_SINCE"})
+                        outs.add(("a step with a commit", "committed_at", "NOT_DEPLOYED_SINCE"))
+                        names = {n for n, s in run20.LAST.items() if s == step}
+                        self.assertEqual(self.rest(step, facts, lambda s, k, e, names=names: self.redeployed(e, names) if k == "capacity" else e, "PASS"), [])
+                        continue
                     row = got(good, path[:-1])
                     exported = "latestDeployment" in path
                     name = got(good, path[:-2])["service"]["name"] if exported else path[1]
@@ -231,9 +238,15 @@ class Slips(run20.Base):
                         self.assertEqual(self.rest(step, facts, self.shows(step, name, again, since), "PASS"), [])
         self.assertGreater(n, 250)
         older, changed = "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST", "DEPLOYMENT_CREATED_AT_CHANGED"
-        self.assertEqual(outs, {("baseline", "id", older), ("baseline", "time", changed), (REPOINT, "deployment_id", older), (REPOINT, "time", changed),
+        self.assertEqual(outs, {("secret-commit", "deployment_id", older), ("secret-commit", "time", changed),  # round 21: the commissioning's own export
+                                     ("a step with a commit", "committed_at", "NOT_DEPLOYED_SINCE"), ("baseline", "id", older), ("baseline", "time", changed), (REPOINT, "deployment_id", older), (REPOINT, "time", changed),
                                      ("closed-configuration", "id", older), ("closed-configuration", "time", changed),
                                      ("routing", "deployment_id", older), ("routing", "time", changed)})
+
+    def redeployed(self, ev, names):
+        for n in names:
+            svc(export_of(ev), n)["latestDeployment"].update(id=str(uuid.uuid4()), at=export_of(ev)["captured_at"])
+        return ev
 
     def facts_of(self, step, kind, ev, run, now):
         try:

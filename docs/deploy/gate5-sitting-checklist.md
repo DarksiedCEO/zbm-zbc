@@ -1536,6 +1536,16 @@ plain refusal; a guard with a fatal fact or a wrong shape stops the run (Round 1
 writer wrote to, all its variable names in production after the commit. A name does not prove its value: that the services
 start with the values is shown only by the later steps.
 
+**Two files, one production** [Round 21]. begin secret-commit AND begin compliance-commission take the guard (`--evidence`) and a full export
+(`--production-export`). Both must show the same Compliance: the status of the deployment in the export is that of a row of the guard, and the
+names are the same (names listed as staged may be left out of the guard). `GUARD_AND_EXPORT_DISAGREE:<status|names>:READ_BOTH_AGAIN` shows both values
+and begins nothing: wait until no deployment of Compliance is on its way, then take both again, one right after the other. The export of
+compliance-commission is taken after the secret-commit PASS, best before you stage the one-shot; if LEDGER_SERVICE_URL is staged already, list
+that name in `stagedChanges` (names only; the staged start command is in the guard). `COMMISSION_DRIFT:<what>` names a difference to the state
+after secret-commit. At the close of closed-configuration a Compliance that Railway calls SUCCESS or SLEEPING refuses
+`COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN`: it must stop at config.load until routing gives it the Legal URL. If it stays up, contact the
+coordinator: a guard that shows it running ends the run.
+
 **Text that looks like a credential** (`Bearer` or `Basic` and a value of 8 or more characters with a digit, a capital or a sign in it, a JSON web token,
 `--password X`, `-p X`, `-pX` when X has a digit or a capital, `curl -u name:X`, `ghp_...`,
 `github_pat_...`, `AKIA...`, `ASIA...`) refuses in exports and in
@@ -1656,7 +1666,7 @@ not know before the step, created after the step's begin:
 | secret-commit close | those of the four repo services the writer wrote to |
 | routing close | detection, ledger, orchestrator, stripe-gateway |
 | crash-notification close | backup-trigger |
-| capacity close (`end_state_export`) | EVERY service: a deployment created after the begin of the last step that changed it, and running |
+| capacity close (`end_state_export`) | EVERY service: a deployment created after the last step that changed it [Round 21: after the COMMIT that step's close gave, `committed_at`; schedule-activation: after its readback], and running |
 
 ledger-switch and owner-limits only stage: routing deploys the Ledger, the owner activations the owners. An honest sitting needs no extra
 redeploy at the end, if each step that says "deploy" was deployed after its begin. After crash-notification backup-trigger is down:
@@ -1664,6 +1674,16 @@ schedule-activation tells you to deploy it. If the capacity close names a servic
 again, take a fresh export, close again. No earlier step is judged again. A redeploy at that point changes none of what they recorded: the
 backup proof is about stored data, the crash email was received, the observer keeps its first due on its volume (to be confirmed
 on Railway). The runner does not check the health of a service redeployed there: that is your look.
+
+**`committed_at`: when you committed** [Round 21]. A deployment made before the commit does not run the change, although it is newer than the begin. So
+the close files of closed-configuration, secret-commit, routing, the five owner-activations, control-activation and portal also hold
+`committed_at`: the clock time just BEFORE you approved the LAST commit of the step, with the seconds and the time zone
+(`2026-12-24T14:05:30-08:00`; a blank for the T, UTC for Z and a missing colon are read too). **Note it before you click**: the begin screen and
+`status` of the open step remind you. If you did not note it, look at the activity of the production environment on Railway (dry-run item: where
+exactly that time is shown). `COMMITTED_AT_REQUIRED`, `COMMITTED_AT_NOT_READ`, `COMMITTED_AT_NOT_AFTER_THE_BEGIN` and `COMMITTED_AT_AFTER_THE_READBACK`
+leave the step open: correct the file. `DEPLOYMENT_NOT_AFTER_THE_COMMIT:<service>` and `NOT_DEPLOYED_SINCE` mean: deploy that service once more,
+then read back again. Order in every one of these steps: note the time, commit, deploy, read back. At schedule-activation: read
+back, then deploy backup-trigger.
 
 **Deployment status.** Every export must show `status` for every deployment, from the first one on (the freeze refuses
 `BASELINE_FIELD_MISSING:service.latestDeployment.status`). Known words: SUCCESS; SLEEPING (running only where app sleeping is on);
@@ -1736,27 +1756,28 @@ command again. No other step or run can use it. A claim whose step was then clos
 | merge | close `--evidence` | `checked`, `main_merge_commit`, `result`, `reviewed_head_commit`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`) |
 | new-resources | close `--evidence` | a full export |
 | closed-configuration | begin `--evidence` | a full export |
-| closed-configuration | close `--evidence` | `backup_first_due_utc_seconds`, `captured_at`, `converged_export` (a full export), `converged_values` (`captured_at`, `roles`), `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| closed-configuration | close `--evidence` | `backup_first_due_utc_seconds`, `captured_at`, `committed_at`, `converged_export` (a full export), `converged_values` (`captured_at`, `roles`), `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
 | secret-provision | begin `--evidence` | a full export |
 | secret-commit | begin `--evidence` | `captured_at`, `compliance_deployments`, `compliance_variable_names`, `railway_config_apply_used` |
 | secret-commit | begin `--production-export` | a full export |
-| secret-commit | close `--evidence` | `captured_at`, `live_names_captured_at`, `live_variable_names`, `readback_matches_frozen_plan`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`), `staged_names`, `staged_services`, `unrelated_staged_changes` |
+| secret-commit | close `--evidence` | `captured_at`, `committed_at`, `live_names_captured_at`, `live_variable_names`, `readback_matches_frozen_plan`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`), `staged_names`, `staged_services`, `unrelated_staged_changes` |
 | compliance-commission | begin `--evidence` | `captured_at`, `compliance_deployments`, `compliance_variable_names`, `railway_config_apply_used`, `staged_on_compliance` (`LEDGER_SERVICE_URL`, `start_command`), `unrelated_staged_changes` |
+| compliance-commission | begin `--production-export` | a full export |
 | compliance-commission | close `--evidence` | `listener_started`, `log_sha256`, `passes`, `scheduler_started`, `seed_approved`, `seed_sha256`, `start_command_captured_at`, `start_command_readback`, `state` |
 | ledger-switch | close `--evidence` | `captured_at`, `compliance_names_captured_at`, `compliance_variable_names`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
-| routing | close `--evidence` | `captured_at`, `readback_matches_frozen_plan`, `services`: detection, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`); ledger (`captured_at`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source`), `staged_services`, `unrelated_staged_changes` |
+| routing | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `services`: detection, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`); ledger (`captured_at`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source`), `staged_services`, `unrelated_staged_changes` |
 | owner-limits | close `--evidence` | `captured_at`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
-| owner-activation:ledger | close `--evidence` | `captured_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
-| owner-activation:legal | close `--evidence` | `captured_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
-| owner-activation:compliance | close `--evidence` | `captured_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
-| owner-activation:finance | close `--evidence` | `captured_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
-| owner-activation:seo | close `--evidence` | `captured_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `seo_capabilities_by_env`, `staged_services`, `unrelated_staged_changes` |
-| control-activation | close `--evidence` | `alert_delivery_receipt_id`, `captured_at`, `control_authentication`, `control_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| owner-activation:ledger | close `--evidence` | `captured_at`, `committed_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| owner-activation:legal | close `--evidence` | `captured_at`, `committed_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| owner-activation:compliance | close `--evidence` | `captured_at`, `committed_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| owner-activation:finance | close `--evidence` | `captured_at`, `committed_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
+| owner-activation:seo | close `--evidence` | `captured_at`, `committed_at`, `control_authentication`, `native_health`, `readback_matches_frozen_plan`, `seo_capabilities_by_env`, `staged_services`, `unrelated_staged_changes` |
+| control-activation | close `--evidence` | `alert_delivery_receipt_id`, `captured_at`, `committed_at`, `control_authentication`, `control_health`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
 | crash-notification | close `--evidence` | `captured_at`, `crashed_at`, `deployment_created_at`, `deployment_id`, `deployment_status`, `matching_email_received`, `service` |
 | schedule-activation | close `--evidence` | `captured_at`, `cron`, `first_due_utc_seconds`, `trigger_launch_enabled` |
 | backup-proof | close `--evidence` | `checked`, `result` |
 | schedule-removal | close `--evidence` | `checked`, `result` |
-| portal | close `--evidence` | `checked`, `result` |
+| portal | close `--evidence` | `checked`, `committed_at`, `result` |
 | capacity | close `--evidence` | `end_state_export` (a full export), `measured_at`, `stores` |
 | baseline (admission run) | close `--evidence` | a full export |
 | capacity (admission run) | close `--evidence` | `measured_at`, `stores` |

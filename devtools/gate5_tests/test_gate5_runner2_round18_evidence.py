@@ -31,7 +31,7 @@ def before(name):
 
 
 class Base(r13.LiveBase):
-    WRITTEN = ["client-portal.PORTAL_EVIDENCE_KEY", "ledger.LEDGER_CALLERS", "legal.LEGAL_LINK_TAG_KEY"]
+    WRITTEN = ["client-portal.PORTAL_EVIDENCE_KEY", "compliance.COMPLIANCE_LEGAL_CALLER_TOKEN", "compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "legal.LEGAL_LINK_TAG_KEY"]
 
     def setUp(self):
         super().setUp()
@@ -45,7 +45,10 @@ class Base(r13.LiveBase):
 
     def files(self, staged=False, guard=None, change=lambda e: None):
         """The two files of begin secret-commit: (guard, export)."""
-        g = rs.commit_guard(self.frozen, guard or T.guard(), self.run, staged)
+        guard = guard or T.guard()
+        if guard["compliance_variable_names"] == rs.SHORT_GUARD_NAMES:
+            guard = {**guard, "compliance_variable_names": rs.guard_names(self.run, self.frozen)}  # round 21: as the export beside it has them
+        g = rs.commit_guard(self.frozen, guard, self.run, staged)
         e = g.pop("production_export")
         change(e)
         return g, e
@@ -115,7 +118,7 @@ class ExportIsItsOwnFile(Base):
             self.ready()
 
     def test_only_secret_commit_takes_one(self):
-        self.assertEqual([s["name"] for s in K.sitting_runner.STEPS if s["pre_export"]], ["secret-commit"])
+        self.assertEqual([s["name"] for s in K.sitting_runner.STEPS if s["pre_export"]], ["secret-commit", "compliance-commission"])
         g, e = self.files()
         self.assertEqual(self.begin(self.ev(g)), "SECRET_COMMIT_EXPORT_REQUIRED")
         self.fresh_run()
@@ -185,7 +188,7 @@ class StagedForm(Base):
             g, e = self.files(staged)
             self.assertIsNone(self.begin(self.ev(g), self.ev(e)))
             note = sr.open_run(self.run, self.plan)[0].chain[-1]["note"]
-            self.assertIn("staged in the export: " + ("3 names, read as present: " + ", ".join(self.WRITTEN) if staged else "nothing"), note)
+            self.assertIn("staged in the export: " + ("5 names, read as present: " + ", ".join(self.WRITTEN) if staged else "nothing"), note)
             self.assertIn("a name does not prove its value", note)
             self.assertNotIn("none staged", note)
 
@@ -280,12 +283,12 @@ COPIES = {
     "_verify_kind": 9, "images_before_check": 4, "held_images": 1,
     "changes_since": 3, "comparable": 3, "expected_end": 1,  # models that check_baseline returned, for the comparison
     "repoint_check": 4, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
-    "with_ids": 2, "known_before": 1,  # facts, not evidence
+    "with_ids": 2, "verify_facts": 2, "known_before": 1,  # facts, not evidence
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
-    "": 3, "_begin": 4, "confirm_replaced": 1, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
+    "": 3, "begin_screen": 1, "status": 1, "_begin": 4, "confirm_replaced": 1, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
     "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1,
     # the rehearsal makes evidence; it takes none
-    "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 3, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 7,
+    "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 3, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 1, "Rehearsal.closing": 7,
     "Rehearsal.export": 1, "Rehearsal.staged": 1, "Rehearsal.staged_step": 3, "Rehearsal.step": 3, "RehearsedRun.record": 1,
     "Rehearsal.write_secrets": 3, "Rehearsal.write_secrets.read": 1}
 

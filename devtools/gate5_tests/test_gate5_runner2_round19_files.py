@@ -3,6 +3,7 @@ them. All 9 pairs of (guard, export, damaged) on the two-file step, the same thr
 rt-gremlin guard_exempt on both; and (addendum) the test helper completes no malformed case. Synthetic data only."""
 import io
 import contextlib
+import datetime as dt
 import itertools
 import json
 import sys
@@ -37,7 +38,7 @@ class Files(r18.Base):
         else:
             self.history(*r18.before(step))
             self.guard = {**T.commission_guard(), "compliance_variable_names": rs.guard_names(self.run, self.frozen)}
-            self.export = rs.independent_export(self.frozen, converged=True, captured=rs.captured_at())
+            self.export = rs.commission_export(self.frozen, self.run)
 
     def begin_step(self, step, evidence, export=None):
         argv = ["begin", step, "--run", str(self.run), "--plan", str(self.plan), "--evidence", evidence]
@@ -71,7 +72,7 @@ class Files(r18.Base):
         for what, code, open_ in (("export", NO_GUARD, True), ("damaged", "GUARD_EVIDENCE_MALFORMED", False), ("guard", None, True)):
             self.at("compliance-commission")
             file = {"guard": self.ev(self.guard), "export": self.ev(self.export), "damaged": self.text(json.dumps(self.guard)[:-3])}
-            self.assertEqual(self.begin_step("compliance-commission", file[what]), code, what)
+            self.assertEqual(self.begin_step("compliance-commission", file[what], file["export"]), code, what)
             if code is not None:
                 self.assertOpen("compliance-commission", open_, what)
 
@@ -81,7 +82,7 @@ class Files(r18.Base):
             for second in ("export", "guard"):
                 self.at(step)
                 bad = self.ev({**self.guard, "railway_config_apply_used": True})
-                other = {"export": self.ev(self.export), "guard": bad}[second] if step == "secret-commit" else None
+                other = {"export": self.ev(self.export), "guard": bad}[second]
                 self.assertEqual(self.begin_step(step, bad, other), "RAILWAY_CONFIG_APPLY_USED")
                 self.assertOpen(step, False, step)
 
@@ -99,7 +100,7 @@ class Files(r18.Base):
                 for fatal in (True, False):
                     self.at(step)
                     text = self.spellings({**self.guard, "railway_config_apply_used": fatal})[name]
-                    got = self.begin_step(step, self.text(text), self.ev(self.export) if step == "secret-commit" else None)
+                    got = self.begin_step(step, self.text(text), self.ev(self.export))
                     self.assertIn(got, ("GUARD_EVIDENCE_MALFORMED", "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"), (step, name))
                     self.assertOpen(step, False, (step, name))
 
@@ -114,15 +115,15 @@ class Files(r18.Base):
                      "an export with a field too many": json.dumps({**self.export, "x": 1}),
                      "twice a key": '{"note": 1, "note": 2}', "cut off": '{"note": "cut off', "a list": "[1]", "empty": ""}
             for name, text in wrong.items():
-                got = self.begin_step(step, self.text(text), self.ev(self.export) if step == "secret-commit" else None)
+                got = self.begin_step(step, self.text(text), self.ev(self.export))
                 self.assertIsNotNone(got, name)
                 self.assertNotIn(got, HALTS, name)
                 self.assertOpen(step, True, (step, name))
-            self.assertIsNone(self.begin_step(step, self.ev(self.guard), self.ev(self.export) if step == "secret-commit" else None))
+            self.assertIsNone(self.begin_step(step, self.ev(self.guard), self.ev(self.export)))
             for name in ("readback", "empty object", "twice a key", "cut off"):
                 self.at(step)
                 text = wrong[name].replace("{", '{"Stopped_At": "config.load", ', 1)
-                got = self.begin_step(step, self.text(text.replace(", }", "}")), self.ev(self.export) if step == "secret-commit" else None)
+                got = self.begin_step(step, self.text(text.replace(", }", "}")), self.ev(self.export))
                 self.assertIn(got, HALTS, name)
                 self.assertOpen(step, False, (step, name))
 
@@ -135,16 +136,16 @@ class Files(r18.Base):
                 self.assertTrue("captured_at" in text or "unrelated_staged_changes" in text)
                 for k in (1, 2, 3, 4):
                     cut = text[:len(text) * k // 4 - 1]
-                    got = self.begin_step(step, self.text(cut), self.ev(self.export) if step == "secret-commit" else None)
+                    got = self.begin_step(step, self.text(cut), self.ev(self.export))
                     self.assertEqual((got, sr.status(self.run)["stopped"]), ("EVIDENCE_MALFORMED", False), (step, what, k))
-            self.assertIsNone(self.begin_step(step, self.ev(self.guard), self.ev(self.export) if step == "secret-commit" else None))
+            self.assertIsNone(self.begin_step(step, self.ev(self.guard), self.ev(self.export)))
 
     def test_a_guard_cut_off_in_the_middle(self):
         for step in self.STEPS:
             for own in ("railway_config_apply_used", "compliance_deployments", "compliance_variable_names"):
                 self.at(step)
                 got = self.begin_step(step, self.text(json.dumps({"captured_at": self.guard["captured_at"], own: self.guard[own]})[:-1]),
-                                      self.ev(self.export) if step == "secret-commit" else None)
+                                      self.ev(self.export))
                 self.assertEqual(got, "GUARD_EVIDENCE_MALFORMED", own)
                 self.assertOpen(step, False, (step, own))
 
@@ -153,7 +154,7 @@ class Files(r18.Base):
             self.at(step)
             p = self.text("")
             Path(p).write_bytes(b"\xff\xfe\x00{}")
-            self.assertIn(self.begin_step(step, p, self.ev(self.export) if step == "secret-commit" else None), HALTS)
+            self.assertIn(self.begin_step(step, p, self.ev(self.export)), HALTS)
             self.assertOpen(step, False, step)
 
     def test_what_names_a_guard_key(self):
@@ -173,7 +174,8 @@ class NothingCompletesACloseEvidence(r18.Base):
         """The real close, no test helper between: each key left out refuses, the two proofs of round 18 and 19 among them."""
         g, e = self.files()
         self.assertIsNone(self.begin(self.ev(g), self.ev(e)))
-        good = self.close_evidence()
+        begun = dt.datetime.fromisoformat(sr.chain_record(sr.open_run(self.run, self.plan)[0].chain, "secret-commit", "UNKNOWN")["at"])
+        good = {**self.close_evidence(), "committed_at": (begun + dt.timedelta(microseconds=1)).isoformat()}  # round 21
 
         def close(ev):
             with contextlib.redirect_stdout(io.StringIO()):

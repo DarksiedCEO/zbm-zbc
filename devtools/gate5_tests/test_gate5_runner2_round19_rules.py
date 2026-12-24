@@ -162,8 +162,8 @@ class NoAnswerIsSupplied(unittest.TestCase):
         tree = ast.parse((GATE5 / "sitting_runner.py").read_text())
         rehearsal = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Rehearsal")
         builders = [m for m in rehearsal.body if isinstance(m, ast.FunctionDef) and m.name in (
-            "export", "deployed", "guard", "staged", "attest", "begin_evidence", "planned", "close_evidence", "staged_step", "binding", "names")]
-        self.assertEqual(len(builders), 11)
+            "export", "deployed", "guard", "staged", "attest", "begin_evidence", "planned", "close_evidence", "closing", "staged_step", "binding", "names")]
+        self.assertEqual(len(builders), 12)
         walk = r18.Codes(tree)
         checks = [walk.functions[f] for f in walk.reached()]
         module = {t.id for n in tree.body if isinstance(n, ast.Assign) for x in n.targets for t in ast.walk(x) if isinstance(t, ast.Name)} | set(walk.functions)
@@ -192,6 +192,7 @@ class NoAnswerIsSupplied(unittest.TestCase):
 
 
 ALLOWED_NAMES = {
+    "BY_NAME": "a step's row", "COMMITTED_STEPS": "the steps whose file also holds the operator's clock",
     "PRODUCTION_COMMIT_FULL": "what the four services run: Railway shows it, no plan operation makes it (the branch is pinned to it)",
     "SEED_SHA256": "the commissioning program's output",
     "COMMISSION_ONE_SHOT": "the operator stages it by hand (compliance_README): it is in no plan operation",
@@ -207,6 +208,7 @@ ALLOWED_TEXTS = {
     "set_variables": "the plan's tool name: finds its operations", "cronSchedule": "the name of a field", ":": "joins a name", ".": "joins a name",
     "healthy": "the operator's statement about health", "PASS": "the operator's statement", "CRASHED": "the crash the operator makes",
     "COMMISSIONED_CLOSED": "the commissioning program's output", "image": "the form of a source", "ledger": "a service's name",
+    "compliance": "a service's name", "config.load": "where Compliance stops by design before its commissioning: its log on Railway shows it",
     "UNKNOWN": "the status of a begin record: finds what the operator gave at the begin"}
 
 

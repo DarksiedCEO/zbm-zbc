@@ -43,7 +43,7 @@ STATUS = {  # every word of Railway's list -> may a service end the sitting with
     "BUILDING": "wait", "DEPLOYING": "wait", "INITIALIZING": "wait", "QUEUED": "wait", "WAITING": "wait", "REMOVING": "wait"}
 SAID = {None: None, "down": "SERVICE_NOT_RUNNING:%s:%s:REDEPLOY_AND_EXPORT_AGAIN", "wait": "SERVICE_NOT_RUNNING_YET:%s:%s:WAIT_AND_EXPORT_AGAIN"}
 EXPORTS = {("new-resources", "adopt"), ("closed-configuration", "converge"), ("closed-configuration", "staged"), ("secret-provision", "inventory"),
-           ("secret-commit", "writer_export"), ("capacity", "capacity")}
+           ("secret-commit", "writer_export"), ("compliance-commission", "commission_export"), ("capacity", "capacity")}
 
 
 PROVES = {("closed-configuration", "staged"), ("capacity", "capacity")}  # the exports that must show a step's own deployments
@@ -117,7 +117,7 @@ class EndState(Base):
         for name, step in LAST.items():
             for how in ("none", "seen before", "at the begin", "after the begin"):
                 ev, run, now = self.at("capacity", "capacity")
-                begun, newest = self.begun(run, step), self.newest(run, name)
+                begun, newest = when(sr.chain_facts(run.chain, step)["committed_at"]), self.newest(run, name)  # round 21: since the commit
                 since = max(begun, when(newest[2])) if newest else begun
                 if how == "none":
                     want = "NOT_DEPLOYED:%s:%s" % (name, step)
@@ -170,7 +170,7 @@ class EndState(Base):
         ev, run, now = self.at("capacity", "capacity")
         crash = self.at("crash-notification", "crash")[0]
         self.assertEqual((crash["service"], crash["deployment_status"]), ("backup-trigger", "CRASHED"))
-        self.assertIn("Then deploy backup-trigger", " ".join(next(s["actions"] for s in K.sitting_runner.STEPS if s["name"] == "schedule-activation")))
+        self.assertIn("Then, after that readback, deploy backup-trigger", " ".join(next(s["actions"] for s in K.sitting_runner.STEPS if s["name"] == "schedule-activation")))
         self.assertIsNone(self.refusal(ev, run, now))
         self.deploy(ev, "backup-trigger", {"id": crash["deployment_id"], "at": crash["deployment_created_at"], "status": "CRASHED"})
         self.assertEqual(self.refusal(ev, run, now), "NOT_DEPLOYED_SINCE:schedule-activation:backup-trigger")
@@ -196,8 +196,9 @@ class Converged(Base):
     def test_each_staged_service_must_have_been_deployed_by_the_step(self):
         begun = self.begun(self.at("closed-configuration", "staged")[1], "closed-configuration")
         for name in SEVEN:
-            for what in (None, self.new(begun), self.new(begun + US), self.new(begun + US, "CRASHED")):
+            for what in (None, *[self.new(t, "CRASHED" if name == "compliance" else "SUCCESS") for t in (begun, begun + US)], self.new(begun + US, "CRASHED")):
                 ev, run, now = self.at("closed-configuration", "staged")
+                ev.pop("committed_at")  # the begin alone; the commit: test_gate5_runner2_round21_pairs
                 gone = "NOT_DEPLOYED:%s:closed-configuration" % name
                 late = what and when(what["at"]) > begun  # CRASHED: Compliance stops at config.load by design here: shown, not refused
                 with self.subTest(name=name, what=str(what)[-60:]):
@@ -231,12 +232,13 @@ class EveryExport(Base):
                 captured = when(export_of(ev)["captured_at"])
                 if shown is None:
                     continue
-                cases = [(self.new(captured + US), "BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:" + name),
-                         (self.new(captured + day / 2), "BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:" + name), (self.new(captured), None)]
+                word = "CRASHED" if name == "compliance" and step == "closed-configuration" else "SUCCESS"  # round 21: it may not run there yet
+                cases = [(self.new(captured + US, word), "BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:" + name),
+                         (self.new(captured + day / 2, word), "BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:" + name), (self.new(captured, word), None)]
                 if newest:
-                    cases += [(None, "DEPLOYMENT_GONE:" + name), (self.new(newest[2]), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:" + name),
-                              (self.new(when(newest[2]) - day), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:" + name)]
-                    cases += [({"id": i, "at": at, "status": "SUCCESS"}, "DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:" + name)
+                    cases += [(None, "DEPLOYMENT_GONE:" + name), (self.new(newest[2], word), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:" + name),
+                              (self.new(when(newest[2]) - day, word), "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:" + name)]
+                    cases += [({"id": i, "at": at, "status": word}, "DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:" + name)
                               for _, i, at in self.last(run, name) if i != newest[1]]
                 for what, want in cases:
                     with self.subTest(step=step, kind=kind, name=name, want=want):
@@ -328,11 +330,11 @@ class BeginNeedsTheFile(r13.LiveBase):
 #   screen: a word, number, yes/no or a list of names read there and then. output: printed by a program of this repository.
 #   time: an instant, as in every readback. git: the local repository.
 SCREEN, TIME = "screen", "time"
-STAGED = {"staged_services": SCREEN, "unrelated_staged_changes": SCREEN, "readback_matches_frozen_plan": SCREEN, "captured_at": TIME}
+STAGED = {"staged_services": SCREEN, "unrelated_staged_changes": SCREEN, "readback_matches_frozen_plan": SCREEN, "captured_at": TIME, "committed_at": TIME}
 GUARD = {"compliance_deployments": SCREEN, "compliance_variable_names": SCREEN, "railway_config_apply_used": SCREEN, "captured_at": TIME}
 FORM = {
     "production_readback": {"services": "images", "result": SCREEN, "checked": SCREEN, "main_merge_commit": "git", "reviewed_head_commit": "git"},
-    "adopt": "export", "converge": "export", "inventory": "export", "writer_export": "export", "attest": {"result": SCREEN, "checked": SCREEN},
+    "adopt": "export", "converge": "export", "inventory": "export", "writer_export": "export", "commission_export": "export", "attest": {"result": SCREEN, "checked": SCREEN, "committed_at": TIME},
     "staged": {**STAGED, "converged_export": "export", "converged_values": "output", "backup_first_due_utc_seconds": SCREEN, "native_health": SCREEN,
                "control_authentication": SCREEN, "control_health": SCREEN, "alert_delivery_receipt_id": SCREEN},
     "secret_commit": {**STAGED, "services": "images", "staged_names": SCREEN, "live_variable_names": "export", "live_names_captured_at": TIME},

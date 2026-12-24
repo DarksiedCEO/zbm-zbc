@@ -144,7 +144,8 @@ class Landed(r4.Base):
                         st = sr.status(self.run)
                         self.assertEqual((st["stopped"], self.status_of(step)), (False, "UNKNOWN"))
                         self.assertEqual(st["open_step"], {"step": step, "actions": BY_NAME[step]["actions"], "rollback": BY_NAME[step]["rollback"],
-                                                           "next": "perform the actions that are not done yet, then close with evidence"})
+                                                           "next": "perform the actions that are not done yet, then close with evidence",
+                                                           **({"before_you_commit": sr.NOTE_THE_TIME} if step in rs.COMMITTED else {})})
                         n += 1
         self.assertEqual(n, 22 * 10)
 

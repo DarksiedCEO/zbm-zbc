@@ -93,9 +93,11 @@ CASES = {
         ('sitting_runner.STATE_STOPS', (), 'dict', 35),]),
     'backup-proof|attest|as it is': ('ok', [
         ('sitting_runner.STEPS', (20, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (20, 1, 3, 1), 'tuple', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 21), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 4),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 22), ('sitting_runner.EVIDENCE_KINDS', (22, 1), 'row', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (22, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (22, 1), 'row', 4),
         ('sitting_runner.ATTEST_STEPS', (), 'tuple', 1),]),
+    'backup-proof|attest|step not named': ('refused:ATTESTATION_STEP_UNKNOWN', [
+        ('sitting_runner.STEP_OF_KIND', (), 'dict', 22),]),
     'baseline|baseline|as it is': ('ok', [
         ('sitting_runner.IMAGE_SOURCE_FILES', (), 'tuple', 0), ('sitting_runner.IMAGE_SOURCE_FILES', (), 'tuple', 1),
         ('sitting_runner.IMAGE_SOURCE_FILES', (), 'tuple', 2), ('sitting_runner.IMAGE_SOURCE_FILES', (), 'tuple', 3),
@@ -154,7 +156,7 @@ CASES = {
         ('freeze_plan.ENVIRONMENT_KEYS', (), 'tuple', 0), ('freeze_plan.ENVIRONMENT_KEYS', (0,), 'set', 2),
         ('freeze_plan.VOLUME_KEYS', (), 'tuple', 0), ('freeze_plan.VOLUME_KEYS', (0,), 'set', 2), ('freeze_plan.SERVICE_ID_KEYS', (), 'tuple', 0),
         ('freeze_plan.SERVICE_ID_KEYS', (0,), 'set', 1), ('freeze_plan.SERVICE_ID_KEYS', (), 'tuple', 1),]),
-    'baseline|baseline|what it says': ('["baseline against the frozen plan (project, environment, service and volume ids equal): equal in every compared field. compared: service.source (12), service.build (12), service.deploy (12), service. ... bee7ff8bb5c18b173eb6715cc94638bfd380ff0be2d3b70995e65826b715425a', [
+    'baseline|baseline|what it says': ('["baseline against the frozen plan (project, environment, service and volume ids equal): equal in every compared field. compared: service.source (12), service.build (12), service.deploy (12), service. ... 49162ab3d4279c375bad31c32ceeb3b36fe1aa87d83c06345af2a631a9eae1e7', [
         ('sitting_runner.FIELD_SPECS', (), 'tuple', 0), ('sitting_runner.FIELD_SPECS', (), 'tuple', 1),
         ('sitting_runner.FIELD_SPECS', (), 'tuple', 2), ('sitting_runner.FIELD_SPECS', (), 'tuple', 3),
         ('sitting_runner.FIELD_SPECS', (), 'tuple', 4), ('sitting_runner.FIELD_SPECS', (), 'tuple', 5),
@@ -196,7 +198,7 @@ CASES = {
         ('sitting_runner.BY_NAME', (23, 1), 'dict', 3), ('sitting_runner.BY_NAME', (23, 1, 3, 1), 'tuple', 0),
         ('sitting_runner.BY_NAME', (23, 1, 3, 1), 'tuple', 1), ('sitting_runner.BY_NAME', (23, 1, 3, 1), 'tuple', 2),
         ('sitting_runner.BY_NAME', (23, 1), 'dict', 4),]),
-    'begin shows|sitting closed-configuration': ('{"actions": ["Begin and close refuse if the latest full comparison of production (the new-resources PASS) is more than 6 hours old (BASELINE_STALE). Sitting 1 is one continuous session (D12): after production-branch-repoint there is NO fresh-run recovery (its readback evidence is single-use); if BASELINE_STALE appears, stop and contact the coordinator", "At this PASS the runner prints the deadline for control-activation and schedule-activation (one hour before the first due: 02:00 PST / 03:00 PDT on the next Los Angeles morning); status shows it too", "CONVERGE (round 12-14, path A): begin needs a fresh production export (after the last record); the runner compares it in full with the state the phase must reach. Every difference must be one the frozen plan\'s own closed-configuration operations remove; any other refuses CONVERGE_BEGIN_DRIFT:<what>, nothing begun (round 17). The table shows exactly those differences, one row each (DELETE only for the frozen plan\'s delete operations), then every variable to stage (all again: the Nov 22 staging is not trusted)", "Stage the frozen plan\'s closed-configuration operations: per-role source/settings/disabled variables (BACKUP_LAUNCH_ENABLED=0) and the deletes; Ledger is NOT staged (D06); observer BACKUP_FIRST_DUE_UTC_SECONDS = 11:00 UTC on the day after the America/Los_Angeles date of THIS close (D12; the Nov 22 value is not reused). The staged services must include every role with a difference in the table (recorded at begin)", "Compare staged diff to the printed diff; separate approval; commit; close evidence: the staged readback, the chosen backup_first_due_utc_seconds (checked and recorded), converged_export (a fresh export after the commit, compared with the plan by the one comparison: the PASS note names exactly the fields compared and not compared; checklist \\"Comparison rules\\") and converged_values (written by deploy/gate5/converged_values_readback.py after the commit: the plan\'s non-secret values, read back)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Discard staged changes; redeploy recorded rollback deployments for touched owners.", "run_kind": "sitting", "step": "closed-configuration"}', [
+    'begin shows|sitting closed-configuration': ('{"actions": ["Begin and close refuse if the latest full comparison of production (the new-resources PASS) is more than 6 hours old (BASELINE_STALE). Sitting 1 is one continuous session (D12): after production-branch-repoint there is NO fresh-run recovery (its readback evidence is single-use); if BASELINE_STALE appears, stop and contact the coordinator", "At this PASS the runner prints the deadline for control-activation and schedule-activation (one hour before the first due: 02:00 PST / 03:00 PDT on the next Los Angeles morning); status shows it too", "CONVERGE (round 12-14, path A): begin needs a fresh production export (after the last record); the runner compares it in full with the state the phase must reach. Every difference must be one the frozen plan\'s own closed-configuration operations remove; any other refuses CONVERGE_BEGIN_DRIFT:<what>, nothing begun (round 17). The table shows exactly those differences, one row each (DELETE only for the frozen plan\'s delete operations), then every variable to stage (all again: the Nov 22 staging is not trusted)", "Stage the frozen plan\'s closed-configuration operations: per-role source/settings/disabled variables (BACKUP_LAUNCH_ENABLED=0) and the deletes; Ledger is NOT staged (D06); observer BACKUP_FIRST_DUE_UTC_SECONDS = 11:00 UTC on the day after the America/Los_Angeles date of THIS close (D12; the Nov 22 value is not reused). The staged services must include every role with a difference in the table (recorded at begin)", "Compare staged diff to the printed diff; separate approval; commit; close evidence: the staged readback, the chosen backup_first_due_utc_seconds (checked and recorded), converged_export (a fresh export after the commit, compared with the plan by the one comparison: the PASS note names exactly the fields compared and not compared; checklist \\"Comparison rules\\") and converged_values (written by deploy/gate5/converged_values_readback.py after the commit: the plan\'s non-secret values, read back)"], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Discard staged changes; redeploy recorded rollback deployments for touched owners.", "run_kind": "sitting", "step": "closed-configuration"}', [
         ('sitting_runner.STEPS', (), 'list', 5), ('sitting_runner.STEPS', (5,), 'dict', 0), ('sitting_runner.STEPS', (5,), 'dict', 3),
         ('sitting_runner.STEPS', (5, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (5, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (5, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (5, 3, 1), 'tuple', 3),
@@ -205,7 +207,7 @@ CASES = {
         ('sitting_runner.BY_NAME', (5, 1, 3, 1), 'tuple', 1), ('sitting_runner.BY_NAME', (5, 1, 3, 1), 'tuple', 2),
         ('sitting_runner.BY_NAME', (5, 1, 3, 1), 'tuple', 3), ('sitting_runner.BY_NAME', (5, 1, 3, 1), 'tuple', 4),
         ('sitting_runner.BY_NAME', (5, 1), 'dict', 4),]),
-    'begin shows|sitting compliance-commission': ('{"actions": ["Before begin, staged only (not committed): on Compliance, LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and start command = the exact compliance_README one-shot; begin refuses unless the staged readback shows both and nothing else, plus the Compliance guard", "Legacy Ledger runs production@569b029 with the committed compliance-py grant; redeploy its CURRENT deployment only if the commit did not restart it (D06)", "Compliance: commit the staged one-shot and URL; deploy once (restart NEVER); capture COMMISSIONED_CLOSED output; stage start command back to none; commit without deploying (D11). LEDGER_SERVICE_URL stays until ledger-switch", "Close evidence is the COMMISSIONED_CLOSED output object exactly as compliance_commission.py prints it (both passes, same proposal id, log_sha256) plus start_command_readback: null (D11 restored) and its start_command_captured_at, after this begin (round 19: it is null before the one-shot too); Railway deployment status is never proof. The guard\'s Compliance names at begin are the WHOLE list (round 19)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Stop Compliance; leave store untouched for inspection; legacy Ledger unchanged.", "run_kind": "sitting", "step": "compliance-commission"}', [
+    'begin shows|sitting compliance-commission': ('{"actions": ["Before begin, staged only (not committed): on Compliance, LEDGER_SERVICE_URL=http://ledger.railway.internal:8090 and start command = the exact compliance_README one-shot; begin refuses unless the staged readback shows both and nothing else, plus the Compliance guard. And, as its own file (--production-export, round 21), a fresh full production export, taken after the secret-commit PASS and right before or after the guard: both must show the same status and the same names of Compliance. Take it before you stage the one-shot, or list the staged name LEDGER_SERVICE_URL in stagedChanges (names only)", "Legacy Ledger runs production@569b029 with the committed compliance-py grant; redeploy its CURRENT deployment only if the commit did not restart it (D06)", "Compliance: commit the staged one-shot and URL; deploy once (restart NEVER); capture COMMISSIONED_CLOSED output; stage start command back to none; commit without deploying (D11). LEDGER_SERVICE_URL stays until ledger-switch", "Close evidence is the COMMISSIONED_CLOSED output object exactly as compliance_commission.py prints it (both passes, same proposal id, log_sha256) plus start_command_readback: null (D11 restored) and its start_command_captured_at, after this begin (round 19: it is null before the one-shot too); Railway deployment status is never proof. The guard\'s Compliance names at begin are the WHOLE list (round 19)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Stop Compliance; leave store untouched for inspection; legacy Ledger unchanged.", "run_kind": "sitting", "step": "compliance-commission"}', [
         ('sitting_runner.STEPS', (), 'list', 8), ('sitting_runner.STEPS', (8,), 'dict', 0), ('sitting_runner.STEPS', (8,), 'dict', 3),
         ('sitting_runner.STEPS', (8, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (8, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (8, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (8, 3, 1), 'tuple', 3), ('sitting_runner.STEPS', (8,), 'dict', 4),
@@ -213,7 +215,7 @@ CASES = {
         ('sitting_runner.BY_NAME', (8, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (8, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (8, 1, 3, 1), 'tuple', 2), ('sitting_runner.BY_NAME', (8, 1, 3, 1), 'tuple', 3),
         ('sitting_runner.BY_NAME', (8, 1), 'dict', 4),]),
-    'begin shows|sitting control-activation': ('{"actions": ["Enable coordinator, then observer and alerts; deploy each after this begin (round 20: the end state must show it); authenticated control health; alert delivery receipt", "Close evidence: staged coordinator and observer, control_health \\"healthy\\", control_authentication \\"PASS\\", alert_delivery_receipt_id of the delivered test alert"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Disable observer alerts and coordinator launch; redeploy.", "run_kind": "sitting", "step": "control-activation"}', [
+    'begin shows|sitting control-activation': ('{"actions": ["Enable coordinator, then observer and alerts; deploy each after this begin (round 20: the end state must show it); authenticated control health; alert delivery receipt", "Close evidence: staged coordinator and observer, control_health \\"healthy\\", control_authentication \\"PASS\\", alert_delivery_receipt_id of the delivered test alert"], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Disable observer alerts and coordinator launch; redeploy.", "run_kind": "sitting", "step": "control-activation"}', [
         ('sitting_runner.STEPS', (), 'list', 17), ('sitting_runner.STEPS', (17,), 'dict', 0), ('sitting_runner.STEPS', (17,), 'dict', 3),
         ('sitting_runner.STEPS', (17, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (17, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (17,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 17), ('sitting_runner.BY_NAME', (17, 1), 'dict', 3),
@@ -248,31 +250,31 @@ CASES = {
         ('sitting_runner.BY_NAME', (), 'dict', 4), ('sitting_runner.BY_NAME', (4, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (4, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (4, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (4, 1), 'dict', 4),]),
-    'begin shows|sitting owner-activation:compliance': ('{"actions": ["Set BACKUP_LAUNCH_ENABLED=1 on compliance; deploy; native health and control authentication pass before next owner", "Close evidence: staged service compliance only, plus native_health \\"healthy\\" and control_authentication \\"PASS\\""], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Set BACKUP_LAUNCH_ENABLED=0 on compliance; redeploy; stop activation order.", "run_kind": "sitting", "step": "owner-activation:compliance"}', [
+    'begin shows|sitting owner-activation:compliance': ('{"actions": ["Set BACKUP_LAUNCH_ENABLED=1 on compliance; deploy; native health and control authentication pass before next owner", "Close evidence: staged service compliance only, plus native_health \\"healthy\\" and control_authentication \\"PASS\\""], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Set BACKUP_LAUNCH_ENABLED=0 on compliance; redeploy; stop activation order.", "run_kind": "sitting", "step": "owner-activation:compliance"}', [
         ('sitting_runner.STEPS', (), 'list', 14), ('sitting_runner.STEPS', (14,), 'dict', 0), ('sitting_runner.STEPS', (14,), 'dict', 3),
         ('sitting_runner.STEPS', (14, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (14, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (14,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 14), ('sitting_runner.BY_NAME', (14, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (14, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (14, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (14, 1), 'dict', 4),]),
-    'begin shows|sitting owner-activation:finance': ('{"actions": ["Set BACKUP_LAUNCH_ENABLED=1 on finance; deploy; native health and control authentication pass before next owner", "Close evidence: staged service finance only, plus native_health \\"healthy\\" and control_authentication \\"PASS\\""], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Set BACKUP_LAUNCH_ENABLED=0 on finance; redeploy; stop activation order.", "run_kind": "sitting", "step": "owner-activation:finance"}', [
+    'begin shows|sitting owner-activation:finance': ('{"actions": ["Set BACKUP_LAUNCH_ENABLED=1 on finance; deploy; native health and control authentication pass before next owner", "Close evidence: staged service finance only, plus native_health \\"healthy\\" and control_authentication \\"PASS\\""], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Set BACKUP_LAUNCH_ENABLED=0 on finance; redeploy; stop activation order.", "run_kind": "sitting", "step": "owner-activation:finance"}', [
         ('sitting_runner.STEPS', (), 'list', 15), ('sitting_runner.STEPS', (15,), 'dict', 0), ('sitting_runner.STEPS', (15,), 'dict', 3),
         ('sitting_runner.STEPS', (15, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (15, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (15,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 15), ('sitting_runner.BY_NAME', (15, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (15, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (15, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (15, 1), 'dict', 4),]),
-    'begin shows|sitting owner-activation:ledger': ('{"actions": ["Set BACKUP_LAUNCH_ENABLED=1 on ledger; deploy; native health and control authentication pass before next owner", "Close evidence: staged service ledger only, plus native_health \\"healthy\\" and control_authentication \\"PASS\\""], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Set BACKUP_LAUNCH_ENABLED=0 on ledger; redeploy; stop activation order.", "run_kind": "sitting", "step": "owner-activation:ledger"}', [
+    'begin shows|sitting owner-activation:ledger': ('{"actions": ["Set BACKUP_LAUNCH_ENABLED=1 on ledger; deploy; native health and control authentication pass before next owner", "Close evidence: staged service ledger only, plus native_health \\"healthy\\" and control_authentication \\"PASS\\""], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Set BACKUP_LAUNCH_ENABLED=0 on ledger; redeploy; stop activation order.", "run_kind": "sitting", "step": "owner-activation:ledger"}', [
         ('sitting_runner.STEPS', (), 'list', 12), ('sitting_runner.STEPS', (12,), 'dict', 0), ('sitting_runner.STEPS', (12,), 'dict', 3),
         ('sitting_runner.STEPS', (12, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (12, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (12,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 12), ('sitting_runner.BY_NAME', (12, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (12, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (12, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (12, 1), 'dict', 4),]),
-    'begin shows|sitting owner-activation:legal': ('{"actions": ["Set BACKUP_LAUNCH_ENABLED=1 on legal; deploy; native health and control authentication pass before next owner", "Close evidence: staged service legal only, plus native_health \\"healthy\\" and control_authentication \\"PASS\\""], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Set BACKUP_LAUNCH_ENABLED=0 on legal; redeploy; stop activation order.", "run_kind": "sitting", "step": "owner-activation:legal"}', [
+    'begin shows|sitting owner-activation:legal': ('{"actions": ["Set BACKUP_LAUNCH_ENABLED=1 on legal; deploy; native health and control authentication pass before next owner", "Close evidence: staged service legal only, plus native_health \\"healthy\\" and control_authentication \\"PASS\\""], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Set BACKUP_LAUNCH_ENABLED=0 on legal; redeploy; stop activation order.", "run_kind": "sitting", "step": "owner-activation:legal"}', [
         ('sitting_runner.STEPS', (), 'list', 13), ('sitting_runner.STEPS', (13,), 'dict', 0), ('sitting_runner.STEPS', (13,), 'dict', 3),
         ('sitting_runner.STEPS', (13, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (13, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (13,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 13), ('sitting_runner.BY_NAME', (13, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (13, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (13, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (13, 1), 'dict', 4),]),
-    'begin shows|sitting owner-activation:seo': ('{"actions": ["Set BACKUP_LAUNCH_ENABLED=1 on seo; deploy; native health and control authentication pass before next owner", "Close evidence: staged service seo only, plus native_health \\"healthy\\" and control_authentication \\"PASS\\"", "D16: authenticated /seo/v1/status kill_switches.capabilities_by_env includes audit, fetch, render, ai_probe"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Set BACKUP_LAUNCH_ENABLED=0 on seo; redeploy; stop activation order.", "run_kind": "sitting", "step": "owner-activation:seo"}', [
+    'begin shows|sitting owner-activation:seo': ('{"actions": ["Set BACKUP_LAUNCH_ENABLED=1 on seo; deploy; native health and control authentication pass before next owner", "Close evidence: staged service seo only, plus native_health \\"healthy\\" and control_authentication \\"PASS\\"", "D16: authenticated /seo/v1/status kill_switches.capabilities_by_env includes audit, fetch, render, ai_probe"], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Set BACKUP_LAUNCH_ENABLED=0 on seo; redeploy; stop activation order.", "run_kind": "sitting", "step": "owner-activation:seo"}', [
         ('sitting_runner.STEPS', (), 'list', 16), ('sitting_runner.STEPS', (16,), 'dict', 0), ('sitting_runner.STEPS', (16,), 'dict', 3),
         ('sitting_runner.STEPS', (16, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (16, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (16, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (16,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 16),
@@ -284,7 +286,7 @@ CASES = {
         ('sitting_runner.STEPS', (11, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (11,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 11),
         ('sitting_runner.BY_NAME', (11, 1), 'dict', 3), ('sitting_runner.BY_NAME', (11, 1, 3, 1), 'tuple', 0),
         ('sitting_runner.BY_NAME', (11, 1), 'dict', 4),]),
-    'begin shows|sitting portal': ('{"actions": ["Packages-only session: publish approved portal image; verify digest and anonymous pull; logout", "Approved service/domain/cost; settings before first deploy; public health; acceptance flow"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Remove portal domain and service after founder inspection; package deletion only with founder approval.", "run_kind": "sitting", "step": "portal"}', [
+    'begin shows|sitting portal': ('{"actions": ["Packages-only session: publish approved portal image; verify digest and anonymous pull; logout", "Approved service/domain/cost; settings before first deploy; public health; acceptance flow"], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Remove portal domain and service after founder inspection; package deletion only with founder approval.", "run_kind": "sitting", "step": "portal"}', [
         ('sitting_runner.STEPS', (), 'list', 22), ('sitting_runner.STEPS', (22,), 'dict', 0), ('sitting_runner.STEPS', (22,), 'dict', 3),
         ('sitting_runner.STEPS', (22,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 22), ('sitting_runner.BY_NAME', (22, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (22, 1), 'dict', 4),]),
@@ -300,7 +302,7 @@ CASES = {
         ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 4), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 5),
         ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 6), ('sitting_runner.BY_NAME', (2, 1, 3, 1), 'tuple', 7),
         ('sitting_runner.BY_NAME', (2, 1), 'dict', 4),]),
-    'begin shows|sitting routing': ('{"actions": ["Staged routing phase is the only URL writer (D02); existing public domains stay (D08); compare the raw staged diff, not CLI list output (D05); approve; commit", "Redeploy CURRENT deployments of orchestrator, stripe-gateway, detection (production@569b029); never rebuild from main; read back repo DarksiedCEO/zbm-zbc, branch production, deployment commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image digest recorded at the repoint (D07)", "Read back the Ledger: image-sourced, digest equal to the owner image the ledger-switch phase set", "All four deployments are new: created after this begin (deployment_created_at, round 19), ids never seen before"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Restore recorded URL names to their pre-sitting references; redeploy affected services.", "run_kind": "sitting", "step": "routing"}', [
+    'begin shows|sitting routing': ('{"actions": ["Staged routing phase is the only URL writer (D02); existing public domains stay (D08); compare the raw staged diff, not CLI list output (D05); approve; commit", "Redeploy CURRENT deployments of orchestrator, stripe-gateway, detection (production@569b029); never rebuild from main; read back repo DarksiedCEO/zbm-zbc, branch production, deployment commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a and the image digest recorded at the repoint (D07)", "Read back the Ledger: image-sourced, digest equal to the owner image the ledger-switch phase set", "All four deployments are new: created after this begin (deployment_created_at, round 19), ids never seen before"], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Restore recorded URL names to their pre-sitting references; redeploy affected services.", "run_kind": "sitting", "step": "routing"}', [
         ('sitting_runner.STEPS', (), 'list', 10), ('sitting_runner.STEPS', (10,), 'dict', 0), ('sitting_runner.STEPS', (10,), 'dict', 3),
         ('sitting_runner.STEPS', (10, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (10, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (10, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (10, 3, 1), 'tuple', 3),
@@ -308,7 +310,7 @@ CASES = {
         ('sitting_runner.BY_NAME', (10, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (10, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (10, 1, 3, 1), 'tuple', 2), ('sitting_runner.BY_NAME', (10, 1, 3, 1), 'tuple', 3),
         ('sitting_runner.BY_NAME', (10, 1), 'dict', 4),]),
-    'begin shows|sitting schedule-activation': ('{"actions": ["Set trigger launch, cron 0 11 * * *; read back trigger launch, cron and the observer first due; first due must equal the value recorded at closed-configuration (D12: 11:00 UTC on the day after the America/Los_Angeles date of that close); captured_at = the instant of this readback", "Then deploy backup-trigger (round 20): its latest deployment is the one that crashed at the step before; the end state must show a deployment created after this begin"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.", "run_kind": "sitting", "step": "schedule-activation"}', [
+    'begin shows|sitting schedule-activation': ('{"actions": ["Set trigger launch, cron 0 11 * * *; read back trigger launch, cron and the observer first due; first due must equal the value recorded at closed-configuration (D12: 11:00 UTC on the day after the America/Los_Angeles date of that close); captured_at = the instant of this readback", "Then, after that readback, deploy backup-trigger (round 20): its latest deployment is the one that crashed at the step before; the end state must show a deployment created after captured_at (round 21)"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.", "run_kind": "sitting", "step": "schedule-activation"}', [
         ('sitting_runner.STEPS', (), 'list', 19), ('sitting_runner.STEPS', (19,), 'dict', 0), ('sitting_runner.STEPS', (19,), 'dict', 3),
         ('sitting_runner.STEPS', (19, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (19, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (19,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 19), ('sitting_runner.BY_NAME', (19, 1), 'dict', 3),
@@ -318,7 +320,7 @@ CASES = {
         ('sitting_runner.STEPS', (), 'list', 21), ('sitting_runner.STEPS', (21,), 'dict', 0), ('sitting_runner.STEPS', (21,), 'dict', 3),
         ('sitting_runner.STEPS', (21,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 21), ('sitting_runner.BY_NAME', (21, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (21, 1), 'dict', 4),]),
-    'begin shows|sitting secret-commit': ('{"actions": ["Begin needs Compliance guard evidence: every Compliance deployment stopped at config.load; COMPLIANCE_LEGAL_URL absent and both Legal tokens present; no railway config apply. And, as its own file (--production-export, round 18), a fresh full production export, more than 60 s after the writer PASS, equal to the closed-configuration state plus exactly the writer\'s names (all in variableNames, or all listed as plain names in stagedChanges if Railway shows them staged)", "Staged diff contains exactly the writer names from writer-state.json and nothing else (D04); approve; commit; close evidence lists those staged names (compared with writer-state.json and with the begin export) and live_variable_names: after the commit, every variable name each written service has in production (names only: they do not prove the values), with its own live_names_captured_at after this begin (round 19)", "Read back (round 15: the runner checks commit AND deployment ids): legacy Ledger, orchestrator, stripe-gateway and detection each show repo DarksiedCEO/zbm-zbc, branch production, deployment commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a, the image digest recorded at the repoint (D06, D07), a deployment id and a captured_at after this begin and at most 30 minutes old; the four ids must differ, an id recorded earlier for another service refuses, and each of the four that this commit staged must show a deployment id not recorded at any earlier step (READBACK_REPLAYED) nor shown by the begin export, created after this begin (deployment_created_at, round 19); a service the commit did not touch shows the deployment seen last, or a newer one (it is named); the ids are recorded; zero staged changes remain"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Do not discard: writes are durable. Reconcile names against writer-state.json; redeploy recorded rollback deployments if a build changed.", "run_kind": "sitting", "step": "secret-commit"}', [
+    'begin shows|sitting secret-commit': ('{"actions": ["Begin needs Compliance guard evidence: every Compliance deployment stopped at config.load; COMPLIANCE_LEGAL_URL absent and both Legal tokens present; no railway config apply. And, as its own file (--production-export, round 18), a fresh full production export, more than 60 s after the writer PASS and right before or after the guard (round 21: both must show the same status and names of Compliance), equal to the closed-configuration state plus exactly the writer\'s names (all in variableNames, or all listed as plain names in stagedChanges if Railway shows them staged)", "Staged diff contains exactly the writer names from writer-state.json and nothing else (D04); approve; commit; close evidence lists those staged names (compared with writer-state.json and with the begin export) and live_variable_names: after the commit, every variable name each written service has in production (names only: they do not prove the values), with its own live_names_captured_at after this begin (round 19)", "Read back (round 15: the runner checks commit AND deployment ids): legacy Ledger, orchestrator, stripe-gateway and detection each show repo DarksiedCEO/zbm-zbc, branch production, deployment commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a, the image digest recorded at the repoint (D06, D07), a deployment id and a captured_at after this begin and at most 30 minutes old; the four ids must differ, an id recorded earlier for another service refuses, and each of the four that this commit staged must show a deployment id not recorded at any earlier step (READBACK_REPLAYED) nor shown by the begin export, created after this begin (deployment_created_at, round 19); a service the commit did not touch shows the deployment seen last, or a newer one (it is named); the ids are recorded; zero staged changes remain"], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Do not discard: writes are durable. Reconcile names against writer-state.json; redeploy recorded rollback deployments if a build changed.", "run_kind": "sitting", "step": "secret-commit"}', [
         ('sitting_runner.STEPS', (), 'list', 7), ('sitting_runner.STEPS', (7,), 'dict', 0), ('sitting_runner.STEPS', (7,), 'dict', 3),
         ('sitting_runner.STEPS', (7, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (7, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (7, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (7,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 7),
@@ -367,7 +369,7 @@ CASES = {
         ('sitting_runner.EVIDENCE_KINDS', (17, 1, 2, 1), 'tuple', 0),]),
     'capacity|capacity|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 17),]),
-    'capacity|capacity|what it says': ('["capacity below manual threshold for all five stores (measured after begin); end state of sitting 1: equal in every compared field. compared: service.source (12), service.build (12), service.deploy ( ... 47b66cefb973c483c4b237fc793f17b28220ca1ed4481e7b5cc4db680573e011', [
+    'capacity|capacity|what it says': ('["capacity below manual threshold for all five stores (measured after begin); end state of sitting 1: equal in every compared field. compared: service.source (12), service.build (12), service.deploy ( ... 6e8be5a0430ec99aac3de4256a1826594500c3c0151e75fd4ac5b24f9c13faf1', [
         ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 0), ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 1),
         ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 2), ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 3),
         ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 4), ('sitting_runner.VOLUME_FIELDS', (), 'tuple', 5),
@@ -393,16 +395,16 @@ CASES = {
         ('freeze_plan.SERVICE_KEYS', (), 'tuple', 0), ('freeze_plan.SERVICE_KEYS', (0,), 'set', 0),]),
     'closed-configuration|converge|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 2),]),
-    'closed-configuration|converge|what it says': ('["converge: 1 differences, every one removed by a frozen closed-configuration operation (table above); against the state after them: 1 differences (finance:names-extra:FINANCE_DATA_DIR). compared: ser ... fe5a9ca84941962f573824c19d2962fa3126ce19103925736dfaba80c0fcb179', [
+    'closed-configuration|converge|what it says': ('["converge: 1 differences, every one removed by a frozen closed-configuration operation (table above); against the state after them: 1 differences (finance:names-extra:FINANCE_DATA_DIR). compared: ser ... 7499bf7fa5e8665d499fbd2d5291b817eb11bb49376f8615d3e2aa0bdee9ff78', [
         ('sitting_runner.CONVERGE_SETTINGS', (), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (2, 1), 'row', 0),
         ('sitting_runner.EVIDENCE_KINDS', (2, 1, 0, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (2, 1, 0, 1, 0), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (2, 1, 0, 1, 0), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (2, 1), 'row', 1),
         ('sitting_runner.EVIDENCE_KINDS', (2, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (2, 1), 'row', 3),
         ('sitting_runner.EVIDENCE_KINDS', (2, 1), 'row', 4),]),
     'closed-configuration|staged|as it is': ('ok', [
-        ('sitting_runner.STAGED_EXTRA', (), 'dict', 0), ('sitting_runner.STAGED_EXTRA', (0, 1), 'set', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 9), ('freeze_plan.ENV_KEYS', (), 'tuple', 1), ('freeze_plan.ENV_KEYS', (1,), 'set', 0),
-        ('freeze_plan.SERVICE_KEYS', (), 'tuple', 1), ('freeze_plan.SERVICE_KEYS', (1,), 'set', 1),]),
+        ('sitting_runner.COMMITTED_STEPS', (), 'tuple', 0), ('sitting_runner.STAGED_EXTRA', (), 'dict', 0),
+        ('sitting_runner.STAGED_EXTRA', (0, 1), 'set', 0), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 9), ('freeze_plan.ENV_KEYS', (), 'tuple', 1),
+        ('freeze_plan.ENV_KEYS', (1,), 'set', 0), ('freeze_plan.SERVICE_KEYS', (), 'tuple', 1), ('freeze_plan.SERVICE_KEYS', (1,), 'set', 1),]),
     'closed-configuration|staged|captured_at two hours old': ('refused:STAGED_NOT_FRESH', [
         ('sitting_runner.STAGED_KEYS', (), 'set', 0), ('sitting_runner.STAGED_KEYS', (), 'set', 1), ('sitting_runner.STAGED_KEYS', (), 'set', 2),
         ('sitting_runner.STAGED_KEYS', (), 'set', 3), ('sitting_runner.CONVERGED_VALUES_KEYS', (), 'set', 0),
@@ -428,7 +430,7 @@ CASES = {
     'closed-configuration|staged|converged_values/roles|without observer': ('refused:CONVERGE_VALUES_SCHEMA', [
         ('freeze_plan.NEW', (), 'tuple', 4), ('freeze_plan.NEW_VOLUMES', (), 'tuple', 2), ('freeze_plan.KIND_SERVICES', (0, 1), 'tuple', 8),
         ('freeze_plan.KIND_SERVICES', (0, 1), 'tuple', 10), ('freeze_plan.KIND_VOLUMES', (0, 1), 'tuple', 5),]),
-    'closed-configuration|staged|what it says': ('["staged/committed services: backup-trigger,compliance,coordinator,finance,legal,observer,seo; converged: equal in every compared field. compared: service.source (12), service.build (12), service.depl ... dcc820c5184818d3949c6623616126a9207f367b42a799354359f999508a4680', [
+    'closed-configuration|staged|what it says': ('["staged/committed services: backup-trigger,compliance,coordinator,finance,legal,observer,seo; converged: equal in every compared field. compared: service.source (12), service.build (12), service.depl ... 470783025d35bcc16140fb67173131b8f1bbfb99bc3f98d4f6def7c02c56af98', [
         ('sitting_runner.EVIDENCE_KINDS', (9, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1, 1), 'tuple', 1),
@@ -504,6 +506,13 @@ CASES = {
     'compare|volumes sizeMB differs': ('["volume:o:sizeMB"]', [
         ('sitting_runner.FIELD_SPECS', (), 'tuple', 12), ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 1),
         ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 2), ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 3),]),
+    'compliance-commission|commission_export|as it is': ('ok', [
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 21), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 0),]),
+    'compliance-commission|commission_export|what it says': ('["production against the state after secret-commit: equal in every compared field. compared: service.source (12), service.build (12), service.deploy (12), service.variableNames (12), service.domains ( ... f2f2d136fe3a2800ed798240eec499cf5d87c73a9bf32d187f7b173a7a998f67', [
+        ('sitting_runner.EVIDENCE_KINDS', (21, 1, 0, 1), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (21, 1, 0, 1, 0), 'tuple', 0),
+        ('sitting_runner.EVIDENCE_KINDS', (21, 1, 0, 1, 0), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 3),
+        ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 4),]),
     'compliance-commission|commission_guard|as it is': ('ok', [
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 20), ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 0),
         ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (20, 1), 'row', 2),
@@ -540,11 +549,12 @@ CASES = {
     'compliance-commission|commission||without state': ('refused:COMMISSION_SCHEMA', [
         ('sitting_runner.COMMISSION_KEYS', (), 'set', 6),]),
     'control-activation|staged|as it is': ('ok', [
-        ('sitting_runner.STAGED_EXTRA', (), 'dict', 1), ('sitting_runner.STAGED_EXTRA', (1, 1), 'set', 0),
-        ('sitting_runner.STAGED_EXTRA', (1, 1), 'set', 1), ('sitting_runner.STAGED_EXTRA', (1, 1), 'set', 2),]),
+        ('sitting_runner.COMMITTED_STEPS', (), 'tuple', 8), ('sitting_runner.STAGED_EXTRA', (), 'dict', 1),
+        ('sitting_runner.STAGED_EXTRA', (1, 1), 'set', 0), ('sitting_runner.STAGED_EXTRA', (1, 1), 'set', 1),
+        ('sitting_runner.STAGED_EXTRA', (1, 1), 'set', 2),]),
     'control-activation|staged|captured_at two hours old': ('refused:HEALTH_NOT_FRESH', [
         ('sitting_runner.HEALTH_STEPS', (), 'tuple', 0),]),
-    'control-activation|staged|what it says': ('["staged/committed services: coordinator,observer; control health and authentication PASS as read back; alert delivery receipt id well-formed and not one recorded earlier in this run (recorded; its de ... 19683301b9cd6900ba95b6fb3d58622c27bffe226189d8e5ea8b612f0f448dda', [
+    'control-activation|staged|what it says': ('["staged/committed services: coordinator,observer; control health and authentication PASS as read back; alert delivery receipt id well-formed and not one recorded earlier in this run (recorded; its de ... f8d4b8a7718610deacce149fb28b69bb2b0af81d8f0a290e6ef4ed92de00e336', [
         ('sitting_runner.EVIDENCE_KINDS', (9, 1, 0, 1), 'tuple', 1),]),
     'crash-notification|crash|as it is': ('ok', [
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 15), ('sitting_runner.CRASH_KEYS', (), 'set', 0), ('sitting_runner.CRASH_KEYS', (), 'set', 3),
@@ -1416,7 +1426,7 @@ CASES = {
         ('freeze_plan.PLATFORM_DEPLOY_KEYS', (), 'set', 3),]),
     'new-resources|adopt|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 1),]),
-    'new-resources|adopt|what it says': ('["adopted 5 services and 3 volumes; against the plan\'s state after the repoint: equal in every compared field. compared: service.source (12), service.build (12), service.deploy (12), service.variableN ... 6ae8ed3671b445d13ae9a7c4f0cabc295224ba7a270a7fdb38ca30ff4ce32a46', [
+    'new-resources|adopt|what it says': ('["adopted 5 services and 3 volumes; against the plan\'s state after the repoint: equal in every compared field. compared: service.source (12), service.build (12), service.deploy (12), service.variableN ... 9afba532ec2a25c417d02301e0ea3144266cd395e1a97bafdc04d919274a87ec', [
         ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (1, 1, 0, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (1, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (1, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (1, 1), 'row', 2),
@@ -1458,7 +1468,7 @@ CASES = {
     'order|admission decisions after all before it': ('refused:PLAN_REVIEWED_HEAD_NOT_FOR_ADMISSION', [
         ('sitting_runner.ADMISSION_RUN_STEPS', (), 'tuple', 1),]),
     'owner-activation:compliance|staged|as it is': ('ok', [
-        ('sitting_runner.STAGED_EXTRA', (), 'dict', 4),]),
+        ('sitting_runner.COMMITTED_STEPS', (), 'tuple', 5), ('sitting_runner.STAGED_EXTRA', (), 'dict', 4),]),
     'owner-activation:compliance|staged|captured_at two hours old': ('refused:HEALTH_NOT_FRESH', [
         ('sitting_runner.HEALTH_STEPS', (), 'tuple', 3),]),
     'owner-activation:compliance|staged||without control_authentication': ('refused:STAGED_SCHEMA', [
@@ -1466,7 +1476,7 @@ CASES = {
     'owner-activation:compliance|staged||without native_health': ('refused:STAGED_SCHEMA', [
         ('sitting_runner.STAGED_EXTRA', (4, 1), 'set', 1),]),
     'owner-activation:finance|staged|as it is': ('ok', [
-        ('sitting_runner.STAGED_EXTRA', (), 'dict', 5),]),
+        ('sitting_runner.COMMITTED_STEPS', (), 'tuple', 6), ('sitting_runner.STAGED_EXTRA', (), 'dict', 5),]),
     'owner-activation:finance|staged|captured_at two hours old': ('refused:HEALTH_NOT_FRESH', [
         ('sitting_runner.HEALTH_STEPS', (), 'tuple', 4),]),
     'owner-activation:finance|staged||without control_authentication': ('refused:STAGED_SCHEMA', [
@@ -1474,7 +1484,7 @@ CASES = {
     'owner-activation:finance|staged||without native_health': ('refused:STAGED_SCHEMA', [
         ('sitting_runner.STAGED_EXTRA', (5, 1), 'set', 1),]),
     'owner-activation:ledger|staged|as it is': ('ok', [
-        ('sitting_runner.STAGED_EXTRA', (), 'dict', 2),]),
+        ('sitting_runner.COMMITTED_STEPS', (), 'tuple', 3), ('sitting_runner.STAGED_EXTRA', (), 'dict', 2),]),
     'owner-activation:ledger|staged|captured_at two hours old': ('refused:HEALTH_NOT_FRESH', [
         ('sitting_runner.HEALTH_STEPS', (), 'tuple', 1),]),
     'owner-activation:ledger|staged||without control_authentication': ('refused:STAGED_SCHEMA', [
@@ -1486,7 +1496,7 @@ CASES = {
     'owner-activation:ledger|staged||wrong native_health': ('refused:OWNER_NOT_HEALTHY', [
         ('sitting_runner.OWNER_HEALTH_KEYS', (), 'set', 1),]),
     'owner-activation:legal|staged|as it is': ('ok', [
-        ('sitting_runner.STAGED_EXTRA', (), 'dict', 3),]),
+        ('sitting_runner.COMMITTED_STEPS', (), 'tuple', 4), ('sitting_runner.STAGED_EXTRA', (), 'dict', 3),]),
     'owner-activation:legal|staged|captured_at two hours old': ('refused:HEALTH_NOT_FRESH', [
         ('sitting_runner.HEALTH_STEPS', (), 'tuple', 2),]),
     'owner-activation:legal|staged||without control_authentication': ('refused:STAGED_SCHEMA', [
@@ -1494,9 +1504,10 @@ CASES = {
     'owner-activation:legal|staged||without native_health': ('refused:STAGED_SCHEMA', [
         ('sitting_runner.STAGED_EXTRA', (3, 1), 'set', 1),]),
     'owner-activation:seo|seo_activation|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 10), ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 0),
-        ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 2),
-        ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 4),]),
+        ('sitting_runner.COMMITTED_STEPS', (), 'tuple', 7), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 10),
+        ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 1),
+        ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 3),
+        ('sitting_runner.EVIDENCE_KINDS', (10, 1), 'row', 4),]),
     'owner-activation:seo|seo_activation|captured_at two hours old': ('refused:HEALTH_NOT_FRESH', [
         ('sitting_runner.EVIDENCE_KINDS', (10, 1, 2, 1), 'tuple', 0),]),
     'owner-activation:seo|seo_activation|seo_capabilities_by_env|without #0': ('refused:SEO_KILL_SWITCH_NOT_ENGAGED', [
@@ -1512,7 +1523,7 @@ CASES = {
     'portal|attest|as it is': ('ok', [
         ('sitting_runner.STEPS', (22, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (22, 3, 1), 'tuple', 1),
         ('sitting_runner.BY_NAME', (22, 1, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (22, 1, 3, 1), 'tuple', 1),
-        ('sitting_runner.ATTEST_STEPS', (), 'tuple', 3),]),
+        ('sitting_runner.COMMITTED_STEPS', (), 'tuple', 9), ('sitting_runner.ATTEST_STEPS', (), 'tuple', 3),]),
     'production-branch-repoint|images_before|as it is': ('ok', [
         ('sitting_runner.DEPLOYMENT_ROW', (), 'set', 0), ('sitting_runner.DEPLOYMENT_ROW', (), 'set', 1),
         ('sitting_runner.DEPLOYMENT_ROW', (), 'set', 2), ('sitting_runner.DEPLOYMENT_ROW', (), 'set', 3),
@@ -1704,8 +1715,8 @@ CASES = {
         ('provision_operator.AUTHORIZED_TARGET', (), 'dict', 0), ('provision_operator.AUTHORIZED_TARGET', (), 'dict', 1),
         ('provision_operator.AUTHORIZED_TARGET', (), 'dict', 2), ('provision_operator.AUTHORIZED_TARGET', (), 'dict', 3),]),
     'routing|routing|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 13), ('sitting_runner.ROUTING_REDEPLOYED', (), 'tuple', 0),
-        ('sitting_runner.LEDGER_READBACK_FIELDS', (), 'set', 0),]),
+        ('sitting_runner.COMMITTED_STEPS', (), 'tuple', 2), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 13),
+        ('sitting_runner.ROUTING_REDEPLOYED', (), 'tuple', 0), ('sitting_runner.LEDGER_READBACK_FIELDS', (), 'set', 0),]),
     'routing|routing|captured_at two hours old': ('refused:READBACK_NOT_FRESH', [
         ('sitting_runner.EVIDENCE_KINDS', (13, 1, 2, 1), 'tuple', 0),]),
     'routing|routing|services/detection/captured_at from the future': ('refused:READBACK_NOT_FRESH', [
@@ -1725,7 +1736,7 @@ CASES = {
         ('sitting_runner.ROUTING_REDEPLOYED', (), 'tuple', 2),]),
     'routing|routing|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 13),]),
-    'routing|routing|what it says': ('["staged/committed services: compliance,detection,finance,legal,orchestrator,seo,stripe-gateway; detection,orchestrator,stripe-gateway read back production@569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a (fr ... b34bba6d2a382973946292a055de9fb8412c2d23ab6dd06068a8899dea1fd049', [
+    'routing|routing|what it says': ('["staged/committed services: compliance,detection,finance,legal,orchestrator,seo,stripe-gateway; detection,orchestrator,stripe-gateway read back production@569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a (fr ... 265c34145d465c6f451dbca799ffbd2aee09df8ac47273cec1c44923b0db7cbf', [
         ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (13, 1, 0, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (13, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (13, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (13, 1), 'row', 2),
@@ -1751,12 +1762,12 @@ CASES = {
         ('sitting_runner.GUARD_KEYS', (), 'set', 3), ('sitting_runner.EVIDENCE_KINDS', (18, 1, 2, 1), 'tuple', 0),]),
     'secret-commit|compliance_guard|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 18),]),
-    'secret-commit|compliance_guard|what it says': ('["compliance guard: 0 deployment(s), each stopped at config.load; Legal triple incomplete; no config apply; source: the operator\'s readback; the runner checks its form, names, flags and capture time, it does not read Railway itself", null]', [
+    'secret-commit|compliance_guard|what it says': ('["compliance guard: 1 deployment(s), each stopped at config.load; Legal triple incomplete; no config apply; source: the operator\'s readback; the runner checks its form, names, flags and capture time, it does not read Railway itself", null]', [
         ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 1),
         ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 3),
         ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 4),]),
     'secret-commit|secret_commit|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 11),]),
+        ('sitting_runner.COMMITTED_STEPS', (), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 11),]),
     'secret-commit|secret_commit|captured_at two hours old': ('refused:READBACK_NOT_FRESH', [
         ('sitting_runner.EVIDENCE_KINDS', (11, 1, 2, 1), 'tuple', 0),]),
     'secret-commit|secret_commit|live_names_captured_at two hours old': ('refused:READBACK_NOT_FRESH', [
@@ -1775,7 +1786,7 @@ CASES = {
         ('freeze_plan.KIND_SERVICES', (0, 1), 'tuple', 11),]),
     'secret-commit|secret_commit|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 11),]),
-    'secret-commit|secret_commit|what it says': ('["47 writer names committed, exactly writer-state.json, and read back in production by name (a name does not prove its value); production@569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a read back (commit, re ... 8bbd500416aed38f94e8f7ab95e763d10e5efe6b2dbba4f9ebc8adc87b46d893', [
+    'secret-commit|secret_commit|what it says': ('["47 writer names committed, exactly writer-state.json, and read back in production by name (a name does not prove its value); production@569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a read back (commit, re ... c723017200c13d195559d65f0f1a092387c63e6c0072c8fa6cc95ebf3c59dfdd', [
         ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (11, 1, 0, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (11, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (11, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (11, 1), 'row', 2),
@@ -1786,7 +1797,7 @@ CASES = {
         ('sitting_runner.EXPECTED_STEPS', (), 'tuple', 3), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 19),]),
     'secret-commit|writer_export|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 19),]),
-    'secret-commit|writer_export|what it says': ('["production against the state after secret-provision (names only: a name does not prove its value): equal in every compared field. compared: service.source (12), service.build (12), service.deploy (1 ... f97d7c0d66f59b91ca9be00e4b107557a0a4875f8a8bebebb3c6ff09aa64915c', [
+    'secret-commit|writer_export|what it says': ('["production against the state after secret-provision (names only: a name does not prove its value): equal in every compared field. compared: service.source (12), service.build (12), service.deploy (1 ... 8f41290bc90020b22486342e12a8da18d5de73eff34876027ec919e0e7ca298d', [
         ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (19, 1, 0, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (19, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (19, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (19, 1), 'row', 2),
@@ -1795,7 +1806,7 @@ CASES = {
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 3),]),
     'secret-provision|inventory|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 3),]),
-    'secret-provision|inventory|what it says': ('["inventory export fresh, nothing staged environment-wide (D04); against the closed-configuration state: equal in every compared field. compared: service.source (12), service.build (12), service.deplo ... e05d6fe5ffe4faaaa5f4fec33232695a077718a4bbc2b2495401aba337c8cf12', [
+    'secret-provision|inventory|what it says': ('["inventory export fresh, nothing staged environment-wide (D04); against the closed-configuration state: equal in every compared field. compared: service.source (12), service.build (12), service.deplo ... 8d0f68ef009902140e2d9e6a785dfc1c029e62392d76d1dfac7d962da97f6780', [
         ('sitting_runner.EVIDENCE_KINDS', (3, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (3, 1, 0, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (3, 1, 0, 1, 0), 'tuple', 0), ('sitting_runner.EVIDENCE_KINDS', (3, 1, 0, 1, 0), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (3, 1), 'row', 1), ('sitting_runner.EVIDENCE_KINDS', (3, 1), 'row', 2),
@@ -1856,7 +1867,7 @@ CASES = {
         ('sitting_runner.STEPS', (5,), 'dict', 6), ('sitting_runner.STEPS', (5,), 'dict', 7), ('sitting_runner.BY_NAME', (5, 1), 'dict', 0),
         ('sitting_runner.BY_NAME', (5, 1), 'dict', 1), ('sitting_runner.BY_NAME', (5, 1, 2, 1), 'tuple', 0),
         ('sitting_runner.BY_NAME', (5, 1), 'dict', 5), ('sitting_runner.BY_NAME', (5, 1), 'dict', 6), ('sitting_runner.BY_NAME', (5, 1), 'dict', 7),]),
-    'step|compliance-commission': ('{"evidence": "commission", "kind": "operator", "name": "compliance-commission", "needs": ["secret-commit"], "pre": "commission_guard", "pre_export": null}', [
+    'step|compliance-commission': ('{"evidence": "commission", "kind": "operator", "name": "compliance-commission", "needs": ["secret-commit"], "pre": "commission_guard", "pre_export": "commission_export"}', [
         ('sitting_runner.STEPS', (8,), 'dict', 1), ('sitting_runner.STEPS', (8,), 'dict', 2), ('sitting_runner.STEPS', (8, 2, 1), 'tuple', 0),
         ('sitting_runner.STEPS', (8,), 'dict', 5), ('sitting_runner.STEPS', (8,), 'dict', 6), ('sitting_runner.STEPS', (8,), 'dict', 7),
         ('sitting_runner.BY_NAME', (8, 1), 'dict', 0), ('sitting_runner.BY_NAME', (8, 1), 'dict', 1), ('sitting_runner.BY_NAME', (8, 1), 'dict', 2),
@@ -2173,7 +2184,7 @@ WITHOUT = {
     'freeze_plan.STEP_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16), ((), 'tuple', 17), ((), 'tuple', 18), ((), 'tuple', 19), ((), 'tuple', 20), ((), 'tuple', 21), ((), 'tuple', 22), ((), 'tuple', 23), ((), 'tuple', 24)],
     'sitting_runner.CONTROL_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
     'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1), ((9, 1), 'tuple', 0), ((9, 1), 'tuple', 1), ((10, 1), 'tuple', 0), ((10, 1), 'tuple', 1), ((11, 1), 'tuple', 0), ((11, 1), 'tuple', 1), ((12, 1), 'tuple', 0), ((12, 1), 'tuple', 1), ((13, 1), 'tuple', 0), ((13, 1), 'tuple', 1), ((14, 1), 'tuple', 0), ((14, 1), 'tuple', 1)],
-    'sitting_runner.EVIDENCE_KINDS': [((0, 1, 2, 1), 'tuple', 0), ((1, 1, 2, 1), 'tuple', 0), ((2, 1, 2, 1), 'tuple', 0), ((3, 1, 2, 1), 'tuple', 0), ((4, 1), 'row', 2), ((4, 1), 'row', 3), ((5, 1), 'row', 2), ((5, 1), 'row', 3), ((19, 1, 2, 1), 'tuple', 0), ((21, 1), 'row', 2), ((21, 1), 'row', 3)],
+    'sitting_runner.EVIDENCE_KINDS': [((0, 1, 2, 1), 'tuple', 0), ((1, 1, 2, 1), 'tuple', 0), ((2, 1, 2, 1), 'tuple', 0), ((3, 1, 2, 1), 'tuple', 0), ((4, 1), 'row', 2), ((4, 1), 'row', 3), ((5, 1), 'row', 2), ((5, 1), 'row', 3), ((19, 1, 2, 1), 'tuple', 0), ((21, 1, 2, 1), 'tuple', 0), ((22, 1), 'row', 2), ((22, 1), 'row', 3)],
     'sitting_runner.GUARD_KEY_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
     'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1)],
     'sitting_runner.HEALTH_STEPS': [((), 'tuple', 5)],

@@ -848,7 +848,29 @@ def commit_guard(frozen, guard, run_dir, staged=False):
         else:
             x["variableNames"] = sorted(set(x["variableNames"]) | set(new))
     # compliance's COMPLIANCE_CALLER_TOKENS and LEDGER_CALLERS may exist already: names are a set either way
+    compliance_stopped(e)
     return {**guard, "production_export": e}
+
+
+def compliance_stopped(e, status="CRASHED"):
+    """Round 21: before its commissioning Compliance stops at config.load: that is what an export shows, and what the guard shows beside it."""
+    x = next(x for x in e["services"] if x["service"]["name"] == "compliance")
+    x["latestDeployment"] = {**(x["latestDeployment"] or {"id": str(_uuid.uuid4()), "at": e["captured_at"]}), "status": status}
+    return e
+
+
+def commission_export(frozen, run_dir):
+    """Round 21: the production export of begin compliance-commission: secret-commit's, after the commit."""
+    e, newest = commit_guard(frozen, {}, run_dir)["production_export"], {}
+    m, sha = sr.load_manifest(run_dir)
+    for r in sr._load_chain(run_dir, m, sha):
+        for n, (i, at) in ((r["facts"] or {}).get("ids") or {}).get("deployment", {}).items():
+            newest[n] = max(newest.get(n, ("", "")), (at, i), key=lambda x: x[0] and _dt.datetime.fromisoformat(x[0].replace("Z", "+00:00")).timestamp() or 0)
+    for x in e["services"]:
+        at, i = newest.get(x["service"]["name"], ("", ""))
+        if i:
+            x["latestDeployment"] = {"id": i, "at": at, "status": "SUCCESS"}
+    return compliance_stopped(e)
 
 
 def begun_before(step, instant):
@@ -1104,6 +1126,7 @@ def independent_export(frozen, converged=False, captured=None, repointed=True):
         # plan gives an export the runner refuses), plus the one documented delete where the baseline has the name.
         _apply_oracle(by_name, (*O.OPERATIONS["closed-configuration"], O.FROZEN_DELETE))
         deployed_now(b, O.CONVERGE_PHASE_ROLES)
+        compliance_stopped(b)
     for x in b["services"]:
         x["stagedChanges"] = []
         x["staged"] = False
@@ -1201,6 +1224,12 @@ def with_converge_evidence(argv, frozen_path, write):
         frozen = json.loads(_text(frozen_path))
         if frozen.get("kind") == "sitting":
             argv = argv + ["--evidence", write({**images_before(frozen), "captured_at": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")})]
+    if argv[:2] == ["begin", "compliance-commission"] and "--evidence" in argv and "--run" in argv and "--production-export" not in argv:
+        from pathlib import Path
+        try:
+            argv = argv + ["--production-export", write(commission_export(json.loads(_text(frozen_path)), Path(argv[argv.index("--run") + 1])))]
+        except Exception:  # noqa: BLE001 - a run or a plan the test broke: the runner says so itself
+            pass
     if argv[:2] == ["begin", "compliance-commission"] and "--evidence" in argv and "--run" in argv:
         # Round 19: the guard as the tests build it lists five names; the real one lists all Compliance has at that point.
         i = argv.index("--evidence") + 1
@@ -1212,6 +1241,15 @@ def with_converge_evidence(argv, frozen_path, write):
         if type(g) is dict and g.get("compliance_variable_names") == SHORT_GUARD_NAMES:
             whole = guard_names(Path(argv[argv.index("--run") + 1]), json.loads(_text(frozen_path)))
             return argv[:i] + [write({**g, "compliance_variable_names": whole})] + argv[i + 1:]
+    if argv[:2] == ["begin", "secret-commit"] and "--evidence" in argv and "--run" in argv:
+        from pathlib import Path
+        i = argv.index("--evidence") + 1  # round 21: the guard shows the whole list of names, as the export beside it does
+        try:
+            g = sr.strict_json(_data(argv[i]), "EVIDENCE")[1]
+            if type(g) is dict and g.get("compliance_variable_names") == SHORT_GUARD_NAMES:
+                argv = argv[:i] + [write({**g, "compliance_variable_names": guard_names(Path(argv[argv.index("--run") + 1]), json.loads(_text(frozen_path)))})] + argv[i + 1:]
+        except Exception:  # noqa: BLE001 - a file or a run the test broke: the runner says so itself
+            pass
     if argv[:2] == ["begin", "secret-commit"] and "--evidence" in argv:
         # Round 17/18: a test that gives exactly the well-formed guard gets the production export begin needs, as its own
         # file; a test's own {guard fields, production_export} object is given as the two files it stands for.
@@ -1230,7 +1268,24 @@ def with_converge_evidence(argv, frozen_path, write):
                 return argv
             export = commit_guard(json.loads(_text(frozen_path)), g, run_dir)["production_export"]
             argv = argv[:i + 1] + ["--production-export", write(export)] + argv[i + 1:]
+    if argv[:1] == ["close"] and argv[1] in COMMITTED and "--evidence" in argv and "--run" in argv and "FAIL" not in argv:
+        # Round 21 (B2): when the operator committed: here right after the begin, before anything the evidence shows was deployed.
+        from pathlib import Path
+        i = argv.index("--evidence") + 1
+        try:
+            ev, run_dir = sr.strict_json(_data(argv[i]), "EVIDENCE")[1], Path(argv[argv.index("--run") + 1])
+            m, sha = sr.load_manifest(run_dir)
+            begun = [r["at"] for r in sr._load_chain(run_dir, m, sha) if (r["step"], r["status"]) == (argv[1], "UNKNOWN")]
+        except Exception:  # noqa: BLE001 - a file or a run the test broke: the runner says so itself
+            return argv
+        if begun and type(ev) is dict and "committed_at" not in ev:
+            at = _dt.datetime.fromisoformat(begun[-1]) + _dt.timedelta(microseconds=1)
+            argv = argv[:i] + [write({**ev, "committed_at": at.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")})] + argv[i + 1:]
     return argv
+
+
+COMMITTED = ("closed-configuration", "secret-commit", "routing", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance",
+             "owner-activation:finance", "owner-activation:seo", "control-activation", "portal")
 
 
 def writer_pipes(case):

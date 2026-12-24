@@ -41,7 +41,7 @@ with open(_SELF_PATH, 'rb') as _self_file:
     _SELF_BYTES = _self_file.read(4_000_001)
 # Every stdlib module this runner uses is imported here, at the top, before arguments are parsed (round 4: no lazy
 # import, e.g. zoneinfo, can resolve a module after the code manifest was checked).
-import argparse, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re, shutil  # noqa: E402,F401
+import argparse, copy, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re, shutil  # noqa: E402,F401
 import importlib.abc, importlib.util, secrets, signal, stat, subprocess, time, types, unicodedata, uuid  # noqa: E402
 import codecs, contextlib, posixpath, textwrap  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -498,7 +498,9 @@ STEPS = [
                                                              'absent and both Legal tokens present; no railway config '
                                                              'apply. And, as its own file (--production-export, '
                                                              'round 18), a fresh full production export, more than 60 s '
-                                                             'after the writer PASS, equal to the closed-configuration '
+                                                             'after the writer PASS and right before or after the '
+                                                             'guard (round 21: both must show the same status and '
+                                                             'names of Compliance), equal to the closed-configuration '
                                                              'state plus exactly the writer\'s names (all in '
                                                              'variableNames, or all listed as plain names in '
                                                              'stagedChanges if Railway shows them staged)',
@@ -520,7 +522,9 @@ STEPS = [
     step('compliance-commission', 'operator', ['secret-commit'], [
         'Before begin, staged only (not committed): on Compliance, LEDGER_SERVICE_URL=' + pt.COMMISSION_LEDGER_URL
         + ' and start command = the exact compliance_README one-shot; begin refuses unless the staged readback shows '
-        'both and nothing else, plus the Compliance guard',
+        'both and nothing else, plus the Compliance guard. And, as its own file (--production-export, round 21), a fresh full production export, taken '
+        'after the secret-commit PASS and right before or after the guard: both must show the same status and the same names of Compliance. Take it before '
+        'you stage the one-shot, or list the staged name LEDGER_SERVICE_URL in stagedChanges (names only)',
         'Legacy Ledger runs production@569b029 with the committed compliance-py grant; redeploy its CURRENT '
         'deployment only if the commit did not restart it (D06)',
         'Compliance: commit the staged one-shot and URL; deploy once (restart NEVER); capture COMMISSIONED_CLOSED '
@@ -531,7 +535,7 @@ STEPS = [
         'start_command_captured_at, after this begin (round 19: it is null before the one-shot too); Railway '
         'deployment status is never proof. The guard\'s Compliance names at begin are the WHOLE list (round 19)'],
         'Stop Compliance; leave store untouched for inspection; legacy Ledger unchanged.', 'commission',
-        'commission_guard'),
+        'commission_guard', 'commission_export'),
     step('ledger-switch', 'operator', ['compliance-commission'], ['After COMMISSIONED_CLOSED: stage the Ledger owner '
                                                                   'change and the removal of LEDGER_SERVICE_URL from '
                                                                   'Compliance; compare against frozen plan; separate '
@@ -572,8 +576,8 @@ STEPS = [
     step('schedule-activation', 'operator', ['crash-notification'], ['Set trigger launch, cron 0 11 * * *; read back trigger launch, cron and the observer first due; first due must equal '
         'the value recorded at closed-configuration (D12: 11:00 UTC on the day after the America/Los_Angeles date of '
         'that close); captured_at = the instant of this readback',
-        'Then deploy backup-trigger (round 20): its latest deployment is the one that crashed at the step before; the end state must show a '
-        'deployment created after this begin'],
+        'Then, after that readback, deploy backup-trigger (round 20): its latest deployment is the one that crashed at the step before; the end state must '
+        'show a deployment created after captured_at (round 21)'],
         'Clear trigger cron and set BACKUP_LAUNCH_ENABLED=0 on backup-trigger.', 'schedule'),
     step('backup-proof', 'operator', ['schedule-activation'], ['All-five seal/verify/restart/reopen; B2 snapshots and catalog; restore to approved empty isolated targets; reconcile; delete targets; report cost'],
         'Keep platform backup schedules; delete only approved restore targets; preservation repository untouched.', 'attest'),
@@ -781,14 +785,48 @@ def _identity(o, key=None):
 def evidence_identity(obj):
     return sha(canonical(_identity(obj)))
 
-def load_evidence_full(path):
-    """Returns (decoded object, identity sha256, sha256 of the exact bytes). Single use is keyed by the identity
+# Round 21 (B2, J2): a deployment runs a step's change only if it was made after the COMMIT, not merely after the begin. These steps commit
+# and then deploy (or the commit deploys): their close file says when. schedule-activation needs no field: its readback comes before its
+# deployment. ledger-switch, owner-limits and the commissioning only stage what a later step deploys after its own commit.
+COMMITTED_STEPS = ('closed-configuration', 'secret-commit', 'routing', *('owner-activation:' + o for o in OWNER_ORDER), 'control-activation', 'portal')
+COMMITTED_AT = ('committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as '
+                '2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z')
+COMMITTED_HOW = (COMMITTED_AT + '. If you did not note it: look at the activity of the production environment on Railway for the time of that commit, and give it, or a time '
+                 'a little before it and after this begin. If a service was deployed before the commit, it does not run the change: deploy it once more, then read back again')
+TYPED_INSTANT = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ ]?([Zz]|UTC|[+-][0-9]{2}:?[0-9]{2})')
+
+NOTE_THE_TIME = 'note the time now, before you approve the last commit of this step: the close file needs it. ' + COMMITTED_AT + '. Deploy after the commit, not before it'
+
+def instant_of(x):
+    return instant_or_none(x) if type(x) is str else None
+
+def commit_refused(code):
+    return refused_with(code, [{'committed_at': COMMITTED_HOW}])
+
+def typed_instant(x):
+    """committed_at as a person writes it -> its one spelling: a blank for the T, a comma for the point, no seconds, UTC for Z are all read."""
+    m = TYPED_INSTANT.fullmatch(x.strip()) if type(x) is str else None
+    if m is None:
+        raise commit_refused('COMMITTED_AT_NOT_READ')
+    day, minute, seconds, zone = m.groups()
+    zone = 'Z' if zone in ('Z', 'z', 'UTC') else zone if ':' in zone else zone[:3] + ':' + zone[3:]
+    try:
+        return canonical_instant(day + 'T' + minute.zfill(5) + (seconds or ':00').replace(',', '.') + zone)
+    except Refused:
+        raise commit_refused('COMMITTED_AT_NOT_READ') from None
+
+def load_evidence_full(path, step=None):
+    """step: the step this file closes, whose committed_at is read first (typed_instant). Returns (decoded object, identity sha256, sha256 of the exact bytes). Single use is keyed by the identity
     sha256 (typed normal form, see _identity), so re-encoding, list order, duplicates or Unicode normalisation
     cannot replay evidence. Round 6b: any unexpected error is the refusal EVIDENCE_MALFORMED, never a crash."""
     data = bounded_read(path, EVIDENCE_LIMIT, 'EVIDENCE')
     try:
         text, obj = strict_json(data, 'EVIDENCE')
         secret_scan(text, obj)
+        if step in COMMITTED_STEPS and type(obj) is dict:
+            if 'committed_at' not in obj:
+                raise commit_refused('COMMITTED_AT_REQUIRED')
+            obj['committed_at'] = typed_instant(obj['committed_at'])
         return obj, evidence_identity(obj), sha(data)
     except Refused:
         raise
@@ -2542,7 +2580,8 @@ def status(d):
         if opened is not None and out['stopped'] is False:
             # Round 20: a step that is begun although its command could not say so (a terminal gone, no answer): its actions again.
             s = BY_NAME[opened]
-            out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, _there(d / 'writer-state.json') is not False)}
+            out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, _there(d / 'writer-state.json') is not False),
+                                **({'before_you_commit': NOTE_THE_TIME} if opened in COMMITTED_STEPS else {})}
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
         if (kind_of[0] and out['stopped'] is False and chain_ok == 'VALID' and registry == 'VALID' and sitting1 in (None, 'VALID')
@@ -2964,6 +3003,18 @@ def proven_export(ev, frozen, step, run, after, now, code, incomplete, skew_afte
     need(not left, incomplete + ':' + ';'.join(left)[:200])
     return export_note(ev, model, expected)
 
+def commission_export_check(ev, frozen, run, now):
+    """Round 21 (J24): what production is after secret-commit, before the one-shot is committed. LEDGER_SERVICE_URL may be listed as staged, as the
+    guard beside it says it is."""
+    want = expected_after('secret-provision', frozen, run_facts(run))
+    model = export_for(ev, frozen, last_record_at(run), now, 'COMMISSION_EXPORT', portal_names=want['services']['client-portal']['variableNames'],
+                       staged=['compliance.LEDGER_SERVICE_URL'])
+    own = want['services']['compliance']
+    own['variableNames'] = sorted({*own['variableNames'], *model['services']['compliance']['stagedChanges']})
+    left = compare(model, want)
+    need(not left, 'COMMISSION_DRIFT:' + ';'.join(left)[:200])
+    return 'production against the state after secret-commit: ' + export_note(ev, model, want)
+
 def end_state_check(ev, frozen, run, after, now):
     """Round 19 (class D): (note, comparable model) of the export that shows what sitting 1 left: fresh after the capacity begin, on
     the plan's target, equal to expected_end in every compared field."""
@@ -3167,6 +3218,8 @@ EVIDENCE_KINDS = {
     # Round 18: secret-commit's production export, its own file (begin --production-export): never guard evidence.
     'writer_export': EvidenceKind(ids=(('export', None),), when='last', fields=('captured_at',), code='SECRET_COMMIT_EXPORT', source=EXPORT_SOURCE),
     'commission_guard': EvidenceKind(ids=(), when='last', fields=('captured_at',), code='GUARD', source=READBACK_SOURCE),
+    # Round 21 (J24): the same second file at the begin of the one-shot, the more dangerous of the two.
+    'commission_export': EvidenceKind(ids=(('export', None),), when='last', fields=('captured_at',), code='COMMISSION_EXPORT', source=EXPORT_SOURCE),
     'attest': EvidenceKind(ids=(), when='none', fields=(), code='ATTEST', source='source: the operator\'s statement only: the '
                            'runner checks that exactly this step\'s named checks are listed, not that they are true'),
 }
@@ -3297,6 +3350,8 @@ def deployment_rule(run, step, name, i, created, captured, redeployed):
         before = next((st for j, _, st in reversed(deployments_seen(run).get(name, [])) if j == i), None)
         need(before is None, 'READBACK_REPLAYED:' + name + ':' + str(before))
         need(at > canonical_instant(begun['at']), 'DEPLOYMENT_NOT_AFTER_BEGIN:' + name)
+        # Round 21 (J2): and after the commit, for a service this step itself changed (not one that an earlier step only staged).
+        need(name in STEP_CHANGES[step][2] or at > canonical_instant(changed_at(run, step)), 'DEPLOYMENT_NOT_AFTER_THE_COMMIT:' + name)
         return None
     since = not_older(run, name, i, created)
     if since is None or (redeployed is None and at > canonical_instant(begun['at'])):
@@ -3373,12 +3428,12 @@ def services_changed(frozen, run, step):
     return touched & {owner} if owner else touched
 
 def last_changes(frozen, run):
-    """{service: (last step that changed it, that step's begin)}."""
+    """{service: (last step that changed it, since when a deployment runs that change)}."""
     out = {}
     for step in SITTING_STEPS:
         begun = chain_record(run.chain, step, 'UNKNOWN') if step in STEP_CHANGES else None
         if begun is not None:
-            out.update({n: (step, begun['at']) for n in services_changed(frozen, run, step)})
+            out.update({n: (step, changed_at(run, step)) for n in services_changed(frozen, run, step)})
     return out
 
 def runs_now(ev, name, status):
@@ -3523,7 +3578,15 @@ STEP_OF_KIND = {k: (next(s['name'] for s in STEPS if s['evidence'] == k)
 def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, now=None):
     now = now or dt.datetime.now(dt.timezone.utc)
     need(kind in EVIDENCE_KINDS, 'UNKNOWN_EVIDENCE_KIND')
+    committed = None
+    closing = step or STEP_OF_KIND[kind]
+    if closing in COMMITTED_STEPS and kind == BY_NAME[closing]['evidence'] and type(ev) is dict and 'committed_at' in ev:
+        # Asked for by the close command (load_evidence_full); the checks of each kind keep their closed keys.
+        ctx, committed = at_the_commit(run_of(d, ctx), closing, ev, now)
+        ev = {k: v for k, v in ev.items() if k != 'committed_at'}
     note, facts = _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now)
+    if committed is not None:
+        note, facts = note + '; committed at ' + committed + ' by the operator\'s clock', {**(facts or {}), 'committed_at': committed}
     ids = shown_ids(kind, ev)
     if ids:
         known = known_before(frozen, run_of(d, ctx))
@@ -3534,6 +3597,27 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
         facts = with_ids(facts, ids)
     capture_gate(kind, ev, None if EVIDENCE_KINDS[kind].when == 'none' else run_of(d, ctx), step or STEP_OF_KIND[kind], now)
     return note + '; ' + EVIDENCE_KINDS[kind].source, facts
+
+def at_the_commit(run, step, ev, now):
+    """(run as the checks of this close see it: with the instant of the commit, see changed_at; that instant). After the begin, not after the readback."""
+    at, begun = typed_instant(ev['committed_at']), chain_record(run.chain, step, 'UNKNOWN')
+    need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
+    if at <= canonical_instant(begun['at']):
+        raise commit_refused('COMMITTED_AT_NOT_AFTER_THE_BEGIN')
+    read = instant_of(ev.get('captured_at')) or canonical_instant(stamp(now + CAPTURE_SKEW))
+    if at > read > canonical_instant(begun['at']):  # a readback from before the begin is capture_gate's to refuse
+        raise commit_refused('COMMITTED_AT_AFTER_THE_READBACK')
+    run = copy.copy(run)
+    run.committed = (step, at)
+    return run, at
+
+def changed_at(run, step):
+    """Since when a deployment can run what `step` changed: the commit its close gives (the PASS record, or the file being checked), else
+    the begin of the step."""
+    given = (chain_facts(run.chain, step) or {}).get('committed_at')
+    if given is None and getattr(run, 'committed', (None,))[0] == step:
+        given = run.committed[1]
+    return given or chain_record(run.chain, step, 'UNKNOWN')['at']
 
 def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
     if kind == 'decisions':
@@ -3653,7 +3737,10 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             proven = proven_export(ev['converged_export'], frozen, 'closed-configuration', run, begun['at'], now,
                                    'CONVERGED', 'CONVERGE_INCOMPLETE', skew_after=True)
             need(evidence_identity(ev['converged_export']) != begun['evidence_sha256'], 'CONVERGED_SAME_AS_BEGIN')
-            ran = ['%s (%s)' % (n, made_after(ev['converged_export'], n, step, begun['at'])['status']) for n in must_run(step, ev['staged_services'])]
+            compliance = next(s['latestDeployment'] for s in ev['converged_export']['services'] if s['service']['name'] == 'compliance')
+            need(compliance is None or freeze_plan.DEPLOYMENT_STATUSES[compliance['status']] not in ('running', 'asleep'),
+                 'COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN')  # round 21: here a plain refusal; one step later the guard ends the run for it
+            ran = ['%s (%s)' % (n, made_after(ev['converged_export'], n, step, changed_at(run, step))['status']) for n in must_run(step, ev['staged_services'])]
             converge_values(ev['converged_values'], frozen, due, begun['at'], now)
             return (note + '; converged: ' + proven + '; deployed after this step began, with the status Railway shows: ' + ', '.join(ran)
                     + '; the plan\'s non-secret values read back after the begin (converged_values); observer first due '
@@ -3750,7 +3837,8 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         # Round 4: and it must still be ahead (a past first due would make the trigger submit a backup at once).
         # Round 6b: with the same 60-minute margin as control-activation.
         first_due_ahead(run_of(d, ctx), now)
-        return 'schedule read back; first due equals the value recorded at closed-configuration (D12)', None
+        return ('schedule read back; first due equals the value recorded at closed-configuration (D12)',
+                {'committed_at': instant_of(ev['captured_at'])})  # round 21: deployed after this readback, not before it
     if kind == 'images_before':
         return images_before_check(ev, frozen, run_of(d, ctx))
     if kind == 'repoint':
@@ -3789,6 +3877,8 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         return ('production against the state after secret-provision (names only: a name does not prove its value): '
                 + note), {'staged_writer_names': sorted(n for s in ev['services'] for n in
                                                         (s['service']['name'] + '.' + x for x in s['stagedChanges']))}
+    if kind == 'commission_export':
+        return commission_export_check(ev, frozen, run_of(d, ctx), now), None
     if kind == 'commission_guard':
         guard_fatal_first(ev, COMMISSION_GUARD_EXTRA)
         note = compliance_guard(ev)
@@ -4526,6 +4616,23 @@ def names_guard_key(obj):
             todo.extend(o)
     return False
 
+def same_compliance(guard, export):
+    """Round 21 (J24): the two files of one begin show the same Compliance: the status of the deployment the export shows is that of a row of the
+    guard (no deployment, no row), and the guard's names are the export's (those listed as staged may be left out). Each file alone passes
+    its own checks when a row was forgotten or it is older than the other. Plain: nothing is begun, both files are read again."""
+    x = next(s for s in export['services'] if s['service']['name'] == 'compliance')
+    own = lambda names: {n for n in names if not n.startswith('RAILWAY_')}  # noqa: E731
+    ld, rows = x['latestDeployment'], [r['deployment_status'] for r in guard['compliance_deployments']]
+    live, staged, named = own(x['variableNames']), own(x['stagedChanges']), own(guard['compliance_variable_names'])
+    for what, ok, theirs, ours in (('status', ld['status'] in rows if ld else not rows, ld['status'] if ld else 'no deployment', rows or 'no deployment'),
+                                   ('names', named in (live, live | staged), sorted((live | staged) - named), sorted(named - live - staged))):
+        if not ok:
+            raise refused_with('GUARD_AND_EXPORT_DISAGREE:' + what + ':READ_BOTH_AGAIN', [
+                {'compliance': 'status', 'in_the_export': theirs, 'in_the_guard': ours} if what == 'status' else
+                {'compliance': 'names', 'only_in_the_export': theirs, 'only_in_the_guard': ours},
+                {'how': 'one of the two files is older than the other, or a row or a name was left out. Nothing is begun. When no deployment of '
+                 'Compliance is on its way any more, read the guard and take the export again, one right after the other'}])
+
 def compliance_guard(ev):
     """Content checks of guard evidence already parsed by guard_fatal_first (these refusals leave the step open)."""
     deps, names = ev['compliance_deployments'], ev['compliance_variable_names']
@@ -5112,7 +5219,8 @@ def begin_screen(name, kind, head, pre):
     """What every begin shows before its typed confirmation: the step's actions and rollback, word for word."""
     s = BY_NAME[name]
     return {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ()),
-            'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING)}
+            'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
+            **({'before_you_commit': NOTE_THE_TIME} if name in COMMITTED_STEPS else {})}
 
 def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
     s = BY_NAME.get(name); need(s is not None, 'UNKNOWN_STEP')
@@ -5144,10 +5252,11 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
         pre_ev, pre_sha = load_evidence(evidence)
         pre, pre_facts = verify_pre(run, name, s['pre'], pre_ev, d, frozen, pre_sha)
         if s['pre_export']:
-            need(export is not None, 'SECRET_COMMIT_EXPORT_REQUIRED')
+            need(export is not None, EVIDENCE_KINDS[s['pre_export']].code + '_REQUIRED')
             exp, exp_sha = load_evidence(export)
             need(not names_guard_key(exp), GUARD_IN_EXPORT)
             more, exp_facts = verify_close(s['pre_export'], exp, run, frozen, name, exp_sha)
+            same_compliance(pre_ev, exp)
             pre, parts = pre + '; ' + more, [exp_sha]
         if s['pre'] == 'converge':
             # Round 13 (rt-puppeteer): the readable begin screen, one row per difference (current vs target).
@@ -5401,9 +5510,11 @@ class Rehearsal:
         return self.now + dt.timedelta(seconds=1)
 
     def redeploy(self, names):
+        legal = chain_record(self.run.chain, 'routing', 'UNKNOWN') is not None  # until routing sets COMPLIANCE_LEGAL_URL, Compliance stops at config.load by design
         for n in names:
             e = self.state['services'][n]
-            e['latestDeployment'] = {'id': str(uuid.uuid4()), 'at': stamp(self.now), 'status': 'SUCCESS'} if e['source'] else None
+            up = n != 'compliance' or legal
+            e['latestDeployment'] = {'id': str(uuid.uuid4()), 'at': stamp(self.now), 'status': 'SUCCESS' if up else 'CRASHED'} if e['source'] else None
 
     # ---- the state production is in
     def apply(self, phase, only=None):
@@ -5468,7 +5579,8 @@ class Rehearsal:
         return out
 
     def guard(self):
-        return {'compliance_deployments': [], 'compliance_variable_names': self.names('compliance'),
+        return {'compliance_deployments': [{'deployment_status': self.state['services']['compliance']['latestDeployment']['status'], 'stopped_at': 'config.load'}],
+                'compliance_variable_names': self.names('compliance'),
                 'railway_config_apply_used': False, 'captured_at': self.tick()}
 
     def staged(self, roles, **more):
@@ -5494,7 +5606,7 @@ class Rehearsal:
                 'deployment_status': x['status']} for n, x in running.items()}}, None
         need(pre == 'commission_guard', 'REHEARSAL_HAS_NO_EVIDENCE')
         return {**self.guard(), 'unrelated_staged_changes': 0, 'staged_on_compliance': {
-            **self.planned('compliance-commission', 'compliance'), 'start_command': COMMISSION_ONE_SHOT}}, None
+            **self.planned('compliance-commission', 'compliance'), 'start_command': COMMISSION_ONE_SHOT}}, self.export()
 
     def planned(self, phase, role):
         """{name: value} of the variables the frozen phase stages on a service, not committed yet."""
@@ -5505,7 +5617,15 @@ class Rehearsal:
         return out
 
     def close_evidence(self, name):
-        """The honest close evidence of a step, after its actions were applied to the state."""
+        """The honest close evidence of a step, after its actions were applied to the state; with the instant of its commit."""
+        if name not in COMMITTED_STEPS:
+            return self.closing(name)
+        self.now += dt.timedelta(seconds=1)
+        at = stamp(self.now)
+        self.now += dt.timedelta(seconds=1)
+        return {**self.closing(name), 'committed_at': at}
+
+    def closing(self, name):
         kind = BY_NAME[name]['evidence']
         if kind in ('baseline', 'adopt'):
             return self.export()
@@ -5568,8 +5688,11 @@ class Rehearsal:
         if kind == 'schedule':
             self.apply(name)
             due = chain_facts(self.run.chain, 'closed-configuration')['first_due_utc_seconds']
-            return {'cron': self.state['services']['backup-trigger']['deploy'].get('cronSchedule'), 'trigger_launch_enabled': self.values.get('backup-trigger', {}).get('BACKUP_LAUNCH_ENABLED'),
+            read = {'cron': self.state['services']['backup-trigger']['deploy'].get('cronSchedule'), 'trigger_launch_enabled': self.values.get('backup-trigger', {}).get('BACKUP_LAUNCH_ENABLED'),
                     'first_due_utc_seconds': due, 'captured_at': self.tick()}
+            self.now += dt.timedelta(seconds=1)
+            self.redeploy([CRASH_TARGET])  # after the readback, as the step says
+            return read
         if kind == 'capacity':
             portal = self.state['services']['client-portal']  # the two values the plan leaves open, as they could come back
             if portal['source'].get('image') == PORTAL_UNKNOWN['image']:
@@ -5658,6 +5781,8 @@ class Rehearsal:
                 ids.append(evidence_identity(e))
                 note, facts = verify_facts(kind, e, run.d, frozen, step=name, ctx=run, now=self.now)
                 notes.append(note)
+        if export is not None:
+            same_compliance(ev, export)
         if s['pre'] == 'converge':
             facts = {**facts, 'converge_roles': converge_roles(converge_begin(ev, frozen, run, self.now)[0])}
         if name == CUSTODY_STEP:
@@ -6110,7 +6235,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
             note, facts = verify_facts(s['evidence'], None, run.d, frozen, step=name, ctx=run)
         else:
             need(evidence is not None, 'EVIDENCE_REQUIRED')
-            ev, ev_sha, raw_sha = load_evidence_full(evidence)
+            ev, ev_sha, raw_sha = load_evidence_full(evidence, name)
             note, facts = verify_close(s['evidence'], ev, run, frozen, name, raw_sha)
             # Round 18: identities only of evidence whose closed schema passed; still before anything is typed.
             parts = nested_exports(s['evidence'], ev)
@@ -6187,7 +6312,7 @@ def main(argv=None):
         if c == 'begin':
             p.add_argument('--binding')
             p.add_argument('--evidence', help='pre-check evidence, only for steps that need it')
-            p.add_argument('--production-export', help='secret-commit only: the fresh production export, its own file')
+            p.add_argument('--production-export', help='secret-commit and compliance-commission: the fresh production export, its own file')
         if c == 'close':
             p.add_argument('--result', required=True); p.add_argument('--evidence')
     a = ap.parse_args(argv)

@@ -149,7 +149,7 @@ class CommissionLedgerUrl(Base):
         self.assertEqual(" ".join(block.replace("\\\n", " ").split()), K.sitting_runner.COMMISSION_ONE_SHOT)
 
     def test_commissioning_refuses_unless_staged(self):
-        self.pass_steps("secret-provision", "secret-commit")
+        self.pass_steps("production-branch-repoint", "secret-provision", "secret-commit")
         self.assertEqual(sr.BY_NAME["compliance-commission"]["pre"], "commission_guard")
         bad = []
         e = good_commission_guard()
@@ -192,6 +192,8 @@ class CommissionLedgerUrl(Base):
                 str(self.run),
                 "--plan",
                 str(self.plan),
+                "--production-export",
+                self.evidence(__import__("runner2_support").commission_export(self.frozen, self.run)),  # round 21
                 "--evidence",
                 self.evidence({**good_commission_guard(), "compliance_variable_names": __import__("runner2_support").guard_names(self.run, json.loads(self.plan.read_text()))}),
             )
@@ -441,7 +443,10 @@ class ComplianceGuards(Base):
 
     def test_zero_deployments_is_fine(self):
         self.pass_steps("production-branch-repoint", "secret-provision")
-        self.begin_secret_commit({**good_guard(), "compliance_deployments": []})
+        rs = __import__("runner2_support")
+        both = rs.commit_guard(self.frozen, {**good_guard(), "compliance_deployments": [], "compliance_variable_names": rs.guard_names(self.run, self.frozen)}, self.run)
+        next(s for s in both["production_export"]["services"] if s["service"]["name"] == "compliance")["latestDeployment"] = None  # round 21: both files say so
+        self.begin_secret_commit(both)
         self.assertEqual(sr.record(self.run, "secret-commit")["status"], "UNKNOWN")
 
     def test_refusals_that_leave_run_open(self):

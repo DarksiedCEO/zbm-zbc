@@ -475,7 +475,8 @@ class TwoProcesses(r18.Base):
 class RehearsedSizes(r18r.Rehearsed):
     """J34: the rehearsal judges the bytes of every record, a begin's note included."""
     BEGINS = (("production-branch-repoint", "images_before"), ("closed-configuration", "converge"), ("secret-provision", "inventory"),
-              ("secret-commit", "compliance_guard"), ("secret-commit", "writer_export"), ("compliance-commission", "commission_guard"))
+              ("secret-commit", "compliance_guard"), ("secret-commit", "writer_export"), ("compliance-commission", "commission_guard"),
+              ("compliance-commission", "commission_export"))
 
     def test_a_note_of_a_begin_that_cannot_be_written(self):
         real = sr.verify_facts

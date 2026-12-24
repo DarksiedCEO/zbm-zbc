@@ -427,7 +427,7 @@ class FirstDueRecordedAtClosedConfiguration(Base):
         parts = facts.pop("evidence_parts")  # round 17: the nested converged_export's own identity
         self.assertEqual((len(parts), len(parts[0])), (1, 64))
         self.assertEqual(set(facts.pop("ids")), {"deployment"})  # round 19
-        self.assertEqual(facts, {"first_due_utc_seconds": first_due()})
+        self.assertEqual({k: v for k, v in facts.items() if k != "committed_at"}, {"first_due_utc_seconds": first_due()})
 
 
 class CommissionRestoresStartCommand(Base):

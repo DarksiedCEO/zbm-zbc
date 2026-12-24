@@ -185,10 +185,10 @@ class Notes(r13.LiveBase):
     def test_exports_are_compared_and_described_in_one_place(self):
         """A new caller of the comparison (or of its note) fails here until it goes through the shared path."""
         self.assertEqual(callers("compare_note"), {"export_note"})
-        self.assertEqual(callers("export_note"), {"proven_export", "end_state_check", "_baseline_check", "_verify_kind"})
+        self.assertEqual(callers("export_note"), {"proven_export", "end_state_check", "commission_export_check", "_baseline_check", "_verify_kind"})
         self.assertEqual(callers("comparison"), {"compare", "compare_note"})
-        self.assertEqual(callers("compare"), {"proven_export", "end_state_check", "changes_since", "_baseline_check", "converge_begin", "plan_converges"})
-        self.assertEqual(callers("export_for"), {"proven_export", "end_state_check", "converge_begin"})
+        self.assertEqual(callers("compare"), {"proven_export", "end_state_check", "commission_export_check", "changes_since", "_baseline_check", "converge_begin", "plan_converges"})
+        self.assertEqual(callers("export_for"), {"proven_export", "end_state_check", "commission_export_check", "converge_begin"})
         self.assertEqual(callers("proven_export"), {"_verify_kind"})
 
     def test_every_kind_has_a_row_and_every_note_ends_with_its_source(self):
@@ -395,7 +395,7 @@ for _n in [n for n in dir(r14q1.LatchAfterPreflight) if n.startswith("test_")]: 
 
 
 class SecretCommitExport(r13.LiveBase):
-    WRITTEN = ["client-portal.PORTAL_EVIDENCE_KEY", "ledger.LEDGER_CALLERS", "legal.LEGAL_LINK_TAG_KEY"]
+    WRITTEN = ["client-portal.PORTAL_EVIDENCE_KEY", "compliance.COMPLIANCE_LEGAL_CALLER_TOKEN", "compliance.COMPLIANCE_LEGAL_TOKEN", "ledger.LEDGER_CALLERS", "legal.LEGAL_LINK_TAG_KEY"]
 
     def setUp(self):
         super().setUp()
@@ -420,7 +420,7 @@ class SecretCommitExport(r13.LiveBase):
                 self.plan, self.ev))
 
     def test_both_forms_of_the_written_names_are_accepted(self):
-        for staged, says in ((False, "staged in the export: nothing"), (True, "staged in the export: 3 names")):
+        for staged, says in ((False, "staged in the export: nothing"), (True, "staged in the export: 5 names")):
             with self.subTest(staged=staged):
                 self.assertIsNone(self.begin(staged))
                 rec = sr.open_run(self.run, self.plan)[0].chain[-1]

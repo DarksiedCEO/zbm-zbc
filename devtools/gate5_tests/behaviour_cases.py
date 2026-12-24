@@ -116,7 +116,7 @@ def evidence_cases(frozen, seen):
                     at(e, path[:-1])[path[-1]] = ids.stamp(t)
                     return check(e)
                 out["%s|%s %s" % (base, "/".join(map(str, path)), how)] = restamped
-        if type(ev) is not dict or kind in ("baseline", "adopt", "converge", "inventory", "writer_export"):
+        if type(ev) is not dict or kind in ("baseline", "adopt", "converge", "inventory", "writer_export", "commission_export"):
             continue
         for path in places(ev):
             here = at(ev, path)

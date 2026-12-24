@@ -138,6 +138,7 @@ class Deployments(Walk):
         for step, (kind, new, _) in ROWS.items():
             for service in new or FOUR[:1]:
                 ev, run, now = self.at(step, kind)
+                ev.pop("committed_at", None)  # the begin alone; the commit: test_gate5_runner2_round21_pairs
                 row, begun = self.rows(kind, ev)[service], self.begun(run, step)
                 read = {"repoint": ev, "crash": {"captured_at": ev.get("crashed_at")}}.get(kind, row)["captured_at"]
                 late = stamp(dt.datetime.fromisoformat(read) + dt.timedelta(milliseconds=1))
@@ -227,7 +228,7 @@ class Unplanned(Walk):
         shows = {(s, k) for s, k, ev, _, _ in self.seen if "deployment_id" in str(ev) or "latestDeployment" in str(ev)}
         self.assertEqual({x for x in shows if x not in UNPLANNED}, {
             ("production-branch-repoint", "images_before"), ("baseline", "baseline"), ("new-resources", "adopt"), ("closed-configuration", "staged"), ("closed-configuration", "converge"),
-            ("secret-provision", "inventory"), ("secret-commit", "writer_export"), ("capacity", "capacity")})
+            ("secret-provision", "inventory"), ("secret-commit", "writer_export"), ("compliance-commission", "commission_export"), ("capacity", "capacity")})
 
     def test_readbacks(self):
         n = 0
@@ -274,7 +275,7 @@ class Unplanned(Walk):
                 n += 1
             if kind in ("inventory", "writer_export"):  # nothing was deployed since the export before it
                 self.assertNotIn("redeployed since", before)
-        self.assertEqual(n, 6 * 4)
+        self.assertEqual(n, 7 * 4)
 
     def test_what_a_wrong_build_leaves_is_repaired_by_a_redeploy(self):
         """A rebuild has another image: refused; the recorded image deployed again is a new deployment, and passes."""
@@ -326,7 +327,7 @@ class EveryId(Walk):
 
 
 INSTANT = {  # kind -> {key of the evidence: where its instant is}; '=' the key is an instant; text in brackets: why it needs none
-    "baseline": "captured_at", "adopt": "captured_at", "converge": "captured_at", "inventory": "captured_at", "writer_export": "captured_at",
+    "baseline": "captured_at", "adopt": "captured_at", "converge": "captured_at", "inventory": "captured_at", "writer_export": "captured_at", "commission_export": "captured_at",
     "images_before": "captured_at", "decisions": "(typed at this terminal)", "writer_state": "(the writer's own file)", "attest": "(a statement, not a readback)",
     "repoint": "captured_at", "seo_activation": "captured_at", "schedule": "captured_at", "compliance_guard": "captured_at",
     "commission_guard": "captured_at", "crash": "captured_at", "capacity": {"end_state_export": "(its own captured_at, checked by export_for)", "*": "measured_at"}, "routing": {"services": "services.*.captured_at", "*": "captured_at"},
@@ -346,7 +347,7 @@ class EveryInstant(Walk):
         used = {k: set() for k in INSTANT}
         for _, kind, ev, _, _ in self.seen:
             row = INSTANT[kind]
-            for key in ev if type(ev) is dict else ():
+            for key in set(ev) - {"committed_at"} if type(ev) is dict else ():  # round 21: the operator's own clock, no readback
                 where = row if type(row) is str else row.get(key, row.get("*"))
                 self.assertIsNotNone(where, (kind, key, "a new key: name its instant"))
                 if where != "=" and not where.startswith("("):

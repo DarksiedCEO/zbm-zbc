@@ -865,7 +865,7 @@ class EvidenceFuzzNeverCrashes(Base):
             "seo_activation": {"staged_services": ["seo"], "unrelated_staged_changes": 0,
                                "readback_matches_frozen_plan": True, "captured_at": __import__("runner2_support").captured_at(), "seo_capabilities_by_env": sorted(sr.SEO_KILLED),
                                **owner_ok()},  # R10-Q2
-            "compliance_guard": guard(), "writer_export": __import__("runner2_support").commit_guard(self.frozen, guard(), self.run)["production_export"],
+            "commission_export": __import__("runner2_support").commission_export(self.frozen, self.run), "compliance_guard": guard(), "writer_export": __import__("runner2_support").commit_guard(self.frozen, guard(), self.run)["production_export"],
             "commission_guard": {**commission_guard(), "compliance_variable_names": __import__("runner2_support").guard_names()},
             "commission": commission(),
             "crash": __import__("runner2_support").crash_evidence(),
