@@ -167,7 +167,7 @@ CSS = (
     ".rows li{padding:.625rem 0;border-top:1px solid var(--rule)}"
     ".rows .what{flex:1 1 100%;color:var(--soft);font-size:.9375rem;overflow-wrap:anywhere}"
     ".id{font-weight:600;overflow-wrap:anywhere;min-width:0}.id small{font-weight:400;font-size:.875rem;"
-    "color:var(--soft);display:inline-block;margin-left:.5rem}"
+    "color:var(--soft);display:inline-block}"
     ".weight{font-weight:600;color:var(--deep);margin:0 0 .375rem}.sum .weight{flex:1 1 100%}"
     ".list li{padding:.5rem 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}"
     ".small{font-size:.9375rem;color:var(--soft);overflow-wrap:anywhere}"
