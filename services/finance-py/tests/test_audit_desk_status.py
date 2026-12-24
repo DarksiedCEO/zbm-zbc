@@ -64,7 +64,8 @@ def dispute_event(hr, typ, du, pi=None):
 
 
 def refunded_event(hr, pi):
-    return sent(hr, "charge.refunded", {"id": hr.sim.pis[pi]["latest_charge"], "object": "charge", "payment_intent": pi})
+    return sent(hr, "charge.refunded", {"id": hr.sim.pis[pi]["latest_charge"], "object": "charge",
+                                        "payment_intent": pi})
 
 
 # --------------------------------------------------------------------------------------------- the plain life
@@ -290,11 +291,36 @@ def test_the_first_payment_refunded_while_a_second_is_still_here_is_never_full(s
 def test_money_that_could_not_be_applied_is_still_money_seen(st):
     inv = issue(st, desk_draft(st))
     cs = page(st, inv)
-    st.svc.cfg.card_prepayments = False                                         # cards turned off while the page is open
+    st.svc.cfg.card_prepayments = False                                         # cards turned off since
     st.sim.pay(cs["session_id"], method="card")
     completed(st, cs)
     assert view(st, inv["invoice_id"], "status", "money_seen", "paid_in_full", "unapplied") == \
         ("issued", True, False, PRICE)
+
+
+@pytest.mark.parametrize("way", ["card", "us_bank_account", "bank"])
+@pytest.mark.parametrize("amounts", [["749.99"], ["750.01"], ["375.00", "375.00"], ["1500.00"], ["0.01"]])
+def test_a_part_or_too_much_is_never_applied_so_paid_in_full_means_the_exact_price(st, way, amounts):
+    """``paid_in_full`` is "a payment was applied", and only one payment of exactly the total is ever applied: by
+    Stripe, by a bank line, and by Andre's hand (never for a service invoice)."""
+    inv = issue(st, desk_draft(st))
+    iid = inv["invoice_id"]
+    cs = page(st, inv)
+    for a in amounts:
+        if way == "bank":
+            st.receive("zbm", "1010", a, iid)
+        else:
+            pi = st.sim.pay(cs["session_id"], method=way, amount=int(a.replace(".", "")), force=True)
+            sent(st, "payment_intent.succeeded", {"id": pi, "object": "payment_intent"})
+    total = f"{sum(int(a.replace('.', '')) for a in amounts) / 100:.2f}"
+    want = ("issued", True, False, total, "none")
+    assert view(st, iid, "status", "money_seen", "paid_in_full", "unapplied", "taken_back") == want
+    for rct in list(st.svc.db["receipts"]):
+        assert st.post(f"/fin/v1/receipts/{rct}/apply", {"request_id": rid(), "invoice_id": iid},
+                       andre=ANDRE_TOKEN).status_code in (409, 422)
+    assert view(st, iid, "status", "money_seen", "paid_in_full", "unapplied", "taken_back") == want
+    st.receive("zbm", "1010", PRICE, iid)                                       # the exact price, and only that
+    assert view(st, iid, "status", "paid_in_full", "unapplied") == ("paid", True, total)
 
 
 def test_a_compliance_hold_shows_without_a_reason(st):

@@ -9,11 +9,9 @@ again), and an open dispute leaves it ``paid``.
 
 from __future__ import annotations
 
-from decimal import Decimal
-
 import money as M
-from clock import iso, parse_iso
 import reasons as R
+from clock import iso, parse_iso
 from errors import Conflict, NotFound, Unavailable
 from intelligences import i02_receivables as I2
 from ports import SowPrice, StripePayment, StripeSession
@@ -106,7 +104,7 @@ class AuditDeskMixin:
                 "failed_after_success": M.fmt(M.q(failed)), "unapplied": M.fmt(M.q(kept["unapplied"])),
                 "taken_back": taken}
 
-    # --- the draft: one line, for a SOW this client accepted, at that SOW's price ----------------------------------
+    # --- the draft: one line, for a SOW this client accepted, at that SOW's price ------------------------------
 
     @staticmethod
     def _desk_shape(body: dict) -> list[dict]:
@@ -116,8 +114,8 @@ class AuditDeskMixin:
               and set(body["payment_methods"]) <= {"card", "ach"} and body["due_days"] == DUE_DAYS
               and not lines[0].get("description")
               and not any(body.get(k) for k in ("campaign_id", "recurring", "notes", "template_vars")))
-        return [] if ok else [R.item("JOURNAL_INVALID", "the audit desk drafts one ZBM service invoice: one line of the "
-                                     f"SOW's own kind, quantity 1, card or ACH, due in {DUE_DAYS} days, no free text")]
+        return [] if ok else [R.item("JOURNAL_INVALID", "the audit desk drafts one ZBM service invoice: one line of "
+                                     f"the SOW's own kind, quantity 1, card or ACH, due in {DUE_DAYS} days, no text")]
 
     def _desk_known_draft(self, request_id: str, body: dict) -> dict | None:
         """The invoice this request already made, at any time after (the job may ask again hours after a crash). Under

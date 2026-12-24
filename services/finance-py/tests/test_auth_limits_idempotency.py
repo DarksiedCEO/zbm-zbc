@@ -91,7 +91,7 @@ CALLER_ROUTES = [
     ("POST", "/fin/v1/payees/clip-a/offboarding-notices", {"clipper_network"}),
     ("GET", "/fin/v1/campaigns/camp-1/budget", {"clipper_network", "creative_production"}),
     ("GET", "/fin/v1/clients/client-1/billing-readiness", {"onboarding"}),
-    ("POST", "/fin/v1/invoices", {"onboarding", "scheduler"}),
+    ("POST", "/fin/v1/invoices", {"onboarding", "scheduler", "audit_desk"}),    # audit_desk: test_audit_desk_requests
     ("POST", "/fin/v1/bank/events", {"bank_feed"}),
     ("POST", "/fin/v1/rails/stripe/events", {"payout_rail_gateway"}),
     ("POST", "/fin/v1/refunds/camp-1", {"scheduler"}),
@@ -104,8 +104,9 @@ CALLER_ROUTES = [
     ("POST", "/fin/v1/close/zbc/2026-09/tasks/preclose_review", {"scheduler"}),
     ("POST", "/fin/v1/client-receipts/fin-crc-X/send", {"scheduler"}),
     ("POST", "/fin/v1/stripe/events", {"rail_gateway"}),
-    ("POST", "/fin/v1/invoices/fin-inv-X/stripe-checkout", {"onboarding"}),
+    ("POST", "/fin/v1/invoices/fin-inv-X/stripe-checkout", {"onboarding", "audit_desk"}),
     ("GET", "/fin/v1/invoices/fin-inv-X/stripe-checkout", {"onboarding"}),
+    ("GET", "/fin/v1/invoices/fin-inv-X/audit-status", {"audit_desk"}),
 ]
 
 
@@ -120,6 +121,22 @@ def test_separation_of_duties_by_caller_identity(hr):
                 assert r.status_code == 403, (path, name, r.status_code)
         r = hr.client.request(method, path, headers=hr.headers(None), json={"request_id": rid()} if method == "POST" else None)
         assert r.status_code == 403, path
+
+
+def test_audit_desk_drafts_only_its_one_form(hr):
+    """The caller check reads a header, before any body: it cannot know the form, so another form is the service's 422
+    (nothing is drafted). The same draft from a caller without the route is 403 whatever its form."""
+    ref = {"doc_id": "sow_revenue_recovery", "version": "1.1", "doc_sha256": "c" * 64, "acceptance_id": "acc-1"}
+    good = {"entity": "zbm", "client_id": "acme-1", "kind": "service", "payment_methods": ["ach"], "due_days": 15,
+            "lines": [{"line_code": "revenue_recovery_services", "quantity": 1, "unit_price": "750.00"}],
+            "legal_ref": ref}
+    for other in ({"payment_methods": ["wire"]}, {"due_days": 30}, {"notes": "hello"},
+                  {"legal_ref": {**ref, "doc_id": "sow"}},
+                  {"lines": [{**good["lines"][0], "line_code": "creative_services"}]}):
+        r = hr.post("/fin/v1/invoices", {"request_id": rid(), **good, **other}, caller="audit_desk")
+        assert r.status_code == 422, (other, r.text)
+        assert hr.post("/fin/v1/invoices", {"request_id": rid(), **good, **other}, caller="legal_37").status_code == 403
+    assert hr.svc.db["invoices"] == {}
 
 
 ANDRE_ROUTES = ["/fin/v1/payees/clip-a/callbacks", "/fin/v1/payees/clip-a/tax/b-notices", "/fin/v1/rate-cards/proposals",
