@@ -58,13 +58,14 @@ class OnePrimitive(unittest.TestCase):
         self.assertEqual(uses(self.TREE, pick), {
             # the file and the marker: looked at in stop_sighted only; write_stop only creates
             ("STOP_FILE", "stop_sighted"): 1, ("STOP_MARKERS", "stop_sighted"): 1, ("STOP_FILE", "write_stop"): 1,
+            ("STOP_MARKERS", "stop_without_the_records"): 1,  # the marker by the run id that the directory's anchor names
             ("STOP_FILE", ""): 1, ("STOP_MARKERS", ""): 1,
             # module level: RUN_DIR_FIXED (the allowed name), the two names above, the record status list
             ("literal", ""): 4,
             # the record status or the key-store value 'STOP', never a path
             ("literal", "MacKeychain.set_stop"): 1, ("literal", "Run._anchor"): 1, ("literal", "Run._append"): 1,
             ("literal", "Run._commit"): 1, ("literal", "Run.append"): 1, ("literal", "chain_state"): 1,
-            ("literal", "halt"): 1, ("literal", "latch_read"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
+            ("literal", "halt"): 1, ("literal", "key_store_first"): 1, ("literal", "latch_read"): 1, ("literal", "_load_chain"): 3, ("literal", "read_record"): 1,
             ("literal", "revoke_due"): 1})
 
     def test_every_file_system_question(self):
@@ -99,10 +100,11 @@ class OnePrimitive(unittest.TestCase):
 
 
 FILE_QUESTIONS = {
-    "exists:keystore": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1, "listdir:entries": 1,
-    "listdir:open_run": 1, "listdir:registry_state": 1, "listdir:stop": 1, "lstat:exists": 1, "lstat:is_kind": 1, "lstat:same_file": 2,
-    "samestat:same_file": 1, "scandir:code_entries": 1, "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1,
-    "stat:run_dir": 1, "walk:image_source_files": 1}
+    "exists:keystore": 1, "is_dir:code_entries": 1, "is_file:code_entries": 1, "is_symlink:code_entries": 1, "listdir:": 1,
+    "listdir:_open_run": 1, "listdir:entries": 1, "listdir:registry_is_sound": 1, "listdir:registry_state": 1, "listdir:stop": 1,
+    "lstat:exists": 1, "lstat:is_kind": 1, "lstat:same_file": 2, "samestat:same_file": 1, "samestat:still_here": 1,
+    "scandir:code_entries": 1, "stat:": 1, "stat:_load_chain": 1, "stat:bound_here": 1, "stat:create_manifest": 1, "stat:is_kind": 1,
+    "stat:key_store_first": 1, "stat:run_dir": 1, "stat:still_here": 2, "stat:stop_without_the_records": 1, "walk:image_source_files": 1}
 CHILD_PROCESSES = {
     "sitting_runner.py": {("run", "run_tool"): 1, ("Popen", "run_writer_process"): 1},
     "provision_operator.py": {("run", "CLI.call"): 1, ("run", "openssl"): 1},  # each checks returncode itself
@@ -261,7 +263,7 @@ class SeenOnce(Base):
                     if os.path.basename(os.fspath(p)) in ({name} if name else markers):  # noqa: B023
                         raise OSError(code, "x")  # noqa: B023
                     return real(p, *a, **k)
-                with self.subTest(code=code, name=name or "marker"), patch.object(sr.os, "lstat", lstat):
+                with self.subTest(code=code, name=name or "marker"), rs.disk(lstat=lstat):
                     rc, st = self.status()
                     self.assertEqual((rc, st["stopped"]), (0, False) if code == errno.ENOENT else (2, "UNKNOWN"))
                     got = refused(self.call, "begin", "merge")
@@ -414,7 +416,7 @@ class Layers(Base):
     """The second and third layer, after a sighting or a kill left only some of them."""
 
     def layers(self):
-        run = sr.open_run(self.run, self.plan, allow_unanchored=True)[0]
+        run = sr.open_run(self.run, self.plan, stopping=True)[0]
         return run.latched, run.chain.stop_recorded, "UNKNOWN" in [r["status"] for r in run.chain][-1:]
 
     def test_whatever_is_missing_is_completed_by_the_next_command_or_by_stop(self):
@@ -551,7 +553,7 @@ class NothingDurable(Base):
             if ".gate5-stops" in str(path):
                 raise OSError(code, "x")
             return real(path, flags, *a, **k)
-        with patch.object(sr.os, "open", no):
+        with rs.disk(open=no):
             yield
 
     def test_said_every_time(self):

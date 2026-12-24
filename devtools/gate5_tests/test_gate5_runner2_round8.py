@@ -39,6 +39,7 @@ import freeze_plan as fp  # noqa: E402
 import provision_operator as po  # noqa: E402
 import report_delivery as rd  # noqa: E402
 import sitting_runner as sr  # noqa: E402
+import runner2_support as rs  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 from runner2_support import authorized, binding_for, captured_at, deployment_id  # noqa: E402
@@ -312,7 +313,7 @@ class StopCompletesFail(Exact, r4.Base):
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real_link(a, b)
 
-        with patch.object(sr.os, "link", faulty):
+        with rs.disk(link=faulty):
             msg = self.assertRefusedIn("FAIL_RECORD_UNWRITTEN:baseline", self.close, "baseline", None, "FAIL")
         self.assertNotIn("STOP_RECORD_UNWRITTEN", msg)
         self.assertEqual(sr.status(self.run)["tail"], K.sitting_runner.INTENT_WITHOUT_RECORD)
@@ -413,7 +414,7 @@ class MutantKills(Exact, r4.Base):
     already had, so they are POSITIVE CONTROLS against 246926d0 (they pass there); what they prove is that each
     rt-mutagen #8 mutant, applied to the round-8 head, now fails the suite (r8/mutant-kills.log)."""
 
-    def test_positive_control_m17_registry_breaking_before_the_claim_halts(self):
+    def test_positive_control_m17_registry_breaking_before_the_claim_refuses(self):
         self.begin_open("new-resources")
         real = sr.verify_close
 
@@ -426,9 +427,10 @@ class MutantKills(Exact, r4.Base):
         from runner2_support import plan_export  # round 12: ADOPT evidence
         ids = plan_export(self.frozen)
         with patch.object(sr, "verify_close", tear_then_verify):
-            msg = self.assertRefusedIn("EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED", self.close, "new-resources", ids)
-        self.assertTrue((self.run / "STOP").exists(), msg)
-        self.assertEqual(self.status_of("new-resources"), "FAIL")
+            self.assertRefusedIn("EVIDENCE_MARKER_MALFORMED", self.close, "new-resources", ids)
+        self.assertEqual((self.status_of("new-resources"), (self.run / "STOP").exists()), ("UNKNOWN", False))  # round 22: refused while it lasts
+        (sr.registry_dir() / ("e" * 64)).unlink()
+        self.assertEqual(self.close("new-resources", ids), 0)
 
     def test_m19_registry_io_error_is_no_answer(self):
         """Round 20: refused before anything is recorded, and no stop."""

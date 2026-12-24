@@ -81,19 +81,16 @@ class RegistryStop(Exact, r4.Base):
         m.write_text("{")
         return m
 
-    def test_broken_registry_halts_a_run_without_evidence_history(self):
+    def test_broken_registry_refuses_in_a_run_without_evidence_history(self):
         self.begin_open("baseline")
         marker = self.unreadable_marker()
         r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
         self.assertIsInstance(r, sr.Refused)
-        self.assertTrue(str(r).startswith("EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:"), r)
-        self.assertEqual(self.status_of("baseline"), "FAIL")
-        self.assertTrue((self.run / "STOP").exists())
-        self.assertEqual(len(self.stop_records()), 1)
-        marker.unlink()  # readable again (or removed while investigating): the run stays stopped
-        later = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
-        self.assertIsInstance(later, sr.Refused)
-        self.assertEqual(self.status_of("baseline"), "FAIL")
+        self.assertEqual(str(r), "EVIDENCE_MARKER_MALFORMED")
+        self.assertEqual((self.status_of("baseline"), (self.run / "STOP").exists(), len(self.stop_records())), ("UNKNOWN", False, 0))
+        marker.unlink()  # round 22: as it was before: the same close passes
+        self.assertEqual(self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline)), 0)
+        self.assertEqual(self.status_of("baseline"), "PASS")
 
     def test_keystore_refusal_on_the_registry_is_no_answer_in_status_and_begin(self):
         """Round 20: a key store that does not answer says nothing about the registry: refused, tried again, never a stop."""

@@ -98,7 +98,7 @@ class Landed(r4.Base):
                 x.enter_context(store(n, "KEYSTORE_READ_FAILED", "key store does not answer"))
             for n in ("set_head", "set_stop", "set_registry"):
                 x.enter_context(store(n, "KEYSTORE_WRITE_FAILED", "key store takes no write"))
-            x.enter_context(patch.multiple(sr.os, link=link, lstat=lstat, open=opened))
+            x.enter_context(rs.disk(link=link, lstat=lstat, open=opened))
             x.enter_context(patch.object(sr, "print", show, create=True))
             if not lasting:  # one fault: how long the next look takes on a busy machine must not decide
                 x.enter_context(patch.object(sr, "STOP_LOOK_PATIENCE_SECONDS", 600))
@@ -158,7 +158,7 @@ class Landed(r4.Base):
                 with self.subTest(kind=kind, lasting=lasting):
                     self.say("decisions", kind, lasting)
                     st = sr.status(self.run)
-                    if st["stopped"]:  # a disk that is full between the head and the record of the PASS: uncertain (R4-Q5 a)
+                    if st["stopped"]:  # a disk that is full between the head and the record of the PASS: uncertain (R4-Q6 a)
                         self.assertEqual(kind, "disk full")
                     elif self.status_of("decisions") == "UNKNOWN":
                         self.assertEqual(st["open_step"]["next"], "close decisions --result PASS (it asks for the fingerprints again)")

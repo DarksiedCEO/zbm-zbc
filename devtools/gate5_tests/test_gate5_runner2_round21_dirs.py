@@ -66,9 +66,13 @@ class Swapped(r18.Base):
         return {"status": lambda: (self.status()[1]["chain"].removeprefix("INVALID:"), self.status()[1]["stopped"])[0],
                 "init": lambda: refused(self.call, "init"), "begin": lambda: refused(self.call, "begin", "merge"),
                 "close": lambda: refused(self.call, "close", "merge", "--result", "PASS"),
-                "close FAIL": lambda: refused(self.call, "close", "merge", "--result", "FAIL"), "stop": lambda: refused(sr.main, stop)}
+                "close FAIL": lambda: refused(self.call, "close", "merge", "--result", "FAIL"), "stop": lambda: self.typed(False, stop)}
 
-    def test_every_way_with_every_command_and_then_the_original(self):
+    def typed(self, right, argv):
+        with patch.object(sr, "confirm", (lambda p: None) if right else lambda p: sr.need(False, BACK)), contextlib.redirect_stdout(io.StringIO()):
+            return refused(sr.main, argv)
+
+    def test_every_way_with_every_command_and_then_the_original(self, ways=36):
         """After the repoint, with merge begun: each other directory in the run's place, seen by each command."""
         n = 0
         for way, make in self.WAYS.items():
@@ -83,9 +87,22 @@ class Swapped(r18.Base):
                     rc, st = self.status()
                     self.assertEqual((rc, st["stopped"], st["chain"]), (0, False, "VALID"))
                     n += 1
-        self.assertEqual(n, 36)
+        self.assertEqual(n, ways)
         import test_gate5_runner2 as T
         self.assertIsNone(refused(self.close, "merge", rs.merge_evidence(T.readback())))  # the honest close, after all of it
+
+    def test_the_typed_stop_stops_the_run_whose_place_it_is(self):
+        """Round 22 (K10): the run is known by its place; the other directory gets no STOP file."""
+        for make in (Swapped.empty, Swapped.current_backup, Swapped.other_runs):
+            rs.restart(self)
+            self.run.rename(self.aside)
+            make(self)
+            self.assertIsNone(self.typed(True, ["stop", "--run", str(self.run)]))
+            self.assertFalse(self.stop_file.exists())
+            shutil.rmtree(self.run)
+            self.aside.rename(self.run)
+            self.assertIs(self.status()[1]["stopped"], True)
+            self.assertEqual(refused(self.call, "close", "merge", "--result", "PASS"), "RUN_STOPPED")
 
     def test_while_another_directory_is_there_status_does_not_know(self):
         self.run.rename(self.aside)
@@ -103,24 +120,12 @@ class Swapped(r18.Base):
         self.aside.rename(self.run)
         self.assertEqual(refused(self.call, "close", "merge", "--result", "PASS"), "RUN_STOPPED")
 
-    def test_damage_in_the_runs_own_directory_still_ends_it(self):
-        last = lambda: sorted(self.run.glob("rec-*.json"))[-1]  # noqa: E731
-        for name, damage, code in (("a record gone", lambda: last().unlink(), "RUN_STOPPED"), ("a record changed", lambda: last().write_bytes(last().read_bytes()[:-3]), "RECORD_MALFORMED"),
-                                   ("the manifest gone, the records there", lambda: (self.run / "manifest.json").unlink(), "RUN_DIR_NOT_EMPTY"),
-                                   ("all emptied but the manifest", lambda: [f.unlink() for f in self.run.glob("rec-*.json")], "CHAIN_HEAD_MISMATCH")):
-            with self.subTest(name):
-                rs.restart(self)
-                damage()
-                self.assertEqual((refused(self.call, "begin", "merge") or "").split(":")[0], code)
-                self.assertTrue(rs.stop_marker(self.root, self.run).exists())
-                self.assertIs(self.status()[1]["stopped"], True)
-
     def test_a_run_directory_that_was_emptied_is_no_other_answer(self):
         """The manifest and every record deleted in the run's own directory: nothing goes on, nothing is marked: it cannot be told from another one."""
         kept = {f.name: f.read_bytes() for f in self.run.iterdir()}
         for f in self.run.iterdir():
             f.unlink()
-        self.assertEqual(refused(self.call, "begin", "merge"), BACK)
+        self.assertEqual(refused(self.call, "begin", "merge"), "MANIFEST_MISSING")  # round 22: the key store knows the directory by its inode
         for n, data in kept.items():
             (self.run / n).write_bytes(data)
         self.assertEqual(self.status()[0], 0)
@@ -138,7 +143,7 @@ class Init(r18.Base):
                         left[0] -= 1
                         raise OSError(5, "x")
                     return real(p, *a, **k)
-                with patch.object(sr.os, "unlink", unlink):
+                with rs.disk(unlink=unlink):
                     self.assertIsNone(refused(self.call, "init"))
                 self.assertEqual((self.status()[0], self.status()[1]["chain"]), (0, "VALID"))
                 self.assertIsNone(refused(self.call, "begin", "baseline"))

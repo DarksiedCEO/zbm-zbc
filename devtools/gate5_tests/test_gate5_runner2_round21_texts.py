@@ -141,7 +141,7 @@ class KeyItemGone(r18.Base):
                 with contextlib.redirect_stdout(out), patch.object(sr, "confirm", typed.append):
                     self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
                 self.assertEqual(typed, ["STOP " + run_id[:8]])
-                self.assertEqual(json.loads(out.getvalue().splitlines()[-1]), {"run": "STOPPED", "anchored": False, "key_store": "HAS_NO_RECORD_OF_THIS_RUN", "held_by": ["MARKER", "STOP_FILE"]})
+                self.assertEqual(json.loads(out.getvalue().splitlines()[-1]), {"run": "STOPPED", "anchored": False, "why": "KEYSTORE_ITEM_MISSING", "held_by": ["MARKER", "KEY_STORE", "STOP_FILE"]})
                 self.assertIs(self.status()[1]["stopped"], True)
             self.stop_file.unlink()
             self.assertIs(self.status()[1]["stopped"], True)  # the marker holds it, also when the item is back
@@ -258,7 +258,7 @@ LAST_WORD = {
     "a file of this repository or a run directory": """
         CODE_DRIFT:* CODE_FILE_MISSING:* CODE_UNLISTED:* IMAGE_SOURCE_DRIFT:* IMAGE_SOURCE_MISSING:* INPUT_DRIFT:* REVIEWED_HEAD_HAS_OTHER_CODE:* SITTING1_NOT_FOUND:* WRITER_CODE_DRIFT:*""",
     "another refusal of ours": """
-        *_* CAPACITY_* INVENTORY_* SECRET_COMMIT_* SITTING1_* NOT_READY:*:* NOT_READY:merge:* STEP_FAILED_STOPPED:*:* STEP_FAILED_STOPPED:*:*:* EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:* STOP_NOT_ANCHORED:*
+        *_* CAPACITY_* INVENTORY_* SECRET_COMMIT_* SITTING1_* NOT_READY:*:* NOT_READY:merge:* STEP_FAILED_STOPPED:*:* STEP_FAILED_STOPPED:*:*:* STOP_NOT_ANCHORED:*
         EVIDENCE_REGISTRY_UNREADABLE:* RUN_DIR_UNREADABLE:* RUN_STATE_UNREADABLE:*""",
     "the class of an error, an exit status, or NOTHING_DURABLE": """
         CANNOT_PRINT:* EVIDENCE_MALFORMED:* NOT_READY:*:REHEARSAL_FAILED:* RECORD_LINK_ERROR_RUN_STOPPED:* TERMINAL_UNAVAILABLE:* WRITER_PREFLIGHT_NOTHING_BEGUN:* INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY:*

@@ -451,7 +451,7 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
   recorded (`BINDING_NOT_NEW_RESOURCES`). new-resources now records those IDs in its PASS record.
 - **STOP_NOT_ANCHORED lock (R4-Q2, Andre 2026-12-21).** After `STOP_NOT_ANCHORED` every command except `status`
   refuses (`STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST`); `status` reports it. Once the keychain works again, run
-  `python3 -I -B -P deploy/gate5/sitting_runner.py stop --run <run-dir> --plan <plan>`: it anchors the STOP (typed
+  `python3 -I -B -P deploy/gate5/sitting_runner.py stop --run <run-dir>` [Round 22: no plan is needed]: it anchors the STOP (typed
   confirmation `STOP <head>`), chains a STOP record if missing and closes any begun step FAIL; it exits 2 (stopped).
   Only then is the halt key-store backed. `stop` also chains a plain STOP file that has no STOP record.
 
@@ -471,8 +471,8 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
    shown, to the second, and write down where. Every readback needs it as `deployment_created_at` (an export shows the same instant
    as `latestDeployment.at`; check that the two agree). If Railway shows only "x minutes ago", or no seconds, stop: the
    readbacks cannot be filled in. Also check that `stop` prints its first line at once, on the throwaway
-   run: `python3 -I -B -P deploy/gate5/sitting_runner.py stop --run <throwaway run dir> --plan <throwaway plan>` (without `--run` and
-   `--plan` it only prints how it is used).
+   run: `python3 -I -B -P deploy/gate5/sitting_runner.py stop --run <throwaway run dir>` (without `--run` it only prints how it
+   is used).
    (Round 20) Ask for the export of production the sitting will use and look at `latestDeployment` of every service: it needs
    `id`, `at` and `status`. If the export has no status, or another key name for it, stop: the freeze refuses
    `BASELINE_FIELD_MISSING:service.latestDeployment.status`, and nothing later can do without it. Write down the word shown for: a
@@ -632,7 +632,7 @@ The threat model above is unchanged. These close the honest-failure cases red te
   registry busy, key-store refusal, evidence claimed by another run) halts the run through the one STOP function, and a
   PASS just written is revoked (FAIL). An unreadable or broken registry is a STOP condition: `status` shows
   `"registry": "BROKEN:..."` (round 19: with `stopped: "UNKNOWN"`, exit 2), and the next begin or close of a run stops that run
-  (`EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED`). `stop` still works. Run `stop`, then investigate the registry. (Round 7:
+  (`EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED`; Round 22: no more, it only refuses while it lasts). `stop` still works. Run `stop`, then investigate the registry. (Round 7:
   now true for EVERY run and every break, see below.)
 - **An observed STOP is durable.** When begin or close sees the plain STOP file, the run is halted (key-store latch,
   STOP record, every open step FAIL) before the command refuses, so deleting the STOP file afterwards changes nothing.
@@ -681,7 +681,7 @@ The threat model above is unchanged. What changed, exactly as the code does it (
   evidence registry under its lock, whether or not the run used evidence yet, right after the run itself is loaded
   (the open-decisions gate of `begin` stays first). Any refusal except `EVIDENCE_REGISTRY_BUSY` (an unreadable or
   torn marker, a missing, rolled-back or invalid anchor, a conflict, a `KEYSTORE_*` refusal, an OS error) halts the
-  run (latch, STOP file, STOP record, FAIL of every open step) and refuses `EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED`.
+  run (latch, STOP file, STOP record, FAIL of every open step) and refuses `EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED`. [Round 22: damage ends no run any more, see "Damage".]
   The same holds for the check just before a record that uses evidence. `status` reads the registry under the same
   lock (so another run's claim is never seen half done); any break, `KEYSTORE_*` included, shows `BROKEN:...` with
   `stopped: true` and exit 2; a lock still held after 5 s shows `"registry": "BUSY"` (exit 3: run status again).
@@ -1165,7 +1165,7 @@ the comparison's differences, and only those the frozen plan removes; anything e
   omitted (a null there refuses).]
 - The writer binding reads its inventory through the one export model. It accepts the ADOPT export as the adopted
   ids.
-- A claim conflict between runs is named `EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED`.
+- A claim conflict between runs is named `EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED` [Round 22: `EVIDENCE_REGISTRY_CONFLICT`, and it only refuses].
 - BASELINE_STALE is checked first at the closed-configuration close.
 
 **Not changed.** D01's text still says "Create the client-portal service EMPTY in new-resources". Under path A it is
@@ -1467,7 +1467,7 @@ fetch origin/main and the reviewed head into this checkout first (a full, not sh
 STOP file in a run directory that has no run yet makes that directory unusable (`RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY`).
 `status` shows `stop_latch`: NOT_SET, SET, UNREADABLE (exit 2), or NOT_READ (no run in the directory yet, or the run is
 busy: the key store was not asked). When a refused command already completed the stop,
-`stop` answers `NOTHING_TO_ANCHOR`: nothing is left to do.
+`stop` answers `NOTHING_TO_ANCHOR`: nothing is left to do. [Round 22: on a run that is not stopped, `stop` stops it, after the typed `STOP <head>`.]
 
 **Exports.** One credential filter covers every string of an export, at the freeze and in the runner
 (`BASELINE_MAY_CONTAIN_SECRET`). Build commands follow the start command's rule: no `=`, `@`, quotes, braces or `&`. A
@@ -1578,8 +1578,8 @@ the coordinator address is `http://${{coordinator.RAILWAY_PRIVATE_DOMAIN}}:27001
 - Where Railway shows the creation time: a Mac dry-run item (see the dry run, item 4). It was not confirmed on Railway.
 
 **Stopped.** [Round 20: the closed list is in "What ends a run".] A run is stopped by a STOP file, a marker, the key-store latch, a STOP
-record, a crash that left a write half done, records that two full reads show to be damaged, and, for an admission run, by a sitting 1
-that is stopped or changed. Not by a file, a key store or a sitting 1 that could not be read. Whoever sees
+record, a crash that left a write half done and, for an admission run, by a sitting 1
+that is stopped. [Round 22: not by damage.] Not by a file, a key store or a sitting 1 that could not be read. Whoever sees
 it first, `status` and a mistyped `stop` too, writes the markers before answering: one for the directory's path, one for the
 run id, so that renaming the directory loses nothing. Deleting the leftover later changes nothing.
 - `status` answers `stopped`: true, false or "UNKNOWN" (the key store, the registry or the directory gave no answer; ask again).
@@ -1638,11 +1638,24 @@ A merge commit made on a moved main cannot be repaired in this run.
 - evidence that was read says something fatal: the two guard facts, a guard of a wrong shape, a guard file that is no text at all
 - a change that cannot be taken back was started and its outcome is not known: a record announced in the key store that did not land, a
   writer that was released and did not finish
-- damage that two full reads prove (files opened again, key store asked again): the records, the registry of used evidence, this run's
-  evidence claimed by another run, another run in the place of sitting 1
+- [Round 22: damage is not on this list any more, see "Damage" below.]
 
 "Could not read", "busy", "locked", "timed out" and "could not print" never end a run. They refuse, with what to do: `NOT_DONE:...:TRY_AGAIN`,
 `EVIDENCE_REGISTRY_UNREADABLE`, `KEYSTORE_READ_FAILED`: unlock the keychain or free the disk, and give the same command again.
+
+**Damage** [Round 22]. A file of the run (the manifest, a record), the registry of used evidence or an item in the key store that is missing or is not what the runner wrote,
+another directory at the run's path, or a sitting 1 in such a state, ends nothing. Every command refuses by name for as long as it lasts, says which file, and leaves no mark:
+`status` shows chain `INVALID:<code>`, `stopped: "UNKNOWN"` and `repair`. Put the exact file back into the SAME directory (a copy of the whole directory under its name is not the
+directory: `RUN_DIR_NOT_BOUND_TO_MANIFEST`) and give the same command again. Only the exact bytes let the run go on: the key store holds the sha256 of its last record.
+What the key store or the names of the files say of a stop, a FAIL or a crash is asked first, so no damage hides one. One damage cannot be told from a crash and does
+end the run: the file of the LAST record is gone (row 1 of the list below).
+- **Keep copies.** After each step copy the files of the run directory to another disk (`cp -p <run>/* <copy>/`). `init` keeps the plan as `plan.json` in the run directory: if your plan
+  file is gone, begin and close say `PLAN_UNREADABLE` and name that copy.
+- **`stop` always works**: without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
+  `STOP <first 8 characters of the run id>` and says what holds the stop. It does not work when the key store or the disk gives no answer: then ask again.
+- **While a command waits for an answer, leave the run directory where it is.** If it is moved, the command refuses; no record ever goes into another directory.
+- **After a keychain reset** (or on another Mac) `init` refuses `EVIDENCE_REGISTRY_UNANCHORED:NOTHING_WAS_WRITTEN`: the record of the one-time steps was in that keychain too. It says what to look at on
+  Railway and which directory to put away. If the old registry shows that a one-time step was used, or it cannot be read whole, no way is offered: contact the coordinator.
 
 **What `status` says about an open secret-provision** [Round 21]. The writer ran to its end: close PASS. The writer did NOT finish (its state file has
 another word than COMPLETE_HOLD): some values may be written; close FAIL, contact the coordinator. The state file cannot be read now: free the disk, `status` again.
@@ -1659,7 +1672,8 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
 
 **How a run can still be lost** (a new run directory and the coordinator are needed; after the repoint there is no fresh-run recovery):
 <!-- lost runs: begin -->
-1. A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file.
+1. A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file. The file of the last
+   record that is gone (deleted, or a backup one record older put into the directory) looks exactly the same.
 2. The key store takes that head, does not say so, and does not show it when asked four more times over 3.5 seconds (all within 30 seconds).
 3. secret-provision: anything that ends the writer after GO before it is done; or, between its record and GO (a few milliseconds), a kill, a
    run directory that cannot be looked at for 2 seconds, or a directory sync that fails four times in 3.5 seconds. The writer starts once
@@ -1669,9 +1683,10 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
    coordinator. Before you start it: the Ledger runs and is healthy.
 5. Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.
 6. A guard file with a fatal fact, a guard of a wrong shape, or a guard file that is no text.
-7. An item of this run is gone from the key store: `KEYSTORE_ITEM_MISSING` at every command (the keychain was reset, or this is another Mac
-   or another user: then go back to the first). `stop` still stops the run: it writes the marker and the STOP file, and says that the key
-   store has no record of it.
+7. A file of the run (the manifest, a record), its directory, the registry of used evidence or an item of the run in the key store
+   (`KEYSTORE_ITEM_MISSING`: the keychain was reset, or this is another Mac or another user: then go back to the first) is damaged or gone,
+   and there is no exact copy. Nothing is ended by it: every command refuses, and with the exact files back in the same directory the run
+   goes on. `stop` stops the run all the same.
 8. control-activation or schedule-activation is not closed 60 minutes before the first due (11:00 UTC on the day after closed-configuration,
    Los Angeles date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer.
 9. More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.

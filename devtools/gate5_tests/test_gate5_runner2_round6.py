@@ -26,6 +26,7 @@ import freeze_plan as fp  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
+import runner2_support as rs  # noqa: E402
 from runner2_support import merge_fixture, stop_marker  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
 from table_pins import K  # noqa: E402
@@ -43,7 +44,7 @@ def drop_stop_on(run_dir, status):
         if ('"status":"%s"' % status).encode() in Path(a).read_bytes() and not (run_dir / "STOP").exists():
             (run_dir / "STOP").write_text("{}")
         return real(a, b, *more, **kw)
-    return patch.object(sr.os, "link", link)
+    return rs.disk(link=link)
 
 
 # =========================================================================== A2. STOP through one function
@@ -139,7 +140,7 @@ class StopOrdering(r4.Base):
             raise sr.Refused("KEYSTORE_WRITE_FAILED")
 
         self.ks.faults = ["fail"] * 50
-        with patch.object(self.ks, "set_stop", refuse), patch.object(sr.os, "open", ro_open), \
+        with patch.object(self.ks, "set_stop", refuse), rs.disk(open=ro_open), \
                 patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", evf)
         self.ks.faults = []
@@ -461,8 +462,7 @@ class MutagenR5(r4.Base):
         mk = json.loads(marker.read_text())
         mk["run_id"] = "00000000-0000-4000-8000-000000000000"
         marker.write_text(json.dumps(mk))
-        # Round 13: a claim held by another run is named as such (it was EVIDENCE_REGISTRY_BROKEN_..._CONFLICT)
-        with self.assertRaisesRegex(sr.Refused, "EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED"):
+        with self.assertRaisesRegex(sr.Refused, "EVIDENCE_REGISTRY_CONFLICT"):
             sr.open_run(self.run, self.plan)
 
     def guard_run(self):

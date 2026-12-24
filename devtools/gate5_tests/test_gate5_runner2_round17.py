@@ -689,7 +689,7 @@ class LinkErrorAfterSuccess(T.Base):
                 n[0] += 1
                 if n[0] == at:
                     raise OSError(5, "input/output error")
-        return patch.object(sr.os, "link", link)
+        return rs.disk(link=link)
 
     def check(self, step, status):
         self.assertEqual(self.status_of(step), status)

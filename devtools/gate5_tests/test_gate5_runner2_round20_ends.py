@@ -37,20 +37,19 @@ STEPS = [s["name"] for s in K.sitting_runner.STEPS]
 NOBLOCK = lambda: patch.object(sr, "open_blockers", lambda n: [])  # noqa: E731
 
 # cause -> class. operator: a person said stop. fact: evidence that was read says something fatal. begun: a change that cannot be
-# taken back was started and its outcome is unknown. damage: two full reads prove it.
+# taken back was started and its outcome is unknown. Round 22: damage is no cause.
 CAUSES = {"STOP_SEEN": "operator", "STOP_COMMAND": "operator", "OPERATOR_FAIL": "operator", "SIGNAL": "operator", "SITTING1_STOPPED": "operator",
           "RAILWAY_CONFIG_APPLY_USED": "fact", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": "fact", "GUARD_EVIDENCE_MALFORMED": "fact",
-          "GUARD_EVIDENCE_UNDECODABLE": "fact", "RECORD_UNCERTAIN": "begun", "WRITER_UNFINISHED": "begun", "RUN_DAMAGED": "damage",
-          "REGISTRY_DAMAGED": "damage", "EVIDENCE_CLAIMED_ELSEWHERE": "damage", "SITTING1_CHANGED": "damage"}
+          "GUARD_EVIDENCE_UNDECODABLE": "fact", "RECORD_UNCERTAIN": "begun", "WRITER_UNFINISHED": "begun"}
 # every call that ends a run, and every one that makes a stop durable for a cause or a computed source: (function, as written)
 HALTS = {("Command.look_at_sitting1", "'SITTING1_STOPPED'"), ("Run._commit", "'RECORD_UNCERTAIN'"), ("Run._commit", "'STOP_SEEN'"), ("Run.append", "'STOP_SEEN'"),
          ("_close", "'WRITER_UNFINISHED'"), ("_close_locked", "'OPERATOR_FAIL' if reason is None else 'WRITER_UNFINISHED'"), ("_run_writer", "'STOP_SEEN'"),
          ("_run_writer", "'WRITER_UNFINISHED'"), ("end_or_leave", "*ends"), ("guard_first", "fatal"), ("guard_first", "str(e)"),
-         ("registry_guard", "'EVIDENCE_CLAIMED_ELSEWHERE'"), ("registry_guard", "'REGISTRY_DAMAGED'"), ("sitting1_bound.__enter__", "cause"),
+         ("sitting1_bound.__enter__", "'SITTING1_STOPPED'"),
          ("stop", "'STOP_COMMAND'"), ("stop_seen", "'STOP_SEEN'"), ("verify_pre", "str(e)")}
 SEEN = {("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"), ("latch_read", "found=('KEY_STORE',)"), ("load_chain", "found=('CHAIN',)"),
-        ("state_read", "found=('CHAIN',)"), ("status.look", "found=tuple(found)"), ("stop", "decided='STOP_COMMAND'"),
-        ("stop_without_the_key_store", "decided='STOP_COMMAND'")}  # round 21 (J6): the same typed stop; no record can be written
+        ("key_store_first", "found=('CHAIN',)"), ("key_store_first", "found=('KEY_STORE',)"), ("status.look", "found=tuple(found)"), ("stop", "decided='STOP_COMMAND'"),
+        ("stop_without_the_records", "decided='STOP_COMMAND'")}  # round 21 (J6): the same typed stop; no record can be written
 
 
 def nodes(tree=TREE, where=()):
@@ -86,8 +85,8 @@ class OneFunctionEnds(unittest.TestCase):
                 f = getattr(n.func, "id", getattr(n.func, "attr", ""))
                 if f in ("write_stop", "latch_stop", "_mark_stop", "set_stop") or (f == "append" and len(n.args) > 1 and getattr(n.args[1], "value", "") in ("STOP", "FAIL")):
                     writers[f].add(where)
-        self.assertEqual(writers, {"write_stop": {"halt", "stop_without_the_key_store"}, "latch_stop": {"halt"}, "_mark_stop": {"stop_sighted"}, "append": {"halt"},
-                                   "set_stop": {"latch_stop", "stop_latched_read_only"}})  # a stop that is already seen gets its latch
+        self.assertEqual(writers, {"write_stop": {"halt", "stop_without_the_records"}, "latch_stop": {"halt"}, "_mark_stop": {"stop_sighted", "stop_without_the_records"}, "append": {"halt"},
+                                   "set_stop": {"latch_stop", "stop_latched_read_only", "stop_without_the_records"}})  # a stop that is already seen gets its latch
 
     def test_every_except_clause(self):
         """Function -> what it catches and whether the exception goes on (raise) or is answered. A new one fails here."""
@@ -142,20 +141,22 @@ CLAUSES = {
     "guard_first": ["Refused raise", "Refused raise"], "guard_shaped": ["Refused answer"], "guard_text": ["UnicodeDecodeError answer"],
     "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
     "interruptible.__enter__": ["BaseException raise"], "is_kind": ["(FileNotFoundError, NotADirectoryError) answer"],
-    "latch_stop": ["(Refused, OSError) answer"], "load_evidence_full": ["Refused raise", "Exception raise"], "look_patiently": ["Refused raise"],
+    "keep_plan": ["(Refused, OSError) answer"], "latch_stop": ["(Refused, OSError) answer"],
+    "load_evidence_full": ["Refused raise", "Exception raise"], "look_patiently": ["Refused raise"], "open_run": ["Refused raise"],
+    "plan_of": ["Refused raise"],
     "read_fingerprint": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
-    "registry_check": ["Refused raise"], "registry_guard": ["OSError raise", "Refused raise"], "registry_state": ["Refused answer"],
-    "rehearse": ["(Refused, freeze_plan.Refused) raise", "Exception raise"], "rehearse_at_freeze": ["Refused raise"],
-    "repair_onetime": ["(Refused, OSError) raise"], "repoint_readiness": ["Refused raise"], "run_dir": ["Refused answer"],
-    "run_tool": ["(OSError, ValueError, subprocess.SubprocessError) raise"],
+    "registry_check": ["Refused raise"], "registry_guard": ["OSError raise", "Refused raise"], "registry_is_sound": ["Refused raise"],
+    "registry_state": ["Refused answer"], "rehearse": ["(Refused, freeze_plan.Refused) raise", "Exception raise"],
+    "rehearse_at_freeze": ["Refused raise"], "repair_onetime": ["(Refused, OSError) raise"], "repoint_readiness": ["Refused raise"],
+    "run_dir": ["Refused answer", "OSError raise"], "run_tool": ["(OSError, ValueError, subprocess.SubprocessError) raise"],
     "run_writer_process": ["(ValueError, OSError) answer", "BaseException raise", "OSError answer", "OSError answer"],
     "same_file": ["OSError answer"], "show": ["(OSError, ValueError) raise"], "signals_trapped.__enter__": ["ValueError answer"],
     "sitting1_bound.__enter__": ["Refused raise", "Refused raise"],
     "sitting1_held.__enter__": ["Refused raise", "OSError raise", "Refused raise", "OSError raise", "Refused raise", "BaseException raise"],
-    "sitting1_seen_stopped": ["(Refused, OSError) answer"], "state_read": ["OSError raise", "Refused raise"],
-    "status": ["Refused answer", "Refused answer", "Refused answer", "(Refused, OSError) answer", "Refused answer", "Refused answer"],
-    "status.latch_of": ["(Refused, OSError) answer"], "status.look": ["Refused answer"], "stop": ["Refused raise", "(Refused, OSError) answer"],
-    "stop_claims": ["(Refused, OSError, ValueError) answer"],
+    "sitting1_seen_stopped": ["(Refused, OSError) answer"], "state_is_here": ["Refused raise"], "state_read": ["OSError raise", "Refused raise"],
+    "status": ["Refused answer", "Refused answer", "Refused answer", "Refused answer", "(Refused, OSError) answer", "Refused answer", "Refused answer"],
+    "status.latch_of": ["(Refused, OSError) answer"], "status.look": ["Refused answer"], "still_here": ["FileNotFoundError answer", "OSError raise"],
+    "stop": ["Refused raise", "(Refused, OSError) answer"], "stop_claims": ["(Refused, OSError, ValueError) answer"],
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"],
     "typed_instant": ["Refused raise"], "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"],
     "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"], "writer_word": ["Refused answer", "Refused answer"]}
@@ -191,7 +192,7 @@ class Claims(r18.Base):
             return opened(path, flags, *a, **k)
         names = ("set_head", "set_registry", "get_registry", "get_head")
         with contextlib.suppress(Killed), patch.multiple(self.ks, **{k: through(getattr(self.ks, k)) for k in names}), \
-                patch.multiple(sr.os, link=through(os.link), open=o, unlink=through(os.unlink)):
+                rs.disk(link=through(os.link), open=o, unlink=through(os.unlink)):
             yield n, dead
 
     def test_killed_at_every_point_of_a_close(self):
@@ -206,7 +207,7 @@ class Claims(r18.Base):
             passed = [json.loads(p.read_text())["status"] for p in sorted(self.run.glob("rec-*.json"))][-1] == "PASS"
             self.evidence_of_every_record_is_taken((at, passed))
             st = self.status()[1]
-            if st["stopped"]:  # between the head and the record: uncertain, a stop (R4-Q5 a)
+            if st["stopped"]:  # between the head and the record: uncertain, a stop (R4-Q6 a)
                 self.assertTrue(st["chain"].startswith("UNCOMMITTED_TAIL:"), (at, st["chain"]))
             else:
                 self.assertEqual(act(), "STEP_NOT_OPEN" if passed else None, at)
@@ -268,7 +269,7 @@ class Claims(r18.Base):
 
     def test_a_pass_of_an_older_runner_that_was_never_claimed(self):
         """Rounds 6 to 19 claimed after the commit. A run directory they left with a committed PASS and no claim: the next command
-        completes the claim first; when another run has taken the evidence meanwhile, this run is stopped."""
+        completes the claim first; when another run has taken the evidence meanwhile, every command refuses (round 22: and nothing is stopped)."""
         prepare, act = self.commands()["close PASS"]
         for taken in (False, True):
             prepare()
@@ -279,8 +280,8 @@ class Claims(r18.Base):
             self.assertFalse(marker.exists())
             if taken:
                 sr.claim_evidence(r["evidence_sha256"], "another-run", "backup-proof", self.ks)
-            self.assertEqual(refused(self.call, "begin", "schedule-removal"), "EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED" if taken else None)
-            self.assertEqual(self.status()[1]["stopped"], taken)
+            self.assertEqual(refused(self.call, "begin", "schedule-removal"), "EVIDENCE_REGISTRY_CONFLICT" if taken else None)
+            self.assertEqual(self.status()[1]["stopped"], False)
             self.assertEqual(json.loads(marker.read_text())["run_id"], "another-run" if taken else r["run_id"])
 
     def test_a_revoke_that_could_not_be_written(self):
@@ -298,7 +299,7 @@ class Claims(r18.Base):
             if os.path.basename(b).startswith("rec-") and b'"status":"PASS"' in data:
                 self.stop_file.touch()
                 down.append(1)
-        with patch.object(sr.os, "link", link):
+        with rs.disk(link=link):
             self.assertIn("STOPPED", act())
         self.stop_file.unlink()
         self.assertEqual(self.status()[1]["stopped"], True)
@@ -307,7 +308,7 @@ class Claims(r18.Base):
 
 
 class Damage(r18.Base):
-    """Correction 4: two independent reads: each opens the files again and asks the key store again."""
+    """Round 22: a file or the registry that reads wrong refuses this command only; the next one looks again."""
 
     def reads(self, spoil):
         """`begin` on a run whose newest record is spoiled in the reads `spoil`: (refusal, times read, times asked, stopped)."""
@@ -325,18 +326,17 @@ class Damage(r18.Base):
         def get_head(r):
             asked[0] += 1
             return head(r)
-        with patch.object(sr.os, "open", o), patch.object(self.ks, "get_head", get_head):
+        with rs.disk(open=o), patch.object(self.ks, "get_head", get_head):
             got = refused(self.call, "begin", "decisions")
         return got, n[0], asked[0], self.status()[1]["stopped"]
 
-    def test_one_bad_read_is_no_proof(self):
-        good, once, twice = self.reads(()), self.reads((1,)), self.reads((1, 2))
-        self.assertEqual((good[0], good[3], once[0], once[3]), (None, False, None, False))
-        self.assertEqual((once[1] - good[1], once[2] - good[2]), (1, 1))  # one more look at the file AND at the key store
-        self.assertEqual((twice[0], twice[3]), ("RECORD_MALFORMED", True))
+    def test_a_bad_read_ends_nothing(self):
+        good, once = self.reads(()), self.reads((1,))
+        self.assertEqual((good[0], good[3], once[0], once[3]), (None, False, "RECORD_MALFORMED", False))
+        self.assertIsNone(refused(self.call, "begin", "decisions"))
 
     def test_the_registry_too(self):
-        for spoil, want in (((1,), None), ((1, 2), "EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:EVIDENCE_REGISTRY_BROKEN")):
+        for spoil, want in (((), None), ((1,), "EVIDENCE_REGISTRY_BROKEN")):
             self.new_run("baseline")
             real, get, asked, n = sr.registry_state, self.ks.get_registry, [], [0]
 
@@ -347,8 +347,8 @@ class Damage(r18.Base):
                 return got
             with patch.object(sr, "registry_state", state), patch.object(self.ks, "get_registry", lambda r, get=get, asked=asked: (asked.append(1), get(r))[1]):
                 self.assertEqual(refused(self.call, "begin", "decisions"), want)
-            self.assertEqual(self.status()[1]["stopped"], want is not None)
-            self.assertGreaterEqual(len(asked), 2)
+            self.assertEqual(self.status()[1]["stopped"], False)
+            self.assertGreaterEqual(len(asked), 1)
 
 
 class NoAnswer(r18.Base):
@@ -361,9 +361,9 @@ class NoAnswer(r18.Base):
             self.assertEqual(act(), "KEYSTORE_READ_FAILED")
         self.assertEqual((self.status_of("backup-proof"), self.status()[1]["stopped"]), ("UNKNOWN", False))
         self.assertIsNone(act())
-        shutil.rmtree(self.root / sr.REGISTRY_NAME)  # an answer that proves the damage does end the run
-        self.assertEqual(refused(self.call, "begin", "schedule-removal"), "EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:EVIDENCE_REGISTRY_MISSING")
-        self.assertEqual(self.status()[1]["stopped"], True)
+        shutil.rmtree(self.root / sr.REGISTRY_NAME)  # round 22: nor does an answer that shows the damage end the run
+        self.assertEqual(refused(self.call, "begin", "schedule-removal"), "EVIDENCE_REGISTRY_MISSING")
+        self.assertEqual((self.status()[1]["stopped"], self.status()[1]["stop_held_by"]), ("UNKNOWN", []))
 
     def test_a_clock_that_is_behind_is_named(self):
         self.new_run("baseline")
@@ -374,19 +374,21 @@ class NoAnswer(r18.Base):
     def test_rule_6_another_device_number_is_no_other_directory(self):
         """rt-labyrinth device.py: status said VALID and every close refused for good after a restart. Path and inode bind, and the
         directory's anchor and the chain's head in the key store bind the contents; status and begin give the same answer."""
-        real = Path.stat
+        real, own = os.stat, self.run.stat().st_ino
 
         def stat(dev, ino):
             def f(p, **k):
                 s = real(p, **k)
-                return s if p.name != self.run.name else types.SimpleNamespace(st_dev=s.st_dev + dev, st_ino=s.st_ino + ino, st_mode=s.st_mode, st_uid=s.st_uid)
+                return s if s.st_ino != own else types.SimpleNamespace(st_dev=s.st_dev + dev, st_ino=s.st_ino + ino, st_mode=s.st_mode, st_uid=s.st_uid)
             return f
         self.new_run("baseline")
-        with patch.object(Path, "stat", stat(7, 0)):
+        own = self.run.stat().st_ino
+        with patch.object(sr.os, "stat", stat(7, 0)):
             self.assertEqual((self.status()[1]["stopped"], refused(self.call, "begin", "decisions")), (False, None))
         self.new_run("baseline")
         way = "RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON"
-        with patch.object(Path, "stat", stat(0, 1)):
+        own = self.run.stat().st_ino
+        with patch.object(sr.os, "stat", stat(0, 1)):
             self.assertIn(way, self.status()[1]["chain"])
             self.assertEqual(refused(self.call, "begin", "decisions"), way)
         self.assertEqual(self.status()[1]["stopped"], False)
@@ -399,8 +401,9 @@ class NoAnswer(r18.Base):
                 left = self.run / (".tmp-" + "a" * 32)
                 left.write_text("{")
                 with patch.object(sr, "code_manifest", side_effect=sr.Refused("CODE_UNLISTED:.DS_Store")) if foreign else contextlib.nullcontext():
-                    self.assertIsNotNone(refused(sr.main, [command, *more, "--run", str(self.run), "--plan", str(self.plan) + ("" if foreign else "x")]))
-                left.unlink()
+                    got = refused(sr.main, [command, *more, "--run", str(self.run), "--plan", str(self.plan) + ("" if foreign else "x")])
+                    self.assertEqual(got is None, command == "stop")  # round 22: a stop asks for no plan and no code
+                left.unlink(missing_ok=True)
                 self.assertEqual(self.status()[1]["stopped"], True, (foreign, command))
 
     def test_init_can_be_given_again(self):
@@ -567,7 +570,7 @@ class AdmissionLooks(r11.Admission):
                 self.assertEqual((sr.status(self.d)["stopped"], sr.record(self.d, "capacity")["status"]), (True, "FAIL"))
 
     def test_rule_5_a_sitting_1_that_is_not_there(self):
-        """Gone (a disk that is not mounted) is no answer: refused, and good again when it is back. Another one in its place ends the run."""
+        """Gone (a disk that is not mounted) is no answer: refused, and good again when it is back. So is a changed one (round 22)."""
         self.bound(upto="capacity")
         away = self.run.with_name("away")
         self.run.rename(away)
@@ -581,7 +584,9 @@ class AdmissionLooks(r11.Admission):
             last = sorted(self.run.glob("rec-*.json"))[-1]
             last.write_bytes(last.read_bytes().replace(b'"PASS"', b'"FAIL"'))
             self.assertRegex(refused(self.adm, self.d, self.adm_plan, "close", "capacity", "--result", "PASS", "--evidence", self.ev({})), "^SITTING1_")
-        self.assertEqual(sr.status(self.d)["stopped"], True)
+            self.assertEqual(sr.status(self.d)["stopped"], "UNKNOWN")
+            last.write_bytes(last.read_bytes().replace(b'"FAIL"', b'"PASS"'))
+        self.assertEqual(sr.status(self.d)["stopped"], False)
 
 
 class WriterByHand(unittest.TestCase):

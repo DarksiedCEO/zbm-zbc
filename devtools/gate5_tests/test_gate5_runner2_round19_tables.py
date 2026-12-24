@@ -33,7 +33,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "freeze_plan.LATEST_DEPLOYMENT_KEYS": (1, "the empty set of optional keys: there is nothing in it to enforce"),
     "credential_plan.REQUIRED": (7, "names forbidden on backup-trigger: plan() and names_precheck refuse any name there but its two, before REQUIRED is asked"),
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
-    "sitting_runner.ENDS": (30, "the class and the text of each of the 15 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
+    "sitting_runner.ENDS": (22, "the class and the text of each of the 11 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
     "sitting_runner.EVIDENCE_KINDS": (12, "captured_at of four exports, of writer_export and of commission_export: export_for checks the same instant itself; code and ids "
                                           "of decisions, writer_state and attest: empty or unused, these kinds have no instant and no id"),
 }
@@ -106,7 +106,11 @@ RAISED_ELSEWHERE = {
         "ALL_FIVE_STORES_REQUIRED", "FRESH_MEASUREMENT_REQUIRED", "MEASUREMENT_SCHEMA", "NONNEGATIVE_BYTE_COUNTS_REQUIRED", "STORE_MEASUREMENT_SCHEMA")},
     **{"decision|bad text in " + k: "refused:DECISIONS_TEXT_CHARACTER:D01-a" for k in ("decided_by", "question", "resolution")},
     **{"halts on|" + c: "refused:%s|halted:%s" % (c, c) for c in (
-        "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE", "RAILWAY_CONFIG_APPLY_USED")}}
+        "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE", "RAILWAY_CONFIG_APPLY_USED")},
+    # round 22: the case itself says whether the refusal told what to do
+    **{"registry says|" + c: "refused:%s|says what to do:True" % c for c in ("EVIDENCE_REGISTRY", "EVIDENCE_REGISTRY_BROKEN", "EVIDENCE_REGISTRY_MISSING", "EVIDENCE_REGISTRY_UNANCHORED",
+        "EVIDENCE_REGISTRY_ANCHOR_INVALID", "JSON_TOO_DEEP", *("EVIDENCE_MARKER_" + x for x in ("NOT_A_REGULAR_FILE", "TOO_LARGE", "NOT_UTF8", "MALFORMED", "DUPLICATE_KEY",
+            "NON_FINITE_NUMBER", "NOT_AN_OBJECT", "TOO_MANY_VALUES", "BAD_CHARACTER")))}}
 
 
 if __name__ == "__main__":

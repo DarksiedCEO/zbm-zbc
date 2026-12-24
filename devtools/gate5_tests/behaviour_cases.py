@@ -186,7 +186,7 @@ def store_cases():
         with tempfile.TemporaryDirectory() as t:
             (Path(t) / name).touch()
             return told(sr.entries, Path(t))
-    for n in ("manifest.json", "STOP", "writer-state.json", "rec-0001.json", ".DS_Store"):
+    for n in ("manifest.json", "STOP", "writer-state.json", "plan.json", "rec-0001.json", ".DS_Store"):
         out["entry|" + n] = lambda n=n: listed(n)
     for v in ("INIT", "UNKNOWN", "PASS", "FAIL", "STOP", "DONE"):
         out["head|" + v] = lambda v=v: told(sr.parse_head, "3:" + "0" * 64 + ":" + v)
@@ -291,8 +291,6 @@ def text_cases():
         out["a commit may stand at|" + k] = lambda k=k: answer(sr._allowed_digest, k, "a" * 40)
     for code in ("KEYSTORE_READ_FAILED", "SITTING1_LOCKED", "SITTING1_STOPPED", "SITTING1_CHANGED"):
         out["sitting 1 answered|" + code] = lambda code=code: answer(sr.sitting1_stops, code)
-    for code in sorted(STATES):
-        out["a stop|" + code] = lambda code=code: answer(lambda: sr.STATE_STOPS[code]) if code in NO_DAMAGE else answer(sr.state_stops, code + ("X" if code[-1] == "_" else ""))
     out["image sources"] = lambda: told(sr.image_source_check)
     out["writer flags"] = lambda: answer(writer_line)
     for c in ("MEASUREMENT_SCHEMA", "FRESH_MEASUREMENT_REQUIRED", "ALL_FIVE_STORES_REQUIRED", "STORE_MEASUREMENT_SCHEMA", "NONNEGATIVE_BYTE_COUNTS_REQUIRED"):
@@ -307,10 +305,6 @@ def text_cases():
         out["registry marker|without " + k] = lambda k=k: marker(k)
     out["registry marker|as it is"] = lambda: marker(None)
     return out
-
-
-STATES = [k for k in sr.STATE_STOPS]
-NO_DAMAGE = {k for k, v in sr.STATE_STOPS.items() if not v}  # an unknown code is no damage either: the row itself is what is asked
 
 
 def writer_line():
@@ -499,6 +493,14 @@ def credential_cases():
     return out
 
 
+def named_way(code):
+    """Whether a refusal of the registry comes with what to do about it."""
+    try:
+        sr.registry_guard(lambda: sr.need(False, code))
+    except sr.Refused as e:
+        raise sr.Refused(str(e) + "|says what to do:%s" % bool(getattr(e, "more", ()))) from None
+
+
 class Ends(types.SimpleNamespace):
     """A run whose first use after halt accepted the cause says so."""
     @property
@@ -507,8 +509,7 @@ class Ends(types.SimpleNamespace):
 
 
 CAUSES = ("STOP_SEEN", "STOP_COMMAND", "OPERATOR_FAIL", "SIGNAL", "SITTING1_STOPPED", "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD",
-          "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE", "RECORD_UNCERTAIN", "WRITER_UNFINISHED", "RUN_DAMAGED", "REGISTRY_DAMAGED",
-          "EVIDENCE_CLAIMED_ELSEWHERE", "SITTING1_CHANGED", "KEYSTORE_READ_FAILED")
+          "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE", "RECORD_UNCERTAIN", "WRITER_UNFINISHED", "KEYSTORE_READ_FAILED")
 REGISTRY = ("EVIDENCE_REGISTRY", "EVIDENCE_REGISTRY_BROKEN", "EVIDENCE_REGISTRY_MISSING", "EVIDENCE_REGISTRY_UNANCHORED", "EVIDENCE_REGISTRY_ANCHOR_INVALID",
             "JSON_TOO_DEEP", *("EVIDENCE_MARKER_" + x for x in ("NOT_A_REGULAR_FILE", "TOO_LARGE", "NOT_UTF8", "MALFORMED", "DUPLICATE_KEY", "NON_FINITE_NUMBER",
                                                                 "NOT_AN_OBJECT", "TOO_MANY_VALUES", "BAD_CHARACTER", "UNREADABLE")),
@@ -548,7 +549,7 @@ def round20_cases(frozen, seen):
     for c in CAUSES:
         out["ends|" + c] = lambda c=c: told(sr.halt, Ends(), "merge", c)
     for c in REGISTRY:
-        out["registry says|" + c] = lambda c=c: told(sr.registry_guard, Ends(), lambda: sr.need(False, c), "merge")  # noqa: B023
+        out["registry says|" + c] = lambda c=c: told(named_way, c)
     capacity, run, now = next((ev, run, now) for step, _, ev, run, now in seen if step == "capacity")
     for s in STATUS:
         def ends(s=s):
@@ -564,7 +565,7 @@ def round20_cases(frozen, seen):
         out["must run at|" + step] = lambda step=step: answer(sr.must_run, step, ["backup-trigger", "detection", "legal"])
     for c in ("STOPPED", "CHANGED", "NOT_A_SITTING_RUN", "NOT_COMPLETE", "TARGET_MISMATCH", "END_STATE_NOT_RECORDED", "RUN_LOCKED"):
         out["sitting 1 says|" + c] = lambda c="SITTING1_" + c: answer(sr.sitting1_stops, c)
-    for name in ("manifest.json", "STOP", "writer-state.json", "something-else"):
+    for name in ("manifest.json", "STOP", "writer-state.json", "plan.json", "something-else"):
         out["in the run directory|" + name] = lambda name=name: answer(listed, name)
     for e in ("ENOTSUP", "EOPNOTSUPP", "ENOTTY", "EINVAL", "ENOSYS", "EIO", "ENOSPC"):
         out["the full sync is refused with|" + e] = lambda e=e: synced(e)

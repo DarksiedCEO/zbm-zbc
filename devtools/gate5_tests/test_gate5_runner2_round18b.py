@@ -152,7 +152,7 @@ class EveryCommandEveryName(Runs):
         landed, prompts = self.sweep(begun, [("close", "merge", "--result", "FAIL"), ("close", "admission", "--result", "FAIL"),
                                              ("close", "nonsense", "--result", "FAIL"), ("begin", "merge"), ("stop",)])
         self.assertGreater(landed, 13)
-        self.assertEqual(prompts, 3)
+        self.assertEqual(prompts, 6)  # of the typed FAIL and (round 22) of the typed stop
 
     def test_an_admission_run(self):
         self.sweep(lambda: self.admission("baseline"), [*self.of(*NAMES), ("stop",)])
@@ -161,7 +161,7 @@ class EveryCommandEveryName(Runs):
         landed, prompts = self.sweep(lambda: self.admission("baseline", "decisions", begun="capacity"),
                                      [("close", "capacity", "--result", "FAIL"), ("close", "merge", "--result", "FAIL"), ("stop",)])
         self.assertGreater(landed, 8)
-        self.assertEqual(prompts, 3)
+        self.assertEqual(prompts, 6)  # of the typed FAIL and (round 22) of the typed stop
 
     def test_the_first_command_of_a_run(self):
         landed, _ = self.sweep(self.sitting, [("init",), ("begin", "baseline"), ("begin", "merge"), ("stop",)])
@@ -201,14 +201,13 @@ class StopStep(Runs):
             self.assertIsNone(self.act("stop"))
         self.assertEqual(self.records()[-2:], [("baseline", "STOP"), ("baseline", "FAIL")])
 
-    def test_a_broken_registry_found_at_load_fails_the_open_step(self):
+    def test_a_broken_registry_found_at_load_leaves_the_open_step(self):
         self.sitting("baseline", "decisions", "production-branch-repoint", begun="merge")
-        run = sr.open_run(self.d, self.p)[0]
 
         def broken():
             raise sr.Refused("EVIDENCE_REGISTRY_MISSING")
-        self.assertEqual(refused(sr.registry_guard, run, broken), "EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:EVIDENCE_REGISTRY_MISSING")
-        self.assertEqual(self.records()[-2:], [("merge", "STOP"), ("merge", "FAIL")])
+        self.assertEqual(refused(sr.registry_guard, broken), "EVIDENCE_REGISTRY_MISSING")
+        self.assertEqual(self.records()[-1], ("merge", "UNKNOWN"))
 
 
 class WhatIsWrittenCanBeRead(Runs):

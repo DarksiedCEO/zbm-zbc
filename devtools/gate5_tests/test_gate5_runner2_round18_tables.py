@@ -128,7 +128,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_templates_stage_fin_data_dir_not_the_inert_finance_data_dir
             test_values_target_names_are_not_credentials test_admission_freezes_with_the_portal_as_the_plan_stages_it
             test_d07_resolution_rewritten test_the_plans_own_commands_are_not_secrets
-            test_deploy_fields_are_the_derivation typed test_a_check_that_is_removed_is_noticed""",
+            test_deploy_fields_are_the_derivation typed test_a_check_that_is_removed_is_noticed test_damage_is_no_stop whole test_before_anything_is_written""",
         "the subject is that several modules hold the same function: they are compared with each other": """
             test_every_module_has_the_same_one""",
         "a random run id, printed and stored: the two must be the same": """

@@ -203,6 +203,7 @@ LATE = {
         CHAIN_HEAD_MISMATCH CODE_FILE_MISSING: CODE_FILE_MISSING:* CODE_LIST_INVALID CODE_UNLISTED:*
         EVIDENCE_REUSED_IN_CHAIN KEYSTORE_UNAVAILABLE MANIFEST_HMAC_INVALID MANIFEST_SCHEMA PLAN_TARGET RECORD_HMAC_INVALID
         RECORD_NOT_BOUND_TO_RUN RECORD_SCHEMA RECORD_TOO_LARGE RECORD_TRANSITION RUN_DIR_ANCHOR_MISMATCH RUN_DIR_MISSING INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY RUN_DIR_NOT_EMPTY
+        MANIFEST_MISSING RUN_DIR_ANCHOR_INVALID KEYSTORE_ITEM_MISSING PLAN_UNREADABLE *:NOTHING_WAS_WRITTEN THIS_PYTHON_CANNOT_WORK_INSIDE_AN_OPEN_DIRECTORY
         RUN_DIR_UNEXPECTED_ENTRY RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON""",
     "ORDER: records of this run that every begin and close writes; the rehearsal writes them in the same order": """
         IMAGES_BEFORE_NOT_RECORDED COMMITTED_AT_NOT_RECORDED:* *_STEP_NOT_BEGUN CAPACITY_STEP_NOT_BEGUN ADOPT_STEP_NOT_BEGUN CONVERGE_ROLES_NOT_RECORDED CONVERGE_STEP_NOT_BEGUN CRASH_STEP_NOT_BEGUN
@@ -237,8 +238,7 @@ LATE = {
         CHAIN_HEAD_MOVED_BEFORE_WRITER INVENTORY_EXPIRED_AT_READY WRITER_NOT_RELEASED WRITER_PREFLIGHT_NOTHING_BEGUN:*
         WRITER_READY_INVALID WRITER_STATE_ALREADY_PRESENT WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED WRITER_TIMEOUT""",
     "STOPPED: the run is stopped, or an error in the middle of a step stops it": """
-        EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED
-        EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:* RECORD_LINK_ERROR_RUN_STOPPED:* RUN_STOPPED RUN_STOPPED_DURING_RECORD
+        RECORD_LINK_ERROR_RUN_STOPPED:* RUN_STOPPED RUN_STOPPED_DURING_RECORD
         RUN_STOPPED* RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY* STEP_FAILED_STOPPED:*:* STEP_FAILED_STOPPED:*:*:*
         STEP_FAILED_STOPPED:*:Interrupted STEP_FAILED_STOPPED:*:STOP_NOT_LATCHED:RUN_STOP_COMMAND_FIRST* STEP_FAILED_STOPPED:*:WRITER_STATE_ABSENT
         STOP_NOT_ANCHORED:* STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST""",
@@ -312,14 +312,14 @@ class Codes:
 
 RELAYS = {"_verify_kind": 1, "export_for": 1, "within_six_hours": 1, "sitting1_held.__enter__": 1, "Command.__exit__": 1, "decisions_obj": 1, "run_tool": 3, "stop_seen": 1,
           "baseline_check": 1, "secret_scan": 3, "Command.__enter__": 1, "name_list": 1, "guard_first": 1, "refused_with": 1, "commit_refused": 1, "need": 1,
-          "state_read": 1, "confirm_decisions": 1}
+          "state_read": 1, "confirm_decisions": 1, "open_run": 2, "registry_guard": 1}
 
 
 # Round 20 (coordinator's review): a code whose end is computed could hide a new one. Each, with every place that makes it (one more
 # place fails) and the test that lists what can fill it.
 OPEN_ENDED = {
     "*_*": ({"strict_json": 1}, "the two refusals of the parser itself: DUPLICATE_KEY and NON_FINITE_NUMBER (test_the_parsers_own_refusals)"),
-    "SITTING1_*": ({"sitting1_held.__enter__": 1}, "a refusal of loading sitting 1: STATE_STOPS lists every one (test_every_refusal_of_the_state_has_a_row)"),
+    "SITTING1_*": ({"sitting1_held.__enter__": 1}, "a refusal of loading sitting 1: every one is walked (round19_stop.test_every_refusal_of_the_state_is_a_refusal_only)"),
     "CAPACITY_*": ({"_verify_kind": 1}, "capacity_report's own refusals (behaviour_cases capacity|...)"),
     "INVENTORY_*": ({"binding_check": 1}, "freeze_plan.check_baseline's refusals: the export rows (export_rows.py)"),
     "SECRET_COMMIT_*": ({"export_for": 1}, "STAGED_INCOMPLETE:<service> of the same check"),
@@ -476,7 +476,7 @@ class Rehearsed(unittest.TestCase):
             def run(args, **k):
                 asked.append(args[3])
                 return real_run(args, **k)
-            with patch.object(sr.os, "open", read_only), patch.object(sr, "keystore", side_effect=AssertionError("key store")), \
+            with rs.disk(open=read_only), patch.object(sr, "keystore", side_effect=AssertionError("key store")), \
                     patch.object(sr.subprocess, "run", run), \
                     patch.object(sr, "confirm", side_effect=AssertionError("asked")):
                 sr.rehearse(frozen, git=git)

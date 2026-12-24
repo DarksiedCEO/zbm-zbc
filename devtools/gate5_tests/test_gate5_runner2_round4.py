@@ -32,6 +32,7 @@ sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
+import runner2_support as rs  # noqa: E402
 from runner2_support import MemoryKeyStore, att as att_for, binding_for, fresh_registry  # noqa: E402
 from test_gate5_runner2 import WRITER_NAMES, commission, readback, staged  # noqa: E402
 from test_gate5_runner2_round3 import Base as R3Base  # noqa: E402
@@ -197,7 +198,7 @@ class SignalAtPassLink(Base):
                 fired.append(b)
                 os.kill(os.getpid(), signal.SIGTERM)
 
-        with patch.object(sr.os, "link", link):
+        with rs.disk(link=link):
             r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
         self.assertNotIn("RECORD_EXISTS", str(r))
         stop_file = (self.run / "STOP").exists()
@@ -244,7 +245,7 @@ class OutOfBandStopDuringRecord(Base):
                 (self.run / "STOP").write_text("{}")
             return real_open(path, flags, *a, **kw)
 
-        with patch.object(sr.os, "open", open_):
+        with rs.disk(open=open_):
             self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline))
         with contextlib.suppress(FileNotFoundError):
             (self.run / "STOP").unlink()
@@ -1281,10 +1282,10 @@ class CliEndToEnd(R3Base):
             p.unlink()
         rc, out, _ = self.cli(*self.args("status"))
         self.assertEqual(rc, 2)
-        self.assertIn("RUN_DIR_NOT_BOUND_TO_MANIFEST", json.loads(out)["chain"])
+        self.assertIn("MANIFEST_MISSING", json.loads(out)["chain"])
         rc, _, err = self.cli(*self.args("init"))
         self.assertEqual(rc, 2)
-        self.assertIn("RUN_DIR", err)
+        self.assertIn("MANIFEST_MISSING", err)
 
     def test_reordered_evidence_replay_refused_in_the_cli(self):
         self.assertEqual(self.cli(*self.args("begin", "baseline"))[0], 0)

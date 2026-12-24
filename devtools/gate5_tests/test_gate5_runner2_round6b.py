@@ -159,7 +159,7 @@ class RegistryCrashProof(Refuses, r4.Base):
         self.assertEqual((self.status_of("baseline"), self.stopped()), ("UNKNOWN", False))
         self.assertEqual(self.close("baseline", self.baseline), 0)
 
-    def test_claimed_elsewhere_goes_through_halt(self):
+    def test_claimed_elsewhere_refuses(self):
         """Round 20: evidence of a RECORD of this run that the registry gives to another run (evidence not recorded yet is refused)."""
         self.begin_open("baseline")
         with patch.object(sr, "claim_held", side_effect=sr.Refused("EVIDENCE_ALREADY_USED")):
@@ -170,10 +170,8 @@ class RegistryCrashProof(Refuses, r4.Base):
             self.assertEqual(self.close("baseline", self.baseline), 0)
         with patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "decisions")
-        self.assertIn("EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED", str(r))
-        m = json.loads((self.run / "manifest.json").read_text())
-        self.assertEqual(self.ks.get_stop(m["run_id"]), "STOP")
-        self.assertTrue((self.run / "STOP").exists())
+        self.assertEqual(str(r), "EVIDENCE_REGISTRY_CONFLICT")  # round 22: refused while it lasts, no stop
+        self.assertEqual((self.stopped(), self.status_of("decisions")), (False, None))
 
     def test_r09_two_markers_without_anchor_refuse(self):
         reg = self.root / sr.REGISTRY_NAME

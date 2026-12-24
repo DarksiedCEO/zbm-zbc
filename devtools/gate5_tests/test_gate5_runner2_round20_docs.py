@@ -77,7 +77,7 @@ class TheWords(unittest.TestCase):
         for line in re.findall(r"`(python3 [^`]*sitting_runner\.py[^`]*)`", DOC):
             self.assertIn(" -I -B -P ", line, line)
             if " stop" in line:
-                self.assertRegex(line, r"--run .*--plan ")
+                self.assertRegex(line, r"--run <")
 
     def test_the_credential_forms(self):
         """What it says is recognised, and what it says is not."""
@@ -92,7 +92,7 @@ class TheWords(unittest.TestCase):
                 self.assertIsNone(refused(s))
 
     def test_the_seen_list_of_what_ends_a_run(self):
-        self.assertEqual({kind for kind, _ in K.sitting_runner.ENDS.values()}, {"operator", "fact", "begun", "damage"})
+        self.assertEqual({kind for kind, _ in K.sitting_runner.ENDS.values()}, {"operator", "fact", "begun"})
         text = R20[:R20.index('"Could not read"')]
         self.assertEqual(text.count("\n- "), 4)
 

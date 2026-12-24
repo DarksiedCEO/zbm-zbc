@@ -13,84 +13,6 @@ CASES = {
         ('sitting_runner.COMMIT_KEYS', (), 'set', 3),]),
     'a commit may stand at|reviewed_head_commit': ('true', [
         ('sitting_runner.COMMIT_KEYS', (), 'set', 4),]),
-    'a stop|CHAIN_BROKEN': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 26),]),
-    'a stop|CHAIN_GAP': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 27),]),
-    'a stop|CHAIN_HEAD_INVALID': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 28),]),
-    'a stop|CHAIN_HEAD_MISMATCH': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 29),]),
-    'a stop|EVIDENCE_REUSED_IN_CHAIN': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 24),]),
-    'a stop|INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 38),]),
-    'a stop|JSON_TOO_DEEP': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 25),]),
-    'a stop|KEYSTORE_': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 32),]),
-    'a stop|MANIFEST_BAD_CHARACTER': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 8),]),
-    'a stop|MANIFEST_DUPLICATE_KEY': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 4),]),
-    'a stop|MANIFEST_HMAC_INVALID': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 10),]),
-    'a stop|MANIFEST_MALFORMED': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 3),]),
-    'a stop|MANIFEST_NON_FINITE_NUMBER': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 5),]),
-    'a stop|MANIFEST_NOT_AN_OBJECT': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 6),]),
-    'a stop|MANIFEST_NOT_A_REGULAR_FILE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 0),]),
-    'a stop|MANIFEST_NOT_UTF8': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 2),]),
-    'a stop|MANIFEST_SCHEMA': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 9),]),
-    'a stop|MANIFEST_TOO_LARGE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 1),]),
-    'a stop|MANIFEST_TOO_MANY_VALUES': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 7),]),
-    'a stop|MANIFEST_UNREADABLE': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 33),]),
-    'a stop|RECORD_BAD_CHARACTER': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 19),]),
-    'a stop|RECORD_DUPLICATE_KEY': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 15),]),
-    'a stop|RECORD_HMAC_INVALID': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 21),]),
-    'a stop|RECORD_MALFORMED': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 14),]),
-    'a stop|RECORD_NON_FINITE_NUMBER': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 16),]),
-    'a stop|RECORD_NOT_AN_OBJECT': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 17),]),
-    'a stop|RECORD_NOT_A_REGULAR_FILE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 11),]),
-    'a stop|RECORD_NOT_BOUND_TO_RUN': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 22),]),
-    'a stop|RECORD_NOT_UTF8': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 13),]),
-    'a stop|RECORD_SCHEMA': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 20),]),
-    'a stop|RECORD_TOO_LARGE': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 12),]),
-    'a stop|RECORD_TOO_MANY_VALUES': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 18),]),
-    'a stop|RECORD_TRANSITION': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 23),]),
-    'a stop|RECORD_UNREADABLE': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 34),]),
-    'a stop|RUN_DIR_ANCHOR_MISMATCH': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 31),]),
-    'a stop|RUN_DIR_NOT_BOUND_TO_MANIFEST': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 37),]),
-    'a stop|RUN_DIR_NOT_EMPTY': ('true', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 30),]),
-    'a stop|RUN_DIR_UNEXPECTED_ENTRY': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 36),]),
-    'a stop|RUN_STATE_UNREADABLE': ('false', [
-        ('sitting_runner.STATE_STOPS', (), 'dict', 35),]),
     'backup-proof|attest|as it is': ('ok', [
         ('sitting_runner.STEPS', (20, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (20, 1, 3, 1), 'tuple', 0),
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 22), ('sitting_runner.EVIDENCE_KINDS', (22, 1), 'row', 0),
@@ -1042,8 +964,6 @@ CASES = {
         ('freeze_plan.DECISION_ROW_KEYS', (1,), 'set', 3),]),
     'ends|COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 6),]),
-    'ends|EVIDENCE_CLAIMED_ELSEWHERE': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 13),]),
     'ends|GUARD_EVIDENCE_MALFORMED': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 7),]),
     'ends|GUARD_EVIDENCE_UNDECODABLE': ('refused:ENDED', [
@@ -1054,14 +974,8 @@ CASES = {
         ('sitting_runner.ENDS', (), 'dict', 5),]),
     'ends|RECORD_UNCERTAIN': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 9),]),
-    'ends|REGISTRY_DAMAGED': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 12),]),
-    'ends|RUN_DAMAGED': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 11),]),
     'ends|SIGNAL': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 3),]),
-    'ends|SITTING1_CHANGED': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 14),]),
     'ends|SITTING1_STOPPED': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 4),]),
     'ends|STOP_COMMAND': ('refused:ENDED', [
@@ -1268,8 +1182,10 @@ CASES = {
         ('sitting_runner.RUN_DIR_FIXED', (), 'set', 0),]),
     'in the run directory|manifest.json': ('[["manifest.json"], false]', [
         ('sitting_runner.RUN_DIR_FIXED', (), 'set', 1),]),
-    'in the run directory|writer-state.json': ('[["writer-state.json"], false]', [
+    'in the run directory|plan.json': ('[["plan.json"], false]', [
         ('sitting_runner.RUN_DIR_FIXED', (), 'set', 2),]),
+    'in the run directory|writer-state.json': ('[["writer-state.json"], false]', [
+        ('sitting_runner.RUN_DIR_FIXED', (), 'set', 3),]),
     'latest full comparison|admission': ('2026-12-23 00:01:00+00:00', [
         ('sitting_runner.FULL_COMPARISON_STEPS', (), 'tuple', 0),]),
     'latest full comparison|sitting': ('2026-12-23 00:09:00+00:00', [
@@ -1674,39 +1590,35 @@ CASES = {
         ('sitting_runner.MARKER_KEYS', (), 'set', 2),]),
     'registry marker|without step': ('refused:EVIDENCE_REGISTRY_BROKEN', [
         ('sitting_runner.MARKER_KEYS', (), 'set', 3),]),
-    'registry says|EVIDENCE_ALREADY_USED': ('refused:ENDED', [
-        ('sitting_runner.CLAIMED_ELSEWHERE', (), 'tuple', 1),]),
-    'registry says|EVIDENCE_MARKER_BAD_CHARACTER': ('refused:ENDED', [
+    'registry says|EVIDENCE_MARKER_BAD_CHARACTER': ('refused:EVIDENCE_MARKER_BAD_CHARACTER|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 14),]),
-    'registry says|EVIDENCE_MARKER_DUPLICATE_KEY': ('refused:ENDED', [
+    'registry says|EVIDENCE_MARKER_DUPLICATE_KEY': ('refused:EVIDENCE_MARKER_DUPLICATE_KEY|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 10),]),
-    'registry says|EVIDENCE_MARKER_MALFORMED': ('refused:ENDED', [
+    'registry says|EVIDENCE_MARKER_MALFORMED': ('refused:EVIDENCE_MARKER_MALFORMED|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 9),]),
-    'registry says|EVIDENCE_MARKER_NON_FINITE_NUMBER': ('refused:ENDED', [
+    'registry says|EVIDENCE_MARKER_NON_FINITE_NUMBER': ('refused:EVIDENCE_MARKER_NON_FINITE_NUMBER|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 11),]),
-    'registry says|EVIDENCE_MARKER_NOT_AN_OBJECT': ('refused:ENDED', [
+    'registry says|EVIDENCE_MARKER_NOT_AN_OBJECT': ('refused:EVIDENCE_MARKER_NOT_AN_OBJECT|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 12),]),
-    'registry says|EVIDENCE_MARKER_NOT_A_REGULAR_FILE': ('refused:ENDED', [
+    'registry says|EVIDENCE_MARKER_NOT_A_REGULAR_FILE': ('refused:EVIDENCE_MARKER_NOT_A_REGULAR_FILE|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 6),]),
-    'registry says|EVIDENCE_MARKER_NOT_UTF8': ('refused:ENDED', [
+    'registry says|EVIDENCE_MARKER_NOT_UTF8': ('refused:EVIDENCE_MARKER_NOT_UTF8|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 8),]),
-    'registry says|EVIDENCE_MARKER_TOO_LARGE': ('refused:ENDED', [
+    'registry says|EVIDENCE_MARKER_TOO_LARGE': ('refused:EVIDENCE_MARKER_TOO_LARGE|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 7),]),
-    'registry says|EVIDENCE_MARKER_TOO_MANY_VALUES': ('refused:ENDED', [
+    'registry says|EVIDENCE_MARKER_TOO_MANY_VALUES': ('refused:EVIDENCE_MARKER_TOO_MANY_VALUES|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 13),]),
-    'registry says|EVIDENCE_REGISTRY': ('refused:ENDED', [
+    'registry says|EVIDENCE_REGISTRY': ('refused:EVIDENCE_REGISTRY|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 0),]),
-    'registry says|EVIDENCE_REGISTRY_ANCHOR_INVALID': ('refused:ENDED', [
+    'registry says|EVIDENCE_REGISTRY_ANCHOR_INVALID': ('refused:EVIDENCE_REGISTRY_ANCHOR_INVALID|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 4),]),
-    'registry says|EVIDENCE_REGISTRY_BROKEN': ('refused:ENDED', [
+    'registry says|EVIDENCE_REGISTRY_BROKEN': ('refused:EVIDENCE_REGISTRY_BROKEN|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 1),]),
-    'registry says|EVIDENCE_REGISTRY_CONFLICT': ('refused:ENDED', [
-        ('sitting_runner.CLAIMED_ELSEWHERE', (), 'tuple', 0),]),
-    'registry says|EVIDENCE_REGISTRY_MISSING': ('refused:ENDED', [
+    'registry says|EVIDENCE_REGISTRY_MISSING': ('refused:EVIDENCE_REGISTRY_MISSING|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 2),]),
-    'registry says|EVIDENCE_REGISTRY_UNANCHORED': ('refused:ENDED', [
+    'registry says|EVIDENCE_REGISTRY_UNANCHORED': ('refused:EVIDENCE_REGISTRY_UNANCHORED|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 3),]),
-    'registry says|JSON_TOO_DEEP': ('refused:ENDED', [
+    'registry says|JSON_TOO_DEEP': ('refused:JSON_TOO_DEEP|says what to do:True', [
         ('sitting_runner.REGISTRY_DAMAGE', (), 'tuple', 5),]),
     'rehearsal|a good plan': ('["baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration", "secret-provision", "secret-commit", "compliance-commission", "ledger-switch", "routing", "owner-limits", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance", "owner-activation:finance", "owner-activation:seo", "control-activation", "crash-notification", "schedule-activation", "backup-proof", "schedule-removal", "portal", "capacity"]', [
         ('sitting_runner.SITTING_STEPS', (), 'tuple', 0), ('sitting_runner.SITTING_STEPS', (), 'tuple', 1),
@@ -1833,18 +1745,6 @@ CASES = {
         ('sitting_runner.SIX_HOUR_STEPS', (), 'tuple', 0),]),
     'signals trapped': ('{"SIGHUP": true, "SIGINT": true, "SIGTERM": true}', [
         ('sitting_runner.TRAP', (), 'tuple', 0), ('sitting_runner.TRAP', (), 'tuple', 1), ('sitting_runner.TRAP', (), 'tuple', 2),]),
-    'sitting 1 answered|SITTING1_CHANGED': ('"SITTING1_CHANGED"', [
-        ('sitting_runner.SITTING1_ENDS', (), 'dict', 1),]),
-    'sitting 1 answered|SITTING1_STOPPED': ('"SITTING1_STOPPED"', [
-        ('sitting_runner.SITTING1_ENDS', (), 'dict', 0),]),
-    'sitting 1 says|END_STATE_NOT_RECORDED': ('"SITTING1_CHANGED"', [
-        ('sitting_runner.SITTING1_ENDS', (), 'dict', 5),]),
-    'sitting 1 says|NOT_A_SITTING_RUN': ('"SITTING1_CHANGED"', [
-        ('sitting_runner.SITTING1_ENDS', (), 'dict', 2),]),
-    'sitting 1 says|NOT_COMPLETE': ('"SITTING1_CHANGED"', [
-        ('sitting_runner.SITTING1_ENDS', (), 'dict', 3),]),
-    'sitting 1 says|TARGET_MISMATCH': ('"SITTING1_CHANGED"', [
-        ('sitting_runner.SITTING1_ENDS', (), 'dict', 4),]),
     'statement|admission': ('ok', [
         ('sitting_runner.ATTEST_STEPS', (), 'tuple', 4),]),
     'step|admission': ('{"evidence": "attest", "kind": "operator", "name": "admission", "needs": ["capacity"], "pre": null, "pre_export": null}', [
@@ -2192,7 +2092,7 @@ WITHOUT = {
     'freeze_plan.LATEST_DEPLOYMENT_KEYS': [((), 'tuple', 1)],
     'freeze_plan.STEP_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16), ((), 'tuple', 17), ((), 'tuple', 18), ((), 'tuple', 19), ((), 'tuple', 20), ((), 'tuple', 21), ((), 'tuple', 22), ((), 'tuple', 23), ((), 'tuple', 24)],
     'sitting_runner.CONTROL_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
-    'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1), ((9, 1), 'tuple', 0), ((9, 1), 'tuple', 1), ((10, 1), 'tuple', 0), ((10, 1), 'tuple', 1), ((11, 1), 'tuple', 0), ((11, 1), 'tuple', 1), ((12, 1), 'tuple', 0), ((12, 1), 'tuple', 1), ((13, 1), 'tuple', 0), ((13, 1), 'tuple', 1), ((14, 1), 'tuple', 0), ((14, 1), 'tuple', 1)],
+    'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1), ((9, 1), 'tuple', 0), ((9, 1), 'tuple', 1), ((10, 1), 'tuple', 0), ((10, 1), 'tuple', 1)],
     'sitting_runner.EVIDENCE_KINDS': [((0, 1, 2, 1), 'tuple', 0), ((1, 1, 2, 1), 'tuple', 0), ((2, 1, 2, 1), 'tuple', 0), ((3, 1, 2, 1), 'tuple', 0), ((4, 1), 'row', 2), ((4, 1), 'row', 3), ((5, 1), 'row', 2), ((5, 1), 'row', 3), ((19, 1, 2, 1), 'tuple', 0), ((21, 1, 2, 1), 'tuple', 0), ((22, 1), 'row', 2), ((22, 1), 'row', 3)],
     'sitting_runner.GUARD_KEY_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
     'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1)],

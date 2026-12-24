@@ -401,11 +401,15 @@ class LaneMRound4bRunner(r4.Base):
         with contextlib.redirect_stdout(self.out):
             return sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])
 
-    def test_stop_with_nothing_to_anchor_refuses_and_writes_nothing(self):
+    def test_a_stop_of_a_run_that_is_not_stopped(self):
+        """Round 22: a person can stop any run (it answered NOTHING_TO_ANCHOR); not confirmed, it writes nothing."""
         self.history("baseline")
         n = len(self.records())
-        self.assertRefused("NOTHING_TO_ANCHOR", self.stop)
-        self.assertEqual(len(self.records()), n)
+        with patch.object(sr, "confirm", side_effect=sr.Refused("NOT_APPROVED")):
+            self.assertRefused("NOT_APPROVED", self.stop)
+        self.assertEqual((len(self.records()), sr.status(self.run)["stopped"]), (n, False))
+        self.assertEqual(self.stop(), 2)
+        self.assertEqual((len(self.records()), sr.status(self.run)["stopped"]), (n + 1, True))
 
     def test_stop_on_a_chained_stop_refuses(self):
         self.call("begin", "baseline")

@@ -88,7 +88,7 @@ class OneFault(landed.Landed):
         with contextlib.ExitStack() as x:
             for n in STORE:
                 x.enter_context(store(n))
-            x.enter_context(patch.multiple(sr.os, **{n: disk(n) for n in real}))
+            x.enter_context(rs.disk(**{n: disk(n) for n in real}))
             x.enter_context(patch.object(sr, "print", show, create=True))
             x.enter_context(patch.object(sr, "STOP_LOOK_PATIENCE_SECONDS", 600))  # a busy machine must not decide
             yield seen
@@ -390,7 +390,7 @@ class Shared(r18.Base):
             return link(a, b, **k)
         prepare, act = self.commands()["close PASS"]
         prepare()
-        with patch.object(self.ks, "set_registry", set_registry), patch.object(sr.os, "link", linked):
+        with patch.object(self.ks, "set_registry", set_registry), rs.disk(link=linked):
             self.assertIsNone(act())
         self.assertEqual(writes, [("claim", True), ("anchor", True)])
 

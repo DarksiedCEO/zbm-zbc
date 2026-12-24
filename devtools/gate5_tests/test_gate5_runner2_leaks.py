@@ -46,7 +46,7 @@ LEFT = {  # what a test leaves -> (how, the name the guard gives it)
         resource.RLIMIT_CORE)[1])), "process.core-dump limit"),
     "a flag in a list": (lambda: po.STOPPING.__setitem__(0, True), "contents of provision_operator.STOPPING"),
     "an entry of a table": (lambda: sr.ENDS.__setitem__("x", ()), "contents of sitting_runner.ENDS"),
-    "an entry of a table gone": (lambda: sr.STATE_STOPS.pop("KEYSTORE_"), "contents of sitting_runner.STATE_STOPS"),
+    "an entry of a table gone": (lambda: sr.STAGED_EXTRA.pop("control-activation"), "contents of sitting_runner.STAGED_EXTRA"),
     "a longer list": (lambda: sr.STEPS.append({}), "contents of sitting_runner.STEPS"),
     "subprocess.run": (lambda: patch.object(subprocess, "run", None).start(), "subprocess.run"),
     # Round 21 (rt-counterfeit J29): three places it did not see

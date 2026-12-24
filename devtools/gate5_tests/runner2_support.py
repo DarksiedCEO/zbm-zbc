@@ -65,6 +65,22 @@ def once_made(case, prepare, runs=None):
     return go
 
 
+def disk(**calls):
+    """patch.multiple(os, ...) for a test's stand-ins of os.open, link, lstat, stat, unlink and listdir. The runner reaches the entries of a locked run
+    directory by name and descriptor (sr.at); the stand-in gets the whole path, as every other caller of these gives it."""
+    from unittest.mock import patch
+
+    def whole(p, fd):
+        return p if fd is None else os.path.join(next(d for d, fds in sr._HELD_DIRS.items() if fd in fds), os.fspath(p))
+
+    def one(f):
+        return lambda p, *a, dir_fd=None, **k: f(whole(p, dir_fd), *a, **k)
+
+    def two(f):
+        return lambda a, b, *, src_dir_fd=None, dst_dir_fd=None, **k: f(whole(a, src_dir_fd), whole(b, dst_dir_fd), **k)
+    return patch.multiple(os, **{n: two(f) if n in ("link", "replace") else f if n in ("fsync", "listdir", "mkdir") else one(f) for n, f in calls.items()})
+
+
 class MemoryKeyStore:
     """In-memory stand-in for the macOS keychain backend (tests only; never used by the runner unless injected).
     Keys are random per test process and never written anywhere."""

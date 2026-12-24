@@ -75,7 +75,7 @@ class Table(r18.Base):
 
         def anchor():
             saved["dir"] = dict(self.ks.dirs)
-            self.ks.dirs[sr.dir_id(self.run)] = self.rid + ":" + HEX
+            self.ks.dirs[sr.dir_id(self.run)] = self.rid + ":" + HEX + ":" + saved["dir"][sr.dir_id(self.run)].split(":")[2]
 
         def head_back():
             self.ks.set_head(self.rid, saved["head"])
@@ -83,6 +83,9 @@ class Table(r18.Base):
         def chained():
             sr.open_run(self.run, self.plan)[0].append("merge", "STOP", note="x")
         first, manifest = self.run / "rec-0001.json", self.run / "manifest.json"
+        def anchor_gone():
+            saved["dir"] = dict(self.ks.dirs)
+            del self.ks.dirs[sr.dir_id(self.run)]
         return {
             "STOP file": (self.stop_file.touch, self.stop_file.unlink),
             "marker": (lambda: sr.stop_sighted(self.run, "x", decided="STOP_COMMAND"), lambda: None),
@@ -98,7 +101,13 @@ class Table(r18.Base):
             "a manifest changed": (lambda: swap(manifest, manifest.read_bytes().replace(b'"kind":"sitting"', b'"kind":"sitting" ')), lambda: back(manifest)),
             "a manifest gone": (lambda: gone(manifest), lambda: back(manifest)),
             "the directory's anchor": (anchor, lambda: self.ks.dirs.update(saved["dir"])),
+            "the directory's anchor gone": (anchor_gone, lambda: self.ks.dirs.update(saved["dir"])),
         }
+
+    # round 22 (REDESIGN): files and items that are not what the runner wrote say nothing about the run
+    DAMAGE = {"a record that cannot be read": "RECORD_MALFORMED", "a record changed": "RECORD_HMAC_INVALID", "a record gone": "CHAIN_GAP",
+              "a manifest that cannot be read": "MANIFEST_MALFORMED", "a manifest changed": "RUN_DIR_ANCHOR_MISMATCH", "a manifest gone": "MANIFEST_MISSING",
+              "the directory's anchor": "RUN_DIR_ANCHOR_MISMATCH", "the directory's anchor gone": "KEYSTORE_ITEM_MISSING"}
 
     def commands(self):
         ev = self.ev(rs.att("merge")) if "merge" in O_ATTESTED else None
@@ -128,8 +137,7 @@ class Table(r18.Base):
             os.close(fd)
 
     # a status that cannot take the lock does not read the chain (another command is writing it) and says BUSY
-    NOT_SEEN_LOCKED = {"UNCOMMITTED_WRITE", "INTENT_WITHOUT_RECORD", "UNANCHORED_RECORD", "chained STOP", "a record that cannot be read",
-                       "a record changed", "a record gone", "a manifest changed", "a manifest gone", "the directory's anchor"}
+    NOT_SEEN_LOCKED = {"UNCOMMITTED_WRITE", "INTENT_WITHOUT_RECORD", "UNANCHORED_RECORD", "chained STOP"}
 
     def prepare(self):
         self.new_run(*BEFORE, begun="merge")
@@ -150,7 +158,7 @@ class Table(r18.Base):
         other = self.root / "other-plan.json"
         other.write_bytes(self.plan.read_bytes() + b" ")
         self.other_plan, n = other, 0
-        for how in self.ways():
+        for how in sorted(set(self.ways()) - set(self.DAMAGE)):
             for command in self.commands():
                 if command == "status, locked" and how in self.NOT_SEEN_LOCKED:
                     continue
@@ -163,18 +171,45 @@ class Table(r18.Base):
                     with contextlib.suppress(FileNotFoundError):
                         undo()
                     if after == "renamed":
-                        named = how not in ("a manifest that cannot be read", "a manifest gone")  # then nothing names the run
                         away = self.run.with_name(self.run.name + "-x")
                         self.run.rename(away)
                         with patch.object(self, "run", away):
                             rc, st = self.status()
-                            self.assertEqual((rc, st["stopped"]), (2, True if named else "UNKNOWN"), note)
+                            self.assertEqual((rc, st["stopped"]), (2, True), note)
                         away.rename(self.run)
                     with contextlib.suppress(FileNotFoundError):
                         self.stop_file.unlink()
                     self.assertStopped(note)
                     n += 1
-        self.assertGreaterEqual(n, 200)
+        self.assertEqual(n, 118)
+
+    def test_damage_is_no_stop(self):
+        """Round 22 (K5, K8, K10), on the lost-run list (without an exact copy): every damage with every command: refused by name while it lasts, UNKNOWN, no trace; as it was before, the run goes on. Only the
+        typed `stop` stops it, and that holds afterwards."""
+        self.prepare()
+        other = self.root / "other-plan.json"
+        other.write_bytes(self.plan.read_bytes() + b" ")
+        self.other_plan = other
+        for how, code in self.DAMAGE.items():
+            for command in self.commands():
+                note = (how, command)
+                self.prepare()
+                marks = {p.name for p in (self.root / sr.STOP_MARKERS).glob("*")}  # of the runs before this one
+                make, undo = self.ways()[how]
+                make()
+                got = refused(self.commands()[command])
+                if command not in ("status", "status, locked", "begin, wrong plan", "stop", "stop mistyped"):
+                    self.assertEqual(got, code, note)
+                rc, st = self.status()
+                self.assertEqual((rc, st["stopped"], st["chain"]), (2, True if command == "stop" else "UNKNOWN", "INVALID:" + code), note)
+                self.assertEqual("repair" in st, code != "KEYSTORE_ITEM_MISSING", note)
+                undo()
+                rc, st = self.status()
+                if command == "stop":
+                    self.assertStopped(note)
+                else:
+                    self.assertEqual((rc, st["stopped"], st["stop_held_by"], st["chain"]), (0, False, [], "VALID"), note)
+                    self.assertEqual({p.name for p in (self.root / sr.STOP_MARKERS).glob("*")}, marks, note)
 
     def test_what_is_no_stop(self):
         """A key store that does not answer, a foreign file and a renamed directory: refused, UNKNOWN, and good again after."""
@@ -210,7 +245,7 @@ class Table(r18.Base):
                 if os.path.basename(os.fspath(path)) == bad:
                     raise OSError(28, "x")
                 return real(path, *a, **k)
-            with patch.object(sr.os, "open", refusing):
+            with rs.disk(open=refusing):
                 self.assertFalse(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND").durable, bad)
         self.assertTrue(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND").durable)
 
@@ -240,42 +275,34 @@ class Table(r18.Base):
 O_ATTESTED = {"merge"}
 
 
-SHOWS = {"stop_without_the_key_store": 2, "said": 1, "say": 1, "confirm_decisions": 2, "_run_writer.on_ready": 1, "_close_locked": 1}
+SHOWS = {"stop_without_the_records": 2, "said": 1, "say": 1, "confirm_decisions": 2, "_run_writer.on_ready": 1, "_close_locked": 1}
 
 
 class EveryState(unittest.TestCase):
-    def test_every_refusal_of_the_state_has_a_row(self):
-        """The codes load_manifest and load_chain can refuse, walked from the source, against STATE_STOPS."""
+    def test_every_refusal_of_the_state_is_a_refusal_only(self):
+        """The codes load_manifest and load_chain can refuse, walked from the source: none writes a stop, and each says what to do unless it is no
+        answer (round 22)."""
         class Walk(r18r.Codes):
             ROOTS = ("_load_manifest", "_load_chain")
             METHODS = False  # neither calls a method of Run: chain.append there is the list's
-        walk = Walk(TREE)
-        got = set()
+        walk, got = Walk(TREE), set()
         for f in walk.reached():
             calls = [n for g in walk.reached() for n in ast.walk(walk.functions[g]) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == f]
             prefixes = {a.value for c in calls for a in c.args if isinstance(a, ast.Constant) and a.value in ("MANIFEST", "RECORD")} or {""}
             for n in ast.walk(walk.functions[f]):
-                if isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("need", "Refused"):
+                if isinstance(n, ast.Call) and getattr(n.func, "id", "") in ("need", "Refused", "refused_with"):
                     for a in n.args[1:2] if n.func.id == "need" else n.args[:1]:
                         for c in walk.text(a):
                             got |= {p + c[1:] if c.startswith("*_") else c for p in prefixes}
-        got.discard("MANIFEST_*"), got.discard("RECORD_*")  # strict_json passes on the two below
-        got |= {p + "_" + c for p in ("MANIFEST", "RECORD") for c in ("DUPLICATE_KEY", "NON_FINITE_NUMBER")}
-        self.assertIn("*", got)  # state_read and strict_json pass on what they caught
-        got.discard("*")
-        got = {c.split(":PUT_THE")[0] for c in got}  # the way out, after the code
-        got = {"KEYSTORE_" if c.startswith("KEYSTORE_") else c for c in got} - {"DUPLICATE_KEY", "NON_FINITE_NUMBER"}
-        # RUN_STATE_UNREADABLE: state_read's own name for an OSError; RUN_DIR_NOT_EMPTY etc. come from the walk
-        self.assertEqual(got | {"RUN_STATE_UNREADABLE", "KEYSTORE_"}, set(K.sitting_runner.STATE_STOPS))
-
-    def test_each_row(self):
-        for code, stops in K.sitting_runner.STATE_STOPS.items():
-            marked = []
-            with patch.object(sr, "stop_sighted", lambda d, where, decided=False, found=(): marked.append(found) or sr.Sighting(True)):
-                word = code + ("READ_FAILED" if code == "KEYSTORE_" else "")
-                self.assertEqual(refused(sr.state_read, Path("/x"), lambda: sr.need(False, word)), word)  # noqa: B023
-            self.assertEqual(marked, [("CHAIN",)] if stops else [], code)
-        self.assertFalse(sr.state_stops("SOMETHING_NEW"))  # round 20: a code nobody listed is no proof of damage
+        self.assertGreater(len(got), 30)
+        with patch.object(sr, "stop_sighted", side_effect=AssertionError("a stop")), patch.object(sr, "_mark_stop", side_effect=AssertionError("a marker")):
+            for code in sorted(c for c in got if "*" not in c):
+                with self.assertRaises(sr.Refused) as c:
+                    sr.state_read(lambda: sr.need(False, code), "rec-0001.json")  # noqa: B023
+                self.assertEqual(str(c.exception), code)
+                silent = code.split(":")[0] in ("KEYSTORE_READ_FAILED", "MANIFEST_UNREADABLE", "RECORD_UNREADABLE", "RUN_STATE_UNREADABLE", "KEYSTORE_UNAVAILABLE")
+                self.assertEqual([m["file"] for m in getattr(c.exception, "more", ())], [] if silent else ["rec-0001.json"], code)
+            self.assertEqual(refused(sr.state_read, lambda: os.open("/nowhere/at/all", os.O_RDONLY)), "RUN_STATE_UNREADABLE:FileNotFoundError")
 
     def test_only_these_ask_a_computed_source(self):
         """Who reads the chain's stopped state or the latch; each reports to stop_sighted or acts on a run that did."""
@@ -288,8 +315,8 @@ class EveryState(unittest.TestCase):
             got.setdefault(what, set()).add(where)
         self.assertEqual(got["get_stop"], {"latch_read"})
         self.assertEqual(got["stopped"], {"_load_chain", "load_chain", "Run.stopped", "status", "stop_seen"})
-        self.assertEqual(got["latched"], {"Run.__init__", "Run.stopped", "open_run", "latch_stop", "stop_complete", "stop_seen", "Command.__exit__", "stop"})
-        self.assertEqual(got["tail"], {"load_chain", "Chain.__init__", "Chain.stopped", "Run._commit", "open_run", "status", "stop"})
+        self.assertEqual(got["latched"], {"Run.__init__", "Run.stopped", "_open_run", "latch_stop", "stop_complete", "stop_seen", "Command.__exit__", "stop"})
+        self.assertEqual(got["tail"], {"load_chain", "Chain.__init__", "Chain.stopped", "Run._commit", "_open_run", "status", "stop"})
         self.assertEqual(got["stop_recorded"], {"Chain.__init__", "Chain.stopped", "Run._write", "Run._commit", "halt", "stop_complete", "stop"})
 
     def test_what_is_printed_and_where(self):
@@ -422,8 +449,7 @@ class SittingOne(r11.Admission):
 
     def stops_with_it(self, how, act):
         self.bound(upto="capacity")
-        target = self.run / {"STOP": "STOP", "manifest": "manifest.json", "leftover": ".tmp-" + "a" * 32}[how]
-        data = target.read_bytes() if how == "manifest" else None
+        target = self.run / {"STOP": "STOP", "leftover": ".tmp-" + "a" * 32}[how]
         target.write_bytes(b"{")
         if act == "status":
             self.assertEqual(self.call("status", run=self.d), 2)
@@ -431,7 +457,7 @@ class SittingOne(r11.Admission):
             self.assertIsNotNone(refused(self.adm, self.d, self.adm_plan, "begin", "capacity"))
             self.assertEqual(self.state().get("baseline"), "PASS")
             self.assertTrue(sr.load_chain(self.d, *sr.load_manifest(self.d)).stop_recorded)
-        target.unlink() if data is None else target.write_bytes(data)
+        target.unlink()
         (self.d / "STOP").unlink(missing_ok=True)
         self.assertTrue(rs.stop_marker(self.root, self.d).exists())
         self.assertEqual((sr.status(self.d)["stopped"], sr.status(self.run)["stopped"]), (True, True))
@@ -468,6 +494,20 @@ class SittingOne(r11.Admission):
                     self.assertTrue(rs.stop_marker(self.root, d).exists(), (how, act))
                     self.assertEqual(sr.status(d)["stopped"], True, (how, act))
 
+    def test_a_damaged_sitting_1_does_not(self):
+        """Round 22: refused while it lasts, and nothing of it is left in either run."""
+        self.bound(upto="capacity")
+        for name in ("manifest.json", "rec-0003.json"):
+            f = self.run / name
+            data = f.read_bytes()
+            f.write_bytes(b"{")
+            self.assertRegex(refused(self.adm, self.d, self.adm_plan, "begin", "capacity"), "^SITTING1_.*_MALFORMED$")
+            st = sr.status(self.d)
+            self.assertEqual((st["stopped"], st["sitting1"].split(":")[0]), ("UNKNOWN", "UNREADABLE"))
+            f.write_bytes(data)
+            self.assertEqual([(sr.status(d)["stopped"], rs.stop_marker(self.root, d).exists()) for d in (self.d, self.run)], [(False, False)] * 2)
+        self.assertIsNone(refused(self.adm, self.d, self.adm_plan, "begin", "capacity"))
+
     def test_a_locked_or_unanswered_sitting_1_does_not(self):
         self.bound(upto="capacity")
         with patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0), sr.RunLock(self.run):
@@ -478,7 +518,7 @@ class SittingOne(r11.Admission):
         self.assertEqual(sr.status(self.d)["stopped"], False)
 
 
-for _how in ("STOP", "manifest", "leftover"):
+for _how in ("STOP", "leftover"):
     for _act in ("status", "begin"):
         setattr(SittingOne, "test_the_admission_run_stops_with_it_%s_%s" % (_how, _act),
                 lambda self, how=_how, act=_act: self.stops_with_it(how, act))

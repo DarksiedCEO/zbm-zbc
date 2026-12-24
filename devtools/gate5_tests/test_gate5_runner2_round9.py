@@ -35,6 +35,7 @@ sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import report_delivery as rd  # noqa: E402
 import sitting_runner as sr  # noqa: E402
+import runner2_support as rs  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 from runner2_support import captured_at, reviewed_head  # noqa: E402
@@ -486,7 +487,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
             return f
 
         with patch.object(sr, "claim_held", claim), \
-                patch.multiple(sr.os, **{n: guard(n) for n in real}), \
+                rs.disk(**{n: guard(n) for n in real}), \
                 patch.multiple(self.ks, **{n: ks_guard(n) for n in ks_set}):
             self.assertExact({"diskfull": "NOT_DONE:OSError:TRY_AGAIN", "ksdown": "KEYSTORE_WRITE_FAILED"}[mode], self.close, "baseline",
                              self.baseline)
@@ -525,7 +526,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real_link(a, b)
 
-        with patch.object(self.ks, "set_registry", set_registry), patch.object(sr.os, "link", link):
+        with patch.object(self.ks, "set_registry", set_registry), rs.disk(link=link):
             self.assertExact("KEYSTORE_WRITE_FAILED", self.close, "baseline", self.baseline)
         self.assertEqual((self.status_of("baseline"), sr.status(self.run)["stopped"]), ("UNKNOWN", False))
         self.assertEqual(self.close("baseline", self.baseline), 0)
@@ -553,7 +554,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
                 raise OSError(errno.ENOSPC, "No space left on device")
             return real_link(a, b)
 
-        with patch.object(sr.os, "link", link_once):
+        with rs.disk(link=link_once):
             self.assertRefusedIn("STEP_FAILED_STOPPED:baseline", self.close, "baseline", self.baseline)
         self.ks.faults = []
         st = sr.status(self.run)

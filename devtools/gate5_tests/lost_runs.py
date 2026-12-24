@@ -1,4 +1,4 @@
-"""Round 21 (J3, J6, J7, J13, J22): every way a run can still be lost, in one place. docs/deploy/gate5-sitting-checklist.md has this list, written from
+"""Round 21/22 (J3, J6, J7, J13, J22; K8, K17): every way a run can still be lost, in one place. docs/deploy/gate5-sitting-checklist.md has this list, written from
 here (python3 devtools/gate5_tests/lost_runs.py); test_gate5_runner2_round21_texts compares them, and each row names the test that shows it."""
 import sys
 import textwrap
@@ -7,7 +7,8 @@ from pathlib import Path
 CHECKLIST = Path(__file__).resolve().parents[2] / "docs/deploy/gate5-sitting-checklist.md"
 BEGIN, END = "<!-- lost runs: begin -->\n", "<!-- lost runs: end -->\n"
 LOST_RUNS = (  # (what happens, the test that shows it)
-    ("A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file.",
+    ("A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file. The file of the last record that is gone "
+     "(deleted, or a backup one record older put into the directory) looks exactly the same.",
      "test_gate5_runner2_round21_looks.OneFault.test_secret_provision"),
     ("The key store takes that head, does not say so, and does not show it when asked four more times over 3.5 seconds (all within 30 seconds).",
      "test_gate5_runner2_round20_ends.HeadAnswer.test_with_and_without_an_answer"),
@@ -20,14 +21,22 @@ LOST_RUNS = (  # (what happens, the test that shows it)
     ("Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.",
      "test_gate5_runner2_round21_texts.Lost.test_ctrl_c_at_the_question_of_a_close"),
     ("A guard file with a fatal fact, a guard of a wrong shape, or a guard file that is no text.", "test_gate5_runner2_round20_ends.GuardText.test_each_kind_of_file"),
-    ("An item of this run is gone from the key store: `KEYSTORE_ITEM_MISSING` at every command (the keychain was reset, or this is another Mac or another user: "
-     "then go back to the first). `stop` still stops the run: it writes the marker and the STOP file, and says that the key store has no record of it.",
-     "test_gate5_runner2_round21_texts.KeyItemGone.test_stop_works_without_it"),
+    ("A file of the run (the manifest, a record), its directory, the registry of used evidence or an item of the run in the key store (`KEYSTORE_ITEM_MISSING`: the "
+     "keychain was reset, or this is another Mac or another user: then go back to the first) is damaged or gone, and there is no exact copy. Nothing is ended by it: every "
+     "command refuses, and with the exact files back in the same directory the run goes on. `stop` stops the run all the same.",
+     "test_gate5_runner2_round19_stop.Table.test_damage_is_no_stop"),
     ("control-activation or schedule-activation is not closed 60 minutes before the first due (11:00 UTC on the day after closed-configuration, Los Angeles "
      "date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer.", "test_gate5_runner2_round21_texts.Lost.test_the_hour_before_the_first_due"),
     ("More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.",
      "test_gate5_runner2_round21_texts.Lost.test_the_six_hours"),
 )
+
+# Round 22 (audit i): the causes that end a run (sitting_runner.ENDS) that no person asked for -> the rows that name them, and the rows nothing in the code ends:
+# the run cannot go on by itself. test_gate5_runner2_round22_state compares both ways.
+CAUSES = {"RECORD_UNCERTAIN": (1, 2), "WRITER_UNFINISHED": (3,), "SIGNAL": (1, 5), "RAILWAY_CONFIG_APPLY_USED": (6,), "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": (6,),
+          "GUARD_EVIDENCE_MALFORMED": (6,), "GUARD_EVIDENCE_UNDECODABLE": (6,)}
+ASKED_FOR = ("STOP_SEEN", "STOP_COMMAND", "OPERATOR_FAIL", "SITTING1_STOPPED")
+NO_CAUSE = (4, 7, 8, 9)
 
 
 def listed():

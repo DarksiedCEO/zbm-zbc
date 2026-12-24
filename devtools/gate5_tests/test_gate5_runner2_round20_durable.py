@@ -21,6 +21,7 @@ import converged_values_readback as cv  # noqa: E402
 import freeze_plan as fp  # noqa: E402
 import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
+import runner2_support as rs  # noqa: E402
 import writer_binding as wb  # noqa: E402
 import test_gate5_runner2_round18_stop as r18  # noqa: E402
 
@@ -62,7 +63,7 @@ class Base(r18.Base):
         def store(n):
             f = getattr(self.ks, n)
             return lambda *a: (log.append("key store: " + n), f(*a))[1]
-        with patch.multiple(os, fsync=fsync, link=link, replace=replace, unlink=unlink), patch.multiple(
+        with rs.disk(fsync=fsync, link=link, replace=replace, unlink=unlink), patch.multiple(
                 self.ks, **{n: store(n) for n in ("create_key", "set_head", "create_dir", "set_registry", "set_stop", "create_onetime")}):
             act()
         return log
@@ -97,7 +98,8 @@ class EveryFile(Base):
     def test_the_manifest(self):
         self.new_run()
         self.assertEqual(self.trace(lambda: self.call("init")), [
-            "key store: create_key", "sync .tmp-#", "key store: set_head", "key store: create_dir", "link .tmp-# manifest.json", "sync run/", "remove .tmp-#"])
+            "key store: create_key", "sync .tmp-#", "key store: set_head", "key store: create_dir", "link .tmp-# manifest.json", "sync run/", "remove .tmp-#",
+            "sync .new-#", "link .new-# plan.json", "remove .new-#", "sync run/"])  # round 22: its own copy of the plan, after all the rest
 
     def test_the_records_and_the_claims(self):
         commands = self.commands()
@@ -250,7 +252,7 @@ class FullSync(unittest.TestCase):
 
 SYNCS = {
     "credential_plan.py:to_disk": 1,
-    "sitting_runner.py:fsync_dir": 1, "sitting_runner.py:write_new": 2, "sitting_runner.py:_tmp_with": 1, "sitting_runner.py:_mark_stop": 3,
+    "sitting_runner.py:fsync_dir": 2, "sitting_runner.py:keep_plan": 1, "sitting_runner.py:write_new": 2, "sitting_runner.py:_tmp_with": 1, "sitting_runner.py:_mark_stop": 3,
     "sitting_runner.py:create_manifest": 1, "sitting_runner.py:_sync_record": 1, "sitting_runner.py:_commit": 1, "sitting_runner.py:claim_held": 1,
     "sitting_runner.py:stop": 1, "provision_operator.py:checkpoint": 2, "freeze_plan.py:main": 2, "converged_values_readback.py:write_private": 2,
     "writer_binding.py:main": 1}  # the last: a private file made before the sitting; without it nothing begins

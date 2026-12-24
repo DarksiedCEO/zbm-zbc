@@ -1753,7 +1753,7 @@ class ChainAndManifestRules(Base):
             self.assertEqual(p.stat().st_mode & 0o777, 0o600, p.name)
 
     def test_evidence_registry_symlink_refuses(self):
-        # Round 7: a registry that is not a real directory is a broken registry: the next close halts the run.
+        # Round 7: a registry that is not a real directory is a broken registry: every close refuses (round 22: and ends nothing).
         self.begin_open("backup-proof")
         other, reg = self.root / "elsewhere", self.root / ".gate5-evidence-used"
         if reg.exists():
@@ -1761,9 +1761,9 @@ class ChainAndManifestRules(Base):
         else:
             other.mkdir()
         reg.symlink_to(other)
-        self.assertRefused("EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:EVIDENCE_REGISTRY", self.close, "backup-proof",
+        self.assertRefused("EVIDENCE_REGISTRY", self.close, "backup-proof",
                            att("backup-proof"))
-        self.assertEqual(self.status_of("backup-proof"), "FAIL")
+        self.assertEqual(self.status_of("backup-proof"), "UNKNOWN")
 
     def test_close_on_uninitialised_run_refuses_cleanly(self):
         self.assertRefused("RUN_NOT_INITIALISED", self.close, "baseline", self.baseline)

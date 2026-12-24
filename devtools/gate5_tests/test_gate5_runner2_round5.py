@@ -28,6 +28,7 @@ sys.path.insert(0, str(GATE5))
 sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import sitting_runner as sr  # noqa: E402
+import runner2_support as rs  # noqa: E402
 import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 from test_gate5_runner2_round3 import before  # noqa: E402
@@ -137,7 +138,7 @@ class StopBeforeWriter(r4.Base):
             if str(b).endswith("rec-%04d.json" % (2 * len(before("secret-provision")) + 1)):
                 (self.run / "STOP").write_text("{}")  # the operator's out-of-band STOP
 
-        with patch.object(sr.os, "link", link):
+        with rs.disk(link=link):
             r = self.begin()
         self.assertEqual(self.launched, [])
         self.assertIn("STOP", str(r))
@@ -280,7 +281,7 @@ class DoubleFaultFail(r4.Base):
             return real_open(path, flags, *a, **k)
 
         self.ks.faults = ["fail"] * 50
-        with patch.object(sr.os, "open", ro_open):
+        with rs.disk(open=ro_open):
             self._last = self.try_call("close", "baseline", "--result", "FAIL")
         self.ks.faults = []
         self.assertNotIn("NOTHING_DURABLE", str(getattr(self, "_last", "")))
@@ -373,10 +374,9 @@ class AnchoredRegistry(r4.Base):
         run2 = self.root / "run2"
         run2.mkdir(mode=0o700)
         with patch.object(sr, "open_blockers", lambda n: []):
-            self.call("begin", "baseline", run=run2)
-            r = self.try_call("close", "baseline", "--result", "PASS", "--evidence", self.ev(self.baseline), run=run2)
-        self.assertNotEqual(r, 0)
-        self.assertIn("EVIDENCE_REGISTRY_MISSING", str(r))
+            self.assertEqual(str(self.try_call("begin", "baseline", run=run2)), "EVIDENCE_REGISTRY_MISSING:NOTHING_WAS_WRITTEN")  # round 22: a new run asks first
+            self.assertEqual(list(run2.iterdir()), [])
+            self.assertEqual(str(self.try_call("begin", "decisions")), "EVIDENCE_REGISTRY_MISSING")
 
     def test_run_dir_key_folds_case_and_normalisation(self):
         self.assertEqual(sr.dir_id(Path("/p/Run\u00e9")), sr.dir_id(Path("/p/rune\u0301")))
@@ -526,7 +526,8 @@ class MutagenR4(r4.Base):
 
     def test_M06_run_dir_anchor_mismatch_refuses(self):
         self.call("begin", "baseline")
-        self.ks.dirs[sr.dir_id(self.run)] = str(uuid.uuid4()) + ":" + "0" * 64
+        run_id, _, ino = self.ks.dirs[sr.dir_id(self.run)].split(":")
+        self.ks.dirs[sr.dir_id(self.run)] = run_id + ":" + "0" * 64 + ":" + ino
         self.assertRefused("RUN_DIR_ANCHOR_MISMATCH", sr.open_run, self.run, self.plan)
 
     def test_M09_head_two_past_the_files_refuses(self):
@@ -601,7 +602,7 @@ class MutagenR4(r4.Base):
                 raise OSError(5, "synthetic")
             return real_link(a, b, *k, **kw)
 
-        with patch.object(sr.os, "link", link), patch.object(sr, "open_blockers", lambda n: []):
+        with rs.disk(link=link), patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "decisions")
         self.assertIn("STEP_FAILED_STOPPED", str(r))
         self.assertTrue((self.run / "STOP").exists())

@@ -81,7 +81,7 @@ class Faults(r18.Base):
             if self.own(path) and not flags & (os.O_CREAT | os.O_DIRECTORY) and fault.due():
                 raise OSError(errno.EIO, "x")
             return real(path, flags, *a, **k)
-        with patch.object(sr.os, "open", call):
+        with rs.disk(open=call):
             yield
 
     @contextlib.contextmanager
@@ -104,7 +104,7 @@ class Faults(r18.Base):
         def ln(a, b, **k):
             full()
             return link(a, b, **k)
-        with patch.object(sr.os, "open", o), patch.object(sr.os, "fsync", f), patch.object(sr.os, "link", ln):
+        with rs.disk(open=o), patch.object(sr.os, "fsync", f), rs.disk(link=ln):
             yield
 
     @contextlib.contextmanager
@@ -150,6 +150,7 @@ STEP = {"init": "baseline", "first begin": "baseline", "begin": "merge", "close 
 EXPECTED = {
     ("init", "key store does not answer"): [(False, None, "RUN_ALREADY_INITIALISED", None), (False, None, "done", None)],
     ("init", "key store takes no write"): [(False, None, "done", None)],
+    ("init", "registry busy"): [(False, None, "done", None)],
     ("init", "file unreadable"): [(False, None, "RUN_ALREADY_INITIALISED", None)],
     ("init", "disk full"): [("UNKNOWN", None, "INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY", None), (False, None, "RUN_ALREADY_INITIALISED", None),
         (False, None, "done", None)],
@@ -157,6 +158,7 @@ EXPECTED = {
     ("init", "signal"): [(False, None, "RUN_ALREADY_INITIALISED", None), (False, None, "done", None)],
     ("first begin", "key store does not answer"): [(False, None, "done", "UNKNOWN")],
     ("first begin", "key store takes no write"): [(False, None, "done", "UNKNOWN")],
+    ("first begin", "registry busy"): [(False, None, "done", "UNKNOWN")],
     ("first begin", "file unreadable"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN")],
     ("first begin", "disk full"): [("UNKNOWN", None, "INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY", None),
         (False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN"), (True, None, "RUN_STOPPED", None)],
