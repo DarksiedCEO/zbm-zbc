@@ -202,6 +202,7 @@ class World:
     def turn(self, desk, job, minutes=61):
         """One round: the service looks, people act, time passes."""
         desk.tick()
+        assert desk.health()["ok"], desk.health()
         self.people(desk, job)
         self.clock.advance(minutes=minutes)
 

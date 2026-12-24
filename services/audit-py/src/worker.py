@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterator, Optional
 import states as st
 from book import Book, Call, Job
 from clock import Clock, iso, parse_iso
-from errors import Unavailable
+from errors import BrokenLog, Unavailable
 from journal import Journal
 from ledger import canonical, sha
 from ports import Neighbours, NewTry, No, NotYet, Silent
@@ -57,6 +57,7 @@ class Worker:
         self.journal, self.book, self.near, self.clock, self.killed = journal, book, near, clock, killed
         self.next_look: dict[str, datetime] = {}
         self._misses: dict[str, int] = {}
+        self.errors: dict[str, str] = {}  # job -> the class name of an error nobody expected
         self._words, self._answers, self._status_now = 0, [], None
 
     # ---- time, records
@@ -632,10 +633,18 @@ class Worker:
                     break
                 looks += 1
                 try:
-                    if not self.look(job_id):
-                        break
+                    again = self.look(job_id)
                 except Unavailable:
                     self.next_look[job_id] = self.now() + timedelta(minutes=1)
+                    break
+                except BrokenLog:
+                    raise
+                except Exception as exc:  # one job's programming error must not stop the others: health turns red
+                    self.errors[job_id] = type(exc).__name__
+                    self.next_look[job_id] = self.now() + timedelta(hours=1)
+                    break
+                self.errors.pop(job_id, None)
+                if not again:
                     break
         return looks
 

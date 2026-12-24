@@ -214,10 +214,11 @@ class AuditDesk:
             return self.worker.tick()
 
     def health(self) -> dict:
-        ok = self.journal.broken is None and self.log.fault is None
+        ok = self.journal.broken is None and self.log.fault is None and not self.worker.errors
         return {
             "ok": ok,
             "why": self.journal.broken or ("LOG_WRITE_FAULT" if self.log.fault else None),
+            "errors": dict(self.worker.errors),
             "open": sum(j.open for j in self.book.jobs.values()),
         }
 

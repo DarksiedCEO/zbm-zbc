@@ -41,6 +41,7 @@ def at(w, state, product="store_audit"):
 def run(w, desk, minutes=61, times=1):
     for _ in range(times):
         desk.tick()
+        assert desk.health()["ok"], desk.health()
         w.clock.advance(minutes=minutes)
 
 
@@ -629,3 +630,26 @@ def test_two_jobs_do_not_mix(w):
     for job in (a, b):
         assert w.states_of(desk, job)[:11] == STRAIGHT[:11]
     assert w.wrong == [] and {i["client_id"] for i in w.invoices.values()} == {"shop-1", "shop-2"}
+
+
+def test_an_error_nobody_expected_in_one_job_does_not_stop_the_other(w):
+    desk = w.desk()
+    a, b = desk.take(order()), desk.take(order("order-0002", client="shop-2"))
+    desk.tick()
+    w.accept(desk, a)
+    w.accept(desk, b)
+    real = desk.near.legal.accepted
+
+    def accepted(client):
+        if client == "shop-1":
+            raise ZeroDivisionError("text that must stay here")
+        return real(client)
+    desk.near.legal.accepted = accepted
+    w.clock.advance(hours=2)
+    desk.tick()
+    assert (desk.book.jobs[a].state, desk.book.jobs[b].state) == ("CONTRACT", "CLEARANCE")
+    assert not desk.health()["ok"] and desk.health()["errors"] == {a: "ZeroDivisionError"}
+    desk.near.legal.accepted = real
+    w.clock.advance(hours=2)
+    run(w, desk)
+    assert desk.book.jobs[a].state == "CLEARANCE" and desk.health()["ok"]

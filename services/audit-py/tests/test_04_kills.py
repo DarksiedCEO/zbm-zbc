@@ -264,6 +264,7 @@ def _start(w):
 
 
 def check(w, desk):
+    assert desk.health()["ok"], desk.health()
     assert w.wrong == []
     open_ = [j.client for j in desk.book.jobs.values() if j.open]
     assert len(open_) == len(set(open_))
