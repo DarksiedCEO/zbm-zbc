@@ -1,7 +1,8 @@
-"""The jobs as the log tells them. ``apply`` is the ONLY thing that changes a job: live after a commit, and again at every start.
+"""The jobs as the log tells them. ``apply`` is the ONLY thing that changes a job: live after a commit, and again at
+every start.
 
-The log and the ledger carry ids, codes, hashes and times. Names, addresses, prices, findings and tokens are in the kept files,
-which can be deleted; a log line is for ever."""
+The log and the ledger carry ids, codes, hashes and times. Names, addresses, prices, findings and tokens are in the
+kept files, which can be deleted; a log line is for ever."""
 
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ _MOVES = allowed_moves()
 @dataclass
 class Call:
     """One outside call: intended, and perhaps answered (``yes``, ``no``, ``later``)."""
+
     at: datetime
     request: Optional[str]
     answer: Optional[str] = None
@@ -40,20 +42,20 @@ class Job:
     client: str
     product: str
     order_sha: str
-    since: datetime                              # in this state
+    since: datetime  # in this state
     state: str = TAKEN
-    n: int = 0                                   # moves made
-    money_seen: bool = False                     # never goes back
+    n: int = 0  # moves made
+    money_seen: bool = False  # never goes back
     cancelled: bool = False
-    act: Optional[Act] = None                    # Andre's word in this state
+    act: Optional[Act] = None  # Andre's word in this state
     asked_again: bool = False
-    words: int = 0                               # acts and wishes so far: the worker sees that a new one came in
+    words: int = 0  # acts and wishes so far: the worker sees that a new one came in
     rejects: int = 0
     hold: Optional[str] = None
     hold_detail: str = ""
     hold_since: Optional[datetime] = None
-    held: timedelta = timedelta(0)               # in this state: a deadline does not run during a hold
-    silent: Optional[str] = None                 # who does not answer
+    held: timedelta = timedelta(0)  # in this state: a deadline does not run during a hold
+    silent: Optional[str] = None  # who does not answer
     silent_since: Optional[datetime] = None
     calls: dict[str, Call] = field(default_factory=dict)
     tries: dict[str, int] = field(default_factory=dict)

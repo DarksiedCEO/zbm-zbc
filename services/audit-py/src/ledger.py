@@ -1,6 +1,6 @@
-"""What the journal needs from the evidence ledger (ledger-rust ``POST /ledger/events``, ``GET /ledger/entries``): the same id
-with the same content is accepted again, with other content it is a conflict (409). The HTTP client comes with the real
-neighbours; this first version has none."""
+"""What the journal needs from the evidence ledger (ledger-rust ``POST /ledger/events``, ``GET /ledger/entries``): the
+same id with the same content is accepted again, with other content it is a conflict (409). The HTTP client comes with
+the real neighbours; this first version has none."""
 
 from __future__ import annotations
 

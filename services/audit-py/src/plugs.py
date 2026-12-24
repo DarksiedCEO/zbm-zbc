@@ -1,4 +1,5 @@
-"""The two audits behind one plug (D1 is open: which one is sold is Andre's decision). A job never changes from one to the other."""
+"""The two audits behind one plug (D1 is open: which one is sold is Andre's decision). A job never changes from one to
+the other."""
 
 from __future__ import annotations
 
@@ -52,13 +53,13 @@ class StoreAudit:
         if who != client:
             raise No("WRONG_CLIENT")
         if snapshot != ours:
-            raise Silent("ANOTHER_SNAPSHOT")          # somebody else read the store in between: read it again
+            raise Silent("ANOTHER_SNAPSHOT")  # somebody else read the store in between: read it again
         if scan.get("ledger_ok") is not True:
             raise No("SCAN_NOT_ON_LEDGER")
         return Result(who, try_no, {"scan_id": scan_id, "snapshot_id": snapshot}, data)
 
-    def document(self, result: bytes) -> bytes:
-        return self.detection.report(result)
+    def document(self, client: str, result: bytes) -> bytes:
+        return self.detection.report(client, result)
 
 
 class SiteAudit:
@@ -73,7 +74,7 @@ class SiteAudit:
         return _connected(self.seo.domain(client), client)
 
     def access_gone(self, client: str) -> bool:
-        return True                                   # a public site is read: there is no access to give back
+        return True  # a public site is read: there is no access to give back
 
     def run(self, client: str, job: str, try_no: int) -> Result:
         body = self.seo.audit(f"{job}:site:{try_no}", client)
@@ -91,5 +92,5 @@ class SiteAudit:
         data = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
         return Result(who, body.get("try_no", try_no), {"audit_id": audit_id}, data)
 
-    def document(self, result: bytes) -> bytes:
+    def document(self, client: str, result: bytes) -> bytes:
         return self.seo.document(json.loads(result)["audit_id"])

@@ -1,13 +1,14 @@
 """
-Local append-only record log and the data-directory lock: seo-py's ``store.py`` (itself service-py's and security-py's as fixed in
-their AEGIS rounds), without its ``pending.discarded`` side file. Stdlib only.
+Local append-only record log and the data-directory lock: seo-py's ``store.py`` (itself service-py's and security-py's
+as fixed in their AEGIS rounds), without its ``pending.discarded`` side file. Stdlib only.
 
 ``AUDIT_DATA_DIR/audit_log.jsonl``: one JSON object per line, ``{"seq", "kind", "at", "data", "prev_line_sha256",
-"record_sha256"}``. An edit, deletion, reordering or torn write is caught at start (start-up refuses). A truncated tail, a
-rolled-back or deleted log is caught against the ledger (journal.py).
+"record_sha256"}``. An edit, deletion, reordering or torn write is caught at start (start-up refuses). A truncated
+tail, a rolled-back or deleted log is caught against the ledger (journal.py).
 
-``pending.line`` holds the exact next line, fsynced BEFORE anything of it reaches the ledger. The folder is private to this one
-process (flock), so a pending line that chains to the log is a decision this service made: it is completed, never dropped.
+``pending.line`` holds the exact next line, fsynced BEFORE anything of it reaches the ledger. The folder is private to
+this one process (flock), so a pending line that chains to the log is a decision this service made: it is completed,
+never dropped.
 """
 
 from __future__ import annotations

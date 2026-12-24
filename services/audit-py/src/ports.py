@@ -1,11 +1,11 @@
 """What the job asks of its neighbours, and the only answers there are (design, rule 3: no answer is not a no).
 
-A call returns (yes), raises ``No(code)``, ``NotYet(code)`` (somebody has to do something first) or ``Silent`` (timeout, 5xx, a body
-that cannot be read: it may or may not have taken effect). Text from outside is data: only the named fields are read, and a code
-that is not a short fixed word becomes ``REFUSED``.
+A call returns (yes), raises ``No(code)``, ``NotYet(code)`` (somebody has to do something first) or ``Silent``
+(timeout, 5xx, a body that cannot be read: it may or may not have taken effect). Text from outside is data: only the
+named fields are read, and a code that is not a short fixed word becomes ``REFUSED``.
 
-This version has no real neighbour: the shapes are those of notes/rr-audit-path/INTERFACES.md, the tests bring stand-ins.
-No call here has a place for Andre's approval token, and none may get one.
+This version has no real neighbour: the shapes are those of notes/rr-audit-path/INTERFACES.md, the tests bring
+stand-ins. No call here has a place for Andre's approval token, and none may get one.
 """
 
 from __future__ import annotations
@@ -65,7 +65,7 @@ class Mail(Protocol):
 
 
 class Files(Protocol):
-    """Lane D's ``KeptFiles``."""
+    """Lane D's ``KeptFiles``, through ``local_parts.LocalFiles``."""
 
     def put(self, job: str, kind: str, data: bytes) -> str: ...
     def get(self, job: str, kind: str, sha256: str) -> bytes: ...
@@ -73,7 +73,7 @@ class Files(Protocol):
 
 
 class Links(Protocol):
-    """Lane D's ``report_links``: a local, durable act."""
+    """Lane D's ``ReportLinks``, through ``local_parts.LocalLinks``: a local, durable act. One live link per job."""
 
     def mint(self, key: str) -> str: ...
     def publish(self, token: str, job: str, report_sha256: str, expires_at: str) -> None: ...
@@ -84,7 +84,7 @@ class Links(Protocol):
 class Result:
     client_id: str
     try_no: int
-    source: dict          # ids only: they go into the log
+    source: dict  # ids only: they go into the log
     data: bytes
 
 
@@ -93,10 +93,10 @@ class Audit(Protocol):
 
     repeatable: bool
 
-    def check_access(self, client: str) -> bool: ...          # ready; or not yet
+    def check_access(self, client: str) -> bool: ...  # ready; or not yet
     def access_gone(self, client: str) -> bool: ...
     def run(self, client: str, job: str, try_no: int) -> Result: ...
-    def document(self, result: bytes) -> bytes: ...
+    def document(self, client: str, result: bytes) -> bytes: ...
 
 
 @dataclass(frozen=True)
@@ -107,4 +107,4 @@ class Neighbours:
     mail: Mail
     files: Files
     links: Links
-    audits: dict[str, Audit]          # by product
+    audits: dict[str, Audit]  # by product

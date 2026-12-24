@@ -1,6 +1,7 @@
-"""Stand-ins for the ledger and the eight neighbours. Every call goes through ``World.step``, which can kill the process there, be
-silent before or after the effect, or refuse. They count what they were asked and they judge the job: a report that goes live
-without money and without ALLOW at that moment is noted in ``world.wrong``. Made-up data only."""
+"""Stand-ins for the ledger and the eight neighbours. Every call goes through ``World.step``, which can kill the
+process there, be silent before or after the effect, or refuse. They count what they were asked and they judge the
+job: a report that goes live without money and without ALLOW at that moment is noted in ``world.wrong``. Made-up data
+only."""
 
 from __future__ import annotations
 
@@ -33,8 +34,15 @@ class Killed(BaseException):
 
 
 def order(order_id="order-0001", client="shop-1", product="store_audit", **more):
-    return {"order_id": order_id, "client_id": client, "product": product, "price": PRICES[product],
-            "contact": {"email": MARKED}, "facts": {"country": "US", "legal_name": "Marked Name Example LLC"}, **more}
+    return {
+        "order_id": order_id,
+        "client_id": client,
+        "product": product,
+        "price": PRICES[product],
+        "contact": {"email": MARKED},
+        "facts": {"country": "US", "legal_name": "Marked Name Example LLC"},
+        **more,
+    }
 
 
 class World:
@@ -43,10 +51,12 @@ class World:
     def __init__(self, folder):
         self.folder = str(folder)
         self.clock = FixedClock(START)
-        self.points: list[str] = []         # every numbered place where the process can die
+        self.points: list[str] = []  # every numbered place where the process can die
         self.kill_at: int | None = None
         self.die = self._raise
-        self.faults: dict[str, list[str]] = {}   # call name -> "silent" | "lost" | "no" | "needs_andre", used up one by one
+        self.faults: dict[
+            str, list[str]
+        ] = {}  # call name -> "silent" | "lost" | "no" | "needs_andre", used up one by one
         self.always: dict[str, str] = {}
         self.count: dict[str, int] = {}
         self.wrong: list[str] = []
@@ -99,10 +109,24 @@ class World:
 
     # ---- the service
     def desk(self) -> AuditDesk:
-        near = Neighbours(LegalS(self), ComplianceS(self), FinanceS(self), MailS(self), FilesS(self), LinksS(self),
-                          {"store_audit": StoreAudit(DetectionS(self), OrchestratorS(self)), "site_audit": SiteAudit(SeoS(self))})
-        desk = AuditDesk(self.folder, LedgerS(self), near, FounderGate(ANDRE), self.clock, PRICES,
-                         lambda job: job in self.killed_jobs)
+        near = Neighbours(
+            LegalS(self),
+            ComplianceS(self),
+            FinanceS(self),
+            MailS(self),
+            FilesS(self),
+            LinksS(self),
+            {"store_audit": StoreAudit(DetectionS(self), OrchestratorS(self)), "site_audit": SiteAudit(SeoS(self))},
+        )
+        desk = AuditDesk(
+            self.folder,
+            LedgerS(self),
+            near,
+            FounderGate(ANDRE),
+            self.clock,
+            PRICES,
+            lambda job: job in self.killed_jobs,
+        )
         for name in ("write_pending", "append_prepared", "clear_pending"):
             setattr(desk.log, name, self._numbered(name, getattr(desk.log, name)))
         return desk
@@ -113,14 +137,24 @@ class World:
             out = fn(*a)
             self.point("after " + name)
             return out
+
         return run
 
     # ---- what people do outside
     def accept(self, desk, job, **more):
         j = desk.book.jobs[job]
-        sow = {"doc_id": {"store_audit": "sow_revenue_recovery", "site_audit": "sow_seo_audit"}[j.product], "version": "3",
-               "doc_sha256": "a" * 64, "acceptance_id": f"acc-{job[-6:]}", "in_force": True, "sow_number": sow_number(job),
-               "price": PRICES[j.product], "currency": "USD", "msa_version": "5", **more}
+        sow = {
+            "doc_id": {"store_audit": "sow_revenue_recovery", "site_audit": "sow_seo_audit"}[j.product],
+            "version": "3",
+            "doc_sha256": "a" * 64,
+            "acceptance_id": f"acc-{job[-6:]}",
+            "in_force": True,
+            "sow_number": sow_number(job),
+            "price": PRICES[j.product],
+            "currency": "USD",
+            "msa_version": "5",
+            **more,
+        }
         self.docs[j.client] = {"client_id": j.client, "msa": {"version": "5", "in_force": True}, "sows": [sow]}
 
     def invoice(self, desk, job):
@@ -148,7 +182,11 @@ class World:
             self.connected[j.client] = True
         elif s == st.INVOICE and j.invoice and self.invoice(desk, job)["status"] == "draft":
             self.invoice(desk, job)["status"] = "issued"
-        elif s == st.PAYMENT and self.invoice(desk, job)["page"] == "open":
+        elif (
+            s == st.PAYMENT
+            and self.invoice(desk, job)["page"] == "open"
+            and any(f"/{j.invoice}/" in b.get("url", "") for b in self.sent.values())
+        ):  # he pays when he has the mail
             self.pay(self.invoice(desk, job))
         elif s == st.AUDIT:
             self.site_started.add(j.client)
@@ -183,7 +221,9 @@ class World:
         return desk.book.jobs[job]
 
     def states_of(self, desk, job):
-        return [st.TAKEN] + [r["data"]["to"] for r in desk.log.records if r["kind"] == "moved" and r["data"]["job"] == job]
+        return [st.TAKEN] + [
+            r["data"]["to"] for r in desk.log.records if r["kind"] == "moved" and r["data"]["job"] == job
+        ]
 
 
 class _S:
@@ -193,12 +233,18 @@ class _S:
 
 class LedgerS(_S):
     def record(self, event_id, event_type, subject_id, payload_sha256, summary):
-        rec = {"event_id": event_id, "event_type": event_type, "subject_id": subject_id, "payload_sha256": payload_sha256,
-               "summary": summary}
+        rec = {
+            "event_id": event_id,
+            "event_type": event_type,
+            "subject_id": subject_id,
+            "payload_sha256": payload_sha256,
+            "summary": summary,
+        }
 
         def effect():
             if self.w.events.setdefault(event_id, rec) != rec:
                 raise LedgerRefused(event_id)
+
         self.w.step("ledger.record", effect, LedgerSilent)
 
     def entries(self):
@@ -207,7 +253,9 @@ class LedgerS(_S):
 
 class LegalS(_S):
     def accepted(self, client):
-        return self.w.step("legal.accepted", lambda: self.w.docs.get(client, {"client_id": client, "msa": None, "sows": []}))
+        return self.w.step(
+            "legal.accepted", lambda: self.w.docs.get(client, {"client_id": client, "msa": None, "sows": []})
+        )
 
 
 class ComplianceS(_S):
@@ -216,13 +264,22 @@ class ComplianceS(_S):
             if self.w.requests.setdefault(request_id, facts) != facts:
                 raise No("REQUEST_ID_USED")
             return {"decision": "ALLOW" if self.w.allow.get(client) else "NOT_YET"}
+
         return self.w.step("compliance.request", effect)
 
     def read(self, client):
         yes = self.w.allow.get(client, False)
-        return self.w.step("compliance.read", lambda: {
-            "client_id": client, "lane": "client", "decision": "ALLOW" if yes else "REFUSE", "current": True, "seed_pinned": True,
-            "ruling_id": "rul-1"})
+        return self.w.step(
+            "compliance.read",
+            lambda: {
+                "client_id": client,
+                "lane": "client",
+                "decision": "ALLOW" if yes else "REFUSE",
+                "current": True,
+                "seed_pinned": True,
+                "ruling_id": "rul-1",
+            },
+        )
 
 
 class FinanceS(_S):
@@ -236,11 +293,25 @@ class FinanceS(_S):
             inv = f"inv-{len(self.w.invoices) + 1}"
             self.w.by_request[request_id] = (body, inv)
             self.w.invoices[inv] = {
-                "invoice_id": inv, "client_id": body["client_id"], "content_sha256": sha([inv, body]), "status": "draft",
-                "total": body["lines"][0]["unit_price"], "currency": "USD", "legal_ref": body["legal_ref"], "money_seen": False,
-                "paid_in_full": False, "refunded": "0.00", "charged_back": "0.00", "taken_back": "none", "dispute": "none",
-                "held": False, "page": "none", "pages": 0}
+                "invoice_id": inv,
+                "client_id": body["client_id"],
+                "content_sha256": sha([inv, body]),
+                "status": "draft",
+                "total": body["lines"][0]["unit_price"],
+                "currency": "USD",
+                "legal_ref": body["legal_ref"],
+                "money_seen": False,
+                "paid_in_full": False,
+                "refunded": "0.00",
+                "charged_back": "0.00",
+                "taken_back": "none",
+                "dispute": "none",
+                "held": False,
+                "page": "none",
+                "pages": 0,
+            }
             return dict(self.w.invoices[inv])
+
         return self.w.step("finance.draft", effect)
 
     def page(self, request_id, invoice_id):
@@ -253,6 +324,7 @@ class FinanceS(_S):
             if i["page"] != "open":
                 i.update(page="open", pages=i["pages"] + 1)
             return {"url": f"https://pay.example.com/{invoice_id}/{i['pages']}"}
+
         return self.w.step("finance.page", effect)
 
     def status(self, invoice_id):
@@ -261,7 +333,9 @@ class FinanceS(_S):
 
 class DetectionS(_S):
     def status(self, client):
-        return self.w.step("detection.status", lambda: {"client_id": client, "connected": self.w.connected.get(client, False)})
+        return self.w.step(
+            "detection.status", lambda: {"client_id": client, "connected": self.w.connected.get(client, False)}
+        )
 
     def sync(self, client):
         def effect():
@@ -269,9 +343,12 @@ class DetectionS(_S):
             if self.w.other_sync:
                 self.w.snapshots[client] += 1
             return {"client_id": client, "snapshot_id": f"snap-{client}-{n}"}
+
         return self.w.step("detection.sync", effect)
 
-    def report(self, result):
+    def report(self, client, result):
+        if json.loads(result)["client_id"] != client:
+            raise No("REPORT_REFUSED")
         return self.w.step("detection.report", lambda: b"<html>report " + hashlib.sha256(result).hexdigest().encode())
 
 
@@ -279,15 +356,24 @@ class OrchestratorS(_S):
     def scan(self, client):
         def effect():
             self.w.count["scans made"] = k = self.w.count.get("scans made", 0) + 1
-            return json.dumps({"client_id": self.w.scan_client or client, "scan_id": f"scan-{k}", "ledger_ok": True,
-                               "snapshot_id": f"snap-{client}-{self.w.snapshots.get(client, 0)}",
-                               "findings": [{"dollars": "12.00", "who": "Marked Name"}]}).encode()
+            return json.dumps(
+                {
+                    "client_id": self.w.scan_client or client,
+                    "scan_id": f"scan-{k}",
+                    "ledger_ok": True,
+                    "snapshot_id": f"snap-{client}-{self.w.snapshots.get(client, 0)}",
+                    "findings": [{"dollars": "12.00", "who": "Marked Name"}],
+                }
+            ).encode()
+
         return self.w.step("orchestrator.scan", effect)
 
 
 class SeoS(_S):
     def domain(self, client):
-        return self.w.step("seo.domain", lambda: {"client_id": client, "connected": self.w.connected.get(client, False)})
+        return self.w.step(
+            "seo.domain", lambda: {"client_id": client, "connected": self.w.connected.get(client, False)}
+        )
 
     def audit(self, request_id, client):
         def effect():
@@ -296,6 +382,7 @@ class SeoS(_S):
             status = "completed" if client in self.w.site_started else "needs_andre"
             body = {"client_id": self.w.scan_client or client, "audit_id": run["audit_id"], "status": status}
             return body if self.w.late_try is None else {**body, "try_no": self.w.late_try}
+
         return self.w.step("seo.audit", effect)
 
     def document(self, audit_id):
@@ -303,6 +390,7 @@ class SeoS(_S):
             if not self.w.rendered:
                 raise NotYet("NEEDS_ANDRE")
             return b"<html>site report " + audit_id.encode()
+
         return self.w.step("seo.document", effect)
 
 
@@ -312,6 +400,7 @@ class MailS(_S):
             if self.w.sent.setdefault(key, body) != body:
                 raise No("KEY_USED")
             return {"message_id": "msg-" + hashlib.sha256(key.encode()).hexdigest()[:8]}
+
         return self.w.step("mail.send", effect)
 
     def of(self, kind):
@@ -324,6 +413,7 @@ class FilesS(_S):
             digest = hashlib.sha256(data).hexdigest()
             self.w.kept[(job, kind, digest)] = bytes(data)
             return digest
+
         return self.w.step("files.put", effect)
 
     def get(self, job, kind, sha256):
@@ -335,6 +425,7 @@ class FilesS(_S):
         def effect():
             for k in [k for k in self.w.kept if k[0] == job]:
                 del self.w.kept[k]
+
         self.w.step("files.delete_job", effect)
 
 
@@ -348,15 +439,23 @@ class LinksS(_S):
             link = {"job": job, "report": report_sha256, "expires_at": expires_at, "live": True}
             if token in self.w.links and self.w.links[token] != link:
                 raise No("LINK_USED")
+            if any(k != token and v["live"] and v["job"] == job for k, v in self.w.links.items()):
+                raise No("ONE_LIVE_LINK_PER_JOB")
             self._judge(job, report_sha256)
             self.w.links[token] = link
             self.w.live.append((job, report_sha256))
+
         self.w.step("links.publish", effect)
 
     def _judge(self, job, report):
         invoice = next((i for r, (_, i) in reversed(self.w.by_request.items()) if r.startswith(job)), None)
         i = self.w.invoices.get(invoice, {})
-        if not (i.get("paid_in_full") and i["taken_back"] == "none" and i["dispute"] not in ("open", "lost") and not i["held"]):
+        if not (
+            i.get("paid_in_full")
+            and i["taken_back"] == "none"
+            and i["dispute"] not in ("open", "lost")
+            and not i["held"]
+        ):
             self.w.wrong.append(f"live without money: {job}")
         if not self.w.allow.get(i.get("client_id")):
             self.w.wrong.append(f"live without ALLOW: {job}")
@@ -370,6 +469,7 @@ class LinksS(_S):
             for link in self.w.links.values():
                 if link["job"] == job:
                     link["live"] = False
+
         self.w.step("links.revoke", effect)
 
 

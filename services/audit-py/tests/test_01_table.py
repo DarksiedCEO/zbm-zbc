@@ -1,18 +1,40 @@
-"""Acceptance test 1: every pair of state and event has a written answer, the moves are exactly those of the design, and every state reaches an end.
-The expected moves are written out here from DESIGN-audit-job.md section 1, not taken from the code."""
+"""Acceptance test 1: every pair of state and event has a written answer, the moves are exactly those of the design,
+and every state reaches an end. The expected moves are written out here from DESIGN-audit-job.md section 1, not taken
+from the code."""
+
 import collections
 
 import pytest
 
 import states as s
 
-NEXT = ["TAKEN", "CONTRACT", "CLEARANCE", "ACCESS", "INVOICE", "PAYMENT", "AUDIT", "DOCUMENT", "RELEASE", "DELIVERY", "DELIVERED"]
-MOVES = (set(zip(NEXT, NEXT[1:]))
-         | {("RELEASE", "AUDIT")}
-         | {(x, "CLOSING") for x in NEXT[:6]}
-         | {(x, "REFUND_DUE") for x in NEXT[5:10]}
-         | {(x, "CHARGED_BACK") for x in [*NEXT[5:10], "REFUND_DUE"]}
-         | {("CLOSING", "CLOSED_UNPAID"), ("CLOSING", "REFUND_DUE"), ("REFUND_DUE", "REFUNDED"), ("REFUND_DUE", "CLOSED_BY_ANDRE"), ("DELIVERED", "DONE")})
+NEXT = [
+    "TAKEN",
+    "CONTRACT",
+    "CLEARANCE",
+    "ACCESS",
+    "INVOICE",
+    "PAYMENT",
+    "AUDIT",
+    "DOCUMENT",
+    "RELEASE",
+    "DELIVERY",
+    "DELIVERED",
+]
+MOVES = (
+    set(zip(NEXT, NEXT[1:]))
+    | {("RELEASE", "AUDIT")}
+    | {(x, "CLOSING") for x in NEXT[:6]}
+    | {(x, "REFUND_DUE") for x in NEXT[5:10]}
+    | {(x, "CHARGED_BACK") for x in [*NEXT[5:10], "REFUND_DUE"]}
+    | {
+        ("CLOSING", "CLOSED_UNPAID"),
+        ("CLOSING", "REFUND_DUE"),
+        ("REFUND_DUE", "REFUNDED"),
+        ("REFUND_DUE", "CLOSED_BY_ANDRE"),
+        ("DELIVERED", "DONE"),
+    }
+)
 ENDS = {"DONE", "CLOSED_UNPAID", "REFUNDED", "CHARGED_BACK", "CLOSED_BY_ANDRE"}
 
 
@@ -54,7 +76,8 @@ def test_every_state_reaches_an_end_and_every_state_is_reached():
 
 
 def test_what_must_never_be():
-    """No audit without money; nothing sent on a no; money taken never ends as unpaid; no refund is suggested when Compliance says no."""
+    """No audit without money; nothing sent on a no; money taken never ends as unpaid; no refund is suggested when
+    Compliance says no."""
     for state in s.STATES:
         for bad in ("not_allowed", "dispute_open", "money_held", "part_back", "killed", "silent_a_day"):
             o = s.outcome(state, bad)

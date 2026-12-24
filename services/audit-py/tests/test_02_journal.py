@@ -1,5 +1,5 @@
-"""The log and the ledger: a line is on the ledger before it is in the log; a line set aside is completed, never lost, never doubled.
-Acceptance test 13 (two processes, an old disk) is here too."""
+"""The log and the ledger: a line is on the ledger before it is in the log; a line set aside is completed, never lost,
+never doubled. Acceptance test 13 (two processes, an old disk) is here too."""
 
 import os
 import shutil
@@ -38,9 +38,12 @@ def test_the_line_is_on_the_disk_before_the_ledger_hears_of_it(w, _fsync_is_coun
     desk = w.desk()
     seen = []
     real = desk.journal.ledger.record
-    desk.journal.ledger.record = lambda *a: (seen.append((len(_fsync_is_counted), Path(w.folder, PENDING_NAME).exists())), real(*a))
+    desk.journal.ledger.record = lambda *a: (
+        seen.append((len(_fsync_is_counted), Path(w.folder, PENDING_NAME).exists())),
+        real(*a),
+    )
     desk.take(order())
-    assert seen == [(2, True)] and len(_fsync_is_counted) == 3      # file and folder first, then the log line
+    assert seen == [(2, True)] and len(_fsync_is_counted) == 3  # file and folder first, then the log line
 
 
 def test_a_lost_answer_of_the_ledger_changes_nothing(w):
@@ -88,7 +91,7 @@ def test_13_a_log_behind_or_beside_the_ledger_does_not_start(w, tmp_path, cut):
     log = Path(w.folder, LOG_NAME)
     raw = log.read_bytes()
     if cut == "last line gone":
-        log.write_bytes(raw[:raw[:-1].rindex(b"\n") + 1])
+        log.write_bytes(raw[: raw[:-1].rindex(b"\n") + 1])
     elif cut == "log gone":
         log.unlink()
     elif cut == "older copy":
@@ -98,7 +101,7 @@ def test_13_a_log_behind_or_beside_the_ledger_does_not_start(w, tmp_path, cut):
         log.write_bytes(raw.replace(b"CONTRACT", b"CONTRACX", 1))
     with pytest.raises((BrokenLog, StoreCorrupt)):
         w.desk()
-    log.write_bytes(raw)                       # the newer disk back in its place: it starts, the lock was given back
+    log.write_bytes(raw)  # the newer disk back in its place: it starts, the lock was given back
     w.desk().close()
 
 
