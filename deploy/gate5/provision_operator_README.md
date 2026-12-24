@@ -20,6 +20,8 @@ All inventories and direct-copy/caller-map relationships are checked before writ
 
 The separately supplied state path stores **names and statuses only**. It is created exclusively with mode 0600, and file and parent directory are synced before writes. Each attempted change is marked UNKNOWN durably before sending it. Inventory readbacks occur before and after changes. This is not an atomic remote transaction: a simultaneous external edit or an uncertain CLI outcome can still leave partial changes.
 
+Round 22: the sync of the parent directory is tried four times in 3.5 seconds before it counts as failed. `COMPLETE_HOLD` is written after every write and the last full read; from then on nothing replaces it: neither a directory sync that keeps failing (the writer then says so on stderr and ends with status 0; the sitting runner syncs the file and its directory before its PASS), nor a signal (status 2), nor a last line that cannot be printed. A CLI call that carries no value gets `/dev/null` as its standard input.
+
 Any refusal or interruption stops the run. Never delete its state file, change its path, or rerun to bypass the stop. Reconcile the names-only record against authorized fresh remote evidence, preserve completed and uncertain changes, then obtain approval for any separately prepared continuation. Rollout remains HOLD even when the script reports COMPLETE_HOLD. Deploying, sealing and runtime health checks are separate sitting steps.
 
 ## Offline evidence boundary

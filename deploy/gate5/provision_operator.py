@@ -25,6 +25,7 @@ import signal  # noqa: E402
 import stat  # noqa: E402
 import subprocess  # noqa: E402
 import threading  # noqa: E402
+import time  # noqa: E402
 import uuid  # noqa: E402
 import warnings  # noqa: E402
 import ctypes  # noqa: E402,F401 - imported up front: the CLI child's prctl must not import after fork
@@ -140,11 +141,17 @@ def materialize(value):
     if type(value) is list:return [materialize(v) for v in value]
     return value
 
-def checkpoint(path,state):
+def state_bytes(state):
+    return (json.dumps(state,sort_keys=True)+'\n').encode()
+
+def checkpoint(path,state,again=(0.5,1.0,2.0)):
     """Atomic (round 4): a new temp file in the same directory (O_EXCL, 0600), fsync, rename over the state file,
     directory fsync. A kill at any instant leaves either the previous complete state or the new one, never a torn
-    file; a stray temp file from a crash makes the sitting runner's run load as stopped (round 7)."""
-    path=Path(path);data=(json.dumps(state,sort_keys=True)+'\n').encode()
+    file; a stray temp file from a crash makes the sitting runner's run load as stopped (round 7). Round 22 (rt-blackout
+    K16): the directory sync is tried four times in 3.5 s, as the runner does (Run.SYNC_RETRY_SECONDS): one failed answer
+    at one of about a hundred checkpoints is no reason to end the one writer a project gets. The sync of the file is not
+    repeated: after a failed one a second may say "good" for data that never reached the disk."""
+    path=Path(path);data=state_bytes(state)
     tmp=path.parent/('.tmp-writer-'+os.urandom(8).hex())
     fd=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     try:
@@ -158,9 +165,44 @@ def checkpoint(path,state):
     try:os.replace(tmp,path)
     except BaseException:
         os.unlink(tmp);raise
-    parent=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
-    try:c.to_disk(parent)
-    finally:os.close(parent)
+    for wait in (*again,None):
+        try:
+            parent=os.open(path.parent,os.O_RDONLY|os.O_DIRECTORY)
+            try:c.to_disk(parent)
+            finally:os.close(parent)
+            return
+        except OSError:
+            if wait is None:raise
+        time.sleep(wait)
+
+def saved(path,state):
+    """Whether the state file holds exactly this state: True, False, or None when it cannot be read."""
+    want=state_bytes(state)
+    try:
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|getattr(os,'O_NONBLOCK',0))
+        try:
+            got=b''
+            while len(got)<=len(want):
+                chunk=os.read(fd,len(want)+1-len(got))
+                if not chunk:break
+                got+=chunk
+        finally:os.close(fd)
+    except OSError:return None
+    return got==want
+
+def record_the_end(path,state):
+    """The state after an error or a signal. Round 22 (rt-blackout K15/K16): COMPLETE_HOLD is written after every write and
+    the last full read; once it is in the file, or may be, nothing replaces it. A surviving record forbids a retry in any case."""
+    if state['status']=='COMPLETE_HOLD' and saved(path,state) is not False:return
+    state['status']='UNKNOWN' if state['attempted_name'] or state['completed_names'] else 'REFUSED_NO_WRITES'
+    try:checkpoint(path,state)
+    except BaseException:pass
+
+def say_last(text,name='stdout'):
+    """The last line, on sys.stdout or sys.stderr. Round 22 (rt-blackout K15): whether anybody can read it changes nothing. A
+    stream that fails is let go, or Python's own flush at the exit would turn the exit status into 120."""
+    try:print(text,file=getattr(sys,name),flush=True)
+    except Exception:setattr(sys,name,None)
 
 def execute(binding,state_path,read,write,prompt,generate,say=None):
     """Only main wires real transports. Injected functions are offline test seams."""
@@ -176,9 +218,7 @@ def execute(binding,state_path,read,write,prompt,generate,say=None):
         snapshots,changes=preflight(binding,read,prompt,generate,say=say)
         return write_phase(binding,read,write,path,state,snapshots,changes)
     except BaseException:
-        state['status']='UNKNOWN' if state['attempted_name'] or state['completed_names'] else 'REFUSED_NO_WRITES'
-        try:checkpoint(path,state)
-        except BaseException:pass # surviving record still forbids automatic retry
+        record_the_end(path,state)
         raise Refused('provisioning stopped; inspect names-only record; no automatic retry') from None
 
 def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd,say=None):
@@ -213,9 +253,7 @@ def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd
         checkpoint(path,state)
         return write_phase(binding,read,write,path,state,snapshots,changes)
     except BaseException:
-        state['status']='UNKNOWN' if state['attempted_name'] or state['completed_names'] else 'REFUSED_NO_WRITES'
-        try:checkpoint(path,state)
-        except BaseException:pass
+        record_the_end(path,state)
         raise Refused('provisioning stopped; inspect names-only record; no automatic retry') from None
 
 def _label(slot,new):
@@ -296,7 +334,13 @@ def write_phase(binding,read,write,path,state,snapshots,changes):
         snapshots[s]=expected
         state['completed_names'].append(s+'.'+n);state.update(status='IN_PROGRESS',attempted_name=None);checkpoint(path,state)
     for s in snapshots:need(checked_read(binding,s,read)==snapshots[s])
-    state['status']='COMPLETE_HOLD';checkpoint(path,state)
+    state['status']='COMPLETE_HOLD'
+    try:checkpoint(path,state)
+    except OSError:
+        if saved(path,state) is not True:raise
+        # The file is complete and in place; only the directory sync failed, four times. The sitting runner syncs both before its PASS.
+        say_last('provisioning: every write is done and COMPLETE_HOLD is in the state file; this disk did not confirm the sync of '
+                 'its directory.','stderr')
     return {'status':'COMPLETE_HOLD','written_names':tuple(state['completed_names'])}
 
 def call_budget(services=12):
@@ -331,7 +375,9 @@ class CLI:
         ofd,owfd=os.pipe();box={'over':False,'data':b''}
         reader=threading.Thread(target=_drain,args=(ofd,box),daemon=True);reader.start()
         try:
-            try:r=subprocess.run(args,input=value,text=True,stdout=owfd,stderr=subprocess.DEVNULL,env=self.env,
+            # Round 22 (rt-puppeteer K22): a call without a value gets no terminal to read from or write to.
+            given={'stdin':subprocess.DEVNULL} if value is None else {'input':value}
+            try:r=subprocess.run(args,**given,text=True,stdout=owfd,stderr=subprocess.DEVNULL,env=self.env,
                                  timeout=90,start_new_session=True,preexec_fn=child,pass_fds=(wfd,))
             except (OSError,subprocess.TimeoutExpired):
                 p=pid()
@@ -398,7 +444,7 @@ def hidden(label):
     return first
 
 def openssl():
-    try:r=subprocess.run(['openssl','rand','-hex','32'],capture_output=True,text=True,timeout=15,env={'PATH':os.environ.get('PATH','/usr/bin:/bin')})
+    try:r=subprocess.run(['openssl','rand','-hex','32'],stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=15,env={'PATH':os.environ.get('PATH','/usr/bin:/bin')})
     except (OSError,subprocess.TimeoutExpired):raise Refused('generation refused') from None
     need(r.returncode==0 and re.fullmatch('[0-9a-f]{64}\n?',r.stdout));return r.stdout.strip()
 
@@ -459,12 +505,12 @@ def main(argv=None):
     finally:
         for s,h in saved.items():signal.signal(s,h)
         STOPPING[0]=False  # the flag lives only while main's handlers are installed
-    print(json.dumps(result));return 0
+    say_last(json.dumps(result));return 0
 
 if __name__=='__main__':
     try:raise SystemExit(main())
     except BaseException as exc:
         if isinstance(exc,SystemExit):raise
         why=' ('+str(exc)+')' if isinstance(exc,Refused) and str(exc) in ('BINDING_SHA_MISMATCH',BY_HAND) else ''
-        print('STOP: provisioning refused or uncertain'+why+'; rollout HOLD; no automatic retry.',file=sys.stderr)
+        say_last('STOP: provisioning refused or uncertain'+why+'; rollout HOLD; no automatic retry.','stderr')
         raise SystemExit(2) from None

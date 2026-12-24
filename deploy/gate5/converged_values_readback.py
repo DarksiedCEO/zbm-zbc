@@ -86,6 +86,16 @@ def plan_names(frozen):
         out.setdefault(by_id[sid], (sid, set()))[1].update(o['arguments']['variables'])
     secret = {n for _, n in c.REQUIRED | set(c.URLS)}
     need(not any(n in secret for _, names in out.values() for n in names), 'CREDENTIAL_NAME_IN_PLAN')
+    # Round 22 (rt-puppeteer K21): only names our own templates set in this phase are read. The plan is a file: a name in it that is not
+    # ours reads nothing, and no refusal below can end in somebody else's word.
+    ours = {}
+    for o in next(p for p in _load('phase_templates').templates()['phases'] if p['name'] == 'closed-configuration')['operations']:
+        if o['tool'] == 'set_variables':
+            role = o['arguments']['serviceId'].removeprefix('<service-id:').removesuffix('>')
+            ours.setdefault(role, set()).update(o['arguments']['variables'])
+    for r, (_, names) in sorted(out.items()):
+        for n in sorted(names - ours.get(r, set())):
+            raise Refused('NAME_NOT_IN_OUR_PLAN:' + r + ':' + c.outside(n, 'FREEZE_AGAIN'))
     return {r: (sid, sorted(names)) for r, (sid, names) in sorted(out.items())}
 
 
@@ -218,6 +228,6 @@ if __name__ == '__main__':
     except Refused as e:
         print('STOP: ' + safe_text(e), file=sys.stderr)
         raise SystemExit(2)
-    except Exception as e:  # noqa: BLE001 - never a traceback that could carry a value
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - never a traceback that could carry a value
         print('STOP: ' + safe_text(type(e).__name__), file=sys.stderr)
         raise SystemExit(2)

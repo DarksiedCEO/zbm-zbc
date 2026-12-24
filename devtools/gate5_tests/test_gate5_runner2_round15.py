@@ -263,7 +263,7 @@ class BindingSafeText(r13.RealWriterWalk):
         self.assertEqual(r.returncode, 2)
         self.assertNotIn(b"\x1b", r.stderr + r.stdout)
         self.assertNotIn(b"\r", r.stderr + r.stdout)
-        self.assertIn(b"BINDING_REFUSED: INVENTORY_SERVICE:x\\x1b", r.stderr)
+        self.assertIn(b'BINDING_REFUSED: INVENTORY_SERVICE:"x<U+001B>', r.stderr)
 
     def test_an_overflowing_date_is_a_named_refusal_without_traceback(self):
         inv = self.inventory()

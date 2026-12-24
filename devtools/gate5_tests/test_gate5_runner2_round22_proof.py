@@ -548,7 +548,7 @@ class Once(landed.Landed):
             self.assertGreater(min(seen[k] for k in ("again", "crash", "begun")), 0, seen)
 
     def test_after_go_whatever_is_put_back(self):
-        """L17, L18: GO given; then what is missing says it: the latch (LOST), or the record (GONE). Railway first; nothing is to be deleted or put back."""
+        """L17, L18, on the lost-run list: GO given; then what is missing says it: the latch (LOST), or the record (GONE). Railway first; nothing is to be deleted or put back."""
         for step in self.ONE_TIME:
             again = rs.once_made(self, lambda step=step: self.ready(step))
             for only, code in (("heads", GONE), ("onetime", LOST)):

@@ -64,7 +64,8 @@ def build(original, new_ids, inventory):
     rows = {}
     for s in inventory['services']:
         name = s['service']['name']
-        need(name in roles and name not in rows, 'INVENTORY_SERVICE:' + name)
+        need(name in roles, 'INVENTORY_SERVICE:' + op.c.outside(name, 'NOT_ONE_OF_THE_TWELVE'))
+        need(name not in rows, 'INVENTORY_SERVICE:' + name + ':TWICE')
         need(s['service']['id'] == pinned[name], 'ID_MISMATCH:' + name)
         need(s.get('stagedChanges') == [], 'STAGED_CHANGES_PRESENT:' + name)  # D04: writer needs zero staged
         names = s['variableNames']
@@ -115,9 +116,10 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except (Refused, fp.Refused) as e:
-        print('BINDING_REFUSED: ' + safe_text(e), file=sys.stderr); raise SystemExit(2)
+        # Round 22: nothing a file says is the last word here, also not through a refusal of freeze_plan's model.
+        print('BINDING_REFUSED: ' + safe_text(e) + '; rollout HOLD.', file=sys.stderr); raise SystemExit(2)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, MemoryError):
         # Round 8: any malformed or deeply nested input is a refusal with exit 2, never a traceback.
-        print('BINDING_REFUSED: unreadable input', file=sys.stderr); raise SystemExit(2)
-    except Exception as e:  # noqa: BLE001 - round 15 (brief item 10): never a traceback; the type name only
-        print('BINDING_REFUSED: unexpected ' + safe_text(type(e).__name__), file=sys.stderr); raise SystemExit(2)
+        print('BINDING_REFUSED: unreadable input; rollout HOLD.', file=sys.stderr); raise SystemExit(2)
+    except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - round 15 (brief item 10): never a traceback; the type name only
+        print('BINDING_REFUSED: unexpected ' + safe_text(type(e).__name__) + '; rollout HOLD.', file=sys.stderr); raise SystemExit(2)

@@ -23,6 +23,20 @@ def to_disk(fd):
   except OSError as e:
    if errno.errorcode.get(e.errno) not in NO_FULL_SYNC:raise
  os.fsync(fd)
+# Round 22 (rt-puppeteer K19 to K22): the one way a word that is not ours gets into a refusal or onto the screen. It stands in this module because the
+# runner, the freeze, the writer and the converged-values helper all have it, from checked bytes, as with to_disk.
+def outside(x,then='NOT_OUR_WORDS'):
+ """A text from a file, a tool or a person, for a refusal: in double quotes, at most 80 characters (then [CUT:<its length>]), and behind it a fixed word of
+ ours (`then`, a literal), so that no sentence of somebody else can end a line or look like advice. Everything that is not a plain printable character, and
+ the three that could end or fake this form (the quote, the backslash and <), is written <U+....>: printing it escaped once more changes nothing."""
+ try:text=x if type(x)is str else str(x)
+ except Exception:text='a value of the type '+type(x).__name__  # too deep or too long for str()
+ shown=''
+ for n,ch in enumerate(text):
+  one=ch if ' '<=ch<='~' and ch not in '"\\<' else '<U+%04X>'%ord(ch)
+  if len(shown)+len(one)>80:return '"'+shown+'"[CUT:%d]:'%len(text)+then
+  shown+=one
+ return '"'+shown+'":'+then
 @dataclass(frozen=True,repr=False)
 class Cell:
  presence:str
