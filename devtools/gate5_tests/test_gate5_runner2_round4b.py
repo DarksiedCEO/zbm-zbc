@@ -348,6 +348,7 @@ class ProvisionOperatorSurvivorsChunks(unittest.TestCase):
             read = write = None
 
         out = io.StringIO()
+        self.addCleanup(os.umask, os.umask(0o077))  # round 19b: the writer's main sets 0o077 for its process, here the tests'
         saved = resource.getrlimit(resource.RLIMIT_CORE)
         if saved[1] == resource.RLIM_INFINITY or saved[1] > 0:
             resource.setrlimit(resource.RLIMIT_CORE, (min(1 << 20, saved[1]) if saved[1] > 0 else 1 << 20, saved[1]))

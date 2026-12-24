@@ -15,7 +15,9 @@ def fixture_patches():
     """Round 19b: the real pauses a test need not sit through (each has its own test at its real value or with a counted clock:
     test_gate5_runner2_leaks.TheSettleWindow)."""
     from unittest.mock import patch
-    return [patch.object(sr, "WRITER_SETTLE_SECONDS", 0.01)]
+    # Durability on disk cannot be seen by a test: the call is made (tests that fail or count it patch it themselves), a bad descriptor
+    # still fails, and the disk is not waited for (250,000 calls).
+    return [patch.object(sr, "WRITER_SETTLE_SECONDS", 0.01), patch.object(os, "fsync", lambda fd: os.fstat(fd) and None)]
 
 
 def restart(case):
