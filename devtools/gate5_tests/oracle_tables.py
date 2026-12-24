@@ -408,10 +408,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Close evidence is the COMMISSIONED_CLOSED output object exactly '
                                                              'as compliance_commission.py prints it (both passes, same '
                                                              'proposal id, log_sha256) plus start_command_readback: null (D11 '
-                                                             'restored) and its start_command_captured_at, after this begin '
-                                                             '(round 19: it is null before the one-shot too); Railway '
-                                                             "deployment status is never proof. The guard's Compliance names "
-                                                             'at begin are the WHOLE list (round 19)']}],
+                                                             'restored) and its start_command_captured_at, read after the last '
+                                                             'commit of this step, and committed_at (round 22: it is null '
+                                                             'before the one-shot too); Railway deployment status is never '
+                                                             "proof. The guard's Compliance names at begin are the WHOLE list "
+                                                             '(round 19)']}],
                                                  ['rollback',
                                                   'Stop Compliance; leave store untouched for inspection; legacy Ledger '
                                                   'unchanged.'],
@@ -911,10 +912,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Close evidence is the COMMISSIONED_CLOSED output object '
                                                                 'exactly as compliance_commission.py prints it (both passes, '
                                                                 'same proposal id, log_sha256) plus start_command_readback: '
-                                                                'null (D11 restored) and its start_command_captured_at, after '
-                                                                'this begin (round 19: it is null before the one-shot too); '
-                                                                "Railway deployment status is never proof. The guard's "
-                                                                'Compliance names at begin are the WHOLE list (round 19)']}],
+                                                                'null (D11 restored) and its start_command_captured_at, read '
+                                                                'after the last commit of this step, and committed_at (round '
+                                                                '22: it is null before the one-shot too); Railway deployment '
+                                                                "status is never proof. The guard's Compliance names at begin "
+                                                                'are the WHOLE list (round 19)']}],
                                                     ['rollback',
                                                      'Stop Compliance; leave store untouched for inspection; legacy Ledger '
                                                      'unchanged.'],
@@ -1164,10 +1166,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'ISO_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})',
                                     'flags': 32},
                     'INSTANT_PREFIX': {'re': '[0-9]{4}', 'flags': 32},
-                    'COMMITTED_STEPS': {'tuple': ['closed-configuration', 'secret-commit', 'routing', 'owner-activation:ledger',
-                                                  'owner-activation:legal', 'owner-activation:compliance',
-                                                  'owner-activation:finance', 'owner-activation:seo', 'control-activation',
-                                                  'portal']},
+                    'COMMITTED_STEPS': {'tuple': ['closed-configuration', 'secret-commit', 'compliance-commission', 'routing',
+                                                  'owner-activation:ledger', 'owner-activation:legal',
+                                                  'owner-activation:compliance', 'owner-activation:finance',
+                                                  'owner-activation:seo', 'control-activation', 'portal']},
                     'COMMITTED_AT': 'committed_at: the clock time just BEFORE you approved the last commit of this step, with '
                                     'the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z',
                     'COMMITTED_HOW': 'committed_at: the clock time just BEFORE you approved the last commit of this step, with '
@@ -1183,7 +1185,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'NOTE_THE_TIME': 'note the time now, before you approve the last commit of this step: the close file needs '
                                      'it. committed_at: the clock time just BEFORE you approved the last commit of this step, '
                                      'with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
-                                     '2026-12-24T22:05:30Z. Deploy after the commit, not before it',
+                                     '2026-12-24T22:05:30Z. Deploy after the commit, not before it. If you commit service by '
+                                     'service, note the time of each: committed_at can also be {service: time} for every '
+                                     'staged service',
+                    'NO_COMMIT_HERE': 'nothing is staged: the names the writer set are live already. There is no commit in '
+                                      'this step: leave committed_at out of the close file; deploy the services after this '
+                                      'begin. If you do commit something here: note the time just before, with the seconds, '
+                                      'and give it as committed_at',
                     'CODE_NAME': {'re': '[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}', 'flags': 32},
                     'PINNED_PLAN_STEPS': {'tuple': ['decisions', 'production-branch-repoint', 'merge']},
                     'STATUS_LOCK_WAIT_SECONDS': 3.0,
@@ -1356,7 +1364,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                  {'row': [['ids',
                                                            {'tuple': [{'tuple': ['export', 'converged_export']},
                                                                       {'tuple': ['receipt', 'alert_delivery_receipt_id']}]}],
-                                                          ['when', 'step'], ['fields', {'tuple': ['captured_at']}],
+                                                          ['when', 'step'],
+                                                          ['fields',
+                                                           {'tuple': ['captured_at', '?converged_values.captured_at',
+                                                                      '?converged_export.captured_at']}],
                                                           ['code', 'STAGED'],
                                                           ['source',
                                                            "source: the operator's readback; the runner checks its form, "
@@ -1417,7 +1428,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                            'names, flags and capture time, it does not read Railway itself']]}],
                                                 ['capacity',
                                                  {'row': [['ids', {'tuple': [{'tuple': ['export', 'end_state_export']}]}],
-                                                          ['when', 'step'], ['fields', {'tuple': ['measured_at']}],
+                                                          ['when', 'step'],
+                                                          ['fields',
+                                                           {'tuple': ['measured_at', '?end_state_export.captured_at']}],
                                                           ['code', 'CAPACITY'],
                                                           ['source',
                                                            "source: the operator's measurement; the runner computes the "
@@ -1458,6 +1471,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                            "source: the operator's statement only: the runner checks that "
                                                            "exactly this step's named checks are listed, not that they are "
                                                            'true']]}]]},
+                    'DEPLOY_AGAIN': {'tuple': ['DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:',
+                                               'NOT_DEPLOYED_SINCE:']},
                     'STEP_CHANGES': {'dict': [['production-branch-repoint', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['closed-configuration', {'tuple': ['phase', 'all', {'tuple': []}]}],
                                               ['secret-commit', {'tuple': ['writer', 'repo-sourced', {'tuple': []}]}],
@@ -1556,7 +1571,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'ADMISSION_BASELINE_STALE': 'ADMISSION_BASELINE_STALE:RERUN_AS_A_NEW_ADMISSION_RUN',
                     'ADMISSION_CAPACITY_STALE': 'ADMISSION_CAPACITY_STALE:RERUN_AS_A_NEW_ADMISSION_RUN',
                     'FULL_COMPARISON_STEPS': {'tuple': ['baseline', 'new-resources']},
-                    'CLOCK_BEHIND': 'CLOCK_IS_BEHIND_THE_LAST_RECORD:SET_THE_CLOCK_AND_TRY_AGAIN',
                     'WRITER_GRACE_SECONDS': 5,
                     'WRITER_STOP_POLL_SECONDS': 0.1,
                     'STOP_DURING_WRITER': 'STOP_DURING_WRITER',

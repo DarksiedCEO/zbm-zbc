@@ -324,7 +324,7 @@ class Admission(Base):
         self.assertIsNone(got)
         self.assertIn("pass_will_record", said)
         for text in ("changed since sitting 1, approved by D16-seo: seo source = ", SEO_NEW, "approved by D16-seo but not found in production: legal names-extra:NOT_THERE",
-                     "deployment since sitting 1: seo " + new + " SUCCESS, was ", "redeployed since sitting 1: seo"):
+                     "deployment since sitting 1: seo " + new + " SUCCESS, was ", "redeployed since the freeze: seo"):
             self.assertIn(text, said.replace("\\\"", "\""))
 
     def test_a_deployment_that_is_gone_or_older_than_sitting_1_left(self):

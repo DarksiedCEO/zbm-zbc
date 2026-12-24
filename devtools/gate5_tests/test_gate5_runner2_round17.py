@@ -210,7 +210,7 @@ class Notes(r13.LiveBase):
         e = {**self.baseline, "captured_at": rs.captured_at(), "limitations": ["Schedules are not shown", "Read by hand"]}
         for n in O.CONVERGE_PHASE_ROLES:  # latest deployments moved: not compared, and said so
             if svc(e, n)["latestDeployment"]:
-                svc(e, n)["latestDeployment"]["id"] = str(uuid.uuid4())
+                svc(e, n)["latestDeployment"].update(id=str(uuid.uuid4()), at=e["captured_at"])
         printed = []
         with patch.object(sr, "confirm", lambda p: printed.append(self.out.getvalue())):
             self.assertEqual(self.close("baseline", e), 0)
@@ -241,7 +241,9 @@ class CaptureTimes(T.Base):
         self.good = T.EvidenceFuzzNeverCrashes.good(self)
 
     def paths(self, ev, path):
-        """The (container, key) of each instant at a table path."""
+        """The (container, key) of each instant at a table path ('?': only where the example has it)."""
+        if path.startswith("?"):
+            return self.paths(ev, path[1:]) if path[1:].partition(".")[0] in ev else []
         head, _, rest = path.partition(".")
         if head == "*":
             return [x for row in ev.values() for x in self.paths(row, rest)]
@@ -267,7 +269,7 @@ class CaptureTimes(T.Base):
                             msg = refused(sr.verify, kind, ev, self.run, self.frozen, step=step)
                             self.assertIsNotNone(msg)
                             if bad == old:
-                                self.assertRegex(msg, "_NOT_FRESH$|^CRASH_NOT_AFTER_BEGIN$|^DEPLOYMENT_CREATED_AFTER_READBACK:"
+                                self.assertRegex(msg, "_NOT_FRESH$|^CRASH_AFTER_THE_READBACK:|^DEPLOYMENT_CREATED_AFTER_READBACK:"
                                                  "|^BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:")  # crash: before crashed_at
         self.assertGreater(n, 60)
 
@@ -300,7 +302,7 @@ class CaptureTimes(T.Base):
                              ({"captured_at": None}, "CRASH_SCHEMA"), ({"extra": 1}, "CRASH_SCHEMA"),
                              ({"crashed_at": stamp(begun - dt.timedelta(seconds=1))}, "DEPLOYMENT_CREATED_AFTER_READBACK:backup-trigger"),
                              ({"deployment_created_at": stamp(begun - dt.timedelta(seconds=1))}, "DEPLOYMENT_NOT_AFTER_BEGIN:backup-trigger"),
-                             ({"crashed_at": rs.captured_at(30)}, "CRASH_NOT_AFTER_BEGIN")):
+                             ({"crashed_at": rs.captured_at(30)}, "CRASH_AFTER_THE_READBACK:WAIT_AND_READ_THE_SAME_CRASH_AGAIN")):
             with self.subTest(change):
                 self.assertEqual(refused(sr.verify, "crash", {**ok, **change}, self.run, self.frozen), code)
         run = sr.open_run(self.run, self.plan)[0]

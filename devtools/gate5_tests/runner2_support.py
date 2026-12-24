@@ -288,14 +288,14 @@ def sitting1_of(run_dir):
         try:
             return sr.sitting1_for_plan(str(run_dir), target)
         except sr.Refused:
-            return {"binding": {"run_dir": str(run_dir)}, "end_state": {k: {} for k in ("services", "volumes", "env", "deployments")}}
+            return {"binding": {"run_dir": str(run_dir)}, "ids": [], "ended_at": "2026-01-01T00:00:00Z", "end_state": {k: {} for k in ("services", "volumes", "env", "deployments")}}
     return given
 
 
 def own_sitting1(raw):
     """Round 19: the sitting-1 part of an admission plan for tests of the freeze alone: a run that recorded exactly this production."""
     import json
-    return lambda target: {"binding": {"run_dir": "/nowhere"}, "end_state": sr.comparable(sr.freeze_plan.check_baseline(json.loads(raw), "admission"))}
+    return lambda target: {"binding": {"run_dir": "/nowhere"}, "ids": [], "ended_at": "2026-01-01T00:00:00Z", "end_state": sr.comparable(sr.freeze_plan.check_baseline(json.loads(raw), "admission"))}
 
 
 def decisions_facts():
@@ -1303,7 +1303,7 @@ def with_converge_evidence(argv, frozen_path, write):
     return argv
 
 
-COMMITTED = ("closed-configuration", "secret-commit", "routing", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance",
+COMMITTED = ("closed-configuration", "secret-commit", "compliance-commission", "routing", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance",
              "owner-activation:finance", "owner-activation:seo", "control-activation", "portal")
 
 

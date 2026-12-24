@@ -637,6 +637,7 @@ class ReceiptReuse(r13.LiveBase):
                                      self.run, self.frozen, step="control-activation", ctx=ctx), "ALERT_RECEIPT_REUSED")
             note, facts = sr.verify_facts("staged", dict(base, alert_delivery_receipt_id="receipt-new-0001"), self.run,
                                           self.frozen, step="control-activation", ctx=ctx)
+        self.assertEqual(dt.datetime.fromisoformat(facts.pop("health_read_at")), dt.datetime.fromisoformat(base["captured_at"]))
         self.assertEqual(facts, {"alert_delivery_receipt_id": "receipt-new-0001", "ids": {
             "receipt": {"alert delivery": ["receipt-new-0001", None]}}})
         self.assertIn("not verified by the runner", note)

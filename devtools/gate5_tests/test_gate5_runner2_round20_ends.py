@@ -138,8 +138,8 @@ CLAUSES = {
     "confirm_replaced": ["Refused raise"], "create_manifest": ["Refused raise", "FileExistsError raise", "OSError raise"],
     "decisions_obj": ["freeze_plan.Refused raise"], "exists": ["FileNotFoundError answer"],
     "export_for": ["freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError) raise"],
-    "guard_first": ["Refused raise", "Refused raise"], "guard_shaped": ["Refused answer"], "guard_text": ["UnicodeDecodeError answer"],
-    "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
+    "for_each": ["Refused raise"], "guard_first": ["Refused raise", "Refused raise"], "guard_shaped": ["Refused answer"],
+    "guard_text": ["UnicodeDecodeError answer"], "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
     "interruptible.__enter__": ["BaseException raise"], "is_kind": ["(FileNotFoundError, NotADirectoryError) answer"],
     "keep_plan": ["(Refused, OSError) answer"], "latch_stop": ["(Refused, OSError) answer"],
     "load_evidence_full": ["Refused raise", "Exception raise"], "look_patiently": ["Refused raise"], "open_run": ["Refused raise"],
@@ -369,7 +369,7 @@ class NoAnswer(r18.Base):
         self.new_run("baseline")
         run = sr.open_run(self.run, self.plan)[0]
         late = sr.dt.datetime.fromisoformat(run.chain[-1]["at"]) - sr.dt.timedelta(minutes=5)
-        self.assertEqual(refused(sr.six_hour_rule, run, "closed-configuration", late), "CLOCK_IS_BEHIND_THE_LAST_RECORD:SET_THE_CLOCK_AND_TRY_AGAIN")
+        self.assertEqual(refused(sr.six_hour_rule, run, "closed-configuration", late), "CLOCK_IS_BEHIND_THE_LAST_RECORD:THE_CLOCK_IS_WRONG_SET_IT_AND_TRY_AGAIN")
 
     def test_rule_6_another_device_number_is_no_other_directory(self):
         """rt-labyrinth device.py: status said VALID and every close refused for good after a restart. Path and inode bind, and the

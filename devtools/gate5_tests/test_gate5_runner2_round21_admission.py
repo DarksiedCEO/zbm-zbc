@@ -93,7 +93,7 @@ class Admission(end.Admission):
         got, said = self.close_baseline(self.d, self.production(lambda b: end.put("ledger", "latestDeployment", {**new, "at": b["captured_at"]})(b)))
         self.assertIsNone(got)
         self.assertIn("deployment since sitting 1: ledger %s SUCCESS, was %s SUCCESS" % (new["id"], self.left("ledger")["id"]), said)
-        self.assertIn("redeployed since sitting 1: ledger", said)
+        self.assertIn("redeployed since the freeze: ledger", said)
 
     def test_the_change_of_a_status_is_named(self):
         """Two words that both mean running, where app sleeping is on: named, not refused."""

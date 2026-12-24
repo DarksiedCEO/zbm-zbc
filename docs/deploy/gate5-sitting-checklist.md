@@ -480,6 +480,9 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
    one; a sleeping one. Every word must be in the list "Deployment status" of Round 20; another one refuses by name.
    Find for one deployment of each of the four repo services its full 40-character commit and its image digest: the begin of the
    repoint needs both.
+   (Round 22) Check the clock of the Mac against the network (System Settings, "Set time and date automatically" is on; then compare it with
+   https://time.gov or a phone): every rule "later than" of the sitting compares this clock with Railway's. If it is off by more than a second, set it
+   before `init`. Find out where Railway shows the time of a commit of the environment WITH its seconds.
 5. Delete the throwaway run directory and its keychain items (`zbm-gate5-sitting.*` for that run id and directory).
 
 ### Approved operating notes (R4-Q5, R4-Q6, Andre 2026-12-21)
@@ -1713,7 +1716,7 @@ backup proof is about stored data, the crash email was received, the observer ke
 on Railway). The runner does not check the health of a service redeployed there: that is your look.
 
 **`committed_at`: when you committed** [Round 21]. A deployment made before the commit does not run the change, although it is newer than the begin. So
-the close files of closed-configuration, secret-commit, routing, the five owner-activations, control-activation and portal also hold
+the close files of closed-configuration, secret-commit, compliance-commission [Round 22], routing, the five owner-activations, control-activation and portal also hold
 `committed_at`: the clock time just BEFORE you approved the LAST commit of the step, with the seconds and the time zone
 (`2026-12-24T14:05:30-08:00`; a blank for the T, UTC for Z and a missing colon are read too). **Note it before you click**: the begin screen and
 `status` of the open step remind you. If you did not note it, look at the activity of the production environment on Railway (dry-run item: where
@@ -1721,6 +1724,18 @@ exactly that time is shown). `COMMITTED_AT_REQUIRED`, `COMMITTED_AT_NOT_READ`, `
 leave the step open: correct the file. `DEPLOYMENT_NOT_AFTER_THE_COMMIT:<service>` and `NOT_DEPLOYED_SINCE` mean: deploy that service once more,
 then read back again. Order in every one of these steps: note the time, commit, deploy, read back. At schedule-activation: read
 back, then deploy backup-trigger.
+[Round 22] More about this time:
+- **With the seconds** (`COMMITTED_AT_NEEDS_THE_SECONDS`): a deployment of the same minute can be older than the commit. If you find no seconds anywhere, give the last
+  second of that minute (`:59`); if a service was deployed in that same minute, deploy it once more.
+- **Several commits in one step.** One time is always enough: the time of the last commit; then every service has to be deployed after it. If you commit service by
+  service and deploy each after its own commit, note the time of each and give `"committed_at": {"coordinator": "...", "observer": "..."}`: a time for every
+  staged service and no other (`COMMITTED_AT_SERVICES`). Each deployment is then compared with its own commit.
+- **Nothing staged at secret-commit.** If the export at its begin shows no staged change, the names are live already: there is no commit, and `committed_at` is left out. The
+  begin screen says so.
+- **Read everything after the last commit**: every `captured_at` in the file, the converged values, the live names and the start command of the commissioning too.
+  `COMMITTED_AT_AFTER_THE_READBACK` names the readback that is older (`read_before_the_commit`).
+- A refusal because of the deployments names ALL services to deploy once more (`deploy_once_more`), not one after the other.
+- The note of capacity names services deployed again after their health was read at their activation: look at them once more.
 
 **Deployment status.** Every export must show `status` for every deployment, from the first one on (the freeze refuses
 `BASELINE_FIELD_MISSING:service.latestDeployment.status`). Known words: SUCCESS; SLEEPING (running only where app sleeping is on);
@@ -1754,6 +1769,9 @@ service by service:
 - only the id or the creation time differs: type `REPLACE <service> <chain head>`.
 The record keeps what was replaced and how it was confirmed. A digest that is wrong in the same way in both files is not noticed, and merge then
 refuses for good.
+[Round 22] `BEFORE_WAS_MADE_AFTER_THE_BEGIN:<service>`: the deployment under `before` was created after the begin, so it cannot be the one that ran then: it is the one the
+change made. Give the earlier one. If its image is another one than the image of now, redeploy that earlier deployment and read back again. A deployment id that the file of the begin gave to
+another service is asked at the terminal, and both services are named.
 
 **The way back while the repoint is only begun** [Round 21, tested]. As long as production-branch-repoint has not PASSED, the run can be given up: put the
 source branch back (the rollback of the step), redeploy, then a new run in a new directory with a new baseline export. The old run may be closed FAIL or left as it
@@ -1771,7 +1789,13 @@ command again. No other step or run can use it. A claim whose step was then clos
 - On a Mac every file and record of a sitting is written through to the disk itself (`F_FULLFSYNC`), not only to the drive's cache. A whole
   sitting does this about 350 times.
 - `provision_operator.py --apply` typed by hand refuses (`WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY`).
-- `CLOCK_IS_BEHIND_THE_LAST_RECORD`: set the Mac's clock, then again.
+- `CLOCK_IS_BEHIND_THE_LAST_RECORD` [Round 22: at every begin and close]: `WAIT_<n>_SECONDS_AND_TRY_AGAIN`, or, from two minutes on,
+  `THE_CLOCK_IS_WRONG_SET_IT_AND_TRY_AGAIN`: compare the Mac's clock with the network. Nothing is begun or closed by such a refusal.
+- [Round 22] `CRASH_AFTER_THE_READBACK:WAIT_AND_READ_THE_SAME_CRASH_AGAIN`: `crashed_at` is later than `captured_at`. Read the same crash again; no second one is needed.
+- [Round 22] `GUARD_AND_EXPORT_DISAGREE:GUARD_OLDER_THAN_THE_DEPLOYMENT:READ_BOTH_AGAIN`: Compliance was deployed after the guard was read. Read the guard, then the export.
+- [Round 22] What the export of the FREEZE showed counts as seen: a rollback made between the freeze and the baseline refuses
+  (`DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST`): deploy that service once more, or freeze again. An admission plan is frozen from an export made after the last record of sitting 1
+  (`BASELINE_NOT_AFTER_SITTING_1:EXPORT_AGAIN`), and knows every id sitting 1 recorded.
 - A run directory is bound by its path and inode. A restart changes neither. A restored backup is another directory: `status` says what
   every command will say, `RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON`. [Round 21: looking at such a
   directory never ends the run, whatever it holds: a backup, another run, nothing. Only a STOP file in it counts: it cannot be told from a
@@ -1800,7 +1824,7 @@ command again. No other step or run can use it. A claim whose step was then clos
 | secret-commit | close `--evidence` | `captured_at`, `committed_at`, `live_names_captured_at`, `live_variable_names`, `readback_matches_frozen_plan`, `services`: detection, ledger, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`), `staged_names`, `staged_services`, `unrelated_staged_changes` |
 | compliance-commission | begin `--evidence` | `captured_at`, `compliance_deployments`, `compliance_variable_names`, `railway_config_apply_used`, `staged_on_compliance` (`LEDGER_SERVICE_URL`, `start_command`), `unrelated_staged_changes` |
 | compliance-commission | begin `--production-export` | a full export |
-| compliance-commission | close `--evidence` | `listener_started`, `log_sha256`, `passes`, `scheduler_started`, `seed_approved`, `seed_sha256`, `start_command_captured_at`, `start_command_readback`, `state` |
+| compliance-commission | close `--evidence` | `committed_at`, `listener_started`, `log_sha256`, `passes`, `scheduler_started`, `seed_approved`, `seed_sha256`, `start_command_captured_at`, `start_command_readback`, `state` |
 | ledger-switch | close `--evidence` | `captured_at`, `compliance_names_captured_at`, `compliance_variable_names`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |
 | routing | close `--evidence` | `captured_at`, `committed_at`, `readback_matches_frozen_plan`, `services`: detection, orchestrator, stripe-gateway (`captured_at`, `deployment_commit`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source_branch`, `source_repo`); ledger (`captured_at`, `deployment_created_at`, `deployment_id`, `image_sha256`, `source`), `staged_services`, `unrelated_staged_changes` |
 | owner-limits | close `--evidence` | `captured_at`, `readback_matches_frozen_plan`, `staged_services`, `unrelated_staged_changes` |

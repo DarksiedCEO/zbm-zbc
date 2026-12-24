@@ -284,7 +284,7 @@ COPIES = {
     "link": 2,  # the names of the two descriptors, from one mapping of this module
     "changes_since": 3, "comparable": 3, "expected_end": 1,  # models that check_baseline returned, for the comparison
     "repoint_check": 4, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
-    "with_ids": 2, "verify_facts": 2, "known_before": 1,  # facts, not evidence
+    "with_ids": 2, "verify_facts": 3, "typed_commits": 1, "known_before": 1,  # facts, not evidence
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
     "": 2, "begin_screen": 1, "status": 1, "_begin": 4, "confirm_replaced": 1, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
     "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1,

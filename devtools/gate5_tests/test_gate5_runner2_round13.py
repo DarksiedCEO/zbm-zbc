@@ -74,7 +74,6 @@ class LiveBase(r11.Admission):
         """closed-configuration begun (its begin record about 61 s in the past, so a converged export stamped now is
         more than CAPTURE_SKEW after it)."""
         names = [x["name"] for x in K.sitting_runner.STEPS if x["name"] != "admission"]
-        chain_pass(self.run, self.plan, *names[:names.index("closed-configuration")])
         past = dt.datetime.now(U) - dt.timedelta(seconds=61)
         real = sr.dt.datetime
 
@@ -83,6 +82,7 @@ class LiveBase(r11.Admission):
             def now(cls, tz=None):
                 return past
         with patch.object(sr.dt, "datetime", Clock):
+            chain_pass(self.run, self.plan, *names[:names.index("closed-configuration")])
             run = sr.open_run(self.run, self.plan)[0]
             run.append("closed-configuration", "UNKNOWN", evidence_sha=hashlib.sha256(uuid.uuid4().bytes).hexdigest(),
                        facts=begin_facts("closed-configuration", self.frozen, run))

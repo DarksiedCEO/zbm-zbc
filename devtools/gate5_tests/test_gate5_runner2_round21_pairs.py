@@ -25,7 +25,7 @@ refused, stamp, svc, when = r18e.refused, run20.stamp, run20.svc, run20.when
 STEPS = landed.STEPS
 WORDS = sorted(run20.STATUS)
 US = dt.timedelta(microseconds=1)
-COMMITTED = ("closed-configuration", "secret-commit", "routing", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance",
+COMMITTED = ("closed-configuration", "secret-commit", "compliance-commission", "routing", "owner-activation:ledger", "owner-activation:legal", "owner-activation:compliance",
              "owner-activation:finance", "owner-activation:seo", "control-activation", "portal")
 DISAGREE = "GUARD_AND_EXPORT_DISAGREE:%s:READ_BOTH_AGAIN"
 
@@ -42,7 +42,8 @@ class SameCompliance(unittest.TestCase):
         return {"services": [{"service": {"name": "compliance"}, "latestDeployment": ld, "variableNames": list(names), "stagedChanges": list(staged)}]}
 
     def guard(self, *words, names=("PORT",)):
-        return {"compliance_deployments": [{"deployment_status": w, "stopped_at": "config.load"} for w in words], "compliance_variable_names": list(names)}
+        return {"compliance_deployments": [{"deployment_status": w, "stopped_at": "config.load"} for w in words], "compliance_variable_names": list(names),
+                "captured_at": "2026-12-24T01:00:00Z"}
 
     def test_every_word_against_every_word(self):
         n = 0
@@ -142,7 +143,7 @@ class Walked(run20.Base):
                 self.assertEqual(self.verify("capacity", "capacity", ev, run, now), code, (name, step))
 
     def test_a_pass_without_the_instant_assumes_nothing(self):
-        for step in (*COMMITTED, "schedule-activation"):
+        for step in (*[s for s in COMMITTED if s != "secret-commit"], "schedule-activation"):  # secret-commit: here nothing was staged (round22_time)
             ev, run, now = self.at("capacity", "capacity")
             run = copy.copy(run)
             run.chain = sr.Chain([{**r, "facts": {k: v for k, v in (r["facts"] or {}).items() if k != "committed_at"}} if r["step"] == step else r for r in run.chain], "0" * 64, False)
@@ -175,7 +176,9 @@ class Walked(run20.Base):
             kind = next(k for s, k, ev, _, _ in self.seen if s == step and "committed_at" in ev)
             ev, run, now = self.at(step, kind)
             begun = self.begun(run, step)
-            read = when(ev["captured_at"]) if "captured_at" in ev else now + dt.timedelta(seconds=60)
+            reads = [ev[k] for k in ("captured_at", "start_command_captured_at", "live_names_captured_at") if k in ev]
+            reads += [r["captured_at"] for r in ev.get("services", {}).values()] + [ev[k]["captured_at"] for k in ("converged_values", "converged_export") if k in ev]
+            read = min(map(when, reads), default=now + dt.timedelta(seconds=60))
             for at, code in ((begun, "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), (begun + US, None), (read, "any"), (read + US, "COMMITTED_AT_AFTER_THE_READBACK")):
                 got = self.verify(step, kind, {**ev, "committed_at": stamp(at)}, run, now)
                 if code == "any":  # as late as the readback: then nothing was deployed after it, where this close shows deployments
@@ -223,7 +226,7 @@ class TheInstantAPersonTypes(landed.Landed):
     def test_the_forms(self):
         for text, want in (("2026-12-24T22:05:30Z", "2026-12-24T22:05:30.000000Z"), ("2026-12-24T14:05:30-08:00", "2026-12-24T22:05:30.000000Z"),
                            ("2026-12-24 14:05:30 -0800", "2026-12-24T22:05:30.000000Z"), (" 2026-12-24t22:05:30.5z ", "2026-12-24T22:05:30.500000Z"),
-                           ("2026-12-24 22:05:30,25 UTC", "2026-12-24T22:05:30.250000Z"), ("2026-12-24 22:05 UTC", "2026-12-24T22:05:00.000000Z"),
+                           ("2026-12-24 22:05:30,25 UTC", "2026-12-24T22:05:30.250000Z"), ("2026-12-24 22:05:00 UTC", "2026-12-24T22:05:00.000000Z"),
                            ("2026-12-24 9:05:30Z", "2026-12-24T09:05:30.000000Z")):
             self.assertEqual(sr.typed_instant(text), want)
         for text in ("2026-12-24T22:05:30", "14:05", "2026-13-24T22:05:30Z", "2026-12-24T25:05:30Z", "yesterday", "", None, 5, "2026-12-24", "24.12.2026 14:05:30Z"):
@@ -232,6 +235,14 @@ class TheInstantAPersonTypes(landed.Landed):
             self.assertEqual(str(c.exception), "COMMITTED_AT_NOT_READ")
             for said in ("just BEFORE you approved the last commit", "the time zone", "activity of the production environment on Railway"):
                 self.assertIn(said, c.exception.more[0]["committed_at"])
+
+    def test_without_the_seconds(self):
+        """Round 22 (K14, rt-gremlin): it was read as the first second of the minute, so a deployment 20 seconds before the commit passed."""
+        for text in ("2026-12-24T22:05Z", "2026-12-24 14:05 -08:00", "2026-12-24 22:05 UTC"):
+            with self.assertRaises(sr.Refused) as c:
+                sr.typed_instant(text)
+            self.assertEqual(str(c.exception), "COMMITTED_AT_NEEDS_THE_SECONDS")
+            self.assertIn(":59", c.exception.more[0]["how"])
 
     def test_before_the_commit_the_screen_and_status_name_it(self):
         self.assertEqual(set(sr.COMMITTED_STEPS), set(COMMITTED))

@@ -973,7 +973,7 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting', sittin
             schema='gate5-frozen-plan-v1', status='HOLD', executable=False, provider_calls=0, kind='admission',
             baseline_sha256=sha(baseline_raw.encode()), baseline_captured_at=b['captured_at'],
             input_sha256={n: sha(inputs[n]) for n in INPUTS},
-            target=target, sitting1=sitting1(target),
+            target=target, sitting1=sitting1(target), seen_at_freeze=seen_at_freeze(b),
             open_decisions=[d['id'] for d in decision_rows if d['status'] != 'RESOLVED'],
             preserve=preserve, preserve_env=model['env'], reviewed_head_commit=None)
     return dict(
@@ -983,12 +983,17 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting', sittin
         # The exact target the sitting must act on; the runner binds the run to it and compares the baseline to it.
         target={'project_id': env['project']['id'], 'environment_id': env['environment']['id'], 'services': ids,
                 'volumes': {n: v['id'] for n, v in vols.items()}},
+        seen_at_freeze=seen_at_freeze(b),
         open_decisions=[d['id'] for d in decision_rows if d['status'] != 'RESOLVED'],
         remaining_slots=remaining, preserve=preserve, preserve_env=model['env'],
         untouched_services=sorted(set(EXISTING) - set(OWNERS)),
         production_branch=plan['production_branch'], reviewed_head_commit=reviewed_head,
         phases=retire_phases(adopt_phases(plan['phases']), model), prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
         preservation=plan['preservation'], approved_decisions=plan['approved_decisions'])
+
+def seen_at_freeze(b):
+    """Round 22 (K4): {service: [deployment id, creation time]} the export showed: the run does not accept an older one later."""
+    return {s['service']['name']: [s['latestDeployment']['id'], s['latestDeployment']['at']] for s in b['services'] if s['latestDeployment'] is not None}
 
 ADOPT_PHASE = {'name': 'new-resources-adopt', 'operations': [],
                'gate': 'Path A (round 12/13): the 5 services and 3 volumes the first sitting created are ADOPTED: '

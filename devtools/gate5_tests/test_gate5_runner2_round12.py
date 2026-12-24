@@ -353,7 +353,7 @@ class MutagenRT12(r11.Admission):
 
         def read(d1, target):
             b = real(d1, target)
-            return (dict(b[0], head_seq=b[0]["head_seq"] + 1), b[1]) if changed else b
+            return (dict(b[0], head_seq=b[0]["head_seq"] + 1), *b[1:]) if changed else b
 
         def confirm(phrase):
             changed.append(phrase)
