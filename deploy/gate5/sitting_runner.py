@@ -586,7 +586,8 @@ STEPS = [
         'equal what the frozen plan leaves; the admission run later compares production with it',
         'The end state must show, for every service, a deployment created after the begin of the last step that changed it (round 20). '
         'NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, DEPLOYMENT_GONE or an OLDER deployment names the service: redeploy its '
-        'current configuration (a removed one too), look at its health again, take a fresh export and close again. SLEEPING is accepted. '
+        'current configuration (a removed one too), look at its health again, take a fresh export and close again; for '
+        'SERVICE_NOT_RUNNING_YET only wait and export again. SLEEPING counts as running only where app sleeping is on. '
         'No earlier step is closed again: what it proved is recorded and compares nothing with the later deployment'],
         'None: read-only. Admission stays closed.', 'capacity'),
     step('admission', 'operator', ['capacity'], ['Alert inbox evidence, operator-run report, live Stripe configuration, SOW 4.1 price, capacity report, explicit founder GO'],
@@ -1665,7 +1666,11 @@ class Run:
         record is written is chained as a STOP record right after it."""
         with signals_blocked():
             r = self._append(name, status, evidence_sha, note, facts)
-            if status not in ('FAIL', 'STOP') and stop_sighted(self.d, 'STOP_FILE_DURING_RECORD') is not None:
+            try:
+                sighted = status not in ('FAIL', 'STOP') and look_patiently(lambda: stop_sighted(self.d, 'STOP_FILE_DURING_RECORD')) is not None
+            except Refused:
+                sighted = False  # round 20: no answer: the record stands; every caller looks again (the writer's GO, the frame's last look)
+            if sighted:
                 # Round 6: a STOP that arrived while this record was written ends the command non-zero (never
                 # 'perform actions' or PASS); the halt (latch, STOP record, FAIL of a begun step) goes through halt.
                 halt(self, name, 'STOP_SEEN', 'STOP_FILE_DURING_RECORD', revoke=status == 'PASS')
@@ -1777,13 +1782,20 @@ class Run:
                 return
             except Refused:
                 # Round 20: a write that was refused or timed out may have landed: the head is read back.
-                try:
-                    if self.ks.get_head(self.m['run_id']) == head_value(seq, rsha, status):
-                        return
-                except (Refused, OSError):
-                    pass  # no answer: the next load reads the head and decides (a head without its record is a crash)
+                if self._landed(head_value(seq, rsha, status)):
+                    return
                 if delay is None or not retry_wait(delay):
                     raise
+
+    def _landed(self, head):
+        """Whether the head is there after all. No answer is asked again (about 4 s); still none: the next load reads the head and
+        decides (a head without its record is an uncertain write, R4-Q5 a)."""
+        for delay in (0.5, 1.0, 2.0, None):
+            try:
+                return self.ks.get_head(self.m['run_id']) == head
+            except (Refused, OSError):
+                if delay is None or not retry_wait(delay):
+                    return False
 
 def _drop(tmp):
     """Remove a temporary file of this process; a second try, then it is left (load_chain knows a record's other name)."""
@@ -2372,6 +2384,17 @@ def open_blockers(name):
                   and (name in d['blocks'] or name.split(':')[0] in d['blocks']
                        or (name == 'decisions' and d['status'] not in ('DEFERRED', 'FOUNDER_CONFIRMATION_REQUIRED'))))
 
+def next_of(name, writer_state):
+    """What the operator does with a step that is open."""
+    if name == 'decisions':
+        return 'close decisions --result PASS (it asks for the fingerprints again)'
+    if BY_NAME[name]['kind'] != 'writer':
+        return 'perform the actions that are not done yet, then close with evidence'
+    if writer_state:
+        return 'the writer ran: close ' + name + ' --result PASS reads its state file'
+    return ('no writer-state.json: the writer was never released, and it can be started only once (R6-Q1): this run cannot go on; close '
+            + name + ' --result FAIL and contact the coordinator')
+
 def status(d):
     """Round 4: taken under a SHARED lock, so it never reads a transition half written (no false INVALID while a
     begin or close writes). A writer holding the lock past STATUS_LOCK_WAIT_SECONDS (e.g. waiting at a typed
@@ -2480,6 +2503,11 @@ def status(d):
             except Refused as e:
                 out['control_schedule_activation_deadline'] = 'UNAVAILABLE:' + safe_text(e)[:60]
         answered(out, latch)
+        opened = next((n for n, st in state.items() if st == 'UNKNOWN'), None)
+        if opened is not None and out['stopped'] is False:
+            # Round 20: a step that is begun although its command could not say so (a terminal gone, no answer): its actions again.
+            s = BY_NAME[opened]
+            out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, _there(d / 'writer-state.json') is not False)}
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
         if (kind_of[0] and out['stopped'] is False and chain_ok == 'VALID' and registry == 'VALID' and sitting1 in (None, 'VALID')
@@ -3295,7 +3323,14 @@ def last_changes(frozen, run):
             out.update({n: (step, begun['at']) for n in services_changed(frozen, run, step)})
     return out
 
-NOT_RUNNING = ('FAILED', 'CRASHED', 'REMOVED', 'REMOVING', 'SKIPPED', 'BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING', 'NEEDS_APPROVAL')
+def runs_now(ev, name, status):
+    """The status Railway shows is one of a running service (freeze_plan.DEPLOYMENT_STATUSES); the refusal says what to do."""
+    state = freeze_plan.DEPLOYMENT_STATUSES[status]
+    if state == 'asleep':
+        deploy = next(s['config']['deploy'] for s in ev['services'] if s['service']['name'] == name)
+        state = 'running' if deploy.get('sleepApplication') is True else 'down'
+    need(state != 'passing', 'SERVICE_NOT_RUNNING_YET:' + name + ':' + status + ':WAIT_AND_EXPORT_AGAIN')
+    need(state == 'running', 'SERVICE_NOT_RUNNING:' + name + ':' + status + ':REDEPLOY_AND_EXPORT_AGAIN')
 
 def made_after(ev, name, step, begun):
     """The deployment an export shows of `name`: there is one, with its status, created after `begun` (the begin of `step`)."""
@@ -3310,7 +3345,7 @@ def runs_the_plan(ev, frozen, run):
     said = []
     for name, (step, begun) in sorted(last_changes(frozen, run).items()):
         ld = made_after(ev, name, step, begun)
-        need(ld['status'] not in NOT_RUNNING, 'SERVICE_NOT_RUNNING:' + name + ':' + ld['status'])
+        runs_now(ev, name, ld['status'])
         said.append('%s (%s, %s)' % (name, step, ld['status']))
     for s in ev['services']:  # the frozen plan changes every service (tested); one it did not change must run something all the same
         need(s['latestDeployment'] is not None, 'NOT_DEPLOYED:' + s['service']['name'])
@@ -4412,6 +4447,7 @@ def say(d, run, name, text):
     show(text)
 
 LANDED = {'PASS': 'PASS_COMMITTED_THEN_', 'UNKNOWN': 'STEP_IS_BEGUN_THEN_'}
+SEE_STATUS = {'the_step_is_begun': 'do not begin it again: status --run <run> shows its actions and what comes next'}
 
 class Command:
     """Round 18: the ONE frame of every command that changes a run (init, begin, close, stop). On entry, BEFORE the lock
@@ -4478,7 +4514,7 @@ class Command:
         if run is None or run.halted or run.landed not in LANDED or 'LEFT_OPEN' in text:
             return error if isinstance(error, Refused) else Refused('NOT_DONE:' + text + ':TRY_AGAIN')
         new = Refused(LANDED[run.landed] + text)
-        new.more = getattr(error, 'more', ())
+        new.more = getattr(error, 'more', ()) or ([SEE_STATUS] if run.landed == 'UNKNOWN' else ())
         return new
 
     def look_at_the_run(self):
@@ -4659,8 +4695,9 @@ def guard_first(run, name, evidence, kind):
     Round 20: an unexpected error in here is no fact: a plain refusal (load_evidence, verify_pre). File-level refusals before anything
     is read (missing, unreadable, not a regular file, too large) leave the run open."""
     data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
+    marked = data.startswith(codecs.BOM_UTF8)
     try:
-        _, obj = strict_json(data, 'EVIDENCE')
+        _, obj = strict_json(data[3:] if marked else data, 'EVIDENCE')
     except Refused:
         fatal = guard_fatal_scan(data)
         if fatal is None:
@@ -4673,6 +4710,7 @@ def guard_first(run, name, evidence, kind):
     except Refused as e:
         halt(run, name, str(e))
         raise
+    need(not marked, 'EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE')  # round 20: good otherwise; nothing begun
 
 def verify_pre(run, name, kind, ev, d, frozen, ev_sha):
     """verify_facts() of pre-evidence at begin: a fatal guard finding halts; an unexpected error is a plain refusal (nothing is begun)."""
@@ -5580,6 +5618,17 @@ STOP_DURING_WRITER = 'STOP_DURING_WRITER'
 
 STOP_LOOK_PATIENCE_SECONDS = 2.0
 
+def look_patiently(look):
+    """A look for a stop after a record has landed: one that gets no answer is repeated for STOP_LOOK_PATIENCE_SECONDS."""
+    end = time.monotonic() + STOP_LOOK_PATIENCE_SECONDS
+    while True:
+        try:
+            return look()
+        except Refused as e:
+            if str(e) != STOP_UNREADABLE or time.monotonic() >= end:
+                raise
+        time.sleep(WRITER_STOP_POLL_SECONDS)
+
 class StopWatch:
     """The look for a stop every WRITER_STOP_POLL_SECONDS while the writer runs. Round 20: a look that gets no answer is repeated; no
     answer for STOP_LOOK_PATIENCE_SECONDS ends the writer (a stop could not be seen any more)."""
@@ -5750,7 +5799,7 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=
         if sig is not None:
             raise Interrupted(sig)
         # An out-of-band STOP that landed with the record: no GO (the step then fails FAIL + STOP).
-        stop_seen(run, name, 'STOP_SEEN_BEFORE_GO', 'STEP_FAILED_STOPPED:' + name + ':RUN_STOPPED_BEFORE_GO')
+        look_patiently(lambda: stop_seen(run, name, 'STOP_SEEN_BEFORE_GO', 'STEP_FAILED_STOPPED:' + name + ':RUN_STOPPED_BEFORE_GO'))
         with contextlib.suppress(Refused):  # round 20: a line nobody can see is no reason to end a step that took its latch
             show(json.dumps({'step': name, 'status': 'UNKNOWN', 'latch': 'taken', 'planned_writes': writes}))
         run.writer_released = True

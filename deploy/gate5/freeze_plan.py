@@ -217,6 +217,12 @@ OPEN_OBJECTS = ('environment', 'tracing')  # closed to no keys (round 6)
 # that a later step needs is never first demanded after the repoint.
 LATEST_DEPLOYMENT_KEYS = ({'id', 'at', 'status'}, set())
 DEPLOYMENT_STATUS = re.compile('[A-Z][A-Z_]{1,31}')
+# Round 20: every status this runner knows (Railway's list), and what it means for a service that has to run at the end. Any other word
+# refuses by name in every export, so already at the freeze and the baseline. asleep: running only where sleepApplication is on.
+DEPLOYMENT_STATUSES = {
+    'SUCCESS': 'running', 'SLEEPING': 'asleep',
+    'BUILDING': 'passing', 'DEPLOYING': 'passing', 'INITIALIZING': 'passing', 'QUEUED': 'passing', 'WAITING': 'passing', 'REMOVING': 'passing',
+    'FAILED': 'down', 'CRASHED': 'down', 'REMOVED': 'down', 'SKIPPED': 'down', 'NEEDS_APPROVAL': 'down'}
 # Round 14 (rt-nemesis unowned-surface:phase_templates.py:164; brief item 1; the coordinator's read-only Railway check
 # 2026-12-22 08:40 PT, r14/live-railway-readonly-20261222b.md): the deploy settings an export may carry are DERIVED,
 # not hand-picked: every update_service argument phase_templates stages (its 'limits' as Railway reports them:
@@ -688,6 +694,7 @@ def check_baseline_values(b, expect, staged=None):
         ld = s['latestDeployment']
         need(ld is None or (uuid_ok(ld.get('id')) and _instant(ld.get('at')) and _str(ld.get('status'), DEPLOYMENT_STATUS)),
              'BASELINE_VALUE:latestDeployment')
+        need(ld is None or ld['status'] in DEPLOYMENT_STATUSES, 'DEPLOYMENT_STATUS_NOT_KNOWN:' + s['service']['name'] + ':' + str(ld and ld['status']))
         need(ld is None or _instant(ld['at'], latest), 'BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:' + s['service']['name'])
         d = s['domains']
         need(set(d) == {'serviceDomains', 'customDomains'}

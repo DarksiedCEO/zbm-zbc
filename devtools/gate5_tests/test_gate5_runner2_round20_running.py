@@ -38,9 +38,10 @@ MUST_RUN = {"production-branch-repoint": (), "closed-configuration": SEVEN, "sec
 LAST = {"detection": "routing", "orchestrator": "routing", "stripe-gateway": "routing", "ledger": "owner-activation:ledger", "legal": "owner-activation:legal",
         "compliance": "owner-activation:compliance", "finance": "owner-activation:finance", "seo": "owner-activation:seo", "coordinator": "control-activation",
         "observer": "control-activation", "backup-trigger": "schedule-activation", "client-portal": "portal"}
-STATUS = {  # every word of Railway's list -> may a service end the sitting with it
-    "SUCCESS": True, "SLEEPING": True, "FAILED": False, "CRASHED": False, "REMOVED": False, "REMOVING": False, "SKIPPED": False, "BUILDING": False,
-    "DEPLOYING": False, "INITIALIZING": False, "QUEUED": False, "WAITING": False, "NEEDS_APPROVAL": False}
+STATUS = {  # every word of Railway's list -> may a service end the sitting with it; if not, what the refusal tells the operator to do
+    "SUCCESS": None, "SLEEPING": "down", "FAILED": "down", "CRASHED": "down", "REMOVED": "down", "SKIPPED": "down", "NEEDS_APPROVAL": "down",
+    "BUILDING": "wait", "DEPLOYING": "wait", "INITIALIZING": "wait", "QUEUED": "wait", "WAITING": "wait", "REMOVING": "wait"}
+SAID = {None: None, "down": "SERVICE_NOT_RUNNING:%s:%s:REDEPLOY_AND_EXPORT_AGAIN", "wait": "SERVICE_NOT_RUNNING_YET:%s:%s:WAIT_AND_EXPORT_AGAIN"}
 EXPORTS = {("new-resources", "adopt"), ("closed-configuration", "converge"), ("closed-configuration", "staged"), ("secret-provision", "inventory"),
            ("secret-commit", "writer_export"), ("capacity", "capacity")}
 
@@ -141,12 +142,38 @@ class EndState(Base):
         self.assertRegex(self.refusal(ev, run, now), "^NOT_DEPLOYED_SINCE:closed-configuration:|^NOT_DEPLOYED_SINCE:schedule-activation:backup-trigger$")
 
     def test_the_status_railway_shows(self):
-        for word, fine in STATUS.items():
+        for word, end in STATUS.items():
             for name in ("legal", "client-portal"):
                 ev, run, now = self.at("capacity", "capacity")
                 svc(ev["end_state_export"], name)["latestDeployment"]["status"] = word
-                self.assertEqual(self.refusal(ev, run, now), None if fine else "SERVICE_NOT_RUNNING:%s:%s" % (name, word))
-        self.assertEqual({w for w, fine in STATUS.items() if not fine}, set(K.sitting_runner.NOT_RUNNING))
+                self.assertEqual(self.refusal(ev, run, now), end and SAID[end] % (name, word))
+        self.assertEqual({w: "wait" if s == "passing" else None if s == "running" else "down" for w, s in K.freeze_plan.DEPLOYMENT_STATUSES.items()}, STATUS)
+
+    def test_asleep_is_running_only_where_app_sleeping_is_on(self):
+        ev = self.at("capacity", "capacity")[0]["end_state_export"]
+        for on, want in ((True, None), (False, "down"), (None, "down")):
+            svc(ev, "legal")["config"]["deploy"]["sleepApplication"] = on
+            self.assertEqual(refused(sr.runs_now, ev, "legal", "SLEEPING"), want and SAID[want] % ("legal", "SLEEPING"))
+
+    def test_a_word_nobody_listed_refuses_by_name_from_the_first_export_on(self):
+        for step, kind in (("baseline", "baseline"), *sorted(EXPORTS)):
+            ev, run, now = self.at(step, kind)
+            svc(export_of(ev), "legal")["latestDeployment"]["status"] = "COMPLETED"
+            self.assertEqual(self.verify(step, kind, ev, run, now), "DEPLOYMENT_STATUS_NOT_KNOWN:legal:COMPLETED", (step, kind))
+        b, _ = rs.live_shape_export("sitting", captured="2026-12-22T18:00:00Z")
+        svc(b, "legal")["latestDeployment"]["status"] = "COMPLETED"
+        self.assertEqual(refused(fp.check_baseline, b, "sitting"), "DEPLOYMENT_STATUS_NOT_KNOWN:legal:COMPLETED")
+
+    def test_the_service_that_is_crashed_on_purpose(self):
+        """crash-notification makes a deployment of backup-trigger crash; schedule-activation, the next step, deploys it again, so the
+        honest sitting needs no other redeploy. Left as it crashed, the end state names it."""
+        ev, run, now = self.at("capacity", "capacity")
+        crash = self.at("crash-notification", "crash")[0]
+        self.assertEqual((crash["service"], crash["deployment_status"]), ("backup-trigger", "CRASHED"))
+        self.assertIn("Then deploy backup-trigger", " ".join(next(s["actions"] for s in K.sitting_runner.STEPS if s["name"] == "schedule-activation")))
+        self.assertIsNone(self.refusal(ev, run, now))
+        self.deploy(ev, "backup-trigger", {"id": crash["deployment_id"], "at": crash["deployment_created_at"], "status": "CRASHED"})
+        self.assertEqual(self.refusal(ev, run, now), "NOT_DEPLOYED_SINCE:schedule-activation:backup-trigger")
 
     def test_the_way_out_is_a_redeploy_and_a_fresh_export(self):
         ev, run, now = self.at("capacity", "capacity")

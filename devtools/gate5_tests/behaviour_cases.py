@@ -509,7 +509,7 @@ REGISTRY = ("EVIDENCE_REGISTRY", "EVIDENCE_REGISTRY_BROKEN", "EVIDENCE_REGISTRY_
             "JSON_TOO_DEEP", *("EVIDENCE_MARKER_" + x for x in ("NOT_A_REGULAR_FILE", "TOO_LARGE", "NOT_UTF8", "MALFORMED", "DUPLICATE_KEY", "NON_FINITE_NUMBER",
                                                                 "NOT_AN_OBJECT", "TOO_MANY_VALUES", "BAD_CHARACTER", "UNREADABLE")),
             "EVIDENCE_REGISTRY_CONFLICT", "EVIDENCE_ALREADY_USED", "KEYSTORE_READ_FAILED", "EVIDENCE_REGISTRY_BUSY")
-STATUS = ("SUCCESS", "SLEEPING", "FAILED", "CRASHED", "REMOVED", "REMOVING", "SKIPPED", "BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "WAITING", "NEEDS_APPROVAL")
+STATUS = ("SUCCESS", "SLEEPING", "FAILED", "CRASHED", "REMOVED", "REMOVING", "SKIPPED", "BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "WAITING", "NEEDS_APPROVAL", "COMPLETED")
 
 
 def round20_cases(frozen, seen):
@@ -523,7 +523,7 @@ def round20_cases(frozen, seen):
         def ends(s=s):
             ev = copy.deepcopy(capacity["end_state_export"])
             next(x for x in ev["services"] if x["service"]["name"] == "legal")["latestDeployment"]["status"] = s
-            return told(sr.runs_the_plan, ev, frozen, run)
+            return told(sr.runs_the_plan, ev, frozen, run) if s != "COMPLETED" else told(sr.export_for, ev, frozen, None, now, "END_STATE")
         out["the end state runs|" + s] = ends
     begun = [i for i, r in enumerate(run.chain) if r["status"] == "UNKNOWN" and r["step"] not in ("baseline", "decisions")]
     for i in begun:

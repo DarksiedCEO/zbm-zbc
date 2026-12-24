@@ -1,0 +1,554 @@
+"""Round 20 (REDESIGN of what may end a run; brief gate5-runner2-round20.md, R1): one closed table of causes, one function that ends a
+run, and every place that calls it or catches an exception, listed here. Then: evidence is claimed before the commit, in every
+order; damage needs two reads; what gave no answer ends nothing and passes nothing. Synthetic data only."""
+import ast
+import collections
+import contextlib
+import errno
+import io
+import json
+import os
+import shutil
+import sys
+import time
+import types
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+TESTS = Path(__file__).resolve().parent
+GATE5 = TESTS.parents[1] / "deploy/gate5"
+sys.path.insert(0, str(GATE5))
+sys.path.insert(0, str(TESTS))
+import provision_operator as po  # noqa: E402
+import sitting_runner as sr  # noqa: E402
+import runner2_support as rs  # noqa: E402
+import test_gate5_runner2 as T  # noqa: E402
+import test_gate5_runner2_round11 as r11  # noqa: E402
+import test_gate5_runner2_round13 as r13  # noqa: E402
+import test_gate5_runner2_round18_stop as r18  # noqa: E402
+from table_pins import K  # noqa: E402
+
+refused = r13.refused
+TREE = ast.parse((GATE5 / "sitting_runner.py").read_text())
+STEPS = [s["name"] for s in K.sitting_runner.STEPS]
+NOBLOCK = lambda: patch.object(sr, "open_blockers", lambda n: [])  # noqa: E731
+
+# cause -> class. operator: a person said stop. fact: evidence that was read says something fatal. begun: a change that cannot be
+# taken back was started and its outcome is unknown. damage: two full reads prove it.
+CAUSES = {"STOP_SEEN": "operator", "STOP_COMMAND": "operator", "OPERATOR_FAIL": "operator", "SIGNAL": "operator", "SITTING1_STOPPED": "operator",
+          "RAILWAY_CONFIG_APPLY_USED": "fact", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": "fact", "GUARD_EVIDENCE_MALFORMED": "fact",
+          "GUARD_EVIDENCE_UNDECODABLE": "fact", "RECORD_UNCERTAIN": "begun", "WRITER_UNFINISHED": "begun", "RUN_DAMAGED": "damage",
+          "REGISTRY_DAMAGED": "damage", "EVIDENCE_CLAIMED_ELSEWHERE": "damage", "SITTING1_CHANGED": "damage"}
+# every call that ends a run, and every one that makes a stop durable for a cause or a computed source: (function, as written)
+HALTS = {("Command.look_at_sitting1", "'SITTING1_STOPPED'"), ("Run._commit", "'RECORD_UNCERTAIN'"), ("Run._commit", "'STOP_SEEN'"), ("Run.append", "'STOP_SEEN'"),
+         ("_close", "'WRITER_UNFINISHED'"), ("_close_locked", "'OPERATOR_FAIL' if reason is None else 'WRITER_UNFINISHED'"), ("_run_writer", "'STOP_SEEN'"),
+         ("_run_writer", "'WRITER_UNFINISHED'"), ("end_or_leave", "*ends"), ("guard_first", "fatal"), ("guard_first", "str(e)"),
+         ("registry_guard", "'EVIDENCE_CLAIMED_ELSEWHERE'"), ("registry_guard", "'REGISTRY_DAMAGED'"), ("sitting1_bound.__enter__", "cause"),
+         ("stop", "'STOP_COMMAND'"), ("stop_seen", "'STOP_SEEN'"), ("verify_pre", "str(e)")}
+SEEN = {("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"), ("latch_read", "found=('KEY_STORE',)"), ("load_chain", "found=('CHAIN',)"),
+        ("state_read", "found=('CHAIN',)"), ("status.look", "found=tuple(found)"), ("stop", "decided='STOP_COMMAND'")}
+
+
+def nodes(tree=TREE, where=()):
+    for c in ast.iter_child_nodes(tree):
+        yield c, ".".join(where)
+        yield from nodes(c, (*where, c.name) if isinstance(c, (ast.FunctionDef, ast.ClassDef)) else where)
+
+
+class OneFunctionEnds(unittest.TestCase):
+    maxDiff = None
+
+    def test_the_causes(self):
+        self.assertEqual({c: kind for c, (kind, _) in K.sitting_runner.ENDS.items()}, CAUSES)
+        for cause in ("KEYSTORE_READ_FAILED", "EVIDENCE_REGISTRY_BUSY", "RUN_LOCKED", "WRITER_TIMEOUT", "CANNOT_PRINT", "x"):
+            self.assertEqual(refused(sr.halt, None, "merge", cause), "CAUSE_WITHOUT_A_ROW")
+            self.assertEqual(refused(sr.stop_sighted, Path("/x"), "w", decided=cause), "CAUSE_WITHOUT_A_ROW")
+
+    def test_every_place_that_ends_a_run(self):
+        halts, seen = collections.Counter(), collections.Counter()
+        for n, where in nodes():
+            name = getattr(n.func, "id", "") if isinstance(n, ast.Call) else ""
+            if name == "halt":
+                halts[where, ast.unparse(n.args[2])] += 1
+            elif name == "stop_sighted" and n.keywords:
+                seen[where, ",".join(k.arg + "=" + ast.unparse(k.value) for k in n.keywords)] += 1
+        self.assertEqual((dict(halts), dict(seen)), (dict.fromkeys(HALTS, 1), dict.fromkeys(SEEN, 1)))
+
+    def test_nothing_else_writes_a_stop(self):
+        """The latch, the STOP file, a marker and a STOP or FAIL record are written by these functions only."""
+        writers = collections.defaultdict(set)
+        for n, where in nodes():
+            if isinstance(n, ast.Call):
+                f = getattr(n.func, "id", getattr(n.func, "attr", ""))
+                if f in ("write_stop", "latch_stop", "_mark_stop", "set_stop") or (f == "append" and len(n.args) > 1 and getattr(n.args[1], "value", "") in ("STOP", "FAIL")):
+                    writers[f].add(where)
+        self.assertEqual(writers, {"write_stop": {"halt"}, "latch_stop": {"halt"}, "_mark_stop": {"stop_sighted"}, "append": {"halt"},
+                                   "set_stop": {"latch_stop", "stop_latched_read_only"}})  # a stop that is already seen gets its latch
+
+    def test_every_except_clause(self):
+        """Function -> what it catches and whether the exception goes on (raise) or is answered. A new one fails here."""
+        got = collections.defaultdict(list)
+        for n, where in nodes():
+            if isinstance(n, ast.ExceptHandler):
+                does = "raise" if any(isinstance(x, ast.Raise) for x in ast.walk(n)) else "answer"
+                got[where].append((ast.unparse(n.type) if n.type else "*") + " " + does)
+        self.assertEqual(dict(got), CLAUSES)
+
+    def test_the_decision_about_an_exception(self):
+        class Run(types.SimpleNamespace):
+            def status(self, n):
+                return self.step
+
+        def run(step=None, pending=None, released=False, halted=False):
+            return Run(step=step, chain=types.SimpleNamespace(pending=pending), writer_released=released, halted=halted)
+        sig, code = sr.Interrupted(15), sr.Refused("KEYSTORE_READ_FAILED")
+        for r, error, want in ((None, code, None), (run(), code, None), (run("UNKNOWN"), code, None), (run("UNKNOWN"), OSError(5, "x"), None),
+                               (run("UNKNOWN"), KeyboardInterrupt(), None), (run("UNKNOWN", pending=(2, "PASS")), code, "RECORD_UNCERTAIN"),
+                               (run(pending=(1, "UNKNOWN")), OSError(5, "x"), "RECORD_UNCERTAIN"), (run("UNKNOWN", released=True), code, "WRITER_UNFINISHED"),
+                               (run("UNKNOWN"), sig, "SIGNAL"), (run(), sig, None), (run(pending=(1, "UNKNOWN")), sig, "SIGNAL"),
+                               (run("UNKNOWN", pending=(2, "PASS"), halted=True), code, None)):
+            got = sr.ends_for(r, "merge", error)
+            self.assertEqual(got and got[0], want, (vars(r) if r else None, error))
+
+
+CLAUSES = {
+    "": ["Exception answer", "BaseException raise", "SystemExit raise", "Refused raise", "BaseException raise"],
+    "Command.__enter__": ["OSError raise", "Refused raise", "BaseException raise"], "Command.__exit__": ["Refused raise", "Refused raise"],
+    "RegistryLock.__enter__": ["FileExistsError answer", "BlockingIOError raise"],
+    "Rehearsal.write_secrets": ["(provision_operator.Refused, credential_plan.Refused) raise"], "Run._anchor": ["Refused raise"],
+    "Run._commit": ["Refused raise", "Refused answer", "FileExistsError raise", "OSError raise"], "Run._landed": ["(Refused, OSError) answer"],
+    "Run.append": ["Refused answer"], "RunLock.__enter__": ["OSError raise"], "StopWatch.look": ["Refused answer"], "_begin": ["BaseException raise"],
+    "_close": ["BaseException answer"], "_drop": ["FileNotFoundError answer", "OSError answer"], "_git": ["UnicodeDecodeError raise"],
+    "_guard_fatal_text": ["(ValueError, RecursionError) answer"],
+    "_kill_group": ["(ProcessLookupError, PermissionError) answer", "subprocess.TimeoutExpired answer"],
+    "_mark_stop": ["FileExistsError answer", "OSError answer", "OSError answer"], "_run_writer": ["Refused raise", "Refused answer"],
+    "_there": ["OSError answer"], "_tmp_with": ["BaseException raise"],
+    "_verify_kind": ["freeze_plan.Refused raise", "(ValueError, TypeError, AttributeError, KeyError) raise"],
+    "_wait_watching_stop": ["subprocess.TimeoutExpired raise"],
+    "baseline_check": ["Refused raise", "freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError) raise"],
+    "begin": ["Interrupted raise"],
+    "binding_check": ["(provision_operator.Refused, ValueError, TypeError, KeyError, AttributeError) raise", "freeze_plan.Refused raise"],
+    "bound_run_id": ["(Refused, ValueError, RecursionError, AttributeError) answer"],
+    "bounded_read": ["(OSError, TypeError, ValueError) raise", "OSError raise"], "canonical_instant": ["(ValueError, OverflowError) raise"],
+    "claim_held": ["FileExistsError raise"],
+    "confirm": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
+    "confirm_custody": ["Refused raise"], "confirm_decisions": ["freeze_plan.Refused raise"],
+    "create_manifest": ["Refused raise", "FileExistsError raise", "OSError raise"], "decisions_obj": ["freeze_plan.Refused raise"],
+    "exists": ["FileNotFoundError answer"],
+    "export_for": ["freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError) raise"],
+    "guard_first": ["Refused raise", "Refused raise"], "guard_shaped": ["Refused answer"], "guard_text": ["UnicodeDecodeError answer"],
+    "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
+    "interruptible.__enter__": ["BaseException raise"], "latch_stop": ["(Refused, OSError) answer"],
+    "load_evidence_full": ["Refused raise", "Exception raise"], "look_patiently": ["Refused raise"],
+    "read_fingerprint": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
+    "registry_check": ["Refused raise"], "registry_guard": ["OSError raise", "Refused raise"], "registry_state": ["Refused answer"],
+    "rehearse": ["(Refused, freeze_plan.Refused) raise", "Exception raise"], "rehearse_at_freeze": ["Refused raise"],
+    "repair_onetime": ["(Refused, OSError) raise"], "repoint_readiness": ["Refused raise"], "run_dir": ["Refused answer"],
+    "run_tool": ["(OSError, ValueError, subprocess.SubprocessError) raise"],
+    "run_writer_process": ["(ValueError, OSError) answer", "BaseException raise", "OSError answer", "OSError answer"],
+    "same_file": ["OSError answer"], "show": ["(OSError, ValueError) raise"], "signals_trapped.__enter__": ["ValueError answer"],
+    "sitting1_bound.__enter__": ["Refused raise", "Refused raise"],
+    "sitting1_held.__enter__": ["Refused raise", "OSError raise", "Refused raise", "OSError raise", "Refused raise", "BaseException raise"],
+    "sitting1_seen_stopped": ["(Refused, OSError) answer"], "state_read": ["OSError raise", "Refused raise"],
+    "status": ["Refused answer", "Refused answer", "Refused answer", "(Refused, OSError) answer", "Refused answer", "Refused answer"],
+    "status.latch_of": ["(Refused, OSError) answer"], "status.look": ["Refused answer"], "stop": ["(Refused, OSError) answer"],
+    "stop_claims": ["(Refused, OSError, ValueError) answer"],
+    "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"],
+    "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"],
+    "write_atomic": ["FileExistsError raise"], "write_stop": ["OSError answer"]}
+
+
+class Killed(BaseException):
+    pass
+
+
+class Claims(r18.Base):
+    """Correction 3: the evidence belongs to this run and step before a record says so. A command that dies at any point leaves no
+    record whose evidence another run or step could use, and the same command can always be given again."""
+
+    @contextlib.contextmanager
+    def dying(self, at):
+        """The process dies at point `at` (key-store writes and reads, links, new files): nothing more is written after it."""
+        n, dead = [0], []
+
+        def point():
+            n[0] += 1
+            if n[0] == at:
+                dead.append(1)
+            if dead:
+                raise Killed()
+
+        def through(real):
+            return lambda *a, **k: (point(), real(*a, **k))[1]
+        opened = os.open
+
+        def o(path, flags, *a, **k):
+            if flags & os.O_CREAT and str(self.root) in str(path):
+                point()
+            return opened(path, flags, *a, **k)
+        names = ("set_head", "set_registry", "get_registry", "get_head")
+        with contextlib.suppress(Killed), patch.multiple(self.ks, **{k: through(getattr(self.ks, k)) for k in names}), \
+                patch.multiple(sr.os, link=through(os.link), open=o, unlink=through(os.unlink)):
+            yield n, dead
+
+    def test_killed_at_every_point_of_a_close(self):
+        prepare, act = self.commands()["close PASS"]
+        at = 1
+        while True:
+            prepare()
+            with self.dying(at) as (n, dead):
+                act()
+            if not dead:
+                break
+            passed = [json.loads(p.read_text())["status"] for p in sorted(self.run.glob("rec-*.json"))][-1] == "PASS"
+            self.evidence_of_every_record_is_taken((at, passed))
+            st = self.status()[1]
+            if st["stopped"]:  # between the head and the record: uncertain, a stop (R4-Q5 a)
+                self.assertTrue(st["chain"].startswith("UNCOMMITTED_TAIL:"), (at, st["chain"]))
+            else:
+                self.assertEqual(act(), "STEP_NOT_OPEN" if passed else None, at)
+                self.assertEqual(self.status_of("backup-proof"), "PASS", at)
+            at += 1
+        self.assertGreater(at, 8)
+
+    def evidence_of_every_record_is_taken(self, note):
+        markers = {p.name: json.loads(p.read_text()) for p in (self.root / sr.REGISTRY_NAME).glob("[0-9a-f]*")}
+        mine = json.loads((self.run / "manifest.json").read_text())["run_id"]
+        for p in sorted(self.run.glob("rec-*.json")):
+            r = json.loads(p.read_text())
+            if (r["step"], r["status"]) == ("backup-proof", "PASS"):
+                self.assertEqual((markers[r["evidence_sha256"]]["run_id"], markers[r["evidence_sha256"]]["step"]), (mine, "backup-proof"), note)
+
+    def test_two_runs_with_the_same_evidence(self):
+        """The first one closed, and the first one refused at the commit: it keeps the evidence, the other is told so, plainly."""
+        prepare, _ = self.commands()["close PASS"]
+        for p in (patch.object(sr, "ONE_TIME_STEPS", ()), patch.object(rs, "own_latches", lambda *a: None)):  # two whole sittings on one target
+            p.start()
+            self.addCleanup(p.stop)
+        for first_fails in (False, True):
+            prepare()
+            a, b = self.run, self.root / ("run-" + uuid.uuid4().hex[:8])
+            b.mkdir(mode=0o700)
+            rs.chain_pass(b, self.plan, *STEPS[:STEPS.index("backup-proof")])
+            rs.chain_begin(b, self.plan, "backup-proof")
+            ev = rs.att("backup-proof")
+            with patch.object(self.ks, "set_head", side_effect=sr.Refused("KEYSTORE_WRITE_FAILED")) if first_fails else contextlib.nullcontext():
+                self.assertEqual(refused(self.close, "backup-proof", ev), "KEYSTORE_WRITE_FAILED" if first_fails else None)
+            self.run = b
+            self.assertEqual(refused(self.close, "backup-proof", ev), "EVIDENCE_ALREADY_USED")
+            self.assertEqual((self.status()[1]["stopped"], self.status_of("backup-proof")), (False, "UNKNOWN"))
+            self.run = a
+            self.assertEqual(refused(self.close, "backup-proof", ev), None if first_fails else "STEP_NOT_OPEN")
+
+    def test_a_claim_without_a_record_harms_nobody(self):
+        """A run that ends between the claim and the record, and a step then closed with OTHER evidence: the claim is no damage to any
+        later load, of this run or another, and the evidence it names stays refused for every other step and run."""
+        prepare, act = self.commands()["close PASS"]
+        prepare()
+        ev = rs.att("backup-proof")
+        with patch.object(self.ks, "set_head", side_effect=sr.Refused("KEYSTORE_WRITE_FAILED")):
+            self.assertEqual(refused(self.close, "backup-proof", {**ev, "checked": list(reversed(ev["checked"]))}), "KEYSTORE_WRITE_FAILED")
+        run = sr.open_run(self.run, self.plan)[0]
+        loose = {i for i, m in sr.evidence_claims(self.ks).items() if m["step"] == "backup-proof"}
+        self.assertEqual(len(loose), 1)
+        for i in loose:
+            self.assertEqual(refused(sr.evidence_unused, run, [i], "schedule-removal"), "EVIDENCE_ALREADY_USED")
+            self.assertIn(i, sr.evidence_unused(run, [i], "backup-proof"))
+        if sr.evidence_identity(ev) in loose:  # an order without meaning is no other evidence: then one word more
+            ev = {**ev, "note": "x"}
+        self.assertEqual(refused(act), None)
+        st = self.status()[1]
+        self.assertEqual((st["registry"], st["chain"], st["stopped"], self.status_of("backup-proof")), ("VALID", "VALID", False, "PASS"))
+        self.assertIsNone(refused(self.call, "begin", "schedule-removal"))
+        prepare()  # another run beside it: the registry reads as good
+        self.assertEqual((self.status()[1]["registry"], self.status()[1]["stopped"]), ("VALID", False))
+
+    def test_a_pass_of_an_older_runner_that_was_never_claimed(self):
+        """Rounds 6 to 19 claimed after the commit. A run directory they left with a committed PASS and no claim: the next command
+        completes the claim first; when another run has taken the evidence meanwhile, this run is stopped."""
+        prepare, act = self.commands()["close PASS"]
+        for taken in (False, True):
+            prepare()
+            with patch.object(sr, "claim_held", lambda *a: None):
+                self.assertIsNone(act())
+            r = json.loads(sorted(self.run.glob("rec-*.json"))[-1].read_text())
+            marker = self.root / sr.REGISTRY_NAME / r["evidence_sha256"]
+            self.assertFalse(marker.exists())
+            if taken:
+                sr.claim_evidence(r["evidence_sha256"], "another-run", "backup-proof", self.ks)
+            self.assertEqual(refused(self.call, "begin", "schedule-removal"), "EVIDENCE_CLAIMED_BY_ANOTHER_RUN_STOPPED" if taken else None)
+            self.assertEqual(self.status()[1]["stopped"], taken)
+            self.assertEqual(json.loads(marker.read_text())["run_id"], "another-run" if taken else r["run_id"])
+
+    def test_a_revoke_that_could_not_be_written(self):
+        """What test_lost_revoke_is_written_by_stop checked, where it can still happen: a STOP file lands with the record of the PASS and
+        the disk is full from then on. The stop holds (marker or latch) when the file is gone, and `stop` finishes the records."""
+        prepare, act = self.commands()["close PASS"]
+        prepare()
+        real, down = os.link, []
+
+        def link(a, b, **k):
+            if down:
+                raise OSError(errno.ENOSPC, "x")
+            data = Path(a).read_bytes()
+            real(a, b, **k)
+            if os.path.basename(b).startswith("rec-") and b'"status":"PASS"' in data:
+                self.stop_file.touch()
+                down.append(1)
+        with patch.object(sr.os, "link", link):
+            self.assertIn("STOPPED", act())
+        self.stop_file.unlink()
+        self.assertEqual(self.status()[1]["stopped"], True)
+        self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 2)
+        self.assertEqual((self.status()[1]["chain"], self.status()[1]["stopped"]), ("VALID", True))
+
+
+class Damage(r18.Base):
+    """Correction 4: two independent reads: each opens the files again and asks the key store again."""
+
+    def reads(self, spoil):
+        """`begin` on a run whose newest record is spoiled in the reads `spoil`: (refusal, times read, times asked, stopped)."""
+        self.new_run("baseline")
+        last, bad = str(sorted(self.run.glob("rec-*.json"))[-1]), self.root / "spoiled.json"
+        bad.write_text("{")
+        opened, head, n, asked = os.open, self.ks.get_head, [0], [0]
+
+        def o(path, flags, *a, **k):
+            if str(path) == last and not flags & os.O_CREAT:
+                n[0] += 1
+                path = str(bad) if n[0] in spoil else path
+            return opened(path, flags, *a, **k)
+
+        def get_head(r):
+            asked[0] += 1
+            return head(r)
+        with patch.object(sr.os, "open", o), patch.object(self.ks, "get_head", get_head):
+            got = refused(self.call, "begin", "decisions")
+        return got, n[0], asked[0], self.status()[1]["stopped"]
+
+    def test_one_bad_read_is_no_proof(self):
+        good, once, twice = self.reads(()), self.reads((1,)), self.reads((1, 2))
+        self.assertEqual((good[0], good[3], once[0], once[3]), (None, False, None, False))
+        self.assertEqual((once[1] - good[1], once[2] - good[2]), (1, 1))  # one more look at the file AND at the key store
+        self.assertEqual((twice[0], twice[3]), ("RECORD_MALFORMED", True))
+
+    def test_the_registry_too(self):
+        for spoil, want in (((1,), None), ((1, 2), "EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:EVIDENCE_REGISTRY_BROKEN")):
+            self.new_run("baseline")
+            real, get, asked, n = sr.registry_state, self.ks.get_registry, [], [0]
+
+            def state(ks, real=real, n=n, spoil=spoil):
+                n[0] += 1
+                got = real(ks)
+                sr.need(n[0] not in spoil, "EVIDENCE_REGISTRY_BROKEN")
+                return got
+            with patch.object(sr, "registry_state", state), patch.object(self.ks, "get_registry", lambda r, get=get, asked=asked: (asked.append(1), get(r))[1]):
+                self.assertEqual(refused(self.call, "begin", "decisions"), want)
+            self.assertEqual(self.status()[1]["stopped"], want is not None)
+            self.assertGreaterEqual(len(asked), 2)
+
+
+class NoAnswer(r18.Base):
+    """The rules this round changes: each shows what still cannot pass (NOTES-r20.md, one line each)."""
+
+    def test_rule_1_a_registry_that_gives_no_answer_passes_nothing(self):
+        prepare, act = self.commands()["close PASS"]
+        prepare()
+        with patch.object(self.ks, "get_registry", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
+            self.assertEqual(act(), "KEYSTORE_READ_FAILED")
+        self.assertEqual((self.status_of("backup-proof"), self.status()[1]["stopped"]), ("UNKNOWN", False))
+        self.assertIsNone(act())
+        shutil.rmtree(self.root / sr.REGISTRY_NAME)  # an answer that proves the damage does end the run
+        self.assertEqual(refused(self.call, "begin", "schedule-removal"), "EVIDENCE_REGISTRY_BROKEN_RUN_STOPPED:EVIDENCE_REGISTRY_MISSING")
+        self.assertEqual(self.status()[1]["stopped"], True)
+
+    def test_a_clock_that_is_behind_is_named(self):
+        self.new_run("baseline")
+        run = sr.open_run(self.run, self.plan)[0]
+        late = sr.dt.datetime.fromisoformat(run.chain[-1]["at"]) - sr.dt.timedelta(minutes=5)
+        self.assertEqual(refused(sr.six_hour_rule, run, "closed-configuration", late), "CLOCK_IS_BEHIND_THE_LAST_RECORD:SET_THE_CLOCK_AND_TRY_AGAIN")
+
+    def test_rule_6_another_device_number_is_no_other_directory(self):
+        """rt-labyrinth device.py: status said VALID and every close refused for good after a restart. Path and inode bind, and the
+        directory's anchor and the chain's head in the key store bind the contents; status and begin give the same answer."""
+        real = Path.stat
+
+        def stat(dev, ino):
+            def f(p, **k):
+                s = real(p, **k)
+                return s if p.name != self.run.name else types.SimpleNamespace(st_dev=s.st_dev + dev, st_ino=s.st_ino + ino, st_mode=s.st_mode, st_uid=s.st_uid)
+            return f
+        self.new_run("baseline")
+        with patch.object(Path, "stat", stat(7, 0)):
+            self.assertEqual((self.status()[1]["stopped"], refused(self.call, "begin", "decisions")), (False, None))
+        self.new_run("baseline")
+        way = "RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON"
+        with patch.object(Path, "stat", stat(0, 1)):
+            self.assertIn(way, self.status()[1]["chain"])
+            self.assertEqual(refused(self.call, "begin", "decisions"), way)
+        self.assertEqual(self.status()[1]["stopped"], False)
+
+    def test_a_refusal_that_comes_first_hides_no_leftover(self):
+        """rt-inquisitor p8_hidden_stop.py: a mistyped plan path or a foreign file under deploy/gate5, and a crash leftover in the run."""
+        for foreign in (False, True):
+            for command, more in (("stop", ()), ("begin", ("new-resources",)), ("close", ("merge", "--result", "PASS"))):
+                self.new_run("baseline", "decisions", "production-branch-repoint", begun="merge")
+                left = self.run / (".tmp-" + "a" * 32)
+                left.write_text("{")
+                with patch.object(sr, "code_manifest", side_effect=sr.Refused("CODE_UNLISTED:.DS_Store")) if foreign else contextlib.nullcontext():
+                    self.assertIsNotNone(refused(sr.main, [command, *more, "--run", str(self.run), "--plan", str(self.plan) + ("" if foreign else "x")]))
+                left.unlink()
+                self.assertEqual(self.status()[1]["stopped"], True, (foreign, command))
+
+    def test_init_can_be_given_again(self):
+        """The key store failing at each of its writes: nothing is bound before the directory's own anchor, the last of them."""
+        for name in ("create_key", "set_head", "create_dir"):
+            for landed in (False, True):
+                self.new_run()
+                real, n = getattr(self.ks, name), [0]
+
+                def failing(*a, real=real, n=n, landed=landed):
+                    n[0] += 1
+                    if n[0] == 1:
+                        if landed:
+                            real(*a)
+                        raise sr.Refused("KEYSTORE_WRITE_FAILED")
+                    return real(*a)
+                with self.subTest(name=name, landed=landed), patch.object(self.ks, name, failing):
+                    first = refused(self.call, "init")
+                    self.assertEqual(first, None if (name, landed) == ("create_dir", True) else "KEYSTORE_WRITE_FAILED")
+                    if first:
+                        self.assertIsNone(refused(self.call, "init"))
+                    self.assertEqual((self.status()[1]["chain"], self.status()[1]["stopped"]), ("VALID", False))
+
+    def test_a_disk_that_fails_at_the_last_link_of_init_names_the_way_out(self):
+        self.new_run()
+        with patch.object(sr.os, "link", side_effect=OSError(errno.ENOSPC, "x")):
+            self.assertEqual(refused(self.call, "init"), "INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY:OSError")
+
+
+class GuardText(r13.LiveBase):
+    """Correction 1: a byte-order mark is text; bytes that are no text in any encoding end the run (Andre, round 6)."""
+
+    def begin(self, data):
+        self.fresh_run()
+        self.history(*STEPS[:STEPS.index("secret-commit")])
+        f = self.root / "guard.json"
+        f.write_bytes(data)
+        with NOBLOCK():
+            return refused(sr.main, ["begin", "secret-commit", "--run", str(self.run), "--plan", str(self.plan), "--evidence", str(f)]), sr.status(self.run)["stopped"]
+
+    def test_each_kind_of_file(self):
+        good = json.dumps(T.guard()).encode()
+        fatal, bom = good.replace(b'"railway_config_apply_used": false', b'"railway_config_apply_used": true'), b"\xef\xbb\xbf"
+        self.assertNotEqual(good, fatal)
+        for name, data, want in (
+                ("a mark and a fatal fact", bom + fatal, ("RAILWAY_CONFIG_APPLY_USED", True)),
+                ("a fatal fact", fatal, ("RAILWAY_CONFIG_APPLY_USED", True)),
+                ("no text", b"\xff\xfe\xfd" + b"\x80" * 20, ("GUARD_EVIDENCE_UNDECODABLE", True)),
+                ("cut off, one of its own keys", b'{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"', ("GUARD_EVIDENCE_MALFORMED", True)),
+                ("cut off before any of its own", b'{"captured_at": "2026-12-2', ("EVIDENCE_MALFORMED", False)),
+                ("words of a guard, no key", b'{"note": "railway_config_apply_used was read', ("EVIDENCE_MALFORMED", False))):
+            with self.subTest(name):
+                self.assertEqual(self.begin(data), want)
+        self.assertEqual(self.begin(bom + good), ("EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE", False))
+        self.assertEqual(self.begin(bom + b'{"a": 1}'), (self.begin(b'{"a": 1}')[0], False))
+
+    def test_quoted_keys(self):
+        for text, keys in (('{"a": 1, "b" : [2', ["a", "b"]), ("{'a': \"b: c\", 'd':", ["a", "d"]), ('"a\\u0062": 1', ["ab"]), ('"a" "b": 1', ["b"]),
+                           ('"x: y', []), ("a: 1", []), ("", []), ('"' * 50001, [])):
+            began = time.monotonic()
+            self.assertEqual(list(sr.quoted_keys(text)), keys, text[:40])
+            self.assertLess(time.monotonic() - began, 1)
+
+
+class AdmissionLooks(r11.Admission):
+    """rt-splitsecond p16 and the rule about a sitting 1 that is not there."""
+
+    def test_a_stop_of_sitting_1_that_lands_with_the_record(self):
+        for begins in (True, False):
+            with self.subTest(begin=begins):
+                if not begins:
+                    rs.restart(self)
+                self.bound(upto="capacity")
+                if not begins:
+                    with NOBLOCK():
+                        self.adm(self.d, self.adm_plan, "begin", "capacity")
+                real, out = self.ks.set_head, io.StringIO()
+
+                def set_head(r, h, word=":UNKNOWN" if begins else ":PASS", real=real):
+                    if h.endswith(word):
+                        (self.run / "STOP").touch()
+                    real(r, h)
+                ev = {"measured_at": rs.captured_at(), "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
+                argv = ["begin", "capacity"] if begins else ["close", "capacity", "--result", "PASS", "--evidence", self.ev(ev)]
+                with patch.object(self.ks, "set_head", set_head), contextlib.redirect_stdout(out), NOBLOCK():
+                    got = refused(self.adm, self.d, self.adm_plan, *argv)
+                self.assertEqual(got, "SITTING1_STOPPED")
+                self.assertNotIn("perform actions", out.getvalue())
+                self.assertNotIn('"status": "PASS"', out.getvalue())
+                self.assertEqual((sr.status(self.d)["stopped"], sr.record(self.d, "capacity")["status"]), (True, "FAIL"))
+
+    def test_rule_5_a_sitting_1_that_is_not_there(self):
+        """Gone (a disk that is not mounted) is no answer: refused, and good again when it is back. Another one in its place ends the run."""
+        self.bound(upto="capacity")
+        away = self.run.with_name("away")
+        self.run.rename(away)
+        with NOBLOCK():
+            self.assertRegex(refused(self.adm, self.d, self.adm_plan, "begin", "capacity"), "^SITTING1_NOT_FOUND:")
+        self.assertIsNone(sr.record(self.d, "capacity"))
+        away.rename(self.run)
+        self.assertEqual(sr.status(self.d)["stopped"], False)
+        with NOBLOCK():
+            self.assertIsNone(refused(self.adm, self.d, self.adm_plan, "begin", "capacity"))
+            last = sorted(self.run.glob("rec-*.json"))[-1]
+            last.write_bytes(last.read_bytes().replace(b'"PASS"', b'"FAIL"'))
+            self.assertRegex(refused(self.adm, self.d, self.adm_plan, "close", "capacity", "--result", "PASS", "--evidence", self.ev({})), "^SITTING1_")
+        self.assertEqual(sr.status(self.d)["stopped"], True)
+
+
+class WriterByHand(unittest.TestCase):
+    """rt-usurper p2_direct_writer.py: `provision_operator.py --apply` typed by hand wrote with no run, no order and no one-time latch."""
+    ARGS = ["--apply", "--binding", "b", "--binding-sha256", "0" * 64, "--state", "s", "--confirm-exclusive-sitting", "--confirm-production-branch-pinned",
+            "--confirm-manual-sealing", "--confirm-presence-manifest-current"]
+
+    def test_only_the_runners_two_pipes_start_it(self):
+        r, w = os.pipe()
+        f = os.open(os.devnull, os.O_RDWR)
+        for fd in (r, w, f):
+            self.addCleanup(os.close, fd)
+
+        def read(path):
+            raise po.Refused("READ")
+        with patch.object(po, "read_binding", read), patch.object(po, "CLI", lambda b: self.fail("a call of the CLI")), patch.object(
+                po.resource, "setrlimit"), patch.object(po.os, "umask"):
+            for more in ([], ["--ready-fd", str(w)], ["--go-fd", str(r)], ["--ready-fd", str(w), "--go-fd", str(f)], ["--ready-fd", str(w), "--go-fd", "987"]):
+                with self.assertRaisesRegex(po.Refused, "^WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY$"):
+                    po.main(self.ARGS + more)
+            with self.assertRaisesRegex(po.Refused, "^READ$"):
+                po.main(self.ARGS + ["--ready-fd", str(w), "--go-fd", str(r)])
+
+    def test_nothing_else_starts_the_direct_form(self):
+        for f in ("provision_operator.py", "sitting_runner.py", "writer_binding.py"):
+            for n in ast.walk(ast.parse((GATE5 / f).read_text())):
+                self.assertFalse(isinstance(n, ast.Call) and getattr(n.func, "id", getattr(n.func, "attr", "")) == "execute", f)
+
+
+class RecordLimits(r13.LiveBase):
+    """rt-siphon siphon_record.py: a record over its size limit was refused at the last step only. The rehearsal builds each record's bytes."""
+
+    def test_the_rehearsal_applies_the_limit_of_every_record(self):
+        with rs.before_the_merge():
+            chain = sr.rehearse(self.frozen, git=sr.PlannedMerge(rs.reviewed_head())).chain
+            sizes = {(r["step"], r["status"]): len(sr.canonical(r)) for r in chain}
+            self.assertEqual(max(sizes, key=sizes.get), ("capacity", "PASS"))
+            self.assertLess(max(sizes.values()), 1_000_000)
+            with patch.object(sr, "RECORD_LIMIT", max(sizes.values()) - 1000):
+                got = refused(sr.rehearse, self.frozen, git=sr.PlannedMerge(rs.reviewed_head()))
+        self.assertEqual(got, "NOT_READY:capacity:RECORD_TOO_LARGE")
+
+
+if __name__ == "__main__":
+    unittest.main()

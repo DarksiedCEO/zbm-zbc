@@ -577,9 +577,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, '
                                                              'DEPLOYMENT_GONE or an OLDER deployment names the service: '
                                                              'redeploy its current configuration (a removed one too), look at '
-                                                             'its health again, take a fresh export and close again. SLEEPING '
-                                                             'is accepted. No earlier step is closed again: what it proved is '
-                                                             'recorded and compares nothing with the later deployment']}],
+                                                             'its health again, take a fresh export and close again; for '
+                                                             'SERVICE_NOT_RUNNING_YET only wait and export again. SLEEPING '
+                                                             'counts as running only where app sleeping is on. No earlier step '
+                                                             'is closed again: what it proved is recorded and compares nothing '
+                                                             'with the later deployment']}],
                                                  ['rollback', 'None: read-only. Admission stays closed.'],
                                                  ['evidence', 'capacity'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'admission'], ['kind', 'operator'],
@@ -1082,9 +1084,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'SERVICE_NOT_RUNNING, DEPLOYMENT_GONE or an OLDER deployment '
                                                                 'names the service: redeploy its current configuration (a '
                                                                 'removed one too), look at its health again, take a fresh '
-                                                                'export and close again. SLEEPING is accepted. No earlier step '
-                                                                'is closed again: what it proved is recorded and compares '
-                                                                'nothing with the later deployment']}],
+                                                                'export and close again; for SERVICE_NOT_RUNNING_YET only wait '
+                                                                'and export again. SLEEPING counts as running only where app '
+                                                                'sleeping is on. No earlier step is closed again: what it '
+                                                                'proved is recorded and compares nothing with the later '
+                                                                'deployment']}],
                                                     ['rollback', 'None: read-only. Admission stays closed.'],
                                                     ['evidence', 'capacity'], ['pre', None], ['pre_export', None]]}],
                                          ['admission',
@@ -1441,8 +1445,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['crash-notification', {'tuple': ['crash target', 'all', {'tuple': []}]}],
                                               ['schedule-activation', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['portal', {'tuple': ['phase', 'later', {'tuple': []}]}]]},
-                    'NOT_RUNNING': {'tuple': ['FAILED', 'CRASHED', 'REMOVED', 'REMOVING', 'SKIPPED', 'BUILDING', 'DEPLOYING',
-                                              'INITIALIZING', 'QUEUED', 'WAITING', 'NEEDS_APPROVAL']},
                     'FIRST_DUE_MARGIN': {'seconds': 3600.0},
                     'FIRST_DUE_STEPS': {'tuple': ['control-activation', 'schedule-activation']},
                     'STEP_OF_KIND': {'dict': [['baseline', 'baseline'], ['adopt', 'new-resources'], ['converge', None],
@@ -1477,6 +1479,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'HALT_DEADLINE_SECONDS': 30.0,
                     'CANNOT_PRINT': 'CANNOT_PRINT',
                     'LANDED': {'dict': [['PASS', 'PASS_COMMITTED_THEN_'], ['UNKNOWN', 'STEP_IS_BEGUN_THEN_']]},
+                    'SEE_STATUS': {'dict': [['the_step_is_begun',
+                                             'do not begin it again: status --run <run> shows its actions and what comes '
+                                             'next']]},
                     'GUARD_KINDS': {'dict': [['compliance_guard', {'set': []}],
                                              ['commission_guard',
                                               {'set': ['staged_on_compliance', 'unrelated_staged_changes']}]]},
@@ -1611,6 +1616,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                  'OPEN_OBJECTS': {'tuple': ['environment', 'tracing']},
                  'LATEST_DEPLOYMENT_KEYS': {'tuple': [{'set': ['at', 'id', 'status']}, {'set': []}]},
                  'DEPLOYMENT_STATUS': {'re': '[A-Z][A-Z_]{1,31}', 'flags': 32},
+                 'DEPLOYMENT_STATUSES': {'dict': [['SUCCESS', 'running'], ['SLEEPING', 'asleep'], ['BUILDING', 'passing'],
+                                                  ['DEPLOYING', 'passing'], ['INITIALIZING', 'passing'], ['QUEUED', 'passing'],
+                                                  ['WAITING', 'passing'], ['REMOVING', 'passing'], ['FAILED', 'down'],
+                                                  ['CRASHED', 'down'], ['REMOVED', 'down'], ['SKIPPED', 'down'],
+                                                  ['NEEDS_APPROVAL', 'down']]},
                  'DEPLOY_FIELDS': {'tuple': ['startCommand', 'preDeployCommand', 'preDeployTimeoutSeconds', 'healthcheckPath',
                                              'healthcheckTimeout', 'sleepApplication', 'restartPolicyType',
                                              'restartPolicyMaxRetries', 'cronSchedule', 'requiredMountPath', 'overlapSeconds',
