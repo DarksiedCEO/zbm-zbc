@@ -2,6 +2,7 @@
 ours, and whatever a file holds, a helper ends with its own refusal. Synthetic data only."""
 import ast
 import copy
+import datetime as dt
 import json
 import os
 import re
@@ -210,6 +211,9 @@ class Screens(r14.ReadbackHelper):
         last = '"INVALID_OR_STALE_CAPACITY_MEASUREMENT"}'
         rows = {"nested": "[" * 8000, "a time": json.dumps({"measured_at": HOSTILE, "stores": {}}), "a store": json.dumps({"measured_at": "2026-12-24T08:00:00Z", "stores": {HOSTILE: 1}}),
                 "no JSON": HOSTILE, "a number": "7", "a very large number": '{"measured_at": %s}' % ("9" * 8000), "too long": " " * 9000}
+        # A whole number no float can hold: the percentage of it was a traceback (OverflowError).
+        stores = {n: {"source_bytes": 10 ** 4000 if n == "seo" else 1, "one_client_growth_bytes": 1} for n in ("ledger", "legal", "compliance", "finance", "seo")}
+        rows["a size no float can hold"] = json.dumps({"measured_at": dt.datetime.now(dt.timezone.utc).isoformat(), "stores": stores})
         for what, text in rows.items():
             self.assertOurRefusal(self.program("capacity_report.py", self.put(text, raw=True)), what, last)
         self.assertOurRefusal(self.program("capacity_report.py", str(self.root / ORDER)), "no file", last)

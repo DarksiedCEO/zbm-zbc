@@ -77,6 +77,7 @@ def main():
 if __name__ == '__main__':
     try:
         raise SystemExit(main())
-    except (Exception, KeyboardInterrupt):  # round 22: also a file nested too deep for the parser (RecursionError); never a traceback
+    except (Exception, KeyboardInterrupt):  # round 22: also a size no float can hold (OverflowError) or a file nested too deep
+        # for the parser (RecursionError); never a traceback
         print('{"status":"HOLD","category":"INVALID_OR_STALE_CAPACITY_MEASUREMENT"}')
         raise SystemExit(2)
