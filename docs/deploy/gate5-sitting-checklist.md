@@ -1630,7 +1630,7 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
 `PASS_COMMITTED_THEN_` means the PASS stands.
 
 **How a run can still be lost** (a new run directory and the coordinator are needed; after the repoint there is no fresh-run recovery):
-1. A kill, a power cut or a full disk in the instant between a record's key-store head and its file.
+1. A kill, Ctrl-C, TERM, HUP, a power cut or a full disk in the instant between a record's key-store head and its file.
 2. The key store takes that head, does not say so, and gives no answer for the next 3.5 seconds.
 3. secret-provision: anything that ends the writer after GO before it is done; or a kill, or a run directory that cannot be looked at
    for 2 seconds, between its record and GO (a few milliseconds). The writer starts once per project, whatever happened (R6-Q1).

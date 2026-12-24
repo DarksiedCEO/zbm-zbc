@@ -145,7 +145,7 @@ DONE = {"init": (None, None, "RUN_ALREADY_INITIALISED"), "first begin": (None, "
 STEP = {"init": "baseline", "first begin": "baseline", "begin": "merge", "close PASS": "backup-proof", "close FAIL": "backup-proof", "stop": "backup-proof"}
 
 # (stopped, the step now, the same command again: "done" or its refusal, the step after that). Stopped only: a typed FAIL or a STOP file
-# (close FAIL, stop), a signal in a begun step, and a disk that failed after the head of a record or the anchor of the directory was
+# (close FAIL, stop), a signal in a begun step or inside the write of a record, and a disk that failed after the head of a record or the anchor of the directory was
 # written (RECORD_UNCERTAIN; a half-made run directory). Never: a key store, a lock, a file or an output that gave no answer.
 EXPECTED = {
     ("init", "key store does not answer"): [(False, None, "RUN_ALREADY_INITIALISED", None), (False, None, "done", None)],
@@ -160,7 +160,8 @@ EXPECTED = {
     ("first begin", "disk full"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN"),
         (True, None, "RUN_DIR_MISSING", None), (True, None, "RUN_STOPPED", None)],
     ("first begin", "output gone"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN")],
-    ("first begin", "signal"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN")],
+    ("first begin", "signal"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN"),
+        (True, "FAIL", "RUN_STOPPED", "FAIL"), (True, None, "RUN_STOPPED", None)],
     ("begin", "key store does not answer"): [(False, None, "done", "UNKNOWN")],
     ("begin", "key store takes no write"): [(False, None, "done", "UNKNOWN")],
     ("begin", "registry busy"): [(False, None, "done", "UNKNOWN")],
@@ -169,7 +170,7 @@ EXPECTED = {
         (True, None, "RUN_STOPPED", None)],
     ("begin", "output gone"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN")],
     ("begin", "signal"): [(False, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY", "UNKNOWN"), (False, None, "done", "UNKNOWN"),
-        (True, "FAIL", "RUN_STOPPED", "FAIL")],
+        (True, "FAIL", "RUN_STOPPED", "FAIL"), (True, None, "RUN_STOPPED", None)],
     ("close PASS", "key store does not answer"): [(False, "UNKNOWN", "done", "PASS")],
     ("close PASS", "key store takes no write"): [(False, "UNKNOWN", "done", "PASS")],
     ("close PASS", "registry busy"): [(False, "UNKNOWN", "done", "PASS")],
@@ -208,7 +209,7 @@ class Matrix(Faults):
         return st["stopped"], None if step == "NOT_STARTED" else step, "done" if again is None else again, None if after == "NOT_STARTED" else after
 
     def points(self, total):
-        """Every point up to 40 of them; of more (signals), a spread of about 20 with the last five."""
+        """Every point up to 40 of them; of more (signals), a spread of about 20 with the last five (and see walk)."""
         return range(1, total + 1) if total <= 40 else sorted({*range(1, 4), *range(total - 4, total + 1), *range(1, total, max(1, total // 12))})
 
     def walk(self):
@@ -225,12 +226,26 @@ class Matrix(Faults):
                     with put(count):
                         act()
                     for lasting in (False, True) if fault != "signal" else (False,):
-                        for at in self.points(count.n):
-                            prepare()
-                            with put(Fault(at, lasting)):
-                                act()
-                            got[name, fault].add(self.outcome(name, act))
-                            runs += 1
+                        seen = {}
+
+                        def tried(at):
+                            if at not in seen:
+                                prepare()  # noqa: B023
+                                with put(Fault(at, lasting)):  # noqa: B023
+                                    act()  # noqa: B023
+                                seen[at] = self.outcome(name, act)  # noqa: B023
+                            return seen[at]
+                        points = list(self.points(count.n))
+                        for at in points:
+                            tried(at)
+                        between = list(zip(points, points[1:]))
+                        while between:  # two outcomes at two points: halve, down to neighbours, so that a short phase between them is not missed
+                            a, b = between.pop()
+                            if b - a > 1 and tried(a) != tried(b):
+                                between += [(a, (a + b) // 2), ((a + b) // 2, b)]
+                        for outcome in seen.values():
+                            got[name, fault].add(outcome)
+                        runs += len(seen)
         return {k: sorted(v, key=str) for k, v in got.items()}, runs
 
     def test_every_command_with_every_fault_at_every_point(self):
