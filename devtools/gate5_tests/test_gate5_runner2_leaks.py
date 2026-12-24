@@ -2,7 +2,9 @@
 one way only. The leaking tests below are planted: they run in a suite of their own, against a result of their own."""
 import ast
 import builtins
+import getpass
 import os
+import resource
 import signal
 import subprocess
 import sys
@@ -15,6 +17,7 @@ sys.path.insert(0, str(TESTS.parents[1] / "deploy/gate5"))
 sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import leak_guard  # noqa: E402
+import provision_operator as po  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round4 as r4  # noqa: E402
 
@@ -32,6 +35,17 @@ LEFT = {  # what a test leaves -> (how, the name the guard gives it)
     "the directory": (lambda: os.chdir("/"), "process.cwd"),
     "the umask": (lambda: os.umask(0o123), "process.umask"),
     "a signal handler": (lambda: signal.signal(signal.SIGTERM, lambda *a: None), "signal handler.SIGTERM"),
+    "the time": (lambda: patch.object(sr.dt, "datetime", None).start(), "datetime.datetime"),
+    "a password prompt": (lambda: patch.object(getpass, "getpass", None).start(), "getpass.getpass"),
+    "a limit function": (lambda: patch.object(resource, "setrlimit", None).start(), "resource.setrlimit"),
+    "a method of Path": (lambda: patch.object(Path, "home", None).start(), "Path.home"),
+    "a blocked signal": (lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR1]), "process.signal mask"),
+    "the core-dump limit": (lambda: resource.setrlimit(resource.RLIMIT_CORE, (resource.getrlimit(resource.RLIMIT_CORE)[0] + 1 & 1, resource.getrlimit(
+        resource.RLIMIT_CORE)[1])), "process.core-dump limit"),
+    "a flag in a list": (lambda: po.STOPPING.__setitem__(0, True), "contents of provision_operator.STOPPING"),
+    "an entry of a table": (lambda: sr.ENDS.__setitem__("x", ()), "contents of sitting_runner.ENDS"),
+    "an entry of a table gone": (lambda: sr.STATE_STOPS.pop("KEYSTORE_"), "contents of sitting_runner.STATE_STOPS"),
+    "a longer list": (lambda: sr.STEPS.append({}), "contents of sitting_runner.STEPS"),
     "subprocess.run": (lambda: patch.object(subprocess, "run", None).start(), "subprocess.run")}
 
 
@@ -75,6 +89,37 @@ class TheGuard(unittest.TestCase):
                 self.assertIn("left changed for the tests after it: ", bad[0][1])
                 self.assertIn(name, bad[0][1])
                 self.assertEqual(leak_guard.changed(before, leak_guard.state()), [], (what, where))
+
+    def test_a_file_dropped_open_is_a_failure(self):
+        class Drops(unittest.TestCase):
+            def test_1(self):
+                open(__file__)  # noqa: SIM115
+
+            def test_2(self):
+                with open(__file__):
+                    pass
+        bad, n = outcome(Drops("test_1"), Drops("test_2"))
+        self.assertEqual((len(bad), n), (1, 2), bad)
+        self.assertIn("test_1 dropped without closing: unclosed file", bad[0][1])
+
+    def test_no_source_here_opens_a_file_it_does_not_close(self):
+        """Every open() stands in a `with`. (The main tests keep theirs: none has one outside.)"""
+        found = []
+        for f in sorted([*TESTS.glob("*.py"), *(TESTS.parents[1] / "deploy/gate5").glob("*.py")]):
+            tree = ast.parse(f.read_text())
+            held = {id(i.context_expr) for n in ast.walk(tree) if isinstance(n, ast.With) for i in n.items}
+            for n in ast.walk(tree):
+                if isinstance(n, ast.Call) and id(n) not in held and (getattr(n.func, "id", "") == "open" or getattr(n.func, "attr", "") in ("fdopen", "makefile") or (
+                        getattr(n.func, "attr", "") == "open" and ast.unparse(n.func.value) not in ("os", "sr.os"))):
+                    found.append("%s:%s" % (f.name, ast.unparse(n)))
+        self.assertEqual(found, ["test_gate5_runner2_leaks.py:open(__file__)"])  # the planted one above
+
+    def test_what_is_patched_is_watched(self):
+        """The owners come from the sources: a test that patches a new standard module makes the guard compare it."""
+        watched = set(leak_guard.patched_by_the_tests())
+        self.assertLessEqual({"datetime", "getpass", "resource", "builtins", "os", "subprocess", "time"}, watched)
+        self.assertTrue(any(n.endswith(".Path") for n in watched), watched)
+        self.assertLessEqual(watched, set(leak_guard.owners()))
 
     def test_what_is_put_back_in_time_is_no_leak(self):
         class Clean(unittest.TestCase):

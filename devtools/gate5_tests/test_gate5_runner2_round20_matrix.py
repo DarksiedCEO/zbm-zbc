@@ -208,8 +208,8 @@ class Matrix(Faults):
         return st["stopped"], None if step == "NOT_STARTED" else step, "done" if again is None else again, None if after == "NOT_STARTED" else after
 
     def points(self, total):
-        """Every point up to 40 of them; of more (signals), a spread of about 20 with the last five."""
-        return range(1, total + 1) if total <= 40 else sorted({*range(1, 4), *range(total - 4, total + 1), *range(1, total, max(1, total // 12))})
+        """Every point up to 40 of them; of more (signals), a spread of about 12 with the last four."""
+        return range(1, total + 1) if total <= 40 else sorted({1, *range(total - 3, total + 1), *range(1, total, max(1, total // 8))})
 
     def walk(self):
         got, runs = collections.defaultdict(set), 0

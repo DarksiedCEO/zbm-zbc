@@ -1008,6 +1008,16 @@ def closed_configuration_close(frozen, due, converged=None):
             "converged_export": exp, "converged_values": converged_values(due, captured=exp["captured_at"])}
 
 
+def _data(path):
+    from pathlib import Path
+    return Path(path).read_bytes()
+
+
+def _text(path):
+    from pathlib import Path
+    return Path(path).read_bytes().decode("utf-8", "surrogateescape")
+
+
 def with_converge_evidence(argv, frozen_path, write):
     """Round 12 test seam for the lane Base classes' call(): `begin closed-configuration` without --evidence gets the
     CONVERGE pre-evidence it now needs: a production export on the plan's target, stamped 20 s after the runner's own
@@ -1015,13 +1025,13 @@ def with_converge_evidence(argv, frozen_path, write):
     returns the evidence file path. A test that passes its own --evidence is left alone."""
     import json
     if argv[:2] == ["begin", "closed-configuration"] and "--evidence" not in argv and hasattr(sr, "converge_begin"):
-        frozen = json.loads(open(frozen_path).read())
+        frozen = json.loads(_text(frozen_path))
         now = sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=20)  # the runner's clock seam (tests patch sr.dt)
         argv = argv + ["--evidence", write(plan_export(frozen, captured=now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")))]
     if argv[:2] == ["begin", "production-branch-repoint"] and "--evidence" not in argv:
         # Round 20 (H4): the images the four services run before the step. A test of the missing file calls sr.main itself.
         now = sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=20)
-        frozen = json.loads(open(frozen_path).read())
+        frozen = json.loads(_text(frozen_path))
         if frozen.get("kind") == "sitting":
             argv = argv + ["--evidence", write({**images_before(frozen), "captured_at": now.strftime("%Y-%m-%dT%H:%M:%S.%fZ")})]
     if argv[:2] == ["begin", "compliance-commission"] and "--evidence" in argv and "--run" in argv:
@@ -1029,18 +1039,18 @@ def with_converge_evidence(argv, frozen_path, write):
         i = argv.index("--evidence") + 1
         from pathlib import Path
         try:
-            g = json.loads(open(argv[i], "rb").read())
+            g = json.loads(_data(argv[i]))
         except (ValueError, OSError):
             return argv
         if type(g) is dict and g.get("compliance_variable_names") == SHORT_GUARD_NAMES:
-            whole = guard_names(Path(argv[argv.index("--run") + 1]), json.loads(open(frozen_path).read()))
+            whole = guard_names(Path(argv[argv.index("--run") + 1]), json.loads(_text(frozen_path)))
             return argv[:i] + [write({**g, "compliance_variable_names": whole})] + argv[i + 1:]
     if argv[:2] == ["begin", "secret-commit"] and "--evidence" in argv:
         # Round 17/18: a test that gives exactly the well-formed guard gets the production export begin needs, as its own
         # file; a test's own {guard fields, production_export} object is given as the two files it stands for.
         i = argv.index("--evidence") + 1
         try:
-            g = sr.strict_json(open(argv[i], "rb").read(), "EVIDENCE")[1]  # malformed guards stay as the test wrote them
+            g = sr.strict_json(_data(argv[i]), "EVIDENCE")[1]  # malformed guards stay as the test wrote them
         except (ValueError, OSError):
             return argv
         if type(g) is dict and set(g) == set(O.GUARD_KEYS) | {"production_export"} and "--production-export" not in argv:
@@ -1051,7 +1061,7 @@ def with_converge_evidence(argv, frozen_path, write):
             run_dir = Path(argv[argv.index("--run") + 1]) if "--run" in argv else None
             if run_dir is None:
                 return argv
-            export = commit_guard(json.loads(open(frozen_path).read()), g, run_dir)["production_export"]
+            export = commit_guard(json.loads(_text(frozen_path)), g, run_dir)["production_export"]
             argv = argv[:i + 1] + ["--production-export", write(export)] + argv[i + 1:]
     return argv
 

@@ -833,6 +833,8 @@ open(L,'a').write(role+'.'+n+chr(10))
                              pass_fds=fds, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              env={"PATH": str(self.bindir) + ":/usr/bin:/bin", "HOME": str(self.root),
                                   "LANG": "C.UTF-8"})
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.stderr.close)
         self.collect.close_parent_ends()
         return p
 
@@ -851,7 +853,7 @@ open(L,'a').write(role+'.'+n+chr(10))
         st = sr.status(self.run)
         self.assertEqual(st["chain"], "VALID", st)
         n = self.writes()
-        time.sleep(2.5)
+        time.sleep(1.5)  # more than three of the fake CLI's 0.4 s writes
         self.assertEqual(self.writes(), n, "a write landed after FAIL + STOP")
         alive = subprocess.run(["pgrep", "-f", str(self.bindir / "railway")], capture_output=True, text=True)
         self.assertEqual(alive.stdout.split(), [], "a CLI process outlived the writer")
@@ -889,7 +891,7 @@ open(L,'a').write(role+'.'+n+chr(10))
         self.collect()
         time.sleep(1.5)  # PDEATHSIG -> writer SIGTERM handler -> CLI group killed
         n = self.writes()
-        time.sleep(2.5)
+        time.sleep(1.5)  # more than three of the fake CLI's 0.4 s writes
         self.assertEqual(self.writes(), n, "the orphaned writer kept writing after its runner was killed")
         self.assertFalse((self.run / "writer-state.json").exists()
                          and json.loads((self.run / "writer-state.json").read_text())["status"] == "COMPLETE_HOLD")

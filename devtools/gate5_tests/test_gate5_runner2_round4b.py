@@ -220,6 +220,7 @@ class ProvisionOperatorSurvivors(unittest.TestCase):
         finally:
             for s, h in saved.items():
                 signal.signal(s, h)
+            self.po.STOPPING[0] = False  # round 20: the flag the handler set
 
     def test_decode_size_bound_is_exact(self):
         ok = '{"a": "' + "x" * (2_000_000 - 9) + '"}'
@@ -349,14 +350,11 @@ class ProvisionOperatorSurvivorsChunks(unittest.TestCase):
 
         out = io.StringIO()
         self.addCleanup(os.umask, os.umask(0o077))  # round 19b: the writer's main sets 0o077 for its process, here the tests'
-        saved = resource.getrlimit(resource.RLIMIT_CORE)
-        if saved[1] == resource.RLIM_INFINITY or saved[1] > 0:
-            resource.setrlimit(resource.RLIMIT_CORE, (min(1 << 20, saved[1]) if saved[1] > 0 else 1 << 20, saved[1]))
-        # main lowers the hard limit to 0 for this process (as it does in the writer); nothing to restore above it.
+        limits = []  # round 20: a hard limit cannot be raised again, so this process does not lower its own
         with patch.object(self.po, "read_binding", lambda p: "{}"), patch.object(self.po, "decode", lambda r: {}), \
                 patch.object(self.po, "CLI", CLI), \
                 patch.object(self.po, "execute_latched", lambda *a, **k: {"status": "COMPLETE_HOLD", "written_names": ()}), \
-                contextlib.redirect_stdout(out):
+                contextlib.redirect_stdout(out), patch.object(self.po.resource, "setrlimit", lambda *a: limits.append(a)):
             rc = self.po.main([*__import__("runner2_support").writer_pipes(self), "--apply", "--binding", "b", "--binding-sha256",
                                __import__("hashlib").sha256(b"{}").hexdigest(),  # round 7
                                "--state", "s", "--confirm-exclusive-sitting",
@@ -364,7 +362,7 @@ class ProvisionOperatorSurvivorsChunks(unittest.TestCase):
                                "--confirm-presence-manifest-current"])
         self.assertEqual(rc, 0)
         self.assertEqual(json.loads(out.getvalue())["status"], "COMPLETE_HOLD")
-        self.assertEqual(resource.getrlimit(resource.RLIMIT_CORE)[0], 0)
+        self.assertEqual(limits, [(resource.RLIMIT_CORE, (0, 0))])
 
 
 class ProvisionOperatorValidateMore(unittest.TestCase):

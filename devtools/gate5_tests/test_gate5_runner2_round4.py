@@ -885,6 +885,7 @@ class MutagenSurvivorsFreezeAndWriter(unittest.TestCase):
 
         with patch.object(po, "read_binding", lambda p: "{}"), patch.object(po, "decode", lambda raw: {}), \
                 patch.object(po, "CLI", CLI), patch.object(po, "execute_latched", execute), \
+                patch.object(po.resource, "setrlimit", lambda *a: None), \
                 contextlib.redirect_stdout(__import__("io").StringIO()):
             po.main([*__import__("runner2_support").writer_pipes(self), "--apply", "--binding", "b", "--binding-sha256", __import__("hashlib").sha256(b"{}").hexdigest(),  # round 7
                      "--state", "s", "--confirm-exclusive-sitting",
