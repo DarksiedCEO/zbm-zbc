@@ -69,7 +69,7 @@ class Runner(unittest.TestCase):
         from runner2_support import MemoryKeyStore
         self.patches = [patch.object(sr, 'PRIVATE_ROOT', root), patch.object(sr, 'confirm', lambda phrase: None),
                         patch.object(sr, 'KEYSTORE', MemoryKeyStore())]
-        for p in self.patches: p.start()
+        for p in self.patches: p.start(); self.addCleanup(p.stop)  # round 19b: after the test's own, which start later
         self.run = root / 'run'; self.run.mkdir(mode=0o700)
         self.baseline = synthetic_baseline()
         self.plan = root / 'plan.json'
@@ -77,7 +77,6 @@ class Runner(unittest.TestCase):
         self.out = io.StringIO()
 
     def tearDown(self):
-        for p in self.patches: p.stop()
         self.tmp.cleanup()
 
     def call(self, *argv):
