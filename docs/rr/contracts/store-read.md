@@ -12,7 +12,7 @@ in 60 days could never be read, because everything fetched was dropped at the de
 | answer | meaning | what to do |
 |---|---|---|
 | 200 | the read is complete, the snapshot stands | scan |
-| 409 `STORE_READ_NOT_FINISHED`, `progress: {orders_read, orders_expected, seconds_left}` | the step's time was up; every page is kept | ask again at once; it costs no read of the day. `seconds_left`: what is left of asking, by what this store's orders cost so far, without the pauses between steps. For the audit both are there from the first step; both are null while Shopify does not say how many orders there are (without the audit's switches: until the second step) |
+| 409 `STORE_READ_NOT_FINISHED`, `progress: {orders_read, orders_expected, seconds_left}` | the step's time was up; every page is kept | ask again at once; it costs no read of the day. `seconds_left`: what is left of asking, by what this store's orders cost so far, without the pauses between steps. For the caller `audit_desk` both are there from the first step, for others from the second; null while Shopify does not say how many orders there are |
 | `STORE_UNAVAILABLE`, `STORE_THROTTLED`, `STORE_AUTH_REFUSED`, `STORE_SHOP_UNAVAILABLE`, `STORE_READS_DISABLED`, `LEDGER_COMPLETION_UNRECORDED` | as before; pages already read are kept | as before; the next sync goes on from there |
 | `STORE_DEADLINE_EXCEEDED` | a whole step brought no page | as before |
 

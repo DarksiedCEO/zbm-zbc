@@ -179,7 +179,8 @@ class MemoryShelf:
             self._reads.pop(client_id, None)
 
     def tidy(self, clients: Iterable[str], than: datetime) -> None:
-        """Drops every read of a client that is not among ``clients`` and every read that brought no page since ``than``."""
+        """Drops every read of a client that is not among ``clients``,
+        and every read that brought no page since ``than``."""
         clients = set(clients)
         with self._lock:
             old = [c for c, r in self._reads.items() if c not in clients or r.moved_at < than]

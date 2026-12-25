@@ -145,9 +145,11 @@ def test_pages_grow_again_when_the_points_are_back(tmp_path):
 # ---- the read goes on where it stopped ------------------------------------------------------------------------------
 
 def test_the_answer_says_how_far_it_is_and_the_status_too(tmp_path):
-    d = desk(tmp_path, sales(200))
+    d = desk(tmp_path, sales(200), switches={"catalog_reads_enabled": True}, granted=CATALOG_SCOPES)
+    d.register(catalog_reads=True)
+    d.restart()
     with pytest.raises(Exception) as e:
-        d.service.sync("acme")
+        d.service.sync("acme", for_audit=True)
     assert e.value.code == NOT_YET and e.value.http_status == 409
     first = e.value.detail()["progress"]
     assert first["orders_expected"] == 200 and 50 < first["orders_read"] < 200        # already after the first step

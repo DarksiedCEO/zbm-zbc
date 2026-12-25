@@ -1,5 +1,5 @@
-"""One record that cannot be read never loses the store (red team GRE-1): it is left out, counted, and told on the client's
-page; measure and the paid read have the same rule. Fake data only."""
+"""One record that cannot be read never loses the store (red team GRE-1): it is left out, counted, and told on the
+client's page; measure and the paid read have the same rule. Fake data only."""
 
 from __future__ import annotations
 
@@ -138,7 +138,7 @@ def test_a_menu_link_that_comes_twice_is_left_out(tmp_path):
     assert len(snap["catalog"]["menu_items"]) == 1 and snap["coverage"]["catalog"]["menu_items_bad_id"] == 1
 
 
-# ---- orders -------------------------------------------------------------------------------------------------------------
+# ---- orders ----
 
 def amount(node):
     node["lineItems"]["nodes"][0]["originalUnitPriceSet"]["shopMoney"]["amount"] = ABSURD
@@ -186,7 +186,7 @@ def test_a_check_beside_the_audit_does_not_run_on_a_list_with_a_hole(tmp_path):
     assert agents["discount-misuse-v1"]["covered"] and agents["failed-payments-v1"]["covered"]
 
 
-# ---- when it is not one record ------------------------------------------------------------------------------------------
+# ---- when it is not one record ----
 
 @pytest.mark.parametrize("bad", [2, 3])
 def test_more_than_half_of_a_list_is_a_no_for_both(tmp_path, bad):

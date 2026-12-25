@@ -196,6 +196,7 @@ class ShopifySession:
         self._token: Optional[Secret] = None
         self.catalog_reads = catalog_reads
         self._clock = clock
+        self.count_first = False                             # ask how many orders there are before the first page
         self._rate: Optional[float] = None                   # points a second this shop gives back, once counted
         self._refused: list = []                             # records of the last answer that could not be read
         self._answer_s = 0.0                                 # how long the last answer took
@@ -324,9 +325,9 @@ class ShopifySession:
 
     def _graphql(self, query: str, variables: dict, model, *, soft: bool = False, one_by_one: str = ""):
         """``soft`` (the customer form only): an error answer other than throttling, cost, shop state or a server
-        error, or an envelope that does not parse, raises ``_FormRefused`` instead of failing the sync. ``one_by_one``: the list in the
-        answer whose records are read each on its own when the answer as a whole is not what we expect: one that cannot
-        be read is left out, and its id is in ``_refused``."""
+        error, or an envelope that does not parse, raises ``_FormRefused`` instead of failing the sync.
+        ``one_by_one``: the list in the answer whose records are read each on its own when the answer as a whole is not
+        what we expect: one that cannot be read is left out, and its id is in ``_refused``."""
         if self._token is None:
             raise StoreError("STORE_CREDENTIAL_UNREADABLE")
         body = json.dumps({"query": query, "variables": variables}, separators=(",", ":")).encode("utf-8")
@@ -457,8 +458,8 @@ class ShopifySession:
             raise StoreError("STORE_COST_BUDGET_EXHAUSTED")
         limits = {"max_orders": max_orders, "max_cost_points": max_cost_points,
                   "max_pages": 2 * max_orders + 100 if max_pages is None else max_pages}
-        if (read.steps > 1 or kept is not None and audit_fields) and "expected" not in read.notes:
-            # the client's audit says how long it will take when it begins; any other read when it turns out to be long
+        if (read.steps > 1 or self.count_first) and "expected" not in read.notes:
+            # a read that a client paid for says at once how long it will take; any other when it turns out to be long
             read.note(expected=self._expected(q, max_orders), rate=self._rate)
         self._read_order_pages(read, ORDERS, q, asked, **limits)
         main, over_time = read.part(ORDERS), None
@@ -822,9 +823,9 @@ def _order_nodes(read: OpenRead) -> list:
 
 
 def _each_alone(model, name: str, data) -> tuple:
-    """(``data`` with only the records of list ``name`` that can be read, the ids of the others), or (None, []) when it is
-    not a matter of single records: the list itself is wrong, or one holds something nobody asked for, or a customer id
-    that is none. Those refuse the answer, as before."""
+    """(``data`` with only the records of list ``name`` that can be read, the ids of the others), or (None, []) when it
+    is not a matter of single records: the list itself is wrong, or one holds something nobody asked for, or a customer
+    id that is none. Those refuse the answer, as before."""
     conn = data.get(name)
     if set(data) != {name} or not isinstance(conn, dict) or not isinstance(conn.get("nodes"), list):
         return None, []

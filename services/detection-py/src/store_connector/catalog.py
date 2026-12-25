@@ -14,7 +14,8 @@ of a list cannot be read, the read is refused (STORE_RESPONSE_INVALID, ``refuse_
 
 Ids (AEGIS Gremlin ec2abca R2): every Shopify numeric id, from ``legacyResourceId`` or from a gid, goes through
 ``zbm_schema.catalog.canonical_numeric_id`` (leading zeros dropped), so ``"0001"`` and ``gid://.../Product/1`` are
-one product. A ``legacyResourceId`` that is not a positive number leaves its record out, and the list incomplete; a gid that is not becomes an
+one product. A ``legacyResourceId`` that is not a positive number leaves its record out,
+and the list incomplete; a gid that is not becomes an
 unresolved target (or, for the menu item's own id, a dropped item that marks the menus incomplete).
 
 Published (R4): ``onlineStoreUrl`` null OR blank counts as NOT published to the Online Store. Blank is defined once

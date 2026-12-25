@@ -40,7 +40,8 @@ def stacked(view: OrderView, excluded: dict, cut_by: str | None, refused: int = 
     for reason, n in excluded.items():
         if reason != DUPLICATE_REASON:              # an extra copy of an order that was judged is no order left out
             left[STACKED_WORDS[reason]] += n
-    return [opened("stacked_codes", read=len(view.orders) + len(view.conflicted) + refused, left_out=left, cut_by=cut_by)]
+    return [opened("stacked_codes", read=len(view.orders) + len(view.conflicted) + refused, left_out=left,
+                   cut_by=cut_by)]
 
 
 def unpaid(view: OrderView, records: list, cut_by: str | None, refused: int = 0) -> list[OpenAccount]:
@@ -57,7 +58,8 @@ def unpaid(view: OrderView, records: list, cut_by: str | None, refused: int = 0)
             left["record_unreadable"] += 1
         elif state in CHECKED_STATES and n.legacyResourceId not in kept:
             left["money_unreadable" if n.currencyCode != "USD" else "record_unreadable"] += 1
-    return [opened("unpaid_orders", read=len(view.orders) + len(view.conflicted) + refused, left_out=left, cut_by=cut_by)]
+    return [opened("unpaid_orders", read=len(view.orders) + len(view.conflicted) + refused, left_out=left,
+                   cut_by=cut_by)]
 
 
 def flows(counts: dict) -> list[OpenAccount]:
@@ -65,6 +67,7 @@ def flows(counts: dict) -> list[OpenAccount]:
     links = {"read": counts["menu_items_read"] + bad, "left_out": {"link_unreadable": bad},
              "cut_by": counts["menus_truncated_by"] or ("max_items" if counts["menu_items_capped"] else None)}
     unread = counts["products_unreadable"]
-    goods = {"read": counts["products_read"] + unread, "left_out": {"product_unreadable": unread}, "cut_by": counts["products_truncated_by"]}
+    goods = {"read": counts["products_read"] + unread, "left_out": {"product_unreadable": unread},
+             "cut_by": counts["products_truncated_by"]}
     return [opened("dead_links", **links), opened("empty_collections", **links),
             opened("unbuyable_products", **goods), opened("free_items", **goods)]

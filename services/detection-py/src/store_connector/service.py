@@ -292,13 +292,14 @@ def _canonical(obj) -> bytes:
 
 
 def _progress(read: OpenRead) -> dict[str, int | None]:
-    """How far a read is, and how many seconds of asking are left by what its own orders cost so far (without the caller's
-    pauses between steps); None while Shopify has not said how many orders there are."""
+    """How far a read is, and how many seconds of asking are left by what its own orders cost so far (without the
+    caller's pauses between steps); None while Shopify has not said how many orders there are."""
     done, expected = len(read.ids), read.notes.get("expected")
     left = None
     if expected is not None:
         each = max(read.spent["cost_points"] / done if done else POINTS_PER_ORDER, 1.0)
-        left = math.ceil(max(0, expected - done) * max(each / (read.notes.get("rate") or USUAL_RATE), SECONDS_PER_ORDER))
+        seconds = max(each / (read.notes.get("rate") or USUAL_RATE), SECONDS_PER_ORDER)
+        left = math.ceil(max(0, expected - done) * seconds)
     return {"orders_read": done, "orders_expected": expected, "seconds_left": left}
 
 
@@ -710,13 +711,13 @@ class StoreService:
             if not self._sync_slots.acquire(blocking=False):
                 raise StoreError("STORE_SYNC_CAPACITY")
             try:
-                return self._sync_locked(conn)
+                return self._sync_locked(conn, for_audit)
             finally:
                 self._sync_slots.release()
         finally:
             lock.release()
 
-    def _sync_locked(self, conn: Connection) -> dict:
+    def _sync_locked(self, conn: Connection, for_audit: bool) -> dict:
         now = self._now()
         self._shelf.tidy(load_connections(self._connections_file),
                          now - timedelta(hours=HARD_MAX_SNAPSHOT_AGE_HOURS))
@@ -747,6 +748,7 @@ class StoreService:
 
         with_catalog = self._reads_catalog(conn)
         session = self._session(conn, with_catalog, self._deadline)
+        session.count_first = for_audit
         failure: Optional[str] = None
         try:
             snap, counts, truncated_by, payments, extra = self._read(conn, now, secrets_held, session, with_catalog,

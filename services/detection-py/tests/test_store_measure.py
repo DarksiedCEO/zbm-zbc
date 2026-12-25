@@ -224,5 +224,5 @@ def test_the_sync_route_says_how_far_an_unfinished_read_is(tmp_path, monkeypatch
         answers.append(http.post("/stores/sync", json={"client_id": "acme"}))
     said = [a.json()["detail"] for a in answers[:-1]]
     assert answers[-1].status_code == 200 and {s["reason"] for s in said} == {"STORE_READ_NOT_FINISHED"}
-    assert said[0]["progress"]["orders_expected"] == 200
+    assert said[0]["progress"]["orders_expected"] is said[0]["progress"]["seconds_left"] is None    # nobody paid for it
     assert all(set(s["progress"]) == {"orders_read", "orders_expected", "seconds_left"} for s in said)
