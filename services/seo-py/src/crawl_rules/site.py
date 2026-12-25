@@ -59,9 +59,10 @@ class Desk:
     def skip(self, item: str, reason: str) -> None:
         self.left[reason][item] = None
 
-    def find(self, url: str, wrong: str, proof: Iterable[object], pages: Iterable[str] = ()) -> None:
+    def find(self, url: str, wrong: str, proof: Iterable[object], pages: Iterable[str] = (), *, do: str = "") -> None:
         others = [p for p in dict.fromkeys(pages) if p != url]
-        self.findings.append(Finding(self.rule, url, wrong, tuple(dict.fromkeys(quote(p) for p in proof if p)), RULES[self.rule][1],
+        self.findings.append(Finding(self.rule, url, wrong, tuple(dict.fromkeys(quote(p) for p in proof if p)),
+                                     do or RULES[self.rule][1],
                                      tuple(others[:self.pages_max]), len(others) - len(others[:self.pages_max])))
 
     def close(self, *, complete: bool, findings_max: int | None = FINDINGS_MAX) -> tuple[list[Finding], list[NotJudged], Looked]:

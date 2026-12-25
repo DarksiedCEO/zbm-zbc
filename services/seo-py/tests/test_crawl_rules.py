@@ -20,7 +20,7 @@ from crawl_rules import (
     FINDINGS_MAX, OVERLAPS, PAGES_MAX, READS, RULES, Client, RecordError, State, judge,
 )
 from crawl_rules.contact import called_number, tel_fault
-from crawl_rules.index import valid_code
+from crawl_rules.index import code_fault
 from crawl_rules.site import Desk, Site
 from crawl_rules.structured import amount
 
@@ -206,24 +206,39 @@ def test_canonicals() -> None:
     def names(*urls: str, **more: Any) -> dict[str, Any]:
         return {"canonicals": [SITE + u for u in urls]} | more
     elsewhere = {"index_blockers": ["CANONICAL_ELSEWHERE"]}
-    result = crawl(
+    result = crawl(  # a canonical may name an address that redirects to a live page: Google follows it
         page("/two", 20, x=names("/two", "/lamp-2")), page("/dead", 21, x=names("/old", **elsewhere)),
-        page("/moved", 22, x=names("/was", **elsewhere)), page("/hid", 23, x=names("/lamp-2", index_blockers=["NOINDEX_META"])),
+        page("/moved", 22, x=names("/was", **elsewhere)), page("/lost", 27, x=names("/away", **elsewhere)),
+        page("/back", 28, x=names("/home", index_blockers=["NOINDEX_META"])), answer("/home", 301, to="/back"),
+        answer("/away", 301, to="/old"), page("/hid", 23, x=names("/lamp-2", index_blockers=["NOINDEX_META"])),
         page("/fine", 24, x=names("/fine")), page("/variant", 25, x=names("/lamp-2", **elsewhere)),
         page("/both", 26, x=names("/old", index_blockers=["NOINDEX_META"])), answer("/old", 404), answer("/was", 301, to="/lamp-3"))
-    assert found(result) == {"canonical_multiple": [("/two",)], "canonical_target_bad": [("/dead", "/both"), ("/moved",)],
+    assert found(result) == {"canonical_multiple": [("/two",)], "canonical_target_bad": [("/dead", "/both"), ("/lost",)],
                              "canonical_noindex_conflict": [("/hid",)]}
 
 
 def test_a_canonical_setting_that_is_wrong_everywhere_is_one_finding() -> None:
     pages = [page(f"/x{i}", 20 + i, x={"canonicals": [f"http://www.shop.test/x{i}"]}) for i in range(4)]
-    away = [answer(f"http://www.shop.test/x{i}", 301, to=f"/x{i}") for i in range(4)]
-    assert found(crawl(*pages, *away)) == {"canonical_target_bad": [("/x0", "/x1", "/x2", "/x3")]}
+    assert found(crawl(*pages, *(answer(f"http://www.shop.test/x{i}", 404) for i in range(4)))) == {
+        "canonical_target_bad": [("/x0", "/x1", "/x2", "/x3")]}
+    assert found(crawl(*pages, *(answer(f"http://www.shop.test/x{i}", 301, to=f"/x{i}") for i in range(4)))) == {}
+
+
+def test_a_canonical_whose_redirects_have_no_known_end_is_not_judged() -> None:
+    lost = page("/x", 20, x={"canonicals": [SITE + "/a"]})
+    assert state(crawl(lost, answer("/a", 301, to="/unread")), "canonical_target_bad") == State.PARTLY
+    circle = [answer("/a", 301, to="/b"), answer("/b", 301, to="/a")]
+    assert found(crawl(lost, *circle)) == {"redirect_loop": [("/a",)], "canonical_target_bad": [("/x",)]}
 
 
 def test_language_codes() -> None:
-    good = ("en", "en-GB", "es-419", "zh-Hant", "zh-Hant-TW", "x-default", "X-Default", "PT-br")
-    assert all(map(valid_code, good)) and not any(map(valid_code, ("en-uk", "en_gb", "english", "xx", "en-", "")))
+    good = ("en", "en-GB", "zh-Hant", "zh-Hant-TW", "x-default", "X-Default", "PT-br")
+    assert not any(map(code_fault, good)) and all(map(code_fault, ("en-uk", "en_gb", "english", "xx", "en-", "", "xx-419")))
+    unread, advice = code_fault("es-419") or ("", "")
+    assert "Google does not support" in unread and "valid" not in unread and advice.startswith("Use es, or es with a country")
+    assert "GB" in (code_fault("en-uk") or ("", ""))[0] and "does not exist" in (code_fault("xx-419") or ("", ""))[0]
+    latin = crawl(page("/x", 20, x={"hreflang": [{"hreflang": "es-419", "href": SITE + "/x"}]}))
+    assert [(f.rule, f.do) for f in latin.findings] == [("hreflang_bad_code", advice)]
 
 
 def versions(*pairs: tuple[str, str]) -> dict[str, Any]:
@@ -510,6 +525,7 @@ def test_the_package_is_pure_and_promises_nothing() -> None:
             assert {n.split(".")[0] for n in names} <= allowed, path.name
             assert not (isinstance(node, ast.Name) and node.id == "open")
     said = " ".join(t for pair in RULES.values() for t in pair).lower()
+    assert "decide which" in RULES["canonical_noindex_conflict"][1]
     assert not re.search(r"\brank|guarante|\bscore|traffic", said) and set(READS) == set(RULES)
 
 
