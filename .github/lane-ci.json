@@ -1,0 +1,5 @@
+{
+ "go": false,
+ "service": "audit-py",
+ "shards": 4
+}
