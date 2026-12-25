@@ -54,7 +54,7 @@ class Reserved(proof.Once):
     def test_a_plain_refusal_still_says_nothing(self):
         self.ready("compliance-commission")
         code, screen = self.refusal("begin", "compliance-commission")
-        self.assertEqual(screen["this_command"], sr.credential_plan.STANDS["nothing"], code)
+        self.assertEqual(screen["this_command"], "it recorded nothing: no step was begun or closed by it", code)
 
     def test_another_run_is_told_who_holds_it(self):
         step = "compliance-commission"

@@ -299,7 +299,7 @@ class WhatIsWrittenCanBeRead(Runs):
         got = {k: n for k, n in r18.uses(tree, pick).items() if not k[1].startswith("MacKeychain")}
         self.assertEqual(got, {("read_record", "_load_chain"): 1, ("read_record", "Run._write"): 1, ("read_record", "RehearsedRun.record"): 1,
                                ("_write", "Run._append"): 2,
-                               ("RECORD_SCHEMA", ""): 1, ("RECORD_SCHEMA", "read_record"): 1, ("RECORD_SCHEMA", "Run._write"): 1, ("RECORD_SCHEMA", "RehearsedRun.record"): 1})
+                               ("RECORD_SCHEMA", ""): 2, ("RECORD_SCHEMA", "read_record"): 1, ("RECORD_SCHEMA", "Run._write"): 1, ("RECORD_SCHEMA", "RehearsedRun.record"): 1})
 
 
 class NoRecordAtAll(Runs):

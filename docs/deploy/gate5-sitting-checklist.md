@@ -465,7 +465,8 @@ The freeze records the latest deployment of Compliance, and from then on the gua
    `COMPLIANCE_SERVICE_TOKEN` are not among its variables, that `RAILWAY_RUN_UID` is 0 and `BACKUP_LAUNCH_ENABLED` is 0 or not there, that its image is the one the plan names, and that its
    restart policy is NEVER. Change none of these: deploy what is there. If one of them is not so, do not deploy: contact the coordinator.
 3. The new deployment must end at config.load: without its service token Compliance ends there, before it opens its store (the last line of its log says that `COMPLIANCE_SERVICE_TOKEN` is not set).
-   A last line of `zbm-entrypoint: REFUSING TO START` or `maintenance launcher:` is another place: it ended before config.load. If it ends elsewhere or stays up, stop it and contact the coordinator.
+   A last line of `zbm-entrypoint: REFUSING TO START` or `maintenance launcher:` is another place: it ended before config.load. If it ends elsewhere or stays up [Round 26]: the same as in 1:
+   do not freeze, do not stop, delete or deploy anything, contact the coordinator.
 4. Then take the export and freeze. A deployment of the same image with the same variables changes nothing else in the plan: only the id and the time of the deployment. After a freeze, look
    again: a newer deployment is no fault, but the same question is asked of it.
 
@@ -1549,7 +1550,7 @@ together. It does not say that production will do what the plan expects.
   freeze again). From this begin until the merge, nobody merges anything else to main: the runner cannot prevent it, and a
   moved main cannot be repaired in this sitting.
 - The merge you close with must be newer than main was at this begin (`MERGE_DONE_BEFORE_REPOINT`).
-- Begin at most 3 h 30 min after the baseline PASS (`BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD`; take a new baseline in a new run).
+- Begin at most 3 h 30 min after the baseline PASS (`BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD`; take a new baseline in a new run: a run takes only one. `status` says it too, under `too_late` [Round 26]).
   That is the 6 hours between two full comparisons minus an allowance of 2 h 30 min: repoint 60 min, merge 60 min,
   new-resources 30 min.
 - closed-configuration's 6 hours count from the latest full comparison of production: the new-resources PASS (decision of
@@ -1755,7 +1756,9 @@ yet is the run's own; then the keychain is the older one, and there are two ways
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
   `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
   command halts before its next record, before the writer gets its go-ahead and before it says that something may be done; then give `stop` again, which writes the records.
-  [Round 26] If `held_by` names only `KEY_STORE` (the disk took nothing), a credential writer that is ALREADY running is not ended by it: press Ctrl-C in its own terminal. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but a run could not be asked (`could_not_be_asked` says what to do), or
+  [Round 26] If `held_by` names only `KEY_STORE` (the disk took nothing), a credential writer that is ALREADY running is ended some seconds later, when the key store answers there too: look at its
+  terminal, and press Ctrl-C there if it goes on. Exit status: **0** stopped, and its records stand. **3** your STOP is in place, but [Round 26] something failed after
+  your phrase or no record can be written (`next` says what to do; with damaged files another `stop` changes nothing), or a run could not be asked (`could_not_be_asked` says what to do), or
   another command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0; or
   the key store gave no answer in time [Round 23]: the stop holds, its records are not written: unlock the keychain and give `stop` again. **2** refused: this `stop`
   stopped nothing: read the line and give it again.
@@ -1806,6 +1809,8 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
 8. control-activation or schedule-activation is not closed 60 minutes before the first due (11:00 UTC on the day after closed-configuration,
    Los Angeles date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer. The wait after a command that ran
    while the Mac's clock was ahead (`CLOCK_IS_BEHIND_THE_LAST_RECORD`) can bring this about, and row 9 too: the screen says what it leaves.
+   [Round 26] From then on secret-provision and compliance-commission, which start only once, are not begun any more in this run, every other begin says that the run cannot be completed, and `status` shows
+   `too_late`. Contact the coordinator before you do anything else.
 9. More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.
 10. The keychain, or the Mac, is put back from a backup after secret-provision or compliance-commission was begun (`ONE_TIME_LATCH_LOST`),
    or the record of that step is gone (`ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE`; also when a begin that was cut off before its record
@@ -1859,8 +1864,10 @@ back, then deploy backup-trigger.
   `committed_at` that is one of them (to the second) counts for nothing there; the begin of the step counts, nothing has to be deployed for it, and the screen names the services to look at.
   [Round 26] Times are compared to the second when one of the two has no fraction. In a close file that shows a deployment of the very same second the runner names the service and asks: a quick commit
   can be like that, a copied time too.
-- [Round 26] **After a commit, until capacity is closed: no rollback, and no deploy or redeploy by hand**, but where the runner or this checklist asks for one; then redeploy the LATEST deployment of that
-  service, never an older one (only the repoint orders an older one). A rollback brings back the old image AND the old variables as a new deployment. No file shows that, so the close and capacity ask it.
+- [Round 26] **After a commit, until capacity is closed: no rollback, and no deploy or redeploy by hand**, but where the runner or this checklist asks for one, and never of an older
+  deployment (only the repoint orders an older one). A rollback brings back the old image AND the old variables as a new deployment. Do not commit without deploying (Alt + Deploy, Alt+Shift+Enter), but where a step
+  says so. **Open (item 46): it is not proven that Redeploy starts a service with its NEW variables. Until the coordinator says that it is proven, or how a service is deployed instead, begin no sitting.**
+  **Not seen by the runner:** exports show the settings of a service, not those its process was started with. Of detection, orchestrator, stripe-gateway and backup-trigger nothing in the sitting shows it. No file shows that, so the close and capacity ask it.
   **Limit:** a rollback that you do not know of is not seen.
 - **Several commits in one step.** One time is always enough: the time of the last commit; then every service has to be deployed after it. If you commit service by
   service and deploy each after its own commit, note the time of each and give `"committed_at": {"coordinator": "...", "observer": "..."}`: a time for every
@@ -1990,11 +1997,12 @@ command again. No other step or run can use it. A claim whose step was then clos
 
 **What a refusal shows (round 24).** The last line has the code. A line before it that begins with `{"how":` says in words what to do next. A file that is too old
 (`..._NOT_FRESH`) also says what is too old, how old it is and how old it may be. At such a refusal nothing was begun or closed: only the reading is done again.
-[Round 25] Every refusal has that line. The line `{"this_command":` says what your command did, and only that line does: "it recorded nothing", "the step IS begun", "the step IS closed PASS", or
+[Round 25] Every refusal of a command has that line, or one that begins with another word and says the same (`next`, `the_step_is_begun`, `the_step_is_closed`). Not a word of the command itself that is mistyped
+(the program then shows how it is used). The line `{"this_command":` says what your command did, and only that line does: "it recorded nothing", what it wrote although no step came of it [Round 26], "the step IS begun", "the step IS closed PASS", or
 "the run is stopped". It is missing where the runner could not prove it: then give `status`. If the step IS begun or closed, never give the same command again, whatever else stands there: `status` says what
 comes next. A refusal that says that the disk or the keychain gave NO ANSWER is no damage: give the same command again, move nothing and put nothing back.
 `status` of a stopped run shows `stopped_because`: what the STOP record says the cause was.
-`capacity_report.py` takes the file with the measurement alone, or the close file of the step; a file it cannot use is refused with the same word as the runner's and with what to do.
+`capacity_report.py` takes the file with the measurement alone, or the close file of the step; a file it cannot use (a link, another encoding, a byte order mark, damaged) is refused with the same word as the runner's and with what to do.
 
 **What the runner does not see (declared in round 24).**
 - A kill of the runner after FAIL is typed and before its first marker is written loses that answer: the step is still open. Give the same close with FAIL again.

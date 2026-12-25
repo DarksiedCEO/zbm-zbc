@@ -5,6 +5,7 @@ import io
 import itertools
 import json
 import os
+import signal
 import sys
 import types
 import unittest
@@ -214,6 +215,43 @@ class Judge(r19f.Files):
         self.assertIn("railway config apply", look)
         self.assertNotIn("deployment of Compliance", look)
 
+    def test_the_next_begin_shows_the_doubt_and_its_words(self):
+        """MUT-3, MUT-4: what the file said stands in the question, in the record and on the screen of the next begin, before anything is typed there."""
+        for step in self.STEPS:
+            self.at(step)
+            self.assertEqual(self.give(step, self.of(row("CRASHED"), row("SUCCESS", PAST), railway_config_apply_used=True)), ASKED)
+            words = [{"railway_config_apply_used": True}, {"row": 2, "deployment_status": "SUCCESS", "stopped_at": PAST}, {"row": 1, "deployment_status": "CRASHED", "stopped_at": "config.load"}]
+            self.assertEqual((self.shown(), json.loads(self.files_of_doubts()[0].read_text())["the_file_says"]), (words, words))
+            self.assertIsNone(self.give(step, self.guard))
+            shown = json.loads(self.before[:self.before.index("\n}") + 2])["guard_doubts_of_this_run"]
+            self.assertEqual([(x["n"], x["facts"], x["the_file_says"]) for x in shown], [(1, [USED, RAN], words)])
+
+    def test_a_real_ctrl_c_at_the_question(self):
+        """MUT-5: a signal of the system while the question waits, no exception raised by hand."""
+        step = self.STEPS[0]
+        self.at(step)
+        waited = []
+
+        def ask(prompt):
+            os.kill(os.getpid(), signal.SIGINT)
+            waited.append(1)  # reached only where the signal does not arrive
+            return "no"
+        with patch.object(sr, "ask", ask):
+            got = self.begin_step(step, self.ev(self.of(row("CRASHED", PAST))), self.ev(self.export))
+        self.assertEqual((got, waited), ("INTERRUPTED_NOTHING_BEGUN", []))
+        self.assertOpen(step, True, "")
+        self.assertEqual(len(self.files_of_doubts()), 1)
+
+    def test_the_note_says_which_never_started(self):
+        """MUT-7: on the screen and in the signed record."""
+        for step in self.STEPS:
+            self.at(step)
+            self.assertIsNone(self.give(step, self.of(row("FAILED", "never started"), row("CRASHED"))))
+            note = json.loads(sorted(self.run.glob("rec-*.json"))[-1].read_text())["note"]
+            for text in (note, self.before):
+                self.assertIn("2 deployment(s), 1 stopped at config.load, 1 never started", text)
+                self.assertNotIn("each stopped", text)
+
     # ---- the order: size, clean UTF-8, secret scan, form
     def test_a_file_that_is_no_clean_text(self):
         for step in self.STEPS:
@@ -312,6 +350,8 @@ class Judge(r19f.Files):
             self.at(step)
             self.assertEqual(self.give(step, self.of(row("SUCCESS"))), WAIT)
             self.assertEqual(self.give(step, self.export), r19f.NO_GUARD)
+            for own in (self.plan, self.run / "manifest.json", sorted(self.run.glob("rec-*.json"))[0]):
+                self.assertEqual(self.give(step, own.read_bytes()), "THIS_IS_A_FILE_OF_THE_RUNNER")
             self.assertEqual(self.files_of_doubts(), [])
 
     def test_their_number_is_bounded_and_a_fact_is_still_kept(self):

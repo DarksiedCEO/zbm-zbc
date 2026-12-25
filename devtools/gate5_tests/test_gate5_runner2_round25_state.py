@@ -48,6 +48,26 @@ class TooLate(seven.Base):
     def test_the_first_due(self):
         self.walk("control-activation", 17, "FIRST_DUE_IN_PAST")
 
+    def test_a_run_that_can_no_longer_be_completed(self):
+        """Round 26, rt-nemesis NEM-4: 22 hours after closed-configuration no step that starts once is begun any more, status says so before every step, and the begin of any other step warns."""
+        for step in ("secret-provision", "compliance-commission"):
+            rs.restart(self)
+            self.up_to(step)
+            self.assertNotIn("too_late", self.now())
+            before = self.state()
+            self.production.wait(hours=22)
+            self.assertEqual((self.now()["too_late"]["code"], self.now()["too_late"]["step"]), ("FIRST_DUE_IN_PAST", step))
+            self.assertEqual((self.begin(step, self.files(step)), self.state()), ("FIRST_DUE_IN_PAST", before))
+            self.assertIn("do not begin this step", str(self.told))
+            self.assertIn("ontact the coordinator", str(self.told))
+        rs.restart(self)
+        self.up_to("ledger-switch")
+        self.production.wait(hours=22)
+        self.assertIsNone(self.begin("ledger-switch", self.files("ledger-switch")))
+        self.assertIn("this_run_cannot_be_completed_any_more", self.screen)
+        self.assertIn("this_run_cannot_be_completed_any_more", self.now()["too_late"])
+        self.assertTrue(self.now()["open_step"]["actions"])
+
     def test_the_six_hours(self):
         self.walk("closed-configuration", 7, "BASELINE_STALE:STOP_AND_CONTACT_THE_COORDINATOR_NO_FRESH_RUN_RECOVERY")
 

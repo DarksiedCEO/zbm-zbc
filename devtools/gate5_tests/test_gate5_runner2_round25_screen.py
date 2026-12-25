@@ -69,7 +69,9 @@ class TheCheckItself(unittest.TestCase):
         a, b = [("rec-0001.json", "UNKNOWN")], [("rec-0001.json", "UNKNOWN"), ("rec-0002.json", "PASS")]
         for e, was, now, wrong in (
                 (refusal("NO_ROW_FOR_THIS"), a, a, "no sentence for NO_ROW_FOR_THIS"), (refusal("RUN_LOCKED"), a, a, None),
-                (refusal("RUN_LOCKED", [{"how": "Nothing was begun. Wait"}]), a, a, "says what the command did"), (refusal("RUN_LOCKED", [{"how": "wait"}]), a, a, None),
+                (refusal("RUN_LOCKED", [{"how": "Nothing was begun. Wait a moment"}]), a, a, "says what the command did"), (refusal("RUN_LOCKED", [{"how": "wait until it has ended"}]), a, a, None),
+                (refusal("RUN_LOCKED", [{"how": ""}]), a, a, "says nothing"), (refusal("RUN_LOCKED", [{"how": None}]), a, a, "says nothing"), (refusal("RUN_LOCKED", [{"wait_for": []}]), a, a, "says nothing"),  # round 26 (CF3)
+               
                 (refusal("PASS_COMMITTED_THEN_RUN_LOCKED", [{"how": "give the same command again"}], "closed"), a, b, "is behind a record"), (refusal("PASS_COMMITTED_THEN_RUN_LOCKED", (), "closed"), a, b, None),
                 (refusal("EVIDENCE_REGISTRY_UNREADABLE:OSError", [{"how": "it is damaged, put the whole directory back"}]), a, a, "speaks of damage"), (refusal("EVIDENCE_REGISTRY_UNREADABLE:OSError"), a, a, None),
                 (refusal("RUN_LOCKED", (), "nothing"), a, b, "says that nothing was recorded"), (refusal("RUN_LOCKED", (), "nothing"), a, a, None),
@@ -215,7 +217,7 @@ class WhatTheCommandDid(landed.Landed):
             self.assertRegex(sr.status(self.run)["stopped_because"], r"\(%s\), at " % how)
         self.begun("backup-proof")
         self.assertNotIn("stopped_because", sr.status(self.run))
-        self.assertTrue(sr.why_stopped([]).startswith("not written down"))
+        self.assertTrue(sr.why_stopped([], self.run, None).startswith("not written down"))
 
 
 class OneCodeTwoMeanings(operator.Sitting):

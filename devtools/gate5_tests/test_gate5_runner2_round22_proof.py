@@ -39,7 +39,7 @@ PROOF = {
     ("stop_sighted", "stop_without_the_records"): ["a: the typed stop"], ("stop_sighted", "Run.sighted"): ["its callers, below"],
     ("stop_sighted", "sitting1_seen_stopped"): ["look"], ("stop_sighted", "_sitting1_read"): ["look"], ("stop_sighted", "stop_seen_unbound"): ["look"],
     ("stop_sighted", "Command.__enter__"): ["look", "look", "look"], ("stop_sighted", "Command.__exit__"): ["look"], ("stop_sighted", "Command.look_at_sitting1"): ["look"],
-    ("stop_sighted", "StopWatch.look"): ["look"], ("stop_sighted", "left_the_question"): ["look, for proven owners only"],
+    ("stop_sighted", "StopWatch.look"): ["look", "b: the latch of this very run, seen while the writer runs"], ("stop_sighted", "left_the_question"): ["look, for proven owners only"],
     ("sighted", "Run.stopped"): ["look"], ("sighted", "Run.append"): ["look"], ("sighted", "Run._commit"): ["look"], ("sighted", "stop_seen"): ["look"],
     ("sighted", "_stop"): ["look", "a: the typed stop"], ("sighted", "_close_locked"): ["a: the typed FAIL"], ("sighted", "halt"): ["its callers, below"],
     ("set_stop", "latches"): ["what stop_sighted held it for"], ("set_stop", "latch_stop"): ["halt"], ("_mark_stop", "stop_sighted"): ["the one place"],
@@ -70,7 +70,7 @@ class WhoWritesAStop(unittest.TestCase):
             who |= {(where, ast.unparse(k.value)) for k in n.keywords if k.arg == "who"} if name == "stop_sighted" else set()
             if name in ("Owners", "owners", "own_run"):
                 made.add((where, name))
-        self.assertEqual(who, {("_key_store_first", "who"), ("latch_read", "who"), ("Run.sighted", "self.own_place()"), ("status.look", "here[0]"),
+        self.assertEqual(who, {("_key_store_first", "who"), ("latch_read", "who"), ("Run.sighted", "self.own_place()"), ("StopWatch.look", "self.who"), ("status.look", "here[0]"),
                                ("sitting1_is_stopped", "who"), ("Command.look_at_sitting1", "Owners(bound)"), ("stop_without_the_records", "who"),
                                ("left_the_question", "who")})  # round 25: what stop_without_the_records got from owners()
         self.assertEqual(made, {("", "Owners"), ("owners", "Owners"), ("owners", "own_run"), ("Run.own_place", "Owners"), ("Command.look_at_sitting1", "Owners"), ("sitting1_is_stopped", "Owners"),
@@ -124,7 +124,7 @@ class UnderAnotherName(r18.Base):
         self.assertEqual(said, (True, "INVALID:RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON", ["STOP_FILE", "MARKER", "KEY_STORE"]))
         self.assertEqual((stopped, begin, self.ks.get_stop(self.rid())), (True, "RUN_STOPPED", "STOP"))
         said, stopped, _ = self.looked_at(self.renamed, self.typed_stop)
-        self.assertEqual((said, stopped, self.ks.get_stop(self.rid())), ("STOPPED", True, "STOP"))
+        self.assertEqual((said, stopped, self.ks.get_stop(self.rid())), ("STOPPING", True, "STOP"))  # round 26: it holds; its records cannot be written there
 
     def test_with_a_record_that_ends_it(self):
         """(a): a run ended by its operator, its latch and its markers gone: the look under another name finds the records' word and keeps it."""
@@ -298,7 +298,7 @@ class Two(r11.Admission):
         shutil.copy2(one / "manifest.json", adm)
         typed = []
         with patch.object(sr, "confirm", typed.append), contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(sr.main(["stop", "--run", str(adm)]), 0)
+            self.assertEqual(sr.main(["stop", "--run", str(adm)]), 3)
         self.assertEqual(typed, ["STOP " + ids[adm][:8]])
         self.assertNotIn(ids[one], out.getvalue())
         self.assertEqual((self.stopped(one), self.stopped(adm)), (False, True))

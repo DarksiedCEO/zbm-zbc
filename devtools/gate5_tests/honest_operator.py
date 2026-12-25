@@ -183,7 +183,7 @@ class Operator:
 
     # ---- the commands
     def command(self, *argv, run=None, plan=None):
-        """The refusal of one command, or None. What it printed: self.screen."""
+        """The refusal of one command, or None. What it printed: self.screen; the lines of its refusal: self.told."""
         sr._reset_snapshot()  # each command is a process of its own
         out = io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.nullcontext() if self.merged else rs.before_the_merge():
@@ -191,6 +191,7 @@ class Operator:
                 sr.main([*argv, "--run", str(run or self.run), "--plan", str(plan or self.plan)])
                 return None
             except sr.Refused as e:
+                self.told = e.more
                 return str(e)
             finally:
                 self.screen = out.getvalue()

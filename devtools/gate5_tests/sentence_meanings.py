@@ -8,7 +8,7 @@ MEANS = [
         EVIDENCE_MALFORMED EVIDENCE_NOT_AN_OBJECT EVIDENCE_DUPLICATE_KEY EVIDENCE_BAD_CHARACTER EVIDENCE_NON_FINITE_NUMBER EVIDENCE_TOO_MANY_VALUES EVIDENCE_KEY_COLLISION
         JSON_TOO_DEEP SCHEDULE_SCHEMA"""),
     ("not in the form the runner reads", """
-        BASELINE_SCHEMA BASELINE_VALUE BASELINE_FIELD_MISSING BASELINE_UNKNOWN_KEY BASELINE_MALFORMED BASELINE_NOT_UTF8 BASELINE_BAD_CHARACTER BASELINE_TOO_DEEP BASELINE_DUPLICATE_KEY
+        BASELINE_SCHEMA BASELINE_VALUE BASELINE_FIELD_MISSING BASELINE_UNKNOWN_KEY BASELINE_MALFORMED BASELINE_BAD_CHARACTER BASELINE_TOO_DEEP BASELINE_DUPLICATE_KEY
         BASELINE_NON_FINITE_NUMBER BASELINE_VARIABLE_NAME BASELINE_VARIABLE_NAME_DUPLICATE BASELINE_VARIABLE_NAMES_TOO_MANY BASELINE_EPHEMERAL"""),
     ("log_ends_at, which you wrote into the export", "BASELINE_VALUE:latestDeployment.log_ends_at"),
     ("two places of the export say different things", "BASELINE_INCONSISTENT VOLUME_ATTACHMENT VOLUME_IDS SERVICE_IDS"),
@@ -23,7 +23,11 @@ MEANS = [
     ("was used already by another step or another run", "EVIDENCE_ALREADY_USED"),
     ("given in each other's place, or the guard of another step", """
         THIS_IS_THE_GUARD_OF_secret-commit THIS_IS_THE_GUARD_OF_compliance-commission THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE THE_EXPORT_FILE_IS_GUARD_EVIDENCE"""),
-    ("without a byte order mark", "EVIDENCE_HAS_A_BYTE_ORDER_MARK"),
+    ("begins with an invisible mark", "EVIDENCE_HAS_A_BYTE_ORDER_MARK INPUT_HAS_A_BYTE_ORDER_MARK"),
+    ("save it as plain UTF-8 text without a byte order mark", "EVIDENCE_NOT_UTF8 BASELINE_NOT_UTF8 BINDING_NOT_UTF8 PLAN_NOT_UTF8 INPUT_NOT_UTF8"),
+    ("Do not delete or change it", "THIS_IS_A_FILE_OF_THE_RUNNER"),
+    ("exchange nothing and give the same command again", "CODE_FILE_UNREADABLE"),
+    ("a run takes only one", "NOT_READY:production-branch-repoint:BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD"),
     ("not decided yet: Railway still works on it", "COMPLIANCE_IS_STILL_STARTING"),
     ("Compliance ran past config.load, or railway config apply", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD RAILWAY_CONFIG_APPLY_USED"),
     ("the guard file is not in its form", "GUARD_EVIDENCE_MALFORMED"),
@@ -110,7 +114,7 @@ MEANS = [
     ("--result takes PASS or FAIL", "RESULT"),
     ("the run is stopped and stays stopped; nothing can be begun", """
         RUN_STOPPED RUN_STOPPED_DURING_RECORD RUN_STOPPED_DURING_COMMAND RUN_STOPPED_BEFORE_WRITER RECORD_LINK_ERROR_RUN_STOPPED WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED STOP_DURING_WRITER"""),
-    ("recorded as failed and the run is stopped for good", "STEP_FAILED_STOPPED STOP_NOT_ANCHORED"),
+    ("the run is stopped for good. Do nothing more on Railway", "STEP_FAILED_STOPPED STOP_NOT_ANCHORED"),
     ("no place took the stop", "STOP_NOT_WRITTEN"),
     ("could not be read whether this run is stopped", "STOP_FILE_UNREADABLE"),
     ("another command is working on this run. Wait", "RUN_LOCKED"),
@@ -146,13 +150,13 @@ MEANS = [
     ("can be started only once for this production", "ONE_TIME_STEP_ALREADY_STARTED ONE_TIME_LATCH_LOST ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE"),
     ("Give the same command with the original file", "PLAN_CHANGED PLAN_NOT_BOUND_TO_RUN PLAN_KIND_NOT_RUN_KIND PLAN_TARGET_NOT_BOUND_TO_RUN"),
     ("this file is no frozen plan, or a damaged one", """
-        FROZEN_PLAN PLAN_TARGET PLAN_INPUT_SET PLAN_REVIEWED_HEAD_NOT_PINNED PLAN_REVIEWED_HEAD_NOT_FOR_ADMISSION PLAN_MALFORMED PLAN_NOT_AN_OBJECT PLAN_NOT_UTF8 PLAN_DUPLICATE_KEY
+        FROZEN_PLAN PLAN_TARGET PLAN_INPUT_SET PLAN_REVIEWED_HEAD_NOT_PINNED PLAN_REVIEWED_HEAD_NOT_FOR_ADMISSION PLAN_MALFORMED PLAN_NOT_AN_OBJECT PLAN_DUPLICATE_KEY
         PLAN_BAD_CHARACTER"""),
     ("does not lead production to where it must be", """
         PLAN_DOES_NOT_CONVERGE PLAN_LEDGER_LOG_PATH PLAN_OPERATION_TARGET PLAN_OPERATION_UNKNOWN PLAN_PHASE PLAN_TEMPLATE PLAN_TOPOLOGY UNEXPECTED_SLOT CONVERGE_VALUES_TARGET_HAS_SECRET
         PRODUCTION_COMMIT_MISMATCH"""),
     ("the program files are not the ones the plan or the run was made with", """
-        CODE_DRIFT INPUT_DRIFT WRITER_CODE_DRIFT CODE_FILE_MISSING CODE_FILE_TOO_LARGE CODE_FILE_UNREADABLE CODE_LIST_INVALID CODE_MODULE_LOAD_FAILED"""),
+        CODE_DRIFT INPUT_DRIFT WRITER_CODE_DRIFT CODE_FILE_MISSING CODE_FILE_TOO_LARGE CODE_LIST_INVALID CODE_MODULE_LOAD_FAILED"""),
     ("that does not belong to the program", "CODE_UNLISTED"),
     ("source files of the Compliance image", "IMAGE_SOURCE_DRIFT IMAGE_SOURCE_MISSING"),
     ("this Python cannot do what the runner needs", "THIS_PYTHON_CANNOT_WORK_INSIDE_AN_OPEN_DIRECTORY TZDATA_UNAVAILABLE"),
@@ -169,7 +173,7 @@ MEANS = [
     ("sitting 1 is stopped, and with it this admission run", "SITTING1_STOPPED"),
     ("again with --binding <file>", "BINDING_REQUIRED BINDING_MUST_BE_PRIVATE"),
     ("make the binding again from it with writer_binding.py", """
-        BINDING_INVALID BINDING_NOT_RUN_TARGET BINDING_NOT_INVENTORY BINDING_NOT_NEW_RESOURCES BINDING_SHA_MISMATCH INVENTORY_EXPIRED_AT_READY BINDING_MALFORMED BINDING_NOT_UTF8
+        BINDING_INVALID BINDING_NOT_RUN_TARGET BINDING_NOT_INVENTORY BINDING_NOT_NEW_RESOURCES BINDING_SHA_MISMATCH INVENTORY_EXPIRED_AT_READY BINDING_MALFORMED
         BINDING_DUPLICATE_KEY"""),
     ("Find them in the password manager first", "CUSTODY_NOT_CONFIRMED"),
     ("not as the writer needs them before it starts", "WRITER_PRECHECK"),
@@ -208,7 +212,6 @@ MEANS = [
     ("the guard file says something that would end this run", "THE_GUARD_SAYS_WHAT_MUST_NOT_BE"),
     ("was read before another one that said what must not be", "GUARD_OLDER_THAN_A_DOUBT"),
     ("a doubt that this run recorded earlier could not be read", "GUARD_DOUBT_NOT_READ"),
-    ("save it again as UTF-8", "EVIDENCE_NOT_UTF8"),
     ("type its name by hand with plain letters", "RUN_DIR_NAME_CANNOT_BE_READ_AGAIN"),
     ("it is an error in the program, not in what you did", """
         CAUSE_WITHOUT_A_ROW UNKNOWN_EVIDENCE_KIND EXPECTED_STEP STAGED_STEP_UNKNOWN STAGED_STEP_REQUIRED ATTESTATION_STEP_UNKNOWN KIND RUN_KIND INPUTS KEYSTORE_RUN_ID KEYSTORE_DIR_ID

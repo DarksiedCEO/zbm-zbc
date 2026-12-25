@@ -107,7 +107,7 @@ class EveryCode(unittest.TestCase):
         ends = ("_NOT_UTF8", "_MALFORMED", "_NOT_AN_OBJECT", "_DUPLICATE_KEY", "_BAD_CHARACTER", "_NON_FINITE_NUMBER", "_TOO_MANY_VALUES", "_UNREADABLE", "_TOO_LARGE", "_NOT_A_REGULAR_FILE", "_SCHEMA",
                 "_NOT_FRESH", "_CAPTURED_AT_INVALID", "_STEP_NOT_BEGUN")
         self.assertEqual([k + e for k in kinds for e in ends if c.how_of(k + e) is None], [])
-        for code in (*K.sitting_runner.GUARD_FATAL, *["CAPACITY_" + x for x in K.sitting_runner.CAPACITY_CODES], *["CAPACITY_HOLD:" + x for x in ("ledger:HALF_OF_THE_BYTE_LIMIT_REACHED",)], *[x.rstrip(":") for x in K.sitting_runner.DEPLOY_AGAIN]):
+        for code in (*K.sitting_runner.DOUBT_PHRASES, *["CAPACITY_" + x for x in K.sitting_runner.CAPACITY_CODES], *["CAPACITY_HOLD:" + x for x in ("ledger:HALF_OF_THE_BYTE_LIMIT_REACHED",)], *[x.rstrip(":") for x in K.sitting_runner.DEPLOY_AGAIN]):
             self.assertIsNotNone(c.how_of(code), code)
 
     def test_no_sentence_for_a_code_that_nobody_says(self):

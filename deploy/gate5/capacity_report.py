@@ -149,7 +149,7 @@ def credentials():
 def measurement(path):
     """The measurement of a file that holds it alone or is the close file of the step (round 25: the step says "run capacity_report on the file"). A refusal has a word."""
     try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))  # round 25 (rt-siphon R24-SI2): a pipe never waits, and nothing is read before its kind and size are known
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))  # round 25 (rt-siphon R24-SI2): a pipe never waits, and nothing is read before its kind and size are known
         try:
             st = os.fstat(fd)
             if not stat.S_ISREG(st.st_mode):
@@ -163,7 +163,9 @@ def measurement(path):
     if raw is None or len(raw) > LARGEST_FILE:
         raise ValueError('EVIDENCE_TOO_LARGE')
     try:
-        file = strict(raw)
+        file = strict(raw.decode('utf-8'))  # round 26 (rt-inquisitor INQ-6): the parser alone would guess UTF-16 from the bytes
+    except UnicodeDecodeError:
+        raise ValueError('EVIDENCE_NOT_UTF8') from None
     except ValueError as e:
         raise ValueError('EVIDENCE_' + str(e) if str(e) in ('DUPLICATE_KEY', 'NON_FINITE_NUMBER') else 'EVIDENCE_MALFORMED') from None
     except RecursionError:
@@ -176,8 +178,15 @@ def measurement(path):
     return observation
 
 
+NO_SENTENCES = ('credential_plan.py beside this program could not be read. Exchange nothing and give the same command again. If it stays so, look whether the disk is connected; then call the coordinator')
+
+
 def main(argv=None):
-    c = credentials()
+    try:
+        c = credentials()
+    except (Exception, KeyboardInterrupt) as e:  # round 26 (rt-blackout BLACKOUT-7): without the sentences there is still one, and no traceback
+        print(json.dumps({'status': 'HOLD', 'refusal': 'NOT_DONE:' + type(e).__name__, 'ways_out': [{'how': NO_SENTENCES}], 'category': 'INVALID_OR_STALE_CAPACITY_MEASUREMENT'}))
+        return 2
     p = c.Arguments(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('measurement', help='Private JSON byte-count export, no client content; or the close file of the step capacity')
     path = p.parse_args(argv).measurement

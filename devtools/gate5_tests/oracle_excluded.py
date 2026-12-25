@@ -27,6 +27,8 @@ EXCLUDED = {
     "credential_plan.HOW_BEHIND": "sentences on a screen, no rule: test_gate5_runner2_round24_how",
     "credential_plan.HOW_KEYS": "sentences on a screen, no rule: test_gate5_runner2_round24_how",
     "credential_plan.HOW_NONE": "sentences on a screen, no rule: test_gate5_runner2_round25_screen",
+    "credential_plan.NO_STEP_BUT": "a sentence on a screen, no rule: test_gate5_runner2_round26_reserved",
+    "credential_plan.STOP_TYPED": "a sentence on a screen, no rule: test_gate5_runner2_round26_stop_says",
     "credential_plan.STANDS": "sentences on a screen, no rule: test_gate5_runner2_round25_screen",
     "credential_plan.LANDED": "sentences on a screen, no rule: test_gate5_runner2_round25_screen",
     "sitting_runner.WHAT_WAS_READ": "sentences on a screen, no rule: test_gate5_runner2_round24_how",

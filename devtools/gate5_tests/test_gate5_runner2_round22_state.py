@@ -313,7 +313,8 @@ class StopAlwaysWorks(r18.Base):
                 self.spoiled()[how]()
                 typed, out = [], io.StringIO()
                 with patch.object(sr, "confirm", typed.append), contextlib.redirect_stdout(out):
-                    self.assertEqual(sr.main(["stop", "--run", str(self.run)]), 0)
+                    rc = sr.main(["stop", "--run", str(self.run)])
+                self.assertEqual(rc, 0 if how in ("the registry gone", "the plan gone") else 3)  # round 26 (BLACKOUT-3): 0 only when the records stand too
                 self.assertEqual([t.split()[0] for t in typed], ["STOP"])
                 self.assertIn('"run": "STOPPED"', out.getvalue())
                 st = self.status()[1]
@@ -379,7 +380,7 @@ class StopAlwaysWorks(r18.Base):
         by_id, aside = rs.stop_marker(self.root, self.run, by_id=True), self.root / "aside"
         self.run.rename(aside)
         rc, typed, said = self.typed_stop()
-        self.assertEqual((rc, typed, said["held_by"]), (0, ["STOP " + by_id.name[4:12]], ["MARKER", "KEY_STORE"]))
+        self.assertEqual((rc, typed, said["held_by"]), (3, ["STOP " + by_id.name[4:12]], ["MARKER", "KEY_STORE"]))
         self.assertFalse(self.run.exists())
         aside.rename(self.run)
         self.assertIs(self.status()[1]["stopped"], True)
@@ -400,7 +401,7 @@ class StopAlwaysWorks(r18.Base):
                     f.rename(self.root / "kept")
                     f.symlink_to(self.root / "kept")
                 rc, typed, said = self.typed_stop()
-                self.assertEqual((rc, said["held_by"]), (0, ["MARKER", "KEY_STORE", "STOP_FILE"]), how)
+                self.assertEqual((rc, said["held_by"]), (3, ["MARKER", "KEY_STORE", "STOP_FILE"]), how)
                 self.assertIs(self.status()[1]["stopped"], True, how)
             (self.root / "kept").unlink(missing_ok=True)
 
