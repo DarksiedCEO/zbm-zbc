@@ -1224,6 +1224,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'STOP_FILE': 'STOP',
                     'STOP_MARKERS': '.gate5-stops',
                     'NOTHING_DURABLE': 'NOTHING_DURABLE_TREAT_RUN_AS_STOPPED',
+                    'KEPT_NOWHERE': {'dict': [['this_run_is_stopped_but_no_place_kept_it',
+                                               'neither the disk nor the key store took this stop, so a later command may not '
+                                               'know of it. Give no further command on this run, whatever else this refusal '
+                                               'says: not now, not after a restart, and not when the disk or the keychain '
+                                               'works again. Call the coordinator']]},
                     'ENDS': {'dict': [['STOP_SEEN',
                                        {'tuple': ['operator', 'a STOP file, a marker, the key-store latch or a STOP record']}],
                                       ['STOP_COMMAND', {'tuple': ['operator', 'the typed `stop`']}],

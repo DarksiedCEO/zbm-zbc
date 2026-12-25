@@ -255,7 +255,17 @@ WRITER_BOOTSTRAP = (
 WRITER_FLAGS = ('exclusive-sitting', 'production-branch-pinned', 'manual-sealing', 'presence-manifest-current')
 
 class Refused(ValueError):
-    pass
+    """A refusal: its code, and `more`, the lines for the person who reads it. Round 23 (p5): a refusal that says NOTHING_DURABLE always brings the line that says what that means,
+    whoever raises it and whatever is wrapped around it: it is added here and nowhere else."""
+    lines = ()
+
+    @property
+    def more(self):
+        return [*self.lines, KEPT_NOWHERE] if NOTHING_DURABLE in str(self) and KEPT_NOWHERE not in self.lines else self.lines
+
+    @more.setter
+    def more(self, lines):
+        self.lines = lines
 
 def need(ok, code):
     if not ok:
@@ -1168,6 +1178,8 @@ def entries(d):
 STOP_FILE = 'STOP'
 STOP_MARKERS = '.gate5-stops'
 NOTHING_DURABLE = 'NOTHING_DURABLE_TREAT_RUN_AS_STOPPED'
+KEPT_NOWHERE = {'this_run_is_stopped_but_no_place_kept_it': 'neither the disk nor the key store took this stop, so a later command may not know of it. Give no further command on this run, whatever '
+                'else this refusal says: not now, not after a restart, and not when the disk or the keychain works again. Call the coordinator'}
 
 
 # Round 20 (REDESIGN; H2, H3): the closed table of what may END a run. Everything else that goes wrong is a refusal that leaves

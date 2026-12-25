@@ -34,6 +34,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "credential_plan.REQUIRED": (7, "names forbidden on backup-trigger: plan() and names_precheck refuse any name there but its two, before REQUIRED is asked"),
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
     "sitting_runner.ENDS": (20, "the class and the text of each of the 10 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
+    "sitting_runner.KEPT_NOWHERE": (1, "one line on a screen: test_gate5_runner2_round23_kept_nowhere"),
     "sitting_runner._CORE": (8, "names on a screen: the row of backup-proof in MUST_RUN_FIRST"),
     "sitting_runner.STOP_EXIT": (2, "the exit status of the real `stop`: test_gate5_runner2_round22_state.StopAlwaysWorks"),
     "sitting_runner.DEPLOY_AGAIN": (4, "which refusals name every service at once: test_gate5_runner2_round22_time.OneCommitPerService"),

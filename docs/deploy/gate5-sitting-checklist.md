@@ -520,7 +520,8 @@ Red team #4 (91ac2a14). What changed (not run against Railway):
 - **Double fault.** If neither a STOP file, a STOP record nor an anchor can be written (key store down AND run
   directory read-only), a marker under `~/.codex/private/.gate5-stops/` keeps the operator's FAIL: every command but
   `status` refuses until `stop` succeeds [Round 18: the marker is now written FIRST, for every stop; see Round 18]. If even that marker cannot be
-  written, the refusal ends `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED`: do not run any further command on that run.
+  written, the refusal ends `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED`: neither the disk nor the key store took this stop, so a later command may not know of it. Give no further
+  command on this run, whatever else the refusal says: not now, not after a restart, and not when the disk or the keychain works again. Call the coordinator.
 - **Closed schemas.** The baseline export has a closed key set at every level the runner reads (top, environment,
   project, volumes, services, config, source); an unknown key refuses `BASELINE_UNKNOWN_KEY`. (Round 6 corrects the
   round-5 wording: the provider setting objects were still open then; they are closed now, see the round-6
@@ -1681,7 +1682,10 @@ yet is the run's own; then the keychain is the older one, and there are two ways
   for this path; (b) the key store's own words; (c) a STOP or FAIL record with this run's signature, or the bytes of the last announced record left behind unfinished (`.new-...`: a crash
   inside a record write, R4-Q6 a); (d) what the running command itself did or read. A file name, a file of another run, or a file that cannot be read stops nothing.
 - **The last record is missing** (`RECORD_MISSING`; R22-Q1, Andre 2026-12-24 08:54 PT): without such leftover bytes nothing is ended; no command goes on until the exact file is back.
-- **After a stop that says `STOP_NOT_ANCHORED`**: give `stop` or `status` again as soon as the keychain answers, BEFORE anything is restored. **Limit:** a stop the key store never took, and
+- **After a stop that says `STOP_NOT_ANCHORED`**: give `stop` or `status` again as soon as the keychain answers, BEFORE anything is restored (but if it also says
+  `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED`: no command at all, call the coordinator). **Limit:** when neither the key store nor the disk takes a stop, only its record in the run directory
+  holds it. If the run's key is then missing from the keychain, `status` says UNKNOWN and nothing begins; but if that record is lost in the meantime and the key comes back, nothing remembers
+  the stop. That is why no command may be given on such a run. **Limit:** a stop the key store never took, and
   that no command looked at afterwards, is lost if the run directory and `.gate5-stops` are BOTH put back to an older state together. **Limit:** a STOP file in a renamed run directory that is
   removed by hand before the key store could say which run it is (`status` then says `MARKER_OF_THIS_PATH`) does not hold the run once the directory is back at its own place.
 - **Whose stop it is** [Round 23]. A directory can stand for two runs: the one whose PLACE it stands at, and the one whose OWN directory it is (you exchanged two run directories, or moved
