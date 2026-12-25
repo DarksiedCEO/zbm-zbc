@@ -315,7 +315,8 @@ Shopify transport, in-memory ledgers, Compliance ALLOW.
 3. **orchestrator-go is not run against the real detection-py in one process.** Its catalog step is tested with a
    fake detection-py (`store_catalog_scan_test.go`); the Python test drives the same routes in the same order.
 4. **Expected misses** (table above): closing them needs the catalog read to request more (publications, selling-plan
-   fields, collection membership) under the PROPOSED ADR 0020 amendment: a founder decision.
+   fields, collection membership) than the ADR 0020 amendment accepted on Dec 25 2026 allows: a founder decision of its
+   own.
 5. **Q-A1**: `tests/test_dollar_range.py::test_class_names_are_the_detectors_own` fails on this branch (a new
    LeakCategory without an RR-P3 class); needs the founder's named approval to change.
 6. **Delivery**: nothing sends the report anywhere.

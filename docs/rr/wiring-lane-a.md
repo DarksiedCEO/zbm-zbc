@@ -1,8 +1,8 @@
 # Wiring map — Lane A, broken store flows (Dec 8 2026)
 
 Branch `claude/rr-leak-1-20261208`. Read-only throughout: no write scope, no store write, no side effect on the
-store. Everything below is off on a connected store until the PROPOSED ADR 0020 amendment
-(`docs/adr/0020-amendment-draft-read-catalog.md`) is approved and both switches are on.
+store. Everything below is off on a connected store until both switches of the ADR 0020 amendment
+(`docs/adr/0020-amendment-draft-read-catalog.md`, accepted by Andre Dec 25 2026) are on; both are off by default.
 
 ## 1. Store read (detection-py, the only outbound path)
 
