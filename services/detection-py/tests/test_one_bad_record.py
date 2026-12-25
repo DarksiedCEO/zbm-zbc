@@ -110,6 +110,16 @@ def test_a_record_without_an_id_leaves_the_list_open(tmp_path, monkeypatch):
     assert d.snapshot()["coverage"]["catalog"]["products_unreadable"] == 1
 
 
+def test_a_typed_address_of_a_product_that_cannot_be_read_is_not_said_to_be_missing(tmp_path, monkeypatch):
+    goods = [_product(n) for n in range(1, 31)]
+    price(ABSURD)(goods[1])
+    d = desk(tmp_path, sales(20), switches=LONG, catalog=store(goods, links=[
+        link(1, 1), item(2, "HTTP", "https://acme-store.myshopify.com/products/thing-2")]))
+    page, _ = page_of(d, monkeypatch)
+    assert "did not find in your store" not in page.text
+    assert "because we did not read all your products and collections: 1." in page.checks[DEAD], page.checks[DEAD]
+
+
 def test_a_collection_that_cannot_be_read(tmp_path, monkeypatch):
     lists = [{"legacyResourceId": str(n), "handle": f"g-{n}", "productsCount": {"count": 3, "precision": "EXACT"}}
              for n in (5, 6, 7)]
