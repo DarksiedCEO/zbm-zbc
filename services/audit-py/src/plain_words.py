@@ -505,6 +505,8 @@ REFUSED = {
     "ORDER_FORM": "The order is not complete or not readable.",
     "ORDER_ID_USED": "This order number was used before, for another order.",
     "PRODUCT_NOT_SOLD": "We do not sell this kind of audit at the moment.",
+    "REQUEST_ID_USED": "This was sent before with something else in it. Nothing was done; start again.",
+    "NO_REPORT": "There is no report for this order, or it was deleted on its day.",
     "REASON_NEEDED": "Say why, in a word: this closes the order for good.",
     "REJECTED_TWICE": "You rejected this report twice. Stop the order and refund the client, or release it.",
     "SAME_ADDRESS": "This is the address we have already.",
@@ -514,3 +516,40 @@ REFUSED = {
 
 def refusal(code: str) -> str:
     return REFUSED.get(code, "This was not possible, and nothing was changed.")
+
+
+# Where an order stands
+STATES = {
+    "TAKEN": "just arrived",
+    "CONTRACT": "waits for the client to accept the documents",
+    "CLEARANCE": "waits for Compliance",
+    "ACCESS": "waits for a store or site we can read",
+    "INVOICE": "its invoice is being made",
+    "PAYMENT": "waits for the client's payment",
+    "AUDIT": "paid; the audit is running",
+    "DOCUMENT": "paid; the report is being made",
+    "RELEASE": "paid; the report waits for you",
+    "DELIVERY": "released; on its way to the client",
+    "DELIVERED": "the client has his report",
+    "CLOSING": "is being closed; no money may arrive any more",
+    "REFUND_DUE": "stopped after payment; the client gets his money back",
+    "DONE": "finished",
+    "CLOSED_UNPAID": "closed; nobody was charged",
+    "REFUNDED": "closed; the client has his money back",
+    "CHARGED_BACK": "closed; the bank took the money back",
+    "CLOSED_BY_ANDRE": "closed by you",
+}
+# What he reads when an act is taken
+DONE = {
+    "stop": "The order is stopped. It closes as soon as no payment can arrive any more.",
+    "stop_paid": "The order is stopped, and nothing more goes to the client. You get a mail when his refund is due.",
+    "continue": "The order goes on.",
+    "release": "The report is released. The client gets it within minutes, if his payment still stands.",
+    "reject": "The report is rejected. The audit is made again.",
+    "seen": "It is marked as seen.",
+    "address": (
+        "The address is corrected. From now on every mail goes there; a report that was sent already goes out again."
+    ),
+}
+DONE_BEFORE = "This was done before, and it was not done twice."
+NOT_SURE = "The desk cannot confirm this now. Do the same again in a few minutes: it is never done twice."
