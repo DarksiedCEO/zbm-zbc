@@ -1,0 +1,141 @@
+"""Mutants of Marcus's rules: each is one rule broken on purpose, and the Marcus tests must notice it. Not collected by
+pytest. Works on a copy in an empty folder of its own, one process at a time:
+
+    python -B tests/marcus_mutants.py <new work folder> [file, e.g. gap.py]
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+SERVICE = Path(__file__).resolve().parents[1]
+TESTED_IN = {"text.py": "store", "sources.py": "store", "sites.py": "gap", "kinds.py": "gap"}
+# (file, what is there, what the mutant puts in its place, the rule it breaks)
+MUTANTS = (
+    ('store.py', 'is not None and d > last]', 'is not None and d >= last]', 'gone on the same day'),
+    ('store.py', 'for src in {s.proof.source for s in got}', 'for src in read', 'another source makes it gone'),
+    ('store.py', 'if x.page.domain != domain and', 'if', 'own pages are backlinks'),
+    ('store.py',
+     'len(self.referrers(domain)) if looks else None',
+     'len(self.referrers(domain))',
+     'zero instead of not known'),
+    ('store.py', 'b.profile_of in (None, domain)', 'True', 'client export speaks of a rival'),
+    ('store.py', 'e.proof.seen_on > gone[d]', 'True', 'old graph record revives a link'),
+    ('store.py', 'if max(days) > self.as_of or', 'if', 'future look'),
+    ('store.py', 'raise ValueError("this look was already added")', 'pass', 'look twice'),
+    ('store.py', 'if rels else None', 'if rels else True', 'unsaid rel is followed'),
+    ('store.py',
+     'for b in self._batches if b.pages_read)',
+     'for b in self._batches)',
+     'links counted from a look without pages'),
+    ('sources.py', 'if status in (404, 410):', 'if status >= 400:', '503 makes links gone'),
+    ('sources.py', 'elif row.get("links_complete") is True:', 'else:', 'partial list is complete'),
+    ('sources.py', '| {"nofollow"} if page_rel else rel', 'if page_rel else rel', 'page nofollow ignored'),
+    ('sources.py', 'if link.get("path") != "A@/href":', 'if False:', 'images are links'),
+    ('sources.py', 'urljoin(urljoin(page, base)', 'urljoin(page', 'base ignored'),
+    ('sources.py', 'elif domain != client:', 'else:', 'client links to itself'),
+    ('sources.py',
+     'text.day_seen(row.get("fetched_at"), finished)',
+     'text.day(row.get("fetched_at"))',
+     "read after the crawl's end"),
+    ('sources.py', 'frozenset({"nofollow"}) if nofollow else', '', 'WAT robots nofollow ignored'),
+    ('text.py', '"@" in p.netloc or', '', 'user info accepted'),
+    ('text.py', 'if seen != raw:', 'if False:', 'invisible not flagged'),
+    ('text.py', 'if _INSTRUCTION.search(fold(seen)):', 'if False:', 'instruction not flagged'),
+    ('text.py', '.removeprefix("www.") + path', ' + path', 'www is another page'),
+    ('text.py', 'and not k.lower().startswith("utm_")', '', 'tracking kept'),
+    ('text.py', 'OLDEST_DAY <= d <= as_of', 'OLDEST_DAY <= d', 'future day'),
+    ('sites.py', 'given += 1 / math.sqrt(len(self._out[r]))', 'given += 1', 'link to everybody counts full'),
+    ('sites.py',
+     'if domain in self._in.get(r, set()) or self.seller_signs(r):',
+     'if self.seller_signs(r):',
+     'links in return count'),
+    ('sites.py', 'len(referrers) <= FEW_REFERRERS', 'True', 'a linked-to directory is a farm'),
+    ('sites.py', 'if len(w) >= 2 and not generic(w):', 'if len(w) >= 2:', 'generic words make a seller'),
+    ('sites.py', ', *self._titles.get(domain, ())]', ']', 'page text not read for selling'),
+    ('sites.py', 'return Standing(None, "Our', 'return Standing(0, "Our', 'unknown standing is 0'),
+    ('kinds.py', 'if any("sponsored" in (s.rel or ()) for s in link.latest):', 'if False:', 'rel sponsored ignored'),
+    ('kinds.py', 'if len(top) > 1:', 'if False:', 'two kinds guessed'),
+    ('gap.py', 'MIN_COMPETITORS = 2', 'MIN_COMPETITORS = 1', 'one competitor is a gap'),
+    ('gap.py', 'if own.value is None:', 'if False:', 'gap without a look at the client'),
+    ('gap.py',
+     'store.referrers(client.domain).keys() | {x.page.domain\n'
+     '                                                      for x in store.links_to(client.domain, live=False)}',
+     'store.referrers(client.domain).keys()',
+     'a lost link is a gap'),
+    ('gap.py', 'and d not in names and', 'and', 'a competitor is an opportunity'),
+    ('gap.py', 'if signs := sites.seller_signs(d):', 'if signs := ():', 'seller is an opportunity'),
+    ('gap.py', 'if elsewhere and not here:', 'if False:', 'same city in another state'),
+    ('gap.py', 'key=len, reverse=True)', 'key=len)', 'West Virginia is Virginia'),
+    ('gap.py', 'if age > STALE_DAYS:', 'if False:', 'old sighting'),
+    ('gap.py', '+ 0.1 * (len(by) - MIN_COMPETITORS)', '', 'more competitors do not matter'),
+    ('gap.py', 'return Part(0.4,', 'return Part(1.0,', 'body text counts full'),
+    ('gap.py', 'tuple(sorted(good, key=lambda o: (-o.score, o.domain)))', 'tuple(good)', 'not ordered'),
+    ('gap.py',
+     'if not links:\n        return Part(None, "Relevance',
+     'if False:\n        return Part(None, "Relevance',
+     'unknown page relevance is 0'),
+    ('playbook.py', 's.proof.source == b.source and', '', 'another source dates it'),
+    ('playbook.py', '<= link.first_seen and (without', '<= date.max and (without', 'future page date used'),
+    ('playbook.py', 'and (without is None or d > without)', '', 'backdated story believed'),
+    ('playbook.py', 'if len(says) == 1:', 'if says:', 'changing dates used'),
+    ('playbook.py', 'month != UNDATED and', '', 'undated campaign'),
+    ('playbook.py',
+     '(self.earliest.year, self.earliest.month) != (self.latest.year, self.latest.month)',
+     'False',
+     'month guessed'),
+    ('playbook.py', 'if signs := sites.seller_signs(domain):', 'if signs := ():', 'seller copied'),
+    ('playbook.py',
+     'domains = tuple(sorted({x.page.domain for x, _ in got}))',
+     'domains = tuple(x.page.domain for x, _ in got)',
+     'pages counted as sites'),
+    ('playbook.py', 'and "reads_as_instruction" not in s.title.flags', '', 'orders become a theme'),
+    ('playbook.py', 'if n >= 2)', 'if n >= 1)', 'theme of one site'),
+    ('playbook.py',
+     'return Dating("before", None,',
+     'return Dating("before", link.first_seen,',
+     'first look dates it'),
+)
+
+
+def passes(work: Path, first: str) -> bool:
+    tests = sorted((work / "tests").glob("test_marcus_*.py"), key=lambda t: (first not in t.name, t.name))
+    r = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--noconftest",
+                        *map(str, tests)], cwd=work, capture_output=True, text=True, timeout=600,
+                       env={**os.environ, "PYTHONPATH": f"{work / 'src'}{os.pathsep}{work / 'tests'}"})
+    if r.returncode not in (0, 1):
+        raise SystemExit(f"pytest could not run: {r.stdout[-800:]}{r.stderr[-800:]}")
+    return r.returncode == 0
+
+
+def main(work: Path, only: str) -> int:
+    chosen = [m for m in MUTANTS if only in ("", m[0])]
+    shutil.copytree(SERVICE, work, ignore=shutil.ignore_patterns("__pycache__", "golden"))
+    problems = 0
+    try:
+        if not passes(work, ""):
+            raise SystemExit("the unchanged code does not pass its own tests")
+        for name, old, new, rule in chosen:
+            path = work / "src" / "marcus" / name
+            source = path.read_text(encoding="utf-8")
+            if old not in source:
+                print(f"NO MATCH {name}: {rule}")
+                problems += 1
+                continue
+            path.write_text(source.replace(old, new, 1), encoding="utf-8")
+            if passes(work, TESTED_IN.get(name, name.removesuffix(".py"))):
+                print(f"SURVIVED {name}: {rule}")
+                problems += 1
+            path.write_text(source, encoding="utf-8")
+    finally:
+        shutil.rmtree(work)
+    print(f"{len(chosen)} mutants, {problems} problems")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(Path(sys.argv[1]).resolve(), sys.argv[2] if len(sys.argv) > 2 else ""))
