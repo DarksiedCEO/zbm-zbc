@@ -184,6 +184,10 @@ class WriterGo(Landed):
                         self.assertTrue(got.startswith("STEP_IS_BEGUN_THEN_STOP_FILE_UNREADABLE"), got)
                         self.assertIn("cannot tell whether the writer was released", st["open_step"]["next"])
                         continue
+                    if kind == "key store does not answer" and lasting:  # round 26 (R25-S1): the latch is a place of the stop like the file: no GO without that look either (lost-run list, row 3)
+                        self.assertEqual((released, st["stopped"], self.status_of("secret-provision")), (False, False, "UNKNOWN"))
+                        self.assertTrue(got.startswith("STEP_IS_BEGUN_THEN_KEYSTORE_READ_FAILED"), got)
+                        continue
                     self.assertTrue(released)  # the writer ran to its end
                     if st["stopped"]:
                         self.assertEqual(kind, "disk full")

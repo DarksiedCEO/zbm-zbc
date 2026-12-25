@@ -75,6 +75,31 @@ class TheRunningCommand(proof.Once):
                     self.assertEqual((st["stopped"], st["registry"]), (True, "VALID"), (got, st))
             self.assertGreater(looks, 15)
 
+    def test_the_look_after_the_record_gets_no_answer(self):
+        """The key store is silent at the look that belongs to the record, and holds a stop when it is asked again: the later look is the only one that can see it. No GO, no go-ahead."""
+        for step in self.ONE_TIME:
+            self.once(step)()
+            self.go, self.asked, names, real = 0, None, [], self.ks.get_stop
+            armed = []
+
+            def head(*a, _real=self.ks.set_head, armed=armed):
+                armed.append(1)
+                return _real(*a)
+
+            def silent_once(run_id, armed=armed, names=names, real=real):
+                names.append("get_stop")
+                if len(armed) == 1:  # the head of this begin's record is set: the first look after it
+                    armed.append(1)
+                    self.ks.set_stop(run_id)
+                    raise sr.Refused("KEYSTORE_READ_FAILED")
+                return real(run_id)
+            with patch.object(self.ks, "set_head", head), patch.object(self.ks, "get_stop", silent_once), patch.object(sr, "STOP_LOOK_PATIENCE_SECONDS", 0):
+                got = self.begun(step, names)
+            with self.subTest(step=step):
+                self.assertGreater(len(armed), 1)
+                self.assertEqual((self.go, got is None), (0, False), got)
+                self.assertTrue(self.status()[1]["stopped"])
+
     def begun(self, step, names):
         """The begin as it is, halts included. self.asked: how many calls there were when the writer got its GO (None: there was none)."""
         def writer(args, timeout, on_ready=None):
@@ -115,9 +140,19 @@ class WhileTheWriterRuns(unittest.TestCase):
     def test_a_key_store_that_hangs_or_fails_harms_nothing(self):
         def fails(i):
             raise sr.Refused("KEYSTORE_READ_FAILED")
-        for answer in (lambda i: time.sleep(4), fails, lambda i: "ST", lambda i: None):
-            how, took, done = self.go(1, answer)
+        answers = (lambda i: time.sleep(4), fails, lambda i: "ST", lambda i: None)
+        for answer in answers:
+            asked, out = [], io.StringIO()
+
+            def one(i, answer=answer, asked=asked):
+                asked.append(i)
+                return answer(i)
+            with contextlib.redirect_stdout(out):
+                how, took, done = self.go(1, one)
             self.assertEqual((how, done), (0, True))
+            silent = answer in answers[1:3]
+            self.assertEqual("the_key_store_gave_no_answer" in out.getvalue(), silent)
+            self.assertEqual(len(asked) == 1, answer is not answers[3])  # a window for the password opens once, and not every few seconds
             self.assertLess(took, 3.5)  # nobody waited for it
 
     def test_it_ends_with_the_writer(self):

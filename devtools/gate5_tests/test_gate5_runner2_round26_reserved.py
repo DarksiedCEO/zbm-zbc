@@ -71,6 +71,21 @@ class Reserved(proof.Once):
         self.assertIn("begin it there", screen["how"])
         self.assertNotIn("reserved_for_this_run", self.status()[1])
 
+    def test_half_a_stop_is_not_called_a_stop(self):
+        """Rt-mutagen R25-MUT-8: a PASS whose record cannot be linked, and then no STOP record either: what is not proven is not said."""
+        step = "compliance-commission"
+        self.ready(step)
+        real = sr.link
+
+        def link(a, b):
+            if "rec-" in str(b):
+                raise OSError(errno.EIO, "x")
+            return real(a, b)
+        with patch.object(sr, "link", link), patch.object(sr, "retry_wait", lambda s: True):
+            code, screen = self.refusal(*self.files)
+        self.assertEqual([p.name for p in self.run.glob("rec-*.json") if '"STOP"' in p.read_text()], [])
+        self.assertNotIn("this_command", screen, code)
+
     def test_the_disk_is_gone_for_good(self):
         """From right after the begin record on nothing answers: the step IS begun, and that is said."""
         step = "compliance-commission"

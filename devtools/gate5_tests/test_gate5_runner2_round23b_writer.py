@@ -7,6 +7,7 @@ import os
 import signal
 import sys
 import types
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -282,6 +283,28 @@ class TheRealWriter(we.TheRealWriter):
                             os.close(fd)
                 self.assertEqual((bool(started), state.exists()), (starts, starts))
                 self.assertEqual(os.read(ready_r, 200), b"READY 0\n" + said)
+
+    def test_what_the_program_says_after_it_wrote(self):
+        """Round 26 (rt-mutagen R25-MUT-1): the program itself, with a railway that fails after three values. What stands on the terminal, not an attribute: never that it wrote nothing."""
+        argv = self.ready()
+        tool, real = self.box / "bin/railway", self.box / "real-railway"
+        tool.rename(real)
+        tool.write_text("#!%s -B\nimport os, sys\nn = open(%r).read().count('set a value')\nif 'set' in sys.argv and n >= 3: sys.exit(1)\nos.execv(%r, [%r] + sys.argv[1:])\n" % (
+            sys.executable, str(self.box / "stdin"), str(real), str(real)))
+        tool.chmod(0o755)
+        with tempfile.TemporaryFile() as err:
+            old = os.dup(2)
+            os.dup2(err.fileno(), 2)
+            try:
+                self.begin(argv)
+            finally:
+                os.dup2(old, 2)
+                os.close(old)
+            err.seek(0)
+            text = err.read().decode(errors="replace")
+        self.assertEqual((self.sets(), (self.run / "writer-state.json").exists()), (3, True))
+        self.assertNotIn("wrote nothing", text)
+        self.assertIn("do not start the writer again", text)
 
     def test_only_an_end_before_go_says_that_nothing_was_written(self):
         """Round 25 (rt-nemesis NEM-4): what the program's last block looks at. After GO, whatever fails, it never says that nothing was written."""

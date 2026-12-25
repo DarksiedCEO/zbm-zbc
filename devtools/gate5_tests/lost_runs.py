@@ -15,7 +15,7 @@ LOST_RUNS = (  # (what happens, the test that shows it)
      "test_gate5_runner2_round20_ends.HeadAnswer.test_with_and_without_an_answer"),
     ("secret-provision: anything that ends the writer after GO before it is done; or, between its last answer before the record and GO (one write to the key store "
      "and a few milliseconds), the end of the writer, a kill, a run directory "
-     "that cannot be looked at for 2 seconds, or a removal of the prepared bytes or a directory sync that fails four times in 3.5 seconds. The writer starts once per project, "
+     "or a key store that cannot be looked at for 2 seconds, or a removal of the prepared bytes or a directory sync that fails four times in 3.5 seconds. The writer starts once per project, "
      "whatever happened (R6-Q1).", "test_gate5_runner2_round21_looks.Looks.test_the_sync_of_the_begin_record"),
     ("compliance-commission: the one-shot was started and did not print COMMISSIONED_CLOSED (the Ledger did not answer, the service was stopped). Its store is no "
      "longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again: close FAIL and contact the coordinator. "
@@ -29,12 +29,13 @@ LOST_RUNS = (  # (what happens, the test that shows it)
      "test_gate5_runner2_round19_stop.Table.test_damage_is_no_stop"),
     ("control-activation or schedule-activation is not closed 60 minutes before the first due (11:00 UTC on the day after closed-configuration, Los Angeles "
      "date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer. The wait after a command that ran while the Mac's clock was ahead "
-     "(`CLOCK_IS_BEHIND_THE_LAST_RECORD`) can bring this about, and row 9 too: the screen says what it leaves.", "test_gate5_runner2_round21_texts.Lost.test_the_hour_before_the_first_due"),
+     "(`CLOCK_IS_BEHIND_THE_LAST_RECORD`) can bring this about, and row 9 too: the screen says what it leaves. From then on secret-provision and compliance-commission, which start only once, are not begun any more in this run, every other begin "
+     "says that the run cannot be completed, and `status` shows `too_late`.", "test_gate5_runner2_round21_texts.Lost.test_the_hour_before_the_first_due"),
     ("More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.",
      "test_gate5_runner2_round21_texts.Lost.test_the_six_hours"),
     ("The keychain, or the Mac, is put back from a backup after secret-provision or compliance-commission was begun (`ONE_TIME_LATCH_LOST`), or the record of that step is gone "
      "(`ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE`; also when a begin that was cut off before its record left no prepared bytes): the step can never start again, in any run. Look on Railway "
-     "first, then contact the coordinator.", "test_gate5_runner2_round22_proof.Once.test_after_go_whatever_is_put_back"),
+     "first, then contact the coordinator. The runner itself never removes those bytes (`.new-...`) while the step has no record, also not after a disk that gave no answer; do not remove them either.", "test_gate5_runner2_round22_proof.Once.test_after_go_whatever_is_put_back"),
     ("A command is killed while the keychain waits for an answer, the same command is given again and passes, and only then does the first one's write reach the keychain "
      "(`CHAIN_HEAD_MISMATCH`, \"it names another writing\"). The files are right, the key store is not, and the runner never corrects it. So, after a kill: if macOS still asks for the "
      "keychain password, press Cancel there before you give any command.", "test_gate5_runner2_round23f_old_head.OldWrite.test_it_lands_after_the_next_command"),

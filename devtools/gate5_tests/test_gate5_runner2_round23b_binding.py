@@ -103,11 +103,11 @@ class Binding(unittest.TestCase):
     def test_which_file(self):
         for i, name in enumerate(("original", "new_ids", "inventory")):
             for how, want in (("gone", "INPUT_NOT_READ:%s:FileNotFoundError:LOOK_AT_THAT_FILE"), ("cut", "INPUT_IS_NO_JSON:%s:IT_MAY_BE_CUT_OR_ANOTHER_FILE"),
-                              ("no text", "INPUT_NOT_READ:%s:UnicodeDecodeError:LOOK_AT_THAT_FILE"), ("deep", "INPUT_IS_NO_JSON:%s:IT_MAY_BE_CUT_OR_ANOTHER_FILE")):
+                              ("no text", "INPUT_NOT_UTF8:%s:SAVE_IT_AS_UTF8"), ("mark", "INPUT_HAS_A_BYTE_ORDER_MARK:%s:SAVE_IT_WITHOUT_ONE"), ("deep", "INPUT_IS_NO_JSON:%s:IT_MAY_BE_CUT_OR_ANOTHER_FILE")):
                 bad = self.root / "bad.json"
                 bad.unlink(missing_ok=True)
                 if how != "gone":
-                    bad.write_bytes({"cut": self.files[i].read_bytes()[:-20], "no text": b"\xff\xfe\x00", "deep": b"[" * 200000}[how])
+                    bad.write_bytes({"cut": self.files[i].read_bytes()[:-20], "no text": b"\xff\xfe\x00", "mark": b"\xef\xbb\xbf" + self.files[i].read_bytes(), "deep": b"[" * 200000}[how])
                 files = [*self.files[:i], bad, *self.files[i + 1:]]
                 self.assertEqual(self.run_it(*files), (2, "BINDING_REFUSED: " + want % name + "; rollout HOLD."), (name, how))
         self.assertEqual(list(self.private.iterdir()), [])

@@ -126,7 +126,8 @@ class Two(r18.Base):
         text = out.getvalue()
         if how == "status":
             return json.loads(text)["stopped"], text
-        return ({0: EVERY, 3: PART}[rc] if how == "stop" else None), text
+        # round 26: 3 also says that the records cannot be written; whom the stop holds stands in the last line
+        return ({0: EVERY, 3: EVERY if json.loads(text.splitlines()[-1])["run"] == "STOPPED" else PART}[rc] if how == "stop" else None), text
 
     def named(self, text):
         """The runs a screen says are held, by something that stays."""

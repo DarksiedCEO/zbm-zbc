@@ -348,7 +348,7 @@ class CommitAndSchedule(Refuses, r4.Base):
         with patch.object(sr, "confirm", slow):
             with patch.object(sr, "first_due_ahead", wraps=sr.first_due_ahead) as w:
                 self.scenario("control-activation", due_in)
-        self.assertEqual(w.call_count, 2)  # before and after the typed confirmation
+        self.assertEqual(w.call_count, 3)  # before and after the typed confirmation, and for the begin screen (round 26: lost_by_time)
         self.assertEqual(len(sr_margin), 1)
 
 
