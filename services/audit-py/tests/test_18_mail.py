@@ -13,7 +13,7 @@ import states as st
 from book import Book
 from mail_program import KEY, REPLY, SENDER, MailProgram
 from net_mail import HttpMail
-from errors import Unavailable
+from errors import Refused, Unavailable
 from ports import No, Silent
 from standins import Killed, World, correct, door, order, tap
 from test_03_walks import STRAIGHT, at
@@ -560,7 +560,9 @@ def test_andre_reads_why_a_store_cannot_be_read(a, size, subject):
     a.size, a.connected["shop-1"] = {"readable": "no", **size}, True
     go(a, desk, 3)
     (mail,) = [m for m in told(a) if "[STORE_CANNOT_BE_READ" in m["text"]]
-    assert subject in mail["text"] and "nothing was charged" in mail["text"] and size["reason"] + "]" in mail["text"]
+    words = plain_words.WORDS["STORE_CANNOT_BE_READ/" + size["reason"]]
+    assert subject in words.subject and words.subject in mail["text"]
+    assert "nothing was charged" in mail["text"] and size["reason"] + "]" in mail["text"]
 
 
 def test_no_mail_carries_stripes_address_once_our_payment_link_is_there():
@@ -681,3 +683,21 @@ def test_the_page_for_andre_holds_every_text():
         w.happened in page for w in plain_words.WORDS.values()
     )
     assert all(subject in page for subject, _ in mail_texts.CLIENT.values()) and "{" not in page
+
+
+def test_refused_orders_belong_to_no_job_and_are_told_too(a):
+    desk = a.desk()
+    desk.take(order())
+    with pytest.raises(Refused):
+        desk.take(order("order-0002"))
+    go(a, desk, 3)
+    (mail,) = [m for m in told(a) if "[ORDERS_REFUSED]" in m["text"]]
+    assert "New audit orders were refused" in mail["text"]
+
+
+def test_andre_reads_the_cause_of_a_hold_and_not_only_its_name(a):
+    desk, job = at(a, "ACCESS")
+    a.connected["shop-1"], a.size = True, {"readable": "no", "reason": "STORE_SHOP_MISMATCH", "orders_in_window": None}
+    go(a, desk, 3)
+    (mail,) = [m for m in told(a) if "ACCESS_REFUSED" in m["text"]]
+    assert "A key opens another shop than the client's" in mail["text"] and "STORE_SHOP_MISMATCH]" in mail["text"]
