@@ -1,5 +1,5 @@
 """Round 23, N21 (rt-gremlin zone.py): one character was taken for the B2 key id and for the B2 application key, in the step that starts once; and two equal entries do not show a cut
-copy. The sample key is made up, the key id is the example in the brief of round 23; the real lengths were not looked up here. Synthetic data only."""
+copy. The sample key is made up, the key id is an example of Backblaze's API documents. Synthetic data only."""
 import contextlib
 import io
 import sys
@@ -27,6 +27,7 @@ class Floors(unittest.TestCase):
     def test_the_lengths(self):
         for slot, floor in ((KEY_ID, 10), (APP_KEY, 20), (("ledger", KEY_ID[1]), 10), (("seo", APP_KEY[1]), 20)):
             self.assertEqual([taken(slot, "K" * n) for n in (1, floor - 1, floor, 25, 27, 31, 64)], [False, False] + [True] * 5, slot)
+        self.assertTrue(taken(KEY_ID, "a1b2c3d4e5f6"))  # the account id may stand in for the master key's id: 12 characters in their example
         self.assertTrue(taken(KEY_ID, "00512f95cf4dcf0000000004z"))
         self.assertTrue(taken(APP_KEY, "Sample-" * 3 + "Sample"))
 

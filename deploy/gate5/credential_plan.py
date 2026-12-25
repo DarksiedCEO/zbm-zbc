@@ -138,7 +138,7 @@ def token(value,role):
   need(1<=len(value)<=4096 and all(33<=ord(c)<=126 for c in value))
   if role[1]=='BACKUP_RESTIC_PASSWORD':need(32<=len(value)<=128)
   if role[1]=='BACKUP_RESEND_API_KEY':need(len(value)>=32)
-  # Round 23 (N21, rt-gremlin zone.py): floors only, no format. Unproven: nobody of this lane could look at Backblaze's page; the brief of round 23 names examples of 25 characters (keyID) and 27 (applicationKey).
+  # Round 23 (N21, rt-gremlin zone.py): floors only, no format. Examples in Backblaze's API documents, read by the coordinator on 2026-12-24: 25 and 12 characters (id), 27 (key); no length is documented.
   if role[1]=='BACKUP_B2_KEY_ID':need(len(value)>=10)
   if role[1]=='BACKUP_B2_APPLICATION_KEY':need(len(value)>=20)
  else:need(re.fullmatch('[0-9a-f]{64}',value)is not None)

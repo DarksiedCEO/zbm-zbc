@@ -483,6 +483,9 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
    (Round 22) Check the clock of the Mac against the network (System Settings, "Set time and date automatically" is on; then compare it with
    https://time.gov or a phone): every rule "later than" of the sitting compares this clock with Railway's. If it is off by more than a second, set it
    before `init`. Find out where Railway shows the time of a commit of the environment WITH its seconds.
+   (Round 23) Andre looks up in the password manager how many characters the real B2 key id and the real B2 application key have, and shows the values to nobody. The
+   writer takes a key id of at least 10 and an application key of at least 20 characters. If one of his is shorter, stop and tell the coordinator: the writer would
+   refuse the right value. Write the two numbers down: at secret-provision the screen says how many characters it read.
 5. Delete the throwaway run directory and its keychain items (`zbm-gate5-sitting.*` for that run id and directory).
 
 ### Approved operating notes (R4-Q5, R4-Q6, Andre 2026-12-21)
@@ -1121,7 +1124,7 @@ How to enter them:
   chat.
 - [Round 23] After the first of the two entries the screen says how many characters were read. Compare that number with the length of the value in
   the password manager: a copy can be cut, or carry a character nobody sees, and then both entries are wrong in the same way. If the numbers differ, press
-  Enter at the second prompt without typing anything: the value is asked again. The two lower limits for B2 are no format: the real lengths were not checked with Backblaze.
+  Enter at the second prompt without typing anything: the value is asked again. The two lower limits for B2 are no format: Backblaze documents no length (examples in its API documents, read by the coordinator on 2026-12-24: 25 and 12 characters for the id, 27 for the key).
 - Printable characters only, no spaces. If the two entries differ or the length or a character is wrong, the writer
   says so (naming the variable, never the value) and asks again, up to 3 tries. Nothing is written before every
   value is known. A third failure ends the writer in its preflight, before READY: nothing is recorded, no
