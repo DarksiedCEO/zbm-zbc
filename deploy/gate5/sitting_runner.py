@@ -1972,14 +1972,14 @@ class Run:
         # (record_identities) belong to this run and step BEFORE a record says so. So no other run or step can use the evidence of
         # a committed record in any order, and nothing is left to do after the commit. A transition that then does not happen burns
         # nothing for its own step: a claim of this run and step is free for exactly that step (evidence_unused).
-        identities = record_identities(r)
-        with RegistryLock() if identities else contextlib.nullcontext():
+        identities, starts = record_identities(r), name in ONE_TIME_STEPS and status == 'UNKNOWN'
+        with RegistryLock() if identities or starts else contextlib.nullcontext():
             claims = evidence_unused(self, identities, name, holding=True) if identities else ()
             # Round 18b: the loader's own check of these very bytes, before anything is anchored or written.
             used = {i for x in self.chain for i in record_identities(x)}
             read_record(data, self.m, self.key, seq, self.chain.head_sha, chain_state(self.chain), self.chain.stop_recorded, used)
             tmp = _tmp_with(self.d, data, '.new-')
-            self.announced = starts = name in ONE_TIME_STEPS and status == 'UNKNOWN'  # from the claim on, too (onetime_not_lost)
+            self.announced = starts  # from the claim on, too (onetime_not_lost)
             try:
                 fsync_dir(self.d)  # round 22 (R22-Q1): its name too, before the head can name it: a power cut in between still reads as a crash
                 new = [i for i in identities if i not in claims]
