@@ -144,6 +144,7 @@ def test_the_real_program_from_a_failed_start_to_a_clean_stop(tmp_path):
     assert night["paused"]["ready_for_backup"] and night["still_whole"] == "green"
     assert night["code"] == 143 and night["receipt"].get("service_closed") is True, night
     assert seen["empty_under_the_owner"][0] == 2 and "Restore it first" in seen["empty_under_the_owner"][1]
+    assert "AUDIT_RESTORED_SET" in seen["new_disk"][1]
     assert seen["new_disk"][0] == 3 and "older copy, or a new disk" in seen["new_disk"][1]
     assert seen["secrets_shown"] == []
 

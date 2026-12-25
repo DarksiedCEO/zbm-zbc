@@ -240,7 +240,10 @@ def main() -> int:
         print(f"{NAME} does not start. {e}", file=sys.stderr, flush=True)
         return 2
     except BrokenLog as e:
-        print(f"{NAME} does not start. {words.health(e.reason)} [{e.reason}]", file=sys.stderr, flush=True)
+        more = " If it was restored from a backup, set AUDIT_RESTORED_SET to the backup's name." * (
+            e.reason == "THE_LEDGER_KNOWS_MORE_THAN_THIS_DISK"
+        )
+        print(f"{NAME} does not start. {words.health(e.reason)}{more} [{e.reason}]", file=sys.stderr, flush=True)
         return 3
     except (CannotSay, StoreCorrupt, AuditError) as e:
         print(f"{NAME} does not start. Its folder cannot be used: {e}", file=sys.stderr, flush=True)

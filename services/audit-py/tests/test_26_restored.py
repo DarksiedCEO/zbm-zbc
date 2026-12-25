@@ -138,6 +138,43 @@ def test_a_night_after_a_restore_comes_back(w):
     assert by_hand(w, desk, job).state == "DELIVERED" and len(w.invoices) == 1 and w.wrong == []
 
 
+@pytest.mark.parametrize("fault", ["lost", "silent"])
+@pytest.mark.parametrize("nth", [0, 1, 2])
+def test_a_ledger_that_fails_during_the_restore_is_asked_again(w, fault, nth):
+    desk, job = at(w, "PAYMENT")
+    saved = night(w)
+    w.walk(desk, job, to="RELEASE")
+    w.faults["ledger.record"] = [""] * nth + [fault]
+    desk = lose_the_disk(w, desk, saved)
+    for _ in range(3):
+        desk.tick()
+        w.clock.advance(minutes=5)
+    assert desk.journal.checked and sum(r["kind"] == "restored" for r in desk.log.records) == 1
+    assert by_hand(w, desk, job).state == "DELIVERED" and len(w.invoices) == 1 and w.wrong == []
+
+
+def test_what_an_earlier_restore_handled_is_not_lost_again(w):
+    desk, job = lost_order(w, "ACCESS")
+    desk.take(order())
+    w.walk(desk, job, to="ACCESS")
+    desk = lose_the_disk(w, desk, night(w), said="cold-" + "b" * 32)
+    assert desk.book.lost.orders == {} and desk.book.lost.calls == {}
+    assert by_hand(w, desk, job).state == "DELIVERED"
+
+
+def test_his_new_release_is_word_enough_for_a_new_link(w):
+    desk, job = at(w, "RELEASE")
+    saved = night(w)
+    w.walk(desk, job, to="DELIVERED")
+    desk = lose_the_disk(w, desk, saved)
+    run(w, desk, times=3)
+    j = desk.book.jobs[job]
+    assert j.state == "RELEASE" and len(mails(w, "report_is_ready")) == 1
+    tap(desk, "release", job, j.n, sha256=j.report_sha)
+    run(w, desk, times=2)
+    assert j.state == "DELIVERED" and len(mails(w, "report_is_ready")) == 2
+
+
 # ---- acts of Andre's and of the client's
 @pytest.mark.parametrize("what", ["stop", "cancel", "address"])
 def test_an_act_that_went_with_the_disk_holds_the_order_at_once(w, what):
@@ -317,13 +354,16 @@ def test_andre_reads_of_the_restore_and_of_each_lost_order_once(tmp_path):
     desk.tick()
     saved = night(a)
     other = desk.take(order("order-0002", client="shop-2"))
+    old = len(told(a))
+    go(a, desk, 3)  # a mail to him goes out, under the number that the restored desk uses next
+    assert len(told(a)) > old
     a.walk(desk, job, to="RELEASE")
     before = len(told(a))
     desk = lose_the_disk(a, desk, saved)
     go(a, desk, 72, 60)
     new = " ".join(m["subject"] + m["text"] for m in told(a)[before:])
     assert new.count("[RESTORED]") == 1 and new.count("[ORDER_LOST") == 1 and sow_number(other) in new
-    assert "this point: just arrived" in new and "shop-2" not in new and "order-0002" not in new
+    assert "this point: waits for the client to accept" in new and "shop-2" not in new and "order-0002" not in new
 
 
 def test_the_ledgers_text_names_orders_calls_and_acts_and_nothing_private(w):
