@@ -1711,7 +1711,7 @@ store or rotate its client secret in the Dev Dashboard.
 The audit is a chain of eight services. A client pays in the middle of it, so a setting that is first used **after** the
 payment is the dangerous kind. This table names each one once and what a wrong one does to a client; the variable tables
 above say how to set it. Written Dec 25 2026 against the code. The audit desk (`services/audit-py`) is **not deployed yet**:
-no service in `.railway/railway.ts` and no image. **What `.railway/railway.ts` does not name, a later apply may take away**
+no service in `.railway/railway.ts`; its image is `services/audit-py/Dockerfile`. **What `.railway/railway.ts` does not name, a later apply may take away**
 (the reason the kill switches are declared there); the rows marked "no" below are such settings.
 
 **First used after the payment.**
@@ -1721,10 +1721,11 @@ no service in `.railway/railway.ts` and no image. **What `.railway/railway.ts` d
 | `RR_STORE_PAYMENT_CHECKS_ENABLED=1`, `RR_STORE_CATALOG_READS_ENABLED=1` on detection | no | no report, for good | detection refuses to start once `audit_desk` has a key; `POST /stores/measure` says no (`AUDIT_CHECKS_OFF`), so no invoice goes out; a paid read waits |
 | a key for `orchestrator` in `DETECTION_SVCID_KEYS`, good for another day | no | read, then never scanned | the same three |
 | `RR_STORE_SYNC_DEADLINE_SECONDS` at most `200` | no | a large store is read again and again and never scanned | detection refuses to start |
-| `DETECTION_SVCID_KEY_ID`, `DETECTION_SVCID_KEY` on the orchestrator, **equal** to detection's | no | read, scan refused, on hold until Andre acts | nothing when they differ; only a missing one refuses the start |
-| `LEDGER_SERVICE_TOKEN` of the orchestrator, known to the ledger with its department | yes | as above | nothing at the start; the ledger's per-department check ("Changing `LEDGER_CALLERS`") shows it |
-| `ORCHESTRATOR_SERVICE_TOKEN`, and the same value at the desk (`AUDIT_ORCHESTRATOR_TOKEN`) | first yes, second no | as above | nothing |
-| `AUDIT_ORCHESTRATOR_URL` = the orchestrator's **public** address | no | as above: by the private address there is no `X-Real-IP`, and every call is 403 | nothing |
+| `ORCHESTRATOR_DRY_RUN=1` on the orchestrator | no | nobody pays: without it no store audit gets an invoice (`DRY_RUN_OFF`) | the desk itself. **It is what notices the next four rows**: before an invoice and at the press the desk has the scanner try its own way to the ledger and to every check of detection, reading no store |
+| `DETECTION_SVCID_KEY_ID`, `DETECTION_SVCID_KEY` on the orchestrator, **equal** to detection's | no | read, scan refused, on hold until Andre acts | the dry run (`DETECTION_REFUSED`); a missing one refuses the start |
+| `LEDGER_SERVICE_TOKEN` of the orchestrator, known to the ledger with its department | yes | as above | the dry run (`LEDGER_REFUSED`, `LEDGER_ROUTE_REFUSED`); the ledger's per-department check ("Changing `LEDGER_CALLERS`") shows it too |
+| `ORCHESTRATOR_SERVICE_TOKEN`, and the same value at the desk (`AUDIT_ORCHESTRATOR_TOKEN`) | first yes, second no | as above | the dry run (`ORCHESTRATOR_REFUSED`) |
+| `AUDIT_ORCHESTRATOR_URL` = the orchestrator's **public** address | no | as above: by the private address there is no `X-Real-IP`, and every call is 403 | the dry run (`ORCHESTRATOR_NOT_BY_THE_EDGE`) |
 | `COMPLIANCE_SCHEDULER_ENABLED=1` | yes | the finished report waits once the control evidence is 24 h old | Compliance's `/health` is 503 after two missed runs (12 h) |
 | `AUDIT_MAIL_KEY` | no | the report is ready and no mail tells him | nothing |
 
@@ -1738,7 +1739,7 @@ no service in `.railway/railway.ts` and no image. **What `.railway/railway.ts` d
 | `FIN_STRIPE_SUCCESS_URL`, `FIN_STRIPE_CANCEL_URL` = `https://<portal>/pay/back` | yes | he has paid and stands on a dead page | that it is `https`; the desk's check before an invoice (below) |
 | `PORTAL_REPORT_URL`, `PORTAL_REPORT_TOKEN`, `PORTAL_REPORT_LINK_KEY`, equal to the desk's | no | the links in his mails are 404 | one or two of three refuse the start; the desk's check before an invoice (below) finds none, another key, a wrong address and a wrong token |
 
-**The desk's check before an invoice** (`before_money.py`, `net_portal.py`; in force once the desk's worker calls it): the desk
+**The desk's check before an invoice** (`before_money.py`, `net_portal.py`): the desk
 makes a link that belongs to nothing, opens it at the portal's public address, and counts only the portal's own question about
 it as a yes. It reads the two return addresses and the word about Stripe's events from Finance
 (`GET /fin/v1/audit-desk/money-setup`). While something is wrong, no new invoice goes out, Andre gets a mail that names it, and

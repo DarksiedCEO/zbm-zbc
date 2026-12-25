@@ -116,10 +116,11 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
   subscription-only products whose selling plan sets the price.
 
 A missing price cannot occur (Shopify's `ProductVariant.price` is non-null `Money!`); a negative or over-precise
-price, or a non-USD shop, is refused by the connector, never shown as a finding. The refusal is for the whole sync
-and loud (LA-02): `STORE_RESPONSE_INVALID`, recorded on the ledger as `rr_store_read_failed`, no snapshot kept —
-because such a price means the answer is not what the schema says, and a product dropped from the list would turn
-every link to it into a false BSF-1.
+price is refused by the connector, never shown as a finding. Since Dec 25 2026 (red team GRE-1) that refuses the one product
+or collection, not the store: it is left out, counted (`products_unreadable`, `collections_unreadable`) and named by its id
+in the catalog (`products_refused`, `collections_refused`), so a link to it is "not judged" and never a false BSF-1. When
+more than half of a list cannot be read, or a record holds a field nobody asked for, the whole sync is refused as before
+(LA-02): `STORE_RESPONSE_INVALID`, on the ledger as `rr_store_read_failed`, no snapshot kept. A non-USD shop is refused.
 
 ## Coverage (round 1, LA-05)
 
@@ -159,6 +160,8 @@ shown clean while a gap exists.
 | `menu_items_capped` | flag | BSF-1, BSF-2, BSF-3 |
 | `menu_items_bad_id` | count | BSF-1, BSF-2, BSF-3 |
 | `menu_items_unresolved` | count | BSF-1, BSF-2, BSF-3 |
+| `products_unreadable` | count | BSF-1, BSF-3, BSF-4 |
+| `collections_unreadable` | count | BSF-1, BSF-2 |
 | `products_variants_over_cap` | count | BSF-3, BSF-4 |
 | `collection_links_without_count` | count | BSF-2 |
 | `products_without_variants` | count | BSF-3, BSF-4 |

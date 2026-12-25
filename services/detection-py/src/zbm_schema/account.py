@@ -77,6 +77,7 @@ WORDS: dict[str, str] = {
     # products
     "many_versions": "Products with more versions than we read",
     "no_versions": "Products that came without any version",
+    "product_unreadable": "Products with a record we could not read",
 }
 NAMED = "paid_later"         # the word whose orders are named one by one, not only counted (H1)
 MAX_NAMED = 1000             # the most orders one check is handed

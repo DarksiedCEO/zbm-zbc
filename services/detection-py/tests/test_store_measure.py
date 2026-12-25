@@ -139,7 +139,10 @@ def test_long_orders_from_an_earlier_month_count_too(tmp_path):
 
 
 def test_products_of_many_versions_count_too(tmp_path):
-    goods = [{**GOODS["products"][0], "legacyResourceId": str(n), "handle": f"mug-{n}"} for n in range(1, 41)]
+    goods = [{**GOODS["products"][0], "legacyResourceId": str(n), "handle": f"mug-{n}", "variants": {
+        "pageInfo": {"hasNextPage": False}, "nodes": [{"legacyResourceId": str(100 + n), "availableForSale": True,
+                                                       "price": "9.00", "inventoryPolicy": "DENY"}]}}
+             for n in range(1, 41)]
     d = desk(tmp_path, sales(100), budget={"max_cost_points": 5_000}, catalog={**GOODS, "products": goods})
     assert d.service.measure("acme")["readable"] == "yes"
     d.shopify._paid = lambda data: 500.0 if "products" in data else 10.0

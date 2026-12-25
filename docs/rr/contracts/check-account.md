@@ -84,6 +84,7 @@ The open form (`OpenAccount`) has no `paid_later`, `found`, `listed` or `not_cov
 | `no_product_count` | Links to a collection for which Shopify gave us no exact number of products |
 | `many_versions` | Products with more versions than we read |
 | `no_versions` | Products that came without any version |
+| `product_unreadable` | Products with a record we could not read |
 
 ## Why a read ended early
 

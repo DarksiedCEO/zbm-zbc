@@ -65,22 +65,39 @@ If Shopify does not say how orders were paid (`paymentGatewayNames` refused), ev
 ## Before anybody pays
 
 `POST /stores/measure {client_id}` -> 200 `{client_id, orders_in_window, exact, limit, readable: yes | no | unknown,
-reason, read_seconds, steps, checks}`. One small count; when the size fits, one order and one record of each other
-list are asked for with the read's own queries, and dropped. So what Shopify refuses to this credential, it refuses here.
+reason, read_seconds, steps, checks, missing}`. One small count; when the size fits, up to ten orders spread over the
+window, ten products, one collection and the menus are asked for with the read's own queries, and dropped. So what Shopify
+refuses to this credential, it refuses here.
 The rules before the call are the sync's (kill switch,
 registration, Compliance's ALLOW, ledger first), 24 a day for a client. **`unknown` is never a yes**; its reason is one of
 the sync's words, or `COUNT_NOT_EXACT`. `no`: `AUDIT_CHECKS_OFF` (next paragraph),
 `MORE_ORDERS_THAN_LIMIT`, `MORE_POINTS_THAN_LIMIT`,
 `MORE_TIME_THAN_LIMIT` (the read would be older than half of `snapshot_max_age_hours` before its end, and begin again),
 `PAYMENT_METHODS_REFUSED` (the missing right: to read `Order.paymentGatewayNames`, how an order was paid; without it no
-amount can be given), `STORE_QUERY_TOO_COSTLY`, `STORE_CURRENCY_UNSUPPORTED`, `STORE_SHOP_MISMATCH`. Time and points are estimates from the made-up store.
+amount can be given), `STORE_QUERY_TOO_COSTLY`, `STORE_CURRENCY_UNSUPPORTED`, `STORE_SHOP_MISMATCH`,
+`NOTHING_TO_AUDIT` (next paragraph but one). Time and points are estimates. No order counts as less than 40 points; what
+Shopify charges for the ten orders, with half as much again, counts when it is more, so a store with long orders is priced
+by its own. Ten orders do not prove the price of all: a few very long ones between them can still cut a read
+(`cost_budget`), and the report says so.
+
+**Nothing to judge is a no** (red team CF-1). Every question of the report needs something to look at: an order of the window
+that is neither a test nor cancelled, a product, and a menu link (any link: a menu that leads only to pages is judged and
+said to be). `missing` names what is not there: `orders`, `products`, `menus`, in this order; it is `[]` in every other
+answer. With more than ten orders, "none" means none of the ten looked at. It is about the store and not about us: the order
+ends without money, and the client is told what is missing.
+
+**One bad record never loses the store** (red team GRE-1). Orders, products and collections are read one by one when a page
+is not what we expect: one that cannot be read is left out, counted and told on the page. When more than half of a list
+cannot be read the answer is `STORE_RESPONSE_INVALID`. `measure` and the paid read use the same code for it; `measure` sees
+only what it looks at, so a store whose later records are mostly unreadable still gets a yes, and its read is refused.
 
 **A yes means a report.** The report needs `discount-misuse-v1`, `failed-payments-v1` and `broken-store-flows-v1`. The last
 two are off by default: `RR_STORE_PAYMENT_CHECKS_ENABLED=1`, and `RR_STORE_CATALOG_READS_ENABLED=1` with
 `"catalog_reads": true` in the client's connection. While one of them is off, the store is not asked and the answer is `no`
 with `AUDIT_CHECKS_OFF`: our setup, not the client's store. `checks` names those that are on; a yes always has all three.
 Should one go off after the yes, `/stores/sync` answers the caller `audit_desk` 503 `AUDIT_CHECKS_OFF` and reads nothing,
-until it is on again; other callers read as before. Tests: `tests/test_every_yes_ends_in_a_report.py`.
+until it is on again; other callers read as before. Tests: `tests/test_every_yes_ends_in_a_report.py`,
+`tests/test_store_measure.py`, `tests/test_one_bad_record.py`.
 
 ## Whose matter "not connected" is
 

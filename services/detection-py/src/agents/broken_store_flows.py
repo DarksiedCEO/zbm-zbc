@@ -86,6 +86,8 @@ def _link_findings(catalog: StoreCatalog, client_id: str) -> list[Finding]:
         if target is None or item.type not in LINK_TYPES:
             continue
         is_product = target.startswith("shopify-product-")
+        if target in catalog.refused:
+            continue                            # it is there, and we could not read it: told as not judged
         if item.target_kind_mismatch:
             continue                            # never from the connector; the detect route refuses it (R3)
         if is_product:
@@ -177,22 +179,23 @@ def _typed(item: CatalogMenuItem, complete: bool) -> str:
     return "typed_address" if item.leads_to not in OWN_LINK else "typed_not_found" if complete else "lists_cut"
 
 
-def _not_judged_dead(item: CatalogMenuItem, products: dict, collections: dict, complete: bool) -> str | None:
+def _not_judged_dead(item: CatalogMenuItem, products: dict, collections: dict, complete: bool,
+                     refused: frozenset) -> str | None:
     if item.type == "HTTP":
-        return _typed(item, complete)
-    if item.target_id is None:
+        return _typed(item, complete and not refused)
+    if item.target_id is None or item.target_id in refused:
         return "target_unreadable"
     p = products.get(item.target_id)
     known_good = p.reachable_by_link if p is not None else item.target_id in collections
     return None if complete or known_good else "lists_cut"
 
 
-def _not_judged_empty(item: CatalogMenuItem, collections: dict, complete: bool) -> str | None:
+def _not_judged_empty(item: CatalogMenuItem, collections: dict, complete: bool, refused: frozenset) -> str | None:
     if item.type == "HTTP":
-        return _typed(item, complete)
+        return _typed(item, complete and not refused)
     if item.type != "COLLECTION":
         return None                             # a product, so not an empty collection
-    if item.target_id is None:
+    if item.target_id is None or item.target_id in refused:
         return "target_unreadable"
     c = collections.get(item.target_id)
     if c is None:
@@ -216,8 +219,9 @@ def close_accounts(catalog: StoreCatalog, findings: list[Finding], opened: list[
     collections = {c.collection_id: c for c in catalog.collections}
     linked = catalog.linked_product_ids()
     complete = catalog.products_complete and catalog.collections_complete
-    why = {"dead_links": [_not_judged_dead(i, products, collections, complete) for i in links],
-           "empty_collections": [_not_judged_empty(i, collections, catalog.collections_complete) for i in links],
+    why = {"dead_links": [_not_judged_dead(i, products, collections, complete, catalog.refused) for i in links],
+           "empty_collections": [_not_judged_empty(i, collections, catalog.collections_complete, catalog.refused)
+                                 for i in links],
            "unbuyable_products": [_not_judged_product(p, catalog.shown_to_shoppers(p, linked),
                                                       any(v.available_for_sale for v in p.variants))
                                   for p in catalog.products],

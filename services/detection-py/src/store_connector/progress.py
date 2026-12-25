@@ -121,9 +121,15 @@ class OpenRead:
         self._add({"forget": part})
 
     def page(self, part: str, nodes: list[dict], *, cursor: str | None, done: bool, cut: str | None, size: int,
-             at: datetime, spent: dict, form: list[str] | None = None) -> None:
+             at: datetime, spent: dict, form: list[str] | None = None, refused: list[str] | None = None) -> None:
+        """``refused``: the ids of the records of this page that could not be read ("" when not even the id could)."""
         self._add({"part": part, "nodes": nodes, "cursor": cursor, "done": done, "cut": cut, "size": size,
-                   "at": at.isoformat(), "spent": spent, "form": form})
+                   "at": at.isoformat(), "spent": spent, "form": form} | ({"refused": refused} if refused else {}))
+
+    def refused(self, part: str) -> list[str]:
+        """The records of ``part`` that could not be read: each id once, "" for each without one."""
+        ids = [i for p in self.pages(part) for i in p.get("refused", ())]
+        return [*dict.fromkeys(i for i in ids if i), *(i for i in ids if not i)]
 
     def note(self, spent: dict | None = None, **notes: object) -> None:
         self._add({"notes": notes} | ({"spent": spent} if spent else {}))

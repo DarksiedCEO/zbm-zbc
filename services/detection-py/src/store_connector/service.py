@@ -143,7 +143,7 @@ from .revenue import complete_from, revenue_facts, translate_revenue, unusable_f
 from .shipping_fee import AGENT_ID as SHIPPING_FEE_AGENT_ID
 from .shipping_fee import coverage_entry as shipping_fee_coverage
 from .shipping_fee import translate_shipping_fee
-from .shopify_client import ShopifySession
+from .shopify_client import ShopifySession, refuse_when_most_are
 from .translate import agent_coverage, payment_state, translate
 
 # orchestrator-go caps a detection-py response at 8 MiB (ADR 0001 "Request limits"); the snapshot stays under 7.
@@ -161,10 +161,10 @@ GOES_ON = frozenset({"STORE_DEADLINE_EXCEEDED", "STORE_UNAVAILABLE", "STORE_THRO
 ENDS = frozenset({"STORE_REGISTRATION_CHANGED", "STORE_SHOP_MISMATCH", "STORE_SNAPSHOT_TOO_LARGE",
                   "STORE_API_VERSION_MISMATCH", "STORE_CURRENCY_UNSUPPORTED"})
 # What a read costs, for the answer before anybody pays (measure). No order counts as less than POINTS_PER_ORDER
-# (measured with the made-up store of tests/_metered_shopify.py: about 18 points an order of two lines, 30 of five; pages
-# of 2 orders, 0.3 s each). One of many lines costs more, so Shopify's own price of SAMPLE orders of this store, spread
-# over the window, counts as soon as it is higher, with room for larger orders than those and for the second look at
-# what changed (at most a quarter of the read). Products are priced in the same way by the first PRODUCTS_SEEN.
+# (measured with the made-up store of tests/_metered_shopify.py: about 18 points an order of two lines, 30 of five;
+# pages of 2 orders, 0.3 s each). One of many lines costs more, so Shopify's own price of SAMPLE orders of this store,
+# spread over the window, counts as soon as it is higher, with room for larger orders than those and for the second look
+# at what changed (at most a quarter of the read). Products are priced in the same way by the first PRODUCTS_SEEN.
 POINTS_PER_ORDER, SECONDS_PER_ORDER, USUAL_RATE = 40, 0.25, 100.0
 SAMPLE, ROOM, PRODUCTS_SEEN = 10, 1.5, 10
 MEASURES_PER_DAY = 24
@@ -578,9 +578,9 @@ class StoreService:
                 "read_seconds": seconds, "steps": steps}
 
     def _look_at_a_few(self, session: ShopifySession, conn: Connection, now: datetime, count: int) -> dict:
-        """A few of each list with the read's own queries. What would leave a question of the report with nothing to look
-        at (``missing``), or without its amounts (``reason``), and what the read costs; any other trouble raises, as in
-        the read."""
+        """A few of each list with the read's own queries. What would leave a question of the report with nothing to
+        look at (``missing``), or without its amounts (``reason``), and what the read costs; any other trouble raises,
+        as in the read."""
         most = conn.budget.max_cost_points
         orders = session.sample_orders(now=now, lookback_days=conn.budget.lookback_days, count=count, most=SAMPLE,
                                        max_cost_points=most, shipping_fee=self._ship_fee_on(conn),
@@ -588,7 +588,8 @@ class StoreService:
         before = session.stats.cost_points
         lists = session.read_catalog(max_products=PRODUCTS_SEEN, max_collections=1, max_menus=MAX_CATALOG_MENUS,
                                      max_cost_points=most)
-        products, spent = len(lists.products.nodes), session.stats.cost_points - before
+        refuse_when_most_are(len(orders.refused), len(orders.orders) + len(orders.refused))     # the read's own rules
+        products, spent = len(translate_catalog(lists)[0].products), session.stats.cost_points - before
         expected = products if lists.products.truncated_by is None else MAX_CATALOG_PRODUCTS
         missing = [name for name, there in (
             ("orders", any(not n.test and n.cancelledAt is None for n in orders.orders)), ("products", products),
@@ -825,13 +826,17 @@ class StoreService:
         # Every check reads ONLY the order view (docs/rr/contracts/order-identity.md): one node per order id, the latest
         # copy where copies differ, and an order whose copies do not say which is later left out (for payments kept as a
         # possible payer only). main's translate is unchanged; what the view took away is added to its counts.
+        refuse_when_most_are(len(read.refused), len(read.orders) + len(read.refused))
         view = order_view.build(read.orders)
         methods_refused = oq.ORDER_GATEWAYS in read.fields_refused
         orders, counts = translate(list(view.orders),
                                    **({"gift_cards": True, "methods_refused": methods_refused} if audit else {}))
         accounts = {}
-        counts["orders_read"] = len(read.orders)
+        counts["orders_read"] = len(read.orders) + len(read.refused)
         counts["orders_excluded"] = view.disclose({"left_out": counts["orders_excluded"]})["left_out"]
+        if read.refused:                    # GRE-1: left out, counted, and told on the page through the accounts
+            counts["orders_excluded"] = dict(sorted({**counts["orders_excluded"],
+                                                     check_accounts.UNREADABLE: len(read.refused)}.items()))
         catalog = catalog_counts = None
         if with_catalog:
             cread = session.read_catalog(max_products=MAX_CATALOG_PRODUCTS, max_collections=MAX_CATALOG_COLLECTIONS,
@@ -839,15 +844,19 @@ class StoreService:
                                          max_cost_points=conn.budget.max_cost_points)
             catalog, catalog_counts = translate_catalog(cread)
         refunds = coupons = revenue = ship_fee = payments = None
+        # Not part of the audit, and without an account to say what is missing: with an order nobody could read these
+        # do not run, so they are not covered.
+        others = not read.refused
+        ship_fee_on = ship_fee_on and others
         if self._refunds_enabled or self._coupons_enabled or self._revenue_enabled or ship_fee_on or \
                 self._payments_enabled:
             rr = list(view.orders)
             conflict = len(view.conflicted)
-            if self._refunds_enabled:
+            if self._refunds_enabled and others:
                 refunds = self._fail_closed(translate_refunds(rr), view)
-            if self._coupons_enabled:
+            if self._coupons_enabled and others:
                 coupons = self._fail_closed(translate_coupon_uses(rr, orders), view)
-            if self._revenue_enabled:
+            if self._revenue_enabled and others:
                 revenue = self._revenue(conn, now, read, rr, view)
             if ship_fee_on:
                 ship_fee = translate_shipping_fee(rr)
@@ -863,9 +872,10 @@ class StoreService:
                     payments[1]["customer_matching_not_covered"] = read.customer_form_refused
         if audit:                                           # both switches off: the snapshot is main's
             accounts[check_accounts.STACKED] = check_accounts.stacked(view, counts["orders_excluded"],
-                                                                      read.truncated_by)
+                                                                      read.truncated_by, len(read.refused))
         if payments is not None:
-            accounts[check_accounts.UNPAID] = check_accounts.unpaid(view, payments[0], read.truncated_by)
+            accounts[check_accounts.UNPAID] = check_accounts.unpaid(view, payments[0], read.truncated_by,
+                                                                    len(read.refused))
         if catalog is not None:
             accounts[check_accounts.FLOWS] = check_accounts.flows(catalog_counts)
         snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons,

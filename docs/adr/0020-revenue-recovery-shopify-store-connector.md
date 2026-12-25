@@ -173,7 +173,8 @@ signed approval (as in ooh-py's gate) is the upgrade path.
   orders.
 - **Strict parsing:** every node model forbids unknown fields and is parsed in strict JSON mode; a node carrying a
   field the query never asked for (an email, a customer) is `STORE_RESPONSE_INVALID` and nothing is kept; partial
-  answers (`data` + `errors`) are refused.
+  answers (`data` + `errors`) are refused. In the client's audit, a record that is refused for its values alone is left
+  out, counted and told in the report; more than half of a list refused is `STORE_RESPONSE_INVALID` (Dec 25 2026).
 - **Unverified details, failing closed:** the GraphQL error code `MAX_COST_EXCEEDED` (not on the pages read; an
   unrecognised code is `STORE_RESPONSE_INVALID`, never a retry loop), and `>=` with a quoted timestamp in the
   `created_at` filter (the orders query documents `created_at:<=2024` and quoted values; checked on the first live
