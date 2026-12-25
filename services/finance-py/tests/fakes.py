@@ -21,7 +21,7 @@ if str(SRC) not in sys.path:
 from clock import iso  # noqa: E402
 from ledger import LedgerConflict, LedgerNotRecorded, LedgerQueryFailed, event_field_problems, payload_sha256  # noqa: E402
 from ports import (BankBalance, BankTransfer, Certification, ClawbackPage, ComplianceRuling, HoldsAnswer,  # noqa: E402
-                   JurisdictionAnswer, LegalAnswer, RailAccount, RailBalance, RailLookup, RailSubmit, RegisterRow,
+                   JurisdictionAnswer, LegalAnswer, RailAccount, RailBalance, RailLookup, RailSubmit, RegisterRow, SowPrice,
                    SanctionsAnswer, TaxAgentAnswer, TierAnswer)
 
 RAIL_SIG = "sig-ok-test-only"
@@ -229,6 +229,13 @@ class FakeLegal:
             return LegalAnswer(False)
         return LegalAnswer(True, self.current, self.acceptance, doc_type=self.doc_types.get(doc_id),
                            acceptance_via=self.acceptance_via)
+
+    # the audit desk's price check: {acceptance_id: SowPrice}; an acceptance not listed was not given
+    def sow_price(self, client_id, doc_id, version, doc_sha256, acceptance_id):
+        self.price_asked = getattr(self, "price_asked", []) + [(client_id, doc_id, version, doc_sha256, acceptance_id)]
+        if not self.available:
+            return SowPrice(False)
+        return getattr(self, "sow_prices", {}).get(acceptance_id, SowPrice(True))
 
 
 class FakeRail:

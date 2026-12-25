@@ -211,6 +211,11 @@ class RunRequest(Strict):
     request_id: Id
 
 
+class AuditStatusAsk(Strict):
+    """``{}`` and nothing else. No request id on purpose: under one, a repeated ask would be owed the first answer, and
+    an old ``deliver_ok`` must never be given again. Repeating is safe: each movement has its own identity."""
+
+
 # --- rules ----------------------------------------------------------------------------------------------------------
 
 class RuleProposalRequest(Strict):
@@ -453,6 +458,11 @@ class StripeCheckoutRequest(Strict):
     request_id: Id
 
 
+class PageReplace(Strict):
+    request_id: Id
+    reason: Literal["WRONG_ADDRESS"]
+
+
 class StripeEventIn(Strict):
     """A Stripe webhook as the gateway received it: the RAW body (exactly the bytes Stripe signed, as text) and the
     ``Stripe-Signature`` header. Finance verifies it; the gateway never parses or edits the body."""
@@ -584,6 +594,17 @@ class DepositReturn(Strict):
     return_ref_sha256: Sha
     return_code: Annotated[str, Field(pattern=r"^R[0-9]{2}$")]
     value_date: date
+
+
+class SettleMovement(Strict):
+    """One movement of one payment, booked by Andre: a Stripe payment names Stripe's balance transaction, a bank payment
+    the hash of the bank's reference. ``evidence_sha256``: the statement or screen he read it from."""
+    request_id: Id
+    direction: Literal["in", "out"]
+    amount: PositiveMoney
+    stripe_txn: Optional[Annotated[str, Field(pattern=r"^txn_[A-Za-z0-9_]{1,120}$")]] = None
+    bank_ref_sha256: Optional[Sha] = None
+    evidence_sha256: Sha
 
 
 class CorrectionLine(Strict):

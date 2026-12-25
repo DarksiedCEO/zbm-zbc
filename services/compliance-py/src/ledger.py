@@ -94,7 +94,9 @@ LEDGER_SHED_BODY = {"error": "ledger-rust is at its connection limit; retry shor
 
 class LedgerClient(Protocol):
     def record_event(self, event_id: str, department: str, event_type: str, actor: str, subject_id: str,
-                     payload: dict, summary: str) -> None: ...
+                     payload: dict, summary: str) -> bool | None:
+        """False when the ledger held exactly this event already (200), True when it is new (201)."""
+        ...
 
     def verify(self) -> bool:
         """True only when GET /ledger/verify answered 200 {"valid": true}."""
@@ -116,7 +118,7 @@ class HttpLedgerClient:
         self._timeout = timeout
         self._transport = transport
 
-    def record_event(self, event_id, department, event_type, actor, subject_id, payload, summary) -> None:
+    def record_event(self, event_id, department, event_type, actor, subject_id, payload, summary) -> bool:
         problems = event_field_problems(event_id, department, event_type, actor, subject_id, summary)
         if problems:
             raise LedgerNotRecorded(f"ledger event fails contract validation on: {', '.join(problems)}")
@@ -131,7 +133,7 @@ class HttpLedgerClient:
         except httpx.HTTPError as exc:
             raise LedgerRecordError(f"ledger response lost: {type(exc).__name__} (the ledger may have recorded it)") from exc
         if resp.status_code in (200, 201):
-            return
+            return resp.status_code == 201
         if resp.status_code == 409:
             raise LedgerConflict("ledger already holds a DIFFERENT record under this event id (409)")
         if 400 <= resp.status_code < 500:
@@ -211,14 +213,15 @@ class Recorder:
     def __init__(self, client: LedgerClient):
         self.client = client
         self.lock = threading.RLock()
+        self.held = False       # the last recorded event was on the ledger already (an earlier try wrote it)
 
     def record(self, event_id: str, event_type: str, actor: str, subject_id: str, payload: dict, summary: str) -> str:
         clean = clean_summary(summary)
         problems = event_field_problems(event_id, DEPARTMENT, event_type, actor, subject_id, clean)
         if problems:
             raise LedgerNotRecorded(f"ledger event would be refused: {', '.join(problems)}")
-        self.client.record_event(event_id=event_id, department=DEPARTMENT, event_type=event_type, actor=actor,
-                                 subject_id=subject_id, payload=payload, summary=clean)
+        self.held = self.client.record_event(event_id=event_id, department=DEPARTMENT, event_type=event_type, actor=actor,
+                                             subject_id=subject_id, payload=payload, summary=clean) is False
         return event_id
 
     def try_record(self, *a, **k) -> str | None:

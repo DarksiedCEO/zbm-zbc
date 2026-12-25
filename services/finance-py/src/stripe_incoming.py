@@ -30,6 +30,8 @@ import hmac
 import json
 import re
 import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlencode
@@ -37,7 +39,8 @@ from urllib.parse import urlencode
 import httpx
 
 from clients import MAX_RESPONSE_BYTES, _run_bounded
-from ports import RailBalance, StripeCheckout, StripeDispute, StripePayment, StripePayout, StripeSession
+from ports import (RailBalance, StripeCheckout, StripeDispute, StripeDisputes, StripePayment, StripePayout,
+                   StripeRefunds, StripeSession)
 
 API_BASE = "https://api.stripe.com"
 API_VERSION = "2026-09-30.endive"
@@ -136,6 +139,20 @@ class StripeIncoming:
         self._transport = transport
         self._budget = budget_s
         self._clock = clock
+        self._local = threading.local()
+
+    @contextmanager
+    def within(self, seconds: int):
+        """Every call this thread makes inside shares one time limit (a read that somebody is waiting for)."""
+        self._local.end = time.monotonic() + seconds
+        try:
+            yield
+        finally:
+            self._local.end = None
+
+    def _left(self):
+        end = getattr(self._local, "end", None)
+        return self._budget if end is None else min(self._budget, end - time.monotonic())
 
     def __repr__(self) -> str:                        # never print a secret
         return f"StripeIncoming(livemode={self.livemode})"
@@ -154,10 +171,13 @@ class StripeIncoming:
         if idem:
             headers["Idempotency-Key"] = idem
         url = API_BASE + path + (("?" + urlencode(query)) if query else "")
+        budget = self._left()
+        if budget <= 0:
+            return "error", "deadline", None
 
         def run(cancel: threading.Event):
             try:
-                with httpx.Client(timeout=httpx.Timeout(self._budget), transport=self._transport,
+                with httpx.Client(timeout=httpx.Timeout(budget), transport=self._transport,
                                   follow_redirects=False) as c:
                     with c.stream(method, url, headers=headers, content=content) as resp:
                         enc = resp.headers.get("content-encoding", "identity").strip().lower()
@@ -178,7 +198,7 @@ class StripeIncoming:
             except httpx.HTTPError as exc:
                 return "error", type(exc).__name__, None
 
-        r = _run_bounded(run, self._budget)
+        r = _run_bounded(run, budget)
         return r if r is not None else ("error", "deadline", None)
 
     def _get(self, path: str, query: Optional[list] = None, want_id: Optional[str] = None,
@@ -285,6 +305,10 @@ class StripeIncoming:
             return StripePayment(False, reason="stripe unavailable")
         try:
             ch = doc.get("latest_charge") if isinstance(doc.get("latest_charge"), dict) else {}
+            back = ch.get("amount_refunded")
+            if ch and (type(back) is not int or not 0 <= back <= doc["amount_received"] and ch.get("status") == "succeeded"
+                       or back < 0):
+                return StripePayment(False, reason="the charge's refunded amount is not usable")
             bt = ch.get("balance_transaction") if isinstance(ch.get("balance_transaction"), dict) else {}
             ft = ch.get("failure_balance_transaction") if isinstance(ch.get("failure_balance_transaction"), dict) \
                 else {}
@@ -303,8 +327,8 @@ class StripeIncoming:
                 failure_txn=ft.get("id") if ft else None,
                 failure_amount=from_cents(ft["amount"]) if ft else None,
                 failure_fee=from_cents(ft["fee"]) if ft else None,
-                amount_refunded=from_cents(ch["amount_refunded"]) if isinstance(ch.get("amount_refunded"), int)
-                and ch["amount_refunded"] >= 0 else None,
+                amount_refunded=from_cents(back) if ch else None,
+                disputed=ch["disputed"] if type(ch.get("disputed")) is bool else None,
                 livemode=doc.get("livemode") is True)
         except (KeyError, TypeError, ValueError, AttributeError):
             return StripePayment(False, reason="stripe answer not understood")
@@ -321,7 +345,7 @@ class StripeIncoming:
             pi = doc.get("payment_intent")
             pi = pi.get("id") if isinstance(pi, dict) else pi
             txns = []
-            for t in doc.get("balance_transactions") or []:
+            for t in doc["balance_transactions"]:
                 if t.get("currency") != "usd":
                     return StripeDispute(False, reason="a dispute balance transaction is not in USD")
                 txns.append({"txn_id": t["id"], "amount": from_cents(t["amount"]), "fee": from_cents(t["fee"])})
@@ -330,6 +354,43 @@ class StripeIncoming:
                                  livemode=doc.get("livemode") is True)
         except (KeyError, TypeError, ValueError, AttributeError):
             return StripeDispute(False, reason="stripe answer not understood")
+
+    def _list(self, path: str, payment_intent: str, expand: tuple = ()) -> Optional[list]:
+        """The whole list for one payment, or None: an odd answer, or more than one page, is never read as "all"."""
+        if not _SID.fullmatch(payment_intent or ""):
+            return None
+        kind, _, doc = self._call("GET", path, query=[("payment_intent", payment_intent), ("limit", "100"),
+                                                      *(("expand[]", x) for x in expand)])
+        if kind != "ok" or not isinstance(doc, dict) or doc.get("object") != "list" or doc.get("has_more") is not False \
+                or not isinstance(doc.get("data"), list) \
+                or not all(isinstance(x, dict) and x.get("payment_intent") == payment_intent for x in doc["data"]):
+            return None
+        return doc["data"]
+
+    def refunds(self, payment_intent: str) -> StripeRefunds:
+        rows = self._list("/v1/refunds", payment_intent, ("data.balance_transaction",
+                                                          "data.failure_balance_transaction"))
+        if rows is None:
+            return StripeRefunds(False, reason="Stripe's refunds of this payment cannot be read")
+        try:
+            items = []
+            for r in reversed(rows):                                    # Stripe lists the newest first
+                txn, back = r["balance_transaction"], r.get("failure_balance_transaction")
+                if r["currency"] != "usd" or any(t is not None and t["currency"] != "usd" for t in (txn, back)):
+                    return StripeRefunds(False, reason="a refund is not in USD")
+                items.append({"refund_id": r["id"], "status": r["status"], "amount": from_cents(r["amount"]),
+                              "txn_id": txn["id"] if txn else None, "txn_amount": from_cents(txn["amount"]) if txn else None,
+                              "failure_txn_id": back["id"] if back else None,
+                              "failure_amount": from_cents(back["amount"]) if back else None})
+            return StripeRefunds(True, tuple(items))
+        except (KeyError, TypeError, ValueError, AttributeError):
+            return StripeRefunds(False, reason="stripe answer not understood")
+
+    def disputes(self, payment_intent: str) -> StripeDisputes:
+        rows = self._list("/v1/disputes", payment_intent)
+        if rows is None or not all(isinstance(r.get("id"), str) for r in rows):
+            return StripeDisputes(False, reason="Stripe's disputes of this payment cannot be read")
+        return StripeDisputes(True, tuple(r["id"] for r in rows))
 
     def payout(self, payout_id: str) -> StripePayout:
         if not _SID.fullmatch(payout_id or ""):

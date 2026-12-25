@@ -92,6 +92,11 @@ INVITATION_DAYS = 14          # money red team RTM-13: an acceptance invitation 
 PORTAL_CALLER = "client_portal"
 SOW_DOCS = ("sow", "sow_seo_audit", "sow_revenue_recovery")
 CLIENT_PAGE_DOCS = ("client_msa",) + SOW_DOCS
+# The audit job's read (accepted_documents): the SOWs of the audits it can sell, and the template variables that hold
+# their price (docs/deploy/railway.md step 5). A SOW with none or more than one of them has no readable price.
+AUDIT_SOWS = ("sow_revenue_recovery", "sow_seo_audit")
+PRICE_VARIABLES = ("audit_fee_usd", "fee_usd")
+_PRICE = re.compile(r"[1-9][0-9]{0,8}(\.[0-9]{2})?")
 TOKEN_BYTES = 32              # 256-bit acceptance token, base64url (43 characters); only its SHA-256 is stored
 
 
@@ -1708,6 +1713,66 @@ class LegalService:
             if a is None:
                 raise NotFound("no such acceptance")
             return self.acceptance_view(a)
+
+    def _json_blob(self, digest: Optional[str]) -> dict:
+        """A stored JSON object, or {} when it is not held or not an object (a read error still raises: 503)."""
+        data = self.blobs.get(digest) if digest else None
+        try:
+            val = json.loads(data) if data is not None else None
+        except ValueError:
+            val = None
+        return val if isinstance(val, dict) else {}
+
+    def _sow_price(self, v: dict) -> Optional[str]:
+        """The one price a filled SOW states, as ``750.00``; None when it cannot be read beyond doubt (no price
+        variable, two of them, or a value that is not a plain dollar amount)."""
+        vals = self._json_blob(v.get("variables_sha256"))
+        found = [vals[n] for n in PRICE_VARIABLES if n in vals]
+        if len(found) != 1 or isinstance(found[0], bool) or not isinstance(found[0], (str, int)):
+            return None
+        text = str(found[0])
+        if not _PRICE.fullmatch(text):
+            return None
+        return text if "." in text else f"{text}.00"
+
+    def _order_number(self, a: dict) -> Optional[str]:
+        """The order number of the link a SOW was accepted on; None when the link names none. Link data that is gone or
+        damaged is not "none" (red team P35): 503, or the same order is billed a second time."""
+        inv = self.client_invitations.get(a.get("invitation_id") or "")
+        display = self._json_blob(inv["display_sha256"]) if inv else {}
+        number = display.get("sow_number")
+        if not display or not (number is None or isinstance(number, str)):
+            raise Unavailable("ORDER_NUMBER_UNREADABLE: the stored data of an acceptance link cannot be read, so Legal cannot "
+                              "say which order an accepted SOW belongs to; restore it from the backup")
+        return number
+
+    def accepted_documents(self, client_id: str, sow_ids: tuple[str, ...] = AUDIT_SOWS) -> dict:
+        """What the client accepted on the acceptance page and still counts as evidence: the latest ZBM MSA and every
+        SOW of ``sow_ids``, newest first. ``in_force`` says whether the version still is."""
+        party = f"client:{client_id}"
+        with self.lock:
+            msas, sows = [], []
+            for a in self.acceptances.values():
+                if a.get("party_ref") != party or a.get("doc_id") not in ("client_msa", *sow_ids) \
+                        or not self._acceptance_sufficient(a):
+                    continue
+                v = self.doc_versions.get(f"{a['doc_id']}@{a['version']}")
+                if v is None or v["sha256"] != a["doc_sha256"] or v["entity"] != "zbm":
+                    continue
+                out = {k: a[k] for k in ("doc_id", "version", "doc_sha256", "acceptance_id", "accepted_at")}
+                out["in_force"] = self._in_force(v)
+                if a["doc_id"] == "client_msa":
+                    msas.append(out)
+                    continue
+                cited = self._fill_variable(v, "msa_version")
+                sows.append({**out, "sow_number": self._order_number(a),
+                             "price": self._sow_price(v), "currency": "USD",
+                             "msa_version": None if cited == self.UNREADABLE else cited})
+
+            def newest(x):
+                return parse_iso(x["accepted_at"]), i01.vkey(x["version"])
+            return {"client_id": client_id, "msa": max(msas, key=newest, default=None),
+                    "sows": sorted(sows, key=newest, reverse=True), "rules_pinned": self.rules_pinned}
 
     def record_acceptance(self, principal: str, request_id: str, body: dict) -> dict:
         with self.lock:

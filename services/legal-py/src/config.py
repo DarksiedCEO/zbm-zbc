@@ -26,7 +26,7 @@ from typing import Optional
 # PORTAL_LEGAL_CALLER_TOKEN.
 OPTIONAL_CALLERS = ("compliance_38", "client_portal")
 CALLER_NAMES = ("compliance_38", "clipper_network", "verification_integrity", "creative_production", "onboarding",
-                "finance_31", "hub", "esign_gateway", "scheduler", "client_portal")
+                "finance_31", "hub", "esign_gateway", "scheduler", "client_portal", "audit_desk")
 # ADR 0028: ZBM's own entity facts a client template names as ``{{zbm_*}}`` variables (legal entity name, entity type and
 # state, street address, ...). Filled from LEGAL_ZBM_FACTS at fill time, never from a request, never hard-coded.
 ZBM_FACT_NAME = re.compile(r"^zbm_[a-z0-9_]{1,36}$")

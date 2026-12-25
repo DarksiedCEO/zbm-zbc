@@ -68,7 +68,7 @@ ERROR_MAX_STR = 120
 # largest legal ones (facts + 8 KB caller_context); a register proposal
 # carries one row; the seed is never posted (it is read from disk).
 ROUTE_LIMITS: list[tuple[re.Pattern, int]] = [
-    (re.compile(r"^/compliance/v1/(rule|review|gates/(activation|payout|publish))$"), 256 * 1024),
+    (re.compile(r"^/compliance/v1/(rule|review|gates/(activation|payout|publish)|audit-desk/activations)$"), 256 * 1024),
     (re.compile(r"^/compliance/v1/register/proposals$"), 128 * 1024),
     (re.compile(r"^/compliance/v1/register/decisions$"), 64 * 1024),
     (re.compile(r"^/compliance/v1/reconcile$"), 1024 * 1024),   # up to 10,000 voided ids (AEGIS N15-1)
@@ -233,6 +233,9 @@ class Callers:
         return found
 
 
+# Callers that reach only the routes that name them (a route open to any caller refuses them)
+NARROW_CALLERS = frozenset({"audit_desk"})
+
 GENERIC_REFUSAL = "the client is not activated (the reasons go to Andre)"
 
 
@@ -269,6 +272,30 @@ def generic_ruling(view: dict) -> dict:
     return {**view, "unmet": keep, "unmet_lines": lines}
 
 
+# Red team P41: what the audit job reads of a refusal: that something of the order is missing (it can ask the client), that a
+# newer request decides, or that it is Andre's. Never which rule, fact, place, screening or hold.
+DESK_ITEMS = {"order_incomplete": "something the order must state, or the client must have accepted, is missing or not current",
+              "request_superseded": "a newer request was refused for this client: ask again with a new request id",
+              "andre_review": "an item only Andre reviews"}
+
+
+def desk_ruling(view: dict) -> dict:
+    if view["allowed"]:
+        return view
+
+    def kind(u: dict) -> str:
+        code = str(u.get("code", ""))
+        if code == "request_superseded":
+            return code
+        of_order = u.get("obligation_id") != "HR-14" and (code.startswith("fact_missing:") or code == "client_docs_current")
+        return "order_incomplete" if of_order else "andre_review"
+
+    found = {kind(u) for u in view["unmet"]} or {"andre_review"}      # refused since the ruling (a hold, a changed rule)
+    kinds = [k for k in DESK_ITEMS if k in found]
+    return {**view, "unmet": [{**GENERIC_RULING_ITEM, "code": k, "message": DESK_ITEMS[k]} for k in kinds],
+            "unmet_lines": [f"compliance_38/-/{k}: {DESK_ITEMS[k]} [no source url]" for k in kinds]}
+
+
 def _sanitize(errors: list[dict]) -> dict:
     out = []
     for e in errors[:ERROR_MAX_ERRORS]:
@@ -287,14 +314,18 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
     app.state.service = service
     svc = service
 
+    def named_caller(token: Optional[str], allowed: tuple[str, ...] = ()) -> str:
+        """Who asks. ``allowed`` empty: any caller except the narrow ones, which reach only routes that name them."""
+        name = callers.identify(token)
+        if name is None:
+            raise Forbidden("caller token missing or not recognised")
+        if name not in allowed if allowed else name in NARROW_CALLERS:
+            raise Forbidden("this caller is not authorized for this route")
+        return name
+
     def caller(*allowed: str) -> Callable:
         def dep(x_compliance_caller_token: Optional[str] = Header(default=None)) -> str:
-            name = callers.identify(x_compliance_caller_token)
-            if name is None:
-                raise Forbidden("caller token missing or not recognised")
-            if allowed and name not in allowed:
-                raise Forbidden("this caller is not authorized for this route")
-            return name
+            return named_caller(x_compliance_caller_token, allowed)
         return dep
 
     def andre(route: str) -> Callable:
@@ -371,6 +402,20 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
                         req: m.RuleRequest = Depends(body(m.RuleRequest))) -> dict:
         return generic_ruling(svc.gate(who, "activation", req.request_id, req.subject_id, req.facts, lane=req.lane,
                                        route="gates/activation"))
+
+    @app.post("/compliance/v1/audit-desk/activations", dependencies=auth)
+    def audit_desk_activation(who: str = Depends(caller("audit_desk")),
+                              req: m.AuditDeskActivation = Depends(body(m.AuditDeskActivation))) -> dict:
+        """The audit job asks for one client's activation: the same gate, every rule judged as for anyone. Which OFAC
+        search counts is Compliance's own record (the newest one), never the caller's choice."""
+        return desk_ruling(svc.audit_desk_activation(who, req.request_id, req.client_id, req.facts))
+
+    @app.get("/compliance/v1/audit-desk/clients/{client_id}/activation", dependencies=auth)
+    def audit_desk_status(client_id: str, _: str = Depends(caller("audit_desk"))) -> dict:
+        """The client's current activation decision; a refusal reads the same whatever the reason (R9-4)."""
+        if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", client_id):
+            raise Invalid("client id format")
+        return generic_activation(svc.activation_status(client_id, "client"))
 
     def _native(gate: str, kind: str):
         def handler(who: str = Depends(caller("creative_production")),
@@ -514,6 +559,8 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
         """RTM-11: who may push this control's result, checked BEFORE the body is validated."""
         if not re.fullmatch(r"C-[0-9]{2,3}", control_id):
             raise Invalid("control id format")
+        if callers.identify(request.headers.get(CALLER_HEADER)) in NARROW_CALLERS:
+            raise Forbidden("this caller is not authorized for this route")     # nor learns which controls exist
         owner = svc.owner_caller(control_id)
         if owner == "andre":
             try:
@@ -522,10 +569,7 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
                 svc.founder_refused(f"controls/{control_id}/results", exc.reason)
                 raise
             return "andre"
-        who = callers.identify(request.headers.get(CALLER_HEADER))
-        if who is None:
-            raise Forbidden("caller token missing or not recognised")
-        return who
+        return named_caller(request.headers.get(CALLER_HEADER))
 
     @app.post("/compliance/v1/controls/{control_id}/results", dependencies=auth)
     def control_result(control_id: str, who: str = Depends(control_pusher),

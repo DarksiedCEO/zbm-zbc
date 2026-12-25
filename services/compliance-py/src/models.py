@@ -47,6 +47,13 @@ class RuleRequest(Strict):
     facts: dict[str, Any]
 
 
+class AuditDeskActivation(Strict):
+    """The audit job's request: lane ``client``, always. Compliance itself adds the newest recorded OFAC search."""
+    request_id: Id
+    client_id: Id
+    facts: dict[str, Any]
+
+
 class ReviewRequest(Strict):
     request_id: Id
     subject_kind: Literal["zbc_clip", "zbm_work"]

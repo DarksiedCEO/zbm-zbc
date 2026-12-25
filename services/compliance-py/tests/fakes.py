@@ -31,7 +31,7 @@ class FakeLedgerClient:
     readable: bool = True
     calls: int = 0
 
-    def record_event(self, event_id, department, event_type, actor, subject_id, payload, summary) -> None:
+    def record_event(self, event_id, department, event_type, actor, subject_id, payload, summary) -> bool:
         self.calls += 1
         if self.fail_all or (self.fail_on_type and event_type == self.fail_on_type):
             raise LedgerNotRecorded("simulated ledger outage (test double)")
@@ -43,9 +43,10 @@ class FakeLedgerClient:
         for e in self.events:
             if e["event_id"] == event_id:
                 if {k: e[k] for k in entry} == entry:
-                    return
+                    return False
                 raise LedgerConflict("409 (test double)")
         self.events.append({**entry, "payload": payload})
+        return True
 
     def verify(self) -> bool:
         return self.verify_ok and not self.fail_all

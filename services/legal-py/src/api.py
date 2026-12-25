@@ -50,14 +50,15 @@ from intelligences import registry
 from intelligences.i03_acceptance import forbidden_keys
 from ledger import HttpLedgerClient, Recorder, UnconfiguredLedgerClient
 from ports import Ports
-from service import JOBS, LegalService, Seeds
+from service import AUDIT_SOWS, JOBS, SOW_DOCS, LegalService, Seeds
 from store import BlobStore, RecordLog, StoreReadError
 from textguard import ip_fields, ip_in
 
 log = logging.getLogger("legal.api")
 
 CALLER_HEADER = "X-LEGAL-Caller-Token"
-NARROW_CALLERS = frozenset({"client_portal"})       # ADR 0028: only routes that name them
+# ADR 0028: only routes that name them. audit_desk (the audit job): one read, what a client has accepted
+NARROW_CALLERS = frozenset({"client_portal", "audit_desk"})
 FOUNDER_HEADER = "X-Andre-Approval-Token"
 MAX_BODY_BYTES = 7 * 1024 * 1024
 MAX_TARGET_BYTES = 4096
@@ -537,6 +538,14 @@ def create_app(service: LegalService, settings: config_mod.Settings) -> FastAPI:
                                                                    "compliance_38", andre_ok=True, route="acceptances/get"))) -> dict:
         # compliance_38 (ADR 0024, HR-15): a client's activation needs Legal to confirm the client's own acceptance
         return svc.get_acceptance(_id(acceptance_id, LG_ID))
+
+    @app.get("/legal/v1/clients/{client_id}/accepted-documents", dependencies=auth)
+    def accepted_documents(client_id: str, who: str = Depends(caller("audit_desk", "finance_31"))) -> dict:
+        """Which MSA and which SOWs this client accepted (version, hash, order number, price); no name, e-mail or address.
+        Finance bills every kind of SOW and sees all of them; the audit desk sees the audit SOWs."""
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,100}", client_id) or ip_in(client_id):
+            raise Invalid("client id format")
+        return svc.accepted_documents(client_id, SOW_DOCS if who == "finance_31" else AUDIT_SOWS)
 
     @app.post("/legal/v1/envelopes", dependencies=auth)
     def envelope(_: str = Depends(andre("envelopes")), req: m.EnvelopeCreate = Depends(body(m.EnvelopeCreate))) -> dict:

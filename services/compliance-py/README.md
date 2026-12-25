@@ -133,6 +133,14 @@ Every route except `/health` needs `Authorization: Bearer $COMPLIANCE_SERVICE_TO
 Every POST body carries a `request_id` (idempotency: identical retry within
 15 min → the stored answer; different body → 409; later → 409).
 
+**An old activation request never turns a newer refusal into a yes** (every caller of the activation gate). A request is
+known for good by its caller and `request_id`, also after a restart. Once another request's ruling has counted for the
+same client and lane, the older one is overtaken: judged again, its refusal still counts, but its ALLOW is stored with
+`superseded: true`, does not become the current ruling, and answers `allowed: false` (code `request_superseded`) while
+the current ruling refuses. The way on is a new `request_id`. This holds for both of two requests that took turns. A
+request whose first try reached the ledger but was cut off counts as older than every ruling here. Limit: a first try
+that left no event on the ledger looks new.
+
 | Route | Who | Purpose |
 |---|---|---|
 | `GET /health` | none | `{status, service, register_version_in_force, in_memory, seed_pinned, production, reconcile_mode, reconcile_required, log_write_fault, scheduler}`; 503 with `status: unhealthy` when the scheduler thread is dead or no controls run succeeded for two intervals |
@@ -144,6 +152,7 @@ Every POST body carries a `request_id` (idempotency: identical retry within
 | `POST /compliance/v1/sanctions/attestations` | Andre only | ADR 0024: record his OFAC search for a client (HR-14); a hit opens a permanent hold |
 | `GET /compliance/v1/sanctions/status` | finance_31, onboarding | ADR 0024: a payee's latest screen and its freshness |
 | `GET /compliance/v1/clients/{client_id}/activation` | `finance_31`, `seo_02`, `revenue_recovery`, `onboarding`, Andre | ADR 0024: the client's current activation decision (reasons: Finance and Andre only) |
+| `POST /compliance/v1/audit-desk/activations`; `GET /compliance/v1/audit-desk/clients/{client_id}/activation` | `audit_desk` (reaches nothing else) | the activation gate for the audit job, lane `client`; Compliance adds the newest recorded OFAC search itself. A refusal of the POST says only which kind it is: `order_incomplete` (something the order must state or the client must have accepted is missing or not current), `request_superseded` or `andre_review`; never the rule, the fact, a place, a screening or a hold. The GET gives one generic refusal |
 | `GET /compliance/v1/readiness` | any caller | ADR 0024: expired rules and the gates they affect |
 | `POST /compliance/v1/accessibility/checks` | creative_production | run the checker for an exact content hash |
 | `POST /compliance/v1/jurisdictions/resolve` | any caller | resolver answer (recorded) |
