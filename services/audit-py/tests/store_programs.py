@@ -127,6 +127,7 @@ class DetectionProgram:
                 "orders_in_window": 120,
                 "exact": True,
                 "limit": 1000,
+                "checks_on": ["catalog_reads", "payment_checks"],  # proposed in INTERFACES.md, not built there yet
                 "readable": "yes",
                 "reason": None,
             }

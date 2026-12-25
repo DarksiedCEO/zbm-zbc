@@ -520,6 +520,7 @@ class DetectionS(_S):
                 "orders_in_window": 120,
                 "exact": True,
                 "limit": 1000,
+                "checks_on": ["catalog_reads", "payment_checks"],
                 "readable": "yes",
                 "reason": None,
                 **self.w.size,

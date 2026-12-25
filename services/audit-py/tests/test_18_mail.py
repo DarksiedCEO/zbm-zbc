@@ -162,7 +162,7 @@ def test_every_kind_the_job_sends_has_its_words_and_no_other():
 
     source = inspect.getsource(worker)
     sent = set(re.findall(r'self\._mail\(\s*j,\s*[^,]+,\s*"([a-z_]+)"', source)) - {"reminder_"}
-    sent |= {"reminder_" + s.lower() for s in worker.REMIND}
+    sent |= set(re.findall(r'"(reminder_[a-z]+)"', source))
     assert sent <= set(mail_texts.CLIENT) and set(mail_texts.CLIENT) - sent <= {"reminder_payment"}
     for kind in mail_texts.CLIENT:
         said = mail_texts.compose(kind, {"token": "T0K"}, PORTAL, 30)

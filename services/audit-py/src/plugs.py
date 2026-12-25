@@ -12,7 +12,19 @@ from ports import NewTry, No, NotYet, Result, Silent, code
 
 
 # the store itself cannot be audited, and nobody can change that: the order ends before the invoice
-TOO_MUCH = frozenset({"MORE_ORDERS_THAN_LIMIT", "MORE_POINTS_THAN_LIMIT", "STORE_CURRENCY_UNSUPPORTED"})
+TOO_MUCH = frozenset(
+    {
+        "MORE_ORDERS_THAN_LIMIT",
+        "MORE_POINTS_THAN_LIMIT",
+        "MORE_TIME_THAN_LIMIT",
+        "STORE_QUERY_TOO_COSTLY",
+        "STORE_CURRENCY_UNSUPPORTED",
+    }
+)
+# the client can give the right: he is reminded, and has his 14 days
+RIGHT_IS_MISSING = frozenset({"STORE_SCOPE_MISSING", "PAYMENT_METHODS_REFUSED"})
+# detection's switches (the names of its status) without which a paid scan becomes no report
+AUDIT_CHECKS = frozenset({"payment_checks", "catalog_reads"})
 
 
 def _text(body: Any, *names: str) -> list[str]:
@@ -70,8 +82,12 @@ class StoreAudit:
         counted = type(orders) is int and orders >= 0
         if word not in ("yes", "no") or not (counted or (word == "no" and orders is None)):
             raise Silent("UNREADABLE")
-        if word == "no" and why == "STORE_SCOPE_MISSING":
-            raise NotYet(why, timedelta(hours=6))  # the client can give the right: he is reminded, and has his 14 days
+        if word == "no" and why in RIGHT_IS_MISSING:
+            raise NotYet(why, timedelta(hours=6))
+        on = body.get("checks_on")
+        named = isinstance(on, list) and all(isinstance(c, str) for c in on) and AUDIT_CHECKS <= set(on)
+        if why == "AUDIT_CHECKS_OFF" or (word == "yes" and not named):
+            raise NotYet("AUDIT_CHECKS_OFF", timedelta(hours=1))
         if word == "no" and why not in TOO_MUCH:
             raise No(why)  # not about the store itself: Andre decides, and nobody tells the client that it is his store
         return {"readable": word, "orders": orders, "reason": why if word == "no" else ""}

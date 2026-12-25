@@ -34,19 +34,21 @@ RETRY = (1, 5, 15, 60)  # minutes; then hourly
 WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED, st.CLOSING, st.REFUND_DUE)
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
 LATE_AFTER = timedelta(days=7)  # from the payment: then the client hears once that it takes longer
-OUR_SETUP = "CONNECTIONS_NOT_CONFIGURED"
+OUR_SETUP = frozenset({"CONNECTIONS_NOT_CONFIGURED", "AUDIT_CHECKS_OFF"})
+A_YES_IS_FRESH = timedelta(minutes=10)  # an older "the store can be read" is asked for again before the invoice
 # what only the client can do about his store before the invoice: he is reminded as for a store that is not connected
 CLIENTS_PART = frozenset(
     {
         "NOT_CONNECTED",
         "STORE_AUTH_REFUSED",
         "STORE_SCOPE_MISSING",
+        "PAYMENT_METHODS_REFUSED",
         "STORE_TOKEN_HAS_WRITE_SCOPE",
         "STORE_TOKEN_EXCESS_SCOPE",
         "STORE_SHOP_UNAVAILABLE",
     }
 )
-REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7)}
+REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7), st.INVOICE: (1, 3, 7)}  # INVOICE: only when a right is gone
 PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while Finance says yes
 # found at a gate, not in the step: these holds end before the step begins
 FROM_GATES = ("MONEY_UNCLEAR", "INVOICE_CHANGED", "ACCEPTANCE_GONE", "ACCEPTANCE_CHANGED")
@@ -548,7 +550,7 @@ class Worker:
         due = [d for d in REMIND[j.state] if self._age(j) >= timedelta(days=d)]
         if due:
             try:
-                self._mail(j, f"day{due[-1]}", "reminder_" + j.state.lower())
+                self._mail(j, f"day{due[-1]}", "reminder_contract" if j.state == st.CONTRACT else "reminder_access")
             except No:
                 self._alert(j, "REMINDER_NOT_SENT")
 
@@ -662,18 +664,19 @@ class Worker:
         if self._put_off(mine):
             if mine[-1].code in CLIENTS_PART:
                 self._remind(j)
-            if mine[-1].code == OUR_SETUP:
-                raise No(OUR_SETUP)
+            if mine[-1].code in OUR_SETUP:
+                raise No(mine[-1].code)
             return None
-        name = f"measure{len(mine) - 1 if mine and mine[-1].answer != 'later' else len(mine)}"
+        again = mine and (mine[-1].answer is None or self._fresh_yes(mine[-1]))
+        name = f"measure{len(mine) - 1 if again else len(mine)}"
         try:
             size = self._call(j, name, "audit", lambda b: plug.measure(j.client), lambda a: a or {}).facts
         except NotYet as n:
             self._wait_for(j, name, n)
             if n.code in CLIENTS_PART:
                 self._remind(j)
-            if n.code == OUR_SETUP:  # a hold, not a wait: the client's days do not run for our fault
-                raise No(OUR_SETUP) from None
+            if n.code in OUR_SETUP:  # a hold, not a wait: the client's days do not run for our fault
+                raise No(n.code) from None
             raise
         if size.get("readable", "yes") == "yes":
             return st.EV_YES, "CONNECTED"
@@ -683,6 +686,18 @@ class Worker:
         except No:
             self._alert(j, "REFUSAL_NOT_SENT")
         return st.EV_NO_AUDIT, "STORE_CANNOT_BE_READ"
+
+    def _fresh_yes(self, c: Call) -> bool:
+        return c.answer == "yes" and _since(self.now(), c.at) < A_YES_IS_FRESH
+
+    def _still_readable(self, j: Job) -> Found | None:
+        """Right before the invoice. ``YES``, or what stands in the way. A yes ages: the store grows, a right goes."""
+        said = [c for k, c in j.calls.items() if ":measure" in k]
+        if j.product == "site_audit" or (
+            said and self._fresh_yes(said[-1]) and said[-1].facts.get("readable") == "yes"
+        ):
+            return st.EV_YES, "CONNECTED"
+        return self._measured(j)
 
     def why_not(self, j: Job) -> str | None:
         """Why this store cannot be audited, as it was measured."""
@@ -735,6 +750,10 @@ class Worker:
             if not msa or not sows:
                 raise No("CONTRACT_GONE")
             self._fits(j, msa, sows)
+        if drafted is None:  # once Finance was asked there may be an invoice: then the store holds nothing up
+            found = self._still_readable(j)
+            if found is None or found[0] != st.EV_YES:
+                return found
         self._draft(j)
         s = self._status(j)
         order = self._saved(j, j.order_sha, "order")

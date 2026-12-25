@@ -54,6 +54,18 @@ WORDS: dict[str, Plain] = {
         "Have the list set up. The client hears nothing of it, and his days do not count meanwhile.",
         "no store audit can go on, for any client.",
     ),
+    "AUDIT_CHECKS_OFF": Plain(
+        "Our own setup is missing: checks of the audit are switched off",
+        "Without them a client would pay and get no report. This is our fault, not the client's.",
+        "Have the payment check and the catalog reading switched on. The client hears nothing of it.",
+        "no store audit gets an invoice.",
+    ),
+    "PAYMENT_METHODS_REFUSED": Plain(
+        "A client's key does not let us read how an order was paid",
+        "Without that right we can give no amount in the report.",
+        "Ask the client for a key with all the read rights on our list. He is reminded, too.",
+        CLOSES,
+    ),
     "NOT_CONNECTED": Plain(
         "A client's store is not connected",
         "We have no connection to this client's store.",
@@ -69,6 +81,18 @@ WORDS: dict[str, Plain] = {
     "STORE_CANNOT_BE_READ/MORE_POINTS_THAN_LIMIT": Plain(
         "A client's store is too large for our audit: the order was closed, nothing was charged",
         "We counted the orders before the invoice. Shopify would not let us read so many.",
+        "You have nothing to do. The client got a mail that says so.",
+        "the order stays closed.",
+    ),
+    "STORE_CANNOT_BE_READ/MORE_TIME_THAN_LIMIT": Plain(
+        "A client's store is too large for our audit: the order was closed, nothing was charged",
+        "We counted the orders before the invoice. Reading them would take longer than a report stays true.",
+        "You have nothing to do. The client got a mail that says so.",
+        "the order stays closed.",
+    ),
+    "STORE_CANNOT_BE_READ/STORE_QUERY_TOO_COSTLY": Plain(
+        "A client's store is too large for our audit: the order was closed, nothing was charged",
+        "Shopify does not let us read even one order of this store at a time.",
         "You have nothing to do. The client got a mail that says so.",
         "the order stays closed.",
     ),

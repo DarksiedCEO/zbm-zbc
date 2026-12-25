@@ -151,7 +151,10 @@ needs_measure = pytest.mark.skipif(not hasattr(StoreService, "measure"),
 @needs_measure
 def test_the_real_measure_says_what_the_job_reads(api):
     plug = StoreAudit(real(api), None)
-    assert plug.measure("shop.1-a") == {"readable": "yes", "orders": 1, "reason": ""}
+    want = ("yes", {"readable": "yes", "orders": 1, "reason": ""})
+    if "payment_checks" not in (real(api).measure("shop.1-a").get("checks_on") or ()):
+        want = ("NotYet", "AUDIT_CHECKS_OFF")                    # this app's checks are off, or it does not say yet
+    assert outcome(plug.measure, "shop.1-a") == want
     assert outcome(plug.measure, "shop-9") == ("NotYet", "NOT_CONNECTED")
 
 

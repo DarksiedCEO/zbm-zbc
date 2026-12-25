@@ -48,7 +48,7 @@ from _store_fakes import (  # noqa: E402
     NOW, TOKEN, AllowCompliance, Clock, code_app, conn, order, write_connections, write_secret)
 from net_detection import HttpDetection  # noqa: E402
 from net_orchestrator import HttpOrchestrator  # noqa: E402
-from plugs import StoreAudit  # noqa: E402
+from plugs import AUDIT_CHECKS, StoreAudit  # noqa: E402
 from ports import No, NotYet, Silent  # noqa: E402
 from standins import World  # noqa: E402
 from standins import order as an_order  # noqa: E402
@@ -121,9 +121,14 @@ def outcome(fn, *args) -> tuple:
 def measured(detection: HttpDetection) -> None:
     """``POST /stores/measure`` is not built yet: until this app has it, its answer is written in here, and said."""
     if any(getattr(r, "path", "") == "/stores/measure" for r in api.app.routes):
+        ask = detection.measure
+        if ask("shop-1").get("readable") == "yes" and "checks_on" not in ask("shop-1"):
+            print("STAND-IN: /stores/measure does not name the checks yet; they are written in", flush=True)
+            detection.measure = lambda client: {"checks_on": sorted(AUDIT_CHECKS), **ask(client)}
         return
     print("STAND-IN: /stores/measure is not in this service yet; its answer is made up", flush=True)
-    detection.measure = lambda client: {"orders_in_window": 3, "exact": True, "limit": 600, "readable": "yes"}
+    detection.measure = lambda client: {"orders_in_window": 3, "exact": True, "limit": 1000, "readable": "yes",
+                                        "checks_on": sorted(AUDIT_CHECKS)}
 
 
 def checks(tmp: Path, detection: HttpDetection, orchestrator_url: str, ledger: StandinLedger) -> None:
