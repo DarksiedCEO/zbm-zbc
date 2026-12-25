@@ -15,7 +15,7 @@ import tempfile
 from pathlib import Path
 
 SERVICE = Path(__file__).resolve().parents[1]
-LIMIT_S = 400
+LIMIT_S = 1800                     # a file of tests; the renderer's takes eight minutes on a busy machine
 # source file (a trailing space: the same file, other tests) -> (tests that must notice, [(as written, as broken)])
 MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
     "urls": (["test_urls.py"], [
@@ -38,7 +38,7 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         (" AND state='LEASED' AND sent=1)", " AND state='LEASED')"),
         ('trap = old["state"] == "SKIPPED" and old["reason"] != "ROBOTS"', 'trap = old["state"] == "SKIPPED"'),
         ("if trap and f.skip is None:", "if False:"),
-        ("if pages * size > self.max_bytes:", "if False:"),
+        ("if (pages - free) * size > self.max_bytes:", "if False:"),
         ("if hashlib.sha256(body).hexdigest() != sha:", "if False:"),
         ("PRAGMA synchronous=FULL", "PRAGMA synchronous=NORMAL"),
         (" AND not_before<=?", " AND ?>0"),
