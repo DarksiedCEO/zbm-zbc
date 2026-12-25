@@ -201,6 +201,19 @@ def test_an_event_about_something_else_ends_a_pending_refund_too(st):  # noqa: F
     assert receipt(st)["stripe"]["refund_pending"] is False
 
 
+def test_a_late_event_about_a_refund_that_bounced_since_is_answered(st):  # noqa: F811
+    """The charge no longer says it was refunded; the list of refunds still does."""
+    iid, _, pi = paid(st)
+    re_ = st.sim.refund(pi)
+    late = signed(st, "charge.updated", refund_said(st, pi))
+    refunded_event(st, pi)
+    st.sim.bounce(re_)
+    is_ok(st, iid)
+    assert charge(st, pi)["amount_refunded"] == 0
+    st.ok(late())
+    is_ok(st, iid)
+
+
 def test_refunds_that_were_not_read_or_fit_two_ways_are_never_guessed(st, monkeypatch):  # noqa: F811
     _, _, pi = paid(st)
     svc, port = st.svc, st.svc.ports.stripe_in
