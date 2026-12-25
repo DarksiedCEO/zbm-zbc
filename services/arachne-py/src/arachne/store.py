@@ -34,13 +34,15 @@ CREATE TABLE IF NOT EXISTS crawl(
 CREATE TABLE IF NOT EXISTS url(
   crawl TEXT NOT NULL REFERENCES crawl(id), key TEXT NOT NULL, seq INTEGER NOT NULL, url TEXT NOT NULL,
   gate TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, priority INTEGER NOT NULL,
-  depth INTEGER, chain INTEGER NOT NULL DEFAULT 0, hops INTEGER NOT NULL DEFAULT 0, found_on TEXT,
+  depth INTEGER, chain INTEGER NOT NULL DEFAULT 0, hops INTEGER NOT NULL DEFAULT 0, found_on TEXT, found_by TEXT,
   in_sitemap INTEGER NOT NULL DEFAULT 0, lastmod TEXT, attempts INTEGER NOT NULL DEFAULT 0,
   read_attempts INTEGER NOT NULL DEFAULT 0, not_before REAL NOT NULL DEFAULT 0, token TEXT,
   sent INTEGER NOT NULL DEFAULT 0, forced INTEGER NOT NULL DEFAULT 0,
-  status INTEGER, headers TEXT, ms INTEGER, wire_bytes INTEGER, fetched_at REAL, outcome TEXT, redirect_to TEXT,
+  status INTEGER, headers TEXT, ms INTEGER, ttfb_ms INTEGER, wire_bytes INTEGER,
+  fetched_at REAL, outcome TEXT, redirect_to TEXT,
   raw_sha TEXT, rendered_sha TEXT, extract_sha TEXT, rendered_extract_sha TEXT, text_sha TEXT, skeleton TEXT,
-  sketch TEXT, template TEXT, render TEXT, soft_404 INTEGER NOT NULL DEFAULT 0, done_seq INTEGER, leaf TEXT,
+  sketch TEXT, template TEXT, render TEXT, second TEXT, sitemap TEXT,
+  soft_404 INTEGER NOT NULL DEFAULT 0, done_seq INTEGER, leaf TEXT,
   PRIMARY KEY(crawl, key)) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS url_queue ON url(crawl, state, gate, priority, seq);
 CREATE INDEX IF NOT EXISTS url_kind ON url(crawl, kind, state);
@@ -62,8 +64,9 @@ CHECK_PRIORITY = 100_000           # external links and assets wait for the page
 SITEMAP_ONLY = 50_000              # listed but not (yet) linked: after everything reachable by clicks
 _LEAF = ("url", "kind", "state", "reason", "status", "outcome", "fetched_at", "redirect_to", "raw_sha", "rendered_sha",
          "extract_sha", "rendered_extract_sha")
-_RESULT = frozenset("status headers ms wire_bytes fetched_at outcome redirect_to raw_sha rendered_sha extract_sha "
-                    "rendered_extract_sha text_sha skeleton sketch template render soft_404 reason".split())
+_RESULT = frozenset("status headers ms ttfb_ms second sitemap wire_bytes fetched_at outcome redirect_to raw_sha "
+                    "rendered_sha extract_sha rendered_extract_sha text_sha skeleton sketch template render "
+                    "soft_404 reason".split())
 
 
 class LostLease(RuntimeError):
@@ -88,6 +91,7 @@ class Found:
     chain: int = 0
     hops: int = 0
     found_on: str | None = None
+    found_by: str = "link"
     lastmod: str | None = None
     in_sitemap: bool = False
     skip: str | None = None        # known and counted, never requested
@@ -225,9 +229,9 @@ class TenantStore(Db):
                 else:
                     con.execute(
                         "INSERT INTO url(crawl, key, seq, url, gate, kind, state, reason, priority, depth, chain, hops,"
-                        " found_on, in_sitemap, lastmod) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        " found_on, found_by, in_sitemap, lastmod) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (crawl, f.url.key, count, f.url.url, f.url.gate, f.kind, "SKIPPED" if f.skip else "QUEUED",
-                         f.skip, f.priority, f.depth, f.chain, f.hops, f.found_on, f.in_sitemap, f.lastmod))
+                         f.skip, f.priority, f.depth, f.chain, f.hops, f.found_on, f.found_by, f.in_sitemap, f.lastmod))
                     count += 1
                     new += 1
             if dropped:
@@ -259,7 +263,7 @@ class TenantStore(Db):
     def claim(self, crawl: str, gate: str, max_pages: int) -> sqlite3.Row | None:
         now, token = self.clock(), secrets.token_hex(16)
         with self.tx() as con:
-            row = con.execute("SELECT key, kind, attempts FROM url INDEXED BY url_queue WHERE crawl=? AND state='QUEUED'"
+            row = con.execute("SELECT key, kind FROM url INDEXED BY url_queue WHERE crawl=? AND state='QUEUED'"
                               " AND gate=? AND not_before<=? ORDER BY priority, seq LIMIT 1",
                               (crawl, gate, now)).fetchone()
             if row is None or (row["kind"] == "PAGE" and self.pages(crawl) >= max_pages):

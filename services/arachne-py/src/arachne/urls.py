@@ -11,8 +11,8 @@ from dataclasses import dataclass
 from urllib.parse import quote, urljoin, urlsplit
 
 MAX_URL = 2048                     # the certified fetcher refuses longer ones
-TRACKING = frozenset("gclid gbraid wbraid fbclid msclkid dclid yclid ttclid twclid igshid mc_cid mc_eid _ga _gl srsltid "
-                     "li_fat_id".split())
+TRACKING = frozenset("gclid gbraid wbraid fbclid msclkid dclid yclid ttclid twclid igshid mc_cid mc_eid _ga _gl "
+                     "srsltid li_fat_id".split())
 SESSION = frozenset("phpsessid jsessionid sessionid session_id".split())
 REPEATS_MAX = 3                    # a path segment seen more often than this is a loop of relative links
 _UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")

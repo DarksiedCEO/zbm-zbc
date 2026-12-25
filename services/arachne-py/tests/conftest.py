@@ -16,3 +16,11 @@ def store(tmp_path):
     s = TenantStore(tmp_path, "acme")
     yield s
     s.close()
+
+
+@pytest.fixture
+def site():
+    from sites import Site
+    s = Site()
+    yield s
+    s.close()
