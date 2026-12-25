@@ -166,6 +166,7 @@ class Server:
             self.scheduler.broken
             or said["why"]
             or ("A_JOB_HAS_AN_ERROR" if said["errors"] else "WORKER_STANDS" if dead else None)
+            or ("A_SERVICE_IS_SILENT" if said["silent"] else None)  # the desk is sound, and an order waits for another
         )
         restart = said["restart"] or (dead and self.scheduler.broken is None)
         out = {
@@ -177,6 +178,8 @@ class Server:
             "ledger": said["ledger"],
             "open": said["open"],
         }
+        if said["silent"]:
+            out["silent"] = said["silent"]  # who, and an order waits for it
         if self.scheduler.resting:
             out["resting"] = True  # for the backup
         return (503 if restart else 200), out

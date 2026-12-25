@@ -303,6 +303,8 @@ def tap(desk, what, job, move, token=ANDRE, **more):
     more.setdefault("number", seen["next_act"])
     if what == "continue":
         more.setdefault("hold", seen["hold_number"])
+    if what == "close":  # he types the price of the order
+        more.setdefault("sum", PRICES[desk.book.jobs[job].product])
     if what == "seen":
         more.setdefault("finding", seen["finding"])
     desk.act(token, what, job, move, **more)

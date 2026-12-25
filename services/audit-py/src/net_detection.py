@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 
 from net import MIB, Answer, Net
-from ports import No, NotYet, Silent, code
+from ports import No, NotYet, Page, Silent, code
 
 SCHEME, AUDIENCE, CALLER = "ZBM-SVCID-HMAC-SHA256-v1", "detection-py", "audit_desk"
 STATUS_S, SYNC_S, REPORT_S, MEASURE_S = (
@@ -176,4 +176,6 @@ class HttpDetection:
             raise
         if hashlib.sha256(a.body).hexdigest() != a.headers.get("X-Report-SHA256"):
             raise Silent("UNREADABLE")
-        return a.body
+        page, said = Page(a.body), a.headers.get("X-Report-Complete")
+        page.complete = said if said in ("yes", "partly", "no") else None
+        return page

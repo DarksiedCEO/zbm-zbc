@@ -58,6 +58,21 @@ def private_dir(path: Path) -> Path:
     return path
 
 
+def _remove(path: Path) -> None:
+    """A folder with all that is in it. A link in its place goes itself; what it leads to is not ours."""
+    if path.is_symlink() or not path.is_dir():
+        path.unlink()
+    else:
+        shutil.rmtree(path)
+
+
+def _kept(folder: Path) -> list[Path]:
+    """Every file below, never through a link."""
+    if folder.is_symlink():
+        raise CannotSay("a job's folder is not a plain folder")
+    return [p for p in folder.rglob("*") if p.is_symlink() or not p.is_dir()]
+
+
 def write_private(path: Path, data: bytes) -> None:
     """All of ``data`` under ``path``, or nothing: written aside, synced, then renamed. Raises OSError."""
     tmp = path.parent / f"{_TMP}{secrets.token_hex(8)}"
@@ -133,8 +148,13 @@ class KeptFiles:
         total = 0
         for job in list(self._files.iterdir()):
             if job.name.startswith(_GONE):
-                shutil.rmtree(job, ignore_errors=True)      # ``jobs`` still names it when this failed
+                try:
+                    _remove(job)
+                except OSError:
+                    pass                                    # ``jobs`` still names it
                 continue
+            if job.is_symlink():
+                continue                                    # nothing of it is read, and a delete takes the link away
             for path in list(job.rglob("*")):
                 if path.name.startswith(_TMP):
                     path.unlink()
@@ -204,7 +224,7 @@ class KeptFiles:
             try:
                 before = [p for p in self._files.iterdir() if self._job_of(p) == job and p != folder]
                 for old in before:                          # an earlier delete that did not finish
-                    shutil.rmtree(old)
+                    _remove(old)
                 os.rename(folder, gone)
             except FileNotFoundError:
                 return bool(before)
@@ -212,8 +232,8 @@ class KeptFiles:
                 raise CannotSay(f"a job's files could not be deleted ({type(exc).__name__})") from None
             try:
                 _fsync_dir(self._files)
-                self._total -= sum(p.lstat().st_size for p in gone.rglob("*") if not p.is_dir())
-                shutil.rmtree(gone)
+                self._total -= 0 if gone.is_symlink() else sum(p.lstat().st_size for p in _kept(gone))
+                _remove(gone)
                 _fsync_dir(self._files)
             except OSError as exc:
                 raise CannotSay(f"a job's files are being deleted ({type(exc).__name__})") from None
@@ -243,7 +263,9 @@ class KeptFiles:
                 out = {("gone", p.name) for p in self._files.iterdir() if p.name.startswith(_GONE)
                        and self._job_of(p) == job}
                 folder = self._files / job
-                return out | {(p.parent.name, p.name) for p in folder.rglob("*") if not p.is_dir()}
+                if folder.is_symlink():
+                    return out | {("link", job)}
+                return out | {(p.parent.name, p.name) for p in _kept(folder)}
             except OSError as exc:
                 raise CannotSay(f"a job's files cannot be listed ({type(exc).__name__})") from None
 
@@ -254,10 +276,10 @@ class KeptFiles:
             self._open()
             try:
                 for old in [p for p in self._files.iterdir() if p.name.startswith(_GONE) and self._job_of(p) == job]:
-                    shutil.rmtree(old)
+                    _remove(old)
                 folder = self._files / job
-                for path in list(folder.rglob("*")) if folder.exists() else []:
-                    if not path.is_dir() and path != keep:
+                for path in _kept(folder) if folder.is_symlink() or folder.exists() else []:
+                    if path != keep:
                         size = path.lstat().st_size
                         path.unlink()
                         self._total -= size

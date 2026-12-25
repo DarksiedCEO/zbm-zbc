@@ -280,8 +280,9 @@ def test_g4_andre_ends_every_job_in_every_state_whatever_the_trouble(w, state, t
     for _ in range(3):
         if not j.ended:
             named = desk.view(job)["ends_with"]
-            assert named.startswith("stop")
-            tap(desk, "stop", job, j.n, reason="I_TAKE_IT_ON_ME")
+            what = "close" if j.state in ("CLOSING", "REFUND_DUE") else "stop"
+            assert named.startswith(what)
+            tap(desk, what, job, j.n, reason="I_TAKE_IT_ON_ME")
             desk.tick()
     assert j.state in ("CLOSED_BY_ANDRE", "CLOSED_UNPAID", "REFUNDED") and len(w.live) == live
     assert desk.take(order("order-0002")) and mails(w, "report_is_ready") == []  # the client can order again
@@ -319,8 +320,8 @@ def test_a_job_andre_closed_before_finance_knew_is_still_asked_about(w):
     tap(desk, "stop", job, j.n)
     desk.tick()
     with pytest.raises(Refused, match="REASON_NEEDED"):
-        tap(desk, "stop", job, j.n)
-    tap(desk, "stop", job, j.n, reason="I_TAKE_IT_ON_ME")
+        tap(desk, "close", job, j.n)
+    tap(desk, "close", job, j.n, reason="I_TAKE_IT_ON_ME")
     desk.tick()
     assert j.state == "CLOSED_BY_ANDRE" and j.invoice is None
     w.always.clear()

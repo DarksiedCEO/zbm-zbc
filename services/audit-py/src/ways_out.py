@@ -44,6 +44,7 @@ HOLDS = {
 }
 WAITS = {
     "CLOCK_UNSURE": Way("the clock of this machine and the ledger agree again", SOON),
+    "PAPER_NAMES_NO_ORDER": Way("the client accepts the documents under the right order number", SOON),
     "CONTRACT_IS_AWAITED": Way("the client accepts; at the latest day 14", SOON),
     "INVOICE_NEEDS_ANDRE": Way("Andre approves or voids the draft at Finance", SOON),
     "INVOICE_NOT_KNOWN": Way("Finance says whether there is an invoice", HOUR),
@@ -54,7 +55,9 @@ WAITS = {
     "ADDRESS_NEEDS_NEW_PAGE": Way("Finance closes the old page and gives a new one", HOUR),
     "PAGE_NOT_CLOSED": Way("Finance closes the open payment page, or Stripe ends it after 23 hours", HOUR),
     "SECOND_PAYMENT_ON_ITS_WAY": Way("the second payment fails; or it arrives, and Andre refunds it at Stripe", SOON),
-    "PAYMENT_PAGE_NOT_GIVEN": Way("the client pressed and got no page: the next press that gets one; look at Finance", SOON),
+    "PAYMENT_PAGE_NOT_GIVEN": Way(
+        "the client pressed and got no page: the next press that gets one; look at Finance", SOON
+    ),
     "RULES_NOT_IN_FORCE": Way("Andre approves Finance's rules", SOON),
     "CARD_DISABLED": Way("Finance takes cards again (FIN_CARD_PREPAYMENTS)", SOON),
     "INVOICE_STAYS_ISSUED": Way(
@@ -120,6 +123,7 @@ WAITS = {
     "STORE_TOKEN_EXCESS_SCOPE": Way("the client gives a credential with the named read rights only", LONG),
     "NOTICE_WAITS": Way("the mail provider answers", SOON),
     "NOTICE_NOT_SENT": Way("nothing: Andre tells the client that his audit takes longer", SOON),
+    "STOP_NOT_SENT": Way("nothing: Andre tells the client that his audit is stopped", SOON),
     "ORDERS_REFUSED": Way("nothing: Andre looks at the orders", DAY),
 }
 OTHER = Way("Andre looks at the service that is named", HOUR)
@@ -135,4 +139,4 @@ def act(state: str, finding: bool = False) -> str | None:
         return "seen" if finding else None
     if state == st.DELIVERED:
         return None  # the client has his report; the last day of keeping ends it
-    return "stop with a reason" if state in (st.CLOSING, st.REFUND_DUE) else "stop"
+    return "close with a reason" if state in (st.CLOSING, st.REFUND_DUE) else "stop"

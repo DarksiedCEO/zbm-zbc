@@ -150,20 +150,27 @@ DISPUTED = _page("There is an open question about your payment",
                  "Until it is settled, nothing can be paid through this link.",
                  "Please reply to the email that brought you here, and we will sort it out with you.")
 STORE_NO = _page("We cannot audit your store",
-                 "We checked your store again before the payment. It is too large for this audit, or it does not sell in US "
-                 "dollars. So we did not open a payment page, and this attempt has not charged you.",
+                 "We checked your store again before the payment. It is too large for this audit, has too little for "
+                 "it to look at, or does not sell in US dollars. So we did not open a payment page, and this attempt has not charged you.",
                  "Please reply to the email that brought you here, and we will sort it out with you.")
 STORE_RIGHT = _page("We cannot read your store at the moment",
                     "Before a payment we check that we can read your store. The connection or one of its read permissions is "
                     "missing now. So we did not open a payment page, and this attempt has not charged you.",
                     "Please check in your store's settings that our access is still there, then use the link in our email "
                     "again after about ten minutes. If you need help, reply to that email.")
+STORE_EXTRA = _page("Our access to your store has too many rights",
+                    "Before a payment we check that we can read your store, and we use only an access that can read what is on "
+                    "our list. The one you gave us can do more. So we did not open a payment page, and this attempt has not "
+                    "charged you.",
+                    "Please take away every right that is not on the list we sent you, above all each right to change "
+                    "something. Then use the link in our email again after about ten minutes. If you need help, reply to that "
+                    "email.")
 OUR_SIDE = _page("The payment page is closed for the moment",
                  "Something on our side is not ready, and we take no payment before it is. You did nothing wrong, and this "
                  "attempt has not charged you.",
                  "We have been told. Please use the link in our email again in a few hours.", REPLY)
 SAID = {"received": RECEIVED, "on_its_way": ON_ITS_WAY, "part": PART, "disputed": DISPUTED, "store_no": STORE_NO,
-        "store_right": STORE_RIGHT, "our_side": OUR_SIDE}
+        "store_right": STORE_RIGHT, "store_extra": STORE_EXTRA, "our_side": OUR_SIDE}
 BACK_PAGE = _page("You can close this page", "We will write to you.")
 REFUSED = _page("This page did not open the payment page",
                 "The request did not come from our own page. Open the link in our email and press the button there.")

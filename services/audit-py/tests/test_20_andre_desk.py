@@ -177,7 +177,7 @@ def test_an_old_screen_is_refused_in_words(w):
         ("PAYMENT", {"stop", "address"}),
         ("RELEASE", {"stop", "address", "release", "reject"}),
         ("DELIVERED", {"address"}),
-        ("REFUND_DUE", {"stop"}),
+        ("REFUND_DUE", {"close"}),
     ],
 )
 def test_only_what_is_possible_is_offered_and_all_of_it_is_taken(w, tmp_path, state, acts):
@@ -194,6 +194,7 @@ def test_only_what_is_possible_is_offered_and_all_of_it_is_taken(w, tmp_path, st
     for i, act in enumerate(sorted(acts)):
         v, desk, job = there(tmp_path / str(i))
         more = {"email": "right@example.com"} if act == "address" else {}
+        more = {"reason": "CLIENT_AGREED", "sum": "750.00"} if act == "close" else more
         status, said = Desk(desk).act(sow_number(job), act, "request-9", **more)
         assert status == 200 and said["said"].endswith("."), (act, said)
 

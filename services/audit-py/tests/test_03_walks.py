@@ -86,9 +86,11 @@ def test_2_the_other_two_states_and_all_five_ends(tmp_path):
     def twice(w, d, j):
         tap(d, "stop", j, d.book.jobs[j].n, reason="CLIENT_IN_TROUBLE")
         d.tick()
+        with pytest.raises(Refused, match="ALREADY_STOPPED"):
+            tap(d, "stop", j, d.book.jobs[j].n, reason="MONEY_MAY_NOT_GO_BACK")
         with pytest.raises(Refused, match="REASON_NEEDED"):
-            tap(d, "stop", j, d.book.jobs[j].n)
-        tap(d, "stop", j, d.book.jobs[j].n, reason="MONEY_MAY_NOT_GO_BACK")
+            tap(d, "close", j, d.book.jobs[j].n)
+        tap(d, "close", j, d.book.jobs[j].n, reason="MONEY_MAY_NOT_GO_BACK")
 
     life("closed", "RELEASE", twice)
     assert seen == set(st.STATES) | set(st.ENDS) and ends == set(st.ENDS)

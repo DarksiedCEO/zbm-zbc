@@ -6,10 +6,11 @@ invoice and the payment, and a store that grew, or a right that went, would make
 
   store_no      this store cannot be audited (too large, or not in US dollars)
   store_right   something in his store keeps us from reading it, and he can change that
+  store_extra   the access he gave us has rights that we may not have: he takes them away
   our_side      a known fault of ours: a setting, a switch, a budget that is used up
   not_now       we cannot say it now: no answer, or a read that waits for its turn
 
-The first three close a page that is open from an earlier press (``cannot_run``): nobody pays for an audit that we cannot
+All but the last close a page that is open from an earlier press (``cannot_run``): nobody pays for an audit that we cannot
 run at that moment. First all that is ours is asked (``before_money.are_we_ready``), then the store is measured, together
 within ``LIMIT_S``.
 
@@ -37,6 +38,7 @@ if TYPE_CHECKING:
     from worker import Worker
 
 STORE_NO, STORE_RIGHT, OUR_SIDE, NOT_NOW = "store_no", "store_right", "our_side", "not_now"
+STORE_EXTRA, TOO_MANY = "store_extra", ("STORE_TOKEN_HAS_WRITE_SCOPE", "STORE_TOKEN_EXCESS_SCOPE")
 LIMIT_S = 20.0  # the client is waiting, and the portal gives the whole press one minute
 SILENT = "silent"
 NOTHING_TO_MEASURE = {"readable": "yes"}  # a site audit
@@ -186,7 +188,7 @@ def _word(c: Call) -> str | None:
     if c.answer == SILENT:
         return NOT_NOW
     if c.code in CLIENTS_PART:
-        return STORE_RIGHT
+        return STORE_EXTRA if c.code in TOO_MANY else STORE_RIGHT
     known = c.answer == "no" or c.code in OUR_SETUP or c.code in WAIT.keys() - QUIET
     return OUR_SIDE if known else NOT_NOW
 
@@ -195,6 +197,7 @@ __all__ = [
     "NOT_NOW",
     "OUR_SIDE",
     "STORE_NO",
+    "STORE_EXTRA",
     "STORE_RIGHT",
     "Watch",
     "cannot_run",

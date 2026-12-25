@@ -10,6 +10,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
+from causes import OF_THE_STATE
 from clock import parse_iso
 from errors import BrokenLog
 from restored import WORDS as FROM_BEFORE
@@ -77,6 +78,7 @@ class Job:
     n: int = 0  # moves made
     money_seen: bool = False  # never goes back
     cancelled: bool = False
+    cancelled_first: bool = False  # by the log, before any money was seen
     act: Act | None = None  # Andre's word in this state
     again_for: int | None = None  # the hold that his ``continue`` was for
     requests: dict[str, str] = field(default_factory=dict)  # the ids of acts that were done -> what was in them
@@ -102,7 +104,8 @@ class Job:
     silent_since: datetime | None = None
     calls: dict[str, Call] = field(default_factory=dict)
     tries: dict[str, int] = field(default_factory=dict)
-    alerts: dict[str, str] = field(default_factory=dict)
+    alerts: dict[str, str] = field(default_factory=dict)  # every cause there ever was, and its last day
+    stands: dict[str, str] = field(default_factory=dict)  # the causes of now, as recorded -> which thing it is about
     legal_ref: dict | None = None
     msa_ref: dict | None = None
     invoice: str | None = None
@@ -110,9 +113,11 @@ class Job:
     invoice_void: bool = False
     result_sha: str | None = None
     report_sha: str | None = None
+    complete: str | None = None  # the report's own word: did it judge everything? yes, partly, no
     delivered: bool = False  # once, for good
     money_word: str = ""  # Finance's last words about the money, and a seal of the amounts
     money_mark: str = ""
+    money_no: int = 0  # the record of the last change of its state or its amounts
     money_moved: datetime | None = None
     finding: int | None = None  # the record of a money movement after the end that Andre has not seen
     trimmed: bool = False  # the keeping time is over: at most the released report is left
@@ -149,6 +154,8 @@ class Job:
         return f"{self.state}:{self.tries.get(self.state, 0)}:{name}"
 
     def _lift(self, at: datetime | None) -> None:
+        for cause in (self.hold, self.hold_detail):
+            self.stands.pop(cause, None)
         if self.hold_since and at:
             self.held += max(at - self.hold_since, timedelta(0))
         self.hold, self.hold_detail, self.hold_since = None, "", None
@@ -163,6 +170,7 @@ class Book:
         ] = {}  # the same for payment links; neither opens the other's page
         self._locks: dict[str, threading.Lock] = {}
         self.desk_alerts: dict[str, str | None] = {}
+        self.desk_stands: set[str] = set()
         self.rules_over: list[str] = []  # our own rules at Compliance whose date is over, as last read
         self.rules_soon: list[list[str]] = []  # [rule, the day from which it is over]: the newest ones told
         self.rules_ending: set[tuple[str, str]] = set()  # every one of them that was ever told
@@ -202,7 +210,16 @@ class Book:
         handler = getattr(self, f"_on_{rec['kind']}", None)
         if handler is None:
             raise BrokenLog("UNKNOWN_RECORD")
-        if rec["kind"] in ("format", "beat", "desk_alert", "our_rules", "restored", "orders_refused", "andre_told"):
+        if rec["kind"] in (
+            "format",
+            "beat",
+            "desk_alert",
+            "desk_cleared",
+            "our_rules",
+            "restored",
+            "orders_refused",
+            "andre_told",
+        ):
             handler(d)
         elif rec["kind"] == "andre_mail":
             handler(d, at)
@@ -225,7 +242,8 @@ class Book:
             self._last = at
 
     def _stand_still(self, at: datetime) -> None:
-        """Between the backup and the restore no order's days ran: what stood still there, and for how long, went with the
+        """Between the backup and the restore no order's days ran: what stood still there, and for how long,
+        went with the
         disk. So a client can have a day too many, and never one too few. An order that is held stands still anyway."""
         since, jobs = self._gap
         self._gap = None
@@ -245,7 +263,11 @@ class Book:
 
     def _on_desk_alert(self, d: dict) -> None:
         self.desk_alerts[d["code"]] = d["day"]
+        self.desk_stands.add(d["code"])
         self.owed[(None, d["code"])] = self._seq
+
+    def _on_desk_cleared(self, d: dict) -> None:
+        self.desk_stands.discard(d["code"])
 
     def _on_our_rules(self, d: dict) -> None:
         if set(d["over"]) - set(self.rules_over):
@@ -271,10 +293,12 @@ class Book:
             raise BrokenLog("MOVE_NOT_ALLOWED")
         if (j.state, d["to"]) == (RELEASE, AUDIT):
             j.rejects += 1
-            j.result_sha = j.report_sha = None
+            j.result_sha = j.report_sha = j.complete = None
             for s in (AUDIT, DOCUMENT, RELEASE):
                 j.tries[s] = j.tries.get(s, 0) + 1
         j._lift(at)
+        for cause in OF_THE_STATE:
+            j.stands.pop(cause, None)
         j.state, j.n, j.held = d["to"], d["n"], timedelta(0)
         self._when(j, "since", at)
         if j.state == AUDIT and not j.was_paid:
@@ -303,7 +327,7 @@ class Book:
     def _on_answered(self, j: Job, d: dict, at: datetime | None) -> None:
         c = j.calls[d["key"]]
         c.answer, c.code, c.facts = d["answer"], d["code"], d["facts"]
-        for name in ("invoice", "invoice_sha", "result_sha", "report_sha"):
+        for name in ("invoice", "invoice_sha", "result_sha", "report_sha", "complete"):
             if name in d["facts"]:
                 setattr(j, name, d["facts"][name])
 
@@ -340,15 +364,21 @@ class Book:
 
     def _on_heard(self, j: Job, d: dict, at: datetime | None) -> None:
         j.silent = j.silent_since = None
+        j.stands.pop("PROVIDER_SILENT", None)
 
     def _on_money_seen(self, j: Job, d: dict, at: datetime | None) -> None:
         j.money_seen = True
 
     def _on_alert(self, j: Job, d: dict, at: datetime | None) -> None:
-        j.alerts[d["code"]] = d["day"]
+        j.alerts[d["code"]], j.stands[d["code"]] = d["day"], d.get("of", "")
         self.owed[(j.id, d["code"])] = self._seq
 
+    def _on_cleared(self, j: Job, d: dict, at: datetime | None) -> None:
+        for cause in d["codes"]:
+            j.stands.pop(cause, None)
+
     def _on_cancel(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.cancelled_first = j.cancelled_first or not (j.cancelled or j.money_seen)
         j.cancelled, j.words = True, j.words + 1
         self.lost.acted(j.id, "cancel")
 
@@ -412,6 +442,8 @@ class Book:
 
     def _on_money(self, j: Job, d: dict, at: datetime | None) -> None:
         moved = bool(j.money_word) or d["seen"]  # the first words are news only when money was there
+        if (j.money_word.partition("/")[0], j.money_mark) != (d["word"].partition("/")[0], d["mark"]):
+            j.money_no = self._seq
         j.money_word, j.money_mark = d["word"], d["mark"]
         if moved:
             self._when(j, "money_moved", at)

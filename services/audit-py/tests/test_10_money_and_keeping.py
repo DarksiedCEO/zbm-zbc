@@ -30,7 +30,7 @@ def ended(w, how):
         if how == "CLOSED_BY_ANDRE":
             tap(desk, "stop", job, desk.book.jobs[job].n)
             desk.tick()
-            tap(desk, "stop", job, desk.book.jobs[job].n, reason="MONEY_MAY_NOT_GO_BACK")
+            tap(desk, "close", job, desk.book.jobs[job].n, reason="MONEY_MAY_NOT_GO_BACK")
         else:
             w.take_back(w.invoice(desk, job), "refunded" if how == "REFUNDED" else "charged_back")
     desk.tick()

@@ -18,12 +18,15 @@ from typing import Any, Callable, Iterator
 
 import at_the_button
 import before_money
+import money_line
+import order_number
 import our_rules
 import pay_link
 import report_page
 import restored
 import states as st
 from book import Book, Call, Job
+from causes import EVENTS, OF_THE_MONEY, ONCE
 from clock import ClockUnsure, iso, parse_iso
 from errors import BrokenLog, LookAgain, Unavailable
 from journal import Journal
@@ -55,6 +58,18 @@ CLIENTS_PART = frozenset(
         "STORE_SHOP_UNAVAILABLE",
     }
 )
+# what he reads when it is so after he paid: only he can end that wait
+ASK_CLIENT = {
+    "NOT_CONNECTED": "access_gone",
+    "STORE_AUTH_REFUSED": "access_gone",
+    "STORE_SCOPE_MISSING": "access_too_little",
+    "PAYMENT_METHODS_REFUSED": "access_too_little",
+    "STORE_TOKEN_HAS_WRITE_SCOPE": "access_too_much",
+    "STORE_TOKEN_EXCESS_SCOPE": "access_too_much",
+    "STORE_SHOP_UNAVAILABLE": "shop_is_closed",
+}
+ASK_AFTER = (1, 3, 7, 14, 30)  # days
+READ_JUST_NOW = 5.0  # seconds: a status of the look right before a message is that message's status
 REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7), st.INVOICE: (1, 3, 7)}  # INVOICE: only when a right is gone
 PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while Finance says yes
 # found at a gate, not in the step: these holds end before the step begins
@@ -77,8 +92,7 @@ MAIL_KEY_LIFE = timedelta(hours=23)
 Found = tuple[str, str]
 
 
-def sow_number(job_id: str) -> str:
-    return "AJ-" + job_id[3:15].upper()
+sow_number = order_number.of
 
 
 class Worker:
@@ -112,6 +126,9 @@ class Worker:
         self._own_link: dict[str, str] = {}  # job -> the token hash of the link this process published in one go
         self._refused_at: float | None = None
         self.leaves: Callable[[], bool] = lambda: False  # it shall come to rest: no further look in this round
+        self._asked_access = False
+        self._cut = False  # this look did not come to its end, so what it did not find may still be there
+        self._read: dict[str, tuple[float, dict | None, bool | None]] = {}  # job -> when, the status, Compliance's word
         self.waits: dict[str, list[str]] = {}  # job -> what the last look found missing; for the view only
 
     # ---- time, records
@@ -161,16 +178,33 @@ class Worker:
             else:
                 self.next_look.pop(job_id, None)
 
-    def _alert(self, j: Job, why: str) -> None:
-        """A record, owed to Andre: once when the cause comes, again only when it was gone in between, at most once a
-        day. What still waits stands in ``view``. Sending it is not in this version."""
+    def _alert(self, j: Job, why: str, of: str | None = None) -> None:
+        """A record, owed to Andre: when the cause comes, and when it comes back. The log says whether it stands
+        (``Job.stands``), so a restart forgets nothing. ``of``: which thing it is about; another one is
+        another cause. No date
+        decides."""
         self._found.append(why)
         if why == our_rules.IS_OVER:  # told once for all orders, from its own record
             return
-        day, before = self.now().date().isoformat(), self.waits.get(j.id)
-        came_back = before is not None and why not in before and j.alerts.get(why) != day
-        if why not in j.alerts or came_back:
-            self.write("alert", j, code=why, day=day)
+        of = self._about(j, why) if of is None else of
+        if j.stands.get(why) != of:
+            self.write("alert", j, code=why, day=self.now().date().isoformat(), of=of)
+
+    @staticmethod
+    def _about(j: Job, why: str) -> str:
+        if why == "REPORT_NEEDS_ANDRE":
+            return (j.report_sha or "")[:16]
+        if why == "MONEY_MOVED_AFTER_THE_END":
+            return str(j.finding)
+        return str(j.money_no) if why in OF_THE_MONEY else ""
+
+    def _clear(self, j: Job) -> None:
+        """After a look that came to its end: what it did not find is over, and is a new cause when it comes again."""
+        gone = [c for c in j.stands if c not in self._found and c not in ONCE]
+        if "ACCESS_IS_TO_BE_REMOVED" in gone and not self._asked_access:  # it is not asked at each look
+            gone.remove("ACCESS_IS_TO_BE_REMOVED")
+        if gone and not self._cut:
+            self.write("cleared", j, codes=gone)
 
     def _hold(self, j: Job, why: str, detail: str) -> None:
         if (j.hold, j.hold_detail) != (why, detail):
@@ -191,6 +225,7 @@ class Worker:
         j = self.book.jobs[job_id]
         self._words, self._answers, self._status_now, self._found = j.words, [], None, []
         self._look_in = DAILY  # minutes: a shorter wait than the pace says
+        self._cut = self._asked_access = False
         again = False
         try:
             if self.time.sure:
@@ -217,6 +252,8 @@ class Worker:
         if again:
             self.next_look.pop(j.id, None)
             return True
+        if self.time.sure:
+            self._clear(j)
         pace = 1.0 if "CLOCK_UNSURE" in self._found and not j.ended else self._pace(j)
         self._later(j.id, min(max(pace, 60.0) if j.hold else pace, self._look_in))
         return j.id not in self.next_look
@@ -227,8 +264,9 @@ class Worker:
         self._found.append("CLOCK_UNSURE")
         if j.ended:
             return False
-        if j.act and j.act.what == "stop":
-            event = st.EV_STOP_PAID if self._paid(j) else st.EV_STOP
+        if j.act and j.act.what in ("stop", "close"):
+            paid = st.EV_STOP_PAID if self._paid(j) else st.EV_STOP
+            event = st.EV_CLOSE if j.act.what == "close" else paid
             o = st.outcome(j.state, event)
             if isinstance(o, st.Move):
                 self._move(j, o.to, event, j.act.reason)
@@ -259,9 +297,12 @@ class Worker:
         for event, why in self._events(j):
             o = st.outcome(j.state, event)
             if isinstance(o, st.Move):
+                if event in st.MONEY_EVENTS:
+                    self._alert(j, why)
                 self._move(j, o.to, event, why)
                 return True
             if isinstance(o, st.Hold):
+                self._cut = True
                 self._hold(j, o.code, why)
                 break
             if isinstance(o, st.Stay) and o.alert:
@@ -311,9 +352,9 @@ class Worker:
 
     # ---- what there is to find, in the order it is judged
     def _events(self, j: Job) -> Iterator[Found]:
-        if j.act and j.act.what in ("stop", "reject"):
-            if j.act.what == "reject":
-                yield st.EV_REJECT, j.act.reason
+        if j.act and j.act.what in ("stop", "reject", "close"):
+            if j.act.what != "stop":
+                yield (st.EV_REJECT if j.act.what == "reject" else st.EV_CLOSE), j.act.reason
             else:
                 yield (st.EV_STOP_PAID if self._paid(j) else st.EV_STOP), j.act.reason
         if j.send_again:
@@ -325,7 +366,8 @@ class Worker:
                 yield st.EV_CANNOT, n.code
                 return
         if j.cancelled:
-            yield (st.EV_CANCEL_PAID if self._paid(j) else st.EV_CANCEL), "CLIENT_CANCELS"
+            late = self._paid(j) and not (j.cancelled_first and j.state in (st.PAYMENT, st.CLOSING))
+            yield (st.EV_CANCEL_PAID if late else st.EV_CANCEL), "CLIENT_CANCELS"
         if self.killed(j.id):
             yield st.EV_KILLED, "KILL_SWITCH"
         if j.state in ASKS_ALLOW:
@@ -371,13 +413,61 @@ class Worker:
             yield found
 
     def _advise_refund(self, j: Job, allowed: bool) -> None:
-        """Only while ALLOW stands and the money lies here, free and at rest: a refund made beside a dispute, a hold or
-        another refund pays the client back twice."""
-        s = self._status(j)
-        free = s["dispute"] == "none" and not s["held"] and not _on_its_way(s)
-        # on a paid invoice, money that is here without ``deliver_ok`` means that a refund is already under way
-        due = s["deliver_ok"] or s["state"] in ("part", "extra") or (s["state"] == "here" and s["status"] != "paid")
-        self._alert(j, "REFUND_IS_DUE" if allowed and free and due else "NO_REFUND_NOW")
+        """By the same word as the sentence that Andre reads. The client hears it then too: his audit is
+        stopped, and his
+        payment goes back."""
+        due = money_line.code(self._status(j), over=True, allowed=allowed) in money_line.REFUNDS
+        self._alert(j, "REFUND_IS_DUE" if due else "NO_REFUND_NOW")
+        if not due:
+            return
+        try:
+            self._mail(j, "stopped", "audit_is_stopped")
+        except No:
+            self._alert(j, "STOP_NOT_SENT")
+        except Silent:
+            self._found.append("NOTICE_WAITS")
+
+    def money_now(self, j: Job) -> str:
+        """The word of ``money_line`` for a message that goes out now. Finance is asked for it, unless a look has just
+        done so; Compliance too, where a refund could be due."""
+        if not j.invoice:
+            asked = any(_is_draft(k) and (c.answer is None or c.facts.get("unsure")) for k, c in list(j.calls.items()))
+            return "INVOICE_IN_DOUBT" if asked else "NO_INVOICE"
+        at, s, allowed = self._read.get(j.id, (None, None, None))
+        if at is None or self.time.counted() - at > READ_JUST_NOW:
+            allowed = None
+            try:
+                s = _status_form(self.near.finance.status(j.invoice))
+            except (No, Silent):
+                s = None
+        if s and (s["invoice_id"], s["client_id"], s["content_sha256"]) != (j.invoice, j.client, j.invoice_sha):
+            return "UNCLEAR"
+        over = not j.delivered and (j.stopped or j.ended or j.state in (st.CLOSING, st.REFUND_DUE))
+        said = money_line.code(s, over=over, delivered=j.delivered, allowed=allowed)
+        if said != "ALLOW_NOT_KNOWN":
+            return said
+        try:
+            allowed = _says_allow(self.near.compliance.read(j.client), j.client)
+        except (No, Silent):
+            pass
+        return money_line.code(s, over=over, delivered=j.delivered, allowed=allowed)
+
+    def look_now(self, job_id: str) -> None:
+        """Before Andre is told of it: what is true of this order now?"""
+        for _ in range(40):
+            try:
+                if self.book.jobs[job_id].at_rest or not self.look(job_id):
+                    return
+            except (Unavailable, BrokenLog):
+                raise
+            except Exception as exc:  # as in a round: the order's own mistake keeps no mail back
+                self.errors[job_id] = type(exc).__name__
+                return
+
+    def days_run(self, j: Job) -> bool:
+        """Does the order close by itself on day 14?"""
+        ends = not j.ended and isinstance(st.outcome(j.state, st.EV_DEADLINE), st.Move)
+        return ends and j.hold is None and not j.money_seen
 
     def _lift_before_step(self, j: Job) -> None:
         """The gates above say yes again: a hold of theirs ends before anything goes out. A hold of the step itself,
@@ -425,6 +515,7 @@ class Worker:
                 raise No("INVOICE_CHANGED")
             self._answers.append(s)
             self._status_now = s
+            self._read[j.id] = (self.time.counted(), s, None)
             (self.watch.open.add if s["page"] == "open" else self.watch.open.discard)(j.id)
             if _seen(s) and not j.money_seen:
                 self.write("money_seen", j)
@@ -483,10 +574,7 @@ class Worker:
         over, soon = our_rules.read(a)
         our_rules.note(self.journal, self.book, over, soon)
         self._ours = bool(over)
-        ruling = a.get("ruling_id")
-        return (
-            a["decision"] == "ALLOW" and a["current"] and a["seed_pinned"] and isinstance(ruling, str) and bool(ruling)
-        )
+        return _says_allow(a, j.client)
 
     def _refusal(self, why: str) -> str:
         """After ``_allowed`` said no: is it about this client, or is a rule of ours over?"""
@@ -590,16 +678,42 @@ class Worker:
     def _remind(self, j: Job) -> None:
         due = [d for d in REMIND[j.state] if self._age(j) >= timedelta(days=d)]
         if due:
+            which = f"{j.key('')}{due[-1]}-{j.addresses}"
             try:
                 self._mail(j, f"day{due[-1]}", "reminder_contract" if j.state == st.CONTRACT else "reminder_access")
             except No:
-                self._alert(j, "REMINDER_NOT_SENT")
+                self._alert(j, "REMINDER_NOT_SENT", which)
+
+    def _ask_client(self, j: Job, mine: list[Call]) -> None:
+        """He paid, and only he can end the wait: he reads what to do, and is reminded while it lasts."""
+        since = None
+        for c in reversed(mine):
+            if c.answer != "later" or c.code not in ASK_CLIENT:
+                break
+            since = c
+        if since is None:
+            return
+        due = [d for d in ASK_AFTER if _since(self.now(), since.at) >= timedelta(days=d)]
+        if not due or j.cancelled or j.stopped:
+            return
+        name = f"need{mine.index(since)}-{due[-1]}"
+        which = f"{name}-{j.addresses}"
+        try:
+            self._mail(j, name, ASK_CLIENT[mine[-1].code])
+        except No:
+            self._alert(j, "REMINDER_NOT_SENT", which)
+        except Silent:
+            self._found.append("NOTICE_WAITS")
+
+    def _clients_turn(self, j: Job) -> bool:
+        mine = [c for k, c in j.calls.items() if j.state == st.AUDIT and k.startswith(j.key("run"))]
+        return bool(mine) and mine[-1].answer == "later" and mine[-1].code in ASK_CLIENT
 
     def _notice(self, j: Job) -> None:
         """Paid a week ago and no report: the client hears it, once in the life of the job. All gates said yes in this
         look; a trouble with this mail never keeps the audit waiting."""
         waits = j.state in (st.AUDIT, st.DOCUMENT, st.RELEASE) or (j.state == st.DELIVERY and j.hold is not None)
-        if not waits or j.cancelled or j.stopped or _since(self.now(), j.paid_at) < LATE_AFTER:
+        if not waits or j.cancelled or j.stopped or self._clients_turn(j) or _since(self.now(), j.paid_at) < LATE_AFTER:
             return
         mine = [(k, c.answer) for k, c in j.calls.items() if ":mail-late" in k]
         again = j.key("mail-late" + (f"-to{j.addresses}" if j.addresses else ""))
@@ -628,8 +742,14 @@ class Worker:
         if not a["rules_pinned"]:
             raise _named(Silent("RULES_NOT_PINNED"), "legal")
         msa = a.get("msa")
-        sows = [s for s in a["sows"] if isinstance(s, dict) and s.get("sow_number") == sow_number(j.id)]
-        return msa, sows
+        sows = [s for s in a["sows"] if isinstance(s, dict)]
+        mine = [s for s in sows if order_number.read(s.get("sow_number")) == sow_number(j.id)]
+        if not mine and j.state == st.CONTRACT:
+            ours = {sow_number(i) for i in (*list(self.book.jobs), *list(self.book.lost.orders))}
+            stray = [s for s in sows if s.get("doc_id") == SOW_OF[j.product] and s.get("in_force") is True]
+            if any(order_number.read(s.get("sow_number")) not in ours for s in stray):
+                self._alert(j, "PAPER_NAMES_NO_ORDER")
+        return msa, mine
 
     def _acceptance_stands(self, j: Job) -> None:
         """Right before the delivery. A document that was retired since does not matter: it was in force when the client
@@ -723,7 +843,10 @@ class Worker:
             return st.EV_YES, "CONNECTED"
         self._alert(j, "STORE_CANNOT_BE_READ")
         try:
-            self._mail(j, "no-audit", "store_cannot_be_audited")
+            if (self.why_not(j) or "").startswith("NOTHING_TO_AUDIT"):
+                self._mail(j, "no-audit", "store_has_nothing_to_audit")
+            else:
+                self._mail(j, "no-audit", "store_cannot_be_audited")
         except No:
             self._alert(j, "REFUSAL_NOT_SENT")
         return st.EV_NO_AUDIT, "STORE_CANNOT_BE_READ"
@@ -742,7 +865,8 @@ class Worker:
 
     def _all_would_work(self, j: Job) -> None:
         """Before each new invoice, and never from memory: would a scan run, does the portal open our links, does Stripe
-        send him back to it, and do Stripe's events come? What is wrong here is ours: a hold, so the client's days do not
+        send him back to it, and do Stripe's events come? What is wrong here is ours: a hold, so the client's
+        days do not
         run, and he hears nothing. Andre hears all of it at once, also when one of those asked says nothing."""
         got = before_money.are_we_ready(self.near, j.product, lambda who, fn: self._ask(j, who, fn))
         for w in got.faults:
@@ -843,10 +967,11 @@ class Worker:
             self._again_or(j, No("TOO_MANY_TRIES"))
         if mine and mine[-1][1].answer == "no":
             self._again_or(j, No(mine[-1][1].code))
-        if self._put_off([c for _, c in mine]):
-            return None
         if self._age(j) >= timedelta(days=7):
             self._alert(j, "AUDIT_TAKES_LONG")
+        self._ask_client(j, [c for _, c in mine])
+        if self._put_off([c for _, c in mine]):
+            return None
         k = len(mine)
         if plug.repeatable and mine and mine[-1][1].answer is None:
             k -= 1
@@ -881,7 +1006,8 @@ class Worker:
             if not isinstance(page, bytes):
                 raise _named(Silent("UNREADABLE"), "audit")
             self._showable(page, hashlib.sha256(page).hexdigest())
-            return {"report_sha": self._file(j, lambda f: f.put(j.id, "report", page))}
+            said = getattr(page, "complete", None)
+            return {"report_sha": self._file(j, lambda f: f.put(j.id, "report", page)), "complete": said}
 
         self._call(
             j,
@@ -924,7 +1050,12 @@ class Worker:
             self.write("link_published", j, still=self._same_words(j), **link)
             self._own_link[j.id] = link["token_sha256"]
         token = self._saved(j, j.link.request)["token"]
-        self._mail(j, f"report{j.links}", "report_is_ready", lambda b: self._opens(j, b["token"]), token=token)
+        days = max(
+            1, int((j.link.expires_at - self.now()) / timedelta(days=1) + 0.05)
+        )  # it may have waited since it was made
+        self._mail(
+            j, f"report{j.links}", "report_is_ready", lambda b: self._opens(j, b["token"]), token=token, days=days
+        )
         return st.EV_YES, "DELIVERED"
 
     def _opens(self, j: Job, token: str) -> None:
@@ -1014,7 +1145,11 @@ class Worker:
         mine = (j.client, j.product)
         if any(o.open and (o.client, o.product) == mine and o.id != j.id for o in list(self.book.jobs.values())):
             return True
-        if self._ask(j, "audit", lambda: self.near.audits[j.product].access_gone(j.client)):
+        gone, self._asked_access = (
+            self._ask(j, "audit", lambda: self.near.audits[j.product].access_gone(j.client)),
+            True,
+        )
+        if gone:
             return True
         self._alert(j, "ACCESS_IS_TO_BE_REMOVED")
         return False
@@ -1081,15 +1216,20 @@ class Worker:
                 self._wipe(j)
                 self.write("at_rest", j)
         except (No, NotYet) as n:
+            self._cut = True
             self._alert(j, n.code)
         return False
 
     # ---- all jobs
     def _desk_alert(self, code: str) -> None:
-        """About the desk, not about one job: once a day, or once while the day is not known."""
+        """About the desk, not about one job: when it comes, and when it comes back."""
         day = self.now().date().isoformat() if self.time.sure else None
-        if code not in self.book.desk_alerts or self.book.desk_alerts[code] != day:
+        if self.book.desk_alerts.get(code, "") != day if code in EVENTS else code not in self.book.desk_stands:
             self.journal.commit("desk_alert", {"code": code, "day": day})
+
+    def _desk_clear(self, code: str) -> None:
+        if code in self.book.desk_stands:
+            self.journal.commit("desk_cleared", {"code": code})
 
     def standing(self) -> str | None:
         """Does anything move? Counted in memory, so it can be said when nothing can be written."""
@@ -1158,6 +1298,9 @@ class Worker:
                 self._strange.pop(name, None)
             self._strange = {k: v for k, v in self._strange.items() if k in there}
             self._tidied = now
+            self._desk_clear("FILES_NOT_DELETED")
+            if self.time.sure:  # hourly: a clock that comes and goes is one trouble
+                self._desk_clear("CLOCK_UNSURE")
         except (Silent, No):
             try:
                 self._desk_alert("FILES_NOT_DELETED")
@@ -1264,6 +1407,14 @@ def code_free(body: Any, name: str) -> str:
     if not isinstance(v, str) or not 0 < len(v) <= 128 or not all(ch.isalnum() or ch in "._:-" for ch in v):
         raise Silent("UNREADABLE")
     return v
+
+
+def _says_allow(a: Any, client: str) -> bool:
+    if not isinstance(a, dict) or a.get("client_id") != client or a.get("lane") != "client":
+        return False
+    ruling = a.get("ruling_id")
+    current = a.get("current") is True and a.get("seed_pinned") is True
+    return a.get("decision") == "ALLOW" and current and isinstance(ruling, str) and bool(ruling)
 
 
 def _is_draft(key: str) -> bool:

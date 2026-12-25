@@ -18,10 +18,12 @@ class Plain(NamedTuple):
 
 
 ITSELF = "You have nothing to do."
-WAITS = "the order waits. Nothing is lost and nobody is charged."
-PAID_WAITS = "the client has paid and waits for his report. After a week he gets one mail that it takes longer."
-NO_INVOICE = "no store audit gets an invoice or a payment page, and nobody is charged for one."
-CLOSES = "the order closes by itself on day 14, and nobody is charged."
+WAITS = "the order waits."
+HE_WAITS = "he waits for his report. After a week he hears once that it takes longer."
+NO_INVOICE = "no store audit gets an invoice or a payment page."
+CLOSES = "the order closes by itself on day 14."
+STAYS = "the order waits until this is settled: its days stand still meanwhile."  # instead of CLOSES, when that is so
+MONEY = "Do what the line about the money says."  # ``money_line``: nothing here speaks of it
 
 WORDS: dict[str, Plain] = {
     # ---- before the money
@@ -47,7 +49,7 @@ WORDS: dict[str, Plain] = {
         "Every client waits: one of our own rules in Compliance is over",
         "The last day of one of our rules has passed. No client did anything, and none of them hears of it.",
         "Renew it: step H of the runbook, about ten minutes. Then every waiting order goes on by itself.",
-        "every order waits. A payment that Finance holds already does not go on by itself: release it there.",
+        "every order waits. A payment that Finance holds already does not go on by itself: see to it there.",
     ),
     "OUR_RULE_ENDS_SOON": Plain(
         "One of our own rules in Compliance ends soon",
@@ -71,7 +73,7 @@ WORDS: dict[str, Plain] = {
         "Our own setup is missing: checks of the audit are switched off",
         "Without them there is no report, so we do not begin to read. This is our fault, not the client's.",
         "Have the payment check and the catalog reading switched on. The client hears nothing of it.",
-        "no client can pay for a store audit, and who has paid waits for his report.",
+        "no client can order a store audit, and every order that needs the checks waits.",
     ),
     "ORCHESTRATOR_REFUSED": Plain(
         "Our own setup is wrong: the scanner does not know the audit desk",
@@ -87,7 +89,8 @@ WORDS: dict[str, Plain] = {
     ),
     "DRY_RUN_OFF": Plain(
         "Our own setup is missing: the scanner's test is switched off",
-        "Before each invoice and each payment we test whether a scan would run through. The scanner does not offer that test.",
+        "Before each invoice and each payment we test whether a scan would run through. The scanner does not "
+        "offer that test.",
         "Have the test switched on at the scanner.",
         NO_INVOICE,
     ),
@@ -117,13 +120,14 @@ WORDS: dict[str, Plain] = {
     ),
     "STRIPE_RETURN_ADDRESS_WRONG": Plain(
         "Our own setup is wrong: Stripe would send clients back to the wrong page",
-        "After he has paid, a client would have landed on another page than ours, or on an error.",
+        "After the payment page a client would have landed on another page than ours, or on an error.",
         "Have both return addresses at Finance set to the portal's page.",
         NO_INVOICE,
     ),
     "STRIPE_EVENTS_REFUSED": Plain(
         "Our own setup is wrong: Finance does not accept what Stripe reports",
-        "Stripe reports each payment to us, signed with a secret. Finance holds another secret and refuses the reports.",
+        "Stripe reports each payment to us, signed with a secret. Finance holds another secret and refuses "
+        "the reports.",
         "Have the secret of our endpoint at Stripe set at Finance, then send the last report again from Stripe.",
         NO_INVOICE,
     ),
@@ -135,13 +139,13 @@ WORDS: dict[str, Plain] = {
     ),
     "LEDGER_REFUSED": Plain(
         "Our own setup is wrong: the ledger does not know the scanner",
-        "The scanner's token for the ledger is not the right one. A paid scan would have failed.",
+        "The scanner's token for the ledger is not the right one. A scan would have failed.",
         "Have the ledger's token set at the scanner.",
         NO_INVOICE,
     ),
     "LEDGER_ROUTE_REFUSED": Plain(
         "Our own setup is wrong: the scanner has no right to use the ledger",
-        "The ledger knows the scanner and does not let it in. A paid scan would have failed.",
+        "The ledger knows the scanner and does not let it in. A scan would have failed.",
         "Have the scanner's rights at the ledger set.",
         NO_INVOICE,
     ),
@@ -159,24 +163,24 @@ WORDS: dict[str, Plain] = {
     ),
     "DETECTION_REFUSED": Plain(
         "Our own setup is wrong: the scanner's signature is refused",
-        "The scanner signs with a key that the checks do not accept. A paid scan would have failed.",
+        "The scanner signs with a key that the checks do not accept. A scan would have failed.",
         "Have the same key set at the scanner and at detection.",
         NO_INVOICE,
     ),
     "DETECTION_ROUTE_REFUSED": Plain(
         "Our own setup is wrong: a check of the audit is closed to the scanner",
-        "The scanner is known, and one of the checks does not let it in. A paid scan would have failed.",
+        "The scanner is known, and one of the checks does not let it in. A scan would have failed.",
         "Have it looked at: detection is probably an older version than the scanner.",
         NO_INVOICE,
     ),
     "DETECTION_UNREADABLE": Plain(
         "Our own setup is wrong: the scanner and the checks do not understand each other",
-        "One of the checks gave an answer that the scanner cannot use. A paid scan would have failed.",
+        "One of the checks gave an answer that the scanner cannot use. A scan would have failed.",
         "Have it looked at: the two are probably of different versions.",
         NO_INVOICE,
     ),
     "PAYMENT_METHODS_REFUSED": Plain(
-        "A client's key does not let us read how an order was paid",
+        "A client's key does not let us read the payment methods of his orders",
         "Without that right we can give no amount in the report.",
         "Ask the client for a key with all the read rights on our list. He is reminded, too.",
         CLOSES,
@@ -188,44 +192,50 @@ WORDS: dict[str, Plain] = {
         WAITS,
     ),
     "STORE_CANNOT_BE_READ/MORE_ORDERS_THAN_LIMIT": Plain(
-        "A client's store is too large for our audit: the order was closed, nothing was charged",
+        "A client's store is too large for our audit: the order was closed",
         "We counted the orders before the invoice. The store has more than we can read.",
-        "You have nothing to do. The client got a mail that says so.",
+        "You have nothing to do. We tell the client by mail; if that mail is refused, you hear of it.",
         "the order stays closed.",
     ),
     "STORE_CANNOT_BE_READ/MORE_POINTS_THAN_LIMIT": Plain(
-        "A client's store is too large for our audit: the order was closed, nothing was charged",
+        "A client's store is too large for our audit: the order was closed",
         "We counted the orders before the invoice. Shopify would not let us read so many.",
-        "You have nothing to do. The client got a mail that says so.",
+        "You have nothing to do. We tell the client by mail; if that mail is refused, you hear of it.",
         "the order stays closed.",
     ),
     "STORE_CANNOT_BE_READ/MORE_TIME_THAN_LIMIT": Plain(
-        "A client's store is too large for our audit: the order was closed, nothing was charged",
+        "A client's store is too large for our audit: the order was closed",
         "We counted the orders before the invoice. Reading them would take longer than a report stays true.",
-        "You have nothing to do. The client got a mail that says so.",
+        "You have nothing to do. We tell the client by mail; if that mail is refused, you hear of it.",
         "the order stays closed.",
     ),
     "STORE_CANNOT_BE_READ/STORE_QUERY_TOO_COSTLY": Plain(
-        "A client's store is too large for our audit: the order was closed, nothing was charged",
+        "A client's store is too large for our audit: the order was closed",
         "Shopify does not let us read even one order of this store at a time.",
-        "You have nothing to do. The client got a mail that says so.",
+        "You have nothing to do. We tell the client by mail; if that mail is refused, you hear of it.",
         "the order stays closed.",
     ),
     "STORE_CANNOT_BE_READ/STORE_CURRENCY_UNSUPPORTED": Plain(
-        "A client's store does not sell in US dollars: the order was closed, nothing was charged",
+        "A client's store does not sell in US dollars: the order was closed",
         "Our audit works in US dollars only. We found it out before the invoice.",
-        "You have nothing to do. The client got a mail that says so.",
+        "You have nothing to do. We tell the client by mail; if that mail is refused, you hear of it.",
+        "the order stays closed.",
+    ),
+    "STORE_CANNOT_BE_READ/NOTHING_TO_AUDIT": Plain(
+        "A client's store has nothing that we could judge: the order was closed",
+        "We looked before the invoice. It lacks the orders, products or menus that the report is about.",
+        "You have nothing to do. We tell the client by mail; if that mail is refused, you hear of it.",
         "the order stays closed.",
     ),
     "STORE_CANNOT_BE_READ": Plain(
-        "A client's store cannot be audited: the order was closed, nothing was charged",
+        "A client's store cannot be audited: the order was closed",
         "We checked the store before the invoice. It is too large for us, or it does not sell in US dollars.",
-        "You have nothing to do. The client got a mail that says so.",
+        "You have nothing to do. We tell the client by mail; if that mail is refused, you hear of it.",
         "the order stays closed.",
     ),
     "REFUSAL_NOT_SENT": Plain(
         "A client was not told that we cannot audit his store",
-        "His order was closed and nothing was charged, but our mail to him was refused.",
+        "His order was closed, but our mail to him was refused.",
         "Tell him yourself, by phone or another address.",
         "he does not know why nothing happens.",
     ),
@@ -248,10 +258,10 @@ WORDS: dict[str, Plain] = {
         WAITS,
     ),
     "REMINDER_NOT_SENT": Plain(
-        "A reminder to a client was refused",
-        "Our reminder to this client did not go out: his mail address may be wrong.",
+        "A mail to a client about his part was refused",
+        "We asked him for something that only he can do, and our mail did not go out: his address may be wrong.",
         "Check his address.",
-        "the next reminder is tried on its own day, and the order closes by itself on day 14.",
+        "the next one is tried on its own day.",
     ),
     # ---- the payment
     "PAGE_REFUSED": Plain(
@@ -267,22 +277,22 @@ WORDS: dict[str, Plain] = {
         "it goes on by itself, usually within the hour.",
     ),
     "PAGE_NOT_CLOSED": Plain(
-        "The payment page of a stopped order is still open",
-        "The order may not go on, but Finance has not closed its page at Stripe. We ask again every hour.",
+        "A payment page that should be closed is still open",
+        "No payment is wanted there now, but Finance has not closed the page at Stripe. We ask again every hour.",
         "Look at Finance if it lasts.",
-        "the client could still pay there for up to 23 hours. Then you get a mail that a refund is due.",
+        "the client could still pay there for up to 23 hours.",
     ),
     "PAYMENT_PAGE_NOT_GIVEN": Plain(
         "A client wants to pay and got no payment page",
         "He pressed the button, and Finance or Stripe gave us no page. He was told to try again.",
         "Look at Finance and Stripe.",
-        "he may give up. His link goes on working, and nobody is charged.",
+        "he may give up. His link goes on working.",
     ),
     "SECOND_PAYMENT_ON_ITS_WAY": Plain(
-        "A client is paying twice",
-        "The price is here, and a second payment of his is under way. The audit does not start before that is over.",
-        "Wait. If it arrives, give it back in Stripe.",
-        "the audit starts by itself if the second payment fails.",
+        "A second payment of a client is under way",
+        "There is one payment for his order already, and he has begun another one.",
+        "Wait until it has arrived or failed. Then do what the line about the money says.",
+        "it stays on your list until the second payment is settled.",
     ),
     "RULES_NOT_IN_FORCE": Plain(
         "Our own setup is missing: Finance's rules are not in force",
@@ -298,13 +308,13 @@ WORDS: dict[str, Plain] = {
     ),
     "INVOICE_STAYS_ISSUED": Plain(
         "The invoice of a closed order stays in the books",
-        "The order is closed and its payment page too, so nobody can pay. Finance still shows the invoice as open.",
+        "The order is closed and its payment page too. Finance still shows the invoice as open.",
         "Void it in Finance.",
-        "it stays on the list of open invoices. Nobody is charged.",
+        "it stays on the list of open invoices.",
     ),
     "STORE_REFUSED_AT_PAYMENT": Plain(
         "A client wanted to pay, and we cannot audit his store any more",
-        "We checked the store once more when he pressed the button. He got no payment page and was not charged by us.",
+        "We checked the store once more when he pressed the button, and he got no payment page.",
         "Stop the order and void its invoice in Finance. Or wait: if he presses again, we check again.",
         CLOSES,
     ),
@@ -312,11 +322,11 @@ WORDS: dict[str, Plain] = {
         "A client wanted to pay, and we could not check his store",
         "Our service that reads stores did not answer in time, so he got no payment page. He was asked to try again.",
         "Nothing, if it was once. If it goes on, have that service looked at.",
-        "he can try again at any time until day 14.",
+        "he can press again, as long as his link works.",
     ),
     "PAYMENT_NOT_COMPLETE": Plain(
         "A payment has begun and is not complete",
-        "We saw money for this order, but not all of it is here.",
+        "Something was seen for this order, but Finance does not say that it is the whole price.",
         "Look at the payment in Finance or Stripe.",
         "the audit does not start.",
     ),
@@ -340,125 +350,125 @@ WORDS: dict[str, Plain] = {
     ),
     # ---- the audit
     "AUDIT_CANNOT": Plain(
-        "A paid audit cannot be done as it is",
-        "The client has paid, and the audit was refused.",
-        "Have the cause looked at, then let it go on, or stop it and refund the client.",
-        PAID_WAITS,
+        "An audit cannot be done as it is",
+        "The payment step is behind him, and the audit was refused.",
+        "Have the cause looked at, then let it go on, or stop the order.",
+        HE_WAITS,
     ),
     "AUDIT_TAKES_LONG": Plain(
-        "A paid audit takes more than a week",
-        "The client has paid, and his audit is not done after seven days.",
+        "An audit takes more than a week",
+        "This client's audit is not done after seven days.",
         "Have it looked at.",
-        PAID_WAITS,
+        HE_WAITS,
     ),
     "NEEDS_ANDRE": Plain(
         "A site audit waits for you",
         "This audit does not start, or its report is not made, before you say so.",
         "Start it in the SEO department.",
-        PAID_WAITS,
+        HE_WAITS,
     ),
     "REPORT_REFUSED": Plain(
         "A report could not be made",
         "The audit is done, but no report we may show came out of it.",
         "Have it looked at, then let it go on.",
-        PAID_WAITS,
+        HE_WAITS,
     ),
     "REPORT_NEEDS_ANDRE": Plain(
         "A report is ready for you to check",
         "A client's report is done. He does not get it before you release it.",
         "Read it, then release it or reject it. If you reject it, the audit is made again.",
-        PAID_WAITS,
+        HE_WAITS,
     ),
     "RELEASE_DOES_NOT_FIT": Plain(
         "You released a report that has changed since",
         "The report is not the one you looked at, so it did not go out.",
         "Read the present one and release it again.",
-        PAID_WAITS,
+        HE_WAITS,
     ),
     "DELIVERY_REFUSED": Plain(
         "A finished report did not reach its client",
         "The report is released, but our mail with the link could not be delivered, or nobody knows if it was.",
         "Check his mail address and correct it, or let it go on: then he gets a new link.",
-        "the client has paid and has no report.",
+        "the client has no report.",
     ),
     "NOTICE_NOT_SENT": Plain(
         "A waiting client was not told that it takes longer",
-        "He paid a week ago and has no report yet. Our mail about that was refused.",
+        "His audit began a week ago and he has no report yet. Our mail about that was refused.",
         "Tell him yourself.",
         "he hears nothing until the report is ready.",
     ),
     # ---- money that goes back
     "PARTLY_TAKEN_BACK": Plain(
-        "The money for an order is not right",
-        "Part of the payment is missing or went back, or there is more than the price.",
-        "Look at the payment in Finance or Stripe.",
+        "The payment for an order is not right",
+        "Finance does not say that exactly the price is here.",
+        MONEY,
         "nothing goes out for this order.",
     ),
     "FINANCE_DOES_NOT_SAY_YES": Plain(
-        "Finance does not say any more that an order is paid",
-        "The order was paid, and Finance now does not confirm the money.",
+        "Finance does not confirm a payment any more",
+        "It did before, and now it does not.",
         "Look at the payment in Finance.",
         "nothing goes out for this order.",
     ),
     "DISPUTE_OPEN": Plain(
         "A client disputes his payment",
-        "The client's bank asks for the money back.",
-        "Answer the dispute in Stripe. Stripe shows the last day for it.",
-        "the dispute is lost when that day is over.",
+        "His bank asks for it.",
+        MONEY,
+        "the dispute is lost when its last day is over.",
     ),
     "MONEY_HELD": Plain(
         "A client's payment is on hold in Finance",
-        "Finance holds this payment, because Compliance did not allow the client when it arrived.",
-        "Once Compliance allows the client, release the payment in Finance. Do not refund before that.",
+        "Compliance did not allow the client when it arrived.",
+        MONEY,
         "nothing goes out for this order.",
     ),
     "CLIENT_CANCELS": Plain(
-        "A client who has paid wants to cancel",
-        "He asked to cancel after his payment.",
-        "Decide: go on, or stop the order and refund him.",
+        "A client wants to cancel, and his audit has begun",
+        "He asked to cancel after the payment step.",
+        "Decide: let it go on, or stop the order.",
         "the audit goes on as if he had not asked.",
     ),
     "REFUND_IS_DUE": Plain(
-        "A refund is due",
-        "This order was stopped after the client had paid. The money is here and free.",
-        "Refund him in Stripe.",
-        "he waits for his money and may dispute the payment.",
+        "A stopped order: its payment waits for you",
+        "This order is over, and no report goes to the client.",
+        MONEY,
+        "he waits, and may ask his bank.",
     ),
     "NO_REFUND_NOW": Plain(
-        "Do not refund a stopped order yet",
-        "This order was stopped, but a dispute, a hold or another payment is still open. A refund now could pay twice.",
-        "Wait. You get another mail when the refund is due.",
-        "nothing is lost.",
+        "A stopped order: leave its payment alone for now",
+        "This order is over, and something about its payment is not settled.",
+        MONEY,
+        "you hear of it again when it is settled.",
     ),
     "CHARGED_BACK": Plain(
         "The bank took a client's payment back",
-        "The client has his report, and the bank has taken the money back.",
+        "Finance reports it for this order.",
         "Decide whether you want to follow it up.",
-        "the money stays gone.",
+        "nothing more happens by itself.",
     ),
     "ALL_MONEY_BACK": Plain(
-        "A client with a report has all his money back",
-        "The whole payment was refunded after the report was delivered.",
-        "If you did not refund him, look at it in Stripe.",
-        "nothing more happens.",
+        "A client's payment went back to him",
+        "Finance reports it for this order.",
+        "If this was not you, look at it in Stripe.",
+        "nothing more happens by itself.",
     ),
     "BANK_TOOK_IT_BACK": Plain(
         "A bank payment failed after it had arrived",
-        "The client's bank took the payment back. He has paid nothing now.",
+        "The client's bank took it back.",
         "Ask the client.",
-        "the money stays gone.",
+        "nothing more happens by itself.",
     ),
     "PART_OF_THE_MONEY": Plain(
-        "Part of a payment is missing",
-        "Not all of the price is here.",
-        "Look at the payment in Finance or Stripe.",
-        "nothing is refunded and nothing is charged by itself.",
+        "Not the whole price of an order is here",
+        "Finance reports less than the price.",
+        MONEY,
+        "nothing happens by itself.",
     ),
     "EXTRA_MONEY_IS_WITH_US": Plain(
-        "A client paid too much",
-        "There is more money for this order than its price.",
-        "Give the extra money back in Stripe.",
-        "we keep money that is not ours, and he may dispute it.",
+        "More than the price of an order is here",
+        "Finance reports more than the price.",
+        MONEY,
+        "we keep what is not ours, and he may dispute it.",
     ),
     "INVOICE_NOT_KNOWN": Plain(
         "We do not know yet whether a closed order has an invoice",
@@ -468,14 +478,14 @@ WORDS: dict[str, Plain] = {
     ),
     "INVOICE_IS_TO_BE_VOIDED": Plain(
         "An invoice of a closed order is still open",
-        "The order is closed, but its invoice could still be paid.",
+        "The order is closed, but its invoice is not.",
         "Void the invoice in Finance.",
-        "the client could still pay for an audit he does not get.",
+        "the client could still pay for an audit that he does not get.",
     ),
     "MONEY_ON_ITS_WAY": Plain(
-        "A payment is on its way for a closed order",
+        "A payment is under way for a closed order",
         "The order was closed while the client was paying.",
-        "Wait. If the money arrives, you get a mail that a refund is due.",
+        "Wait. If it arrives, the order comes to your list as one whose payment waits for you.",
         "it goes on by itself; a bank payment takes some days.",
     ),
     "CLOSING_REFUSED": Plain(
@@ -485,9 +495,9 @@ WORDS: dict[str, Plain] = {
         "the order stays open.",
     ),
     "MONEY_MOVED_AFTER_THE_END": Plain(
-        "Money moved on an order that was finished",
+        "Something moved in the payment of a finished order",
         "Finance now says something else about this order than when it ended.",
-        "Look at the payment in Finance or Stripe.",
+        "Do what the line about the money says, then mark it as seen.",
         "it stays on your list until you have marked it as seen.",
     ),
     # ---- afterwards
@@ -515,6 +525,55 @@ WORDS: dict[str, Plain] = {
         "Have the server's disk looked at.",
         "we try again every hour, and keep what we promised to delete.",
     ),
+    "SECOND_PAYMENT_ON_ITS_WAY/PAYMENT": Plain(
+        "A second payment of a client is under way",
+        "There is one payment for his order already, and he has begun another one.",
+        "Wait until it has arrived or failed. Then do what the line about the money says.",
+        "the audit does not start before that is settled.",
+    ),
+    "CLIENT_CANCELS/DELIVERED": Plain(
+        "A client wants to cancel, and he has his report",
+        "He asked to cancel after the report was delivered. There is nothing left to stop.",
+        "Answer him.",
+        "nothing changes.",
+    ),
+    "REPORT_NEEDS_ANDRE/REJECTED_TWICE": Plain(
+        "A report is ready for you to check, for the last time",
+        "A client's report is done. You rejected two before, so this one cannot be rejected.",
+        "Read it, then release it, or stop the order.",
+        HE_WAITS,
+    ),
+    "REPORT_NEEDS_ANDRE/PARTLY": Plain(
+        "A report is ready for you to check. It could judge only a part",
+        "Some of its questions have no answer. He does not get it before you release it.",
+        "Read what is missing, then decide: release it, reject it for a new audit, or stop the order.",
+        HE_WAITS,
+    ),
+    "REPORT_NEEDS_ANDRE/NOTHING_JUDGED": Plain(
+        "A report is done, and it could judge nothing",
+        "None of its questions has an answer, so a simple release is not offered.",
+        "Read it, then decide: stop the order, or send the report all the same by an act of its own.",
+        HE_WAITS,
+    ),
+    "STOP_NOT_SENT": Plain(
+        "A client was not told that his audit is stopped",
+        "Our mail about it was refused.",
+        "Tell him yourself.",
+        "he does not know why no report comes.",
+    ),
+    "PAPER_NAMES_NO_ORDER": Plain(
+        "A client accepted a document for an order that nobody has",
+        "The order number in it is not one of ours, so his order still waits for the documents.",
+        "Look at the number in the link you sent him, and send him a new one with the right number.",
+        "the order goes on waiting, and he is reminded of documents that he has accepted.",
+    ),
+    "CLOCK_UNSURE/OVER": Plain(
+        "The audit desk's clock was wrong for a while",
+        "The server's clock and the ledger's clock did not agree, so nothing that needs a date was done. "
+        "They agree again.",
+        "If it comes back, have the server's clock looked at.",
+        "every order goes on by itself.",
+    ),
     # ---- the desk after its disk came back from a backup
     "RESTORED": Plain(
         "The audit desk was restored from a backup",
@@ -526,19 +585,19 @@ WORDS: dict[str, Plain] = {
         "An order went with the audit desk's disk",
         "It was taken after the last backup, and its content is gone. It had come to this point: not known.",
         "Enter the same order again: it goes on where it was. Or settle it in Finance and take it off your list.",
-        "nothing goes on for this client, and if he has paid, he waits.",
+        "nothing goes on for this client.",
     ),
     "MAIL_BEFORE_THE_RESTORE": Plain(
         "A client's link went with the audit desk's disk",
         "Before the restore he got a mail with a private link, or may have got it. That link does not work any more.",
         "Let the order go on: then he gets a new link.",
-        "he cannot pay, or cannot read his report.",
+        "he cannot use that link.",
     ),
     "RUN_BEFORE_THE_RESTORE": Plain(
         "A finished audit went with the audit desk's disk",
         "The audit was run before the restore, and its result is gone.",
         "Let the order go on: then the store is read once more.",
-        PAID_WAITS,
+        HE_WAITS,
     ),
     "MAIL_IN_DOUBT": Plain(
         "Nobody knows whether a client got a mail before the restore",
@@ -550,7 +609,7 @@ WORDS: dict[str, Plain] = {
         "Nobody knows whether an audit was run before the restore",
         "The desk and the ledger came back from the same backup, so nothing says what was run since.",
         "Let the order go on: then the store is read, perhaps a second time.",
-        PAID_WAITS,
+        HE_WAITS,
     ),
     "STOP_BEFORE_THE_RESTORE": Plain(
         "You had stopped an order, and the restore does not know why",
@@ -666,7 +725,7 @@ WORDS: dict[str, Plain] = {
         "A key opens another shop than the client's",
         "The key registered for this client belongs to another shop. We read nothing.",
         "Have the connection corrected.",
-        "the order waits. Nothing is lost and nobody is charged.",
+        "the order waits.",
     ),
 }
 # for a word of a neighbour that nobody has seen before; a test keeps this service's own words out of it
@@ -697,12 +756,17 @@ NO_BUTTON = (
 )
 
 
-def plain(cause: str, detail: str | None = None) -> Plain:
+def plain(cause: str, detail: str | None = None, days_run: bool = True) -> Plain:
+    """``days_run``: the order closes by itself on day 14, if nobody does anything."""
+    if detail and detail.startswith("NOTHING_TO_AUDIT"):  # with or without what is missing
+        detail = "NOTHING_TO_AUDIT"
     w = WORDS.get(f"{cause}/{detail}") or WORDS.get(detail or "") or WORDS.get(cause) or UNKNOWN
     if detail and detail != cause and cause.startswith("OUR_RULE_"):  # which one it is
         w = w._replace(happened=w.happened.replace("one of our rules", detail))
     if detail and cause == "ORDER_LOST":
         w = w._replace(happened=w.happened.replace("not known", detail))
+    if w.otherwise == CLOSES and not days_run:
+        w = w._replace(otherwise=STAYS)
     return w
 
 
@@ -713,8 +777,24 @@ REFUSED = {
     ),
     "ORDER_IS_OVER": "The 14 days of this order are over; it closes by itself, and nothing is sent any more.",
     "ACT_FORM": "Something was missing or wrong in what was sent. Open the order again and repeat it.",
-    "ADDRESS_FORM": "This is not a mail address. Check it for a typing error.",
-    "ALREADY_STOPPED": "You stopped this order before, so nothing else can be done with it.",
+    "ADDRESS_FORM": (
+        "This is not a mail address we can use. Type it by hand: a copied one can hold a character that nobody sees."
+    ),
+    "ALREADY_STOPPED": "You stopped this order before: it is stopped already. Nothing was changed.",
+    "ALREADY_CLOSING": "This order is being closed already, so there is nothing to stop. Nothing was changed.",
+    "SUM_NEEDED": (
+        "Something of the client may be here for this order. To close it all the same, type its price as it "
+        "stands in the "
+        "invoice. Closing gives him nothing back."
+    ),
+    "REPORT_JUDGED_NOTHING": (
+        "This report could judge nothing. To send it all the same is an act of its own: look at the order again."
+    ),
+    "LINK_STILL_WORKS": "The link that he has still works, so no new one was made.",
+    "CLIENT_ID_FORM": (
+        "This client id cannot be used by all our services. Give the client one of letters, digits, dots and dashes."
+    ),
+    "ORDER_NUMBER_USED": "Another order has the number that this order id would get. Use another order id.",
     "ANOTHER_FINDING": "Something new happened to this order's money since you looked. Open the order again.",
     "ANOTHER_HOLD": "The order does not wait for this any more, or it waits for something new. Open the order again.",
     "ANOTHER_REPORT": "The report has changed since you looked at it. Read the present one first.",
@@ -737,7 +817,7 @@ REFUSED = {
     "REQUEST_ID_USED": "This was sent before with something else in it. Nothing was done; start again.",
     "NO_REPORT": "There is no report for this order, or it was deleted on its day.",
     "REASON_NEEDED": "Say why, in a word: this closes the order for good.",
-    "REJECTED_TWICE": "You rejected this report twice. Stop the order and refund the client, or release it.",
+    "REJECTED_TWICE": "You rejected two reports of this order. Release this one, or stop the order.",
     "SAME_ADDRESS": "This is the address we have already.",
     "TOO_MANY_OPEN_JOBS": "Too many orders are open at the same time. Finish some first.",
 }
@@ -755,25 +835,25 @@ STATES = {
     "ACCESS": "waits for a store or site we can read",
     "INVOICE": "its invoice is being made",
     "PAYMENT": "waits for the client's payment",
-    "AUDIT": "paid; the audit is running",
-    "DOCUMENT": "paid; the report is being made",
-    "RELEASE": "paid; the report waits for you",
+    "AUDIT": "the audit is running",
+    "DOCUMENT": "the report is being made",
+    "RELEASE": "the report waits for you",
     "DELIVERY": "released; on its way to the client",
     "DELIVERED": "the client has his report",
-    "CLOSING": "is being closed; no money may arrive any more",
-    "REFUND_DUE": "stopped after payment; the client gets his money back",
+    "CLOSING": "is being closed; no payment may arrive any more",
+    "REFUND_DUE": "stopped; its payment is to be settled",
     "DONE": "finished",
-    "CLOSED_UNPAID": "closed; nobody was charged",
-    "REFUNDED": "closed; the client has his money back",
-    "CHARGED_BACK": "closed; the bank took the money back",
+    "CLOSED_UNPAID": "closed before the audit began",
+    "REFUNDED": "closed; its payment went back",
+    "CHARGED_BACK": "closed; the bank took its payment back",
     "CLOSED_BY_ANDRE": "closed by you",
 }
 # What he reads when an act is taken
 DONE = {
     "stop": "The order is stopped. It closes as soon as no payment can arrive any more.",
-    "stop_paid": "The order is stopped, and nothing more goes to the client. You get a mail when his refund is due.",
+    "stop_paid": "The order is stopped, and no report goes to the client.",
     "continue": "The order goes on.",
-    "release": "The report is released. The client gets it within minutes, if his payment still stands.",
+    "release": "The report is released. The client gets it within minutes, if nothing stands in its way.",
     "reject": "The report is rejected. The audit is made again.",
     "seen": "It is marked as seen.",
     "address": (
@@ -781,6 +861,15 @@ DONE = {
     ),
 }
 SETTLED = "The lost order is off your list."
+CLOSED = "The order is closed by your word, and nothing more happens in it. Nothing was given back by that."
+NEW_LINK = "The client gets a new link to his report within minutes, if nothing stands in its way."
+TAKEN = "The order is taken. Its number is {number}."
+TAKEN_BEFORE = "This order was here already. Its number is {number}, and nothing was changed."
+FINISHED = "This order is finished: {stands}. Nothing was taken or changed."
+A_NEW_ONE = " For a new audit send a new order, with a new order id."
+CANCELLED = "The client's wish to cancel is written down."
+CANCELLED_BEFORE = "The client's wish to cancel was written down before."
+STANDS = " Where it stands now: {stands}."
 DONE_BEFORE = "This was done before, and it was not done twice."
 NOT_SURE = "The desk cannot confirm this now. Do the same again in a few minutes: it is never done twice."
 
@@ -796,6 +885,7 @@ HEALTH = {
     "NOTHING_LANDS": "Nothing can be written down: the ledger does not answer, or the disk takes nothing more.",
     "WORKER_STANDS": "The part that does the work stands still. A restart helps.",
     "A_LOOK_IS_OVERDUE": "An order was not looked at in time.",
+    "A_SERVICE_IS_SILENT": "A service has not answered for an hour or more, and an order waits for it.",
     "A_JOB_HAS_AN_ERROR": "One order runs into a mistake in the program. The others go on.",
     "LOG_WRITE_FAULT": "The disk did not take a line of the desk's log. Nothing goes on before it is looked at.",
     "ANDRE_IS_NOT_TOLD": "Mails to Andre have not gone out for a day.",

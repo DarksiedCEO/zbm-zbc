@@ -47,7 +47,7 @@ PAGE, RECEIVED, ON_ITS_WAY, PART, DISPUTED = "page", "received", "on_its_way", "
 ENDED, UNKNOWN, NOT_NOW, LIVE = "ended", "unknown", "not_now", "live"
 Word = Literal[
     "page", "received", "on_its_way", "part", "disputed", "ended", "unknown", "not_now", "live", "store_no", "store_right",
-    "our_side",
+    "store_extra", "our_side",
 ]
 MONEY: dict[str, Word] = {"here": RECEIVED, "extra": RECEIVED, "part": PART, "disputed": DISPUTED}  # Finance's state
 

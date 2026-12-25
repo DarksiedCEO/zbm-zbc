@@ -128,6 +128,14 @@ class Result:
     data: bytes
 
 
+class Page(bytes):
+    """The client's report, and its own word about itself: did it judge everything? ``yes``, ``partly``,
+    ``no``; None: it does
+    not say."""
+
+    complete: str | None = None
+
+
 class Audit(Protocol):
     """The plug (design section 7). ``repeatable``: the same try may be asked again and is the same audit."""
 

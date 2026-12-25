@@ -25,7 +25,10 @@ import json
 import logging
 import re
 
+import intake
 import integrity
+import money_line
+import order_number
 import plain_words as words
 import states as st
 from book import Job
@@ -40,8 +43,8 @@ from wrong_tokens import WrongTokens
 PREFIX, INTEGRITY = "/audit/v1/andre", "/audit/v1/integrity"
 MAX_BODY = 64 * 1024
 BODY_TIMEOUT_S = 5.0
-FIELDS = {"request_id", "act", "move", "number", "sha256", "hold", "finding", "reason", "email"}
-_ORDER = re.compile(r"/orders/(AJ-[0-9A-F]{12})(/report|/acts|/cancel)?\Z")
+FIELDS = {"request_id", "act", "move", "number", "sha256", "hold", "finding", "reason", "email", "sum", "complete"}
+_ORDER = re.compile(r"/orders/([^/]{1,40})(/report|/acts|/cancel)?\Z")
 PAGE_HEADERS = [
     (b"content-type", b"text/html; charset=utf-8"),
     (b"content-security-policy", b"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; sandbox"),
@@ -146,9 +149,10 @@ class AndreDesk:
                 return "order", lambda: self._take(_object(raw, "ORDER_FORM"))
             raise _Answer(405, "This is not possible here.", "METHOD")
         m = _ORDER.match(path)
-        if not m:
+        number = order_number.read(m[1]) if m else None
+        if m is None or number is None:
             raise _Answer(404, words.refusal("NO_SUCH_JOB"), "NO_SUCH_JOB")
-        number, what = m[1], (m[2] or "/show")[1:]
+        what = (m[2] or "/show")[1:]
         if method != ("POST" if what in ("acts", "cancel") else "GET"):
             raise _Answer(405, "This is not possible here.", "METHOD")
         if number not in map(sow_number, self.desk.book.jobs) and (gone := self._gone(number)):
@@ -175,19 +179,17 @@ class AndreDesk:
 
     # ---- reads
     def _list(self) -> dict:
-        rows = [self._show(j) for j in list(self.desk.book.jobs.values()) if not j.at_rest]
+        rows, answers = [], True
+        for j in list(self.desk.book.jobs.values()):
+            if not j.at_rest:  # one silence of Finance is enough: the others are not made to wait for it as well
+                rows.append(self._show(j, None if answers or not j.invoice else "NOT_KNOWN"))
+                answers = answers and rows[-1]["money_code"] != "NOT_KNOWN"
         rows += [self._show_lost(job) for job in list(self.desk.book.lost.orders)]
         return {"ok": True, "orders": sorted(rows, key=lambda r: (not r["needs_you"], r["since"] or ""))}
 
-    def _show(self, j: Job) -> dict:
-        view = self.desk.view(j.id)
-        waits = []
-        also = [c for c in view["waits_for"] if not j.hold or c != j.hold_detail]  # the hold says that one already
-        for cause in dict.fromkeys([*([j.hold] if j.hold else []), *also]):
-            w = words.plain(cause, j.hold_detail if cause == j.hold else None)
-            waits.append(
-                {"what": w.subject, "happened": w.happened, "do": w.do, "otherwise": w.otherwise, "code": cause}
-            )
+    def _show(self, j: Job, money: str | None = None) -> dict:
+        waits = [_wait(words.plain(cause, detail, run), cause) for cause, detail, run in self.desk.shows(j)]
+        money = money or self.desk.money(j)
         return {
             "ok": True,
             "order": sow_number(j.id),
@@ -198,7 +200,10 @@ class AndreDesk:
             "since": iso(j.since) if j.since else None,
             "needs_you": any(w["code"] not in words.NO_STEP for w in waits),
             "waits": waits,
-            "acts": self._possible(j),
+            "money": money_line.SAYS[money],
+            "money_code": money,
+            "report_complete": j.complete,
+            "acts": self._possible(j, money),
         }
 
     def _show_lost(self, job: str) -> dict:
@@ -213,9 +218,7 @@ class AndreDesk:
             "state": "LOST",
             "since": None,
             "needs_you": True,
-            "waits": [
-                {"what": w.subject, "happened": w.happened, "do": w.do, "otherwise": w.otherwise, "code": "ORDER_LOST"}
-            ],
+            "waits": [_wait(w, "ORDER_LOST")],
             "acts": {"settled": {"act": "settled"}},
         }
 
@@ -226,7 +229,7 @@ class AndreDesk:
         said = words.DONE_BEFORE if again else words.SETTLED
         return {"ok": True, "again": again, "said": said, "order": sow_number(job)}
 
-    def _possible(self, j: Job) -> dict[str, dict]:
+    def _possible(self, j: Job, money: str) -> dict[str, dict]:
         """What the desk would take now. It judges each act again when it comes."""
         base = {"move": j.n, "number": j.acts + 1}
         out: dict[str, dict] = {}
@@ -236,16 +239,27 @@ class AndreDesk:
             return out
         if j.hold is not None:
             out["continue"] = {"act": "continue", **base, "hold": j.hold_no}
-        if j.act and j.act.what == "stop":
+        if j.act and j.act.what in ("stop", "close"):
             return out
-        if not isinstance(st.outcome(j.state, st.EV_STOP), st.Refuse):
+        if j.state in (
+            st.CLOSING,
+            st.REFUND_DUE,
+        ):  # an act of its own, with a reason; the price while money may be here
+            typed = {} if money in money_line.NOTHING_HERE else {"sum": ""}
+            out["close"] = {"act": "close", **base, "reason": "", **typed}
+        elif not j.stopped and not isinstance(st.outcome(j.state, st.EV_STOP), st.Refuse):
             out["stop"] = {"act": "stop", **base, "reason": "ANDRE_STOPS_IT"}
         if j.state == st.RELEASE and j.report_sha and not j.act:
-            out["release"] = {"act": "release", **base, "sha256": j.report_sha}
+            if j.complete == "no":
+                out["release_empty"] = {"act": "release", **base, "sha256": j.report_sha, "complete": "no"}
+            else:
+                out["release"] = {"act": "release", **base, "sha256": j.report_sha}
             if j.rejects < 2:
                 out["reject"] = {"act": "reject", **base, "sha256": j.report_sha}
         if not isinstance(st.outcome(j.state, st.EV_ADDRESS), st.Refuse) and not j.stopped and self._in_time(j):
             out["address"] = {"act": "address", **base, "reason": "ADDRESS_CORRECTED"}
+            if self.desk.link_is_over(j):
+                out["link"] = {"act": "link", **base}
         return out
 
     def _in_time(self, j: Job) -> bool:
@@ -270,32 +284,62 @@ class AndreDesk:
             raise Refused("ACT_FORM")
         request, what = body.pop("request_id"), body.pop("act")
         move, number = body.pop("move", None), body.pop("number", None)
-        paid = j.money_seen
         token = self.desk.founder.token  # it was compared above; the desk compares again
-        if what == "address":
+        if j.ended and what != "seen" and request not in j.requests:
+            stands = words.STATES[j.state]
+            raise _Answer(409, words.FINISHED.format(stands=stands) + words.A_NEW_ONE, "ORDER_IS_FINISHED")
+        if what == "link":
+            if body:
+                raise Refused("ACT_FORM")
+            again = self.desk.correct_address(token, j.id, move, None, "NEW_LINK", number=number, request=request)
+        elif what == "address":
             if set(body) - {"email", "reason"}:
                 raise Refused("ACT_FORM")
             email, reason = body.get("email"), body.get("reason", "ADDRESS_CORRECTED")
             again = self.desk.correct_address(token, j.id, move, email, reason, number=number, request=request)
         else:
-            if "email" in body or not all(isinstance(body.get(k, ""), str) for k in ("sha256", "reason")):
+            if "email" in body or not all(
+                isinstance(body.get(k, ""), str) for k in ("sha256", "reason", "sum", "complete")
+            ):
                 raise Refused("ACT_FORM")
             again = self.desk.act(token, what, j.id, move, number=number, request=request, **body)
-        said = words.DONE["stop_paid" if what == "stop" and paid else what]
-        return {"ok": True, "again": again, "said": words.DONE_BEFORE if again else said, "order": sow_number(j.id)}
+        if again:
+            said = words.DONE_BEFORE + words.STANDS.format(stands=words.STATES[j.state])
+        else:
+            here = what == "stop" and self.desk.money(j) not in money_line.NOTHING_HERE
+            said = {**words.DONE, "close": words.CLOSED, "link": words.NEW_LINK}["stop_paid" if here else what]
+        if what in ("stop", "close"):
+            said += f" The money: {money_line.SAYS[self.desk.money(j)]}"
+        return {"ok": True, "again": again, "said": said, "order": sow_number(j.id), "state": j.state}
 
     def _take(self, order: dict) -> dict:
-        number = sow_number(self.desk.take(order))
-        return {"ok": True, "said": f"The order is taken. Its number is {number}.", "order": number}
+        known = set(self.desk.book.jobs)
+        j = self.desk.book.jobs[self.desk.take(order)]
+        number, stands = sow_number(j.id), words.STATES[j.state]
+        if j.ended:
+            said = words.FINISHED.format(stands=stands) + words.A_NEW_ONE
+            return {"ok": False, "said": said, "code": "ORDER_IS_FINISHED", "order": number, "state": j.state}
+        said = words.TAKEN.format(number=number)
+        if j.id in known:
+            said = words.TAKEN_BEFORE.format(number=number) + words.STANDS.format(stands=stands)
+        return {"ok": True, "said": said, "order": number, "state": j.state}
 
     def _cancel(self, j: Job) -> dict:
-        self.desk.cancel(j.id)
-        return {"ok": True, "said": "The client's wish to cancel is written down.", "order": sow_number(j.id)}
+        new, stands = self.desk.cancel(j.id), words.STATES[j.state]
+        if j.ended and not new:
+            said = words.FINISHED.format(stands=stands)
+            return {"ok": False, "said": said, "code": "ORDER_IS_FINISHED", "order": sow_number(j.id), "state": j.state}
+        said = (words.CANCELLED if new else words.CANCELLED_BEFORE) + words.STANDS.format(stands=stands)
+        return {"ok": True, "again": not new, "said": said, "order": sow_number(j.id), "state": j.state}
+
+
+def _wait(w: words.Plain, cause: str) -> dict:
+    return {"what": w.subject, "happened": w.happened, "do": w.do, "otherwise": w.otherwise, "code": cause}
 
 
 def _object(raw: bytes, code: str) -> dict:
     try:
-        got = json.loads(raw)
+        got = intake.read_json(raw)
     except (ValueError, RecursionError):
         raise Refused(code) from None
     if not isinstance(got, dict):
