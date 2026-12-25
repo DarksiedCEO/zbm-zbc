@@ -1754,7 +1754,8 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
    or gone, and there is no exact copy. Nothing is ended by it: every command refuses, and with the exact files back in the same directory
    the run goes on. `stop` stops the run all the same.
 8. control-activation or schedule-activation is not closed 60 minutes before the first due (11:00 UTC on the day after closed-configuration,
-   Los Angeles date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer.
+   Los Angeles date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer. The wait after a command that ran
+   while the Mac's clock was ahead (`CLOCK_IS_BEHIND_THE_LAST_RECORD`) can bring this about, and row 9 too: the screen says what it leaves.
 9. More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.
 10. The keychain, or the Mac, is put back from a backup after secret-provision or compliance-commission was begun (`ONE_TIME_LATCH_LOST`),
    or the record of that step is gone (`ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE`; also when a begin that was cut off before its record
@@ -1857,7 +1858,13 @@ command again. No other step or run can use it. A claim whose step was then clos
   sitting does this about 350 times.
 - `provision_operator.py --apply` typed by hand refuses (`WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY`).
 - `CLOCK_IS_BEHIND_THE_LAST_RECORD` [Round 22: at every begin and close]: `WAIT_<n>_SECONDS_AND_TRY_AGAIN`, or, from two minutes on,
-  `THE_CLOCK_IS_WRONG_SET_IT_AND_TRY_AGAIN`: compare the Mac's clock with the network. Nothing is begun or closed by such a refusal.
+  `IF_THE_NETWORK_SAYS_THE_SAME_TIME_WAIT_AND_NEVER_SET_IT`. Nothing is begun or closed by such a refusal. [Round 23] The runner cannot know which
+  clock was wrong, the one now or the one that wrote the last record. Compare the Mac with https://time.gov or a phone:
+  - They differ: the clock of the Mac is wrong. Turn on "Set time and date automatically" and give the same command again.
+  - They agree: the Mac was ahead when the last record was written. NEVER set it to another time than the network's: what Railway shows would then be
+    older than your steps, and they could not be closed. Wait until the time the screen names (`wait_until`), then give the same command again. What
+    was read, committed or deployed before that time counts as older: read it again then; the close says what to deploy once more. The screen also says what the
+    wait leaves of the 6 hours and of the hour before the first due. If nothing is left, this run is lost (list "How a run can still be lost").
 - [Round 22] `CRASH_AFTER_THE_READBACK:WAIT_AND_READ_THE_SAME_CRASH_AGAIN`: `crashed_at` is later than `captured_at`. Read the same crash again; no second one is needed.
 - [Round 22] `GUARD_AND_EXPORT_DISAGREE:GUARD_OLDER_THAN_THE_DEPLOYMENT:READ_BOTH_AGAIN`: Compliance was deployed after the guard was read. Read the guard, then the export.
 - [Round 22] What the export of the FREEZE showed counts as seen: a rollback made between the freeze and the baseline refuses

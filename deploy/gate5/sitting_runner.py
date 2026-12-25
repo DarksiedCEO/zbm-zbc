@@ -6871,13 +6871,36 @@ def baseline_fresh(run, now=None):
 def clock_goes_on(run, now):
     """Round 22 (K34): at every begin and close, and as each PASS or UNKNOWN record is written: the clock is not behind the run's last record (its init, before the
     first). No allowance: every "later than" of this run rests on it. (now: an aware datetime.)"""
-    clock_not_before(dt.datetime.fromisoformat(run.chain[-1]['at'] if run.chain else run.m['created_at']), now)
+    clock_not_before(dt.datetime.fromisoformat(run.chain[-1]['at'] if run.chain else run.m['created_at']), now, limits_of(run))
 
-def clock_not_before(last, now):
+def limits_of(run):
+    """The instants after which this run cannot be completed any more, as far as they are known: [(what, instant)]."""
+    state, out = chain_state(run.chain), []
+    due = (chain_facts(run.chain, 'closed-configuration') or {}).get('first_due_utc_seconds')
+    if is_int(due) and any([state.get(n) != 'PASS' for n in FIRST_DUE_STEPS]):
+        out.append(('control-activation and schedule-activation must be closed one hour before the first due', dt.datetime.fromtimestamp(due, dt.timezone.utc) - FIRST_DUE_MARGIN))
+    if run.m.get('kind') == 'sitting' and state.get('closed-configuration') != 'PASS' and last_full_comparison(run) is not None:
+        out.append(('closed-configuration must be closed within 6 hours of the last full comparison', last_full_comparison(run) + BASELINE_MAX_GAP))
+    return out
+
+WHICH_CLOCK = 'IF_THE_NETWORK_SAYS_THE_SAME_TIME_WAIT_AND_NEVER_SET_IT'
+
+def clock_not_before(last, now, limits=()):
+    """Round 23 (N25, rt-nemesis clock_set_right): the run cannot know which of the two was wrong: the clock now (it is behind the network), or the clock when the last
+    record was written (it was ahead, and is right now). Only the network says it. Setting a right clock to please this rule makes every later comparison with Railway wrong."""
     if now < last:
-        wait = math.ceil((last - now).total_seconds())
-        raise refused_with('CLOCK_IS_BEHIND_THE_LAST_RECORD:' + ('WAIT_%d_SECONDS_AND_TRY_AGAIN' % wait if wait <= 120 else 'THE_CLOCK_IS_WRONG_SET_IT_AND_TRY_AGAIN'), [
-            {'clock_now': now.isoformat(), 'last_record': last.isoformat(), 'how': 'compare the clock of this computer with the time of the network'}])
+        wait, until = math.ceil((last - now).total_seconds()), last.replace(microsecond=0) + dt.timedelta(seconds=1)
+        shown = {'utc': stamp(until), **({'america_los_angeles': until.astimezone(LA_TZ).strftime('%Y-%m-%d %H:%M:%S %Z')} if LA_TZ is not None else {})}
+        costs = [{'if_you_wait': what, 'by_utc': stamp(at), 'left_then': '%d minutes' % ((at - until).total_seconds() // 60) if at > until else
+                  'none: this run cannot be completed. Do not set the clock, change nothing on Railway and contact the coordinator'} for what, at in limits]
+        raise refused_with('CLOCK_IS_BEHIND_THE_LAST_RECORD:' + ('WAIT_%d_SECONDS_AND_TRY_AGAIN' % wait if wait <= 120 else WHICH_CLOCK), [
+            {'clock_now': now.isoformat(), 'last_record': last.isoformat(), 'nothing_is_lost': 'nothing was begun, closed or stopped by this refusal',
+             'first': 'compare the clock of this computer with https://time.gov or a phone'},
+            {'if_they_differ': 'this clock is wrong: turn on "Set time and date automatically" (System Settings), so that it shows the time of the network, and give the same command again'},
+            {'if_they_agree': 'this clock is right, and it was ahead when the last record was written. NEVER set it to another time than the network\'s: what Railway shows would then be older '
+                              'than your steps, and they could not be closed. Wait until the time below, then give the same command again', 'wait_until': shown,
+             'afterwards': 'what you read, committed or deployed before that time counts as older than the last record: read it again then, and where the close asks for it, deploy once more (never the one-shot of compliance-commission)'},
+            *costs])
 
 def within_six_hours(at, now, code):
     clock_not_before(at, now)

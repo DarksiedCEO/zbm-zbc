@@ -380,7 +380,7 @@ class NoAnswer(r18.Base):
         self.new_run("baseline")
         run = sr.open_run(self.run, self.plan)[0]
         late = sr.dt.datetime.fromisoformat(run.chain[-1]["at"]) - sr.dt.timedelta(minutes=5)
-        self.assertEqual(refused(sr.six_hour_rule, run, "closed-configuration", late), "CLOCK_IS_BEHIND_THE_LAST_RECORD:THE_CLOCK_IS_WRONG_SET_IT_AND_TRY_AGAIN")
+        self.assertEqual(refused(sr.six_hour_rule, run, "closed-configuration", late), "CLOCK_IS_BEHIND_THE_LAST_RECORD:IF_THE_NETWORK_SAYS_THE_SAME_TIME_WAIT_AND_NEVER_SET_IT")
 
     def test_rule_6_another_device_number_is_no_other_directory(self):
         """rt-labyrinth device.py: status said VALID and every close refused for good after a restart. Path and inode bind, and the

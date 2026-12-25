@@ -455,7 +455,7 @@ class Clock(r18e.Base):
     def test_begin_close_and_the_record(self):
         begin = lambda: self.begin(self.ev(self.files()[0]), self.ev(self.files()[1]))  # noqa: E731
         wait = "CLOCK_IS_BEHIND_THE_LAST_RECORD:WAIT_%d_SECONDS_AND_TRY_AGAIN"
-        wrong = "CLOCK_IS_BEHIND_THE_LAST_RECORD:THE_CLOCK_IS_WRONG_SET_IT_AND_TRY_AGAIN"
+        wrong = "CLOCK_IS_BEHIND_THE_LAST_RECORD:IF_THE_NETWORK_SAYS_THE_SAME_TIME_WAIT_AND_NEVER_SET_IT"
         cases = ((0.000001, wait % 1), (2.5, wait % 3), (120, wait % 120), (120.1, wrong), (7200, wrong))
         for behind, code in cases:
             with self.under(behind):
