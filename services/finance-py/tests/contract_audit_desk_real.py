@@ -6,8 +6,8 @@ modules are kept apart and put in place for every request that enters it. Prints
 
 The path: no contract and no search yet: everything refuses -> the client accepts MSA and SOW on the page -> Andre
 records the OFAC search -> the job asks for the activation -> ALLOW -> the job drafts at the SOW's price -> Andre
-approves -> the job makes the page -> the client pays -> an open dispute is visible -> it is lost: the invoice reads
-``issued`` again, and the job still sees that everything was taken back and gets no new page.
+approves -> the same order accepted on a second link is not billed again -> the job makes the page -> the client pays:
+``deliver_ok`` -> an open dispute is visible -> it is lost: everything went back, and the job gets no new page.
 """
 
 from __future__ import annotations
@@ -127,11 +127,14 @@ def main() -> int:
         approve("sow_revenue_recovery", s["version"], s["sha256"])
         docs = [{"doc_id": "client_msa", "version": "1.0", "doc_sha256": m["sha256"]},
                 {"doc_id": "sow_revenue_recovery", "version": s["version"], "doc_sha256": s["sha256"]}]
-        link = lx.ok(lx.apost("/legal/v1/client-acceptance-invitations",
-                              {"request_id": LH.rid(), "party_ref": "client:acme-1", "documents": docs,
-                               "display": {"client_legal_name": "Acme LLC", "notice_email": "legal@acme.example",
-                                           "contact_first_name": "Pat", "sow_number": "AJ-0123456789AB",
-                                           "sow_title": "Revenue Recovery Audit"}}), 201)
+
+        def invite():
+            return lx.ok(lx.apost("/legal/v1/client-acceptance-invitations",
+                                  {"request_id": LH.rid(), "party_ref": "client:acme-1", "documents": docs,
+                                   "display": {"client_legal_name": "Acme LLC", "notice_email": "legal@acme.example",
+                                               "contact_first_name": "Pat", "sow_number": "AJ-0123456789AB",
+                                               "sow_title": "Revenue Recovery Audit"}}), 201)
+        link = invite()
         to_legal = Into(LEGAL, lx.client._transport)
         legal_token, legal_callers = LH.SERVICE_TOKEN, LH.CALLERS
     ports.legal = HttpLegal37("http://testserver", legal_token, legal_callers["compliance_38"], transport=to_legal,
@@ -230,10 +233,17 @@ def main() -> int:
     with FIN:
         r = fx.post(f"/fin/v1/invoices/{iid}/decision", {**decision, "request_id": FH.rid()}, andre=FH.ANDRE_TOKEN)
         out["andre_approves"] = [r.status_code, r.json().get("invoice", {}).get("status")]
+    # --- the same order on a second link -------------------------------------------------------------------------
+    with LEGAL:
+        again = invite()
+    with PORTAL:
+        out["second_link"] = PH.form_post(page_app, token=again["token"]).status
+    sows = [x for x in job("legal", "GET", accepted)[1]["sows"] if x["acceptance_id"] != ref["acceptance_id"]]
+    out["second_link_billed"] = [draft({k: x[k] for k in ref}, "750.00")[0] for x in sows]
 
     def look():
         _, st = job("fin", "GET", f"/fin/v1/invoices/{iid}/audit-status")
-        return [st[k] for k in ("status", "money_seen", "taken_back", "dispute", "held", "page")]
+        return [st[k] for k in ("status", "state", "deliver_ok", "stripe", "dispute", "past_dispute", "page")]
 
     def pay_page():
         return job("fin", "POST", f"/fin/v1/invoices/{iid}/stripe-checkout", {"request_id": f"aj-page-{next(n)}"})
@@ -254,6 +264,7 @@ def main() -> int:
     event("charge.dispute.closed", {"id": du, "object": "dispute", "payment_intent": pi})
     out["lost"] = look()
     out["page_after_loss"] = pay_page()[0]
+    out["status_fields"] = sorted(job("fin", "GET", f"/fin/v1/invoices/{iid}/audit-status")[1])
     with COMP:
         CG.attest(cx, "acme-1", result="potential_match")
     out["after_a_hit"] = clearance(msa=msa)

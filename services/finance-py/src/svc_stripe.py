@@ -720,7 +720,8 @@ class StripeMixin:
             truth["payout"] = g.call("stripe", "payout", (ev["object_id"],),
                                      lambda: port.payout(ev["object_id"]), StripePayout(False))
         p = truth.get("payment")
-        if kind == "charge" and p is not None and p.available and not p.found and self._known_payment(ev["payment_intent"]):
+        if kind in ("charge", "payment") and p is not None and p.available and not p.found and self._known_payment(
+                ev["object_id"] if kind == "payment" else ev["payment_intent"]):
             truth["payment"] = p = StripePayment(False)      # a payment Finance knows is never "not there"
         if p is not None and p.available and p.found and self._refunds_wanted(p, ev["type"], ev["taken"]):
             truth["refunds"] = g.call("stripe", "refunds", (p.payment_intent,),
@@ -1517,6 +1518,8 @@ class StripeMixin:
     def _stripe_payment(self, op: Op, p: StripePayment) -> str:
         if not p.found:
             return "unknown_payment"
+        if p.status == "succeeded" and not p.charge:
+            raise Unavailable("Stripe shows a succeeded payment without its charge; retried later")
         rct = rid("rct", "stripe", p.payment_intent)
         rc = op.get("receipts", rct)
         if p.charge_status == "failed" and rc is not None:

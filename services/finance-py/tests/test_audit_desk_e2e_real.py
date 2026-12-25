@@ -43,11 +43,16 @@ def test_the_draft_is_this_clients_sow_at_its_price_and_andre_decides(run):
 
 
 def test_paid_disputed_lost_is_visible_and_nobody_is_asked_to_pay_again(run):
-    assert run["page"] == [200, "open", "750.00", ["issued", False, "none", "none", False, "open"]]
-    assert run["paid"] == ["paid", True, "none", "none", False, "ended"]
-    assert run["disputed"] == ["paid", True, "none", "open", False, "ended"]
-    assert run["lost"] == ["issued", True, "full", "lost", False, "ended"]
+    assert run["page"] == [200, "open", "750.00", ["issued", "none", False, "not_needed", "none", "none",
+                                                          "open"]]
+    assert run["paid"] == ["paid", "here", True, "ok", "none", "none", "ended"]
+    assert run["disputed"] == ["paid", "disputed", False, "ok", "open", "none", "ended"]
+    assert run["lost"] == ["issued", "gone", False, "ok", "none", "lost", "ended"]
     assert run["page_after_loss"] == 409
+
+
+def test_an_order_accepted_on_a_second_link_is_billed_once(run):
+    assert run["second_link"] == 200 and run["second_link_billed"] == [409], run["second_link_billed"]
 
 
 def test_a_retired_sow_is_not_in_force(run):

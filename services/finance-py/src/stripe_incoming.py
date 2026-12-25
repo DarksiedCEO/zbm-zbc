@@ -299,8 +299,6 @@ class StripeIncoming:
             return StripePayment(False, reason="stripe unavailable")
         try:
             ch = doc.get("latest_charge") if isinstance(doc.get("latest_charge"), dict) else {}
-            if doc.get("status") == "succeeded" and not ch:
-                return StripePayment(False, reason="a succeeded payment without its charge")
             back = ch.get("amount_refunded")
             if ch and (type(back) is not int or not 0 <= back <= doc["amount_received"] and ch.get("status") == "succeeded"
                        or back < 0):
