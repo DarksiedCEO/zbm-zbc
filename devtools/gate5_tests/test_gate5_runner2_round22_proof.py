@@ -70,10 +70,10 @@ class WhoWritesAStop(unittest.TestCase):
             who |= {(where, ast.unparse(k.value)) for k in n.keywords if k.arg == "who"} if name == "stop_sighted" else set()
             if name in ("Owners", "owners", "own_run"):
                 made.add((where, name))
-        self.assertEqual(who, {("_key_store_first", "who"), ("latch_read", "who"), ("Run.sighted", "None if self.m is None else Owners(self.m['run_id'], self.m['run_id'])"), ("status.look", "here[0]"),
+        self.assertEqual(who, {("_key_store_first", "who"), ("latch_read", "who"), ("Run.sighted", "self.own_place()"), ("status.look", "here[0]"),
                                ("sitting1_is_stopped", "who"), ("Command.look_at_sitting1", "Owners(bound)"), ("stop_without_the_records", "who"),
                                ("left_the_question", "who")})  # round 25: what stop_without_the_records got from owners()
-        self.assertEqual(made, {("", "Owners"), ("owners", "Owners"), ("owners", "own_run"), ("Run.sighted", "Owners"), ("Command.look_at_sitting1", "Owners"), ("sitting1_is_stopped", "Owners"),
+        self.assertEqual(made, {("", "Owners"), ("owners", "Owners"), ("owners", "own_run"), ("Run.own_place", "Owners"), ("Command.look_at_sitting1", "Owners"), ("sitting1_is_stopped", "Owners"),
                                 ("sitting1_is_stopped", "owners"), ("_key_store_first", "owners"), ("status", "owners"), ("stop_without_the_records", "owners")})
 
 

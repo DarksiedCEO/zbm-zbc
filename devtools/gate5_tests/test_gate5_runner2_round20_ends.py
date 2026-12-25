@@ -50,8 +50,8 @@ HALTS = {("Command.look_at_sitting1", "'SITTING1_STOPPED'"), ("Run._commit", "'R
 SEEN = {("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"), ("latch_read", "found=('KEY_STORE',),of=run_id,who=who"), ("load_chain", "found=('CHAIN',)"),
         ("_key_store_first", "found=('CHAIN',),of=x,who=who"), ("_key_store_first", "found=('KEY_STORE',),of=x,who=who"), ("_key_store_first", "who=who"),
         ("status.look", "found=tuple(found),of=here[0].place or here[0].own,who=here[0]"), ("sitting1_is_stopped", "who=who"), ("Command.look_at_sitting1", "who=Owners(bound)"),
-        ("Run.sighted", "who=None if self.m is None else Owners(self.m['run_id'], self.m['run_id'])"), ("_stop", "decided='STOP_COMMAND'"),
-        ("stop_without_the_records", "decided='STOP_COMMAND',who=who"), ("left_the_question", "who=who")}  # round 21 (J6): the same typed stop; no record can be written
+        ("Run.sighted", "who=self.own_place()"), ("_stop", "decided='STOP_COMMAND'"),
+        ("stop_without_the_records", "decided='STOP_COMMAND',who=who"), ("left_the_question", "who=who,found=('KEY_STORE',) if 'SET' in latched.values() else ()")}  # round 21 (J6): the same typed stop; no record can be written
 
 
 def nodes(tree=TREE, where=()):
@@ -126,13 +126,14 @@ CLAUSES = {
     "Run.append": ["Refused answer"], "RunLock.__enter__": ["OSError raise"], "StopWatch.look": ["Refused answer"],
     "WriterQuestion.ask": ["BrokenPipeError raise"], "_begin": ["BaseException raise"], "_close": ["BaseException answer"],
     "_drop": ["FileNotFoundError answer", "OSError answer"], "_git": ["UnicodeDecodeError raise"],
-    "_guard_fatal_text": ["(ValueError, RecursionError) answer"], "_key_store_first": ["Refused answer", "Refused answer", "Refused answer"],
+    "_guard_fatal_text": ["(ValueError, RecursionError) answer"],
+    "_key_store_first": ["Refused answer", "Refused answer", "Refused answer", "Refused answer"],
     "_kill_group": ["(ProcessLookupError, PermissionError) answer", "subprocess.TimeoutExpired answer"],
     "_mark_stop": ["FileExistsError answer", "OSError answer", "OSError answer"], "_run_writer": ["Refused raise", "Refused answer"],
     "_stop": ["Refused raise", "OSError answer", "(Refused, OSError) answer"], "_there": ["OSError answer"],
     "_there_by_path": ["FileNotFoundError answer", "OSError answer"], "_tmp_with": ["BaseException raise"],
     "_verify_kind": ["freeze_plan.Refused raise", "(ValueError, TypeError, AttributeError, KeyError) raise", "Refused raise"],
-    "_wait_watching_stop": ["subprocess.TimeoutExpired raise"],
+    "_wait_watching_stop": ["subprocess.TimeoutExpired raise"], "all_damage.read": ["Refused answer"],
     "ask": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
     "baseline_check": ["Refused raise", "freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError) raise"],
     "begin": ["Interrupted raise"],
@@ -151,7 +152,8 @@ CLAUSES = {
     "items_gone": ["Refused answer"], "keep_plan": ["(Refused, OSError) answer"], "latch_stop": ["(Refused, OSError) answer"],
     "latches": ["(Refused, OSError) answer"], "left_the_question": ["Refused answer"], "load_evidence_full": ["Refused raise", "Exception raise"],
     "look_patiently": ["Refused raise"], "marks_of_two": ["FileNotFoundError answer", "OSError answer"],
-    "may_be_named": ["freeze_plan.Refused answer"], "open_run": ["Refused raise", "Refused raise"], "opened": ["OSError answer"],
+    "may_be_named": ["freeze_plan.Refused answer"], "no_file_there": ["FileNotFoundError answer", "OSError answer"],
+    "open_run": ["Refused raise", "Refused raise"], "opened": ["OSError answer"], "own_end": ["Refused answer"],
     "own_run": ["Refused answer", "Refused answer"], "owners": ["Refused answer", "FileNotFoundError answer", "OSError answer"],
     "plan_of": ["Refused raise"],
     "read_fingerprint": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
@@ -173,8 +175,8 @@ CLAUSES = {
     "stop_without_the_records": ["Interrupted raise", "Refused raise"],
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"], "too_late": ["Refused answer"],
     "typed_instant": ["Refused raise"], "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"],
-    "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"], "writer_state_to_disk": ["OSError raise"],
-    "writer_word": ["Refused answer", "Refused answer"], "wrote_it_all": ["Refused answer"]}
+    "whole_file": ["Refused raise"], "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"],
+    "writer_state_to_disk": ["OSError raise"], "writer_word": ["Refused answer", "Refused answer"], "wrote_it_all": ["Refused answer"]}
 
 
 class Killed(BaseException):

@@ -1439,14 +1439,21 @@ def all_damage(error, d, known):
     bound, seq = DIR_ANCHOR.fullmatch(known.anchor or ''), 0
     with contextlib.suppress(Refused):
         seq = parse_head(known.head)[0]
-    bad, m_sha = [], sha_of(d / MANIFEST)
-    if m_sha is None or (bound is not None and m_sha != bound.group(2)):
+    bad, unread, m_sha = [], [], None
+
+    def read(n, how):
+        try:
+            return how()
+        except Refused:
+            unread.append(n)
+    m_sha = read(MANIFEST, lambda: sha_of(d / MANIFEST))
+    if MANIFEST not in unread and (m_sha is None or (bound is not None and m_sha != bound.group(2))):
         bad.append(MANIFEST)
-    here = {n: own_record(d, n, known.key, known.run_id) for n in names if RECORD_FILE.fullmatch(n)}
+    here = {n: read(n, lambda n=n: own_record(d, n, known.key, known.run_id)) for n in names if RECORD_FILE.fullmatch(n)}
     whole = lambda i: (here.get('rec-%04d.json' % i) or {}).get('seq') == i  # noqa: E731
-    bad += ['rec-%04d.json' % i for i in range(1, seq + 1) if not whole(i)]
-    past = sorted(n for n in here if int(n[4:8]) > seq)
-    lines = [{'file': n, 'it_is': 'not what the runner wrote' if n in names else 'missing'} for n in bad]
+    bad += ['rec-%04d.json' % i for i in range(1, seq + 1) if not whole(i) and 'rec-%04d.json' % i not in unread]
+    past = sorted(n for n in here if int(n[4:8]) > seq and n not in unread)
+    lines = [x for n in unread for x in not_read(n)] + [{'file': n, 'it_is': 'not what the runner wrote' if n in names else 'missing'} for n in bad]
     if bad:
         lines.append({'how': 'put ALL of these files back into this same directory, from a copy, exactly as they were, BEFORE you give any command. Then give the same command again. '
                              'Without an exact copy of each this run is lost: `stop` stops it for good; contact the coordinator'})
@@ -1768,8 +1775,12 @@ def _key_store_first(d, ks):
         except Refused as e:
             errors[x].append(e)
         names = names_in(d) if names is None else names
-        if own_end(d, names, key, x) or (seq and unlanded(d, names, seq, head_sha)):
-            seen.append(stop_sighted(d, 'CHAIN', found=('CHAIN',), of=x, who=who))
+        for ended in (lambda x=x, key=key: own_end(d, names, key, x), lambda seq=seq, head_sha=head_sha: seq and unlanded(d, names, seq, head_sha)):
+            try:
+                if ended():
+                    seen.append(stop_sighted(d, 'CHAIN', found=('CHAIN',), of=x, who=who))
+            except Refused as e:
+                errors[x].append(e)
     known.seen = together(seen)
     with contextlib.suppress(Refused, OSError):  # also a STOP file or a marker alone: with the latch nothing that happens to the files can erase it (L1)
         seen.append(stop_sighted(d, 'STOP_SEEN', who=who))
@@ -1845,17 +1856,47 @@ def latches(d, who, ks, sighting, known=()):
             out[x] = unread(e)
     return out
 
+def whole_file(p):
+    """The bytes of a small file of the run, or None where it is proven that no ordinary file of the runner's is there (nothing, a link, a folder, a larger one). Round 26 (rt-blackout BLACKOUT-1):
+    a disk that gives no answer is neither: it refuses, so that `not read` is never taken for `not ours` or `not there`, and nothing is judged or removed by it."""
+    try:
+        return bounded_read(p, RECORD_LIMIT, 'RUN_FILE')
+    except Refused as e:
+        if str(e) != 'RUN_FILE_UNREADABLE' or no_file_there(p):
+            return None
+        raise refused_with('RUN_STATE_UNREADABLE:FILE', not_read(Path(p).name)) from None
+
+def no_file_there(p):
+    """Whether a file that could not be opened is proven to be none of the runner's: nothing stands there, or something that is no ordinary file."""
+    name, where = inside(p)
+    try:
+        return not stat.S_ISREG(os.lstat(name, **where).st_mode)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+
 def own_record(d, name, key, run_id):
-    """The record in this file if this run's key proves it, else None: a file of another run, an empty one, one that cannot be read."""
+    """The record in this file if this run's key proves it, else None: a file of another run, an empty one. One that cannot be read refuses (whole_file)."""
+    data = whole_file(d / name)
     with contextlib.suppress(Refused, RecursionError):
-        r = strict_json(bounded_read(d / name, RECORD_LIMIT, 'RECORD'), 'RECORD')[1]
+        r = strict_json(data or b'', 'RECORD')[1]
         if key is not None and r.get('run_id') == run_id and mac_ok(key, r):
             return r
     return None
 
 def own_end(d, names, key, run_id):
-    """Whether a STOP or FAIL record of this run is here, whatever its number: only a halt writes one (L7, L10)."""
-    return any([(own_record(d, n, key, run_id) or {}).get('status') in ('STOP', 'FAIL') for n in sorted(names) if RECORD_FILE.fullmatch(n)])
+    """Whether a STOP or FAIL record of this run is here, whatever its number: only a halt writes one (L7, L10). One that cannot be read hides nothing of the others; if none of them says it, that is no answer."""
+    unread = None
+    for n in sorted(names):
+        try:
+            if RECORD_FILE.fullmatch(n) and (own_record(d, n, key, run_id) or {}).get('status') in ('STOP', 'FAIL'):
+                return True
+        except Refused as e:
+            unread = e
+    if unread is not None:
+        raise unread
+    return False
 
 def unlanded(d, names, seq, head_sha):
     """R22-Q1: the bytes of the head's record that a crash (or an error) between the head and the link left behind: [their names]."""
@@ -1864,10 +1905,9 @@ def unlanded(d, names, seq, head_sha):
     return [n for n in names if PREPARED.fullmatch(n) and sha_of(d / n) == head_sha]
 
 def sha_of(p):
-    """The sha256 of a small file of the run, or None if it cannot be read."""
-    with contextlib.suppress(Refused):
-        return sha(bounded_read(p, RECORD_LIMIT, 'RUN_FILE'))
-    return None
+    """The sha256 of a small file of the run, or None if none is there. One that cannot be read refuses (whole_file)."""
+    data = whole_file(p)
+    return None if data is None else sha(data)
 
 def strange(d, names, m_sha):
     """The temporary files here that are neither the manifest's own bytes (an init that was killed after its link) nor the writer's."""
@@ -2134,7 +2174,15 @@ class Run:
         return self.chain.stopped or self.latched or self.sighted('STOP_SIGHTED') is not None
     def sighted(self, where, **more):
         """stop_sighted for this run: loaded, so this is its own directory at its own place (bound_here, the manifest's HMAC)."""
-        return stop_sighted(self.d, where, who=None if self.m is None else Owners(self.m['run_id'], self.m['run_id']), **more)
+        return stop_sighted(self.d, where, who=self.own_place(), **more)
+    def own_place(self):
+        return None if self.m is None else Owners(self.m['run_id'], self.m['run_id'])
+    def ask_the_latch(self):
+        """Round 26 (rt-splitsecond R25-S1): the key-store latch, asked again: a `stop` beside this command may have found no room on the disk, and then only the key store holds it. Set: the next
+        stop_seen stops this command. No answer refuses."""
+        if self.m is not None and not self.latched:
+            self.latched = latch_read(self.d, self.m['run_id'], self.ks, self.own_place())
+        return self.latched
     def head_code(self):
         return (self.chain.head_sha if self.m is not None else ZERO)[:8]
     def status(self, name):
@@ -2149,7 +2197,7 @@ class Run:
         with signals_blocked():
             r = self._append(name, status, evidence_sha, note, facts)
             try:
-                sighted = status not in ('FAIL', 'STOP') and look_patiently(lambda: self.sighted('STOP_FILE_DURING_RECORD')) is not None
+                sighted = status not in ('FAIL', 'STOP') and look_patiently(lambda: self.sighted('STOP_FILE_DURING_RECORD') is not None or self.ask_the_latch())
             except Refused:
                 sighted = False  # round 20: no answer: the record stands; every caller looks again (the writer's GO, the frame's last look)
             if sighted:
@@ -2161,6 +2209,7 @@ class Run:
     def _append(self, name, status, evidence_sha, note, facts):
         live = status not in ('FAIL', 'STOP')
         if live:
+            self.ask_the_latch()
             stop_seen(self, name, 'STOP_SEEN_AT_RECORD')  # round 17: e.g. a STOP that landed during a confirmation
             clock_goes_on(self, dt.datetime.now(dt.timezone.utc))
         if live and self.m['kind'] == 'admission':
@@ -2200,21 +2249,21 @@ class Run:
                     claim_held(identity, self.m['run_id'], name, self.ks)
                 self._commit(tmp, r, seq, sha(data), live)
             finally:
-                if not self.announced:
+                if not self.announced and not (starts and self.status(name) is None):  # round 26 (R25-S2): a halt in between writes its own record, and these bytes still account for the claims
                     _drop(tmp)
             if starts:
                 self._begun_for_good(name)
             self._sync_record()
-        if status in ('STOP', 'FAIL'):  # it takes the place of what never landed
-            drop_prepared(self.d)
+        if status in ('STOP', 'FAIL'):  # it takes the place of what never landed; but the bytes of a one-time begin that was cut off stay: they account for its claims (round 26, rt-splitsecond R25-S2)
+            drop_superfluous(self)
         return r
 
     def _begun_for_good(self, name):
         """Round 22 (L18): before GO, and before the sync that follows: no prepared bytes are left that would later say this one-time step was cut off before its record. While
         they cannot be removed there is no GO."""
         for delay in (*self.SYNC_RETRY_SECONDS, None):
-            with contextlib.suppress(OSError):  # one failed look is no answer
-                drop_prepared(self.d)
+            with contextlib.suppress(OSError, Refused):  # one failed look is no answer
+                drop_superfluous(self)
                 if name not in cut_off(self.d, self.key, self.m['run_id']):
                     return
             need(delay is not None and retry_wait(delay), 'PREPARED_BYTES_LEFT_NO_GO')
@@ -2353,12 +2402,15 @@ def _drop(tmp):
         except OSError:
             continue
 
-def drop_prepared(d, keep=()):
-    """The prepared bytes of records that commands left which were killed. The caller holds the run lock, and none of them is the proof of a crash (unlanded). keep: those
-    of a one-time step that was cut off before its record (cut_off)."""
-    for n in names_in(d):
-        if PREPARED.fullmatch(n) and n not in keep:
-            _drop(d / n)
+def drop_superfluous(run):
+    """The prepared bytes of records that commands left which were killed. The caller holds the run lock, and none of them is the proof of a crash (unlanded). Round 26 (rt-blackout BLACKOUT-1): the ONE place
+    where a file of a run that this process did not just make is removed, and only one that was read whole, is proven to be this run's own and is needed by nobody: not the bytes of a one-time step that
+    has no record (they alone say that it was cut off and not begun), nor one that could not be read, nor one that is not proven to be ours."""
+    for n in names_in(run.d):
+        with contextlib.suppress(Refused):
+            r = own_record(run.d, n, run.key, run.m['run_id']) if PREPARED.fullmatch(n) else None
+            if r is not None and not (r['step'] in ONE_TIME_STEPS and run.status(r['step']) is None):
+                _drop(run.d / n)
 
 def same_file(a, b):
     (na, wa), (nb, wb) = inside(a), inside(b)
@@ -2637,10 +2689,11 @@ def _open_run(d, ks, frozen, plan_sha, code, create, stopping, known):
 def clear_leftovers(run):
     """Prepared bytes and a second name of the manifest that a killed command left. `stop` does it last, and never fails by it (round 25, rt-blackout BLACKOUT-5): it is no reason not to ask."""
     if run.chain.tail != INTENT_WITHOUT_RECORD:  # there they are the proof of the crash
-        drop_prepared(run.d, [n for step, ns in cut_off(run.d, run.key, run.m['run_id']).items() if run.status(step) is None for n in ns])
+        drop_superfluous(run)
     for e in names_in(run.d):
-        if STRAY_TMP.fullmatch(e) and not WRITER_TMP.fullmatch(e) and sha_of(run.d / e) == run.m_sha:
-            _drop(run.d / e)  # the manifest's own bytes under a second name (L11)
+        with contextlib.suppress(Refused):  # not read: it stays
+            if STRAY_TMP.fullmatch(e) and not WRITER_TMP.fullmatch(e) and sha_of(run.d / e) == run.m_sha:
+                _drop(run.d / e)  # the manifest's own bytes under a second name (L11)
 
 def sitting1_binding(path, target):
     """Round 10: read and verify a completed sitting-1 run for an admission run (Railway `target` = plan_target of
@@ -2830,8 +2883,8 @@ def registry_told(e, ks, target=None, run=None):
             onetime_not_lost(ks, target, claims, run)
         anchor = re.fullmatch('([0-9]{1,9}):([0-9a-f]{64})', ks.get_registry(registry_id()) or '')
     except Refused as first:
-        if str(first).startswith((LATCH_LOST, RECORD_GONE)):
-            return first
+        if not str(first).startswith('KEYSTORE_'):
+            return first  # also: a file of the run that gives no answer says nothing, so nothing is ordered
     if code != 'EVIDENCE_REGISTRY_CONFLICT' and anchor is not None and size <= int(anchor.group(1)):
         means = 'claims are missing in the record of used evidence, or damaged: the keychain knows %s of them. Nothing goes on while it lasts' % anchor.group(1)
         how = ('put this one directory back as it was after the last command of any run, and give the same command again. An older copy is refused again. Put back nothing else, above all not the keychain. '
@@ -5852,6 +5905,8 @@ class Command:
                     if kind is not None:
                         raise error from None  # the command refuses already, with its own reason
                     raise
+                if run is not None and not run.halted and kind is None and run.landed is not None and self.name != 'stop':
+                    look_patiently(run.ask_the_latch)  # before it says that something may be done
                 if run is not None and not run.halted and not stop_complete(run):  # stop_seen looks again
                     stop_seen(run, self.name, 'STOP_SEEN_AT_END_OF_COMMAND', 'RUN_STOPPED_DURING_COMMAND', revoke_steps=self.passed(run))
                 left = undurable(sighting, run is not None and run.latched)
@@ -6242,7 +6297,7 @@ def ask_railway(name, how_so):
 
 def cut_off(d, key, run_id):
     """The one-time steps whose begin was cut off before its record was in place: {step: {the name of the bytes it prepared: the claims they account for, the evidence they
-    name and their own sha256}}."""
+    name and their own sha256}}. Bytes that cannot be read refuse: without them nobody can say whether the step was begun."""
     out = {}
     for n in names_in(d):
         r = own_record(d, n, key, run_id) if PREPARED.fullmatch(n) else None
@@ -6313,12 +6368,14 @@ def left_the_question(d, who, code):
         return refused_with(code, [{'lies_at_this_path': lies, 'how': credential_plan.how_of(code), 'what_it_means':
                                     'it was not found out whose it is, so nothing about any run is known from it. `status` says how the run itself stands'}]) if lies else Refused(code)
     try:
-        sighting = stop_sighted(d, 'STOP_SEEN', who=who)
+        latched = latches(d, who, keystore(), None)  # round 26 (rt-splitsecond R25-S3): the key store may be the only one that took it
+        sighting = stop_sighted(d, 'STOP_SEEN', who=who, found=('KEY_STORE',) if 'SET' in latched.values() else ())
+        need(sighting is not None or set(latched.values()) == {'NOT_SET'}, 'KEYSTORE_READ_FAILED')
     except Refused:
         return refused_with(code, [{'how': credential_plan.how_of(code), 'an_earlier_stop': 'whether one holds could not be read now: `status` says it'}])
     if sighting is None:
         return Refused(code)
-    lines, everyone = whose_stop(who, sighting, {})
+    lines, everyone = whose_stop(who, sighting, latched)
     if not everyone:  # it holds one of two runs, or one of them could not be asked: said by name
         return refused_with(code, [{**lines, 'how': credential_plan.how_of(code)}])
     held = sorted({x for layers in (sighting.layers, *sighting.held.values()) for x in layers})
@@ -6395,8 +6452,8 @@ def stop_without_the_records(d, code):
     named = {'run_id': who.runs[0]} if len(ids) == 1 else {'run_directory': str(d)} if not ids else {
         'the_runs_it_stops': {who.own[:8]: 'the run whose directory this is', who.place[:8]: 'the run whose place this is: its own directory is elsewhere'}}
     show(json.dumps({'why_no_record_can_be_written': code, **named, 'what_it_means':
-                     'another command is running in this run directory. Type the phrase to put your STOP beside it: that command then ends the run at its next look (within a second while the writer runs, '
-                     'else before it records or prints anything more)' if locked else
+                     'another command is running in this run directory. Type the phrase to put your STOP beside it: that command then ends the run before its next record, before it lets the writer start, and before it says that '
+                     'something may be done. While the writer runs it sees only a STOP that the disk took: held_by below says who took yours' if locked else
                      'the phrase stops BOTH of these runs. To stop only one of them: do not answer, put each directory back at its own place, and give `stop` there' if len(ids) == 2 else
                      'the key store gave no answer in time, or refused. Type the phrase to stop the run now, without it' if silent else
                      'this run cannot go on as it is. If this is not the Mac and the user it was begun with, or if you have the missing files: go back to them. Otherwise stop it '
@@ -6419,7 +6476,8 @@ def stop_without_the_records(d, code):
     show(json.dumps({'run': 'STOPPED' if done else 'STOPPING' if who.runs else 'NO_RUN_IS_PROVEN_TO_BE_STOPPED', 'anchored': False, 'why': code,
                      'held_by': (['MARKER' if who.runs else 'MARKER_OF_THIS_PATH'] if sighted.durable else []) + (['KEY_STORE'] if latched else []) + (['STOP_FILE'] if filed else []),
                      **(lines if away(who) or not who.runs or not everyone else {}),
-                     **({'next': 'when the other command has ended: give `stop` again, it writes the records'} if locked else
+                     **({'next': 'when the other command has ended: give `stop` again, it writes the records', **({} if sighted.durable or filed else {'the_disk_did_not_take_it':
+                         'only the key store holds this stop. If the credential writer is running just now, it is not ended by it: press Ctrl-C in its own terminal'})} if locked else
                         {'next': 'the records are not written yet: unlock the keychain and give `stop` again until it answers 0, it writes them (STOP, and FAIL for a begun step)'} if silent else {})}))
     return 'STOPPED' if done else 'STOPPING'
 
@@ -7630,6 +7688,7 @@ def _run_writer(run, frozen, name, binding, binding_sha, pre_sha, pre, captured=
         if sig is not None:
             raise Interrupted(sig)
         # An out-of-band STOP that landed with the record: no GO (the step then fails FAIL + STOP).
+        look_patiently(run.ask_the_latch)  # round 26: a stop that only the key store took
         look_patiently(lambda: stop_seen(run, name, 'STOP_SEEN_BEFORE_GO', 'STEP_FAILED_STOPPED:' + name + ':RUN_STOPPED_BEFORE_GO'))
         with contextlib.suppress(Refused):  # round 20: a line nobody can see is no reason to end a step that took its latch
             show(json.dumps({'step': name, 'status': 'UNKNOWN', 'latch': 'taken', 'planned_writes': writes}))

@@ -1751,7 +1751,8 @@ yet is the run's own; then the keychain is the older one, and there are two ways
 - **`stop` works when nothing else does** (its one limit: "When `stop` cannot work", below): without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
   `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
-  command halts at its next look; then give `stop` again, which writes the records. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but a run could not be asked (`could_not_be_asked` says what to do), or
+  command halts before its next record, before the writer gets its go-ahead and before it says that something may be done; then give `stop` again, which writes the records.
+  [Round 26] If `held_by` names only `KEY_STORE` (the disk took nothing), a credential writer that is ALREADY running is not ended by it: press Ctrl-C in its own terminal. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but a run could not be asked (`could_not_be_asked` says what to do), or
   another command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0; or
   the key store gave no answer in time [Round 23]: the stop holds, its records are not written: unlock the keychain and give `stop` again. **2** refused: this `stop`
   stopped nothing: read the line and give it again.
@@ -1805,7 +1806,8 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
 9. More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.
 10. The keychain, or the Mac, is put back from a backup after secret-provision or compliance-commission was begun (`ONE_TIME_LATCH_LOST`),
    or the record of that step is gone (`ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE`; also when a begin that was cut off before its record
-   left no prepared bytes): the step can never start again, in any run. Look on Railway first, then contact the coordinator.
+   left no prepared bytes): the step can never start again, in any run. Look on Railway first, then contact the coordinator. [Round 26] The runner itself
+   never removes those bytes (`.new-...`) while the step has no record, also not after a disk that gave no answer; do not remove them either.
 11. A command is killed while the keychain waits for an answer, the same command is given again and passes, and only then does the first
    one's write reach the keychain (`CHAIN_HEAD_MISMATCH`, "it names another writing"). The files are right, the key store is not, and the
    runner never corrects it. So, after a kill: if macOS still asks for the keychain password, press Cancel there before you give any
