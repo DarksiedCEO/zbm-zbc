@@ -125,6 +125,9 @@ class World:
         return out
 
     # ---- the service
+    def ledger(self):
+        return LedgerS(self)
+
     def desk(self) -> AuditDesk:
         near = Neighbours(
             LegalS(self),
@@ -136,7 +139,7 @@ class World:
         )
         desk = AuditDesk(
             self.folder,
-            LedgerS(self),
+            self.ledger(),
             near,
             FounderGate(ANDRE),
             self.clock,

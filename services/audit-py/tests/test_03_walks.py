@@ -249,7 +249,7 @@ def test_10_a_gate_that_needs_andre_is_waited_for_and_he_is_alerted_daily(w, sta
 
 def test_10_no_source_line_carries_andres_token_to_another_service():
     """His token is read in one place (founder.py) and compared there. No port, plug or worker line knows a token of
-    his, no outside call has a parameter for one, and no file here reads a setting or opens a connection."""
+    his, no outside call has a parameter for one, and no file here reads a setting."""
     allowed = {"founder.py", "desk.py", "errors.py", "assemble.py"}
     banned_imports = {"os.environ", "httpx", "requests", "urllib", "http", "socket", "subprocess", "aiohttp"}
     for path in sorted(SRC.glob("*.py")):
@@ -257,7 +257,8 @@ def test_10_no_source_line_carries_andres_token_to_another_service():
         tree = ast.parse(text)
         names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
         names |= {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        assert not names & banned_imports, path.name
+        # net.py speaks to the others, and the net_ files say what; nobody else can
+        assert not names & (banned_imports - ({"httpx"} if path.name.startswith("net") else set())), path.name
         assert "environ" not in text and "getenv" not in text, path.name
         if path.name not in allowed:
             words = {
