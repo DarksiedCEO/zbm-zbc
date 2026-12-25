@@ -14,14 +14,11 @@ from _audit_world import (DEAD, STACKED, UNPAID_T, Link, Made, Page, World, cata
                           expected_unpaid, nodes, random_world)
 from _report_html_fx import AT, make_scan
 
-# Red on purpose until the accounts are on the page (PLAN-2 step 1); strict, so the step that builds them must take this
-# line away.
-pytestmark = pytest.mark.xfail(strict=True, reason="PLAN-2: the page has no accounts yet")
 
 # our words for a reason (test) -> what must stand in the page's sentence for it
 REASON = {
     "came back twice": "two different versions", "test order": "test order", "cancelled": "cancelled",
-    "refund": "refund", "not paid": "payment", "automatic": "automatic", "shipping": "shipping",
+    "refund": "refund", "not paid": "has not come in", "automatic": "automatic", "shipping": "shipping",
     "later paid order": "a later paid order has the same items", "too new": "too new to judge",
     "typed": "typed in as an address", "other page": "another kind of page"}
 
@@ -83,7 +80,11 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("name", CASES)
+LATER = pytest.mark.xfail(strict=True, reason="PLAN-2 step 3: updatedAt is not asked of Shopify yet, so it is left out")
+GROUPS = pytest.mark.xfail(strict=True, reason="PLAN-2 step 2: groups of unpaid orders have no end yet")
+
+
+@pytest.mark.parametrize("name", [pytest.param(n, marks=LATER) if "later copy" in n else n for n in CASES])
 def test_the_page_says_what_the_store_holds(name, tmp_path, monkeypatch):
     check_all(CASES[name], tmp_path, monkeypatch)
 
@@ -93,13 +94,19 @@ def test_any_made_up_store(seed, tmp_path, monkeypatch):
     check_all(random_world(seed), tmp_path, monkeypatch)
 
 
-def test_l2_a_promised_check_that_was_switched_off_is_named(tmp_path, monkeypatch):
-    page = page_of(World((Made(1, 1),)), tmp_path, monkeypatch, payments=False, catalog_reads=False)
-    for title in (UNPAID_T, "Dead ends in your store"):
-        assert page.checks[title].startswith("Not checked."), page.checks
-    assert "reads orders, products and menus" not in page.text
+@pytest.mark.parametrize("off, title", [("payments", UNPAID_T), ("catalog_reads", "Dead ends in your store")])
+def test_l2_a_promised_check_that_was_switched_off_is_named(off, title, tmp_path, monkeypatch):
+    page = page_of(World((Made(1, 1),)), tmp_path, monkeypatch, **{off: False})
+    assert page.checks[title].startswith("Not checked."), page.checks
+    assert "real result" not in page.text and ("products and menus" in page.text) == (off == "payments")
 
 
+def test_l2_with_both_switched_off_there_is_no_page(tmp_path, monkeypatch):
+    with pytest.raises(rr_report_html.R.ReportInputError):
+        page_of(World((Made(1, 1),)), tmp_path, monkeypatch, payments=False, catalog_reads=False)
+
+
+@GROUPS
 def test_l6_the_page_names_every_unpaid_order(tmp_path, monkeypatch):
     w = CASES["L6 twenty unpaid orders of one product"]
     page = page_of(w, tmp_path, monkeypatch)
@@ -113,7 +120,7 @@ def test_l6_the_page_names_every_unpaid_order(tmp_path, monkeypatch):
 def test_l10_the_amount_names_the_orders_that_have_one(tmp_path, monkeypatch):
     w = World((Made(1, 2, codes=2), *(Made(i, i, "PARTIALLY_PAID", codes=2) for i in range(2, 11))))
     page = page_of(w, tmp_path, monkeypatch)
-    assert "on 1 of 10 orders; 9 have no amount" in page.text
+    assert page.text.count("on 1 of 10 orders; 9 have no amount") == 2        # the first screen and the section
 
 
 def test_only_a_page_with_every_question_answered_says_it_is_a_real_result(tmp_path, monkeypatch):

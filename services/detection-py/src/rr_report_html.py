@@ -18,8 +18,9 @@ Rules of this file:
     read holds no product title.
   - Weight (``WEIGHTS``) is only what the finding itself shows: shoppers cannot buy there, or it has a dollar figure or
     a price of $0.00, or neither. It is no score.
-  - What was not checked is said, on the first screen and in its own section. "Found nothing" is only ever said of a
-    check that ran.
+  - Every sentence about what a check judged, left out or found comes from the check's account
+    (docs/rr/contracts/check-account.md) and from no other count. The promised checks are a fixed list, so one that did
+    not run is named. "Nothing found" stands without a warning only where enough was judged and the read was not cut.
   - Bounded: ``MAX_HTML_BYTES``. A very long list is cut, and the report says how many lines are missing; totals
     always cover every finding.
 """
@@ -37,10 +38,9 @@ from decimal import Decimal
 
 import rr_report as R
 from agents.discount_misuse import ASSUMPTION as ONE_CODE_ASSUMPTION
-from store_connector.translate import AGENT_COVERAGE
-from zbm_schema.catalog import catalog_gaps
+from zbm_schema.account import CUTS, QUESTIONS, Account, questions_of
 
-HTML_VERSION = "rr-html-2"
+HTML_VERSION = "rr-html-3"
 MAX_HTML_BYTES = 5 * 1024 * 1024        # DESIGN-audit-job.md section 6: the report's limit
 MAX_LIST_ROWS = 2000                    # lines in the full list, all checks together
 SHOWN_ROWS = 5                          # lines per group before the reader is sent to the full list
@@ -119,27 +119,6 @@ GROUP_TEXT: dict[str, tuple[str, str, str, str, str, int]] = {
 ENTITY_NAMES = {"order": "Order", "product": "Product", "product_variant": "Variant", "menu_item": "Menu link",
                 "sku": "SKU", "discount_code": "Code", "platform": "Platform", "subscription": "Subscription",
                 "contract_term": "Contract term"}
-EXCLUDED_TEXT = {
-    "test_order": "test orders", "cancelled": "cancelled orders",
-    "duplicate_in_read": "orders that appeared twice in the read",
-    "order_copies_conflict": "orders that came back twice with different content",
-    "money_format_or_currency": "orders not in US dollars, or with an amount we could not read",
-    "partially_refunded": "orders with a partial refund", "refund_recorded": "orders with a refund",
-    "line_items_over_cap": "orders with too many lines to read in full",
-    "discount_applications_over_cap": "orders with too many discounts to read in full",
-    "order_edited": "orders edited after they were placed",
-    "line_items_refunded_or_removed": "orders with items refunded or removed",
-    "non_code_discount_present": "orders with an automatic or manual discount",
-    "shipping_discount_code_not_modelled": "orders with a shipping discount code",
-    "targeted_discount_code_not_modelled": "orders with a code for selected items only",
-    "per_item_fixed_discount_not_modelled": "orders with a fixed discount per item",
-    "financial_status_authorized": "orders whose payment was only authorized",
-    "financial_status_pending": "orders still waiting for payment",
-    "financial_status_refunded": "refunded orders", "financial_status_voided": "orders with a voided payment",
-    "financial_status_expired": "orders whose payment authorization expired",
-}
-# coverage.payments.left_out: a test, cancelled or repeated copy is not a failed payment the store has.
-NO_FAILURE_REASONS = frozenset({"test_order", "cancelled", "duplicate_in_read"})
 CLASS_WORDS = {"OBSERVED": "read from your store's records", "ESTIMATED": "",
                "MODELED": "from a statistical model"}
 _CLASS_FIELDS = (("OBSERVED", "observed_usd_in_window"), ("ESTIMATED", "estimated_usd_in_window"),
@@ -173,6 +152,7 @@ CSS = (
     "color:var(--soft);display:inline-block}"
     ".weight{font-weight:600;color:var(--deep);margin:0 0 .375rem}.sum .weight{flex:1 1 100%}"
     ".list li{padding:.5rem 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}"
+    ".check ul{margin:.25rem 0 0;font-size:.9375rem;color:var(--soft)}.check ul li{border:0;padding:.125rem 0}"
     ".small{font-size:.9375rem;color:var(--soft);overflow-wrap:anywhere}"
     "@media (max-width:34rem){.sum .amt{text-align:left}}"
     "@media print{@page{margin:16mm}html{font-size:10pt}body{font-size:1rem}main{max-width:none;padding:0}"
@@ -353,8 +333,7 @@ def _amount(row: dict) -> str | None:
 
 def _row_html(row: dict, told: Told) -> str:
     amount = _amount(row)
-    both = (" Another check also flagged this one. Do not add the two amounts."
-            if row["also_claimed_by_another_agent"] else "")
+    both = " Another check also gives an amount for this one. Do not add the two amounts." if row["two_amounts"] else ""
     small = f" <small>{_t(told.ident, 300)}</small>" if told.ident else ""
     return (f'<li><bdi class="id">{_t(told.name, 300)}{small}</bdi>'
             + (f'<span class="amt">{_t(amount)}</span>' if amount else "")
@@ -390,7 +369,10 @@ def _totals(agent: dict) -> list[tuple[str, str]]:
             for c, k in _CLASS_FIELDS if agent.get(k)]
 
 
-def _things(rows: list[dict]) -> str:
+def _things(rows: list[dict], account: Account) -> str:
+    if rows[0]["agent_id"] in R.PAYMENT_AGENT_TITLES:
+        orders = _n(account.found, "unpaid order")
+        return orders + (f", shown as {_n(len(rows), 'group')}" if account.found != len(rows) else "")
     kinds = {r.get("entity_type") or "order" for r in rows}
     words = {"order": "order", "discount_code": "code"}
     if len(kinds) == 1 and kinds <= set(words):
@@ -398,7 +380,16 @@ def _things(rows: list[dict]) -> str:
     return _n(len(rows), "finding")
 
 
-def _groups(rep: dict, methods: dict[str, str]) -> list[Group]:
+def _on(rows: list[dict], things: str) -> str:
+    """What an amount is about: only the findings that have one (L10)."""
+    with_one = sum(1 for r in rows if _amount(r))
+    if with_one == len(rows):
+        return f"on {things}"
+    rest = len(rows) - with_one
+    return f"on {with_one:,} of {things}; {rest:,} {'has' if rest == 1 else 'have'} no amount"
+
+
+def _groups(rep: dict, methods: dict[str, str], accounts: dict[str, Account]) -> list[Group]:
     """Every finding, in groups: first where shoppers cannot buy, then what may cost money (dollar figures first),
     then the rest."""
     out = []
@@ -417,7 +408,9 @@ def _groups(rep: dict, methods: dict[str, str]) -> list[Group]:
                 continue
             title, meaning, action = CHECK_TEXT.get(agent["agent_id"], (_name(agent["agent_id"]), "", ""))
             totals = _totals(agent)
-            out.append(Group(agent, title, meaning, action, _things(rows), COSTS if totals else LOOK,
+            question = questions_of(agent["agent_id"])
+            things = _things(rows, accounts[question[0]]) if question else _n(len(rows), "finding")
+            out.append(Group(agent, title, meaning, action, things, COSTS if totals else LOOK,
                              len(GROUP_TEXT), totals, rows))
     return sorted(out, key=lambda g: (g.weight, not g.totals, g.rank, g.title))
 
@@ -432,8 +425,10 @@ def _summary(groups: list[Group]) -> str:
     for i, g in enumerate(groups):
         amt = "".join(f'<div class="amt">{_t(text)}{f"<span>{_t(kind)}</span>" if kind else ""}</div>'
                       for text, kind in g.totals) or '<div class="amt"><span>no dollar figure</span></div>'
+        partly = bool(g.totals) and not all(_amount(r) for r in g.rows)
+        things = f"{g.things}, amount {_on(g.rows, g.things)}" if partly else g.things
         head = _weight_html(g.weight, "div") if not i or groups[i - 1].weight != g.weight else ""
-        items.append(f'<li>{head}<div class="name">{_t(g.title)}<span>{_t(g.things)}</span></div><div>{amt}</div></li>')
+        items.append(f'<li>{head}<div class="name">{_t(g.title)}<span>{_t(things)}</span></div><div>{amt}</div></li>')
     return (f'<ul class="sum">{"".join(items)}</ul><p class="soft">The order: first where shoppers cannot buy, then '
             "what may cost you money, then what only needs a look. It is not a score.</p>")
 
@@ -443,10 +438,8 @@ def _found_section(g: Group, methods: dict[str, str]) -> str:
     if g.meaning:
         out.append(f"<p>{_t(g.meaning)}</p>")
     for text, kind in g.totals:
-        out.append(f'<p><span class="amt">{_t(text)}</span> on {_t(g.things)}{f" ({_t(kind)})" if kind else ""}.</p>')
-    if not g.agent["covered"]:
-        out.append("<p><strong>We saw only part of your store for this check.</strong> "
-                   f"{_t(_sentence(g.agent['why']))}</p>")
+        out.append(f'<p><span class="amt">{_t(text)}</span> {_t(_on(g.rows, g.things))}'
+                   f'{f" ({_t(kind)})" if kind else ""}.</p>')
     if g.action:
         out.append(f'<p class="do"><strong>What you can do.</strong> {_t(g.action)}</p>')
     shown = g.rows[:SHOWN_ROWS]
@@ -458,60 +451,66 @@ def _found_section(g: Group, methods: dict[str, str]) -> str:
     return "".join(out)
 
 
-def _payment_notes(pc: dict | None) -> list[str]:
-    if not pc:
-        return []
-    out = []
-    matched = sum(_count(v) for v in (pc.get("matched_to_paid") or {}).values())
-    if matched:
-        out.append(f"{_n(matched, 'unpaid order')} had a later paid order for the same items. Where that order came "
-                   "soon after, we took the purchase as completed and did not list it. The later order may be another "
-                   "customer's.")
-    left = pc.get("left_out") if isinstance(pc.get("left_out"), dict) else {}
-    # Any reason but the three that are no failure of the store: one this file does not know yet is said too.
-    unread = sum(_count(v) for k, v in left.items() if k not in NO_FAILURE_REASONS)
-    if unread:
-        out.append(f"{_n(unread, 'unpaid order')} could not be checked (not in US dollars, or a record that could not "
-                   "be read or did not agree with itself). A failed payment among them is not in this report.")
-    if isinstance(pc.get("customer_matching_not_covered"), str) and pc["customer_matching_not_covered"]:
-        out.append("Shopify did not let us compare customers between orders, so unpaid and paid orders were matched "
-                   "by their items only.")
-    return out
+# --- what the checks judged: from their accounts only ----------------------------------------------------------------
+
+NOT_READ = "Not checked. We did not read this part of your store, so we cannot say anything about it."
 
 
-def _not_checked(rep: dict, missing: list[dict]) -> str:
-    w, c = rep["window"], rep["counts"]
-    out = []
-    if missing:
-        items = "".join(f"<li><strong>{_t(_name(a['agent_id']))}.</strong> {_t(_sentence(a['why']))}</li>"
-                        for a in missing)
-        out.append("<p>These checks had no data from your store, or only part of it. Where they found nothing, that is "
-                   f'because we could not look, not because all is well.</p><ul class="list">{items}</ul>')
-    notes = R.without_figure_lines(rep)
-    if w.get("truncated_by"):
-        notes.append("Your store has more orders than one read takes, so older orders were not read. The dates at the "
-                     "top show what was.")
-    if w.get("lookback_limited_by_scope"):
+def _judged(a: Account) -> str:
+    """One account in words."""
+    spec = QUESTIONS[a.question]
+    unit = spec.one if a.read == 1 else spec.many
+    of = f"{a.looked_at:,} of {a.read:,} {unit}"
+    if not a.read:
+        text = f"Could not check. There were no {spec.many} to look at."
+    elif not a.looked_at:
+        text = f"Could not check. We could not judge any of the {a.read:,} {unit}."
+    elif a.found:
+        groups = f", shown as {_n(a.listed, 'group')}" if a.question == "unpaid_orders" and a.listed < a.found else ""
+        text = f"We could judge {of}. Found {a.found:,}{groups}."
+    elif a.enough:
+        text = f"Nothing found in {of}."
+    else:
+        text = f"Nothing found in the {of} we could judge. This is not an all-clear."
+    return text + (f" {CUTS[a.cut_by]}." if a.cut_by else "")
+
+
+def _judged_section(accounts: dict[str, Account]) -> str:
+    items = []
+    for agent_id in R.FIRST_REPORT_AGENTS:
+        mine = [accounts[q] for q in questions_of(agent_id) if q in accounts]
+        if not mine:
+            items.append(f'<li class="check"><strong>{_t(_name(agent_id))}.</strong> {NOT_READ}</li>')
+        for a in mine:
+            why = "".join(f"<li>{_t(text)}: {n:,}.</li>" for text, n in a.reasons())
+            title = _t(QUESTIONS[a.question].title)
+            items.append(f'<li class="check"><strong>{title}.</strong> {_t(_judged(a))}'
+                         + (f" Not judged:<ul>{why}</ul>" if why else "") + "</li>")
+    return ('<section><h2>What we could judge</h2><p>For each thing we looked for: how much of your store we could '
+            f'judge, and what we had to leave out.</p><ul class="list">{"".join(items)}</ul></section>')
+
+
+def _not_checked(rep: dict, accounts: dict[str, Account]) -> str:
+    out, notes = [], R.without_figure_lines(rep)
+    if rep["window"].get("lookback_limited_by_scope"):
         notes.append("Shopify gives us orders from the last 60 days only. Older orders were not read.")
-    excluded = c.get("orders_excluded") if isinstance(c.get("orders_excluded"), dict) else {}
-    parts = [(_count(v), EXCLUDED_TEXT.get(k, str(k).replace("_", " "))) for k, v in sorted(excluded.items())
-             if _count(v)]
-    if parts:
-        total = sum(k for k, _ in parts)
-        notes.append(f"{_n(total, 'order')} left out of the discount check. "
-                     + " ".join(f"{_sentence(text)[:-1]}: {k:,}." for k, text in parts))
-    gaps = catalog_gaps(rep["catalog_counts"]) if rep.get("catalog_counts") else []
-    notes += [_sentence(g) for g in gaps]
-    notes += _payment_notes(rep.get("payment_counts"))
-    notes += [_plain(line) for fn, key in ((R._refund_lines, "refund_counts"), (R._revenue_lines, "revenue_counts"),
-                                           (R._shipping_fee_lines, "shipping_fee_counts"))
-              for line in fn(rep.get(key))]
+    if (rep.get("payment_counts") or {}).get("customer_matching_not_covered"):
+        notes.append("Shopify did not let us compare customers between orders, so unpaid and paid orders were matched "
+                     "by their items only.")
     if notes:
-        out.append("<h3>Left out of the checks that did run</h3>"
-                   f'<ul class="list">{"".join(f"<li>{_t(n)}</li>" for n in notes)}</ul>')
-    out.append("<p>This audit reads orders, products and menus. It does not test your checkout, your ads, your "
-               "emails or your site's speed.</p>")
+        out.append(f'<ul class="list">{"".join(f"<li>{_t(n)}</li>" for n in notes)}</ul>')
+    others = [_name(a["agent_id"]) for a in rep["agents"] if a["agent_id"] not in R.FIRST_REPORT_AGENTS]
+    if others:
+        out.append(f"<p>Not part of this first audit: {_t('; '.join(others))}.</p>")
+    units = {QUESTIONS[q].many for q in accounts}
+    parts = [w for u, w in (("orders", "orders"), ("products", "products"), ("menu links", "menus")) if u in units]
+    out.append(f"<p>This audit read your {_and(parts)}. It does not test your checkout, your ads, your emails or your "
+               "site's speed.</p>")
     return "".join(out)
+
+
+def _and(parts: list[str]) -> str:
+    return ", ".join(parts[:-1]) + (" and " if len(parts) > 1 else "") + parts[-1]
 
 
 def _period(rep: dict) -> str:
@@ -523,53 +522,40 @@ def _period(rep: dict) -> str:
     return f"Store read on {end}" if end else "The dates of the orders read are not known"
 
 
-def _gap_text(missing: list[dict]) -> str:
-    """Why checks could not run, for the first screen. A check no Shopify store read ever feeds is one thing; one that
-    saw a part of this store, or was not run, is another, and is said as such."""
-    never = [a for a in missing if AGENT_COVERAGE.get(a["agent_id"], (True, ""))[0] is False
-             and a["why"] != R.NOT_RUN_WHY]
-    other = len(missing) - len(never)
-    out = ""
-    if never:
-        needs = "it needs" if len(never) == 1 else "they need"
-        out += (f" {_n(len(never), 'more check')} could not run, because {needs} data that we do not "
-                "read from your store, such as ad clicks or abandoned carts.")
-    if other:
-        out += f" {_n(other, 'check')} did not run, or saw only part of your store."
-    return out + (" That costs you nothing extra. See \u201cWhat we did not check\u201d below." if missing else "")
-
-
-def _answer(rep: dict, ran: list[dict], found: list[dict], missing: list[dict]) -> str:
-    c, cc = rep["counts"], rep.get("catalog_counts")
-    read = []
-    if "orders_read" in c:
-        read.append(_n(_count(c["orders_read"]), "order"))
-    if cc:
-        read.append(_n(_count(cc.get("products_read")), "product"))
-        read.append(_n(_count(cc.get("menu_items_read")), "menu link"))
-    seen = f"We read {', '.join(read[:-1]) + ' and ' if len(read) > 1 else ''}{read[-1]}. " if read else ""
-    if not ran and not found:
-        text = "None of our checks could run on your store, so this report cannot say whether anything is wrong."
-    elif not found:
-        text = (f"We ran {_n(len(ran), 'check')} and found nothing wrong. That is a real result: where we could "
-                "look, we saw no problem.")
+def _answer(accounts: dict[str, Account]) -> str:
+    read: dict[str, str] = {}
+    for a in accounts.values():
+        spec = QUESTIONS[a.question]
+        read[spec.many] = _n(a.read, spec.one)
+    found = [a for a in accounts.values() if a.found]
+    whole = R.completeness(accounts)
+    more = " See \u201cWhat we could judge\u201d below."
+    if whole == "no":
+        text = "We could not judge anything in it, so this report cannot say whether anything is wrong." + more
+    elif found:
+        text = f"We looked for {len(QUESTIONS)} kinds of problem and found {len(found)} of them."
+        text += "" if whole == "yes" else " Some things we could judge only in part, or not at all." + more
+    elif whole == "yes":
+        text = (f"We looked for {len(QUESTIONS)} kinds of problem and found none. That is a real result: we could "
+                "judge enough of your store for each of them.")
     else:
-        k = len({a["agent_id"] for a in ran + found})
-        text = ("The one check we ran found something." if k == 1 else
-                f"{'All' if len(found) == k else len(found)} {'' if len(found) == k else 'of the '}{k} checks we ran "
-                "found something.")
-    return f'<p class="lead">{_t(seen + text)}</p><p>{_t(_gap_text(missing).strip())}</p>'
+        text = ("We found nothing, but this is not an all-clear: some things we could judge only in part, or not at "
+                "all." + more)
+    return f'<p class="lead">{_t(f"We read {_and(list(read.values()))}. {text}")}</p>'
 
 
 def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[str]], row_cap: int,
-            sample: bool) -> str:
+            sample: bool, accounts: dict[str, Account]) -> str:
     rows: dict[str, list[dict]] = {}
+    amounts: dict[tuple, int] = {}
     for r in rep["findings"]:
         rows.setdefault(r["agent_id"], []).append(r)
+        if _amount(r):
+            key = (r.get("entity_type") or "order", r["entity_id"])
+            amounts[key] = amounts.get(key, 0) + 1
+    for r in rep["findings"]:
+        r["two_amounts"] = bool(_amount(r)) and amounts[(r.get("entity_type") or "order", r["entity_id"])] > 1
     found = [a for a in rep["agents"] if a["agent_id"] in rows]
-    ran = [a for a in rep["agents"] if a["covered"]]
-    clean = [a for a in ran if a["agent_id"] not in rows]
-    missing = [a for a in rep["agents"] if not a["covered"]]
     shop = f"{_t(rep['shop'], 200)}.myshopify.com"
 
     out = []
@@ -578,8 +564,8 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                    "are real.</p>")
     out.append(f'<header><p class="by">Z Best Media store audit</p><h1><bdi>{shop}</bdi></h1>'
                f'<p class="soft">{_t(_period(rep))}</p></header>')
-    groups = _groups(rep, methods)
-    out.append("<section><h2>The short answer</h2>" + _answer(rep, ran, found, missing))
+    groups = _groups(rep, methods, accounts)
+    out.append("<section><h2>The short answer</h2>" + _answer(accounts))
     if found:
         out.append(_summary(groups))
         if sum(len(g.totals) for g in groups) > 1:
@@ -589,14 +575,8 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
     if found:
         out.append("<section><h2>What we found</h2>" + "".join(_found_section(g, methods) for g in groups)
                    + "</section>")
-    if clean:
-        no_orders = "orders_analysed" in rep["counts"] and not _count(rep["counts"]["orders_analysed"])
-        items = "".join(
-            f"<li><strong>{_t(_name(a['agent_id']))}.</strong> "
-            + ("There were no orders to check." if no_orders and a["agent_id"] in R.AGENT_TITLES else "Nothing found.")
-            + "</li>" for a in clean)
-        out.append(f'<section><h2>Checked, nothing found</h2><ul class="list">{items}</ul></section>')
-    out.append(f"<section><h2>What we did not check</h2>{_not_checked(rep, missing)}</section>")
+    out.append(_judged_section(accounts))
+    out.append(f"<section><h2>What we did not check</h2>{_not_checked(rep, accounts)}</section>")
 
     out.append("<section><h2>How to read the amounts</h2>"
                "<p>An amount without a mark is read directly from your store's records. An amount marked "
@@ -654,6 +634,7 @@ def render_html(scan: dict, *, sample: bool = False, max_bytes: int = MAX_HTML_B
     """The report's bytes for one scan result. Raises ``rr_report.ReportInputError`` for a result no client report
     may be made from. ``sample``: marks the page as made-up data (the CLI only; no route sets it)."""
     rep = R.first_report(scan)
+    accounts = R.scan_accounts(scan)
     rep["taken_at"] = scan["store_coverage"].get("taken_at")
     if not all(isinstance(rep[k], str) and rep[k] for k in ("scan_id", "shop", "snapshot_id")):
         raise R.ReportInputError("the scan does not name itself, its store or its store read")
@@ -664,7 +645,7 @@ def render_html(scan: dict, *, sample: bool = False, max_bytes: int = MAX_HTML_B
     methodologies = {a: sorted(v) for a, v in texts.items()}
     cap = MAX_LIST_ROWS
     while True:
-        data = _render(rep, methods, methodologies, cap, sample).encode("utf-8")
+        data = _render(rep, methods, methodologies, cap, sample, accounts).encode("utf-8")
         if len(data) <= max_bytes:
             return data
         if not cap:
@@ -686,3 +667,9 @@ def html_from_bytes(raw: bytes, *, client_id: str | None = None, sample: bool = 
         raise
     except (KeyError, ValueError, TypeError, AttributeError, ArithmeticError, IndexError, RecursionError) as exc:
         raise R.ReportInputError(f"the scan is not a scan result ({type(exc).__name__})") from None
+
+
+def complete(raw: bytes) -> str:
+    """``yes``, ``partly`` or ``no`` for the bytes ``html_from_bytes`` made a page of: how much of the audit's questions
+    the store let us judge (rr_report.completeness). The person who releases the report sees it beside the page."""
+    return R.completeness(R.scan_accounts(json.loads(raw)))

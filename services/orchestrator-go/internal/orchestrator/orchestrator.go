@@ -133,6 +133,10 @@ type ScanResult struct {
 	// fixture pool.
 	StoreSnapshotID string          `json:"store_snapshot_id,omitempty"`
 	StoreCoverage   json.RawMessage `json:"store_coverage,omitempty"`
+	// Accounts (docs/rr/contracts/check-account.md): for each question the
+	// checks answered, what was read, judged, left out and found, exactly as
+	// the checks closed them. Absent when the snapshot opened none.
+	Accounts []json.RawMessage `json:"accounts,omitempty"`
 	// LedgerEntriesWritten: finding events recorded for this scan (one per
 	// finding; value-basis events are not counted here). LedgerEventsCreated / LedgerEventsAlreadyPresent split every
 	// event of the scan (started, findings, completed) by what the ledger
@@ -396,6 +400,17 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 	}
 
 	d := o.detection
+	var accounts []json.RawMessage
+	kept := func(a client.Answer, err error) ([]client.Finding, error) {
+		accounts = append(accounts, a.Accounts...)
+		return a.Findings, err
+	}
+	opened := func(id string) json.RawMessage {
+		if snap == nil {
+			return nil
+		}
+		return snap.Accounts[id]
+	}
 	agents := []agentCall{
 		{"affiliate-coupon-extension-v1", func(ctx context.Context) ([]client.Finding, error) {
 			return batched(ctx, orders, detectBatchSize, func(ctx context.Context, b []client.Order) ([]client.Finding, error) {
@@ -403,6 +418,11 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 			})
 		}},
 		{"discount-misuse-v1", func(ctx context.Context) ([]client.Finding, error) {
+			// A snapshot holds at most one batch of orders (MaxSnapshotOrders),
+			// and an account is about all of them.
+			if a := opened("discount-misuse-v1"); a != nil {
+				return kept(d.DetectDiscountMisuseAccounted(ctx, tenant, orders, a))
+			}
 			return batched(ctx, orders, detectBatchSize, func(ctx context.Context, b []client.Order) ([]client.Finding, error) {
 				return d.DetectDiscountMisuse(ctx, tenant, b)
 			})
@@ -450,7 +470,7 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 	if snap != nil && len(snap.Catalog) > 0 {
 		catalog := snap.Catalog
 		agents = append(agents, agentCall{"broken-store-flows-v1", func(ctx context.Context) ([]client.Finding, error) {
-			return d.DetectBrokenStoreFlows(ctx, tenant, catalog)
+			return kept(d.DetectBrokenStoreFlows(ctx, tenant, catalog, opened("broken-store-flows-v1")))
 		}})
 	}
 
@@ -488,7 +508,7 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 	if snap != nil && snap.Payments != nil {
 		payments, paymentsAsOf := snap.Payments, snap.PaymentsAsOf
 		agents = append(agents, agentCall{"failed-payments-v1", func(ctx context.Context) ([]client.Finding, error) {
-			return d.DetectFailedPayments(ctx, tenant, paymentsAsOf, payments)
+			return kept(d.DetectFailedPayments(ctx, tenant, paymentsAsOf, payments, opened("failed-payments-v1")))
 		}})
 	}
 
@@ -597,7 +617,7 @@ func (o *Orchestrator) RunFullScan(ctx context.Context, req ScanRequest) (*ScanR
 	res := &ScanResult{
 		ScanID: scanID, ClientID: tenant, TenantDefaulted: defaulted, DataSource: src.name,
 		AsOf: asOfWire, Findings: all, OverlappingClaims: overlaps, AgentsRun: agentsRun, NonLiveDataSource: src.fixture,
-		StoreSnapshotID: src.snapshotID, StoreCoverage: coverage,
+		StoreSnapshotID: src.snapshotID, StoreCoverage: coverage, Accounts: accounts,
 	}
 	write := func(ev client.EventInput) error {
 		r, err := o.ledger.AppendEvent(ctx, ev)

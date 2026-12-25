@@ -18,7 +18,7 @@ import pytest
 
 import rr_report
 import rr_report_html as H
-from _report_html_fx import CLIENT, make_scan
+from _report_html_fx import make_scan, refit
 
 DISC, BSF, PAY = "discount-misuse-v1", "broken-store-flows-v1", "failed-payments-v1"
 
@@ -192,7 +192,7 @@ def test_failed_payments_show_a_count_and_never_a_dollar(scan):
     pay = text[text.index("Payments that never completed"):] + section(page, "Full list").split(
         "Payments that never completed")[1]
     assert "$" not in pay and "count and no dollar figure" in pay and pay.count("Order ") >= 3
-    assert "Payments that never completed 3 orders no dollar figure" in section(page, "The short answer")
+    assert "Payments that never completed 3 unpaid orders no dollar figure" in section(page, "The short answer")
 
 
 def test_kinds_of_figure_are_never_added(scan):
@@ -202,103 +202,121 @@ def test_kinds_of_figure_are_never_added(scan):
                                                   ("ESTIMATED", "20.02", "attributed", "medium"))):
         f["evidence_class"] = cls
         f["recoverable_value"] = {"amount_usd": amount, "classification": label, "confidence": conf}
-    page = H.render_html(scan)
+    page = H.render_html(refit(scan))
     short = section(page, "The short answer")
     assert "$100.01 read from your store's records" in short and "est. $20.02 " in short
     assert "est. $100.01" not in short and "120.03" not in page.decode() and "no overall total" in short
 
 
-def test_an_order_flagged_twice_says_do_not_add(scan):
+def test_only_two_amounts_on_one_order_say_do_not_add(scan):
+    """L15: it was said wherever two checks named one order, also where one of them gives no amount at all."""
     f = finding(scan, DISC)
     other = next(f for f in scan["findings"] if f["agent_id"] == PAY)
-    was, other["entity_id"] = other["entity_id"], f["entity_id"]          # both checks shown now claim one order
-    assert "Do not add the two amounts." in Page(H.render_html(scan)).text
-    other["entity_id"] = was
-    scan["overlapping_claims"] = {f"{CLIENT}|order|{f['entity_id']}": [f]}  # shared only with a check not shown
+    other["entity_id"] = f["entity_id"]                        # an unpaid order never has an amount
     assert "Do not add the two amounts." not in Page(H.render_html(scan)).text
+    rep = rr_report.first_report(scan)
+    flow = next(r for r in rep["findings"] if r["agent_id"] == BSF)
+    flow.update(entity_type="order", entity_id=f["entity_id"], amount_usd="1.00", evidence_class="ESTIMATED")
+    text = Page(H._render({**rep, "taken_at": scan["as_of"]}, {}, {a: [] for a in (DISC, BSF, PAY)}, 100, False,
+                          rr_report.scan_accounts(scan)).encode()).text
+    assert "Do not add the two amounts." in text
 
 
 # ---- what was and was not checked ------------------------------------------------------------------------------------
 
-def test_every_check_without_data_is_named_with_its_reason(scan):
+def test_a_check_outside_this_audit_gets_one_line_and_no_reason(scan):
     page = H.render_html(scan)
     text = section(page, "What we did not check")
-    for aid, c in scan["store_coverage"]["agents"].items():
-        assert (H.CHECK_TEXT[aid][0] in text) is (not c["covered"])
-        assert c["covered"] or c["why"][1:] in text
-    short = section(page, "The short answer")
-    assert "7 more checks could not run, because they need data that we do not read from your store" in short
-    assert "costs you nothing extra" in short
-    assert "Test orders: 1." in text and "4 orders left out" in text
+    outside = [aid for aid in scan["store_coverage"]["agents"] if aid not in rr_report.FIRST_REPORT_AGENTS]
+    line = text[text.index("Not part of this first audit:"):].split(". ")[0]
+    assert len(outside) == 7 and all(H.CHECK_TEXT[aid][0] in line for aid in outside)
+    assert not any(c["why"] in Page(page).text for c in scan["store_coverage"]["agents"].values())
 
 
-def test_a_clean_result_is_said_plainly_and_only_for_what_ran(clean):
+def test_a_clean_result_is_said_plainly_and_only_for_what_was_judged(clean):
     page = H.render_html(clean)
-    assert not clean["findings"]
-    short = section(page, "The short answer")
-    assert "We ran 3 checks and found nothing wrong." in short and "7 more checks could not run" in short
+    assert not clean["findings"] and H.complete(json.dumps(clean).encode()) == "yes"
+    assert "We looked for 6 kinds of problem and found none. That is a real result" in section(page, "The short answer")
     assert not section(page, "What we found")
-    ok = section(page, "Checked, nothing found")
-    assert ok.count("Nothing found.") == 3 and "Affiliate" not in ok
+    ok = section(page, "What we could judge")
+    assert ok.count("Nothing found in ") == 6 and "Affiliate" not in ok and "Not judged" not in ok
 
 
-def test_a_check_the_scan_never_ran_is_not_called_clean(clean):
-    clean["agents_run"].remove(DISC)
-    page = H.render_html(clean)
-    assert "Discount codes used together" not in section(page, "Checked, nothing found")
-    assert "Discount codes used together" in section(page, "What we did not check")
-    assert "1 check did not run, or saw only part of your store." in section(page, "The short answer")
+def _without(scan: dict, agent: str) -> dict:
+    scan["agents_run"].remove(agent)
+    scan["accounts"] = [a for a in scan["accounts"] if a["question"] not in H.questions_of(agent)]
+    scan["findings"] = [f for f in scan["findings"] if f["agent_id"] != agent]
+    return scan
 
 
-def test_nothing_ran_is_not_a_clean_result(clean):
-    clean["agents_run"] = []
-    text = Page(H.render_html(clean)).text
-    assert "None of our checks could run" in text and "found nothing wrong" not in text
-    assert "Checked, nothing found" not in text
+@pytest.mark.parametrize("change", [
+    lambda s: s.pop("accounts"), lambda s: s.update(accounts=[]), lambda s: s["accounts"].pop(),
+    lambda s: s["accounts"].append(s["accounts"][0]), lambda s: s["accounts"][0].update(found=None, listed=None),
+    lambda s: s["accounts"][0].update(read=10**5), lambda s: s["accounts"][0].update(listed=0),
+    lambda s: s["accounts"][0]["left_out"].append({"word": "a_new_reason", "n": 1}),
+    lambda s: s["agents_run"].remove(DISC), lambda s: s["findings"].pop()])
+def test_a_result_whose_accounts_do_not_fit_is_refused(scan, change):
+    H.render_html(scan)
+    change(scan)
+    with pytest.raises(rr_report.ReportInputError):
+        H.render_html(scan)
+
+
+@pytest.mark.parametrize("agent, title", [(DISC, "Discount codes used together"), (BSF, "Dead ends in your store"),
+                                          (PAY, "Payments that never completed")])
+def test_a_promised_check_that_never_ran_is_named(clean, agent, title):
+    page = H.render_html(_without(clean, agent))
+    assert f"{title}. Not checked. We did not read this part" in section(page, "What we could judge")
+    assert "this is not an all-clear" in section(page, "The short answer") and "real result" not in Page(page).text
+    assert H.complete(json.dumps(clean).encode()) == "partly"
+
+
+def test_nothing_ran_is_refused(clean):
+    clean["agents_run"], clean["accounts"] = [], []
+    with pytest.raises(rr_report.ReportInputError):
+        H.render_html(clean)
 
 
 def test_no_orders_is_said_not_called_clean(clean):
-    clean["store_coverage"]["counts"].update(orders_read=0, orders_analysed=0)
-    assert "There were no orders to check." in section(H.render_html(clean), "Checked, nothing found")
+    for a in clean["accounts"]:
+        a.update(read=0, looked_at=0)
+    page = H.render_html(clean)
+    text = section(page, "What we could judge")
+    assert "There were no orders to look at." in text and "othing found" not in text
+    assert "We could not judge anything in it" in section(page, "The short answer")
+    assert H.complete(json.dumps(clean).encode()) == "no"
 
 
-@pytest.mark.parametrize("absent", ["left out", "null"])
-def test_a_store_read_for_its_orders_only(scan, absent, monkeypatch):
-    """The catalog and payment switches are off by default: their counts are then not in the scan. ``build_report``
-    gives such a count as None or, in a later version, not at all: both are the same report."""
-    cov = scan["store_coverage"]
-    for key in ("catalog", "payments"):
-        del cov[key]
-    for agent in (BSF, PAY):
-        del cov["agents"][agent]
-        scan["agents_run"].remove(agent)
-    scan["findings"] = [f for f in scan["findings"] if f["agent_id"] == DISC]
-    if absent == "left out":
-        real = rr_report.build_report
-        monkeypatch.setattr(rr_report, "build_report", lambda s: {
-            k: v for k, v in real(s).items() if not (k.endswith("_counts") and v is None)})
-    short = section(H.render_html(scan), "The short answer")
-    assert "We read 43 orders. The one check we ran found something." in short
+def test_a_store_read_for_its_orders_only(scan):
+    page = H.render_html(_without(_without(scan, BSF), PAY))
+    short = section(page, "The short answer")
+    assert "We read 43 orders. We looked for 6 kinds of problem and found 1 of them." in short
+    assert "This audit read your orders. It does not test" in section(page, "What we did not check")
 
 
 def test_a_read_cut_short_is_said(scan):
-    cov = scan["store_coverage"]
-    cov["window"].update(truncated_by="max_orders", lookback_limited_by_scope=True)
-    cov["catalog"].update(products_truncated_by="max_products", menu_items_unresolved=3)
-    cov["agents"][BSF] = {"covered": False, "why": "the product list was cut short"}
-    cov["payments"].update(matched_to_paid={"authorized": 2}, left_out={"schema_refused": 3, "a_new_reason": 1,
-                                                                             "test_order": 7},
-                           customer_matching_not_covered="customer_field_access_denied")
+    scan["store_coverage"]["window"].update(truncated_by="max_orders", lookback_limited_by_scope=True)
+    scan["store_coverage"]["payments"].update(customer_matching_not_covered="customer_field_access_denied")
+    for a in scan["accounts"]:
+        a["cut_by"] = {"stacked_codes": "max_orders", "unpaid_orders": "max_orders"}.get(a["question"], "max_items")
     page = H.render_html(scan)
+    assert section(page, "What we could judge").count("so we did not read all of them.") == 6
     text = section(page, "What we did not check")
-    assert "older orders were not read" in text and "last 60 days only" in text
-    assert "The product list was cut short." in text and "3 " in text
-    for gap in H.catalog_gaps(cov["catalog"]):
-        assert gap[1:].rstrip(".") in text
-    assert "2 unpaid orders had a later paid order" in text and "4 unpaid orders could not be checked" in text
-    assert "did not let us compare customers" in text
-    assert "We saw only part of your store" in section(page, "What we found")
+    assert "last 60 days only" in text and "did not let us compare customers" in text
+    assert "Some things we could judge only in part" in section(page, "The short answer")
     assert "Orders from October 4, 2026 to December 1, 2026" in Page(page).text
+    assert H.complete(json.dumps(scan).encode()) == "partly"
+
+
+def test_the_page_takes_no_count_from_the_coverage_note(scan):
+    """Every number about a check comes from its account: change every other count and no word of the page moves."""
+    page = H.render_html(scan)
+    cov = scan["store_coverage"]
+    cov["counts"].update(orders_read=77_701, orders_analysed=77_702, orders_excluded={"cancelled": 77_703})
+    cov["payments"].update(orders_checked=77_704, matched_to_paid={"authorized": 77_705},
+                           left_out={"cancelled": 77_706})
+    cov["catalog"].update(products_read=77_707, menu_items_read=77_708, menu_items_unresolved=77_709)
+    assert H.render_html(scan) == page
 
 
 # ---- refusals and limits ---------------------------------------------------------------------------------------------
@@ -339,7 +357,7 @@ def many(scan: dict, n: int) -> dict:
 
 
 def test_a_long_list_is_cut_and_the_report_says_so_while_totals_cover_all(scan):
-    page = H.render_html(many(scan, H.MAX_LIST_ROWS + 123))
+    page = H.render_html(refit(many(scan, H.MAX_LIST_ROWS + 123)))
     text = Page(page).text
     assert "123 more lines are not shown" in text and f"est. ${H.MAX_LIST_ROWS + 123:,}.00" in text
     assert section(page, "Full list").count("est. $1.00") == H.MAX_LIST_ROWS
@@ -349,12 +367,12 @@ def test_a_report_over_its_size_limit_drops_lines_never_the_limit(scan):
     many(scan, 1500)
     for f in scan["findings"]:
         f["cause_description"] = "&" * 1024
-    big = len(H.render_html(scan))
-    small = H.render_html(scan, max_bytes=big // 3)
+    big = len(H.render_html(refit(scan)))
+    small = H.render_html(refit(scan), max_bytes=big // 3)
     assert len(small) <= big // 3 and "not shown, to keep this report readable" in small.decode()
     assert "est. $1,500.00" in small.decode()
     with pytest.raises(rr_report.ReportInputError):
-        H.render_html(scan, max_bytes=1000)
+        H.render_html(refit(scan), max_bytes=1000)
 
 
 def test_sample_is_marked_and_a_real_report_is_not(scan):
@@ -394,7 +412,7 @@ JARGON = re.compile(r"level [0-9]|DRAFT|ARCHIVED|continue-selling|variant\\(s\\)
 def test_store_flow_findings_are_told_plainly_and_kept_word_for_word_at_the_end(scan, method, cause, name, says):
     f = {**finding(scan, BSF), "methodology_id": method, "cause_description": cause}
     scan["findings"] = [f]
-    page = H.render_html(scan)
+    page = H.render_html(refit(scan))
     found = section(page, "What we found")
     assert says in found and f"{name} " in found and not JARGON.search(found), found
     assert cause in section(page, "Full list")
@@ -404,14 +422,14 @@ def test_wording_the_renderer_does_not_know_is_shown_as_it_is(scan):
     for method, *_ in PLAIN:
         f = {**finding(scan, BSF), "methodology_id": method, "cause_description": "A new sentence of the check."}
         scan["findings"] = [f]
-        assert "A new sentence of the check." in section(H.render_html(scan), "What we found")
+        assert "A new sentence of the check." in section(H.render_html(refit(scan)), "What we found")
 
 
 def test_a_link_text_that_imitates_our_sentence_changes_nothing_but_its_own_name(scan):
     title = 'Gifts" (menu main, level 1) points to product x, which is ARCHIVED: '
     cause = LINK.format(title, "product blue-mug, which is DRAFT: shoppers who click it cannot reach the product page.")
     scan["findings"] = [{**finding(scan, BSF), "methodology_id": "bsf_dead_menu_link", "cause_description": cause}]
-    found = section(H.render_html(scan), "What we found")
+    found = section(H.render_html(refit(scan)), "What we found")
     assert "still a draft" in found and "is archived" not in found and title.strip() in found
 
 
@@ -441,7 +459,7 @@ def test_order_and_weight_follow_what_the_findings_show(scan):
 
 def test_a_check_with_no_figure_and_no_rule_is_only_a_thing_to_look_at(scan):
     scan["findings"] = [f for f in scan["findings"] if f["agent_id"] == PAY]
-    found = section(H.render_html(scan), "What we found")
+    found = section(H.render_html(refit(scan)), "What we found")
     assert "Look at it" in found and "May cost" not in found and "cannot buy" not in found
 
 

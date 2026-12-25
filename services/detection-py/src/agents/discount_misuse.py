@@ -53,6 +53,7 @@ from zbm_schema import (
     Order,
     ValueClassification,
 )
+from zbm_schema.account import Account
 from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS
 from zbm_schema.money_moved import capped, no_figure_reason
 
@@ -220,3 +221,10 @@ def detect(orders: list[Order], *, client_id: str) -> list[Finding]:
         )
 
     return findings
+
+
+def close_account(account: Account, orders: list[Order], findings: list[Finding]) -> Account:
+    """The check's account, closed: it judges every order it is handed (docs/rr/contracts/check-account.md)."""
+    if account.looked_at != len(orders):
+        raise ValueError("the account does not belong to these orders")
+    return account.close(found=len(findings))

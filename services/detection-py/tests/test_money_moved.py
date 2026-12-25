@@ -242,6 +242,8 @@ def test_an_unknown_word_is_counted_and_named_in_both_reports(scan):
     from types import SimpleNamespace as Node
 
     import rr_report_html
+    from _report_html_fx import refit
+    from zbm_schema.account import QUESTIONS, opened
     from zbm_schema.money_moved import orders_without_figure
     counts = orders_without_figure([Node(legacyResourceId="1", test=False, cancelledAt=None,
                                          displayFinancialStatus="NEW_STATE")])
@@ -250,6 +252,8 @@ def test_an_unknown_word_is_counted_and_named_in_both_reports(scan):
     store.add("PAID", codes=STACK)
     result = scan(store)
     result["store_coverage"]["orders_without_figure"] = counts
+    refit(result, [opened(q, read=1).close(found=0).model_dump(mode="json") for q, spec in QUESTIONS.items()
+                   if spec.check in result["agents_run"]])
     want = "1 new state (a payment state we do not know, so it is not known that money moved)"
     assert want in rr_report.render_markdown(rr_report.build_report(result))
     assert want in rr_report_html.render_html(result).decode()

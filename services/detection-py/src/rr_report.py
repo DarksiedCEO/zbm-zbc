@@ -27,6 +27,9 @@ from collections import defaultdict
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 
+from pydantic import ValidationError
+
+from zbm_schema.account import QUESTIONS, Account
 from zbm_schema.catalog import CATALOG_GAP_SPECS, CatalogCountsError, catalog_gaps
 from zbm_schema.payments import MAX_INTENT_WINDOW_DAYS
 from zbm_schema.money import WIRE_PATTERN, money_context, sum_money
@@ -509,6 +512,8 @@ def _build_scan_report(scan: dict) -> dict:
 
 # The first client audit (PLAN piece 1, Dec 24 2026): which checks it shows, and the one it shows as a count only.
 FIRST_REPORT_AGENTS = ("discount-misuse-v1", "broken-store-flows-v1", "failed-payments-v1")
+FLOW_QUESTIONS = {"bsf_dead_menu_link": "dead_links", "bsf_empty_collection": "empty_collections",
+                  "bsf_unbuyable_product": "unbuyable_products", "bsf_zero_price_variant": "free_items"}
 COUNT_ONLY_AGENTS = frozenset({"failed-payments-v1"})
 NOT_IN_FIRST_REPORT_WHY = "not part of this first audit"
 COUNT_ONLY_CAUSE = ("The payment for this order was not complete when the store was read. No dollar figure is given: "
@@ -552,6 +557,43 @@ def first_report(scan: dict) -> dict:
                overlapping_entities=sorted({r["entity_id"] for r in rows if r["also_claimed_by_another_agent"]}),
                evidence_counts={k: sum(1 for r in rows if r["evidence_class"] == k) for k in rep["evidence_counts"]})
     return out
+
+
+def scan_accounts(scan: dict) -> dict[str, Account]:
+    """{question: its account} of one scan result (docs/rr/contracts/check-account.md), or ReportInputError: a result
+    from before the accounts existed, an account nobody closed, a check that ran and gave none, one that did not run and
+    gave some, or a number of findings that is not the number in the result. The client's page is made from these."""
+    raw, ran = scan.get("accounts"), set(scan.get("agents_run") or [])
+    if not isinstance(raw, list) or not raw:
+        raise ReportInputError("the scan has no accounts of what its checks judged: scan the store again")
+    try:
+        given = [Account.model_validate_json(json.dumps(a)) for a in raw]
+    except ValidationError:
+        raise ReportInputError("an account of a check is not readable") from None
+    out = {a.question: a for a in given}
+    if len(out) != len(given) or not all(a.closed for a in given):
+        raise ReportInputError("a check's account is missing its end, or is there twice")
+    for question, spec in QUESTIONS.items():
+        if (spec.check in ran) != (question in out):
+            raise ReportInputError("the accounts are not those of the checks that ran")
+        if question in out and out[question].listed != sum(
+                _question_of(f) == question for f in scan.get("findings") or []):
+            raise ReportInputError("a check's account does not fit its findings")
+    return {q: out[q] for q in QUESTIONS if q in out}               # one order, whatever the result's
+
+
+def _question_of(f: dict) -> str | None:
+    if f["agent_id"] == "broken-store-flows-v1":
+        return FLOW_QUESTIONS.get(str(f.get("methodology_id")))
+    return next((q for q, spec in QUESTIONS.items() if spec.check == f["agent_id"]), None)
+
+
+def completeness(accounts: dict[str, Account]) -> str:
+    """``yes``: every question of the audit was judged on enough of the store. ``no``: none was judged on anything.
+    ``partly``: everything between."""
+    if len(accounts) == len(QUESTIONS) and all(a.enough for a in accounts.values()):
+        return "yes"
+    return "partly" if any(a.looked_at for a in accounts.values()) else "no"
 
 
 def _without_figure(cov: dict) -> dict[str, int]:

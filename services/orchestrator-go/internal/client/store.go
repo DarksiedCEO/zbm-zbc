@@ -61,6 +61,11 @@ type StoreSnapshot struct {
 	// interpret them: they go, unchanged, to /agents/failed-payments/detect,
 	// which validates them.
 	Payments json.RawMessage `json:"payments,omitempty"`
+	// Accounts (docs/rr/contracts/check-account.md): check id -> the accounts
+	// the store reader opened for it: what was read and what was left out,
+	// with the reasons. The orchestrator does not interpret them: each goes,
+	// unchanged, to its check, which closes it. Absent: no check has any.
+	Accounts map[string]json.RawMessage `json:"accounts,omitempty"`
 	// PaymentsAsOf is the coverage note's taken_at (RFC 3339), the instant
 	// the payment states were read; set only when Payments is. Never on the wire.
 	PaymentsAsOf string `json:"-"`
@@ -115,6 +120,9 @@ var (
 	// ErrBadSnapshot: the snapshot is not the contract (wrong tenant,
 	// malformed id, missing coverage, too many orders).
 	ErrBadSnapshot = errors.New("detection-py sent a store snapshot that is not the contract")
+	// ErrBadAccounts: a check's answer does not carry the accounts it was
+	// asked to close, or carries some nobody opened.
+	ErrBadAccounts = errors.New("detection-py answered without the check's accounts")
 )
 
 // MaxSnapshotOrders is detection-py's hard ceiling on orders per snapshot
@@ -191,6 +199,11 @@ func (c *DetectionClient) StoreSnapshot(ctx context.Context, clientID string) (*
 	}
 	if snap.Orders == nil {
 		snap.Orders = []Order{}
+	}
+	for id, a := range snap.Accounts {
+		if len(a) == 0 || a[0] != '[' {
+			return nil, fmt.Errorf("%w: accounts of %.64q are not a list", ErrBadSnapshot, id)
+		}
 	}
 	if err := checkRefunds(&snap); err != nil {
 		return nil, err

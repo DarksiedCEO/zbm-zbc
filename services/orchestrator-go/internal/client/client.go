@@ -3,6 +3,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	"github.com/DarksiedCEO/zbm-zbc/services/orchestrator-go/internal/detectioncall"
 )
@@ -73,6 +74,34 @@ func (c *DetectionClient) DetectDiscountMisuse(ctx context.Context, clientID str
 	return detectOrders(ctx, c.call.PostAgentsDiscountMisuseDetect, clientID, orders)
 }
 
+// Answer is what a check that keeps accounts says: its findings, and what it
+// judged, left out and found for each question it answers.
+type Answer struct {
+	Findings []Finding
+	Accounts []json.RawMessage
+}
+
+// answered refuses an answer whose accounts are missing although the request
+// carried them, or there although it did not.
+func answered(out findingsResponse, sent json.RawMessage) (Answer, error) {
+	if (len(sent) > 0) != (len(out.Accounts) > 0) {
+		return Answer{}, fmt.Errorf("%w: %d accounts in the answer, %d bytes of them in the request",
+			ErrBadAccounts, len(out.Accounts), len(sent))
+	}
+	return Answer{Findings: out.Findings, Accounts: out.Accounts}, nil
+}
+
+// DetectDiscountMisuseAccounted is DetectDiscountMisuse for one store
+// snapshot's orders with the check's opened accounts.
+func (c *DetectionClient) DetectDiscountMisuseAccounted(ctx context.Context, clientID string, orders []Order, accounts json.RawMessage) (Answer, error) {
+	var out findingsResponse
+	if err := c.call.PostAgentsDiscountMisuseDetect(ctx,
+		ordersRequest{ClientID: clientID, Orders: nonNil(orders), Accounts: accounts}, &out); err != nil {
+		return Answer{}, err
+	}
+	return answered(out, accounts)
+}
+
 func (c *DetectionClient) DetectAbandonedCartCoverage(ctx context.Context, clientID string, orders []Order) ([]Finding, error) {
 	return detectOrders(ctx, c.call.PostAgentsAbandonedCartCoverageDetect, clientID, orders)
 }
@@ -83,15 +112,18 @@ func (c *DetectionClient) DetectAbandonedCartCoverage(ctx context.Context, clien
 type brokenStoreFlowsRequest struct {
 	ClientID string          `json:"client_id"`
 	Catalog  json.RawMessage `json:"catalog"`
+	Accounts json.RawMessage `json:"accounts,omitempty"`
 }
 
 // DetectBrokenStoreFlows runs the broken-store-flows agent on a store
 // snapshot's catalog, passed through unchanged (detection-py validates it).
-func (c *DetectionClient) DetectBrokenStoreFlows(ctx context.Context, clientID string, catalog json.RawMessage) ([]Finding, error) {
+func (c *DetectionClient) DetectBrokenStoreFlows(ctx context.Context, clientID string, catalog, accounts json.RawMessage) (Answer, error) {
 	var out findingsResponse
-	err := c.call.PostAgentsBrokenStoreFlowsDetect(ctx,
-		brokenStoreFlowsRequest{ClientID: clientID, Catalog: catalog}, &out)
-	return out.Findings, err
+	if err := c.call.PostAgentsBrokenStoreFlowsDetect(ctx,
+		brokenStoreFlowsRequest{ClientID: clientID, Catalog: catalog, Accounts: accounts}, &out); err != nil {
+		return Answer{}, err
+	}
+	return answered(out, accounts)
 }
 
 // refundAnomaliesRequest carries a store snapshot's refund records unchanged
@@ -136,15 +168,18 @@ type failedPaymentsRequest struct {
 	ClientID string          `json:"client_id"`
 	AsOf     string          `json:"as_of"`
 	Payments json.RawMessage `json:"payments"`
+	Accounts json.RawMessage `json:"accounts,omitempty"`
 }
 
 // DetectFailedPayments runs the failed-payments agent on a snapshot's
 // payment records (at most 1,000, the snapshot's own order cap: one request).
-func (c *DetectionClient) DetectFailedPayments(ctx context.Context, clientID, asOf string, payments json.RawMessage) ([]Finding, error) {
+func (c *DetectionClient) DetectFailedPayments(ctx context.Context, clientID, asOf string, payments, accounts json.RawMessage) (Answer, error) {
 	var out findingsResponse
-	err := c.call.PostAgentsFailedPaymentsDetect(ctx,
-		failedPaymentsRequest{ClientID: clientID, AsOf: asOf, Payments: payments}, &out)
-	return out.Findings, err
+	if err := c.call.PostAgentsFailedPaymentsDetect(ctx,
+		failedPaymentsRequest{ClientID: clientID, AsOf: asOf, Payments: payments, Accounts: accounts}, &out); err != nil {
+		return Answer{}, err
+	}
+	return answered(out, accounts)
 }
 
 // couponLeaksRequest carries a store snapshot's discount-code uses unchanged

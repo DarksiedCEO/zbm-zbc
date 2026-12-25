@@ -88,6 +88,9 @@ type ValueBasis struct {
 
 type findingsResponse struct {
 	Findings []Finding `json:"findings"`
+	// Accounts: the check's accounts, closed (docs/rr/contracts/check-account.md);
+	// only when its request carried them opened. Not interpreted here.
+	Accounts []json.RawMessage `json:"accounts,omitempty"`
 }
 
 // Every detect request names the tenant (E-3). The list fields are never
@@ -95,8 +98,9 @@ type findingsResponse struct {
 // wire never carries `null` for a list (E-1: detection-py answers 422 to
 // {"findings":null}, which made every clean-store scan fail with 502).
 type ordersRequest struct {
-	ClientID string  `json:"client_id"`
-	Orders   []Order `json:"orders"`
+	ClientID string          `json:"client_id"`
+	Orders   []Order         `json:"orders"`
+	Accounts json.RawMessage `json:"accounts,omitempty"`
 }
 
 type subscriptionsRequest struct {

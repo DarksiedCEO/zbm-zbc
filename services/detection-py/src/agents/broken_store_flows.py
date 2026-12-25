@@ -19,7 +19,10 @@ Store text (titles, handles) only ever appears inside a finding's cause; rendere
 
 from __future__ import annotations
 
+from collections import Counter
+
 from zbm_schema import CauseCertainty, EntityType, EvidenceClass, Finding, LeakCategory, new_finding
+from zbm_schema.account import Account, by_question
 from zbm_schema.catalog import CatalogMenuItem, CatalogProduct, StoreCatalog
 
 AGENT_ID = "broken-store-flows-v1"
@@ -143,3 +146,63 @@ def detect(catalogs: list[StoreCatalog], *, client_id: str) -> list[Finding]:
         raise ValueError("exactly one store catalog per request")
     (catalog,) = catalogs
     return _link_findings(catalog, client_id) + _product_findings(catalog, client_id)
+
+
+# --- the accounts (docs/rr/contracts/check-account.md) ---------------------------------------------------------------
+
+METHOD_OF = {"dead_links": M_DEAD_LINK, "empty_collections": M_EMPTY_COLLECTION, "unbuyable_products": M_UNBUYABLE,
+             "free_items": M_ZERO_PRICE}
+
+
+def _not_judged_dead(item: CatalogMenuItem, products: dict, collections: dict, complete: bool) -> str | None:
+    if item.type not in ("PRODUCT", "COLLECTION"):
+        return "typed_address" if item.type == "HTTP" else "other_page"
+    if item.target_id is None:
+        return "target_unreadable"
+    p = products.get(item.target_id)
+    known_good = p.reachable_by_link if p is not None else item.target_id in collections
+    return None if complete or known_good else "lists_cut"
+
+
+def _not_judged_empty(item: CatalogMenuItem, collections: dict, complete: bool) -> str | None:
+    if item.type == "HTTP":
+        return "typed_address"                  # it may well lead to a collection
+    if item.type != "COLLECTION":
+        return None                             # surely not a collection, so not an empty one
+    if item.target_id is None:
+        return "target_unreadable"
+    c = collections.get(item.target_id)
+    if c is None:
+        return None if complete else "lists_cut"    # not there at all: a dead link, told by that question
+    return "no_product_count" if c.products_count == 0 and not c.products_count_exact else None
+
+
+def _not_judged_product(p: CatalogProduct, seen: bool, answered: bool) -> str | None:
+    """``seen``: a shopper can get to it. ``answered``: the versions that were read already answer the question."""
+    if not seen or answered:
+        return None
+    return "many_versions" if not p.variants_complete else "no_versions" if not p.variants else None
+
+
+def close_accounts(catalog: StoreCatalog, findings: list[Finding], opened: list[Account]) -> list[Account]:
+    """The four accounts of the check, closed. ``opened``: what the store reader opened, one for each question."""
+    products = {p.product_id: p for p in catalog.products}
+    collections = {c.collection_id: c for c in catalog.collections}
+    linked = catalog.linked_product_ids()
+    complete = catalog.products_complete and catalog.collections_complete
+    why = {"dead_links": [_not_judged_dead(i, products, collections, complete) for i in catalog.menu_items],
+           "empty_collections": [_not_judged_empty(i, collections, catalog.collections_complete)
+                                 for i in catalog.menu_items],
+           "unbuyable_products": [_not_judged_product(p, catalog.shown_to_shoppers(p, linked),
+                                                      any(v.available_for_sale for v in p.variants))
+                                  for p in catalog.products],
+           "free_items": [_not_judged_product(p, p.reachable_by_link, any(
+               v.available_for_sale and v.price_usd == 0 for v in p.variants)) for p in catalog.products]}
+    accounts = by_question(opened, AGENT_ID)
+    out = []
+    for question, method in METHOD_OF.items():
+        if accounts[question].looked_at != len(why[question]):
+            raise ValueError("the account does not belong to this catalog")
+        n = sum(f.methodology_id == method for f in findings)
+        out.append(accounts[question].leave_out(Counter(w for w in why[question] if w)).close(found=n))
+    return out

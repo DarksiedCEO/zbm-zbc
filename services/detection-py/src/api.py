@@ -70,6 +70,7 @@ from fixtures_loader import (
     load_subscriptions,
 )
 from zbm_schema import Finding, Order, Subscription
+from zbm_schema.account import Account, by_question
 from zbm_schema.catalog import StoreCatalog
 from zbm_schema.coupons import CouponLeakRules, CouponUse, code_key
 from zbm_schema.limits import BASE64_PATTERN, SCAN_RESULT_B64_MAX_CHARS, SHA256_PATTERN, ClientId
@@ -421,6 +422,12 @@ class OrdersRequest(BaseModel):
     orders: list[Order] = Field(max_length=MAX_BATCH_ITEMS)
 
 
+class DiscountMisuseRequest(OrdersRequest):
+    """``accounts`` (docs/rr/contracts/check-account.md): the check's account as the store reader opened it; the answer
+    then carries it closed. Absent: the answer is findings only, as before."""
+    accounts: list[Account] = Field(default_factory=list, max_length=1)
+
+
 # AEGIS M3 (Oct 7 2026): the largest clock difference tolerated between the
 # caller (orchestrator-go, which passes its own clock or a caller's ?as_of=)
 # and this service. An as_of later than now + this is refused (422): a future
@@ -496,6 +503,7 @@ class FailedPaymentsRequest(BaseModel):
     as_of: AwareDatetime
     payments: list[OrderPaymentState] = Field(max_length=MAX_BATCH_ITEMS)
     rules: FailedPaymentRules = FailedPaymentRules()
+    accounts: list[Account] = Field(default_factory=list, max_length=1)
 
     @field_validator("as_of")
     @classmethod
@@ -611,11 +619,16 @@ class FindingsResponse(BaseModel):
     findings: list[Finding]
 
 
+class AccountedResponse(FindingsResponse):
+    accounts: list[Account]
+
+
 # Lane A (docs/rr/broken-store-flows.md): one store's whole catalog in one request, because a navigation link is
 # checked against the full product and collection lists. Not batched.
 class BrokenStoreFlowsRequest(BaseModel):
     client_id: ClientId
     catalog: StoreCatalog
+    accounts: list[Account] = Field(default_factory=list, max_length=4)
 
     @model_validator(mode="after")
     def _links_match_their_kind(self):
@@ -644,7 +657,7 @@ class ReportRequest(BaseModel):
 # missing here would get DEFAULT_BODY_BYTES (64 KiB).
 ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
     "/agents/affiliate-coupon-extension/detect": OrdersRequest,
-    "/agents/discount-misuse/detect": OrdersRequest,
+    "/agents/discount-misuse/detect": DiscountMisuseRequest,
     "/agents/abandoned-cart-coverage/detect": OrdersRequest,
     "/agents/renewal-never-triggered/detect": SubscriptionsRequest,
     "/agents/refund-anomalies/detect": RefundAnomaliesRequest,
@@ -762,6 +775,24 @@ def _findings_json(findings: list[Finding]) -> Response:
     return Response(_FINDINGS_RESPONSE.dump_json(FindingsResponse(findings=findings)), media_type="application/json")
 
 
+_ACCOUNTED_RESPONSE = TypeAdapter(AccountedResponse)
+
+
+def _accounted_json(findings: list[Finding], opened: list[Account],
+                    close: Callable[[list[Finding]], list[Account]]) -> Response:
+    """The findings with the check's accounts closed; without accounts in the request, the findings alone. Accounts
+    that are not this check's, or that do not fit what it was sent, are refused with no findings."""
+    if not opened:
+        return _findings_json(findings)
+    try:
+        body = AccountedResponse(findings=findings, accounts=close(findings))
+    except ValueError:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=[{
+            "type": "account_mismatch", "loc": ["body", "accounts"],
+            "msg": "the accounts do not fit the records they were sent with"}]) from None
+    return Response(_ACCOUNTED_RESPONSE.dump_json(body), media_type="application/json")
+
+
 def _item_label(item: object) -> str:
     for attr in ("order_id", "subscription_id", "term_id"):
         value = getattr(item, attr, None)
@@ -840,8 +871,10 @@ def detect_affiliate_coupon_extension(req: OrdersRequest = Depends(wire_body(Ord
 
 
 @app.post("/agents/discount-misuse/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
-def detect_discount_misuse(req: OrdersRequest = Depends(wire_body(OrdersRequest))) -> Response:
-    return _findings_json(_run_agent(functools.partial(discount_misuse.detect, client_id=req.client_id), req.orders, "orders"))
+def detect_discount_misuse(req: DiscountMisuseRequest = Depends(wire_body(DiscountMisuseRequest))) -> Response:
+    found = _run_agent(functools.partial(discount_misuse.detect, client_id=req.client_id), req.orders, "orders")
+    return _accounted_json(found, req.accounts, lambda fs: [discount_misuse.close_account(
+        by_question(req.accounts, discount_misuse.AGENT_ID)["stacked_codes"], req.orders, fs)])
 
 
 @app.post("/agents/abandoned-cart-coverage/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
@@ -945,7 +978,10 @@ def detect_failed_payments(req: FailedPaymentsRequest = Depends(wire_body(Failed
     # AEGIS r2: purchase intents span records, so the agent sees the whole batch at once (one group), after an
     # exact repeat of a row is dropped and two different rows under one order id are refused (as for every agent).
     payments = _unique_rows(req.payments, "payments", key=lambda p: p.order_id)
-    return _findings_json(_run_agent(detect, payments, "payments", group_by=lambda _p: "batch"))
+    found = _run_agent(detect, payments, "payments", group_by=lambda _p: "batch")
+    return _accounted_json(found, req.accounts, lambda fs: [failed_payments.close_account(
+        by_question(req.accounts, failed_payments.AGENT_ID)["unpaid_orders"], payments, fs, as_of=req.as_of,
+        rules=req.rules)])
 
 
 def _unique_rows(items: list[_T], field: str, *, key: Callable[[_T], str]) -> list[_T]:
@@ -995,8 +1031,10 @@ def detect_contract_pricing_term_drift(req: ContractTermsRequest = Depends(wire_
 
 @app.post("/agents/broken-store-flows/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
 def detect_broken_store_flows(req: BrokenStoreFlowsRequest = Depends(wire_body(BrokenStoreFlowsRequest))) -> Response:
-    return _findings_json(_run_agent(functools.partial(broken_store_flows.detect, client_id=req.client_id),
-                                     [req.catalog], "catalog", group_by=lambda _c: "catalog"))
+    found = _run_agent(functools.partial(broken_store_flows.detect, client_id=req.client_id), [req.catalog], "catalog",
+                       group_by=lambda _c: "catalog")
+    return _accounted_json(found, req.accounts,
+                           lambda fs: broken_store_flows.close_accounts(req.catalog, fs, req.accounts))
 
 
 # --- correlation (Decision 3 / Failure Mode #2 safeguard) -------------------
@@ -1107,12 +1145,13 @@ def revenue_recovery_report(req: ReportRequest = Depends(wire_body(ReportRequest
     if hashlib.sha256(raw).hexdigest() != req.result_sha256:
         return _report_refused("RESULT_HASH_MISMATCH", "the result is not the one its SHA-256 names")
     try:
-        page = rr_report_html.html_from_bytes(raw, client_id=req.client_id)
+        page, complete = rr_report_html.html_from_bytes(raw, client_id=req.client_id), rr_report_html.complete(raw)
     except ReportInputError:           # its text can quote the input, so it is not passed on
         return _report_refused("REPORT_REFUSED", "no client report may be made from this result")
     return Response(page, media_type="text/html; charset=utf-8",
                     headers={"X-Report-SHA256": hashlib.sha256(page).hexdigest(),
-                             "X-Report-Version": rr_report_html.HTML_VERSION, "Cache-Control": "no-store"})
+                             "X-Report-Version": rr_report_html.HTML_VERSION, "X-Report-Complete": complete,
+                             "Cache-Control": "no-store"})
 
 
 # --- Revenue Recovery fixer (Lane B, Dec 8 2026; docs/rr/wiring-lane-b.md) ------------------------------------------

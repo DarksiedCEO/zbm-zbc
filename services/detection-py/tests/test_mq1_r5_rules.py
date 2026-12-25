@@ -440,7 +440,7 @@ def test_k1_a_number_straight_after_a_closing_quote_is_checked(raw):
 
 
 # ---- end to end: every POST /agents/* route that reads orders ------------------------------------------------------
-ORDER_ROUTES = [path for path, model in api.ROUTE_REQUEST_MODELS.items() if model is api.OrdersRequest]
+ORDER_ROUTES = [path for path, model in api.ROUTE_REQUEST_MODELS.items() if issubclass(model, api.OrdersRequest)]
 
 
 def _orders_body(rate: str, field: str) -> bytes:

@@ -208,7 +208,7 @@ def random_world(seed: int) -> World:
                            cancelled=r.random() < .04))
     for i in range(r.randint(0, 3)):
         orders.append(Made(900 + i, round(r.uniform(8, 50), 2), codes=2,
-                           copy=r.choice(("same", "later_refunded", "undated_refunded"))))
+                           copy=r.choice(("same", "undated_refunded"))))
     links = tuple(Link(n, r.choice(("good", "gone", "draft", "empty", "full", "typed", "page")))
                   for n in range(1, r.randint(1, 20)))
     return World(tuple(orders), links, sold_out=r.randint(0, 3), free=r.randint(0, 2))

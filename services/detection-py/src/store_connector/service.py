@@ -95,6 +95,7 @@ from zbm_schema import Order
 from zbm_schema.money_moved import orders_without_figure
 from zbm_schema.shipping_fee import ShippingFeeRules
 
+from . import accounts as check_accounts
 from . import order_view
 from . import shopify_models as m
 from .compliance import NotConfiguredCompliance, compliance_from_env
@@ -577,6 +578,7 @@ class StoreService:
         # possible payer only). main's translate is unchanged; what the view took away is added to its counts.
         view = order_view.build(read.orders)
         orders, counts = translate(list(view.orders))
+        accounts = {}
         counts["orders_read"] = len(read.orders)
         counts["orders_excluded"] = view.disclose({"left_out": counts["orders_excluded"]})["left_out"]
         catalog = catalog_counts = None
@@ -607,8 +609,15 @@ class StoreService:
                 payments = payments[0], view.disclose(payments[1])
                 if read.customer_form_refused is not None:
                     payments[1]["customer_matching_not_covered"] = read.customer_form_refused
+        if payments is not None or catalog is not None:     # both switches off: the snapshot is main's
+            accounts[check_accounts.STACKED] = check_accounts.stacked(view, counts["orders_excluded"],
+                                                                      read.truncated_by)
+        if payments is not None:
+            accounts[check_accounts.UNPAID] = check_accounts.unpaid(view, payments[0], read.truncated_by)
+        if catalog is not None:
+            accounts[check_accounts.FLOWS] = check_accounts.flows(catalog_counts)
         snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons,
-                           revenue, ship_fee, payments)
+                           revenue, ship_fee, payments, accounts)
         extra: dict = {}
         if catalog_counts is not None:
             extra["catalog"] = catalog_counts
@@ -669,7 +678,7 @@ class StoreService:
                coupons: Optional[tuple[list, dict]] = None,
                revenue: Optional[tuple[list, dict, dict]] = None,
                ship_fee: Optional[tuple[list, dict]] = None,
-               payments: Optional[tuple[list, dict]] = None) -> Snapshot:
+               payments: Optional[tuple[list, dict]] = None, accounts: Optional[dict] = None) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -696,6 +705,8 @@ class StoreService:
         if without_figure:                  # absent when every order may have a figure (the note is then main's)
             coverage["orders_without_figure"] = without_figure
         hashed_extra: dict = {}
+        if accounts:                        # docs/rr/contracts/check-account.md: opened here, closed by each check
+            hashed_extra["accounts"] = {k: [a.model_dump(mode="json") for a in v] for k, v in accounts.items()}
         if catalog is not None:
             complete = catalog.products_complete and catalog.collections_complete and catalog.menus_complete
             agents[CATALOG_AGENT_ID] = {"covered": complete, "why": _catalog_why(catalog, catalog_counts)}

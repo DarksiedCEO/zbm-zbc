@@ -38,7 +38,7 @@ states is one in which the order's money moved and its amount is known.
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -50,6 +50,7 @@ from zbm_schema import (
     LeakCategory,
     new_finding,
 )
+from zbm_schema.account import RULE_OF, Account
 from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS
 from zbm_schema.payments import (MIN_INTENT_WINDOW_DAYS, UNKNOWN_ITEM_KEY, FailedPaymentRules, OrderPaymentState,
                                  PaymentState)
@@ -367,6 +368,23 @@ def _finding(pick: _Pick, *, client_id: str, as_of: datetime, rules: FailedPayme
         methodology_id=method[0],
         methodology=method[1],
     )
+
+
+def close_account(account: Account, payments: list[OrderPaymentState], findings: list[Finding], *, as_of: datetime,
+                  rules: FailedPaymentRules = DEFAULT_RULES) -> Account:
+    """The check's account, closed. ``found`` counts ORDERS (every unpaid one that is old enough and that no later paid
+    order may have settled), ``listed`` the findings, each of which can stand for several of them."""
+    window = intent_window(rules)
+    left: Counter = Counter()
+    for p in payments:
+        if _completed(p, window):
+            left["paid_later"] += 1
+        elif not _due(p, as_of, rules):
+            left["too_new_approved" if p.financial_status == PaymentState.AUTHORIZED else "too_new_waiting"] += 1
+    ages = {"approved_min_days": rules.authorized_min_age_days,
+            "waiting_min_days": max(rules.pending_min_age_days, rules.reorder_window_days)}
+    named = {RULE_OF[w]: ages[RULE_OF[w]] for w in left if w in RULE_OF}
+    return account.leave_out(left, rules=named).close(found=len(payments) - sum(left.values()), listed=len(findings))
 
 
 def detect(payments: list[OrderPaymentState], *, client_id: str, as_of: datetime,

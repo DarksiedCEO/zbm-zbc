@@ -285,7 +285,8 @@ def worst_report_request() -> dict:
            "agents": {}, "customer_data": "none"}
     scan = compact({"scan_id": "s", "client_id": TENANT_WORST, "as_of": DT, "data_source": "shopify:snap-x",
                     "non_live_data_source": False, "store_coverage": cov, "store_snapshot_id": "snap-x",
-                    "findings": [], "ledger_verify": {"valid": True}, "agents_run": []})
+                    "findings": [], "ledger_verify": {"valid": True}, "agents_run": ["discount-misuse-v1"],
+                    "accounts": [{"question": "stacked_codes", "read": 0, "looked_at": 0, "found": 0, "listed": 0}]})
     raw = scan + b" " * (L.SCAN_RESULT_MAX_BYTES - len(scan))
     return {"client_id": TENANT_WORST, "result_b64": base64.b64encode(raw).decode("ascii"),
             "result_sha256": hashlib.sha256(raw).hexdigest()}

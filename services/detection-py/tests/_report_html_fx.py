@@ -35,6 +35,32 @@ EMPTY_AGENTS = {"renewal-never-triggered": "subscriptions", "server-side-attribu
                 "contract-pricing-term-drift": "terms"}
 
 
+CLEAN_CATALOG = {
+    "products": [{"legacyResourceId": "1", "handle": "blue-mug", "status": "ACTIVE",
+                  "onlineStoreUrl": "https://example.com/products/blue-mug", "variants": {
+                      "pageInfo": {"hasNextPage": False}, "nodes": [{
+                          "legacyResourceId": "2", "availableForSale": True, "price": "9.00",
+                          "inventoryPolicy": "DENY"}]}}],
+    "collections": [], "menus": [{"handle": "main-menu", "items": [{
+        "id": "gid://shopify/MenuItem/3", "title": "Mug", "type": "PRODUCT",
+        "resourceId": "gid://shopify/Product/1", "items": []}]}]}
+QUESTION_OF = {"bsf_dead_menu_link": "dead_links", "bsf_empty_collection": "empty_collections",
+               "bsf_unbuyable_product": "unbuyable_products", "bsf_zero_price_variant": "free_items"}
+
+
+def refit(scan: dict, accounts: list | None = None) -> dict:
+    """For a test that changes the findings of a finished scan by hand: the accounts say that number again.
+    ``accounts``: for a scan made without any."""
+    if accounts is not None:
+        scan["accounts"] = accounts
+    for a in scan["accounts"]:
+        a["found"] = a["listed"] = sum(
+            QUESTION_OF.get(f["methodology_id"], {"discount-misuse-v1": "stacked_codes", "failed-payments-v1":
+                                                  "unpaid_orders"}.get(f["agent_id"])) == a["question"]
+            for f in scan["findings"])
+    return scan
+
+
 def extra_orders(stacked: int = 14) -> list[dict]:
     """Orders with two codes, and payments that never completed."""
     out = [order(100 + i, codes=[code_app("WELCOME10", pct=10.0), code_app("HOLIDAY", amount=f"{4 + i}.50")],
@@ -60,7 +86,7 @@ def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: 
         store = load_store(out)
         catalog, orders = admin_catalog(store), (admin_orders(store) + extra_orders() if orders is None else orders)
     elif clean:
-        catalog, orders = {"products": [], "collections": [], "menus": []}, [
+        catalog, orders = CLEAN_CATALOG, [
             order(i, created=AT - timedelta(days=i)) for i in range(1, 31)]
     fake = FakeShopify(scopes=CATALOG_SCOPES if catalog_reads else ("read_orders",), shops={SHOP: orders or []},
                        tokens={SHOP: TOKEN}, catalogs={SHOP: catalog})
@@ -83,10 +109,14 @@ def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: 
 
     post("/stores/sync", {"client_id": CLIENT})
     snap = post("/stores/snapshot", {"client_id": CLIENT})
-    findings, ran = [], []
+    findings, ran, accounts = [], [], []
 
     def run(agent: str, body: dict) -> None:
-        findings.extend(post(f"/agents/{agent}/detect", {"client_id": CLIENT, **body})["findings"])
+        opened = snap.get("accounts", {}).get(f"{agent}-v1")
+        with_them = {"accounts": opened} if opened else {}
+        said = post(f"/agents/{agent}/detect", {"client_id": CLIENT, **body, **with_them})
+        findings.extend(said["findings"])
+        accounts.extend(said.get("accounts", []))
         ran.append(f"{agent}-v1")
 
     for agent in ORDER_AGENTS:
@@ -103,7 +133,8 @@ def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: 
             "overlapping_claims": overlaps, "agents_run": ran, "non_live_data_source": False,
             "ledger_entries_written": len(findings), "ledger_events_created": len(findings) + 2,
             "ledger_events_already_present": 0, "ledger_append_retries": 0, "ledger_verify": {"valid": True},
-            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"]}
+            "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"],
+            **({"accounts": accounts} if accounts else {})}
 
 
 if __name__ == "__main__":
