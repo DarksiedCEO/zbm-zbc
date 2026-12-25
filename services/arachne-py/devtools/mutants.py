@@ -116,6 +116,7 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ("if row[\"read_attempts\"] > READ_TRIES:", "if False:"),
         ("chain >= self.config.chain_max", "False"),
         ("same >= self.config.same_max", "False"),
+        ("trap = None if others else", "trap ="),
         ("urls.repeats(url.path)", "False"),
         ("chain = row[\"chain\"] + 1 if copy else 0", "chain = row[\"chain\"] + 1"),
         ("if self._probed() else 0", ""),
@@ -141,7 +142,6 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ("steps, cost = self._steps(rows[key])", "steps, cost = self._steps(rows[key])[0], 1"),
     ]),
     "engine ": (["test_patterns.py"], [
-        ("trap = None if others else", "trap ="),
         ("copy = not others and", "copy ="),
         ("others = bool(new - own)", "others = False"),
         ("names[key] in shut else None", "names[key] in shut and key not in known else None"),
@@ -301,6 +301,7 @@ FIRST: dict[str, str] = {
     'if row["read_attempts"] > READ_TRIES:': 'kills_its_reader_twice',
     'chain >= self.config.chain_max': 'calendar_without_end',
     'same >= self.config.same_max': 'branches_is_cut',
+    'trap = None if others else': 'lead_somewhere_else',
     'urls.repeats(url.path)': 'nests_into_itself',
     'chain = row["chain"] + 1 if copy else 0': 'calendar_without_end',
     'if self._probed() else 0': 'after_the_probe',
