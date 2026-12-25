@@ -14,13 +14,14 @@ import hashlib
 import logging
 import tempfile
 import threading
+from collections import Counter
 from datetime import timedelta
 from typing import BinaryIO
 
+import annex_store
 import crawl_contract
 import crawl_judge
 import crawl_report
-from annex_store import KEEP_DAYS
 from checks import FIRST_PARTY
 from clock import parse_iso
 from crawl_contract import STREAMS, CrawlRefused
@@ -173,6 +174,7 @@ class CrawlsMixin:
                     "outcome": check["result"]["outcome"], "annex": check["result"]["annex"]}
                 self._commit("crawl_received", self._req(data, actor, rk, body, uid), actor,
                              evidence=("crawl_received", f"crawl:{uid}", proof, (actor, rk)))
+                self._sweep_annexes()
                 return self.crawl_view(tid, uid)
         finally:
             pieces.close()
@@ -247,10 +249,18 @@ class CrawlsMixin:
         return {**told, "upload_id": uid, "media_type": "text/csv; charset=utf-8", "content": data.decode("utf-8")}
 
     def _sweep_annexes(self) -> None:
-        """Files past their time go, and files without a record. A crawl that is being judged now keeps its own."""
-        since = self.now() - timedelta(days=KEEP_DAYS)
-        self.annexes.keep_only({uid for uid, c in self.crawls.items() if uid in self.crawls_finishing
-                                or c["status"] == "received" and parse_iso(c["opened_at"]) > since})
+        """Files past their time go, files without a record, and a client's oldest when it has more than its share. The
+        newest of each client stays, and a crawl that is being judged now keeps its own."""
+        since = self.now() - timedelta(days=annex_store.KEEP_DAYS)
+        keep, stored = set(self.crawls_finishing), Counter()
+        for uid, c in reversed(self.crawls.items()):                       # in the order they were opened
+            if c["status"] != "received" or parse_iso(c["opened_at"]) <= since:
+                continue
+            first = c["tenant_id"] not in stored
+            stored[c["tenant_id"]] += self.annexes.size(uid)
+            if first or stored[c["tenant_id"]] <= annex_store.CLIENT_MAX:
+                keep.add(uid)
+        self.annexes.keep_only(keep)
 
     # ------------------------------------------------------------------ gates
 

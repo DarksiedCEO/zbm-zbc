@@ -103,5 +103,11 @@
  {"file":"src/crawl_judge.py","old":"    except OSError:\n        answer = [\"store\"]\n","new":"","tests":"tests/test_crawl_judge.py"},
  {"file":"src/crawl_report.py","old":"if any(x[\"not_listed\"] for x in kept[\"rules\"])","new":"if False","tests":"tests/test_crawl_audit.py"},
  {"file":"src/svc_checks.py","old":"c[\"kind\"] in CHECKS and parse_iso","new":"parse_iso","tests":"tests/test_crawl_audit.py"},
- {"file":"src/svc_checks.py","old":"c[\"tenant_id\"] == tid and c[\"kind\"] in CHECKS","new":"c[\"kind\"] in CHECKS","tests":"tests/test_checks.py"}
+ {"file":"src/svc_checks.py","old":"c[\"tenant_id\"] == tid and c[\"kind\"] in CHECKS","new":"c[\"kind\"] in CHECKS","tests":"tests/test_checks.py"},
+ {"file":"src/annex_store.py","old":"zlib.compress(data, 6, wbits=31)","new":"zlib.compress(data, 0, wbits=31)","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/annex_store.py","old":"told[\"bytes\"] + 1)","new":"0)","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/svc_crawls.py","old":"if first or stored","new":"if stored","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/svc_crawls.py","old":"stored[c[\"tenant_id\"]] <= annex_store.CLIENT_MAX","new":"True","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/svc_crawls.py","old":"in reversed(self.crawls.items())","new":"in self.crawls.items()","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/svc_crawls.py","old":"(actor, rk)))\n                self._sweep_annexes()\n","new":"(actor, rk)))\n","tests":"tests/test_crawl_audit.py"}
 ]

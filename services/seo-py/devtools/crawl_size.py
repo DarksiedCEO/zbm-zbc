@@ -71,8 +71,9 @@ def main(kind: str = "links", pages: int = 5000, each: int = 100) -> None:
             print(f"refused: {exc.code}, {exc.why}")
         else:
             files = done["result"]["annex"]
+            stored = sum(f.stat().st_size for f in (Path(folder) / "annex").iterdir())
             print(f"judged; annex: {sum(x['rows'] for x in files)} rows in {len(files)} files, "
-                  f"{sum(x['bytes'] for x in files) / 1e6:.0f} MB, "
+                  f"{sum(x['bytes'] for x in files) / 1e6:.0f} MB, stored as {stored / 1e6:.1f} MB, "
                   f"largest {max(x['bytes'] for x in files) / 1e6:.1f} MB")
         used = resource.getrusage(resource.RUSAGE_CHILDREN)
         print(f"child: {used.ru_maxrss / 1024:.0f} MB at most, {used.ru_utime + used.ru_stime:.0f} s of processor "

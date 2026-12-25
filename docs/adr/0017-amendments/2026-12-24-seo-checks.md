@@ -100,8 +100,9 @@ descriptions of addresses that answered with an error or a redirect, and descrip
 **The document** (`crawl_report.py`) shows every rule with its state, the exact count, the first 20 addresses, and what
 the business facts were compared with. Names, numbers and addresses are compared only if the request says that the
 business record is complete. **The annex** (`annex_store.py`) has a row for every address the judges name, in numbered CSV
-files of 20,000 rows, each with its SHA-256 on the ledger and in the document. The files lie under the data directory for 90 days
-and are given to Andre only, under the same switches and Compliance's current word. Quotes and addresses are checked for
+files of 20,000 rows, each with its SHA-256 on the ledger and in the document. They are stored
+compressed under the data directory for 90 days, at most 200 MB for one client: beyond that its oldest crawls lose their
+files first and the newest never does, while every record and hash stays. They are given to Andre only, under the same switches and Compliance's current word. Quotes and addresses are checked for
 personal data before and after shortening; the name of a person cannot be recognised.
 
 **One crawl cannot stop the service** (`crawl_judge.py`). Every crawl is judged in a child process that may hold 1 GiB
@@ -112,13 +113,16 @@ service itself uses. Measured with `devtools/crawl_size.py` on 2026-12-25:
 
 | Crawl | Most memory | Processor time | Annex |
 |---|---|---|---|
-| 5,000 pages, 490,000 links | 656 MB | 28 s | 495,010 rows, 25 files, 119 MB |
-| 5,000 pages of 500 words | 916 MB | 15 s | 1 MB |
-| 1,000 pages of 1,500 words | 649 MB | 8 s | under 1 MB |
+| 5,000 pages, 490,000 links | 426 MB | 23 s | 495,010 rows, 25 files, 119 MB |
+| 5,000 pages of 1,500 words | 694 MB | 17 s | 1 MB |
+| 5,000 pages of 500 words | 271 MB | 7 s | 1 MB |
+| 1,000 pages of 1,500 words | 158 MB | 4 s | under 1 MB |
 
-A large site with much text (5,000 pages of 1,500 words) is over the limit and is refused until `crawl_rules` needs less
-memory for its comparison of texts. Four of the largest annexes a day for 90 days would fill about 43 GB of the data
-volume; nothing but the upload limits bounds that yet.
+**Who calls finish** has to expect 503 `CRAWL_JUDGE_BUSY`: wait a minute and send the same request, with the same
+`request_id`, until the upload is two hours old, when it is dropped and has to be sent again. No other 503 may be
+repeated that way: after `LEDGER_UNAVAILABLE` or `STORE_UNAVAILABLE` the pieces are gone and the upload reads `interrupted`.
+A long finish can outlive the caller's connection; `GET /crawls/{uid}` then says how it ended. Nothing in this
+repository calls these routes yet.
 
 | Entrypoint | Module | Stored as | Read by |
 |---|---|---|---|

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import csv
+import gzip
 import hashlib
 import html
 import io
 import os
+import tracemalloc
 
 import pytest
 
@@ -259,19 +261,62 @@ def test_the_check_and_its_annex_survive_a_restart(o):
 
 def test_a_changed_file_is_not_given_out_and_an_old_one_is_gone(o):
     c = judged(o, site())
-    path = o.svc.annexes.root / c["upload_id"] / "001.csv"
+    path = o.svc.annexes.root / c["upload_id"] / "001.csv.gz"
     assert oct(path.stat().st_mode & 0o777) == "0o600"
-    path.write_bytes(path.read_bytes() + b"x")
-    o.refused(annex(o, c["upload_id"]), 409, "ANNEX_CHANGED")
+    for changed in (gzip.compress(b"another text"), b"no gzip", path.read_bytes()[:-20], gzip.compress(b"x" * 10 ** 6)):
+        path.write_bytes(changed)
+        o.refused(annex(o, c["upload_id"]), 409, "ANNEX_CHANGED")
     o.clock.advance(days=annex_store.KEEP_DAYS, seconds=1)
     o.refused(annex(o, c["upload_id"]), 404, "ANNEX_NOT_FOUND")
     assert not path.exists()
 
 
+def test_the_files_are_stored_compressed(o):
+    c = judged(o, site(*(page(f"/p{n}", extract={"titles": []}) for n in range(200))))
+    told = c["result"]["annex"][0]
+    stored = (o.svc.annexes.root / c["upload_id"] / "001.csv.gz").read_bytes()
+    assert len(stored) == o.svc.annexes.size(c["upload_id"]) < told["bytes"] / 4
+    assert gzip.decompress(stored).decode() == o.ok(annex(o, c["upload_id"]))["content"]
+
+
+def test_a_small_file_that_unpacks_into_a_huge_one_is_stopped_early(tmp_path):
+    store = annex_store.AnnexStore(str(tmp_path))
+    told = annex_store.write(store.root / "x", [(b"rows", 1)])[0]
+    (store.root / "x" / "001.csv.gz").write_bytes(gzip.compress(b"0" * 50_000_000))
+    tracemalloc.start()
+    try:
+        with pytest.raises(ValueError, match="changed"):
+            store.read("x", told)
+        assert tracemalloc.get_traced_memory()[1] < 5_000_000
+    finally:
+        tracemalloc.stop()
+
+
+def test_a_client_over_its_share_loses_its_oldest_files_and_never_the_newest(o, monkeypatch):
+    first, second = (judged(o, site())["upload_id"] for _ in range(2))
+    one = o.svc.annexes.size(first)
+    monkeypatch.setattr(annex_store, "CLIENT_MAX", 2 * one + one // 2)
+    third = judged(o, site())["upload_id"]
+    assert sorted(os.listdir(o.svc.annexes.root)) == sorted([second, third])
+    o.refused(annex(o, first), 404, "ANNEX_NOT_FOUND")
+    monkeypatch.setattr(annex_store, "CLIENT_MAX", 1)
+    assert o.ok(annex(o, third)) and os.listdir(o.svc.annexes.root) == [third]
+    o.ok(o.get(f"/tenants/acme/checks/{o.svc.crawls[first]['received']['check_id']}"))       # the record stays
+
+
+def test_one_clients_files_do_not_count_for_another(o, monkeypatch):
+    mine = judged(o, site())["upload_id"]
+    monkeypatch.setattr(annex_store, "CLIENT_MAX", 1)
+    o.svc.crawls["seo-crl-other"] = o.svc.crawls[mine] | {"upload_id": "seo-crl-other", "tenant_id": "globex"}
+    (o.svc.annexes.root / "seo-crl-other").mkdir()
+    o.ok(annex(o, mine))
+    assert sorted(os.listdir(o.svc.annexes.root)) == sorted([mine, "seo-crl-other"])
+
+
 def test_files_without_a_record_go_at_the_next_start(o):
     stray = o.svc.annexes.root / "seo-crl-stray"
     stray.mkdir(parents=True)
-    (stray / "001.csv").write_text("x")
+    (stray / "001.csv.gz").write_text("x")
     kept = judged(o, site())["upload_id"]
     again = o.restart()
     assert sorted(os.listdir(again.svc.annexes.root)) == [kept]
