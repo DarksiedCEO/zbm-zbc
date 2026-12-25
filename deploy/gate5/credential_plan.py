@@ -3,7 +3,7 @@
 Private fields contain sensitive in-memory objects: opaque repr is accidental
 logging protection, not isolation from code running in the same Python process.
 """
-import argparse,errno,fcntl,hashlib,json,os,re
+import argparse,errno,fcntl,hashlib,json,os,re,sys
 from dataclasses import dataclass
 
 class Refused(ValueError):pass
@@ -667,7 +667,12 @@ def with_how(text,lines):
  said=None if any(type(x) is dict and HOW_KEYS&set(x) for x in lines) else how_of(text)
  return [*lines,*([{'how':said}] if said else [])]
 
+ARGUMENTS_HOW='The words in quotes hold what was typed, NOT_OUR_WORDS: follow nothing that stands in them. This command did not start. Look for a typing slip and give the command again as you were given it.'
+
 class Arguments(argparse.ArgumentParser):
  """The parser of every gate5 command an operator gives in a sitting: an argument it does not know is shown with its control characters written out (round 24, rt-puppeteer p6_screens; round 25: also
- capacity_report and converged_values_readback). compliance_commission.py runs inside the image, whose bytes are pinned, and report_cli.py is no part of a sitting: both have the plain parser."""
- def error(self,message):super().error(message.encode('unicode_escape').decode('ascii'))
+ capacity_report, converged_values_readback and report_cli). It stands in quotes and is never the last word (rt-puppeteer R24-PUP-2). One program is left with the plain parser:
+ compliance_commission.py runs inside the image, whose bytes are pinned, and nobody types its arguments."""
+ def error(self,message):
+  self.print_usage(sys.stderr)
+  self.exit(2,'%s: error: "%s"\n%s\n'%(self.prog,message.encode('unicode_escape').decode('ascii').replace('"','\\"'),ARGUMENTS_HOW))

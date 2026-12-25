@@ -1,5 +1,4 @@
 """Explicit, single-attempt operator delivery of an existing approved SEO export."""
-import argparse
 import getpass
 import json
 import os
@@ -8,6 +7,7 @@ import stat
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from credential_plan import Arguments
 from report_delivery import Outbox, Refused, freeze, sha
 from report_transport import Transport, decode, sender_valid
 
@@ -70,7 +70,7 @@ def private_outbox(directory):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__)
+    p = Arguments(description=__doc__)
     p.add_argument('--report', required=True, help='Existing SEO HTML render JSON export')
     for field in ('client', 'invoice', 'sender', 'recipient'):
         p.add_argument('--' + field, required=True)
