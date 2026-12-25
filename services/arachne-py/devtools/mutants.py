@@ -292,8 +292,82 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
 }
 
 
-def run_tests(work: Path, tests: list[str]) -> tuple[int, str]:
+# The one test that should notice (a pytest -k expression), for changes whose files take minutes. If it stays green, the
+# whole files run after all: this only saves time.
+FIRST: dict[str, str] = {
+    'if again and row["attempts"] < self.config.tries:': 'tried_again',
+    'if row["read_attempts"] > READ_TRIES:': 'kills_its_reader_twice',
+    'chain >= self.config.chain_max': 'calendar_without_end',
+    'same >= self.config.same_max': 'branches_is_cut',
+    'urls.repeats(url.path)': 'nests_into_itself',
+    'chain = row["chain"] + 1 if copy else 0': 'calendar_without_end',
+    'if self._probed() else 0': 'after_the_probe',
+    'skip="HOPS" if row["hops"] >= self.config.max_hops else None': 'redirect_chain',
+    'if set(left) != {"QUEUED"}:': 'on_the_move or every_page_once',
+    'extract["title"] == probe["title"] and': 'answers_200',
+    'hard"] >= HARD_MAX': 'keeps_refusing',
+    'if url.key in out or not (inside or outside):': 'other_sites_are_left',
+    'not sampled and self.door.open_to_us(url) is True': 'no_request_is_spared',
+    'not sampled and self.door': 'did_not_move',
+    'said == before["lastmod"] and': 'no_request_is_spared',
+    'end <= before["fetched_at"] and fresh': 'date_of_today',
+    'and fresh': 'date_of_today',
+    'self._hold_the_sitemap_to_its_word(row, facts["text_sha"])': 'one_lie',
+    'if not self.own_site or': 'pretends_to_be_a_browser',
+    'not (t["looks"] < LOOKS_FIRST or drawn)': 'second_look_is_a_sample',
+    'if t["looks"] >= LOOKS_MAX or': 'second_look_is_a_sample',
+    'urls.gate_key(consent["site"]) == self.seed.gate': 'pretends_to_be_a_browser',
+    'urls.gate_key(pace["site"]) == self.seed.gate': 'agreed_pace',
+    'if self.evidence is not None and not self.evidence.may_go_on(self.id):': 'goes_away',
+    'return self._stop("WAITING_LEDGER", "ledger")\n        if state': 'no_record_no_request',
+    'todo.append(to) if cost else todo.appendleft(to)': 'place_in_the_site',
+    'steps, cost = self._steps(rows[key])': 'place_in_the_site',
+    'extract["scripts"] == 0': 'add_nothing',
+    't["judged"] >= SAMPLES and': 'add_nothing',
+    'and not (text < THIN and links < OWN_LINKS)': 'full_menu',
+    'count.get(part, 0) * 2 <= max(t["seen"], 2)': 'full_menu',
+    ', extract["script_shape"]]': 'one_script_more',
+    'if script else None': 'empty_without_its_scripts',
+    'if state == "RENDER" and self.rendering:': 'add_nothing',
+    '["renders"] >= self.config.max_renders:': 'budget_for_renders',
+    'self._settled(row, seen if needed else raw': 'empty_without_its_scripts',
+    '"unshare", "--net", "--pid"': 'every_way_out',
+    'if request["method"] != "GET":': 'every_way_out',
+    'if paused.get("frameId") != self.frame:': 'every_way_out',
+    'if _is(url.host, TRACKERS) and not listed:': 'every_way_out or may_be_a_tracker',
+    'listed = kind == "script" and': 'may_be_a_tracker',
+    'if kind == "document":                         #': 'sends_the_visitor',
+    'if not listed and url.host not in': 'nowhere_else',
+    'self.reach.scripts if kind == "script" else self.reach.data': 'nowhere_else or only_data',
+    '> FOREIGN_LENGTH:': 'messenger',
+    'self.out.foreign >= min(FOREIGN_MAX, self.reach.foreign)': 'messenger or crawl_as_a_whole',
+    'or (kind in CONTENT and not measured)': 'unjudgeable',
+    '(kind in CONTENT and not measured)': 'unjudgeable',
+    'if got.status == 429 or got.status >= 500:': 'unjudgeable',
+    'or len(self.out.refused) < NOTES_MAX': 'fill_the_disk',
+    'if sum(_below(self.pid).values()) > self.memory:': 'memory_limit',
+    '            self.guard()\n            if sum(': 'kill_switch_ends_it',
+    'if now >= self.end:': 'never_ends',
+    '{"url": "about:blank", "browserContextId": context}': 'share_a_chrome',
+    'if not whole or isolation': 'after_a_failure',
+    'or isolation == "page"': 'after_a_failure',
+    'or browser.pages >= PAGES_MAX': 'after_a_failure',
+    'self.browsers.pop(owner, None)\n        while': 'share_a_chrome or wait_for_their_crawl',
+    'len(self.browsers) >= BROWSERS_MAX': 'wait_for_their_crawl',
+    'ask = {"expression": code, "contextId": world,': 'every_way_out',
+    '"event-stream" in {': 'every_way_out or unjudgeable',
+    'os.killpg(leader, signal.SIGKILL)': 'after_a_failure',
+    'if not inside and served is not None and url.key not in served:': 'messenger',
+    'limited = t is not None and t["limited"] > 0': 'judged_by_samples',
+    'self.config.max_foreign_scripts - spent': 'crawl_as_a_whole',
+    'if r["reach"] and json.loads(r["reach"])["content_may_be_missing"]:': 'unjudgeable',
+    'and not lacking and': 'messenger',
+}
+
+
+def run_tests(work: Path, tests: list[str], only: str = "") -> tuple[int, str]:
     command = [sys.executable, "-B", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"]
+    command += ["-k", only] if only else []
     try:
         done = subprocess.run([*command, *(f"tests/{t}" for t in tests)], cwd=work / "arachne-py", capture_output=True,
                               text=True, timeout=LIMIT_S * len(tests))
@@ -335,7 +409,9 @@ def main(argv: list[str]) -> int:
                 print(f"NOT APPLIED {name.strip()}: {old!r}")
             else:
                 path.write_text(text.replace(old, new, 1))
-                code, _ = run_tests(work, tests)
+                code = run_tests(work, tests, FIRST[old])[0] if old in FIRST else 0
+                if code != 1:
+                    code, _ = run_tests(work, tests)
                 alive += code != 1
                 verdict = "killed" if code == 1 else f"SURVIVED ({code})"
                 print(f"{verdict} {name.strip()}: {old!r} -> {new!r}", flush=True)

@@ -179,10 +179,14 @@ def test_a_child_that_dies_or_hangs_is_replaced(reader):
 
 
 def test_memory_is_limited():
-    r = Reader(memory=60 * 1024 ** 2)
-    with pytest.raises(ReaderFailed):
-        r(URL, b"<a b>" * 10_000_000, {"content-type": "text/html"})
-    r.close()
+    """The child dies of it, long before its time is up."""
+    body, headers = b"<p>" + b"x" * 80_000_000, {"content-type": "text/html"}
+    small, enough = Reader(300, 100 * 1024 ** 2), Reader(300)
+    with pytest.raises(ReaderFailed, match="EOFError|BrokenPipeError|ConnectionResetError"):
+        small(URL, body, headers)
+    assert enough(URL, body, headers)["text_length"] > 100_000
+    small.close()
+    enough.close()
 
 
 def test_the_reader_is_not_slow_on_a_large_ordinary_page():
