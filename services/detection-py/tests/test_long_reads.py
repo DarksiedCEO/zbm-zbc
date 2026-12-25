@@ -6,13 +6,17 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import replace
 from datetime import timedelta
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+import api
 from _metered_shopify import NOW, Desk, Metered, Sale, sales
 from _store_fakes import CATALOG_SCOPES, Clock, load_catalog_fixture
+from conftest import TEST_SERVICE_TOKEN
 from store_connector.config import HARD_MAX_ORDERS
 from store_connector.progress import FileShelf, shelf_from_env
 
@@ -53,7 +57,8 @@ def test_an_ordinary_store_is_read_with_the_default_settings(tmp_path, n, steps)
 def test_over_a_thousand_orders_are_handed_over_within_the_scans_limits(tmp_path):
     """10,000 are read by ``python tests/_metered_shopify.py``: too slow for every run."""
     n = 1_500
-    d = desk(tmp_path, sales(n, stacked=100), budget=BIG, cheap=True)
+    orders = [replace(s, codes=1) if s.n % 7 == 3 and not s.codes else s for s in sales(n, stacked=100)]
+    d = desk(tmp_path, orders, budget=BIG, cheap=True)
     got = d.read()
     assert got["orders_read"] == n and got["truncated_by"] is None and d.answers.count("read") == 1
     assert len(d.shopify.given) - len(set(d.shopify.given)) <= 10 * len(d.answers)
@@ -66,6 +71,26 @@ def test_over_a_thousand_orders_are_handed_over_within_the_scans_limits(tmp_path
     assert stacked["kept_back"] == [{"word": "under_two_codes", "n": paid - want}]
     assert len(snap["payments"]) == n // 25
     assert len(d.service.snapshot("acme")) < 7 * 1024 * 1024
+
+
+def test_the_checks_take_what_a_read_over_a_thousand_orders_hands_over(tmp_path):
+    """As orchestrator-go sends it: each check gets its records and its open account, unread."""
+    d = desk(tmp_path, sales(1_200, stacked=100), budget=BIG, cheap=True)
+    d.read()
+    snap = d.snapshot()
+    http = TestClient(api.app, headers={"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"})
+    r = http.post("/agents/discount-misuse/detect", json={
+        "client_id": "acme", "orders": snap["orders"], "accounts": snap["accounts"]["discount-misuse-v1"]})
+    assert r.status_code == 200, r.text
+    (account,) = r.json()["accounts"]
+    assert account["found"] == len(r.json()["findings"]) == len(snap["orders"]) == 12
+    assert account["read"] == 1_200 and account["looked_at"] == 1_200 - 48
+    r = http.post("/agents/failed-payments/detect", json={
+        "client_id": "acme", "as_of": snap["coverage"]["taken_at"], "payments": snap["payments"],
+        "accounts": snap["accounts"]["failed-payments-v1"]})
+    assert r.status_code == 200, r.text
+    (account,) = r.json()["accounts"]
+    assert account["read"] == 1_200 and account["found"] + sum(x["n"] for x in account["left_out"]) == 48
 
 
 @pytest.mark.parametrize("kind", ["stacked", "unpaid"])
