@@ -254,7 +254,8 @@ class RedeployedWhileAsked(claim.Commands):
 class ManyClaims(r18.Base):
     """The cost of a registry that other runs have filled: each load reads each claim once, a command makes the same few loads, and the key store is not asked more often."""
     # command -> how often it reads the whole registry, and how often it asks the key store, however many claims there are
-    COST = {"status": (1, 9), "begin": (2, 8), "close PASS": (5, 16), "close FAIL": (2, 14), "stop": (1, 13)}
+    # (two of the calls: the latches of the two one-time steps, whose claims every history has since round 23, N16)
+    COST = {"status": (1, 9), "begin": (2, 8), "close PASS": (5, 18), "close FAIL": (2, 16), "stop": (1, 13)}
 
     def fill(self, n):
         with sr.RegistryLock():
