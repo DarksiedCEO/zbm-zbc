@@ -42,7 +42,8 @@ def test_an_account_that_does_not_add_up_cannot_be_built(bad):
 @pytest.mark.parametrize("bad", [
     dict(found=None), dict(listed=None), dict(listed=2), dict(read=0, looked_at=0), dict(paid_later=["o1"]),
     dict(left_out=[{"word": "paid_later", "n": 1}], looked_at=4),
-    dict(left_out=[{"word": "paid_later", "n": 2}], looked_at=3, paid_later=["o1", "o1"])])
+    dict(left_out=[{"word": "paid_later", "n": 2}], looked_at=3, paid_later=["o1", "o1"]),
+    dict(left_out=[{"word": "paid_later", "n": 1}], looked_at=4, paid_later=["o1", "o1"])])
 def test_a_closed_account_that_does_not_fit_cannot_be_built(bad):
     with pytest.raises(ValidationError):
         A.Account.model_validate({**CLOSED, **bad})

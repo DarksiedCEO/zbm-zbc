@@ -202,6 +202,18 @@ def expected_dead(w: World) -> Want:
     return Want(n, n - sum(left.values()), kinds["gone"] + kinds["draft"], +left)
 
 
+def expected_empty(w: World) -> Want:
+    """A typed address may lead to an empty collection; a link to a product or a page surely does not."""
+    typed = sum(k.kind == "typed" for k in w.links)
+    return Want(len(w.links), len(w.links) - typed, sum(k.kind == "empty" for k in w.links),
+                +Counter({"typed": typed}))
+
+
+def expected_products(w: World) -> tuple[Want, Want]:
+    n = 1 + w.sold_out + w.free + sum(k.kind == "draft" for k in w.links)
+    return Want(n, n, w.sold_out, Counter()), Want(n, n, w.free, Counter())
+
+
 def random_world(seed: int) -> World:
     r = random.Random(seed)
     orders = []

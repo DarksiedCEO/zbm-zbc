@@ -17,6 +17,8 @@ from _report_html_fx import AT, AUTH, CLIENT, make_scan
 from _store_fakes import NOW, FakeShopify, order
 from agents import broken_store_flows as bsf
 from test_orders_query_composer import _session
+from zbm_schema.account import opened
+from zbm_schema.catalog import StoreCatalog
 
 ANSWER_CAP = 8 << 20            # orchestrator-go detectioncall/client.go maxDetectionResponseBytes
 
@@ -65,6 +67,30 @@ def test_l20_a_flood_in_one_check_pushes_no_other_out_of_the_full_list(rows, tmp
     held = len(re.findall(r"(?:Order|Menu link|Variant) [0-9]+", full))
     shown = len(re.findall(r"(?:Order|Menu link|Variant) [0-9]+", before.split("What we found", 1)[1]))
     assert sum(promised) == held - shown
+
+
+def test_l20_a_share_smaller_than_the_first_lines_promises_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(H, "MAX_LIST_ROWS", 9)
+    page = Page(H.render_html(_flood(tmp_path, monkeypatch))).text
+    assert "in the full list at the end" not in page and "-" + "2 more" not in page
+    assert "497 more lines are not shown" in page
+
+
+def test_l23_links_are_not_judged_against_a_list_that_was_cut():
+    """A link to a product beyond the end of a cut list is no dead link, and not a good one either: it is left out."""
+    item = {"menu_handle": None, "title": "x", "depth": 1}
+    cat = StoreCatalog(products_complete=False, collections_complete=False, menus_complete=True, products=[],
+                       collections=[], menu_items=[
+                           {**item, "menu_item_id": "shopify-menu-item-1", "type": "PRODUCT",
+                            "target_id": "shopify-product-7"},
+                           {**item, "menu_item_id": "shopify-menu-item-2", "type": "COLLECTION",
+                            "target_id": "shopify-collection-7"}])
+    accounts = [opened(q, read=n) for q, n in (("dead_links", 2), ("empty_collections", 2), ("unbuyable_products", 0),
+                                                ("free_items", 0))]
+    assert bsf.detect([cat], client_id="acme") == []
+    dead, empty, *_ = bsf.close_accounts(cat, [], accounts)
+    assert (dead.looked_at, [(x.word, x.n) for x in dead.left_out]) == (0, [("lists_cut", 2)])
+    assert (empty.looked_at, [(x.word, x.n) for x in empty.left_out]) == (1, [("lists_cut", 1)])
 
 
 def test_l20_shares_are_fair_and_protect_unpaid_orders_and_dead_ends():

@@ -10,10 +10,10 @@ import re
 import pytest
 
 import rr_report_html
-from _audit_world import (DEAD, MIN_AGE, STACKED, UNPAID, UNPAID_T, Link, Made, Page, World, _seen, catalog,
-                          expected_dead, expected_stacked, expected_unpaid, nodes, random_world)
+from _audit_world import (DEAD, EMPTY, FREE, MIN_AGE, STACKED, UNBUYABLE, UNPAID, UNPAID_T, Link, Made, Page, World,
+                          _seen, catalog, expected_dead, expected_empty, expected_products, expected_stacked,
+                          expected_unpaid, nodes, random_world)
 from _report_html_fx import AT, make_scan
-
 
 # our words for a reason (test) -> what must stand in the page's sentence for it
 REASON = {
@@ -57,6 +57,9 @@ def check_all(w: World, tmp_path, monkeypatch) -> Page:
     check(page, STACKED, expected_stacked(w), "order")
     check(page, UNPAID_T, expected_unpaid(w), "order")
     check(page, DEAD, expected_dead(w), "menu link")
+    check(page, EMPTY, expected_empty(w), "menu link")
+    for title, want in zip((UNBUYABLE, FREE), expected_products(w)):
+        check(page, title, want, "product")
     want, line = expected_unpaid(w), page.checks[UNPAID_T]
     assert ("shown as" in line) == (want.groups < want.found)
     if want.groups < want.found:
@@ -65,6 +68,9 @@ def check_all(w: World, tmp_path, monkeypatch) -> Page:
     for o in _seen(w):                               # H1: no unpaid order vanishes, each one is there by its number
         if o.state in UNPAID and not (o.test or o.cancelled or o.copy) and o.age >= MIN_AGE[o.state]:
             assert re.search(rf"\b{5000 + o.n}\b", full), o
+    findings = full.partition("Payments that never completed (")[2].partition("Unpaid orders with a later paid")[0]
+    findings = findings.partition("Discount codes used together (")[0]
+    assert not {str(5000 + n) for n in want.named} & set(re.findall(r"\b5[0-9]{3}\b", findings))
     later = full.partition("Unpaid orders with a later paid order")[2]
     assert {int(n) - 5000 for n in re.findall(r"\b5[0-9]{3}\b", later)} == set(want.named)
     return page
@@ -81,6 +87,12 @@ CASES = {
         (*(Made(i, 1, "AUTHORIZED") for i in range(1, 4)), *(Made(i, 5, "PENDING") for i in range(4, 9)))),
     "L5 no orders at all": World(),
     "L6 twenty unpaid orders of one product": World(tuple(Made(i, 8 + i, "PENDING", item="mug") for i in range(20))),
+    "L6 more than ten in one week are more than one group": World(
+        tuple(Made(i, 9 + i / 4, "PENDING", item="mug") for i in range(1, 24))),
+    "H1 only an unpaid order with a later paid one": World(
+        (Made(1, 12, "PENDING", item="box"), Made(2, 9, item="box"), Made(3, 2))),
+    "H1 one of a group was paid later": World(
+        (*(Made(i, 13 - i / 2, "PENDING", item="box") for i in range(1, 5)), Made(9, 9, item="box"))),
     "L7 a weekly renewal is not hidden without a word": World(
         tuple(Made(i, 7 * i + 1, "PENDING" if i % 2 else "PAID", item="box") for i in range(1, 7))),
     "L8 a later copy says refunded": World((Made(1, 10, codes=2, copy="later_refunded"), Made(2, 3))),
