@@ -83,6 +83,20 @@ def test_the_old_page_is_closed_at_stripe_and_the_same_request_gives_the_same_ne
     is_ok(st, iid)
 
 
+def test_p29_replacements_do_not_pile_up_in_the_invoice_and_old_records_are_still_read(st):
+    iid = issued(st)
+    first = pay_page(st, iid)["checkout"]["session_id"]
+    before = len(str(st.svc.db["invoices"][iid]))
+    for _ in range(4):
+        st.ok(replace(st, iid))
+    assert abs(len(str(st.svc.db["invoices"][iid])) - before) < 40 and "page_replaced" not in st.svc.db["invoices"][iid]
+    now, = open_at_stripe(st)
+    asked = rid()                                                               # as a request was written down before
+    st.svc.db["invoices"][iid]["page_replaced"] = {asked: [first]}
+    r = st.ok(replace(st, iid, asked))
+    assert r["replaced"] == [first] and r["checkout"]["session_id"] == now and open_at_stripe(st) == [now]
+
+
 def test_a_new_page_whose_answer_was_lost_is_given_back_not_closed(st):
     iid = issued(st)
     old, asked = pay_page(st, iid)["checkout"]["session_id"], rid()

@@ -324,20 +324,22 @@ class StripeMixin:
             self._settle_page_try("audit_desk", request_id, invoice_id)       # a page whose making was never answered
             with self.lock:
                 inv = self._desk_invoice(invoice_id)
-                asked = inv.get("page_replaced") or {}
-                if request_id not in asked:
+                # one small record per request, never a list growing in the invoice (P29); older records have it there
+                rec, was = self.db["job_runs"].get(f"replace|{request_id}"), inv.get("page_replaced") or {}
+                old = rec["pages"] if rec else was.get(request_id)
+                if old is None:
                     op = Op(self, f"desk-replace|{request_id}", ACTOR, invoice_id)
-                    asked = {**asked, request_id: sorted(s["session_id"] for s in self._invoice_pages(invoice_id)
-                                                         if self._page_state(s) == "open")}
-                    op.put("invoices", invoice_id, {**inv, "page_replaced": asked})
+                    old = sorted(s["session_id"] for s in self._invoice_pages(invoice_id) if self._page_state(s) == "open")
+                    op.put("job_runs", f"replace|{request_id}", {"kind": "page_replace", "invoice_id": invoice_id, "pages": old,
+                                                                 "at": iso(self._now())})
                     self._commit(op)
-                todo = [i for i in asked[request_id] if self._page_state(self.db["stripe_sessions"][i]) == "open"]
+                todo = [i for i in old if self._page_state(self.db["stripe_sessions"][i]) == "open"]
             g = Gather(self, f"desk-replace|{request_id}|{iso(self._now())}", ACTOR, invoice_id)
             for sid in todo:                          # (one he paid on is settled, and refused, by the page rules below)
                 if not self._close_pages(g, f"desk-replace|{request_id}|{sid}", invoice_id, [sid])[sid]:
                     raise Unavailable("Stripe did not say that the old page is closed; no new page, ask again",
                                       ledger_event_ids=g.events)
-        return {**self._checkout_page("audit_desk", request_id, invoice_id, key, h, None), "replaced": asked[request_id]}
+        return {**self._checkout_page("audit_desk", request_id, invoice_id, key, h, None), "replaced": old}
 
     def _checkout_last_look(self, principal: str, request_id: str, invoice_id: str, resp: dict) -> None:
         """M18: the money rule once more after the last outside call, right before the page is handed out: money by wire, a
