@@ -320,6 +320,10 @@ class Keyring:
         return sum(1 for k in self._keys.values()
                    if k.kid not in self._revoked and (k.not_after is None or k.not_after > now))
 
+    def holds(self, caller: str, at: float) -> bool:
+        """Whether ``caller`` has a key that is good at this time."""
+        return any(self.lookup(c, kid, at)[0] is not None for c, kid in self._keys if c == caller)
+
     def lookup(self, caller: str, kid: str, now: float) -> tuple[_Key | None, str]:
         if not _finite(now):
             return None, "CLOCK_UNUSABLE"

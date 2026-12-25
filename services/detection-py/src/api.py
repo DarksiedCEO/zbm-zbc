@@ -95,6 +95,7 @@ from rr_fix import models as fix_models
 from rr_fix import service as fix_service
 from rr_fix.errors import FixError
 from rr_fix.gate import HEADER as APPROVAL_HEADER, ApprovalGate
+import audit_ready
 import svc_identity
 from zbm_schema.tier2 import (
     ChannelTouchpoint,
@@ -173,9 +174,11 @@ def require_auth(authorization: str | None = Header(default=None)) -> None:
         )
 
 
+_SVCID_VERIFIER: svc_identity.Verifier | None = None
 if _SVCID_MODE is not svc_identity.Mode.OFF:
+    _SVCID_VERIFIER = svc_identity.verifier_from_env(os.environ, _SVCID_MODE, _REQUIRED_TOKEN)
     require_auth = svc_identity.build_dependency(  # noqa: F811 (deliberate: every route below picks this one up)
-        _SVCID_MODE, svc_identity.verifier_from_env(os.environ, _SVCID_MODE, _REQUIRED_TOKEN), require_auth)
+        _SVCID_MODE, _SVCID_VERIFIER, require_auth)
 
 
 app = FastAPI(
@@ -1070,11 +1073,19 @@ def store_status(client_id: str) -> Response:
     return JSONResponse(STORE.status(client_id))
 
 
+def _scan_can_ask(later_s: float) -> bool:
+    """Whether the orchestrator will still be let in this many seconds from now (a key can run out while we run)."""
+    if _SVCID_VERIFIER is None:
+        return True
+    return audit_ready.scan_can_ask(_SVCID_MODE, _SVCID_VERIFIER.keyring, _SVCID_VERIFIER.clock() + later_s)
+
+
 @app.post("/stores/sync", dependencies=[Depends(require_auth)])
 def store_sync(request: Request, req: StoreRequest = Depends(wire_body(StoreRequest))) -> Response:
     paid = getattr(request.state, "svc_caller", None) == "audit_desk"        # its reads are for a report that is sold
     try:
-        return JSONResponse(STORE.sync(req.client_id, **({"for_audit": True} if paid else {})))
+        return JSONResponse(STORE.sync(req.client_id, **(
+            {"for_audit": True, "scan_ready": _scan_can_ask(0)} if paid else {})))
     except StoreError as e:
         return _store_error(e)
 
@@ -1083,7 +1094,7 @@ def store_sync(request: Request, req: StoreRequest = Depends(wire_body(StoreRequ
 def store_measure(req: StoreRequest = Depends(wire_body(StoreRequest))) -> Response:
     """How many orders a read would have to take, before anybody pays (docs/rr/contracts/store-read.md). Always 200: a
     store that cannot be asked is ``readable: unknown`` with the reason, and that is never a yes."""
-    return JSONResponse(STORE.measure(req.client_id))
+    return JSONResponse(STORE.measure(req.client_id, scan_ready=_scan_can_ask(audit_ready.SALE_TAKES_S)))
 
 
 @app.post("/stores/snapshot", dependencies=[Depends(require_auth)])

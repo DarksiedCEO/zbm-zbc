@@ -112,7 +112,7 @@ def test_every_store_that_gets_a_yes_gets_its_report(tmp_path, monkeypatch, name
 def test_a_switch_that_goes_off_after_the_yes_stops_the_paid_read_and_not_the_report(tmp_path, monkeypatch):
     """The audit job's read is refused before it costs anything, with a word that is ours; when the switch is on again
     the same order is read and reported. Any other caller reads as before."""
-    keys = {"audit_desk": "ab" * 32, "operator": "cd" * 32}
+    keys = {"audit_desk": "ab" * 32, "operator": "cd" * 32, "orchestrator": "ef" * 32}
     mod = load_api(monkeypatch, "on", {c: [{"kid": f"{c[:4]}-a", "key": k}] for c, k in keys.items()})
     http = TestClient(mod.app)
     d = desk(tmp_path, sales(20), switches={"sync_deadline_s": 120.0})
