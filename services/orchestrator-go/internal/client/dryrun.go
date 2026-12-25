@@ -3,6 +3,8 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -37,4 +39,11 @@ func (c *DetectionClient) DryRun(ctx context.Context, now time.Time) error {
 	}
 	_, err := c.CorrelationOverlaps(ctx, nil)
 	return err
+}
+
+// DryRun asks whether this token is one that a scan may use: a token of another service is good at the ledger and has
+// no part in this department. One entry at most is read, nothing is written.
+func (l *LedgerClient) DryRun(ctx context.Context, department string) error {
+	var got []json.RawMessage
+	return l.base.doJSON(ctx, http.MethodGet, "/ledger/entries?limit=1&department="+url.QueryEscape(department), nil, &got)
 }

@@ -35,6 +35,7 @@ type dryWorld struct {
 	key, ledgerToken string         // what the orchestrator is started with
 	detection        map[string]int // path -> a status instead of an answer
 	ledger           int            // a status instead of an answer
+	foreign          bool           // the ledger token is another service's
 	verdict          string
 	det              *fakeDetection
 	led              *memLedger
@@ -93,10 +94,12 @@ func (d *dryWorld) orchestrator(t *testing.T) *orchestrator.Orchestrator {
 		return false
 	})
 	ledger := front(t, d.led.server(t), func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
-		d.ledgerCalls.add(r.Method + " " + r.URL.Path)
+		d.ledgerCalls.add(r.Method + " " + r.RequestURI)
 		switch {
 		case r.Header.Get("Authorization") != "Bearer "+dryLedgerToken:
 			w.WriteHeader(http.StatusUnauthorized)
+		case d.foreign && r.URL.Query().Get("department") == "revenue_recovery":
+			w.WriteHeader(http.StatusForbidden)
 		case d.ledger != 0:
 			w.WriteHeader(d.ledger)
 		case d.verdict != "":
@@ -151,18 +154,19 @@ func TestDryRun_NamesWhatWouldStopAScan(t *testing.T) {
 		change func(*dryWorld)
 		want   string
 	}{
-		"all is well":            {func(*dryWorld) {}, ""},
-		"wrong signing key":      {func(d *dryWorld) { d.key = strings.Repeat("5b", 32) }, `"DETECTION_REFUSED"`},
-		"wrong ledger token":     {func(d *dryWorld) { d.ledgerToken = "another" }, `"LEDGER_REFUSED"`},
-		"both":                   {func(d *dryWorld) { d.key, d.ledgerToken = strings.Repeat("5b", 32), "x" }, `"LEDGER_REFUSED","DETECTION_REFUSED"`},
-		"a check is not open":    {func(d *dryWorld) { d.detection[pay] = 403 }, `"DETECTION_ROUTE_REFUSED"`},
-		"overlaps are not open":  {func(d *dryWorld) { d.detection["/correlation/overlaps"] = 403 }, `"DETECTION_ROUTE_REFUSED"`},
-		"detection is in need":   {func(d *dryWorld) { d.detection[pay] = 503 }, `"DETECTION_SILENT"`},
-		"detection is too busy":  {func(d *dryWorld) { d.detection[pay] = 429 }, `"DETECTION_SILENT"`},
-		"detection has no route": {func(d *dryWorld) { d.detection[pay] = 404 }, `"DETECTION_UNREADABLE"`},
-		"ledger is in need":      {func(d *dryWorld) { d.ledger = 500 }, `"LEDGER_SILENT"`},
-		"ledger allows no read":  {func(d *dryWorld) { d.ledger = 403 }, `"LEDGER_ROUTE_REFUSED"`},
-		"the chain is broken":    {func(d *dryWorld) { d.verdict = broken }, `"LEDGER_BROKEN"`},
+		"all is well":             {func(*dryWorld) {}, ""},
+		"wrong signing key":       {func(d *dryWorld) { d.key = strings.Repeat("5b", 32) }, `"DETECTION_REFUSED"`},
+		"wrong ledger token":      {func(d *dryWorld) { d.ledgerToken = "another" }, `"LEDGER_REFUSED"`},
+		"both":                    {func(d *dryWorld) { d.key, d.ledgerToken = strings.Repeat("5b", 32), "x" }, `"LEDGER_REFUSED","DETECTION_REFUSED"`},
+		"a check is not open":     {func(d *dryWorld) { d.detection[pay] = 403 }, `"DETECTION_ROUTE_REFUSED"`},
+		"overlaps are not open":   {func(d *dryWorld) { d.detection["/correlation/overlaps"] = 403 }, `"DETECTION_ROUTE_REFUSED"`},
+		"detection is in need":    {func(d *dryWorld) { d.detection[pay] = 503 }, `"DETECTION_SILENT"`},
+		"detection is too busy":   {func(d *dryWorld) { d.detection[pay] = 429 }, `"DETECTION_SILENT"`},
+		"detection has no route":  {func(d *dryWorld) { d.detection[pay] = 404 }, `"DETECTION_UNREADABLE"`},
+		"ledger is in need":       {func(d *dryWorld) { d.ledger = 500 }, `"LEDGER_SILENT"`},
+		"ledger allows no read":   {func(d *dryWorld) { d.ledger = 403 }, `"LEDGER_ROUTE_REFUSED"`},
+		"another service's token": {func(d *dryWorld) { d.foreign = true }, `"LEDGER_ROUTE_REFUSED"`},
+		"the chain is broken":     {func(d *dryWorld) { d.verdict = broken }, `"LEDGER_BROKEN"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			d := newDryWorld()
@@ -172,7 +176,8 @@ func TestDryRun_NamesWhatWouldStopAScan(t *testing.T) {
 			if status != 200 || body != want {
 				t.Fatalf("%d %s, want %s", status, body, want)
 			}
-			if calls := d.ledgerCalls.all(); !slices.Equal(calls, []string{"GET /ledger/verify"}) {
+			reads := []string{"GET /ledger/verify", "GET /ledger/entries?limit=1&department=revenue_recovery"}
+			if calls := d.ledgerCalls.all(); !slices.Equal(calls, reads) && !slices.Equal(calls, reads[:1]) {
 				t.Fatalf("ledger calls: %v", calls)
 			}
 			if slices.Contains(d.det.requests(), "POST /stores/snapshot") {

@@ -23,8 +23,8 @@ type DryRunResult struct {
 }
 
 // DryRun asks the ledger and detection what a store scan would ask them, with the same addresses and credentials, and
-// reads no store and writes nothing. It does not prove that the ledger token may write: a read-only caller token
-// passes.
+// reads no store and writes nothing. It does not prove that the ledger token may write: a token that may only read the
+// department passes.
 func (o *Orchestrator) DryRun(ctx context.Context) DryRunResult {
 	out := DryRunResult{Wrong: []string{}}
 	half := func(service string, ask func(context.Context) error) {
@@ -40,6 +40,9 @@ func (o *Orchestrator) DryRun(ctx context.Context) DryRunResult {
 		v, err := o.ledger.Verify(ctx)
 		if err == nil && !v.Valid {
 			err = &IntegrityError{When: "in a dry run", Verdict: v.Error}
+		}
+		if err == nil {
+			err = o.ledger.DryRun(ctx, ledgerDepartment)
 		}
 		return err
 	})

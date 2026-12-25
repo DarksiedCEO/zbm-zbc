@@ -562,6 +562,7 @@ otherwise. Examples are never real values.
 | `LEDGER_SERVICE_URL` | yes | no | `http://ledger.railway.internal:8090` (IaC) | → ledger |
 | `LEDGER_SERVICE_TOKEN` | yes | yes | (you) | the orchestrator's own ledger caller token |
 | `ORCHESTRATOR_PORT_FILE` | no | no | unset | test harness only |
+| `ORCHESTRATOR_DRY_RUN` | for paid audits | no | unset | `1` opens `POST /revenue-recovery/dry-run`: would a store scan run through now? It asks the ledger and every check with the settings of this service, reads no store and writes nothing. The audit desk asks it before each invoice; unset or `0` = 403 `DRY_RUN_OFF`, and then **no store audit gets an invoice**. Any other value stops the start-up |
 | `ORCHESTRATOR_ALLOW_FIXTURE_SCANS` | no | no | unset (**never set it on Railway**) | `1` allows a scan of the fixture tenant (`client_id` omitted or `fixture-pool`); unset or `0` refuses it with 403 `FIXTURE_SCAN_DISABLED` before the ledger or detection is called, so fixture findings cannot reach the production ledger (AEGIS final go-live L-2). Any other value stops the start-up. Dev, tests and live runs only |
 
 ### stripe-gateway (orchestrator-go `cmd/stripe-gateway`)
