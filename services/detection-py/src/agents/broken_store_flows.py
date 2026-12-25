@@ -154,6 +154,16 @@ METHOD_OF = {"dead_links": M_DEAD_LINK, "empty_collections": M_EMPTY_COLLECTION,
              "free_items": M_ZERO_PRICE}
 
 
+MAX_LISTED = 500             # findings of one question in one answer; the account has the true total (L23)
+
+
+def listed(findings: list[Finding]) -> list[Finding]:
+    """The first MAX_LISTED findings of each question, in their order. A store has at most 500 links and 500 products,
+    so only $0.00 items (up to 25,000) are ever cut: all of them were more than the orchestrator takes."""
+    seen: Counter = Counter()
+    return [f for f in findings if seen.update([f.methodology_id]) or seen[f.methodology_id] <= MAX_LISTED]
+
+
 def _not_judged_dead(item: CatalogMenuItem, products: dict, collections: dict, complete: bool) -> str | None:
     if item.type not in ("PRODUCT", "COLLECTION"):
         return "typed_address" if item.type == "HTTP" else "other_page"
@@ -204,5 +214,6 @@ def close_accounts(catalog: StoreCatalog, findings: list[Finding], opened: list[
         if accounts[question].looked_at != len(why[question]):
             raise ValueError("the account does not belong to this catalog")
         n = sum(f.methodology_id == method for f in findings)
-        out.append(accounts[question].leave_out(Counter(w for w in why[question] if w)).close(found=n))
+        left = Counter(w for w in why[question] if w)
+        out.append(accounts[question].leave_out(left).close(found=n, listed=min(n, MAX_LISTED)))
     return out

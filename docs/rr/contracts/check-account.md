@@ -73,7 +73,7 @@ no` says the same for the person who releases the report.
 | `max_items` | Your store has more of them than we read in one audit, so we did not read all of them |
 | `cost_budget` | We reached our own limit for how much we ask Shopify in one audit, so we did not read all of them |
 | `max_pages` | We reached our own limit for one audit, so we did not read all of them |
-| `menu_too_long` | One of your menus is too long for us to read, so we did not read all of them |
+| `menu_too_long` | One of your menus was too long, or came in a form we could not read, so we did not read all of them |
 
 A new reason needs its word and its sentence here and in the module first: without them the sync or the check fails, it
 never reaches the page as an internal name.

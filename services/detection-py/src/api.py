@@ -778,14 +778,15 @@ def _findings_json(findings: list[Finding]) -> Response:
 _ACCOUNTED_RESPONSE = TypeAdapter(AccountedResponse)
 
 
-def _accounted_json(findings: list[Finding], opened: list[Account],
-                    close: Callable[[list[Finding]], list[Account]]) -> Response:
+def _accounted_json(findings: list[Finding], opened: list[Account], close: Callable[[list[Finding]], list[Account]],
+                    keep: Callable[[list[Finding]], list[Finding]] = list) -> Response:
     """The findings with the check's accounts closed; without accounts in the request, the findings alone. Accounts
-    that are not this check's, or that do not fit what it was sent, are refused with no findings."""
+    that are not this check's, or that do not fit what it was sent, are refused with no findings. ``keep``: the check's cap on its list (only with
+    accounts, which tell the true total)."""
     if not opened:
         return _findings_json(findings)
     try:
-        body = AccountedResponse(findings=findings, accounts=close(findings))
+        body = AccountedResponse(findings=keep(findings), accounts=close(findings))
     except ValueError:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=[{
             "type": "account_mismatch", "loc": ["body", "accounts"],
@@ -1034,7 +1035,8 @@ def detect_broken_store_flows(req: BrokenStoreFlowsRequest = Depends(wire_body(B
     found = _run_agent(functools.partial(broken_store_flows.detect, client_id=req.client_id), [req.catalog], "catalog",
                        group_by=lambda _c: "catalog")
     return _accounted_json(found, req.accounts,
-                           lambda fs: broken_store_flows.close_accounts(req.catalog, fs, req.accounts))
+                           lambda fs: broken_store_flows.close_accounts(req.catalog, fs, req.accounts),
+                           keep=broken_store_flows.listed)
 
 
 # --- correlation (Decision 3 / Failure Mode #2 safeguard) -------------------

@@ -297,8 +297,11 @@ class ShopifySession:
                 raise StoreError("STORE_RESPONSE_INVALID")
             cost = env.extensions.cost if env.extensions else None
             if cost is not None:
+                # A refused query was not run: only what Shopify says it charged counts (L22: a store whose bucket is
+                # shared was cut at 114 of 300 orders by refusals nobody charged for). An ANSWERED one without its
+                # price counts as what was asked, so the budget always has an end.
                 self.stats.cost_points += (cost.actualQueryCost if cost.actualQueryCost is not None
-                                           else cost.requestedQueryCost or 0.0)
+                                           else 0.0 if env.errors else cost.requestedQueryCost or 0.0)
             if env.errors:
                 codes = {(e.extensions.code if e.extensions else None) for e in env.errors}
                 if "THROTTLED" in codes:
@@ -509,7 +512,12 @@ class ShopifySession:
                                             max_cost_points=max_cost_points)
         menus = self._read_connection(m.MENUS_QUERY, m.MenusData, "menus", page_size=m.MENUS_PAGE_SIZE,
                                       max_items=max_menus, max_cost_points=max_cost_points)
-        return CatalogRead(products=products, collections=collections, menus=menus)
+        # Each menu is read on its own (L25): one that is too long, or that is not what the docs say, loses itself and
+        # marks the menus incomplete; it used to lose the whole read, the orders too.
+        kept = [n for raw in menus.nodes if (n := _parse(m.MenuNode, raw, dumped=True)) is not None]
+        cut = "menu_too_long" if len(kept) < len(menus.nodes) else menus.truncated_by
+        return CatalogRead(products=products, collections=collections,
+                           menus=ConnectionRead(nodes=kept, truncated_by=cut))
 
 
 def _parse(model, raw, *, dumped: bool = False):

@@ -403,7 +403,8 @@ def _groups(rep: dict, methods: dict[str, str], accounts: dict[str, Account]) ->
             rows.sort(key=_sort_key)
             if m:
                 title, meaning, action, one, many, weight = GROUP_TEXT[m]
-                out.append(Group(agent, title, meaning, action, _n(len(rows), one, many), weight,
+                things = _n(accounts[R.FLOW_QUESTIONS[m]].found, one, many)
+                out.append(Group(agent, title, meaning, action, things, weight,
                                  list(GROUP_TEXT).index(m), [], rows))
                 continue
             title, meaning, action = CHECK_TEXT.get(agent["agent_id"], (_name(agent["agent_id"]), "", ""))
@@ -413,6 +414,32 @@ def _groups(rep: dict, methods: dict[str, str], accounts: dict[str, Account]) ->
             out.append(Group(agent, title, meaning, action, things, COSTS if totals else LOOK,
                              len(GROUP_TEXT), totals, rows))
     return sorted(out, key=lambda g: (g.weight, not g.totals, g.rank, g.title))
+
+
+def _fill(needs: list[int], budget: int) -> list[int]:
+    """``budget`` shared evenly: nobody gets more than it needs, and what one leaves goes to the others."""
+    got = [0] * len(needs)
+    while budget and (open_ := [i for i, n in enumerate(needs) if got[i] < n]):
+        each = max(budget // len(open_), 1)
+        for i in open_[:budget]:
+            more = min(each, needs[i] - got[i])
+            got[i] += more
+            budget -= more
+    return got
+
+
+def _shares(groups: list[Group], rows: int) -> list[int]:
+    """How many lines of the full list each group gets (H3). Each has a right to an even part, so a flood in one check
+    pushes no other out. What is left over goes first to unpaid orders and dead ends, so they are never cut first."""
+    if not groups:
+        return []
+    needs = [len(g.rows) for g in groups]
+    got = [min(n, rows // len(groups)) for n in needs]
+    first = [g.weight == BLOCKS or g.agent["agent_id"] in R.PAYMENT_AGENT_TITLES for g in groups]
+    for turn in (True, False):
+        more = _fill([n - k if f is turn else 0 for n, k, f in zip(needs, got, first)], rows - sum(got))
+        got = [k + m for k, m in zip(got, more)]
+    return got
 
 
 def _weight_html(weight: int, tag: str) -> str:
@@ -433,7 +460,7 @@ def _summary(groups: list[Group]) -> str:
             "what may cost you money, then what only needs a look. It is not a score.</p>")
 
 
-def _found_section(g: Group, methods: dict[str, str]) -> str:
+def _found_section(g: Group, methods: dict[str, str], in_list: int) -> str:
     out = [f"<h3>{_t(g.title)}</h3>", _weight_html(g.weight, "p")]
     if g.meaning:
         out.append(f"<p>{_t(g.meaning)}</p>")
@@ -445,8 +472,8 @@ def _found_section(g: Group, methods: dict[str, str]) -> str:
     shown = g.rows[:SHOWN_ROWS]
     out.append('<ul class="rows">'
                + "".join(_row_html(r, _tell(r, methods.get(r["finding_id"], ""))) for r in shown) + "</ul>")
-    if len(g.rows) > SHOWN_ROWS:
-        out.append(f'<p class="soft">{_n(len(g.rows) - SHOWN_ROWS, "more is", "more are")} in the full list at '
+    if in_list > SHOWN_ROWS:
+        out.append(f'<p class="soft">{_n(in_list - SHOWN_ROWS, "more is", "more are")} in the full list at '
                    "the end of this report.</p>")
     return "".join(out)
 
@@ -467,7 +494,8 @@ def _judged(a: Account) -> str:
         text = f"Could not check. We could not judge any of the {a.read:,} {unit}."
     elif a.found:
         groups = f", shown as {_n(a.listed, 'group')}" if a.question == "unpaid_orders" and a.listed < a.found else ""
-        text = f"We could judge {of}. Found {a.found:,}{groups}."
+        cut = f", of which this report lists {a.listed:,}" if not groups and a.listed < a.found else ""
+        text = f"We could judge {of}. Found {a.found:,}{groups}{cut}."
     elif a.enough:
         text = f"Nothing found in {of}."
     else:
@@ -565,6 +593,7 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
     out.append(f'<header><p class="by">Z Best Media store audit</p><h1><bdi>{shop}</bdi></h1>'
                f'<p class="soft">{_t(_period(rep))}</p></header>')
     groups = _groups(rep, methods, accounts)
+    shares = _shares(groups, row_cap)
     out.append("<section><h2>The short answer</h2>" + _answer(accounts))
     if found:
         out.append(_summary(groups))
@@ -573,8 +602,8 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                        "can count the same order twice.</p>")
     out.append("</section>")
     if found:
-        out.append("<section><h2>What we found</h2>" + "".join(_found_section(g, methods) for g in groups)
-                   + "</section>")
+        found_html = "".join(_found_section(g, methods, k) for g, k in zip(groups, shares))
+        out.append(f"<section><h2>What we found</h2>{found_html}</section>")
     out.append(_judged_section(accounts))
     out.append(f"<section><h2>What we did not check</h2>{_not_checked(rep, accounts)}</section>")
 
@@ -602,12 +631,9 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                "unbroken.</p></section>")
 
     if found:
-        out.append("<section><h2>Full list</h2><p>Every finding, with Shopify's own number and in the check's own "
-                   "words.</p>")
-        left = row_cap
-        for g in groups:
-            shown = g.rows[:left]
-            left -= len(shown)
+        out.append("<section><h2>Full list</h2><p>With Shopify's own number and in the check's own words.</p>")
+        for g, share in zip(groups, shares):
+            shown = g.rows[:share]
             out.append(f"<h3>{_t(g.title)} ({len(g.rows):,})</h3>")
             if shown:
                 out.append('<ul class="rows">'

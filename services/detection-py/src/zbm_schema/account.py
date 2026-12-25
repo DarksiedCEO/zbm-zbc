@@ -82,7 +82,8 @@ CUTS: dict[str, str] = {
     "max_items": "Your store has more of them than we read in one audit, so we did not read all of them",
     "cost_budget": "We reached our own limit for how much we ask Shopify in one audit, so we did not read all of them",
     "max_pages": "We reached our own limit for one audit, so we did not read all of them",
-    "menu_too_long": "One of your menus is too long for us to read, so we did not read all of them",
+    "menu_too_long": "One of your menus was too long, or came in a form we could not read, so we did not read all of "
+                     "them",
 }
 ENOUGH = 90                  # percent that must have been judged before "nothing found" stands without a warning
 

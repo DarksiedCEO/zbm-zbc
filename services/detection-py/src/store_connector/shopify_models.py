@@ -441,7 +441,7 @@ class MenuNode(_Node):
 
 class MenusConnection(_Node):
     pageInfo: OrdersPageInfo
-    nodes: list[MenuNode] = Field(max_length=250)
+    nodes: list[Any] = Field(max_length=250)        # each is parsed as a MenuNode by read_catalog, on its own (L25)
 
 
 class MenusData(_Node):

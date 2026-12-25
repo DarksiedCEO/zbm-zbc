@@ -299,8 +299,6 @@ def _with(mutate) -> FakeShopify:
     lambda c: c["products"][0]["variants"]["nodes"][0].update(price="1.005"),
     lambda c: c["products"][0]["variants"]["nodes"][0].update(price=25),
     lambda c: c["products"][0].update(status="PUBLISHED"),
-    lambda c: c["menus"][0]["items"][0].update(type="LINK"),
-    lambda c: c["menus"][0]["items"][0].update(url="https://example.com/x"),       # url is never requested
     lambda c: c["collections"][0]["productsCount"].update(precision="ROUGH"),
     lambda c: c["products"].append(copy.deepcopy(c["products"][0])),                # one product id twice
 ])
@@ -309,6 +307,21 @@ def test_unexpected_answers_are_refused(mutate):
     with pytest.raises(StoreError) as e:
         translate_catalog(s.read_catalog(max_products=500, max_collections=250, max_menus=50, max_cost_points=1e6))
     assert e.value.code == "STORE_RESPONSE_INVALID"
+
+
+@pytest.mark.parametrize("change", [{"type": "LINK"}, {"url": "https://example.com/x"}])     # url is never requested
+def test_a_menu_that_is_not_what_was_asked_loses_itself_only(change):
+    """Round 2, L25 (coordinator's H5): until Dec 24 2026 it refused the whole read, the orders too."""
+    s = _session(_with(lambda c: c["menus"][0]["items"][0].update(change)))
+    catalog, counts = translate_catalog(s.read_catalog(max_products=500, max_collections=250, max_menus=50,
+                                                       max_cost_points=1e6))
+    whole, _ = translate_catalog(_session(_with(lambda c: None)).read_catalog(
+        max_products=500, max_collections=250, max_menus=50, max_cost_points=1e6))
+    first = whole.menu_items[0].menu_handle
+    assert [i.menu_item_id for i in catalog.menu_items] == [
+        i.menu_item_id for i in whole.menu_items if i.menu_handle != first]
+    assert catalog.menus_complete is False and counts["menus_truncated_by"] == "menu_too_long"
+    assert catalog.products == whole.products
 
 
 def test_titles_and_handles_are_minimised():
