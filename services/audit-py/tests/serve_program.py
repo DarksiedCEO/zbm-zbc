@@ -4,6 +4,7 @@ one JSON object of what was seen. Only 127.0.0.1; only made-up data."""
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import signal
@@ -210,6 +211,14 @@ def main() -> None:
                 "AUDIT_ANDRE_APPROVAL_TOKEN": "x" * 40,
             },
         ).stdout
+        guesses = http.client.HTTPConnection("127.0.0.1", port, timeout=20, source_address=("127.0.0.2", 0))
+        seen["guesses"] = []
+        for _ in range(12):  # from another address of this machine: his own is not touched
+            guesses.request("GET", "/audit/v1/andre/orders", headers={"Authorization": "Bearer " + "g" * 40})
+            r = guesses.getresponse()
+            r.read()
+            seen["guesses"].append(r.status)
+        guesses.close()
         seen["stop"] = tool("stop", number, "a", "good", "reason")
         seen["closing"] = until("is being closed") or until("closed")
         seen["mails_to_andre"] = [m["subject"] for m in post.mails if m["to"] == ["andre@example.com"]]

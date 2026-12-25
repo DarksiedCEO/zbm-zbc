@@ -58,6 +58,8 @@ from store_connector.ledger import ledger_from_env  # noqa: E402
 from store_connector.service import StoreService  # noqa: E402
 
 FAILED: list[str] = []
+READER = hasattr(StoreService, "measure")
+RIGHTS = ("read_orders", *(("read_products", "read_online_store_navigation") if READER else ()))
 
 
 def check(name: str, ok: bool, detail: object = "") -> None:
@@ -121,16 +123,15 @@ def outcome(fn, *args) -> tuple:
 
 
 def measured(detection: HttpDetection) -> None:
-    """``POST /stores/measure`` is not built yet: until this app has it, its answer is written in here, and said."""
+    """Until this app has ``POST /stores/measure``, its answer is written in here, and said."""
     if any(getattr(r, "path", "") == "/stores/measure" for r in api.app.routes):
-        ask = detection.measure
-        if ask("shop-1").get("readable") == "yes" and "checks_on" not in ask("shop-1"):
-            print("STAND-IN: /stores/measure does not name the checks yet; they are written in", flush=True)
-            detection.measure = lambda client: {"checks_on": sorted(AUDIT_CHECKS), **ask(client)}
+        said = detection.measure("shop-1")
+        check("the real measure says yes and names every check of the audit", said.get("readable") == "yes"
+              and set(said.get("checks") or ()) >= AUDIT_CHECKS, said)
         return
     print("STAND-IN: /stores/measure is not in this service yet; its answer is made up", flush=True)
-    detection.measure = lambda client: {"orders_in_window": 3, "exact": True, "limit": 1000, "readable": "yes",
-                                        "checks_on": sorted(AUDIT_CHECKS)}
+    detection.measure = lambda client, limit=None: {"orders_in_window": 3, "exact": True, "limit": 1000, "readable": "yes",
+                                        "checks": sorted(AUDIT_CHECKS)}
 
 
 def checks(tmp: Path, detection: HttpDetection, orchestrator_url: str, ledger: StandinLedger) -> None:
@@ -232,12 +233,13 @@ def main(argv: list[str] | None = None) -> int:
         tmp = Path(folder)
         ledger = with_reads(StandinLedger())
         env = {"DETECTION_LEDGER_URL": ledger.url, "DETECTION_LEDGER_TOKEN_FILE": ledger.token_file}
-        shop = conn("shop-1", "acme-store", write_secret(tmp, "store.token", TOKEN))
+        shop = {**conn("shop-1", "acme-store", write_secret(tmp, "store.token", TOKEN)), "catalog_reads": READER}
         nodes = [order(n, codes=[code_app("SAVE10", pct=10.0), code_app("VIP20", pct=20.0)]) for n in (3, 2, 1)]
         api.STORE = StoreService(connections_file=write_connections(tmp, [shop]), ledger=ledger_from_env(env),
-                                 transport=CountingShopify(orders=nodes).transport, monotonic=Clock().monotonic,
-                                 sleep=Clock().sleep, now=lambda: NOW, compliance=AllowCompliance(),
-                                 payment_checks_enabled=hasattr(StoreService, "measure"))
+                                 transport=CountingShopify(orders=nodes, scopes=RIGHTS).transport,
+                                 monotonic=Clock().monotonic, sleep=Clock().sleep, now=lambda: NOW,
+                                 compliance=AllowCompliance(),
+                                 payment_checks_enabled=READER, catalog_reads_enabled=READER)
         # The newer report needs the accounts that the payment check gives; the same branches bring /stores/measure.
         server = uvicorn.Server(uvicorn.Config(api.app, host="127.0.0.1", port=0, log_level="warning"))
         thread = threading.Thread(target=server.run, daemon=True)

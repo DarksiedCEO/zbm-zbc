@@ -38,6 +38,8 @@ WAIT = {
     "STORE_SYNC_IN_PROGRESS": SOON,
     "STORE_SYNC_CAPACITY": SOON,
     "STORE_READS_DISABLED": HOUR,  # the kill switch
+    "AUDIT_CHECKS_OFF": HOUR,  # a check of the audit was switched off after the client had paid
+    "CONNECTIONS_NOT_CONFIGURED": HOUR,  # detection says it as a reason too, not only as "because"
     "NOT_CONNECTED": HOUR,
     "COMPLIANCE_NOT_ACTIVATED": HOUR,
     "STORE_CONFIG_INVALID": HOUR,
@@ -147,9 +149,9 @@ class HttpDetection:
     def sync(self, client: str) -> dict:
         return self._ask("POST", "/stores/sync", body={"client_id": client}, limit=SYNC_S).object()
 
-    def measure(self, client: str) -> dict:
+    def measure(self, client: str, limit: float | None = None) -> dict:
         """How many orders the store has in the window, and whether a read of it can come to an end."""
-        body = self._ask("POST", "/stores/measure", body={"client_id": client}, limit=MEASURE_S).object()
+        body = self._ask("POST", "/stores/measure", body={"client_id": client}, limit=limit or MEASURE_S).object()
         if body.get("readable") != "unknown":
             return body
         # not known: the reason says who has to do what, so it is what Andre reads and what the view shows

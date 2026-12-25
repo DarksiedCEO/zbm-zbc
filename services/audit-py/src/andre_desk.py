@@ -11,7 +11,9 @@ Finance. Paths under ``/audit/v1/andre``; ``{n}`` is the order number, for examp
   POST /orders/{n}/cancel   the client's wish, taken down by Andre
 
 The same ``request_id`` with the same content is done once, at any later time (``again: true``); with other content it
-is refused. Every answer has ``said``: a sentence for him. 503 means "not certain": the same request may be sent again.
+is refused. After ten wrong tokens in a quarter of an hour an address gets 429 until that time is over, also with the
+right ones (``wrong_tokens.py``). Every answer has ``said``: a sentence for him. 503 means "not certain": the same
+request may be sent again.
 The log has the route and the status: never a token, a client, an address or a word of a body."""
 
 from __future__ import annotations
@@ -30,6 +32,7 @@ from errors import AuditError, FounderRefused, Refused, Unavailable
 from ports import No, Silent
 from report_desk import _SECRET, _same
 from worker import sow_number
+from wrong_tokens import WrongTokens
 
 PREFIX = "/audit/v1/andre"
 MAX_BODY = 64 * 1024
@@ -48,6 +51,7 @@ log = logging.getLogger("audit.andre_desk")
 class _Answer(Exception):
     def __init__(self, status: int, said: str, code: str):
         self.status, self.body = status, {"ok": False, "said": said, "code": code}
+        self.headers: list[tuple[bytes, bytes]] = []
 
 
 class AndreDesk:
@@ -55,15 +59,17 @@ class AndreDesk:
         if not _SECRET.match(service_token):
             raise ValueError("the service token must be 32 or more printable characters")
         self.desk, self._token = desk, service_token
+        self.wrong = WrongTokens()
 
     async def __call__(self, scope, receive, send) -> None:
         route, headers = "none", [(b"content-type", b"application/json")]
         try:
-            self._who(scope["headers"])
+            self._may_ask(scope)
             route, run = self._route(scope["method"], scope["path"].removeprefix(PREFIX), await self._body(receive))
             status, out = 200, await asyncio.to_thread(run)  # it may wait for the ledger or the disk
         except _Answer as a:
             status, out = a.status, a.body
+            headers += a.headers
         except FounderRefused as e:
             status, out = 403, {"ok": False, "said": e.sentence, "code": e.reason}
         except Refused as e:
@@ -85,6 +91,23 @@ class AndreDesk:
         log.info("andre %s %d", route, status)
 
     # ---- who, what
+    def _may_ask(self, scope) -> None:
+        peer = scope.get("client")
+        address = peer[0] if peer else "unknown"
+        wait = self.wrong.wait(address)
+        if wait:
+            minutes = -(-wait // 60)
+            time_ = "one minute" if minutes == 1 else f"{minutes} minutes"
+            a = _Answer(429, words.TOO_MANY_WRONG.format(time=time_), "TOO_MANY_WRONG_TOKENS")
+            a.headers = [(b"retry-after", str(wait).encode())]
+            raise a
+        try:
+            self._who(scope["headers"])
+        except (_Answer, FounderRefused):
+            if self.wrong.wrong(address):
+                log.warning("too many wrong tokens from one address: it has to wait")
+            raise
+
     def _who(self, headers: list) -> None:
         def one(name: bytes) -> str | None:
             found = [v.decode("latin-1") for k, v in headers if k == name]
@@ -143,7 +166,8 @@ class AndreDesk:
     def _show(self, j: Job) -> dict:
         view = self.desk.view(j.id)
         waits = []
-        for cause in dict.fromkeys([*([j.hold] if j.hold else []), *view["waits_for"]]):
+        also = [c for c in view["waits_for"] if not j.hold or c != j.hold_detail]  # the hold says that one already
+        for cause in dict.fromkeys([*([j.hold] if j.hold else []), *also]):
             w = words.plain(cause, j.hold_detail if cause == j.hold else None)
             waits.append(
                 {"what": w.subject, "happened": w.happened, "do": w.do, "otherwise": w.otherwise, "code": cause}

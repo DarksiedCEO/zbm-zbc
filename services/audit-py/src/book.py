@@ -158,6 +158,9 @@ class Book:
         self.pay_tokens: dict[str, tuple[str, PayLink]] = {}  # the same for payment links; neither opens the other's page
         self._locks: dict[str, threading.Lock] = {}
         self.desk_alerts: dict[str, str | None] = {}
+        self.rules_over: list[str] = []  # our own rules at Compliance whose date is over, as last read
+        self.rules_soon: list[list[str]] = []  # [rule, the day from which it is over]: the newest ones told
+        self.rules_ending: set[tuple[str, str]] = set()  # every one of them that was ever told
         self.owed: dict[tuple[str | None, str], int] = {}  # (job, cause) Andre was not told yet -> its record's number
         self.andre_mail: AndreMail | None = None  # begun, and its answer is not known
         self.andre_mails = 0
@@ -191,7 +194,7 @@ class Book:
         handler = getattr(self, f"_on_{rec['kind']}", None)
         if handler is None:
             raise BrokenLog("UNKNOWN_RECORD")
-        if rec["kind"] in ("format", "beat", "desk_alert", "orders_refused", "andre_told"):
+        if rec["kind"] in ("format", "beat", "desk_alert", "our_rules", "orders_refused", "andre_told"):
             handler(d)
         elif rec["kind"] == "andre_mail":
             handler(d, at)
@@ -215,6 +218,15 @@ class Book:
     def _on_desk_alert(self, d: dict) -> None:
         self.desk_alerts[d["code"]] = d["day"]
         self.owed[(None, d["code"])] = self._seq
+
+    def _on_our_rules(self, d: dict) -> None:
+        if set(d["over"]) - set(self.rules_over):
+            self.owed[(None, "OUR_RULE_IS_OVER")] = self._seq
+        self.rules_over = d["over"]
+        if d["soon"]:
+            self.rules_soon = d["soon"]
+            self.rules_ending |= {(r, day) for r, day in d["soon"]}
+            self.owed[(None, "OUR_RULE_ENDS_SOON")] = self._seq
 
     def _on_andre_mail(self, d: dict, at: datetime | None) -> None:
         self.andre_mails, self.andre_mail = d["n"], AndreMail(d["n"], self._seq, d["items"])
@@ -256,6 +268,12 @@ class Book:
         for name in ("invoice", "invoice_sha", "result_sha", "report_sha"):
             if name in d["facts"]:
                 setattr(j, name, d["facts"][name])
+
+    def _on_measured(self, j: Job, d: dict, at: datetime | None) -> None:
+        """At the payment button: a question without an effect, so one record holds it and its answer."""
+        c = j.calls[d["key"]] = Call(at, None)
+        self._when(c, "at", at)
+        c.answer, c.code, c.facts = d["answer"], d["code"], d["facts"]
 
     def _on_again(self, j: Job, d: dict, at: datetime | None) -> None:
         j.tries[j.state] = j.tries.get(j.state, 0) + 1

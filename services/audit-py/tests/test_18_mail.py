@@ -12,9 +12,10 @@ import pytest
 import states as st
 from book import Book
 from mail_program import KEY, REPLY, SENDER, MailProgram
+from net_detection import WAIT
 from net_mail import HttpMail
 from errors import Refused, Unavailable
-from ports import No, Silent
+from ports import No, NotYet, Silent
 from standins import Killed, World, correct, door, order, tap
 from test_03_walks import STRAIGHT, at
 from worker import sow_number
@@ -382,6 +383,28 @@ def test_andre_hears_of_a_cause_once_with_what_ends_it(a):
     ]
 
 
+def test_checks_switched_off_after_the_payment_are_told_to_andre_once_and_to_the_client_never(a):
+    desk, job = at(a, "AUDIT")
+    read, asked = desk.near.audits["store_audit"].detection, []
+    real = read.sync
+
+    def off(client):
+        asked.append(1)
+        raise NotYet("AUDIT_CHECKS_OFF", WAIT["AUDIT_CHECKS_OFF"])
+
+    read.sync, before = off, len(a.post.to(CLIENT))
+    go(a, desk, 3 * 24)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold) == ("AUDIT", None) and 70 <= len(asked) <= 73  # once an hour
+    mine = [m for m in told(a) if "AUDIT_CHECKS_OFF" in m["text"]]
+    assert len(mine) == 1 and "who has paid waits for his report" in mine[0]["text"]
+    assert len(a.post.to(CLIENT)) == before
+    read.sync = real
+    a.clock.advance(hours=1)
+    a.walk(desk, job, to="DELIVERED")
+    assert j.state == "DELIVERED"
+
+
 def test_his_mail_holds_nothing_private(a):
     desk, job = at(a, "RELEASE")
     go(a, desk, 5)
@@ -512,23 +535,37 @@ def causes():
 
     import net_detection
     import net_finance
+    import our_rules
     import ports
     import worker
 
     found = {o.code for row in st.TABLE.values() for o in row.values() if isinstance(o, st.Hold)}
     stays = set()
-    for name in ("worker", "pay_link", "desk"):
+    for name in ("worker", "pay_link", "desk", "at_the_button"):
         path = Path(worker.__file__).with_name(name + ".py")
         for node in ast.walk(ast.parse(path.read_text())) if path.exists() else ():
             if isinstance(node, ast.Call) and getattr(node.func, "attr", "") in ("_alert", "_desk_alert"):
-                found |= {n.value for a in node.args for n in ast.walk(a) if isinstance(n, ast.Constant)}
+                found |= {
+                    n.value
+                    for a in node.args
+                    for n in ast.walk(a)
+                    if isinstance(n, ast.Constant) and n.value != "later"
+                }
             if isinstance(node, ast.Yield) and isinstance(node.value, (ast.Tuple, ast.IfExp)):
                 stays |= {n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant)}
     told = {"stop", "reject", "NEW_ADDRESS", "DEADLINE", "MONEY_ARRIVED", "PAID", "ISSUED"}
     found |= {w for w in stays if isinstance(w, str) and w.isupper()} - told
-    found = {w for w in found if w.isupper()} | net_finance.ANDRE  # without a compared word such as "none"
-    found |= ports.SCAN_SETUP
-    return found | (set(net_detection.WAIT) - net_detection.QUIET) | {net_detection.OUR_FAULT, "COUNT_NOT_EXACT"}
+    found = {w for w in found if w.isupper()} | net_finance.ANDRE | ports.SCAN_SETUP  # not a compared word like "none"
+    return (
+        found
+        | (set(net_detection.WAIT) - net_detection.QUIET)
+        | {
+            net_detection.OUR_FAULT,
+            "COUNT_NOT_EXACT",
+            our_rules.IS_OVER,
+            our_rules.ENDS_SOON,
+        }
+    )
 
 
 def test_every_cause_that_can_be_owed_has_plain_words():

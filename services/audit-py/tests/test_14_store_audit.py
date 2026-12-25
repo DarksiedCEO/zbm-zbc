@@ -216,7 +216,9 @@ def test_the_whole_job_over_the_real_clients(tmp_path):
     assert (w.detection.syncs, w.orchestrator.scans) == (1, 1)
 
 
-@pytest.mark.parametrize("reason, most", [("STORE_BUDGET_EXHAUSTED", 5), ("STORE_READS_DISABLED", 25)])
+@pytest.mark.parametrize(
+    "reason, most", [("STORE_BUDGET_EXHAUSTED", 5), ("STORE_READS_DISABLED", 25), ("AUDIT_CHECKS_OFF", 25)]
+)
 def test_a_wait_asks_seldom_is_no_hold_and_goes_on_by_itself(tmp_path, reason, most):
     w = StoreWorld(tmp_path / "d")
     desk = w.desk()
@@ -435,7 +437,7 @@ def test_our_own_missing_setup_is_never_the_clients_fault(tmp_path, where):
     elif where == "checks off":
         w.detection.size = {"readable": "no", "reason": "AUDIT_CHECKS_OFF", "orders_in_window": None}
     else:
-        w.detection.size = {"checks_on": None}  # a yes of an older detection
+        w.detection.size = {"checks": None}  # a yes of an older detection
     word = "AUDIT_CHECKS_OFF" if "checks" in where else "CONNECTIONS_NOT_CONFIGURED"
     for _ in range(16 * 24 * 3):
         desk.tick()
@@ -473,12 +475,15 @@ def test_our_missing_setup_is_no_sign_that_the_access_is_given_back(d):
         clients(d)[0].sync("shop-9")
 
 
-@pytest.mark.parametrize("on", [None, "catalog_reads,payment_checks", [], ["catalog_reads"], ["payment_checks", 5], {}])
+CHECKS = ["discount-misuse-v1", "failed-payments-v1", "broken-store-flows-v1"]
+
+
+@pytest.mark.parametrize("on", [None, ",".join(CHECKS), [], CHECKS[:2], CHECKS[1:], CHECKS[::2], [*CHECKS[:2], 5], {}])
 def test_a_yes_that_does_not_name_every_check_of_the_audit_is_no_yes(d, on):
-    d.size = {"checks_on": on}
+    d.size = {"checks": on}
     with pytest.raises(NotYet, match="AUDIT_CHECKS_OFF"):
         StoreAudit(*clients(d)).measure(SHOP)
-    d.size = {"checks_on": ["another", "payment_checks", "catalog_reads"]}
+    d.size = {"checks": ["another", *reversed(CHECKS)]}
     assert StoreAudit(*clients(d)).measure(SHOP)["readable"] == "yes"
 
 
