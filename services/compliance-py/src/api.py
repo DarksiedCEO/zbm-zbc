@@ -272,6 +272,30 @@ def generic_ruling(view: dict) -> dict:
     return {**view, "unmet": keep, "unmet_lines": lines}
 
 
+# Red team P41: what the audit job reads of a refusal: that something of the order is missing (it can ask the client), that a
+# newer request decides, or that it is Andre's. Never which rule, fact, place, screening or hold.
+DESK_ITEMS = {"order_incomplete": "something the order must state, or the client must have accepted, is missing or not current",
+              "request_superseded": "a newer request was refused for this client: ask again with a new request id",
+              "andre_review": "an item only Andre reviews"}
+
+
+def desk_ruling(view: dict) -> dict:
+    if view["allowed"]:
+        return view
+
+    def kind(u: dict) -> str:
+        code = str(u.get("code", ""))
+        if code == "request_superseded":
+            return code
+        of_order = u.get("obligation_id") != "HR-14" and (code.startswith("fact_missing:") or code == "client_docs_current")
+        return "order_incomplete" if of_order else "andre_review"
+
+    found = {kind(u) for u in view["unmet"]} or {"andre_review"}      # refused since the ruling (a hold, a changed rule)
+    kinds = [k for k in DESK_ITEMS if k in found]
+    return {**view, "unmet": [{**GENERIC_RULING_ITEM, "code": k, "message": DESK_ITEMS[k]} for k in kinds],
+            "unmet_lines": [f"compliance_38/-/{k}: {DESK_ITEMS[k]} [no source url]" for k in kinds]}
+
+
 def _sanitize(errors: list[dict]) -> dict:
     out = []
     for e in errors[:ERROR_MAX_ERRORS]:
@@ -384,7 +408,7 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
                               req: m.AuditDeskActivation = Depends(body(m.AuditDeskActivation))) -> dict:
         """The audit job asks for one client's activation: the same gate, every rule judged as for anyone. Which OFAC
         search counts is Compliance's own record (the newest one), never the caller's choice."""
-        return generic_ruling(svc.audit_desk_activation(who, req.request_id, req.client_id, req.facts))
+        return desk_ruling(svc.audit_desk_activation(who, req.request_id, req.client_id, req.facts))
 
     @app.get("/compliance/v1/audit-desk/clients/{client_id}/activation", dependencies=auth)
     def audit_desk_status(client_id: str, _: str = Depends(caller("audit_desk"))) -> dict:

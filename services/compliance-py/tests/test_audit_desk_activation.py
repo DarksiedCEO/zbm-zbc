@@ -146,6 +146,46 @@ CONTROL = {"request_id": "ctl-1", "result": "pass", "tested_at": "2026-10-30T12:
            "evidence": [{"kind": "report", "ref": "r-1", "sha256": "a" * 64}]}
 
 
+def kinds(out):
+    assert out["allowed"] is False
+    for u in out["unmet"]:
+        assert u["obligation_id"] is u["obligation_title"] is u["source_url"] is u["row_status"] is None
+    assert [ln.split("/")[2].split(":")[0] for ln in out["unmet_lines"]] == [u["code"] for u in out["unmet"]]
+    return [u["code"] for u in out["unmet"]]
+
+
+def test_a_refusal_says_only_what_kind_it_is():
+    """Red team P41 (r7_refusal_reason.py): the answer named the rule and the fact while the README said it gives no reason."""
+    h = harness()
+    assert kinds(ask(h)) == ["andre_review"]                                    # no search on file
+    attest(h, "acme-1")
+    assert kinds(ask(h, legal_documents=[{**MSA, "doc_id": "sow"}])) == ["order_incomplete"]
+    f = facts()
+    f.pop("flags")
+    r = h.post(ASK, {"request_id": rid(), "client_id": "acme-1", "facts": f}, caller="audit_desk")
+    assert kinds(r.json()) == ["order_incomplete"] and "flags" not in r.text and "HR-" not in r.text
+    assert kinds(ask(harness(), legal_documents=[{**MSA, "doc_id": "sow"}])) == ["order_incomplete", "andre_review"]
+
+
+def test_a_place_a_screening_and_a_hold_read_the_same():
+    said = []
+    for case in ("place", "match"):
+        h = harness()
+        attest(h, "acme-1", **({"result": "potential_match"} if case == "match" else {}))
+        out = ask(h, **({"target_jurisdictions": ["IR"]} if case == "place" else {}))
+        said.append((kinds(out), out["unmet"], out["unmet_lines"]))
+    assert said[0] == said[1] and said[0][0] == ["andre_review"]
+
+
+def test_an_old_request_whose_newer_yes_was_closed_since_still_names_a_kind():
+    h = harness()
+    attest(h, "acme-1")
+    ask(h, request_id="r1")
+    ask(h, request_id="r2")
+    attest(h, "acme-1", result="potential_match")
+    assert kinds(ask(h, request_id="r1")) == ["andre_review"]
+
+
 @pytest.mark.parametrize("control", ["C-01", "C-03", "C-06", "C-99"])
 def test_a_control_result_is_refused_by_the_callers_name_before_anything_else(control):
     """Red team P16: only the owner check behind the route refused it, and an unknown control answered 404."""
