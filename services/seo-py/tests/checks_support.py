@@ -54,4 +54,7 @@ SAMPLES = {
     "duplicate-listings": lambda: supplied(pairs=[{"pair_id": "p", "first": side(), "second": side()}]),
     "redirects": lambda: supplied(old_pages=[{"url": "https://acme.test/x", "key": "k"}], new_pages=[], crawl=[
         {"url": "https://acme.test/x", "status": 404}]),
+    "review-replies": lambda: supplied(vertical="hvac", reviews=[
+        {"review_id": "r", "stars": 5, "text": "Great", "reviewer_reviews": 3, "account_age_days": 400,
+         "same_day_new_accounts": 0}]),
 }

@@ -84,6 +84,13 @@ def test_one_clients_plan_does_not_exist_for_another(o):
     o.refused(report(o, [cid], tid="globex"), 404, "CHECK_NOT_FOUND")
 
 
+def test_the_document_never_cuts_an_address(o):
+    long = "/" + "very-long-name-" * 20 + "end"
+    cid = o.ok(run(o, KIND, body([page("/x", "a")], [page(long, "a")], [seen("/x", 404), seen(long, key="a")])),
+               201)["check_id"]
+    assert S + long in o.ok(report(o, [cid]), 201)["content"]
+
+
 def test_every_reason_the_planner_gives_has_words(o):
     person = {"crawl_unusable", "no_content_key", "inventory_conflict", "source_is_live_page", "no_matching_page",
               "ambiguous_target", "target_not_live"}

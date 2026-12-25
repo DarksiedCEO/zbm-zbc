@@ -7,6 +7,7 @@ from __future__ import annotations
 from client_report import _CSS, Branding, h, md, safe_text, safe_token
 
 RENDERER_VERSION = "seo-checks-report/1"
+SHOWN_MAX = 2100              # a cut address or reply is a wrong one; every input is bounded below this
 SOURCES = {"owner_export": "an export the business supplied", "platform_export": "an export from the platform",
            "manual_lookup": "a person's lookup"}
 STATUS = {"OK": "CHECKED", "PARTIAL": "PARTLY CHECKED", "INSUFFICIENT_EVIDENCE": "NOT CHECKED"}
@@ -21,7 +22,7 @@ def _shown(value: object) -> str:
         return "; ".join(f"{k.replace('_', ' ')}: {_shown(v)}" for k, v in value.items()) or "none"
     if isinstance(value, list):
         return ", ".join(_shown(v) for v in value) or "none"
-    return safe_text(value)
+    return safe_text(value, SHOWN_MAX)
 
 
 def _section(rec: dict, check) -> list[tuple[str, str]]:
