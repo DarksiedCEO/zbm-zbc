@@ -7,6 +7,7 @@ from collections import Counter
 from urllib.parse import urlsplit
 
 from crawl_rules.site import FEW_WORDS, Desk, Page, Site, fold, grouped, main_texts, words_of
+from crawl_rules.types import Record
 
 ENOUGH_WORDS = 100
 FEW_PAGES = 5
@@ -67,13 +68,13 @@ def duplicate_page(site: Site, desk: Desk) -> None:
             desk.skip(p.url, "too few pages to tell a page's own text from what all pages share")
         return
     for p in site.content:
-        if p.scripts_unread and len(site.own[p.url]) < FEW_WORDS:
+        if p.scripts_unread and count_words(site.body[p.url]) < FEW_WORDS:
             desk.skip(p.url, MAYBE_SCRIPTS)
         else:
             desk.saw(p.url)
     for group in site.twins:
         first = min(group, key=lambda p: (p.r["depth"] if p.r["depth"] is not None else 99, len(p.url), p.url))
-        text = max(first.main, key=len, default="")
+        text = max(site.body[first.url], key=len, default="")
         desk.find(first.url, f"{len(group)} pages carry the same main text, and none says which one counts.",
                   [f"the text begins: {text}"], [p.url for p in group])
 
@@ -138,13 +139,18 @@ def description_multiple(site: Site, desk: Desk) -> None:
 
 # --- thin pages -------------------------------------------------------------------------------------------------------
 
-def _does_a_job(p: Page, usual_links: set[str], usual_pictures: set[str]) -> bool:
+def _form_key(form: Record) -> tuple[str, ...]:
+    return (str(form["action_kind"]), str(form["action"]) if form["action_kind"] == "http" else "",
+            *(f"{f['name']}:{f['type']}" for f in form["fields"]))
+
+
+def _does_a_job(p: Page, usual_links: set[str], usual_pictures: set[str], usual_forms: set[tuple[str, ...]]) -> bool:
     """A short page is not thin when it does a job that needs few words: how to reach the business, a form, a price, a
     list to choose from, pictures to look at."""
     text = " \n ".join(p.main)
     reach = any(REACH_US.search(h) for h in p.heads) and (HOURS.search(text) or PHONE.search(text))
     return bool(reach or p.x["offers"] or MONEY.search(text)
-                or any(f["fields"] for f in p.x["forms"])
+                or any(f["fields"] and _form_key(f) not in usual_forms for f in p.x["forms"])
                 or len({k["url"] for k in p.x["links"]} - usual_links) >= MANY_LINKS
                 or len({i["url"] for i in p.x["images"]} - usual_pictures) >= MANY_PICTURES)
 
@@ -157,20 +163,21 @@ def thin_page(site: Site, desk: Desk) -> None:
             desk.skip(p.url, "too few pages to tell a page's own text from what all pages share")
         return
     often = max(4, len(pages) / 10)
-    links, pictures = Counter[str](), Counter[str]()
+    links, pictures, forms = Counter[str](), Counter[str](), Counter[tuple[str, ...]]()
     for p in pages:
         links.update({k["url"] for k in p.x["links"]})
         pictures.update({i["url"] for i in p.x["images"]})
+        forms.update({_form_key(f) for f in p.x["forms"]})
     usual_links, usual_pictures = ({u for u, n in seen.items() if n > often} for seen in (links, pictures))
+    usual_forms = {f for f, n in forms.items() if 2 * n >= len(pages) and n > 4}  # a search box or newsletter on every page
     for p in pages:
-        own = len(site.own[p.url])
-        if own >= FEW_WORDS or _does_a_job(p, usual_links, usual_pictures):
+        words = count_words(site.body[p.url])
+        if words >= FEW_WORDS or _does_a_job(p, usual_links, usual_pictures, usual_forms):
             desk.saw(p.url)
         elif p.scripts_unread:
             desk.skip(p.url, MAYBE_SCRIPTS)
         else:
             desk.saw(p.url)
-            words = count_words(p.main)
             desk.find(p.url, "The page has next to no text of its own, and nothing else a visitor could use: no way to reach "
                              "you, no form, price, list or pictures.",
-                      [f"{words} words of main text", " ".join(p.main) or "(no text)"])
+                      [f"{words} words of main text", " ".join(site.body[p.url]) or "(no text)"])

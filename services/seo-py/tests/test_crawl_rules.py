@@ -124,6 +124,24 @@ def test_a_supplier_named_in_an_article_is_not_judged() -> None:
     assert found(result) == {} and reasons(result, "nap_mismatch") == ["another phone stands in the text, perhaps of another business"]
 
 
+def test_another_name_where_the_other_pages_have_the_own_one() -> None:
+    def footer(n: int, name: str) -> dict[str, Any]:
+        address = "12 Ferry Street, Port Dunwick, CA 00041"
+        return with_nap(n, [f"{name}, {address}"], "footer", addresses=[(address, "text")], names=[(name, "beside_address")])
+    own = [footer(n, "Harbor Lamp Company") for n in range(20, 34)]
+    assert found(crawl(*own, footer(40, "Dunwick Light Center"))) == {"nap_mismatch": [("/x40",)]}
+    assert found(crawl(*own, footer(40, "Visit our shop"), footer(41, "Our Port Dunwick location"))) == {}
+    assert found(crawl(footer(40, "Free parking behind the house"))) == {}  # nothing to compare with
+
+
+def test_a_number_said_to_be_of_another_firm_is_not_the_own_one_because_the_footer_is_near() -> None:
+    lab = with_nap(20, ["The glass works at Dunwick has its own number: (310) 555-0188."], phones=[("(310) 555-0188", "text")])
+    lab["extract"]["blocks"] += [block("Visit us", place="footer"), block("Harbor Lamp Company, 12 Ferry Street", place="footer")]
+    assert found(crawl(lab)) == {}
+    card = with_nap(21, ["Harbor Lamp Company", "(310) 555-0188"], phones=[("(310) 555-0188", "text")])
+    assert found(crawl(card)) == {"nap_mismatch": [("/x21",)]}
+
+
 def test_what_the_client_did_not_give_is_not_judged() -> None:
     wrong = with_nap(20, ["Call us on (213) 555-0177."], phones=[("(213) 555-0177", "text")])
     assert state(crawl(wrong, client=Client()), "nap_mismatch") == State.NOT_JUDGED
@@ -277,6 +295,52 @@ def test_the_same_text_silences_the_same_title_and_description() -> None:
     result = crawl(*pages)
     assert found(result) == {"duplicate_page": [("/one", "/two")], "title_duplicate": [("/one", "/three")],
                              "description_duplicate": [("/one", "/three")]}
+
+
+STOCK = [prose(900 + i, 2) for i in range(10)]
+
+
+def from_stock(i: int, k: int = 6) -> list[str]:
+    """A body put together from a small stock of paragraphs, as sites with one text module per topic have."""
+    return [STOCK[(i * 3 + j * (1 + i % 3)) % 10] for j in range(k)]
+
+
+@pytest.mark.parametrize("count", [5, 12, 60])
+def test_a_page_with_a_real_body_is_never_thin_however_much_it_shares(count: int) -> None:
+    pages = [page(f"/x{i}", 100 + i, body=from_stock(i)) for i in range(count)]
+    everywhere = [page(f"/y{i}", 200 + i, body=[prose(777, 7)]) for i in range(count)]
+    for site in (pages, everywhere, [*pages, *everywhere]):
+        result = judge(site, [], SUMMARY, OWN)
+        assert not [f for f in result.findings if f.rule == "thin_page"] and state(result, "thin_page") == State.NONE_FOUND
+
+
+def test_a_search_box_on_every_page_is_not_the_job_of_a_thin_page() -> None:
+    box = {"forms": [form(SITE + "/search") | {"method": "GET", "fields": [{"name": "q", "type": "search"}]}]}
+    pages = [page(f"/x{i}", 20 + i, x=box) for i in range(12)]
+    result = crawl(*pages, page("/thin", 40, x=box, body=["Blanket: text follows."]))
+    assert found(result)["thin_page"] == [("/thin",)]
+
+
+def test_copies_are_found_among_pages_that_all_share_half_their_text() -> None:
+    towns = [page(f"/t{i}", 100 + i, body=[prose(800 + i % 12), prose(900 + i % 11), f"In town {i}."]) for i in range(396)]
+    result = judge(towns, [], SUMMARY, OWN, findings_max=None)
+    assert sorted(len(f.pages) for f in result.findings if f.rule == "duplicate_page") == [2] * 132
+
+
+def test_a_menu_without_any_landmark_does_not_fill_a_thin_page() -> None:
+    def bare(path: str, n: int, *texts: str) -> dict[str, Any]:
+        menu = [block(f"Lamps for room {i}", "list_item", "unknown") for i in range(30)]
+        return page(path, n, x={"blocks": [*menu, *(block(t, place="unknown") for t in texts)]})
+    pages = [bare(f"/x{i}", 20 + i, prose(20 + i)) for i in range(8)]
+    assert found(crawl(*pages, bare("/thin", 40, "More soon."), linked=False))["thin_page"] == [("/thin",)]
+
+
+def test_a_large_group_of_pages_with_one_text_is_one_finding() -> None:
+    for count in (8, 60):
+        pages = [page(f"/town-{i}", 100 + i, body=[prose(5), prose(6), f"We come to town number {i}."]) for i in range(count)]
+        result = judge([*CLEAN, *pages], LINKS, SUMMARY, OWN, pages_max=None)
+        (one,) = [f for f in result.findings if f.rule == "duplicate_page"]
+        assert len(one.pages) == count - 1
 
 
 def test_the_same_text_for_a_reason_is_no_fault() -> None:
@@ -514,7 +578,7 @@ def test_the_overlaps_name_findings_that_the_agents_have() -> None:
 
 
 def test_the_package_is_pure_and_promises_nothing() -> None:
-    allowed = {"__future__", "re", "unicodedata", "collections", "functools", "typing", "urllib", "statistics", "decimal",
+    allowed = {"__future__", "re", "unicodedata", "zlib", "collections", "functools", "typing", "urllib", "statistics", "decimal",
                "dataclasses", "enum", "nap", "crawl_rules"}
     text = ""
     for path in SRC.glob("*.py"):

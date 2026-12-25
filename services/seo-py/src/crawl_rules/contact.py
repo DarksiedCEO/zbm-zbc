@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from urllib.parse import urlsplit
 
 import nap
-from crawl_rules.site import AROUND, GONE, Desk, Page, Site, fold, grouped
+from crawl_rules.site import AROUND, GONE, Desk, Page, Site, fold, grouped, words_of
 
 SHOWN = re.compile(r"(?<![\d+])(?:\+?1[ .-]?)?\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)")
 VANITY = re.compile(r"(?<!\w)(?:1[ .-]?)?\(?\d{3}\)?[ .-]?[A-Za-z0-9][A-Za-z0-9 -]{5,14}")
@@ -15,7 +16,8 @@ SHORT_CODES = re.compile(r"[2-9]11|988|\d{5,6}")
 # Hosts that can never exist (RFC 2606, RFC 6761), and what form templates leave behind.
 NO_HOST = re.compile(r"(?:^|\.)(?:invalid|example|localhost|example\.(?:com|net|org))$|^(?:your-?(?:domain|site|website)\.)", re.I)
 REACH = re.compile(r"\b(?:call|phone|tel|telephone|fax|contact|visit|reach|text) ?(?:us)?\b|\bour (?:office|shop|store|address)\b", re.I)
-CARD = 2  # blocks before and after that belong to one address card
+CARD = 2  # blocks before and after that belong to one address card, if they stand in the same place
+SENTENCE = 5  # words beside the detail: a sentence says itself whose detail it is
 GENERIC = frozenset("a address all and business call contact directions find headquarters here home hours in info is located "
                     "location locations main map now of office offices open our phone reach reserved rights shop showroom store "
                     "the to today us visit we where you".split())
@@ -155,10 +157,16 @@ def _is_about_us(p: Page, value: str, own: _Own) -> bool:
             continue
         if b["place"] in AROUND:
             return True
-        card = " | ".join(x["text"] for x in blocks[max(0, i - CARD):i + CARD + 1])
+        around = [b] if len(words_of(b["text"])) - len(words_of(value)) >= SENTENCE else blocks[max(0, i - CARD):i + CARD + 1]
+        card = " | ".join(x["text"] for x in around if x["place"] == b["place"])
         if own.has_name(card) or REACH.search(card) or {_digits(m) for m in SHOWN.findall(card)} & own.phones:
             return True
     return False
+
+
+def _own_name_at(p: Page, own: _Own) -> set[str]:
+    """The parts of the page where the own name stands beside an address."""
+    return {n["place"] for n in p.x["nap"]["names"] if n["source"] == "beside_address" and own.has_name(n["value"])}
 
 
 def nap_mismatch(site: Site, desk: Desk) -> None:
@@ -168,6 +176,9 @@ def nap_mismatch(site: Site, desk: Desk) -> None:
             desk.skip(p.url, "the business's own name, address and phone were not given")
         return
     site.unread(desk)
+    named = Counter(place for p in site.pages for place in _own_name_at(p, own))
+    template = {place for place, n in named.items() if n > 4 and 2 * n >= len(site.pages)}
+    towns = {w for c in site.client.places for w in words_of(f"{c.city} {c.street}")}
     found = []
     for p in site.pages:
         desk.saw(p.url)
@@ -195,8 +206,11 @@ def nap_mismatch(site: Site, desk: Desk) -> None:
         if own.names and own.places and at_home:
             for n in details["names"]:
                 words = set(nap.name_key(n["value"]).split())
-                if n["source"] == "beside_address" and words - GENERIC and not own.has_name(n["value"]) \
-                        and any(words & set(name.split()) - GENERIC for name in own.names):
+                if n["source"] != "beside_address" or own.has_name(n["value"]) or not words - GENERIC - towns:
+                    continue
+                # like the own name, or where nearly every other page has the own name and this one has not
+                if any(words & set(name.split()) - GENERIC for name in own.names) \
+                        or n["place"] in template and n["place"] not in _own_name_at(p, own):
                     wrong.append(("name", nap.name_key(n["value"]), n["value"]))
         for what, key, value in wrong:
             if what == "name" or _is_about_us(p, value.split(",")[0] if what == "address" else value, own):
