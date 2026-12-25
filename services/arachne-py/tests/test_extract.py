@@ -188,3 +188,23 @@ def test_the_reader_is_not_slow_on_a_large_ordinary_page():
     began = time.process_time()
     page(html)
     assert time.process_time() - began < 30
+
+
+def test_a_link_says_which_part_of_the_page_it_is_in():
+    html = ("<a href=/0>x</a><header><a href=/1>x</a></header><nav><div><nav><a href=/2>x</a></nav></div>"
+            "<a href=/3>x</a></nav>"
+            "<main><a href=/4>x</a><header><a href=/5>x</a></header>"
+            "<div class='post-comments'><div><a href=/6>x</a></div>"
+            "<a href=/7>x</a></div><a href=/8>x</a></main>"
+            "<aside><a href=/9>x</a></aside><footer><a href=/10>x</a></footer>"
+            "<div role=navigation><a href=/11>x</a></div><a href=/12>x</a>")
+    assert [k["place"] for k in page(html)["links"]] == [
+        "unknown", "header", "navigation", "navigation", "content", "content", "comment", "comment", "content",
+        "sidebar", "footer", "navigation", "unknown"]
+
+
+def test_the_date_a_page_gives_itself():
+    assert page("<time datetime=2026-01-02>x</time>")["page_date"] == "2026-01-02"
+    assert page("<meta property=article:published_time content=2025-01-01><time datetime=2026-01-02>")["page_date"] == \
+        "2025-01-01"
+    assert page("<p>May 3")["page_date"] is None

@@ -9,7 +9,10 @@ import os
 import sqlite3
 import threading
 import time
+import zlib
+from collections import deque
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 from arachne import urls, words
@@ -20,6 +23,7 @@ from arachne.readers import ReaderFailed
 from arachne.sitemaps import read_sitemap
 from arachne.store import Found, LostLease, StorageFull, TenantStore, canonical
 from arachne.urls import BadUrl, Url
+from ledger import LedgerRecordError
 from primitives import Killed
 
 HARD_MAX = 8                       # refusals in a row before the crawl leaves the host alone
@@ -28,6 +32,8 @@ READ_TRIES = 2
 RETRY = ("TIMEOUT", "CONNECT_FAILED", "PROTOCOL_ERROR", "DNS_FAILED")
 TRANSIENT_STATUS = (429, 500, 502, 503, 504)
 SITEMAP_TYPES = (*READABLE, "application/gzip", "application/x-gzip", "application/octet-stream")
+CARRY_DAYS = 30                    # a page is fetched at least this often, whatever its sitemap says
+SAMPLE = 10                        # one in this many pages that a sitemap calls unchanged is looked at all the same
 ENDED = ("COMPLETE", "BUDGET", "KILLED", "HOST_REFUSING", "WAITING_LEDGER")
 
 
@@ -68,6 +74,8 @@ class Crawl:
         self.hosts = json.loads(row["hosts"])
         self.seed = urls.parse(row["seed"])
         self.previous = row["previous"]
+        pace = self.config.agreed_pace
+        self.pace = pace["delay_ms"] / 1000 if pace and urls.gate_key(pace["site"]) == self.seed.gate else None
         self.reading: set[str] = set()
         self.lock = threading.Lock()
         self.probed = False
@@ -81,7 +89,10 @@ class Crawl:
         if state == "COMPLETE":
             return
         if self.evidence is not None:
-            self.evidence.started(self.id)             # recorded first; if it cannot be, nothing is sent
+            try:
+                self.evidence.started(self.id)         # recorded first; if it cannot be, nothing is sent
+            except LedgerRecordError:
+                return self._stop("WAITING_LEDGER", "ledger")
         if state == "NEW":
             root = self.seed.url[:self.seed.url.index("/", 8)]
             self.door.control.forget_robots(root)      # each crawl reads the rules as they are now
@@ -121,6 +132,14 @@ class Crawl:
     def _stop(self, state: str, why: str | None) -> None:
         self.store.set_state(self.id, state, why)
 
+    def end(self) -> str:
+        """After the last step. A crawl that was stopped tells the ledger how far it came; if the ledger is away, those
+        rows stay marked as not recorded until the crawl goes on."""
+        state = self.store.crawl(self.id)["state"]
+        if self.evidence is not None and state in ("BUDGET", "HOST_REFUSING", "KILLED"):
+            self.evidence.finish(self.id, state)
+        return state
+
     def _work_on_stored(self) -> bool:
         for state, work in (("RENDER", self._render), ("FETCHED", self._read)):
             with self.lock:
@@ -141,7 +160,7 @@ class Crawl:
     def _work_on_new(self) -> float | None:
         wait = 0.5
         for gate in [*self.store.gates(self.id, self.turn), *self.store.gates(self.id)]:
-            if (ahead := self.door.reserve(gate)) > 0:
+            if (ahead := self.door.reserve(gate, self._pace(gate))) > 0:
                 wait = min(wait, ahead)
                 continue
             row = self.store.claim(self.id, gate, self.config.max_pages if self._probed() else 0)
@@ -154,11 +173,15 @@ class Crawl:
             return 0.0
         return self._nothing_to_take(wait)
 
+    def _pace(self, gate: str) -> float | None:
+        return self.pace if gate == self.seed.gate else None
+
     def _probed(self) -> bool:
-        """Pages wait for the probe: what the site answers to an address that cannot exist is known before they are
-        judged."""
+        """Pages wait for the probe and the sitemaps: what the site answers to an address that cannot exist, and what it
+        says has not changed, is known before they are judged."""
         self.probed = self.probed or self.store.one(
-            "SELECT 1 FROM url WHERE crawl=? AND kind='PROBE' AND state IN ('QUEUED','LEASED','FETCHED') LIMIT 1",
+            "SELECT 1 FROM url WHERE crawl=? AND kind IN ('PROBE','SITEMAP')"
+            " AND state IN ('QUEUED','LEASED','FETCHED') LIMIT 1",
             self.id) is None
         return self.probed
 
@@ -178,9 +201,45 @@ class Crawl:
                               self.id) is not None
 
     def _complete(self) -> None:
-        if self.evidence is not None and not self.evidence.finish(self.id):
-            return self._stop("WAITING_LEDGER", "ledger")
-        return self._stop("COMPLETE", None)
+        with self.lock:
+            if self.store.crawl(self.id)["state"] != "RUNNING":
+                return None                            # another worker saw the end first
+            self._settle_depths()
+            if self.evidence is not None and not self.evidence.finish(self.id, "COMPLETE"):
+                return self._stop("WAITING_LEDGER", "ledger")
+            return self._stop("COMPLETE", None)
+
+    def _settle_depths(self) -> None:
+        """Clicks from the seed over all links read: a page can be found by a long way before the short one is. A
+        redirect is no click. A page no click leads to has no depth."""
+        pages = self.store.all("SELECT key, redirect_to, extract_sha, rendered_extract_sha FROM url WHERE crawl=?"
+                               " AND kind='PAGE'", self.id)
+        rows = {r["key"]: r for r in pages}
+        depth, todo = {self.seed.key: 0}, deque([self.seed.key])
+        while todo:
+            key = todo.popleft()
+            steps, cost = self._steps(rows[key])
+            for to in steps:
+                if to in rows and depth.get(to, 1 << 30) > depth[key] + cost:
+                    depth[to] = depth[key] + cost
+                    todo.append(to) if cost else todo.appendleft(to)
+        with self.store.tx() as con:
+            con.executemany("UPDATE url SET depth=? WHERE crawl=? AND key=?",
+                            [(depth.get(key), self.id, key) for key in rows])
+
+    def _steps(self, row: sqlite3.Row) -> tuple[set[str], int]:
+        if row["redirect_to"]:
+            hrefs, cost = [row["redirect_to"]], 0
+        else:
+            shas = {row["extract_sha"], row["rendered_extract_sha"]} - {None}
+            hrefs, cost = [k["url"] for s in shas for k in json.loads(self.store.get(s))["links"]], 1
+        keys = set()
+        for href in hrefs:
+            try:
+                keys.add(urls.parse(href).key)
+            except BadUrl:
+                continue
+        return keys, cost
 
     # ---------------------------------------------------------------------------------------------------- fetch
 
@@ -192,18 +251,70 @@ class Crawl:
 
     def _fetch(self, row: sqlite3.Row) -> None:
         kind, url = row["kind"], urls.parse(row["url"])
+        before = self._before(row)
+        if before is not None and self._may_carry(row, before, url):
+            self.door.control.give_back(url.gate)
+            return self._take_over(row, before, "CARRIED")
+        validators = self._validators(before)
         got = self.door.get(
             url, tenant=self.store.tenant, crawl=self.id, count=self._count(row), purpose=kind.lower(), reserved=True,
             readable={"CHECK": ("no body is read",), "SITEMAP": SITEMAP_TYPES}.get(kind, READABLE),
-            validators=self._validators(row),
+            validators=validators, delay=self._pace(url.gate),
             max_bytes=self.config.sitemap_bytes if kind == "SITEMAP" else self.config.page_bytes)
         self.store.bump(self.id, "wire_bytes", got.wire_bytes)
         self.fault("answered")
-        self._settle(row, url, got)
+        if got.state == "OK" and got.status == 304 and validators:
+            self._take_over(row, before, "NOT_MODIFIED", ms=got.ms, ttfb_ms=got.ttfb_ms, wire_bytes=got.wire_bytes)
+        else:
+            self._settle(row, url, got)
         self.fault("stored")
 
-    def _validators(self, row: sqlite3.Row) -> dict | None:
-        return None
+    # ------------------------------------------------------------------------------------------ what is unchanged
+
+    def _before(self, row: sqlite3.Row) -> sqlite3.Row | None:
+        """The same page in the crawl before, if its bytes are here."""
+        if self.previous is None or row["kind"] != "PAGE":
+            return None
+        old = self.store.row(self.previous, row["key"])
+        good = old is not None and old["state"] == "DONE" and old["status"] == 200 and old["raw_sha"] is not None
+        return old if good else None
+
+    @staticmethod
+    def _validators(before: sqlite3.Row | None) -> dict | None:
+        if before is None:
+            return None
+        kept = json.loads(before["headers"])
+        names = (("etag", "If-None-Match"), ("last-modified", "If-Modified-Since"))
+        return {ask: kept[name] for name, ask in names if kept.get(name)} or None
+
+    def _said_unchanged(self, row: sqlite3.Row, before: sqlite3.Row) -> bool:
+        """The sitemap gives the date it gave last time, and that day was over when the page was fetched."""
+        said = row["lastmod"] or ""
+        try:
+            day = datetime.fromisoformat(said.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        end = (day if day.tzinfo else day.replace(tzinfo=UTC)).timestamp() + (86_400 if len(said) <= 10 else 0)
+        fresh = self.store.clock() - before["fetched_at"] < CARRY_DAYS * 86_400
+        return said == before["lastmod"] and end <= before["fetched_at"] and fresh
+
+    def _may_carry(self, row: sqlite3.Row, before: sqlite3.Row, url: Url) -> bool:
+        if row["forced"] or self.store.crawl(self.id)["lastmod_trusted"] == 0 or not self._said_unchanged(row, before):
+            return False
+        sampled = zlib.crc32((self.id + row["key"]).encode()) % SAMPLE == 0
+        return not sampled and self.door.open_to_us(url) is True
+
+    def _take_over(self, row: sqlite3.Row, before: sqlite3.Row, outcome: str, **facts: object) -> None:
+        """The stored bytes stand for this crawl too, and are read again like any page: today's rules, today's links."""
+        self.store.fetched(row, None, status=200, headers=before["headers"], raw_sha=before["raw_sha"],
+                           fetched_at=before["fetched_at"], checked_at=self.store.clock(), outcome=outcome, **facts)
+
+    def _hold_the_sitemap_to_its_word(self, row: sqlite3.Row, text_sha: str) -> None:
+        """A page called unchanged was looked at. If its text is another, no page is taken over on that word."""
+        before = self._before(row)
+        if row["outcome"] == "FETCHED" and not row["forced"] and before is not None and before["text_sha"] != text_sha \
+                and self._said_unchanged(row, before):
+            self.store.ask_again(self.id)
 
     def _settle(self, row: sqlite3.Row, url: Url, got: Answer) -> None:
         """What this answer, or the lack of one, does to the row."""
@@ -216,7 +327,8 @@ class Crawl:
         if got.state == "BLOCKED_BY_ROBOTS":
             return self.store.skipped(row, "ROBOTS")
         facts = {"status": got.status, "headers": json.dumps(got.headers, sort_keys=True), "ms": got.ms,
-                 "ttfb_ms": got.ttfb_ms, "wire_bytes": got.wire_bytes, "fetched_at": self.store.clock()}
+                 "ttfb_ms": got.ttfb_ms, "wire_bytes": got.wire_bytes}
+        facts["fetched_at"] = facts["checked_at"] = self.store.clock()
         if got.state.startswith("ROBOTS_"):
             if self._host_is_ours(url):
                 self.store.release(row, counted=False)
@@ -279,6 +391,7 @@ class Crawl:
         if row["kind"] == "PROBE":
             return self._read_probe(row, extract, sketch, facts)
         facts["soft_404"] = int(self._is_soft_404(row, extract, sketch))
+        self._hold_the_sitemap_to_its_word(row, facts["text_sha"])
         found = [] if facts["soft_404"] or not 200 <= row["status"] < 300 else self._links(row, extract, sketch, facts)
         return self.store.done(row, found=found, max_urls=c.max_urls, **facts)
 
@@ -409,7 +522,7 @@ class Crawl:
             last = now
         if failures:
             raise failures[0]
-        return self.store.crawl(self.id)["state"]
+        return self.end()
 
 
 def open_stores(data_dir: Path) -> tuple[DataDir, Control]:

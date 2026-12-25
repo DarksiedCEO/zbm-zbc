@@ -42,11 +42,10 @@ CREATE TABLE IF NOT EXISTS url(
   fetched_at REAL, outcome TEXT, redirect_to TEXT,
   raw_sha TEXT, rendered_sha TEXT, extract_sha TEXT, rendered_extract_sha TEXT, text_sha TEXT, skeleton TEXT,
   sketch TEXT, template TEXT, render TEXT, second TEXT, sitemap TEXT,
-  soft_404 INTEGER NOT NULL DEFAULT 0, done_seq INTEGER, leaf TEXT,
+  soft_404 INTEGER NOT NULL DEFAULT 0, checked_at REAL,
   PRIMARY KEY(crawl, key)) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS url_queue ON url(crawl, state, gate, priority, seq);
 CREATE INDEX IF NOT EXISTS url_kind ON url(crawl, kind, state);
-CREATE INDEX IF NOT EXISTS url_done ON url(crawl, done_seq);
 CREATE INDEX IF NOT EXISTS url_text ON url(crawl, text_sha);
 CREATE INDEX IF NOT EXISTS url_skeleton ON url(crawl, skeleton);
 CREATE TABLE IF NOT EXISTS blob(sha TEXT PRIMARY KEY, size INTEGER NOT NULL, z BLOB NOT NULL) STRICT;
@@ -56,6 +55,9 @@ CREATE TABLE IF NOT EXISTS template(
 CREATE TABLE IF NOT EXISTS asset(
   crawl TEXT NOT NULL, key TEXT NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, sha TEXT NOT NULL,
   PRIMARY KEY(crawl, key)) STRICT;
+CREATE TABLE IF NOT EXISTS leaf(
+  crawl TEXT NOT NULL, seq INTEGER NOT NULL, key TEXT NOT NULL, hash TEXT NOT NULL, PRIMARY KEY(crawl, seq)) STRICT;
+CREATE INDEX IF NOT EXISTS leaf_key ON leaf(crawl, key, seq);
 CREATE TABLE IF NOT EXISTS batch(
   crawl TEXT NOT NULL, no INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL, root TEXT NOT NULL,
   previous_root TEXT NOT NULL, anchored INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(crawl, no)) STRICT;
@@ -63,10 +65,10 @@ CREATE TABLE IF NOT EXISTS batch(
 CHECK_PRIORITY = 100_000           # external links and assets wait for the pages
 SITEMAP_ONLY = 50_000              # listed but not (yet) linked: after everything reachable by clicks
 _LEAF = ("url", "kind", "state", "reason", "status", "outcome", "fetched_at", "redirect_to", "raw_sha", "rendered_sha",
-         "extract_sha", "rendered_extract_sha")
+         "extract_sha", "rendered_extract_sha", "checked_at")
 _RESULT = frozenset("status headers ms ttfb_ms second sitemap wire_bytes fetched_at outcome redirect_to raw_sha "
                     "rendered_sha extract_sha rendered_extract_sha text_sha skeleton sketch template render "
-                    "soft_404 reason".split())
+                    "soft_404 reason checked_at".split())
 
 
 class LostLease(RuntimeError):
@@ -293,8 +295,8 @@ class TenantStore(Db):
     def _finish(self, con: sqlite3.Connection, crawl: str, key: str) -> None:
         con.execute("UPDATE crawl SET last_done=last_done+1 WHERE id=?", (crawl,))
         row = con.execute("SELECT * FROM url WHERE crawl=? AND key=?", (crawl, key)).fetchone()
-        con.execute("UPDATE url SET done_seq=(SELECT last_done FROM crawl WHERE id=?), leaf=?, token=NULL"
-                    " WHERE crawl=? AND key=?", (crawl, leaf_of(row), crawl, key))
+        con.execute("INSERT INTO leaf SELECT id, last_done, ?, ? FROM crawl WHERE id=?", (key, leaf_of(row), crawl))
+        con.execute("UPDATE url SET token=NULL WHERE crawl=? AND key=?", (crawl, key))
 
     def fetched(self, row: sqlite3.Row, body: bytes | None, **fields: object) -> None:
         """The answer and the state, in one commit. From here on the page is never requested again."""
@@ -340,6 +342,14 @@ class TenantStore(Db):
                                 (crawl, row["key"]))
                     return con.execute("SELECT * FROM url WHERE crawl=? AND key=?", (crawl, row["key"])).fetchone()
         return None
+
+    def ask_again(self, crawl: str) -> int:
+        """Pages taken over on the word of a sitemap that turned out not to tell the truth."""
+        with self.tx() as con:
+            con.execute("UPDATE crawl SET lastmod_trusted=0 WHERE id=?", (crawl,))
+            return con.execute("UPDATE url SET state='QUEUED', outcome=NULL, attempts=0, read_attempts=0, forced=1"
+                               " WHERE crawl=? AND outcome='CARRIED' AND state IN ('DONE','FETCHED','RENDER')",
+                               (crawl,)).rowcount
 
     def recover(self) -> int:
         """At start, under the data directory's lock: every lease belongs to a process that is gone. A request that

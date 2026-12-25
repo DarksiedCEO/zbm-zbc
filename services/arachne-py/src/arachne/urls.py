@@ -75,13 +75,21 @@ def gate_key(host: str) -> str:
     return host.removeprefix("www.")
 
 
-def parse(href: str, base: str | None = None) -> Url:
-    """The address ``href`` means on a page at ``base``. BadUrl for anything that is not a plain web address."""
+def absolute(href: str, base: str | None = None) -> str:
+    """The address as the page wrote it, joined to ``base`` the way a browser does."""
     text = _IGNORED.sub("", href).strip(" \x00\x0b\x0c")
     head = re.split(r"[?#]", text, maxsplit=1)[0]
-    text = head.replace("\\", "/") + text[len(head):]                  # as browsers read it
+    text = head.replace("\\", "/") + text[len(head):]
     try:
-        parts = urlsplit(urljoin(base, text) if base else text)
+        return urljoin(base, text) if base else text
+    except ValueError:
+        raise BadUrl("unreadable") from None
+
+
+def parse(href: str, base: str | None = None) -> Url:
+    """The address ``href`` means on a page at ``base``. BadUrl for anything that is not a plain web address."""
+    try:
+        parts = urlsplit(absolute(href, base))
         port, name = parts.port, (parts.hostname or "").rstrip(".")
     except ValueError:
         raise BadUrl("unreadable") from None

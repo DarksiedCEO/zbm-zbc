@@ -1,0 +1,143 @@
+"""The contract, field by field, and that one tenant cannot read another's."""
+
+import io
+import json
+import re
+import sqlite3
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import pytest
+
+from arachne import __main__ as cli
+from arachne.reader import Reader
+from arachne.store import NotFound, TenantStore
+from test_engine import HOME, link, prose
+
+CONTRACT = (Path(__file__).resolve().parents[1] / "docs/contract-v2.md").read_text()
+
+
+@pytest.fixture
+def told(rig, site, tmp_path):
+    site["/robots.txt"] = "User-agent: *\nDisallow: /secret\n"
+    site["/sitemap.xml"] = f"<urlset><url><loc>{HOME}/secret</loc></url><url><loc>{HOME}/orphan</loc></url></urlset>"
+    nav = link("/a", "/twin", "/r1", "/l1", "/broken", "/late", "http://other.test/ok", "http://other.test/no",
+               "http://nowhere.test/")
+    site["/"] = ("<title>Home</title><h1>x</h1><form action=/s></form><form method=post action=/p></form>"
+                 f"<form action=http://other.test/s></form><nav>{nav}</nav>")
+    site["/a"] = site["/twin"] = prose(1)
+    site["/late"] = link("/deep")
+    site["/deep"] = link("/deeper")
+    site["/deeper"] = site["/orphan"] = prose(3)
+    site["/r1"], site["/r2"] = (301, {"Location": "/r2"}, ""), (302, {"Location": "/a"}, "")
+    site["/l1"], site["/l2"] = (302, {"Location": "/l2"}, ""), (302, {"Location": "/l1"}, "")
+    site["other.test", "/ok"] = "x"
+    crawl, state = rig.go(check_external=True)
+    assert state == "COMPLETE"
+    reader = Reader(tmp_path / "data", "acme")
+    yield reader, crawl
+    reader.close()
+
+
+def test_every_field_of_a_record_is_in_the_contract_and_the_other_way_round(told):
+    reader, crawl = told
+    page = reader.page(crawl, HOME + "/")
+    table = CONTRACT.split("## `page` record")[1].split("## `extract`")[0]
+    named = {n for row in re.findall(r"^\| (.+?) \|", table, re.M) for n in re.findall(r"`(\w+)`", row)}
+    assert set(page) == named
+    extract = CONTRACT.split("## `extract`")[1].split("**Targets")[0]
+    assert set(page["extract"]) <= set(re.findall(r"`(\w+)`", extract))
+
+
+def test_a_page_and_its_place_in_the_site(told):
+    reader, crawl = told
+    pages = {p["url"].removeprefix(HOME): p for p in reader.pages(crawl)}
+    assert {p: pages[p]["depth"] for p in ("/", "/a", "/deep", "/deeper", "/r2", "/orphan")} == {
+        "/": 0, "/a": 1, "/deep": 2, "/deeper": 3, "/r2": 1, "/orphan": None}
+    assert pages["/twin"]["duplicate_of"] == HOME + "/a" and pages["/a"]["duplicate_of"] is None
+    assert pages["/r1"]["redirect_chain"] == [HOME + "/r2", HOME + "/a"] and not pages["/r1"]["redirect_loop"]
+    assert pages["/l1"]["redirect_loop"] and pages["/orphan"]["found_by"] == "sitemap"
+    assert (pages["/secret"]["reason"], pages["/secret"]["in_sitemap"]) == ("ROBOTS", True)
+    assert [f["check"] for f in pages["/"]["extract"]["forms"]] == [
+        {"state": "CHECKED", "status": 404}, {"state": "NOT_CHECKED", "why": "POST"},
+        {"state": "NOT_CHECKED", "why": "OTHER_HOST"}]
+    assert pages["/sitemap.xml"]["sitemap"]["well_formed"] is True
+    assert reader.raw(crawl, HOME + "/a") == prose(1).encode() and reader.rendered(crawl, HOME + "/a") is None
+
+
+def test_links_know_what_their_target_answered(told):
+    reader, crawl = told
+    links = {k["to"]: k for k in reader.links(crawl) if k["from"] == HOME + "/"}
+    assert (links[HOME + "/broken"]["to_status"], links[HOME + "/broken"]["internal"]) == (404, True)
+    assert links["http://nowhere.test/"]["to_state"] == "FAILED"
+
+
+def test_the_feed_for_marcus(told):
+    reader, crawl = told
+    feed = reader.links_feed(crawl)
+    assert (feed["contract"], feed["complete"]) == ("arachne-links/1", True)
+    pages = {p["url"].removeprefix(HOME): p for p in feed["pages"]}
+    assert pages["/r1"]["final_url"] == HOME + "/a" and "/l1" not in pages and "/secret" not in pages
+    assert pages["/"]["links_complete"] and {k["place"] for k in pages["/"]["links"]} == {"navigation"}
+    assert pages["/broken"]["status"] == 404 and type(pages["/broken"]["status"]) is int
+    assert {c["url"]: c["state"] for c in feed["target_checks"]} == {
+        "http://other.test/ok": "ok", "http://other.test/no": "not_found", "http://nowhere.test/": "no_such_host"}
+
+
+def test_a_page_with_more_links_than_are_kept_does_not_claim_to_be_complete(rig, site, tmp_path):
+    site["/"] = "".join(f"<a href='http://x{i}.test/'>x</a>" for i in range(20_001))
+    crawl, _ = rig.go()
+    reader = Reader(tmp_path / "data", "acme")
+    assert reader.links_feed(crawl)["pages"][0]["links_complete"] is False
+    reader.close()
+
+
+def test_the_summary_counts_what_was_spent(told):
+    reader, crawl = told
+    s = reader.summary(crawl)
+    assert s["complete"] and s["requests"] == sum(s["requests_by_purpose"].values())
+    assert s["failed"] == {"DNS_FAILED": 1} and s["skipped"] == {"ROBOTS": 1} and s["per_1000_pages"]["requests"] > 1000
+
+
+def test_a_reader_sees_one_tenant_and_changes_nothing(told, tmp_path):
+    reader, crawl = told
+    TenantStore(tmp_path / "data", "zeta").close()
+    other = Reader(tmp_path / "data", "zeta")
+    for ask in (other.summary, other.links_feed, other.verify, lambda c: list(other.pages(c)),
+                lambda c: list(other.links(c)), lambda c: list(other.changes(c)), lambda c: other.raw(c, HOME + "/")):
+        with pytest.raises(NotFound):
+            ask(crawl)
+    other.close()
+    with pytest.raises(NotFound):
+        Reader(tmp_path / "data", "nobody")
+    with pytest.raises(sqlite3.OperationalError):
+        reader.store.con.execute("DELETE FROM url")
+
+
+def say(*argv):
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = cli.main([str(a) for a in argv])
+    return code, out.getvalue()
+
+
+def test_the_command_line_crawls_a_test_site_and_exports_it(site, tmp_path):
+    site["/"], site["/a"] = link("/a"), prose(1)
+    base = ("--data", tmp_path / "d", "--tenant", "acme")
+    ask = ("crawl", *base, "--seed", HOME + "/", "--loopback-test", f"shop.test={site.port}", "--delay", 0)
+    code, out = say(*ask)
+    crawl = json.loads(out)["crawl_id"]
+    assert code == 0 and json.loads(out)["state"] == "COMPLETE"
+    code, out = say("export", *base, "--crawl", crawl, "--what", "pages")
+    pages = [json.loads(line) for line in out.splitlines()]
+    assert [p["url"] for p in pages if p["kind"] == "PAGE"] == [HOME + "/", HOME + "/a"]
+    assert say("verify", *base, "--crawl", crawl)[0] == 0
+    assert say("kill", "--data", tmp_path / "d", "--scope", "all")[0] == 0
+    code, out = say(*ask)
+    assert code == 3 and json.loads(out)["state"] == "KILLED"
+
+
+def test_a_real_crawl_without_the_ledger_is_refused_before_anything_is_opened(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("LEDGER_SERVICE_URL", raising=False)
+    code, _ = say("crawl", "--data", tmp_path / "d", "--tenant", "acme", "--seed", "http://example.com/")
+    assert code == 2 and "ledger" in capsys.readouterr().err and not (tmp_path / "d").exists()

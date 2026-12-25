@@ -6,6 +6,21 @@ import re
 from dataclasses import asdict, dataclass, fields
 
 
+PACE_MIN_MS = 100
+
+
+def _agreement(name: str, given: object, more: set[str]) -> None:
+    """Something the owner of a site agreed to: which site, where his word is recorded, and when."""
+    if given is None:
+        return
+    if not isinstance(given, dict) or set(given) != {"site", "reference", "recorded_at"} | more:
+        raise ValueError(f"{name} needs {', '.join(sorted({'site', 'reference', 'recorded_at'} | more))}")
+    ref, at, site = given["reference"], given["recorded_at"], given["site"]
+    if not (isinstance(site, str) and isinstance(ref, str) and re.fullmatch(r"[A-Za-z0-9._:-]{3,128}", ref)
+            and isinstance(at, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", at)):
+        raise ValueError(f"{name}: site, reference or recorded_at (UTC) cannot be read")
+
+
 @dataclass(frozen=True)
 class Config:
     max_requests: int = 20_000             # everything that is sent: pages, robots.txt, sitemaps, checks, sub-requests
@@ -26,6 +41,7 @@ class Config:
     check_external: bool = False
     check_assets: bool = False
     second_look_pages: int = 200
+    agreed_pace: dict | None = None        # {"site", "reference", "recorded_at", "delay_ms"}: his own site, his word
     own_site_consent: dict | None = None   # {"site", "reference", "recorded_at"}: the client's own site, his consent
 
     def __post_init__(self):
@@ -35,12 +51,11 @@ class Config:
                 raise ValueError(f"{f.name} must be a whole number above 0")
             if f.type == "bool" and type(value) is not bool:
                 raise ValueError(f"{f.name} must be true or false")
-        c = self.own_site_consent
-        if c is not None and not (isinstance(c, dict) and set(c) == {"site", "reference", "recorded_at"}
-                                  and all(isinstance(v, str) for v in c.values())
-                                  and re.fullmatch(r"[A-Za-z0-9._:-]{3,128}", c["reference"])
-                                  and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", c["recorded_at"])):
-            raise ValueError("own_site_consent needs site, reference and recorded_at (UTC)")
+        _agreement("own_site_consent", self.own_site_consent, set())
+        _agreement("agreed_pace", self.agreed_pace, {"delay_ms"})
+        delay = (self.agreed_pace or {"delay_ms": PACE_MIN_MS})["delay_ms"]
+        if type(delay) is not int or not PACE_MIN_MS <= delay <= 60_000:
+            raise ValueError(f"agreed_pace: delay_ms must be from {PACE_MIN_MS} to 60000")
 
     def as_dict(self) -> dict:
         return asdict(self)

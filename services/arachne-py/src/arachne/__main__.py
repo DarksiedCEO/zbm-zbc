@@ -1,0 +1,119 @@
+"""python -m arachne crawl | export | verify | kill | lift: see docs/contract-v2.md."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from arachne import urls
+from arachne.config import Config
+from arachne.control import SCOPES, Control
+from arachne.engine import Crawl, open_stores
+from arachne.evidence import Evidence
+from arachne.outbound import Loopback, Outbound
+from arachne.reader import Reader
+from arachne.readers import Reader as PageReader
+from arachne.store import TenantStore
+from ledger import Recorder, UnconfiguredLedgerClient, ledger_from_env
+
+
+def _site(text: str) -> tuple[str, int]:
+    name, _, port = text.partition("=")
+    return name, int(port)
+
+
+def _crawl(a: argparse.Namespace) -> int:
+    local = Loopback(dict(a.loopback_test)) if a.loopback_test else None
+    client = ledger_from_env(dict(os.environ))
+    recorded = not isinstance(client, UnconfiguredLedgerClient)
+    if local is None and not recorded:
+        print("refused: a crawl outside the local test setting needs the evidence ledger", file=sys.stderr)
+        return 2
+    folder = Path(a.data)
+    lock, control = open_stores(folder)
+    store = TenantStore(folder, a.tenant)
+    store.recover()
+    door, read = Outbound(control, min_delay=a.delay, loopback=local, backoff=0.05 if local else 5.0), PageReader()
+    try:
+        crawl = a.crawl
+        if crawl is None:
+            seed = urls.parse(a.seed)
+            config = Config(render=a.render, check_external=a.check_external, check_assets=a.check_assets,
+                            **({"max_pages": a.max_pages} if a.max_pages else {}))
+            crawl = store.create_crawl(seed, [seed.host, *a.host], config.as_dict(), a.previous)
+        evidence = Evidence(store, Recorder(client)) if recorded else None
+        state = Crawl(store, door, crawl, read, evidence=evidence).run(a.workers)
+        print(json.dumps({"crawl_id": crawl, "state": state}))
+        return 0 if state == "COMPLETE" else 3
+    finally:
+        read.close()
+        store.close()
+        control.close()
+        lock.close()
+
+
+def _export(a: argparse.Namespace) -> int:
+    r = Reader(a.data, a.tenant)
+    what = {"pages": r.pages, "links": r.links, "changes": r.changes, "summary": lambda c: [r.summary(c)],
+            "links-feed": lambda c: [r.links_feed(c)]}[a.what]
+    for record in what(a.crawl):
+        print(json.dumps(record))
+    r.close()
+    return 0
+
+
+def _verify(a: argparse.Namespace) -> int:
+    r = Reader(a.data, a.tenant)
+    faults = r.verify(a.crawl)
+    r.close()
+    print("\n".join(faults) or "every stored row and body gives the roots kept here")
+    return 1 if faults else 0
+
+
+def _switch(a: argparse.Namespace) -> int:
+    control = Control(Path(a.data))
+    if a.do == "kill":
+        control.kill(a.scope, a.key, a.reason)
+    else:
+        control.lift(a.scope, a.key)
+    control.close()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="arachne")
+    sub = p.add_subparsers(dest="do", required=True)
+    crawl, export, verify = (sub.add_parser(n) for n in ("crawl", "export", "verify"))
+    for s in (crawl, export, verify):
+        s.add_argument("--data", required=True)
+        s.add_argument("--tenant", required=True)
+        s.add_argument("--crawl", required=s is not crawl, help="an existing crawl (crawl: go on with it)")
+    crawl.add_argument("--seed")
+    crawl.add_argument("--host", action="append", default=[], help="another host that belongs to the site")
+    crawl.add_argument("--previous", help="the crawl to continue: only what changed is fetched again")
+    crawl.add_argument("--loopback-test", action="append", type=_site, metavar="NAME.test=PORT")
+    crawl.add_argument("--max-pages", type=int)
+    crawl.add_argument("--delay", type=float, default=1.0)
+    crawl.add_argument("--workers", type=int, default=2)
+    for flag in ("--render", "--check-external", "--check-assets"):
+        crawl.add_argument(flag, action="store_true")
+    export.add_argument("--what", required=True, choices=("pages", "links", "changes", "summary", "links-feed"))
+    for name in ("kill", "lift"):
+        s = sub.add_parser(name)
+        s.add_argument("--data", required=True)
+        s.add_argument("--scope", required=True, choices=SCOPES)
+        s.add_argument("--key", default="")
+        s.add_argument("--reason", default="")
+    a = p.parse_args(argv)
+    if a.do == "crawl" and (a.seed is None) == (a.crawl is None):
+        p.error("crawl needs --seed or --crawl")
+    if a.do == "crawl" and a.render:
+        p.error("the renderer is not built yet")
+    return {"crawl": _crawl, "export": _export, "verify": _verify, "kill": _switch, "lift": _switch}[a.do](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

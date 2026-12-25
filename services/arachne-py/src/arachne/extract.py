@@ -9,9 +9,9 @@ import codecs
 import hashlib
 import re
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 
-from arachne.urls import BadUrl, parse
+from arachne.urls import BadUrl, absolute, parse
 from primitives.parse import MAX_JSONLD_BLOCKS, MAX_JSONLD_BYTES, validate_jsonld
 
 LINKS_MAX, IMAGES_MAX, SMALL_MAX, FORMS_MAX, FIELDS_MAX = 20_000, 5_000, 1_000, 100, 100
@@ -23,6 +23,11 @@ BLOCKS = frozenset(
 HEADINGS = ("h1", "h2", "h3", "h4", "h5", "h6")
 SILENT = ("script", "style", "noscript", "template", "svg")
 IN_HEAD = frozenset("html head title meta link script style noscript base template".split())
+LANDMARKS = {"nav": "navigation", "header": "header", "footer": "footer", "aside": "sidebar", "main": "content",
+             "article": "content"}
+ROLES = {"navigation": "navigation", "banner": "header", "contentinfo": "footer", "complementary": "sidebar",
+         "main": "content", "article": "content"}
+VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
 MICRODATA = ("name", "telephone", "streetaddress", "addresslocality", "addressregion", "postalcode", "address")
 UNSAFE = re.compile(r"log-?out|sign-?out|delete|remove|unsubscribe|cancel|destroy|checkout|cart|purchase|order", re.I)
 PHONE = re.compile(r"(?<![\d.\-/])(?:\+?1[ .\-]?)?(?:\(\d{3}\) ?|\d{3}[ .\-])\d{3}[ .\-]\d{4}(?![\d\-])")
@@ -96,6 +101,8 @@ class _Page(HTMLParser):
         self.form: dict | None = None
         self.prop: tuple[str, str, list[str]] | None = None
         self.ld: list[str] | None = None
+        self.places: list[list] = []                   # [tag, place, how many of that tag are open inside]
+        self.times: list[str] = []
 
     # -------------------------------------------------------------------------------------------- open and close
 
@@ -108,6 +115,7 @@ class _Page(HTMLParser):
             return
         if tag in BLOCKS:
             self.handle_data(" ")
+        self._enter(tag, a)
         if "svg" not in self.silent:
             self._skeleton(tag, a)
             handler = getattr(self, "open_" + tag, None)
@@ -131,6 +139,10 @@ class _Page(HTMLParser):
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag: str) -> None:
+        if self.places and self.places[-1][0] == tag:
+            self.places[-1][2] -= 1
+            if self.places[-1][2] == 0:
+                self.places.pop()
         if tag in self.silent:
             del self.silent[self.silent.index(tag):]
         if tag in ("div", "main", "section", "article", "header", "footer", "nav", "ul", "table"):
@@ -188,6 +200,23 @@ class _Page(HTMLParser):
                                   "alt": _clean(" ".join(self.heading["alt"]))})
         self.heading = None
 
+    def _enter(self, tag: str, a: dict) -> None:
+        """Which part of the page this is, by its landmarks. No landmark, no guess."""
+        if tag in VOID:
+            return
+        names = f"{a.get('id') or ''} {a.get('class') or ''}".lower()
+        place = "comment" if "comment" in names else ROLES.get((a.get("role") or "").lower()) or LANDMARKS.get(tag)
+        if place == "header" and any(p[1] == "content" for p in self.places):
+            place = "content"                          # an article's own header is not the site's
+        if place and len(self.places) < 200:
+            self.places.append([tag, place, 1])
+        elif self.places and self.places[-1][0] == tag:
+            self.places[-1][2] += 1
+
+    def open_time(self, a: dict) -> None:
+        if a.get("datetime") and len(self.times) < 10:
+            self.times.append(_clean(a["datetime"], 40))
+
     def _skeleton(self, tag: str, a: dict) -> None:
         """The page's frame, by which pages of one template are recognised: its outer boxes, not what fills them."""
         if tag in ("div", "main", "section", "article", "header", "footer", "nav", "ul", "table"):
@@ -241,7 +270,7 @@ class _Page(HTMLParser):
     def _new_link(self, href: str, a: dict, kind: str) -> None:
         self.links_total += 1
         self.link = {"href": href[:4000], "rel": _clean((a.get("rel") or "").lower(), 100), "kind": kind, "text": [],
-                     "alt": []}
+                     "alt": [], "place": self.places[-1][1] if self.places else "unknown"}
 
     def open_img(self, a: dict) -> None:
         self.images_total += 1
@@ -288,13 +317,13 @@ def _web(base: str, href: str | None) -> str | None:
     """The address as written, made absolute (its query untouched: the record shows what the page says)."""
     try:
         parse(href or "", base)
-        return urljoin(base, re.sub(r"[\t\r\n]", "", href or "").strip()).split("#", 1)[0]
-    except ValueError:                                 # BadUrl is one
+        return absolute(href or "", base).split("#", 1)[0]
+    except BadUrl:
         return None
 
 
-def _links(page: _Page, base: str) -> tuple[list[dict], list[dict], int, int]:
-    links, tels, mails, unreadable = [], [], 0, 0
+def _links(page: _Page, base: str) -> tuple[list[dict], list[dict], int, int, int]:
+    links, tels, mails, unreadable, other = [], [], 0, 0, 0
     for raw in page.links:
         href, text = raw["href"].strip(), _clean("".join(raw["text"]), 300)
         scheme = href.split(":", 1)[0].lower() if ":" in href else ""
@@ -303,12 +332,13 @@ def _links(page: _Page, base: str) -> tuple[list[dict], list[dict], int, int]:
             tels.append({"href": href[:200], "number": number[:1] + number[1:].replace("+", ""), "text": text})
         elif scheme in ("mailto", "sms", "javascript", "data", "about", "blob", "whatsapp", "fax", "callto"):
             mails += scheme == "mailto"
+            other += scheme != "mailto"
         elif (url := _web(base, href)) is None:
             unreadable += 1
         else:
             links.append({"url": url, "text": text, "alt": _clean(" ".join(raw["alt"]), 300), "rel": raw["rel"],
-                          "nofollow": "nofollow" in raw["rel"].split(), "kind": raw["kind"]})
-    return links, tels, mails, unreadable
+                          "nofollow": "nofollow" in raw["rel"].split(), "kind": raw["kind"], "place": raw["place"]})
+    return links, tels, mails, unreadable, other
 
 
 def _form(raw: dict, base: str) -> dict:
@@ -384,7 +414,7 @@ def extract(body: bytes, url: str, headers: dict) -> dict:
         errors.append(type(exc).__name__)
     page.finish()
     base = _web(url, page.base) or url
-    links, tels, mails, unreadable = _links(page, base)
+    links, tels, mails, unreadable, other = _links(page, base)
     rels = page.rels + _link_header(headers.get("link", ""), url)
     declared = [(r, _web(base, r["href"])) for r in rels if "canonical" in r["rel"]]
     canonicals = list(dict.fromkeys(u for r, u in declared if u and not r["body"]))
@@ -396,7 +426,8 @@ def extract(body: bytes, url: str, headers: dict) -> dict:
     x_robots = [d.strip().lower() for d in headers.get("x-robots-tag", "").split(",") if d.strip()]
     refresh = _refresh(page.metas, headers.get("refresh", ""), base)
     if refresh and refresh["url"]:
-        links.append({"url": refresh["url"], "text": "", "alt": "", "rel": "", "nofollow": False, "kind": "refresh"})
+        links.append({"url": refresh["url"], "text": "", "alt": "", "rel": "", "nofollow": False, "kind": "refresh",
+                      "place": "unknown"})
     text = " ".join("".join(page.text).split())
     jsonld = [validate_jsonld(block) for block in page.jsonld]
     blockers = []
@@ -416,17 +447,17 @@ def extract(body: bytes, url: str, headers: dict) -> dict:
         "hreflang": [{"hreflang": _clean(r["hreflang"], 35), "href": u} for r in rels if "alternate" in r["rel"]
                      and r["hreflang"] and (u := _web(base, r["href"]))][:500],
         "headings": page.headings, "links": links, "links_total": page.links_total, "links_unreadable": unreadable,
+        "links_other": other,
         "tel": tels[:SMALL_MAX], "mailto_count": mails,
         "images": [{"url": u, "alt": i["alt"]} for i in page.images if (u := _web(base, i["href"])) and i["href"]],
         "images_total": page.images_total, "scripts": page.scripts,
         "assets": list(dict.fromkeys(u for h in page.assets if (u := _web(base, h)))),
         "forms": [_form(f, base) for f in page.forms], "jsonld": jsonld, "jsonld_raw_count": page.jsonld_count,
         "nap": _nap(page, jsonld, tels, text), "meta_refresh": refresh, "viewport": "viewport" in metas,
+        "page_date": next((_clean(d, 40) for d in [*metas.get("article:published_time", []), *page.times] if d), None),
         "text": text, "text_length": len(text), "words": len(text.split()),
         "text_sha256": hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest(), "encoding": encoding,
         "encoding_source": source, "replaced_chars": html.count("\ufffd"), "indexable": not blockers,
         "index_blockers": blockers, "errors": errors, "skeleton": page.skeleton,
     }
 
-
-__all__ = ["BadUrl", "decode", "extract"]

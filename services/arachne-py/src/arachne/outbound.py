@@ -137,8 +137,9 @@ class Outbound:
 
     # ---------------------------------------------------------------------------------------------------- turns
 
-    def reserve(self, gate: str) -> float:
-        return self.control.reserve(gate, self.min_delay, hold=2 * self.timeout_s + 5)
+    def reserve(self, gate: str, delay: float | None = None) -> float:
+        """``delay``: the pace the owner of this host agreed to; without one, ours. The crawl-delay holds for both."""
+        return self.control.reserve(gate, self.min_delay if delay is None else delay, hold=2 * self.timeout_s + 5)
 
     def _turn(self, gate: str, guard: Callable, limit: float) -> bool:
         """Wait for a turn, at most ``limit`` seconds; the kill switches are read while waiting."""
@@ -160,7 +161,7 @@ class Outbound:
     def get(self, url: Url, *, tenant: str, crawl: str, count: Callable[[str], bool], purpose: str = "page",
             reserved: bool = False, readable: tuple[str, ...] | None = READABLE, validators: dict | None = None,
             max_bytes: int = 5 * 1024 * 1024, accept: str | None = None, ua: str = "bot", render: bool = False,
-            wait_s: float = 0.0) -> Answer:
+            wait_s: float = 0.0, delay: float | None = None) -> Answer:
         """One request, or the reason why none was made. ``reserved``: the caller holds this host's turn (it is always
         given up here). ``count(purpose)`` is asked right before anything is sent; False means no budget is left.
         WAIT means nothing was sent for this address: ask again after ``wait`` seconds."""
@@ -185,7 +186,7 @@ class Outbound:
             if not count(purpose):
                 return Answer("BUDGET")
             holding = False
-            return self._send(url, guard, readable, validators, max_bytes, accept, ua)
+            return self._send(url, guard, readable, validators, max_bytes, accept, ua, delay)
         except Killed as killed:
             return Answer("KILLED", headers={"switch": killed.code})
         finally:
@@ -197,7 +198,7 @@ class Outbound:
         return row["next_at"] - self.control.clock() if row else 0.0
 
     def _send(self, url: Url, guard: Callable, readable: tuple[str, ...] | None, validators: dict | None,
-              max_bytes: int, accept: str | None, ua: str) -> Answer:
+              max_bytes: int, accept: str | None, ua: str, delay: float | None = None) -> Answer:
         tap = _Tap(self.verify, validators or {}, readable, self.loopback)
         where = {"resolver": self.loopback.resolve, "policy": self.loopback.allow} if self.loopback else {}
         fetcher = Fetcher(timeout_s=self.timeout_s, max_bytes=max_bytes, max_redirects=0, transport=tap,
@@ -217,7 +218,7 @@ class Outbound:
                 verdict = "hard" if out.status in (429, 503) else "soft" if out.status >= 500 else "ok"
         finally:
             asked = retry_after(tap.headers.get("retry-after"), self.control.clock()) if verdict != "ok" else None
-            self.control.finish(url.gate, self.min_delay, verdict, self.backoff, asked)
+            self.control.finish(url.gate, self.min_delay if delay is None else delay, verdict, self.backoff, asked)
         return out
 
     @staticmethod
@@ -234,6 +235,14 @@ class Outbound:
     def rules(self, origin: str) -> robots_rules.Rules | None:
         row = self.control.robots(origin)
         return _rules(row["text"]) if row and row["state"] == "READ" else None
+
+    def open_to_us(self, url: Url) -> bool | None:
+        """What the robots.txt read last says of this address; None when it has to be read first."""
+        origin = url.url[:url.url.index("/", 8)]
+        row = self.control.robots(origin)
+        if row is None or row["expires"] <= self.control.clock():
+            return None
+        return self._robots(row, url.url[len(origin):]) is None
 
     def _robots(self, row: sqlite3.Row, path: str) -> Answer | None:
         """None: robots.txt leaves this address open."""
