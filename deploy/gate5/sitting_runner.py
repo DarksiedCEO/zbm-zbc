@@ -1244,9 +1244,10 @@ def _mark_stop(marker, where):
         return False
 
 class Sighting:
-    """A stop that was seen (or decided). durable: every marker is on disk. layers: what holds it, by name."""
-    def __init__(self, durable, layers=()):
-        self.durable, self.layers = durable, tuple(layers)
+    """A stop that was seen (or decided). durable: every marker is on disk. layers: what holds it, by name. held: the same for each run it counts for (none: only the path).
+    unsure: a marker could not be looked at, so that a run that is not in `held` may be stopped too."""
+    def __init__(self, durable, layers=(), held=None, unsure=False):
+        self.durable, self.layers, self.held, self.unsure = durable, tuple(layers), held or {}, unsure
 
 def _there_by_path(p):
     """_there, whatever directory is locked: what stands at the path now."""
@@ -1258,25 +1259,60 @@ def _there_by_path(p):
     except OSError:
         return None
 
-def stop_sighted(d, where, decided=False, found=(), run_id=None):
-    """None if the run directory `d` has no STOP file and no marker (looked at in that order); otherwise a Sighting, with the
-    markers already on disk (or .durable False: every caller then says NOTHING_DURABLE). decided: this command itself
-    stops the run, for this cause (halt, a typed FAIL or STOP; a row of ENDS). found: the computed sources that say the run is stopped
-    (round 19). Round 20: a place that cannot be looked at is neither: STOP_UNREADABLE refuses, unless another place says yes. Round 22: run_id: of the run that is PROVEN
-    to be this path's (else the one key_store_first proved under this lock, else only the path's own marker is looked at and written: an id read from a manifest
-    nobody verified is another run's as easily, L5, L6). The operator's STOP file counts in the run's own directory and in what stands at its path (L2)."""
+class Owners:
+    """Round 23 (N12): the runs for which a stop counts that is seen or said at one directory. place: the run the key store's anchor of this path names, whatever stands there.
+    own: the run whose very directory this is. unproven: what could not be asked, or proves nothing: nobody may be told that everybody is stopped. copy_of: the run of which this
+    directory is a copy (its key proves the manifest, the inode is another): no owner, and said to be none."""
+    def __init__(self, place=None, own=None, unproven=(), copy_of=None, anchor=None, error=None):
+        self.place, self.own, self.unproven, self.copy_of, self.anchor, self.error = place, own, tuple(unproven), copy_of, anchor, error
+        self.runs = tuple(dict.fromkeys(x for x in (own, place) if x is not None))
+
+NOBODY = Owners()  # before the key store is asked: only the path itself
+
+def marks_of_two():
+    """The names of the markers that hold one stop for two runs at once (a single file: no crash can come between the two). None: no answer."""
+    try:
+        return [n for n in os.listdir(PRIVATE_ROOT.resolve() / STOP_MARKERS) if '+' in n]
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+
+def together(seen):
+    """Several sightings of one look as one, or None."""
+    seen, held = [x for x in seen if x is not None], {}
+    for x in seen:
+        for run, layers in x.held.items():
+            held[run] = held.get(run, []) + [n for n in layers if n not in held.get(run, [])]
+    return Sighting(all([x.durable for x in seen]), dict.fromkeys([n for x in seen for n in x.layers]), held, any([x.unsure for x in seen])) if seen else None
+
+def stop_sighted(d, where, decided=False, found=(), who=None, of=None):
+    """None if nothing here says that a run is stopped; otherwise a Sighting, with the markers already on disk (or .durable False: every caller then says NOTHING_DURABLE).
+    decided: this command itself stops the run, for this cause (halt, a typed FAIL or STOP; a row of ENDS). found: the computed sources that say so (round 19), of the run `of`
+    (else of every owner). Round 20: a place that cannot be looked at is neither: STOP_UNREADABLE refuses, unless another place says yes.
+    Round 23 (N12): who: the owners (else the ones key_store_first proved under this lock, else NOBODY: only the path). Whose stop it is, is decided here and nowhere else:
+      - a STOP file in the directory (or in what stands at its path, L2) and a word this command decided: every owner;
+      - the marker of the path: the run whose place it is (a run whose directory is here for a while is not meant); a marker run-X, and what was found of X: X.
+    A word for two runs is one file first, that names both (C1), then each run's own marker."""
     need(decided is False or decided in ENDS, 'CAUSE_WITHOUT_A_ROW')
-    base, run_id = PRIVATE_ROOT.resolve() / STOP_MARKERS, run_id or _BOUND.get(str(d))
-    markers = [base / dir_id(d)] + ([] if run_id is None else [base / ('run-' + run_id)])
+    base, who, path = PRIVATE_ROOT.resolve() / STOP_MARKERS, who or _BOUND.get(str(d)) or NOBODY, dir_id(d)
     files = [_there(Path(d) / STOP_FILE)] + ([_there_by_path(Path(d) / STOP_FILE)] if str(d) in _HELD_DIRS else [])
-    looks = files + [_there(m) for m in markers]
-    filed = any(files)
-    if not (any(looks) or decided or found):
-        if None in looks:
+    here, joint = _there(base / path), marks_of_two()
+    single = {x: _there(base / ('run-' + x)) for x in who.runs}
+    both = {x for n in joint or () for x in n.split('+')}
+    word, at_path = any(files) or bool(decided), here is True or path in both
+    held = {x for x in who.runs if word or single[x] or 'run-' + x in both or (x == who.place and at_path) or (found and of in (None, x))}
+    if not (held or word or at_path or (found and not who.runs)):
+        if None in (*files, here, joint, *single.values()):
             raise Refused(STOP_UNREADABLE)
         return None
-    durable = all([_mark_stop(m, where) for m in markers])
-    return Sighting(durable, (['STOP_FILE'] if filed else []) + (['MARKER'] if durable else []) + sorted(found))
+    first = [base / '+'.join([path, *('run-' + x for x in who.runs)])] if word and len(who.runs) == 2 else []
+    marks = {x: ([base / path] if x == who.place else []) + [base / ('run-' + x)] for x in who.runs if x in held}
+    alone = [base / path] if word or not held else []
+    done = {m: _mark_stop(m, where) for m in dict.fromkeys([*first, *alone, *[m for ms in marks.values() for m in ms]])}
+    layers = lambda ok, found=found: (['STOP_FILE'] if any(files) else []) + (['MARKER'] if ok else []) + sorted(found)  # noqa: E731
+    return Sighting(all(done.values()), layers(all(done.values())), {x: layers(all([done[m] for m in ms]), found if of in (None, x) else ()) for x, ms in marks.items()},
+                    None in (joint, *single.values()))
 
 def damaged(name):
     """What the operator does about a file of the run that is not what the runner wrote (round 22). The commands say it of ALL files at once (all_damage)."""
@@ -1587,57 +1623,112 @@ def key_store_first(d, ks):
     return state_read(lambda: _key_store_first(d, ks))
 
 def _key_store_first(d, ks):
-    known = types.SimpleNamespace(anchor=ks.get_dir(dir_id(d)), run_id=None, head=None, key=None, latched=False, seen=None)
-    bound = None if known.anchor is None else DIR_ANCHOR.fullmatch(known.anchor)
-    unanswered, seq, head_sha = [Refused('RUN_DIR_ANCHOR_INVALID')] if known.anchor is not None and bound is None else [], 0, None
-    known.run_id = run_id = proven_here(d, ks) if bound is None else bound.group(1)
-    if run_id is None:
-        if unanswered:
-            raise unanswered[0]
-        return known
+    who = owners(d, ks)
+    main = who.place or who.own
+    known = types.SimpleNamespace(anchor=who.anchor, who=who, run_id=main, head=None, key=None, latched=False, seen=None, latches={})
+    seen = []
     if str(d) in _HELD_DIRS:
-        _BOUND[str(d)] = run_id
-    known.latched = latch_read(d, run_id, ks)
-    try:
-        known.head = ks.get_head(run_id)
-        seq, head_sha, status = parse_head(known.head)
-        if status in ('STOP', 'FAIL'):
-            known.seen = stop_sighted(d, 'KEY_STORE_HEAD:' + status, found=('KEY_STORE',), run_id=run_id)
-    except Refused as e:  # said below: an item that is gone hides no stop a file of the run proves (L12)
-        unanswered.append(e)
-    need(bound is None or int(bound.group(3)) == os.stat(held(d)).st_ino, NOT_THE_RUNS_DIRECTORY)
-    try:
-        known.key = ks.get_key(run_id)
-    except Refused as e:
-        unanswered.append(e)
-    names = names_in(d)
-    if own_end(d, names, known.key, run_id) or (seq and unlanded(d, names, seq, head_sha)):
-        known.seen = stop_sighted(d, 'CHAIN', found=('CHAIN',), run_id=run_id)
-    if not known.latched:  # also a STOP file or a marker alone: with the latch nothing that happens to the files can erase it (L1)
-        with contextlib.suppress(Refused, OSError):
-            if known.seen or stop_sighted(d, 'STOP_SEEN', run_id=run_id):
-                ks.set_stop(run_id)
-                known.latched = True
-    if unanswered:
-        raise unanswered[0]
+        _BOUND[str(d)] = who
+    names, errors = None, {x: [] for x in who.runs}
+    for x in who.runs:  # each for itself: what gives no answer for one hides nothing of the other
+        seq, head_sha, key = 0, None, None
+        try:
+            if latch_read(d, x, ks, who):
+                known.latches[x] = 'SET'
+        except Refused as e:
+            errors[x].append(e)
+            known.latches[x] = unread(e)
+            continue
+        try:
+            head = ks.get_head(x)
+            seq, head_sha, status = parse_head(head)
+            if status in ('STOP', 'FAIL'):
+                seen.append(stop_sighted(d, 'KEY_STORE_HEAD:' + status, found=('KEY_STORE',), of=x, who=who))
+            known.head = head if x == main else known.head
+        except Refused as e:  # said below: an item that is gone hides no stop a file of the run proves (L12)
+            errors[x].append(e)
+        if x != who.own:
+            continue
+        try:
+            key = ks.get_key(x)
+            known.key = key if x == main else known.key
+        except Refused as e:
+            errors[x].append(e)
+        names = names_in(d) if names is None else names
+        if own_end(d, names, key, x) or (seq and unlanded(d, names, seq, head_sha)):
+            seen.append(stop_sighted(d, 'CHAIN', found=('CHAIN',), of=x, who=who))
+    known.seen = together(seen)
+    with contextlib.suppress(Refused, OSError):  # also a STOP file or a marker alone: with the latch nothing that happens to the files can erase it (L1)
+        seen.append(stop_sighted(d, 'STOP_SEEN', who=who))
+        known.latches = latches(d, who, ks, together(seen), known.latches)
+    known.latched = known.latches.get(main) == 'SET'
+    need(who.place is None or who.place == who.own, NOT_THE_RUNS_DIRECTORY)
+    for e in ([who.error] if who.error is not None else []) + errors.get(main, []):
+        raise e
     return known
 
-def named_run(d, ks):
-    """The id of the run the key store's anchor of this path names, or None: for a caller without the lock."""
-    bound = DIR_ANCHOR.fullmatch(ks.get_dir(dir_id(d)) or '')
-    return None if bound is None else bound.group(1)
+def owners(d, ks):
+    """Round 23 (N12): the ONE answer to whose stop a stop at this directory is. A file claims nothing by itself (L5, L6): the run of the manifest here is an owner only if that run's
+    key proves the manifest and the anchor of its own home names this very directory (its inode); before that anchor is written, path and inode of the proven manifest."""
+    place = anchor = error = None
+    unproven = []
+    try:
+        anchor = ks.get_dir(dir_id(d))
+        bound = DIR_ANCHOR.fullmatch(anchor or '')
+        need(anchor is None or bound is not None, 'RUN_DIR_ANCHOR_INVALID')
+    except Refused as e:
+        error, bound = e, None
+        unproven.append(str(e))
+    try:
+        ino = os.stat(held(d)).st_ino
+    except FileNotFoundError:
+        ino = None
+    except OSError as e:
+        ino = None
+        unproven.append('RUN_DIR_UNREADABLE:' + type(e).__name__)
+    if bound is not None:
+        place = bound.group(1)
+        if ino is not None and int(bound.group(3)) == ino:
+            return Owners(place, place, (), None, anchor)
+    if ino is None:
+        return Owners(place, None, unproven, None, anchor, error)
+    own, copy_of, why, at_home = own_run(d, ks)
+    return Owners(place, own, () if own is not None and (error is None or at_home) else unproven + why, copy_of, anchor, error)
 
-def proven_here(d, ks):
-    """The run id of the manifest here, if this run's key proves the manifest and this is the run's very directory; else None. Under another name too (rt-labyrinth r_stop of round
-    19): the key store's anchor of the manifest's own path then names this run and this inode. A copy has another inode."""
-    with contextlib.suppress(Refused):
+def own_run(d, ks):
+    """(the run whose very directory this is, or None; the run it is a copy of, or None; why nothing is proven; whether this is that run's own place)."""
+    try:
         m, _ = _load_manifest(d)
-        if m is not None and mac_ok(ks.get_key(m['run_id']), m):
-            own = DIR_ANCHOR.fullmatch(ks.get_dir(path_key(m['run_dir'])) or '')
-            if own is None or (own.group(1), int(own.group(3))) != (m['run_id'], os.stat(held(d)).st_ino):
-                bound_here(d, m)
-            return m['run_id']
-    return None
+        if m is None:
+            return None, None, ['MANIFEST_MISSING'] if any([RECORD_FILE.fullmatch(n) for n in names_in(d)]) else [], False
+        need(mac_ok(ks.get_key(m['run_id']), m), 'MANIFEST_HMAC_INVALID')
+        home = DIR_ANCHOR.fullmatch(ks.get_dir(path_key(m['run_dir'])) or '')
+    except Refused as e:
+        return None, None, [str(e)], False
+    if home is not None and (home.group(1), int(home.group(3))) == (m['run_id'], os.stat(held(d)).st_ino):
+        return m['run_id'], None, [], path_key(m['run_dir']) == dir_id(d)
+    try:
+        bound_here(d, m)
+    except Refused:
+        return None, m['run_id'], [], False
+    return m['run_id'], None, [], True
+
+def unread(e):
+    return 'UNREADABLE:' + credential_plan.shortened(safe_text(e if isinstance(e, Refused) else type(e).__name__), 80)
+
+def latches(d, who, ks, sighting, known=()):
+    """The key-store latch of every owner: 'SET', 'NOT_SET', or 'UNREADABLE:<why>'. The ONE place where a stop that was seen or typed gets its latches (halt: latch_stop)."""
+    out = dict(known)
+    for x in who.runs:
+        try:
+            if x not in out:
+                out[x] = 'SET' if latch_read(d, x, ks, who) else 'NOT_SET'
+            if out[x] == 'NOT_SET' and sighting is not None and x in sighting.held:
+                ks.set_stop(x)
+                out[x] = 'SET'
+        except (Refused, OSError) as e:
+            out[x] = unread(e)
+    return out
 
 def own_record(d, name, key, run_id):
     """The record in this file if this run's key proves it, else None: a file of another run, an empty one, one that cannot be read."""
@@ -1921,8 +2012,8 @@ class Run:
     def stopped(self):
         return self.chain.stopped or self.latched or self.sighted('STOP_SIGHTED') is not None
     def sighted(self, where, **more):
-        """stop_sighted for this run: its id is proven (the manifest's HMAC)."""
-        return stop_sighted(self.d, where, run_id=self.m['run_id'] if self.m is not None else None, **more)
+        """stop_sighted for this run: loaded, so this is its own directory at its own place (bound_here, the manifest's HMAC)."""
+        return stop_sighted(self.d, where, who=None if self.m is None else Owners(self.m['run_id'], self.m['run_id']), **more)
     def head_code(self):
         return (self.chain.head_sha if self.m is not None else ZERO)[:8]
     def status(self, name):
@@ -2455,17 +2546,22 @@ class sitting1_held:
 
 def sitting1_seen_stopped(d1):
     """Round 19 (rt-inquisitor p5): a STOP file or marker of sitting 1, seen without its lock and without the key store: durable
-    first, its latch as far as the key store answers, then the refusal."""
+    first, then for every run it counts for (N12), then the refusal."""
     sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN')
-    if sighting is None:
-        return
-    latched = False
-    try:
-        run_id = named_run(d1, keystore())  # round 22 (L5): the run the anchor of this path names, not the one a file here names
-        latched = run_id is not None and stop_latched_read_only(d1, run_id, keystore(), sighting)
-    except (Refused, OSError):
-        pass  # the marker holds it; the next command of sitting 1 writes the latch and the records
-    raise Refused('SITTING1_STOPPED' + undurable(sighting, latched))
+    if sighting is not None:
+        raise sitting1_is_stopped(d1, sighting)
+
+def sitting1_is_stopped(d1, sighting, bound=None):
+    """The refusal. bound: the id this admission run's manifest names, for when the key store does not answer. It says which other run this stop reaches, or may not reach."""
+    who = NOBODY
+    with contextlib.suppress(Refused, OSError):
+        who = owners(d1, keystore())
+        if who.place is None and bound is not None:
+            who = Owners(bound, who.own, who.unproven, who.copy_of, who.anchor, who.error)
+        sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', who=who) or sighting
+    latched = latches(d1, who, keystore(), sighting)
+    lines, _ = whose_stop(who, sighting, latched)
+    return refused_with('SITTING1_STOPPED' + undurable(sighting, latched.get(who.place or who.own) == 'SET'), [{**lines, 'directory': 'sitting 1'}] if away(who) else ())
 
 def _sitting1_read(d1, target):
     ks = keystore()
@@ -2478,8 +2574,9 @@ def _sitting1_read(d1, target):
     chain = load_chain(d1, m1, m1_sha, key, ks.get_head(m1['run_id']), ks)
     # Round 17/18/19: a stop seen in sitting 1, whatever its source, stops sitting 1 durably too (marker and latch).
     need(known.run_id == m1['run_id'], 'RUN_DIR_ANCHOR_MISMATCH')
-    stop_latched_read_only(d1, m1['run_id'], ks, stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', run_id=m1['run_id']))
-    need(stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', run_id=m1['run_id']) is None, 'SITTING1_STOPPED')
+    sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN')
+    held_by = latches(d1, known.who, ks, sighting)[m1['run_id']]
+    need(sighting is None and held_by == 'NOT_SET', 'SITTING1_STOPPED' if sighting is not None or held_by == 'SET' else 'KEYSTORE_READ_FAILED')
     state = chain_state(chain)
     need(all(state.get(n) == 'PASS' for n in SITTING_STEPS), 'SITTING1_NOT_COMPLETE')
     t1, t = m1['target'], target
@@ -2775,6 +2872,31 @@ def next_of(name, writer):
 
 STOP_OF_A_PATH = ('nothing proves which run is here, so this stop holds for this path only. Leave the STOP file where it is, and give status again when the key store answers, or when the '
                   'directory is back at its own place')
+A_COPY = 'this directory is a copy of the one of run %s. Nothing done here stops that run: give `stop` in its own directory'
+NOT_FOR_EVERY_RUN = 'NOT_FOR_EVERY_RUN'  # status "stopped": a stop is here, and a run it is meant for is not held by it, or could not be asked
+
+def away(who):
+    """Whether this is anything but one proven run in its own directory at its own place (or a directory without a run)."""
+    return bool(who.unproven) or who.place != who.own or who.copy_of is not None
+
+def whose_stop(who, sighting, latched):
+    """Round 23 (N12): what a screen says about WHOM a stop holds: every run by the first characters of its id, and what is missing. `everyone`: whether nothing is missing."""
+    held = {x: [n for n in sighting.held.get(x, ()) if n != 'KEY_STORE'] + (['KEY_STORE'] if latched.get(x) == 'SET' else []) for x in who.runs} if sighting is not None else {}
+    held = {x: names for x, names in held.items() if names}
+    durable = [x for x, names in held.items() if set(names) - {'STOP_FILE'} or not away(who)]  # at home the file alone counts too: NOTHING_DURABLE says it
+    missing = [x for x in who.runs if x not in durable]
+    out = {'stop_held_for': {x[:8]: names for x, names in held.items()}}
+    if not who.runs:
+        out['this_path_only'] = STOP_OF_A_PATH
+    if missing:
+        out['not_stopped'] = {'runs': [x[:8] for x in missing], 'how': 'this stop does not hold these runs. A stop of one of them is given in its own directory at its own place'}
+    if who.copy_of is not None:
+        out['a_copy'] = A_COPY % who.copy_of[:8]
+    if who.unproven:
+        out['could_not_be_asked'] = {'why': [credential_plan.shortened(safe_text(x), 80) for x in who.unproven], 'how':
+                                     'nobody can say yet whether the run whose directory this is, is stopped. Leave the STOP file in it, do not go on with any run in it, and give '
+                                     '`stop` again when the key store answers, or when the directory is back at its own place'}
+    return out, not missing and not who.unproven and (bool(who.runs) or who.copy_of is None)
 
 def status(d):
     """Round 4: taken under a SHARED lock, so it never reads a transition half written (no false INVALID while a
@@ -2783,7 +2905,7 @@ def status(d):
     Round 19: stopped is true, false, or "UNKNOWN" (the key store, the registry or the directory gave no answer): exit 2 for
     true and UNKNOWN, BUSY too. Every source that says "stopped" is durable before this returns; the last act is a look.
     stop_held_by names every layer that holds the stop."""
-    where, kind_of, found, unknown, proven = 'STOP_SEEN_BY_STATUS', [None], set(), [], []
+    where, kind_of, found, unknown, here = 'STOP_SEEN_BY_STATUS', [None], set(), [], [NOBODY]
     steps = lambda state: [{'step': n, 'status': state.get(n, 'NOT_STARTED')}
                            for n in (KIND_STEPS[kind_of[0]] if kind_of[0] else [s['name'] for s in STEPS])]
     named = lambda e: safe_text(e if isinstance(e, Refused) else type(e).__name__)  # noqa: E731
@@ -2791,37 +2913,42 @@ def status(d):
     def look():
         """A stop seen, or None; a STOP file that cannot be looked at makes the answer UNKNOWN (round 20)."""
         try:
-            return stop_sighted(d, where, found=tuple(found))
+            return stop_sighted(d, where, found=tuple(found), of=here[0].place or here[0].own, who=here[0])
         except Refused:
             unknown.append('stop')
             return None
     look()  # round 18: before the lock, durable whatever follows
 
     def latch_of(which):
-        """The latch, always asked for when a run is proven to be here (which(): its id): a key store that does not answer is UNREADABLE, never NOT_READ."""
+        """The latch, always asked for when a run is proven to be here (which(): the owners): a key store that does not answer is UNREADABLE, never NOT_READ. Every owner's latch
+        is asked and, for a stop seen here, set; the answer is the one of the run of this place (else of this directory)."""
         try:
-            run_id = which()
-            if run_id is None:
-                return 'NOT_READ'  # no run yet, or nothing says which one: there is no latch to ask for
-            proven.append(run_id)
-            if not stop_latched_read_only(d, run_id, keystore(), look()):
-                return 'NOT_SET'
-            found.add('KEY_STORE')
-            return 'SET'
+            here[0] = which()
+            held_by.update(latches(d, here[0], keystore(), look()))
+            if any([x.startswith('UNREADABLE') for x in held_by.values()]) or here[0].error is not None:
+                unknown.append('latch')
+            main = here[0].place or here[0].own
+            if held_by.get(main) == 'SET':
+                found.add('KEY_STORE')
+            return unread(here[0].error) if here[0].error is not None else held_by.get(main, 'NOT_READ')  # no run yet, or nothing says which one: there is no latch to ask for
         except (Refused, OSError) as e:
             unknown.append('latch')
-            return 'UNREADABLE:' + credential_plan.shortened(named(e), 80)
+            return unread(e)
 
     def answered(out, latch):
-        sighting = look()
-        out['stopped'] = True if sighting is not None else 'UNKNOWN' if unknown else False
+        sighting, who = look(), here[0]
+        lines, everyone = whose_stop(who, sighting, held_by)
+        out['stopped'] = ('UNKNOWN' if unknown else False) if sighting is None else True if everyone else NOT_FOR_EVERY_RUN
         # Round 22: with no run proven the marker is of this path alone; it does not go with a directory that is moved.
-        layers = [] if sighting is None else [x if proven or x != 'MARKER' else 'MARKER_OF_THIS_PATH' for x in sighting.layers]
-        if 'MARKER_OF_THIS_PATH' in layers:
-            out['this_path_only'] = STOP_OF_A_PATH
+        layers = [] if sighting is None else [x if who.runs or x != 'MARKER' else 'MARKER_OF_THIS_PATH' for x in sighting.layers]
+        if 'SET' in held_by.values() and sighting is not None and 'KEY_STORE' not in layers:
+            layers.append('KEY_STORE')
+        if sighting is not None and (away(who) or not who.runs):
+            out.update(lines)
         out['stop_held_by'] = [] if sighting is None else layers + (
-            [] if sighting.durable or latch == 'SET' else [NOTHING_DURABLE])
+            [] if sighting.durable or 'SET' in held_by.values() else [NOTHING_DURABLE])
         return out
+    held_by = {}
     try:
         lock = RunLock(d, shared=True)
         lock.__enter__()
@@ -2832,9 +2959,9 @@ def status(d):
         try:  # the wait took up to STATUS_LOCK_WAIT_SECONDS: latch_of and answered look again
             m, _ = load_manifest(d)
             kind_of[0] = m['kind'] if m is not None else None
-            latch = latch_of(lambda: named_run(d, keystore()))
+            latch = latch_of(lambda: owners(d, keystore()))
         except Refused as e:
-            latch = 'UNREADABLE:' + credential_plan.shortened(named(e), 80)
+            latch = unread(e)
             unknown.append('manifest')
         return answered({'stopped': None, 'chain': 'BUSY', 'tail': None, 'steps': steps({}), 'stop_latch': latch}, latch)
     try:
@@ -2898,7 +3025,7 @@ def status(d):
                     unknown.append('sitting1')
             if sitting1 == 'BINDING_BROKEN:SITTING1_CHANGED':
                 unknown.append('sitting1')
-        latch = latch_of(lambda: known.run_id if known is not None else named_run(d, keystore()))
+        latch = latch_of(lambda: known.who if known is not None else owners(d, keystore()))
         out = {'stopped': None, 'chain': chain_ok, 'tail': tail, 'kind': kind_of[0], 'steps': steps(state),
                'registry': registry, 'stop_latch': latch}
         if repair:
@@ -5228,25 +5355,14 @@ def stop_seen_unbound(d):
     if sighting is not None:
         raise Refused('RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY' + undurable(sighting))
 
-def latch_read(d, run_id, ks):
-    """The key-store STOP latch of the run proven here; one that is set is a stop like any other (round 19: its marker is written)."""
+def latch_read(d, run_id, ks, who=None):
+    """The key-store STOP latch of a run that is an owner here; one that is set is a stop like any other (round 19: its marker is written)."""
     held = ks.get_stop(run_id)
     if held is None:
         return False
     need(held == 'STOP', 'KEYSTORE_READ_FAILED')  # round 21 (rt-blackout p3): an empty or cut answer is no answer, and no stop
-    stop_sighted(d, 'KEY_STORE_LATCH', found=('KEY_STORE',), run_id=run_id)
+    stop_sighted(d, 'KEY_STORE_LATCH', found=('KEY_STORE',), of=run_id, who=who)
     return True
-
-def stop_latched_read_only(d, run_id, ks, sighting):
-    """Round 17: the second layer for a reader that holds only the shared lock (status; an admission run reading sitting
-    1): a stop seen there also sets the run's key-store latch (one idempotent item). Returns whether the latch is set; a
-    key-store refusal is raised to the caller (the marker is on disk already)."""
-    if latch_read(d, run_id, ks):
-        return True
-    if sighting is not None:
-        ks.set_stop(run_id)
-        return True
-    return False
 
 CANNOT_PRINT = 'CANNOT_PRINT'
 
@@ -5360,9 +5476,11 @@ class Command:
         """Round 20 (rt-splitsecond p16): the last look of an admission run covers sitting 1's STOP file and markers too."""
         if run is None or run.m['kind'] != 'admission' or run.halted:
             return
-        if stop_sighted(Path(run.m['sitting1']['run_dir']), 'STOP_SEEN_BY_ADMISSION_RUN', run_id=run.m['sitting1']['run_id']) is not None:
+        d1, bound = Path(run.m['sitting1']['run_dir']), run.m['sitting1']['run_id']
+        sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', who=Owners(bound))
+        if sighting is not None:
             halt(run, self.name, 'SITTING1_STOPPED', 'STOP_SEEN_AT_END_OF_COMMAND', revoke_steps=self.passed(run))
-            raise Refused('SITTING1_STOPPED')
+            raise sitting1_is_stopped(d1, sighting, bound)
 
 def ends_for(run, name, error):
     """Round 20: the ONE decision about an exception that leaves a begin or close once the run is loaded: (cause, detail) of ENDS, or
@@ -5735,38 +5853,38 @@ def _stop(d):
 def stop_without_the_records(d, code):
     """Round 21/22 (J6, K10, L4, L8, L13): no record can be written now: the run's files or key-store items are gone, damaged or cannot be read, another directory stands at
     its path or none, or another command holds it. A person can stop the run all the same: the markers, the key-store latch and, in the run's own directory, the
-    STOP file. The run is the one the anchor of this path names (else one this directory's own manifest proves). If neither says one (the key store does not
-    answer, or was reset), the stop is of this PATH: its marker and the STOP file; no id a file claims is marked."""
-    ks, run_id, bound, silent = keystore(), None, None, False
-    try:
-        bound = DIR_ANCHOR.fullmatch(ks.get_dir(dir_id(d)) or '')
-        run_id = proven_here(d, ks) if bound is None else bound.group(1)
-    except Refused:
-        silent = True
-    need(run_id is not None or silent or _there(d / MANIFEST) is True, code)  # nothing says that a run was ever here
+    STOP file. Round 23 (N12): the runs are the owners (owners); the question names each of them. If none is proven (the key store does not
+    answer, or was reset), the stop is of this PATH: its marker and the STOP file; no id a file claims is marked. While a run could not be asked, this is not the end of it (exit 3)."""
+    ks = keystore()
+    who = owners(d, ks)
+    need(who.runs or who.error is not None or _there(d / MANIFEST) is True, code)  # nothing says that a run was ever here
+    if not who.runs and who.copy_of is not None and not who.unproven:  # N28: nothing to stop here, and nothing is written
+        raise refused_with('THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED', [{'a_copy': A_COPY % who.copy_of[:8], 'its_own_directory': load_manifest(d)[0]['run_dir']}])
     locked = code.split(':')[0] == 'RUN_LOCKED'
-    show(json.dumps({'why_no_record_can_be_written': code, **({'run_id': run_id} if run_id is not None else {'run_directory': str(d)}), 'what_it_means':
+    ids = [x[:8] for x in who.runs]
+    named = {'run_id': who.runs[0]} if len(ids) == 1 else {'run_directory': str(d)} if not ids else {
+        'the_runs_it_stops': {who.own[:8]: 'the run whose directory this is', who.place[:8]: 'the run whose place this is: its own directory is elsewhere'}}
+    show(json.dumps({'why_no_record_can_be_written': code, **named, 'what_it_means':
                      'another command is running in this run directory. Your STOP is put beside it, and that command ends the run at its next look (within a second while the writer runs, else before '
                      'it records or prints anything more)' if locked else
+                     'BOTH of these runs are stopped by this. To stop only one of them: do not answer, put each directory back at its own place, and give `stop` there' if len(ids) == 2 else
                      'this run cannot go on as it is. If this is not the Mac and the user it was begun with, or if you have the missing files: go back to them. Otherwise stop it '
                      'here and contact the coordinator'}))
     with interruptible():
-        confirm('STOP ' + (run_id or dir_id(d))[:8])
-    sighted, latched = stop_sighted(d, 'STOP_COMMAND', decided='STOP_COMMAND', run_id=run_id), False
-    if run_id is not None:
-        with contextlib.suppress(Refused, OSError):
-            ks.set_stop(run_id)
-            latched = True
-    try:
-        own = bound is None or int(bound.group(3)) == os.stat(held(d)).st_ino
-    except OSError:
-        own = False  # no directory there, or one that gives no answer
-    filed = own and (write_stop(d, 'stop', 'STOP_COMMAND:' + code) or 'STOP_FILE' in sighted.layers)
+        confirm('STOP ' + (' '.join(ids) or dir_id(d)[:8]))
+    sighted = stop_sighted(d, 'STOP_COMMAND', decided='STOP_COMMAND', who=who)
+    held_by = latches(d, who, ks, sighted)
+    # The file goes into the run's own directory at its place, and with one whose run could not be asked: not into a copy, nor into what is proven to stand at a run's place for a while.
+    filed = _there(d) is True and (who.own == who.place or who.place is None or bool(who.unproven)) and (write_stop(d, 'stop', 'STOP_COMMAND:' + code) or 'STOP_FILE' in sighted.layers)
+    latched = 'SET' in held_by.values()
     need(sighted.durable or latched or filed, 'STOP_NOT_WRITTEN' + undurable(sighted))
-    show(json.dumps({'run': 'STOPPING' if locked else 'STOPPED', 'anchored': False, 'why': code,
-                     'held_by': (['MARKER_OF_THIS_PATH' if run_id is None else 'MARKER'] if sighted.durable else []) + (['KEY_STORE'] if latched else []) + (['STOP_FILE'] if filed else []),
+    lines, everyone = whose_stop(who, sighted, held_by)
+    done = everyone and not locked
+    show(json.dumps({'run': 'STOPPED' if done else 'STOPPING' if who.runs else 'NO_RUN_IS_PROVEN_TO_BE_STOPPED', 'anchored': False, 'why': code,
+                     'held_by': (['MARKER' if who.runs else 'MARKER_OF_THIS_PATH'] if sighted.durable else []) + (['KEY_STORE'] if latched else []) + (['STOP_FILE'] if filed else []),
+                     **(lines if away(who) or not who.runs or not everyone else {}),
                      **({'next': 'when the other command has ended: give `stop` again, it writes the records'} if locked else {})}))
-    return 'STOPPING' if locked else 'STOPPED'
+    return 'STOPPED' if done else 'STOPPING'
 
 def stop_claims(run):
     """Round 19: the ONE registry load of `stop` (registry_claims), or (None, 0) when the registry cannot be read."""

@@ -251,8 +251,8 @@ class Table(r18.Base):
                     raise OSError(28, "x")
                 return real(path, *a, **k)
             with rs.disk(open=refusing):
-                self.assertFalse(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND", run_id=self.rid).durable, bad)
-        self.assertTrue(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND", run_id=self.rid).durable)
+                self.assertFalse(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND", who=sr.Owners(self.rid, self.rid)).durable, bad)
+        self.assertTrue(sr.stop_sighted(self.run, "x", decided="STOP_COMMAND", who=sr.Owners(self.rid, self.rid)).durable)
 
     def test_busy_reads_the_latch(self):
         self.prepare()
@@ -273,7 +273,7 @@ class Table(r18.Base):
             self.stop_file.touch()
             return real(lock)
         with patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0), sr.RunLock(self.run), patch.object(sr.RunLock, "__enter__", waited), \
-                patch.object(sr, "stop_latched_read_only", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
+                patch.object(sr, "latch_read", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
             self.assertEqual(self.status()[1]["stopped"], True)
 
 
