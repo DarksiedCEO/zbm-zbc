@@ -124,8 +124,14 @@ def _paid_for_items(order: Order, given_away: Decimal) -> Decimal:
         return quantize_money(max(order.subtotal_usd - given_away, Decimal(0)))
 
 
-def _no_figure_finding(order: Order, client_id: str, why: str) -> Finding:
-    codes = ", ".join(quoted(d.code) for d in order.discounts)
+def _codes(order: Order, audited: bool) -> str:
+    """The order's codes for a sentence. ``audited``: the audit, whose page and report a client reads, gets each one
+    quoted and made visible (L9). Otherwise main's own text, byte for byte (tests/test_lane_l_report_parity.py)."""
+    return ", ".join(quoted(d.code) if audited else d.code for d in order.discounts)
+
+
+def _no_figure_finding(order: Order, client_id: str, why: str, audited: bool) -> Finding:
+    codes = _codes(order, audited)
     text = f"{len(order.discounts)} discount codes on one order ({codes}). No dollar figure: {why}. {ASSUMPTION}"
     if len(text) > CAUSE_DESCRIPTION_MAX_CHARS:
         text = f"{len(order.discounts)} discount codes on one order. No dollar figure: {why}. {ASSUMPTION}"
@@ -138,7 +144,7 @@ def _no_figure_finding(order: Order, client_id: str, why: str) -> Finding:
 
 
 def _cause(order: Order, given_away: Decimal, best_single: Decimal, excess: Decimal, recorded: bool,
-           figure: Decimal) -> str:
+           figure: Decimal, audited: bool) -> str:
     given = (f"The store recorded ${format_money(given_away)} of discount from them" if recorded else
              f"Applied in turn they give ${format_money(given_away)}")
     beyond = (f"so ${format_money(excess)} was given beyond one code" if figure == excess else
@@ -146,14 +152,15 @@ def _cause(order: Order, given_away: Decimal, best_single: Decimal, excess: Deci
               f"customer paid for the items")
     rest = (f"; the most valuable code alone would have given at most ${format_money(best_single)}, {beyond}. "
             f"{ASSUMPTION}")
-    codes = ", ".join(quoted(d.code) for d in order.discounts)
+    codes = _codes(order, audited)
     text = f"{len(order.discounts)} discount codes on one order ({codes}). {given}{rest}"
     if len(text) > CAUSE_DESCRIPTION_MAX_CHARS:
         text = f"{len(order.discounts)} discount codes on one order. {given}{rest}"
     return text
 
 
-def detect(orders: list[Order], *, client_id: str) -> list[Finding]:
+def detect(orders: list[Order], *, client_id: str, audited: bool = False) -> list[Finding]:
+    """``audited``: the request carries the check's account, so its findings go on the client's page."""
     findings: list[Finding] = []
 
     for order in orders:
@@ -193,7 +200,7 @@ def detect(orders: list[Order], *, client_id: str) -> list[Finding]:
         if why is None and figure <= 0:
             why = "the codes took the whole price, so the customer paid nothing for the items"
         if why is not None:
-            findings.append(_no_figure_finding(order, client_id, why))
+            findings.append(_no_figure_finding(order, client_id, why, audited))
             continue
 
         findings.append(
@@ -205,7 +212,7 @@ def detect(orders: list[Order], *, client_id: str) -> list[Finding]:
                 entity_id=order.order_id,
                 customer_id=order.customer_id,
                 cause_certainty=CauseCertainty.NAMED,
-                cause_description=_cause(order, given_away, best_single, excess, recorded, figure),
+                cause_description=_cause(order, given_away, best_single, excess, recorded, figure, audited),
                 recoverable_value=LabeledValue(
                     amount_usd=figure,
                     # H-1: was OBSERVED/HIGH. The arithmetic is exact, but the

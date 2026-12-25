@@ -6,6 +6,7 @@ number in "What we could judge", every reason and every "nothing found" must equ
 from __future__ import annotations
 
 import json
+import random
 import re
 
 import pytest
@@ -215,3 +216,18 @@ def test_a_fact_shopify_refuses_is_named_and_nothing_is_claimed_on_it(field, say
     assert ("Found 1." in unpaid) == (field == "variant {")                     # no id: nothing settles the unpaid one
     assert ("two different versions" in stacked) == (field == "updatedAt")
     assert ("Found 1." in stacked) == (field != "isGiftCard")
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_same_store_gives_the_same_page_in_whatever_order_it_is_read(seed, tmp_path, monkeypatch):
+    """Orders placed at one time, or a page of the read that comes in another order (found again by wave 1's held.py)."""
+    w = random_world(100 + seed)
+    pages = []
+    for k in range(3):
+        given = nodes(w, AT)
+        if k:
+            random.Random(seed * 10 + k).shuffle(given)
+        (tmp_path / str(k)).mkdir()
+        scan = make_scan(tmp_path / str(k), monkeypatch.setattr, orders=given, catalog=catalog(w))
+        pages.append(re.sub(r"snap-[0-9a-f]+", "", Page(rr_report_html.render_html(scan)).text))
+    assert pages[1] == pages[0] and pages[2] == pages[0]
