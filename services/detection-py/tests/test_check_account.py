@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 import api
+import rr_report_html as H
 from _audit_world import Link, Made, World, catalog, nodes
 from _report_html_fx import AT, AUTH, make_scan
 from store_connector import accounts as open_accounts
@@ -47,6 +48,32 @@ def test_an_account_that_does_not_add_up_cannot_be_built(bad):
 def test_a_closed_account_that_does_not_fit_cannot_be_built(bad):
     with pytest.raises(ValidationError):
         A.Account.model_validate({**CLOSED, **bad})
+
+
+BACK = [{"word": "under_two_codes", "n": 3}]
+
+
+@pytest.mark.parametrize("bad", [
+    dict(kept_back=BACK * 2), dict(kept_back=[{"word": "under_two_codes", "n": 6}]), dict(question="unpaid_orders"),
+    dict(kept_back=[{"word": "under_two_codes", "n": 0}]), dict(kept_back=[{"word": "cancelled", "n": 1}])])
+def test_what_the_reader_kept_back_has_a_reason_and_fits(bad):
+    assert A.OpenAccount.model_validate({**OPEN, "kept_back": BACK}).handed_over == 2
+    with pytest.raises(ValidationError):
+        A.OpenAccount.model_validate({**OPEN, "kept_back": BACK, **bad})
+
+
+def test_the_stacked_check_takes_exactly_what_was_handed_over_and_all_orders_count_as_looked_at(tmp_path, monkeypatch):
+    s = _snap(World(tuple(Made(i, i, codes=2 * (i < 3)) for i in range(1, 6))), tmp_path, monkeypatch)
+    (own,) = s["accounts"]["discount-misuse-v1"]
+    two = [o for o in s["orders"] if len(o["discounts"]) >= 2]
+    given = {**own, "kept_back": BACK}
+    r = _ask("discount-misuse", s, orders=two, accounts=[given])
+    (a,) = r.json()["accounts"]
+    assert (a["read"], a["looked_at"], a["found"], a["kept_back"]) == (5, 5, 2, BACK)
+    assert "We could judge 5 of 5 orders. Found 2." in H._judged(A.Account.model_validate(a))
+    for orders, account in ((two, own), (two[:1], given), (s["orders"], given),
+                            (two, {**own, "kept_back": [{"word": "under_two_codes", "n": 2}]})):
+        assert _ask("discount-misuse", s, orders=orders, accounts=[account]).status_code == 422
 
 
 def test_a_finished_account_is_no_open_one():

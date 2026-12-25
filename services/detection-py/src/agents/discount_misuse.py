@@ -225,7 +225,8 @@ def detect(orders: list[Order], *, client_id: str) -> list[Finding]:
 
 
 def close_account(account: OpenAccount, orders: list[Order], findings: list[Finding]) -> Account:
-    """The check's account, closed: it judges every order it is handed (docs/rr/contracts/check-account.md)."""
-    if account.looked_at != len(orders):
+    """The check's account, closed (docs/rr/contracts/check-account.md). It judges every order it is handed, and the
+    reader says how many it kept back and why: handed + kept back = looked at, exactly, or the account is refused."""
+    if account.handed_over != len(orders):
         raise ValueError("the account does not belong to these orders")
     return account.close(found=len(findings))

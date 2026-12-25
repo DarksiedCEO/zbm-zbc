@@ -97,6 +97,17 @@ class LeftOut(BaseModel):
     n: ExactInt = Field(ge=1, le=MAX_COUNT)
 
 
+# Orders the reader looked at itself and did not hand to the check, because they cannot be a finding of it: judged, not
+# left out. word -> the one question that knows it. A read of over 1,000 orders hands over only what can matter.
+KEPT_BACK = {"under_two_codes": "stacked_codes"}
+
+
+class KeptBack(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    word: Literal[tuple(KEPT_BACK)]
+    n: ExactInt = Field(ge=1, le=MAX_COUNT)
+
+
 class Rule(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
     word: Literal[tuple(RULE_OF.values())]
@@ -115,6 +126,7 @@ class OpenAccount(BaseModel):
     left_out: list[LeftOut] = Field(default_factory=list, max_length=len(WORDS))
     rules: list[Rule] = Field(default_factory=list, max_length=len(RULE_OF))
     cut_by: Literal[tuple(CUTS)] | None = None
+    kept_back: list[KeptBack] = Field(default_factory=list, max_length=len(KEPT_BACK))      # part of looked_at
 
     @model_validator(mode="after")
     def _adds_up(self):
@@ -125,7 +137,17 @@ class OpenAccount(BaseModel):
             raise ValueError("read is not looked_at and what was left out")
         if any(RULE_OF[w] not in rules for w in words if w in RULE_OF):
             raise ValueError("a reason that names a rule needs the rule")
+        back = [x.word for x in self.kept_back]
+        if back != sorted(set(back)) or any(KEPT_BACK[w] != self.question for w in back):
+            raise ValueError("kept back: each word once, in order, and only for its question")
+        if self.handed_over < 0:
+            raise ValueError("more kept back than looked at")
         return self
+
+    @property
+    def handed_over(self) -> int:
+        """How many records the check must have been given, exactly."""
+        return self.looked_at - sum(x.n for x in self.kept_back)
 
     def close(self, left_out: Mapping[str, int] | None = None, *, found: int, listed: int | None = None,
               rules: Mapping[str, int] | None = None, paid_later: Iterable[str] = ()) -> "Account":
