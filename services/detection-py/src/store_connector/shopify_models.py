@@ -38,7 +38,7 @@ PREFLIGHT_ZONE_QUERY = PREFLIGHT_QUERY.replace("myshopifyDomain }", "myshopifyDo
 ORDERS_COUNT_QUERY = ("query RrOrdersCount($q: String!, $limit: Int!) { "
                       "ordersCount(query: $q, limit: $limit) { count precision } }")
 
-# ---- catalog and navigation (docs/adr/0020-amendment-draft-read-catalog.md, PROPOSED; off unless switched on) ----
+# ---- catalog and navigation (docs/adr/0020-amendment-draft-read-catalog.md; off unless switched on) ----
 # Read only for a connection with catalog reads switched on (config.catalog_reads_enabled). Needs read_products
 # (products, variants, collections) and read_online_store_navigation (menus). Nothing a caller supplies is
 # interpolated: page sizes are constants, cursors are variables. MenuItem.url is asked for one word about

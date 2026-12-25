@@ -2,9 +2,10 @@
 
 Status: **spec for agent `broken-store-flows-v1`** (detection-py `src/agents/broken_store_flows.py`). Founder
 decision Dec 8 2026, 22:15 PT: broken store flows is the first sellable leak type; ADR 0020 stays read-only (no
-write scope). The data these checks need is read only when the scope amendment
-(`docs/adr/0020-amendment-draft-read-catalog.md`, **PROPOSED**) is approved and switched on; until then the agent
-does not run on a connected store and the client report does not list it.
+write scope). The data these checks need is read under the read-only scope amendment
+(`docs/adr/0020-amendment-draft-read-catalog.md`, **accepted by Andre Dec 25 2026**, now in ADR 0020), and only when both of
+its switches are on, the deployment's and the client's; both are off by default. Until then the agent does not run on a
+connected store and the client report does not list it.
 
 A *broken store flow* is a path a shopper can take on the Online Store that cannot end in a purchase, caused by the
 store's own catalog or navigation set-up. Every check below is **deterministic**: the same catalog snapshot always
@@ -69,7 +70,7 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
   all collections, and other sites. No read right is asked for them; the client's page gives their number.
 - **False negatives (stated):** A link to an **unpublished collection** (LA-01) is not found:
   Shopify's `Collection` has no `onlineStoreUrl`; the publish state needs `read_publications`, which is not
-  requested (an open scope question for Andre).
+  requested (not part of the amendment accepted on Dec 25 2026; still an open question for Andre).
 - **False positives:** a menu that is not placed in the theme (the Admin API does not say which menus the theme
   shows; the finding names the menu handle so the merchant can see it); a product published only to another
   channel on purpose while the menu is unused; a product scheduled to publish later. Collection publication to the
@@ -115,10 +116,11 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
   subscription-only products whose selling plan sets the price.
 
 A missing price cannot occur (Shopify's `ProductVariant.price` is non-null `Money!`); a negative or over-precise
-price, or a non-USD shop, is refused by the connector, never shown as a finding. The refusal is for the whole sync
-and loud (LA-02): `STORE_RESPONSE_INVALID`, recorded on the ledger as `rr_store_read_failed`, no snapshot kept —
-because such a price means the answer is not what the schema says, and a product dropped from the list would turn
-every link to it into a false BSF-1.
+price is refused by the connector, never shown as a finding. Since Dec 25 2026 (red team GRE-1) that refuses the one product
+or collection, not the store: it is left out, counted (`products_unreadable`, `collections_unreadable`) and named by its id
+in the catalog (`products_refused`, `collections_refused`), so a link to it is "not judged" and never a false BSF-1. When
+more than half of a list cannot be read, or a record holds a field nobody asked for, the whole sync is refused as before
+(LA-02): `STORE_RESPONSE_INVALID`, on the ledger as `rr_store_read_failed`, no snapshot kept. A non-USD shop is refused.
 
 ## Coverage (round 1, LA-05)
 
@@ -158,6 +160,8 @@ shown clean while a gap exists.
 | `menu_items_capped` | flag | BSF-1, BSF-2, BSF-3 |
 | `menu_items_bad_id` | count | BSF-1, BSF-2, BSF-3 |
 | `menu_items_unresolved` | count | BSF-1, BSF-2, BSF-3 |
+| `products_unreadable` | count | BSF-1, BSF-3, BSF-4 |
+| `collections_unreadable` | count | BSF-1, BSF-2 |
 | `products_variants_over_cap` | count | BSF-3, BSF-4 |
 | `collection_links_without_count` | count | BSF-2 |
 | `products_without_variants` | count | BSF-3, BSF-4 |

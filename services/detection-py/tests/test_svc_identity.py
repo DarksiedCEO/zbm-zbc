@@ -225,10 +225,17 @@ def test_stale_or_future_timestamp_is_refused(three, offset):
     _assert_401(client.get("/fixtures/orders", headers=h))
 
 
-def test_timestamp_inside_window_is_accepted(three):
-    client, ck = three
-    h = signed_headers("orchestrator", *ck["orchestrator"], "GET", "/fixtures/orders", ts=int(time.time()) - 100)
-    assert client.get("/fixtures/orders", headers=h).status_code == 200
+def test_timestamp_inside_window_is_accepted_unless_it_is_older_than_this_process(monkeypatch):
+    k = _key()
+    mod = load_api(monkeypatch, "on", {"orchestrator": [{"kid": "o", "key": k}]})
+    client = TestClient(mod.app)
+
+    def ask():
+        return client.get("/fixtures/orders", headers=signed_headers("orchestrator", "o", k, "GET", "/fixtures/orders",
+                                                                     ts=int(time.time()) - 100))
+    _assert_401(ask())                                  # it has only just started (test_svc_identity_restart.py)
+    mod._SVCID_VERIFIER.not_before -= 200               # it runs for a while
+    assert ask().status_code == 200
 
 
 def test_unauthenticated_requests_do_not_fill_the_nonce_cache():

@@ -10,7 +10,7 @@ their own service tokens), so the pattern is the repo's ``*_FILE`` secret rule (
   0400, at most 4 KiB. It is read at use time, not at start, so a rotated secret takes effect on the next sync.
 - ``Secret`` holds a credential in memory; its ``repr``/``str`` never show it, and it is never serialised.
 
-Catalog reads (docs/adr/0020-amendment-draft-read-catalog.md, PROPOSED, needs Andre's approval): OFF unless BOTH the
+Catalog reads (docs/adr/0020-amendment-draft-read-catalog.md, accepted Dec 25 2026): OFF unless BOTH the
 environment switch ``RR_STORE_CATALOG_READS_ENABLED=1`` is set AND the connection says ``"catalog_reads": true``.
 Off, a connection's token must hold exactly the order scopes, as before; on, it must also hold ``read_products`` and
 ``read_online_store_navigation``. Write scopes are refused either way.
@@ -134,7 +134,7 @@ class Connection(_Strict):
     credential: Union[StaticTokenRef, ClientCredentialsRef] = Field(discriminator="kind")
     approval: Approval
     budget: Budget = Budget()
-    # PROPOSED ADR 0020 amendment: read products/collections/menus too. Effective only with the environment switch.
+    # ADR 0020 section 3: read products/collections/menus too. Effective only with the environment switch.
     catalog_reads: bool = False
     # The store's IANA time zone, for the revenue-anomaly check's day boundaries (docs/rr/revenue-anomalies.md).
     # Optional; unset means UTC days. Gremlin cfg_tz_probe: checked per client and never fatal. A value that is not a
@@ -191,7 +191,7 @@ CATALOG_READS_ENV = "RR_STORE_CATALOG_READS_ENABLED"
 
 
 def catalog_reads_enabled(env) -> bool:
-    """The global switch for the PROPOSED catalog-read amendment. On only when the value, with surrounding
+    """The global switch for the catalog reads (ADR 0020 section 3). On only when the value, with surrounding
     whitespace stripped (as the other RR_STORE_* switches are), is exactly "1"; anything else is off."""
     return (env.get(CATALOG_READS_ENV) or "").strip() == "1"
 

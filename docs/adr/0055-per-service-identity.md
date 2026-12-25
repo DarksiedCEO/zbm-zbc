@@ -72,6 +72,8 @@ Every failure except steps 5 and 6's 403/503 is the same response: `401 {"detail
    Otherwise `UNKNOWN_KEY`. An unknown caller is also `UNKNOWN_KEY`.
 3. `|now - timestamp| <= DETECTION_SVCID_MAX_SKEW_S` (default 120 s, allowed range 5-300) (`STALE`). Steps 2 and 3
    use one clock reading, taken when the headers arrive. Edges are inclusive: exactly `skew` seconds off is fresh.
+   A timestamp from before the second in which this process started is `STALE` too (Dec 25 2026, REV-5): the nonces that
+   an earlier process had seen are lost with it. A caller signs each try anew, so its next try passes.
 4. The body is read (still bounded by the existing body-limit middleware) and hashed. The signature is compared with
    `hmac.compare_digest` on two equal-length ASCII byte strings (`BAD_SIGNATURE`).
 5. Route allowlist: `(caller, METHOD, route template)` must be in the fixed table. Otherwise `403 {"detail": "caller
@@ -230,6 +232,9 @@ time.
 - The replay cache is per process. detection-py runs one uvicorn process per replica. With more than one replica, a
   replay to a different replica within the skew window would pass. A shared nonce store (or sticky routing) is needed
   before scaling out, and is listed as a follow-up.
+- After a restart, a captured request can be taken once more only if its timestamp is not older than the start: signed in
+  the very second of the start, or by a caller whose clock runs ahead, for as long as it runs ahead (at most the skew
+  window). A caller whose clock runs behind is refused (`STALE`) for that long after a start.
 - The verifier still holds every caller's secret. A compromised detection could impersonate callers to detection,
   but not to other services, because of the audience line and keys being per verifier.
 - Clock skew between services must stay under the window. Railway hosts use NTP; a larger skew fails closed (401).

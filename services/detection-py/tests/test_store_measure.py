@@ -3,12 +3,14 @@ data only; the store is _metered_shopify.py's."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 import api
-from _metered_shopify import sales
+from _metered_shopify import GOODS, Sale, sales, text
 from conftest import TEST_SERVICE_TOKEN
 from test_long_reads import BIG
 from test_long_reads import desk as orders_only
@@ -20,7 +22,7 @@ CHECKS = ["discount-misuse-v1", "failed-payments-v1", "broken-store-flows-v1"]
 def desk(tmp_path, orders, *, budget=None, switches=None, **shop):
     """A store connected as an audit needs it: with the catalog, and every check of the audit switched on."""
     d = orders_only(tmp_path, orders, budget=budget, switches={"catalog_reads_enabled": True, **(switches or {})},
-                    **{"granted": RIGHTS, **shop})
+                    **{"granted": RIGHTS, "catalog": GOODS, **shop})
     d.register(catalog_reads=True)
     d.restart()
     return d
@@ -35,7 +37,7 @@ def test_measure_says_yes_or_no_with_the_limit_in_the_way(tmp_path, n, budget, r
     got = d.service.measure("acme")
     assert (got["readable"], got["reason"]) == (readable, reason)
     assert got["orders_in_window"] == min(n, got["limit"] + 1) and got["exact"] is (n <= got["limit"] + 1)
-    assert [v["first"] for _, v in d.shopify.asked] == [1] * (readable == "yes")     # one order, asked as a read does
+    assert [v["first"] for _, v in d.shopify.asked] == [1] * 10 * (readable == "yes")    # ten, asked as a read does
     assert d.service.held_snapshot_id("acme") is None and "read_open" not in d.service.status("acme")
     assert [e["event_type"] for e in d.ledger.events] == ["rr_store_measure_requested"]
 
@@ -91,11 +93,60 @@ def test_a_shop_that_does_not_say_how_orders_were_paid_is_a_no_before_the_invoic
     assert (got["readable"], got["reason"]) == ("unknown", "STORE_AUTH_REFUSED")
 
 
-def test_a_shop_with_no_order_at_all_is_asked_too(tmp_path):
-    d = desk(tmp_path, [])
+# ---- nothing to judge is a no before money (red team CF-1) ----
+
+class Unreal(Sale):
+    """An order that is none: a test, or cancelled."""
+
+    def node(self) -> dict:
+        return super().node() | ({"test": True} if self.n % 2 else {"cancelledAt": text(self.created)})
+
+
+NO_ORDER = [Unreal(s.n, s.created) for s in sales(30)]
+PAGES_ONLY = [{"handle": "main", "items": [{"id": "gid://shopify/MenuItem/1", "title": "About", "type": "PAGE",
+                                            "resourceId": "gid://shopify/Page/1", "url": "/pages/about", "items": []}]}]
+
+
+@pytest.mark.parametrize(("orders", "goods", "missing"), [
+    ([], {"products": [], "menus": []}, ["orders", "products", "menus"]), ([], {}, ["orders"]),
+    (NO_ORDER[:4], {}, ["orders"]), (NO_ORDER, {}, ["orders"]), (sales(5), {"products": []}, ["products"]),
+    (sales(5), {"menus": []}, ["menus"]), (sales(5), {"menus": [{"handle": "main", "items": []}]}, ["menus"]),
+    ([*NO_ORDER[:3], sales(5)[4]], {}, []), (sales(5), {"menus": PAGES_ONLY}, [])])
+def test_a_store_with_nothing_to_look_at_for_one_question_is_a_no(tmp_path, orders, goods, missing):
+    d = desk(tmp_path, orders, catalog={**GOODS, **goods})
+    got = d.service.measure("acme")
+    assert got["missing"] == missing and got["orders_in_window"] == len(orders)
+    assert (got["readable"], got["reason"]) == (("no", "NOTHING_TO_AUDIT") if missing else ("yes", None))
+
+
+# ---- a yes means that the whole read fits, whatever is in the orders (red team CF-5) ----
+
+@pytest.mark.parametrize(("lines", "readable"), [(2, "yes"), (5, "yes"), (20, "no"), (45, "no")])
+def test_orders_are_priced_by_their_lines(tmp_path, lines, readable):
+    d = desk(tmp_path, sales(400, lines=lines), budget={"max_cost_points": 20_000}, switches={"sync_deadline_s": 120.0})
+    got = d.service.measure("acme")
+    assert (got["readable"], got["reason"]) == (readable, None if readable == "yes" else "MORE_POINTS_THAN_LIMIT")
+    read = d.read()
+    assert (read["orders_read"] == 400 and read["truncated_by"] is None) or readable == "no"
+
+
+def test_long_orders_from_an_earlier_month_count_too(tmp_path):
+    """The newest orders are small. The sample is spread over the window, so it sees the older ones."""
+    orders = [replace(s, lines=2 if s.n <= 200 else 40) for s in sales(400)]
+    d = desk(tmp_path, orders, budget={"max_cost_points": 20_000}, switches={"sync_deadline_s": 120.0})
+    assert d.service.measure("acme")["reason"] == "MORE_POINTS_THAN_LIMIT"
+    assert d.read()["truncated_by"] == "cost_budget"
+
+
+def test_products_of_many_versions_count_too(tmp_path):
+    goods = [{**GOODS["products"][0], "legacyResourceId": str(n), "handle": f"mug-{n}", "variants": {
+        "pageInfo": {"hasNextPage": False}, "nodes": [{"legacyResourceId": str(100 + n), "availableForSale": True,
+                                                       "price": "9.00", "inventoryPolicy": "DENY"}]}}
+             for n in range(1, 41)]
+    d = desk(tmp_path, sales(100), budget={"max_cost_points": 5_000}, catalog={**GOODS, "products": goods})
     assert d.service.measure("acme")["readable"] == "yes"
-    d.shopify.before = refuse("paymentGatewayNames")
-    assert d.service.measure("acme")["reason"] == "PAYMENT_METHODS_REFUSED"
+    d.shopify._paid = lambda data: 500.0 if "products" in data else 10.0
+    assert d.service.measure("acme")["reason"] == "MORE_POINTS_THAN_LIMIT"
 
 
 def test_the_other_lists_of_the_read_are_tried_too(tmp_path):
@@ -157,7 +208,7 @@ def test_the_route_answers_200_whatever_the_store_says_and_needs_the_token(tmp_p
     r = http.post("/stores/measure", json={"client_id": "acme"})
     assert r.status_code == 200 and r.json() == {
         "client_id": "acme", "orders_in_window": 100, "exact": True, "limit": 1_000, "readable": "yes", "reason": None,
-        "read_seconds": 40, "steps": 2, "checks": CHECKS}
+        "read_seconds": 40, "steps": 2, "checks": CHECKS, "missing": []}
     r = http.post("/stores/measure", json={"client_id": "nobody"})
     assert r.status_code == 200 and (r.json()["readable"], r.json()["reason"]) == ("unknown", "NOT_CONNECTED")
     assert http.post("/stores/measure", json={"client_id": "not an id"}).status_code == 422
@@ -173,5 +224,5 @@ def test_the_sync_route_says_how_far_an_unfinished_read_is(tmp_path, monkeypatch
         answers.append(http.post("/stores/sync", json={"client_id": "acme"}))
     said = [a.json()["detail"] for a in answers[:-1]]
     assert answers[-1].status_code == 200 and {s["reason"] for s in said} == {"STORE_READ_NOT_FINISHED"}
-    assert said[0]["progress"]["orders_expected"] is None
-    assert all(set(s["progress"]) == {"orders_read", "orders_expected"} for s in said)
+    assert said[0]["progress"]["orders_expected"] is said[0]["progress"]["seconds_left"] is None    # nobody paid for it
+    assert all(set(s["progress"]) == {"orders_read", "orders_expected", "seconds_left"} for s in said)

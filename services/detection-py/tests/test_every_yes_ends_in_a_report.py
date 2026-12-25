@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 import api
 import rr_report
 from _audit_world import DEAD, EMPTY, Page
-from _metered_shopify import sales
+from _metered_shopify import GOODS, sales
 from _report_html_fx import scan_held
 from conftest import TEST_SERVICE_TOKEN
 from store_connector.accounts import AUDIT_CHECKS
@@ -47,7 +47,8 @@ def bought(d, http) -> Page:
     r = report(http, scan_held(http, "acme"))
     assert r.status_code == 200, r.text
     page = Page(r.content)
-    assert not [k for k, line in page.checks.items() if line.startswith("Not checked.")], page.checks
+    assert not [k for k, line in page.checks.items() if line.startswith("Not checked.") or "There were no" in line], \
+        page.checks
     return page
 
 
@@ -57,7 +58,7 @@ def test_what_measure_asks_for_is_what_the_report_shows():
 
 @pytest.mark.parametrize(("payments", "catalog", "connection"), itertools.product((False, True), repeat=3))
 def test_no_yes_while_a_check_of_the_audit_is_off(tmp_path, monkeypatch, payments, catalog, connection):
-    d = orders_only(tmp_path, sales(60), granted=RIGHTS if catalog and connection else ("read_orders",),
+    d = orders_only(tmp_path, sales(60), catalog=GOODS, granted=RIGHTS if catalog and connection else ("read_orders",),
                     switches=dict(zip(ENV, (payments, catalog), strict=True)))
     d.register(catalog_reads=connection)
     d.restart()
@@ -94,6 +95,20 @@ STORES = {
     "one order": ([ONE], None),
     **{f"Shopify refuses {f}": (sales(60), f) for f in (
         "isGiftCard", "variant {", "updatedAt", " url", "ianaTimezone")}}
+
+
+def test_a_store_that_gets_no_yes_would_have_got_a_page_that_judged_nothing(tmp_path, monkeypatch):
+    """Red team CF-1, replayed: an empty store. The report of such a read says no at the release, and measure
+    now says it before anybody pays."""
+    d = desk(tmp_path, [], switches={"sync_deadline_s": 120.0}, catalog=dict.fromkeys(GOODS, []))
+    http = http_of(d, monkeypatch)
+    said = http.post("/stores/measure", json={"client_id": "acme"}).json()
+    assert (said["readable"], said["reason"], said["missing"]) == (
+        "no", "NOTHING_TO_AUDIT", ["orders", "products", "menus"])
+    d.read()
+    r = report(http, scan_held(http, "acme"))
+    assert r.headers["x-report-complete"] == "no"
+    assert all("There were no" in line for line in Page(r.content).checks.values())
 
 
 @pytest.mark.parametrize("name", STORES)

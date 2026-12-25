@@ -11,7 +11,7 @@ Rules:
     orders query of orders_query.py: main's text plus only the field groups whose switches are on) and the token
     exchange;
     the granted scopes are checked before any order is read, and a credential with a write scope or any scope beyond
-    ``read_orders`` / ``read_all_orders`` is refused. A session built with ``catalog_reads=True`` (the PROPOSED ADR
+    ``read_orders`` / ``read_all_orders`` is refused. A session built with ``catalog_reads=True`` (the accepted ADR
     0020 amendment, off by default) also allows, and then requires, ``read_products`` and
     ``read_online_store_navigation``, and may send the three catalog query constants; write scopes stay refused;
   - bounded: per-response size cap, per-request timeout within the deadline, at most ``max_throttle_retries`` waits
@@ -33,6 +33,8 @@ from urllib.parse import urlencode
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from zbm_schema.catalog import canonical_numeric_id
+
 from . import orders_query as oq
 from . import shopify_models as m
 from .config import Secret
@@ -45,7 +47,7 @@ from .typed_link import drop_addresses, own_hosts
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 ALLOWED_SCOPES = frozenset({"read_orders", "read_all_orders"})
 REQUIRED_SCOPES = frozenset({"read_orders"})
-# docs/adr/0020-amendment-draft-read-catalog.md (PROPOSED): only for a session with catalog reads switched on.
+# docs/adr/0020-amendment-draft-read-catalog.md: only for a session with catalog reads switched on.
 CATALOG_SCOPES = frozenset({"read_products", "read_online_store_navigation"})
 READ_ORDERS_WINDOW_DAYS = 60            # S10: read_orders alone covers orders created in the last 60 days
 MIN_THROTTLE_WAIT_S = 1.0               # S7: "The recommended backoff time is one second"
@@ -110,6 +112,7 @@ class ConnectionRead:
     """The nodes of one catalog connection and whether it was read to its end (``truncated_by`` None)."""
     nodes: list
     truncated_by: Optional[str]        # None, "max_items" or "cost_budget"
+    refused: tuple = ()                # the ids of the records that could not be read ("" without one)
 
 
 @dataclass
@@ -136,6 +139,23 @@ class OrdersRead:
     # Only for a read of more than one step: from when to when it was read, and whether what changed was seen.
     over_time: Optional[dict] = None
     shop_timezone: Optional[str] = None                 # as Shopify gives it, unchecked; None: not asked, or refused
+    refused: tuple = ()                # the ids of the orders that could not be read ("" without one)
+
+
+@dataclass(frozen=True)
+class OrderSample:
+    """A few orders of the window, for the answer before anybody pays (service.measure). Used and dropped."""
+    orders: list                       # list[m.OrderNode], each once
+    points_per_order: Optional[float]  # what Shopify charged for one, on average; None: there was none
+    fields_refused: tuple              # as in OrdersRead
+    refused: tuple = ()                # as in OrdersRead
+
+
+def refuse_when_most_are(refused: int, read: int) -> None:
+    """One record that cannot be read is left out and counted. When it is more than half of a list, it is not the
+    record: the answers are not what we expect, and nothing is said about this store. One rule for measure and read."""
+    if 2 * refused > read:
+        raise StoreError("STORE_RESPONSE_INVALID")
 
 
 def _free_share(cost: Optional[m.Cost]) -> float:
@@ -176,6 +196,9 @@ class ShopifySession:
         self._token: Optional[Secret] = None
         self.catalog_reads = catalog_reads
         self._clock = clock
+        self.count_first = False                             # ask how many orders there are before the first page
+        self._rate: Optional[float] = None                   # points a second this shop gives back, once counted
+        self._refused: list = []                             # records of the last answer that could not be read
         self._answer_s = 0.0                                 # how long the last answer took
         self._short = 0                                      # pages in a row after which the points did not reach
         self.shop_timezone: Optional[str] = None
@@ -300,9 +323,11 @@ class ShopifySession:
 
     # ---- GraphQL --------------------------------------------------------------------------------------------
 
-    def _graphql(self, query: str, variables: dict, model, *, soft: bool = False):
+    def _graphql(self, query: str, variables: dict, model, *, soft: bool = False, one_by_one: str = ""):
         """``soft`` (the customer form only): an error answer other than throttling, cost, shop state or a server
-        error, or an envelope that does not parse, raises ``_FormRefused`` instead of failing the sync."""
+        error, or an envelope that does not parse, raises ``_FormRefused`` instead of failing the sync.
+        ``one_by_one``: the list in the answer whose records are read each on its own when the answer as a whole is not
+        what we expect: one that cannot be read is left out, and its id is in ``_refused``."""
         if self._token is None:
             raise StoreError("STORE_CREDENTIAL_UNREADABLE")
         body = json.dumps({"query": query, "variables": variables}, separators=(",", ":")).encode("utf-8")
@@ -357,7 +382,9 @@ class ShopifySession:
                 raise StoreError("STORE_RESPONSE_INVALID")       # never a partial answer
             if env.data is None:
                 raise StoreError("STORE_RESPONSE_INVALID")
-            parsed = _parse(model, env.data, dumped=True)
+            parsed, self._refused = _parse(model, env.data, dumped=True), []
+            if parsed is None and one_by_one:
+                parsed, self._refused = _each_alone(model, one_by_one, env.data)
             if parsed is None:
                 # outside the except block, so the pydantic error (whose text quotes the input, e.g. a customer id) is
                 # not this error's __context__ (rt-gremlin, Dec 11 2026)
@@ -431,8 +458,9 @@ class ShopifySession:
             raise StoreError("STORE_COST_BUDGET_EXHAUSTED")
         limits = {"max_orders": max_orders, "max_cost_points": max_cost_points,
                   "max_pages": 2 * max_orders + 100 if max_pages is None else max_pages}
-        if read.steps > 1 and "expected" not in read.notes:
-            read.note(expected=self._expected(q, max_orders))
+        if (read.steps > 1 or self.count_first) and "expected" not in read.notes:
+            # a read that a client paid for says at once how long it will take; any other when it turns out to be long
+            read.note(expected=self._expected(q, max_orders), rate=self._rate)
         self._read_order_pages(read, ORDERS, q, asked, **limits)
         main, over_time = read.part(ORDERS), None
         if read.steps > 1:
@@ -441,11 +469,38 @@ class ShopifySession:
             if not self._sees_all_orders:        # what read_orders sees moves on while a long read goes on
                 start = max(start, (main.at - timedelta(days=READ_ORDERS_WINDOW_DAYS)).replace(microsecond=0))
         given_up = read.notes.get("given_up", {})
-        return OrdersRead(orders=_order_nodes(read), truncated_by=main.cut, window_start=start,
+        orders, refused = _without(_order_nodes(read), read)
+        return OrdersRead(orders=orders, refused=refused, truncated_by=main.cut, window_start=start,
                           lookback_days=lookback_days, lookback_limited_by_scope=limited, stats=self.stats,
                           customer_form_refused=given_up.get(oq.CUSTOMER_ID),
                           fields_refused=tuple(sorted(set(given_up) & set(oq.AUDIT_GROUPS))), over_time=over_time,
                           shop_timezone=self.shop_timezone)
+
+    def sample_orders(self, *, now: datetime, lookback_days: int, count: int, most: int, max_cost_points: float,
+                      shipping_fee: bool = False, with_customer: bool = False) -> OrderSample:
+        """``most`` of the window's ``count`` orders, one a page and spread over the window's days, or all of them when
+        there are no more: asked exactly as the read will ask, for what Shopify refuses, what an order of this store
+        costs, and whether it is one. ``preflight`` must have run."""
+        asked = oq.groups_for_switches(shipping_fee=shipping_fee, customer=with_customer, audit=True)
+        start, _, _ = self._window(now, lookback_days)
+        since = f"created_at:>='{_instant(start)}'"
+        places = most if count > most else 1
+        nodes, unread, refused, before = {}, {}, set(), self.stats.cost_points
+        brought = 0
+        for k in range(places):
+            q = since if k == 0 else f"{since} created_at:<='{_instant(now - (now - start) * k / places)}'"
+            read = _unkept(now)
+            read.part(ORDERS).size = 1
+            self._read_order_pages(read, ORDERS, q, asked - refused, max_orders=1 if places > 1 else most,
+                                   max_cost_points=max_cost_points, max_pages=2 * most)
+            refused |= set(read.notes.get("given_up", {}))
+            found, bad = _without(_order_nodes(read), read)
+            brought += len(found) + len(bad)
+            nodes |= {n.legacyResourceId: n for n in found}
+            unread |= dict.fromkeys(i or f"place {k}" for i in bad)
+        points = (self.stats.cost_points - before) / brought if brought else None
+        return OrderSample(orders=list(nodes.values()), points_per_order=points, refused=tuple(unread),
+                           fields_refused=tuple(sorted(refused & set(oq.AUDIT_GROUPS))))
 
     @property
     def _sees_all_orders(self) -> bool:
@@ -476,7 +531,9 @@ class ShopifySession:
     def _expected(self, q: str, max_orders: int) -> Optional[int]:
         """How many orders a long read will bring, for the people who wait; None when Shopify does not say."""
         try:
-            return min(self._count(q, max_orders + 1)[0].count, max_orders)
+            node, cost = self._count(q, max_orders + 1)
+            self._rate = cost.throttleStatus.restoreRate if cost is not None else None
+            return min(node.count, max_orders)
         except _TooCostly:
             return None
         except StoreError as e:
@@ -545,7 +602,8 @@ class ShopifySession:
             after = None if read.notes.get(f"{name}_by_date") == part.pages else part.cursor
             try:
                 data, cost = self._graphql(query, {"first": want, "after": after, "q": search_text}, model,
-                                           soft=soft or old_cursor or not search)
+                                           soft=soft or old_cursor or not search,
+                                           one_by_one=ORDERS if asked & set(oq.AUDIT_GROUPS) else "")
             except _FormRefused as e:
                 if old_cursor and part.last is not None:
                     # Go on by date: the second of the last order is included, so none beside it is lost, and what
@@ -593,7 +651,7 @@ class ShopifySession:
             if lost := asked - form - set(read.notes.get("given_up", {})):
                 read.note(given_up={**read.notes.get("given_up", {}), **dict.fromkeys(sorted(lost), refused_why)})
             conn = data.orders
-            if len(conn.nodes) > want:
+            if len(conn.nodes) + len(self._refused) > want:
                 raise StoreError("STORE_RESPONSE_INVALID")
             more, cursor = conn.pageInfo.hasNextPage, conn.pageInfo.endCursor
             if more and (not cursor or cursor == after):
@@ -603,7 +661,7 @@ class ShopifySession:
                    else "cost_budget" if self.stats.cost_points >= max_cost_points
                    else "max_pages" if part.pages + 1 >= max_pages else None)
             self._keep(read, name, conn.nodes, form=form, cursor=cursor, done=not more or cut is not None, cut=cut,
-                       size=size)
+                       size=size, refused=self._refused)
             if not part.done:
                 step = self._pace(cost, want, size)
 
@@ -635,7 +693,7 @@ class ShopifySession:
             return safe, None
         return m.ORDERS_PAGE_SIZE, safe
 
-    # ---- catalog and navigation (PROPOSED amendment; only with catalog_reads) -------------------------------
+    # ---- catalog and navigation (ADR 0020 section 4; only with catalog_reads) ------------------------------
 
     def _read_connection(self, query: str, model, field_name: str, *, page_size: int, max_items: int,
                          max_cost_points: float, max_pages: int = 1000,
@@ -659,7 +717,8 @@ class ShopifySession:
             may_drop = plainer is not None and not read.notes.get(f"{field_name}_plainer")
             try:
                 data, cost = self._graphql(query if may_drop or plainer is None else plainer,
-                                           {"first": want, "after": part.cursor}, model, soft=old_cursor or may_drop)
+                                           {"first": want, "after": part.cursor}, model, soft=old_cursor or may_drop,
+                                           one_by_one=field_name)
             except _FormRefused:            # the cursor of an earlier step, or a field: this list again, whole
                 if not old_cursor:
                     read.note(**{f"{field_name}_plainer": True})
@@ -677,7 +736,7 @@ class ShopifySession:
             old_cursor = False
             self.stats.pages += 1
             conn = getattr(data, field_name)
-            if len(conn.nodes) > want:
+            if len(conn.nodes) + len(self._refused) > want:
                 raise StoreError("STORE_RESPONSE_INVALID")
             more, cursor = conn.pageInfo.hasNextPage, conn.pageInfo.endCursor
             if more and (not cursor or cursor == part.cursor):
@@ -685,11 +744,11 @@ class ShopifySession:
             cut = (None if not more else "max_items" if part.nodes + len(conn.nodes) >= max_items
                    else "max_pages" if part.pages + 1 >= max_pages else None)
             self._keep(read, field_name, clean(conn.nodes), cursor=cursor, done=not more or cut is not None, cut=cut,
-                       size=size)
+                       size=size, refused=self._refused)
             if not part.done:
                 step = self._pace(cost, want, size)
         return ConnectionRead(nodes=[n for p in read.pages(field_name) for n in _parsed(model, field_name, p)],
-                              truncated_by=read.part(field_name).cut)
+                              truncated_by=read.part(field_name).cut, refused=tuple(read.refused(field_name)))
 
     def read_catalog(self, *, max_products: int, max_collections: int, max_menus: int, max_cost_points: float,
                      kept: Optional[OpenRead] = None) -> CatalogRead:
@@ -725,6 +784,15 @@ def _unkept(now: datetime) -> OpenRead:
     return OpenRead([OpenRead.opening(client_id="", binding="", read_id="", opened_at=now, facts={})])
 
 
+def _without(nodes: list, read: OpenRead) -> tuple[list, tuple]:
+    """(the orders that can be judged, the ids of those that could not be read). An order whose later copy could not be
+    read is one of these: what it is now is not known."""
+    here = {n.legacyResourceId for n in nodes}
+    bad = [*read.refused(ORDERS), *(i for i in read.refused(CHANGES) if i in here)]
+    known = dict.fromkeys(i for i in bad if i)
+    return [n for n in nodes if n.legacyResourceId not in known], (*known, *(i for i in bad if not i))
+
+
 def _parsed(model, field_name: str, page: dict) -> list:
     """The nodes of a kept page, through the same strict model they came in by."""
     data = _parse(model, {field_name: {"pageInfo": {"hasNextPage": False}, "nodes": page["nodes"]}}, dumped=True)
@@ -754,6 +822,29 @@ def _order_nodes(read: OpenRead) -> list:
     return out
 
 
+def _each_alone(model, name: str, data) -> tuple:
+    """(``data`` with only the records of list ``name`` that can be read, the ids of the others), or (None, []) when it
+    is not a matter of single records: the list itself is wrong, or one holds something nobody asked for, or a customer
+    id that is none. Those refuse the answer, as before."""
+    conn = data.get(name)
+    if set(data) != {name} or not isinstance(conn, dict) or not isinstance(conn.get("nodes"), list):
+        return None, []
+    good, refused = [], []
+    for node in conn["nodes"]:
+        try:
+            model.model_validate_json(json.dumps({name: {**conn, "nodes": [node]}}))
+            good.append(node)
+        except ValidationError as e:
+            for x in e.errors(include_url=False, include_context=False, include_input=False):
+                if x["type"] == "extra_forbidden" or x["loc"][:2] != (name, "nodes") or "customer" in x["loc"]:
+                    return None, []
+            number = node.get("legacyResourceId") if isinstance(node, dict) else None
+            refused.append((canonical_numeric_id(number) if isinstance(number, str) else None) or "")
+        except (ValueError, RecursionError, TypeError):
+            return None, []
+    return _parse(model, {name: {**conn, "nodes": good}}, dumped=True), refused
+
+
 def _parse(model, raw, *, dumped: bool = False):
     """``model`` parsed from ``raw`` (JSON bytes, or a value to dump first), or None. Returning instead of raising lets
     the caller raise its StoreError outside any except block, so no exception that quotes the input is chained."""
@@ -766,8 +857,8 @@ def _parse(model, raw, *, dumped: bool = False):
 def check_scopes(granted: set, *, catalog: bool = False) -> None:
     """Refuse anything but the minimum read scopes (ADR 0020 section 4).
 
-    ``catalog`` False (the default, and the only mode ADR 0020 approves): exactly the order scopes. ``catalog`` True
-    (PROPOSED amendment, switched on per connection and globally): the order scopes plus ``read_products`` and
+    ``catalog`` False (the default): exactly the order scopes. ``catalog`` True
+    (amended Dec 25 2026; switched on per connection and globally): the order scopes plus ``read_products`` and
     ``read_online_store_navigation``, both required. A ``write_`` scope is refused in both modes, before anything
     else."""
     if any(s.startswith("write_") for s in granted):

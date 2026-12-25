@@ -6,7 +6,8 @@ leak. An entity the detector skipped, for any reason, is unseen, never repaired.
 use; each gap declares the checks it ``skips``):
 
 - whole-part gaps (``WHOLE_PART_GAPS``): a list or menu not read to its end, or a menu item dropped for a bad id.
-  They clear a ``*_complete`` flag, so every broken-store-flow re-check on that catalog is ``catalog_incomplete``;
+  They clear a ``*_complete`` flag, or leave a refused id in the catalog (``StoreCatalog.refused``), so every
+  broken-store-flow re-check on that catalog is ``catalog_incomplete``;
 - per-entity gaps (``ENTITY_GAP_REASONS``): the counter's items are named here, per entity, from the catalog itself
   (``entity_gaps``), so a gap touching the finding's entity makes the re-check ``inconclusive`` with that gap's
   reason when the gap skips the finding's check (``CatalogGap.skips``); a gap that could hide the finding's entity
@@ -24,7 +25,7 @@ from zbm_schema import Finding
 from zbm_schema.catalog import CATALOG_GAP_SPECS, OWN_LINK, CatalogMenuItem, StoreCatalog
 
 WHOLE_PART_GAPS = frozenset({"products_truncated_by", "collections_truncated_by", "menus_truncated_by",
-                             "menu_items_capped", "menu_items_bad_id"})
+                             "menu_items_capped", "menu_items_bad_id", "products_unreadable", "collections_unreadable"})
 # gap counter -> the re-check's inconclusive reason when it touches the finding's entity
 ENTITY_GAP_REASONS = {
     "menu_items_unresolved": "menu_link_not_evaluated",
@@ -87,7 +88,7 @@ def _hiding_gap(catalog: StoreCatalog, finding: Finding, gaps: dict[str, frozens
 
 def catalog_gap(catalog: StoreCatalog, finding: Finding) -> str | None:
     """Why this catalog cannot show the finding's leak ABSENT (the inconclusive reason), or None."""
-    if not (catalog.products_complete and catalog.collections_complete and catalog.menus_complete):
+    if catalog.refused or not (catalog.products_complete and catalog.collections_complete and catalog.menus_complete):
         return "catalog_incomplete"
     gaps = entity_gaps(catalog)
     own = gaps.get(finding.entity_id)

@@ -75,6 +75,7 @@ class OpenRead:
         self.steps = 0
         self.spent = {"cost_points": 0.0, "requests": 0, "pages": 0, "throttle_waits": 0}
         self.fresh = 0                           # pages kept since the last step began
+        self.moved_at = self.opened_at           # when the last page came in: what a read's age is counted from
         for raw in records[1:]:
             self._take(self._load(raw))
 
@@ -101,6 +102,7 @@ class OpenRead:
         if "part" in r:
             self.fresh += 1
             self.part(r["part"]).take(r)
+            self.moved_at = max(self.moved_at, datetime.fromisoformat(r["at"]))
             if r["part"] == ORDERS:
                 self.ids.update(n["legacyResourceId"] for n in r["nodes"])
 
@@ -121,9 +123,15 @@ class OpenRead:
         self._add({"forget": part})
 
     def page(self, part: str, nodes: list[dict], *, cursor: str | None, done: bool, cut: str | None, size: int,
-             at: datetime, spent: dict, form: list[str] | None = None) -> None:
+             at: datetime, spent: dict, form: list[str] | None = None, refused: list[str] | None = None) -> None:
+        """``refused``: the ids of the records of this page that could not be read ("" when not even the id could)."""
         self._add({"part": part, "nodes": nodes, "cursor": cursor, "done": done, "cut": cut, "size": size,
-                   "at": at.isoformat(), "spent": spent, "form": form})
+                   "at": at.isoformat(), "spent": spent, "form": form} | ({"refused": refused} if refused else {}))
+
+    def refused(self, part: str) -> list[str]:
+        """The records of ``part`` that could not be read: each id once, "" for each without one."""
+        ids = [i for p in self.pages(part) for i in p.get("refused", ())]
+        return [*dict.fromkeys(i for i in ids if i), *(i for i in ids if not i)]
 
     def note(self, spent: dict | None = None, **notes: object) -> None:
         self._add({"notes": notes} | ({"spent": spent} if spent else {}))
@@ -171,10 +179,11 @@ class MemoryShelf:
             self._reads.pop(client_id, None)
 
     def tidy(self, clients: Iterable[str], than: datetime) -> None:
-        """Drops every read of a client that is not among ``clients`` and every read opened before ``than``."""
+        """Drops every read of a client that is not among ``clients``,
+        and every read that brought no page since ``than``."""
         clients = set(clients)
         with self._lock:
-            old = [c for c, r in self._reads.items() if c not in clients or r.opened_at < than]
+            old = [c for c, r in self._reads.items() if c not in clients or r.moved_at < than]
         for client_id in old:
             self.drop(client_id)
 

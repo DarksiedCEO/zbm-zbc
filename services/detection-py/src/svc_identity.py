@@ -432,11 +432,15 @@ class Signed:
 
 class Verifier:
     def __init__(self, keyring: Keyring, max_skew_s: int = DEFAULT_SKEW_S, audience: str = AUDIENCE,
-                 clock: Callable[[], float] = time.time, nonces: NonceCache | None = None):
+                 clock: Callable[[], float] = time.time, nonces: NonceCache | None = None,
+                 started: float | None = None):
+        """``started``: when this process began. Which nonces an earlier one had seen is lost, so nothing signed before
+        that second is taken (REV-5). None: no process behind it, as in a test."""
         self.keyring = keyring
         self.max_skew_s = max_skew_s
         self.audience = audience
         self.clock = clock
+        self.not_before = None if started is None else math.floor(started)
         self.nonces = nonces if nonces is not None else NonceCache(ttl_s=max_skew_s)  # an empty cache is falsy
         if self.nonces._ttl < max_skew_s:
             raise ValueError("nonce window shorter than the skew window would let fresh replays through")
@@ -452,7 +456,7 @@ class Verifier:
         key, reason = self.keyring.lookup(caller, kid, now)
         if key is None:
             raise Denied(401, reason, caller, kid)
-        if abs(now - int(ts)) > self.max_skew_s:
+        if abs(now - int(ts)) > self.max_skew_s or (self.not_before is not None and int(ts) < self.not_before):
             raise Denied(401, "STALE", caller, kid)
         return key
 
@@ -512,7 +516,7 @@ def verifier_from_env(env: Mapping[str, str], mode: Mode, legacy_token: str | No
     if mode is Mode.ON and ring.usable(now) == 0:
         raise ConfigError(f"{MODE_ENV}=on but no usable key is configured ({KEYS_ENV} / {KEYS_FILE_ENV}): "
                           "every request would be refused, so this service refuses to start (fail closed)")
-    return Verifier(ring, max_skew_s=skew, clock=clock)
+    return Verifier(ring, max_skew_s=skew, clock=clock, started=now)
 
 
 def build_dependency(mode: Mode, verifier: Verifier, legacy: Callable[[str | None], None]) -> Callable:

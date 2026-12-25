@@ -3,7 +3,9 @@
 Status: **WIP, not merged** (branch `golive-rr` from integration `84a5377`, go-live plan Days 6-9). Amends ADR 0001
 decision 5 (the per-platform translation layer "where real-store integration attaches later"). The connector ships
 **NOT_CONNECTED**: no client token exists, and nothing in this repo makes an outbound call to Shopify until Andre
-registers a connection (section 9).
+registers a connection (section 9). **Amended Dec 25 2026** (accepted by Andre): read-only catalog and menu reads for
+the paid audit, off by default and per client (sections 3, 4, 6, 8 and 9; reasons and what is unverified:
+`0020-amendment-draft-read-catalog.md`).
 
 ## Shopify facts this design rests on (verified Oct 24 2026)
 
@@ -109,6 +111,12 @@ The credential lives in a `Secret` (repr `Secret(<redacted>)`, not picklable) an
 `X-Shopify-Access-Token` header or the token-exchange form. Errors carry fixed messages chosen in `reasons.py`, never
 upstream text; the ledger payloads and the snapshot hold counts, codes, the shop handle and digests.
 
+**Catalog reads: two switches, both default OFF** (amended Dec 25 2026). (1) `RR_STORE_CATALOG_READS_ENABLED=1` on
+detection-py; anything else is off. (2) `"catalog_reads": true` on the client's own entry in the connections file (default
+false), written by Andre when he approves catalog reads for that client. Changing it drops the client's held snapshot.
+`GET /stores/{client}/status` carries `catalog_reads` (true only when both are on) only while switch 1 is on. With either
+one off, no catalog query is sent and the scope rule is the one for orders alone.
+
 **Limitation (on record):** "Andre's approval gate" here is the deployment file itself: whoever can write
 `RR_STORE_CONNECTIONS_FILE` can register a store. `approved_by` is a declaration in that file, not a signature. A
 signed approval (as in ooh-py's gate) is the upgrade path.
@@ -118,12 +126,26 @@ signed approval (as in ooh-py's gate) is the upgrade path.
 - **GraphQL Admin API only, read-only.** Two query constants (`RrPreflight`, `RrOrders`) and the client-credentials
   token exchange; variables only, nothing interpolated. API version pinned to **`2026-10`** (S4); an answer whose
   `X-Shopify-API-Version` differs (fall-forward) is `STORE_API_VERSION_MISMATCH`.
-- **Minimum scopes:** `read_orders` (required) and `read_all_orders` (optional, for a lookback over 60 days, S10).
+- **Catalog queries** (amended Dec 25 2026; only with catalog reads on, section 3): `RrProducts`, `RrCollections`,
+  `RrMenus`, variables `$first` / `$after` only. Fields: product `legacyResourceId handle status onlineStoreUrl` and the
+  first 50 variants' `legacyResourceId availableForSale price inventoryPolicy`; collection `legacyResourceId handle
+  productsCount { count precision }`; menu `handle` and items (3 levels) `id title type resourceId url`. **Not** requested:
+  product titles, descriptions, images, vendors, tags, inventory items, costs, anything about a customer. If Shopify
+  refuses `url`, the menus are read again without it (`catalog_fields_refused: ["menu_item_url"]` in the coverage note).
+  Session, deadline, cost budget, throttle handling, size cap and strict parsing are those of the orders read; caps: 500
+  products, 250 collections, 50 menus, 500 menu items.
+- **Minimum scopes (orders):** `read_orders` (required) and `read_all_orders` (optional, for a lookback over 60 days, S10).
   The preflight reads `currentAppInstallation.accessScopes` (S10) and refuses a credential with any `write_*`
   scope (`STORE_TOKEN_HAS_WRITE_SCOPE`) or any other scope (`STORE_TOKEN_EXCESS_SCOPE`, e.g. `read_customers`); for
   client credentials the token response's `scope` is checked first, before any GraphQL call. A lookback over 60
   days without `read_all_orders` is clamped to 60 and the report says so. The preflight also checks
   `shop.myshopifyDomain` equals the registered shop and `shop.currencyCode` is USD.
+- **Catalog scopes** (amended Dec 25 2026; only for a connection with catalog reads on): `read_products` (products,
+  variants, collections) and `read_online_store_navigation` (menus). With catalog reads on both are **required**
+  (`STORE_SCOPE_MISSING`); with catalog reads off either one is `STORE_TOKEN_EXCESS_SCOPE`. **Unchanged and absolute:** any
+  `write_*` scope is `STORE_TOKEN_HAS_WRITE_SCOPE` in every mode, checked first, before any order or catalog page is read.
+  Every other read scope (`read_customers`, `read_inventory`, `read_publications`, `read_themes`, ...) stays
+  `STORE_TOKEN_EXCESS_SCOPE`.
 - **Host and SSRF:** the URL is built only from a validated handle: 3-60 of `[a-z0-9-]`, ASCII checked before
   lowercasing (the Kelvin sign cannot fold to `k`), no ACE/punycode prefix, optional `.myshopify.com` suffix — no
   scheme, port, path, userinfo, dot, IP literal or other domain. Resolution happens inside the deadline on at most
@@ -131,7 +153,8 @@ signed approval (as in ooh-py's gate) is the upgrade path.
   loopback, private, link-local (169.254.169.254), CGNAT, reserved and mapped-loopback answers are refused before a
   socket opens. No proxy from the environment, no redirects followed.
 - **Long reads** (Dec 24 2026, `docs/rr/contracts/store-read.md`): a sync is one step of a read. At its deadline the pages
-  are kept and the next sync goes on; the limits below are for the whole read.
+  are kept and the next sync goes on; the limits below are for the whole read. Pages are kept, in memory, while the read goes
+  on and until it has brought none for `snapshot_max_age_hours` (Dec 25 2026; before: half of it from its opening).
 - **Hard deadline** per sync (default 120 s, `RR_STORE_SYNC_DEADLINE_SECONDS`, 10-600) covering the exchange, every
   page, every wait, every name lookup and every socket operation (`DeadlineBackend`, the seo-py pattern); the body
   loop stops at the deadline (a slow drip is `STORE_DEADLINE_EXCEEDED`). Per-request timeout 30 s within it.
@@ -151,7 +174,8 @@ signed approval (as in ooh-py's gate) is the upgrade path.
   orders.
 - **Strict parsing:** every node model forbids unknown fields and is parsed in strict JSON mode; a node carrying a
   field the query never asked for (an email, a customer) is `STORE_RESPONSE_INVALID` and nothing is kept; partial
-  answers (`data` + `errors`) are refused.
+  answers (`data` + `errors`) are refused. In the client's audit, a record that is refused for its values alone is left
+  out, counted and told in the report; more than half of a list refused is `STORE_RESPONSE_INVALID` (Dec 25 2026).
 - **Unverified details, failing closed:** the GraphQL error code `MAX_COST_EXCEEDED` (not on the pages read; an
   unrecognised code is `STORE_RESPONSE_INVALID`, never a retry loop), and `>=` with a quoted timestamp in the
   `created_at` filter (the orders query documents `created_at:<=2024` and quoted values; checked on the first live
@@ -189,6 +213,14 @@ line items (SKU, unit price, quantity), discount codes and values. Snapshots are
 by the next sync, dropped when older than `snapshot_max_age_hours`, when the client is deregistered, and on restart
 (retention). The ledger holds only payload hashes and summaries with counts. The Level 1 duties that are not code —
 telling the merchant what is processed and why, the data-protection agreement — are in section 9.
+
+**Catalog and menus** (amended Dec 25 2026; only with catalog reads on). They hold no customer data, and the queries ask for
+no customer field. Kept per product: id, plain-ASCII handle, status, a boolean "published to the Online Store" (the URL is
+dropped), up to 50 variants (id, availability, price, inventory policy). Per collection: id, handle, product count and
+precision. Per menu item: id, menu handle, the first 64 printable characters of its title, type, depth, and the product or
+collection it links to. The `url` of a menu item is read and dropped at once: a link typed in as an address becomes one word
+(`outside`, `own_product` or `own_collection` with the handle, `own_other`, `unknown`; `store_connector/typed_link.py`). The
+address is in no kept page, snapshot, ledger entry, log or error. In memory only, with the retention of the order snapshot.
 
 Translation is conservative: an order whose discounts the discount agent's model would misstate is **excluded and
 counted**, never reshaped: test, cancelled, not (partially) paid, more line items or discount applications than a
@@ -237,6 +269,10 @@ exact cents. From Shopify the stack's total is the recorded allocations (section
 most valuable code could have given alone on the full subtotal, never less than what was recorded for it (so the
 excess is a floor); methodology `disc_excess_recorded`. Sources that record no per-code amounts keep the old
 recompute (`disc_excess_best_code`); an order where only some codes carry a recorded amount gives no finding.
+
+**One more agent with catalog reads on** (amended Dec 25 2026): `broken-store-flows-v1` (`docs/rr/broken-store-flows.md`)
+runs on a store scan only when the snapshot carries a catalog. Its findings are evidence class UNKNOWN (no dollar figure),
+and the client report lists it as a covered check. Without a catalog it does not run and the report does not list it.
 
 **Evidence class: ESTIMATED, labels attributed/medium (H-1 decision).** The figure was labelled OBSERVED/high and so
 "quotable". Two honest options existed: keep OBSERVED and print the assumption next to the figure, or demote. We
@@ -291,9 +327,12 @@ scan, or a scan whose labels and figures disagree, is refused.
    the app's **Client ID** and **Client secret** through the secure channel. (UNVERIFIED on shopify.dev that a
    merchant without a Partner account can do this; S3 is a Shopify staff forum answer. If you cannot, tell Andre:
    the alternative is an app ZBM owns installed by OAuth, not built yet.)
+   *For the paid audit* (amended Dec 25 2026), once Andre has approved catalog reads for this client: in step 1 or 2 add
+   **`read_products`** and **`read_online_store_navigation`** to the scopes, and approve them on the install. Still no
+   `write_` scope, and nothing else.
 3. Agree to ZBM's data-processing terms (Level 1 duties, S11): ZBM reads orders, line items and discount codes to find
-   discount-stacking leakage; no customer names, emails, phones or addresses are read; snapshots are kept at most
-   the agreed hours in memory; you can stop it at any time by uninstalling the app or removing its scopes.
+   discount-stacking leakage, and for the paid audit also products, collections and navigation menus (no customer data); no customer names, emails, phones or addresses are read; snapshots are kept at most
+   the agreed hours in memory (a read of a large store that is still going on, until it ends); you can stop it at any time by uninstalling the app or removing its scopes.
 
 **Andre, on the detection-py host:**
 
@@ -308,7 +347,8 @@ scan, or a scan whose labels and figures disagree, is refused.
      "approval": {"approved_by": "andre", "approved_on": "2026-10-24", "approval_ref": "<contract or ticket ref>"},
      "budget": {"syncs_per_day": 4, "max_orders": 1000, "lookback_days": 60, "snapshot_max_age_hours": 24}}]}
    ```
-   (client credentials: `"credential": {"kind": "client_credentials", "client_id_file": "…", "client_secret_file": "…"}`).
+   (catalog reads for this client, only when Andre approves them for it: `"catalog_reads": true` in the entry, and
+   `RR_STORE_CATALOG_READS_ENABLED=1` on detection-py; client credentials: `"credential": {"kind": "client_credentials", "client_id_file": "…", "client_secret_file": "…"}`).
 3. Give detection-py a ledger: `DETECTION_LEDGER_URL` and `DETECTION_LEDGER_TOKEN_FILE` (a write caller scoped to
    `rr_store` in `LEDGER_CALLERS_FILE`). Without it every sync is `LEDGER_UNAVAILABLE` and nothing is read.
 4. Optionally set `RR_STORE_KILL_SWITCH_FILE=/etc/zbm/rr_store.KILL` (touch the file to stop all store reads).

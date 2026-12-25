@@ -12,11 +12,11 @@ in 60 days could never be read, because everything fetched was dropped at the de
 | answer | meaning | what to do |
 |---|---|---|
 | 200 | the read is complete, the snapshot stands | scan |
-| 409 `STORE_READ_NOT_FINISHED`, `progress: {orders_read, orders_expected}` | the step's time was up; every page is kept | ask again at once; it costs no read of the day. `orders_expected` is null until the second step has counted |
+| 409 `STORE_READ_NOT_FINISHED`, `progress: {orders_read, orders_expected, seconds_left}` | the step's time was up; every page is kept | ask again at once; it costs no read of the day. `seconds_left`: what is left of asking, by what this store's orders cost so far, without the pauses between steps. For the caller `audit_desk` both are there from the first step, for others from the second; null while Shopify does not say how many orders there are |
 | `STORE_UNAVAILABLE`, `STORE_THROTTLED`, `STORE_AUTH_REFUSED`, `STORE_SHOP_UNAVAILABLE`, `STORE_READS_DISABLED`, `LEDGER_COMPLETION_UNRECORDED` | as before; pages already read are kept | as before; the next sync goes on from there |
 | `STORE_DEADLINE_EXCEEDED` | a whole step brought no page | as before |
 
-`GET /stores/{client_id}/status` has `read_open: {orders_read, orders_expected, opened_at, steps}` while a read is open.
+`GET /stores/{client_id}/status` has `read_open: {orders_read, orders_expected, seconds_left, opened_at, steps}` while a read is open.
 
 A step is free when the step before it brought pages. Otherwise it is one of the day's reads. So a read that gets
 nowhere ends at the daily limit, and one that goes on ends at its limits (`max_orders`, `max_cost_points`, both for the
@@ -38,8 +38,12 @@ whole read, both settings of the connection: at most 10,000 and 1,000,000).
 
 Only the fields the queries name. No customer id: a digest under a random key of this read stands for it. A read belongs to
 its registration (shop, credential reference, approval, switches, query text); under another one it is deleted, never
-taken up. Deleted: when the snapshot stands, when the client is no longer registered, when it is older than half of
-`snapshot_max_age_hours` (12 h by default).
+taken up. Deleted: when the snapshot stands, when the client is no longer registered, when it brought no page for
+`snapshot_max_age_hours` (24 h by default). **A read that goes on is never thrown away for its age** (Dec 25 2026, red team
+SIP-2: with many big stores read in turn, each step came too late and none ever ended). It ends at its limits of orders and
+points. A snapshot of several steps may be kept for `snapshot_max_age_hours` from the moment the read ended, because it may
+take longer than that; `taken_at` stays the moment it was opened. Whoever asks for many reads should finish few at a time:
+the steps of one store are what `seconds_left` counts, the wait behind the others is not in it.
 
 It lives in process memory; a restart loses it, and the next sync begins again. With `RR_STORE_PROGRESS_DIR` (a private
 folder) **and** `RR_STORE_PROGRESS_KEY_FILE` (64 hex characters) a sealed copy of each page is on disk too and a restart
@@ -65,22 +69,39 @@ If Shopify does not say how orders were paid (`paymentGatewayNames` refused), ev
 ## Before anybody pays
 
 `POST /stores/measure {client_id}` -> 200 `{client_id, orders_in_window, exact, limit, readable: yes | no | unknown,
-reason, read_seconds, steps, checks}`. One small count; when the size fits, one order and one record of each other
-list are asked for with the read's own queries, and dropped. So what Shopify refuses to this credential, it refuses here.
+reason, read_seconds, steps, checks, missing}`. One small count; when the size fits, up to ten orders spread over the
+window, ten products, one collection and the menus are asked for with the read's own queries, and dropped. So what Shopify
+refuses to this credential, it refuses here.
 The rules before the call are the sync's (kill switch,
 registration, Compliance's ALLOW, ledger first), 24 a day for a client. **`unknown` is never a yes**; its reason is one of
 the sync's words, or `COUNT_NOT_EXACT`. `no`: `AUDIT_CHECKS_OFF` (next paragraph),
 `MORE_ORDERS_THAN_LIMIT`, `MORE_POINTS_THAN_LIMIT`,
 `MORE_TIME_THAN_LIMIT` (the read would be older than half of `snapshot_max_age_hours` before its end, and begin again),
 `PAYMENT_METHODS_REFUSED` (the missing right: to read `Order.paymentGatewayNames`, how an order was paid; without it no
-amount can be given), `STORE_QUERY_TOO_COSTLY`, `STORE_CURRENCY_UNSUPPORTED`, `STORE_SHOP_MISMATCH`. Time and points are estimates from the made-up store.
+amount can be given), `STORE_QUERY_TOO_COSTLY`, `STORE_CURRENCY_UNSUPPORTED`, `STORE_SHOP_MISMATCH`,
+`NOTHING_TO_AUDIT` (next paragraph but one). Time and points are estimates. No order counts as less than 40 points; what
+Shopify charges for the ten orders, with half as much again, counts when it is more, so a store with long orders is priced
+by its own. Ten orders do not prove the price of all: a few very long ones between them can still cut a read
+(`cost_budget`), and the report says so.
+
+**Nothing to judge is a no** (red team CF-1). Every question of the report needs something to look at: an order of the window
+that is neither a test nor cancelled, a product, and a menu link (any link: a menu that leads only to pages is judged and
+said to be). `missing` names what is not there: `orders`, `products`, `menus`, in this order; it is `[]` in every other
+answer. With more than ten orders, "none" means none of the ten looked at. It is about the store and not about us: the order
+ends without money, and the client is told what is missing.
+
+**One bad record never loses the store** (red team GRE-1). Orders, products and collections are read one by one when a page
+is not what we expect: one that cannot be read is left out, counted and told on the page. When more than half of a list
+cannot be read the answer is `STORE_RESPONSE_INVALID`. `measure` and the paid read use the same code for it; `measure` sees
+only what it looks at, so a store whose later records are mostly unreadable still gets a yes, and its read is refused.
 
 **A yes means a report.** The report needs `discount-misuse-v1`, `failed-payments-v1` and `broken-store-flows-v1`. The last
 two are off by default: `RR_STORE_PAYMENT_CHECKS_ENABLED=1`, and `RR_STORE_CATALOG_READS_ENABLED=1` with
 `"catalog_reads": true` in the client's connection. While one of them is off, the store is not asked and the answer is `no`
 with `AUDIT_CHECKS_OFF`: our setup, not the client's store. `checks` names those that are on; a yes always has all three.
 Should one go off after the yes, `/stores/sync` answers the caller `audit_desk` 503 `AUDIT_CHECKS_OFF` and reads nothing,
-until it is on again; other callers read as before. Tests: `tests/test_every_yes_ends_in_a_report.py`.
+until it is on again; other callers read as before. Tests: `tests/test_every_yes_ends_in_a_report.py`,
+`tests/test_store_measure.py`, `tests/test_one_bad_record.py`.
 
 ## Whose matter "not connected" is
 

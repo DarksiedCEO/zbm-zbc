@@ -13,11 +13,11 @@
   the store WAS called, and the read is discarded.
 - ``snapshot``: the held snapshot for orchestrator-go's scan. Never makes an outbound call. Refused when the kill
   switch is on, when the client is no longer registered (its snapshot is dropped), or when it is older than the
-  client's ``snapshot_max_age_hours`` (dropped: that is the retention rule), and dropped (NOT_SYNCED) when the
-  client's current registration names another shop, credential reference or approval than the snapshot was read
-  under (``status`` drops it the same way).
+  client's ``snapshot_max_age_hours`` (from the end of a read of many steps; dropped: that is the retention rule),
+  and dropped (NOT_SYNCED) when the client's current registration names another shop, credential reference or approval
+  than the snapshot was read under (``status`` drops it the same way).
 
-Catalog reads (docs/adr/0020-amendment-draft-read-catalog.md, PROPOSED): only when the service was built with
+Catalog reads (docs/adr/0020-amendment-draft-read-catalog.md): only when the service was built with
 ``catalog_reads_enabled`` (environment ``RR_STORE_CATALOG_READS_ENABLED=1``) AND the connection says
 ``catalog_reads: true``. Then the same session, after the orders, reads products, collections and menus within the
 same deadline and cost budget; the snapshot gains a ``catalog`` object and the coverage note lists
@@ -143,7 +143,7 @@ from .revenue import complete_from, revenue_facts, translate_revenue, unusable_f
 from .shipping_fee import AGENT_ID as SHIPPING_FEE_AGENT_ID
 from .shipping_fee import coverage_entry as shipping_fee_coverage
 from .shipping_fee import translate_shipping_fee
-from .shopify_client import ShopifySession
+from .shopify_client import ShopifySession, refuse_when_most_are
 from .translate import agent_coverage, payment_state, translate
 
 # orchestrator-go caps a detection-py response at 8 MiB (ADR 0001 "Request limits"); the snapshot stays under 7.
@@ -160,10 +160,13 @@ GOES_ON = frozenset({"STORE_DEADLINE_EXCEEDED", "STORE_UNAVAILABLE", "STORE_THRO
                      "STORE_AUTH_REFUSED", "STORE_SHOP_UNAVAILABLE", "LEDGER_COMPLETION_UNRECORDED"})
 ENDS = frozenset({"STORE_REGISTRATION_CHANGED", "STORE_SHOP_MISMATCH", "STORE_SNAPSHOT_TOO_LARGE",
                   "STORE_API_VERSION_MISMATCH", "STORE_CURRENCY_UNSUPPORTED"})
-# What a read of an ordinary shop costs, for the answer before anybody pays (measure). Measured with the made-up store
-# of tests/_metered_shopify.py (about 18 points an order of two lines, 30 of five; pages of 2 orders, 0.3 s each), not
-# yet with a real one: rounded up.
+# What a read costs, for the answer before anybody pays (measure). No order counts as less than POINTS_PER_ORDER
+# (measured with the made-up store of tests/_metered_shopify.py: about 18 points an order of two lines, 30 of five;
+# pages of 2 orders, 0.3 s each). One of many lines costs more, so Shopify's own price of SAMPLE orders of this store,
+# spread over the window, counts as soon as it is higher, with room for larger orders than those and for the second look
+# at what changed (at most a quarter of the read). Products are priced in the same way by the first PRODUCTS_SEEN.
 POINTS_PER_ORDER, SECONDS_PER_ORDER, USUAL_RATE = 40, 0.25, 100.0
+SAMPLE, ROOM, PRODUCTS_SEEN = 10, 1.5, 10
 MEASURES_PER_DAY = 24
 STEP_PAUSE_S = 120.0                    # between two steps: what the audit job waits
 MEASURE_S = 30.0                        # for one count; the audit job stops listening after 60
@@ -268,6 +271,9 @@ class Snapshot:
     # Lane N: the shipping-fee rules the snapshot's records were built for, when the switch was on (None otherwise:
     # the rules are then not part of the registration).
     shipping_fee_rules: Optional[tuple] = None
+    # When the read ended: from then on it may be kept for ``snapshot_max_age_hours``. A read of many steps speaks for
+    # the moment it was opened, and may take longer than that. None: ``taken_at``.
+    ready_at: Optional[datetime] = None
 
 
 def _registration(conn: Connection, with_rules: bool = False) -> tuple:
@@ -286,7 +292,15 @@ def _canonical(obj) -> bytes:
 
 
 def _progress(read: OpenRead) -> dict[str, int | None]:
-    return {"orders_read": len(read.ids), "orders_expected": read.notes.get("expected")}
+    """How far a read is, and how many seconds of asking are left by what its own orders cost so far (without the
+    caller's pauses between steps); None while Shopify has not said how many orders there are."""
+    done, expected = len(read.ids), read.notes.get("expected")
+    left = None
+    if expected is not None:
+        each = max(read.spent["cost_points"] / done if done else POINTS_PER_ORDER, 1.0)
+        seconds = max(each / (read.notes.get("rate") or USUAL_RATE), SECONDS_PER_ORDER)
+        left = math.ceil(max(0, expected - done) * seconds)
+    return {"orders_read": done, "orders_expected": expected, "seconds_left": left}
 
 
 def _known_zone(name: Optional[str]) -> bool:
@@ -352,7 +366,7 @@ class StoreService:
         self._measures_today: dict[tuple[str, str], int] = {}
         # ADR 0024: Compliance's current ALLOW before every sync and every snapshot read; unset = refuse every client
         self._compliance = compliance if compliance is not None else NotConfiguredCompliance()
-        # PROPOSED ADR 0020 amendment: the global switch for catalog reads (default off)
+        # ADR 0020 section 3: the global switch for catalog reads (default off)
         self._catalog_enabled = catalog_reads_enabled
         # docs/rr/refund-anomalies.md: refund records in the snapshot (default off)
         self._refunds_enabled = refund_checks_enabled
@@ -476,7 +490,7 @@ class StoreService:
             snap = self._current(client_id, conn)
             if snap is None:
                 raise StoreError("NOT_SYNCED")
-            age_h = (self._now() - snap.taken_at).total_seconds() / 3600.0
+            age_h = (self._now() - (snap.ready_at or snap.taken_at)).total_seconds() / 3600.0
             if age_h > conn.budget.snapshot_max_age_hours or age_h < -0.02:
                 self._snapshots.pop(client_id, None)
                 raise StoreError("SNAPSHOT_STALE")
@@ -515,13 +529,15 @@ class StoreService:
                                     m.CATALOG_QUERIES)).encode()).hexdigest()
 
     def _open_read(self, conn: Connection, now: datetime) -> Optional[OpenRead]:
-        """The client's unfinished read, if it is still of use: under this registration, and young enough that its
-        snapshot will have half of its allowed life left. Otherwise it is deleted."""
+        """The client's unfinished read, if it is still of use: under this registration, and going on. One that brings
+        pages is never thrown away for its age (red team SIP-2): it ends at its limits of orders and points. One that
+        brought none for ``snapshot_max_age_hours`` is deleted: its caller may read many stores in turn, so the wait
+        between two steps is not the store's."""
         read = self._shelf.get(conn.client_id)
         if read is None:
             return None
-        age_h = (now - read.opened_at).total_seconds() / 3600.0
-        if read.head["binding"] != self._binding(conn) or not -0.02 <= age_h <= conn.budget.snapshot_max_age_hours / 2:
+        age_h = (now - read.moved_at).total_seconds() / 3600.0
+        if read.head["binding"] != self._binding(conn) or not -0.02 <= age_h <= conn.budget.snapshot_max_age_hours:
             self._shelf.drop(conn.client_id)
             return None
         return read
@@ -544,25 +560,29 @@ class StoreService:
         """How many orders the window holds and whether one read can take them all. ``readable``: "yes"; "no", with the
         limit in the way, or because a check that the audit needs is off here (``checks`` names those that are on)
         or the scan after the read could not call the checks (``scan_ready`` False, audit_ready.scan_can_ask);
-        "unknown" with the reason, which is never a yes. When the size fits, one order and one record
-        of each other list are asked for exactly as the read will ask, and dropped: what Shopify refuses then, it
-        refuses before anybody has paid. Every rule before the first call to the store is the sync's: kill switch,
+        "unknown" with the reason, which is never a yes. When the size fits, a few orders, products and menus
+        are asked for exactly as the read will ask, and dropped: what Shopify refuses then, it refuses before anybody
+        has paid; what they cost says whether the whole read fits; and a store without a real order, a product or a menu
+        link is a "no", NOTHING_TO_AUDIT, because a question of the report would have nothing to look at (``missing``
+        names which). Every rule before the first call to the store is the sync's: kill switch,
         registration, Compliance, ledger first."""
         said = {"client_id": client_id, "orders_in_window": None, "exact": False, "limit": None, "readable": "unknown",
-                "reason": None, "read_seconds": None, "steps": None, "checks": []}
+                "reason": None, "read_seconds": None, "steps": None, "checks": [], "missing": []}
         try:
             return {**said, **self._measured(client_id, scan_ready)}
         except StoreError as e:
             return {**said, "readable": "no" if e.code in NEVER_READABLE else "unknown", "reason": e.code}
 
-    def _sized(self, conn: Connection, count: int, exact: bool, rate: Optional[float]) -> dict:
-        """What the number of orders alone says."""
+    def _sized(self, conn: Connection, count: int, exact: bool, rate: Optional[float],
+               measured: float = 0.0) -> dict:
+        """What the number of orders says. ``measured``: the points of the whole read, by what a few of it cost."""
         limit = conn.budget.max_orders
-        seconds = math.ceil(max(count * POINTS_PER_ORDER / (rate or USUAL_RATE), count * SECONDS_PER_ORDER))
+        points = max(count * POINTS_PER_ORDER, measured)
+        seconds = math.ceil(max(points / (rate or USUAL_RATE), count * SECONDS_PER_ORDER))
         steps = max(1, math.ceil(seconds / self._deadline))
         why = ("MORE_ORDERS_THAN_LIMIT" if count > limit
-               else "MORE_POINTS_THAN_LIMIT" if count * POINTS_PER_ORDER > conn.budget.max_cost_points
-               # a read older than half of the snapshot's life begins again (_open_read), so this one would never end
+               else "MORE_POINTS_THAN_LIMIT" if points > conn.budget.max_cost_points
+               # by its own time alone, without the wait behind other stores: nobody is sold a read of half a day
                else "MORE_TIME_THAN_LIMIT"
                if seconds + (steps - 1) * STEP_PAUSE_S > conn.budget.snapshot_max_age_hours * 1800
                else None if exact else "COUNT_NOT_EXACT")
@@ -570,18 +590,26 @@ class StoreService:
                 "readable": "yes" if why is None else "unknown" if why == "COUNT_NOT_EXACT" else "no",
                 "read_seconds": seconds, "steps": steps}
 
-    def _try_one_of_each(self, session: ShopifySession, conn: Connection, now: datetime) -> Optional[str]:
-        """The read's own queries, one record each. The word for what would spoil every report of this store, or None;
-        any other trouble raises, as in the read."""
+    def _look_at_a_few(self, session: ShopifySession, conn: Connection, now: datetime, count: int) -> dict:
+        """A few of each list with the read's own queries. What would leave a question of the report with nothing to
+        look at (``missing``), or without its amounts (``reason``), and what the read costs; any other trouble raises,
+        as in the read."""
         most = conn.budget.max_cost_points
-        audit = self._payments_enabled or self._reads_catalog(conn)
-        read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days, max_orders=1, max_cost_points=most,
-                                   shipping_fee=self._ship_fee_on(conn),
-                                   **({"audit_fields": True} if audit else {}),
-                                   **({"with_customer": self._customer_matching} if self._customer_matching else {}))
-        if self._reads_catalog(conn):
-            session.read_catalog(max_products=1, max_collections=1, max_menus=1, max_cost_points=most)
-        return "PAYMENT_METHODS_REFUSED" if oq.ORDER_GATEWAYS in read.fields_refused else None
+        orders = session.sample_orders(now=now, lookback_days=conn.budget.lookback_days, count=count, most=SAMPLE,
+                                       max_cost_points=most, shipping_fee=self._ship_fee_on(conn),
+                                       with_customer=self._customer_matching)
+        before = session.stats.cost_points
+        lists = session.read_catalog(max_products=PRODUCTS_SEEN, max_collections=1, max_menus=MAX_CATALOG_MENUS,
+                                     max_cost_points=most)
+        refuse_when_most_are(len(orders.refused), len(orders.orders) + len(orders.refused))     # the read's own rules
+        products, spent = len(translate_catalog(lists)[0].products), session.stats.cost_points - before
+        expected = products if lists.products.truncated_by is None else MAX_CATALOG_PRODUCTS
+        missing = [name for name, there in (
+            ("orders", any(not n.test and n.cancelledAt is None for n in orders.orders)), ("products", products),
+            ("menus", any(menu.items for menu in lists.menus.nodes))) if not there]
+        return {"missing": missing, "points": count * ROOM * (orders.points_per_order or 0)
+                + spent * max(1.0, expected / max(products, 1)),
+                "reason": "PAYMENT_METHODS_REFUSED" if oq.ORDER_GATEWAYS in orders.fields_refused else None}
 
     def audit_checks(self, conn: Connection) -> list[str]:
         """The checks of the client's audit that a read of this store feeds now. Without the payment and the catalog
@@ -622,10 +650,16 @@ class StoreService:
             failure = None
             try:
                 self._sign_in(session, conn, secrets_held)
-                said = self._sized(conn, *session.count_window(now=now, lookback_days=conn.budget.lookback_days,
-                                                               limit=conn.budget.max_orders + 1))
-                if said["readable"] == "yes" and (why := self._try_one_of_each(session, conn, now)):
-                    said |= {"readable": "no", "reason": why}
+                counted = session.count_window(now=now, lookback_days=conn.budget.lookback_days,
+                                               limit=conn.budget.max_orders + 1)
+                said = self._sized(conn, *counted)
+                if said["readable"] == "yes":
+                    few = self._look_at_a_few(session, conn, now, counted[0])
+                    said = self._sized(conn, *counted, measured=few["points"])
+                    if few["missing"]:
+                        said |= {"readable": "no", "reason": "NOTHING_TO_AUDIT", "missing": few["missing"]}
+                    elif said["readable"] == "yes" and few["reason"]:
+                        said |= {"readable": "no", "reason": few["reason"]}
             except StoreError as e:
                 failure = e.code
             except Exception:  # noqa: BLE001 - as in a sync: anything else is a malformed answer
@@ -677,16 +711,16 @@ class StoreService:
             if not self._sync_slots.acquire(blocking=False):
                 raise StoreError("STORE_SYNC_CAPACITY")
             try:
-                return self._sync_locked(conn)
+                return self._sync_locked(conn, for_audit)
             finally:
                 self._sync_slots.release()
         finally:
             lock.release()
 
-    def _sync_locked(self, conn: Connection) -> dict:
+    def _sync_locked(self, conn: Connection, for_audit: bool) -> dict:
         now = self._now()
         self._shelf.tidy(load_connections(self._connections_file),
-                         now - timedelta(hours=HARD_MAX_SNAPSHOT_AGE_HOURS / 2))
+                         now - timedelta(hours=HARD_MAX_SNAPSHOT_AGE_HOURS))
         going_on = self._open_read(conn, now)
         paid_for = going_on is not None and going_on.fresh > 0   # the step before brought pages: the same read
         day = (conn.client_id, now.date().isoformat())
@@ -714,6 +748,7 @@ class StoreService:
 
         with_catalog = self._reads_catalog(conn)
         session = self._session(conn, with_catalog, self._deadline)
+        session.count_first = for_audit
         failure: Optional[str] = None
         try:
             snap, counts, truncated_by, payments, extra = self._read(conn, now, secrets_held, session, with_catalog,
@@ -805,13 +840,17 @@ class StoreService:
         # Every check reads ONLY the order view (docs/rr/contracts/order-identity.md): one node per order id, the latest
         # copy where copies differ, and an order whose copies do not say which is later left out (for payments kept as a
         # possible payer only). main's translate is unchanged; what the view took away is added to its counts.
+        refuse_when_most_are(len(read.refused), len(read.orders) + len(read.refused))
         view = order_view.build(read.orders)
         methods_refused = oq.ORDER_GATEWAYS in read.fields_refused
         orders, counts = translate(list(view.orders),
                                    **({"gift_cards": True, "methods_refused": methods_refused} if audit else {}))
         accounts = {}
-        counts["orders_read"] = len(read.orders)
+        counts["orders_read"] = len(read.orders) + len(read.refused)
         counts["orders_excluded"] = view.disclose({"left_out": counts["orders_excluded"]})["left_out"]
+        if read.refused:                    # GRE-1: left out, counted, and told on the page through the accounts
+            counts["orders_excluded"] = dict(sorted({**counts["orders_excluded"],
+                                                     check_accounts.UNREADABLE: len(read.refused)}.items()))
         catalog = catalog_counts = None
         if with_catalog:
             cread = session.read_catalog(max_products=MAX_CATALOG_PRODUCTS, max_collections=MAX_CATALOG_COLLECTIONS,
@@ -819,15 +858,19 @@ class StoreService:
                                          max_cost_points=conn.budget.max_cost_points)
             catalog, catalog_counts = translate_catalog(cread)
         refunds = coupons = revenue = ship_fee = payments = None
+        # Not part of the audit, and without an account to say what is missing: with an order nobody could read these
+        # do not run, so they are not covered.
+        others = not read.refused
+        ship_fee_on = ship_fee_on and others
         if self._refunds_enabled or self._coupons_enabled or self._revenue_enabled or ship_fee_on or \
                 self._payments_enabled:
             rr = list(view.orders)
             conflict = len(view.conflicted)
-            if self._refunds_enabled:
+            if self._refunds_enabled and others:
                 refunds = self._fail_closed(translate_refunds(rr), view)
-            if self._coupons_enabled:
+            if self._coupons_enabled and others:
                 coupons = self._fail_closed(translate_coupon_uses(rr, orders), view)
-            if self._revenue_enabled:
+            if self._revenue_enabled and others:
                 revenue = self._revenue(conn, now, read, rr, view)
             if ship_fee_on:
                 ship_fee = translate_shipping_fee(rr)
@@ -843,9 +886,10 @@ class StoreService:
                     payments[1]["customer_matching_not_covered"] = read.customer_form_refused
         if audit:                                           # both switches off: the snapshot is main's
             accounts[check_accounts.STACKED] = check_accounts.stacked(view, counts["orders_excluded"],
-                                                                      read.truncated_by)
+                                                                      read.truncated_by, len(read.refused))
         if payments is not None:
-            accounts[check_accounts.UNPAID] = check_accounts.unpaid(view, payments[0], read.truncated_by)
+            accounts[check_accounts.UNPAID] = check_accounts.unpaid(view, payments[0], read.truncated_by,
+                                                                    len(read.refused))
         if catalog is not None:
             accounts[check_accounts.FLOWS] = check_accounts.flows(catalog_counts)
         snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons,
@@ -1016,7 +1060,7 @@ class StoreService:
         return Snapshot(client_id=conn.client_id, snapshot_id=snapshot_id, taken_at=now, body=body, shop=conn.shop,
                         credential=conn.credential, approval_ref=conn.approval.approval_ref,
                         catalog_reads=conn.catalog_reads, refund_counts=refund_counts,
-                        shipping_fee_rules=rules_key)
+                        shipping_fee_rules=rules_key, ready_at=self._now() if read.over_time is not None else None)
 
     def _fitting(self, conn: Connection, now: datetime, orders: list[Order], records_of: dict, accounts: dict,
                  coverage: dict, extra: dict) -> tuple[list, str, bytes]:

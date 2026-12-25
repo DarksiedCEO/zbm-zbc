@@ -190,13 +190,25 @@ class StoreCatalog(_Strict):
     products: list[CatalogProduct] = Field(max_length=MAX_CATALOG_PRODUCTS)
     collections: list[CatalogCollection] = Field(max_length=MAX_CATALOG_COLLECTIONS)
     menu_items: list[CatalogMenuItem] = Field(max_length=MAX_CATALOG_MENU_ITEMS)
+    # In the store, with a record that could not be read: nothing is judged about them, and a link to one is no dead
+    # link. Never written when there is none.
+    products_refused: list[ProductId] = Field(default_factory=list, max_length=MAX_CATALOG_PRODUCTS)
+    collections_refused: list[CollectionId] = Field(default_factory=list, max_length=MAX_CATALOG_COLLECTIONS)
+
+    @model_serializer(mode="wrap")
+    def _omit_none_refused(self, handler):
+        return {k: v for k, v in handler(self).items() if v or k not in ("products_refused", "collections_refused")}
+
+    @property
+    def refused(self) -> frozenset[str]:
+        return frozenset((*self.products_refused, *self.collections_refused))
 
     @model_validator(mode="after")
     def _ids_are_unique(self):
         """Two rows under one id would make a link's target ambiguous: refused, never resolved to either."""
-        for label, ids in (("product", [p.product_id for p in self.products]),
+        for label, ids in (("product", [*(p.product_id for p in self.products), *self.products_refused]),
                            ("variant", [v.variant_id for p in self.products for v in p.variants]),
-                           ("collection", [c.collection_id for c in self.collections]),
+                           ("collection", [*(c.collection_id for c in self.collections), *self.collections_refused]),
                            ("menu item", [i.menu_item_id for i in self.menu_items])):
             if len(ids) != len(set(ids)):
                 raise ValueError(f"a {label} id appears twice in the catalog")
@@ -303,6 +315,11 @@ CATALOG_GAP_SPECS: dict[str, CatalogGap] = {
                                     _LINKS),
     "menu_items_unresolved": CatalogGap("count", "{n} product/collection links name no target we could read",
                                         _LINKS),
+    "products_unreadable": CatalogGap("count", "{n} products came with a record we could not read and were left out",
+                                      ("bsf_dead_menu_link", *_VARIANTS)),
+    "collections_unreadable": CatalogGap(
+        "count", "{n} collections came with a record we could not read and were left out",
+        ("bsf_dead_menu_link", "bsf_empty_collection")),
     "products_variants_over_cap": CatalogGap("count", "{n} products have more variants than were read", _VARIANTS),
     "collection_links_without_count": CatalogGap(
         "count", "{n} navigation links go to a collection whose product count the store did not report exactly",
