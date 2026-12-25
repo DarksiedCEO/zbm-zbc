@@ -36,6 +36,12 @@ NO_FIGURE: dict[str, str] = {
     "voided": "the payment approval was cancelled, so no money has moved",
     "unknown": "the store gives no payment state, so it is not known that money moved",
 }
+# A paid order with a gift card or store credit among its payments (L19). The word is the reader's
+# (store_connector/translate.py); a test holds the two readings of an order together.
+PAID_WITH_STORED_VALUE = "paid_with_stored_value"
+STORED_VALUE_GATEWAYS = frozenset({"gift_card", "shopify_store_credit", "store_credit"})
+NO_FIGURE[PAID_WITH_STORED_VALUE] = ("paid, in part at least, with a gift card or store credit, and we cannot tell how "
+                                     "much of it was money")
 REFUND_NOT_BOUNDED = "money went back on this order, and this check does not see how much the customer paid in the end"
 UNKNOWN_STATE = "a payment state we do not know, so it is not known that money moved"
 _WORD = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.ASCII)
@@ -64,6 +70,15 @@ def capped(figure: Decimal, paid: Decimal) -> Decimal:
     return max(Decimal("0.00"), min(figure, paid))
 
 
+def order_state(node: object) -> str:
+    """The payment state of one order as it was read: Shopify's own, but a paid order whose payments name a gift card or
+    store credit is ``paid_with_stored_value``."""
+    word = state_word(node.displayFinancialStatus)
+    names = {"_".join(re.split(r"[\s_-]+", g.casefold().strip(" _-")))
+             for g in getattr(node, "paymentGatewayNames", None) or ()}
+    return PAID_WITH_STORED_VALUE if word == "paid" and names & STORED_VALUE_GATEWAYS else word
+
+
 def orders_without_figure(nodes: Iterable) -> dict[str, int]:
     """{payment state: orders} over one read's order nodes, for the states without a figure in any check (a refunded
     order can have one in the checks that see the refund). Test and cancelled orders
@@ -74,7 +89,7 @@ def orders_without_figure(nodes: Iterable) -> dict[str, int]:
         if n.legacyResourceId in seen:
             continue
         seen.add(n.legacyResourceId)
-        if not n.test and n.cancelledAt is None and \
-                no_figure_reason(n.displayFinancialStatus, refund_bounded=True) is not None:
-            states[state_word(n.displayFinancialStatus)] += 1
+        word = order_state(n)
+        if not n.test and n.cancelledAt is None and no_figure_reason(word, refund_bounded=True) is not None:
+            states[word] += 1
     return dict(sorted(states.items()))

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import random
 import re
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,8 @@ from _audit_world import (DEAD, EMPTY, FREE, MIN_AGE, STACKED, UNBUYABLE, UNPAID
                           expected_unpaid, nodes, random_world)
 from _report_html_fx import AT, make_scan
 from _store_fakes import FakeShopify, cost
+from store_connector import translate
+from zbm_schema.money_moved import order_state
 
 # our words for a reason (test) -> what must stand in the page's sentence for it
 REASON = {
@@ -187,9 +190,36 @@ def test_l13_a_dead_link_names_its_menu_and_does_not_claim_that_shoppers_meet_it
     assert "Shoppers cannot buy here" not in page.text and "also one your theme no longer shows" in page.text
 
 
-def test_l19_the_page_says_what_paid_can_mean(tmp_path, monkeypatch):
-    text = page_of(World((Made(1, 1, codes=2),)), tmp_path, monkeypatch).text
+@pytest.mark.parametrize("name", ["gift_card", "shopify_store_credit", "Store-Credit"])
+def test_l19_an_order_paid_with_stored_value_is_counted_told_and_in_no_total(name, tmp_path, monkeypatch):
+    w = World((Made(1, 2, codes=2), Made(2, 3, codes=2, stored=name), Made(3, 4, codes=2, stored=name), Made(4, 5)))
+    page = page_of(w, tmp_path, monkeypatch)
+    check(page, STACKED, expected_stacked(w), "order")                          # all three stacks are found
+    alone = page_of(World((Made(1, 2, codes=2), Made(4, 5))), tmp_path, monkeypatch)
+    total = [re.findall(r"est\. (\$[0-9.,]+)", p.text.partition("What we found")[0]) for p in (page, alone)]
+    assert total[0] == total[1] == ["$10.00"]                                   # the total is the first order's
+    assert "on 1 of 3 orders; 2 have no amount" in page.text
+    assert ("2 orders were paid with a gift card or store credit, in full or in part. We counted and checked them like the "
+            "others, but give no dollar figure for them, because we cannot tell how much of the price was money.") in page.text
+    assert "stored value" not in page.text and "stored_value" not in page.text and "gift card" not in alone.text
+
+
+def test_l19_the_two_readings_of_an_order_agree():
+    """money_moved.order_state counts, translate gives the checks their word: one order, one word, or the page lies."""
+    for state in ("PAID", "PARTIALLY_PAID", "PENDING", "REFUNDED"):
+        for names in ([], ["shopify_payments"], ["gift_card"], ["Gift Card"], ["Store-Credit"], ["shopify_store_credit"],
+                      ["x", "GIFT_CARD"], ["  store   credit "], ["gift cards"]):
+            n = SimpleNamespace(displayFinancialStatus=state, paymentGatewayNames=names)
+            assert order_state(n) == translate._status(n), (state, names)
+
+
+def test_l19_when_shopify_does_not_say_how_orders_were_paid_the_page_does(tmp_path, monkeypatch):
+    scan = make_scan(tmp_path, monkeypatch.setattr, orders=nodes(World((Made(1, 1, codes=2),)), AT))
+    assert "marked it as paid by hand" in Page(rr_report_html.render_html(scan)).text
+    scan["store_coverage"]["order_fields_refused"] = ["order_gateways"]
+    text = Page(rr_report_html.render_html(scan)).text
     assert "paid with a gift card or store credit, and when somebody marked it as paid by hand" in text
+    assert "Shopify did not tell us how the orders were paid." in text
 
 
 @pytest.mark.parametrize("field, says", [
@@ -220,7 +250,7 @@ def test_a_fact_shopify_refuses_is_named_and_nothing_is_claimed_on_it(field, say
 
 @pytest.mark.parametrize("seed", range(6))
 def test_the_same_store_gives_the_same_page_in_whatever_order_it_is_read(seed, tmp_path, monkeypatch):
-    """Orders placed at one time, or a page of the read that comes in another order (found again by wave 1's held.py)."""
+    """Orders placed at one time, or a page of the read that comes in another order (found by wave 1's held.py)."""
     w = random_world(100 + seed)
     pages = []
     for k in range(3):

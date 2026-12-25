@@ -33,7 +33,7 @@ from zbm_schema.account import QUESTIONS, Account
 from zbm_schema.catalog import CATALOG_GAP_SPECS, CatalogCountsError, catalog_gaps
 from zbm_schema.payments import MAX_INTENT_WINDOW_DAYS
 from zbm_schema.money import WIRE_PATTERN, money_context, sum_money
-from zbm_schema.money_moved import no_figure_reason, state_word
+from zbm_schema.money_moved import PAID_WITH_STORED_VALUE, no_figure_reason, state_word
 
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
@@ -613,12 +613,17 @@ STATE_WORDS = {"authorized": "approved but not taken", "pending": "waiting for p
 
 def without_figure_lines(rep: dict) -> list[str]:
     """How many orders get no dollar figure in any check, and why. The same sentences in every form of the report."""
-    counts = rep.get("orders_without_figure")
+    counts = dict(rep.get("orders_without_figure") or {})
+    stored = counts.pop(PAID_WITH_STORED_VALUE, 0)
+    lines = [] if not stored else [
+        f"{stored:,} order{' was' if stored == 1 else 's were'} paid with a gift card or store credit, in full or in "
+        f"part. We counted and checked {'it' if stored == 1 else 'them'} like the others, but give no dollar figure for "
+        f"{'it' if stored == 1 else 'them'}, because we cannot tell how much of the price was money."]
     if not counts:
-        return []
+        return lines
     n = sum(counts.values())
     why = "; ".join(f"{v:,} {STATE_WORDS.get(k, k.replace('_', ' '))} ({no_figure_reason(k, refund_bounded=True)})" for k, v in counts.items())
-    return [f"{n:,} order{' gets' if n == 1 else 's get'} no dollar figure in any check, because a figure is never "
+    return [*lines, f"{n:,} order{' gets' if n == 1 else 's get'} no dollar figure in any check, because a figure is never "
             f"more than the money that moved: {why}."]
 
 

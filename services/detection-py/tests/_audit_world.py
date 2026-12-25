@@ -34,6 +34,7 @@ class Made:
     item: str = ""                  # the variant it holds; "" = one nobody else has
     test: bool = False
     cancelled: bool = False
+    stored: str = ""                # a gift card or store credit was among its payments: the gateway's name
     gift: bool = False              # a gift card is in the basket too
     no_id: bool = False             # the line has no variant id (a deleted item): the same as nothing, whatever its SKU
     copy: str = ""                  # "" | "same" | "later_refunded" | "undated_refunded"
@@ -70,7 +71,8 @@ def _node(o: Made, at: datetime) -> list[dict]:
     gift = [{**line, "sku": "GIFT", "variant": {"legacyResourceId": "77"}, "isGiftCard": True}] * o.gift
     created = at - timedelta(days=o.age)
     node = order(o.n, codes=apps, lines=[line, *gift], status=o.state, created=created, test=o.test,
-                 cancelled=o.cancelled, refunded="70.00" if o.state == "REFUNDED" else "0.00", extra={"updatedAt": _z(created)})
+                 cancelled=o.cancelled, refunded="70.00" if o.state == "REFUNDED" else "0.00", extra={
+                     "updatedAt": _z(created), "paymentGatewayNames": ["shopify_payments", *filter(None, [o.stored])]})
     if o.copy == "same":
         return [node, dict(node)]
     if o.copy:
