@@ -367,3 +367,42 @@ def test_the_report_is_shown_in_a_page_that_can_do_nothing(w):
     desk, job = at(w, "RELEASE")
     _, head, _ = Desk(desk).ask("GET", f"/orders/{sow_number(job)}/report")
     assert head["cache-control"] == "no-store" and head["referrer-policy"] == "no-referrer"
+
+
+def test_a_request_repeated_after_a_later_act_still_says_that_it_was_done(w):
+    desk, job = at(w, "RELEASE")
+    d, n = Desk(desk), sow_number(job)
+    first = {**d.order(n)["acts"]["address"], "request_id": "request-1", "email": "right@example.com"}
+    assert d.json("POST", f"/orders/{n}/acts", first)[1]["again"] is False
+    assert d.act(n, "stop", "request-2")[0] == 200
+    size = len(desk.log)
+    status, said = d.json("POST", f"/orders/{n}/acts", first)
+    assert status == 200 and said["again"] is True and len(desk.log) == size
+
+
+def test_a_report_can_be_rejected_twice_and_then_it_is_not_offered(w):
+    desk, job = at(w, "RELEASE")
+    d, n = Desk(desk), sow_number(job)
+    for i in range(2):
+        assert d.act(n, "reject", f"request-{i}")[0] == 200
+        desk.tick()
+        w.walk(desk, job, to="RELEASE")
+        run(w, desk)
+    assert desk.book.jobs[job].rejects == 2 and set(d.order(n)["acts"]) == {"stop", "address", "release"}
+
+
+def test_a_body_that_is_too_long_is_not_read_to_its_end(w):
+    desk, job = at(w, "RELEASE")
+    app, sent, out = AndreDesk(desk, SERVICE), [], []
+
+    async def receive():
+        sent.append(1)
+        return {"type": "http.request", "body": b" " * 10_000, "more_body": len(sent) < 1000}
+
+    async def send(message):
+        out.append(message)
+
+    headers = [(b"authorization", f"Bearer {SERVICE}".encode()), (b"x-andre-approval-token", ANDRE.encode())]
+    path = f"/audit/v1/andre/orders/{sow_number(job)}/acts"
+    asyncio.run(app({"type": "http", "method": "POST", "path": path, "headers": headers}, receive, send))
+    assert out[0]["status"] == 413 and len(sent) == 7
