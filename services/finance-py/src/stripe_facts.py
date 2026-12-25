@@ -29,6 +29,8 @@ def claim_of(typ: str, obj: dict) -> dict:
                 "done": typ.endswith(".closed")}
     if typ.startswith("refund.") or typ == "charge.refund.updated":
         txns = [t for t in (_text(obj.get("balance_transaction")), _text(obj.get("failure_balance_transaction"))) if t]
+        if typ == "refund.failed" or obj.get("status") in ("failed", "canceled"):
+            return {"refund_txns": txns} if txns else {}         # no money went by it: an answer without it hides no loss
         return {"refund": obj["id"], "refund_txns": txns}        # also one without a transaction yet: Stripe must list it (P48)
     if typ == "charge.failed":
         return {"failed": obj["id"]}

@@ -7,7 +7,7 @@ import pytest
 
 from test_audit_desk_status import paid, status
 from test_marks_and_claims import job
-from test_redteam_round2 import bend, charge, is_not_ok, refund_said, signed
+from test_redteam_round2 import bend, charge, is_not_ok, is_ok, refund_said, signed
 from test_redteam_round2 import st  # noqa: F401  (a fixture)
 from test_stripe_incoming import keys  # noqa: F401  (a fixture)
 
@@ -65,3 +65,10 @@ def test_p48_the_mark_outlives_a_restart_and_stripes_retry_ends_it(st):  # noqa:
     bend(st, None, None)
     st.ok(deliver())
     is_not_ok(st, iid, "gone")
+
+
+@pytest.mark.parametrize("typ, more", [("refund.failed", {}), ("refund.updated", {"status": "canceled"})])
+def test_p48_a_refund_that_came_to_nothing_and_is_not_listed_blocks_nobody(st, typ, more):  # noqa: F811
+    iid, _, pi = paid(st)
+    st.ok(signed(st, typ, {"id": "re_never_listed", "object": "refund", "payment_intent": pi, **more})())
+    is_ok(st, iid)
