@@ -83,7 +83,6 @@ def test_every_setting_that_is_missing_is_named_with_what_it_is_for(tmp_path):
         ("AUDIT_PORTAL_ORIGIN", "http://localhost"),
         ("AUDIT_PRICE_STORE_AUDIT", "750"),
         ("AUDIT_PRICE_STORE_AUDIT", "0.00"),
-        ("AUDIT_PRICE_SITE_AUDIT", "350.00"),
         ("AUDIT_DATA_DIR", "relative"),
         ("AUDIT_DATA_DIR", "/nowhere/at/all"),
         ("AUDIT_PORT", "x"),

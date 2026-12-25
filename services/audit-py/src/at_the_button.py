@@ -26,12 +26,13 @@ import time
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
+import by_product
 import states as st
 from before_money import IN_ALL_S, are_we_ready
 from book import Call, Job
 from errors import LookAgain
 from net_detection import HOUR, QUIET, WAIT
-from ports import SCAN_SETUP, No, NotYet, Silent
+from ports import No, NotYet, Silent
 
 if TYPE_CHECKING:
     from worker import Worker
@@ -39,14 +40,18 @@ if TYPE_CHECKING:
 STORE_NO, STORE_RIGHT, OUR_SIDE, NOT_NOW = "store_no", "store_right", "our_side", "not_now"
 LIMIT_S = 20.0  # the client is waiting, and the portal gives the whole press one minute
 SILENT = "silent"
-NOTHING_TO_MEASURE = {"readable": "yes"}  # a site audit
-REFUSED = "STORE_REFUSED_AT_PAYMENT"
+NOTHING_TO_MEASURE = {"readable": "yes"}
 WATCH_S = 600.0
 AN_ANSWER_COUNTS = timedelta(minutes=10)
 IS_NEWS = timedelta(days=1)  # so long Andre's list shows a press that got no page for a passing cause
 
 
 def store_says(look: Worker, j: Job) -> str | None:
+    said = _says(look, j)
+    return by_product.OF[j.product].says.get(said or "", said)
+
+
+def _says(look: Worker, j: Job) -> str | None:
     last = [c for k, c in list(j.calls.items()) if ":measure" in k][-1:]
     fresh = last and look.now() - (last[0].at or look.now()) < AN_ANSWER_COUNTS
     if fresh and last[0].answer in ("yes", "no", "later"):
@@ -66,8 +71,9 @@ def _record(look: Worker, j: Job, answer: str, code: str, facts: dict) -> Call:
 
 
 def _asked(look: Worker, j: Job, limit: float, portal: bool = True) -> tuple[str, str, dict]:
-    plug, until = look.near.audits[j.product], time.monotonic() + limit
+    until = time.monotonic() + limit
     try:
+        plug = look._plug(j)
         ready = are_we_ready(look.near, j.product, lambda who, fn: look._ask(j, who, fn), limit, portal)
         if ready.faults:
             return "later", ready.faults[0], {"wrong": ready.faults}
@@ -90,12 +96,12 @@ def refused_there(look: Worker, j: Job) -> bool:
     last = _asked_here(j)[-1:]
     if not last or (last[0].answer == "yes" and last[0].facts.get("readable") == "yes"):
         return False
-    c = last[0]
+    c, words = last[0], by_product.OF[j.product]
     if c.answer in ("yes", "no"):
-        look._alert(j, REFUSED)
+        look._alert(j, words.refused)
         return True
     if look.now() - (c.at or look.now()) < IS_NEWS and c.code not in QUIET:
-        for word in c.facts.get("wrong", [c.code]) if c.answer == "later" else ["STORE_NOT_CHECKED_AT_PAYMENT"]:
+        for word in c.facts.get("wrong", [c.code]) if c.answer == "later" else [words.not_checked]:
             look._alert(j, word)
     return False
 
@@ -130,7 +136,7 @@ def _fault_of_ours(j: Job) -> str | None:
     said = [c for c in _asked_here(j) if _word(c) != NOT_NOW][-1:]
     if not said or _word(said[0]) != OUR_SIDE:
         return None
-    return said[0].code if said[0].answer == "later" else REFUSED
+    return said[0].code if said[0].answer == "later" else by_product.OF[j.product].refused
 
 
 class Watch:
@@ -150,11 +156,9 @@ class Watch:
             return
         self._next = worker.time.counted() + WATCH_S
         at = worker.now()
-        scan = any(jobs[i].product == "store_audit" for i in mine)
-        found = are_we_ready(worker.near, "store_audit" if scan else jobs[mine[0]].product).faults
+        found = {p: are_we_ready(worker.near, p).faults for p in sorted({jobs[i].product for i in mine})}
         for job_id in mine:
-            store = jobs[job_id].product == "store_audit"
-            if ours := [w for w in found if store or w not in SCAN_SETUP]:  # a site audit needs no scanner
+            if ours := found[jobs[job_id].product]:
                 self._found[job_id] = (at, ours)
                 worker.stir(job_id)
 

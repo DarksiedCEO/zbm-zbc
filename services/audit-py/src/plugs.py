@@ -3,12 +3,13 @@ the other."""
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any
 
 from datetime import timedelta
 
-from ports import NewTry, No, NotYet, Result, Silent, code
+from ports import SITE_SETUP, NewTry, No, NotYet, Result, Silent, code
 
 
 # the store itself cannot be audited, and nobody can change that: the order ends before the invoice
@@ -23,6 +24,8 @@ TOO_MUCH = frozenset(
 )
 # the client can give the right: he is reminded, and has his 14 days
 RIGHT_IS_MISSING = frozenset({"STORE_SCOPE_MISSING", "PAYMENT_METHODS_REFUSED"})
+# the same for a site: only he can let our crawler in, or make his site answer
+SITE_LETS_US_NOT_IN = frozenset({"SITE_REFUSES_US", "SITE_ROBOTS_KEEPS_US_OUT", "SITE_DOES_NOT_ANSWER"})
 # the checks a client buys, by detection's names: without one of them a paid scan becomes no report
 AUDIT_CHECKS = frozenset({"discount-misuse-v1", "failed-payments-v1", "broken-store-flows-v1"})
 
@@ -58,6 +61,9 @@ class StoreAudit:
 
     def __init__(self, detection: Any, orchestrator: Any):
         self.detection, self.orchestrator = detection, orchestrator
+
+    def for_order(self, order: dict, invoice: str | None) -> StoreAudit:
+        return self
 
     def check_access(self, client: str) -> bool:
         try:
@@ -121,40 +127,78 @@ class StoreAudit:
 
 
 class SiteAudit:
-    """seo-py: the same request id is the same audit. Andre starts the paid run and the render there."""
+    """seo-py knows whose site it is, lets our crawler read it once for one paid order, and writes the page."""
 
-    repeatable = True
+    repeatable = True  # the same request id is the same crawl
 
     def __init__(self, seo: Any):
-        self.seo = seo
+        self.seo, self._site = seo, ""
+        self._invoice: str | None = None
+        self.asks_for: dict[str, str] = {}  # what the client has to do, for the mail that tells him
+
+    def for_order(self, order: dict, invoice: str | None) -> SiteAudit:
+        mine = copy.copy(self)
+        mine._site, mine._invoice, mine.asks_for = order["site"], invoice, {}
+        return mine
 
     def check_access(self, client: str) -> bool:
-        return _connected(self.seo.domain(client), client)
+        """He has shown that the site is his. Not shown, or his site gave no answer: he hears what to do."""
+        body = self.seo.domain(client, self._site)
+        who, state, line = _text(body, "client_id", "state", "line")
+        if who != client:
+            raise No("WRONG_CLIENT")
+        if state not in ("proven", "not_proven"):
+            raise Silent("UNREADABLE")
+        self.asks_for = {} if state == "proven" else {"line": line, "site": self._site}
+        return state == "proven"
 
     def access_gone(self, client: str) -> bool:
         return True  # a public site is read: there is no access to give back
 
     def measure(self, client: str, limit: float | None = None) -> dict | None:
-        return None  # Andre starts each site audit himself
+        """The free look before he pays: does the site answer, does it let our crawler in, how large is it?"""
+        body = self.seo.look(client, self._site, limit)
+        who, word = _text(body, "client_id", "readable")
+        if who != client:
+            raise No("WRONG_CLIENT")
+        why, pages = code(body.get("reason")), body.get("pages")
+        if word == "unknown":
+            raise NotYet(why, timedelta(hours=1))
+        if word == "no" and why in SITE_LETS_US_NOT_IN:
+            raise NotYet(why, timedelta(hours=6))
+        if word not in ("yes", "no") or not (pages is None or (type(pages) is int and pages >= 0)):
+            raise Silent("UNREADABLE")
+        if word == "no" and why != "SITE_TOO_LARGE":
+            raise No(why)
+        return {"readable": word, "pages": pages, "reason": why if word == "no" else ""}
 
     def ready(self, limit: float | None = None) -> list[str]:
-        return []  # as above: he sees whether it runs
+        body = self.seo.ready(limit)
+        wrong = body.get("wrong") if isinstance(body, dict) else None
+        if not isinstance(wrong, list) or not all(isinstance(w, str) and w in SITE_SETUP for w in wrong):
+            raise Silent("UNREADABLE")
+        return wrong
 
     def run(self, client: str, job: str, try_no: int) -> Result:
-        body = self.seo.audit(f"{job}:site:{try_no}", client)
-        who, status, audit_id = _text(body, "client_id", "status", "audit_id")
+        if not self._invoice:
+            raise No("NO_INVOICE")
+        try:
+            body = self.seo.audit(f"{job}:site:{try_no}", client, self._site, self._invoice)
+        except NotYet as n:  # without a time to wait: a put-off question would come back under a new number, as a new crawl
+            raise NotYet(n.code) from None
+        who, status, order_id = _text(body, "client_id", "status", "order_id")
         if who != client:
             raise No("WRONG_CLIENT")
         if status == "interrupted":
             raise NewTry()
-        if status == "needs_andre":
-            raise NotYet("NEEDS_ANDRE")
         if status == "running":
-            raise NotYet("RUNNING", alert=False)
+            raise NotYet("RUNNING", alert=False)  # the same number again, as above
+        if status == "refused":
+            raise No(code(body.get("reason")))
         if status != "completed":
             raise Silent("UNREADABLE")
         data = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
-        return Result(who, body.get("try_no", try_no), {"audit_id": audit_id}, data)
+        return Result(who, body.get("try_no", try_no), {"audit_id": order_id}, data)
 
     def document(self, client: str, result: bytes) -> bytes:
-        return self.seo.document(json.loads(result)["audit_id"])
+        return self.seo.document(client, json.loads(result)["order_id"])

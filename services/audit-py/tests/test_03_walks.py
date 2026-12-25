@@ -234,8 +234,7 @@ def test_10_continue_does_not_replace_a_gate_that_says_no(w, state, gate):
     "state,product,alert",
     [
         ("INVOICE", "store_audit", "INVOICE_NEEDS_ANDRE"),
-        ("AUDIT", "site_audit", "NEEDS_ANDRE"),
-        ("DOCUMENT", "site_audit", "NEEDS_ANDRE"),
+        ("AUDIT", "site_audit", "AUDIT_TAKES_LONG"),
         ("RELEASE", "store_audit", "REPORT_NEEDS_ANDRE"),
     ],
 )
@@ -392,7 +391,7 @@ def test_12_an_answer_about_another_client_stops_the_job(w, where, product):
             else getattr(desk.near.audits[product], {"store_audit": "detection", "site_audit": "seo"}[product])
         )
         real = getattr(near, name)
-        setattr(near, name, lambda c: {**real(c), "client_id": "shop-2", "connected": True})
+        setattr(near, name, lambda *a: {**real(*a), "client_id": "shop-2", "connected": True})
     run(w, desk, times=4)
     j = desk.book.jobs[job]
     assert j.state == state and j.hold and j.hold_detail == "WRONG_CLIENT" and w.live == []

@@ -34,8 +34,9 @@ from net_legal import HttpLegal
 from net_mail import HttpMail
 from net_orchestrator import HttpOrchestrator
 from net_portal import HttpPortal, Knock
-from plugs import StoreAudit
-from ports import Neighbours
+from net_seo import HttpSeo
+from plugs import SiteAudit, StoreAudit
+from ports import Audit, Neighbours
 from store import StoreCorrupt
 
 NAME = "audit-py"
@@ -71,6 +72,9 @@ def build(c: config.Config) -> tuple[Office, AndreDesk]:
         HttpDetection(u["AUDIT_DETECTION_URL"], c.detection_key_id, c.detection_key),
         HttpOrchestrator(u["AUDIT_ORCHESTRATOR_URL"], s["AUDIT_ORCHESTRATOR_TOKEN"]),
     )
+    audits: dict[str, Audit] = {"store_audit": store}
+    if "site_audit" in c.prices:
+        audits["site_audit"] = SiteAudit(HttpSeo(u["AUDIT_SEO_URL"], s["AUDIT_SEO_TOKEN"], s["AUDIT_SEO_CALLER_TOKEN"]))
     near = Neighbours(
         legal=HttpLegal(u["AUDIT_LEGAL_URL"], s["AUDIT_LEGAL_TOKEN"], s["AUDIT_LEGAL_CALLER_TOKEN"]),
         compliance=HttpCompliance(
@@ -79,7 +83,7 @@ def build(c: config.Config) -> tuple[Office, AndreDesk]:
         finance=HttpFinance(u["AUDIT_FINANCE_URL"], s["AUDIT_FINANCE_TOKEN"], s["AUDIT_FINANCE_CALLER_TOKEN"]),
         mail=HttpMail(u["AUDIT_MAIL_URL"], c.mail_key, c.mail_from, c.portal_origin, c.reply_to, c.settings.link_days),
         files=None,  # type: ignore[arg-type]  # ``open_desk`` puts the folder's own in
-        audits={"store_audit": store},
+        audits=audits,
         portal=HttpPortal(c.portal_origin, link_key, knock),
     )
     others = [v for k, v in s.items() if k != "AUDIT_ANDRE_APPROVAL_TOKEN"]

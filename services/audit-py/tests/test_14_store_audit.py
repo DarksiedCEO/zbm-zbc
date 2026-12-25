@@ -275,9 +275,9 @@ def test_audits_that_were_begun_and_interrupted_are_counted(tmp_path):
     w.walk(desk, job, to="AUDIT")
     asked = []
 
-    def interrupted(request_id, client):
+    def interrupted(request_id, client, site, invoice):
         asked.append(request_id)
-        return {"client_id": client, "audit_id": "site-1", "status": "interrupted"}
+        return {"client_id": client, "order_id": "site-1", "status": "interrupted"}
 
     desk.near.audits["site_audit"].seo.audit = interrupted
     for _ in range(12):

@@ -13,6 +13,7 @@ import threading
 from typing import Any, Callable, Mapping
 
 import at_the_button
+import by_product
 import our_rules
 import states as st
 from book import Book, Job
@@ -31,6 +32,9 @@ from ways_out import act, way
 from worker import BY_NAME, SOW_OF, Worker
 
 MAX_OPEN = 20
+CANNOT, REFUSED_THERE = ({w.cannot for w in by_product.OF.values()}, {w.refused for w in by_product.OF.values()})
+# https or http and a plain host name: no path, no port, no user, nothing to misread
+_SITE = re.compile(r"https?://(?=[a-z0-9.-]{4,253}\Z)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]\Z")
 _CLIENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
 _PRICE = re.compile(r"[1-9][0-9]{0,6}\.[0-9]{2}\Z")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,99}\Z")
@@ -141,7 +145,8 @@ class AuditDesk:
             raise Unavailable("FILES_SILENT") from None
 
     def _order(self, o: Any) -> dict:
-        if not isinstance(o, dict) or set(o) != {"order_id", "client_id", "product", "price", "contact", "facts"}:
+        site = {"site"} if isinstance(o, dict) and o.get("product") == "site_audit" else set()
+        if not isinstance(o, dict) or set(o) != {"order_id", "client_id", "product", "price", "contact", "facts"} | site:
             raise Refused("ORDER_FORM")
         contact = o["contact"]
         ok = (
@@ -153,6 +158,7 @@ class AuditDesk:
             and set(contact) == {"email"}
             and isinstance(contact["email"], str)
             and _EMAIL.match(contact["email"])
+            and (not site or (isinstance(o["site"], str) and _SITE.match(o["site"])))
             and isinstance(o["facts"], dict)
             and not {"legal_documents", "sanctions_attestation_id"} & set(o["facts"])  # Legal's and Compliance's own
         )
@@ -359,14 +365,14 @@ class AuditDesk:
             return (rules,) if rules else None
         j = self.book.jobs[job]
         if j.at_rest or job not in self.worker.waits:
-            return (self.worker.why_not(j),) if cause == "STORE_CANNOT_BE_READ" else None
+            return (self.worker.why_not(j),) if cause in CANNOT else None
         if cause == "PROVIDER_SILENT" and j.silent is not None:
             return (j.silent.upper(),)  # which service
         if cause == j.hold:
             return (j.hold_detail,)
-        if cause == "STORE_CANNOT_BE_READ":
+        if cause in CANNOT:
             return (self.worker.why_not(j),)
-        if cause == "STORE_REFUSED_AT_PAYMENT" and cause in self.worker.waits[job]:
+        if cause in REFUSED_THERE and cause in self.worker.waits[job]:
             return (at_the_button.why(j),)
         return (None,) if cause in self.worker.waits[job] else None
 

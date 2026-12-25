@@ -20,6 +20,9 @@ WHEN = {
     "reminder_contract": "documents not accepted after 3 and 7 days",
     "reminder_access": "store not readable after 1, 3 and 7 days",
     "store_cannot_be_audited": "the store is too large, or does not sell in US dollars; before any invoice",
+    "site_proof": "a site audit: at once, and after 1, 3 and 7 days, until the file is there",
+    "site_does_not_let_us_in": "the site does not answer or refuses our crawler, after 1, 3 and 7 days",
+    "site_cannot_be_audited": "the site has too many pages; before any invoice",
     "audit_takes_longer": "paid 7 days ago and no report yet; once",
 }
 
@@ -32,7 +35,7 @@ def page() -> str:
         "# To the client",
     ]
     for kind in mail_texts.CLIENT:
-        said = mail_texts.compose(kind, {"token": "<link>"}, "", Settings().link_days)
+        said = mail_texts.compose(kind, {"token": "<link>", "line": "<his line>", "site": "<his site>"}, "", Settings().link_days)
         text = said["text"].replace("/report/<link>", "<link>").replace("/pay/<link>", "<link>").strip()
         out += [f"## {said['subject']}", f"*Sent: {WHEN[kind]}.*", text]
     out += [

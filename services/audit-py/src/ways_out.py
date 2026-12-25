@@ -98,6 +98,21 @@ WAITS = {
         "Andre stops the order; or a new press finds the store in order; at the latest day 14", SOON
     ),
     "STORE_NOT_CHECKED_AT_PAYMENT": Way("the client presses again and detection answers", SOON),
+    "SITE_CANNOT_BE_READ": Way("nothing: the order is closed before any money, and the client is told", SOON),
+    "SITE_REFUSAL_NOT_SENT": Way("nothing: Andre tells the client that his site cannot be audited", SOON),
+    "SITE_REFUSED_AT_PAYMENT": Way(
+        "Andre stops the order; or a new press finds the site in order; at the latest day 14", SOON
+    ),
+    "SITE_NOT_CHECKED_AT_PAYMENT": Way("the client presses again and seo-py answers", SOON),
+    "SITE_REFUSES_US": Way("the client lets our crawler in; at the latest day 14", LONG),
+    "SITE_ROBOTS_KEEPS_US_OUT": Way("the client lets our crawler in; at the latest day 14", LONG),
+    "SITE_DOES_NOT_ANSWER": Way("the site answers; at the latest day 14", HOUR),
+    "SITE_NOT_SET_UP": Way("Andre sets the client up at seo-py: site, Finance client", HOUR),
+    "SITE_AUDITS_OFF": Way("Andre releases the capability checks at seo-py", HOUR),
+    "CRAWLER_NOT_SEEN": Way("the crawler asks seo-py for work again", HOUR),
+    "FINANCE_NOT_CONFIGURED": Way("Andre has seo-py's settings for Finance set", HOUR),
+    "COMPLIANCE_NOT_CONFIGURED": Way("Andre has seo-py's settings for Compliance set", HOUR),
+    "RUNNING": Way("the crawl ends and is judged", SOON),
     "REFUSAL_NOT_SENT": Way("nothing: Andre tells the client that his store cannot be audited", SOON),
     "STORE_READ_NOT_FINISHED": Way("the read of a big store goes on by itself", SOON),
     "STORE_SYNC_IN_PROGRESS": Way("the other read of this store ends", SOON),

@@ -48,8 +48,12 @@ class Killed(BaseException):
     """The process dies here. Nothing in the service may catch it."""
 
 
+SITE = "https://shop.example"
+
+
 def order(order_id="order-0001", client="shop-1", product="store_audit", **more):
     return {
+        **({"site": SITE} if product == "site_audit" else {}),
         "order_id": order_id,
         "client_id": client,
         "product": product,
@@ -93,6 +97,8 @@ class World:
         self.snapshots: dict[str, int] = {}
         self.site_runs: dict[str, dict] = {}
         self.site_started: set[str] = set()
+        self.site_look: dict = {}
+        self.wrong_seo: list[str] = []
         self.rendered: set[str] = set()
         self.sent: dict[str, dict] = {}
         self.sent_times: dict[str, int] = {}
@@ -603,26 +609,49 @@ class OrchestratorS(_S):
 
 
 class SeoS(_S):
-    def domain(self, client):
-        return self.w.step("seo.domain", lambda: connection(self.w, client))
+    """seo-py as ``net_seo`` tells it. ``connected`` stands for: he has shown that the site is his."""
 
-    def audit(self, request_id, client):
+    def ready(self, limit=None):
+        return self.w.step("seo.ready", lambda: {"wrong": list(self.w.wrong_seo)})
+
+    def _his(self, client, site):
+        if site != SITE:
+            self.w.wrong.append(f"seo-py was asked about {site!r}")
+
+    def domain(self, client, site):
         def effect():
+            self._his(client, site)
+            on = self.w.connected.get(client, False)
+            if isinstance(on, str):
+                raise NotYet(on)
+            state = "proven" if on is True else "not_proven"
+            return {"client_id": client, "state": state, "line": "zbm-site-check=" + "a" * 32}
+
+        return self.w.step("seo.domain", effect)
+
+    def look(self, client, site, limit=None):
+        def effect():
+            self._his(client, site)
+            return {"client_id": client, "readable": "yes", "pages": 40, "reason": None, **self.w.site_look}
+
+        return self.w.step("seo.look", effect)
+
+    def audit(self, request_id, client, site, invoice):
+        def effect():
+            self._his(client, site)
+            i = self.w.invoices[invoice]
+            if i["status"] != "paid" or i["taken_back"] != "none":
+                self.w.wrong.append("a crawl without a paid invoice")
             run = self.w.site_runs.setdefault(request_id, {"audit_id": f"site-{len(self.w.site_runs) + 1}", "asked": 0})
             run["asked"] += 1
-            status = "completed" if client in self.w.site_started else "needs_andre"
-            body = {"client_id": self.w.scan_client or client, "audit_id": run["audit_id"], "status": status}
+            status = "completed" if client in self.w.site_started else "running"
+            body = {"client_id": self.w.scan_client or client, "order_id": run["audit_id"], "status": status}
             return body if self.w.late_try is None else {**body, "try_no": self.w.late_try}
 
         return self.w.step("seo.audit", effect)
 
-    def document(self, audit_id):
-        def effect():
-            if not self.w.rendered:
-                raise NotYet("NEEDS_ANDRE")
-            return page("site report " + audit_id)
-
-        return self.w.step("seo.document", effect)
+    def document(self, client, audit_id):
+        return self.w.step("seo.document", lambda: page("site report " + audit_id))
 
 
 class MailS(_S):

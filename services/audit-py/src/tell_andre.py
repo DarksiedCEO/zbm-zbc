@@ -21,7 +21,9 @@ from worker import sow_number
 ONCE = frozenset(
     {
         "STORE_CANNOT_BE_READ",
+        "SITE_CANNOT_BE_READ",
         "REFUSAL_NOT_SENT",
+        "SITE_REFUSAL_NOT_SENT",
         "REMINDER_NOT_SENT",
         "NOTICE_NOT_SENT",
         "ORDERS_REFUSED",

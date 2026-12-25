@@ -32,6 +32,10 @@ SCAN_SETUP = frozenset(
         "DETECTION_UNREADABLE",
     }
 )
+# the same for the audit of a site: seo-py's words
+SITE_SETUP = frozenset(
+    {"SITE_AUDITS_OFF", "SITE_NOT_SET_UP", "FINANCE_NOT_CONFIGURED", "COMPLIANCE_NOT_CONFIGURED", "CRAWLER_NOT_SEEN"}
+)
 SCAN_SILENT = {"LEDGER_SILENT": "ledger", "DETECTION_SILENT": "detection"}  # a neighbour that gave it no answer
 
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{1,48}\Z")
@@ -126,11 +130,13 @@ class Audit(Protocol):
 
     repeatable: bool
 
+    # the plug for one order: what only the order knows (the site) and the invoice, once there is one
+    def for_order(self, order: dict, invoice: str | None) -> Audit: ...
     def check_access(self, client: str) -> bool: ...  # ready; or not yet
     def access_gone(self, client: str) -> bool: ...
     # {readable: yes|no, orders, reason}; None: nothing to measure
     def measure(self, client: str, limit: float | None = None) -> dict | None: ...
-    # what would stop any audit now: words of SCAN_SETUP, SCAN_SILENT; []: nothing
+    # what would stop any audit now: words of SCAN_SETUP, SITE_SETUP, SCAN_SILENT; []: nothing
     def ready(self, limit: float | None = None) -> list[str]: ...
     def run(self, client: str, job: str, try_no: int) -> Result: ...
     def document(self, client: str, result: bytes) -> bytes: ...

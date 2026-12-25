@@ -159,6 +159,7 @@ def test_a_wrong_setting_refuses_the_start(more):
 def test_every_kind_the_job_sends_has_its_words_and_no_other():
     import inspect
 
+    import by_product
     import pay_link
     import worker
 
@@ -167,7 +168,9 @@ def test_every_kind_the_job_sends_has_its_words_and_no_other():
     assert sent == {"payment_page", "reminder_payment"}
     sent |= set(re.findall(r'self\._mail\(\s*j,\s*[^,]+,\s*"([a-z_]+)"', source)) - {"reminder_"}
     sent |= set(re.findall(r'"(reminder_[a-z]+)"', source))
-    assert sent == set(mail_texts.CLIENT)
+    sent |= {kind for words in by_product.OF.values() for kind in (words.cannot_mail, words.access_mail)}
+    assert '"site_proof" if asks_for else kind' in source
+    assert sent | {"site_proof"} == set(mail_texts.CLIENT)
     for kind in mail_texts.CLIENT:
         said = mail_texts.compose(kind, {"token": "T0K"}, PORTAL, 30)
         assert ("T0K" in said["text"]) == (kind in mail_texts.PATHS) and "{" not in said["text"]
@@ -304,7 +307,7 @@ def paid_and_waiting(w, state="RELEASE", product="store_audit"):
 
 
 @pytest.mark.parametrize(
-    "state, product", [("AUDIT", "site_audit"), ("DOCUMENT", "site_audit"), ("RELEASE", "store_audit")]
+    "state, product", [("AUDIT", "site_audit"), ("RELEASE", "store_audit")]
 )
 def test_a_client_who_waits_a_week_after_paying_hears_it_once(w, state, product):
     desk, job, to = paid_and_waiting(w, state, product)

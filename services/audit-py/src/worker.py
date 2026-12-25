@@ -18,6 +18,7 @@ from typing import Any, Callable, Iterator
 
 import at_the_button
 import before_money
+import by_product
 import our_rules
 import pay_link
 import report_page
@@ -29,7 +30,8 @@ from journal import Journal
 from ledger import canonical, sha
 from links import CannotSay, ReportLinks, token_sha
 from net_detection import WAIT
-from ports import Neighbours, NewTry, No, NotAskedAgain, NotYet, Silent
+from plugs import SITE_LETS_US_NOT_IN
+from ports import SITE_SETUP, Audit, Neighbours, NewTry, No, NotAskedAgain, NotYet, Silent
 from settings import Settings
 
 DEADLINE = pay_link.DEADLINE
@@ -39,8 +41,8 @@ RETRY = (1, 5, 15, 60)  # minutes; then hourly
 WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED, st.CLOSING, st.REFUND_DUE)
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
 LATE_AFTER = timedelta(days=7)  # from the payment: then the client hears once that it takes longer
-OUR_SETUP = frozenset({"CONNECTIONS_NOT_CONFIGURED", "AUDIT_CHECKS_OFF"}) | before_money.FAULTS
-BY_NAME = OUR_SETUP | WAIT.keys() | {our_rules.IS_OVER, at_the_button.REFUSED}  # a hold for one of these is told by it
+OUR_SETUP = frozenset({"CONNECTIONS_NOT_CONFIGURED", "AUDIT_CHECKS_OFF"}) | before_money.FAULTS | SITE_SETUP
+BY_NAME = OUR_SETUP | WAIT.keys() | {our_rules.IS_OVER, *(w.refused for w in by_product.OF.values())}  # a hold for one of these is told by it
 A_YES_IS_FRESH = timedelta(minutes=10)  # an older "the store can be read" is asked for again before the invoice
 # what only the client can do about his store before the invoice: he is reminded as for a store that is not connected
 CLIENTS_PART = frozenset(
@@ -52,6 +54,7 @@ CLIENTS_PART = frozenset(
         "STORE_TOKEN_HAS_WRITE_SCOPE",
         "STORE_TOKEN_EXCESS_SCOPE",
         "STORE_SHOP_UNAVAILABLE",
+        *SITE_LETS_US_NOT_IN,
     }
 )
 REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7), st.INVOICE: (1, 3, 7)}  # INVOICE: only when a right is gone
@@ -569,11 +572,17 @@ class Worker:
             return self._saved(j, j.contact_sha, "contact")["email"]
         return self._saved(j, j.order_sha, "order")["contact"]["email"]
 
-    def _remind(self, j: Job) -> None:
-        due = [d for d in REMIND[j.state] if self._age(j) >= timedelta(days=d)]
+    def _plug(self, j: Job) -> Audit:
+        order = self._saved(j, j.order_sha, "order") if j.product == "site_audit" else {}
+        return self.near.audits[j.product].for_order(order, j.invoice)
+
+    def _remind(self, j: Job, asks_for: dict[str, str] | None = None) -> None:
+        """``asks_for``: he has to do something that nobody has told him yet, so he hears of it at once."""
+        due = [d for d in ((0,) if asks_for else ()) + REMIND[j.state] if self._age(j) >= timedelta(days=d)]
+        kind = "reminder_contract" if j.state == st.CONTRACT else by_product.OF[j.product].access_mail
         if due:
             try:
-                self._mail(j, f"day{due[-1]}", "reminder_contract" if j.state == st.CONTRACT else "reminder_access")
+                self._mail(j, f"day{due[-1]}", "site_proof" if asks_for else kind, **(asks_for or {}))
             except No:
                 self._alert(j, "REMINDER_NOT_SENT")
 
@@ -675,14 +684,21 @@ class Worker:
         return (st.EV_YES, "ALLOW") if self._allowed(j) else (st.EV_CANNOT, self._refusal(why))
 
     def _step_access(self, j: Job) -> Found | None:
-        if self._ask(j, "audit", lambda: self.near.audits[j.product].check_access(j.client)):
+        plug = self._plug(j)
+        try:
+            mine = self._ask(j, "audit", lambda: plug.check_access(j.client))
+        except NotYet as n:
+            if n.code in OUR_SETUP:
+                raise No(n.code) from None
+            raise
+        if mine:
             return self._measured(j)
-        self._remind(j)
+        self._remind(j, getattr(plug, "asks_for", None))
         return None
 
     def _measured(self, j: Job) -> Found | None:
         """No invoice before it is known that the store can be read. A no is told to the client and ends the order."""
-        plug = self.near.audits[j.product]
+        plug, words = self._plug(j), by_product.OF[j.product]
         mine = [c for k, c in j.calls.items() if k.startswith(j.key("measure"))]
         if self._put_off(mine):
             if mine[-1].code in CLIENTS_PART:
@@ -703,12 +719,12 @@ class Worker:
             raise
         if size.get("readable", "yes") == "yes":
             return st.EV_YES, "CONNECTED"
-        self._alert(j, "STORE_CANNOT_BE_READ")
+        self._alert(j, words.cannot)
         try:
-            self._mail(j, "no-audit", "store_cannot_be_audited")
+            self._mail(j, "no-audit", words.cannot_mail)
         except No:
-            self._alert(j, "REFUSAL_NOT_SENT")
-        return st.EV_NO_AUDIT, "STORE_CANNOT_BE_READ"
+            self._alert(j, words.not_told)
+        return st.EV_NO_AUDIT, words.cannot
 
     def _fresh_yes(self, c: Call) -> bool:
         return c.answer == "yes" and _since(self.now(), c.at) < A_YES_IS_FRESH
@@ -716,9 +732,7 @@ class Worker:
     def _still_readable(self, j: Job) -> Found | None:
         """Right before the invoice. ``YES``, or what stands in the way. A yes ages: the store grows, a right goes."""
         said = [c for k, c in j.calls.items() if ":measure" in k]
-        if j.product == "site_audit" or (
-            said and self._fresh_yes(said[-1]) and said[-1].facts.get("readable") == "yes"
-        ):
+        if said and self._fresh_yes(said[-1]) and said[-1].facts.get("readable") == "yes":
             return st.EV_YES, "CONNECTED"
         return self._measured(j)
 
@@ -817,7 +831,7 @@ class Worker:
         return None
 
     def _step_audit(self, j: Job) -> Found | None:
-        plug, t = self.near.audits[j.product], j.tries.get(j.state, 0)
+        plug, t = self._plug(j), j.tries.get(j.state, 0)
         mine = [(k, c) for k, c in j.calls.items() if k.startswith(j.key("run"))]
         if mine and mine[-1][1].answer == "yes":
             return st.EV_YES, "RESULT"
@@ -857,7 +871,7 @@ class Worker:
         return st.EV_YES, "RESULT"
 
     def _step_document(self, j: Job) -> Found:
-        plug = self.near.audits[j.product]
+        plug = self._plug(j)
 
         def keep(page: Any) -> dict:
             if not isinstance(page, bytes):

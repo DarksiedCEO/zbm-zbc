@@ -33,6 +33,10 @@ SECRETS = {
     "AUDIT_SERVICE_TOKEN": "what callers of Andre's private routes show here",
     "AUDIT_ANDRE_APPROVAL_TOKEN": "Andre's own token",
 }
+SITE_SECRETS = {
+    "AUDIT_SEO_TOKEN": "the SEO service's service token",
+    "AUDIT_SEO_CALLER_TOKEN": "this service's own token at the SEO service (audit_desk)",
+}
 URLS = {
     "AUDIT_LEDGER_URL": "the ledger",
     "AUDIT_LEGAL_URL": "Legal",
@@ -127,8 +131,18 @@ def load(env: Mapping[str, str] | None = None) -> Config:
 
     price = text("AUDIT_PRICE_STORE_AUDIT", "the price of the store audit, for example 750.00")
     fits("AUDIT_PRICE_STORE_AUDIT", price, _PRICE.match(price), "dollars and cents, as 750.00")
-    if (env.get("AUDIT_PRICE_SITE_AUDIT") or "").strip():
-        wrong.append("AUDIT_PRICE_SITE_AUDIT is set, but this version cannot do site audits yet. Take it away.")
+    prices = {"store_audit": price}
+    if (env.get("AUDIT_PRICE_SITE_AUDIT") or "").strip():  # without a price no site audit is sold
+        prices["site_audit"] = site_price = text("AUDIT_PRICE_SITE_AUDIT", "the price of the site audit")
+        fits("AUDIT_PRICE_SITE_AUDIT", site_price, _PRICE.match(site_price), "dollars and cents, as 350.00")
+        what = "the SEO service, which is needed because a price for site audits is set"
+        urls["AUDIT_SEO_URL"] = _url("AUDIT_SEO_URL", text("AUDIT_SEO_URL", f"the address of {what}"), wrong)
+        for name, what in SITE_SECRETS.items():
+            value = text(name, what)
+            secrets[name] = fits(name, value, _SECRET.match(value), "32 to 512 printable characters without a space")
+            twin = next((n for n, v in {**all_secret, **secrets}.items() if v == value and n != name), None)
+            if value and twin:
+                wrong.append(f"{name} and {twin} are the same. Each secret must be its own.")
 
     folder = text("AUDIT_DATA_DIR", "the folder on the lasting disk where the desk keeps its log and files")
     if folder and not (os.path.isabs(folder) and Path(folder).is_dir() and os.access(folder, os.W_OK | os.X_OK)):
@@ -150,7 +164,7 @@ def load(env: Mapping[str, str] | None = None) -> Config:
         data_dir=folder,
         bind=(env.get("AUDIT_BIND_ADDR") or "127.0.0.1").strip(),
         port=port,
-        prices={"store_audit": price},
+        prices=prices,
         urls=urls,
         detection_key_id=key_id,
         mail_from=sender,

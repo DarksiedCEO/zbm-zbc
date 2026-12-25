@@ -177,7 +177,7 @@ class AndreDesk:
             "order": sow_number(j.id),
             "client": j.client,
             "product": j.product,
-            "stands": words.STATES[j.state],
+            "stands": words.SITE_ACCESS if (j.product, j.state) == ("site_audit", "ACCESS") else words.STATES[j.state],
             "state": j.state,
             "since": iso(j.since) if j.since else None,
             "needs_you": any(w["code"] not in words.NO_STEP for w in waits),

@@ -20,7 +20,7 @@ class Plain(NamedTuple):
 ITSELF = "You have nothing to do."
 WAITS = "the order waits. Nothing is lost and nobody is charged."
 PAID_WAITS = "the client has paid and waits for his report. After a week he gets one mail that it takes longer."
-NO_INVOICE = "no store audit gets an invoice or a payment page, and nobody is charged for one."
+NO_INVOICE = "no audit gets an invoice or a payment page, and nobody is charged for one."
 CLOSES = "the order closes by itself on day 14, and nobody is charged."
 
 WORDS: dict[str, Plain] = {
@@ -235,6 +235,84 @@ WORDS: dict[str, Plain] = {
         "You have nothing to do now: we ask again every hour.",
         WAITS,
     ),
+    "SITE_CANNOT_BE_READ": Plain(
+        "A client's site is too large for our audit: the order was closed, nothing was charged",
+        "We looked at the site before the invoice. It names more pages than one of our crawls reads.",
+        "You have nothing to do. The client got a mail that says so.",
+        "the order stays closed.",
+    ),
+    "SITE_REFUSAL_NOT_SENT": Plain(
+        "A client was not told that we cannot audit his site",
+        "His order was closed and nothing was charged, but our mail to him was refused.",
+        "Tell him yourself, by phone or another address.",
+        "he does not know why nothing happens.",
+    ),
+    "SITE_REFUSED_AT_PAYMENT": Plain(
+        "A client wanted to pay, and we cannot audit his site any more",
+        "We looked at the site once more when he pressed the button. He got no payment page and was not charged by us.",
+        "Stop the order and void its invoice in Finance. Or wait: if he presses again, we look again.",
+        CLOSES,
+    ),
+    "SITE_NOT_CHECKED_AT_PAYMENT": Plain(
+        "A client wanted to pay, and we could not look at his site",
+        "Our SEO service did not answer in time, so he got no payment page. He was asked to try again.",
+        "Nothing, if it was once. If it goes on, have that service looked at.",
+        "he can try again at any time until day 14.",
+    ),
+    "SITE_REFUSES_US": Plain(
+        "A client's site turns our crawler away",
+        "The site answers, but not to our crawler. He is asked by mail to let it in.",
+        "Nothing now. We try again every six hours.",
+        CLOSES,
+    ),
+    "SITE_ROBOTS_KEEPS_US_OUT": Plain(
+        "A client's site tells crawlers to stay out",
+        "A file on the site forbids our crawler the home page. He is asked by mail to let it in.",
+        "Nothing now. We try again every six hours.",
+        CLOSES,
+    ),
+    "SITE_DOES_NOT_ANSWER": Plain(
+        "A client's site does not answer",
+        "We could not reach the site. That says nothing about its size, so there is no invoice.",
+        "Nothing now. We try again, and he is reminded.",
+        CLOSES,
+    ),
+    "SITE_NOT_SET_UP": Plain(
+        "A client who ordered a site audit is not set up in the SEO department",
+        "The client, the site or his number at Finance is missing there.",
+        "Have him set up there with this site. The order then goes on by itself.",
+        WAITS,
+    ),
+    "SITE_AUDITS_OFF": Plain(
+        "Site audits are switched off in the SEO department",
+        "The switch that lets our crawls in is off. This is our side, not the client's.",
+        "Switch it on there when you want site audits to be sold.",
+        "no site audit gets an invoice, and who has paid waits for his report.",
+    ),
+    "CRAWLER_NOT_SEEN": Plain(
+        "Our crawler has not asked for work",
+        "The SEO department has not heard from our crawler for more than an hour, so a paid audit would not begin.",
+        "Have the crawler looked at.",
+        "no site audit gets an invoice, and who has paid waits for his report.",
+    ),
+    "FINANCE_NOT_CONFIGURED": Plain(
+        "The SEO department cannot ask Finance",
+        "Its settings for Finance are missing, so it cannot see that an audit was paid.",
+        "Have them set.",
+        "no site audit gets an invoice, and who has paid waits for his report.",
+    ),
+    "COMPLIANCE_NOT_CONFIGURED": Plain(
+        "The SEO department cannot ask Compliance",
+        "Its settings for Compliance are missing, so it cannot see that a client is allowed.",
+        "Have them set.",
+        "no site audit gets an invoice, and who has paid waits for his report.",
+    ),
+    "CRAWL_TOO_HEAVY": Plain(
+        "A paid site is too much for our crawl",
+        "The site was read, and judging it needs more memory or time than we allow.",
+        "Have the limit looked at, then let the order go on. Or stop it and refund the client.",
+        PAID_WAITS,
+    ),
     "INVOICE_NEEDS_ANDRE": Plain(
         "An invoice waits for your yes",
         "The invoice for an audit is drafted. It goes to nobody before you say yes.",
@@ -352,9 +430,9 @@ WORDS: dict[str, Plain] = {
         PAID_WAITS,
     ),
     "NEEDS_ANDRE": Plain(
-        "A site audit waits for you",
-        "This audit does not start, or its report is not made, before you say so.",
-        "Start it in the SEO department.",
+        "An audit waits for you",
+        "This audit does not go on before you have done your part at the service that runs it.",
+        "Look at the order there.",
         PAID_WAITS,
     ),
     "REPORT_REFUSED": Plain(
@@ -626,6 +704,10 @@ UNKNOWN = Plain(
 NO_STEP = frozenset(
     {
         "STORE_CANNOT_BE_READ",
+        "SITE_CANNOT_BE_READ",
+        "SITE_REFUSES_US",
+        "SITE_ROBOTS_KEEPS_US_OUT",
+        "SITE_DOES_NOT_ANSWER",
         "COUNT_NOT_EXACT",
         "ADDRESS_NEEDS_NEW_PAGE",
         "INVOICE_NOT_KNOWN",
@@ -668,7 +750,7 @@ REFUSED = {
     "NO_SUCH_JOB": "There is no order with this number.",
     "OLD_ACT": "You have done something else with this order since. Open the order again.",
     "OLD_MOVE_NUMBER": "The order has moved on since you looked. Open the order again.",
-    "ORDER_FORM": "The order is not complete or not readable.",
+    "ORDER_FORM": "The order is not complete or not readable. A site audit needs the address of the site, as https://example.com.",
     "ORDER_ID_USED": "This order number was used before, for another order.",
     "PRODUCT_NOT_SOLD": "We do not sell this kind of audit at the moment.",
     "REQUEST_ID_USED": "This was sent before with something else in it. Nothing was done; start again.",
@@ -705,6 +787,7 @@ STATES = {
     "CHARGED_BACK": "closed; the bank took the money back",
     "CLOSED_BY_ANDRE": "closed by you",
 }
+SITE_ACCESS = "waits for the client to show that the site is his, and for a look at it"
 # What he reads when an act is taken
 DONE = {
     "stop": "The order is stopped. It closes as soon as no payment can arrive any more.",
