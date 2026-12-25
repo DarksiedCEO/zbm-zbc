@@ -96,6 +96,45 @@ def test_a_sanctions_hit_closes_it_and_the_job_is_not_told_why():
     assert out["sanctions_grounded"] is None and out["ruling_id"] is None
 
 
+def test_an_old_request_gives_the_decision_as_it_is_now_and_never_replaces_the_newer_ruling():
+    """Red team M15 (revenant): r1 yes, r2 no; r1 again used to answer the old yes."""
+    h = harness()
+    attest(h, "acme-1")
+    a = ask(h, request_id="r1")
+    assert a["allowed"] is True and a["superseded"] is False
+    h.clock.advance(minutes=20)
+    b = ask(h, request_id="r2", legal_documents=[{**MSA, "doc_id": "sow"}])
+    assert b["allowed"] is False and read(h)["decision"] == "REFUSE"
+    h.clock.advance(hours=1)
+    rulings = len(h.svc.rulings)
+    for forget in (False, True):
+        if forget:
+            h.svc.idem.clear()                                                  # evicted: the ruling itself remembers
+        old = ask(h, request_id="r1")
+        assert old["allowed"] is False and old["superseded"] is True and old["ruling_id"] == b["ruling_id"]
+    assert len(h.svc.rulings) == rulings and read(h)["decision"] == "REFUSE"
+    ask(h, request_id="r3")
+    assert read(h)["decision"] == "ALLOW" and ask(h, request_id="r2", legal_documents=[{**MSA, "doc_id": "sow"}])[
+        "allowed"] is True                                                      # as it is now, both ways
+
+
+def test_one_request_judged_no_yes_no_yes_always_ends_as_the_current_decision():
+    h = harness()
+    assert ask(h, request_id="r1")["allowed"] is False                           # no search yet
+    attest(h, "acme-1")
+    seen = set()
+    for step in range(4):
+        out = ask(h, request_id="r1")
+        assert out["allowed"] is True and read(h)["decision"] == "ALLOW", step
+        assert ask(h, request_id="r1")["ruling_id"] == out["ruling_id"]          # nothing changed: the same ruling
+        seen.add(out["ruling_id"])
+        h.clock.advance(hours=1)
+        h.svc.attestations.clear()                                              # the search no longer counts
+        assert ask(h, request_id="r1")["allowed"] is False and read(h)["decision"] == "REFUSE"
+        attest(h, "acme-1")
+    assert len(seen) == 4
+
+
 @pytest.mark.parametrize("who", sorted(set(CALLERS) - {"audit_desk"}))
 def test_the_two_routes_are_the_desks_alone(who):
     h = harness()
