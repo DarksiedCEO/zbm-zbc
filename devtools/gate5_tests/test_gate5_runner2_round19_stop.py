@@ -280,7 +280,7 @@ class Table(r18.Base):
 O_ATTESTED = {"merge"}
 
 
-SHOWS = {"stop_without_the_records": 2, "_stop": 1, "show_facts": 1, "said": 1, "say": 1, "confirm_decisions": 2, "_run_writer.on_ready": 1, "_close_locked": 1}
+SHOWS = {"stop_without_the_records": 2, "show_facts": 1, "said": 1, "say": 1, "confirm_decisions": 2, "_run_writer.on_ready": 1, "_close_locked": 1}
 
 
 class EveryState(unittest.TestCase):

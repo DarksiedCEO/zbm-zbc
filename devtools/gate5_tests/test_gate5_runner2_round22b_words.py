@@ -184,7 +184,7 @@ PROGRAMS = {
             "'RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY' + undurable(sighting)",
             "'SITTING1_STOPPED' + ('' if everyone else ':' + NOT_FOR_EVERY_RUN) + undurable(sighting, latched.get(who.place or who.own) == 'SET')",
             "'STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + credential_plan.shortened(safe_text(code), 80) + undurable(marked, latched)",
-            "'STEP_FAILED_STOPPED:' + name + ':STOP_NOT_LATCHED:RUN_STOP_COMMAND_FIRST' + undurable(marked)",
+            "'STEP_FAILED_STOPPED:' + name + ':STOP_NOT_LATCHED' + (undurable(marked) or ':RUN_STOP_COMMAND_FIRST')",
             "'STOP_NOT_WRITTEN' + undurable(sighted)",
             "(str(error) if isinstance(error, Refused) else 'RUN_STOPPED') + left",
             "code + undurable(sighting, run.latched)",

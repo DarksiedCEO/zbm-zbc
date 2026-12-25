@@ -250,7 +250,7 @@ class Matrix(Two):
         self.swap()
         said, text = self.look("stop", self.b)
         self.assertEqual((said, self.typed), (EVERY, ["STOP %s %s" % (a, b)]))
-        self.assertIn("BOTH of these runs are stopped by this", text)
+        self.assertIn("the phrase stops BOTH of these runs", text)
         self.assertIn("put each directory back at its own place", text)
         first, last = [json.loads(x) for x in text.splitlines()]
         self.assertEqual(set(first["the_runs_it_stops"]), {a, b})
@@ -547,7 +547,7 @@ class Said(unittest.TestCase):
         "sitting1_is_stopped": ({"SITTING1_STOPPED"}, "with NOT_FOR_EVERY_RUN and the lines of whose_stop unless every owner is held: Sitting1"),
         "stop_seen_unbound": ({"RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY"}, "no run is there yet: it is said of the path"),
         "stop": ({"INTERRUPTED_NOTHING_STOPPED"}, "nothing"), "main": ({"not needed: a run is stopped whatever became of its plan"}, "help"),
-        "stop_without_the_records": ({"BOTH of these runs are stopped by this. To stop only one of ", "NO_RUN_IS_PROVEN_TO_BE_STOPPED", "STOPPED", "THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED"},
+        "stop_without_the_records": ({"NO_RUN_IS_PROVEN_TO_BE_STOPPED", "STOPPED", "THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED"},
                                      "STOPPED only if every owner is held: Matrix"),
         "whose_stop": ({"nobody can say yet whether the run whose directory this is, "}, "that it is not known")}
 

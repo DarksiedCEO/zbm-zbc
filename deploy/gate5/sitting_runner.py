@@ -5443,7 +5443,7 @@ def halt(run, name, cause, detail='', revoke=False, revoke_steps=()):
                 raise Refused('STEP_FAILED_STOPPED:' + name + ':' + writing + ':' + credential_plan.shortened(safe_text(code), 80)
                               + undurable(marked, latched)) from None
         if not (latched or filed):
-            raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_LATCHED:RUN_STOP_COMMAND_FIRST' + undurable(marked))
+            raise Refused('STEP_FAILED_STOPPED:' + name + ':STOP_NOT_LATCHED' + (undurable(marked) or ':RUN_STOP_COMMAND_FIRST'))  # round 23: kept nowhere: no further command at all
 
 def stop_complete(run):
     """Every layer holds: the key-store latch, the chained STOP record, and no step left open."""
@@ -5934,12 +5934,7 @@ def _stop(d):
             except Refused as e:
                 if str(e).split(':')[0] in ('RUN_NOT_INITIALISED', 'INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY'):
                     raise
-                silent = str(e).split(':')[0] in ('KEYSTORE_READ_FAILED', 'KEYSTORE_WRITE_FAILED')
-                if silent:  # round 23 (N11, rt-siphon stop_slow): the stop will hold, but its records can still be written, and only by another `stop`
-                    show(json.dumps({'records': 'NOT_WRITTEN_BY_THIS_COMMAND', 'next': 'the key store gave no answer in time. This `stop` holds the run all the same (held_by). Then unlock the keychain and '
-                                     'give `stop` again until it answers 0: it writes the records (STOP, and FAIL for a begun step)'}))
-                done = stop_without_the_records(d, str(e))
-                return 'STOPPING' if silent else done
+                return stop_without_the_records(d, str(e))
             seen.append(run)
             claims, anchored = stop_claims(run)
             revoke = revoke_due(run, claims, anchored)  # round 9
@@ -5978,20 +5973,23 @@ def stop_without_the_records(d, code):
     """Round 21/22 (J6, K10, L4, L8, L13): no record can be written now: the run's files or key-store items are gone, damaged or cannot be read, another directory stands at
     its path or none, or another command holds it. A person can stop the run all the same: the markers, the key-store latch and, in the run's own directory, the
     STOP file. Round 23 (N12): the runs are the owners (owners); the question names each of them. If none is proven (the key store does not
-    answer, or was reset), the stop is of this PATH: its marker and the STOP file; no id a file claims is marked. While a run could not be asked, this is not the end of it (exit 3)."""
+    answer, or was reset), the stop is of this PATH: its marker and the STOP file; no id a file claims is marked. While a run could not be asked, this is not the end of it (exit 3).
+    Before the phrase: only what is the matter and what the phrase does. That a stop holds, and by what, is said when it is written."""
     ks = keystore()
     who = owners(d, ks)
     need(who.runs or who.error is not None or _there(d / MANIFEST) is True, code)  # nothing says that a run was ever here
     if not who.runs and who.copy_of is not None and not who.unproven:  # N28: nothing to stop here, and nothing is written
         raise refused_with('THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED', [{'a_copy': A_COPY % who.copy_of[:8], 'its_own_directory': load_manifest(d)[0]['run_dir']}])
     locked = code.split(':')[0] == 'RUN_LOCKED'
+    silent = code.split(':')[0] in ('KEYSTORE_READ_FAILED', 'KEYSTORE_WRITE_FAILED')  # round 23 (N11, rt-siphon stop_slow): the records can still be written, by another `stop`
     ids = [x[:8] for x in who.runs]
     named = {'run_id': who.runs[0]} if len(ids) == 1 else {'run_directory': str(d)} if not ids else {
         'the_runs_it_stops': {who.own[:8]: 'the run whose directory this is', who.place[:8]: 'the run whose place this is: its own directory is elsewhere'}}
     show(json.dumps({'why_no_record_can_be_written': code, **named, 'what_it_means':
-                     'another command is running in this run directory. Your STOP is put beside it, and that command ends the run at its next look (within a second while the writer runs, else before '
-                     'it records or prints anything more)' if locked else
-                     'BOTH of these runs are stopped by this. To stop only one of them: do not answer, put each directory back at its own place, and give `stop` there' if len(ids) == 2 else
+                     'another command is running in this run directory. Type the phrase to put your STOP beside it: that command then ends the run at its next look (within a second while the writer runs, '
+                     'else before it records or prints anything more)' if locked else
+                     'the phrase stops BOTH of these runs. To stop only one of them: do not answer, put each directory back at its own place, and give `stop` there' if len(ids) == 2 else
+                     'the key store gave no answer in time, or refused. Type the phrase to stop the run now, without it' if silent else
                      'this run cannot go on as it is. If this is not the Mac and the user it was begun with, or if you have the missing files: go back to them. Otherwise stop it '
                      'here and contact the coordinator'}))
     with interruptible():
@@ -6003,11 +6001,12 @@ def stop_without_the_records(d, code):
     latched = 'SET' in held_by.values()
     need(sighted.durable or latched or filed, 'STOP_NOT_WRITTEN' + undurable(sighted))
     lines, everyone = whose_stop(who, sighted, held_by)
-    done = everyone and not locked
+    done = everyone and not locked and not silent
     show(json.dumps({'run': 'STOPPED' if done else 'STOPPING' if who.runs else 'NO_RUN_IS_PROVEN_TO_BE_STOPPED', 'anchored': False, 'why': code,
                      'held_by': (['MARKER' if who.runs else 'MARKER_OF_THIS_PATH'] if sighted.durable else []) + (['KEY_STORE'] if latched else []) + (['STOP_FILE'] if filed else []),
                      **(lines if away(who) or not who.runs or not everyone else {}),
-                     **({'next': 'when the other command has ended: give `stop` again, it writes the records'} if locked else {})}))
+                     **({'next': 'when the other command has ended: give `stop` again, it writes the records'} if locked else
+                        {'next': 'the records are not written yet: unlock the keychain and give `stop` again until it answers 0, it writes them (STOP, and FAIL for a begun step)'} if silent else {})}))
     return 'STOPPED' if done else 'STOPPING'
 
 def stop_claims(run):

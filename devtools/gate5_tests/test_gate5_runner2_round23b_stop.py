@@ -74,8 +74,7 @@ class Answers(r18.Base):
                 with patch.object(self.ks, call, side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
                     rc, typed, said = self.stop()
                 self.assertEqual((rc, typed), (3, 1))
-                self.assertEqual(said[0]["records"], "NOT_WRITTEN_BY_THIS_COMMAND")
-                self.assertIn("give `stop` again until it answers 0", said[0]["next"])
+                self.assertIn("give `stop` again until it answers 0", said[-1]["next"])  # said when the stop is written, not before
                 self.assertEqual((self.status_of(STEP), sr.status(self.run)["stopped"]), ("UNKNOWN", True))
                 self.assertLessEqual(len(self.files()), n + 1)  # the STOP file
                 self.assertEqual(self.stop()[0], 0)
