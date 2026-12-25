@@ -78,12 +78,16 @@ class TheList(unittest.TestCase):
         named = {}
 
         def seen(names, judge, closing=None):
-            named[sys._getframe(1).f_code.co_name] = closing
+            who = sys._getframe(1).f_code.co_name
+            named[who] = closing
+            if who == "judge_deployments":
+                raise InterruptedError
             return []
         with unittest.mock.patch.object(sr, "for_each", seen):
             with unittest.mock.patch.object(sr, "ids_are_what_they_say", lambda *a: None):
                 sr.deployments_rule(None, "routing", {}, None)
-            sr.judge_deployments({"services": [{"service": {"name": "compliance"}, "latestDeployment": None}]}, None, {"kind": "sitting"})
+            with self.assertRaises(InterruptedError):  # what it does after for_each is not asked here
+                sr.judge_deployments({"services": []}, None, {"kind": "sitting"})
             with unittest.mock.patch.object(sr, "last_changes", lambda *a: {}), unittest.mock.patch.object(sr, "health_read_before", lambda *a: ""):
                 sr.runs_the_plan({"services": []}, {}, None)
         self.assertEqual(named, {"deployments_rule": "routing", "judge_deployments": None, "runs_the_plan": None})
