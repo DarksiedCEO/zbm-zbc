@@ -66,5 +66,20 @@
  {"file":"src/svc_tenants.py","old":"                self._drop_stopped_crawls()\n                return","new":"                return","tests":"tests/test_crawl_upload.py"},
  {"file":"src/crawl_contract.py","old":"or any(got[name] != summary[\"records\"][name] for name in STREAMS)","new":"","tests":"tests/test_crawl_upload.py"},
  {"file":"src/svc_crawls.py","old":"if s[\"tenant\"] != tid:","new":"if False:","tests":"tests/test_crawl_upload.py"},
- {"file":"src/svc_crawls.py","old":"and e.get(\"payload_sha256\") == want","new":"","tests":"tests/test_crawl_upload.py"}
+ {"file":"src/svc_crawls.py","old":"and e.get(\"payload_sha256\") == want","new":"","tests":"tests/test_crawl_upload.py"},
+ {"file":"src/crawl_today.py","old":"if r[\"status\"] >= 500:","new":"if r[\"status\"] > 503:","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"and not r[\"redirect_loop\"]","new":"","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"and r[\"found_by\"] != \"redirect\"","new":"","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"and not r[\"text_truncated\"]","new":"","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"if r[\"url\"] in named:","new":"if True:","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"or indexed and p.noindex","new":"","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"if p.scripts_unread and","new":"if False and","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"if size > HUGE_BYTES:","new":"if size >= HUGE_BYTES:","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"elif size > PACKED_UNSURE and","new":"elif False and","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"and i.get(\"type\") == \"Product\"","new":"","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"or name in ONE_ANSWER","new":"","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"if p.url not in site.notices","new":"","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"robots.forbids(\"Googlebot\"","new":"robots.forbids(\"ZBM-SEO-Audit\"","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"and r[\"status\"] != 429","new":"","tests":"tests/test_crawl_today.py"},
+ {"file":"src/crawl_today.py","old":"(r[\"status\"] in (401, 403, 429))","new":"False","tests":"tests/test_crawl_today.py"}
 ]

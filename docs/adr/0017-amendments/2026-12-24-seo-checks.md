@@ -94,6 +94,12 @@ judges it yet.
 - **Before the two settings are used in production** they must be added to
   `deploy/docker/maintenance/app_env_names.json`; the maintenance launcher refuses a `SEO_` setting it does not know.
 
+**Judges.** `crawl_rules.judge` (27 rules) and `crawl_today.judge` (15 rules: what stays with today's audit, robots.txt
+and sitemap faults included) give the same form of answer and share no rule. Neither is reached from an entrypoint yet.
+Both say NONE_FOUND only when the crawl was complete and every item was judged. `crawl_today` leaves two kinds of false
+alarm of the page audit out: titles and descriptions of addresses that answered with an error or a redirect, and
+descriptions of pages kept out of search.
+
 ## Not proven
 
 That a page really said what its record says: the crawl is taken from its supplier. The log says how many records are not
