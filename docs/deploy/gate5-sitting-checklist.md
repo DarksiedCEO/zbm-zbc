@@ -1377,6 +1377,8 @@ this warning before READY.
   - writes its file atomically (temp file, fsync, link, never overwriting: `OUT_EXISTS`).
 - writer_binding.py prints every provider-derived string through safe_text. An unexpected error is a named refusal
   (`BINDING_REFUSED: unexpected <type>`), never a traceback.
+  [Round 23] The binding is at its final name complete or not at all. `THIS_DISK_DID_NOT_TAKE_THE_BINDING:<error>` is the disk: make room and give the same command
+  again. `INPUT_NOT_READ:<which>` and `INPUT_IS_NO_JSON:<which>` name the input (original, new_ids or inventory). `OUT_EXISTS`: give another name.
 - A `captured_at` at the end of the calendar refuses `CAPTURED_AT_NOT_CANONICAL` (was an unnamed OverflowError).
 
 **Accepted limit, stated plainly (rt-counterfeit :2218, info).** `converged_values` and the converged export are
