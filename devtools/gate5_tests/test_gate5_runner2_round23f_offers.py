@@ -83,7 +83,7 @@ class TheList(unittest.TestCase):
         with unittest.mock.patch.object(sr, "for_each", seen):
             with unittest.mock.patch.object(sr, "ids_are_what_they_say", lambda *a: None):
                 sr.deployments_rule(None, "routing", {}, None)
-            sr.judge_deployments({"services": []}, None, {"kind": "sitting"})
+            sr.judge_deployments({"services": [{"service": {"name": "compliance"}, "latestDeployment": None}]}, None, {"kind": "sitting"})
             with unittest.mock.patch.object(sr, "last_changes", lambda *a: {}), unittest.mock.patch.object(sr, "health_read_before", lambda *a: ""):
                 sr.runs_the_plan({"services": []}, {}, None)
         self.assertEqual(named, {"deployments_rule": "routing", "judge_deployments": None, "runs_the_plan": None})
