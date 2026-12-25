@@ -20,7 +20,7 @@ _MOVES = allowed_moves()
 class Call:
     """One outside call: intended, and perhaps answered (``yes``, ``no``, ``later``)."""
 
-    at: datetime
+    at: datetime | None
     request: str | None
     answer: str | None = None
     code: str = ""
@@ -41,7 +41,7 @@ class Job:
     client: str
     product: str
     order_sha: str
-    since: datetime  # in this state
+    since: datetime | None  # in this state; None: not known yet, see Book._when
     state: str = TAKEN
     n: int = 0  # moves made
     money_seen: bool = False  # never goes back
@@ -83,29 +83,56 @@ class Job:
     def key(self, name: str) -> str:
         return f"{self.state}:{self.tries.get(self.state, 0)}:{name}"
 
-    def _lift(self, at: datetime) -> None:
-        if self.hold_since:
-            self.held += at - self.hold_since
+    def _lift(self, at: datetime | None) -> None:
+        if self.hold_since and at:
+            self.held += max(at - self.hold_since, timedelta(0))
         self.hold, self.hold_detail, self.hold_since = None, "", None
 
 
 class Book:
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
-        self.latest: datetime | None = None
+        self.desk_alerts: dict[str, str | None] = {}
+        self._waiting: list[tuple[object, str]] = []  # times that the next record with a sure time will fill in
+
+    def _when(self, obj: object, name: str, at: datetime | None) -> None:
+        """A record made while the time was not sure counts from the next record that has one: never too early."""
+        setattr(obj, name, at)
+        if at is None:
+            self._waiting.append((obj, name))
 
     def apply(self, rec: dict) -> None:
-        d, at = rec["data"], parse_iso(rec["at"])
-        self.latest = max(at, self.latest or at)
-        if rec["kind"] == "job_taken":
-            self.jobs[d["job"]] = Job(d["job"], d["order_id"], d["client"], d["product"], d["order_sha256"], at)
-            return
+        d, at = rec["data"], parse_iso(rec["at"]) if rec["at"] is not None else None
+        if at is not None and self._waiting:
+            for obj, name in self._waiting:
+                over = {"hold_since": "hold", "silent_since": "silent"}.get(name)  # it ended before it had a time
+                if getattr(obj, name) is None and (over is None or getattr(obj, over) is not None):
+                    setattr(obj, name, at)
+            self._waiting = []
         handler = getattr(self, f"_on_{rec['kind']}", None)
-        if handler is None or d["job"] not in self.jobs:
+        if handler is None:
             raise BrokenLog("UNKNOWN_RECORD")
-        handler(self.jobs[d["job"]], d, at)
+        if rec["kind"] in ("format", "beat", "desk_alert"):
+            handler(d)
+        elif rec["kind"] == "job_taken":
+            j = Job(d["job"], d["order_id"], d["client"], d["product"], d["order_sha256"], at)
+            self._when(j, "since", at)
+            self.jobs[j.id] = j
+        elif d["job"] not in self.jobs:
+            raise BrokenLog("UNKNOWN_RECORD")
+        else:
+            handler(self.jobs[d["job"]], d, at)
 
-    def _on_moved(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_format(self, d: dict) -> None: ...
+
+    def _on_beat(self, d: dict) -> None: ...
+
+    def _on_job_taken(self) -> None: ...
+
+    def _on_desk_alert(self, d: dict) -> None:
+        self.desk_alerts[d["code"]] = d["day"]
+
+    def _on_moved(self, j: Job, d: dict, at: datetime | None) -> None:
         if (j.state, d["to"]) not in _MOVES or d["from"] != j.state or d["n"] != j.n + 1:
             raise BrokenLog("MOVE_NOT_ALLOWED")
         if (j.state, d["to"]) == (RELEASE, AUDIT):
@@ -114,52 +141,57 @@ class Book:
             for s in (AUDIT, DOCUMENT, RELEASE):
                 j.tries[s] = j.tries.get(s, 0) + 1
         j._lift(at)
-        j.state, j.n, j.since, j.held = d["to"], d["n"], at, timedelta(0)
+        j.state, j.n, j.held = d["to"], d["n"], timedelta(0)
+        self._when(j, "since", at)
         j.act, j.asked_again, j.silent, j.silent_since = None, False, None, None
         j.send_again = False
 
-    def _on_intended(self, j: Job, d: dict, at: datetime) -> None:
-        j.calls[d["key"]] = Call(at, d["request"])
+    def _on_intended(self, j: Job, d: dict, at: datetime | None) -> None:
+        c = j.calls[d["key"]] = Call(at, d["request"])
+        self._when(c, "at", at)
 
-    def _on_answered(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_answered(self, j: Job, d: dict, at: datetime | None) -> None:
         c = j.calls[d["key"]]
         c.answer, c.code, c.facts = d["answer"], d["code"], d["facts"]
         for name in ("invoice", "invoice_sha", "result_sha", "report_sha"):
             if name in d["facts"]:
                 setattr(j, name, d["facts"][name])
 
-    def _on_again(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_again(self, j: Job, d: dict, at: datetime | None) -> None:
         if d["new_try"]:
             j.tries[j.state] = j.tries.get(j.state, 0) + 1
             j._lift(at)
         j.asked_again = False
 
-    def _on_contract(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_contract(self, j: Job, d: dict, at: datetime | None) -> None:
         j.legal_ref, j.msa_ref = d["legal_ref"], d["msa_ref"]
 
-    def _on_held(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_held(self, j: Job, d: dict, at: datetime | None) -> None:
         j._lift(at)
-        j.hold, j.hold_detail, j.hold_since = d["code"], d["detail"], at
+        j.hold, j.hold_detail = d["code"], d["detail"]
+        self._when(j, "hold_since", at)
 
-    def _on_lifted(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_lifted(self, j: Job, d: dict, at: datetime | None) -> None:
         j._lift(at)
 
-    def _on_silent(self, j: Job, d: dict, at: datetime) -> None:
-        j.silent, j.silent_since = d["who"], j.silent_since or at
+    def _on_silent(self, j: Job, d: dict, at: datetime | None) -> None:
+        if j.silent is None:
+            self._when(j, "silent_since", at)
+        j.silent = d["who"]
 
-    def _on_heard(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_heard(self, j: Job, d: dict, at: datetime | None) -> None:
         j.silent = j.silent_since = None
 
-    def _on_money_seen(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_money_seen(self, j: Job, d: dict, at: datetime | None) -> None:
         j.money_seen = True
 
-    def _on_alert(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_alert(self, j: Job, d: dict, at: datetime | None) -> None:
         j.alerts[d["code"]] = d["day"]
 
-    def _on_cancel(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_cancel(self, j: Job, d: dict, at: datetime | None) -> None:
         j.cancelled, j.words = True, j.words + 1
 
-    def _on_act(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_act(self, j: Job, d: dict, at: datetime | None) -> None:
         j.words += 1
         if d["act"] == "continue":
             j.asked_again = True
@@ -167,7 +199,7 @@ class Book:
             j.stopped = j.stopped or d["act"] == "stop"
             j.act = Act(d["act"], d["sha256"], d["reason"])
 
-    def _on_address(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_address(self, j: Job, d: dict, at: datetime | None) -> None:
         j.words += 1
         j.contact_sha, j.addresses = d["contact"], j.addresses + 1
         if j.state in (DELIVERY, DELIVERED):  # new keys: a new link and a new message
@@ -176,8 +208,8 @@ class Book:
             if j.hold == "DELIVERY_REFUSED":
                 j._lift(at)
 
-    def _on_old_link_ended(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_old_link_ended(self, j: Job, d: dict, at: datetime | None) -> None:
         j.old_link = False
 
-    def _on_wiped(self, j: Job, d: dict, at: datetime) -> None:
+    def _on_wiped(self, j: Job, d: dict, at: datetime | None) -> None:
         j.wiped = True

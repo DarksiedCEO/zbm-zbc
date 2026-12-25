@@ -3,12 +3,11 @@
 import json
 import os
 import random
-from datetime import timedelta
 
 import pytest
 import states as st
 from book import Book
-from clock import iso, parse_iso
+from clock import FixedClock, iso, parse_iso
 from errors import Refused, Unavailable
 from standins import ANDRE, Killed, World, order
 from test_03_walks import STRAIGHT, mails
@@ -101,7 +100,7 @@ def test_3_real_processes_that_really_die(tmp_path):
         assert os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]) == 9
         w = World(folder)
         w.__dict__.update(_plain(json.loads((folder / "world").read_text())))
-        w.clock.at = parse_iso(w.__dict__.pop("time"))
+        w.clock = FixedClock(parse_iso(w.__dict__.pop("time")))
         the_same_end(w, *life(w))
 
 
@@ -128,7 +127,7 @@ def _plain(v):
 
 
 def _leave(folder, w):
-    keep = {k: v for k, v in w.__dict__.items() if k not in ("die", "kill_at", "clock")}
+    keep = {k: v for k, v in w.__dict__.items() if k not in ("die", "kill_at", "clock", "ledger_off")}
     (folder / "world").write_text(json.dumps(_tagged({**keep, "time": iso(w.clock.now())})))
     os._exit(9)
 
@@ -279,16 +278,17 @@ def random_life(tmp_path, seed):
 
 
 def _start(w):
+    desk = w.desk()
     for _ in range(50):
-        try:
-            return w.desk()
-        except Unavailable:
-            continue
+        if desk.journal.checked:
+            return desk
+        desk.tick()
     raise AssertionError("does not start")
 
 
 def check(w, desk):
-    assert desk.health()["ok"], desk.health()
+    health = desk.health()  # a start with a silent ledger is honest: it does nothing and says so
+    assert health["errors"] == {} and health["why"] in (None, "NOT_CHECKED_YET"), health
     assert w.wrong == []
     open_ = [j.client for j in desk.book.jobs.values() if j.open]
     assert len(open_) == len(set(open_))
@@ -335,7 +335,7 @@ def test_6_every_open_job_of_a_random_life_can_still_be_ended_by_people(tmp_path
                     desk.act(ANDRE, "continue", j.id, j.n)
                 w.people(desk, j.id)
             desk.tick()
-            w.clock.at += timedelta(days=4)
+            w.clock.advance(days=4)
         left = [(j.state, j.hold, j.hold_detail, j.silent) for j in desk.book.jobs.values() if not j.wiped]
         assert left == [], seed
         desk.close()

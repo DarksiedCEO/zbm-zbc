@@ -93,7 +93,7 @@ class World:
         self.other_sync = False
         self.scan_on_ledger = True
         self.scan_client: str | None = None
-        self.auto = True
+        self.ledger_off = timedelta(0)
 
     # ---- faults
     def _raise(self, name):
@@ -258,6 +258,11 @@ class World:
         ]
 
 
+def about_jobs(desk) -> int:
+    """Records about jobs: the hourly beat and the format line are not counted."""
+    return sum("job" in r["data"] for r in desk.log.records)
+
+
 class _S:
     def __init__(self, w: World):
         self.w = w
@@ -274,12 +279,16 @@ class LedgerS(_S):
         }
 
         def effect():
+            new = event_id not in self.w.events
             if self.w.events.setdefault(event_id, rec) != rec:
                 raise LedgerRefused(event_id)
+            return self.w.clock.true + self.w.ledger_off if new else None  # the ledger has a clock of its own
 
-        self.w.step("ledger.record", effect, LedgerSilent)
+        return self.w.step("ledger.record", effect, LedgerSilent)
 
     def entries(self):
+        if self.w.always.get("ledger.record") == "silent":
+            raise LedgerSilent()
         return list(self.w.events.values())
 
 

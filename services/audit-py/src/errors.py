@@ -17,6 +17,10 @@ class FounderRefused(AuditError):
     """Andre's approval token is missing, wrong or not configured."""
 
 
+class LookAgain(Exception):
+    """Something changed during this look, or before this record: begin again."""
+
+
 class Unavailable(AuditError):
     """The log or the ledger could not take a record. What was asked may still take effect: ask again."""
 

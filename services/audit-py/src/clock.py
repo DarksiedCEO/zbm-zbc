@@ -1,40 +1,105 @@
-"""Injectable clock so expiry, SLA and freshness logic is testable on a fixed date."""
+"""Time is used only while two sources agree (ADR 0056, round 2).
+
+``SystemClock`` reads the wall clock and a clock that only counts forward, also while the machine sleeps
+(CLOCK_BOOTTIME where there is one). ``Timekeeper`` compares the wall clock with the time in the ledger's last fresh
+answer plus what the counting clock measured since. Within ``TOLERANCE`` the time is sure. Otherwise there is no time:
+``now`` raises, and whatever needs a time waits. Nothing here remembers a greatest time.
+"""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import Protocol
+
+TOLERANCE = timedelta(minutes=5)
+SLOW_ANSWER = 60.0  # seconds: an answer that took longer does not say what time it is now
+
+
+class ClockUnsure(Exception):
+    """The wall clock and the ledger do not agree, or the ledger was not heard since the start."""
 
 
 class Clock(Protocol):
     def now(self) -> datetime: ...
 
-    def today(self) -> date: ...
+    def counted(self) -> float:
+        """Seconds that only count forward, from any start."""
+        ...
 
 
 class SystemClock:
+    _BOOT = getattr(time, "CLOCK_BOOTTIME", None)
+
     def now(self) -> datetime:
         return datetime.now(timezone.utc)
 
-    def today(self) -> date:
-        return self.now().astimezone(timezone.utc).date()
+    def counted(self) -> float:
+        return time.monotonic() if self._BOOT is None else time.clock_gettime(self._BOOT)
 
 
 @dataclass
 class FixedClock:
-    """A settable clock (tests, and the live demo scripts never use it)."""
+    """For tests. ``advance``: time passes. Setting ``at``: the wall clock jumps and no time passes. ``sleep``: time
+    passes and the counting clock misses it (a pause it cannot see)."""
 
     at: datetime
+    passed: float = 0.0  # what the counting clock saw
+    true: datetime = field(default=None)  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        self.true = self.true or self.at
 
     def now(self) -> datetime:
         return self.at
 
-    def today(self) -> date:
-        return self.at.astimezone(timezone.utc).date()  # a UTC date whatever tz ``at`` carries (AEGIS N14-14)
+    def counted(self) -> float:
+        return self.passed
 
     def advance(self, **kw) -> None:
-        self.at = self.at + timedelta(**kw)
+        step = timedelta(**kw)
+        self.at, self.true, self.passed = self.at + step, self.true + step, self.passed + step.total_seconds()
+
+    def sleep(self, **kw) -> None:
+        step = timedelta(**kw)
+        self.at, self.true = self.at + step, self.true + step
+
+
+class Timekeeper:
+    def __init__(self, clock: Clock):
+        self._clock = clock
+        self._heard: tuple[datetime, float] | None = None
+
+    def counted(self) -> float:
+        return self._clock.counted()
+
+    def heard(self, recorded_at: datetime, asked: float) -> None:
+        """The ledger wrote a NEW record at ``recorded_at``; ``asked`` is ``counted()`` from before the question."""
+        now = self._clock.counted()
+        if now - asked <= SLOW_ANSWER:
+            self._heard = (recorded_at, now)
+
+    @property
+    def sure(self) -> bool:
+        if self._heard is None:
+            return False
+        said, then = self._heard
+        expected = said + timedelta(seconds=self._clock.counted() - then)
+        return abs(self._clock.now() - expected) <= TOLERANCE
+
+    def now(self) -> datetime:
+        t = self._clock.now()
+        if not self.sure:
+            raise ClockUnsure()
+        return t
+
+    def stamp(self) -> str | None:
+        """For a record: the time, or None when it is not sure. Order comes from the record's number."""
+        try:
+            return iso(self.now())
+        except ClockUnsure:
+            return None
 
 
 def iso(dt: datetime) -> str:

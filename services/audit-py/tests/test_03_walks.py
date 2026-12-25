@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import states as st
 from errors import FounderRefused, Refused, Unavailable
-from standins import ANDRE, FACTS, World, order, private_texts
+from standins import about_jobs, ANDRE, FACTS, World, order, private_texts
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 STRAIGHT = [
@@ -117,14 +117,14 @@ def test_5_events_after_an_end_change_nothing(w):
     desk = w.desk()
     job = desk.take(order())
     w.walk(desk, job)
-    size = len(desk.log)
+    size = about_jobs(desk)
     desk.nudge(job)
     desk.cancel(job)
     assert desk.take(order()) == job
     run(w, desk, times=5)
     with pytest.raises(Refused):
         desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
-    assert len(desk.log) == size
+    assert about_jobs(desk) == size
 
 
 def test_8_a_refunded_invoice_reads_issued_again_and_no_second_page_is_made(w):
@@ -296,18 +296,18 @@ def test_10_no_source_line_carries_andres_token_to_another_service():
 )
 def test_andres_acts_need_his_token(w, token, why):
     desk, job = at(w, "CONTRACT")
-    size = len(desk.log)
+    size = about_jobs(desk)
     for what in ("continue", "stop", "release", "reject"):
         with pytest.raises(FounderRefused, match=why):
             desk.act(token, what, job, 1)
-    assert len(desk.log) == size
+    assert about_jobs(desk) == size
 
 
 def test_11_old_taps_do_nothing(w):
     desk, job = at(w, "RELEASE")
     j = desk.book.jobs[job]
     first, n = j.report_sha, j.n
-    size = len(desk.log)
+    size = about_jobs(desk)
     for move, digest, why in (
         (n - 1, first, "OLD_MOVE"),
         (n + 1, first, "OLD_MOVE"),
@@ -317,7 +317,7 @@ def test_11_old_taps_do_nothing(w):
     ):
         with pytest.raises(Refused, match=why):
             desk.act(ANDRE, "release", job, move, sha256=digest)
-    assert len(desk.log) == size
+    assert about_jobs(desk) == size
     desk.act(ANDRE, "reject", job, n, sha256=first, reason="WRONG_NUMBERS")
     desk.tick()
     j = desk.book.jobs[job]
@@ -622,7 +622,7 @@ def test_1_an_order_that_is_not_valid_is_not_taken(w, bad, why):
     desk = w.desk()
     with pytest.raises(Refused, match=why):
         desk.take({**order(), **bad})
-    assert len(desk.log) == 0 and w.kept == {}
+    assert about_jobs(desk) == 0 and w.kept == {}
 
 
 def test_one_open_job_per_client_and_one_job_per_order(w):
@@ -733,8 +733,8 @@ def test_what_changes_during_the_look_itself_still_stops_the_link(w, change):
     j, inv = desk.book.jobs[job], w.invoice(desk, job)
     real = desk.journal.commit
 
-    def commit(kind, at_, data):
-        real(kind, at_, data)
+    def commit(kind, data, still=None):
+        real(kind, data, still)
         if kind == "intended" and data["key"].endswith(":link"):
             if change == "allow":
                 w.allow["shop-1"] = False
@@ -931,8 +931,8 @@ def test_11_a_stop_while_the_intent_is_written_stops_the_call(w):
     desk, job = at(w, "INVOICE")
     j, real = desk.book.jobs[job], desk.journal.commit
 
-    def commit(kind, at_, data):
-        real(kind, at_, data)
+    def commit(kind, data, still=None):
+        real(kind, data, still)
         if kind == "intended":
             desk.journal.commit = real
             desk.act(ANDRE, "stop", job, j.n)
@@ -1083,9 +1083,9 @@ RIGHT = "right.person@example.com"
 def test_a_corrected_address_before_anything_was_sent(w):
     desk, job = at(w, "CONTRACT")
     desk.correct_address(ANDRE, job, 1, RIGHT, "CLIENT_CALLED")
-    size = len(desk.log)
+    size = about_jobs(desk)
     desk.correct_address(ANDRE, job, 1, RIGHT, "CLIENT_CALLED")  # a second tap
-    assert len(desk.log) == size and desk.view(job)["address_corrected"] == 1
+    assert about_jobs(desk) == size and desk.view(job)["address_corrected"] == 1
     w.walk(desk, job)
     assert w.states_of(desk, job) == STRAIGHT and {b["to"] for b in w.sent.values()} == {RIGHT}
     text = Path(w.folder, "audit_log.jsonl").read_text() + repr(w.events)
@@ -1140,7 +1140,7 @@ def test_a_payment_page_is_mailed_again_to_the_corrected_address(w):
 
 def test_what_a_correction_of_the_address_refuses(w):
     desk, job = at(w, "ACCESS")
-    n, size = desk.book.jobs[job].n, len(desk.log)
+    n, size = desk.book.jobs[job].n, about_jobs(desk)
     for token, move, email, reason, why in (
         ("wrong", n, RIGHT, "TYPING_ERROR", "INVALID"),
         (ANDRE, n - 1, RIGHT, "TYPING_ERROR", "OLD_MOVE"),
@@ -1149,7 +1149,7 @@ def test_what_a_correction_of_the_address_refuses(w):
     ):
         with pytest.raises((Refused, FounderRefused), match=why):
             desk.correct_address(token, job, move, email, reason)
-    assert len(desk.log) == size
+    assert about_jobs(desk) == size
     desk.act(ANDRE, "stop", job, n)
     with pytest.raises(Refused, match="STOPPED"):
         desk.correct_address(ANDRE, job, n, RIGHT, "TYPING_ERROR")

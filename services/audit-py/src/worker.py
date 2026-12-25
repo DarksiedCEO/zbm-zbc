@@ -17,8 +17,8 @@ from typing import Any, Callable, Iterator
 
 import states as st
 from book import Book, Call, Job
-from clock import Clock, iso, parse_iso
-from errors import BrokenLog, Unavailable
+from clock import ClockUnsure, iso, parse_iso
+from errors import BrokenLog, LookAgain, Unavailable
 from journal import Journal
 from ledger import canonical, sha
 from ports import Neighbours, NewTry, No, NotYet, Silent
@@ -41,10 +41,6 @@ MAIL_KEY_LIFE = timedelta(hours=23)
 Found = tuple[str, str]
 
 
-class LookAgain(Exception):
-    """Something changed during this look: begin again."""
-
-
 def sow_number(job_id: str) -> str:
     return "AJ-" + job_id[3:15].upper()
 
@@ -55,11 +51,11 @@ class Worker:
         journal: Journal,
         book: Book,
         near: Neighbours,
-        clock: Clock,
         killed: Callable[[str], bool] = lambda job: False,
     ):
-        self.journal, self.book, self.near, self.clock, self.killed = journal, book, near, clock, killed
-        self.next_look: dict[str, datetime] = {}
+        self.journal, self.book, self.near, self.killed = journal, book, near, killed
+        self.time = journal.time
+        self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
         self._misses: dict[str, int] = {}
         self.errors: dict[str, str] = {}  # job -> the class name of an error nobody expected
         self._words, self._answers, self._status_now = 0, [], None
@@ -68,17 +64,27 @@ class Worker:
 
     # ---- time, records
     def now(self) -> datetime:
-        """Never before the latest time in the log: a clock that runs back ends nothing early and nothing twice."""
-        t = self.clock.now()
-        return max(t, self.book.latest or t)
+        """Raises ClockUnsure: whoever needs a time then waits."""
+        return self.time.now()
 
-    def write(self, kind: str, j: Job, **data: Any) -> None:
-        self.journal.commit(kind, iso(self.now()), {"job": j.id, **data})
+    def write(self, kind: str, j: Job, *, still: Callable[[], bool] | None = None, **data: Any) -> None:
+        self.journal.commit(kind, {"job": j.id, **data}, still)
+
+    def _same_words(self, j: Job) -> Callable[[], bool]:
+        return lambda: j.words == self._words
 
     def _fresh(self, j: Job) -> None:
         self.journal.settle()  # a word that is on the disk and not yet on the ledger counts too
         if j.words != self._words:
             raise LookAgain()
+
+    def _later(self, job_id: str, minutes: float) -> None:
+        """The next look. A word that came in during this one is not made to wait for it."""
+        with self.journal.lock:
+            if self.book.jobs[job_id].words == self._words:
+                self.next_look[job_id] = self.time.counted() + minutes * 60
+            else:
+                self.next_look.pop(job_id, None)
 
     def _alert(self, j: Job, why: str) -> None:
         """A record, owed to Andre: once per job, cause and day. Sending it is not in this version."""
@@ -97,9 +103,8 @@ class Worker:
             self._fresh(j)
             if j.state == st.DELIVERY and to != st.DELIVERED:
                 self._ask(j, "links", lambda: self.near.links.revoke(j.id))
-            self.write(
-                "moved", j, n=j.n + 1, **{"from": j.state}, to=to, event=event, why=why, proof=sha(self._answers)
-            )
+            step = {"n": j.n + 1, "from": j.state, "to": to, "event": event, "why": why, "proof": sha(self._answers)}
+            self.write("moved", j, still=self._same_words(j), **step)
 
     # ---- one look
     def look(self, job_id: str) -> bool:
@@ -107,30 +112,53 @@ class Worker:
         self.journal.settle()
         j = self.book.jobs[job_id]
         self._words, self._answers, self._status_now, self._found = j.words, [], None, []
+        again = False
         try:
-            again = self._after_end(j) if j.ended else self._judge(j)
+            if self.time.sure:
+                again = self._after_end(j) if j.ended else self._judge(j)
+            else:
+                again = self._without_time(j)
         except LookAgain:
             self.next_look.pop(j.id, None)
             return True
+        except ClockUnsure:
+            self._found.append("CLOCK_UNSURE")
         except Silent as s:
             self._nobody_answers(j, s)
             self.waits[j.id] = [j.silent or "UNKNOWN"]
-            return False
+            return j.id not in self.next_look  # a word came in during the call: look again at once
         self.waits[j.id] = list(dict.fromkeys(self._found))
-        if j.silent and not again:
+        if j.silent and not again and self.time.sure:
             self._heard(j)
         self._misses.pop(j.id, None)
-        again = again or j.words != self._words  # a word came in during this look
         if again:
             self.next_look.pop(j.id, None)
-        else:
-            self.next_look[j.id] = self.now() + timedelta(minutes=60 if j.hold or j.ended else 10)
-        return again
+            return True
+        self._later(j.id, 60 if j.hold or j.ended else 1 if "CLOCK_UNSURE" in self._found else 10)
+        return j.id not in self.next_look
 
-    def _judge(self, j: Job) -> bool:
+    def _without_time(self, j: Job) -> bool:
+        """No sure time: nothing ends, closes, goes live or goes out. Andre's stop and the end of an old link need no
+        time, so they are done; everything else waits and goes on by itself."""
+        self._found.append("CLOCK_UNSURE")
+        if j.ended:
+            return False
+        self._end_old_link(j)
+        if j.act and j.act.what == "stop":
+            event = st.EV_STOP_PAID if self._paid(j) else st.EV_STOP
+            o = st.outcome(j.state, event)
+            if isinstance(o, st.Move):
+                self._move(j, o.to, event, j.act.reason)
+                return True
+        return False
+
+    def _end_old_link(self, j: Job) -> None:
         if j.old_link:  # before every gate, also on hold: ending a link that a stranger has is never wrong
             self._ask(j, "links", lambda: self.near.links.revoke(j.id))
             self.write("old_link_ended", j)
+
+    def _judge(self, j: Job) -> bool:
+        self._end_old_link(j)
         for event, why in self._events(j):
             o = st.outcome(j.state, event)
             if isinstance(o, st.Move):
@@ -152,7 +180,7 @@ class Worker:
         who = s.args[1] if len(s.args) > 1 else "UNKNOWN"
         if j.silent != who:
             self.write("silent", j, who=who, code=s.code)
-        for_ = self.now() - j.silent_since
+        for_ = _since(self.now(), j.silent_since) if self.time.sure else timedelta(0)
         if for_ >= timedelta(hours=24) and not j.ended:
             o = st.outcome(j.state, st.EV_SILENT)
             assert isinstance(o, st.Hold)
@@ -160,7 +188,7 @@ class Worker:
         elif for_ >= timedelta(hours=1):
             self._alert(j, "PROVIDER_SILENT")
         k = self._misses[j.id] = self._misses.get(j.id, 0) + 1
-        self.next_look[j.id] = self.now() + timedelta(minutes=RETRY[min(k, len(RETRY)) - 1])
+        self._later(j.id, RETRY[min(k, len(RETRY)) - 1])
 
     def _heard(self, j: Job) -> None:
         self.write("heard", j)
@@ -242,8 +270,8 @@ class Worker:
         return self._age(j) >= DEADLINE
 
     def _age(self, j: Job) -> timedelta:
-        held = j.held + (self.now() - j.hold_since if j.hold_since else timedelta(0))
-        return self.now() - j.since - held
+        held = j.held + (_since(self.now(), j.hold_since) if j.hold else timedelta(0))
+        return max(_since(self.now(), j.since) - held, timedelta(0))
 
     # ---- the money
     def _paid(self, j: Job) -> bool:
@@ -335,11 +363,9 @@ class Worker:
         repeat = c is not None
         if c is None:
             saved = self._save(j, body()) if body else None
-            with self.journal.lock:
-                self._fresh(j)
-                self.write("intended", j, key=key, request=saved)
+            self.write("intended", j, still=self._same_words(j), key=key, request=saved)
             c = j.calls[key]
-        elif life and self.now() - c.at >= life:
+        elif life and _since(self.now(), c.at) >= life:
             self._answer(j, key, "no", "OUTCOME_UNKNOWN")
             raise No("OUTCOME_UNKNOWN")
         sent = self._saved(j, c.request) if c.request else None
@@ -536,7 +562,7 @@ class Worker:
         k = len(mine)
         if plug.repeatable and mine and mine[-1][1].answer is None:
             k -= 1
-        elif sum(1 for _, c in mine if self.now() - c.at < timedelta(days=1)) >= RUNS_A_DAY:
+        elif sum(1 for _, c in mine if _since(self.now(), c.at) < timedelta(days=1)) >= RUNS_A_DAY:
             self._again_or(j, No("TOO_MANY_TRIES"))
         no = 1000 * t + k  # one number for each try of this job, never used twice
 
@@ -608,7 +634,7 @@ class Worker:
             raise LookAgain()
 
     def _step_delivered(self, j: Job) -> Found | None:
-        if not self._access_gone(j) or self.now() - j.since < KEEP:
+        if not self._access_gone(j) or _since(self.now(), j.since) < KEEP:
             return None
         if not self._settled(j):
             return None
@@ -643,7 +669,7 @@ class Worker:
         if facts:
             self._answer(j, key, "yes", "", facts)
             raise LookAgain()
-        if self.now() - j.since < DRAFT_ON_ITS_WAY:
+        if _since(self.now(), j.since) < DRAFT_ON_ITS_WAY:
             return False
         self._answer(j, key, "no", "NEVER_MADE")
         return True
@@ -659,7 +685,7 @@ class Worker:
 
     def _access_gone(self, j: Job) -> bool:
         """An open job of the same client still needs the access."""
-        if any(o.open and o.client == j.client and o.id != j.id for o in self.book.jobs.values()):
+        if any(o.open and o.client == j.client and o.id != j.id for o in list(self.book.jobs.values())):
             return True
         if self._ask(j, "audit", lambda: self.near.audits[j.product].access_gone(j.client)):
             return True
@@ -672,7 +698,7 @@ class Worker:
         self._ask(j, "links", lambda: self.near.links.forget(j.id))
 
     def _after_end(self, j: Job) -> bool:
-        if j.wiped or (j.state != st.DONE and self.now() - j.since < KEEP):
+        if j.wiped or (j.state != st.DONE and _since(self.now(), j.since) < KEEP):
             return False
         try:
             if j.state != st.DONE and (not self._access_gone(j) or (j.invoice and not self._settled(j))):
@@ -685,30 +711,48 @@ class Worker:
         return False
 
     # ---- all jobs
+    def _beat(self) -> None:
+        """One small record an hour, and every five minutes while the time is not sure: it brings a fresh time from the
+        ledger and shows that a record can land."""
+        last = self.journal.landed
+        if last is None or self.time.counted() - last >= (3600 if self.time.sure else 300):
+            try:
+                self.journal.commit("beat", {})
+                if not self.time.sure and "CLOCK_UNSURE" not in self.book.desk_alerts:
+                    self.journal.commit("desk_alert", {"code": "CLOCK_UNSURE", "day": None})
+            except Unavailable:
+                pass
+
     def tick(self) -> int:
         """Looks at every job that is due. Returns how many looks were made."""
         looks = 0
+        self._beat()
         for job_id in list(self.book.jobs):
             for _ in range(40):
                 due = self.next_look.get(job_id)
-                if self.book.jobs[job_id].wiped or (due and self.now() < due):
+                if self.book.jobs[job_id].wiped or (due is not None and self.time.counted() < due):
                     break
                 looks += 1
                 try:
                     again = self.look(job_id)
                 except Unavailable:
-                    self.next_look[job_id] = self.now() + timedelta(minutes=1)
+                    self._later(job_id, 1)
                     break
                 except BrokenLog:
                     raise
                 except Exception as exc:  # one job's programming error must not stop the others: health turns red
                     self.errors[job_id] = type(exc).__name__
-                    self.next_look[job_id] = self.now() + timedelta(hours=1)
+                    self._later(job_id, 60)
                     break
                 self.errors.pop(job_id, None)
                 if not again:
                     break
         return looks
+
+
+def _since(now: datetime, then: datetime | None) -> timedelta:
+    """How long ago. Zero when the start has no sure time yet, or lies ahead after a small correction."""
+    return timedelta(0) if then is None else max(now - then, timedelta(0))
 
 
 def _named(s: Silent, who: str) -> Silent:

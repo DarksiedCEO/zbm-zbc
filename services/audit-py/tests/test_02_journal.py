@@ -1,7 +1,6 @@
 """The log and the ledger: a line is on the ledger before it is in the log; a line set aside is completed, never lost,
 never doubled. Acceptance test 13 (two processes, an old disk) is here too."""
 
-import os
 import shutil
 import subprocess
 import sys
@@ -10,7 +9,7 @@ from pathlib import Path
 import pytest
 from errors import BrokenLog, Unavailable
 from book import Book
-from standins import START, FixedClock, World, order
+from standins import World, order
 from store import LOG_NAME, PENDING_NAME, DataDirBusy, StoreCorrupt
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
@@ -30,13 +29,14 @@ def test_a_silent_ledger_stops_everything_and_the_line_is_completed_later(w):
     w.faults["ledger.record"] = ["silent"]
     with pytest.raises(Unavailable):
         desk.take(order())
-    assert lines(w) == [] and desk.book.jobs == {}
+    assert len(lines(w)) == 2 and desk.book.jobs == {}  # the format line and the first beat
     job = desk.take(order())
-    assert list(desk.book.jobs) == [job] and len(lines(w)) == 1 and not Path(w.folder, PENDING_NAME).exists()
+    assert list(desk.book.jobs) == [job] and len(lines(w)) == 3 and not Path(w.folder, PENDING_NAME).exists()
 
 
 def test_the_line_is_on_the_disk_before_the_ledger_hears_of_it(w, _fsync_is_counted):
     desk = w.desk()
+    _fsync_is_counted.clear()
     seen = []
     real = desk.journal.ledger.record
     desk.journal.ledger.record = lambda *a: (
@@ -145,29 +145,15 @@ def test_13_a_second_process_does_not_start(w):
     w.desk().close()
 
 
-def test_a_clock_that_runs_back_writes_no_earlier_time(w):
-    desk = w.desk()
-    job = desk.take(order())
-    w.clock.advance(days=2)
-    desk.tick()
-    w.clock.at = START
-    w.accept(desk, job)
-    desk.nudge(job)
-    desk.tick()
-    times = [r["at"] for r in desk.log.records]
-    assert times == sorted(times) and desk.book.jobs[job].state == "CLEARANCE"
-    assert isinstance(w.clock, FixedClock) and os.path.exists(w.folder)
-
-
 def test_a_second_record_first_completes_the_one_that_was_set_aside(w):
     desk = w.desk()
     job = desk.take(order())
     w.faults["ledger.record"] = ["", "lost"]
     move = {"job": job, "n": 1, "from": "TAKEN", "to": "CONTRACT", "event": "yes", "why": "X", "proof": "0"}
     with pytest.raises(Unavailable):
-        desk.journal.commit("moved", "2027-01-04T09:00:00Z", move)
-    desk.journal.commit("cancel", "2027-01-04T09:00:00Z", {"job": job})
-    assert [r["kind"] for r in desk.log.records] == ["job_taken", "moved", "cancel"]
+        desk.journal.commit("moved", move)
+    desk.journal.commit("cancel", {"job": job})
+    assert [r["kind"] for r in desk.log.records] == ["format", "beat", "job_taken", "moved", "cancel"]
     assert desk.book.jobs[job].state == "CONTRACT" and desk.book.jobs[job].cancelled
 
 
@@ -198,7 +184,7 @@ def test_a_move_that_is_not_in_the_table_is_never_applied(w, change):
     desk = w.desk()
     job = desk.take(order())
     book = Book()
-    book.apply(desk.log.records[0])
+    book.apply(next(r for r in desk.log.records if r["kind"] == "job_taken"))
     move = {"job": job, "n": 1, "from": "TAKEN", "to": "CONTRACT", **change}
     with pytest.raises(BrokenLog, match="MOVE_NOT_ALLOWED"):
         book.apply({"kind": "moved", "at": "2027-01-04T09:00:00Z", "data": move})

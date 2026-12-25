@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime
 from typing import Any, Protocol
 
 DEPARTMENT = "audit_desk"
@@ -21,7 +22,11 @@ class LedgerRefused(Exception):
 
 
 class Ledger(Protocol):
-    def record(self, event_id: str, event_type: str, subject_id: str, payload_sha256: str, summary: str) -> None: ...
+    def record(
+        self, event_id: str, event_type: str, subject_id: str, payload_sha256: str, summary: str
+    ) -> datetime | None:
+        """The time the ledger wrote it, when this call made a NEW record. None: it held the same record already."""
+        ...
 
     def entries(self) -> list[dict]:
         """Every record of this department: event_id, event_type, subject_id, payload_sha256."""

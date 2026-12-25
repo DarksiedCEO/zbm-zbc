@@ -14,7 +14,7 @@ from typing import Any, Callable, Mapping
 
 import states as st
 from book import Book, Job
-from clock import Clock, iso
+from clock import Clock, Timekeeper
 from errors import BrokenLog, Refused, Unavailable
 from founder import FounderGate
 from journal import Journal
@@ -48,17 +48,23 @@ class AuditDesk:
         try:
             self.log = RecordLog(data_dir)
             self.book = Book()
-            self.journal = Journal(self.log, ledger, self.book.apply)
-            self.journal.check()
+            self.journal = Journal(self.log, ledger, self.book.apply, Timekeeper(clock))
+            try:
+                self.journal.check()
+            except Unavailable:
+                pass  # it starts, does nothing and serves nothing, says so in ``health``, and asks again at each tick
         except BaseException:
             self._dir_lock.release()
             raise
-        self.worker = Worker(self.journal, self.book, near, clock, killed)
+        self.worker = Worker(self.journal, self.book, near, killed)
         self._one_worker = threading.Lock()
 
     def close(self) -> None:
-        self.log.closed = True
-        self._dir_lock.release()
+        with (
+            self.journal.lock
+        ):  # a record that is being written is finished first: the folder may then have a new owner
+            self.log.closed = True
+            self._dir_lock.release()
 
     # ---- orders
     def take(self, order: Any) -> str:
@@ -73,7 +79,7 @@ class AuditDesk:
                 if kept is not None and kept != clean:
                     raise Refused("ORDER_ID_USED")
                 return job
-            open_ = [j for j in self.book.jobs.values() if j.open]
+            open_ = [j for j in list(self.book.jobs.values()) if j.open]
             if any(j.client == clean["client_id"] for j in open_):
                 raise Refused("CLIENT_HAS_AN_OPEN_JOB")
             if len(open_) >= MAX_OPEN:
@@ -86,7 +92,6 @@ class AuditDesk:
                 raise Refused(n.code) from None
             self.journal.commit(
                 "job_taken",
-                iso(self.worker.now()),
                 {
                     "job": job,
                     "order_id": clean["order_id"],
@@ -147,7 +152,7 @@ class AuditDesk:
             self.journal.settle()
             j = self._job(job)
             if not j.ended and not j.cancelled:
-                self.journal.commit("cancel", iso(self.worker.now()), {"job": job})
+                self.journal.commit("cancel", {"job": job})
         self.nudge(job)
 
     # ---- Andre
@@ -191,7 +196,6 @@ class AuditDesk:
             if not same:
                 self.journal.commit(
                     "act",
-                    iso(self.worker.now()),
                     {
                         "job": job,
                         "n": move,
@@ -219,7 +223,7 @@ class AuditDesk:
                 raise Refused("NOT_IN_THIS_STATE")
             if j.stopped:
                 raise Refused("ALREADY_STOPPED")
-            if any(o.open and o.client == j.client and o.id != j.id for o in self.book.jobs.values()):
+            if any(o.open and o.client == j.client and o.id != j.id for o in list(self.book.jobs.values())):
                 raise Refused("CLIENT_HAS_AN_OPEN_JOB")
             try:
                 if self.worker._address(j) == email:
@@ -231,7 +235,7 @@ class AuditDesk:
             except No as n:
                 raise Refused(n.code) from None
             data = {"job": job, "n": move, "contact": kept, "reason": reason}
-            self.journal.commit("address", iso(self.worker.now()), data)
+            self.journal.commit("address", data)
         self.nudge(job)
 
     def _job(self, job: str) -> Job:
@@ -247,6 +251,11 @@ class AuditDesk:
 
     def tick(self) -> int:
         with self._one_worker:
+            if not self.journal.checked:
+                try:
+                    self.journal.check()
+                except Unavailable:
+                    return 0
             return self.worker.tick()
 
     def view(self, job: str) -> dict:
@@ -265,12 +274,17 @@ class AuditDesk:
         }
 
     def health(self) -> dict:
-        ok = self.journal.broken is None and self.log.fault is None and not self.worker.errors
+        why = (
+            self.journal.broken
+            or ("LOG_WRITE_FAULT" if self.log.fault else None)
+            or ("NOT_CHECKED_YET" if not self.journal.checked else None)
+            or ("CLOCK_UNSURE" if not self.worker.time.sure else None)
+        )
         return {
-            "ok": ok,
-            "why": self.journal.broken or ("LOG_WRITE_FAULT" if self.log.fault else None),
+            "ok": why is None and not self.worker.errors,
+            "why": why,
             "errors": dict(self.worker.errors),
-            "open": sum(j.open for j in self.book.jobs.values()),
+            "open": sum(j.open for j in list(self.book.jobs.values())),
         }
 
 

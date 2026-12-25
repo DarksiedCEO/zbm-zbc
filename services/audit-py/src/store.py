@@ -81,13 +81,39 @@ class RecordLog:
                 with open(self.path, "rb") as fh:
                     raw = fh.read()
                 if raw and not raw.endswith(b"\n"):
-                    raise StoreCorrupt("log ends with a torn line; refusing to start (inspect the file)")
+                    raw = self._cut_torn_line(raw)
                 parts = raw.split(b"\n")[:-1] if raw else []
                 if any(not ln for ln in parts):
                     raise StoreCorrupt(f"log has an empty line (line {parts.index(b'') + 1}); refusing to start: "
                                        "remove it (the service never writes one)")
                 self._lines = parts
                 verify_lines(self._lines)
+
+    def _cut_torn_line(self, raw: bytes) -> bytes:
+        """A crash in the middle of an append. The unfinished bytes are cut off only when they are the beginning of
+        the line set aside, and that line follows the verified rest of the log. They are kept in a side file."""
+        good, tail = raw[: raw.rfind(b"\n") + 1], raw[raw.rfind(b"\n") + 1 :]
+        refuse = StoreCorrupt("log ends with a torn line; refusing to start (inspect the file)")
+        whole = self.read_pending()
+        lines = good.split(b"\n")[:-1]
+        try:
+            if whole is None or not whole.startswith(tail):
+                raise refuse
+            verify_lines([*lines, whole])
+        except StoreCorrupt:
+            raise refuse from None
+        side = f"{self.path}.torn-{len(lines) + 1}-{hashlib.sha256(tail).hexdigest()[:8]}"
+        try:
+            _write_file(side, tail, "torn line")
+            fd = os.open(self.path, os.O_WRONLY | os.O_NOFOLLOW)
+            try:
+                os.ftruncate(fd, len(good))
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except (OSError, StoreWriteError) as exc:
+            raise StoreCorrupt(f"a torn line could not be cut off ({type(exc).__name__})") from exc
+        return good
 
     @property
     def records(self) -> list[dict]:
@@ -119,7 +145,7 @@ class RecordLog:
         with self.lock:
             return [_line_sha(ln) for ln in self._lines]
 
-    def prepare(self, kind: str, at: str, data: dict) -> tuple[dict, bytes]:
+    def prepare(self, kind: str, at: str | None, data: dict) -> tuple[dict, bytes]:
         """The exact next line, without writing it (so it can be anchored on the ledger first)."""
         with self.lock:
             prev = _line_sha(self._lines[-1]) if self._lines else GENESIS
