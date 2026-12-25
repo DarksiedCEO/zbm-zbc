@@ -458,7 +458,8 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
 ### Days before the freeze: Compliance [Round 23]
 
 The freeze records the latest deployment of Compliance, and from then on the guard needs a row for it that says `config.load`. So settle it before you freeze, not in the sitting:
-1. On Railway, look at the latest deployment of Compliance: its status and the last lines of its log. CRASHED: nothing to do. FAILED, REMOVED, SKIPPED or NEEDS_APPROVAL: if its log ends at
+1. On Railway, look at the latest deployment of Compliance: its status and the last lines of its log. CRASHED: nothing to do. SUCCESS or SLEEPING [Round 25]: it is up, so it went past
+   config.load: do not freeze, do not stop, delete or deploy anything, contact the coordinator. SKIPPED or NEEDS_APPROVAL: Railway did not start it: go to 2. FAILED or REMOVED: if its log ends at
    config.load, write `"log_ends_at": "config.load"` beside `status` in Compliance's `latestDeployment`, in the export you freeze from and in every later one that still shows this deployment.
 2. If its log ends anywhere else, or Railway shows it no more: deploy Compliance once more, before you freeze. First see that nothing is staged on it, that `COMPLIANCE_LEGAL_URL` and
    `COMPLIANCE_SERVICE_TOKEN` are not among its variables, that `RAILWAY_RUN_UID` is 0 and `BACKUP_LAUNCH_ENABLED` is 0 or not there, that its image is the one the plan names, and that its
@@ -1501,6 +1502,8 @@ It must equal the closed-configuration state plus exactly the names the writer r
 `SECRET_COMMIT_DRIFT:<what>` before the commit, and you can begin again with a new export. If Railway shows the writer's
 names as staged changes, list ALL of them as plain names in their services' `stagedChanges` (also a name that existed
 before, such as LEDGER_CALLERS); some but not all, or any other staged change, refuses.
+[Round 25] `variableNames` holds only what is live. A name the writer made that is live and staged again refuses `SECRET_COMMIT_STAGED_OVER_LIVE:<names>`: never stage anything over the
+writer's values, nobody has the generated ones.
 Which of the two Railway shows is a Mac dry-run item.
 
 **The writer's inventory during long typing.** The export must be at most 30 minutes old at begin. While you type it may
@@ -1592,14 +1595,14 @@ names are the same (names listed as staged may be left out of the guard). `GUARD
 and begins nothing: wait until no deployment of Compliance is on its way, then take both again, one right after the other. The export of
 compliance-commission is taken after the secret-commit PASS, best before you stage the one-shot; if LEDGER_SERVICE_URL is staged already, list
 that name in `stagedChanges` (names only; the staged start command is in the guard). `COMMISSION_DRIFT:<what>` names a difference to the state
-after secret-commit. At the close of closed-configuration a Compliance that Railway calls SUCCESS or SLEEPING refuses
+after secret-commit. [Round 25] The freeze and every export of a sitting before Compliance's owner activation refuse a Compliance that Railway calls SUCCESS or SLEEPING:
 `COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN`: it must stop at config.load until routing gives it the Legal URL. If it stays up, contact the
 coordinator: a guard that shows it running ends the run. [Round 23] Every export the runner takes refuses a Compliance that is still BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING or
 REMOVING, `COMPLIANCE_HAS_NOT_ENDED_ITS_START:<status>:WAIT_AND_EXPORT_AGAIN`: nothing is recorded. Do not deploy it again meanwhile. Look at it on Railway until the status changes no more (before
 routing: CRASHED, its log ends at config.load), then export again. That takes minutes, not hours (not measured yet); after 30 minutes with the same status contact the coordinator.
 **What you will see at Compliance** [Round 23]: it runs a ready image, nothing is built; it has no health check and is not restarted (restart policy NEVER). It starts, its log ends at config.load, the
 process ends: by Railway's documents that is CRASHED. If the image cannot be pulled it never starts: FAILED, and there is no log of ours. Until the begin of compliance-commission every full export (the
-one the plan is frozen from too) with a Compliance that is FAILED, REMOVED, SKIPPED or NEEDS_APPROVAL refuses `COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:<status>:LOOK_AT_ITS_LOG`; nothing is recorded. Open its log. It ends at config.load: write
+one the plan is frozen from too) with a Compliance that is SKIPPED or NEEDS_APPROVAL (Railway never started it: no `log_ends_at` helps [Round 25]), FAILED or REMOVED refuses `COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:<status>:LOOK_AT_ITS_LOG`; nothing is recorded. Open its log. It ends at config.load: write
 `"log_ends_at": "config.load"` beside `status` in Compliance's `latestDeployment` (optional, only there) and give the file again. No log of ours: deploy it once more and export again. Any other
 place refuses too, whatever the status: contact the coordinator. Nobody has seen yet which word Railway shows for a stop at config.load: write it down at the first deployment.
 
@@ -1804,6 +1807,10 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
    one's write reach the keychain (`CHAIN_HEAD_MISMATCH`, "it names another writing"). The files are right, the key store is not, and the
    runner never corrects it. So, after a kill: if macOS still asks for the keychain password, press Cancel there before you give any
    command.
+12. At capacity a store holds: too large, too many files, or not enough free space for a backup (`CAPACITY_HOLD:<store>:<reason>`). Nothing
+   is ended, but the step cannot be closed as long as it is so, and there is no way out for you: a volume that was enlarged refuses every
+   later export of the plan (`VOLUME_FACTS`, 5000 MB) and cannot be made smaller again. The freeze cannot see it: an export shows the size
+   of a volume, not how full it is. So look at the free space of the five volumes on Railway before the freeze.
 <!-- lost runs: end -->
 
 While production-branch-repoint is only begun there is a way back: see "The way back while the repoint is only begun" below.
@@ -1838,6 +1845,9 @@ back, then deploy backup-trigger.
 [Round 22] More about this time:
 - **With the seconds** (`COMMITTED_AT_NEEDS_THE_SECONDS`): a deployment of the same minute can be older than the commit. If you find no seconds anywhere, give the last
   second of that minute (`:59`); if a service was deployed in that same minute, deploy it once more.
+- [Round 25] **Never from the list of deployments**: a deployment is made after the commit it comes from. A time that is the creation time of a deployment in the same file refuses
+  `COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:<service>`; nothing has to be deployed for it. The files of compliance-commission, the owner-activations, control-activation and portal show no
+  deployment: there the runner cannot see it, shows the time before the question of the close and asks you to look. It would come out only at capacity, where it cannot be corrected any more.
 - **Several commits in one step.** One time is always enough: the time of the last commit; then every service has to be deployed after it. If you commit service by
   service and deploy each after its own commit, note the time of each and give `"committed_at": {"coordinator": "...", "observer": "..."}`: a time for every
   staged service and no other (`COMMITTED_AT_SERVICES`). Each deployment is then compared with its own commit. [Round 23] Not at compliance-commission and portal: their
@@ -1987,6 +1997,7 @@ exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.be
   `GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN` and names each fault. A damaged file refuses `EVIDENCE_...`. The guard of the other step refuses
   `THIS_IS_THE_GUARD_OF_<step>:...`. Nothing is begun by any of these: give the same begin again with the right file.
 - What ends the run, whatever else is wrong with the file: it says that a Railway config apply was used, or that Compliance started past `config.load`; or it is no text at all.
+- [Round 25] A status or `config.load` in other letters or with a blank around it (`Crashed`, `config.load `) states nothing: the refusal shows the word and how it must be written.
 - A value that is missing, of another type, or cut off so that it could still be a harmless one says nothing: the corrected file is judged again.
 - A `deployment_status` is about Compliance only in a file that has the key `compliance_deployments`. Without it (the readback of the four services, given by mistake) nothing ends:
   the refusal says which file belongs here. `stopped_at` and `railway_config_apply_used` count alone.

@@ -92,7 +92,9 @@ CASES = {
         ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 1), ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 2),
         ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 3), ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 4),
         ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 5), ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 6),
-        ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 7),]),
+        ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 7), ('freeze_plan.COMPLIANCE_PLACES', (), 'tuple', 0),
+        ('freeze_plan.COMPLIANCE_PLACES', (), 'tuple', 1), ('freeze_plan.COMPLIANCE_PLACES', (), 'tuple', 2),
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 0),]),
     'begin shows|admission admission': ('{"actions": ["Alert inbox evidence, operator-run report, live Stripe configuration, SOW 4.1 price, capacity report, explicit founder GO", "Admission run (round 10): bound to the completed sitting-1 run; this step checks production as it is after sitting 1 against the admission plan (frozen with freeze_plan --kind admission). The baseline export of this run is the last look at the services (round 21): every one must run in it; one that dies later is not seen by this run"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Admission stays closed.", "run_kind": "admission", "step": "admission"}', [
         ('sitting_runner.STEPS', (), 'list', 24), ('sitting_runner.STEPS', (24,), 'dict', 0), ('sitting_runner.STEPS', (24,), 'dict', 3),
         ('sitting_runner.STEPS', (24, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (24,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 24),
@@ -135,7 +137,7 @@ CASES = {
         ('sitting_runner.MUST_RUN_FIRST', (23, 1, 0), 'tuple', 7), ('sitting_runner.MUST_RUN_FIRST', (23, 1, 0), 'tuple', 8),
         ('sitting_runner.MUST_RUN_FIRST', (23, 1, 0), 'tuple', 9), ('sitting_runner.MUST_RUN_FIRST', (23, 1, 0), 'tuple', 10),
         ('sitting_runner.MUST_RUN_FIRST', (23, 1, 0), 'tuple', 11), ('sitting_runner.MUST_RUN_FIRST', (23, 1), 'tuple', 1),]),
-    'begin shows|sitting closed-configuration': ('{"about_the_new_deployments": "each of these must show, in converged_export, a deployment made after your commit, also one that you do not list in staged_services. Railway may deploy nothing for a service whose values did not change: then deploy it once more yourself; no second commit. Compliance stops at config.load by design: its new deployment may be CRASHED", "actions": ["Begin and close refuse if the latest full comparison of production (the new-resources PASS) is more than 6 hours old (BASELINE_STALE). Sitting 1 is one continuous session (D12): after production-branch-repoint there is NO fresh-run recovery (its readback evidence is single-use); if BASELINE_STALE appears, stop and contact the coordinator", "At this PASS the runner prints the deadline for control-activation and schedule-activation (one hour before the first due: 02:00 PST / 03:00 PDT on the next Los Angeles morning); status shows it too", "CONVERGE (round 12-14, path A): begin needs a fresh production export (after the last record); the runner compares it in full with the state the phase must reach. Every difference must be one the frozen plan\'s own closed-configuration operations remove; any other refuses CONVERGE_BEGIN_DRIFT:<what>, nothing begun (round 17). The table shows exactly those differences, one row each (DELETE only for the frozen plan\'s delete operations), then every variable to stage (all again: the Nov 22 staging is not trusted)", "Stage the frozen plan\'s closed-configuration operations: per-role source/settings/disabled variables (BACKUP_LAUNCH_ENABLED=0) and the deletes; Ledger is NOT staged (D06); observer BACKUP_FIRST_DUE_UTC_SECONDS = 11:00 UTC on the day after the America/Los_Angeles date of THIS close (D12; the Nov 22 value is not reused). The staged services must include every role with a difference in the table (recorded at begin)", "Compare staged diff to the printed diff; separate approval; commit; close evidence: the staged readback, the chosen backup_first_due_utc_seconds (checked and recorded), converged_export (a fresh export after the commit, compared with the plan by the one comparison: the PASS note names exactly the fields compared and not compared; checklist \\"Comparison rules\\") and converged_values (written by deploy/gate5/converged_values_readback.py after the commit: the plan\'s non-secret values, read back)"], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it. If you commit service by service, note the time of each: committed_at can also be {service: time} for every staged service", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Discard staged changes; redeploy recorded rollback deployments for touched owners.", "run_kind": "sitting", "step": "closed-configuration", "the_close_wants_a_new_deployment_of": ["backup-trigger", "compliance", "coordinator", "finance", "legal", "observer", "seo"]}', [
+    'begin shows|sitting closed-configuration': ('{"about_the_new_deployments": "each of these must show, in converged_export, a deployment made after your commit, also one that you do not list in staged_services. Railway may deploy nothing for a service whose values did not change: then deploy it once more yourself; no second commit. Compliance stops at config.load by design: its new deployment may be CRASHED", "actions": ["Begin and close refuse if the latest full comparison of production (the new-resources PASS) is more than 6 hours old (BASELINE_STALE). Sitting 1 is one continuous session (D12): after production-branch-repoint there is NO fresh-run recovery (its readback evidence is single-use); if BASELINE_STALE appears, stop and contact the coordinator", "At this PASS the runner prints the deadline for control-activation and schedule-activation (one hour before the first due: 02:00 PST / 03:00 PDT on the next Los Angeles morning); status shows it too", "CONVERGE (round 12-14, path A): begin needs a fresh production export (after the last record); the runner compares it in full with the state the phase must reach. Every difference must be one the frozen plan\'s own closed-configuration operations remove; any other refuses CONVERGE_BEGIN_DRIFT:<what>, nothing begun (round 17). The table shows exactly those differences, one row each (DELETE only for the frozen plan\'s delete operations), then every variable to stage (all again: the Nov 22 staging is not trusted)", "Stage the frozen plan\'s closed-configuration operations: per-role source/settings/disabled variables (BACKUP_LAUNCH_ENABLED=0) and the deletes; Ledger is NOT staged (D06); observer BACKUP_FIRST_DUE_UTC_SECONDS = 11:00 UTC on the day after the America/Los_Angeles date of THIS close (D12; the Nov 22 value is not reused). The staged services must include every role with a difference in the table (recorded at begin)", "Compare staged diff to the printed diff; separate approval; commit; close evidence: the staged readback, the chosen backup_first_due_utc_seconds (checked and recorded), converged_export (a fresh export after the commit, compared with the plan by the one comparison: the PASS note names exactly the fields compared and not compared; checklist \\"Comparison rules\\") and converged_values (written by deploy/gate5/converged_values_readback.py after the commit: the plan\'s non-secret values, read back)"], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it. If you commit service by service, note the time of each: committed_at can also be {service: time} for every staged service", "chain_head": "00000000", "first_due": {"BACKUP_FIRST_DUE_UTC_SECONDS_of_observer": 1798282800, "how": "if the close comes later than that, the number of the next day is needed: then set it on observer anew, commit and deploy observer before you close", "right_if_you_close_before": "2026-12-26T00:00:00-08:00"}, "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Discard staged changes; redeploy recorded rollback deployments for touched owners.", "run_kind": "sitting", "step": "closed-configuration", "the_close_wants_a_new_deployment_of": ["backup-trigger", "compliance", "coordinator", "finance", "legal", "observer", "seo"]}', [
         ('sitting_runner.STEPS', (), 'list', 5), ('sitting_runner.STEPS', (5,), 'dict', 0), ('sitting_runner.STEPS', (5,), 'dict', 3),
         ('sitting_runner.STEPS', (5, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (5, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (5, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (5, 3, 1), 'tuple', 3),
@@ -322,7 +324,7 @@ CASES = {
         ('capacity_report.WAYS_OUT', (), 'dict', 0),]),
     'capacity holds|HALF_OF_THE_FILE_LIMIT_REACHED': ('refused:CAPACITY_HOLD:legal:HALF_OF_THE_FILE_LIMIT_REACHED|[{"how": "the daily backup refuses this store with more than 32 files. Delete nothing. Leave the step open, call the coordinator", "reason": "HALF_OF_THE_FILE_LIMIT_REACHED", "store": "legal"}]', [
         ('capacity_report.WAYS_OUT', (), 'dict', 1),]),
-    'capacity holds|NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP': ('refused:CAPACITY_HOLD:legal:NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP|[{"how": "enlarge the volume of this service in Railway (Andre approves its cost), measure all five stores again, close again", "reason": "NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP", "store": "legal"}]', [
+    'capacity holds|NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP': ('refused:CAPACITY_HOLD:legal:NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP|[{"how": "do NOT enlarge the volume: it cannot be made smaller again, and every later export of this plan refuses a volume of another size (VOLUME_FACTS). Delete nothing. Leave the step open, call the coordinator", "reason": "NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP", "store": "legal"}]', [
         ('capacity_report.WAYS_OUT', (), 'dict', 2),]),
     'capacity|ALL_FIVE_STORES_REQUIRED': ('refused:CAPACITY_ALL_FIVE_STORES_REQUIRED', [
         ('sitting_runner.CAPACITY_CODES', (), 'set', 0),]),
@@ -370,7 +372,9 @@ CASES = {
         ('sitting_runner.STEP_CHANGES', (), 'dict', 8), ('sitting_runner.STEP_CHANGES', (), 'dict', 9),
         ('sitting_runner.STEP_CHANGES', (), 'dict', 10), ('sitting_runner.STEP_CHANGES', (), 'dict', 11),
         ('sitting_runner.STEP_CHANGES', (), 'dict', 12), ('sitting_runner.STEP_CHANGES', (), 'dict', 14),
-        ('sitting_runner.STEP_CHANGES', (), 'dict', 15),]),
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 15), ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 5),
+        ('freeze_plan.COMPLIANCE_STATE', (5, 1), 'tuple', 0), ('freeze_plan.COMPLIANCE_STATE', (5, 1), 'tuple', 1),
+        ('freeze_plan.COMPLIANCE_STATE', (5, 1), 'tuple', 2),]),
     'changed last|compliance-commission': ('{"backup-trigger": "secret-commit", "client-portal": "secret-commit", "compliance": "compliance-commission", "coordinator": "secret-commit", "detection": "production-branch-repoint", "finance": "secret-commit", "ledger": "secret-commit", "legal": "secret-commit", "observer": "secret-commit", "orchestrator": "production-branch-repoint", "seo": "secret-commit", "stripe-gateway": "production-branch-repoint"}', [
         ('sitting_runner.STEP_CHANGES', (), 'dict', 3),]),
     'changed last|ledger-switch': ('{"backup-trigger": "secret-commit", "client-portal": "secret-commit", "compliance": "ledger-switch", "coordinator": "secret-commit", "detection": "production-branch-repoint", "finance": "secret-commit", "ledger": "ledger-switch", "legal": "secret-commit", "observer": "secret-commit", "orchestrator": "production-branch-repoint", "seo": "secret-commit", "stripe-gateway": "production-branch-repoint"}', [
@@ -497,6 +501,61 @@ CASES = {
     'compare|volumes sizeMB differs': ('["volume:o:sizeMB"]', [
         ('sitting_runner.FIELD_SPECS', (), 'tuple', 12), ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 1),
         ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 2), ('sitting_runner.FIELD_SPECS', (12,), 'tuple', 3),]),
+    'compliance shows|BUILDING None owner-activation:compliance': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (7, 1), 'tuple', 0), ('freeze_plan.COMPLIANCE_STATE', (7, 1), 'tuple', 1),
+        ('freeze_plan.COMPLIANCE_STATE', (7, 1), 'tuple', 2),]),
+    'compliance shows|BUILDING None secret-commit': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 7),]),
+    'compliance shows|CRASHED None owner-activation:compliance': ('"known"', [
+        ('freeze_plan.COMPLIANCE_STATE', (0, 1), 'tuple', 0), ('freeze_plan.COMPLIANCE_STATE', (0, 1), 'tuple', 1),
+        ('freeze_plan.COMPLIANCE_STATE', (0, 1), 'tuple', 2),]),
+    'compliance shows|DEPLOYING None owner-activation:compliance': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (8, 1), 'tuple', 0), ('freeze_plan.COMPLIANCE_STATE', (8, 1), 'tuple', 1),
+        ('freeze_plan.COMPLIANCE_STATE', (8, 1), 'tuple', 2),]),
+    'compliance shows|DEPLOYING None secret-commit': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 8),]),
+    'compliance shows|FAILED None owner-activation:compliance': ('"known"', [
+        ('freeze_plan.COMPLIANCE_STATE', (1, 1), 'tuple', 1), ('freeze_plan.COMPLIANCE_STATE', (1, 1), 'tuple', 2),]),
+    'compliance shows|FAILED None secret-commit': ('"place"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 1), ('freeze_plan.COMPLIANCE_STATE', (1, 1), 'tuple', 0),]),
+    'compliance shows|INITIALIZING None owner-activation:compliance': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (9, 1), 'tuple', 0), ('freeze_plan.COMPLIANCE_STATE', (9, 1), 'tuple', 1),
+        ('freeze_plan.COMPLIANCE_STATE', (9, 1), 'tuple', 2),]),
+    'compliance shows|INITIALIZING None secret-commit': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 9),]),
+    'compliance shows|NEEDS_APPROVAL None owner-activation:compliance': ('"known"', [
+        ('freeze_plan.COMPLIANCE_STATE', (4, 1), 'tuple', 1), ('freeze_plan.COMPLIANCE_STATE', (4, 1), 'tuple', 2),]),
+    'compliance shows|NEEDS_APPROVAL None secret-commit': ('"place"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 4), ('freeze_plan.COMPLIANCE_STATE', (4, 1), 'tuple', 0),]),
+    'compliance shows|QUEUED None owner-activation:compliance': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (10, 1), 'tuple', 0), ('freeze_plan.COMPLIANCE_STATE', (10, 1), 'tuple', 1),
+        ('freeze_plan.COMPLIANCE_STATE', (10, 1), 'tuple', 2),]),
+    'compliance shows|QUEUED None secret-commit': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 10),]),
+    'compliance shows|REMOVED None owner-activation:compliance': ('"known"', [
+        ('freeze_plan.COMPLIANCE_STATE', (2, 1), 'tuple', 1), ('freeze_plan.COMPLIANCE_STATE', (2, 1), 'tuple', 2),]),
+    'compliance shows|REMOVED None secret-commit': ('"place"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 2), ('freeze_plan.COMPLIANCE_STATE', (2, 1), 'tuple', 0),]),
+    'compliance shows|REMOVING None owner-activation:compliance': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (12, 1), 'tuple', 0), ('freeze_plan.COMPLIANCE_STATE', (12, 1), 'tuple', 1),
+        ('freeze_plan.COMPLIANCE_STATE', (12, 1), 'tuple', 2),]),
+    'compliance shows|REMOVING None secret-commit': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 12),]),
+    'compliance shows|SKIPPED None owner-activation:compliance': ('"known"', [
+        ('freeze_plan.COMPLIANCE_STATE', (3, 1), 'tuple', 1), ('freeze_plan.COMPLIANCE_STATE', (3, 1), 'tuple', 2),]),
+    'compliance shows|SKIPPED None secret-commit': ('"place"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 3), ('freeze_plan.COMPLIANCE_STATE', (3, 1), 'tuple', 0),]),
+    'compliance shows|SLEEPING None compliance-commission': ('"runs"', [
+        ('freeze_plan.COMPLIANCE_STATE', (6, 1), 'tuple', 0), ('freeze_plan.COMPLIANCE_STATE', (6, 1), 'tuple', 1),]),
+    'compliance shows|SLEEPING None owner-activation:compliance': ('"known"', [
+        ('freeze_plan.COMPLIANCE_STATE', (6, 1), 'tuple', 2),]),
+    'compliance shows|SLEEPING None secret-commit': ('"runs"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 6),]),
+    'compliance shows|WAITING None owner-activation:compliance': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (11, 1), 'tuple', 0), ('freeze_plan.COMPLIANCE_STATE', (11, 1), 'tuple', 1),
+        ('freeze_plan.COMPLIANCE_STATE', (11, 1), 'tuple', 2),]),
+    'compliance shows|WAITING None secret-commit': ('"wait"', [
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 11),]),
     'compliance-commission|commission_export|as it is': ('ok', [
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 21), ('sitting_runner.EVIDENCE_KINDS', (21, 1), 'row', 0),]),
     'compliance-commission|commission_export|step not named': ('ok', [
@@ -1257,6 +1316,16 @@ CASES = {
         ('sitting_runner.RUN_DIR_FIXED', (), 'set', 2),]),
     'in the run directory|writer-state.json': ('[["writer-state.json"], false]', [
         ('sitting_runner.RUN_DIR_FIXED', (), 'set', 3),]),
+    'it is too late|ADMISSION_BASELINE_STALE': ('"ADMISSION_BASELINE_STALE:AND_MORE"', [
+        ('sitting_runner.TOO_LATE', (), 'tuple', 1),]),
+    'it is too late|ADMISSION_CAPACITY_STALE': ('"ADMISSION_CAPACITY_STALE:AND_MORE"', [
+        ('sitting_runner.TOO_LATE', (), 'tuple', 2),]),
+    'it is too late|BASELINE_STALE': ('"BASELINE_STALE:AND_MORE"', [
+        ('sitting_runner.TOO_LATE', (), 'tuple', 0),]),
+    'it is too late|FIRST_DUE_IN_PAST': ('"FIRST_DUE_IN_PAST:AND_MORE"', [
+        ('sitting_runner.TOO_LATE', (), 'tuple', 3),]),
+    'it is too late|FIRST_DUE_TOO_SOON': ('"FIRST_DUE_TOO_SOON:AND_MORE"', [
+        ('sitting_runner.TOO_LATE', (), 'tuple', 4),]),
     'latest full comparison|admission': ('2026-12-23 00:01:00+00:00', [
         ('sitting_runner.FULL_COMPARISON_STEPS', (), 'tuple', 0),]),
     'latest full comparison|sitting': ('2026-12-23 00:09:00+00:00', [

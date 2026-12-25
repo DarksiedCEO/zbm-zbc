@@ -91,7 +91,7 @@ class TheCheckItself(unittest.TestCase):
 
 
 class TheTable(unittest.TestCase):
-    ROWS = [(s, x.split()) for s, x in (*c.HOW, c.HOW_INSIDE)] + [(s, ["ANY" + e]) for e, s in c.HOW_ENDINGS] + [(s, [k[0]]) for k, s in c.HOW_AT.items()]
+    ROWS = [(s, x.split()) for s, x in (*c.HOW, c.HOW_INSIDE)] + [(s, ["ANY" + e]) for e, s in c.HOW_ENDINGS]
 
     def test_no_sentence_says_what_the_command_did(self):
         self.assertEqual([s for s, _ in self.ROWS if rs.DOES_NOT_KNOW.search(s)], [])
@@ -123,13 +123,6 @@ class TheTable(unittest.TestCase):
         self.assertEqual({n for n, x in named.items() if c.how_of(x) is None}, NAMED_WORDS)
         self.assertIn("INVENTORY_NOT_CONVERGED", handed)
         self.assertEqual({x for x in handed if c.how_of(x) is None}, {*NO_REFUSAL.split(), "MANIFEST_FILE_SET"})  # the last: what stands behind CODE_DRIFT:
-
-    def test_what_a_place_says_is_at_that_place(self):
-        """HOW_AT has a step of ours, and a sentence that differs from the one of the table."""
-        for (code, step, begun), s in c.HOW_AT.items():
-            self.assertIn(step, STEPS)
-            self.assertIs(type(begun), bool)
-            self.assertNotEqual(s, c.how_of(code))
 
 
 class WhatTheCommandDid(landed.Landed):
@@ -280,15 +273,15 @@ class OneCodeTwoMeanings(operator.Sitting):
         bad["converged_export"]["environment"]["staged"] = True
         code, lines = self.said("close", step, "--result", "PASS", "--evidence", self.ev(bad))
         self.assertEqual(code, "BASELINE_STAGED")
-        self.assertIn("If they are the changes of this step: commit them", lines[0]["how"])
+        self.assertIn("if they are the changes of this step, they must be committed", lines[0]["how"])
         self.assertIn("commit nothing, discard nothing", c.how_of("BASELINE_STAGED"))  # everywhere else
         code, lines = self.said("close", step, "--result", "PASS", "--evidence", self.ev({**good, "backup_first_due_utc_seconds": 7}))
         self.assertEqual(code, "FIRST_DUE_INVALID")
-        self.assertIn("Then set BACKUP_FIRST_DUE_UTC_SECONDS on observer anew", lines[0]["how"])
+        self.assertIn("set BACKUP_FIRST_DUE_UTC_SECONDS=", lines[0]["how"])
         self.assertNotIn("anew", c.how_of("FIRST_DUE_INVALID"))  # at schedule-activation it is armed already
         # committed_at was forgotten: one line says where it is found, and it is no deployment
         code, lines = self.said("close", step, "--result", "PASS", "--evidence", self.ev({k: v for k, v in good.items() if k != "committed_at"}))
-        self.assertEqual((code, [list(x) for x in lines]), ("COMMITTED_AT_REQUIRED", [["committed_at"], ["this_command"]]))
+        self.assertEqual((code, [list(x) for x in lines]), ("COMMITTED_AT_REQUIRED", [["how"], ["this_command"]]))
         self.assertIsNone(self.close(step, good))
 
     def test_a_crash_of_a_deployment_that_was_there(self):

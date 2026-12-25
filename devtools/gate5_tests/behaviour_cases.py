@@ -584,6 +584,18 @@ def round20_cases(frozen, seen):
         out["must run at|" + step] = lambda step=step: answer(sr.must_run, step, ["backup-trigger", "detection", "legal"])
     for c in ("STOPPED", "CHANGED", "NOT_A_SITTING_RUN", "NOT_COMPLETE", "TARGET_MISMATCH", "END_STATE_NOT_RECORDED", "RUN_LOCKED"):
         out["sitting 1 says|" + c] = lambda c="SITTING1_" + c: answer(sr.sitting1_stops, c)
+    def late(code):
+        with patch.object(sr, "in_time", side_effect=sr.Refused(code + ":AND_MORE")):
+            return sr.too_late(None, "merge")
+    for c in ("BASELINE_STALE", "ADMISSION_BASELINE_STALE", "ADMISSION_CAPACITY_STALE", "FIRST_DUE_IN_PAST", "FIRST_DUE_TOO_SOON", "PREVIOUS_STEP_NOT_PASS"):
+        out["it is too late|" + c] = lambda c=c: answer(late, c)
+    for step in ("secret-commit", "compliance-commission", "owner-activation:compliance"):
+        def is_known(word, ends, step=step):
+            ld = {"id": "a", "at": "2026-12-28T17:00:00.000000Z", "status": word, **({"log_ends_at": ends} if ends else {})}
+            return (fp.compliance_unfit(ld, sr.compliance_place(types.SimpleNamespace(chain=[{"step": step}]), {"kind": "sitting"})) or ("known",))[0]
+        for s in (x for x in STATUS if x != "COMPLETED"):
+            for ends in (None, "config.load"):
+                out["compliance shows|%s %s %s" % (s, ends, step)] = lambda s=s, ends=ends, is_known=is_known: answer(is_known, s, ends)
     for name in ("manifest.json", "STOP", "writer-state.json", "plan.json", "something-else"):
         out["in the run directory|" + name] = lambda name=name: answer(listed, name)
     for e in ("ENOTSUP", "EOPNOTSUPP", "ENOTTY", "EINVAL", "ENOSYS", "EIO", "ENOSPC"):

@@ -188,7 +188,7 @@ class Values(unittest.TestCase):
     def test_what_a_value_states(self):
         for key, value, want in (("railway_config_apply_used", True, USED), ("railway_config_apply_used", 2, USED), ("railway_config_apply_used", " Yes ", USED), ("railway_config_apply_used", False, None),
                                  ("railway_config_apply_used", 0, None), ("railway_config_apply_used", "no", None), ("Railway-Config-Apply-Used", True, USED), ("stopped_at", "x", PAST), ("stopped_at", None, None),
-                                 ("deployment_status", "", None), ("deployment_status", "crashed", PAST), ("deploymentStatus", "SUCCESS", PAST), ("captured_at", "SUCCESS", None),
+                                 ("deployment_status", "", None), ("deployment_status", "crashed", None), ("deployment_status", "ran", PAST), ("deploymentStatus", "SUCCESS", PAST), ("captured_at", "SUCCESS", None),
                                  ("railway_config_apply_used", [True], USED), ("deployment_status", ["CRASHED", "SUCCESS"], PAST), ("deployment_status", ["CRASHED"], None), ("stopped_at", [["listener"]], None)):
             self.assertEqual(sr.guard_fact(key, value), want, (key, value))
 

@@ -367,6 +367,8 @@ class TheRealWriter(landed.Landed):
         for stop_after in (None, 1, 12):
             argv = self.ready()
             before = {k: json.loads(json.dumps(v)) for k, v in vars(self.ks).items() if type(v) is dict and k != "keys"}
+            used = self.root / sr.REGISTRY_NAME
+            claimed = {f.name for f in used.iterdir()} if used.is_dir() else set()
             real, look = sr.run_writer_process, sr.StopWatch.look
 
             def killed(args, timeout, on_ready=None):
@@ -389,6 +391,8 @@ class TheRealWriter(landed.Landed):
                 if json.loads(f.read_text())["step"] == "secret-provision":
                     f.unlink()
             (self.run / "writer-state.json").unlink()
+            for f in [f for f in used.iterdir() if f.name not in claimed]:  # the registry of used evidence too (round 25: a one-time try claims its own bytes beside its files)
+                f.unlink()
             with contextlib.redirect_stderr(io.StringIO()):
                 got = self.begin(argv, patch.object(sr, "onetime_not_lost", lambda *a, **k: None))
             self.assertRegex(got[0], "^WRITER_PREFLIGHT_NOTHING_BEGUN:")

@@ -1,5 +1,6 @@
 """Round 23, N16 (rt-revenant f4_go_twice): a one-time step gets GO once, also when the run directory and the keychain are put back from a backup made between two tries.
 Every claim of such a step needs the prepared bytes that made it, and every try makes a claim of its own. Synthetic data only."""
+import errno
 import os
 import sys
 import unittest
@@ -32,7 +33,8 @@ class PutBack(proof.Once):
             self.assertEqual(self.act(step, files), "KEYSTORE_WRITE_FAILED")
 
     def claims(self, step):
-        return sum(step in p.read_text() for p in (self.root / ".gate5-evidence-used").iterdir())
+        used = self.root / ".gate5-evidence-used"
+        return sum(step in p.read_text() for p in used.iterdir()) if used.is_dir() else 0
 
     def test_a_backup_between_two_tries(self):
         """The second try with newer files, and with the very same ones."""
@@ -50,6 +52,32 @@ class PutBack(proof.Once):
                     for files in (self.files, self.argv(step)):
                         self.assertRegex(self.act(step, files), "^(%s%s|EVIDENCE_REGISTRY_MISSING)$" % (GONE, step))
                     self.assertEqual(self.go, 1)
+
+    def test_a_backup_of_a_try_that_never_claimed(self):
+        """Round 25 (rt-revenant REV-1): the first try prepared its bytes and the disk was full at its claim. Its bytes name the same file as the second try's claim, and yet they do not
+        account for the second try."""
+        real = sr._tmp_with
+
+        def full(d, data, prefix=".claim-"):
+            if prefix != ".new-":
+                raise OSError(errno.ENOSPC, "x")
+            return real(d, data, prefix)
+        for step in self.ONE_TIME:
+            with self.subTest(step=step):
+                self.ready(step)
+                with sr.RegistryLock():
+                    sr.claim_held("f" * 64, "1" * 32, "merge", self.ks)  # another run used evidence before: the registry is there
+                self.go, before = 0, self.claims(step)
+                with patch.object(sr, "_tmp_with", full):
+                    self.assertIn("OSError", self.act(step, self.files))
+                self.assertEqual((self.claims(step), self.status()[1]["stopped"], self.go), (before, False, 0))
+                backup = self.look()
+                self.act(step, self.files)
+                self.assertEqual(self.go, 1)
+                self.back(backup)
+                for files in (self.files, self.argv(step)):
+                    self.assertRegex(self.act(step, files), "^(%s%s|EVIDENCE_REGISTRY_MISSING)$" % (GONE, step))
+                self.assertEqual(self.go, 1)
 
     def test_any_number_of_tries_that_were_cut_off(self):
         """The honest way: nothing was started, all their bytes are there, and the next begin goes on; then none of the bytes is left."""

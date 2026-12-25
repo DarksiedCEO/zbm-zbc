@@ -600,6 +600,11 @@ HOW=(
   'coordinator','EVIDENCE_MAY_CONTAIN_SECRET BASELINE_MAY_CONTAIN_SECRET BASELINE_CREDENTIAL'),
  ('the program could not finish because of an error of the disk or the system. Nothing was announced as done. Give `status`, and if it shows nothing new, the same command again','NOT_DONE'),
  ('the window or the program that shows the text is gone. Open a terminal and give `status`: it says how the step stands','CANNOT_PRINT'),
+ # --- round 25
+ ('the time in committed_at is the time of a deployment, which is made after the commit. Do not deploy anything for this. Take the time of the commit from the activity of the production environment on '
+  'Railway, correct the file and give the same command again','COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT'),
+ ('a change is staged over a value that the writer set and that is live. Do not commit it: nobody knows the generated values. Discard these staged changes on Railway, make the export again and give the '
+  'same command with it','SECRET_COMMIT_STAGED_OVER_LIVE'),
 )
 # The runner's own words for its insides: no file and no operator makes them. If one is ever seen, the program is wrong.
 HOW_INSIDE=('this must not happen: it is an error in the program, not in what you did. Change nothing, give no further command, and send the whole screen to the coordinator','''CAUSE_WITHOUT_A_ROW UNKNOWN_EVIDENCE_KIND
@@ -626,15 +631,6 @@ HOW_KEYS=frozenset({'how','next','if_they_differ','the_step_is_begun','the_step_
 HOW_NONE='for this refusal there is no explanation yet. Change nothing on Railway, give `status` on the run, and send the whole screen to the coordinator'
 # What the command did, proven by the runner where the command ended (sitting_runner.Command.what_it_did). No other sentence says it.
 STANDS={'nothing':'it recorded nothing: no step was begun or closed by it','begun':'the step IS begun','closed':'the step IS closed PASS and stays so','stopped':'the run is stopped and stays stopped'}
-# One code, two meanings: (code, step, whether the step is open) -> the sentence at that place. Asked by the runner (Command.how_it_stands), before the table above.
-HOW_AT={
- ('BASELINE_STAGED','closed-configuration',True):'the export shows changes that are still staged. If they are the changes of this step: commit them (note the time just before, for committed_at), wait until the '
-  'services are deployed, then export and read the values again and give the same command with the new file. If something is staged that this step does not name, commit nothing and call the coordinator',
- ('FIRST_DUE_INVALID','closed-configuration',True):'the first due time must be 11:00 UTC on the day after this close, by the date of Los Angeles. After midnight there it is one day later than the value you '
-  'staged. Then set BACKUP_FIRST_DUE_UTC_SECONDS on observer anew to that day, note the time, commit, deploy observer, export and read the values again. A changed file alone does not help. If it is the '
-  'same day, correct the number in the file',
-}
-HOW_AT[('STAGED_CHANGES_PRESENT','closed-configuration',True)]=HOW_AT[('BASELINE_STAGED','closed-configuration',True)]
 
 def how_of(text):
  """The sentence for a refusal's text, or None. PASS_COMMITTED_THEN_ and the like: what stands behind them is looked up, unless the whole has a row of its own."""

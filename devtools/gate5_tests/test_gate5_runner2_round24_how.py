@@ -155,7 +155,7 @@ class OnTheScreen(unittest.TestCase):
 
     def test_the_writer_started_by_hand(self):
         flags = ["--confirm-" + x for x in ("exclusive-sitting", "production-branch-pinned", "manual-sealing", "presence-manifest-current")]
-        for argv, how in ((["--apply", *flags], "started by the sitting runner only"), (["--apply"], "the writer ended before its go-ahead and wrote no value")):
+        for argv, how in ((["--apply", *flags], "started by the sitting runner only"), (["--apply"], "this writer ended before it was released: it wrote nothing")):
             rc, err = self.program("provision_operator", *argv)
             lines = err.decode().splitlines()
             self.assertEqual((rc, lines[-1][:5], how in json.loads(lines[-2])["how"]), (2, "STOP:", True))

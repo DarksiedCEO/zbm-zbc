@@ -861,9 +861,11 @@ COMMITTED_STEPS = ('closed-configuration', 'secret-commit', 'compliance-commissi
 COMMITTED_AT = ('committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as '
                 '2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z')
 COMMITTED_HOW = (COMMITTED_AT + '. If you did not note it: look at the activity of the production environment on Railway for the time of that commit, and give it, or a time '
-                 'a little before it and after this begin. If a service was deployed before the commit, it does not run the change: deploy it once more, then read back again')
+                 'a little before it and after this begin. Never take it from the list of deployments: a deployment is made after its commit. If a service was deployed before the commit, it does not run the change: deploy it once more, then read back again')
 TYPED_INSTANT = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ ]?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])')
 
+NOT_FROM_THE_LIST = ('is this the time just before the commit? The time of a deployment is later, and at capacity every service of this step would have to be deployed again. If it is from the list of '
+                     'deployments: answer no to the question (not Ctrl-C), correct the file and close again')
 NOTE_THE_TIME = ('note the time now, before you approve the last commit of this step: the close file needs it. ' + COMMITTED_AT + '. Deploy after the commit, not before it')
 # Round 23 (N26, rt-nemesis time_per_service): the steps whose close file has staged_services. Only there a time for each service says which commit is whose.
 TIME_FOR_EACH_STEPS = tuple(s for s in COMMITTED_STEPS if s not in ('compliance-commission', 'portal'))
@@ -879,7 +881,7 @@ def instant_of(x):
     return instant_or_none(x) if type(x) is str else None
 
 def commit_refused(code):
-    return refused_with(code, [{'committed_at': COMMITTED_HOW}])
+    return refused_with(code, [{'how': COMMITTED_HOW}])
 
 def typed_instant(x):
     """committed_at as a person writes it -> its one spelling: a blank for the T, a comma for the point, UTC for Z are all read. Round 22 (K14): not one
@@ -2141,7 +2143,7 @@ class Run:
             try:
                 fsync_dir(self.d)  # round 22 (R22-Q1): its name too, before the head can name it: a power cut in between still reads as a crash
                 new = [i for i in identities if i not in claims]
-                for identity in new or ([sha(data)] if starts else []):  # round 23 (N16): the same files again: this try claims its own bytes
+                for identity in [*new, *([sha(data)] if starts else [])]:  # round 23 (N16), round 25 (REV-1): every try of a one-time step claims its own bytes, also when its files are new
                     claim_held(identity, self.m['run_id'], name, self.ks)
                 self._commit(tmp, r, seq, sha(data), live)
             finally:
@@ -3148,6 +3150,15 @@ def status(d):
             s = BY_NAME[opened]
             out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, writer_word(chain, d)),
                                 **({'before_you_commit': NO_COMMIT_HERE if nothing_to_commit(types.SimpleNamespace(chain=chain), opened) else note_the_time(opened)} if opened in COMMITTED_STEPS else {})}
+        if out['stopped'] is False and known is not None and kind_of[0]:
+            # Round 25 (rt-nemesis NEM-3): the same rule as at begin and close: when it is too late for the step that is open, or for the next one, no action is asked for.
+            at = opened or next((n for n in KIND_STEPS[kind_of[0]] if state.get(n) != 'PASS'), None)
+            late = too_late(types.SimpleNamespace(chain=chain, m=m), at) if at is not None else None
+            if late is not None:
+                out['too_late'] = {'step': at, 'code': late, 'how': credential_plan.how_of(late) or LATE_HOW}
+                if opened is not None:
+                    out['open_step'] = {'step': opened, 'actions': [], 'rollback': BY_NAME[opened]['rollback'],
+                                        'next': 'nothing on Railway: do none of the actions that are not done yet. It is too late for this step (' + late.split(':')[0] + '). ' + out['too_late']['how']}
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
         if (kind_of[0] and out['stopped'] is False and chain_ok == 'VALID' and registry == 'VALID' and sitting1 in (None, 'VALID')
@@ -3206,6 +3217,12 @@ DATA_PATH_NAME = freeze_plan.DATA_PATH_NAME  # round 14: one rule, shared with t
 CONVERGE_SETTINGS = ('startCommand', 'restartPolicyType', 'drainingSeconds', 'overlapSeconds')
 EMPTY_DOMAINS = {'serviceDomains': [], 'customDomains': []}
 
+STAGED_OVER_HOW = ('by this export these names are live with the values the writer set, and a change is staged over them. Most of those values were generated: nobody knows them, and committing the staged '
+                   'change would replace them. Do not commit. Look at each on Railway. It is live: discard its staged change, stage nothing in its place, and make the export again. It is only staged and not '
+                   'live: variableNames holds the names that are live, so take it out of variableNames there. If you cannot tell which: commit nothing and contact the coordinator')
+OWN_CHANGES_WAIT = ('this export was made while changes were still staged. Look at them on Railway: if they are the changes of this step, they must be committed: note the time just before (committed_at), commit '
+                    'them, deploy the services, then make the export and the readbacks again. What does not belong to this step: discard it, never commit it')
+
 def export_for(ev, frozen, after, now, code, skew_after=False, portal_names=(), staged=None, kind='sitting'):
     """Round 12/13: a production export read through the ONE export model (freeze_plan.check_baseline, kind sitting, or
     admission for production after all of sitting 1,
@@ -3218,7 +3235,10 @@ def export_for(ev, frozen, after, now, code, skew_after=False, portal_names=(), 
                                            staged)
     except freeze_plan.Refused as e:
         named = {'BASELINE_PORTAL_NOT_EMPTY': code + '_PORTAL_NOT_EMPTY'}
-        raise Refused('SECRET_COMMIT_' + str(e) if str(e).startswith('STAGED_INCOMPLETE:') else named.get(str(e), str(e))) from None
+        own = code == 'CONVERGED' and str(e) in ('BASELINE_STAGED', 'STAGED_CHANGES_PRESENT')
+        r = Refused('SECRET_COMMIT_' + str(e) if str(e).startswith('STAGED_INCOMPLETE:') else named.get(str(e), str(e)))
+        r.more = [{'how': OWN_CHANGES_WAIT}] if own else list(getattr(e, 'more', ()))
+        raise r from None
     except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError):
         raise Refused(code + '_SCHEMA') from None
     t = fresh_capture(ev['captured_at'], after, now, code)
@@ -3751,8 +3771,9 @@ def converge_values(values, frozen, due, after, now):
              'CONVERGE_VALUES_SCHEMA:' + role)
         for name, want in sorted(tt['values'].items()):
             want = fill.get(want, want)
-            need(v[name] == want, ('CONVERGE_FIRST_DUE_NOT_READ_BACK' if name == 'BACKUP_FIRST_DUE_UTC_SECONDS'
-                                   else 'CONVERGE_VALUE:' + role + ':' + name))
+            need(v[name] == want or name != 'BACKUP_FIRST_DUE_UTC_SECONDS', 'CONVERGE_FIRST_DUE_NOT_READ_BACK', lambda: [{
+                'read_back_from_observer': credential_plan.outside(v[name]), 'it_must_be': want, 'how': 'exporting again does not help: observer has another number than this close needs. ' + FIRST_DUE_ANEW % want}])  # noqa: B023
+            need(v[name] == want, 'CONVERGE_VALUE:' + role + ':' + name)
     return plan_target(frozen)
 
 # Round 17 (classes B and C): the ONE table of evidence kinds. verify_facts refuses a kind without a row, applies the
@@ -3917,6 +3938,8 @@ DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:
 ONLY_WAIT = 'SERVICE_NOT_RUNNING_YET:'
 OWN_COMMITS = ('. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for every staged service')
 
+LOOK_AT_THE_TIME = '. Before you deploy anything: is committed_at really the time of the commit? If it is a later one, correct it and give the same command again; then none has to be deployed'
+
 def for_each(names, judge, closing=None):
     """[judge(name)]; closing: the step whose close file is judged, None where no step with a commit is open.
     What one more deployment of a service clears, or only waiting, is said of all services in one refusal (round 22, K31; round 23, N5: every such code)."""
@@ -3939,7 +3962,7 @@ def for_each(names, judge, closing=None):
         raise refused_with(first, [*([{'deploy_once_more': list(again), 'why': again, 'how': 'first see that your file shows what Railway shows now. Then deploy each of these once more, also one that '
                                        'Railway did not deploy because no value of it changed (no second commit is needed), and read back or export again. why: NOT_DEPLOYED and DEPLOYMENT_GONE: it runs '
                                        'none; SERVICE_NOT_RUNNING: it is down; READBACK_REPLAYED and DEPLOYMENT_NOT_THE_ONE_SEEN_LAST: an earlier step showed this deployment already; the others: it was '
-                                       'made too early' + (OWN_COMMITS if closing in TIME_FOR_EACH_STEPS else '')}] if again else []),
+                                       'made too early' + (LOOK_AT_THE_TIME + OWN_COMMITS if closing in TIME_FOR_EACH_STEPS else '')}] if again else []),
                                    *([{'wait_for': wait, 'how': 'Railway is still starting these. Wait, then export again'}] if wait else [])])
     return said
 
@@ -4000,12 +4023,20 @@ def known_before(frozen, run=None):
                  {'step': 'sitting 1', 'facts': {'ids': {'deployment': {n: [x['id'], x['at']] for n, x in end.items() if x is not None}}}}, *chain]
     return types.SimpleNamespace(m=m, chain=chain)
 
-def compliance_may_be_known(ld, run):
-    """Round 23 (after N15): a deployment of Compliance no true row of the guard could be written for is made known by no file (freeze_plan.compliance_unfit). From the begin of
-    compliance-commission on no guard is asked for any more: there only one that is still starting waits."""
-    no = freeze_plan.compliance_unfit(ld, any(r['step'] == 'compliance-commission' for r in run.chain))
-    if no is not None and no[0] == 'starting':
+def compliance_place(run, frozen):
+    """Where in the run a reading of Compliance stands, for freeze_plan.COMPLIANCE_STATE. An admission run comes after sitting 1: everything is activated."""
+    before, commissioned, active = freeze_plan.COMPLIANCE_PLACES
+    at = max([SITTING_STEPS.index(r['step']) for r in run.chain if r['step'] in SITTING_STEPS], default=-1)  # the furthest step that is begun
+    return (active if frozen['kind'] == 'admission' or at >= SITTING_STEPS.index('owner-activation:compliance') else
+            commissioned if at >= SITTING_STEPS.index('compliance-commission') else before)
+
+def compliance_may_be_known(ld, run, frozen):
+    """Round 23 (after N15), round 25: the one table of Compliance's state (freeze_plan.compliance_unfit), at every export."""
+    no = freeze_plan.compliance_unfit(ld, compliance_place(run, frozen))
+    if no is not None and no[0] == 'wait':
         raise refused_with('COMPLIANCE_HAS_NOT_ENDED_ITS_START:' + ld['status'] + ':WAIT_AND_EXPORT_AGAIN', no[1])
+    if no is not None and no[0] == 'runs':
+        raise refused_with('COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN', no[1])
     if no is not None:
         raise refused_with('COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:' + ld['status'] + ':LOOK_AT_ITS_LOG', no[1])
 
@@ -4030,7 +4061,7 @@ def judge_deployments(ev, run, frozen):
         if ld['status'] != 'SUCCESS':
             words.append(name + ' ' + ld['status'])
     for_each(shown, judge)
-    compliance_may_be_known(shown['compliance'], run)
+    compliance_may_be_known(shown['compliance'], run, frozen)
     out = ''.join(['; redeployed since ' + st + ': ' + ', '.join(sorted(names)) for st, names in since.items()])
     out += '; same deployment as last seen: ' + ', '.join(sorted(same)) if same else ''
     out += '; deployment status not SUCCESS: ' + ', '.join(sorted(words)) if words else ''
@@ -4107,7 +4138,15 @@ def runs_the_plan(ev, frozen, run):
         ld = made_after(ev, name, *last[name])
         runs_now(ev, name, ld['status'])
         return '%s (%s, %s)' % (name, last[name][0], ld['status'])
-    said = for_each(sorted(last), judge)
+    try:
+        said = for_each(sorted(last), judge)
+    except Refused as e:
+        given = {x for step in {st for st, _ in last.values()} for f in [chain_facts(run.chain, step) or {}] for x in (f.get('committed_at'), *(f.get('committed_at_by_service') or {}).values()) if x}
+        taken = {n: last[n][0] for s in ev['services'] for n in [s['service']['name']] if n in last and s['latestDeployment'] is not None and canonical_instant(s['latestDeployment']['at']) in given}
+        if taken:  # round 25 (NEM-2): the step's own close had no deployment to compare with
+            e.more = [{'committed_at_was_the_time_of_the_deployment_itself': taken, 'what_it_means': 'at the close of these steps committed_at was taken from the list of deployments. It is recorded and cannot be '
+                       'corrected any more, so nothing shows that these deployments run the change'}, *e.more]
+        raise
     for s in ev['services']:  # the frozen plan changes every service (tested); one it did not change must run something all the same
         need(s['latestDeployment'] is not None, 'NOT_DEPLOYED:' + s['service']['name'])
     return '. each service runs a deployment created after the last step that changed it began: ' + ', '.join(said) + health_read_before(ev, run)
@@ -4166,6 +4205,9 @@ def staged_check(ev, step_name, extra=frozenset(), required=None):
         missing = sorted(set(required) - set(staged))
         need(not missing, 'CONVERGE_STAGED_MISSING:' + ','.join(missing))
     return 'staged/committed services: ' + ','.join(sorted(staged))
+
+FIRST_DUE_ANEW = ('If observer itself has an old number (the day changed after you staged it): note the time, set BACKUP_FIRST_DUE_UTC_SECONDS=%s on observer, commit, deploy observer, read its values and make '
+                  'the export again, and close with backup_first_due_utc_seconds the same number; committed_at can be {service: time}, with the new time for observer and the old one for the others')
 
 def first_due_for(now):
     """D12: 11:00 UTC on the calendar day after the America/Los_Angeles date at close time."""
@@ -4289,9 +4331,23 @@ def at_the_commit(run, step, kind, ev, now):
             e = commit_refused('COMMITTED_AT_AFTER_THE_READBACK')
             e.more = [{'read_before_the_commit': path.removeprefix('?'), 'at': read, 'last_commit': last, 'how': 'take this readback again, after the last commit'}, *e.more]
             raise e
+    # Round 25 (rt-nemesis NEM-2): a deployment is created after the commit it comes from. A time that IS the creation time of one was copied from the list of deployments.
+    taken = sorted({n for role, n, _, created in shown_ids_of(kind, ev) if role == 'deployment' and canonical_instant(created) == (own.get(n) if own else last)})
+    if taken:
+        raise refused_with('COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:' + taken[0], [{'your_committed_at': last if not own else own, 'is_when_railway_made_the_deployment_of': taken, 'how': TAKEN_HOW}])
     run = copy.copy(run)
     run.committed = (step, last, own)
     return run, (last, own)
+
+TAKEN_HOW = ('the time in the file was taken from the list of deployments. A deployment is made after its commit, so the commit was earlier. Do not deploy anything for this. Look at the activity of the '
+             'production environment on Railway for the time of the commit, or give a time a little before it and after this begin, correct committed_at, and give the same command again')
+
+def shown_ids_of(kind, ev):
+    """shown_ids of a file whose schema is not checked yet: one that cannot be read shows none (its own check refuses it)."""
+    try:
+        return [x for x in shown_ids(kind, ev) if x[0] != 'deployment' or instant_of(x[3]) is not None]
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return []
 
 def nothing_to_commit(run, step):
     """Round 22 (K32): the writer sets its variables without a deployment; when the export at the begin of secret-commit shows them live, with nothing staged, there
@@ -4418,7 +4474,9 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         note = staged_check({k: v for k, v in ev.items() if k not in extra}, step, required=required)
         if step == 'closed-configuration':
             due = ev['backup_first_due_utc_seconds']
-            need(is_int(due) and due == first_due_for(now), 'FIRST_DUE_INVALID')
+            need(is_int(due) and due == first_due_for(now), 'FIRST_DUE_INVALID', lambda: [{
+                'your_file': credential_plan.outside(due), 'it_must_be': first_due_for(now), 'how': 'the first due time is 11:00 UTC on the day after the close, by the date in Los Angeles. It is ' + str(first_due_for(now))
+                + ' until midnight in Los Angeles. If only the file is wrong, correct it. ' + FIRST_DUE_ANEW % first_due_for(now)}])
             # Round 13 (CONVERGE = full comparison): the export after the commit (not the begin export; captured more
             # than CAPTURE_SKEW after the begin record) equals the FULL expected state of all 12 services and 7
             # volumes; the non-secret values read back equal the plan's, the first due included.
@@ -4428,9 +4486,6 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             proven = proven_export(ev['converged_export'], frozen, 'closed-configuration', run, begun['at'], now,
                                    'CONVERGED', 'CONVERGE_INCOMPLETE', skew_after=True)
             need(evidence_identity(ev['converged_export']) != begun['evidence_sha256'], 'CONVERGED_SAME_AS_BEGIN')
-            compliance = next(s['latestDeployment'] for s in ev['converged_export']['services'] if s['service']['name'] == 'compliance')
-            need(compliance is None or freeze_plan.DEPLOYMENT_STATUSES[compliance['status']] not in ('running', 'asleep'),
-                 'COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN')  # round 21: here a plain refusal; one step later the guard ends the run for it
             # Round 23 (N14): every service of the phase, not only those the file lists as staged: the runner knows itself that all of them change (all variables again).
             ran = for_each(must_run(step, expected_staged(step)), lambda n: '%s (%s)' % (n, made_after(ev['converged_export'], n, step, changed_at(run, step, n))['status']), step)
             converge_values(ev['converged_values'], frozen, due, begun['at'], now)
@@ -4533,7 +4588,9 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         # first start); this readback must equal that recorded value, whatever the clock says now.
         recorded = (chain_facts(run_of(d, ctx).chain, 'closed-configuration') or {}).get('first_due_utc_seconds')
         need(is_int(recorded), 'FIRST_DUE_NOT_RECORDED')
-        need(is_int(due) and due == recorded, 'FIRST_DUE_INVALID')
+        need(is_int(due) and due == recorded, 'FIRST_DUE_INVALID', lambda: [{
+            'your_file': credential_plan.outside(due), 'recorded_at_closed_configuration': recorded, 'how': 'read BACKUP_FIRST_DUE_UTC_SECONDS of observer on Railway once more. If it is the recorded number, correct the '
+            'file and give the same command again. If it is another one: change nothing, deploy nothing, and contact the coordinator'}])
         # Round 4: and it must still be ahead (a past first due would make the trigger submit a backup at once).
         # Round 6b: with the same 60-minute margin as control-activation.
         first_due_ahead(run_of(d, ctx), now)
@@ -4574,6 +4631,11 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         written = written_names(chain_facts(run.chain, 'secret-provision'))
         note = proven_export(ev, frozen, 'secret-provision', run, last_record_at(run), now, 'SECRET_COMMIT_EXPORT',
                              'SECRET_COMMIT_DRIFT', skew_after=True, staged=written)
+        # Round 25 (rt-inquisitor INQ-3): a change staged over a value the writer set would replace it, and nobody has the generated ones. A name that was there before the writer
+        # (LEDGER_CALLERS) is live in any case.
+        before = expected_after('closed-configuration', frozen, run_facts(run))['services']
+        over = sorted(n + '.' + x for s in ev['services'] for n in [s['service']['name']] for x in s['stagedChanges'] if x in s['variableNames'] and x not in before[n]['variableNames'])
+        need(not over, 'SECRET_COMMIT_STAGED_OVER_LIVE:' + credential_plan.shortened(','.join(over), 200), lambda: [{'staged_again_although_live': over, 'how': STAGED_OVER_HOW}])
         return ('production against the state after secret-provision (names only: a name does not prove its value): '
                 + note), {'staged_writer_names': sorted(n for s in ev['services'] for n in
                                                         (s['service']['name'] + '.' + x for x in s['stagedChanges']))}
@@ -5420,6 +5482,10 @@ def guard_faults(ev, extra):
         if not (type(x) is dict and set(x) == GUARD_ROW and all(type(v) is str for v in x.values())) and len(out) < 8:
             out.append({'wrong': 'row %d of compliance_deployments' % (n + 1), 'it_must_be': 'exactly deployment_status and stopped_at, both text in quotes',
                         'not_a_key_of_a_row': quoted(set(x) - GUARD_ROW) if type(x) is dict else []})
+        for k, words in (('deployment_status', tuple(freeze_plan.DEPLOYMENT_STATUSES)), ('stopped_at', ('config.load',))) if type(x) is dict else ():
+            right = next((w for w in words if type(x.get(k)) is str and x[k] != w and spelled(x[k]) == spelled(w)), None)
+            if right is not None and len(out) < 8:  # round 25 (rt-gremlin GREMLIN-1)
+                out.append({'wrong': 'row %d of compliance_deployments, %s' % (n + 1, k), 'your_word': credential_plan.outside(x[k]), 'it_must_be': 'exactly ' + json.dumps(right) + ', in these letters and without a blank'})
     asks('compliance_variable_names', lambda v: type(v) is list and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in v) and len(v) == len(set(v)),
          'a list of the names of variables, each once, names only')
     # Round 8 (rt-inquisitor claim-falsified checklist:669): an impossible instant (2026-02-30T...) is a wrong shape too.
@@ -5667,9 +5733,6 @@ class Command:
         text = str(error) if isinstance(error, Refused) else type(error).__name__
         if run is None or run.halted or run.landed not in LANDED or 'LEFT_OPEN' in text:
             new = error if isinstance(error, Refused) else Refused('NOT_DONE:' + text + ':TRY_AGAIN')
-            here = credential_plan.HOW_AT.get((text.split(':')[0], self.name, run is not None and run.status(self.name) == 'UNKNOWN'))
-            if here is not None and new is error:
-                new.more = [*[x for x in getattr(error, 'more', ()) if 'how' not in x], {'how': here}]
         else:
             new = Refused(LANDED[run.landed] + text)
             facts = [{k: v for k, v in x.items() if k not in ORDERS} for x in getattr(error, 'more', ())]
@@ -5816,6 +5879,10 @@ def guard_key_named(text):
 
 # Round 22 (rule 37, and Q-b): what a guard file STATES, whatever else is wrong with it. Damage is no fact: a value that is missing, of another type or cut short says nothing, and the
 # corrected file is judged again before anything is begun.
+def spelled(word):
+    """Round 25 (rt-gremlin GREMLIN-1): a word of the guard without its letter case and outer blanks. Such a difference states nothing: the file is refused, and nothing ends."""
+    return word.strip().casefold()
+
 def guard_fact(key, v, cut=False, ours=True):
     """The fatal fact that a key with this value states, or None. cut: the text ended inside the value: it may still have become a harmless one. In a list: what its items state.
     ours: compliance_deployments stands in the same text. Without it a deployment_status may be that of any service (N1: a readback given by mistake)."""
@@ -5824,14 +5891,16 @@ def guard_fact(key, v, cut=False, ours=True):
     if _mark(key) == 'railwayconfigapplyused':
         return 'RAILWAY_CONFIG_APPLY_USED' if v is True or is_int(v) and v != 0 or type(v) is str and v.strip().casefold() in ('true', 'yes', '1') else None
     harmless = {'stoppedat': ('', 'config.load'), 'deploymentstatus': ('', *STOPPED_STATUSES, *STILL_STARTING)}.get(_mark(key))
-    if harmless is None or not ours and _mark(key) == 'deploymentstatus' or type(v) is not str or v in harmless or cut and any([x.startswith(v) for x in harmless]):
+    if harmless is None or not ours and _mark(key) == 'deploymentstatus' or type(v) is not str or any([
+            spelled(v) == spelled(x) or cut and spelled(x).startswith(spelled(v)) for x in harmless]):
         return None
     return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
 
 def row_facts(pairs, ours):
     """The facts one JSON object states, every occurrence of a key looked at; also a deployment that stopped, and not at config.load."""
     said = lambda key: [v for k, v in pairs if _mark(k) == key]  # noqa: E731
-    nowhere = ours and any([type(v) is str and v in STOPPED_STATUSES for v in said('deploymentstatus')]) and '' in said('stoppedat')
+    nowhere = ours and any([type(v) is str and spelled(v) in map(spelled, STOPPED_STATUSES) for v in said('deploymentstatus')]) and any([
+        type(v) is str and spelled(v) == '' for v in said('stoppedat')])
     return [guard_fact(k, v, ours=ours) for k, v in pairs] + (['COMPLIANCE_STARTED_PAST_CONFIG_LOAD'] if nowhere else [])
 
 GUARD_VALUE = re.compile(r'[\s\[]{0,64}(?:([Tt]rue|[0-9]{1,30})(?![\w.])|"((?:[^"\\\r\n]|\\.){0,200})("|\Z)|\x27((?:[^\x27\\\r\n]|\\.){0,200})(\x27|\Z)|([Tt]ru)\Z)')
@@ -6243,11 +6312,28 @@ def step_in_time(run, name, now):
     """The clock rules of a begin (repeated after the typed confirmation, which has no time limit)."""
     if run is not None:
         clock_goes_on(run, now)
+    in_time(run, name, now)
+
+TOO_LATE = ('BASELINE_STALE', 'ADMISSION_BASELINE_STALE', 'ADMISSION_CAPACITY_STALE', 'FIRST_DUE_IN_PAST', 'FIRST_DUE_TOO_SOON')
+
+LATE_HOW = 'activate, commit and deploy nothing more, and contact the coordinator'
+
+def in_time(run, name, now=None):
+    """Round 25 (rt-nemesis NEM-3): the ONE rule whether it is too late for this step (TOO_LATE): begin and close ask it before and after the typed confirmation, and `status` says its answer."""
+    now = now or dt.datetime.now(dt.timezone.utc)
     if name in SIX_HOUR_STEPS:
         # The no-pause block starts here: the baseline must be fresh (record time is HMAC'd with the chain).
         six_hour_rule(run, name, now)
     if name in FIRST_DUE_STEPS:
-        first_due_ahead(run, now)  # round 6/6b: before and after the confirmation
+        first_due_ahead(run, now)  # round 6/6b
+
+def too_late(run, name):
+    """The refusal begin and close of this step give now because it is too late, or None."""
+    try:
+        in_time(run, name)
+    except Refused as e:
+        return str(e) if str(e).split(':')[0] in TOO_LATE else None
+    return None
 
 # Rule 33 (K30): for every step, the services its action needs running before it, and what else to know. compliance-commission is checked at its begin: only there a
 # service that is down spends something that cannot be repeated. The repoint checks its four by its own file. Elsewhere a failed try is repeated in the same step, so
@@ -6274,6 +6360,12 @@ def must_run_first(name):
 STARTS_ONLY_ONCE = ('this step can be begun only once for this project, in this run or any other. Once it is begun, nothing gives a second start: not a new run, not `stop`, not a FAIL. If it goes wrong '
                     'after that, only the coordinator can plan what comes next. If you are not ready to finish it now, do not type the phrase')
 
+def first_due_shown(now):
+    """Round 25 (rt-inquisitor INQ-2): the number to stage, and how long it is the right one."""
+    midnight = dt.datetime.fromtimestamp(first_due_for(now), dt.timezone.utc).astimezone(LA_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    return {'BACKUP_FIRST_DUE_UTC_SECONDS_of_observer': first_due_for(now), 'right_if_you_close_before': midnight.isoformat(),
+            'how': 'if the close comes later than that, the number of the next day is needed: then set it on observer anew, commit and deploy observer before you close'}
+
 def begin_screen(name, kind, head, pre):
     """What every begin shows before its typed confirmation: the step's actions and rollback, word for word."""
     s = BY_NAME[name]
@@ -6281,6 +6373,7 @@ def begin_screen(name, kind, head, pre):
             'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
             **({'starts_only_once': STARTS_ONLY_ONCE} if name in ONE_TIME_STEPS else {}),
             **({'before_you_commit': note_the_time(name)} if name in COMMITTED_STEPS else {}), **must_run_first(name),
+            **({'first_due': first_due_shown(dt.datetime.now(dt.timezone.utc))} if name == 'closed-configuration' else {}),
             **({'the_close_wants_a_new_deployment_of': sorted(expected_staged(name)), 'about_the_new_deployments': ALL_NEW} if name == 'closed-configuration' else {})}
 
 # Round 23 (N14, rt-revenant f1_old_deployments).
@@ -7397,10 +7490,10 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
     note, facts, ev_sha, ev, parts = reason, None, None, None, []
     if result == 'PASS':
         clock_goes_on(run, dt.datetime.now(dt.timezone.utc))
-    if result == 'PASS' and name in SIX_HOUR_STEPS:
-        # Round 13 (rt-inquisitor claim-falsified:1069): the 6 h rule FIRST, before any evidence is read, so a stale
+    if result == 'PASS':
+        # Round 13 (rt-inquisitor claim-falsified:1069): the rule of time FIRST, before any evidence is read, so a stale
         # sitting always sees the stop-and-contact refusal (again before and after the confirmation below).
-        six_hour_rule(run, name)
+        in_time(run, name)
     if result == 'PASS' and s['evidence'] == 'decisions':
         need(evidence is None, 'STEP_TAKES_NO_EVIDENCE')
         if typed is None:
@@ -7419,14 +7512,16 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
             evidence_unused(run, [ev_sha, *parts], name)
             if s['evidence'] == 'repoint':
                 confirm_replaced(run, facts['images'], facts.get('images_replaced') or {})  # round 21: before the note, which shows the digests
-    if result == 'PASS' and name in SIX_HOUR_STEPS:
-        six_hour_rule(run, name)
+    if result == 'PASS':
+        in_time(run, name)
     if not confirmed:
         if result == 'PASS':
             # Round 17 (class B): what the PASS will record (what was compared, what was not, the export's own
             # limitations, whose statement it is) is on the screen before it is confirmed.
             say(run.d, run, name, json.dumps({'step': name, 'pass_will_record': note}))
             show_facts(facts)
+            if (facts or {}).get('committed_at') and name in COMMITTED_STEPS and not any([x[0] == 'deployment' for x in shown_ids_of(s['evidence'], ev)]):
+                show(json.dumps({'look_at_committed_at': facts['committed_at'], 'how': NOT_FROM_THE_LIST}))  # round 25 (NEM-2): no deployment is in this file to compare it with
             export = ev if s['evidence'] in ('baseline', 'adopt') else next(
                 (ev[k] for k in NESTED_EXPORTS.get(s['evidence'], ()) if ev and k in ev), None)
             for line in export_words(export) if export else ():
@@ -7439,8 +7534,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
     if result == 'PASS':
         # Round 5 (check-then-confirm): every verifier runs again with the clock at the commit instant (D12 first
         # due, BASELINE_STALE, freshness windows, files on disk); a different outcome refuses and leaves the step open.
-        if name in SIX_HOUR_STEPS:
-            six_hour_rule(run, name)  # round 12: the 6 h rule first (it names the stop-and-contact advice)
+        in_time(run, name)  # round 12: the rule of time first (it names the stop-and-contact advice)
         if s['evidence'] == 'decisions':
             again = verify_facts('decisions', typed, run.d, frozen, step=name, ctx=run)
         elif s['evidence'] == 'writer_state':
@@ -7451,8 +7545,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
         else:
             again = (note, facts)
         need(again[1] == facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')
-        if name in SIX_HOUR_STEPS:
-            six_hour_rule(run, name)
+        in_time(run, name)
     # A signal held since the confirmation is a signal (FAIL + STOP through the caller), on every PASS path.
     sig = take_pending()
     if sig is not None:

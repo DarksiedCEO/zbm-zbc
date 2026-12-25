@@ -1212,12 +1212,17 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                      'the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
                                      '2026-12-24T22:05:30Z. If you did not note it: look at the activity of the production '
                                      'environment on Railway for the time of that commit, and give it, or a time a little '
-                                     'before it and after this begin. If a service was deployed before the commit, it does not '
-                                     'run the change: deploy it once more, then read back again',
+                                     'before it and after this begin. Never take it from the list of deployments: a deployment '
+                                     'is made after its commit. If a service was deployed before the commit, it does not run '
+                                     'the change: deploy it once more, then read back again',
                     'TYPED_INSTANT': {'re': '([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt '
                                             ']{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ '
                                             ']?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])',
                                       'flags': 32},
+                    'NOT_FROM_THE_LIST': 'is this the time just before the commit? The time of a deployment is later, and at '
+                                         'capacity every service of this step would have to be deployed again. If it is from '
+                                         'the list of deployments: answer no to the question (not Ctrl-C), correct the file '
+                                         'and close again',
                     'NOTE_THE_TIME': 'note the time now, before you approve the last commit of this step: the close file needs '
                                      'it. committed_at: the clock time just BEFORE you approved the last commit of this step, '
                                      'with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
@@ -1317,6 +1322,17 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'DATA_PATH_NAME': {'re': '[A-Z][A-Z0-9_]*(_DATA_DIR|_LOG_PATH)', 'flags': 32},
                     'CONVERGE_SETTINGS': {'tuple': ['startCommand', 'restartPolicyType', 'drainingSeconds', 'overlapSeconds']},
                     'EMPTY_DOMAINS': {'dict': [['serviceDomains', {'list': []}], ['customDomains', {'list': []}]]},
+                    'STAGED_OVER_HOW': 'by this export these names are live with the values the writer set, and a change is '
+                                       'staged over them. Most of those values were generated: nobody knows them, and '
+                                       'committing the staged change would replace them. Do not commit. Look at each on '
+                                       'Railway. It is live: discard its staged change, stage nothing in its place, and make '
+                                       'the export again. It is only staged and not live: variableNames holds the names that '
+                                       'are live, so take it out of variableNames there. If you cannot tell which: commit '
+                                       'nothing and contact the coordinator',
+                    'OWN_CHANGES_WAIT': 'this export was made while changes were still staged. Look at them on Railway: if '
+                                        'they are the changes of this step, they must be committed: note the time just before '
+                                        '(committed_at), commit them, deploy the services, then make the export and the '
+                                        'readbacks again. What does not belong to this step: discard it, never commit it',
                     'EXPECTED_STEPS': {'tuple': ['baseline', 'new-resources', 'closed-configuration', 'secret-provision']},
                     'VOLUME_FIELDS': {'tuple': ['id', 'serviceId', 'mountPath', 'sizeMB', 'region', 'name', 'state']},
                     'FIELD_SPECS': {'tuple': [{'tuple': ['service', 'source', 'source', 'eq']},
@@ -1533,6 +1549,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'ONLY_WAIT': 'SERVICE_NOT_RUNNING_YET:',
                     'OWN_COMMITS': '. If you committed service by service and deployed each after its own commit, say so in '
                                    "this step's close file: committed_at = {service: time} for every staged service",
+                    'LOOK_AT_THE_TIME': '. Before you deploy anything: is committed_at really the time of the commit? If it is '
+                                        'a later one, correct it and give the same command again; then none has to be deployed',
                     'STEP_CHANGES': {'dict': [['production-branch-repoint', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['closed-configuration', {'tuple': ['phase', 'all', {'tuple': []}]}],
                                               ['secret-commit', {'tuple': ['writer', 'repo-sourced', {'tuple': []}]}],
@@ -1549,6 +1567,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['crash-notification', {'tuple': ['crash target', 'all', {'tuple': []}]}],
                                               ['schedule-activation', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['portal', {'tuple': ['phase', 'later', {'tuple': []}]}]]},
+                    'FIRST_DUE_ANEW': 'If observer itself has an old number (the day changed after you staged it): note the '
+                                      'time, set BACKUP_FIRST_DUE_UTC_SECONDS=%s on observer, commit, deploy observer, read '
+                                      'its values and make the export again, and close with backup_first_due_utc_seconds the '
+                                      'same number; committed_at can be {service: time}, with the new time for observer and '
+                                      'the old one for the others',
                     'FIRST_DUE_MARGIN': {'seconds': 3600.0},
                     'FIRST_DUE_STEPS': {'tuple': ['control-activation', 'schedule-activation']},
                     'STEP_OF_KIND': {'dict': [['baseline', 'baseline'], ['adopt', 'new-resources'], ['converge', None],
@@ -1561,6 +1584,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['crash', 'crash-notification'], ['schedule', 'schedule-activation'],
                                               ['capacity', 'capacity'], ['compliance_guard', None], ['writer_export', None],
                                               ['commission_guard', None], ['commission_export', None], ['attest', None]]},
+                    'TAKEN_HOW': 'the time in the file was taken from the list of deployments. A deployment is made after its '
+                                 'commit, so the commit was earlier. Do not deploy anything for this. Look at the activity of '
+                                 'the production environment on Railway for the time of the commit, or give a time a little '
+                                 'before it and after this begin, correct committed_at, and give the same command again',
                     'CRASH_OF_AN_OLD_ONE': {'dict': [['how',
                                                       'the file shows a crash of a deployment that was there before this step. '
                                                       'The step needs the crash of a NEW one. First look whether the id and '
@@ -1636,6 +1663,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'ONE_TIME_STEPS': {'tuple': ['secret-provision', 'compliance-commission']},
                     'LATCH_LOST': 'ONE_TIME_LATCH_LOST',
                     'RECORD_GONE': 'ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE',
+                    'TOO_LATE': {'tuple': ['BASELINE_STALE', 'ADMISSION_BASELINE_STALE', 'ADMISSION_CAPACITY_STALE',
+                                           'FIRST_DUE_IN_PAST', 'FIRST_DUE_TOO_SOON']},
+                    'LATE_HOW': 'activate, commit and deploy nothing more, and contact the coordinator',
                     '_CORE': {'tuple': ['ledger', 'legal', 'compliance', 'finance', 'seo', 'coordinator', 'observer',
                                         'backup-trigger']},
                     'MUST_RUN_FIRST': {'dict': [['baseline', {'tuple': [{'tuple': []}, '']}],
@@ -1970,6 +2000,26 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                             ['runtime',
                                              {'tuple': [{'lambda': 'lambda v, mounts, starts: _str(v, RUNTIME)'},
                                                         'BASELINE_VALUE:deploy']}]]},
+                 'COMPLIANCE_PLACES': {'tuple': ['before the commissioning', 'before its owner activation',
+                                                 'from its owner activation on']},
+                 'COMPLIANCE_STATE': {'dict': [['CRASHED', {'tuple': ['ended', 'fine', 'fine']}],
+                                               ['FAILED', {'tuple': ['log', 'fine', 'fine']}],
+                                               ['REMOVED', {'tuple': ['log', 'fine', 'fine']}],
+                                               ['SKIPPED', {'tuple': ['never', 'fine', 'fine']}],
+                                               ['NEEDS_APPROVAL', {'tuple': ['never', 'fine', 'fine']}],
+                                               ['SUCCESS', {'tuple': ['runs', 'runs', 'fine']}],
+                                               ['SLEEPING', {'tuple': ['runs', 'runs', 'fine']}],
+                                               ['BUILDING', {'tuple': ['wait', 'wait', 'wait']}],
+                                               ['DEPLOYING', {'tuple': ['wait', 'wait', 'wait']}],
+                                               ['INITIALIZING', {'tuple': ['wait', 'wait', 'wait']}],
+                                               ['QUEUED', {'tuple': ['wait', 'wait', 'wait']}],
+                                               ['WAITING', {'tuple': ['wait', 'wait', 'wait']}],
+                                               ['REMOVING', {'tuple': ['wait', 'wait', 'wait']}]]},
+                 'STAGED_PARTLY_HOW': 'stage nothing: only the writer has these values. First look whether the export lists '
+                                      'every staged change. If the names under live_already are live on Railway, a part was '
+                                      'committed already: commit the rest of the staged changes, make the export again when '
+                                      'nothing is staged any more, and give the same command with it. If a name is neither '
+                                      'staged nor live: change nothing and contact the coordinator',
                  'ADOPT_PHASE': {'dict': [['name', 'new-resources-adopt'], ['operations', {'list': []}],
                                           ['gate',
                                            'Path A (round 12/13): the 5 services and 3 volumes the first sitting created are '
@@ -2224,6 +2274,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                        ['environment_id', '54e4a004-ab96-441d-9264-ac63d92a5d79'],
                                                        ['project_name', 'zbm-zbc'], ['environment_name', 'production']]},
                         'CLI_OUTPUT_LIMIT': 2000000,
+                        'NOTHING_WRITTEN': 'this writer ended before it was released: it wrote nothing and left no state file. '
+                                           'The lines of the sitting runner below this one say what to do next',
                         'NEW_ENTRY': ' (new)',
                         'ENTRY_TRIES': 3,
                         'COUNT_READ': '%d characters were read. Compare this number with the length of the value in the '
@@ -2249,8 +2301,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                             'the daily backup refuses this store with more than 32 files. Delete nothing. '
                                             'Leave the step open, call the coordinator'],
                                            ['NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP',
-                                            'enlarge the volume of this service in Railway (Andre approves its cost), measure '
-                                            'all five stores again, close again'],
+                                            'do NOT enlarge the volume: it cannot be made smaller again, and every later '
+                                            'export of this plan refuses a volume of another size (VOLUME_FACTS). Delete '
+                                            'nothing. Leave the step open, call the coordinator'],
                                            ['GROWTH_IS_NOT_MEASURED_HERE',
                                             'take one_client_growth_bytes out of the file: there is no client before opening, '
                                             'so nobody can have measured it; close again']]},

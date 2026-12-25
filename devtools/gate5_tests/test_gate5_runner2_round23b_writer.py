@@ -271,17 +271,36 @@ class TheRealWriter(we.TheRealWriter):
                 self.addCleanup(os.close, ready_r)
                 os.write(go_w, lines)
                 os.close(go_w)
-                state, started, released = self.root / "state-of-this-case.json", [], [False]
+                state, started = self.root / "state-of-this-case.json", []
                 state.unlink(missing_ok=True)
-                with patch.object(po, "RELEASED", released), patch.object(po, "validate", lambda b: None), patch.object(po, "preflight", lambda *a, **k: ({}, {})), \
+                with patch.object(po, "validate", lambda b: None), patch.object(po, "preflight", lambda *a, **k: ({}, {})), \
                         patch.object(po, "write_phase", lambda *a: started.append(1)), contextlib.suppress(po.Refused):
                     po.execute_latched({}, str(state), None, None, None, None, ready_fd=ready_w, go_fd=go_r)
                 if not starts:
                     for fd in (ready_w, go_r):
                         with contextlib.suppress(OSError):
                             os.close(fd)
-                self.assertEqual((bool(started), state.exists(), released), (starts, starts, [starts]))  # round 25: its last words depend on it
+                self.assertEqual((bool(started), state.exists()), (starts, starts))
                 self.assertEqual(os.read(ready_r, 200), b"READY 0\n" + said)
+
+    def test_only_an_end_before_go_says_that_nothing_was_written(self):
+        """Round 25 (rt-nemesis NEM-4): what the program's last block looks at. After GO, whatever fails, it never says that nothing was written."""
+        for lines, preflight, write, before in ((b"GO\n", None, OSError("x"), False), (b"GO\n", None, KeyboardInterrupt(), False), (b"", None, None, True), (b"GO\n", ValueError("x"), None, True),
+                                                (b"GO\n", KeyboardInterrupt(), None, True)):
+            with self.subTest(lines=lines, preflight=preflight, write=write):
+                ready_r, ready_w = os.pipe()
+                go_r, go_w = os.pipe()
+                os.write(go_w, lines)
+                os.close(go_w)
+                state = self.root / "state-of-this-case.json"
+                state.unlink(missing_ok=True)
+                with patch.object(po, "validate", lambda b: None), patch.object(po, "preflight", side_effect=preflight, return_value=({}, {})), patch.object(po, "write_phase", side_effect=write), \
+                        self.assertRaises(BaseException) as e:
+                    po.execute_latched({}, str(state), None, None, None, None, ready_fd=ready_w, go_fd=go_r)
+                self.assertIs(getattr(e.exception, "before_go", False), before)
+                for fd in (ready_r, ready_w, go_r):
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
 
 
 for _n in [n for n in dir(TheRealWriter) if n.startswith("test_") and n not in vars(TheRealWriter)]:

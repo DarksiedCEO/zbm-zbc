@@ -11,6 +11,7 @@ import sys
 if __name__=='__main__' and not (sys.flags.isolated and getattr(sys.flags,'safe_path',False)
                                  and sys.flags.dont_write_bytecode):
     sys.stderr.write('STOP: LAUNCH_NOT_ISOLATED; provisioning refused; rollout HOLD.\n');raise SystemExit(2)
+import contextlib  # noqa: E402
 import getpass  # noqa: E402
 import hashlib  # noqa: E402
 import hmac  # noqa: E402
@@ -57,7 +58,6 @@ class Interrupted(BaseException):
 # Round 6b: set by the signal handler; CLI.call refuses to start any new `railway` call once it is set (a TERM from
 # the runner on the operator's STOP). Residual: a call already forked when the signal lands (macOS has no PDEATHSIG).
 STOPPING=[False]
-RELEASED=[False]  # this process got GO: from here on it may write
 
 def _on_signal(signum,frame):
     STOPPING[0]=True
@@ -227,24 +227,24 @@ def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd
     <planned writes> on ready_fd; only after the runner answers GO on go_fd (it has recorded UNKNOWN and taken the
     one-time latch) is the state file reserved (O_EXCL) and the write phase run, which starts with a full re-read that
     must equal the preflight. EOF or anything but GO: no write."""
-    validate(binding)
-    snapshots,changes=preflight(binding,read,prompt,generate,say=say)
-    if say is not None:
-        # Round 15 (rt-splitsecond lost-update:292, brief item 7): a known limit, not a check. The Railway CLI has no
-        # compare-and-set: a set of the same name by anyone else between the writer's read and its write is
-        # overwritten without notice (a change to any other name is detected by the reads and ends the run UNKNOWN).
-        say('WARNING: until this writer ends, change NO variable of these services in the Railway dashboard or with '
-            'another CLI: the CLI has no compare-and-set, so a concurrent set of a name the writer writes would be '
-            'overwritten without notice.')
-    os.write(ready_fd,('READY %d\n'%len(changes)).encode())
-    # Round 23 (N17): until GO the runner may ask whether this writer still lives: ASK 1, ASK 2, ... Each is answered with its own number;
-    # GO counts only as the next whole line after the last answer. Anything else, or a pipe that is closed: no write.
-    asked=0
-    while (got:=_line(go_fd))==b'ASK %d\n'%(asked+1):
-        asked+=1;os.write(ready_fd,b'HERE %d\n'%asked)
-    os.close(ready_fd);os.close(go_fd)
-    need(got==b'GO\n')
-    RELEASED[0]=True
+    with before_go():
+        validate(binding)
+        snapshots,changes=preflight(binding,read,prompt,generate,say=say)
+        if say is not None:
+            # Round 15 (rt-splitsecond lost-update:292, brief item 7): a known limit, not a check. The Railway CLI has no
+            # compare-and-set: a set of the same name by anyone else between the writer's read and its write is
+            # overwritten without notice (a change to any other name is detected by the reads and ends the run UNKNOWN).
+            say('WARNING: until this writer ends, change NO variable of these services in the Railway dashboard or with '
+                'another CLI: the CLI has no compare-and-set, so a concurrent set of a name the writer writes would be '
+                'overwritten without notice.')
+        os.write(ready_fd,('READY %d\n'%len(changes)).encode())
+        # Round 23 (N17): until GO the runner may ask whether this writer still lives: ASK 1, ASK 2, ... Each is answered with its own number;
+        # GO counts only as the next whole line after the last answer. Anything else, or a pipe that is closed: no write.
+        asked=0
+        while (got:=_line(go_fd))==b'ASK %d\n'%(asked+1):
+            asked+=1;os.write(ready_fd,b'HERE %d\n'%asked)
+        os.close(ready_fd);os.close(go_fd)
+        need(got==b'GO\n')
     path=Path(state_path)
     try:fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     except OSError:raise Refused('existing or unavailable run record; no retry') from None
@@ -256,6 +256,15 @@ def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd
     except BaseException:
         record_the_end(path,state)
         raise Refused('provisioning stopped; inspect names-only record; no automatic retry') from None
+
+@contextlib.contextmanager
+def before_go():
+    """Round 25 (rt-nemesis NEM-4): an end in here is proven to come before GO, so nothing was written. Every other end of this program counts as one after it."""
+    try:yield
+    except BaseException as e:
+        e.before_go=True
+        raise
+NOTHING_WRITTEN=('this writer ended before it was released: it wrote nothing and left no state file. The lines of the sitting runner below this one say what to do next')
 
 def _line(fd):
     """One line of the runner's, byte by byte (nothing behind it is taken); what there is of it at the end of the pipe or after 16 bytes."""
@@ -497,23 +506,25 @@ def main(argv=None):
     args=parser.parse_args(argv)
     if not args.apply:
         print('HOLD: no CLI access, generation, prompt or writes. Apply requires separately authorized operator sitting.');return 0
-    need(all(getattr(args,'confirm_'+f) for f in
-             ('exclusive_sitting','production_branch_pinned','manual_sealing','presence_manifest_current')))
-    # Round 20 (rt-usurper p2_direct_writer): started by hand it would write with no run, no order and no one-time latch.
-    if not (is_pipe(args.ready_fd) and is_pipe(args.go_fd)):
-        raise Refused(BY_HAND)
-    need(args.binding and args.state and type(args.binding_sha256) is str
-         and re.fullmatch('[0-9a-f]{64}',args.binding_sha256) is not None)
+    with before_go():
+        need(all(getattr(args,'confirm_'+f) for f in
+                 ('exclusive_sitting','production_branch_pinned','manual_sealing','presence_manifest_current')))
+        # Round 20 (rt-usurper p2_direct_writer): started by hand it would write with no run, no order and no one-time latch.
+        if not (is_pipe(args.ready_fd) and is_pipe(args.go_fd)):
+            raise Refused(BY_HAND)
+        need(args.binding and args.state and type(args.binding_sha256) is str
+             and re.fullmatch('[0-9a-f]{64}',args.binding_sha256) is not None)
     STOPPING[0]=False
     saved={s:signal.signal(s,_on_signal) for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT)}
     try:
         resource.setrlimit(resource.RLIMIT_CORE,(0,0));os.umask(0o077)
-        raw=read_binding(args.binding)
-        # Round 7: the bytes read now must be the bytes the runner validated after the typed confirmation (and bound
-        # in the step's UNKNOWN record); a binding changed in between refuses before any CLI call.
-        if not hmac.compare_digest(hashlib.sha256(raw.encode('utf-8')).hexdigest(),args.binding_sha256):
-            raise Refused('BINDING_SHA_MISMATCH')
-        binding=decode(raw);cli=CLI(binding);cli.version()
+        with before_go():
+            raw=read_binding(args.binding)
+            # Round 7: the bytes read now must be the bytes the runner validated after the typed confirmation (and bound
+            # in the step's UNKNOWN record); a binding changed in between refuses before any CLI call.
+            if not hmac.compare_digest(hashlib.sha256(raw.encode('utf-8')).hexdigest(),args.binding_sha256):
+                raise Refused('BINDING_SHA_MISMATCH')
+            binding=decode(raw);cli=CLI(binding);cli.version()
         result=execute_latched(binding,args.state,cli.read,cli.write,hidden,openssl,
                                ready_fd=args.ready_fd,go_fd=args.go_fd,say=announce)
     finally:
@@ -526,10 +537,7 @@ if __name__=='__main__':
     except BaseException as exc:
         if isinstance(exc,SystemExit):raise
         why=' ('+str(exc)+')' if isinstance(exc,Refused) and str(exc) in ('BINDING_SHA_MISMATCH',BY_HAND) else ''
-        # Round 25 (rt-blackout r2_railway_down, rt-nemesis writer_two_orders): before its go-ahead it wrote nothing and knows it; what to do then is the runner's to say.
-        how=c.how_of(BY_HAND) if BY_HAND in why else (
-            'the writer had its go-ahead: values may be written. It is never started again. Give `status` on the run: it says what comes next' if RELEASED[0] else
-            'the writer ended before its go-ahead and wrote no value. What to do now stands in the lines of the sitting runner below')
+        how=c.how_of(BY_HAND) if BY_HAND in why else NOTHING_WRITTEN if getattr(exc,'before_go',False) else 'do not start the writer again. Give `status` on the run: it says what the writer did and what comes next'
         say_last(json.dumps({'how':how}),'stderr')
         say_last('STOP: provisioning refused or uncertain'+why+'; rollout HOLD; no automatic retry.','stderr')
         raise SystemExit(2) from None

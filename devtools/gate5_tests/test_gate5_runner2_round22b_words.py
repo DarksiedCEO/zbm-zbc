@@ -165,7 +165,9 @@ PROGRAMS = {
             "RECORD_GONE + ':' + name",
         ), STEP),
         **dict.fromkeys((
-            "'CONVERGE_FIRST_DUE_NOT_READ_BACK' if name == 'BACKUP_FIRST_DUE_UTC_SECONDS' else 'CONVERGE_VALUE:' + role + ':' + name",
+            "'CONVERGE_VALUE:' + role + ':' + name",
+            "'SECRET_COMMIT_STAGED_OVER_LIVE:' + credential_plan.shortened(','.join(over), 200)",
+            "'COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:' + taken[0]",
             "'CONVERGE_STAGED_MISSING:' + ','.join(missing)",
             "'CUSTODY_NOT_CONFIRMED:' + credential_plan.shortened(','.join(missing), 200)",
             "'CUSTODY_NOT_CONFIRMED:' + x",
@@ -220,7 +222,7 @@ PROGRAMS = {
             "'BASELINE_FIELD_MISSING:' + (where + '.' if where else '') + (missing[0] if missing else '')",
         ), KEYS),
         **dict.fromkeys((
-            "'STAGED_INCOMPLETE:' + credential_plan.shortened(','.join(sorted(set(staged) - have)), 200)",
+            "'STAGED_INCOMPLETE:' + credential_plan.shortened(','.join(gone), 200)",
         ), PLAN_NAMES),
         **dict.fromkeys((
             "'DECISIONS_TEXT_FORM:' + credential_plan.outside(rid) + ':' + k",

@@ -95,7 +95,7 @@ says and no more. `HOLD` (exit 2) names every store and the reason, and `ways_ou
 |---|---|---|
 | `HALF_OF_THE_BYTE_LIMIT_REACHED` | half of the approved source bytes are in use | leave the step open, call the coordinator; a higher limit needs Andre and new images |
 | `HALF_OF_THE_FILE_LIMIT_REACHED` | 16 or more files; the daily backup refuses a store with more than 32 | delete nothing, leave the step open, call the coordinator |
-| `NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP` | less free space than one backup needs (stage + repository + control reserve of `capacity_profile.json`, and 2 MiB) | enlarge the volume (Andre approves its cost), measure all five again |
+| `NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP` | less free space than one backup needs (stage + repository + control reserve of `capacity_profile.json`, and 2 MiB) | do NOT enlarge the volume (every later export of the plan refuses another size, and it cannot be made smaller again), delete nothing, leave the step open, call the coordinator |
 | `GROWTH_IS_NOT_MEASURED_HERE` | the file has a growth in it | take it out |
 
 `EMPTY_MEASUREMENT` names a store with 0 bytes or 0 files: a store that runs is never empty, so measure it again. A measurement older than one
