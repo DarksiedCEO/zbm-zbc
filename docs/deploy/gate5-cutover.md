@@ -113,8 +113,8 @@ production replace it.
 
 Run of 2026-12-24 (agreement 24 KiB, statement of work 8 KiB, both assumed):
 
-- **2 clients with a clear margin.** Legal writes five files for every client. At client 3 it has half of its 32 files; at client 6 the daily
-  backup refuses it. By bytes Legal is refused at client 8, SEO at 16, Finance at 33, the ledger at 87.
+- **1 client with a clear margin.** Legal writes five files for every client. At client 2 it has 16 files, half of its 32, and the sitting's own
+  check says HOLD there too (one function, `capacity_report.act_from`); at client 6 the daily backup refuses it. By bytes Legal is refused at client 8, SEO at 16, Finance at 33, the ledger at 87.
 - **With no client at all** Compliance's own scheduler fills its store to the limit in about two months, and with the audit desk's hourly record
   the ledger in about 39 days.
 - "Refused" means: the services stay open and serve clients, and there is NO new backup of any of the five stores until it is resolved.

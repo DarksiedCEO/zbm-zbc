@@ -32,6 +32,16 @@ WAYS_OUT = {
     'GROWTH_IS_NOT_MEASURED_HERE': 'take one_client_growth_bytes out of the file: there is no client before opening, so nobody can have measured it; close again'}
 
 
+def act_from(limit):
+    """The smallest number, bytes or files, at which somebody has to act: half of the limit. The rehearsal asks here too."""
+    return (limit + 1) // 2
+
+
+def refused_from(limit):
+    """The smallest number at which the backup refuses the store: the limit itself is still carried."""
+    return limit + 1
+
+
 def stores_of(observation, now, future_skew_seconds):
     if type(observation) is not dict or set(observation) != {'measured_at', 'stores'}:
         raise ValueError('MEASUREMENT_SCHEMA')
@@ -62,8 +72,8 @@ def sitting_report(observation, now, profile=None, future_skew_seconds=0):
         cap, limits = profile['policy']['sources'][name], profile['capture_limits'][name]
         need = limits['stage'] + limits['repository'] + limits['control_reserve'] + BACKUP_RESERVE
         reasons = [reason for reason, found in (
-            ('HALF_OF_THE_BYTE_LIMIT_REACHED', size is not None and size * 2 >= cap),
-            ('HALF_OF_THE_FILE_LIMIT_REACHED', files is not None and files * 2 >= SOURCE_FILES),
+            ('HALF_OF_THE_BYTE_LIMIT_REACHED', size is not None and size >= act_from(cap)),
+            ('HALF_OF_THE_FILE_LIMIT_REACHED', files is not None and files >= act_from(SOURCE_FILES)),
             ('NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP', free is not None and free < need),
             ('GROWTH_IS_NOT_MEASURED_HERE', grown)) if found]
         if size == 0 or files == 0:
@@ -95,11 +105,11 @@ def report(observation, now, profile=None, future_skew_seconds=0):
         if type(size) is not int or size < 0 or (growth is not None and (type(growth) is not int or growth < 0)):
             raise ValueError('NONNEGATIVE_BYTE_COUNTS_REQUIRED')
         cap = caps[name]
-        if size * 2 >= cap:
+        if size >= act_from(cap):
             status = 'HOLD_QUALIFY_LIMIT_BEFORE_MORE_GROWTH'
         elif growth is None:
             status = 'HOLD_CLIENT_GROWTH_UNKNOWN'
-        elif (size + growth) * 2 >= cap:
+        elif size + growth >= act_from(cap):
             status = 'HOLD_NEXT_CLIENT_REACHES_50_PERCENT'
         else:
             status = 'BELOW_MANUAL_THRESHOLD'
