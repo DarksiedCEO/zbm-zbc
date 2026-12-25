@@ -458,7 +458,8 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
 ### Days before the freeze: Compliance [Round 23]
 
 The freeze records the latest deployment of Compliance, and from then on the guard needs a row for it that says `config.load`. So settle it before you freeze, not in the sitting:
-1. On Railway, look at the latest deployment of Compliance: its status and the last lines of its log. CRASHED: nothing to do. FAILED, REMOVED, SKIPPED or NEEDS_APPROVAL: if its log ends at
+1. On Railway, look at the latest deployment of Compliance: its status and the last lines of its log. CRASHED: nothing to do. SUCCESS or SLEEPING [Round 25]: it is up, so it went past
+   config.load: do not freeze, do not stop, delete or deploy anything, contact the coordinator. SKIPPED or NEEDS_APPROVAL: Railway did not start it: go to 2. FAILED or REMOVED: if its log ends at
    config.load, write `"log_ends_at": "config.load"` beside `status` in Compliance's `latestDeployment`, in the export you freeze from and in every later one that still shows this deployment.
 2. If its log ends anywhere else, or Railway shows it no more: deploy Compliance once more, before you freeze. First see that nothing is staged on it, that `COMPLIANCE_LEGAL_URL` and
    `COMPLIANCE_SERVICE_TOKEN` are not among its variables, that `RAILWAY_RUN_UID` is 0 and `BACKUP_LAUNCH_ENABLED` is 0 or not there, that its image is the one the plan names, and that its
@@ -1592,14 +1593,14 @@ names are the same (names listed as staged may be left out of the guard). `GUARD
 and begins nothing: wait until no deployment of Compliance is on its way, then take both again, one right after the other. The export of
 compliance-commission is taken after the secret-commit PASS, best before you stage the one-shot; if LEDGER_SERVICE_URL is staged already, list
 that name in `stagedChanges` (names only; the staged start command is in the guard). `COMMISSION_DRIFT:<what>` names a difference to the state
-after secret-commit. At the close of closed-configuration a Compliance that Railway calls SUCCESS or SLEEPING refuses
+after secret-commit. [Round 25] The freeze and every export of a sitting before Compliance's owner activation refuse a Compliance that Railway calls SUCCESS or SLEEPING:
 `COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN`: it must stop at config.load until routing gives it the Legal URL. If it stays up, contact the
 coordinator: a guard that shows it running ends the run. [Round 23] Every export the runner takes refuses a Compliance that is still BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING or
 REMOVING, `COMPLIANCE_HAS_NOT_ENDED_ITS_START:<status>:WAIT_AND_EXPORT_AGAIN`: nothing is recorded. Do not deploy it again meanwhile. Look at it on Railway until the status changes no more (before
 routing: CRASHED, its log ends at config.load), then export again. That takes minutes, not hours (not measured yet); after 30 minutes with the same status contact the coordinator.
 **What you will see at Compliance** [Round 23]: it runs a ready image, nothing is built; it has no health check and is not restarted (restart policy NEVER). It starts, its log ends at config.load, the
 process ends: by Railway's documents that is CRASHED. If the image cannot be pulled it never starts: FAILED, and there is no log of ours. Until the begin of compliance-commission every full export (the
-one the plan is frozen from too) with a Compliance that is FAILED, REMOVED, SKIPPED or NEEDS_APPROVAL refuses `COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:<status>:LOOK_AT_ITS_LOG`; nothing is recorded. Open its log. It ends at config.load: write
+one the plan is frozen from too) with a Compliance that is SKIPPED or NEEDS_APPROVAL (Railway never started it: no `log_ends_at` helps [Round 25]), FAILED or REMOVED refuses `COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:<status>:LOOK_AT_ITS_LOG`; nothing is recorded. Open its log. It ends at config.load: write
 `"log_ends_at": "config.load"` beside `status` in Compliance's `latestDeployment` (optional, only there) and give the file again. No log of ours: deploy it once more and export again. Any other
 place refuses too, whatever the status: contact the coordinator. Nobody has seen yet which word Railway shows for a stop at config.load: write it down at the first deployment.
 

@@ -92,7 +92,9 @@ CASES = {
         ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 1), ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 2),
         ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 3), ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 4),
         ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 5), ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 6),
-        ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 7),]),
+        ('freeze_plan.NULLABLE_FIELDS', (), 'tuple', 7), ('freeze_plan.COMPLIANCE_PLACES', (), 'tuple', 0),
+        ('freeze_plan.COMPLIANCE_PLACES', (), 'tuple', 1), ('freeze_plan.COMPLIANCE_PLACES', (), 'tuple', 2),
+        ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 0),]),
     'begin shows|admission admission': ('{"actions": ["Alert inbox evidence, operator-run report, live Stripe configuration, SOW 4.1 price, capacity report, explicit founder GO", "Admission run (round 10): bound to the completed sitting-1 run; this step checks production as it is after sitting 1 against the admission plan (frozen with freeze_plan --kind admission). The baseline export of this run is the last look at the services (round 21): every one must run in it; one that dies later is not seen by this run"], "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Admission stays closed.", "run_kind": "admission", "step": "admission"}', [
         ('sitting_runner.STEPS', (), 'list', 24), ('sitting_runner.STEPS', (24,), 'dict', 0), ('sitting_runner.STEPS', (24,), 'dict', 3),
         ('sitting_runner.STEPS', (24, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (24,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 24),
@@ -370,7 +372,9 @@ CASES = {
         ('sitting_runner.STEP_CHANGES', (), 'dict', 8), ('sitting_runner.STEP_CHANGES', (), 'dict', 9),
         ('sitting_runner.STEP_CHANGES', (), 'dict', 10), ('sitting_runner.STEP_CHANGES', (), 'dict', 11),
         ('sitting_runner.STEP_CHANGES', (), 'dict', 12), ('sitting_runner.STEP_CHANGES', (), 'dict', 14),
-        ('sitting_runner.STEP_CHANGES', (), 'dict', 15),]),
+        ('sitting_runner.STEP_CHANGES', (), 'dict', 15), ('freeze_plan.COMPLIANCE_STATE', (), 'dict', 5),
+        ('freeze_plan.COMPLIANCE_STATE', (5, 1), 'tuple', 0), ('freeze_plan.COMPLIANCE_STATE', (5, 1), 'tuple', 1),
+        ('freeze_plan.COMPLIANCE_STATE', (5, 1), 'tuple', 2),]),
     'changed last|compliance-commission': ('{"backup-trigger": "secret-commit", "client-portal": "secret-commit", "compliance": "compliance-commission", "coordinator": "secret-commit", "detection": "production-branch-repoint", "finance": "secret-commit", "ledger": "secret-commit", "legal": "secret-commit", "observer": "secret-commit", "orchestrator": "production-branch-repoint", "seo": "secret-commit", "stripe-gateway": "production-branch-repoint"}', [
         ('sitting_runner.STEP_CHANGES', (), 'dict', 3),]),
     'changed last|ledger-switch': ('{"backup-trigger": "secret-commit", "client-portal": "secret-commit", "compliance": "ledger-switch", "coordinator": "secret-commit", "detection": "production-branch-repoint", "finance": "secret-commit", "ledger": "ledger-switch", "legal": "secret-commit", "observer": "secret-commit", "orchestrator": "production-branch-repoint", "seo": "secret-commit", "stripe-gateway": "production-branch-repoint"}', [
@@ -2150,6 +2154,7 @@ CASES = {
 WITHOUT = {
     'credential_plan.REQUIRED': [((), 'set', 0), ((), 'set', 1), ((), 'set', 3), ((), 'set', 4), ((), 'set', 5), ((), 'set', 6), ((), 'set', 7)],
     'freeze_plan.BUILD_FIELDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
+    'freeze_plan.COMPLIANCE_STATE': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((0, 1), 'tuple', 2), ((), 'dict', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((1, 1), 'tuple', 2), ((), 'dict', 2), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((2, 1), 'tuple', 2), ((), 'dict', 3), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((3, 1), 'tuple', 2), ((), 'dict', 4), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((4, 1), 'tuple', 2), ((), 'dict', 6), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((6, 1), 'tuple', 2), ((), 'dict', 7), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((7, 1), 'tuple', 2), ((), 'dict', 8), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1), ((8, 1), 'tuple', 2), ((), 'dict', 9), ((9, 1), 'tuple', 0), ((9, 1), 'tuple', 1), ((9, 1), 'tuple', 2), ((), 'dict', 10), ((10, 1), 'tuple', 0), ((10, 1), 'tuple', 1), ((10, 1), 'tuple', 2), ((), 'dict', 11), ((11, 1), 'tuple', 0), ((11, 1), 'tuple', 1), ((11, 1), 'tuple', 2), ((), 'dict', 12), ((12, 1), 'tuple', 0), ((12, 1), 'tuple', 1), ((12, 1), 'tuple', 2)],
     'freeze_plan.DEPLOY_EXCLUDED': [((), 'tuple', 0)],
     'freeze_plan.DEPLOY_FIELDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16)],
     'freeze_plan.DEPLOY_OBSERVED': [((), 'tuple', 0), ((), 'tuple', 1)],

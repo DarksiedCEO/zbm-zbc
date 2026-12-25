@@ -935,7 +935,8 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting', sittin
         ld = next(s['latestDeployment'] for s in b['services'] if s['service']['name'] == 'compliance')
         no = compliance_unfit(ld, freezing=True)
         if no is not None:
-            e = Refused('COMPLIANCE_HAS_NOT_ENDED_ITS_START:' + ld['status'] + ':WAIT_AND_EXPORT_AGAIN' if no[0] == 'starting' else
+            e = Refused('COMPLIANCE_HAS_NOT_ENDED_ITS_START:' + ld['status'] + ':WAIT_AND_EXPORT_AGAIN' if no[0] == 'wait' else
+                        'COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN' if no[0] == 'runs' else
                         'COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:' + ld['status'] + ':LOOK_AT_ITS_LOG')
             e.more = no[1]
             raise e
@@ -1005,20 +1006,43 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting', sittin
         phases=retire_phases(adopt_phases(plan['phases']), model), prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
         preservation=plan['preservation'], approved_decisions=plan['approved_decisions'])
 
-def compliance_unfit(ld, commissioned=False, freezing=False):
-    """Round 23 (after N15): None, or ('starting' or 'place', lines): why this latest deployment of Compliance is not to be made known. The guard needs a row for every deployment of Compliance the run
-    knows, and the only one it takes says that it stopped at config.load. One that is still starting stopped nowhere yet. CRASHED: a process of ours ran and ended. Every other word of one that
-    is down (FAILED, REMOVED, SKIPPED, NEEDS_APPROVAL) does not say whether it ever started, nor where it stopped: the operator says where its log ends (log_ends_at)."""
+# Round 25 (rt-counterfeit CF1, rt-revenant REV-2/3, rt-gremlin GREMLIN-2): what a latest deployment of Compliance means at every reading of an export, by the word Railway shows and the place
+# in the run. ONE table, used by the freeze and by every export of a run (sitting_runner.compliance_may_be_known); a word that is not in it is no word of Railway's (DEPLOYMENT_STATUSES).
+#   log: it may be known only if its log ends at config.load. CRASHED says by itself that a process of ours ran and ended: only another place in the file speaks against it. never: the guard
+#   takes no row with this word, whatever its log says. runs: it is up, so it went past config.load. wait: not decided yet. fine: no guard is asked for this deployment any more.
+COMPLIANCE_PLACES = ('before the commissioning', 'before its owner activation', 'from its owner activation on')
+COMPLIANCE_STATE = {
+    'CRASHED': ('ended', 'fine', 'fine'), 'FAILED': ('log', 'fine', 'fine'), 'REMOVED': ('log', 'fine', 'fine'),
+    'SKIPPED': ('never', 'fine', 'fine'), 'NEEDS_APPROVAL': ('never', 'fine', 'fine'),
+    'SUCCESS': ('runs', 'runs', 'fine'), 'SLEEPING': ('runs', 'runs', 'fine'),
+    'BUILDING': ('wait', 'wait', 'wait'), 'DEPLOYING': ('wait', 'wait', 'wait'), 'INITIALIZING': ('wait', 'wait', 'wait'),
+    'QUEUED': ('wait', 'wait', 'wait'), 'WAITING': ('wait', 'wait', 'wait'), 'REMOVING': ('wait', 'wait', 'wait')}
+
+def compliance_unfit(ld, place=COMPLIANCE_PLACES[0], freezing=False):
+    """None, or ('wait', 'runs' or 'place', lines): why this latest deployment of Compliance is not to be made known here (COMPLIANCE_STATE). Round 23 (after N15): the guard needs a row for every deployment of
+    Compliance the run knows, and the only one it takes says that it stopped at config.load: one no true row could be written for is made known by no file, not by the freeze either."""
     if ld is None:
         return None
-    if DEPLOYMENT_STATUSES[ld['status']] == 'passing':
-        return 'starting', [
+    word, ends = ld['status'], ld.get('log_ends_at')
+    means = COMPLIANCE_STATE[word][COMPLIANCE_PLACES.index(place)]
+    if means == 'fine' or (means == 'ended' and ends in (None, 'config.load')) or (means == 'log' and ends == 'config.load'):
+        return None
+    if means == 'wait':
+        return 'wait', [
             {'wait_for': ['compliance'], 'how': 'nothing is recorded and nothing changes. Do not deploy Compliance again while it starts. Look at this deployment on Railway until its status '
              'changes no more: before routing it ends at config.load (CRASHED, by Railway\'s documents); from its owner activation on it stays SUCCESS. Then export again. It runs a ready image: '
              'that takes minutes, not hours (not measured for this project). Still the same status after 30 minutes: contact the coordinator'}]
-    ends = ld.get('log_ends_at')
-    if commissioned or ends == 'config.load' or (ends is None and (ld['status'] == 'CRASHED' or DEPLOYMENT_STATUSES[ld['status']] != 'down')):
-        return None
+    if means == 'runs':
+        return 'runs', [
+            {'compliance_deployment': ld['id'], 'status': word, 'how': 'nothing is recorded and nothing changes. Railway says that Compliance is up. Until its owner activation it must end at config.load by '
+             'itself. Right after a deployment this word can stand there for a moment: look again after a few minutes, and export again when the status is CRASHED. It stays ' + word + ': '
+             + ('do not freeze; ' if freezing else '') + 'do not stop, delete or deploy anything, and contact the coordinator: it may have written to its store'}]
+    if means == 'never':
+        return 'place', [
+            {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': ends, 'how': 'nothing is recorded and nothing changes. ' + word + ' is a deployment that Railway did not start: it cannot have ended at '
+             'config.load, and no log_ends_at makes it right. Look on Railway why. ' + (
+             'Then deploy Compliance once more before you freeze; it must end at config.load. The checklist says what to look at before that ("Days before the freeze: Compliance")' if freezing else
+             'Then deploy Compliance once more, wait until it has ended at config.load, and export again. The same word again: contact the coordinator')}]
     return 'place', [
         {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': ends, 'how': 'nothing is recorded and nothing changes. Open the log of this deployment on Railway. It ends at config.load: '
          'write "log_ends_at": "config.load" beside its status in latestDeployment, and give the file again. ' + (

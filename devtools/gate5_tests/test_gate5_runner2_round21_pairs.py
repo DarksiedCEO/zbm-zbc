@@ -75,9 +75,10 @@ class SecretCommit(r18e.Base):
     def test_a_guard_older_than_the_export(self):
         """J24 (rt-puppeteer): Compliance runs in the export; the guard still shows the crash of before. Both files passed alone."""
         g, e = self.files(change=lambda e: compliance(e)["latestDeployment"].update(status="SUCCESS"))
-        self.assertEqual(self.begin(self.ev(g), self.ev(e)), DISAGREE % "status")
+        self.assertEqual(self.begin(self.ev(g), self.ev(e)), "COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN")  # round 25: said before the two are compared
         self.assertIsNone(self.status_of("secret-commit"))
         self.assertFalse(sr.status(self.run)["stopped"])
+        g, e = self.files()
         g["compliance_deployments"] = []
         self.assertEqual(self.begin(self.ev(g), self.ev(e)), DISAGREE % "status")
         g, e = self.files()
@@ -104,7 +105,8 @@ class Commission(landed.Landed):
         staged = lambda *names: lambda e: (compliance(e).update(stagedChanges=list(names), staged=True), e["environment"].update(staged=True))  # noqa: E731
         for g, e, change, code in (
                 (guard, None, (), "COMMISSION_EXPORT_REQUIRED"),
-                (guard, export(), (lambda e: compliance(e)["latestDeployment"].update(status="SUCCESS"),), DISAGREE % "status"),
+                (guard, export(), (lambda e: compliance(e)["latestDeployment"].update(status="SUCCESS"),), "COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN"),
+                (guard, export(), (lambda e: compliance(e)["latestDeployment"].update(status="FAILED", log_ends_at="config.load"),), DISAGREE % "status"),
                 ({**guard, "compliance_deployments": []}, export(), (), DISAGREE % "status"),
                 (guard, export(), (lambda e: svc(e, "seo")["variableNames"].append("X_Y"),), "COMMISSION_DRIFT:seo:names-extra:\"X_Y\":NOT_OUR_WORDS"),
                 (guard, export(), (lambda e: compliance(e)["variableNames"].append("LEDGER_SERVICE_URL"),), "COMMISSION_DRIFT:compliance:names-extra:\"LEDGER_SERVICE_URL\":NOT_OUR_WORDS"),

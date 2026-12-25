@@ -232,7 +232,7 @@ class EveryExport(Base):
                 captured = when(export_of(ev)["captured_at"])
                 if shown is None:
                     continue
-                word = "CRASHED" if name == "compliance" and step == "closed-configuration" else "SUCCESS"  # round 21: it may not run there yet
+                word = "CRASHED" if name == "compliance" and step != "capacity" else "SUCCESS"  # round 21, round 25: it may not run before its owner activation
                 cases = [(self.new(captured + US, word), "BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:" + name),
                          (self.new(captured + day / 2, word), "BASELINE_DEPLOYMENT_AFTER_THE_EXPORT:" + name), (self.new(captured, word), None)]
                 if newest:

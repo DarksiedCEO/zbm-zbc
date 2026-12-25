@@ -2,6 +2,7 @@
 written for it. Whole sittings by the runner's own commands (honest_operator). Synthetic data only."""
 import json
 import sys
+import types
 import unittest
 from pathlib import Path
 
@@ -10,6 +11,7 @@ sys.path.insert(0, str(TESTS.parents[1] / "deploy/gate5"))
 sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import runner2_support as rs  # noqa: E402
+import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round22b_operator as o22  # noqa: E402
 import test_gate5_runner2_round23b_seven as seven  # noqa: E402
 
@@ -104,11 +106,16 @@ class NotEnded(seven.Base):
         for word in ("FAILED", "REMOVED", "SKIPPED", "NEEDS_APPROVAL"):
             got, more = freeze(word)
             self.assertEqual(got, "COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:%s:LOOK_AT_ITS_LOG" % word)
-            self.assertIn("deploy Compliance once more before you freeze; it must end at config.load", more[0]["how"])
-            self.assertIsNone(freeze(word, log_ends_at="config.load"))
+            self.assertIn("eploy Compliance once more before you freeze; it must end at config.load", more[0]["how"])
+            self.assertEqual((freeze(word, log_ends_at="config.load") or (None,))[0], None if word in ("FAILED", "REMOVED") else got)  # round 25: the guard takes no row SKIPPED
+        for word in ("SUCCESS", "SLEEPING"):  # round 25 (CF1): it is up, so it went past config.load; a log_ends_at beside it changes nothing
+            for more in ({}, {"log_ends_at": "config.load"}):
+                got, lines = freeze(word, **more)
+                self.assertEqual((got, lines[0]["status"]), ("COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN", word))
+                self.assertIn("do not freeze; do not stop, delete or deploy anything, and contact the coordinator", lines[0]["how"])
         self.assertIn("### Days before the freeze: Compliance", CHECKLIST)
         self.assertEqual(freeze("FAILED", log_ends_at="the image pull")[0], "COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:FAILED:LOOK_AT_ITS_LOG")
-        for kept in (freeze("CRASHED"), freeze("SUCCESS"), freeze("CRASHED", log_ends_at="config.load"), freeze("FAILED", "finance")):
+        for kept in (freeze("CRASHED"), freeze("CRASHED", log_ends_at="config.load"), freeze("FAILED", "finance")):
             self.assertIsNone(kept)
         self.assertEqual(freeze("FAILED", "finance", log_ends_at="config.load")[0], "BASELINE_VALUE:latestDeployment")
         self.assertEqual(freeze("FAILED", log_ends_at=7)[0], "BASELINE_VALUE:latestDeployment")
@@ -127,11 +134,19 @@ class NotEnded(seven.Base):
         self.assertEqual([n for n in one["seen_at_freeze"] if one["seen_at_freeze"][n] != two["seen_at_freeze"][n]], ["compliance"])
 
     def test_from_the_commissioning_on(self):
-        """No guard is asked for any more: only one that is still starting waits."""
+        """No guard is asked for any more: only one that is still starting waits, and before its owner activation one that is up."""
         ld = {"id": "a", "at": "2026-12-28T17:00:00.000000Z"}
-        self.assertIsNone(fp.compliance_unfit({**ld, "status": "FAILED"}, True))
+        commissioned, active = "before its owner activation", "from its owner activation on"
+        self.assertIsNone(fp.compliance_unfit({**ld, "status": "FAILED"}, commissioned))
+        self.assertEqual(fp.compliance_unfit({**ld, "status": "SUCCESS"}, commissioned)[0], "runs")
+        self.assertIsNone(fp.compliance_unfit({**ld, "status": "SUCCESS"}, active))
+        run = lambda *steps, kind="sitting": sr.compliance_place(types.SimpleNamespace(chain=[{"step": s} for s in steps]), {"kind": kind})  # noqa: E731
+        self.assertEqual(run("init", COMMIT), "before the commissioning")
+        self.assertEqual(run(COMMIT, "compliance-commission", "routing"), commissioned)
+        self.assertEqual(run("compliance-commission", "owner-activation:compliance"), active)
+        self.assertEqual(run("x", kind="admission"), active)
         self.assertIsNone(fp.compliance_unfit(None))
-        self.assertEqual(fp.compliance_unfit({**ld, "status": "DEPLOYING"}, True)[0], "starting")
+        self.assertEqual(fp.compliance_unfit({**ld, "status": "DEPLOYING"}, active)[0], "wait")
 
     def test_every_other_file_with_an_export(self):
         """At each begin and close of a sitting that takes a full export: refused, nothing recorded, and the same file with the end of the start passes."""
@@ -146,6 +161,10 @@ class NotEnded(seven.Base):
             real, ld["status"], before = ld["status"], "DEPLOYING", self.state()
             self.assertIn("NOT_ENDED_ITS_START" if step != "capacity" else "SERVICE_NOT_RUNNING_YET:compliance", send(), step)
             self.assertEqual(self.state(), before, step)
+            for word in ("SUCCESS", "SLEEPING") if step != "capacity" else ():  # round 25 (CF1, REV-3): the one-time writer never starts on an export that shows it up
+                ld["status"] = word
+                self.assertIn("COMPLIANCE_RUNS_BEFORE_COMMISSIONING", send(), step)
+                self.assertEqual(self.state(), before, step)
             ld["status"] = real
             asked.append(step)
         for step in o22.STEPS:

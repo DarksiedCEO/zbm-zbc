@@ -3990,12 +3990,19 @@ def known_before(frozen, run=None):
                  {'step': 'sitting 1', 'facts': {'ids': {'deployment': {n: [x['id'], x['at']] for n, x in end.items() if x is not None}}}}, *chain]
     return types.SimpleNamespace(m=m, chain=chain)
 
-def compliance_may_be_known(ld, run):
-    """Round 23 (after N15): a deployment of Compliance no true row of the guard could be written for is made known by no file (freeze_plan.compliance_unfit). From the begin of
-    compliance-commission on no guard is asked for any more: there only one that is still starting waits."""
-    no = freeze_plan.compliance_unfit(ld, any(r['step'] == 'compliance-commission' for r in run.chain))
-    if no is not None and no[0] == 'starting':
+def compliance_place(run, frozen):
+    """Where in the run a reading of Compliance stands, for freeze_plan.COMPLIANCE_STATE. An admission run comes after sitting 1: everything is activated."""
+    before, commissioned, active = freeze_plan.COMPLIANCE_PLACES
+    begun = {r['step'] for r in run.chain}
+    return active if frozen['kind'] == 'admission' or 'owner-activation:compliance' in begun else commissioned if 'compliance-commission' in begun else before
+
+def compliance_may_be_known(ld, run, frozen):
+    """Round 23 (after N15), round 25: the one table of Compliance's state (freeze_plan.compliance_unfit), at every export."""
+    no = freeze_plan.compliance_unfit(ld, compliance_place(run, frozen))
+    if no is not None and no[0] == 'wait':
         raise refused_with('COMPLIANCE_HAS_NOT_ENDED_ITS_START:' + ld['status'] + ':WAIT_AND_EXPORT_AGAIN', no[1])
+    if no is not None and no[0] == 'runs':
+        raise refused_with('COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN', no[1])
     if no is not None:
         raise refused_with('COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:' + ld['status'] + ':LOOK_AT_ITS_LOG', no[1])
 
@@ -4020,7 +4027,7 @@ def judge_deployments(ev, run, frozen):
         if ld['status'] != 'SUCCESS':
             words.append(name + ' ' + ld['status'])
     for_each(shown, judge)
-    compliance_may_be_known(shown['compliance'], run)
+    compliance_may_be_known(shown['compliance'], run, frozen)
     out = ''.join(['; redeployed since ' + st + ': ' + ', '.join(sorted(names)) for st, names in since.items()])
     out += '; same deployment as last seen: ' + ', '.join(sorted(same)) if same else ''
     out += '; deployment status not SUCCESS: ' + ', '.join(sorted(words)) if words else ''
@@ -4418,9 +4425,6 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             proven = proven_export(ev['converged_export'], frozen, 'closed-configuration', run, begun['at'], now,
                                    'CONVERGED', 'CONVERGE_INCOMPLETE', skew_after=True)
             need(evidence_identity(ev['converged_export']) != begun['evidence_sha256'], 'CONVERGED_SAME_AS_BEGIN')
-            compliance = next(s['latestDeployment'] for s in ev['converged_export']['services'] if s['service']['name'] == 'compliance')
-            need(compliance is None or freeze_plan.DEPLOYMENT_STATUSES[compliance['status']] not in ('running', 'asleep'),
-                 'COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN')  # round 21: here a plain refusal; one step later the guard ends the run for it
             # Round 23 (N14): every service of the phase, not only those the file lists as staged: the runner knows itself that all of them change (all variables again).
             ran = for_each(must_run(step, expected_staged(step)), lambda n: '%s (%s)' % (n, made_after(ev['converged_export'], n, step, changed_at(run, step, n))['status']), step)
             converge_values(ev['converged_values'], frozen, due, begun['at'], now)
