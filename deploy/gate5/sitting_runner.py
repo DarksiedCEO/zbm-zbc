@@ -1982,9 +1982,9 @@ class Run:
             self.announced = starts = name in ONE_TIME_STEPS and status == 'UNKNOWN'  # from the claim on, too (onetime_not_lost)
             try:
                 fsync_dir(self.d)  # round 22 (R22-Q1): its name too, before the head can name it: a power cut in between still reads as a crash
-                for identity in identities:
-                    if identity not in claims:
-                        claim_held(identity, self.m['run_id'], name, self.ks)
+                new = [i for i in identities if i not in claims]
+                for identity in new or ([sha(data)] if starts else []):  # round 23 (N16): the same files again: this try claims its own bytes
+                    claim_held(identity, self.m['run_id'], name, self.ks)
                 self._commit(tmp, r, seq, sha(data), live)
             finally:
                 if not self.announced:
@@ -5620,15 +5620,16 @@ RECORD_GONE = 'ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE'
 def onetime_not_lost(ks, target, claims, run=None):
     """Round 22: a step that starts once per project was begun, and the key store does not know it any more (it was put back from an older copy, or reset). The latch is
     taken BEFORE the evidence is claimed, and the claims are files on this disk: a claim of any run for such a step without a latch proves the loss.
-    run: this run too: it holds the latch and a claim for the step and has no record of it. Either a begin was cut off before its record (then the bytes it prepared are still
-    here: they are removed only when the record is in place, before GO), or the record was there and is gone: then GO may have been given.
+    run: this run too: it holds the latch and claims for the step and has no record of it. Either every begin was cut off before its record (then the bytes each of them prepared
+    are still here: they are removed only when the record is in place, before GO), or the record was there and is gone: then GO may have been given. Round 23 (N16, rt-revenant
+    f4_go_twice): so each claim needs the bytes that made it, not any bytes; each try makes one of its own (Run._write).
     Asked at every load, at init and right before the latch is taken. No way is offered: only production can say what the step did."""
     of = types.SimpleNamespace(m={'target': target}, ks=ks)
     for name in ONE_TIME_STEPS:
-        claimed = {mk['run_id'] for mk in claims.values() if mk['step'] == name}
+        claimed = {i: mk['run_id'] for i, mk in claims.items() if mk['step'] == name}
         if claimed and onetime_holder(of, name) is None:
             raise refused_with(LATCH_LOST + ':' + name, ask_railway(name, 'the key store does not know it any more: the keychain was put back from an older copy or reset'))
-        if run is not None and run.status(name) is None and run.m['run_id'] in claimed and name not in cut_off(run.d, run.key, run.m['run_id']):
+        if run is not None and run.status(name) is None and {i for i, r in claimed.items() if r == run.m['run_id']}.difference(*cut_off(run.d, run.key, run.m['run_id']).get(name, {}).values()):
             raise refused_with(RECORD_GONE + ':' + name, ask_railway(name, 'its record is not here any more: a file of this run was removed, or the run and the keychain were put back from older copies'))
 
 def ask_railway(name, how_so):
@@ -5638,12 +5639,13 @@ def ask_railway(name, how_so):
              'how': 'put nothing back and take nothing away. Contact the coordinator with what Railway shows'}]
 
 def cut_off(d, key, run_id):
-    """The one-time steps whose begin was cut off before its record was in place: {step: [the names of the bytes it prepared]}."""
+    """The one-time steps whose begin was cut off before its record was in place: {step: {the name of the bytes it prepared: the claims they account for, the evidence they
+    name and their own sha256}}."""
     out = {}
     for n in names_in(d):
         r = own_record(d, n, key, run_id) if PREPARED.fullmatch(n) else None
         if r is not None and r['step'] in ONE_TIME_STEPS and r['status'] == 'UNKNOWN':
-            out.setdefault(r['step'], []).append(n)
+            out.setdefault(r['step'], {})[n] = {*record_identities(r), sha(canonical(r))}
     return out
 
 def onetime_holder(run, name):
