@@ -9,6 +9,9 @@ from typing import Any
 
 CONTRACT = "arachne.v2"
 VERSION = "seo-crawl-rules/1"
+PAGES_MAX = 20  # pages listed in one finding; ``more`` counts the rest
+FINDINGS_MAX = 50  # findings of one rule; ``Looked.not_listed`` counts the rest
+EXAMPLES_MAX = 5
 Record = Mapping[str, Any]
 Records = Iterable[Record]
 
@@ -46,6 +49,20 @@ RULES: dict[str, tuple[str, str]] = {
     "broken_external_link": ("Link to a page of another site that is gone", "Link to a live page, or take the link out."),
 }
 
+# rule -> what a present agent of this service says about the same fault, as (agent, finding code). Where a crawl is judged
+# by these rules, switch those findings off for it, or the client reads one fault twice.
+OVERLAPS: dict[str, tuple[tuple[str, str], ...]] = {
+    "redirect_loop": (("selene", "PAGE_UNREACHABLE"),),  # its detail fetch_state TOO_MANY_REDIRECTS only
+    "broken_link": (("selene", "PAGE_HTTP_ERROR"),),  # status 404 and 410 only; 5xx stays with Selene
+    "nap_mismatch": (("entity_check", "ENTITY_FIELD_MISMATCH"),),
+    "canonical_noindex_conflict": (("selene", "NOINDEX_CANONICAL_CONFLICT"),),
+    "canonical_target_bad": (("selene", "CANONICAL_TARGET_NOT_200"),),
+    "canonical_multiple": (("selene", "CANONICAL_MULTIPLE"),),
+    "js_only_content": (("roman", "LITTLE_TEXT_IN_RAW_HTML"),),
+    "bot_content_differs": (("selene", "BOT_DIFFERENTIAL"),),
+    "thin_page": (("roman", "LITTLE_TEXT_IN_RAW_HTML"),),
+}
+
 
 class RecordError(ValueError):
     """The records do not follow the contract. Nothing was judged."""
@@ -71,13 +88,15 @@ class Client:
 @dataclass(frozen=True, slots=True)
 class Finding:
     """One cause. ``url`` is the address to put right; ``pages`` are the pages where it shows (``url`` itself left out).
-    ``proof`` is quoted from the site: untrusted text, already cut short, to be escaped like any crawled text."""
+    ``more`` says how many further pages show it. ``proof`` is quoted from the site: untrusted text, already cut short, to
+    be escaped like any crawled text."""
     rule: str
     url: str
     wrong: str
     proof: tuple[str, ...]
     do: str
     pages: tuple[str, ...] = ()
+    more: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +121,8 @@ class Looked:
     state: State
     judged: int  # pages, links, files or offers, whatever the rule looks at
     not_judged: int
+    found: int  # causes, listed or not
+    not_listed: int  # causes beyond FINDINGS_MAX
 
 
 @dataclass(frozen=True, slots=True)
