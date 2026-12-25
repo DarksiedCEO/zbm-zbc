@@ -1,6 +1,7 @@
 """N24: the arithmetic of devtools/capacity_rehearsal.py and its ties to the code it speaks for. The run itself starts the real services and
 needs their requirements; it is started by hand (docs/deploy/gate5-cutover.md), not here."""
 import ast
+import datetime as dt
 import json
 from pathlib import Path
 import re
@@ -61,7 +62,7 @@ class WhenALimitIsReached(unittest.TestCase):
 
     def test_the_limit_is_the_client_before_half_of_the_nearest_limit(self):
         r = self.summary(sizes((100, 6), (100, 11), (100, 16), (100, 21)))
-        self.assertEqual(r['limit'], {'carried_with_margin': 2, 'act_store': 'legal', 'act_reason': 'files',
+        self.assertEqual(r['limit'], {'carried_with_margin': 1, 'act_store': 'legal', 'act_reason': 'files',
                                       'backup_refuses_at_client': 6, 'refuses_store': 'legal', 'refuses_reason': 'files'})
 
     def test_of_two_growing_stores_the_nearer_one_is_named(self):
@@ -73,6 +74,21 @@ class WhenALimitIsReached(unittest.TestCase):
     def test_thirty_two_files_are_carried_and_thirty_three_are_not(self):
         r = self.summary(sizes((1, 30), (1, 31), (1, 32), (1, 33)))
         self.assertEqual(r['stores']['legal']['reach']['files']['backup_refuses_at_client'], 3)
+
+    def test_the_rehearsal_and_the_sitting_say_the_same_of_every_number(self):
+        now = dt.datetime.now(dt.timezone.utc)
+        for store, cap in (('ledger', CAPS['ledger']), ('legal', CAPS['legal'])):
+            for key, limit, field in (('bytes', cap, 'source_bytes'), ('files', c.FILE_LIMIT, 'source_files')):
+                for n in (limit // 2 - 1, limit // 2, limit // 2 + 1, limit, limit + 1):
+                    stores = {m: {'source_bytes': 1, 'source_files': 1, 'available_bytes': 2 ** 32} for m in c.STORES}
+                    stores[store][field] = n
+                    sitting = c.report.sitting_report({'measured_at': now.isoformat(), 'stores': stores}, now)['refusal']
+                    row = [{'bytes': 1, 'files': 1}, {'bytes': 1, 'files': 1, key: n}, {'bytes': 1, 'files': 1, key: n}]
+                    rehearsal = c.summary({**dict.fromkeys(c.STORES, sizes((1, 1), (2, 2), (3, 3))), store: row}, dict.fromkeys(c.STORES, 'measured'),
+                                          sizes((1, 1), (2, 2)), sizes((1, 1), (2, 2)), CAPS)['stores'][store]['reach'][key]
+                    with self.subTest(store=store, key=key, n=n):
+                        self.assertEqual(rehearsal['act_at_client'] == 1, sitting is not None)
+                        self.assertEqual(rehearsal['backup_refuses_at_client'] == 1, n > limit)
 
     def test_it_never_claims_production(self):
         r = self.summary(sizes((100, 6), (100, 11), (100, 16), (100, 21)))
@@ -124,11 +140,13 @@ class WithALedgerProgram(unittest.TestCase):
 
 
 class Budget(unittest.TestCase):
-    def result(self, day=0, **over):
-        stores = {s: {'following_client_bytes': {'most': b['bytes']}, 'following_client_files': b['files']} for s, b in c.CLIENT_BUDGET.items()}
-        for s, (more_bytes, more_files) in over.items():
-            stores[s] = {'following_client_bytes': {'most': c.CLIENT_BUDGET[s]['bytes'] + more_bytes},
-                         'following_client_files': c.CLIENT_BUDGET[s]['files'] + more_files}
+    def result(self, day=0, over=()):
+        stores = {s: {'following_client_bytes': {'most': b['bytes']}, 'following_client_files': b['files'], 'first_client_bytes': b['bytes'],
+                      'first_client_files': b['files'], 'before_any_client': dict(c.EMPTY_BUDGET[s])} for s, b in c.CLIENT_BUDGET.items()}
+        for (s, field), more in dict(over).items():
+            *way, last = field.split('.')
+            row = stores[s][way[0]] if way else stores[s]
+            row[last] += more
         return {'stores': stores, 'scheduler_alone': {k + '_per_year': (c.DAY_BUDGET[s] + day) * 365 for s, k in (
             ('ledger', 'ledger_bytes'), ('compliance', 'compliance_store_bytes'))}}
 
@@ -137,8 +155,11 @@ class Budget(unittest.TestCase):
 
     def test_one_byte_or_one_file_more_is_named_with_its_store(self):
         for s in ('ledger', 'legal', 'compliance', 'finance', 'seo'):
-            self.assertEqual([x.split(' ')[0] for x in c.over_budget(self.result(**{s: (1, 0)}))], [s + ':'])
-            self.assertEqual(['files' in x for x in c.over_budget(self.result(**{s: (0, 1)}))], [True])
+            for field, words in (('following_client_bytes.most', 'one more client'), ('following_client_files', 'one more client'), ('first_client_bytes', 'the first client'),
+                                 ('first_client_files', 'the first client'), ('before_any_client.bytes', 'without a client'), ('before_any_client.files', 'without a client')):
+                with self.subTest(store=s, field=field):
+                    (said,) = c.over_budget(self.result(over={(s, field): 1}))
+                    self.assertTrue(said.startswith(s + ': ') and words in said and ('files' in said) == ('files' in field), said)
 
     def test_one_byte_more_a_day_without_clients(self):
         self.assertEqual([x.split(':')[0] for x in c.over_budget(self.result(day=1))], ['ledger', 'compliance'])
@@ -162,7 +183,7 @@ class ALifeWithTheAuditDesk(unittest.TestCase):
 
     def test_the_company_writes_without_any_client(self):
         _, r = self.life(True, cap=1000 + 10 * (100 + c.weight([event(summary='beat #1')])))
-        self.assertEqual(r['days_until_backup_refuses']['0'], 10)
+        self.assertEqual(r['days_until_backup_refuses']['0'], 11)  # after ten days it is exactly the limit, and that is still carried
         self.assertLess(r['days_until_backup_refuses']['50'], 10)
 
 

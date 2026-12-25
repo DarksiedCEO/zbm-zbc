@@ -14,6 +14,7 @@ bank, Stripe, the audited web site (a small local one), and the clock."""
 import argparse
 import datetime as dt
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -28,8 +29,11 @@ import urllib.request
 ROOT = Path(__file__).resolve().parents[1]
 SERVICES = ROOT / 'services'
 PROFILE = ROOT / 'deploy/gate5/capacity_profile.json'
+spec = importlib.util.spec_from_file_location('capacity_report', ROOT / 'deploy/gate5/capacity_report.py')
+report = importlib.util.module_from_spec(spec)  # the sitting's own check: what half of a limit is, and what is over it, stands there
+spec.loader.exec_module(report)
 STORES = ('ledger', 'legal', 'compliance', 'finance', 'seo')
-FILE_LIMIT = 32  # cold_capture.source_inventory refuses a store with more files; pinned to it by test_capacity_rehearsal.py
+FILE_LIMIT = report.SOURCE_FILES  # cold_capture.source_inventory refuses a store with more files; pinned to it by test_capacity_rehearsal.py
 SHOWN = (1, 10, 50)
 CONTROL_RUNS = 28  # seven days of Compliance's own scheduler
 IDLE_DESK_DAYS = 7
@@ -40,6 +44,9 @@ YEAR_S = 365 * 86400
 # docs/deploy/gate5-cutover.md. A change that writes less lowers it.
 CLIENT_BUDGET = {'ledger': {'bytes': 25000, 'files': 0}, 'legal': {'bytes': 63000, 'files': 5}, 'compliance': {'bytes': 3800, 'files': 0},
                  'finance': {'bytes': 14000, 'files': 0}, 'seo': {'bytes': 34500, 'files': 0}}
+# What the five stores hold before the first client.
+EMPTY_BUDGET = {'ledger': {'bytes': 41500, 'files': 3}, 'legal': {'bytes': 68000, 'files': 6}, 'compliance': {'bytes': 250500, 'files': 2},
+                'finance': {'bytes': 98000, 'files': 2}, 'seo': {'bytes': 2100, 'files': 2}}
 DAY_BUDGET = {'ledger': 44500, 'compliance': 30500}
 EVENT_FIELDS = ('event_id', 'department', 'event_type', 'actor', 'subject_id', 'payload_sha256', 'summary')
 
@@ -437,8 +444,8 @@ def life(asks_, desk_, idle_per_day, stage_bytes, start, cap, quiet):
         return round(total)
     return {'company_bytes_per_day': round(company), 'one_client_bytes_in_all': round(sum(client)),
             'of_which_questions': round(sum(questions)), 'questions_of_one_client': sum(sum(v.values()) for v in desk_['asked'].values()),
-            'days_until_backup_refuses': {str(n): reaches(n, cap) for n in (0, 1, 3, 5, 10, 50)},
-            'days_until_half': {str(n): reaches(n, cap / 2) for n in (0, 1, 3, 5, 10, 50)},
+            'days_until_backup_refuses': {str(n): reaches(n, report.refused_from(cap)) for n in (0, 1, 3, 5, 10, 50)},
+            'days_until_half': {str(n): reaches(n, report.act_from(cap)) for n in (0, 1, 3, 5, 10, 50)},
             'bytes_after_a_year': {str(n): after_a_year(n) for n in (1, 10, 50)}}
 
 
@@ -462,10 +469,10 @@ def summary(sizes, origin, idle, idle_ledger, caps):
     stores = {}
     for s in STORES:
         row, reach = sizes[s], {}
-        for what, key, limit in (('bytes', 'bytes', caps[s]), ('files', 'files', FILE_LIMIT + 1)):
-            act = first_at(row, limit / 2, key)
-            stop = first_at(row, limit, key)
-            reach[what] = {'limit': caps[s] if key == 'bytes' else FILE_LIMIT, 'act_at_client': act[0], 'act_how': act[1],
+        for key, limit in (('bytes', caps[s]), ('files', FILE_LIMIT)):
+            act = first_at(row, report.act_from(limit), key)
+            stop = first_at(row, report.refused_from(limit), key)
+            reach[key] = {'limit': limit, 'act_at_client': act[0], 'act_how': act[1],
                            'backup_refuses_at_client': stop[0], 'refuses_how': stop[1]}
         later = [b['bytes'] - a['bytes'] for a, b in zip(row[1:], row[2:])]
         stores[s] = {'origin': origin[s], 'before_any_client': row[0],
@@ -480,8 +487,8 @@ def summary(sizes, origin, idle, idle_ledger, caps):
     runs = len(idle) - 1
     comp, led = ((x[-1]['bytes'] - x[0]['bytes']) / runs for x in (idle, idle_ledger))
     entries = {'compliance_store_bytes_per_year': round(comp * per_year), 'ledger_bytes_per_year': round(led * per_year),
-               'days_until_backup_refuses': {'compliance': math.floor((caps['compliance'] - idle[0]['bytes']) / comp / per_year * 365),
-                                             'ledger': math.floor((caps['ledger'] - idle_ledger[0]['bytes']) / led / per_year * 365)}
+               'days_until_backup_refuses': {'compliance': math.floor((report.refused_from(caps['compliance']) - idle[0]['bytes']) / comp / per_year * 365),
+                                             'ledger': math.floor((report.refused_from(caps['ledger']) - idle_ledger[0]['bytes']) / led / per_year * 365)}
                if comp > 0 and led > 0 else None}
     return {'schema': 1, 'kind': 'REHEARSAL', 'production_measured': False, 'clients': clients, 'stores': stores,
             'limit': {'carried_with_margin': max(act[0] - 1, 0), 'act_store': act[1], 'act_reason': act[2],
@@ -494,8 +501,10 @@ def over_budget(r):
     out = []
     for s, v in r['stores'].items():
         for key, got in (('bytes', v['following_client_bytes']['most']), ('files', v['following_client_files'])):
-            if got > CLIENT_BUDGET[s][key]:
-                out.append(f'{s}: one more client writes {got} {key}, the budget is {CLIENT_BUDGET[s][key]}')
+            for whom, wrote, budget in (('the company without a client holds', v['before_any_client'][key], EMPTY_BUDGET[s]),
+                                        ('the first client writes', v['first_client_' + key], CLIENT_BUDGET[s]), ('one more client writes', got, CLIENT_BUDGET[s])):
+                if wrote > budget[key]:
+                    out.append(f'{s}: {whom} {wrote} {key}, the budget is {budget[key]}')
     for s, year in (('ledger', 'ledger_bytes_per_year'), ('compliance', 'compliance_store_bytes_per_year')):
         if (day := round(r['scheduler_alone'][year] / 365)) > DAY_BUDGET[s]:
             out.append(f'{s}: a day without a new client writes {day} bytes, the budget is {DAY_BUDGET[s]}')
@@ -530,7 +539,7 @@ def shown(r):
                 out.append(f"  {s} {what} (limit {x['limit']:,}): act at {x['act_at_client']} ({x['act_how']}), "
                            f"backup refuses at {x['backup_refuses_at_client']} ({x['refuses_how']})")
     x, a = r['limit'], r['scheduler_alone']
-    out += ['', f"LIMIT: {x['carried_with_margin']} clients with a clear margin (below half of every limit). First to act on: {x['act_store']} "
+    out += ['', f"LIMIT: {x['carried_with_margin']} client{'s' * (x['carried_with_margin'] != 1)} with a clear margin (below half of every limit). First to act on: {x['act_store']} "
             f"{x['act_reason']}. The backup refuses {x['refuses_store']} ({x['refuses_reason']}) at client {x['backup_refuses_at_client']}.",
             f"WITHOUT any new client, Compliance's own scheduler (every {a['interval_seconds']} s, {a['runs_measured']} runs measured) writes per year: "
             f"Compliance {a['compliance_store_bytes_per_year']:,} B, ledger {a['ledger_bytes_per_year']:,} B."]
@@ -599,7 +608,7 @@ def main():
     p.add_argument('--sow-bytes', type=int, default=8192, help='size of one statement of work (an assumption, stored per client)')
     p.add_argument('--take', action='append', default=[], metavar='SERVICE=REF', help='run this service as it is at that commit (legal-py=<sha>); with '
                    'finance-py and audit-py both taken, a client\'s life with the audit desk is added')
-    p.add_argument('--check', action='store_true', help='exit 1 when a client or a day writes more than its budget')
+    p.add_argument('--check', action='store_true', help='exit 1 when the empty company, the first client, a following one or a day writes more than its budget')
     p.add_argument('--json', action='store_true')
     p.add_argument('--worker', choices=[*WORKERS, *LANE_WORKERS], help=argparse.SUPPRESS)
     p.add_argument('--services', type=Path, help=argparse.SUPPRESS)
