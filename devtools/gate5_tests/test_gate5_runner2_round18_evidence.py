@@ -99,21 +99,21 @@ class ExportIsItsOwnFile(Base):
 
     def test_the_guard_keeps_its_fatal_rule(self):
         g, e = self.files()
-        for bad in ({**g, "railway_config_apply_used": True}, {**g, "extra": 1}, {**g, "captured_at": "x"}):
-            with self.subTest(bad=bad):
+        for bad, ends in (({**g, "railway_config_apply_used": True}, True), ({**g, "railway_config_apply_used": True, "extra": 1}, True), ({**g, "extra": 1}, False), ({**g, "captured_at": "x"}, False)):
+            with self.subTest(bad=bad):  # round 22 (Q-b): a wrong shape alone is refused
                 self.fresh_run()
                 self.ready()
                 self.assertIsNotNone(self.begin(self.ev(bad), self.ev(e)))
-                self.assertTrue(sr.status(self.run)["stopped"])
+                self.assertEqual(sr.status(self.run)["stopped"], ends)
 
-    def test_one_file_with_both_halts(self):
-        """Round 19 (class C): it has guard keys and not the guard's shape (round 18 refused it plainly, by a word search)."""
+    def test_one_file_with_both(self):
+        """It has guard keys and not the guard's shape: refused (round 22, Q-b); with a fact of the guard in it, the run ends."""
         g, e = self.files()
         both = json.dumps({**g, "production_export": e})
-        for raw, code in ((both, "GUARD_EVIDENCE_MALFORMED"), (both.replace("5000", "NaN", 1), "GUARD_EVIDENCE_MALFORMED"),
+        for raw, code in ((both, "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN"), (both.replace("5000", "NaN", 1), "EVIDENCE_NON_FINITE_NUMBER"),
                           (both.replace('"railway_config_apply_used": false', '"railway_config_apply_used": true,,'), "RAILWAY_CONFIG_APPLY_USED")):
             self.assertEqual(self.begin(self.text(raw)), code)
-            self.assertTrue(sr.status(self.run)["stopped"])
+            self.assertEqual(sr.status(self.run)["stopped"], code == "RAILWAY_CONFIG_APPLY_USED")
             self.fresh_run()
             self.ready()
 

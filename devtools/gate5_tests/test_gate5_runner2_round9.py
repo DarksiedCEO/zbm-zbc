@@ -424,28 +424,26 @@ class GuardHaltsOnAnything(Exact, r4.Base):
         self.assertHalted()
 
     def test_truncated_value_spared_only_as_an_exact_prefix(self):
-        for text, code in (('{"c": [{"deployment_status": "SUCCESS', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
-                           ('{"c": [{"deployment_status": "RUNNING', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
-                           ('{"c": [{"deployment_status": "BUILDIN', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
-                           ('{"c": [{"deployment_status": "CRASHE\n', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
-                           ('{"c": [{"stopped_at": "config.lo\n', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
-                           ('{"railway_config_apply_used": fal\n', "RAILWAY_CONFIG_APPLY_USED"),
-                           ('{"c": [{"\\u0064eployment_status": "RUNNING', "GUARD_EVIDENCE_MALFORMED")):
+        """Round 22 (Q-b): the start of a harmless value is no fact, a status of a deployment that is starting too; a value the end of a LINE cuts off says nothing."""
+        for text, code in (('{"compliance_deployments": [{"deployment_status": "SUCCESS', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+                           ('{"compliance_deployments": [{"deployment_status": "RUNNING', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+                           ('{"compliance_deployments": [{"deployment_status": "BUILDIN', None),
+                           ('{"compliance_deployments": [{"deployment_status": "CRASHE\n', None),
+                           ('{"compliance_deployments": [{"stopped_at": "config.lo\n', None),
+                           ('{"railway_config_apply_used": fal\n', None),
+                           ('{"compliance_deployments": [{"\\u0064eployment_status": "RUNNING', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD")):
             with self.subTest(text):
                 self.assertEqual(sr.guard_fatal_scan(text.encode()), code)
 
     def test_positive_control_exact_prefix_of_a_stopped_status_is_not_fatal(self):
         """Positive control (holds on dc96dca0 too, for the fact layer): a capture cut inside CRASHED/FAILED/REMOVED or
-        config.load is not a fact; round 10 makes the whole text fatal anyway because it names a guard key."""
-        for text in ('{"c": [{"deployment_status": "CRASH', '{"c": [{"deployment_status": "REMOVED',
-                     '{"c": [{"deployment_status": "FAI', '{"c": [{"stopped_at": "config.lo',
-                     '{"railway_config_apply_used": fal', '{"c": [{"deployment_status": '):
+        config.load is not a fact, and ends nothing (Q-b)."""
+        for text in ('{"compliance_deployments": [{"deployment_status": "CRASH', '{"compliance_deployments": [{"deployment_status": "REMOVED',
+                     '{"compliance_deployments": [{"deployment_status": "FAI', '{"compliance_deployments": [{"stopped_at": "config.lo',
+                     '{"railway_config_apply_used": fal', '{"compliance_deployments": [{"deployment_status": '):
             with self.subTest(text):
-                # Round 10 (rt-inquisitor C6): the fact layer still spares an exact prefix, but text that names a guard
-                # key and does not parse strictly is now fatal as a whole (GUARD_EVIDENCE_MALFORMED).
                 self.assertEqual(sr._guard_fatal_text(text), (None, True))  # round 20: (no fact, a guard's own key)
-                if hasattr(sr, "guard_key_named"):
-                    self.assertEqual(sr.guard_fatal_scan(text.encode()), "GUARD_EVIDENCE_MALFORMED")
+                self.assertIsNone(sr.guard_fatal_scan(text.encode()))
 
 
 # =========================================================================== 3. halt robustness (blackout)

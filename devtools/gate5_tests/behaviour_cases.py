@@ -269,14 +269,14 @@ def text_cases():
     for k in keys:
         out["marks a guard|" + k] = lambda k=k: answer(sr.names_guard_key, {"a": [{k.upper(): 1}]})
         out["named in text|" + k] = lambda k=k: answer(sr.guard_fatal_scan, ("{'%s': 1, x" % k.title()).encode())
-    for n, t in (("apply", '{"railway_config_apply_used": true, '), ("stopped", '{"stopped_at": "listener", '), ("status", '{"deployment_status": "RUNNING", ')):
+    for n, t in (("apply", '{"railway_config_apply_used": true, '), ("stopped", '{"stopped_at": "listener", '), ("status", '{"compliance_deployments": [{"deployment_status": "RUNNING", ')):
         out["cut off text|" + n] = lambda t=t: answer(sr.guard_fatal_scan, t.encode())
     # round 21: what only the reader by pairs sees: a key behind a word, a key in the other kind of quotes
-    out["read by pairs|double"] = lambda: answer(sr.guard_fatal_scan, b'{"a": 1 word "stopped_at": 1, x')
-    out["read by pairs|single"] = lambda: answer(sr.guard_fatal_scan, b"{\"a\": 1 word 'stopped_at': 1, x")
+    out["read by pairs|double"] = lambda: answer(sr.guard_fatal_scan, b'{"a": 1 word "stopped_at": "listener", x')
+    out["read by pairs|single"] = lambda: answer(sr.guard_fatal_scan, b"{\"a\": 1 word 'stopped_at': 'listener', x")
     for e, c in (("b", "\b"), ("f", "\f"), ("n", "\n"), ("r", "\r"), ("t", "\t")):
         out["escape|" + e] = lambda e=e: answer(lambda: [ord(x) for x in sr.json_unescaped("\\" + e)])
-    for code in ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "RAILWAY_CONFIG_APPLY_USED", "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE"):
+    for code in ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "RAILWAY_CONFIG_APPLY_USED", "GUARD_EVIDENCE_UNDECODABLE"):
         def pre(code=code):
             halted = []
             real = sr.verify_facts, sr.halt
@@ -509,7 +509,7 @@ class Ends(types.SimpleNamespace):
 
 
 CAUSES = ("STOP_SEEN", "STOP_COMMAND", "OPERATOR_FAIL", "SIGNAL", "SITTING1_STOPPED", "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD",
-          "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE", "RECORD_UNCERTAIN", "WRITER_UNFINISHED", "KEYSTORE_READ_FAILED")
+          "GUARD_EVIDENCE_UNDECODABLE", "RECORD_UNCERTAIN", "WRITER_UNFINISHED", "KEYSTORE_READ_FAILED")
 REGISTRY = ("EVIDENCE_REGISTRY", "EVIDENCE_REGISTRY_BROKEN", "EVIDENCE_REGISTRY_MISSING", "EVIDENCE_REGISTRY_UNANCHORED", "EVIDENCE_REGISTRY_ANCHOR_INVALID",
             "JSON_TOO_DEEP", *("EVIDENCE_MARKER_" + x for x in ("NOT_A_REGULAR_FILE", "TOO_LARGE", "NOT_UTF8", "MALFORMED", "DUPLICATE_KEY", "NON_FINITE_NUMBER",
                                                                 "NOT_AN_OBJECT", "TOO_MANY_VALUES", "BAD_CHARACTER", "UNREADABLE")),

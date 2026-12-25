@@ -168,7 +168,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
         "the evidence identity (as above), held in a variable": """
             test_a_nested_export_is_claimed_and_cannot_be_used_again""",
         "both expected codes are literals; what the check follows is the command that is run": """
-            test_an_object_or_an_odd_flag_never_reads_as_present test_no_word_exempts_a_file
+            test_an_object_or_an_odd_flag_never_reads_as_present
             test_an_ordinary_wrong_file_ends_nothing test_bytes_that_are_no_text_halt test_each_kind_of_file""",
         "round 20: walks what an honest run recorded or was shown (the subject, not an answer)": """
             test_what_stop_says_about_the_claims evidence_of_every_record_is_taken test_a_claim_without_a_record_harms_nobody test_the_rehearsal_applies_the_limit_of_every_record

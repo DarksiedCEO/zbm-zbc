@@ -24,7 +24,7 @@ import test_gate5_runner2_round18_evidence as r18  # noqa: E402
 refused = r13.refused
 NO_GUARD = "THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence"
 IS_GUARD = "THE_EXPORT_FILE_IS_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_EXPORT_WITH_--production-export"
-HALTS = ("GUARD_EVIDENCE_MALFORMED", "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_UNDECODABLE")
+HALTS = ("RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_UNDECODABLE")
 
 
 class Files(r18.Base):
@@ -54,8 +54,8 @@ class Files(r18.Base):
         cut off (its keys can be read)."""
         want = {("guard", "export"): (None, True), ("guard", "guard"): (IS_GUARD, True), ("guard", "damaged"): ("EVIDENCE_MALFORMED", True),
                 ("export", "guard"): (NO_GUARD, True), ("export", "export"): (NO_GUARD, True), ("export", "damaged"): (NO_GUARD, True),
-                ("damaged", "guard"): ("GUARD_EVIDENCE_MALFORMED", False), ("damaged", "export"): ("GUARD_EVIDENCE_MALFORMED", False),
-                ("damaged", "damaged"): ("GUARD_EVIDENCE_MALFORMED", False)}
+                ("damaged", "guard"): ("EVIDENCE_MALFORMED", True), ("damaged", "export"): ("EVIDENCE_MALFORMED", True),
+                ("damaged", "damaged"): ("EVIDENCE_MALFORMED", True)}
         self.assertEqual(set(want), set(itertools.product(("guard", "export", "damaged"), repeat=2)))
         for (a, b), (code, open_) in want.items():
             self.at("secret-commit")
@@ -69,7 +69,7 @@ class Files(r18.Base):
                 self.assertIsNone(self.begin_step("secret-commit", file["guard"], file["export"]), (a, b))
 
     def test_the_one_file_step(self):
-        for what, code, open_ in (("export", NO_GUARD, True), ("damaged", "GUARD_EVIDENCE_MALFORMED", False), ("guard", None, True)):
+        for what, code, open_ in (("export", NO_GUARD, True), ("damaged", "EVIDENCE_MALFORMED", True), ("guard", None, True)):
             self.at("compliance-commission")
             file = {"guard": self.ev(self.guard), "export": self.ev(self.export), "damaged": self.text(json.dumps(self.guard)[:-3])}
             self.assertEqual(self.begin_step("compliance-commission", file[what], file["export"]), code, what)
@@ -97,16 +97,19 @@ class Files(r18.Base):
         for step in self.STEPS:
             self.at(step)
             for name in self.spellings(self.guard):
-                for fatal in (True, False):
+                for fatal in (True, False):  # round 22 (Q-b): the fact ends the run, in any of these forms; without one the file is refused
                     self.at(step)
                     text = self.spellings({**self.guard, "railway_config_apply_used": fatal})[name]
                     got = self.begin_step(step, self.text(text), self.ev(self.export))
-                    self.assertIn(got, ("GUARD_EVIDENCE_MALFORMED", "RAILWAY_CONFIG_APPLY_USED", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"), (step, name))
-                    self.assertOpen(step, False, (step, name))
+                    if fatal:
+                        self.assertEqual(got, "RAILWAY_CONFIG_APPLY_USED", (step, name))
+                    else:
+                        self.assertTrue(got.startswith("EVIDENCE_"), (step, name, got))
+                    self.assertOpen(step, not fatal, (step, name))
 
     def test_an_ordinary_wrong_file_ends_nothing(self):
         """Any other JSON, or text that names no guard key: plain, and then the right file begins the step. Each with its
-        control: the same content plus one guard key halts."""
+        control: the same content plus one fact of a guard halts."""
         for step in self.STEPS:
             self.at(step)
             wrong = {"readback": json.dumps(self.close_evidence()), "attestation": json.dumps(rs.att("merge")), "empty object": "{}",
@@ -122,14 +125,14 @@ class Files(r18.Base):
             self.assertIsNone(self.begin_step(step, self.ev(self.guard), self.ev(self.export)))
             for name in ("readback", "empty object", "twice a key", "cut off"):
                 self.at(step)
-                text = wrong[name].replace("{", '{"Stopped_At": "config.load", ', 1)
+                text = wrong[name].replace("{", '{"Stopped_At": "listener", ', 1)
                 got = self.begin_step(step, self.text(text.replace(", }", "}")), self.ev(self.export))
                 self.assertIn(got, HALTS, name)
                 self.assertOpen(step, False, (step, name))
 
     def test_a_file_cut_off_in_the_middle(self):
         """An export or a readback cut short in the guard slot (a full disk, a broken copy): it names captured_at, which every
-        evidence has, and no key of the guard's own: plain, at every length. (A guard cut short halts once a key of its own shows: the next test.)"""
+        evidence has, and no key of the guard's own: plain, at every length. (So is a guard cut short: the next test.)"""
         for step in self.STEPS:
             self.at(step)
             for what, text in (("export", json.dumps(self.export)), ("readback", json.dumps(self.close_evidence()))):
@@ -146,8 +149,8 @@ class Files(r18.Base):
                 self.at(step)
                 got = self.begin_step(step, self.text(json.dumps({"captured_at": self.guard["captured_at"], own: self.guard[own]})[:-1]),
                                       self.ev(self.export))
-                self.assertEqual(got, "GUARD_EVIDENCE_MALFORMED", own)
-                self.assertOpen(step, False, (step, own))
+                self.assertEqual(got, "EVIDENCE_MALFORMED", own)
+                self.assertOpen(step, True, (step, own))  # round 22 (Q-b)
 
     def test_bytes_that_are_no_text_halt(self):
         for step in self.STEPS:
@@ -158,12 +161,12 @@ class Files(r18.Base):
             self.assertOpen(step, False, step)
 
     def test_what_names_a_guard_key(self):
-        marks = ("compliance_deployments", "compliance_variable_names", "railway_config_apply_used", "deployment_status", "stopped_at", "staged_on_compliance")
+        marks = ("compliance_deployments", "compliance_variable_names", "railway_config_apply_used", "stopped_at", "staged_on_compliance")
         for k in marks:
             for spelled in (k, k.upper(), k.title(), k.replace("_", "-"), k.replace("_", "")):
                 for obj in ({spelled: 1}, {"a": [{"b": {spelled: None}}]}, [[{spelled: {}}]]):
                     self.assertTrue(sr.names_guard_key(obj), obj)
-        for obj in ({}, {"captured_at": 1, "unrelated_staged_changes": 0}, {"a": list(marks)}, {"not_stopped_at_all": 1}, 7, None):
+        for obj in ({}, {"captured_at": 1, "unrelated_staged_changes": 0, "deployment_status": "SUCCESS"}, {"a": list(marks)}, {"not_stopped_at_all": 1}, 7, None):
             self.assertFalse(sr.names_guard_key(obj), obj)
         self.at("secret-commit")
         self.assertFalse(sr.names_guard_key(self.export))

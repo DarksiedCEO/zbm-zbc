@@ -40,7 +40,7 @@ class EvidenceShapes(T.Base):
     CODES = {"staged": "STAGED_SCHEMA", "seo_activation": "STAGED_SCHEMA", "ledger_switch": "STAGED_SCHEMA",
              "routing": "STAGED_SCHEMA", "secret_commit": "SECRET_COMMIT_SCHEMA", "crash": "CRASH_SCHEMA",
              "schedule": "SCHEDULE_READBACK", "repoint": "REPOINT_SCHEMA", "production_readback": "READBACK_SCHEMA",
-             "commission_guard": "GUARD_EVIDENCE_MALFORMED"}
+             "commission_guard": "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN"}
 
     def test_every_wrong_shape_is_named(self):
         self.history("production-branch-repoint", "closed-configuration", "secret-provision")

@@ -155,8 +155,9 @@ STOPPED_STATUSES = frozenset({'CRASHED', 'FAILED', 'REMOVED'})
 # NEEDS_APPROVAL or REMOVING: these stay fatal, like a word of a running service.
 STILL_STARTING = frozenset({'BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING'})
 # A pre-check finding that the store may already be dirty, or that the IaC was applied, ends the run.
-GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED', 'GUARD_EVIDENCE_MALFORMED',
-                         'GUARD_EVIDENCE_UNDECODABLE'})
+# Round 22 (Q-b, Andre 2026-12-24 13:51 PT): a guard of a wrong shape is not among them: it is refused, corrected and given again.
+GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED', 'GUARD_EVIDENCE_UNDECODABLE'})
+GUARD_MALFORMED = 'GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN'
 # Sitting-start image source check, enforced at baseline close: these files in the checkout the runner runs from
 # must be byte-identical to their f5fa44b6 versions (the pinned Compliance image's source commit). The image
 # filesystem itself is not inspected offline.
@@ -532,8 +533,9 @@ STEPS = [
         'inventory'),
     step('secret-commit', 'operator', ['secret-provision'], ['Begin needs Compliance guard evidence: every Compliance '
                                                              'deployment stopped at config.load, one row each with '
-                                                             'exactly the keys deployment_status and stopped_at (a row '
-                                                             'with any other key ends the run); COMPLIANCE_LEGAL_URL '
+                                                             'exactly the keys deployment_status and stopped_at (a file '
+                                                             'of another shape is refused: correct it and begin '
+                                                             'again); COMPLIANCE_LEGAL_URL '
                                                              'absent and both Legal tokens present; no railway config '
                                                              'apply. And, as its own file (--production-export, '
                                                              'round 18), a fresh full production export, more than 60 s '
@@ -1184,7 +1186,6 @@ ENDS = {
     'SITTING1_STOPPED': ('operator', 'the sitting-1 run of an admission run is stopped'),
     'RAILWAY_CONFIG_APPLY_USED': ('fact', 'the guard says so'),
     'COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('fact', 'the guard says so'),
-    'GUARD_EVIDENCE_MALFORMED': ('fact', "a file with a key of the guard's own that is no well-formed guard"),
     'GUARD_EVIDENCE_UNDECODABLE': ('fact', 'the guard file is no text in any encoding (approved, round 6)'),
     'RECORD_UNCERTAIN': ('begun', 'a record announced in the key store that did not land, or a write a crash left half done'),
     'WRITER_UNFINISHED': ('begun', 'the writer was released, or left a state file, and did not finish'),
@@ -5061,38 +5062,52 @@ def ledger_unchanged(led, frozen):
 COMMISSION_GUARD_EXTRA = frozenset({'staged_on_compliance', 'unrelated_staged_changes'})
 
 def guard_fatal_first(ev, extra=frozenset()):
-    """Round 6: the guard evidence of secret-commit and compliance-commission is parsed strictly FIRST, and any
-    schema or type failure is itself fatal (GUARD_EVIDENCE_MALFORMED: STOP), like the fatal facts that follow
-    (railway_config_apply_used must be the JSON boolean false; every deployment row stopped at config.load with a
-    stopped status). A truthy non-boolean config-apply value is malformed, hence fatal. Round 22 (Q-f): when the ONLY fault is a deployment that is still
+    """Round 6: the guard evidence of secret-commit and compliance-commission is judged FIRST. Round 22 (Q-b): a wrong shape is a plain refusal that names each fault (a fatal
+    fact in such a file ends the run all the same: guard_first). In a well-formed guard railway_config_apply_used must be false, and every deployment row
+    stopped at config.load with a stopped status. Q-f: when the ONLY fault is a deployment that is still
     starting (it stopped nowhere yet), the refusal is plain (it is not in GUARD_FATAL): nothing begun, the run goes on."""
-    need(guard_shaped(ev, extra), 'GUARD_EVIDENCE_MALFORMED')
+    faults = guard_faults(ev, extra)
+    if faults:
+        raise refused_with(GUARD_MALFORMED, faults)
     need(ev['railway_config_apply_used'] is False, 'RAILWAY_CONFIG_APPLY_USED')
     starting = [x for x in ev['compliance_deployments'] if x['deployment_status'] in STILL_STARTING and x['stopped_at'] in ('', 'config.load')]
     need(all(x in starting or x['stopped_at'] == 'config.load' and x['deployment_status'] in STOPPED_STATUSES
              for x in ev['compliance_deployments']), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD')
     need(not starting, 'COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN')
 
-def guard_shaped(ev, extra):
-    """Whether ev is a well-formed guard: exactly its keys, each with its type."""
-    ok = type(ev) is dict and set(ev) == GUARD_KEYS | extra
-    if ok:
-        deps, names, applied = ev['compliance_deployments'], ev['compliance_variable_names'], ev['railway_config_apply_used']
-        ok = (type(applied) is bool and type(deps) is list and type(names) is list
-              and all(type(x) is dict and set(x) == {'deployment_status', 'stopped_at'}
-                      and all(type(v) is str for v in x.values()) for x in deps)
-              and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in names) and len(names) == len(set(names)))
-    if ok:
-        # Round 8 (rt-inquisitor claim-falsified checklist:669): the right shape is not enough; an impossible
-        # instant (2026-02-30T...) is malformed guard evidence too, hence fatal.
-        ok = type(ev['captured_at']) is str and ISO_INSTANT.fullmatch(ev['captured_at']) is not None
+GUARD_ROW = frozenset({'deployment_status', 'stopped_at'})
+
+def guard_faults(ev, extra):
+    """What is wrong with the shape of a guard, one line each; empty: exactly its keys, each with its type."""
+    if type(ev) is not dict:
+        return [{'wrong': 'the file is no JSON object'}]
+    quoted = lambda names: [credential_plan.outside(n) for n in sorted(names)][:8]  # noqa: E731
+    keys, out = GUARD_KEYS | extra, []
+    if set(ev) != keys:
+        out.append({'wrong': 'the keys of the file', 'missing': sorted(keys - set(ev)), 'not_a_key_of_this_guard': quoted(set(ev) - keys)})
+
+    def is_a_time(v):
         try:
-            ok = ok and canonical_instant(ev['captured_at']) is not None
+            return canonical_instant(v) is not None
         except Refused:
-            ok = False
-    if ok and extra:
-        ok = is_int(ev['unrelated_staged_changes']) and type(ev['staged_on_compliance']) is dict
-    return ok
+            return False
+
+    def asks(key, ok, what):
+        if key in ev and key in keys and not ok(ev[key]):
+            out.append({'wrong': key, 'it_must_be': what})
+    asks('railway_config_apply_used', lambda v: type(v) is bool, 'true or false, without quotes')
+    asks('compliance_deployments', lambda v: type(v) is list, 'a list with one row for each deployment')
+    for n, x in enumerate(ev['compliance_deployments'] if type(ev.get('compliance_deployments')) is list else ()):
+        if not (type(x) is dict and set(x) == GUARD_ROW and all(type(v) is str for v in x.values())) and len(out) < 8:
+            out.append({'wrong': 'row %d of compliance_deployments' % (n + 1), 'it_must_be': 'exactly deployment_status and stopped_at, both text in quotes',
+                        'not_a_key_of_a_row': quoted(set(x) - GUARD_ROW) if type(x) is dict else []})
+    asks('compliance_variable_names', lambda v: type(v) is list and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in v) and len(v) == len(set(v)),
+         'a list of the names of variables, each once, names only')
+    # Round 8 (rt-inquisitor claim-falsified checklist:669): an impossible instant (2026-02-30T...) is a wrong shape too.
+    asks('captured_at', lambda v: type(v) is str and ISO_INSTANT.fullmatch(v) is not None and is_a_time(v), 'the time you read it, such as 2026-12-28T17:05:00Z')
+    asks('unrelated_staged_changes', is_int, 'a whole number')
+    asks('staged_on_compliance', lambda v: type(v) is dict, 'an object with LEDGER_SERVICE_URL and start_command')
+    return out
 
 def names_guard_key(obj):
     """Round 19 (class C): whether strictly parsed JSON has a key of the guard, at any depth, in any letter case or with other
@@ -5101,7 +5116,7 @@ def names_guard_key(obj):
     while todo:
         o = todo.pop()
         if type(o) is dict:
-            if any([re.sub('[^a-z0-9]', '', k.lower()) in _GUARD_MARKS for k in o]):
+            if any([_mark(k) in _GUARD_MARKS for k in o]):
                 return True
             todo.extend(o.values())
         elif type(o) is list:
@@ -5374,25 +5389,6 @@ def end_or_leave(run, name, error):
 
 GUARD_KINDS = {'compliance_guard': frozenset(), 'commission_guard': COMMISSION_GUARD_EXTRA}
 
-def _prefixes(*words):
-    """Every non-empty prefix of each word, longest first, regex-escaped (an alternation of exact prefixes)."""
-    return '|'.join(sorted({re.escape(w[:i]) for w in words for i in range(1, len(w) + 1)},
-                           key=lambda p: (-len(p), p)))  # round 18: one order in every process
-
-# Round 8: the raw-text form of the fatal facts, for guard evidence that does not even parse leniently. Round 9
-# (rt-counterfeit fail-open-check:2361, rt-gremlin info:2361): a value cut off by the END of the text (\Z, never '$',
-# which also matches before a final newline) is spared only if it is an exact prefix of an allowed value: false;
-# "config.load"; "CRASHED", "FAILED" or "REMOVED". Anything else after the key is fatal.
-GUARD_FATAL_RAW = (
-    # Each key, then anything but an allowed value. The whitespace sits INSIDE the lookahead (no backtracking around
-    # it).
-    (re.compile(r'"railway_config_apply_used"\s*:(?!\s*(?:false\s*(?:[,}\]]|\Z)|(?:' + _prefixes('false') + r')?\Z))'),
-     'RAILWAY_CONFIG_APPLY_USED'),
-    (re.compile(r'"stopped_at"\s*:(?!\s*(?:"config\.load"\s*(?:[,}\]]|\Z)|(?:"(?:' + _prefixes('config.load')
-                + r')?)?\Z))'), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'),
-    (re.compile(r'"deployment_status"\s*:(?!\s*(?:"(?:CRASHED|FAILED|REMOVED)"\s*(?:[,}\]]|\Z)|(?:"(?:'
-                + _prefixes('CRASHED', 'FAILED', 'REMOVED') + r')?)?\Z))'), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'))
-
 def guard_text(data):
     """Round 9 (rt-gremlin validation-inconsistent:2372): the text of guard evidence for the fatal scan: UTF-8, else
     UTF-32 or UTF-16 with a byte-order mark. None if it decodes under none of them, or holds a NUL character (a
@@ -5409,16 +5405,17 @@ def guard_text(data):
         return None if '\x00' in text else text.lstrip('\ufeff')
     return None
 
-# Round 10 (rt-inquisitor C6 guard_single_quoted, coordinator 2026-12-21): evidence that strict_json refused and whose
-# text names ANY guard key (in any quoting, letter case or separator: the text is compared lower-cased with everything
-# but letters and digits removed) could carry a guard fact in a form no pattern above reads (Python repr with single
-# quotes, YAML, an escaped key...): fatal (GUARD_EVIDENCE_MALFORMED). Only text that names no guard key can leave the
-# run open.
+# Round 22 (Q-b): a key of the guard's own in text that is no JSON says which file this is; it ends nothing by itself (it did from round 10 on).
 GUARD_KEY_NAMES = tuple(sorted(GUARD_KEYS | COMMISSION_GUARD_EXTRA | {'deployment_status', 'stopped_at'}))
 # Round 19: the keys that make a strictly parsed file guard evidence. captured_at (every export and readback has it) and
-# unrelated_staged_changes (every staged readback has it) do not: they say nothing a guard is asked for.
-GUARD_SHARED_KEYS = frozenset({'captured_at', 'unrelated_staged_changes'})
-_GUARD_MARKS = frozenset(re.sub('[^a-z0-9]', '', k) for k in GUARD_KEY_NAMES if k not in GUARD_SHARED_KEYS)
+# unrelated_staged_changes (every staged readback has it) do not: they say nothing a guard is asked for. Round 23 (N1): nor does deployment_status: a readback has it for four other services.
+GUARD_SHARED_KEYS = frozenset({'captured_at', 'unrelated_staged_changes', 'deployment_status'})
+
+def _mark(key):
+    """A key in any letter case and with any separators."""
+    return re.sub('[^a-z0-9]', '', key.lower())
+
+_GUARD_MARKS = frozenset(_mark(k) for k in GUARD_KEY_NAMES if k not in GUARD_SHARED_KEYS)
 
 _JSON_ESCAPE = re.compile(r'\\(u[0-9A-Fa-f]{4}|.)', re.S)
 _JSON_SIMPLE_ESCAPES = {'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
@@ -5446,83 +5443,97 @@ PLACED = {q: re.compile(r'(?<!\\)(?=' + q + r'((?:[^"\'\\\r\n]|\\.){1,200})' + q
 KEY_PLACE = re.compile(r'(?:^|[\r\n{}\[\],"\x27]|[0-9]|true|false|null)[ \t]{0,64}\Z')
 
 def paired_keys(text):
-    """Every quoted token followed by a colon, escapes decoded. Linear: a quote that never closes is not tried again."""
+    """[(key, where its value begins)]: every quoted token followed by a colon, escapes decoded. Linear: a quote that never closes is not tried again."""
     kinds, mo = dict(QUOTED), ANY_QUOTE.search(text)
     while mo is not None and kinds:
         token = kinds[mo.group()].match(text, mo.start()) if mo.group() in kinds else None
         if token is None:
             kinds.pop(mo.group(), None)
         elif KEY_COLON.match(text, token.end()):
-            yield json_unescaped(token.group(1))
+            yield json_unescaped(token.group(1)), KEY_COLON.match(text, token.end()).end()
         mo = ANY_QUOTE.search(text, mo.end() if token is None else token.end())
 
 def placed_keys(text):
-    """Linear: a token ends at the next quote no backslash stands before, and only such a quote starts one. Keys in double quotes; in single ones only where the text's first quote is one (a Python
+    """[(key, where its value begins)]. Linear: a token ends at the next quote no backslash stands before, and only such a quote starts one. Keys in double quotes; in single ones only where the text's first quote is one (a Python
     print), so that such a print inside a string of a damaged export stays a value."""
     first = ANY_QUOTE.search(text)
     for q in ('"',) if first is None or first.group() == '"' else ('"', "'"):
         for mo in PLACED[q].finditer(text):
             if KEY_PLACE.search(text[max(0, mo.start() - 70):mo.start()]):
-                yield json_unescaped(mo.group(1))
+                yield json_unescaped(mo.group(1)), KEY_COLON.match(text, mo.end(1) + 1).end()
+
+NEAR_KEY = re.compile(r'(["\x27])([^"\x27\\\r\n]{1,200})\1\s{0,64}:')
+
+def text_marks(text):
+    """The keys text shows to any reader; also one wherever it stands, in quotes and before a colon (behind the sign of a mail, after an apostrophe): it says whose file this is, no fact."""
+    return {_mark(k) for read in (paired_keys, placed_keys) for k, _ in read(text)} | {_mark(mo.group(2)) for mo in NEAR_KEY.finditer(text)}
 
 def guard_key_named(text):
     """Whether the text has a key of the guard's own (GUARD_SHARED_KEYS are not), in any letter case or with other separators."""
-    return any(re.sub('[^a-z0-9]', '', k.lower()) in _GUARD_MARKS for read in (paired_keys, placed_keys) for k in read(text))
+    return not _GUARD_MARKS.isdisjoint(text_marks(text))
 
-# Round 22, rule 37 (K19): text whose keys stand where no reader above looks: behind the > or + of a mail or a diff or a no-break space, after a quote too
-# many. It ends the run for one thing only: a guard fact it STATES, whole, on a line with nothing but signs before the key. What it hides or cuts short is refused, plainly.
+# Round 22 (rule 37, and Q-b): what a guard file STATES, whatever else is wrong with it. Damage is no fact: a value that is missing, of another type or cut short says nothing, and the
+# corrected file is judged again before anything is begun.
+def guard_fact(key, v, cut=False, ours=True):
+    """The fatal fact that a key with this value states, or None. cut: the text ended inside the value: it may still have become a harmless one. In a list: what its items state.
+    ours: compliance_deployments stands in the same text. Without it a deployment_status may be that of any service (N1: a readback given by mistake)."""
+    if type(v) is list:
+        return next((x for x in (guard_fact(key, i, ours=ours) for i in v if type(i) is not list) if x), None)
+    if _mark(key) == 'railwayconfigapplyused':
+        return 'RAILWAY_CONFIG_APPLY_USED' if v is True or is_int(v) and v != 0 or type(v) is str and v.strip().casefold() in ('true', 'yes', '1') else None
+    harmless = {'stoppedat': ('', 'config.load'), 'deploymentstatus': ('', *STOPPED_STATUSES, *STILL_STARTING)}.get(_mark(key))
+    if harmless is None or not ours and _mark(key) == 'deploymentstatus' or type(v) is not str or v in harmless or cut and any([x.startswith(v) for x in harmless]):
+        return None
+    return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
+
+def row_facts(pairs, ours):
+    """The facts one JSON object states, every occurrence of a key looked at; also a deployment that stopped, and not at config.load."""
+    said = lambda key: [v for k, v in pairs if _mark(k) == key]  # noqa: E731
+    nowhere = ours and any([type(v) is str and v in STOPPED_STATUSES for v in said('deploymentstatus')]) and '' in said('stoppedat')
+    return [guard_fact(k, v, ours=ours) for k, v in pairs] + (['COMPLIANCE_STARTED_PAST_CONFIG_LOAD'] if nowhere else [])
+
+GUARD_VALUE = re.compile(r'[\s\[]{0,64}(?:([Tt]rue|[0-9]{1,30})(?![\w.])|"((?:[^"\\\r\n]|\\.){0,200})("|\Z)|\x27((?:[^\x27\\\r\n]|\\.){0,200})(\x27|\Z)|([Tt]ru)\Z)')
+
+def text_facts(text, ours):
+    """The facts stated in text that is no JSON, behind every key that a reader sees."""
+    for read in (paired_keys, placed_keys):
+        for key, at in read(text):
+            mo = GUARD_VALUE.match(text, at)
+            if mo is not None:
+                bare, two, end2, one, end1, _ = mo.groups()
+                quoted = two if two is not None else one
+                yield guard_fact(key, json_unescaped(quoted), cut=not (end2 or end1), ours=ours) if quoted is not None else guard_fact(key, True if bare is None or not bare.isdigit() else int(bare))
+
+# K19: text whose keys stand where no reader above looks: behind the > or + of a mail or a diff or a no-break space, after a quote too many: a whole value on a line with nothing but
+# signs before the key.
 STATED = re.compile(r'(?:\A|(?<=[\r\n]))[^\w\\\r\n]*"(railway_config_apply_used|stopped_at|deployment_status)"\s{0,64}:\s{0,64}(?:(true|1)\b|"([^"\\\r\n]{1,200})")')
 
-def stated_fatal(text):
+def stated_fatal(text, ours=True):
     """The first fatal fact such a line states, or None. A status Railway gives a deployment that never ran, or that is still starting, is none."""
-    for mo in STATED.finditer(text):
-        key, bare, quoted = mo.groups()
-        if key == 'railway_config_apply_used' and (bare or quoted == 'true'):
-            return 'RAILWAY_CONFIG_APPLY_USED'
-        if quoted and (key == 'stopped_at' and quoted != 'config.load'
-                       or key == 'deployment_status' and quoted not in STOPPED_STATUSES and quoted not in STILL_STARTING):
-            return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
-    return None
+    return next((x for x in (guard_fact(mo.group(1), mo.group(3) or True, ours=ours) for mo in STATED.finditer(text)) if x), None)
 
 def guard_fatal_scan(data):
-    """The guard facts looked for in evidence bytes that strict_json refused (duplicate key, bad character, NaN, byte-order mark, broken
-    encoding, cut short...). Bytes that are no text are fatal. Text (round 20): None, whatever else is wrong with it, unless one of
-    the guard's own keys is there as a key (the approved rule for a damaged guard: it ends the run). Then the fatal fact it shows, or GUARD_EVIDENCE_MALFORMED:
-      - text that parses leniently (NaN, bad characters and duplicate keys accepted, EVERY occurrence of a key looked at):
-        railway_config_apply_used anything but the JSON false -> RAILWAY_CONFIG_APPLY_USED; stopped_at anything but
-        the string "config.load", or deployment_status anything but one of the strings CRASHED/FAILED/REMOVED (any
-        type: a list or object is not a stopped status) -> COMPLIANCE_STARTED_PAST_CONFIG_LOAD;
-      - text that does not: GUARD_FATAL_RAW; without such a key, stated_fatal."""
+    """The fatal fact stated in evidence bytes, or None (Q-b: whatever else is wrong with them: a plain refusal). Bytes that are no text at all are fatal (Andre, round 6:
+    "guard evidence unreadable => fatal"; kept by Q-b): looked at with invalid bytes replaced and NULs dropped, so that the refusal can name a fact they show."""
     text = guard_text(data)
     if text is None:
-        # Bytes that are no text at all (Andre, round 6: "guard evidence unreadable => fatal"): looked at with invalid bytes replaced
-        # and NULs dropped so that the refusal can name a fact they show; fatal either way.
         return _guard_fatal_text(data.decode('utf-8', 'replace').replace('\x00', ''))[0] or 'GUARD_EVIDENCE_UNDECODABLE'
-    fact, named = _guard_fatal_text(text)
-    return fact or ('GUARD_EVIDENCE_MALFORMED' if named else None)
+    return _guard_fatal_text(text)[0]
 
 def _guard_fatal_text(text):
-    """(the fatal fact shown or None, whether a key of the guard's own is there)."""
-    pairs = []
+    """(the fatal fact stated or None, whether a key of the guard's own is there)."""
+    rows = []
     def hook(ps):
-        pairs.extend(ps)
+        rows.append(ps)
         return dict(ps)
     try:
         json.loads(text, object_pairs_hook=hook)
+        named, ours = names_guard_key([{k: None} for ps in rows for k, _ in ps]), any([_mark(k) == 'compliancedeployments' for ps in rows for k, _ in ps])
+        facts = [x for ps in rows for x in row_facts(ps, ours)]
     except (ValueError, RecursionError):
-        named = guard_key_named(text)
-        if not named:
-            return stated_fatal(text), named
-        return next((code for pattern, code in GUARD_FATAL_RAW if pattern.search(text) is not None), None), named
-    named = names_guard_key([{k: None} for k, _ in pairs])
-    for k, v in pairs:
-        if k == 'railway_config_apply_used' and v is not False:
-            return 'RAILWAY_CONFIG_APPLY_USED', named
-    for k, v in pairs:
-        if (k == 'stopped_at' and not (type(v) is str and v == 'config.load')) or (
-                k == 'deployment_status' and not (type(v) is str and v in STOPPED_STATUSES)):
-            return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', named
-    return None, named
+        named, ours = guard_key_named(text), 'compliancedeployments' in text_marks(text)
+        facts = [*text_facts(text, ours), stated_fatal(text, ours)]
+    return next((x for x in ('RAILWAY_CONFIG_APPLY_USED', 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD') if x in facts), None), named
 
 NOT_A_GUARD = 'THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence'
 GUARD_IN_EXPORT = 'THE_EXPORT_FILE_IS_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_EXPORT_WITH_--production-export'
@@ -5532,21 +5543,30 @@ def guard_first(run, name, evidence, kind):
     timestamps). Round 19 (class C), by content, with no exemption for a word in it:
       - it parses strictly and has no guard key (names_guard_key): another file was given by mistake (the export, a readback, any
         JSON): a plain refusal, nothing begun; after the one-time writer such a mistake must not end the run;
-      - it parses strictly and has one: the guard's own rules; a fatal fact and a wrong shape halt;
-      - it does not parse strictly: guard_fatal_scan decides: bytes that are no text, or a key of the guard's own, halt; anything else is a plain refusal.
+      - it parses strictly and has one: a fatal fact halts, in a guard of a wrong shape too; a wrong shape alone is a plain refusal that names each fault (Q-b); the guard of the
+        other step is named as that;
+      - it does not parse strictly: guard_fatal_scan: a stated fact halts, and bytes that are no text; anything else is a plain refusal.
     Round 20: an unexpected error in here is no fact: a plain refusal (load_evidence, verify_pre). File-level refusals before anything
     is read (missing, unreadable, not a regular file, too large) leave the run open."""
     data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
     marked = data.startswith(codecs.BOM_UTF8)
+    obj = unread = None
     try:
         _, obj = strict_json(data[3:] if marked else data, 'EVIDENCE')
-    except Refused:
+    except Refused as e:
+        unread = str(e)
+    need(unread or names_guard_key(obj), NOT_A_GUARD)
+    if unread or guard_faults(obj, GUARD_KINDS[kind]):
         fatal = guard_fatal_scan(data)
-        if fatal is None:
-            raise
-        halt(run, name, fatal, 'MALFORMED_EVIDENCE')
-        raise Refused(fatal) from None
-    need(names_guard_key(obj), NOT_A_GUARD)
+        if fatal is not None:
+            halt(run, name, fatal, 'MALFORMED_EVIDENCE')
+            raise Refused(fatal)
+        if unread:
+            raise refused_with(unread, [{'how': 'this file cannot be read as it stands. Nothing was begun. Correct it (a comma, a quote, a line cut off, a key that stands there twice) and '
+                                         'give the same begin again'}] + ([] if _guard_fatal_text(guard_text(data))[1] else [
+                                             {'which_file': 'it shows no key of the Compliance guard. The guard belongs behind --evidence: what you read of the deployments and variables of Compliance'}]))
+        other = next(k for k in GUARD_KINDS if k != kind)
+        need(guard_faults(obj, GUARD_KINDS[other]), 'THIS_IS_THE_GUARD_OF_' + next(x['name'] for x in STEPS if x['pre'] == other) + ':NOTHING_BEGUN_GIVE_THE_GUARD_OF_THIS_STEP')
     try:
         guard_fatal_first(obj, GUARD_KINDS[kind])
     except Refused as e:

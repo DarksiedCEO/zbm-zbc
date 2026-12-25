@@ -39,7 +39,7 @@ NOBLOCK = lambda: patch.object(sr, "open_blockers", lambda n: [])  # noqa: E731
 # cause -> class. operator: a person said stop. fact: evidence that was read says something fatal. begun: a change that cannot be
 # taken back was started and its outcome is unknown. Round 22: damage is no cause.
 CAUSES = {"STOP_SEEN": "operator", "STOP_COMMAND": "operator", "OPERATOR_FAIL": "operator", "SIGNAL": "operator", "SITTING1_STOPPED": "operator",
-          "RAILWAY_CONFIG_APPLY_USED": "fact", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": "fact", "GUARD_EVIDENCE_MALFORMED": "fact",
+          "RAILWAY_CONFIG_APPLY_USED": "fact", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": "fact",
           "GUARD_EVIDENCE_UNDECODABLE": "fact", "RECORD_UNCERTAIN": "begun", "WRITER_UNFINISHED": "begun"}
 # every call that ends a run, and every one that makes a stop durable for a cause or a computed source: (function, as written)
 HALTS = {("Command.look_at_sitting1", "'SITTING1_STOPPED'"), ("Run._commit", "'RECORD_UNCERTAIN'"), ("Run._commit", "'STOP_SEEN'"), ("Run.append", "'STOP_SEEN'"),
@@ -141,7 +141,7 @@ CLAUSES = {
     "decisions_obj": ["freeze_plan.Refused raise"], "exists": ["FileNotFoundError answer"],
     "export_for": ["freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError) raise"],
     "for_each": ["Refused raise"], "group_gone": ["ProcessLookupError answer", "PermissionError answer"],
-    "guard_first": ["Refused raise", "Refused raise"], "guard_shaped": ["Refused answer"], "guard_text": ["UnicodeDecodeError answer"],
+    "guard_faults.is_a_time": ["Refused answer"], "guard_first": ["Refused answer", "Refused raise"], "guard_text": ["UnicodeDecodeError answer"],
     "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
     "interruptible.__enter__": ["BaseException raise"], "is_kind": ["(FileNotFoundError, NotADirectoryError) answer"],
     "keep_plan": ["(Refused, OSError) answer"], "latch_stop": ["(Refused, OSError) answer"],
@@ -515,6 +515,10 @@ class SmallTexts(r18.Base):
         self.assertEqual(sr.capacity_report.strict('{"a": [1]}'), {"a": [1]})
 
 
+def first_of(pairs):
+    return [k for k, _ in pairs]
+
+
 class GuardText(r13.LiveBase):
     """Correction 1: a byte-order mark is text; bytes that are no text in any encoding end the run (Andre, round 6)."""
 
@@ -527,7 +531,7 @@ class GuardText(r13.LiveBase):
             return refused(sr.main, ["begin", "secret-commit", "--run", str(self.run), "--plan", str(self.plan), "--evidence", str(f)]), sr.status(self.run)["stopped"]
 
     def test_each_kind_of_file(self):
-        """On the lost-run list: the guard's fatal facts, its wrong shape, and bytes that are no text."""
+        """On the lost-run list: the guard's fatal facts, and bytes that are no text. Not on it (Q-b): a wrong shape or damage alone."""
         good = json.dumps(T.guard()).encode()
         fatal, bom = good.replace(b'"railway_config_apply_used": false', b'"railway_config_apply_used": true'), b"\xef\xbb\xbf"
         self.assertNotEqual(good, fatal)
@@ -535,7 +539,9 @@ class GuardText(r13.LiveBase):
                 ("a mark and a fatal fact", bom + fatal, ("RAILWAY_CONFIG_APPLY_USED", True)),
                 ("a fatal fact", fatal, ("RAILWAY_CONFIG_APPLY_USED", True)),
                 ("no text", b"\xff\xfe\xfd" + b"\x80" * 20, ("GUARD_EVIDENCE_UNDECODABLE", True)),
-                ("cut off, one of its own keys", b'{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"', ("GUARD_EVIDENCE_MALFORMED", True)),
+                ("cut off, one of its own keys", b'{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"', ("EVIDENCE_MALFORMED", False)),
+                ("cut off, and a fact in it", b'{"compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": "config.load"', ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", True)),
+                ("a wrong shape", json.dumps({**T.guard(), "note": 1}).encode(), ("GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN", False)),
                 ("cut off before any of its own", b'{"captured_at": "2026-12-2', ("EVIDENCE_MALFORMED", False)),
                 ("words of a guard, no key", b'{"note": "railway_config_apply_used was read', ("EVIDENCE_MALFORMED", False))):
             with self.subTest(name):
@@ -547,7 +553,7 @@ class GuardText(r13.LiveBase):
         for text, keys in (('{"a": 1, "b" : [2', ["a", "b"]), ("{'a': \"b: c\", 'd':", ["a", "d"]), ('"a\\u0062": 1', ["ab"]), ('"a" "b": 1', ["b"]),
                            ('"x: y', []), ("a: 1", []), ("", []), ('"' * 50001, [])):
             began = time.monotonic()
-            self.assertEqual(list(sr.paired_keys(text)), keys, text[:40])
+            self.assertEqual(first_of(sr.paired_keys(text)), keys, text[:40])
             self.assertLess(time.monotonic() - began, 1)
 
 

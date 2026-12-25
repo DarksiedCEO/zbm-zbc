@@ -294,7 +294,7 @@ CASES = {
         ('sitting_runner.STEPS', (21,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 21), ('sitting_runner.BY_NAME', (21, 1), 'dict', 3),
         ('sitting_runner.BY_NAME', (21, 1), 'dict', 4), ('sitting_runner.MUST_RUN_FIRST', (), 'dict', 21),
         ('sitting_runner.MUST_RUN_FIRST', (21, 1), 'tuple', 0), ('sitting_runner.MUST_RUN_FIRST', (21, 1), 'tuple', 1),]),
-    'begin shows|sitting secret-commit': ('{"actions": ["Begin needs Compliance guard evidence: every Compliance deployment stopped at config.load, one row each with exactly the keys deployment_status and stopped_at (a row with any other key ends the run); COMPLIANCE_LEGAL_URL absent and both Legal tokens present; no railway config apply. And, as its own file (--production-export, round 18), a fresh full production export, more than 60 s after the writer PASS and right before or after the guard (round 21: both must show the same status and names of Compliance), equal to the closed-configuration state plus exactly the writer\'s names (all in variableNames, or all listed as plain names in stagedChanges if Railway shows them staged)", "Staged diff contains exactly the writer names from writer-state.json and nothing else (D04); approve; commit; close evidence lists those staged names (compared with writer-state.json and with the begin export) and live_variable_names: after the commit, every variable name each written service has in production (names only: they do not prove the values), with its own live_names_captured_at after this begin (round 19)", "Read back (round 15: the runner checks commit AND deployment ids): legacy Ledger, orchestrator, stripe-gateway and detection each show repo DarksiedCEO/zbm-zbc, branch production, deployment commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a, the image digest recorded at the repoint (D06, D07), a deployment id and a captured_at after this begin and at most 30 minutes old; the four ids must differ, an id recorded earlier for another service refuses, and each of the four that this commit staged must show a deployment id not recorded at any earlier step (READBACK_REPLAYED) nor shown by the begin export, created after this begin (deployment_created_at, round 19); a service the commit did not touch shows the deployment seen last, or a newer one (it is named); the ids are recorded; zero staged changes remain"], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it. If you commit service by service, note the time of each: committed_at can also be {service: time} for every staged service", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Do not discard: writes are durable. Reconcile names against writer-state.json; redeploy recorded rollback deployments if a build changed.", "run_kind": "sitting", "step": "secret-commit"}', [
+    'begin shows|sitting secret-commit': ('{"actions": ["Begin needs Compliance guard evidence: every Compliance deployment stopped at config.load, one row each with exactly the keys deployment_status and stopped_at (a file of another shape is refused: correct it and begin again); COMPLIANCE_LEGAL_URL absent and both Legal tokens present; no railway config apply. And, as its own file (--production-export, round 18), a fresh full production export, more than 60 s after the writer PASS and right before or after the guard (round 21: both must show the same status and names of Compliance), equal to the closed-configuration state plus exactly the writer\'s names (all in variableNames, or all listed as plain names in stagedChanges if Railway shows them staged)", "Staged diff contains exactly the writer names from writer-state.json and nothing else (D04); approve; commit; close evidence lists those staged names (compared with writer-state.json and with the begin export) and live_variable_names: after the commit, every variable name each written service has in production (names only: they do not prove the values), with its own live_names_captured_at after this begin (round 19)", "Read back (round 15: the runner checks commit AND deployment ids): legacy Ledger, orchestrator, stripe-gateway and detection each show repo DarksiedCEO/zbm-zbc, branch production, deployment commit 569b02960dc0d2eb6b6901c6ab4cb2e43f8d161a, the image digest recorded at the repoint (D06, D07), a deployment id and a captured_at after this begin and at most 30 minutes old; the four ids must differ, an id recorded earlier for another service refuses, and each of the four that this commit staged must show a deployment id not recorded at any earlier step (READBACK_REPLAYED) nor shown by the begin export, created after this begin (deployment_created_at, round 19); a service the commit did not touch shows the deployment seen last, or a newer one (it is named); the ids are recorded; zero staged changes remain"], "before_you_commit": "note the time now, before you approve the last commit of this step: the close file needs it. committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z. Deploy after the commit, not before it. If you commit service by service, note the time of each: committed_at can also be {service: time} for every staged service", "chain_head": "00000000", "forbidden_during_sitting": ["railway config apply", "accept-deploy beyond the current step\'s reviewed staged diff", "deploying detection, ledger, orchestrator or stripe-gateway from main"], "pre_check": null, "rollback": "Do not discard: writes are durable. Reconcile names against writer-state.json; redeploy recorded rollback deployments if a build changed.", "run_kind": "sitting", "step": "secret-commit"}', [
         ('sitting_runner.STEPS', (), 'list', 7), ('sitting_runner.STEPS', (7,), 'dict', 0), ('sitting_runner.STEPS', (7,), 'dict', 3),
         ('sitting_runner.STEPS', (7, 3, 1), 'tuple', 0), ('sitting_runner.STEPS', (7, 3, 1), 'tuple', 1),
         ('sitting_runner.STEPS', (7, 3, 1), 'tuple', 2), ('sitting_runner.STEPS', (7,), 'dict', 4), ('sitting_runner.BY_NAME', (), 'dict', 7),
@@ -502,9 +502,9 @@ CASES = {
         ('sitting_runner.EVIDENCE_KINDS', (20, 1, 2, 1), 'tuple', 0),]),
     'compliance-commission|commission_guard|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 20),]),
-    'compliance-commission|commission_guard||without staged_on_compliance': ('refused:GUARD_EVIDENCE_MALFORMED', [
+    'compliance-commission|commission_guard||without staged_on_compliance': ('refused:GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN', [
         ('sitting_runner.COMMISSION_GUARD_EXTRA', (), 'set', 0),]),
-    'compliance-commission|commission_guard||without unrelated_staged_changes': ('refused:GUARD_EVIDENCE_MALFORMED', [
+    'compliance-commission|commission_guard||without unrelated_staged_changes': ('refused:GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN', [
         ('sitting_runner.COMMISSION_GUARD_EXTRA', (), 'set', 1),]),
     'compliance-commission|commission|as it is': ('ok', [
         ('sitting_runner.PASS_KEYS', (), 'set', 0), ('sitting_runner.PASS_KEYS', (), 'set', 1), ('sitting_runner.PASS_KEYS', (), 'set', 2),
@@ -880,12 +880,6 @@ CASES = {
     'credentials|stripe-gateway.STRIPE_GATEWAY_FINANCE_TOKEN absent': ('{"generation_needed": [], "proposed_names": ["stripe-gateway.STRIPE_GATEWAY_FINANCE_TOKEN"], "state": "HOLD_NO_WRITER", "url_reference_names": ["client-portal.PORTAL_LEGAL_URL", "compliance.COMPLIANCE_LEGAL_URL", "detection.DETECTION_COMPLIANCE_URL", "detection.DETECTION_LEDGER_URL", "finance.FIN_COMPLIANCE_URL", "legal.LEGAL_COMPLIANCE_URL", "orchestrator.LEDGER_SERVICE_URL", "seo.SEO_COMPLIANCE_URL", "stripe-gateway.STRIPE_GATEWAY_FINANCE_PRIVATE_NAME", "stripe-gateway.STRIPE_GATEWAY_FINANCE_URL"]}', [
         ('credential_plan.DIRECT', (1, 1), 'tuple', 1), ('credential_plan.DIRECT', (1, 1, 1), 'tuple', 1),
         ('credential_plan.REQUIRED', (80,), 'tuple', 1),]),
-    'cut off text|apply': ('"RAILWAY_CONFIG_APPLY_USED"', [
-        ('sitting_runner.GUARD_FATAL_RAW', (), 'tuple', 0), ('sitting_runner.GUARD_FATAL_RAW', (0,), 'tuple', 1),]),
-    'cut off text|status': ('"COMPLIANCE_STARTED_PAST_CONFIG_LOAD"', [
-        ('sitting_runner.GUARD_FATAL_RAW', (), 'tuple', 2), ('sitting_runner.GUARD_FATAL_RAW', (2,), 'tuple', 1),]),
-    'cut off text|stopped': ('"COMPLIANCE_STARTED_PAST_CONFIG_LOAD"', [
-        ('sitting_runner.GUARD_FATAL_RAW', (), 'tuple', 1), ('sitting_runner.GUARD_FATAL_RAW', (1,), 'tuple', 1),]),
     'decisions|decisions|as it is': ('ok', [
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 4), ('freeze_plan.INPUTS', (), 'tuple', 0), ('freeze_plan.INPUTS', (), 'tuple', 1),
         ('freeze_plan.INPUTS', (), 'tuple', 2), ('freeze_plan.INPUTS', (), 'tuple', 3), ('freeze_plan.INPUTS', (), 'tuple', 4),
@@ -1020,16 +1014,14 @@ CASES = {
         ('freeze_plan.DECISION_ROW_KEYS', (1,), 'set', 3),]),
     'ends|COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 6),]),
-    'ends|GUARD_EVIDENCE_MALFORMED': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 7),]),
     'ends|GUARD_EVIDENCE_UNDECODABLE': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 8),]),
+        ('sitting_runner.ENDS', (), 'dict', 7),]),
     'ends|OPERATOR_FAIL': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 2),]),
     'ends|RAILWAY_CONFIG_APPLY_USED': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 5),]),
     'ends|RECORD_UNCERTAIN': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 9),]),
+        ('sitting_runner.ENDS', (), 'dict', 8),]),
     'ends|SIGNAL': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 3),]),
     'ends|SITTING1_STOPPED': ('refused:ENDED', [
@@ -1039,7 +1031,7 @@ CASES = {
     'ends|STOP_SEEN': ('refused:ENDED', [
         ('sitting_runner.ENDS', (), 'dict', 0),]),
     'ends|WRITER_UNFINISHED': ('refused:ENDED', [
-        ('sitting_runner.ENDS', (), 'dict', 10),]),
+        ('sitting_runner.ENDS', (), 'dict', 9),]),
     'escape|b': ('[8]', [
         ('sitting_runner._JSON_SIMPLE_ESCAPES', (), 'dict', 0),]),
     'escape|f': ('[12]', [
@@ -1238,12 +1230,10 @@ CASES = {
         ('sitting_runner.STILL_STARTING', (), 'set', 4),]),
     'halts on|COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('refused:COMPLIANCE_STARTED_PAST_CONFIG_LOAD|halted:COMPLIANCE_STARTED_PAST_CONFIG_LOAD', [
         ('sitting_runner.GUARD_FATAL', (), 'set', 0),]),
-    'halts on|GUARD_EVIDENCE_MALFORMED': ('refused:GUARD_EVIDENCE_MALFORMED|halted:GUARD_EVIDENCE_MALFORMED', [
-        ('sitting_runner.GUARD_FATAL', (), 'set', 1),]),
     'halts on|GUARD_EVIDENCE_UNDECODABLE': ('refused:GUARD_EVIDENCE_UNDECODABLE|halted:GUARD_EVIDENCE_UNDECODABLE', [
-        ('sitting_runner.GUARD_FATAL', (), 'set', 2),]),
+        ('sitting_runner.GUARD_FATAL', (), 'set', 1),]),
     'halts on|RAILWAY_CONFIG_APPLY_USED': ('refused:RAILWAY_CONFIG_APPLY_USED|halted:RAILWAY_CONFIG_APPLY_USED', [
-        ('sitting_runner.GUARD_FATAL', (), 'set', 3),]),
+        ('sitting_runner.GUARD_FATAL', (), 'set', 2),]),
     'in the run directory|STOP': ('[["STOP"], false]', [
         ('sitting_runner.RUN_DIR_FIXED', (), 'set', 0),]),
     'in the run directory|manifest.json': ('[["manifest.json"], false]', [
@@ -1310,14 +1300,12 @@ CASES = {
         ('sitting_runner._GUARD_MARKS', (), 'set', 0),]),
     'marks a guard|compliance_variable_names': ('true', [
         ('sitting_runner._GUARD_MARKS', (), 'set', 1),]),
-    'marks a guard|deployment_status': ('true', [
-        ('sitting_runner._GUARD_MARKS', (), 'set', 2),]),
     'marks a guard|railway_config_apply_used': ('true', [
-        ('sitting_runner._GUARD_MARKS', (), 'set', 3),]),
+        ('sitting_runner._GUARD_MARKS', (), 'set', 2),]),
     'marks a guard|staged_on_compliance': ('true', [
-        ('sitting_runner._GUARD_MARKS', (), 'set', 4),]),
+        ('sitting_runner._GUARD_MARKS', (), 'set', 3),]),
     'marks a guard|stopped_at': ('true', [
-        ('sitting_runner._GUARD_MARKS', (), 'set', 5),]),
+        ('sitting_runner._GUARD_MARKS', (), 'set', 4),]),
     'merge|production_readback|as it is': ('ok', [
         ('sitting_runner.STEPS', (3, 3, 1), 'tuple', 1), ('sitting_runner.BY_NAME', (3, 1, 3, 1), 'tuple', 1),
         ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 8), ('sitting_runner.ATTEST_STEPS', (), 'tuple', 0),]),
@@ -1378,12 +1366,6 @@ CASES = {
         ('sitting_runner.STEP_CHANGES', (14, 1), 'tuple', 2),]),
     'named in text|captured_at': ('null', [
         ('sitting_runner.PLACED', (), 'dict', 0), ('sitting_runner.PLACED', (), 'dict', 1),]),
-    'named in text|compliance_deployments': ('"GUARD_EVIDENCE_MALFORMED"', [
-        ('sitting_runner.GUARD_FATAL_RAW', (1,), 'tuple', 0),]),
-    'named in text|deployment_status': ('"GUARD_EVIDENCE_MALFORMED"', [
-        ('sitting_runner.GUARD_FATAL_RAW', (2,), 'tuple', 0),]),
-    'named in text|railway_config_apply_used': ('"GUARD_EVIDENCE_MALFORMED"', [
-        ('sitting_runner.GUARD_FATAL_RAW', (0,), 'tuple', 0),]),
     'needs|sitting backup-proof': ('["schedule-activation"]', [
         ('sitting_runner.STEPS', (20,), 'dict', 2), ('sitting_runner.BY_NAME', (20, 1), 'dict', 2),]),
     'needs|sitting baseline': ('[]', [
@@ -1554,7 +1536,7 @@ CASES = {
         ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 3), ('sitting_runner.EVIDENCE_KINDS', (7, 1), 'row', 4),]),
     'read by pairs|double': ('"COMPLIANCE_STARTED_PAST_CONFIG_LOAD"', [
         ('sitting_runner.QUOTED', (), 'dict', 0),]),
-    'read by pairs|single': ('"GUARD_EVIDENCE_MALFORMED"', [
+    'read by pairs|single': ('"COMPLIANCE_STARTED_PAST_CONFIG_LOAD"', [
         ('sitting_runner.QUOTED', (), 'dict', 1),]),
     'record|admission admission': ('ok', [
         ('sitting_runner.KIND_STEPS', (1, 1), 'tuple', 3),]),
@@ -1745,7 +1727,7 @@ CASES = {
         ('sitting_runner.STEPS', (21, 3, 1), 'tuple', 0), ('sitting_runner.BY_NAME', (21, 1, 3, 1), 'tuple', 0),
         ('sitting_runner.ATTEST_STEPS', (), 'tuple', 2),]),
     'secret-commit|compliance_guard|as it is': ('ok', [
-        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 18),]),
+        ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 18), ('sitting_runner.GUARD_ROW', (), 'set', 0), ('sitting_runner.GUARD_ROW', (), 'set', 1),]),
     'secret-commit|compliance_guard|captured_at two hours old': ('refused:GUARD_NOT_FRESH', [
         ('sitting_runner.GUARD_KEYS', (), 'set', 0), ('sitting_runner.GUARD_KEYS', (), 'set', 1), ('sitting_runner.GUARD_KEYS', (), 'set', 2),
         ('sitting_runner.GUARD_KEYS', (), 'set', 3), ('sitting_runner.EVIDENCE_KINDS', (18, 1, 2, 1), 'tuple', 0),]),
@@ -2161,10 +2143,10 @@ WITHOUT = {
     'freeze_plan.STEP_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16), ((), 'tuple', 17), ((), 'tuple', 18), ((), 'tuple', 19), ((), 'tuple', 20), ((), 'tuple', 21), ((), 'tuple', 22), ((), 'tuple', 23), ((), 'tuple', 24)],
     'sitting_runner.CONTROL_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
     'sitting_runner.DEPLOY_AGAIN': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2)],
-    'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1), ((9, 1), 'tuple', 0), ((9, 1), 'tuple', 1), ((10, 1), 'tuple', 0), ((10, 1), 'tuple', 1)],
+    'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1), ((9, 1), 'tuple', 0), ((9, 1), 'tuple', 1)],
     'sitting_runner.EVIDENCE_KINDS': [((0, 1, 2, 1), 'tuple', 0), ((1, 1, 2, 1), 'tuple', 0), ((2, 1, 2, 1), 'tuple', 0), ((3, 1, 2, 1), 'tuple', 0), ((4, 1), 'row', 2), ((4, 1), 'row', 3), ((5, 1), 'row', 2), ((5, 1), 'row', 3), ((9, 1, 2, 1), 'tuple', 1), ((9, 1, 2, 1), 'tuple', 2), ((17, 1, 2, 1), 'tuple', 1), ((19, 1, 2, 1), 'tuple', 0), ((21, 1, 2, 1), 'tuple', 0), ((22, 1), 'row', 3)],
     'sitting_runner.GUARD_KEY_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
-    'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1)],
+    'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
     'sitting_runner.HEALTH_STEPS': [((), 'tuple', 5)],
     'sitting_runner.OWNER_ORDER': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4)],
     'sitting_runner.STOP_EXIT': [((), 'dict', 0), ((), 'dict', 1)],

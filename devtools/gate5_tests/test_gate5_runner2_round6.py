@@ -212,29 +212,32 @@ class RegistryWedgeAndLock(r4.Base):
 class GuardEvidenceStrict(r4.Base):
     """rt-gremlin crash-on-input:1922 (high) and validation-inconsistent:1917."""
 
-    def fatal(self, step, ev, code="GUARD_EVIDENCE_MALFORMED"):
+    def given(self, step, ev, code, stopped):
         self.history(*before(step))
         with patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", step, "--evidence", self.ev(ev))
         self.assertIsInstance(r, sr.Refused)
-        self.assertIn(code, str(r))
-        self.assertTrue(self.stopped())
+        self.assertEqual(str(r), code)
+        self.assertEqual(self.stopped(), stopped)
+
+    WRONG = "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN"  # round 22 (Q-b): plain
 
     def test_unhashable_status_before_a_fatal_row_is_fatal(self):
         g = T.guard()
         g["compliance_deployments"] = [{"stopped_at": "config.load", "deployment_status": ["CRASHED"]},
                                        {"stopped_at": "api.listen", "deployment_status": "SUCCESS"}]
-        self.fatal("secret-commit", g)
+        self.given("secret-commit", g, "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", True)
 
-    def test_truthy_config_apply_values_are_fatal(self):
+    def test_config_apply_values_that_are_no_boolean(self):
+        """One that says yes ends the run; one that says no, or nothing, is corrected (Q-b)."""
         for i, v in enumerate((1, "true", "yes", 0, None)):
             with self.subTest(v=v):
                 self.run = self.root / ("run-t%d" % i)
                 self.run.mkdir(mode=0o700)
-                self.fatal("secret-commit", {**T.guard(), "railway_config_apply_used": v})
+                self.given("secret-commit", {**T.guard(), "railway_config_apply_used": v}, "RAILWAY_CONFIG_APPLY_USED" if v else self.WRONG, bool(v))
 
-    def test_commission_guard_type_failure_is_fatal(self):
-        self.fatal("compliance-commission", {**T.commission_guard(), "unrelated_staged_changes": False})
+    def test_commission_guard_type_failure_is_refused(self):
+        self.given("compliance-commission", {**T.commission_guard(), "unrelated_staged_changes": False}, self.WRONG, False)
 
 
 # =========================================================================== A4. merge proof

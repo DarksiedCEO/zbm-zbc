@@ -581,7 +581,8 @@ defended.
   a PASS record that was being written is revoked by a FAIL record after the STOP record).
 - **Guard evidence (secret-commit, compliance-commission).** Parsed strictly first: any schema or type failure is fatal
   (`GUARD_EVIDENCE_MALFORMED`, STOP), like `railway_config_apply_used` true. Only the JSON boolean `false` passes.
-  Fix a malformed export BEFORE `begin`: the run stops on it.
+  Fix a malformed export BEFORE `begin`: the run stops on it. [Round 22, Q-b, Andre 2026-12-24 13:51 PT: a wrong shape is refused and ends nothing;
+  see "The Compliance guard" under Round 22.]
 - **Merge.** Freeze with `--reviewed-head <40 hex>`: the plan pins the reviewed lane head, and the merge evidence must
   name exactly it (`MERGE_REVIEWED_HEAD_NOT_PLAN`; a plan without it refuses `MERGE_REVIEWED_HEAD_NOT_PINNED`;
   round 8: such a plan is refused much earlier, see below).
@@ -631,7 +632,8 @@ The threat model above is unchanged. These close the honest-failure cases red te
 - **Evidence never crashes a command.** An instant outside the date range refuses `EVIDENCE_TIMESTAMP_INVALID`; any
   other unexpected error in close evidence refuses `EVIDENCE_MALFORMED` and leaves the step open (fix the file, close
   again). Guard evidence (secret-commit, compliance-commission) is read and its fatal facts checked FIRST; a fatal
-  fact, a schema failure or any unexpected error in it stops the run (`GUARD_EVIDENCE_MALFORMED`).
+  fact, a schema failure or any unexpected error in it stops the run (`GUARD_EVIDENCE_MALFORMED`). [Round 22, Q-b, Andre 2026-12-24 13:51 PT: only a
+  fatal fact, or bytes that are no text.]
 - **One timestamp spelling.** Every instant in evidence (the baseline's `captured_at` included) must be written
   `YYYY-MM-DDTHH:MM:SS[.ffffff]` plus `Z` or `+HH:MM`. Any other spelling Python reads as an instant (hour-only
   offset, comma decimal, basic format, space separator) refuses `EVIDENCE_TIMESTAMP_NOT_CANONICAL` /
@@ -856,7 +858,7 @@ code does it (not run against Railway or a real keychain):
   readback.
 - **Guard evidence: anything that could hide a fatal fact halts.** At begin of secret-commit and
   compliance-commission the whole guard evaluation (strict parse, fatal scan, lenient parse, raw scan, shape check,
-  reading the evidence identity) is wrapped: any unexpected error halts (`GUARD_EVIDENCE_MALFORMED`). For evidence
+  reading the evidence identity) is wrapped: any unexpected error halts (`GUARD_EVIDENCE_MALFORMED`) [Round 20 and Q-b: a plain refusal]. For evidence
   that strict JSON refuses, the fatal scan decodes UTF-8, else UTF-32 or UTF-16 with a byte-order mark; bytes that
   decode under none of them, or text holding a NUL (UTF-16/32 without a byte-order mark), halt with the fatal fact
   they show or `GUARD_EVIDENCE_UNDECODABLE`. A `stopped_at` or `deployment_status` that is not a string (a list, an
@@ -865,7 +867,8 @@ code does it (not run against Railway or a real keychain):
   that does not parse even leniently and holds a backslash-u escape halts (an escaped key would hide). File-level
   refusals before reading (missing, not a regular file, too large) and strict refusals whose text cannot carry a
   fatal fact leave the run open. [Round 10: "cannot carry a fatal fact" now means: names no guard key at all; see the
-  round-10 section.]
+  round-10 section.] [Round 22, Q-b, Andre 2026-12-24 13:51 PT: a value of another type, one of a deployment that is starting and one a line end cuts off
+  halt nothing; the file is refused, see "The Compliance guard" under Round 22.]
 - **`stop` finishes a revoke that could not be written.** A halt that revokes a PASS now names it in the STOP record
   (`facts.revoke`). `stop` FAILs every step whose latest record is a PASS that a chained STOP record names, or whose
   evidence the cross-run registry does not show claimed by this run and step with the marker covered by the
@@ -987,6 +990,7 @@ python3 -I -B -P deploy/gate5/sitting_runner.py begin baseline --run /absolute/p
   letter case or separator (compared lower-cased with everything but letters and digits removed), the run halts
   (`GUARD_EVIDENCE_MALFORMED`). Only unparsable text that names no guard key (and file-level refusals before reading)
   leaves the run open. [Round 19: `captured_at` and `unrelated_staged_changes` no longer count: exports and readbacks have them.]
+  [Round 22, Q-b, Andre 2026-12-24 13:51 PT: a guard key in damaged text ends nothing by itself; a fatal fact that can be read there does.]
 - **Wording.** decisions: `CODE_DRIFT:open_decisions.json` vs `DECISIONS_CHANGED` (see the bracket in round 9); the
   freeze command now shows `--reviewed-head`; the secret-provision example shows `captured_at`; the R6-Q1 one-time
   latch is described in the Writer bullet.
@@ -1023,7 +1027,7 @@ read back seo health after `begin owner-activation:seo`, then close within 30 mi
   runs the exact documented command with a fake curl against bodies built by legal-py's own `LegalService.health()`.
 - **Small.** capacity_report inside the runner allows 60 s ahead (see the round-10 capacity bullet);
   canonical_instant zero-pads the year; a guard key written with JSON escapes (`\u005f`) counts as named
-  (`GUARD_EVIDENCE_MALFORMED` when it does not parse strictly); decision ids at most 40 characters and 5 words after
+  (`GUARD_EVIDENCE_MALFORMED` when it does not parse strictly; [Round 22, Q-b, Andre 2026-12-24 13:51 PT: no longer]); decision ids at most 40 characters and 5 words after
   `Dnn` (`DECISIONS_ID:<id>`); stale text corrected.
 
 ### Round 11b (Andre approved PENDING A and B, typed, 2026-12-22 00:02 PT, "Yes")
@@ -1520,8 +1524,7 @@ together. It does not say that production will do what the plan expects.
   closed-configuration after midnight there instead, if its 6 hours allow it. The rehearsal's own clock runs in short steps
   and does not show this
 - FORM: a mistake in the operator's file: a plain refusal, corrected and given again
-- GUARD FILE: a fault in the Compliance guard file: it stops the run (approved fatal rule). Not every fault: see "Guard and export
-  files" in Round 19 for the plain refusals
+- GUARD FILE: the Compliance guard file has a wrong shape, or is the guard of the other step: a plain refusal, corrected and given again (round 22, Q-b)
 - BEFORE: refused by the read-only baseline step, or by every command that loads the run or the plan
 - ORDER: records of this run that every begin and close writes; the rehearsal writes them in the same order
 - ADMISSION: the separate admission run, after sitting 1
@@ -1611,6 +1614,8 @@ run id, so that renaming the directory loses nothing. Deleting the leftover late
   key of the guard's own as a key [Round 20: a quoted name followed by a colon, escapes decoded; not a word in a value or in running text; Round 21: a quote too many or too few in front hides none] (a
   guard cut short does) or is not text in any encoding; otherwise it is a plain refusal (an export cut
   short: `captured_at` and `unrelated_staged_changes`, which other files have too, do not count).
+  [Round 22, Q-b, Andre 2026-12-24 13:51 PT: only a fatal fact, or bytes that are no text, stops the run. `deployment_status` does not count either: a
+  readback has it for other services. See "The Compliance guard" under Round 22.]
 - Export slot: a guard there is a plain refusal (`THE_EXPORT_FILE_IS_GUARD_EVIDENCE`).
 
 **Sitting 1 ends with proof of its end state** (approved by Andre 2026-12-23). The capacity close of a sitting run also needs
@@ -1652,7 +1657,8 @@ A merge commit made on a moved main cannot be repaired in this run.
 **What ends a run.** One closed table in the runner (`ENDS`), one function that ends a run, and nothing else:
 - a person said stop: a STOP file, a marker, the latch or a STOP record; the typed `stop`; a typed FAIL; TERM, HUP or Ctrl-C while a step is
   begun; a stopped sitting 1 (admission run)
-- evidence that was read says something fatal: the two guard facts, a guard of a wrong shape, a guard file that is no text at all
+- evidence that was read says something fatal: the two guard facts, a guard file that is no text at all [Round 22, Q-b: a guard of a wrong
+  shape no longer]
 - a change that cannot be taken back was started and its outcome is not known: a record announced in the key store that did not land, a
   writer that was released and did not finish
 - [Round 22: damage is not on this list any more, see "Damage" below.]
@@ -1721,8 +1727,8 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
    stopped). Its store is no longer empty, so it refuses `EMPTY_STORE_REQUIRED` for ever. Do NOT run it again: close FAIL and contact the
    coordinator. Before you start it: the Ledger runs and is healthy.
 5. Ctrl-C, TERM or HUP while a step is begun, also at the typed question of a close: close the terminal only when no command runs.
-6. A guard file with a fatal fact (a Compliance that is still starting is none: wait and read the guard again), a guard of a wrong shape, or
-   a guard file that is no text.
+6. A guard file with a fatal fact (a Compliance that is still starting is none: wait and read the guard again), in a file of whatever shape,
+   or a guard file that is no text. (A wrong shape alone is refused: correct it and begin again.)
 7. A file of the run (the manifest, a record), its directory (`RUN_DIR_MISSING`), the registry of used evidence or an item of the run in the
    key store (`KEYSTORE_ITEM_MISSING`: the keychain was reset, or this is another Mac or another user: then go back to the first) is damaged
    or gone, and there is no exact copy. Nothing is ended by it: every command refuses, and with the exact files back in the same directory
@@ -1889,7 +1895,14 @@ command again. No other step or run can use it. A claim whose step was then clos
 `full-export.json` for every full export. They are written by the same tool; a test gives each of them, with the ids, digests and times of that
 sitting put in, to the real begin and close. The ids and digests in them are numbered (`...0001`): never copy one into a real file.
 
-**The rows of the Compliance guard** (`compliance_deployments`) take exactly `deployment_status` and `stopped_at`, both text. A row as Railway shows it, with
-an id, a time or any other key, is a malformed guard and ends the run (`GUARD_EVIDENCE_MALFORMED`). Write the rows as in `secret-commit.begin.json`.
+**The Compliance guard** (the `--evidence` file of `begin secret-commit` and `begin compliance-commission`; Q-b, Andre 2026-12-24 13:51 PT). The rows of `compliance_deployments` take
+exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.begin.json`.
+- A file of another shape (another key, a row as Railway shows it with an id or a time, `"false"` in quotes, a key that is missing) refuses
+  `GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN` and names each fault. A damaged file refuses `EVIDENCE_...`. The guard of the other step refuses
+  `THIS_IS_THE_GUARD_OF_<step>:...`. Nothing is begun by any of these: give the same begin again with the right file.
+- What ends the run, whatever else is wrong with the file: it says that a Railway config apply was used, or that Compliance started past `config.load`; or it is no text at all.
+- A value that is missing, of another type, or cut off so that it could still be a harmless one says nothing: the corrected file is judged again.
+- A `deployment_status` is about Compliance only in a file that has the key `compliance_deployments`. Without it (the readback of the four services, given by mistake) nothing ends:
+  the refusal says which file belongs here. `stopped_at` and `railway_config_apply_used` count alone.
 
 **Decision fingerprints.** No decision text changed in Round 20: D01 stays `b50b1a14`, D07 stays `f391adba`.

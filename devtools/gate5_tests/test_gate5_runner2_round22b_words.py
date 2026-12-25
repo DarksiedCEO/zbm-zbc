@@ -142,6 +142,7 @@ PROGRAMS = {
             "fatal",
             "first",
             "str(e)",
+            "unread",
             "str(error)",
         ), OURS),
         **dict.fromkeys((

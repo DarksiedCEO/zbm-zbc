@@ -196,8 +196,8 @@ LATE = {
         EVIDENCE_TIMESTAMP_INVALID EVIDENCE_TIMESTAMP_NOT_CANONICAL JSON_TOO_DEEP LEDGER_SCHEMA READBACK_DEPLOYMENT_ID:*
         READBACK_SCHEMA READBACK_SCHEMA:* COMMITTED_AT_REQUIRED COMMITTED_AT_NOT_READ COMMITTED_AT_NEEDS_THE_SECONDS COMMITTED_AT_SERVICES READBACK_SERVICE_SET REPOINT_SCHEMA REPOINT_SCHEMA:* REPOINT_SERVICE_SET
         DEPLOYMENT_CREATED_AT_INVALID:* READBACK_CAPTURED_AT_INVALID SECRET_COMMIT_LIVE_NAMES_SERVICES SECRET_COMMIT_SCHEMA STAGED_SCHEMA""",
-    "GUARD FILE: a fault in the Compliance guard file: it stops the run (approved fatal rule)": """
-        GUARD_EVIDENCE_MALFORMED""",
+    "GUARD FILE: the Compliance guard file has a wrong shape, or is the guard of the other step: a plain refusal, corrected and given again (round 22, Q-b)": """
+        GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN THIS_IS_THE_GUARD_OF_*:NOTHING_BEGUN_GIVE_THE_GUARD_OF_THIS_STEP""",
     "BEFORE: refused by the read-only baseline step, or by every command that loads the run or the plan": """
         BASELINE_DEPLOY_DRIFT:* BASELINE_DRIFT:* BASELINE_DRIFT_FIELDS:* BASELINE_NOT_FRESH BASELINE_SCHEMA
         BASELINE_SERVICE_ID_DRIFT:* BASELINE_SOURCE_DRIFT:* BASELINE_TARGET_NOT_FROZEN BASELINE_TCP_PROXY_DRIFT:*
@@ -314,7 +314,7 @@ class Codes:
 
 
 RELAYS = {"_verify_kind": 1, "export_for": 1, "within_six_hours": 1, "sitting1_held.__enter__": 1, "Command.__exit__": 1, "decisions_obj": 1, "run_tool": 3, "stop_seen": 1,
-          "baseline_check": 1, "secret_scan": 3, "Command.__enter__": 1, "name_list": 1, "guard_first": 1, "refused_with": 1, "commit_refused": 1, "for_each": 1, "all_damage": 1, "need": 1,
+          "baseline_check": 1, "secret_scan": 3, "Command.__enter__": 1, "name_list": 1, "guard_first": 2, "refused_with": 1, "commit_refused": 1, "for_each": 1, "all_damage": 1, "need": 1,
           "state_read": 1, "confirm_decisions": 1, "open_run": 2, "registry_guard": 1}
 
 

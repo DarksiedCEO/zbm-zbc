@@ -161,7 +161,7 @@ class CommissionLedgerUrl(Base):
         e = good_commission_guard()
         e["staged_on_compliance"]["start_command"] = sr.COMMISSION_ONE_SHOT + " --dry"
         bad.append((e, "COMMISSION_START_COMMAND_NOT_STAGED"))
-        # Round 6 (A3): a type failure in guard evidence is fatal (GUARD_EVIDENCE_MALFORMED, STOP); see
+        # Round 22 (Q-b): a type failure in guard evidence is a plain refusal (GUARD_EVIDENCE_MALFORMED); see
         # test_gate5_runner2_round6.GuardEvidenceStrict for unrelated_staged_changes=False.
         e = good_commission_guard()
         e["unrelated_staged_changes"] = 1
@@ -487,10 +487,9 @@ class ComplianceGuards(Base):
                 "COMPLIANCE_STARTED_PAST_CONFIG_LOAD",
             ),
             ({**good_guard(), "railway_config_apply_used": True}, "RAILWAY_CONFIG_APPLY_USED"),
-            # Round 6 (A3, red team #5 rt-gremlin): any schema or type failure in guard evidence is fatal too.
-            ({**good_guard(), "railway_config_apply_used": "false"}, "GUARD_EVIDENCE_MALFORMED"),
-            ({**good_guard(), "compliance_deployments": "none"}, "GUARD_EVIDENCE_MALFORMED"),
-            ({k: v for k, v in good_guard().items() if k != "railway_config_apply_used"}, "GUARD_EVIDENCE_MALFORMED"),
+            # Round 22 (Q-b, Andre 2026-12-24): fatal in a file of a wrong shape too; the wrong shape alone is a plain refusal (test_gate5_runner2_round22_shape).
+            ({**good_guard(), "railway_config_apply_used": "true"}, "RAILWAY_CONFIG_APPLY_USED"),
+            ({**good_guard(), "extra": 1, "railway_config_apply_used": True}, "RAILWAY_CONFIG_APPLY_USED"),
         ]
         for i, (ev, code) in enumerate(cases):
             with self.subTest(code):

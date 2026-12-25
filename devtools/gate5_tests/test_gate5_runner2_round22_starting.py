@@ -17,6 +17,9 @@ WORDS = {  # every word of Railway's list, as Andre's approval has it
 CRASHED, RUNS = {"deployment_status": "CRASHED", "stopped_at": "config.load"}, {"deployment_status": "SUCCESS", "stopped_at": ""}
 
 
+WRONG = "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN"  # Q-b: plain
+
+
 class Starting(r19f.Files):
     def given(self, step, rows, **more):
         return self.begin_step(step, self.ev({**self.guard, "compliance_deployments": rows, **more}), self.ev(self.export))
@@ -47,11 +50,11 @@ class Starting(r19f.Files):
         for step in self.STEPS:
             for word in [w for w, want in WORDS.items() if want == PLAIN]:
                 row = {"deployment_status": word, "stopped_at": ""}
-                for rows, more, code in (([row], {"railway_config_apply_used": True}, "RAILWAY_CONFIG_APPLY_USED"), ([row], {"extra": 1}, "GUARD_EVIDENCE_MALFORMED"),
-                                         ([row], {"captured_at": "2026-02-30T00:00:00Z"}, "GUARD_EVIDENCE_MALFORMED"), ([{**row, "stopped_at": "listener"}], {}, FATAL)):
+                for rows, more, code in (([row], {"railway_config_apply_used": True}, "RAILWAY_CONFIG_APPLY_USED"), ([row], {"extra": 1}, WRONG),
+                                         ([row], {"captured_at": "2026-02-30T00:00:00Z"}, WRONG), ([{**row, "stopped_at": "listener"}], {}, FATAL)):
                     self.at(step)
                     self.assertEqual(self.given(step, rows, **more), code)
-                    self.assertOpen(step, False, (step, word, code))
+                    self.assertOpen(step, code == WRONG, (step, word, code))
 
 
 for _n in [n for n in dir(Starting) if n.startswith("test") and n not in vars(Starting)]:
