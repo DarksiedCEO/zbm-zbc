@@ -1499,7 +1499,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                            "exactly this step's named checks are listed, not that they are "
                                                            'true']]}]]},
                     'DEPLOY_AGAIN': {'tuple': ['DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:',
-                                               'NOT_DEPLOYED_SINCE:']},
+                                               'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:']},
                     'STEP_CHANGES': {'dict': [['production-branch-repoint', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['closed-configuration', {'tuple': ['phase', 'all', {'tuple': []}]}],
                                               ['secret-commit', {'tuple': ['writer', 'repo-sourced', {'tuple': []}]}],
@@ -1661,6 +1661,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                         'is begun, nothing gives a second start: not a new run, not `stop`, not a FAIL. If it '
                                         'goes wrong after that, only the coordinator can plan what comes next. If you are not '
                                         'ready to finish it now, do not type the phrase',
+                    'ALL_NEW': 'each of these must show, in converged_export, a deployment made after your commit, also one '
+                               'that you do not list in staged_services. Railway may deploy nothing for a service whose values '
+                               'did not change: then deploy it once more yourself; no second commit. Compliance stops at '
+                               'config.load by design: its new deployment may be CRASHED',
                     'BINDING_LIMIT': 2000000,
                     'CUSTODY_STEP': 'production-branch-repoint',
                     'REHEARSAL_PAUSE': {'seconds': 62.0},

@@ -1747,7 +1747,7 @@ not know before the step, created after the step's begin:
 
 | Shown at | Services |
 |---|---|
-| closed-configuration close (`converged_export`) | all seven staged services, with the status Railway shows (Compliance may show CRASHED: it stops at config.load by design here) |
+| closed-configuration close (`converged_export`) | all seven services of the phase, also one that is not in `staged_services` [Round 23], with the status Railway shows (Compliance may show CRASHED: it stops at config.load by design here). If Railway deployed nothing for a service because no value of it changed: deploy it once more; no second commit |
 | secret-commit close | those of the four repo services the writer wrote to |
 | routing close | detection, ledger, orchestrator, stripe-gateway |
 | crash-notification close | backup-trigger |
