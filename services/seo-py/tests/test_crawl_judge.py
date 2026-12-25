@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -36,10 +37,10 @@ def children(monkeypatch) -> list:
     return seen
 
 
-def long_text(n: int) -> dict:
-    p = page(f"/long-{n}")
-    block = p["extract"]["blocks"][0] | {"place": "content", "kind": "text"}
-    p["extract"]["blocks"] = [block | {"text": " ".join(f"w{n}x{i}" for i in range(3000))}]
+def large(n: int) -> dict:
+    """A page of 10 MB. Reading alone has to hold it, before any rule runs."""
+    p = page(f"/large-{n}")
+    p["extract"]["blocks"] = [p["extract"]["blocks"][0] | {"text": "w" * 10_000_000}]
     return p
 
 
@@ -51,15 +52,32 @@ def ended(h, uid: str, reason: str) -> None:
 
 
 def test_a_crawl_that_needs_too_much_memory_is_refused_and_the_service_goes_on(o, monkeypatch):
-    uid = sent(o, [long_text(n) for n in range(200)])
+    """The bound itself, whatever the rules need: 190 MB of text cannot be held within 180 MB. A small crawl can."""
+    uid = sent(o, [large(n) for n in range(19)])
     with monkeypatch.context() as m:
-        m.setattr(crawl_judge, "MEMORY_MAX", 80 * 1024 ** 2)
+        m.setattr(crawl_judge, "MEMORY_MAX", 180_000_000)
         o.refused(finish(o, uid), 409, "CRAWL_TOO_HEAVY")
-        ended(o, uid, "CRAWL_TOO_HEAVY")                                        # a small one is judged in 80 MB
+        ended(o, uid, "CRAWL_TOO_HEAVY")
 
 
-def test_the_same_crawl_is_judged_within_the_real_limit(o):
-    assert o.ok(upload(o, [long_text(n) for n in range(200)]))["status"] == "received"
+def test_the_real_limit_is_put_on_the_child(o, monkeypatch):
+    """Read from the system while the child waits for its job."""
+    def limit(child) -> int:
+        line = next(x for x in Path(f"/proc/{child.pid}/limits").read_text().splitlines() if "address space" in x)
+        return int(soft) if (soft := line.split()[3]) != "unlimited" else -1
+    seen, real = [], crawl_judge.apart
+
+    def watched(files, job, started):
+        def told(child):
+            until = time.monotonic() + 60
+            while limit(child) != crawl_judge.MEMORY_MAX and time.monotonic() < until:
+                time.sleep(0.05)
+            seen.append(limit(child))
+            started(child)
+        return real(files, job, told)
+    monkeypatch.setattr(crawl_judge, "apart", watched)
+    o.ok(upload(o, SMALL))
+    assert seen == [1024 ** 3]
 
 
 def test_a_crawl_that_takes_too_long_is_refused(o, monkeypatch, children):

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import gzip
+import io
 import json
 
 import crawl_judge
@@ -67,7 +68,10 @@ def summary(pages: list, **over) -> dict:
 
 
 def packed(records: list) -> bytes:
-    return gzip.compress("".join(json.dumps(r) + "\n" for r in records).encode())
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode="wb") as f:
+        f.writelines(json.dumps(r).encode() + b"\n" for r in records)
+    return out.getvalue()
 
 
 def open_crawl(h: Harness, told: dict, tid: str = "acme", andre: bool = True, caller: str = "dashboard"):
