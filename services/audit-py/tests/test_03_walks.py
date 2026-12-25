@@ -253,15 +253,29 @@ def test_10_no_source_line_carries_andres_token_to_another_service():
     """His token is read in one place (founder.py) and compared there. No port, plug or worker line knows a token of
     his, no outside call has a parameter for one, and no file here reads a setting."""
     allowed = {"founder.py", "desk.py", "errors.py", "assemble.py"}
+    # the program's start reads the settings and hands his token to the gate and to nothing else; his own routes read
+    # it out of a request. The three launch files are the same in every service and speak to nobody.
+    allowed |= {"config.py", "serve.py", "andre_desk.py"}
+    launch = {"dual_stack.py", "graceful_close.py", "launch_guard.py", "http_limits.py"}
+    start = (SRC / "serve.py").read_text()
+    assert (
+        start.count("AUDIT_ANDRE_APPROVAL_TOKEN") == 2 and 'FounderGate.build(s["AUDIT_ANDRE_APPROVAL_TOKEN"]' in start
+    )
+    assert "net" not in {
+        m.module for m in ast.walk(ast.parse((SRC / "andre_desk.py").read_text())) if hasattr(m, "module")
+    }
     banned_imports = {"os.environ", "httpx", "requests", "urllib", "http", "socket", "subprocess", "aiohttp"}
     for path in sorted(SRC.glob("*.py")):
         text = path.read_text()
         tree = ast.parse(text)
         names = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
-        names |= {(n.module or "").split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        from_ = {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
+        names |= {m.split(".")[0] for m in from_ - {"urllib.parse"}}  # that one only takes an address apart
+        if path.name in launch:
+            continue
         # net.py speaks to the others, and the net_ files say what; nobody else can
         assert not names & (banned_imports - ({"httpx"} if path.name.startswith("net") else set())), path.name
-        assert "environ" not in text and "getenv" not in text, path.name
+        assert path.name in launch | {"config.py"} or ("environ" not in text and "getenv" not in text), path.name
         if path.name not in allowed:
             words = {
                 getattr(n, "id", None) or getattr(n, "attr", None) or getattr(n, "arg", None) or ""

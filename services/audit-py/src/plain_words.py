@@ -553,3 +553,27 @@ DONE = {
 }
 DONE_BEFORE = "This was done before, and it was not done twice."
 NOT_SURE = "The desk cannot confirm this now. Do the same again in a few minutes: it is never done twice."
+
+# What ``/health`` says
+HEALTH = {
+    None: "The audit desk works.",
+    "NOT_CHECKED_YET": "The desk has not reached the ledger since it started. It does nothing yet and tries again.",
+    "CLOCK_UNSURE": "The server's clock and the ledger's clock do not agree. Nothing that needs a date is done.",
+    "NOTHING_LANDS": "Nothing can be written down: the ledger does not answer, or the disk takes nothing more.",
+    "WORKER_STANDS": "The part that does the work stands still. A restart helps.",
+    "A_LOOK_IS_OVERDUE": "An order was not looked at in time.",
+    "A_JOB_HAS_AN_ERROR": "One order runs into a mistake in the program. The others go on.",
+    "LOG_WRITE_FAULT": "The disk did not take a line of the desk's log. Nothing goes on before it is looked at.",
+    "ANDRE_IS_NOT_TOLD": "Mails to Andre have not gone out for a day.",
+    "THE_LEDGER_KNOWS_MORE_THAN_THIS_DISK": "The ledger knows more than this disk: it is an older copy, or a new disk.",
+    "THE_LEDGER_DOES_NOT_KNOW_THIS_LOG": "The ledger does not know this log: another ledger, or another disk.",
+    "LEDGER_HOLDS_ANOTHER_RECORD": "The ledger holds another record in this place: two desks may have been running.",
+    "PENDING_LINE_DOES_NOT_FIT": "A line that was begun does not fit this log: the folder was mixed with another one.",
+    "LOG_FORMAT_UNKNOWN": "The log was written by another version of this program.",
+    "MOVE_NOT_ALLOWED": "The log holds a step that cannot have happened. Somebody changed it.",
+    "UNKNOWN_RECORD": "The log holds a line that this version does not know.",
+}
+
+
+def health(why: str | None) -> str:
+    return HEALTH.get(why, "Something is wrong with the audit desk.")
