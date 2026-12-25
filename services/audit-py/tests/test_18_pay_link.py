@@ -307,6 +307,14 @@ def test_a_payment_in_the_moment_before_the_close(w, why):
         assert (j.state, j.hold) == ("PAYMENT", "KILL_SWITCH" if why == "kill" else "NOT_ALLOWED")
 
 
+def test_what_the_close_changed_is_acted_on_in_the_same_round(w):
+    desk, job, token = opened(w)
+    w.connected["shop-1"] = False
+    desk.cancel(job)
+    desk.tick()
+    assert desk.book.jobs[job].state == "CLOSED_UNPAID" and desk.book.jobs[job].alerts.get("PAGE_NOT_CLOSED") is None
+
+
 def test_a_bank_payment_under_way_at_the_close_is_waited_for(w):
     desk, job, token = opened(w)
     real = desk.near.finance.close
@@ -849,3 +857,19 @@ def test_slow_presses_never_block_the_other_routes(real, monkeypatch):
         assert (await app._press(token))[0] == "received"  # and there is room again
 
     asyncio.run(main())
+
+
+def test_a_job_that_ended_while_the_time_was_not_sure_is_looked_at_when_it_is_sure_again(w):
+    """Found by a random life: Andre's stop needs no time, so the end has none until the next record. The look that came
+    first, with the clock right again, broke."""
+    desk, job, token = ready(w)
+    w.clock.at += timedelta(days=400)
+    for reason in ("A_GOOD_REASON", "I_TAKE_IT_ON_ME"):
+        tap(desk, "stop", job, desk.book.jobs[job].n, reason=reason)
+        desk.worker.look(job)
+    j = desk.book.jobs[job]
+    assert j.state == "CLOSED_BY_ANDRE" and j.since is None
+    w.clock.at = w.clock.true
+    desk.nudge(job)
+    desk.worker.look(job)
+    assert desk.worker.next_look[job] - desk.worker.time.counted() <= DAY * 60

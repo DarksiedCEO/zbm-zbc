@@ -108,7 +108,7 @@ class Worker:
     def _pace(self, j: Job) -> float:
         """Minutes to the next look. A word, a tap or an event is never made to wait for it (``stir``). After the
         delivery and after an end once a day: nothing goes out any more, and each look costs Finance a question."""
-        if not self.time.sure:
+        if not self.time.sure or j.since is None:  # None: it came here while the time was not sure
             return DAILY if j.ended else 10.0
         now = self.now()
         if j.ended or j.state == st.DELIVERED:
