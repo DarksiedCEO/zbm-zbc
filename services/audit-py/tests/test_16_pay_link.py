@@ -102,6 +102,17 @@ def test_a_new_address_gets_one_first_mail_and_only_the_days_that_are_left(w):
     assert len(pay_tokens(w)) == 2 and "finance.replace" not in w.count  # no page was ever opened
 
 
+def test_the_old_link_leads_nowhere_beside_the_new_one_and_does_not_say_who_has_paid(w):
+    desk, job, old = ready(w)
+    correct(desk, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
+    desk.tick()
+    new, asked = pay_tokens(w)[-1], w.count["finance.status"]
+    assert new != old and desk.pay.look(new) == "live" and desk.pay.look(old) == "ended"
+    assert desk.pay.start(old) == ENDED and w.count["finance.status"] == asked
+    w.pay(w.invoice(desk, job))
+    assert desk.pay.start(new) == ("received", None) and desk.pay.start(old) == ENDED
+
+
 # ---- opening does nothing
 def test_a_mail_scanner_that_opens_the_link_1000_times_asks_nobody(w):
     desk, job, token = ready(w)
@@ -310,6 +321,12 @@ def test_a_page_that_is_open_and_then_refused_reaches_andre(w):
     desk.tick()
     j = desk.book.jobs[job]
     assert (j.hold, j.hold_detail) == ("PAGE_REFUSED", "LEGAL_NOT_CURRENT")
+    asked = w.count["finance.page"]
+    assert desk.pay.start(token) == NOT_NOW and w.count["finance.page"] == asked  # it stands
+    tap(desk, "continue", job, j.n)
+    assert desk.pay.start(token)[0] == "page"  # also before the worker's next look
+    run(w, desk, times=2)
+    assert j.hold is None and len(pay_mails(w)) == 1
 
 
 # ---- the worker and the button at the same time

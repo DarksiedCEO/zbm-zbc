@@ -142,7 +142,7 @@ def _url(answer: Any) -> str:
 
 def _page(look: Worker, j: Job, s: dict) -> str:
     """The one page. Its number goes up only when Finance says that the page before has ended; until then the same request
-    is repeated, and Finance hands back the page that is open."""
+    is repeated, and Finance hands back the page that is open. A refusal stands until Andre says continue (``_call``)."""
     pages = _pages(j)
     n = max(len(pages) - 1, 0)
     if pages and pages[-1].answer == "yes" and s["page"] == "ended":
@@ -235,8 +235,7 @@ class PayLinks:
         if not j.pay_lives:  # cancelled, or money was seen once: also when it has gone back since
             return ENDED, None
         clean = s["state"] == "none" and s["dispute"] == "none" and not s["held"] and s["status"] == "issued"
-        refused = any(c.answer == "no" for c in _pages(j)[-1:])
-        if not may or not clean or refused or look._too_late(j):
+        if not may or not clean or look._too_late(j):
             return NOT_NOW, None
         url = _page(look, j, s)
         look._fresh(j)

@@ -37,7 +37,7 @@ log = logging.getLogger("client_portal.pay")
 LOOK, START = "/audit/v1/portal/payments/look", "/audit/v1/portal/payments/start"
 BACK = "/pay/back"
 PAY_RE = re.compile(r"^/pay/([^/]{1,200})$")
-STRIPE = re.compile(r"https://checkout\.stripe\.com/[A-Za-z0-9/_.~%#=+-]{1,2000}\Z")     # as Finance checks it
+STRIPE = re.compile(r"https://checkout\.stripe\.com/[A-Za-z0-9/_.~%#=+-]{1,2000}")       # as Finance checks it
 LOOK_S, START_S = 10.0, 60.0                    # the button waits for Finance's live answer at most this long
 PRESSES, PER_LINK = 8, 2                        # at the same time: in all, and for one link
 MAX_ANSWER = 4096

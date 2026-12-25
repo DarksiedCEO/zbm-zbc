@@ -214,7 +214,11 @@ def test_slow_presses_do_not_pile_up_and_do_not_block_the_other_pages():
         return sent[0]["status"]
 
     async def main():
-        slow = [asyncio.create_task(one(t)) for t in [*links[:4], *links[:4]]]
+        slow = [asyncio.create_task(one(t)) for t in [links[0], links[0]]]
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert await asyncio.wait_for(one(links[0]), 5) == 503                  # one link takes two places, no more
+        slow += [asyncio.create_task(one(t)) for t in [*links[1:4], *links[1:4]]]
         for _ in range(20):
             await asyncio.sleep(0)
         assert app.pay.pressing.total() == P.PRESSES
