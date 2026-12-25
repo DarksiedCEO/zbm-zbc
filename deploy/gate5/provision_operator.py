@@ -506,13 +506,14 @@ def main(argv=None):
     args=parser.parse_args(argv)
     if not args.apply:
         print('HOLD: no CLI access, generation, prompt or writes. Apply requires separately authorized operator sitting.');return 0
-    need(all(getattr(args,'confirm_'+f) for f in
-             ('exclusive_sitting','production_branch_pinned','manual_sealing','presence_manifest_current')))
-    # Round 20 (rt-usurper p2_direct_writer): started by hand it would write with no run, no order and no one-time latch.
-    if not (is_pipe(args.ready_fd) and is_pipe(args.go_fd)):
-        raise Refused(BY_HAND)
-    need(args.binding and args.state and type(args.binding_sha256) is str
-         and re.fullmatch('[0-9a-f]{64}',args.binding_sha256) is not None)
+    with before_go():
+        need(all(getattr(args,'confirm_'+f) for f in
+                 ('exclusive_sitting','production_branch_pinned','manual_sealing','presence_manifest_current')))
+        # Round 20 (rt-usurper p2_direct_writer): started by hand it would write with no run, no order and no one-time latch.
+        if not (is_pipe(args.ready_fd) and is_pipe(args.go_fd)):
+            raise Refused(BY_HAND)
+        need(args.binding and args.state and type(args.binding_sha256) is str
+             and re.fullmatch('[0-9a-f]{64}',args.binding_sha256) is not None)
     STOPPING[0]=False
     saved={s:signal.signal(s,_on_signal) for s in (signal.SIGTERM,signal.SIGHUP,signal.SIGINT)}
     try:

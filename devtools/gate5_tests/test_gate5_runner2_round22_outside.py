@@ -203,11 +203,12 @@ class Processes(words.Screens):
 
 class TheLastNet(unittest.TestCase):
     def test_an_error_nobody_thought_of(self):
-        """Rule 38: one line of ours, and no traceback."""
+        """Rule 38: no traceback, our line last; round 25: and before it one that says what to do."""
         for name, want in (("freeze_plan.py", b"FREEZE_REFUSED: unexpected ZeroDivisionError\n"), ("sitting_runner.py", b"SITTING_REFUSED: unexpected ZeroDivisionError; run status\n")):
             code = "import argparse, runpy, sys; argparse.ArgumentParser.parse_args = lambda *a, **k: 1 / 0; runpy.run_path(sys.argv[1], run_name='__main__')"
             r = subprocess.run([sys.executable, "-I", "-B", "-P", "-c", code, str(words.GATE5 / name)], capture_output=True, timeout=60)
-            self.assertEqual((r.returncode, r.stdout, r.stderr), (2, b"", want), name)
+            self.assertEqual((r.returncode, r.stdout, r.stderr.splitlines(True)[1:]), (2, b"", [want]), name)
+            self.assertIn("end the whole screen to the coordinator", json.loads(r.stderr.splitlines()[0])["how"])
 
 
 for _c, _base in ((AStatus, claim.Commands), (GuardText, r19f.Files), (Processes, words.Screens), (Names, r13.LiveBase)):

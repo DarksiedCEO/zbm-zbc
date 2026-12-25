@@ -111,7 +111,7 @@ class EveryCode(unittest.TestCase):
             self.assertIsNotNone(c.how_of(code), code)
 
     def test_no_sentence_for_a_code_that_nobody_says(self):
-        said = "\n".join((GATE5 / (f + ".py")).read_text().split("\nHOW=(")[0] for f in (*FILES, "capacity_report"))
+        said = "\n".join((GATE5 / (f + ".py")).read_text().split("\nHOW=(")[0] for f in (*FILES, "capacity_report", "converged_values_readback"))
         ends = tuple(e for e, _ in c.HOW_ENDINGS)
         gone = [x for _, xs in (*c.HOW, c.HOW_INSIDE) for x in xs.split() if x.rstrip("*") not in said and not x.endswith(ends) and x.split("_", 1)[1] not in said
                 and re.sub("^(CAPACITY|SECRET_COMMIT|SITTING1|THIS_IS_THE_GUARD_OF)_", "", x) not in said]
@@ -121,13 +121,13 @@ class EveryCode(unittest.TestCase):
         rows = (*c.HOW, c.HOW_INSIDE)
         self.assertEqual([x for x, n in collections.Counter(x for _, xs in rows for x in xs.split()).items() if n > 1], [])
         for s in [s for s, _ in rows] + [s for _, s in c.HOW_ENDINGS]:
-            self.assertTrue(s.isascii() and s.isprintable() and 40 < len(s) < 420, s)
+            self.assertTrue(s.isascii() and s.isprintable() and 40 < len(s) < 470, s)
             self.assertNotRegex(s, r"\b[A-Z]+_[A-Z_]+[A-Z]\b(?<!SEO_KILLED_CAPABILITIES)(?<!LEDGER_LOG_PATH)(?<!LEDGER_SERVICE_URL)(?<!COMMISSIONED_CLOSED)")  # no code word explains a code word
 
     def test_what_stands_before_a_code_is_said_too(self):
-        plain = c.how_of("EVIDENCE_REGISTRY_BUSY")
-        self.assertEqual(c.how_of("PASS_COMMITTED_THEN_EVIDENCE_REGISTRY_BUSY"), "the step IS closed PASS and stays so. After that: " + plain)
-        self.assertEqual(c.how_of("STEP_IS_BEGUN_THEN_EVIDENCE_REGISTRY_BUSY"), "the step IS begun; do not begin it again. After that: " + plain)
+        for code, what in (("EVIDENCE_REGISTRY_BUSY", "another run is writing down its evidence just now"), ("OSError", "an error of the disk or the system")):  # what it is about, never its order: that is for a command that did nothing
+            self.assertEqual(c.how_of("PASS_COMMITTED_THEN_" + code), "the step IS closed PASS and stays so: do not give this command again. `status` says what comes next. What came after it: " + what)
+            self.assertEqual(c.how_of("STEP_IS_BEGUN_THEN_" + code), "the step IS begun: do not begin it again. `status` shows its actions and what comes next. What came after it: " + what)
         self.assertEqual(c.how_of("SITTING1_CHAIN_GAP"), "this is about sitting 1: " + c.how_of("CHAIN_GAP"))
         self.assertNotEqual(c.how_of("RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY"), c.how_of("RUN_STOPPED"))
 
@@ -155,7 +155,7 @@ class OnTheScreen(unittest.TestCase):
 
     def test_the_writer_started_by_hand(self):
         flags = ["--confirm-" + x for x in ("exclusive-sitting", "production-branch-pinned", "manual-sealing", "presence-manifest-current")]
-        for argv, how in ((["--apply", *flags], "started by the sitting runner only"), (["--apply"], "do not start the writer again")):
+        for argv, how in ((["--apply", *flags], "started by the sitting runner only"), (["--apply"], "this writer ended before it was released: it wrote nothing")):
             rc, err = self.program("provision_operator", *argv)
             lines = err.decode().splitlines()
             self.assertEqual((rc, lines[-1][:5], how in json.loads(lines[-2])["how"]), (2, "STOP:", True))
@@ -176,7 +176,7 @@ class NotFresh(r19f.Files):
                 line, = x.exception.more
                 self.assertEqual((str(x.exception), line["too_old"], line["that_is"]), ("GUARD_NOT_FRESH", "the guard", that_is))
                 self.assertTrue(line["it_may_be"].startswith("at most 30 minutes old, and read after the last record of this run ("), line)
-                self.assertEqual(set(line), {"too_old", "read_at", "that_is", "it_may_be", "nothing_is_lost", "how"})
+                self.assertEqual(set(line), {"too_old", "read_at", "that_is", "it_may_be", "how"})
             self.assertIsNone(self.begin_step(step, self.ev(self.guard), self.ev(self.export)))
 
     def test_a_length_of_time_in_words(self):

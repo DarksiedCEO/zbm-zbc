@@ -1467,6 +1467,7 @@ unplanned difference].
   plus one byte), and reads only a target that is exactly the 12 services.
 - `ALERT_RECEIPT_REUSED` compares the receipt id with the string values recorded in this run (never a facts key),
   case-insensitively.
+  [Round 23] It also refuses a piece of an id, digest, commit or chain head of this run (from 7 characters on), with or without a word before it (`deployment:<id>`), or a value that contains one.
 
 ### Round 17 (brief gate5-runner2-round17.md; DRAFT)
 
@@ -1539,7 +1540,6 @@ from the network (a partial or shallow clone) refuses `MERGE_COMMIT_UNVERIFIABLE
 together. It does not say that production will do what the plan expects.
 
 **Before the repoint.**
-  [Round 23] Also a piece of an id, digest, commit or chain head of this run (from 7 characters on), with or without a word before it (`deployment:<id>`), or a value that contains one.
 - Fetch origin/main and the reviewed head (full clone). The lane must NOT be merged yet (`MERGE_ALREADY_ON_MAIN`), and main
   must not have a commit the reviewed head lacks (`MAIN_MOVED_NOT_IN_REVIEWED_HEAD`: bring main into the lane, review again,
   freeze again). From this begin until the merge, nobody merges anything else to main: the runner cannot prevent it, and a
@@ -1977,6 +1977,11 @@ command again. No other step or run can use it. A claim whose step was then clos
 
 **What a refusal shows (round 24).** The last line has the code. A line before it that begins with `{"how":` says in words what to do next. A file that is too old
 (`..._NOT_FRESH`) also says what is too old, how old it is and how old it may be. At such a refusal nothing was begun or closed: only the reading is done again.
+[Round 25] Every refusal has that line. The line `{"this_command":` says what your command did, and only that line does: "it recorded nothing", "the step IS begun", "the step IS closed PASS", or
+"the run is stopped". It is missing where the runner could not prove it: then give `status`. If the step IS begun or closed, never give the same command again, whatever else stands there: `status` says what
+comes next. A refusal that says that the disk or the keychain gave NO ANSWER is no damage: give the same command again, move nothing and put nothing back.
+`status` of a stopped run shows `stopped_because`: what the STOP record says the cause was.
+`capacity_report.py` takes the file with the measurement alone, or the close file of the step; a file it cannot use is refused with the same word as the runner's and with what to do.
 
 **What the runner does not see (declared in round 24).**
 - A kill of the runner after FAIL is typed and before its first marker is written loses that answer: the step is still open. Give the same close with FAIL again.

@@ -313,7 +313,7 @@ class Codes:
         return out
 
 
-RELAYS = {"_verify_kind": 1, "export_for": 1, "within_six_hours": 1, "sitting1_held.__enter__": 1, "Command.__exit__": 1, "decisions_obj": 1, "run_tool": 3, "stop_seen": 1,
+RELAYS = {"_verify_kind": 2, "export_for": 1, "within_six_hours": 1, "sitting1_held.__enter__": 1, "Command.__exit__": 1, "decisions_obj": 1, "run_tool": 3, "stop_seen": 1,
           "baseline_check": 1, "secret_scan": 3, "Command.__enter__": 1, "name_list": 1, "guard_first": 2, "refused_with": 1, "commit_refused": 1, "for_each": 1, "all_damage": 1, "need": 2,
           "state_read": 1, "confirm_decisions": 1, "open_run": 2, "registry_guard": 1}
 

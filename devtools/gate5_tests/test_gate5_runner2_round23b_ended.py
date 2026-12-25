@@ -36,7 +36,7 @@ class NotEnded(seven.Base):
             self.assertEqual(got, "COMPLIANCE_HAS_NOT_ENDED_ITS_START:%s:WAIT_AND_EXPORT_AGAIN" % word)
             self.assertEqual(self.state(), before)
             self.assertEqual(more[0]["wait_for"], ["compliance"])
-            for x in ("nothing is recorded", "minutes, not hours", "config.load", "export again"):
+            for x in ("minutes, not hours", "config.load", "export again"):
                 self.assertIn(x, more[0]["how"])
         for word, more in (("CRASHED", {}), ("REMOVED", {"log_ends_at": "config.load"})):
             rs.restart(self)
@@ -65,7 +65,7 @@ class NotEnded(seven.Base):
             got, more = self.more("close", CLOSED, "--result", "PASS", "--evidence", self.ev(ev))
             self.assertEqual((got, self.state()), ("COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:FAILED:LOOK_AT_ITS_LOG", before), place)
             self.assertEqual((more[0]["compliance_deployment"], more[0]["your_file_says_its_log_ends_at"]), (ld["id"], place))
-            for x in ("nothing is recorded", "deploy Compliance once more", '"log_ends_at": "config.load"', "contact the coordinator"):
+            for x in ("deploy Compliance once more", '"log_ends_at": "config.load"', "contact the coordinator"):
                 self.assertIn(x, more[0]["how"])
         ld["status"] = "CRASHED"  # any other place, whatever the word
         ld["log_ends_at"] = "listening"
@@ -118,7 +118,7 @@ class NotEnded(seven.Base):
         for kept in (freeze("CRASHED"), freeze("CRASHED", log_ends_at="config.load"), freeze("FAILED", "finance")):
             self.assertIsNone(kept)
         self.assertEqual(freeze("FAILED", "finance", log_ends_at="config.load")[0], "BASELINE_VALUE:latestDeployment")
-        self.assertEqual(freeze("FAILED", log_ends_at=7)[0], "BASELINE_VALUE:latestDeployment")
+        self.assertEqual(freeze("FAILED", log_ends_at=7)[0], "BASELINE_VALUE:latestDeployment.log_ends_at")
 
     def test_a_new_deployment_before_the_freeze_changes_nothing_else(self):
         """The checklist sends the operator there: the plan is the same but for that deployment and the digest of the export."""

@@ -101,7 +101,9 @@ class Both(unittest.TestCase):
         for name, (rows, code) in UNREADABLE.items():
             with self.subTest(name):
                 self.assertEqual(self.runner(rows)[0], "CAPACITY_" + code)
-                self.assertEqual(self.command(rows), (2, {"status": "HOLD", "category": "INVALID_OR_STALE_CAPACITY_MEASUREMENT"}))
+                rc, said = self.command(rows)  # round 25: the same word as the runner's, and what to do
+                self.assertEqual((rc, said["status"], said["refusal"], said["category"]), (2, "HOLD", "CAPACITY_" + code, "INVALID_OR_STALE_CAPACITY_MEASUREMENT"))
+                self.assertEqual([list(x) for x in said["ways_out"]], [["how"]])
 
     def test_the_pass_says_what_was_not_measured_and_gives_no_number_for_it(self):
         note = self.runner(stores())[1]

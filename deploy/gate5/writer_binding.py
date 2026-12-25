@@ -34,6 +34,13 @@ def need(ok, code):
         raise Refused(code)
 
 def build(original, new_ids, inventory):
+    try:
+        return _build(original, new_ids, inventory)
+    except (KeyError, TypeError, AttributeError, IndexError):
+        # Round 25 (rt-gremlin next_step): the baseline and an export as the second file went through check_baseline, which names what is wrong; what is left is the shape of the inventory.
+        raise Refused('INPUT_IS_NO_EXPORT:inventory') from None
+
+def _build(original, new_ids, inventory):
     # Round 8 (rt-gremlin crash-on-input:39): a wrong file (a JSON array, a string...) refuses by name.
     need(type(original) is dict and type(new_ids) is dict and type(inventory) is dict, 'INPUT_NOT_AN_OBJECT')
     base = fp.check_baseline(original)
@@ -105,6 +112,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     out = Path(a.out)
     need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
+    fp.out_place(out)
     need(not os.path.lexists(out), 'OUT_EXISTS:GIVE_ANOTHER_NAME_OR_MOVE_THAT_FILE_AWAY')
     binding = build(*[load(what, getattr(a, what)) for what in ('original', 'new_ids', 'inventory')])
     data = (json.dumps(binding, indent=1, sort_keys=True) + '\n').encode()
@@ -115,7 +123,7 @@ def main(argv=None):
         there = os.path.lexists(out)
         raise Refused('THIS_DISK_DID_NOT_TAKE_THE_BINDING:' + errno.errorcode.get(e.errno, 'NO_NUMBER') + (
             ':THE_FILE_IS_COMPLETE_BUT_ITS_NAME_MAY_NOT_BE_ON_THE_DISK:REMOVE_IT_AND_GIVE_THE_SAME_COMMAND_AGAIN' if there else
-            ':NOTHING_IS_AT_THE_FINAL_NAME:MAKE_ROOM_AND_GIVE_THE_SAME_COMMAND_AGAIN')) from None
+            ':NOTHING_IS_AT_THE_FINAL_NAME:' + ('MAKE_ROOM' if e.errno in (errno.ENOSPC, errno.EDQUOT) else 'LOOK_AT_THE_DISK') + '_AND_GIVE_THE_SAME_COMMAND_AGAIN')) from None
     # Round 15 (rt-puppeteer untrusted-content-unseparated:65, brief item 4): every provider-derived string is printed
     # through safe_text (json.dumps escapes control characters too; both, so no print path depends on one rule).
     print(safe_text(json.dumps({'status': 'BINDING_WRITTEN', 'services': sorted(binding['services']),
@@ -128,11 +136,15 @@ if __name__ == '__main__':
         raise SystemExit(main())
     except (Refused, fp.Refused) as e:
         # Round 22: nothing a file says is the last word here, also not through a refusal of freeze_plan's model.
-        for line in op.c.with_how(str(e), getattr(e, 'more', ())):
+        for line in op.c.screen(str(e), getattr(e, 'more', ())):
             print(json.dumps(line), file=sys.stderr)
         print('BINDING_REFUSED: ' + safe_text(e) + '; rollout HOLD.', file=sys.stderr); raise SystemExit(2)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, MemoryError):
         # Round 8: any malformed or deeply nested input is a refusal with exit 2, never a traceback.
+        for line in op.c.screen('INPUT_IS_NO_EXPORT', ()):
+            print(json.dumps(line), file=sys.stderr)
         print('BINDING_REFUSED: an input file has not the shape of an export; rollout HOLD.', file=sys.stderr); raise SystemExit(2)
     except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - round 15 (brief item 10): never a traceback; the type name only
+        for line in op.c.screen('BINDING_NOT_MADE', ()):
+            print(json.dumps(line), file=sys.stderr)
         print('BINDING_REFUSED: unexpected ' + safe_text(type(e).__name__) + '; rollout HOLD.', file=sys.stderr); raise SystemExit(2)

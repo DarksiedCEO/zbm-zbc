@@ -160,6 +160,7 @@ class OneRun(Processes):
 
     def test_all_at_once(self):
         """Released by one barrier. In every order: one begin at most, one PASS at most and only if it was said, a stop that was said is one, and nothing is left half done."""
+        self.enterContext(patch.object(rs, "ALONE", [False]))
         seen = set()
         for begun, crowd in ((False, ("begin",) * 4 + ("status",) * 2), (True, ("close",) * 4 + ("status",) * 2), (False, ("begin", "begin", "stop", "stop", "status")),
                              (True, ("close", "close", "stop", "stop", "status"))):

@@ -205,8 +205,14 @@ def safe_text(s):
     return str(s).encode('unicode_escape').decode('ascii')
 
 
+def tell(code):
+    """Round 25: the sentence beside a refusal, as the runner's (credential_plan.screen)."""
+    for line in _load('credential_plan').screen('FROZEN_PLAN' if code == 'PLAN' else code, ()):
+        print(json.dumps(line), file=sys.stderr)
+
+
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+    ap = _load('credential_plan').Arguments(description=__doc__, allow_abbrev=False,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--plan', required=True)
     ap.add_argument('--out', required=True)
@@ -226,8 +232,10 @@ if __name__ == '__main__':
     try:
         raise SystemExit(main())
     except Refused as e:
+        tell(str(e))
         print('STOP: ' + safe_text(e), file=sys.stderr)
         raise SystemExit(2)
     except (Exception, KeyboardInterrupt) as e:  # noqa: BLE001 - never a traceback that could carry a value
+        tell('READBACK_NOT_DONE')
         print('STOP: ' + safe_text(type(e).__name__), file=sys.stderr)
         raise SystemExit(2)

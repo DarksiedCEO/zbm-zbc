@@ -457,7 +457,8 @@ class ReadbackHelper(r13.LiveBase):
         r2 = subprocess.run([sys.executable, "-I", "-B", str(REPO / "deploy/gate5/converged_values_readback.py"),
                              "--plan", str(plan), "--out", str(self.root / "not-private.json")],
                             capture_output=True, text=True, env=env, timeout=120)
-        self.assertEqual((r2.returncode, r2.stderr.strip()), (2, "STOP: OUT_MUST_BE_PRIVATE"))
+        self.assertEqual((r2.returncode, r2.stderr.strip().splitlines()[-1]), (2, "STOP: OUT_MUST_BE_PRIVATE"))
+        self.assertIn("must be written below ~/.codex/private", r2.stderr)  # round 25
 
 
 # =========================================================================== 3. the writer's entries and budget

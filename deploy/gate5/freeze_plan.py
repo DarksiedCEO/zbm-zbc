@@ -744,8 +744,10 @@ def check_baseline_shape(b, expect, staged=None):
         # Round 16: latestDeployment is null (no deployment) or exactly {id, at, status}; {} and any other value refuse.
         ld = s['latestDeployment']
         need(type(ld) is not dict or set(ld) != {'id', 'at'}, 'BASELINE_FIELD_MISSING:service.latestDeployment.status')
-        need(ld is None or (type(ld) is dict and set(ld) - (LATEST_DEPLOYMENT_KEYS[1] if s['service'].get('name') == 'compliance' else set()) == LATEST_DEPLOYMENT_KEYS[0]
-                            and _str(ld.get('log_ends_at', 'x'), LABEL)), 'BASELINE_VALUE:latestDeployment')
+        # Round 25 (rt-gremlin next_step): the one field the operator writes into the export himself has its own word: "change nothing by hand" is no way out of it.
+        need(not (type(ld) is dict and s['service'].get('name') == 'compliance') or _str(ld.get('log_ends_at', 'x'), LABEL), 'BASELINE_VALUE:latestDeployment.log_ends_at')
+        need(ld is None or (type(ld) is dict and set(ld) - (LATEST_DEPLOYMENT_KEYS[1] if s['service'].get('name') == 'compliance' else set()) == LATEST_DEPLOYMENT_KEYS[0]),
+             'BASELINE_VALUE:latestDeployment')
         closed(cfg['build'], BUILD_KEYS)
         closed(cfg['deploy'], DEPLOY_KEYS)
         need(type(s['variableNames']) is list
@@ -905,7 +907,9 @@ def decode_baseline(raw):
     except (ValueError, RecursionError) as e:
         if isinstance(e, Refused):
             raise
-        raise Refused('BASELINE_MALFORMED') from None
+        no = Refused('BASELINE_MALFORMED')
+        no.more = BYTE_ORDER_MARK if raw.startswith('\ufeff') else ()
+        raise no from None
     need(type(b) is dict, 'BASELINE_SCHEMA')
     return b
 
@@ -1034,22 +1038,22 @@ def compliance_unfit(ld, place=COMPLIANCE_PLACES[0], freezing=False):
         return None
     if means == 'wait':
         return 'wait', [
-            {'wait_for': ['compliance'], 'how': 'nothing is recorded and nothing changes. Do not deploy Compliance again while it starts. Look at this deployment on Railway until its status '
+            {'wait_for': ['compliance'], 'how': 'Do not deploy Compliance again while it starts. Look at this deployment on Railway until its status '
              'changes no more: before routing it ends at config.load (CRASHED, by Railway\'s documents); from its owner activation on it stays SUCCESS. Then export again. It runs a ready image: '
              'that takes minutes, not hours (not measured for this project). Still the same status after 30 minutes: contact the coordinator'}]
     if means == 'runs':
         return 'runs', [
-            {'compliance_deployment': ld['id'], 'status': word, 'how': 'nothing is recorded and nothing changes. Railway says that Compliance is up. Until its owner activation it must end at config.load by '
+            {'compliance_deployment': ld['id'], 'status': word, 'how': 'Railway says that Compliance is up. Until its owner activation it must end at config.load by '
              'itself. Right after a deployment this word can stand there for a moment: look again after a few minutes, and export again when the status is CRASHED. It stays ' + word + ': '
              + ('do not freeze; ' if freezing else '') + 'do not stop, delete or deploy anything, and contact the coordinator: it may have written to its store'}]
     if means == 'never':
         return 'place', [
-            {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': ends, 'how': 'nothing is recorded and nothing changes. ' + word + ' is a deployment that Railway did not start: it cannot have ended at '
+            {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': ends, 'how': '' + word + ' is a deployment that Railway did not start: it cannot have ended at '
              'config.load, and no log_ends_at makes it right. Look on Railway why. ' + (
              'Then deploy Compliance once more before you freeze; it must end at config.load. The checklist says what to look at before that ("Days before the freeze: Compliance")' if freezing else
              'Then deploy Compliance once more, wait until it has ended at config.load, and export again. The same word again: contact the coordinator')}]
     return 'place', [
-        {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': ends, 'how': 'nothing is recorded and nothing changes. Open the log of this deployment on Railway. It ends at config.load: '
+        {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': ends, 'how': 'Open the log of this deployment on Railway. It ends at config.load: '
          'write "log_ends_at": "config.load" beside its status in latestDeployment, and give the file again. ' + (
          'It does not, or Railway shows its log no more: deploy Compliance once more before you freeze; it must end at config.load. The checklist says what to look at before that ("Days before the '
          'freeze: Compliance")' if freezing else 'There is no log of ours (its image was not pulled, it never started): deploy Compliance once more, wait until it has ended at config.load, and '
@@ -1113,6 +1117,13 @@ def retire_phases(phases, model):
                         'serviceId': sid, 'names': gone, 'staged': True, 'skipDeploys': True}})
         out.append(p)
     return out
+
+BYTE_ORDER_MARK = [{'how': 'the file begins with an invisible mark that some editors write (a byte order mark). Save it as plain UTF-8 text without it, change nothing else, and give the same command again'}]
+
+def out_place(out):
+    """Round 25 (rt-gremlin next_step): a slip in the output path is said as one, before any work: no folder there, or a name no disk takes."""
+    need(out.parent.is_dir(), 'OUT_FOLDER_IS_NOT_THERE')
+    need(len(os.fsencode(out.name)) <= 200, 'OUT_NAME_TOO_LONG')
 
 def read_baseline(path):
     """Regular file only; size checked before reading; UTF-8."""
@@ -1192,6 +1203,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     out = Path(a.out)
     need(out.is_absolute() and str(out.resolve()).startswith(str(Path.home() / '.codex' / 'private') + '/'), 'OUT_MUST_BE_PRIVATE')
+    out_place(out)
     # Round 8 (rt-nemesis business-logic-abuse:693): an unpinned plan is never written (a refusal, so the exit is the
     # documented FREEZE_REFUSED / 2).
     need(a.kind == 'admission' or a.reviewed_head is not None, 'REVIEWED_HEAD_REQUIRED')
@@ -1227,8 +1239,10 @@ if __name__ == '__main__':
     except Refused as e:
         # Round 10 (B5; rt-gremlin malformed-input-accepted:547): escaped like the sitting runner's refusals (safe_text):
         # no newline, carriage return, escape or other non-printable character from a file reaches the terminal.
-        for line in credential_plan.with_how(str(e), getattr(e, 'more', ())):
+        for line in credential_plan.screen(str(e), getattr(e, 'more', ())):
             print(json.dumps(line), file=sys.stderr)
         print('FREEZE_REFUSED: ' + credential_plan.shortened(safe_text(e), 300), file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths
+        for line in credential_plan.screen('PLAN_NOT_MADE', ()):
+            print(json.dumps(line), file=sys.stderr)
         print('FREEZE_REFUSED: unexpected ' + type(e).__name__, file=sys.stderr); raise SystemExit(2)

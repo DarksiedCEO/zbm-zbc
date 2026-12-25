@@ -94,7 +94,7 @@ class Shape(r19f.Files):
             for what, damage in DAMAGE.items():
                 got, lines = self.give(step, damage(json.dumps(self.guard)))
                 self.assertTrue(got.startswith("EVIDENCE_"), (step, what, got))
-                self.assertIn("Nothing was begun. Correct it", lines, (step, what))
+                self.assertIn("Correct it", lines, (step, what))
                 self.assertOpen(step, True, (step, what))
             self.assertIsNone(self.give(step, json.dumps(self.guard))[0])  # the same run, after all of them
             self.assertEqual(self.status_of(step), "UNKNOWN")
