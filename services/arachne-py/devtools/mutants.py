@@ -12,10 +12,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 SERVICE = Path(__file__).resolve().parents[1]
-LIMIT_S = 1800                     # a file of tests; the renderer's takes eight minutes on a busy machine
+LIMIT_S = 1800                     # for the unbroken code; a mutant gets four times what that took, one test five minutes
+ONE_TEST_S = 300
 # source file (a trailing space: the same file, other tests) -> (tests that must notice, [(as written, as broken)])
 MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
     "urls": (["test_urls.py"], [
@@ -365,12 +367,12 @@ FIRST: dict[str, str] = {
 }
 
 
-def run_tests(work: Path, tests: list[str], only: str = "") -> tuple[int, str]:
+def run_tests(work: Path, tests: list[str], limit_s: float, only: str = "") -> tuple[int, str]:
     command = [sys.executable, "-B", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"]
     command += ["-k", only] if only else []
     try:
         done = subprocess.run([*command, *(f"tests/{t}" for t in tests)], cwd=work / "arachne-py", capture_output=True,
-                              text=True, timeout=LIMIT_S * len(tests))
+                              text=True, timeout=limit_s)
     except subprocess.TimeoutExpired:
         return 1, "time limit"
     return done.returncode, done.stdout.strip().rpartition("\n")[2]
@@ -391,12 +393,15 @@ def main(argv: list[str]) -> int:
     chosen = [(name, tests, old, new) for name, (tests, changes) in MUTANTS.items() for old, new in changes
               if not argv or name.strip() in argv][part - 1::parts]
     work, alive, unjudged, sound = Path(tempfile.mkdtemp(prefix="arachne-mutants-")), 0, 0, {}
+    limit: dict[tuple[str, ...], float] = {}
     try:
         for name, tests, old, new in chosen:
             fresh(work)
             if tuple(tests) not in sound:
-                code, last = run_tests(work, tests)
+                began = time.monotonic()
+                code, last = run_tests(work, tests, LIMIT_S)
                 sound[tuple(tests)] = code == 0 and "skipped" not in last
+                limit[tuple(tests)] = max(120, 4 * (time.monotonic() - began))
                 print(f"baseline {' '.join(tests)}: {last}", flush=True)
                 fresh(work)
             path = work / "arachne-py/src/arachne" / f"{name.strip()}.py"
@@ -409,9 +414,9 @@ def main(argv: list[str]) -> int:
                 print(f"NOT APPLIED {name.strip()}: {old!r}")
             else:
                 path.write_text(text.replace(old, new, 1))
-                code = run_tests(work, tests, FIRST[old])[0] if old in FIRST else 0
+                code = run_tests(work, tests, ONE_TEST_S, FIRST[old])[0] if old in FIRST else 0
                 if code != 1:
-                    code, _ = run_tests(work, tests)
+                    code, _ = run_tests(work, tests, limit[tuple(tests)])
                 alive += code != 1
                 verdict = "killed" if code == 1 else f"SURVIVED ({code})"
                 print(f"{verdict} {name.strip()}: {old!r} -> {new!r}", flush=True)
