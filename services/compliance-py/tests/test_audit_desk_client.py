@@ -9,12 +9,8 @@ from pathlib import Path
 
 import pytest
 
-import config
 from helpers import CALLERS, SERVICE_TOKEN, client_facts
 from test_service_area_gate import MSA, attest, harness
-
-if "audit_desk" not in config.CALLER_NAMES:
-    pytest.skip("the routes come with claude/rr-finance-1-20261224", allow_module_level=True)
 
 AUDIT = Path(__file__).resolve().parents[2] / "audit-py"
 
