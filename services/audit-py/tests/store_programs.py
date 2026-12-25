@@ -17,7 +17,7 @@ import httpx
 KID, KEY, OPERATOR = "audit-a", "5a" * 32, "test-operator-token-do-not-use-0123456789abcd"
 # every code of detection's store_connector/reasons.py with its status
 # STORE_READ_NOT_FINISHED and POST /stores/measure: the coordinator's text of Dec 24 2026, not built there yet
-AHEAD = {"STORE_READ_NOT_FINISHED", "AUDIT_CHECKS_OFF"}
+AHEAD = {"STORE_READ_NOT_FINISHED", "AUDIT_CHECKS_OFF", "CONNECTIONS_NOT_CONFIGURED"}
 REASONS = {
     "STORE_READ_NOT_FINISHED": 409,
     "NOT_CONNECTED": 409,
@@ -49,6 +49,7 @@ REASONS = {
     "STORE_SNAPSHOT_TOO_LARGE": 502,
     "STORE_REGISTRATION_CHANGED": 409,
     "AUDIT_CHECKS_OFF": 503,
+    "CONNECTIONS_NOT_CONFIGURED": 503,
     "LEDGER_COMPLETION_UNRECORDED": 503,
 }
 STATUS_FIELDS = {

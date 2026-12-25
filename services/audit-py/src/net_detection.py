@@ -39,6 +39,7 @@ WAIT = {
     "STORE_SYNC_CAPACITY": SOON,
     "STORE_READS_DISABLED": HOUR,  # the kill switch
     "AUDIT_CHECKS_OFF": HOUR,  # a check of the audit was switched off after the client had paid
+    "CONNECTIONS_NOT_CONFIGURED": HOUR,  # detection says it as a reason too, not only as "because"
     "NOT_CONNECTED": HOUR,
     "COMPLIANCE_NOT_ACTIVATED": HOUR,
     "STORE_CONFIG_INVALID": HOUR,

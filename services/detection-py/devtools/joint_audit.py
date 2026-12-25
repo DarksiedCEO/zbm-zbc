@@ -56,8 +56,8 @@ from store_connector.ledger import ledger_from_env  # noqa: E402
 from store_connector.service import StoreService  # noqa: E402
 
 FAILED: list[str] = []
-RIGHTS = ("read_orders", "read_products", "read_online_store_navigation")
 READER = hasattr(StoreService, "measure")
+RIGHTS = ("read_orders", *(("read_products", "read_online_store_navigation") if READER else ()))
 
 
 def check(name: str, ok: bool, detail: object = "") -> None:
@@ -189,8 +189,9 @@ def main(argv: list[str] | None = None) -> int:
         shop = {**conn("shop-1", "acme-store", write_secret(tmp, "store.token", TOKEN)), "catalog_reads": READER}
         nodes = [order(n, codes=[code_app("SAVE10", pct=10.0), code_app("VIP20", pct=20.0)]) for n in (3, 2, 1)]
         api.STORE = StoreService(connections_file=write_connections(tmp, [shop]), ledger=ledger_from_env(env),
-                                 transport=CountingShopify(orders=nodes, scopes=RIGHTS).transport, monotonic=Clock().monotonic,
-                                 sleep=Clock().sleep, now=lambda: NOW, compliance=AllowCompliance(),
+                                 transport=CountingShopify(orders=nodes, scopes=RIGHTS).transport,
+                                 monotonic=Clock().monotonic, sleep=Clock().sleep, now=lambda: NOW,
+                                 compliance=AllowCompliance(),
                                  payment_checks_enabled=READER, catalog_reads_enabled=READER)
         # The newer report needs the accounts that the payment check gives; the same branches bring /stores/measure.
         server = uvicorn.Server(uvicorn.Config(api.app, host="127.0.0.1", port=0, log_level="warning"))

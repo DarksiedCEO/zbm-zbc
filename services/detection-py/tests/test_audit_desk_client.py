@@ -107,7 +107,7 @@ def test_a_connected_store_is_read(api):
 
 @pytest.mark.parametrize("reason", reasons.REASONS)
 def test_every_real_refusal_of_a_read_has_the_written_meaning(api, monkeypatch, reason):
-    def refuse(client):
+    def refuse(client, **how):
         raise StoreError(reason)
 
     monkeypatch.setattr(api.STORE, "sync", refuse)
