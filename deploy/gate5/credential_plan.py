@@ -311,7 +311,7 @@ HOW=(
  ('the evidence file does not have the form this step takes. The table "Evidence files, key by key" in the checklist lists its keys, and docs/deploy/gate5-examples holds a right file for each step. '
   'Correct the file from what Railway shows and give the same command again','''READBACK_SCHEMA REPOINT_SCHEMA STAGED_SCHEMA SECRET_COMMIT_SCHEMA CRASH_SCHEMA CAPACITY_SCHEMA CAPACITY_MEASUREMENT_SCHEMA CAPACITY_STORE_MEASUREMENT_SCHEMA
   CAPACITY_NONNEGATIVE_BYTE_COUNTS_REQUIRED CAPACITY_ALL_FIVE_STORES_REQUIRED COMMISSION_SCHEMA CONVERGE_VALUES_SCHEMA IMAGES_BEFORE_SCHEMA LEDGER_SCHEMA LEDGER_SWITCH_SCHEMA EVIDENCE_MALFORMED
-  EVIDENCE_NOT_AN_OBJECT EVIDENCE_DUPLICATE_KEY EVIDENCE_NOT_UTF8 EVIDENCE_BAD_CHARACTER EVIDENCE_NON_FINITE_NUMBER EVIDENCE_TOO_MANY_VALUES EVIDENCE_KEY_COLLISION JSON_TOO_DEEP SCHEDULE_SCHEMA'''),
+  EVIDENCE_NOT_AN_OBJECT EVIDENCE_DUPLICATE_KEY EVIDENCE_BAD_CHARACTER EVIDENCE_NON_FINITE_NUMBER EVIDENCE_TOO_MANY_VALUES EVIDENCE_KEY_COLLISION JSON_TOO_DEEP SCHEDULE_SCHEMA'''),
  ('the export is not in the form the runner reads ("Export shape" in the checklist; docs/deploy/gate5-examples/full-export.json is a right one). Make the export again as the checklist says, change '
   'nothing in it by hand, and give the same command with the new file','''BASELINE_SCHEMA BASELINE_VALUE BASELINE_FIELD_MISSING BASELINE_UNKNOWN_KEY BASELINE_MALFORMED BASELINE_NOT_UTF8 BASELINE_BAD_CHARACTER BASELINE_TOO_DEEP BASELINE_DUPLICATE_KEY
   BASELINE_NON_FINITE_NUMBER BASELINE_VARIABLE_NAME BASELINE_VARIABLE_NAME_DUPLICATE BASELINE_VARIABLE_NAMES_TOO_MANY BASELINE_EPHEMERAL'''),
@@ -333,7 +333,7 @@ HOW=(
  ('the two guard files were given in each other\'s place, or the guard of another step was given. Give the file that belongs there and the same command again',
   'THIS_IS_THE_GUARD_OF_secret-commit THIS_IS_THE_GUARD_OF_compliance-commission THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE THE_EXPORT_FILE_IS_GUARD_EVIDENCE'),
  ('the file begins with an invisible mark that some editors write. Save it as plain UTF-8 text without a byte order mark and give the same command again','EVIDENCE_HAS_A_BYTE_ORDER_MARK'),
- ('Compliance is still starting and has shown nothing yet. Wait until Railway shows that it has ended, read the guard again and give the same command with the new file',
+ ('the guard shows a deployment of Compliance that is not decided yet: Railway still works on it, or it was just deployed. Wait a few minutes, read the guard and the export again and give the same command with the new files',
   'COMPLIANCE_IS_STILL_STARTING'),
  ('the guard says what must not be: Compliance ran past config.load, or railway config apply was used, and that was typed. Change nothing on Railway and call the '
   'coordinator','COMPLIANCE_STARTED_PAST_CONFIG_LOAD RAILWAY_CONFIG_APPLY_USED'),
@@ -610,6 +610,10 @@ HOW=(
  ('the name of the run directory holds a character that nobody sees. Make a new directory, type its name by hand with plain letters, and give the command with it',
   'RUN_DIR_NAME_CANNOT_BE_READ_AGAIN'),
  ('the guard file says something that would end this run. Look at Railway again: correct the file, or contact the coordinator','THE_GUARD_SAYS_WHAT_MUST_NOT_BE'),
+ # --- round 26
+ ('this guard was read before another one that said what must not be, so it proves nothing against that one. Read the guard and the export again now and give the same command with the new files','GUARD_OLDER_THAN_A_DOUBT'),
+ ('a doubt that this run recorded earlier could not be read from the disk just now. Give the same command again; if it stays so, contact the coordinator','GUARD_DOUBT_NOT_READ'),
+ ('the file is not saved as plain UTF-8 text. Open it in the editor, save it again as UTF-8 and give the same command again','EVIDENCE_NOT_UTF8'),
 )
 # The runner's own words for its insides: no file and no operator makes them. If one is ever seen, the program is wrong.
 HOW_INSIDE=('this must not happen: it is an error in the program, not in what you did. Change nothing, give no further command, and send the whole screen to the coordinator','''CAUSE_WITHOUT_A_ROW UNKNOWN_EVIDENCE_KIND
