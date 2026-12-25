@@ -99,6 +99,15 @@ class Packing(Base):
             with self.assertRaisesRegex(a.Refused, 'SOURCE_CHANGED'):
                 a.entry('legal', self.source, self.files)
 
+    def test_the_room_of_an_archive_is_its_own_not_the_cap_of_the_store(self):
+        room = capacity_policy.archive_bytes('legal')
+        self.assertGreater(room, capacity_policy.member('legal')['source'])
+        b.manifest_shape({'store.tar': {'bytes': room, 'sha256': '0' * 64}}, 'legal')
+        with self.assertRaisesRegex(b.Refused, 'FILE_BYTES|FILE_METADATA'):
+            b.manifest_shape({'store.tar': {'bytes': room + 1, 'sha256': '0' * 64}}, 'legal')
+        with patch.object(a, 'archive_bytes', return_value=1024), self.assertRaisesRegex(a.Refused, 'ARCHIVE_BYTES'):
+            a.write('legal', self.source, self.files, self.root / 'out')
+
     def test_a_link_and_an_existing_target_are_refused(self):
         (self.source / BLOB).unlink()
         (self.source / BLOB).symlink_to('/etc/hostname')
