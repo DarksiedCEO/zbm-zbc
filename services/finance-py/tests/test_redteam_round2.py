@@ -507,7 +507,7 @@ BAD_REFUND = {
     "null": on_charge(lambda c: {**c, "amount_refunded": None}), "text": on_charge(lambda c: {**c, "amount_refunded": "75000"}),
     "float": on_charge(lambda c: {**c, "amount_refunded": 75000.0}), "minus": on_charge(lambda c: {**c, "amount_refunded": -1}),
     "one cent too much": on_charge(lambda c: {**c, "amount_refunded": 75001}),
-    "zero": on_charge(lambda c: {**c, "amount_refunded": 0}), "not expanded": on_charge(lambda c: c["id"]),
+    "not expanded": on_charge(lambda c: c["id"]),
     "no charge": on_charge(lambda c: None)}
 
 
@@ -520,6 +520,18 @@ def test_m12_m21_m22_a_refund_event_is_never_used_up_by_an_odd_answer(st, name):
     assert deliver().status_code in (422, 503)
     is_not_ok(st, iid, "unclear")
     bend(st, None, None)
+    assert st.ok(deliver())["status"] == "refund_booked"
+    is_not_ok(st, iid, "gone")
+    books_equal_stripe(st)
+
+
+@pytest.mark.parametrize("sum_", [0, 100])
+def test_p45_the_refunds_themselves_count_not_the_sum_the_charge_shows(st, sum_):
+    """The charge's sum lags or was lowered: the refund is in the list with its transaction, so it is booked."""
+    iid, _, pi = paid(st)
+    st.sim.refund(pi)
+    deliver = signed(st, "charge.refunded", refund_said(st, pi))
+    bend(st, "/v1/payment_intents/", on_charge(lambda c: {**c, "amount_refunded": sum_}))
     assert st.ok(deliver())["status"] == "refund_booked"
     is_not_ok(st, iid, "gone")
     books_equal_stripe(st)

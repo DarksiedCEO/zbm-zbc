@@ -30,7 +30,7 @@ class MoneyNow:
     refunded: Decimal = M.ZERO                     # net, over all payments
     charged_back: Decimal = M.ZERO                 # net, without what is only withheld
     failed: Decimal = M.ZERO                       # bank debits and transfers the bank took back
-    by_hand: bool = False                          # money in that only Andre's own entry says
+    by_hand: bool = False                          # money in that only Andre's own entry says (set by svc_money)
     problems: list = field(default_factory=list)
 
     @property
@@ -79,9 +79,10 @@ def compute(total: Decimal, issued: bool, applied: Iterable[tuple], unapplied: I
                     out.failed -= moved
                 elif (e.get("source") or {}).get("kind") in ("stripe_dispute", "hand_dispute"):
                     out.charged_back -= moved
+                elif memo == "FH" and (e.get("source") or {}).get("kind") == "hand_refund":
+                    out.refunded -= moved
                 elif memo == "FH":
                     out.failed -= moved
-                    out.by_hand = out.by_hand or moved > 0
                 else:
                     out.came_in += moved            # the payment itself; less, if Andre reversed its entry
             out.charged_back -= held

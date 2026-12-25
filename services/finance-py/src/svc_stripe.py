@@ -1740,12 +1740,12 @@ class StripeMixin:
         """(movements not posted yet as (transaction id, signed amount), whether a refund is still pending, whether what
         was posted before refunds were read one by one can be matched). Each refund is up to two movements: the money
         that left and, when it failed, the money that came back; each under its own Stripe transaction (M3)."""
-        moves, pending, no_txn = [], False, M.ZERO
+        moves, pending = [], False
         for r in refunds.items:
             waiting = r["status"] in ("pending", "requires_action")
             if r["txn_id"] is None:
                 if waiting:
-                    pending, no_txn = True, no_txn + M.D(r["amount"])
+                    pending = True
                 elif r["status"] == "succeeded":
                     raise Unavailable("a refund's Stripe balance transaction is not readable yet; retried later")
                 continue                              # canceled, or failed before any money moved: no movement
@@ -1754,8 +1754,9 @@ class StripeMixin:
                 moves.append((r["failure_txn_id"], M.D(r["failure_amount"])))
             elif waiting or r["status"] in ("failed", "canceled"):
                 pending = True                        # its money is out, or not back yet
-        gone = -M.total(a for _, a in moves)
-        if total not in (gone, gone + no_txn):
+        # P45: whether Stripe lowers the charge's sum again when a refund fails is not relied on: the refunds themselves,
+        # one by one, are what happened; they must only explain the sum
+        if M.total(M.D(r["amount"]) for r in refunds.items) < total:
             raise Unavailable("Stripe's refunds and the charge's refunded total do not agree yet; retried later")
         st = rc.get("stripe") or {}
         if "refund_txns" in st:
@@ -1769,7 +1770,7 @@ class StripeMixin:
             if len(fits) != 1:
                 return [], pending, False
             known = {t for t, _ in moves[:fits[0]]}
-        known |= {t for t, _ in moves if self._known_movement(t)}    # also one Andre booked by hand (FH)
+        known |= {t for t, _ in moves if self._movement(t)}          # also one Andre booked by hand (FH)
         return [(t, a) for t, a in moves if t not in known], pending, True
 
     def _stripe_refund(self, op: Op, rct: str, p: StripePayment) -> Optional[str]:
@@ -2028,27 +2029,31 @@ class StripeMixin:
                   {"break_id": bid, "leg": "stripe_over_recovery", "difference": M.fmt(over)},
                   f"Break opened: refunded plus charged back exceeds the payment by {M.fmt(over)}")
 
+    def _entry_of(self, op: Op, key: str) -> Optional[dict]:
+        return self._find_entry(op, "zbm", key)
+
     def _stripe_payment_failed(self, op: Op, rc: dict, p: StripePayment) -> str:
         """A payment Finance booked as succeeded failed afterwards (an ACH debit can): the money left the Stripe
         balance; the client owes the invoice again."""
-        if rc["status"] in ("returned", "charged_back"):
+        ref, src = p.failure_txn, {"kind": "receipt_return", "id": rc["receipt_id"]}
+        ff = M.D(p.failure_fee) if p.failure_fee is not None else M.ZERO
+        if ref is None or p.failure_amount is None:
+            # P32: no movement without its own identity: "failed" alone does not say that money went back
+            if rc["status"] == "returned":
+                return "payment_failure_already_booked"
+            raise Unavailable("Stripe shows no transaction for this failure yet; retried later")
+        if self._movement(ref, op) is not None:       # booked, by whomever; the fee may be missing (Andre was first)
+            if self._entry_of(op, f"FH|{ref}"):
+                self._fee_beside(op, ref, "failure", ff, src)
             return "payment_failure_already_booked"
-        amt = -M.D(p.failure_amount) if p.failure_amount is not None else M.D(rc["amount"])
+        amt = -M.D(p.failure_amount)
         if amt <= 0:
             raise Invalid("Stripe reported a payment failure that took no money back")
         inv = op.get("invoices", rc["invoice_id"]) if rc.get("invoice_id") else None
-        src = {"kind": "receipt_return", "id": rc["receipt_id"]}
         live = rc["status"] in ("matched", "partially_refunded")      # AEGIS 5a56a3a L2: still the client's payment
         debit = J.dr("1100", amt, f"client:{inv['client_id']}") if (inv and live) else J.dr("2070", amt)
-        e = self._post(op, "zbm", [debit, J.cr("1060", amt)], "F13x", src, f"F13x|{p.payment_intent}", actor=ACTOR,
-                       fact=True)
-        ff = M.D(p.failure_fee) if p.failure_fee is not None else M.ZERO
-        if ff > 0:
-            self._post(op, "zbm", [J.dr("5020", ff), J.cr("1060", ff)], "F13x", src, f"F13xf|{p.payment_intent}",
-                       actor=ACTOR, fact=True)
-        elif ff < 0:
-            self._post(op, "zbm", [J.dr("1060", -ff), J.cr("5020", -ff)], "F13x", src, f"F13xf|{p.payment_intent}",
-                       actor=ACTOR, fact=True)
+        e = self._post(op, "zbm", [debit, J.cr("1060", amt)], "F13x", src, f"F13x|{ref}", actor=ACTOR, fact=True)
+        self._fee_beside(op, ref, "failure", ff, src)
         op.put("receipts", rc["receipt_id"], {**rc, "status": "returned", "returned": {
             "cause": "stripe_payment_failed", "failure_txn": p.failure_txn, "entry_id": e["entry_id"],
             "at": iso(self._now())}})
@@ -2140,6 +2145,9 @@ class StripeMixin:
                 self._post(op, "zbm", [J.dr("1060", -fee), J.cr("5030", -fee)], "F7a", src, f"F7af|{t['txn_id']}",
                            actor=ACTOR, fact=True)
             posted.append(t["txn_id"])
+        for t in d.txns:                              # Andre booked the money first: its fee is a part of its own (P7)
+            if self._entry_of(op, f"FH|{t['txn_id']}"):
+                self._fee_beside(op, t["txn_id"], "dispute", M.D(t["fee"]), src)
         first_seen = not rec.get("recorded")
         final = rec.get("final_status") or (rec["status"] if rec["finalized"] else None)
         if d.status not in DONE_DISPUTE:

@@ -103,8 +103,14 @@ within its own company, whatever its memo says.
 
 What is here is computed only from the journal (`src/money_now.py`, `src/svc_money.py`), each movement under its own Stripe
 or bank identity. The same account decides for every caller whether an invoice is paid and whether a page may exist.
+One movement has one identity, Stripe's transaction or the bank's own reference, and is booked once whoever reports it first:
+event, status, bank feed, return or Andre; the second one adds what is missing (a fee, a confirmation). The same reference
+with another amount or payment books nothing and opens a break. Two wires of one amount on one day have two references and
+stay two; without the bank's own reference nobody can tell them apart, so Andre must use that one.
 `POST /fin/v1/receipts/{id}/movements` (Andre only) books ONE movement Finance is missing: a Stripe one only if Stripe shows
-it now, a bank one under the hash of the bank's reference; money in by hand is shown as `by_hand` and opens a break.
+it now, a bank one under the hash of the bank's reference. Known already: 200 with `already_booked`. A bank line that counts
+for no invoice yet (the client paid a difference back) is given to this payment; a payment whose page and metadata disagree
+goes to the page's invoice. Money in by hand is shown as `by_hand` and has a break until the bank feed brings the same line.
 
 It never approves, voids or refunds (403). `src/svc_audit_desk.py`, `tests/test_audit_desk_*.py`. Not deployed: no token for
 this caller is set anywhere.

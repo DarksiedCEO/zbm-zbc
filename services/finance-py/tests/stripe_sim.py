@@ -39,6 +39,7 @@ class SimStripe:
         self.idem: dict = {}
         self.requests: list = []
         self.fail_next: list = []          # status codes to answer the next requests with
+        self.keeps_refunded = False        # True: a refund that failed leaves the charge's ``amount_refunded`` as it was
         self.extra_balance = 0             # cents moved by things Finance does not see (e.g. a monthly fee)
 
     def next_n(self) -> int:
@@ -117,13 +118,13 @@ class SimStripe:
         the list follows it with refunds and transactions that carry no money of their own in ``balance_cents``."""
         mine = [r for r in self.refunds.values() if r["payment_intent"] == pi_id]
         want = self.charges[self.pis[pi_id]["latest_charge"]]["amount_refunded"]
-        if type(want) is int:
+        if type(want) is int and not self.keeps_refunded:
             for r in reversed(mine):
                 if sum(x["amount"] for x in mine if x["status"] == "succeeded") <= want:
                     break
                 if r["status"] == "succeeded":
                     self.bounce(r["id"], real=False)
-            gap = want - sum(x["amount"] for x in mine if x["status"] == "succeeded")
+            gap = want - sum(x["amount"] for x in mine if x["status"] in ("succeeded", "pending"))
             if gap > 0:
                 mine.append(self._new_refund(pi_id, gap, real=False))
         return [{**r, "balance_transaction": r["_out"], "failure_balance_transaction": r["_back"]}
@@ -148,7 +149,8 @@ class SimStripe:
                  _back=self._refund_txn(r["amount"], refund_id, "refund_failure", real))
         if real:
             ch = self.charges[r["charge"]]
-            ch["amount_refunded"] -= r["amount"]
+            if not self.keeps_refunded:
+                ch["amount_refunded"] -= r["amount"]
             ch["refunded"] = False
 
     def _create_session(self, request: httpx.Request, form: dict) -> httpx.Response:
