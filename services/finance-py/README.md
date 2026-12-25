@@ -138,6 +138,13 @@ goes to the page's invoice. Money in by hand is shown as `by_hand` and has a bre
 It never approves, voids or refunds (403). `src/svc_audit_desk.py`, `tests/test_audit_desk_*.py`. Not deployed: no token for
 this caller is set anywhere.
 
+## Voiding an invoice that had a payment page (ADR 0061, needs Andre's approval by name)
+
+`POST /fin/v1/invoices/{id}/void` with `close_pages: true` (Andre only): every page of the invoice is closed at Stripe and read
+back. Only if Stripe says of all of them that they are expired and that nobody tried to pay, and nothing else ever happened
+to the invoice, it is voided. Paid, tried, held, disputed or refunded: 409. Not sure: 503, nothing voided (a page may be closed
+already). Without `close_pages` it is as before: any page refuses.
+
 ## Gateway callers: one route each (ADR 0023)
 
 `rail_gateway` (the internet-facing `stripe-gateway`'s caller) reaches exactly `POST /fin/v1/stripe/events`;

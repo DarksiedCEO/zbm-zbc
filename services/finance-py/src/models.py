@@ -268,6 +268,7 @@ class InvoiceVoid(Strict):
     request_id: Id
     content_sha256: Sha
     reason: Literal["issued_in_error", "client_cancelled", "duplicate_invoice"]
+    close_pages: bool = False                     # ADR 0061: also an invoice whose pages Stripe says are all expired, unpaid
 
 
 class DocRef(Strict):

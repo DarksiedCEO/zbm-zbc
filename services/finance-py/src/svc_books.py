@@ -20,7 +20,7 @@ from intelligences import i01_journal as J
 from intelligences import i02_receivables as I2
 from intelligences import i07_reconciliation as I7
 from ledger import derived_id
-from ports import ClientActivation, LegalAnswer, RegisterParameters
+from ports import ClientActivation, LegalAnswer, RegisterParameters, StripeSession
 from service import LA, Gather, InvalidReasons, Op, PostingRefused, Refused, rid, sha, sha_text
 from textguard import banned_words_in
 
@@ -673,8 +673,9 @@ class BooksMixin:
             self._commit(op)
             return resp
 
-    def _unpaid_service_original(self, inv: dict) -> dict:
-        """Conservative proof of one untouched service receivable, under self.lock."""
+    def _unpaid_service_original(self, inv: dict, expired: frozenset = frozenset()) -> dict:
+        """Conservative proof of one untouched service receivable, under self.lock. ``expired``: its payment pages that Stripe
+        itself said, in this very request, are expired and were never paid on (ADR 0061); without them any page refuses."""
         iid = inv["invoice_id"]
         if (inv.get("entity"), inv.get("kind"), inv.get("status"), inv.get("currency")) != \
                 ("zbm", "service", "issued", "USD"):
@@ -690,6 +691,8 @@ class BooksMixin:
             raise Conflict("an unassessed Checkout payment requires external review before any invoice void")
         for coll in ("receipts", "stripe_sessions", "stripe_disputes", "disputes", "refunds", "client_receipts"):
             for rec in self.db[coll].values():
+                if coll == "stripe_sessions" and rec.get("session_id") in expired:
+                    continue
                 hold = rec.get("held_compliance")
                 if any(rec.get(field) == iid for field in ("invoice_id", "reference_token", "attributed_invoice_id")) or \
                         (isinstance(hold, dict) and hold.get("attributed_invoice_id") == iid):
@@ -728,8 +731,37 @@ class BooksMixin:
                 raise Conflict("later receivable or service revenue correction requires separate review")
         return original
 
+    def _prove_pages_expired(self, request_id: str, invoice_id: str) -> frozenset:
+        """ADR 0061: close every page of this invoice at Stripe and read each one back. Only if Stripe itself says of all of them
+        that they are expired and nobody ever tried to pay is the answer their ids; tried or paid is a 409, not sure a 503. In
+        the Stripe turn, outside the lock."""
+        try:
+            self._settle_page_try("andre", request_id, invoice_id)
+        except Refused as exc:
+            raise Unavailable("Stripe has not said whether another page was made; nothing was voided, ask again") from exc
+        with self.lock:
+            mine = [dict(s) for s in self._invoice_pages(invoice_id)]
+            self._unpaid_service_original(self.db["invoices"][invoice_id], frozenset(s["session_id"] for s in mine))
+        g = Gather(self, f"voidpages|{request_id}|{iso(self._now())}", "andre", invoice_id)
+        self._close_pages(g, f"voidpages|{request_id}", invoice_id,
+                          [s["session_id"] for s in mine if s["status"] in ("open", "invoice_paid")])
+        port = self.ports.stripe_in
+        for s in mine:
+            sid = s["session_id"]
+            a = g.call("stripe", "session", (sid,), lambda sid=sid: port.session(sid), StripeSession(False))
+            if not (a.available and a.found and a.session_id == sid and a.livemode == self.cfg.stripe_livemode) \
+                    or a.status not in ("complete", "expired"):
+                raise Unavailable("Stripe did not say how a payment page of this invoice ended; nothing was voided, ask again",
+                                  ledger_event_ids=g.events)
+            if a.status != "expired" or a.payment_intent or s.get("payment_intent"):
+                raise Conflict("the client paid or tried to pay on a page of this invoice; it is not voided")
+        with self.lock:
+            if self._invoice_marked(invoice_id, []):
+                raise Conflict("Stripe reported something that is not read yet and may be about this invoice; ask again later")
+        return frozenset(s["session_id"] for s in mine)
+
     def void_invoice(self, request_id: str, invoice_id: str, body: dict) -> dict:
-        # Same order as Checkout: no remote call; serialize creation through its final commit.
+        # Same order as Checkout: serialize creation through its final commit. No remote call unless ``close_pages`` asks for it.
         with self._stripe_turn("unpaid invoice void"):
             with self.lock:
                 key, digest, ent = self._idem("andre", request_id, f"invoices/{invoice_id}/void", body)
@@ -741,7 +773,12 @@ class BooksMixin:
                     raise NotFound("no such invoice")
                 if body["content_sha256"] != inv["content_sha256"]:
                     raise Conflict("invoice changed since you read it")
-                original = self._unpaid_service_original(inv)
+            pages = self._prove_pages_expired(request_id, invoice_id) if body.get("close_pages") else frozenset()
+            with self.lock:
+                inv = self.db["invoices"][invoice_id]
+                if body["content_sha256"] != inv["content_sha256"]:
+                    raise Conflict("invoice changed since you read it")
+                original = self._unpaid_service_original(inv, pages)      # everything once more, under the lock that commits
                 op = Op(self, f"invvoid|{request_id}", "andre", invoice_id)
                 try:
                     reversal = self._post(op, "zbm", J.reversal_lines(original), "F11v",
