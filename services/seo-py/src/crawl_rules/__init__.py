@@ -24,8 +24,12 @@ JUDGES: dict[str, Rule] = {rule: next(getattr(m, rule) for m in (contact, conten
                                       if hasattr(m, rule)) for rule in RULES}
 
 
-def judge(pages: Records, links: Records, summary: Record, client: Client) -> Result:
-    """Judge one crawl by every rule in ``RULES``."""
+def judge(pages: Records, links: Records, summary: Record, client: Client, *, findings_max: int | None = FINDINGS_MAX,
+          pages_max: int | None = PAGES_MAX) -> Result:
+    """Judge one crawl by every rule in ``RULES``. ``findings_max`` limits the findings listed per rule and ``pages_max`` the
+    pages listed per finding; None lists all. The counts are exact whatever the limits."""
+    if any(limit is not None and limit < 0 for limit in (findings_max, pages_max)):
+        raise ValueError("a limit is 0 or more, or None for all")
     held, joined = list(pages), list(links)
     if summary.get("v", CONTRACT) != CONTRACT or any(r.get("v", CONTRACT) != CONTRACT for r in held):
         raise RecordError(f"the records do not follow {CONTRACT}")
@@ -36,7 +40,7 @@ def judge(pages: Records, links: Records, summary: Record, client: Client) -> Re
     not_judged: list[NotJudged] = []
     looked: list[Looked] = []
     for rule, run in JUDGES.items():
-        desk = Desk(rule)
+        desk = Desk(rule, pages_max=pages_max)
         if lacks := sorted(absent & set(READS[rule])):
             for field in lacks:
                 desk.skip(field, "the records lack a field that the rule needs")
@@ -44,7 +48,7 @@ def judge(pages: Records, links: Records, summary: Record, client: Client) -> Re
         else:
             run(site, desk)
             complete = summary["complete"]
-        found, rows, row = desk.close(complete=complete)
+        found, rows, row = desk.close(complete=complete, findings_max=findings_max)
         findings += found
         not_judged += rows
         looked.append(row)

@@ -7,6 +7,7 @@ from collections.abc import Iterable
 from urllib.parse import urlsplit
 
 from crawl_rules.site import GONE, Desk, Page, Site, grouped
+from crawl_rules.types import Record
 
 # ISO 639-1 and ISO 3166-1 alpha-2 as known in 2026; the lists change rarely.
 LANGUAGES = frozenset(
@@ -26,11 +27,23 @@ REGIONS = frozenset(
 CODE = re.compile(r"([a-z]{2})(?:-[a-z]{4})?(?:-([a-z]{2}|[0-9]{3}))?")
 
 
-def valid_code(code: str) -> bool:
-    """x-default, or a language with an optional script and an optional region (two letters, or three digits)."""
-    m = CODE.fullmatch(code.strip().lower())
-    return code.strip().lower() == "x-default" or bool(
-        m and m[1] in LANGUAGES and (m[2] is None or m[2].isdecimal() or m[2] in REGIONS))
+def code_fault(code: str) -> tuple[str, str] | None:
+    """What is wrong with a language code and what to do; None for x-default, or a language with an optional region.
+
+    Google's page on localized versions (checked 2026-12-24) takes ISO 639-1 languages and ISO 3166-1 alpha-2 regions and names
+    es-419 as not supported, though it is a valid code elsewhere. A script such as zh-Hant is let pass: not checked."""
+    text = code.strip().lower()
+    m = CODE.fullmatch(text)
+    if text == "x-default":
+        return None
+    if not m or m[1] not in LANGUAGES or not (m[2] is None or m[2].isdecimal() or m[2] in REGIONS):
+        why = "UK is not a region code; Great Britain is GB. " if re.fullmatch(r"[a-z]{2}-uk", text) else ""
+        return f"{why}Search engines ignore a language code that does not exist.", ""
+    if m[2] and m[2].isdecimal():
+        sample = " (es-MX, es-US)" if m[1] == "es" else ""
+        return ("Google does not support this code: it reads countries, not regions of the world given as a number.",
+                f"Use {m[1]}, or {m[1]} with a country{sample}.")
+    return None
 
 
 def same_page(site: Site, page: Page, url: str) -> bool:
@@ -58,10 +71,31 @@ def canonical_multiple(site: Site, desk: Desk) -> None:
 
 
 def _single_elsewhere(site: Site) -> Iterable[tuple[Page, str]]:
+    """Pages with one canonical that leads elsewhere. One that redirects back to the page is the page's own."""
     for p in site.pages:
         named = canonicals_of(p)
-        if len(named) == 1 and not same_page(site, p, named[0]):
+        end = site.end_of(named[0]) if len(named) == 1 else None
+        if len(named) == 1 and not same_page(site, p, named[0]) and not (end and end["key"] == p.r["key"]):
             yield p, named[0]
+
+
+def _dead_target(site: Site, url: str) -> str | None:
+    """How a canonical's address fails; "" when it leads to a page, redirects included, since Google follows them (checked
+    2026-12-24); None when that is not known."""
+    r, end = site.at.get(url), site.end_of(url)
+    if end is not None and end["status"] in GONE:
+        return f"redirects to {end['url']}, which answers {end['status']}" if r is not end else f"answers {end['status']}"
+    if end is not None and end["status"] == 200:
+        return ""
+    return "redirects in a circle" if r is not None and _circles(site, r) else None
+
+
+def _circles(site: Site, r: Record | None) -> bool:
+    seen: set[str] = set()
+    while r is not None and r["redirect_to"] and r["key"] not in seen:
+        seen.add(r["key"])
+        r = site.at.get(r["redirect_to"])
+    return r is not None and r["key"] in seen
 
 
 def canonical_target_bad(site: Site, desk: Desk) -> None:
@@ -73,17 +107,15 @@ def canonical_target_bad(site: Site, desk: Desk) -> None:
             desk.saw(p.url)
             continue
         target = elsewhere[p.url]
-        r = site.at.get(target)
-        if r is not None and r["state"] == "DONE" and (r["status"] in GONE or r["redirect_to"]):
-            desk.saw(p.url)
+        leads = _dead_target(site, target)
+        if leads is None:
+            desk.skip(p.url, "the canonical's address gave no clear answer")
+            continue
+        desk.saw(p.url)
+        if leads:
             a, b = urlsplit(p.url), urlsplit(target)
             moved = (a.path, a.query) == (b.path, b.query)  # only http or www differs: one setting, many pages
-            leads = f"redirects to {r['redirect_to']}" if r["redirect_to"] else f"answers {r['status']}"
             found.append(((b.scheme, b.netloc) if moved else target, (p.url, target, leads)))
-        elif r is not None and r["state"] == "DONE" and r["status"] == 200:
-            desk.saw(p.url)
-        else:
-            desk.skip(p.url, "the canonical's address gave no clear answer")
     for hits in grouped(found).values():
         url, target, leads = hits[0]
         desk.find(url, "The canonical names an address that is not a live page.", [f"canonical: {target}", f"it {leads}"],
@@ -96,10 +128,9 @@ def canonical_noindex_conflict(site: Site, desk: Desk) -> None:
     for p in site.pages:
         desk.saw(p.url)
         target = elsewhere.get(p.url)
-        r = site.at.get(target) if target else None
-        dead = r is not None and (r["status"] in GONE or r["redirect_to"])  # canonical_target_bad speaks of those
-        if p.noindex and target and not dead:
-            desk.find(p.url, "The page asks not to be indexed and at the same time names another page as the one that counts.",
+        if p.noindex and target and not _dead_target(site, target):  # canonical_target_bad speaks of a dead one
+            desk.find(p.url, "The page asks to be left out of search and names another page to stand for it. These are two "
+                             "different wishes.",
                       ["robots: noindex", f"canonical: {target}"])
 
 
@@ -111,11 +142,11 @@ def hreflang_bad_code(site: Site, desk: Desk) -> None:
     for p in site.pages:
         desk.saw(p.url)
         for h in p.x["hreflang"]:
-            if not valid_code(h["hreflang"]):
+            if code_fault(h["hreflang"]):
                 found.append((h["hreflang"].strip(), p.url))
     for code, urls in grouped(found).items():
-        why = "UK is not a region code; Great Britain is GB. " if re.fullmatch(r"[a-z]{2}-uk", code.lower()) else ""
-        desk.find(urls[0], f"{why}Search engines ignore a language code that does not exist.", [f'hreflang="{code}"'], urls)
+        wrong, do = code_fault(code) or ("", "")
+        desk.find(urls[0], wrong, [f'hreflang="{code}"'], urls, do=do)
 
 
 def _versions(site: Site, desk: Desk) -> Iterable[tuple[Page, str, str]]:

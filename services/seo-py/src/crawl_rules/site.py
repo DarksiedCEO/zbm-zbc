@@ -47,8 +47,8 @@ def words_of(text: str) -> list[str]:
 class Desk:
     """What one rule looked at, could not judge, and found."""
 
-    def __init__(self, rule: str) -> None:
-        self.rule = rule
+    def __init__(self, rule: str, *, pages_max: int | None = PAGES_MAX) -> None:
+        self.rule, self.pages_max = rule, pages_max
         self.judged: set[str] = set()
         self.left: dict[str, dict[str, None]] = defaultdict(dict)  # reason -> items, in order
         self.findings: list[Finding] = []
@@ -59,12 +59,13 @@ class Desk:
     def skip(self, item: str, reason: str) -> None:
         self.left[reason][item] = None
 
-    def find(self, url: str, wrong: str, proof: Iterable[object], pages: Iterable[str] = ()) -> None:
+    def find(self, url: str, wrong: str, proof: Iterable[object], pages: Iterable[str] = (), *, do: str = "") -> None:
         others = [p for p in dict.fromkeys(pages) if p != url]
-        self.findings.append(Finding(self.rule, url, wrong, tuple(dict.fromkeys(quote(p) for p in proof if p)), RULES[self.rule][1],
-                                     tuple(others[:PAGES_MAX]), max(0, len(others) - PAGES_MAX)))
+        self.findings.append(Finding(self.rule, url, wrong, tuple(dict.fromkeys(quote(p) for p in proof if p)),
+                                     do or RULES[self.rule][1],
+                                     tuple(others[:self.pages_max]), len(others) - len(others[:self.pages_max])))
 
-    def close(self, *, complete: bool) -> tuple[list[Finding], list[NotJudged], Looked]:
+    def close(self, *, complete: bool, findings_max: int | None = FINDINGS_MAX) -> tuple[list[Finding], list[NotJudged], Looked]:
         if not complete:
             self.skip("", "the crawl was stopped before the end")
         rows = [NotJudged(self.rule, why, len(items), tuple(i for i in items if i)[:EXAMPLES_MAX])
@@ -76,9 +77,9 @@ class Desk:
             state = State.NONE_FOUND
         else:
             state = State.PARTLY if self.judged else State.NOT_JUDGED
-        found = len(self.findings)
-        return self.findings[:FINDINGS_MAX], rows, Looked(self.rule, state, len(self.judged), len(left), found,
-                                                          max(0, found - FINDINGS_MAX))
+        listed = self.findings[:findings_max]
+        return listed, rows, Looked(self.rule, state, len(self.judged), len(left), len(self.findings),
+                                    len(self.findings) - len(listed))
 
 
 class Page:

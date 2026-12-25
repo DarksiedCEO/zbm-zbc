@@ -9,6 +9,7 @@ from typing import Any
 
 CONTRACT = "arachne.v2"
 VERSION = "seo-crawl-rules/1"
+# The limits that ``judge`` uses unless it is told others.
 PAGES_MAX = 20  # pages listed in one finding; ``more`` counts the rest
 FINDINGS_MAX = 50  # findings of one rule; ``Looked.not_listed`` counts the rest
 EXAMPLES_MAX = 5
@@ -25,9 +26,10 @@ RULES: dict[str, tuple[str, str]] = {
                  "Let the address answer 404 or 410, or send it to the page that replaced it."),
     "nap_mismatch": ("Name, address or phone that is not the business's own", "Put the business's own details there."),
     "broken_asset": ("Picture, style or script that is gone", "Restore the file or take it out of the page."),
-    "canonical_noindex_conflict": ("Page that says noindex and names another page as canonical",
-                                   "Keep one of the two: noindex to hide it, or the canonical to merge it."),
-    "canonical_target_bad": ("Canonical that does not lead to a live page", "Name the address of the live page itself."),
+    "canonical_noindex_conflict": ("Page whose noindex and canonical say two different things",
+                                   "Please decide which you want: noindex takes the page out of search, the canonical lets the "
+                                   "other page stand for it."),
+    "canonical_target_bad": ("Canonical that leads to no page", "Name the address of the live page."),
     "canonical_multiple": ("Canonicals that disagree", "Keep one canonical, in the page or in the header."),
     "js_only_content": ("Content that is there only after scripts ran", "Send the main text with the page itself."),
     "robots_blocks_asset": ("Style or script that robots.txt forbids", "Allow the file in robots.txt."),
@@ -41,7 +43,7 @@ RULES: dict[str, tuple[str, str]] = {
     "thin_page": ("Page that offers next to nothing", "Write what a visitor needs there, or take the page out."),
     "schema_incomplete": ("Offer in the markup without a price", "Add the price and currency to the markup."),
     "title_multiple": ("More than one title in a page", "Keep one title."),
-    "hreflang_bad_code": ("Language code that does not exist", "Use a valid code, such as en-GB for British English."),
+    "hreflang_bad_code": ("Language code that search engines do not read", "Use a valid code, such as en-GB for British English."),
     "hreflang_no_return": ("Language version that is not named back", "Let both pages name each other."),
     "hreflang_target_bad": ("Language version that is gone", "Name the live page, or take the entry out."),
     "description_multiple": ("Descriptions that disagree on one page", "Keep one description."),
@@ -122,7 +124,7 @@ class Looked:
     judged: int  # pages, links, files or offers, whatever the rule looks at
     not_judged: int
     found: int  # causes, listed or not
-    not_listed: int  # causes beyond FINDINGS_MAX
+    not_listed: int  # causes beyond the limit
 
 
 @dataclass(frozen=True, slots=True)
