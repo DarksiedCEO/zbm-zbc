@@ -230,12 +230,14 @@ class FakeLegal:
         return LegalAnswer(True, self.current, self.acceptance, doc_type=self.doc_types.get(doc_id),
                            acceptance_via=self.acceptance_via)
 
-    # the audit desk's price check: {acceptance_id: SowPrice}; an acceptance not listed was not given
+    # price and order of an accepted SOW: {acceptance_id: SowPrice}. Not listed: an audit SOW was not accepted; any other one is
+    # a frame large enough for every invoice a test drafts under it, for no named order
     def sow_price(self, client_id, doc_id, version, doc_sha256, acceptance_id):
         self.price_asked = getattr(self, "price_asked", []) + [(client_id, doc_id, version, doc_sha256, acceptance_id)]
         if not self.available:
             return SowPrice(False)
-        return getattr(self, "sow_prices", {}).get(acceptance_id, SowPrice(True))
+        return getattr(self, "sow_prices", {}).get(
+            acceptance_id, SowPrice(True) if doc_id.endswith(("_audit", "_recovery")) else SowPrice(True, True, True, "1000000.00"))
 
 
 class FakeRail:

@@ -299,7 +299,7 @@ def test_m5_m13_an_order_is_billed_once_whoever_drafts_and_by_whichever_link(st)
 def test_m13_the_desk_sees_onboardings_invoice(st):
     st.ok(st.post("/fin/v1/invoices", body(), caller="onboarding"), 201)
     draft(st, body(), 409)
-    st.ok(st.post("/fin/v1/invoices", body(), caller="onboarding"), 201)        # without the desk: as before
+    assert st.post("/fin/v1/invoices", body(), caller="onboarding").status_code == 409      # nor twice by himself
 
 
 def test_m5_the_order_is_checked_again_when_andre_approves(st):

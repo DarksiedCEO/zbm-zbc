@@ -72,21 +72,7 @@ class AuditDeskMixin:
         return [] if ok else [R.item("JOURNAL_INVALID", "the audit desk drafts one ZBM service invoice: one line of "
                                      f"the SOW's own kind, quantity 1, card or ACH, due in {DUE_DAYS} days, no text")]
 
-    def _one_bill_per_order(self, invoice_id: str, drafted_by: str, client_id: str, ref: dict,
-                            sow_number: str | None) -> None:
-        """M5, M13: an order is billed once. The same order is the same client with the same SOW document and version (a
-        second link for it is a second acceptance, not a second order), or the same order number (a corrected fill). The
-        rule holds whenever one of the two invoices is the audit desk's; a void invoice bills nothing. Under the lock."""
-        def same(x: dict) -> bool:
-            a, b = x["legal_ref"], ref
-            return a["acceptance_id"] == b["acceptance_id"] or (a["doc_id"], _version(a)) == (b["doc_id"], _version(b)) \
-                or bool(sow_number) and x.get("sow_number") == sow_number
-        if any(x["invoice_id"] != invoice_id and x["entity"] == "zbm" and x["status"] != "void"
-               and x["client_id"] == client_id and AUDIT_DESK in (x.get("drafted_by"), drafted_by) and same(x)
-               for x in self.db["invoices"].values()):
-            raise Conflict("this accepted SOW already has an invoice")
-
-    def _desk_known_draft(self, request_id: str, body: dict, sow_number: str | None = None) -> dict | None:
+    def _desk_known_draft(self, request_id: str, body: dict) -> dict | None:
         """The invoice this request already made, at any time after (the job may ask again hours after a crash). Under
         the lock."""
         inv = self.db["invoices"].get(rid("inv", AUDIT_DESK, request_id))
@@ -100,7 +86,6 @@ class AuditDeskMixin:
                 raise Conflict("request_id already used with a different body")
             return {"invoice": self.get_invoice(inv["invoice_id"], full=False), "ledger_event_ids": [],
                     "request_id": request_id}
-        self._one_bill_per_order(rid("inv", AUDIT_DESK, request_id), AUDIT_DESK, body["client_id"], ref, sow_number)
         return None
 
     @contextmanager

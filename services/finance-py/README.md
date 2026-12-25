@@ -81,6 +81,12 @@ W3-2 / W3-5).
 ## The audit job (`audit_desk`): six routes
 
 - `POST /fin/v1/invoices`: one line for a SOW the client accepted, at the price Legal reads from it. Andre still issues it.
+  **One order is billed once** (`src/svc_orders.py`; every caller; at the draft and again at Andre's approval): the ZBM service
+  invoices of one client, for one order and one line code, together never exceed the price Legal reads from the SOW. Same
+  order = same order number, whatever its spelling; without a number, the same SOW version or acceptance. So instalments and
+  other work (another line code) under one SOW are fine, a second full bill is a 409. An invoice of the audit desk is always
+  the whole price and stands alone. No readable price: one invoice. Legal silent: the desk gets no draft, nobody gets an
+  approval where another invoice could be doubled. Monthly invoices (retainer, subscription) are not covered.
 - `POST /fin/v1/invoices/{id}/stripe-checkout`: the payment page, only for its own invoice, never once money was seen on it.
 - `POST /fin/v1/invoices/{id}/stripe-checkout/replace`: the link went to a wrong address: the old page is closed at Stripe
   first, then a new one. `GET /fin/v1/audit-desk/drafts/{request_id}`: did this draft request make an invoice.

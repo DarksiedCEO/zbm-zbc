@@ -15,7 +15,7 @@ import chart as C
 import money as M
 import reasons as R
 from clock import iso, parse_iso
-from errors import Conflict, Invalid, NotFound
+from errors import Conflict, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
 from intelligences import i02_receivables as I2
 from intelligences import i07_reconciliation as I7
@@ -506,13 +506,20 @@ class BooksMixin:
         return self._draft_invoice(principal, request_id, body)
 
     def _draft_invoice(self, principal: str, request_id: str, body: dict) -> dict:
+        sow_number = None
         if principal == "audit_desk":
             known, sow_number = self._desk_draft_check(request_id, body)
             if known is not None:
                 return known
+        new = {"invoice_id": rid("inv", principal, request_id), "entity": body["entity"], "kind": body["kind"],
+               "client_id": body["client_id"], "legal_ref": body["legal_ref"], "drafted_by": principal,
+               "lines": [{"line_code": x["line_code"], "amount": M.fmt(I2.line_amount(x))} for x in body["lines"]]}
+        said = {} if new["invoice_id"] in self.db["invoices"] else self._ask_orders(
+            Gather(self, f"draft-orders|{principal}|{request_id}|{iso(self._now())}", "intel_02_receivables",
+                   body["client_id"]), new, own=principal != "audit_desk")
         with self.lock:
             if principal == "audit_desk":
-                known = self._desk_known_draft(request_id, body, sow_number)     # again, under the lock that drafts
+                known = self._desk_known_draft(request_id, body)                 # again, under the lock that drafts
                 if known is not None:
                     return known
             key, h, ent = self._idem(principal, request_id, "invoices", body)
@@ -547,8 +554,12 @@ class BooksMixin:
             total = I2.lines_total(body["lines"])
             now = self._now()
             iid = rid("inv", principal, request_id)
-            if principal != "audit_desk":
-                self._one_bill_per_order(iid, principal, body["client_id"], body["legal_ref"], None)
+            try:
+                self._order_rule(new, said)
+            except Unavailable:
+                if principal == "audit_desk":
+                    raise
+                # Legal is silent: a draft bills nobody, and Andre's approval asks again and waits for the answer
             inv = {"invoice_id": iid, "entity": body["entity"], "client_id": body["client_id"],
                    "campaign_id": body.get("campaign_id"), "kind": body["kind"],
                    "lines": [{"line_code": l["line_code"], "quantity": l["quantity"], "unit_price": M.fmt(l["unit_price"]),
@@ -562,7 +573,9 @@ class BooksMixin:
                    "template_vars": body.get("template_vars"), "drafted_by": principal, "drafted_at": iso(now),
                    "status": "draft", "tax_treatment": {"status": "verified" if self.counsel_verified("FIN-CQ-11")
                                                         else "unverified", "basis_row": "FIN-CQ-11"}}
-            if principal == "audit_desk" and sow_number:
+            sow_number = sow_number or next((a.sow_number for k, a in said.items() if k[3] == body["legal_ref"]["acceptance_id"]
+                                             and a.available), None)
+            if sow_number:
                 inv["sow_number"] = sow_number
             inv["content_sha256"] = sha({k: v for k, v in inv.items() if k not in ("status", "tax_treatment")})
             op = Op(self, f"inv|{iid}", "intel_02_receivables", iid)
@@ -601,6 +614,10 @@ class BooksMixin:
                 reasons += self._rows_reasons(g, ("US-ROSCA",), "FIN-22")
                 reasons += self._counsel_reasons("FIN-CQ-10")
                 reasons += I2.recurring_problems(inv)
+        said = self._ask_orders(g, inv) if body["decision"] == "approve" and not reasons else {}
+        if any(not a.available for a in said.values()):
+            reasons.append(R.item("DEPENDENCY_UNAVAILABLE:legal_37", "Legal (37) cannot say for which order this SOW was "
+                                                                     "accepted", rule="FIN-29"))
         with self.lock:
             inv = self.db["invoices"][invoice_id]
             if inv["status"] != "draft":
@@ -610,8 +627,7 @@ class BooksMixin:
             if reasons:
                 raise Refused("invoice cannot be issued", R.dedupe(reasons), ledger_event_ids=g.events)
             if body["decision"] == "approve":
-                self._one_bill_per_order(invoice_id, inv["drafted_by"], inv["client_id"], inv["legal_ref"],
-                                         inv.get("sow_number"))
+                self._order_rule(inv, said)
             now = self._now()
             op = Op(self, f"invdec|{request_id}", "andre", invoice_id, g)
             if body["decision"] == "reject":

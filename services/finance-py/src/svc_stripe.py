@@ -307,6 +307,8 @@ class StripeMixin:
         resp = ent["response"] if ent else self._stripe_checkout_make(principal, request_id, invoice_id, key, h)
         if not ent:
             self._checkout_recheck(principal, request_id, invoice_id, resp)
+            if principal == "audit_desk":            # Legal once more too, after the page is made (P38)
+                self._desk_sow_still_stands(request_id, invoice_id)
         self._checkout_last_look(principal, request_id, invoice_id, resp)
         return resp
 

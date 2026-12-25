@@ -1179,8 +1179,9 @@ from svc_stripe import StripeMixin  # noqa: E402
 from svc_alerts import AlertsMixin  # noqa: E402
 from svc_audit_desk import AuditDeskMixin  # noqa: E402
 from svc_money import MoneyMixin  # noqa: E402
+from svc_orders import OrdersMixin  # noqa: E402
 
 
-class Service(AlertsMixin, AuditDeskMixin, MoneyMixin, BooksMixin, ReceiptDeliveryMixin, MediaMixin, StripeMixin, PayablesMixin, PayeesMixin, PayoutsMixin, ReconMixin,
+class Service(AlertsMixin, AuditDeskMixin, MoneyMixin, OrdersMixin, BooksMixin, ReceiptDeliveryMixin, MediaMixin, StripeMixin, PayablesMixin, PayeesMixin, PayoutsMixin, ReconMixin,
               FinanceService):
     """The assembled Finance service."""

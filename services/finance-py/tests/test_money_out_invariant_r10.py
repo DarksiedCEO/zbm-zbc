@@ -19,7 +19,8 @@ from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 SERVICE_MODULES = ("service.py", "svc_books.py", "svc_media.py", "svc_payables.py", "svc_payees.py", "svc_payouts.py",
-                   "svc_recon.py", "svc_stripe.py", "svc_alerts.py", "svc_audit_desk.py", "svc_money.py")
+                   "svc_recon.py", "svc_stripe.py", "svc_alerts.py", "svc_audit_desk.py", "svc_money.py",
+                   "svc_orders.py")
 TARGET = "_activation"
 
 MONEY_OUT = {
