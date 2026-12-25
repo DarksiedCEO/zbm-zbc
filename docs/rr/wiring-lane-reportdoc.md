@@ -9,7 +9,7 @@ detection-py POST /revenue-recovery/report                          src/api.py
    -> rr_report_html.html_from_bytes -> rr_report.build_report      src/rr_report_html.py, src/rr_report.py
    | text/html, X-Report-SHA256, X-Report-Version
 audit-py  KeptFiles.put(job, "report", page) ... Andre releases this SHA-256 (the job, not here)
-audit-py  ReportLinks.mint / publish / revoke / status              src/report_links.py
+audit-py  the job's log says which link is live (ADR 0056)             src/links.py
 audit-py  POST /audit/v1/portal/reports/open                        src/report_desk.py, private, portal's token
    |
 client-portal-py GET /report/{token}                                src/app.py, src/report_client.py
@@ -31,7 +31,7 @@ deployment settings, the backup of audit-py's folder.
 | What was not checked is said | first screen and its own section; "nothing found" only for a check that ran |
 | Store text is data | escaped, hidden and direction characters made visible, own CSP in the page, element allowlist at the portal |
 | One scan result at most 20 MiB, one report at most 5 MiB | request limit, `KeptFiles`, renderer, portal |
-| A link ends once | expiry and revocation are on disk before they are answered; a clock that runs back revives nothing |
+| A link ends once | the job's log alone says whether it is live; an end is a record there, no clock ends or revives one |
 | Deleting a job deletes its result and report for good | one folder per job, renamed away first, finished at the next start |
 | The portal keeps nothing | no disk, no cached report; only that a link has ended is remembered, 15 minutes |
 
