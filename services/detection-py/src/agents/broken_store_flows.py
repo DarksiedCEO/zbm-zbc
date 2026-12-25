@@ -22,8 +22,8 @@ from __future__ import annotations
 from collections import Counter
 
 from zbm_schema import CauseCertainty, EntityType, EvidenceClass, Finding, LeakCategory, new_finding
-from zbm_schema.account import Account, OpenAccount, by_question
-from zbm_schema.catalog import CatalogMenuItem, CatalogProduct, StoreCatalog
+from zbm_schema.account import SCOPED, Account, OpenAccount, by_question
+from zbm_schema.catalog import OWN_LINK, CatalogMenuItem, CatalogProduct, StoreCatalog
 from zbm_schema.shown_text import quoted
 
 AGENT_ID = "broken-store-flows-v1"
@@ -33,6 +33,7 @@ M_UNBUYABLE = "bsf_unbuyable_product"
 M_ZERO_PRICE = "bsf_zero_price_variant"
 METHODOLOGY_IDS = (M_DEAD_LINK, M_EMPTY_COLLECTION, M_UNBUYABLE, M_ZERO_PRICE)
 
+LINK_TYPES = ("PRODUCT", "COLLECTION")
 _NO_FIGURE = ("No dollar figure: the catalog shows the flow is broken, not how many shoppers reached it or what they "
               "would have bought.")
 METHODOLOGY = {
@@ -82,7 +83,7 @@ def _link_findings(catalog: StoreCatalog, client_id: str) -> list[Finding]:
     out: list[Finding] = []
     for item in catalog.menu_items:
         target = item.target_id
-        if target is None or item.type not in ("PRODUCT", "COLLECTION"):
+        if target is None or item.type not in LINK_TYPES:
             continue
         is_product = target.startswith("shopify-product-")
         if item.target_kind_mismatch:
@@ -145,7 +146,7 @@ def detect(catalogs: list[StoreCatalog], *, client_id: str) -> list[Finding]:
     one catalog (the client's snapshot), and more than one is refused: links must resolve against one store."""
     if len(catalogs) != 1:
         raise ValueError("exactly one store catalog per request")
-    (catalog,) = catalogs
+    catalog = catalogs[0].resolved()
     return _link_findings(catalog, client_id) + _product_findings(catalog, client_id)
 
 
@@ -165,9 +166,20 @@ def listed(findings: list[Finding]) -> list[Finding]:
     return [f for f in findings if seen.update([f.methodology_id]) or seen[f.methodology_id] <= MAX_LISTED]
 
 
+def _elsewhere(item: CatalogMenuItem) -> bool:
+    """The store itself says that this link leads to no product and no collection, so no question is about it."""
+    return item.leads_to in ("outside", "own_other") if item.type == "HTTP" else item.type not in LINK_TYPES
+
+
+def _typed(item: CatalogMenuItem, complete: bool) -> str:
+    """A typed address that is still one after ``StoreCatalog.resolved``: it can hide a dead product (L4). A handle the
+    store does not have is no proof of a dead link, because Shopify can send an old address on to a new page."""
+    return "typed_address" if item.leads_to not in OWN_LINK else "typed_not_found" if complete else "lists_cut"
+
+
 def _not_judged_dead(item: CatalogMenuItem, products: dict, collections: dict, complete: bool) -> str | None:
-    if item.type not in ("PRODUCT", "COLLECTION"):
-        return "typed_address" if item.type == "HTTP" else "other_page"
+    if item.type == "HTTP":
+        return _typed(item, complete)
     if item.target_id is None:
         return "target_unreadable"
     p = products.get(item.target_id)
@@ -177,9 +189,9 @@ def _not_judged_dead(item: CatalogMenuItem, products: dict, collections: dict, c
 
 def _not_judged_empty(item: CatalogMenuItem, collections: dict, complete: bool) -> str | None:
     if item.type == "HTTP":
-        return "typed_address"                  # it may well lead to a collection
+        return _typed(item, complete)
     if item.type != "COLLECTION":
-        return None                             # surely not a collection, so not an empty one
+        return None                             # a product, so not an empty collection
     if item.target_id is None:
         return "target_unreadable"
     c = collections.get(item.target_id)
@@ -197,13 +209,15 @@ def _not_judged_product(p: CatalogProduct, seen: bool, answered: bool) -> str | 
 
 def close_accounts(catalog: StoreCatalog, findings: list[Finding], opened: list[OpenAccount]) -> list[Account]:
     """The four accounts of the check, closed. ``opened``: what the store reader opened, one for each question."""
+    read = len(catalog.menu_items)
+    catalog = catalog.resolved()
+    links = [i for i in catalog.menu_items if not _elsewhere(i)]
     products = {p.product_id: p for p in catalog.products}
     collections = {c.collection_id: c for c in catalog.collections}
     linked = catalog.linked_product_ids()
     complete = catalog.products_complete and catalog.collections_complete
-    why = {"dead_links": [_not_judged_dead(i, products, collections, complete) for i in catalog.menu_items],
-           "empty_collections": [_not_judged_empty(i, collections, catalog.collections_complete)
-                                 for i in catalog.menu_items],
+    why = {"dead_links": [_not_judged_dead(i, products, collections, complete) for i in links],
+           "empty_collections": [_not_judged_empty(i, collections, catalog.collections_complete) for i in links],
            "unbuyable_products": [_not_judged_product(p, catalog.shown_to_shoppers(p, linked),
                                                       any(v.available_for_sale for v in p.variants))
                                   for p in catalog.products],
@@ -212,9 +226,10 @@ def close_accounts(catalog: StoreCatalog, findings: list[Finding], opened: list[
     accounts = by_question(opened, AGENT_ID)
     out = []
     for question, method in METHOD_OF.items():
-        if accounts[question].looked_at != len(why[question]):
+        beyond = read - len(links) if question in SCOPED else 0
+        if accounts[question].looked_at != len(why[question]) + beyond:
             raise ValueError("the account does not belong to this catalog")
         n = sum(f.methodology_id == method for f in findings)
         left = Counter(w for w in why[question] if w)
-        out.append(accounts[question].close(left, found=n, listed=min(n, MAX_LISTED)))
+        out.append(accounts[question].close(left, found=n, listed=min(n, MAX_LISTED), not_covered=beyond))
     return out

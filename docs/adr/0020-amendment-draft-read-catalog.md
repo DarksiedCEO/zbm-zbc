@@ -25,8 +25,9 @@ is asked for until Andre approves this amendment and turns both switches on for 
 `RrProducts`, `RrCollections`, `RrMenus` (`store_connector/shopify_models.py`), variables `$first` / `$after` only.
 Fields requested: product `legacyResourceId handle status onlineStoreUrl` and the first 50 variants'
 `legacyResourceId availableForSale price inventoryPolicy`; collection `legacyResourceId handle productsCount { count
-precision }`; menu `handle` and items (3 levels) `id title type resourceId`. **Not** requested: product titles,
-descriptions, images, vendors, tags, inventory items, costs, menu item URLs, anything about a customer. Same session,
+precision }`; menu `handle` and items (3 levels) `id title type resourceId url`. **Not** requested: product titles,
+descriptions, images, vendors, tags, inventory items, costs, anything about a customer. If Shopify refuses `url`, the
+menus are read again without it (`catalog_fields_refused: ["menu_item_url"]` in the coverage note). Same session,
 deadline, cost budget, throttle handling, size cap and strict parsing as the orders read; caps 500 products, 250
 collections, 50 menus, 500 menu items.
 
@@ -44,7 +45,12 @@ on; with it off the status is exactly the pre-amendment one.
 Per product: id, plain-ASCII handle, status, a boolean "published to the Online Store" (the URL is dropped), up to
 50 variants (id, availability, price, inventory policy). Per collection: id, handle, product count and precision.
 Per menu item: id, menu handle, the first 64 printable characters of its title, type, depth, and the product or
-collection id it links to. In memory only, with the same retention as the order snapshot.
+collection id it links to. **The `url` of a menu item is read and dropped at once** (changed Dec 24 2026; before, it was
+not requested): while the answer is in hand, a link that was typed in as an address becomes one word: `outside`,
+`own_product` or `own_collection` with the handle, `own_other`, or `unknown` for everything odd
+(`store_connector/typed_link.py`). "Own" is the shop's myshopify domain, a relative address, or the one host its
+products' `onlineStoreUrl` carries. The address is in no kept page, no snapshot, no ledger entry, no log and no error,
+because it can hold anything: a name, a key, an attack. In memory only, with the same retention as the order snapshot.
 
 ### Section 8 "The scan" — one more agent
 
@@ -81,4 +87,5 @@ navigation menus (no customer data)".
 
 The field and scope facts above are from shopify.dev's 2026-10 Admin GraphQL reference pages (Product,
 ProductVariant, Collection, Menu, MenuItem, MenuItemType, CountPrecision), read Dec 8 2026. No real store was read;
-whether `onlineStoreUrl` needs any scope beyond `read_products` is not stated there and is assumed not.
+whether `onlineStoreUrl` needs any scope beyond `read_products` is not stated there and is assumed not, and the same for
+`MenuItem.url` beside `read_online_store_navigation`.

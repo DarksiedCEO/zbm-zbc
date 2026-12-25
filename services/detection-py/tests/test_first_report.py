@@ -57,6 +57,20 @@ def scan(tmp_path, monkeypatch) -> dict:
             "store_snapshot_id": snap["snapshot_id"], "store_coverage": snap["coverage"]}
 
 
+@pytest.fixture()
+def audited(scan) -> dict:
+    """The same scan as an audit's is: each check closed its accounts (docs/rr/contracts/check-account.md)."""
+    c = TestClient(api.app, headers=AUTH)
+    snap = c.post("/stores/snapshot", json={"client_id": "acme"}).json()
+    given = [("discount-misuse", STACK, {"orders": snap["orders"]}), ("failed-payments", FAILED, {
+        "as_of": snap["coverage"]["taken_at"], "payments": snap["payments"]})]
+    told = [c.post(f"/agents/{path}/detect",
+                   json={"client_id": "acme", **body, "accounts": snap["accounts"][check]}).json()
+            for path, check, body in given]
+    return {**scan, "findings": [f for t in told for f in t["findings"]],
+            "accounts": [a for t in told for a in t["accounts"]]}
+
+
 def test_failed_payments_are_counted_and_carry_no_dollar_figure_anywhere(scan):
     # A scan kept from before Dec 24 2026, when the check still gave the uncaptured amount.
     for f in scan["findings"]:
@@ -148,14 +162,46 @@ def test_the_figures_shown_are_exactly_the_shown_rows(seed, scan):
     assert sum(rep["evidence_counts"].values()) == len(rep["findings"])
 
 
-def test_the_command_writes_the_first_report(scan, tmp_path):
+def test_the_command_writes_the_first_report(audited, tmp_path):
     import subprocess
     import sys
     from pathlib import Path
     src, md, out = tmp_path / "scan.json", tmp_path / "r.md", tmp_path / "r.json"
-    src.write_text(json.dumps(scan))
+    src.write_text(json.dumps(audited))
     tool = Path(__file__).resolve().parents[1] / "devtools" / "rr_report.py"
     r = subprocess.run([sys.executable, str(tool), str(src), "--md", str(md), "--json", str(out), "--first"],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
-    assert json.loads(out.read_text()) == rr_report.first_report(scan) and "777.77" not in md.read_text()
+    assert json.loads(out.read_text()) == rr_report.first_report(audited) and "777.77" not in md.read_text()
+
+
+def _command(tmp_path, scan: dict, *more: str):
+    import subprocess
+    import sys
+    from pathlib import Path
+    src, md = tmp_path / "scan.json", tmp_path / "draft.md"
+    md.unlink(missing_ok=True)
+    src.write_text(json.dumps(scan))
+    tool = Path(__file__).resolve().parents[1] / "devtools" / "rr_report.py"
+    r = subprocess.run([sys.executable, str(tool), str(src), "--md", str(md), *more], capture_output=True, text=True,
+                       timeout=120)
+    return r, md.read_text(encoding="utf-8") if md.exists() else None
+
+
+@pytest.mark.parametrize("more", [(), ("--first",)])
+def test_the_markdown_file_says_first_that_it_is_not_for_a_client(more, audited, tmp_path):
+    r, text = _command(tmp_path, audited, *more)
+    assert r.returncode == 0, r.stderr
+    first, blank, rest = text.split("\n", 2)
+    assert first == "Internal draft. Do not send to a client: the client's report is the page." and not blank
+    report = rr_report.first_report(audited) if more else rr_report.build_report(audited)
+    assert rest == rr_report.render_markdown(report)                       # the report's own words are untouched
+
+
+def test_the_command_writes_no_audit_without_its_accounts(audited, tmp_path):
+    bare = {k: v for k, v in audited.items() if k != "accounts"}
+    wrong = {**audited, "accounts": audited["accounts"][:-1]}
+    for given, more in ((bare, ("--first",)), ({**audited, "accounts": []}, ("--first",)), (wrong, ("--first",)),
+                        (wrong, ())):
+        r, text = _command(tmp_path, given, *more)
+        assert r.returncode == 2 and r.stderr.startswith("refused: ") and text is None, (more, r.stderr)

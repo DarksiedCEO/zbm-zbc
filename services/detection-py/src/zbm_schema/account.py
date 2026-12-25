@@ -20,7 +20,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .limits import Id
-from .money import ExactInt
+from .money import ExactInt, PositiveMoney
 
 MAX_COUNT = 10**6
 
@@ -35,9 +35,10 @@ class Question:
 QUESTIONS: dict[str, Question] = {
     "stacked_codes": Question("discount-misuse-v1", "Discount codes used together", "order", "orders"),
     "unpaid_orders": Question("failed-payments-v1", "Payments that never completed", "order", "orders"),
-    "dead_links": Question("broken-store-flows-v1", "Menu links that lead nowhere", "menu link", "menu links"),
-    "empty_collections": Question("broken-store-flows-v1", "Menu links to empty collections", "menu link",
-                                  "menu links"),
+    "dead_links": Question("broken-store-flows-v1", "Menu links that lead nowhere",
+                           "menu link to a product or collection", "menu links to products and collections"),
+    "empty_collections": Question("broken-store-flows-v1", "Menu links to empty collections",
+                                  "menu link to a product or collection", "menu links to products and collections"),
     "unbuyable_products": Question("broken-store-flows-v1", "Products shoppers can open but not buy", "product",
                                    "products"),
     "free_items": Question("broken-store-flows-v1", "Items on sale for $0.00", "product", "products"),
@@ -66,8 +67,9 @@ WORDS: dict[str, str] = {
     "paid_later": "Unpaid orders we do not list as a finding, because a later paid order has the same items (check "
                   "them, their numbers are in the full list)",
     # menu links
-    "typed_address": "Links typed in as an address, which we did not open",
-    "other_page": "Links to another kind of page, such as a text page or a blog",
+    "typed_address": "Links typed in as an address, where we cannot tell if they lead to a product or collection",
+    "typed_not_found": "Links typed in as the address of a product or collection we did not find in your store (open "
+                       "them, to see where they lead)",
     "target_unreadable": "Links whose target we could not read",
     "link_unreadable": "Links with a record we could not read",
     "lists_cut": "Links we could not compare, because we did not read all your products and collections",
@@ -77,7 +79,7 @@ WORDS: dict[str, str] = {
     "no_versions": "Products that came without any version",
 }
 NAMED = "paid_later"         # the word whose orders are named one by one, not only counted (H1)
-MAX_NAMED = 1000             # the most orders one read holds
+MAX_NAMED = 1000             # the most orders one check is handed
 RULE_OF = {"too_new_approved": "approved_min_days", "too_new_waiting": "waiting_min_days"}
 # why a read ended before the end of the store -> the sentence
 CUTS: dict[str, str] = {
@@ -99,13 +101,36 @@ class LeftOut(BaseModel):
 
 # Orders the reader looked at itself and did not hand to the check, because they cannot be a finding of it: judged, not
 # left out. word -> the one question that knows it. A read of over 1,000 orders hands over only what can matter.
-KEPT_BACK = {"under_two_codes": "stacked_codes"}
+KEPT_BACK = {"under_two_codes": "stacked_codes", "nothing_beyond_one_code": "stacked_codes"}
+SCOPED = frozenset({"dead_links", "empty_collections"})      # about links to products and collections, not all links
+BOUNDED = frozenset({"stacked_codes", "unpaid_orders"})      # whose list the reader may cut (NotListed)
 
 
 class KeptBack(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
     word: Literal[tuple(KEPT_BACK)]
     n: ExactInt = Field(ge=1, le=MAX_COUNT)
+
+
+NAMES_FIELD = "orders_paid_later"        # in the coverage note: a check has no use for ten thousand ids
+
+
+class NotListed(BaseModel):
+    """What a large read found and does not list. The reader puts every record through the check's own code, hands over
+    the first ones, and says here what the rest comes to, so every total is that of the whole store. ``paid_later``:
+    how many orders it left out itself under that word; their ids are in the coverage note (NAMES_FIELD)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
+    found: ExactInt = Field(ge=0, le=MAX_COUNT)
+    with_amount: ExactInt = Field(default=0, ge=0, le=MAX_COUNT)
+    estimated_usd: PositiveMoney | None = None
+    paid_later: ExactInt = Field(default=0, ge=0, le=MAX_COUNT)
+
+    @model_validator(mode="after")
+    def _fits(self):
+        if self.with_amount > self.found or (self.with_amount > 0) != (self.estimated_usd is not None):
+            raise ValueError("an amount belongs to findings that have one")
+        return self
 
 
 class Rule(BaseModel):
@@ -127,40 +152,62 @@ class OpenAccount(BaseModel):
     rules: list[Rule] = Field(default_factory=list, max_length=len(RULE_OF))
     cut_by: Literal[tuple(CUTS)] | None = None
     kept_back: list[KeptBack] = Field(default_factory=list, max_length=len(KEPT_BACK))      # part of looked_at
+    not_listed: NotListed | None = None                     # its findings are part of looked_at and of found
 
     @model_validator(mode="after")
     def _adds_up(self):
         words, rules = [x.word for x in self.left_out], [r.word for r in self.rules]
         if words != sorted(set(words)) or rules != sorted(set(rules)):
             raise ValueError("each word once, in order")
-        if self.read != self.looked_at + sum(x.n for x in self.left_out):
-            raise ValueError("read is not looked_at and what was left out")
+        if self.in_scope != self.looked_at + sum(x.n for x in self.left_out):
+            raise ValueError("read is not looked_at, what was left out and what the question does not cover")
         if any(RULE_OF[w] not in rules for w in words if w in RULE_OF):
             raise ValueError("a reason that names a rule needs the rule")
         back = [x.word for x in self.kept_back]
         if back != sorted(set(back)) or any(KEPT_BACK[w] != self.question for w in back):
             raise ValueError("kept back: each word once, in order, and only for its question")
+        if self.not_listed is not None and self.question not in BOUNDED:
+            raise ValueError("this question's list is never cut by the reader")
+        if self.named_elsewhere > sum(x.n for x in self.left_out if x.word == NAMED):
+            raise ValueError("more orders named than left out")
         if self.handed_over < 0:
             raise ValueError("more kept back than looked at")
         return self
 
     @property
+    def in_scope(self) -> int:
+        """What the question is about. Only a check knows what is not, so in an open account it is all that was read."""
+        return self.read
+
+    @property
     def handed_over(self) -> int:
         """How many records the check must have been given, exactly."""
-        return self.looked_at - sum(x.n for x in self.kept_back)
+        return self.looked_at - sum(x.n for x in self.kept_back) - self.found_beyond
+
+    @property
+    def found_beyond(self) -> int:
+        """What the reader found and this check is not given."""
+        return self.not_listed.found if self.not_listed is not None else 0
+
+    @property
+    def named_elsewhere(self) -> int:
+        return self.not_listed.paid_later if self.not_listed is not None else 0
 
     def close(self, left_out: Mapping[str, int] | None = None, *, found: int, listed: int | None = None,
-              rules: Mapping[str, int] | None = None, paid_later: Iterable[str] = ()) -> "Account":
+              rules: Mapping[str, int] | None = None, paid_later: Iterable[str] = (),
+              not_covered: int = 0) -> "Account":
         """The check's last word. ``left_out``: what it could not judge, taken out of what was looked at (0 counts
         dropped); ``rules`` and ``paid_later`` (order ids, kept in the order of their numbers, never in that of the
-        read: the same store gives the same page) go with their words."""
+        read: the same store gives the same page) go with their words. What the reader found and did not hand over is
+        added to ``found``. ``not_covered``: what the question is not about, neither judged nor left out."""
         left = _merged(self.left_out, left_out)
         kept = {**{r.word: r.value for r in self.rules}, **(rules or {})}
         return Account.model_validate({
-            **self.model_dump(), "left_out": left, "looked_at": self.read - sum(x["n"] for x in left),
+            **self.model_dump(), "left_out": left, "not_covered": not_covered,
+            "looked_at": self.read - not_covered - sum(x["n"] for x in left),
             "rules": [{"word": w, "value": v} for w, v in sorted(kept.items())],
             "paid_later": sorted(paid_later, key=lambda i: (len(i), i)),
-            "found": found, "listed": found if listed is None else listed})
+            "found": found + self.found_beyond, "listed": found if listed is None else listed})
 
 
 class Account(OpenAccount):
@@ -170,22 +217,35 @@ class Account(OpenAccount):
     paid_later: list[Id] = Field(max_length=MAX_NAMED)          # the orders left out under NAMED
     found: ExactInt = Field(ge=0, le=MAX_COUNT)
     listed: ExactInt = Field(ge=0, le=MAX_COUNT)
+    not_covered: ExactInt = Field(default=0, ge=0, le=MAX_COUNT)            # menu links to other pages (SCOPED)
 
     @model_validator(mode="after")
     def _fits(self):
-        settled = sum(x.n for x in self.left_out if x.word == NAMED)
+        settled = sum(x.n for x in self.left_out if x.word == NAMED) - self.named_elsewhere
         if len(self.paid_later) != settled or len(set(self.paid_later)) != settled:
             raise ValueError("the orders with a later paid order are all named, once")
-        if self.listed > self.found:
+        if self.listed > self.found - self.found_beyond:
             raise ValueError("more listed than found")
         if self.found and not self.looked_at:
             raise ValueError("found something without looking at anything")
+        if self.not_covered and self.question not in SCOPED:
+            raise ValueError("this question covers everything that is read for it")
         return self
+
+    @property
+    def in_scope(self) -> int:
+        return self.read - self.not_covered
+
+    @property
+    def nothing_to_check(self) -> bool:
+        """The whole menu was read, and no link in it is one the question is about."""
+        return self.not_covered > 0 and not self.in_scope and self.cut_by is None
 
     @property
     def enough(self) -> bool:
         """Enough was judged, and the read went to the end: "nothing found" may stand without a warning."""
-        return bool(self.looked_at) and self.cut_by is None and self.looked_at * 100 >= ENOUGH * self.read
+        return self.nothing_to_check or (
+            bool(self.looked_at) and self.cut_by is None and self.looked_at * 100 >= ENOUGH * self.in_scope)
 
     def reasons(self) -> list[tuple[str, int]]:
         """[(sentence, how many)], the largest first."""

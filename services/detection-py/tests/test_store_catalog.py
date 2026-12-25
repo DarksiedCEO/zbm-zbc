@@ -227,7 +227,7 @@ def test_catalog_queries_are_read_only_constants_without_customer_fields_or_urls
         assert q.startswith("query ") and "mutation" not in q.lower()
         words = set(re.findall(r"[A-Za-z_]+", q))
         assert not words & set(m.FORBIDDEN_FIELDS), words & set(m.FORBIDDEN_FIELDS)
-        assert "url" not in words                               # MenuItem.url is never requested
+        assert ("url" in words) is (q is m.MENUS_QUERY)     # one form asks for it, and drops it (test_typed_link.py)
         assert "$" not in q.replace("$first", "").replace("$after", "")   # only the two pagination variables
     assert q.count("{") == q.count("}")
 
@@ -310,7 +310,7 @@ def test_unexpected_answers_are_refused(mutate):
     assert e.value.code == "STORE_RESPONSE_INVALID"
 
 
-@pytest.mark.parametrize("change", [{"type": "LINK"}, {"url": "https://example.com/x"}])     # url is never requested
+@pytest.mark.parametrize("change", [{"type": "LINK"}, {"tags": ["x"]}])     # a field never requested
 def test_a_menu_that_is_not_what_was_asked_loses_itself_only(change):
     """Round 2, L25 (coordinator's H5): until Dec 24 2026 it refused the whole read, the orders too."""
     s = _session(_with(lambda c: c["menus"][0]["items"][0].update(change)))

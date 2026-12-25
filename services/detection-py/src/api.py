@@ -1071,9 +1071,10 @@ def store_status(client_id: str) -> Response:
 
 
 @app.post("/stores/sync", dependencies=[Depends(require_auth)])
-def store_sync(req: StoreRequest = Depends(wire_body(StoreRequest))) -> Response:
+def store_sync(request: Request, req: StoreRequest = Depends(wire_body(StoreRequest))) -> Response:
+    paid = getattr(request.state, "svc_caller", None) == "audit_desk"        # its reads are for a report that is sold
     try:
-        return JSONResponse(STORE.sync(req.client_id))
+        return JSONResponse(STORE.sync(req.client_id, **({"for_audit": True} if paid else {})))
     except StoreError as e:
         return _store_error(e)
 

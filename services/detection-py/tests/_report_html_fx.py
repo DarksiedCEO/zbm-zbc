@@ -70,7 +70,8 @@ def extra_orders(stacked: int = 14) -> list[dict]:
                           "originalUnitPriceSet": {"shopMoney": {"amount": "77.77", "currencyCode": "USD"}}}])
             for i, s in enumerate(("AUTHORIZED", "AUTHORIZED", "PENDING"))]
     out.append(order(300, test=True, created=AT - timedelta(days=5)))
-    out.append(order(301, created=AT - timedelta(days=6), extra={"paymentGatewayNames": ["shopify_payments", "gift_card"]}))
+    out.append(order(301, created=AT - timedelta(days=6),
+                     extra={"paymentGatewayNames": ["shopify_payments", "gift_card"]}))
     return out
 
 
@@ -94,28 +95,33 @@ def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: 
     c = conn(CLIENT, SHOP, write_secret(work, "fake.token", TOKEN))
     c["catalog_reads"] = catalog_reads
     if max_orders:
-        c["budget"] = {"max_orders": max_orders}
+        c["budget"] = {"max_orders": max_orders, "max_cost_points": 1_000_000}
     service = StoreService(connections_file=write_connections(work, [c]), ledger=MemoryLedger(),
                            transport=fake.transport, monotonic=Clock().monotonic, sleep=Clock().sleep,
                            now=lambda: AT, compliance=AllowCompliance(), catalog_reads_enabled=catalog_reads,
                            payment_checks_enabled=payments)
     monkey(api, "STORE", service)
     http = TestClient(api.app, headers=AUTH)
+    _post(http, "/stores/sync", {"client_id": CLIENT})
+    return scan_held(http, CLIENT)
 
-    def post(path: str, body: dict) -> dict:
-        r = http.post(path, json=body)
-        if r.status_code != 200:
-            raise RuntimeError(f"{path}: {r.status_code} {r.text[:400]}")
-        return r.json()
 
-    post("/stores/sync", {"client_id": CLIENT})
-    snap = post("/stores/snapshot", {"client_id": CLIENT})
+def _post(http: TestClient, path: str, body: dict) -> dict:
+    r = http.post(path, json=body)
+    if r.status_code != 200:
+        raise RuntimeError(f"{path}: {r.status_code} {r.text[:400]}")
+    return r.json()
+
+
+def scan_held(http: TestClient, client: str) -> dict:
+    """What orchestrator-go answers for the snapshot that is held: each check runs when its records are there."""
+    snap = _post(http, "/stores/snapshot", {"client_id": client})
     findings, ran, accounts = [], [], []
 
     def run(agent: str, body: dict) -> None:
         opened = snap.get("accounts", {}).get(f"{agent}-v1")
         with_them = {"accounts": opened} if opened else {}
-        said = post(f"/agents/{agent}/detect", {"client_id": CLIENT, **body, **with_them})
+        said = _post(http, f"/agents/{agent}/detect", {"client_id": client, **body, **with_them})
         findings.extend(said["findings"])
         accounts.extend(said.get("accounts", []))
         ran.append(f"{agent}-v1")
@@ -123,14 +129,15 @@ def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: 
     for agent in ORDER_AGENTS:
         run(agent, {"orders": snap["orders"]})
     for agent, field in EMPTY_AGENTS.items():
-        run(agent, {field: [], **({"as_of": AT.isoformat()} if field == "subscriptions" else {})})
-    if catalog_reads:
+        run(agent, {field: [], **({"as_of": snap["coverage"]["taken_at"]} if field == "subscriptions" else {})})
+    if "catalog" in snap:
         run("broken-store-flows", {"catalog": snap["catalog"]})
-    if payments:
+    if "payments" in snap:
         run("failed-payments", {"as_of": snap["coverage"]["taken_at"], "payments": snap["payments"]})
-    overlaps = post("/correlation/overlaps", {"findings": findings}) if findings else {}
-    return {"scan_id": "5a" * 16, "client_id": CLIENT, "tenant_defaulted": False,
-            "data_source": f"shopify:{snap['snapshot_id']}", "as_of": AT.isoformat(), "findings": findings,
+    overlaps = _post(http, "/correlation/overlaps", {"findings": findings}) if findings else {}
+    return {"scan_id": "5a" * 16, "client_id": client, "tenant_defaulted": False,
+            "data_source": f"shopify:{snap['snapshot_id']}", "as_of": snap["coverage"]["taken_at"],
+            "findings": findings,
             "overlapping_claims": overlaps, "agents_run": ran, "non_live_data_source": False,
             "ledger_entries_written": len(findings), "ledger_events_created": len(findings) + 2,
             "ledger_events_already_present": 0, "ledger_append_retries": 0, "ledger_verify": {"valid": True},

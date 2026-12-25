@@ -298,7 +298,8 @@ def test_each_cart_is_judged_once_per_fix():
     leak = order("ordleak", "2026-01-20T00:00:00Z", recovered=False)
     good = order("orda", "2026-01-21T00:00:00Z")
     r = req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [leak, good]})]),
-                                run(S2, [entry(SHOP, p4.CART, {"orders": [leak, good, order("ordb", "2026-02-20T00:00:00Z")]})])])
+                                run(S2, [entry(SHOP, p4.CART, {
+                                    "orders": [leak, good, order("ordb", "2026-02-20T00:00:00Z")]})])])
     reps = p4.monitor(r).reports
     assert reps[0].recurred == (p4.Recurrence("fix-cart", ("shopify:ordleak",)),)
     assert status_of(reps[1], "fix-cart") == "still_fixed"           # the same cart is not alerted twice
@@ -310,7 +311,8 @@ def test_rate_limited_month_then_carried_leak_is_flagged():
     leak = order("ordleak", "2026-02-10T00:00:00Z", recovered=False)    # placed while the read was failing
     r = req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": [order("orda", "2026-01-20T00:00:00Z")]})]),
                                 run(S2, [entry(SHOP, p4.CART, {"error": "rate_limited"})]),
-                                run(S3_, [entry(SHOP, p4.CART, {"orders": [leak, order("ordb", "2026-03-20T00:00:00Z")]})])])
+                                run(S3_, [entry(SHOP, p4.CART, {
+                                    "orders": [leak, order("ordb", "2026-03-20T00:00:00Z")]})])])
     reps = p4.monitor(r).reports
     assert status_of(reps[1], "fix-cart") == "unchecked:rate_limited"
     assert reps[2].recurred == (p4.Recurrence("fix-cart", ("shopify:ordleak",)),)

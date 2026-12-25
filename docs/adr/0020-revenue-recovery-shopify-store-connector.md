@@ -317,7 +317,8 @@ scan, or a scan whose labels and figures disagree, is refused.
    untick scopes; 502 `STORE_API_VERSION_MISMATCH` means `2026-10` is no longer served — bump `API_VERSION` after
    reading the release notes.
 6. Scan: `POST /revenue-recovery/scan?client_id=<client>` on orchestrator-go; save the JSON; render
-   `python3 services/detection-py/devtools/rr_report.py scan.json --md report.md`; review it before sending.
+   `python3 services/detection-py/devtools/rr_report.py scan.json --html report.html` and review it before sending. `--md` writes an
+   internal draft, which is never sent (Dec 24 2026).
 7. To disconnect: remove the entry (the held snapshot is dropped on the next call), delete the secret files, and ask
    the client to uninstall the app or revoke the token.
 

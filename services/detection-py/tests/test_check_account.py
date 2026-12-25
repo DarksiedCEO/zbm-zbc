@@ -15,9 +15,11 @@ import api
 import rr_report_html as H
 from _audit_world import Link, Made, World, catalog, nodes
 from _report_html_fx import AT, AUTH, make_scan
+from agents import broken_store_flows as bsf
 from store_connector import accounts as open_accounts
 from store_connector import translate as translate_mod
 from zbm_schema import account as A
+from zbm_schema.catalog import StoreCatalog
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 CONTRACT = Path(__file__).resolve().parents[3] / "docs" / "rr" / "contracts" / "check-account.md"
@@ -165,3 +167,99 @@ def test_the_contract_names_every_question_word_and_cut():
         assert f"`{name}`" in text, name
     for sentence in A.WORDS.values():
         assert sentence in text, sentence
+
+
+# --- menu links: what the two questions are about, and the reader's word for a typed address (L4) ---------------------
+
+def _typed_catalog(*links: dict, products_complete=True, collections_complete=True, twin=False):
+    made = json.loads(TYPED_STORE)
+    made["products_complete"], made["collections_complete"] = products_complete, collections_complete
+    if twin:
+        made["products"].append({**made["products"][0], "product_id": "shopify-product-7", "variants": []})
+    made["menu_items"] = [{"menu_item_id": f"shopify-menu-item-{n}", "menu_handle": "main-menu", "title": f"L{n}",
+                           "type": "HTTP", "depth": 1, **link} for n, link in enumerate(links, 1)]
+    return StoreCatalog.model_validate_json(json.dumps(made))
+
+
+def _thing(n: int, handle: str, status="ACTIVE") -> dict:
+    return {"product_id": f"shopify-product-{n}", "handle": handle, "status": status,
+            "online_store_published": status == "ACTIVE", "variants_complete": True, "variants": [
+                {"variant_id": f"shopify-variant-{n}", "available_for_sale": True, "price_usd": "5.00",
+                 "inventory_policy": "DENY"}]}
+
+
+def _group(n: int, handle: str, count: int) -> dict:
+    return {"collection_id": f"shopify-collection-{n}", "handle": handle, "products_count": count,
+            "products_count_exact": True}
+
+
+TYPED_STORE = json.dumps({
+    "products_complete": True, "collections_complete": True, "menus_complete": True,
+    "products": [_thing(1, "mug"), _thing(2, "old-mug", "DRAFT")],
+    "collections": [_group(1, "mugs", 3), _group(2, "sale", 0), _group(3, "mug", 1)]})
+
+
+def _close(catalog):
+    n = len(catalog.menu_items)
+    found = bsf.detect([catalog], client_id="example-client")
+    opened = [A.opened(q, read=n if q in A.SCOPED else len(catalog.products)) for q in bsf.METHOD_OF]
+    return {a.question: a for a in bsf.close_accounts(catalog, found, opened)}, found
+
+
+@pytest.mark.parametrize("link, dead, empty", [
+    # each: (looked_at, found, the word it is left out under, not covered)
+    ({"leads_to": "outside"}, (0, 0, None, 1), (0, 0, None, 1)),
+    ({"leads_to": "own_other"}, (0, 0, None, 1), (0, 0, None, 1)),
+    ({"leads_to": "unknown"}, (0, 0, "typed_address", 0), (0, 0, "typed_address", 0)),
+    ({}, (0, 0, "typed_address", 0), (0, 0, "typed_address", 0)),
+    ({"leads_to": "own_product", "leads_to_handle": "mug"}, (1, 0, None, 0), (1, 0, None, 0)),
+    ({"leads_to": "own_product", "leads_to_handle": "old-mug"}, (1, 1, None, 0), (1, 0, None, 0)),
+    ({"leads_to": "own_product", "leads_to_handle": "mugs"}, (0, 0, "typed_not_found", 0),
+     (0, 0, "typed_not_found", 0)),
+    ({"leads_to": "own_collection", "leads_to_handle": "mugs"}, (1, 0, None, 0), (1, 0, None, 0)),
+    ({"leads_to": "own_collection", "leads_to_handle": "sale"}, (1, 0, None, 0), (1, 1, None, 0)),
+    ({"leads_to": "own_collection", "leads_to_handle": "gone"}, (0, 0, "typed_not_found", 0),
+     (0, 0, "typed_not_found", 0))])
+def test_l4_a_typed_address_is_judged_exactly_as_far_as_the_reader_can_place_it(link, dead, empty):
+    accounts, _ = _close(_typed_catalog(link))
+    for question, want in (("dead_links", dead), ("empty_collections", empty)):
+        a = accounts[question]
+        assert (a.looked_at, a.found, next((x.word for x in a.left_out), None), a.not_covered) == want, question
+        assert a.enough is (want[2] is None)
+
+
+def test_l4_a_handle_we_do_not_have_says_nothing_when_the_lists_were_cut_or_name_two():
+    link = {"leads_to": "own_product", "leads_to_handle": "gone"}
+    for part in ("products_complete", "collections_complete"):
+        accounts, found = _close(_typed_catalog(link, **{part: False}))
+        assert [x.word for x in accounts["dead_links"].left_out] == ["lists_cut"] and not found
+    accounts, _ = _close(_typed_catalog({"leads_to": "own_product", "leads_to_handle": "mug"}, twin=True))
+    assert not accounts["dead_links"].looked_at
+
+
+def test_l4_a_word_only_where_it_can_be_true_and_no_trace_where_there_is_none():
+    for bad in ({"leads_to": "own_product"}, {"leads_to": "outside", "leads_to_handle": "mug"},
+                {"leads_to_handle": "mug"}, {"leads_to": "outside", "type": "PAGE"},
+                {"leads_to": "https://example.com/products/mug"},
+                {"leads_to": "own_product", "leads_to_handle": "https://example.com/products/mug"}):
+        with pytest.raises(ValueError):
+            _typed_catalog(bad)
+    plain, told = _typed_catalog({}, {"leads_to": "outside"}).menu_items
+    assert set(plain.model_dump()) == {"menu_item_id", "menu_handle", "title", "type", "depth", "target_id"}
+    assert told.model_dump(mode="json")["leads_to"] == "outside" and "leads_to_handle" not in told.model_dump()
+
+
+def test_l4_a_recheck_never_calls_a_link_fixed_that_it_can_no_longer_place():
+    from rr_recheck_catalog import entity_gaps
+    for link, gap in (({"leads_to": "unknown"}, True), ({"leads_to": "own_product", "leads_to_handle": "gone"}, True),
+                      ({"leads_to": "own_product", "leads_to_handle": "mug"}, False), ({"leads_to": "outside"}, False)):
+        assert ("shopify-menu-item-1" in entity_gaps(_typed_catalog(link))) is gap, link
+
+
+def test_only_the_menu_questions_have_something_they_do_not_cover():
+    with pytest.raises(ValueError, match="covers everything"):
+        A.opened("stacked_codes", read=3).close(found=0, not_covered=1)
+    cut = A.opened("dead_links", read=3, cut_by="max_items").close(found=0, not_covered=3)
+    assert not cut.enough and not cut.nothing_to_check
+    unread = A.opened("dead_links", read=3, left_out={"link_unreadable": 1}).close(found=0, not_covered=2)
+    assert not unread.enough and not A.opened("dead_links", read=0).close(found=0).enough

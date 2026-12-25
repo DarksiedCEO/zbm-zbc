@@ -29,7 +29,8 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from pydantic import ValidationError
 
-from zbm_schema.account import QUESTIONS, Account
+from zbm_schema.account import NAMES_FIELD, QUESTIONS, Account, NotListed
+from zbm_schema.limits import ID_PATTERN
 from zbm_schema.catalog import CATALOG_GAP_SPECS, CatalogCountsError, catalog_gaps
 from zbm_schema.payments import MAX_INTENT_WINDOW_DAYS
 from zbm_schema.money import WIRE_PATTERN, money_context, sum_money
@@ -461,6 +462,7 @@ def _build_scan_report(scan: dict) -> dict:
 
     window = cov.get("window") or {}
     taken = _dt(cov.get("taken_at"))
+    beyond = _not_listed(scan)
     window_days, window_basis = _window_days(window, taken)
 
     agents = []
@@ -476,13 +478,17 @@ def _build_scan_report(scan: dict) -> dict:
         observed = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "OBSERVED"]
         # L-A (AEGIS wave3): MODELED has its own column and projection; it is never summed under ESTIMATED.
         estimated = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "ESTIMATED"]
+        more = beyond.get(agent_id)
+        if more is not None and more.estimated_usd is not None:
+            estimated.append(more.estimated_usd)
         modeled = [Decimal(r["amount_usd"]) for r in a_rows if r["evidence_class"] == "MODELED"]
         entry = {"agent_id": agent_id, "title": _title(agent_id), "covered": c["covered"],
                  "why": c["why"], "findings": len(a_rows),
                  "observed_usd_in_window": str(_sum(observed)) if observed else None,
                  "estimated_usd_in_window": str(_sum(estimated)) if estimated else None,
                  "modeled_usd_in_window": str(_sum(modeled)) if modeled else None,
-                 "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN")}
+                 "findings_without_figure": sum(1 for r in a_rows if r["evidence_class"] == "UNKNOWN"),
+                 **({"not_listed": more.found} if more is not None else {})}
         agents.append(entry)
         if window_days and window_days >= MIN_PROJECTION_WINDOW_DAYS and agent_id not in NO_PROJECTION_AGENTS:
             for ev_class, figures in (("OBSERVED", observed), ("ESTIMATED", estimated), ("MODELED", modeled)):
@@ -582,6 +588,31 @@ def scan_accounts(scan: dict) -> dict[str, Account]:
     return {q: out[q] for q in QUESTIONS if q in out}               # one order, whatever the result's
 
 
+_ORDER_ID = re.compile(ID_PATTERN)
+
+
+def _not_listed(scan: dict) -> dict[str, NotListed]:
+    """{check: what a large read found and does not list}: part of every total (zbm_schema/account.py)."""
+    raw = scan.get("accounts")
+    cut = [a for a in raw if isinstance(a, dict) and a.get("not_listed")] if isinstance(raw, list) else []
+    try:
+        given = [Account.model_validate_json(json.dumps(a)) for a in cut]
+    except ValidationError:
+        raise ReportInputError("an account of a check is not readable, or nobody closed it") from None
+    return {QUESTIONS[a.question].check: a.not_listed for a in given}
+
+
+def paid_later(scan: dict, accounts: dict[str, Account]) -> list[str]:
+    """Every unpaid order with a later paid one, by id: those its check named, and those the reader left out itself."""
+    here = [i for a in accounts.values() for i in a.paid_later]
+    there = (scan.get("store_coverage") or {}).get(NAMES_FIELD, [])
+    want = sum(a.named_elsewhere for a in accounts.values())
+    if not isinstance(there, list) or not all(isinstance(i, str) and _ORDER_ID.fullmatch(i) for i in there) or \
+            len(there) != want or len({*here, *there}) != len(here) + want:
+        raise ReportInputError("the orders with a later paid order are not all named")
+    return sorted(here + there, key=lambda i: (len(i), i))
+
+
 def _question_of(f: dict) -> str | None:
     if f["agent_id"] == "broken-store-flows-v1":
         return FLOW_QUESTIONS.get(str(f.get("methodology_id")))
@@ -608,7 +639,8 @@ def _without_figure(cov: dict) -> dict[str, int]:
 
 
 STATE_WORDS = {"authorized": "approved but not taken", "pending": "waiting for payment", "partially_paid": "partly paid",
-               "expired": "with an approval that ran out", "voided": "with a cancelled approval"}
+               "expired": "with an approval that ran out", "voided": "with a cancelled approval",
+               "payment_method_not_read": "paid, we do not know how"}
 
 
 def without_figure_lines(rep: dict) -> list[str]:
@@ -717,6 +749,10 @@ def render_markdown(rep: dict) -> str:
         L.append(f"| {a['title']} | {cov} | {shown} | {obs} | {est} | {mod} |")
     L += ["", "A check marked NOT COVERED had no data from this source: it found nothing because it could not look, "
           "not because there is nothing there.", "", "## Findings", ""]
+    for a in rep["agents"]:
+        if a.get("not_listed"):
+            L += [f"- {a['title']}: {a['not_listed']:,} more were found and are not listed. The totals include them.",
+                  ""]
     if not rep["findings"]:
         L += ["No findings in the covered checks for this window.", ""]
     for r in rep["findings"]:
@@ -952,7 +988,8 @@ def _payment_lines(pc: dict | None) -> list[str]:
 
 def report_from_file(path: str, rechecks_path: str | None = None, first: bool = False) -> tuple[dict, str]:
     """(report, Markdown) from a scan result file and, optionally, a file holding a JSON list of re-check results.
-    ``first``: the first client audit's scope (``first_report``), which has no re-checks."""
+    ``first``: the first client audit's scope (``first_report``), which has no re-checks. An audit's scan must say what
+    its checks judged: without its accounts, or with some that do not fit it, there is no report."""
     if first and rechecks_path is not None:
         raise ReportInputError("the first audit has no re-checks")
     with open(path, "rb") as f:
@@ -961,6 +998,8 @@ def report_from_file(path: str, rechecks_path: str | None = None, first: bool = 
     if rechecks_path is not None:
         with open(rechecks_path, "rb") as f:
             rechecks = json.loads(f.read())
+    if first or (isinstance(scan, dict) and scan.get("accounts")):
+        scan_accounts(scan)
     rep = first_report(scan) if first else build_report(scan, rechecks)
     return rep, render_markdown(rep)
 

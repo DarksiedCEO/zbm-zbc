@@ -40,10 +40,15 @@ class Made:
     copy: str = ""                  # "" | "same" | "later_refunded" | "undated_refunded"
 
 
+# links this audit does not look at: they lead to no product and no collection
+ELSEWHERE = {"page": "PAGE", "blog": "BLOG", "article": "ARTICLE", "policy": "SHOP_POLICY", "home": "FRONTPAGE",
+             "search": "SEARCH", "all products": "CATALOG", "all collections": "COLLECTIONS"}
+
+
 @dataclass(frozen=True)
 class Link:
     n: int
-    kind: str                       # "good" | "gone" | "draft" | "empty" | "full" | "typed" | "page"
+    kind: str                       # "good" | "gone" | "draft" | "empty" | "full" | "typed" | one of ELSEWHERE
 
 
 @dataclass(frozen=True)
@@ -103,7 +108,8 @@ def catalog(w: World) -> dict:
     products += [_product(100 + i, sale=False) for i in range(w.sold_out)]
     products += [_product(300 + i, price="0.00") for i in range(w.free)]
     for k in w.links:
-        kind, target = {"typed": ("HTTP", None), "page": ("PAGE", f"gid://shopify/Page/{k.n}"),
+        kind, target = {"typed": ("HTTP", None), **{k: (t, None) for k, t in ELSEWHERE.items()},
+                        "page": ("PAGE", f"gid://shopify/Page/{k.n}"),
                         "good": ("PRODUCT", "gid://shopify/Product/1"),
                         "gone": ("PRODUCT", f"gid://shopify/Product/{900_000 + k.n}"),
                         "draft": ("PRODUCT", f"gid://shopify/Product/{1000 + k.n}")}.get(
@@ -204,18 +210,19 @@ def expected_unpaid(w: World) -> Want:
                 named=frozenset(settled))
 
 
+def elsewhere(w: World) -> int:
+    return sum(k.kind in ELSEWHERE for k in w.links)
+
+
 def expected_dead(w: World) -> Want:
     kinds = Counter(k.kind for k in w.links)
-    left = Counter({"typed": kinds["typed"], "other page": kinds["page"]})
-    n = len(w.links)
-    return Want(n, n - sum(left.values()), kinds["gone"] + kinds["draft"], +left)
+    n, typed = len(w.links) - elsewhere(w), kinds["typed"]
+    return Want(n, n - typed, kinds["gone"] + kinds["draft"], +Counter({"typed": typed}))
 
 
 def expected_empty(w: World) -> Want:
-    """A typed address may lead to an empty collection; a link to a product or a page surely does not."""
-    typed = sum(k.kind == "typed" for k in w.links)
-    return Want(len(w.links), len(w.links) - typed, sum(k.kind == "empty" for k in w.links),
-                +Counter({"typed": typed}))
+    """A typed address may lead to an empty collection; a link to a product surely does not."""
+    return replace(expected_dead(w), found=sum(k.kind == "empty" for k in w.links))
 
 
 def expected_products(w: World) -> tuple[Want, Want]:
@@ -235,7 +242,7 @@ def random_world(seed: int) -> World:
     for i in range(r.randint(0, 3)):
         orders.append(Made(900 + i, round(r.uniform(8, 50), 2), codes=2,
                            copy=r.choice(("same", "later_refunded", "undated_refunded"))))
-    links = tuple(Link(n, r.choice(("good", "gone", "draft", "empty", "full", "typed", "page")))
+    links = tuple(Link(n, r.choice(("good", "gone", "draft", "empty", "full", "typed", *ELSEWHERE)))
                   for n in range(1, r.randint(1, 20)))
     return World(tuple(orders), links, sold_out=r.randint(0, 3), free=r.randint(0, 2))
 
