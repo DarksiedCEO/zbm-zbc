@@ -129,6 +129,7 @@ def test_each_kind_of_change_and_what_could_not_be_seen(twice, site):
 
 def test_after_an_incomplete_crawl_nothing_is_said_to_be_removed_or_surely_new(rig, site, tmp_path):
     many(site, 10)
+    site["/p9"], site["/deep"] = link("/deep"), "x"
     first, state = rig.go(max_pages=5)
     assert state == "BUDGET"
     second = rig.new(previous=first)
@@ -138,7 +139,9 @@ def test_after_an_incomplete_crawl_nothing_is_said_to_be_removed_or_surely_new(r
     rig.crawl(third).run()
     reader = Reader(tmp_path / "data", "acme")
     assert not any(c["certain"] for c in reader.changes(second) if c["change"] == "NEW")
-    assert "REMOVED" not in {c["change"] for c in reader.changes(third)}
+    told = {c["url"].removeprefix(HOME): c["change"] for c in reader.changes(third)}
+    assert rig.store.row(third, HOME + "/deep") is None and told["/deep"] == "UNSEEN"
+    assert "REMOVED" not in told.values()
     assert reader.summary(third)["complete"] is False
     reader.close()
 

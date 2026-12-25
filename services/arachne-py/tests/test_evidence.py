@@ -6,6 +6,7 @@ from arachne import evidence
 from arachne.evidence import Evidence, root_of
 from arachne.reader import Reader
 from arachne.record import Recorder
+from arachne.store import leaf_of
 from ledger import LedgerNotRecorded
 from test_engine import small_site
 
@@ -84,6 +85,7 @@ def test_a_ledger_that_goes_away_stops_the_crawl_after_two_batches_and_nothing_i
     "UPDATE leaf SET hash=(SELECT hash FROM leaf WHERE seq=4) WHERE seq=3", "DELETE FROM batch WHERE no=2",
     "UPDATE url SET raw_sha=(SELECT raw_sha FROM url WHERE key LIKE '%p1') WHERE key LIKE '%p2'",
     "DELETE FROM blob WHERE sha=(SELECT raw_sha FROM url WHERE key LIKE '%p2')", "UPDATE robots SET status=200",
+    "UPDATE batch SET previous_root=root WHERE no=2",
     "altered body"])
 def test_a_store_that_was_changed_afterwards_is_found_out(rig, site, book, tmp_path, harm):
     small_site(site)
@@ -98,6 +100,33 @@ def test_a_store_that_was_changed_afterwards_is_found_out(rig, site, book, tmp_p
     reader = Reader(tmp_path / "data", "acme")
     assert reader.verify(crawl)
     reader.close()
+
+
+def test_a_row_changed_together_with_its_hash_is_found_out_by_the_root(rig, site, book, tmp_path):
+    small_site(site)
+    crawl = rig.new()
+    run(rig, book, crawl)
+    with rig.store.tx() as con:
+        con.execute("UPDATE url SET status=200 WHERE key LIKE '%missing'")
+        row = con.execute("SELECT * FROM url WHERE key LIKE '%missing'").fetchone()
+        con.execute("UPDATE leaf SET hash=? WHERE key=?", (leaf_of(row), row["key"]))
+    reader = Reader(tmp_path / "data", "acme")
+    fault, = reader.verify(crawl)
+    assert fault.startswith("batch ")
+    reader.close()
+
+
+def test_the_end_is_not_told_while_a_batch_is_missing(rig, site, book):
+    small_site(site)
+    tell = book.record_event
+
+    def no_batches(**event):
+        if event["event_type"] == "crawl_batch":
+            raise LedgerNotRecorded("not this one")
+        tell(**event)
+    book.record_event = no_batches
+    crawl = rig.new()
+    assert run(rig, book, crawl, batch=100) == "WAITING_LEDGER" and book.of("crawl_finished") == []
 
 
 def test_a_stopped_crawl_says_how_far_it_came(rig, site, book):

@@ -57,6 +57,8 @@ def test_after_its_time_a_site_is_gone_and_its_hashes_still_give_the_roots(old, 
     assert purge(store, Recorder(book)) == []
     now[0] += 89 * DAY
     page = packed(store, first, f"{HOME}/{SECRET}")
+    with store.tx() as con:                            # what the site answers to an address that cannot exist
+        con.execute("UPDATE crawl SET probe_sketch=? WHERE id=?", (SECRET, first))
     assert purge(store, Recorder(book)) == [] and on_disk(tmp_path, SECRET) and on_disk(tmp_path, page)
     with store.tx() as con:
         con.execute("UPDATE crawl SET finished=? WHERE id=?", (now[0], other))
@@ -248,6 +250,11 @@ def test_a_crawl_that_lost_texts_is_not_taken_up_again_and_not_built_on(weekly, 
     drop_unseen_texts(store, Recorder(book), 2)
     with pytest.raises(ValueError):
         Crawl(store, rig.door, crawls[0], None)
+    tag = {"ETag": '"1"'}
+    site["/gone"] = lambda h: (304, {}, "") if h.headers.get("If-None-Match") else (200, tag, "back again")
+    with store.tx() as con:                            # the old answer had a validator, and its text is gone
+        con.execute("UPDATE url SET headers=? WHERE crawl=? AND key=?", (json.dumps({"etag": '"1"'}), crawls[0],
+                                                                         HOME + "/gone"))
     site["/"] = link("/a", "/gone")
     again = rig.new(previous=crawls[0])
     assert rig.crawl(again).run() == "COMPLETE" and rig.rows(again)["/gone"]["outcome"] == "FETCHED"

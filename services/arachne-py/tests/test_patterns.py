@@ -5,7 +5,8 @@ import hashlib
 import pytest
 
 from arachne.reader import Reader
-from arachne.urls import pattern
+from arachne.store import Found
+from arachne.urls import parse, pattern
 from test_engine import HOME, link, prose
 
 
@@ -71,14 +72,17 @@ def test_a_catalogue_of_one_pattern_is_read_whole(rig, site, related, listing):
 
 
 def test_what_a_closed_pattern_left_out_is_read_when_an_ordinary_page_names_it(rig, site):
-    way = [f"/{chr(97 + i // 26)}{chr(97 + i % 26)}/x" for i in range(30)]
-    site["/"] = link("/visit-0/?sid=1", way[0])
+    site["/"] = link("/visit-0/?sid=1")
     site["/visit-0/"] = endless("", lambda p, n: [f"/visit-0/?sid={int(p.split('=')[1]) + 1}"])
-    for here, there in zip(way, way[1:]):
-        site[here] = prose(here) + link(there)
-    site[way[-1]] = link("/visit-0/?sid=12", "/visit-0/?sid=900")
-    crawl, _ = rig.go(pattern_samples=10)
-    assert "/visit-0/?sid=12" in site.paths() and "/visit-0/?sid=900" in site.paths()
+    site["/o"] = link("/visit-0/?sid=12", "/visit-0/?sid=900")
+    c = rig.crawl(rig.new(pattern_samples=10))
+    c.start()
+    while not rig.store.closed(c.id):
+        assert c.step() is not None
+    assert "/visit-0/?sid=12" not in site.paths()
+    rig.store.add(c.id, [Found(parse(HOME + "/o"), depth=1)])      # an ordinary page turns up only now
+    assert c.run() == "COMPLETE"
+    assert {"/visit-0/?sid=12", "/visit-0/?sid=900"} <= set(site.paths())
     assert "/visit-0/?sid=901" not in site.paths()
 
 

@@ -23,7 +23,7 @@ def told(rig, site, tmp_path):
     site["/robots.txt"] = "User-agent: *\nDisallow: /secret\n"
     site["/sitemap.xml"] = f"<urlset><url><loc>{HOME}/secret</loc></url><url><loc>{HOME}/orphan</loc></url></urlset>"
     nav = link("/a", "/twin", "/r1", "/l1", "/broken", "/late", "http://other.test/ok", "http://other.test/no",
-               "http://nowhere.test/")
+               "http://nowhere.test/", "http://10.0.0.1/")
     site["/"] = ("<title>Home</title><h1>x</h1><form action=/s></form><form method=post action=/p></form>"
                  f"<form action=http://other.test/s></form><nav>{nav}</nav>")
     site["/a"] = site["/twin"] = prose(1)
@@ -83,7 +83,8 @@ def test_the_feed_for_marcus(told):
     assert pages["/"]["links_complete"] and {k["place"] for k in pages["/"]["links"]} == {"navigation"}
     assert pages["/broken"]["status"] == 404 and type(pages["/broken"]["status"]) is int
     assert {c["url"]: c["state"] for c in feed["target_checks"]} == {
-        "http://other.test/ok": "ok", "http://other.test/no": "not_found", "http://nowhere.test/": "no_such_host"}
+        "http://other.test/ok": "ok", "http://other.test/no": "not_found", "http://nowhere.test/": "no_such_host",
+        "http://10.0.0.1/": "unclear"}
 
 
 def test_a_page_with_more_links_than_are_kept_does_not_claim_to_be_complete(rig, site, tmp_path):
@@ -98,14 +99,15 @@ def test_the_summary_counts_what_was_spent(told):
     reader, crawl = told
     s = reader.summary(crawl)
     assert s["complete"] and s["requests"] == sum(s["requests_by_purpose"].values())
-    assert s["failed"] == {"DNS_FAILED": 1} and s["skipped"] == {"ROBOTS": 1} and s["per_1000_pages"]["requests"] > 1000
+    assert s["failed"] == {"DNS_FAILED": 1, "REFUSED_ADDRESS": 1} and s["skipped"] == {"ROBOTS": 1}
+    assert s["per_1000_pages"]["requests"] > 1000
 
 
 def test_the_summary_says_how_long_each_export_is(told):
     reader, crawl = told
     want = reader.summary(crawl)["records"]
     assert want == {n: len(list(getattr(reader, n)(crawl))) for n in ("pages", "links", "changes", "robots")}
-    assert want["links"] > 5 and want["robots"] == 3
+    assert want["links"] > 5 and want["robots"] == 4
 
 
 def test_robots_txt_as_the_crawl_went_by_it(rig, site, tmp_path, monkeypatch):

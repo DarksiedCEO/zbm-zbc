@@ -59,6 +59,8 @@ class NoDoor(Outbound):
 def test_a_crawl_without_a_basis_sends_nothing_even_when_it_was_under_way(tmp_path):
     store, door = TenantStore(tmp_path, "acme"), NoDoor(Control(tmp_path))
     crawl = store.create_crawl(parse("https://shop.example/"), ["shop.example"], Config().as_dict())
+    Crawl(store, door, crawl, None).start()
+    assert store.crawl(crawl)["state"] == "REFUSED", "before the first step already"
     assert Crawl(store, door, crawl, None).run(1) == "REFUSED"
     assert store.crawl(crawl)["stopped_by"] == "NO_BASIS"
     store.set_state(crawl, "RUNNING")
