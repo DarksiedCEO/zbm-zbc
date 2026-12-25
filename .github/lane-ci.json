@@ -1,0 +1,5 @@
+{
+ "go": false,
+ "service": "finance-py",
+ "shards": 8
+}
