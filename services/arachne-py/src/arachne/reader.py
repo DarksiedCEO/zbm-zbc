@@ -199,11 +199,13 @@ class Reader:
         hosts = json.loads(self.store.crawl(crawl)["hosts"])
         for r in self.store.all("SELECT url, extract_sha, rendered_extract_sha AS r FROM url WHERE crawl=? AND"
                                 " kind='PAGE' AND extract_sha IS NOT NULL ORDER BY seq", crawl):
+            source = {k["url"] for k in json.loads(self.store.get(r["extract_sha"]))["links"]}
             for link in json.loads(self.store.get(r["r"] or r["extract_sha"]))["links"]:
                 target = urls.parse(link["url"])
                 row = self.store.row(crawl, target.key)
                 yield {"v": CONTRACT, "crawl_id": crawl, "from": r["url"], "to": link["url"], "to_key": target.key,
                        **{k: link[k] for k in ("text", "alt", "rel", "nofollow", "kind", "place")},
+                       "in_source": link["url"] in source,
                        "internal": urls.in_scope(target, hosts), "to_status": row["status"] if row else None,
                        "to_state": row["state"] if row else "NOT_CHECKED"}
 

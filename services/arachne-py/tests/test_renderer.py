@@ -5,6 +5,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -47,6 +48,11 @@ def test_an_app_that_is_empty_without_its_scripts_is_crawled_whole(rig, site, tm
         site[api] = data(f"Page {p}", prose(p) + link("/a", "/b"))
     site["/app.js"] = (200, {"Content-Type": "text/javascript"}, APP)
     state, pages, summary = go(rig, tmp_path)
+    reader = Reader(tmp_path / "data", "acme")
+    links = list(reader.links(summary["crawl_id"]))
+    assert links and not any(k["in_source"] for k in links)
+    assert reader.raw(summary["crawl_id"], HOME + "/a") == SHELL.encode()
+    reader.close()
     assert state == "COMPLETE" and set(pages) == {"/", "/a", "/b"}
     assert all(p["render"] == "NEEDED_OK" and p["extract"]["links"] == [] for p in pages.values())
     assert pages["/a"]["rendered_extract"]["headings"] == [{"level": 1, "text": "Page /a", "alt": ""}]
@@ -121,8 +127,10 @@ def nothing(*_):
     raise AssertionError("no request was expected")
 
 
-def chromes():
-    return subprocess.run(["pgrep", "-f", "arachne-chrome-"], capture_output=True, text=True).stdout.split()
+def chromes(maker=None):
+    """Browsers of this test run only: others on the machine may be rendering too."""
+    name = f"arachne-chrome-{maker or os.getpid()}-"
+    return subprocess.run(["pgrep", "-f", name], capture_output=True, text=True).stdout.split()
 
 
 @pytest.mark.parametrize("body, reason", [
@@ -190,13 +198,18 @@ def test_a_crawler_that_is_killed_leaves_no_browser_behind():
                              stdout=subprocess.PIPE)
     child.stdout.readline()
     end = time.monotonic() + 60
-    while not chromes() and time.monotonic() < end:
+    while not chromes(child.pid) and time.monotonic() < end:
         time.sleep(0.1)
     time.sleep(1)
     os.kill(child.pid, signal.SIGKILL)
     child.wait()
     child.stdout.close()
     end = time.monotonic() + 60
-    while chromes() and time.monotonic() < end:
+    while chromes(child.pid) and time.monotonic() < end:
         time.sleep(0.2)
-    assert chromes() == []
+    assert chromes(child.pid) == []
+    left = list(Path(tempfile.gettempdir()).glob(f"arachne-chrome-{child.pid}-*"))
+    ours = Path(tempfile.mkdtemp(prefix=f"arachne-chrome-{os.getpid()}-"))
+    Renderer()
+    assert len(left) == 1 and not left[0].exists() and ours.exists()
+    ours.rmdir()

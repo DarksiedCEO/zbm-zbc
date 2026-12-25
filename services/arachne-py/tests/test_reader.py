@@ -69,6 +69,7 @@ def test_a_page_and_its_place_in_the_site(told):
 def test_links_know_what_their_target_answered(told):
     reader, crawl = told
     links = {k["to"]: k for k in reader.links(crawl) if k["from"] == HOME + "/"}
+    assert all(k["in_source"] for k in links.values())
     assert (links[HOME + "/broken"]["to_status"], links[HOME + "/broken"]["internal"]) == (404, True)
     assert links["http://nowhere.test/"]["to_state"] == "FAILED"
 
@@ -155,12 +156,13 @@ def test_the_fields_that_were_there_before_are_still_there(told):
     assert OLD_PAGE <= set(reader.page(crawl, HOME + "/"))
 
 
-OLD_SUMMARY = set("""v crawl_id previous_crawl_id seed state stopped_by complete created_at finished_at counts pages
-skipped failed closed_patterns urls_dropped requests requests_by_purpose wire_bytes renders repeated_after_crash soft_404_site
-lastmod_trusted per_1000_pages""".split())
+OLD_SUMMARY = set("""
+v crawl_id previous_crawl_id seed state stopped_by complete created_at finished_at counts pages
+skipped failed closed_patterns urls_dropped requests requests_by_purpose wire_bytes renders repeated_after_crash
+soft_404_site lastmod_trusted per_1000_pages""".split())
 OLD_PAGE = set("""v crawl_id url key kind state reason status outcome fetched_at checked_at ttfb_ms ms wire_bytes
-headers redirect_to redirect_chain redirect_loop depth found_on found_by in_sitemap lastmod raw_sha256 rendered_sha256 render
-soft_404 duplicate_of extract rendered_extract second_look sitemap anchored""".split())
+headers redirect_to redirect_chain redirect_loop depth found_on found_by in_sitemap lastmod raw_sha256 rendered_sha256
+render soft_404 duplicate_of extract rendered_extract second_look sitemap anchored""".split())
 
 
 def test_a_reader_sees_one_tenant_and_changes_nothing(told, tmp_path):

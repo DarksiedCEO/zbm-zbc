@@ -91,7 +91,16 @@ evidence ledger); the identity is a plain browser's, never a search engine's. Ev
 `NO_CONSENT`. A site that recognises search engines by address cannot be caught this way: `SAME` does not exclude it.
 
 ## `link` record
-`{v, crawl_id, from, to, to_key, text, rel, nofollow, kind, internal, to_status, to_state}`; one per link per page.
+`{v, crawl_id, from, to, to_key, text, alt, rel, nofollow, kind, place, in_source, internal, to_status, to_state}`; one per
+link per page. Links of a rendered page are those of the rendered page; `in_source` is false for one that only a script
+put there.
+
+## Source and rendered page, kept apart
+`raw_sha256`, `r.raw()` and `extract` are always and only what the server sent. `rendered_sha256`, `r.rendered()` and
+`rendered_extract` are always and only what Chrome held after the page's scripts ran; both null when it was not rendered.
+`soft_404` and `duplicate_of` rest on the rendered page when `render` is `NEEDED_OK` and on the source in every other
+case. A `change` compares rendered with rendered when both crawls rendered the page, otherwise source with source, never
+one with the other; when only one of them has the rendered page and it was needed, equal sources give `UNSEEN`. `depth` and `found_on` follow the links of both. A finding must say which of the two it read.
 
 ## `change` record (against the crawl it continued)
 `{v, crawl_id, previous_crawl_id, url, change, certain, fields, before_status, after_status}`; `certain` is false for
@@ -129,7 +138,7 @@ missing from such a pattern says nothing), `urls_dropped`, `requests`, `requests
 **Absence is a finding only when `complete` is true.**
 
 ## Changes
-- `links[].place` and `alt`, `links_feed`, `checked_at`, `lastmod`, `page_date`, `links_other`, the pace, `closed_patterns`, `TRAP_PATTERN`, `blocks`, `offers`,
+- `links[].place` and `alt`, `links_feed`, `checked_at`, `lastmod`, `page_date`, `links_other`, the pace, `closed_patterns`, `TRAP_PATTERN`, `links[].in_source`, `blocks`, `offers`,
   the `robots` record,
   `tenant`, `last_root`, `rows` and `records` in the summary, `nap[].place` and more name sources, `tel[].place`: added on Dec 24
   after v2 was announced; nothing announced was changed or removed.

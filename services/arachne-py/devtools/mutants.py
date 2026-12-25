@@ -167,12 +167,12 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ('if paused.get("frameId") != self.frame:', "if False:"),
         ("if any(host == t or", "if None and any(host == t or"),
         ('if why in ("navigation", "frame"):', "if False:"),
-        ("if _memory(self.pid) > self.memory:", "if False:"),
-        ("            self.guard()\n            if _memory", "            if _memory"),
+        ("if sum(_below(self.pid).values()) > self.memory:", "if False:"),
+        ("            self.guard()\n            if sum(", "            if sum("),
         ("if now >= self.end:", "if False:"),
         ('ask = {"expression": code, "contextId": world,', 'ask = {"expression": code,'),
         ('"event-stream" in', '"no such thing" in'),
-        ("os.killpg(child, signal.SIGKILL)", "pass"),
+        ("os.killpg(leader, signal.SIGKILL)", "pass"),
     ]),
     "coordinator": (["test_coordinator.py"], [
         ("(self.last_turn.get(r.tenant, 0), r.served)", "r.served"),
@@ -194,7 +194,9 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ('if not whole or root_of(leaves, before) != b["root"]:', "if not whole:"),
         ("if self._open(crawl):\n                return False", "if False:\n                return False"),
     ]),
-    "watcher": (["test_incremental.py"], [
+    "watcher": (["test_watcher.py", "test_incremental.py"], [
+        ("if rendered else", "if new['rendered_sha'] else"),
+        ('and "NEEDED_OK" in (old["render"], new["render"])', "and False"),
         ('("REMOVED" if whole else "UNSEEN")', '"REMOVED"'),
         ('"certain": change != "NEW" or certain', '"certain": True'),
         ("if not _seen(new):\n", "if False:\n"),

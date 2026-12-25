@@ -24,9 +24,23 @@ def _seen(row: sqlite3.Row | None) -> bool:
     return row is not None and row["state"] == "DONE" and row["status"] not in TRANSIENT
 
 
-def _print_of(store: TenantStore, row: sqlite3.Row) -> dict | None:
-    sha = row["rendered_extract_sha"] or row["extract_sha"]
-    return fingerprint(json.loads(store.get(sha))) if sha else None
+def _print_of(store: TenantStore, row: sqlite3.Row, column: str) -> dict | None:
+    return fingerprint(json.loads(store.get(row[column]))) if row[column] else None
+
+
+def _compared(store: TenantStore, old: sqlite3.Row, new: sqlite3.Row) -> tuple[str, list[str]]:
+    """Rendered page against rendered page when both crawls have one, otherwise source against source. If one of the
+    two needed its scripts and the other was not rendered, equal sources say nothing about what a visitor sees."""
+    rendered = bool(old["rendered_sha"] and new["rendered_sha"])
+    body, extract = ("rendered_sha", "rendered_extract_sha") if rendered else ("raw_sha", "extract_sha")
+    told = {"state": "UNCHANGED", "changed_fields": []}
+    if old[body] != new[body]:
+        told = diff.change_detect(_print_of(store, old, extract), _print_of(store, new, extract), "OK")
+        if told["state"] not in ("CHANGED", "UNCHANGED"):
+            return "CHANGED", ["body"]                 # one of the two is not a page of text
+    if told["state"] == "UNCHANGED" and not rendered and "NEEDED_OK" in (old["render"], new["render"]):
+        return "UNSEEN", []
+    return told["state"], told["changed_fields"]
 
 
 def _judge(store: TenantStore, old: sqlite3.Row | None, new: sqlite3.Row | None, whole: bool) -> tuple[str, list[str]]:
@@ -44,12 +58,7 @@ def _judge(store: TenantStore, old: sqlite3.Row | None, new: sqlite3.Row | None,
         return "STATUS", ["status"]
     if old["redirect_to"] != new["redirect_to"]:
         return "CHANGED", ["redirect_to"]
-    if (old["raw_sha"], old["rendered_sha"]) == (new["raw_sha"], new["rendered_sha"]):
-        return "UNCHANGED", []
-    told = diff.change_detect(_print_of(store, old), _print_of(store, new), "OK")
-    if told["state"] in ("CHANGED", "UNCHANGED"):
-        return told["state"], told["changed_fields"]
-    return "CHANGED", ["body"]                         # one of the two is not a page of text
+    return _compared(store, old, new)
 
 
 def count(store: TenantStore, crawl: str) -> int:

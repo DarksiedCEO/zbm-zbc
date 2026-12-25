@@ -33,8 +33,10 @@ from primitives import Killed
 
 CHROME = "/usr/bin/google-chrome"
 NOBODY = "65534"
+PROFILE = "arachne-chrome-"
 MESSAGE_MAX = 64 * 1024 ** 2
 REQUESTS_MAX = 80                  # sub-requests of one page
+GONE_S = 20.0                      # for the killed processes to disappear
 SETTLE_S = 0.6                     # quiet time after the last request before the page counts as finished
 FETCHED_TYPES = ("Script", "XHR", "Fetch")
 EMPTY_TYPES = {"Stylesheet": "text/css"}
@@ -125,6 +127,7 @@ class Renderer:
         test = subprocess.run([*_box(), "true"], capture_output=True, timeout=30)
         if test.returncode != 0:
             raise RendererUnavailable("no empty network namespace: " + test.stderr.decode(errors="replace")[:200])
+        _sweep()
 
     def render(self, url: str, body: bytes, headers: dict, fetch: Callable[..., Answer], guard: Callable[[], None],
                max_bytes: int, deadline_s: float = 45.0) -> Rendered:
@@ -133,7 +136,7 @@ class Renderer:
 
     def _render(self, url: str, body: bytes, headers: dict, fetch: Callable[..., Answer], guard: Callable[[], None],
                 max_bytes: int, deadline_s: float) -> Rendered:
-        profile = tempfile.mkdtemp(prefix="arachne-chrome-")
+        profile = tempfile.mkdtemp(prefix=f"{PROFILE}{os.getpid()}-")
         if os.geteuid() == 0:
             os.chown(profile, int(NOBODY), int(NOBODY))
         fds: list[int] = []
@@ -154,9 +157,7 @@ class Renderer:
             raise RenderFailed("BROWSER_DIED") from None
         finally:
             if child:
-                with contextlib.suppress(ProcessLookupError):
-                    os.killpg(child, signal.SIGKILL)
-                os.waitpid(child, 0)
+                _end(child)
             for end in fds:
                 os.close(end)
             shutil.rmtree(profile, ignore_errors=True)
@@ -206,7 +207,7 @@ class _Page:
             raise RenderFailed("TIMEOUT")
         if now >= self.next_look:
             self.guard()
-            if _memory(self.pid) > self.memory:
+            if sum(_below(self.pid).values()) > self.memory:
                 raise RenderFailed("MEMORY")
             self.next_look = now + 0.25
         return self.pipe.read(min(wait, self.end - now))
@@ -336,8 +337,16 @@ class _Page:
                                                 "body": base64.b64encode(body).decode()}, self.session)
 
 
-def _memory(leader: int) -> int:
-    """Resident bytes of everything below ``leader`` (Linux)."""
+def _sweep() -> None:
+    """Removes the profiles of our own crawlers that were killed. The name holds the process that made it."""
+    for folder in Path(tempfile.gettempdir()).glob(PROFILE + "*-*"):
+        maker = folder.name.removeprefix(PROFILE).partition("-")[0]
+        if maker.isdecimal() and not Path(f"/proc/{maker}").exists():
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def _below(leader: int) -> dict[int, int]:
+    """Every process started by ``leader``, itself included, with its resident bytes (Linux)."""
     children: dict[int, list[int]] = {}
     size: dict[int, int] = {}
     for entry in Path("/proc").iterdir():
@@ -346,9 +355,20 @@ def _memory(leader: int) -> int:
                 parts = (entry / "stat").read_text().rpartition(")")[2].split()
                 children.setdefault(int(parts[1]), []).append(int(entry.name))
                 size[int(entry.name)] = int(parts[21]) * os.sysconf("SC_PAGE_SIZE")
-    total, todo = 0, [leader]
+    found, todo = {}, [leader]
     while todo:
         pid = todo.pop()
-        total += size.get(pid, 0)
+        found[pid] = size.get(pid, 0)
         todo += children.get(pid, [])
-    return total
+    return found
+
+
+def _end(leader: int) -> None:
+    """Kills the namespace and waits until every process that was in it is gone, not only the first."""
+    family = _below(leader)
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(leader, signal.SIGKILL)
+    os.waitpid(leader, 0)
+    end = time.monotonic() + GONE_S
+    while any(Path(f"/proc/{pid}").exists() for pid in family) and time.monotonic() < end:
+        time.sleep(0.02)
