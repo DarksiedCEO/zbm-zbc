@@ -1189,7 +1189,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                           'by this run',
                     'JSON_VALUES_LIMIT': 100000,
                     'JSON_STRING': {'re': '"(?:[^"\\\\]|\\\\.)*"', 'flags': 32},
-                    'ISO_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})',
+                    'ISO_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-5][0-9])',
                                     'flags': 32},
                     'INSTANT_PREFIX': {'re': '[0-9]{4}', 'flags': 32},
                     'COMMITTED_STEPS': {'tuple': ['closed-configuration', 'secret-commit', 'compliance-commission', 'routing',
@@ -1206,7 +1206,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                      'run the change: deploy it once more, then read back again',
                     'TYPED_INSTANT': {'re': '([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt '
                                             ']{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ '
-                                            ']?([Zz]|UTC|[+-][0-9]{2}:?[0-9]{2})',
+                                            ']?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])',
                                       'flags': 32},
                     'NOTE_THE_TIME': 'note the time now, before you approve the last commit of this step: the close file needs '
                                      'it. committed_at: the clock time just BEFORE you approved the last commit of this step, '
@@ -1847,7 +1847,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                  'ADMISSION_NEVER': {'dict': [['volume', {'tuple': ['id', 'serviceId', 'mountPath', 'sizeMB', 'region']}],
                                               ['environment', {'tuple': ['isEphemeral']}], ['service', {'tuple': ['mounts']}],
                                               ['admin service', {'tuple': ['deploy:startCommand']}]]},
-                 'CANONICAL_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})',
+                 'CANONICAL_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-5][0-9])',
                                        'flags': 32},
                  'HOSTNAME': {'re': '(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+',
                               'flags': 32},

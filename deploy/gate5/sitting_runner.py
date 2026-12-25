@@ -789,7 +789,7 @@ def secret_scan(text, obj, code='EVIDENCE_MAY_CONTAIN_SECRET'):
 # any other string Python reads as an instant (hour-only offset, comma decimal, basic format, space separator...)
 # refuses EVIDENCE_TIMESTAMP_NOT_CANONICAL, so one capture has one spelling. An instant outside datetime's range
 # refuses EVIDENCE_TIMESTAMP_INVALID (never an OverflowError).
-ISO_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})')
+ISO_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-5][0-9])')
 # Round 8 (rt-gremlin encoding-confusion:567): every date spelling fromisoformat reads starts with the 4-digit year:
 # calendar (2026-12-14, 20261214) and ISO week dates (2026-W51-1, 2026W511). Any of them that is an aware instant and
 # not ISO_INSTANT refuses as non-canonical.
@@ -798,8 +798,8 @@ INSTANT_PREFIX = re.compile(r'[0-9]{4}')
 def canonical_instant(value):
     """An instant in canonical form -> one UTC spelling; Refused if it does not parse or leaves datetime's range."""
     try:
+        need(ISO_INSTANT.fullmatch(value) is not None, 'EVIDENCE_TIMESTAMP_INVALID')  # round 23 (N20): here too, so that no caller can read minutes above 59 in an offset
         t = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
-        need(t.tzinfo is not None, 'EVIDENCE_TIMESTAMP_INVALID')
         u = t.astimezone(dt.timezone.utc)
         # Round 11 (rt-gremlin crash-on-input:614): built from the fields with a zero-padded 4-digit year (strftime's
         # %Y does not pad years below 1000 on every platform), so the result always fullmatches ISO_INSTANT.
@@ -859,7 +859,7 @@ COMMITTED_AT = ('committed_at: the clock time just BEFORE you approved the last 
                 '2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z')
 COMMITTED_HOW = (COMMITTED_AT + '. If you did not note it: look at the activity of the production environment on Railway for the time of that commit, and give it, or a time '
                  'a little before it and after this begin. If a service was deployed before the commit, it does not run the change: deploy it once more, then read back again')
-TYPED_INSTANT = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ ]?([Zz]|UTC|[+-][0-9]{2}:?[0-9]{2})')
+TYPED_INSTANT = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ ]?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])')
 
 NOTE_THE_TIME = ('note the time now, before you approve the last commit of this step: the close file needs it. ' + COMMITTED_AT + '. Deploy after the commit, not before it. If you commit '
                  'service by service, note the time of each: committed_at can also be {service: time} for every staged service')

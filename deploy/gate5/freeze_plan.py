@@ -448,7 +448,7 @@ def check_decision_ids(rows):
     return rows
 
 # Round 6b: every baseline VALUE has an exact type and an allowed set or grammar (third round on this: strict).
-CANONICAL_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})')
+CANONICAL_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-5][0-9])')
 HOSTNAME = re.compile(r'(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+')
 # Round 13: Railway lists a service domain with its target port ('<host>:8080'); a domain is a hostname, optionally
 # ':<port>' (1..65535), nothing else.
