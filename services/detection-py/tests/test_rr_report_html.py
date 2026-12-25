@@ -448,9 +448,9 @@ def test_the_detectors_sentences_are_all_known_to_the_renderer(scan):
 def test_order_and_weight_follow_what_the_findings_show(scan):
     page = H.render_html(scan)
     want = [("\u25a0", "Shoppers cannot buy here", "Products shoppers can open but not buy"),
-            ("\u25a0", "Shoppers cannot buy here", "Menu links that lead nowhere"),
             ("\u25b2", "May cost you money", "Discount codes used together"),
             ("\u25b2", "May cost you money", "Items on sale for $0.00"),
+            ("\u25cb", "Look at it", "Menu links that lead nowhere"),
             ("\u25cb", "Look at it", "Payments that never completed")]
     heads = re.findall(r'<h3>([^<]*)</h3><p class="weight"><span aria-hidden="true">(.)</span> ([^<]*)</p>',
                        page.decode())

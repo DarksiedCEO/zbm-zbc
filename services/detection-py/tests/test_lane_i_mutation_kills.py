@@ -160,7 +160,8 @@ def test_mut_i_03_one_uncaptured_authorization_reads_as_one_not_as_possibly_diff
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
     (f,) = findings
     assert f["cause_description"] == (
-        f"Payment authorized but never captured (placed 2026-10-19 UTC, 5 days before the store read); {NO_REORDER}. "
+        f"Payment authorized but never captured (placed 2026-10-19 12:00 UTC, 5 days before the store read); "
+        f"{NO_REORDER}. "
         "An authorization lapses after a period the payment provider sets; capturing it before then collects the "
         "payment. No amount is claimed: no money has moved.")
     assert no_figure_in(row)
@@ -179,14 +180,17 @@ def test_mut_i_03_one_authorization_among_other_attempts_names_them_but_counts_n
 
 
 @pytest.mark.parametrize("status,days,start,end,method", [
-    ("PENDING", 8, "Order still waiting for payment (placed 2026-10-16 UTC, 8 days before the store read); ",
+    ("PENDING", 8, "Order still waiting for payment (placed 2026-10-16 12:00 UTC, 8 days before the store read); ",
      "No recoverable amount is claimed.", "fp_pending_unpaid"),
-    ("PARTIALLY_PAID", 8, "Order only partly paid (placed 2026-10-16 UTC, 8 days before the store read); the balance "
+    ("PARTIALLY_PAID", 8, "Order only partly paid (placed 2026-10-16 12:00 UTC, 8 days before the store read); the "
+                          "balance "
      "was never collected and ", "The balance is not read from the store, so no amount is claimed.",
      "fp_partial_balance"),
-    ("EXPIRED", 8, "Payment authorization expired without being captured (placed 2026-10-16 UTC, 8 days before the "
+    ("EXPIRED", 8, "Payment authorization expired without being captured (placed 2026-10-16 12:00 UTC, 8 days "
+                   "before the "
      "store read); the order was not cancelled and ", "No recoverable amount is claimed.", "fp_auth_expired"),
-    ("VOIDED", 8, "Payment authorization voided on an order that was not cancelled (placed 2026-10-16 UTC, 8 days "
+    ("VOIDED", 8, "Payment authorization voided on an order that was not cancelled (placed 2026-10-16 12:00 UTC, 8 "
+                  "days "
      "before the store read); ", "A void is often deliberate, so this needs a look before any action. No "
      "recoverable amount is claimed.", "fp_auth_voided"),
 ])

@@ -197,18 +197,20 @@ def test_p16_what_does_not_lower_the_class(client, tmp_path, monkeypatch, kind):
 
 # ==== 2. p14: an attempt matched to a paid order outside the grouping window ======================================
 
-MATCHED_OUTSIDE = ("a paid order of the same items placed 2026-10-14 UTC was matched to this attempt, but it is "
+MATCHED_OUTSIDE = ("a paid order of the same items placed 2026-10-14 12:00 UTC was matched to this attempt, but it is "
                    "outside the 7-day grouping window, so it is not counted as completing this purchase")
 
 
 @pytest.mark.parametrize("status,start", [
-    ("PENDING", "Order still waiting for payment (placed 2026-10-04 UTC, 20 days before the store read); "),
-    ("AUTHORIZED", "Payment authorized but never captured (placed 2026-10-04 UTC, 20 days before the store read); "),
-    ("EXPIRED", "Payment authorization expired without being captured (placed 2026-10-04 UTC, 20 days before the "
+    ("PENDING", "Order still waiting for payment (placed 2026-10-04 12:00 UTC, 20 days before the store read); "),
+    ("AUTHORIZED", "Payment authorized but never captured (placed 2026-10-04 12:00 UTC, 20 days before the store "
+                   "read); "),
+    ("EXPIRED", "Payment authorization expired without being captured (placed 2026-10-04 12:00 UTC, 20 days before the "
                 "store read); the order was not cancelled and "),
-    ("VOIDED", "Payment authorization voided on an order that was not cancelled (placed 2026-10-04 UTC, 20 days "
+    ("VOIDED", "Payment authorization voided on an order that was not cancelled (placed 2026-10-04 12:00 UTC, 20 days "
                "before the store read); "),
-    ("PARTIALLY_PAID", "Order only partly paid (placed 2026-10-04 UTC, 20 days before the store read); the balance was "
+    ("PARTIALLY_PAID", "Order only partly paid (placed 2026-10-04 12:00 UTC, 20 days before the store read); the "
+                       "balance was "
                        "never collected and "),
 ])
 def test_p14_matched_outside_the_window_never_says_no_paid_order_was_matched(client, tmp_path, monkeypatch, status,
@@ -253,7 +255,8 @@ def test_p14_hand_built_record_with_a_paid_order_outside_the_window_says_so(clie
     r = client.post(ROUTE, json={"client_id": "acme", "as_of": NOW.isoformat(), "payments": [rec]}, headers=AUTH)
     assert r.status_code == 200, r.text
     (f,) = r.json()["findings"]
-    assert ("a paid order of the same items placed 2026-10-12 UTC was matched to this attempt, but it is outside the "
+    assert ("a paid order of the same items placed 2026-10-12 12:00 UTC was matched to this attempt, but it is "
+            "outside the "
             "7-day grouping window") in f["cause_description"]
     assert NO_REORDER not in f["cause_description"]
 

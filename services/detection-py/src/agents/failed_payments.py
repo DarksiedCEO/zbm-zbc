@@ -310,13 +310,14 @@ def _paid_match_text(p: OrderPaymentState, window: timedelta) -> str:
     order was matched" then would contradict the record and the report's matched disclosure line."""
     if p.same_items_paid_at is None:
         return "no paid order of the same items was matched to this attempt"
-    paid = p.same_items_paid_at.astimezone(timezone.utc).date().isoformat()
+    paid = p.same_items_paid_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
     return (f"a paid order of the same items placed {paid} UTC was matched to this attempt, but it is outside the "
             f"{_days(window)}-day grouping window, so it is not counted as completing this purchase")
 
 
+# The time is in the text so that a reader (the page) can tell the day in the store's own zone (L11).
 def _cause(p: OrderPaymentState, age_days: int, *, lapsed: bool, window: timedelta) -> str:
-    placed = p.placed_at.astimezone(timezone.utc).date().isoformat()
+    placed = p.placed_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M")
     when = f"placed {placed} UTC, {age_days} days before the store read"
     no_reorder = _paid_match_text(p, window)
     if p.financial_status == PaymentState.AUTHORIZED:

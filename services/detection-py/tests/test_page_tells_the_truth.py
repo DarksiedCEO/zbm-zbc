@@ -5,6 +5,7 @@ number in "What we could judge", every reason and every "nothing found" must equ
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -14,11 +15,13 @@ from _audit_world import (DEAD, EMPTY, FREE, MIN_AGE, STACKED, UNBUYABLE, UNPAID
                           _seen, catalog, expected_dead, expected_empty, expected_products, expected_stacked,
                           expected_unpaid, nodes, random_world)
 from _report_html_fx import AT, make_scan
+from _store_fakes import FakeShopify, cost
 
 # our words for a reason (test) -> what must stand in the page's sentence for it
 REASON = {
     "came back twice": "two different versions", "test order": "test order", "cancelled": "cancelled",
     "refund": "refund", "not paid": "has not come in", "automatic": "automatic", "shipping": "shipping",
+    "gift card": "gift card in the basket",
     "later paid order": "a later paid order has the same items", "too new": "too new to judge",
     "typed": "typed in as an address", "other page": "another kind of page"}
 
@@ -95,6 +98,10 @@ CASES = {
         (*(Made(i, 13 - i / 2, "PENDING", item="box") for i in range(1, 5)), Made(9, 9, item="box"))),
     "L7 a weekly renewal is not hidden without a word": World(
         tuple(Made(i, 7 * i + 1, "PENDING" if i % 2 else "PAID", item="box") for i in range(1, 7))),
+    "L7 no line has an id: the SKU says nothing": World(
+        (*(Made(i, 20 - i, "PENDING", item="mug", no_id=True) for i in range(1, 7)),
+         *(Made(i, 12 - i / 10, item="mug", no_id=True) for i in range(7, 11)))),
+    "L14 a gift card beside two codes": World((Made(1, 3, codes=2, gift=True), Made(2, 4, codes=2), Made(3, 5))),
     "L8 a later copy says refunded": World((Made(1, 10, codes=2, copy="later_refunded"), Made(2, 3))),
     "L8 copies differ and nothing says which is later": World(
         (Made(1, 10, codes=2, copy="undated_refunded"), Made(2, 3))),
@@ -146,3 +153,65 @@ def test_only_a_page_with_every_question_answered_says_it_is_a_real_result(tmp_p
     for i, w in enumerate((CASES["L5 no orders at all"], CASES["L4 links typed as addresses and to pages"])):
         (tmp_path / str(i)).mkdir()
         assert "real result" not in page_of(w, tmp_path / str(i), monkeypatch).text
+
+
+# --- L11, L12, L13, L19: what the page may not claim ------------------------------------------------------------------
+
+EVENING = 20 + 11 / 24          # days before AT (12:00 UTC): 01:00 UTC on November 11, still November 10 in Los Angeles
+
+
+@pytest.mark.parametrize("zone, day, says", [
+    ("America/Los_Angeles", "November 10, 2026", "All dates are in your store's time zone (America/Los_Angeles)."),
+    (None, "November 11, 2026", "All dates are in UTC, because we did not read your store's time zone."),
+    ("Mars/Base", "November 11, 2026", "All dates are in UTC, because we did not read your store's time zone.")])
+def test_l11_a_date_is_the_stores_day_or_the_page_says_it_is_not(zone, day, says, tmp_path, monkeypatch):
+    w = World((Made(1, EVENING, "PENDING", item="mug"), Made(2, EVENING - 8, item="mug"), Made(3, 1)))
+    scan = make_scan(tmp_path, monkeypatch.setattr, orders=nodes(w, AT), catalog=catalog(w))
+    if zone:
+        scan["store_coverage"]["store_timezone"] = zone
+    text = Page(rr_report_html.render_html(scan)).text
+    assert f"Ordered {day}." in text and says in text.split("The short answer")[0]
+    assert "(placed 2026-11-11 01:00 UTC, 20 days before the store read)" in text              # the full list
+    assert f"in an order of November {int(day[9:11]) + 8}, 2026" in text                      # the other date too
+
+
+def test_l12_an_order_that_may_not_be_due_is_not_called_lost(tmp_path, monkeypatch):
+    text = page_of(World((Made(1, 9, "PENDING"),)), tmp_path, monkeypatch).text
+    assert "it may not be due yet: we do not read payment terms" in text and "cancel the order" not in text
+
+
+def test_l13_a_dead_link_names_its_menu_and_does_not_claim_that_shoppers_meet_it(tmp_path, monkeypatch):
+    page = page_of(World((Made(1, 1),), (Link(1, "gone"), Link(2, "empty"))), tmp_path, monkeypatch)
+    assert page.text.count('This link in the menu "main-menu" points to a') == 2
+    assert "Shoppers cannot buy here" not in page.text and "also one your theme no longer shows" in page.text
+
+
+def test_l19_the_page_says_what_paid_can_mean(tmp_path, monkeypatch):
+    text = page_of(World((Made(1, 1, codes=2),)), tmp_path, monkeypatch).text
+    assert "paid with a gift card or store credit, and when somebody marked it as paid by hand" in text
+
+
+@pytest.mark.parametrize("field, says", [
+    ("variant {", "Shopify did not tell us which product each order line is."),
+    ("isGiftCard", "Shopify did not tell us which order lines are gift cards."),
+    ("updatedAt", "Shopify did not tell us when each order last changed.")])
+def test_a_fact_shopify_refuses_is_named_and_nothing_is_claimed_on_it(field, says, tmp_path, monkeypatch):
+    """L7, L8, L14 with the field refused for the whole read: through the real connector, not a hand-made note."""
+    real = FakeShopify.handle
+
+    def refusing(self, request):
+        body = json.loads(request.content)
+        if field in body.get("query", ""):
+            self.graphql_bodies.append(body)
+            return self.json({"errors": [{"message": "no", "extensions": {"code": "ACCESS_DENIED"}}],
+                              "extensions": cost()})
+        return real(self, request)
+    monkeypatch.setattr(FakeShopify, "handle", refusing)
+    w = World((Made(1, 10, "PENDING", item="box"), Made(2, 9, item="box"), Made(3, 5, codes=2, copy="later_refunded"),
+               Made(4, 6, codes=2)))
+    page = page_of(w, tmp_path, monkeypatch)
+    assert says in page.text and page.text.count("Shopify did not tell us") == 1
+    stacked, unpaid = page.checks[STACKED], page.checks[UNPAID_T]
+    assert ("Found 1." in unpaid) == (field == "variant {")                     # no id: nothing settles the unpaid one
+    assert ("two different versions" in stacked) == (field == "updatedAt")
+    assert ("Found 1." in stacked) == (field != "isGiftCard")
