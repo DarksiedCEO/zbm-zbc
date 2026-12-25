@@ -250,7 +250,7 @@ class Line(threading.Thread):
             if how == "before":
                 return
             head = re.sub(rb"(?i)\r\nconnection: [^\r]*", b"", head) + b"\r\nConnection: close"
-            with socket.create_connection(self.to) as far:
+            with socket.create_connection(self.to, timeout=60) as far:
                 far.sendall(head + b"\r\n\r\n" + body)
                 answer = b""
                 while part := far.recv(65536):
