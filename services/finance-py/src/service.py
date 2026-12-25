@@ -1088,7 +1088,8 @@ class FinanceService:
             holds = sum(1 for i in self.db["invoices"].values() if i.get("held_compliance")) \
                 + sum(1 for r in self.db["receipts"].values() if r.get("held_compliance")) \
                 + sum(1 for b in self.db["breaks"].values() if b.get("kind") == "founder_alert" and b["status"] == "open")
-        refused = sorted(getattr(self.ports.stripe_in, "refused", ()))
+        # an extra line only: health must say the rest whatever this part is made of
+        refused = sorted(getattr(getattr(getattr(self, "ports", None), "stripe_in", None), "refused", ()))
         return {"status": "ok", "service": "finance-py", "rules_version": self.rules_version,
                 "in_memory": self.log.in_memory, "rules_pinned": self.rules_pinned, "production": self.rules_pinned,
                 "entities": list(C.ENTITIES), "reconcile_mode": self.reconcile_mode,
