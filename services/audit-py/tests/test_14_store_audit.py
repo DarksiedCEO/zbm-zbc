@@ -431,6 +431,11 @@ def test_our_own_missing_setup_is_never_the_clients_fault(tmp_path, where):
     j = desk.book.jobs[job]
     assert j.state == "ACCESS" and mails(w, "reminder_access") == []
     assert sum(r["kind"] == "held" for r in desk.log.records) <= 2  # one hold that stands, not one an hour
+    desk.tick()
+    w.clock.advance(minutes=5)
+    desk.nudge(job)  # a look before the hour is over changes nothing
+    desk.tick()
+    assert j.hold == "ACCESS_REFUSED"
     assert "CONNECTIONS_NOT_CONFIGURED" in (j.hold_detail, *desk.view(job)["waits_for"])
     w.detection.stores["shop-1"], w.detection.because, w.detection.size = None, None, {}
     w.walk(desk, job, to="DELIVERED")
