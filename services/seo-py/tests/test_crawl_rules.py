@@ -321,6 +321,12 @@ def test_a_search_box_on_every_page_is_not_the_job_of_a_thin_page() -> None:
     assert found(result)["thin_page"] == [("/thin",)]
 
 
+def test_copies_are_found_among_pages_that_all_share_half_their_text() -> None:
+    towns = [page(f"/t{i}", 100 + i, body=[prose(800 + i % 12), prose(900 + i % 11), f"In town {i}."]) for i in range(396)]
+    result = judge(towns, [], SUMMARY, OWN, findings_max=None)
+    assert sorted(len(f.pages) for f in result.findings if f.rule == "duplicate_page") == [2] * 132
+
+
 def test_a_menu_without_any_landmark_does_not_fill_a_thin_page() -> None:
     def bare(path: str, n: int, *texts: str) -> dict[str, Any]:
         menu = [block(f"Lamps for room {i}", "list_item", "unknown") for i in range(30)]

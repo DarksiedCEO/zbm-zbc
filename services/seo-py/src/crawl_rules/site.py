@@ -48,22 +48,23 @@ def words_of(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", fold(text))
 
 
-def _word_groups(texts: list[str]) -> set[tuple[str, ...]]:
-    """Every four words in a row."""
-    out: set[tuple[str, ...]] = set()
+def _word_groups(texts: list[str]) -> frozenset[int]:
+    """Every four words in a row, each as a number: 32 bits are plenty to compare two pages by."""
+    out: set[int] = set()
     for text in texts:
         words = words_of(text)
-        out |= {tuple(words[i:i + 4]) for i in range(max(1, len(words) - 3))} if words else set()
-    return out
+        out.update(zlib.crc32(" ".join(words[i:i + 4]).encode()) for i in range(max(1, len(words) - 3)) if words)
+    return frozenset(out)
 
 
-def _shelves(groups: Iterable[tuple[str, ...]]) -> list[tuple[int, ...]]:
+def _shelves(groups: Iterable[int]) -> list[tuple[int, int, int]]:
     """Places to look for texts that are nearly the same: of 32 bins of hashes each keeps its smallest, two bins make a
     shelf, and texts with four fifths in common meet on some shelf almost surely (Broder's minhash, in one pass)."""
     bins = [2 ** 32] * 32
     for g in groups:
-        h = zlib.crc32(" ".join(g).encode())
-        bins[h & 31] = min(bins[h & 31], h >> 5)
+        at = g & 31
+        if g >> 5 < bins[at]:
+            bins[at] = g >> 5
     return [(i, bins[i], bins[i + 1]) for i in range(0, 32, 2)]
 
 
@@ -245,22 +246,26 @@ class Site:
         def join(a: str, b: str) -> None:
             if b not in self.alternates[a] and a not in self.alternates[b]:
                 parent[root(b)] = root(a)
-        same: dict[frozenset[tuple[str, ...]], list[str]] = defaultdict(list)
+        same: dict[frozenset[int], list[str]] = defaultdict(list)
         for url, texts in self.body.items():
             if len(own := _word_groups(texts)) >= FEW_WORDS:
-                same[frozenset(own)].append(url)
+                same[own].append(url)
         for urls in same.values():
             for other in urls[1:]:
                 join(urls[0], other)
-        shelves: dict[tuple[int, ...], list[tuple[frozenset[tuple[str, ...]], str]]] = defaultdict(list)
+        shelves: dict[tuple[int, int, int], list[tuple[frozenset[int], str]]] = defaultdict(list)
         for own, urls in same.items():
             met: set[str] = set()
-            for shelf in _shelves(own):
-                for other, url in shelves[shelf][:SHELF_MAX]:
-                    if url not in met and len(own & other) >= SAME_TEXT * len(own | other):
-                        join(url, urls[0])
-                    met.add(url)
-                shelves[shelf].append((own, urls[0]))
+            places = _shelves(own)
+            for other, url in (x for shelf in places for x in shelves[shelf]):
+                if url not in met and len(own & other) >= SAME_TEXT * len(own | other):
+                    join(url, urls[0])
+                    break
+                met.add(url)
+            else:  # the first of its kind; later copies are compared with it alone
+                for shelf in places:
+                    if len(shelves[shelf]) < SHELF_MAX:
+                        shelves[shelf].append((own, urls[0]))
         groups: dict[str, list[Page]] = defaultdict(list)
         for p in self.content:
             groups[root(p.url)].append(p)
