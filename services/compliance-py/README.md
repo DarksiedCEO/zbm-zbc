@@ -133,6 +133,14 @@ Every route except `/health` needs `Authorization: Bearer $COMPLIANCE_SERVICE_TO
 Every POST body carries a `request_id` (idempotency: identical retry within
 15 min → the stored answer; different body → 409; later → 409).
 
+**An old activation request never turns a newer refusal into a yes** (every caller of the activation gate). A request is
+known for good by its caller and `request_id`, also after a restart. Once another request's ruling has counted for the
+same client and lane, the older one is overtaken: judged again, its refusal still counts, but its ALLOW is stored with
+`superseded: true`, does not become the current ruling, and answers `allowed: false` (code `request_superseded`) while
+the current ruling refuses. The way on is a new `request_id`. This holds for both of two requests that took turns. A
+request whose first try reached the ledger but was cut off counts as older than every ruling here. Limit: a first try
+that left no event on the ledger looks new.
+
 | Route | Who | Purpose |
 |---|---|---|
 | `GET /health` | none | `{status, service, register_version_in_force, in_memory, seed_pinned, production, reconcile_mode, reconcile_required, log_write_fault, scheduler}`; 503 with `status: unhealthy` when the scheduler thread is dead or no controls run succeeded for two intervals |
