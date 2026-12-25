@@ -20,7 +20,7 @@ from founder import FounderGate
 from journal import Journal
 from ledger import Ledger, canonical
 from links import ReportLinks
-from pay_link import PayLinks, seen
+from pay_link import PayLinks, left, seen
 from ports import Neighbours, No, Silent
 from settings import Settings
 from store import DataDirLock, RecordLog
@@ -318,6 +318,7 @@ class AuditDesk:
             "report_sha256": j.report_sha,
             "address_corrected": j.addresses,
             "payment": seen(j),
+            "left": left(j),
         }
 
     def health(self) -> dict:

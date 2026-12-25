@@ -28,7 +28,7 @@ from links import CannotSay, ReportLinks, token_sha
 from ports import Neighbours, NewTry, No, NotAskedAgain, NotYet, Silent
 from settings import Settings
 
-DEADLINE = timedelta(days=14)
+DEADLINE = pay_link.DEADLINE
 SOW_OF = {"store_audit": "sow_revenue_recovery", "site_audit": "sow_seo_audit"}
 LINE_OF = {"store_audit": "revenue_recovery_services", "site_audit": "seo_audit_services"}
 RETRY = (1, 5, 15, 60)  # minutes; then hourly
@@ -78,6 +78,7 @@ class Worker:
         self._quiet: set[str] = set()  # neighbours that gave no answer in this round
         self.refused: dict[str, int] = {}  # orders refused since the last record, by reason
         self.pay_opened: set[str] = set()  # jobs whose payment link was opened for the first time: not in the log yet
+        self.pay_killed: set[str] = set()  # jobs in PAYMENT under the kill switch at the last tick
         self._strange: dict[str, float] = {}  # a folder no job knows -> when it was first seen
         self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
         self._misses: dict[str, int] = {}
@@ -107,7 +108,7 @@ class Worker:
     def _pace(self, j: Job) -> float:
         """Minutes to the next look. A word, a tap or an event is never made to wait for it (``stir``). After the
         delivery and after an end once a day: nothing goes out any more, and each look costs Finance a question."""
-        if not self.time.sure:
+        if not self.time.sure or j.since is None:  # None: it came here while the time was not sure
             return DAILY if j.ended else 10.0
         now = self.now()
         if j.ended or j.state == st.DELIVERED:
@@ -289,7 +290,7 @@ class Worker:
             yield st.EV_ADDRESS, "NEW_ADDRESS"
         if j.state in WITH_INVOICE and j.invoice:
             try:
-                yield from self._money_events(j, self._status(j))
+                yield from self._money_events(j, pay_link.close_if_over(self, j))
             except No as n:
                 yield st.EV_CANNOT, n.code
                 return
@@ -301,11 +302,13 @@ class Worker:
             try:
                 allowed = self._allowed(j)
             except No as n:
-                yield st.EV_NOT_ALLOWED, n.code
-                allowed = False
+                allowed, why = False, n.code
             else:
-                if not allowed:
-                    yield st.EV_NOT_ALLOWED, "NOT_ALLOWED"
+                why = "NOT_ALLOWED"
+            if not allowed:
+                if j.state == st.PAYMENT:
+                    pay_link.close_if_over(self, j, refused=True)
+                yield st.EV_NOT_ALLOWED, why
             if j.state == st.REFUND_DUE:
                 self._advise_refund(j, allowed)
                 return
@@ -838,9 +841,9 @@ class Worker:
             if _on_its_way(s):
                 self._alert(j, "MONEY_ON_ITS_WAY")
                 return None
-            if s["status"] != "void" or s["page"] not in ("none", "ended"):
-                self._alert(j, "INVOICE_IS_TO_BE_VOIDED")
-                return None
+            if s["page"] != "ended" and (s["status"], s["page"]) != ("void", "none"):
+                self._alert(j, "INVOICE_IS_TO_BE_VOIDED" if s["page"] == "none" else "PAGE_NOT_CLOSED")
+                return None  # a void needs nobody once a page has ended unpaid: ``view`` says what is left
             if s["state"] != "none":
                 return None
         return (st.EV_YES, "NO_MONEY_CAN_ARRIVE") if self._access_gone(j) else None
@@ -942,7 +945,7 @@ class Worker:
                 self._alert(j, "MONEY_MOVED_AFTER_THE_END")
             settled = self._drafts_known(j)  # Andre may have closed the job before Finance knew
             if j.invoice:
-                settled = self._status(j).get("settled") is True and settled  # a missing word is not a yes
+                settled = pay_link.close_if_over(self, j).get("settled") is True and settled  # a missing word is not a yes
             # the files go on the last day; the money is watched until it is settled, a card's for about 18 months
             if over and self._access_gone(j) and settled and not j.finding:
                 self._wipe(j)
@@ -1069,7 +1072,7 @@ class Worker:
         self._tidy()
         self._write_refused()
         self._write_openings()
-        pay_link.write_openings(self)
+        pay_link.before_the_looks(self)
         # who met a silent neighbour goes last, so that one client's trouble starves nobody
         for job_id in sorted(self.book.jobs, key=lambda k: self._misses.get(k, 0)):
             for _ in range(40):

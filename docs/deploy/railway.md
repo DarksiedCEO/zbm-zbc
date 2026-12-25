@@ -610,8 +610,8 @@ Set by IaC or by you:
 | `FIN_STRIPE_SECRET_KEY` | yes | yes | (you; Stripe) | becomes `FIN_STRIPE_SECRET_KEY_FILE` |
 | `FIN_STRIPE_WEBHOOK_SECRET` | yes | yes | (you; Stripe) | becomes `FIN_STRIPE_WEBHOOK_SECRET_FILE` |
 | `FIN_STRIPE_SECRET_KEY_FILE`, `FIN_STRIPE_WEBHOOK_SECRET_FILE` | — | — | (set by the entrypoint) | do not set yourself |
-| `FIN_STRIPE_SUCCESS_URL` | yes | no | `https://zbestmedia.example/payment/thanks` (you) | the https page Stripe returns the client to |
-| `FIN_STRIPE_CANCEL_URL` | yes | no | `https://zbestmedia.example/payment/cancelled` (you) | |
+| `FIN_STRIPE_SUCCESS_URL` | yes | no | `https://<client-portal's domain>/pay/back` (you) | the page Stripe returns every client to, paid or not: neutral, no token (client-portal-py README) |
+| `FIN_STRIPE_CANCEL_URL` | yes | no | `https://<client-portal's domain>/pay/back` (you) | the same page |
 
 Everything else finance-py reads — leave at the default (services/finance-py/README.md has the meaning of each):
 

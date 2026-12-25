@@ -93,6 +93,7 @@ class Job:
     msa_ref: dict | None = None
     invoice: str | None = None
     invoice_sha: str | None = None
+    invoice_void: bool = False
     result_sha: str | None = None
     report_sha: str | None = None
     delivered: bool = False  # once, for good
@@ -297,6 +298,9 @@ class Book:
     def _on_pay_opened(self, j: Job, d: dict, at: datetime | None) -> None:
         if j.pay:
             j.pay.opened = True
+
+    def _on_invoice_void(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.invoice_void = True
 
     def _on_money(self, j: Job, d: dict, at: datetime | None) -> None:
         moved = bool(j.money_word) or d["seen"]  # the first words are news only when money was there

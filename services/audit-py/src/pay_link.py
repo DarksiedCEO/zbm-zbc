@@ -2,6 +2,7 @@
 3 and 7. Its page has one button. Only a press of that button asks Finance for a payment page.
 
 - ``step`` is the worker's part in PAYMENT: the link, and the mails with it. It makes no payment page.
+- ``close_if_over``: no money is taken for an order that is over. The worker has an open page closed.
 - ``PayLinks`` is the portal's part: ``look`` (is the link live? from memory, nobody is asked) and ``start`` (the button).
 
 Whether a link is live is what the log says (``Job.pay_lives``): the newest one, in PAYMENT, not stopped or cancelled, no
@@ -24,10 +25,14 @@ from clock import ClockUnsure
 from errors import BrokenLog, LookAgain, Unavailable
 from links import CannotSay, token_sha
 from ports import No, NotYet, Silent
+from ways_out import way
 
 if TYPE_CHECKING:
     from worker import Worker
 
+DEADLINE = timedelta(days=14)  # of a state that waits for the client
+CLOSED = ("closed", "paid", "being_paid")  # nobody can begin to pay any more; what was paid, the status says
+ASK_AGAIN = timedelta(hours=1)  # after a refusal to close
 REMIND = (1, 3, 7)  # days in PAYMENT, after the first mail
 PRESS_WAITS = 20.0  # seconds, for a look or another press at the same job
 LOOK_WAITS = 5.0  # the other way round; then the worker comes back in a minute
@@ -63,6 +68,7 @@ def step(look: Worker, j: Job, s: dict) -> None:
     last = _pages(j)[-1:]
     if last and last[0].answer == "no":  # Finance refused at the last press: that stands until Andre says continue
         look._again_or(j, No(last[0].code))
+    look._look_in = min(look._look_in, max((DEADLINE - look._age(j)) / timedelta(minutes=1), 1.0))
     if j.pay is None or j.pay.address != j.addresses:
         if j.pay and s["page"] == "open":  # it shows the client's name and price, and its link went to a wrong address
             look._alert(j, "ADDRESS_NEEDS_NEW_PAGE")
@@ -98,6 +104,58 @@ def _sent(j: Job, day: int) -> bool:
     """To the present address, in any try: ``continue`` sends nobody the same mail again."""
     name = f":mail-pay{day}" + (f"-to{j.addresses}" if j.addresses else "")
     return any(k.startswith(st.PAYMENT) and k.endswith(name) and c.answer == "yes" for k, c in list(j.calls.items()))
+
+
+def close_if_over(look: Worker, j: Job, *, refused: bool = False) -> dict:
+    """Finance's status, after a page that is open was closed because the order is over or may not go on: under the kill
+    switch, refused by Compliance (``refused``), on the way to an end or at one. A stop, a cancel and the deadline bring
+    the job to CLOSING in the same round, so what is paid in between goes back. Whether a page is open is Finance's word
+    of this look. No answer to the close is no answer: the same question again. The status is then asked once more, because
+    he may have paid in the last moment."""
+    s = look._status(j)
+    if s["status"] == "void" and not j.invoice_void:
+        look.write("invoice_void", j)
+    over = refused or j.ended or j.state in (st.CLOSING, st.REFUND_DUE) or look.killed(j.id)
+    if s["page"] != "open" or not over:
+        return s
+    asked = [c for k, c in list(j.calls.items()) if k.startswith(j.key("close"))]
+    if asked and asked[-1].answer == "no" and (asked[-1].at is None or look.now() - asked[-1].at < ASK_AGAIN):
+        look._alert(j, "PAGE_NOT_CLOSED")
+        return s
+    name = f"close{sum(c.answer is not None for c in asked)}"  # one that was not answered is asked again as it was
+    try:
+        look._call(j, name, "finance", lambda _: _closed(look, f"{j.id}:{j.key(name)}", j), lambda a: {"pages": a})
+    except No:
+        look._alert(j, "PAGE_NOT_CLOSED")
+        return s
+    look._status_now = None
+    return look._status(j)
+
+
+def _closed(look: Worker, rid: str, j: Job) -> str:
+    answer = look.near.finance.close(rid, j.invoice)
+    word = answer.get("pages") if isinstance(answer, dict) else None
+    if word not in CLOSED:
+        raise Silent("UNREADABLE")
+    return word
+
+
+def before_the_looks(worker: Worker) -> None:
+    """At each tick. A kill switch that was set or set back brings the look at once: it tells nobody by itself."""
+    write_openings(worker)
+    jobs = [j.id for j in list(worker.book.jobs.values()) if j.state == st.PAYMENT]
+    now = {job_id for job_id in jobs if worker.killed(job_id)}
+    for job_id in now ^ worker.pay_killed:
+        worker.stir(job_id)
+    worker.pay_killed = now
+
+
+def left(j: Job) -> dict:
+    """What an order that is over leaves to do for a person, and for whom, as far as the last look saw."""
+    if not j.invoice or j.invoice_void or j.money_seen or j.state not in (st.CLOSING, st.CLOSED_UNPAID, st.CLOSED_BY_ANDRE):
+        return {}
+    w = way("INVOICE_STAYS_ISSUED")
+    return {"INVOICE_STAYS_ISSUED": {"who": w.who, "needs": w.needs}}
 
 
 def write_openings(worker: Worker) -> None:
@@ -240,6 +298,8 @@ class PayLinks:
             return NOT_NOW, None
         url = _page(look, j, s)
         look._fresh(j)
+        if look.killed(j.id):  # set meanwhile: the worker closes the page
+            return NOT_NOW, None
         return PAGE, url
 
     @staticmethod
