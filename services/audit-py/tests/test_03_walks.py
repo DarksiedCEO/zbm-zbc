@@ -936,14 +936,10 @@ def test_11_a_stop_while_the_intent_is_written_stops_the_call(w):
         if kind == "intended":
             desk.journal.commit = real
             desk.act(ANDRE, "stop", job, j.n)
-            w.faults["finance.draft"] = ["no TOO_LATE"]  # whatever asks first now is CLOSING, to learn if one exists
 
     desk.journal.commit = commit
     desk.tick()
-    asked = [
-        r["data"].get("to") or r["data"].get("code") for r in desk.log.records if r["kind"] in ("moved", "answered")
-    ]
-    assert asked[-2:] == ["CLOSING", "TOO_LATE"] and w.invoices == {}
+    assert j.state == "CLOSING" and w.invoices == {} and "finance.draft" not in w.count
 
 
 def test_the_price_is_here_but_finance_does_not_say_yes(w):
@@ -1037,3 +1033,45 @@ def test_the_view_shows_who_is_waited_for_and_nothing_private(w):
     assert not [p for p in private_texts(w) if p in repr(seen)]
     with pytest.raises(Refused):
         desk.view("aj-none")
+
+
+def _stopped_after_a_lost_draft(w, faults):
+    desk, job = at(w, "INVOICE")
+    w.faults["finance.draft"] = list(faults)
+    run(w, desk, times=len(faults))
+    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    w.connected["shop-1"] = False
+    return desk, job, w.count["finance.draft"]
+
+
+@pytest.mark.parametrize("faults", [["lost"], ["silent"], ["silent", "no REFUSED_THERE"], ["lost", "no REFUSED_THERE"]])
+def test_a_closing_job_asks_whether_an_invoice_exists_and_never_drafts_one(w, faults):
+    desk, job, drafts = _stopped_after_a_lost_draft(w, faults)
+    made = faults[0] == "lost"
+    desk.tick()
+    w.clock.advance(minutes=30)
+    desk.nudge(job)
+    desk.tick()
+    assert desk.book.jobs[job].state == "CLOSING"  # a "no" is not believed at once: the call may still be on its way
+    run(w, desk, times=3)
+    j = desk.book.jobs[job]
+    assert w.count["finance.draft"] == drafts and len(w.invoices) == made
+    assert j.state == ("CLOSING" if made else "CLOSED_UNPAID") and j.invoice == ("inv-1" if made else None)
+    if made:
+        w.invoices["inv-1"]["status"] = "void"
+        run(w, desk)
+        assert j.state == "CLOSED_UNPAID"
+
+
+@pytest.mark.parametrize("says", ["no NOT_BUILT", "silent", {"found": None}, {"found": True}, {"request_id": "x"}])
+def test_without_an_answer_whether_an_invoice_exists_the_job_holds_and_andre_hears(w, says):
+    desk, job, drafts = _stopped_after_a_lost_draft(w, ["silent"])
+    if isinstance(says, str):
+        w.always["finance.find"] = says
+    else:
+        real = desk.near.finance.find
+        desk.near.finance.find = lambda rid: {**real(rid), **says}
+    run(w, desk, times=30)
+    j = desk.book.jobs[job]
+    assert j.state == "CLOSING" and j.hold and w.count["finance.draft"] == drafts
+    assert "INVOICE_NOT_KNOWN" in j.alerts and "INVOICE_NOT_KNOWN" in desk.view(job)["waits_for"] + list(j.alerts)

@@ -34,6 +34,7 @@ REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7)}
 PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while Finance says yes
 FROM_FINANCE = ("MONEY_UNCLEAR", "INVOICE_CHANGED")  # found while the money was read, not in the step
 RUNS_A_DAY = 3
+DRAFT_ON_ITS_WAY = timedelta(hours=1)  # a call whose answer was lost may still arrive there
 DOC_REF = ("doc_id", "version", "doc_sha256", "acceptance_id")
 MAIL_KEY_LIFE = timedelta(hours=23)
 
@@ -603,29 +604,37 @@ class Worker:
         return st.EV_YES, "KEEPING_TIME_OVER"
 
     def _step_closing(self, j: Job) -> Found | None:
-        for k, c in list(j.calls.items()):  # was an invoice made? Only the same request can tell
+        for k, c in list(j.calls.items()):
             if k.startswith(st.INVOICE + ":") and (c.answer is None or (c.answer == "no" and c.facts.get("unsure"))):
-                try:
-                    a = self._ask(
-                        j,
-                        "finance",
-                        lambda: _form(
-                            self.near.finance.draft(_draft_id(j, k), self._saved(j, c.request)),
-                            invoice_id=str,
-                            content_sha256=str,
-                        ),
-                    )
-                except No as n:
-                    self._answer(j, k, "no", n.code)
-                else:
-                    self._answer(j, k, "yes", "", _invoice_facts(a))
-                    raise LookAgain()
+                if not self._was_drafted(j, k):
+                    return None
         if j.invoice:
             s = self._status(j)
             if s["status"] != "void" or s["page"] in ("open", "being_paid"):
                 self._alert(j, "INVOICE_IS_TO_BE_VOIDED")
                 return None
         return (st.EV_YES, "NO_MONEY_CAN_ARRIVE") if self._access_gone(j) else None
+
+    def _was_drafted(self, j: Job, key: str) -> bool:
+        """The answer to a draft was lost: asks whether there is an invoice. Never by drafting again, which could
+        make one. False: not known yet."""
+        self._alert(j, "INVOICE_NOT_KNOWN")
+        rid = _draft_id(j, key)
+
+        def find() -> dict | None:
+            a = _form(self.near.finance.find(rid), request_id=str, found=bool)
+            if a["request_id"] != rid:
+                raise Silent("UNREADABLE")
+            return _invoice_facts(a) if a["found"] else None
+
+        facts = self._ask(j, "finance", find)
+        if facts:
+            self._answer(j, key, "yes", "", facts)
+            raise LookAgain()
+        if self.now() - j.since < DRAFT_ON_ITS_WAY:
+            return False
+        self._answer(j, key, "no", "NEVER_MADE")
+        return True
 
     def _step_refund_due(self, j: Job) -> None:
         raise AssertionError("REFUND_DUE has no step: the money and Andre decide")

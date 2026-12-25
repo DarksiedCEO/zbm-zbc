@@ -370,6 +370,16 @@ class FinanceS(_S):
 
         return self.w.step("finance.page", effect)
 
+    def find(self, request_id):
+        def effect():
+            made = self.w.by_request.get(request_id)
+            if made is None:
+                return {"request_id": request_id, "found": False}
+            sha256 = self.w.invoices[made[1]]["content_sha256"]
+            return {"request_id": request_id, "found": True, "invoice_id": made[1], "content_sha256": sha256}
+
+        return self.w.step("finance.find", effect)
+
     def status(self, invoice_id):
         return self.w.step("finance.status", lambda: self.w.finance_says(self.w.invoices[invoice_id]))
 
