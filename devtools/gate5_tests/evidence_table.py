@@ -19,6 +19,7 @@ EXPORT = "a full export"
 BY_NAME = {"live_variable_names": "by service", "stores": "by owner", "roles": "by service"}  # their keys are names of production, not keys of the file
 EXAMPLES = TESTS.parents[1] / "docs/deploy/gate5-examples"
 THE_EXPORT = "full-export.json"  # one example for every full export
+THE_WORDS = "guard-words-for-stopped_at.json"  # round 26: no example of a file, the list of the accepted words
 SEE = "<a full export: see " + THE_EXPORT + ">"
 
 
@@ -94,6 +95,9 @@ def examples(seen, steps):
             out[name_of(step, slot)] = plain(ev)
         elif THE_EXPORT not in out:
             out[THE_EXPORT] = {k: plain(v) for k, v in ev.items()}
+    import sitting_runner as sr
+    out[THE_WORDS] = {"what_this_is": "no evidence file: the four words that stopped_at takes in a row of the Compliance guard, and what each says. Look for the first one first",
+                      "stopped_at": dict(sr.GUARD_PLACES), "a_row_that_says_what_must_not_be": {"deployment_status": "CRASHED", "stopped_at": sr.PAST}}
     return out
 
 

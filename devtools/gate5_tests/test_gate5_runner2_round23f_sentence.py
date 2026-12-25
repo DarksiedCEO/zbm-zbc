@@ -16,13 +16,11 @@ GUARD = json.dumps({"railway_config_apply_used": True, "compliance_deployments":
 
 class WhatIsHidden(unittest.TestCase):
     def test_form_by_form(self):
-        def scan(before, mark, after=""):
-            return sr.guard_fatal_scan("\n".join([before, *[(mark % i if "%" in mark else mark) + x for i, x in enumerate(GUARD.splitlines(), 1)], after]).encode())
-        for before, mark, after, seen in (("here is the guard", "", "", True), ("Here's the guard", "", "That's it", True), ("Here's the guard", "> ", "That's it", True), ("Here's the guard", "AL> ", "", True),
-                                          ("Here's the guard", "AL> ", "That's it", False), ("Here's the guard", "%d. ", "That's it", False), ("Here's the guard", "<br>", "That's it", False),
-                                          ('he wrote "here', "> ", "", True), ('he wrote "here', "AL> ", "", False)):
-            self.assertEqual(scan(before, mark, after), "RAILWAY_CONFIG_APPLY_USED" if seen else None, (before, mark, after))
-        self.assertIsNone(sr.guard_fatal_scan(GUARD.replace('"', "\u201d").encode()))
+        """Round 26: none of these forms is searched for what it says; a key that is seen only tells which file it is."""
+        for before, mark, after in (("here is the guard", "", ""), ("Here's the guard", "", "That's it"), ("Here's the guard", "> ", "That's it"), ("Here's the guard", "AL> ", ""), ("Here's the guard", "AL> ", "That's it"),
+                                    ("Here's the guard", "%d. ", "That's it"), ("Here's the guard", "<br>", "That's it"), ('he wrote "here', "> ", ""), ('he wrote "here', "AL> ", "")):
+            text = "\n".join([before, *[(mark % i if "%" in mark else mark) + x for i, x in enumerate(GUARD.splitlines(), 1)], after])
+            self.assertEqual(str(sr.guard_in_form(text.encode(), "compliance_guard")[1]), "EVIDENCE_MALFORMED", (before, mark, after))
 
     def test_the_checklist_says_both(self):
         text = " ".join(E.CHECKLIST.read_text().split())

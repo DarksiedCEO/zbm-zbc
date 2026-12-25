@@ -372,13 +372,13 @@ class SmallItems(Exact, r4.Base):
 
     def test_escaped_guard_key_names_the_key(self):
         data = b'{"compliance\\u005fdeployments": 3, "x": NaN}'
-        self.assertEqual(sr._guard_fatal_text(data.decode()), (None, True))
+        self.assertTrue(sr.guard_key_named(data.decode()))
         self.assertTrue(sr.guard_key_named('{"railway\\u005Fconfig\\u005fapply\\u005fused": 1}'))
         self.assertTrue(sr.guard_key_named('{"\\u0073topped_at": 1}'))
 
     def test_positive_control_unrelated_text_names_no_guard_key(self):
         """Positive control (holds on 5fde0065 too)."""
-        self.assertIsNone(sr.guard_fatal_scan(b'{"note": "x\\u005fy", "n": NaN}'))
+        self.assertFalse(sr.guard_key_named('{"note": "x\\u005fy", "n": NaN}'))
 
     def test_decision_ids_are_capped(self):
         long_ = "D16-status-resolved-founder-approved-admission-unblocked"

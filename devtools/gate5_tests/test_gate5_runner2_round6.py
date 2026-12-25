@@ -145,7 +145,7 @@ class StopOrdering(r4.Base):
         with patch.object(self.ks, "set_stop", refuse), rs.disk(open=ro_open), \
                 patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", evf)
-            self.assertIn("NOT_DONE:OSError", str(r))
+            self.assertIn("THE_DOUBT_COULD_NOT_BE_RECORDED:OSError", str(r))
             self.assertEqual((stop_marker(self.root, self.run).exists(), self.status_of("secret-commit")), (False, None))
             with self.assertRaisesRegex(sr.Refused, "^STEP_FAILED_STOPPED:"):  # stopped; the records are for a later `stop`
                 sr.main(["stop", "--run", str(self.run)])
@@ -227,21 +227,20 @@ class GuardEvidenceStrict(r4.Base):
 
     WRONG = "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN"  # round 22 (Q-b): plain
 
-    @rs.types_the_phrase()
-    def test_unhashable_status_before_a_fatal_row_is_fatal(self):
+    def test_unhashable_status_before_a_fatal_row_is_a_wrong_form(self):
         g = T.guard()
         g["compliance_deployments"] = [{"stopped_at": "config.load", "deployment_status": ["CRASHED"]},
-                                       {"stopped_at": "api.listen", "deployment_status": "SUCCESS"}]
-        self.given("secret-commit", g, "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", True)
+                                       {"stopped_at": "past config.load", "deployment_status": "SUCCESS"}]
+        self.given("secret-commit", g, self.WRONG, False)
 
     @rs.types_the_phrase()
     def test_config_apply_values_that_are_no_boolean(self):
-        """One that says yes ends the run; one that says no, or nothing, is corrected (Q-b)."""
+        """Round 26: true or false, without quotes; anything else is a wrong form, corrected and given again."""
         for i, v in enumerate((1, "true", "yes", 0, None)):
             with self.subTest(v=v):
                 self.run = self.root / ("run-t%d" % i)
                 self.run.mkdir(mode=0o700)
-                self.given("secret-commit", {**T.guard(), "railway_config_apply_used": v}, "RAILWAY_CONFIG_APPLY_USED" if v else self.WRONG, bool(v))
+                self.given("secret-commit", {**T.guard(), "railway_config_apply_used": v}, self.WRONG, False)
 
     def test_commission_guard_type_failure_is_refused(self):
         self.given("compliance-commission", {**T.commission_guard(), "unrelated_staged_changes": False}, self.WRONG, False)

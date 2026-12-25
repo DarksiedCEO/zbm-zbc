@@ -99,20 +99,17 @@ class Files(r18.Base):
         for step in self.STEPS:
             self.at(step)
             for name in self.spellings(self.guard):
-                for fatal in (True, False):  # round 22 (Q-b): the fact ends the run, in any of these forms; without one the file is refused
+                for fatal in (True, False):  # round 26: refused in any of these forms, whatever it says
                     self.at(step)
                     text = self.spellings({**self.guard, "railway_config_apply_used": fatal})[name]
                     got = self.begin_step(step, self.text(text), self.ev(self.export))
-                    if fatal:
-                        self.assertEqual(got, "RAILWAY_CONFIG_APPLY_USED", (step, name))
-                    else:
-                        self.assertTrue(got.startswith("EVIDENCE_"), (step, name, got))
-                    self.assertOpen(step, not fatal, (step, name))
+                    self.assertTrue(got.startswith("EVIDENCE_"), (step, name, got))
+                    self.assertOpen(step, True, (step, name))
 
     @rs.types_the_phrase()
     def test_an_ordinary_wrong_file_ends_nothing(self):
-        """Any other JSON, or text that names no guard key: plain, and then the right file begins the step. Each with its
-        control: the same content plus one fact of a guard halts."""
+        """Any other JSON, or text that names no guard key: plain, and then the right file begins the step. Round 26: the same
+        content plus one word of a guard is refused as well, and leaves a record."""
         for step in self.STEPS:
             self.at(step)
             wrong = {"readback": json.dumps(self.close_evidence()), "attestation": json.dumps(rs.att("merge")), "empty object": "{}",
@@ -128,10 +125,11 @@ class Files(r18.Base):
             self.assertIsNone(self.begin_step(step, self.ev(self.guard), self.ev(self.export)))
             for name in ("readback", "empty object", "twice a key", "cut off"):
                 self.at(step)
-                text = wrong[name].replace("{", '{"Stopped_At": "listener", ', 1)
+                text = wrong[name].replace("{", '{"Stopped_At": "past config.load", ', 1)
                 got = self.begin_step(step, self.text(text.replace(", }", "}")), self.ev(self.export))
-                self.assertIn(got, HALTS, name)
-                self.assertOpen(step, False, (step, name))
+                self.assertTrue(got.startswith(("EVIDENCE_", "GUARD_EVIDENCE_MALFORMED")), (name, got))
+                self.assertOpen(step, True, (step, name))
+                self.assertEqual([x["kind"] for x in sr.status(self.run)["guard_doubts"]], ["UNJUDGED"], name)
 
     def test_a_file_cut_off_in_the_middle(self):
         """An export or a readback cut short in the guard slot (a full disk, a broken copy): it names captured_at, which every

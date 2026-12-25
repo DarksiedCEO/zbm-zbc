@@ -1,6 +1,5 @@
-"""Round 22, Q-b (approved by Andre 2026-12-24 13:51 PT, exactly this scope): a guard file of a wrong shape, or damaged text, is refused plainly with what is wrong, nothing is
-begun, and the corrected file passes. A fatal fact that can be read in it ends the run whatever else is wrong, and so do bytes that are no text. By the real begin of both steps.
-Synthetic data only."""
+"""Round 22, Q-b (approved by Andre 2026-12-24 13:51 PT), as round 26 left it: a guard file of a wrong shape, or damaged text, is refused plainly with what is wrong, nothing is
+begun, and the corrected file passes. Whatever such a file says, nobody is asked about it; it leaves a record that nobody judged it. By the real begin of both steps. Synthetic data only."""
 import contextlib
 import io
 import json
@@ -33,7 +32,7 @@ def rows(change):
 
 
 SHAPES = {  # what is wrong: (the change of the guard, what the refusal names)
-    "another key": (put("note", "x"), '"note":NOT_OUR_WORDS'),
+    "another key": (put("note", "x"), "of the file"),
     "no captured_at": (lambda g: {k: v for k, v in g.items() if k != "captured_at"}, "captured_at"),
     "no names": (lambda g: {k: v for k, v in g.items() if k != "compliance_variable_names"}, "compliance_variable_names"),
     "names in one text": (put("compliance_variable_names", "PORT"), "compliance_variable_names"),
@@ -41,12 +40,12 @@ SHAPES = {  # what is wrong: (the change of the guard, what the refusal names)
     "a name with its value": (lambda g: {**g, "compliance_variable_names": [*g["compliance_variable_names"], "PORT=1"]}, "names only"),
     "a time that is none": (put("captured_at", "2026-02-30T00:00:00Z"), "captured_at"),
     "a time in words": (put("captured_at", "just now"), "captured_at"),
-    "a row as Railway shows it": (rows(lambda x: {**x, "id": "a", "createdAt": "b"}), '"createdAt":NOT_OUR_WORDS'),
+    "a row as Railway shows it": (rows(lambda x: {**x, "id": "a", "createdAt": "b"}), "key 4 of the row"),
     "a row more that is empty": (lambda g: {**g, "compliance_deployments": [*g["compliance_deployments"], {}]}, "row 2 of compliance_deployments"),
     "a row more that is a word": (lambda g: {**g, "compliance_deployments": [*g["compliance_deployments"], "CRASHED"]}, "row 2 of compliance_deployments"),
-    "in an object of its own": (lambda g: {"guard": g}, '"guard":NOT_OUR_WORDS'),
+    "in an object of its own": (lambda g: {"guard": g}, "key 1 of the file"),
     "in a list": (lambda g: [g], "Correct it"),
-    "a key in capitals": (lambda g: {("Captured-At" if k == "captured_at" else k): v for k, v in g.items()}, '"Captured-At":NOT_OUR_WORDS'),
+    "a key in capitals": (lambda g: {("Captured-At" if k == "captured_at" else k): v for k, v in g.items()}, "captured_at"),
 }
 ONLY_WITHOUT_A_FACT = {  # these take away or change what would state the fact
     "false in quotes": (put("railway_config_apply_used", "false"), "without quotes"), "null": (put("railway_config_apply_used", None), "railway_config_apply_used"),
@@ -60,13 +59,12 @@ DAMAGE = {  # the text of the guard, damaged
     "a comma too many": lambda t: t.replace(", ", ",, ", 1), "a comma at the end": lambda t: t[:-1] + ",}", "the last bracket gone": lambda t: t[:-1],
     "a quote in front": lambda t: '"' + t, "words in front": lambda t: "I read this: " + t, "words behind": lambda t: t + " that is all", "a comment": lambda t: "// guard\n" + t, "NaN": lambda t: t[:-1] + ', "x": NaN}',
     "a key twice": lambda t: t[:-1] + ', "x": 1, "x": 2}', "a Python print": lambda t: repr(json.loads(t)), "an apostrophe before it": lambda t: "that's it\n" + t}
-FACTS = {  # what the file states: (the change of the guard, the code)
-    "used": (put("railway_config_apply_used", True), USED), "used, in quotes": (put("railway_config_apply_used", "true"), USED), "used, as a number": (put("railway_config_apply_used", 1), USED),
-    "running": (put("compliance_deployments", [CRASHED, {"deployment_status": "SUCCESS", "stopped_at": "config.load"}]), PAST),
-    "past config.load": (put("compliance_deployments", [{"deployment_status": "CRASHED", "stopped_at": "listener"}]), PAST),
-    "a word nobody knows": (put("compliance_deployments", [{"deployment_status": "NEW_WORD", "stopped_at": "config.load"}]), PAST),
-    "stopped, not at config.load": (put("compliance_deployments", [{"deployment_status": "CRASHED", "stopped_at": ""}]), PAST)}
-IN_A_ROW = "stopped, not at config.load"  # two values of one row: read where the rows can be read, that is in JSON
+FACTS = {  # what the file states, in its form or not: (the change of the guard, what the begin says when nothing else is wrong)
+    "used": (put("railway_config_apply_used", True), USED), "used, in quotes": (put("railway_config_apply_used", "true"), WRONG), "used, as a number": (put("railway_config_apply_used", 1), WRONG),
+    "running": (put("compliance_deployments", [CRASHED, {"deployment_status": "SUCCESS", "stopped_at": "past config.load"}]), PAST),
+    "past config.load": (put("compliance_deployments", [{"deployment_status": "CRASHED", "stopped_at": "past config.load"}]), PAST),
+    "a word nobody knows": (put("compliance_deployments", [{"deployment_status": "NEW_WORD", "stopped_at": "config.load"}]), WRONG),
+    "stopped, not at config.load": (put("compliance_deployments", [{"deployment_status": "CRASHED", "stopped_at": ""}]), WRONG)}
 
 
 class Shape(r19f.Files):
@@ -110,35 +108,32 @@ class Shape(r19f.Files):
             self.assertIsNone(self.give(step, json.dumps(self.guard))[0])
             for change, code in FACTS.values():
                 self.at(step)
-                self.assertEqual(self.give(step, json.dumps(change({**self.guard, **extra} if step == "secret-commit" else {k: v for k, v in self.guard.items() if k not in extra})))[0], code)
-                self.assertOpen(step, False, step)
+                other = change({**self.guard, **extra} if step == "secret-commit" else {k: v for k, v in self.guard.items() if k not in extra})
+                self.assertEqual(self.give(step, json.dumps(other))[0], WRONG if type(other["railway_config_apply_used"]) is not bool else OTHERS[step])
+                self.assertOpen(step, True, step)
+                self.assertEqual(self.give(step, json.dumps(change(self.guard)))[0], code)
+                self.assertOpen(step, code == WRONG, step)
 
     def test_every_fact_in_every_wrong_shape(self):
         n = 0
-        for step in self.STEPS:
+        for step, kind in zip(self.STEPS, ("compliance_guard", "commission_guard"), strict=True):
             self.at(step)
-            for fact, (state, code) in FACTS.items():
-                for what, change in {"as it is": lambda g: g, **{w: c for w, (c, _) in SHAPES.items()}}.items():
-                    text = json.dumps(change(state(self.guard)))
-                    self.assertEqual(sr.guard_fatal_scan(text.encode()), code, (fact, what))
+            for fact, (state, _) in FACTS.items():
+                for what, change in {**{w: (lambda g, c=c: json.dumps(c(g))) for w, (c, _) in SHAPES.items()}, **{w: (lambda g, d=d: d(json.dumps(g))) for w, d in DAMAGE.items()}}.items():
+                    self.assertIsNotNone(sr.guard_in_form(change(state(self.guard)).encode(), kind)[1], (fact, what))
                     n += 1
-                for what, damage in DAMAGE.items():
-                    text = damage(json.dumps(state(self.guard)))
-                    want = None if fact == IN_A_ROW and what not in ("NaN", "a key twice") else code
-                    self.assertEqual(sr.guard_fatal_scan(text.encode()), want, (fact, what))
-                    n += 1
-        self.assertEqual(n, 2 * 7 * (15 + 11))
+        self.assertEqual(n, 2 * 7 * (14 + 11))
 
     @rs.types_the_phrase()
     def test_through_the_real_begin(self):
-        """Each shape and each damage once with a fact, the facts in turn: the run ends."""
+        """Each shape and each damage once with a fact, the facts in turn: refused, not asked, and one record."""
         for step in self.STEPS:
-            facts = [f for f in FACTS if f != IN_A_ROW]
             for n, (what, change) in enumerate({**{w: (lambda g, c=c: json.dumps(c(g))) for w, (c, _) in SHAPES.items()}, **{w: (lambda g, d=d: d(json.dumps(g))) for w, d in DAMAGE.items()}}.items()):
-                state, code = FACTS[facts[n % len(facts)]]
                 self.at(step)
-                self.assertEqual(self.give(step, change(state(self.guard)))[0], code, (step, what))
-                self.assertOpen(step, False, (step, what))
+                got = self.give(step, change(FACTS[list(FACTS)[n % len(FACTS)]][0](self.guard)))[0]
+                self.assertTrue(got == WRONG or got.startswith("EVIDENCE_"), (step, what, got))
+                self.assertOpen(step, True, (step, what))
+                self.assertEqual([(x["kind"], x["why"]) for x in sr.status(self.run)["guard_doubts"]], [("UNJUDGED", got)], (step, what))
 
     @rs.types_the_phrase()
     def test_a_readback_of_other_services_is_no_guard(self):
@@ -158,48 +153,19 @@ class Shape(r19f.Files):
                 self.assertTrue(got.startswith("EVIDENCE_"), (step, what, got))
                 self.assertIn("The guard belongs behind --evidence", lines, (step, what))
                 self.assertOpen(step, True, (step, what))
-                # the control: the same form of a guard that says SUCCESS of Compliance
-                self.assertEqual(sr.guard_fatal_scan(form(guard).encode()), PAST, what)
+                # the control: the same form of a guard is known as one
                 self.assertNotIn("belongs behind --evidence", self.give(step, form(json.dumps(self.guard, indent=2)))[1], (step, what))
             self.assertIsNone(self.give(step, json.dumps(self.guard))[0])
             for what in ("a comma too many", "words around it", "behind > "):
                 self.at(step)
-                self.assertEqual(self.give(step, forms[what](guard))[0], PAST, (step, what))
-                self.assertOpen(step, False, (step, what))
-
-    def test_which_key_makes_it_compliance(self):
-        status = '"deployment_status": "SUCCESS"'
-        for before, want in (('"compliance_deployments": [', PAST), ("'Compliance-Deployments': [", PAST), ('"compliance\\u005fdeployments": [', PAST), ('"a": "compliance_deployments", "b": [', None),
-                             ('"a": "\\"compliance_deployments\\": 1", "b": [', None), ('"services": [', None), ('compliance_deployments: [', None)):
-            for end in ("}]}", ",,}]}"):
-                if "'" not in before and before[0] == '"' or end[0] == ",":
-                    self.assertEqual(sr.guard_fatal_scan(("{" + before + "{" + status + end).encode()), want, (before, end))
-        for text, want in (('{"a": 1 word "stopped_at": "listener", x', PAST), ("{'a': 1 word 'stopped_at': 'listener', x", PAST), ('{"a": 1 word "stopped_at": "config.load", x', None)):  # only the pairs show it
-            self.assertEqual(sr.guard_fatal_scan(text.encode()), want, text)
-        for fact, want in (('"stopped_at": "listener"', PAST), ('"railway_config_apply_used": true', USED)):  # these two are the guard's own: facts alone
-            for end in ("}", ",,}"):
-                self.assertEqual(sr.guard_fatal_scan(("{" + fact + end).encode()), want)
+                self.assertEqual(self.give(step, forms[what](guard))[0], "EVIDENCE_MALFORMED", (step, what))
+                self.assertOpen(step, True, (step, what))
 
     def test_no_text_at_all(self):
         for step in self.STEPS:
             self.at(step)
             self.assertEqual(self.give(step, b"\xff\xfe\xfd" + b"\x80" * 20)[0], NO_TEXT)
             self.assertOpen(step, True, step)
-
-
-class Values(unittest.TestCase):
-    def test_what_a_value_states(self):
-        for key, value, want in (("railway_config_apply_used", True, USED), ("railway_config_apply_used", 2, USED), ("railway_config_apply_used", " Yes ", USED), ("railway_config_apply_used", False, None),
-                                 ("railway_config_apply_used", 0, None), ("railway_config_apply_used", "no", None), ("Railway-Config-Apply-Used", True, USED), ("stopped_at", "x", PAST), ("stopped_at", None, None),
-                                 ("deployment_status", "", None), ("deployment_status", "crashed", None), ("deployment_status", "ran", PAST), ("deploymentStatus", "SUCCESS", PAST), ("captured_at", "SUCCESS", None),
-                                 ("railway_config_apply_used", [True], USED), ("deployment_status", ["CRASHED", "SUCCESS"], PAST), ("deployment_status", ["CRASHED"], None), ("stopped_at", [["listener"]], None)):
-            self.assertEqual(sr.guard_fact(key, value), want, (key, value))
-
-    def test_text_that_ends_inside_a_value(self):
-        for text, want in (('"deployment_status": "SUCC', PAST), ('"deployment_status": "CRASH', None), ('"deployment_status": "BUILDIN', None), ('"deployment_status": "', None), ('"deployment_status": ', None),
-                           ('"stopped_at": "lis', PAST), ('"stopped_at": "config.lo', None), ('"railway_config_apply_used": tru', USED), ('"railway_config_apply_used": fal', None),
-                           ('"railway_config_apply_used": truly', None), ('"railway_config_apply_used": 1.', None), ('"railway_config_apply_used": 1', USED), ('"deployment_status": "SUCC\n', None), ('"deployment_status": ["SUCCESS"', PAST), ('"deployment_status": ["CRASHED"', None)):
-            self.assertEqual(sr.guard_fatal_scan(('{"compliance_deployments": [{' + text).encode()), want, text)
 
 
 for _n in [n for n in dir(Shape) if n.startswith("test") and n not in vars(Shape)]:

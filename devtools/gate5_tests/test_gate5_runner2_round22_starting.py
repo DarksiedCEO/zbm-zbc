@@ -1,5 +1,6 @@
 """Round 22, rule 57 (Q-f, approved by Andre 2026-12-24 07:09 PT, exactly this scope): a guard whose only fault is a Compliance deployment that is still starting
-(BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING) refuses plainly. Every word at both guarded steps through the real begin command. Synthetic data only."""
+(BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING) refuses plainly. Round 26 (one table; test_gate5_runner2_round26_guard has it whole): so do REMOVING, SUCCESS and SLEEPING, which may
+still change by themselves; a word that says nothing with its place is a wrong form. Every word at both guarded steps through the real begin command. Synthetic data only."""
 import sys
 import unittest
 from pathlib import Path
@@ -11,14 +12,12 @@ import runner2_support as rs  # noqa: E402
 import test_gate5_runner2_round19_files as r19f  # noqa: E402
 
 PLAIN, FATAL = "COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"
-WORDS = {  # every word of Railway's list, as Andre's approval has it
-    "BUILDING": PLAIN, "DEPLOYING": PLAIN, "INITIALIZING": PLAIN, "QUEUED": PLAIN, "WAITING": PLAIN,
-    "SUCCESS": FATAL, "SLEEPING": FATAL, "SKIPPED": FATAL, "NEEDS_APPROVAL": FATAL, "REMOVING": FATAL,
-    "CRASHED": None, "FAILED": None, "REMOVED": None}
-CRASHED, RUNS = {"deployment_status": "CRASHED", "stopped_at": "config.load"}, {"deployment_status": "SUCCESS", "stopped_at": ""}
-
-
 WRONG = "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN"  # Q-b: plain
+WORDS = {  # every word of Railway's list
+    "BUILDING": PLAIN, "DEPLOYING": PLAIN, "INITIALIZING": PLAIN, "QUEUED": PLAIN, "WAITING": PLAIN,
+    "SUCCESS": PLAIN, "SLEEPING": PLAIN, "SKIPPED": WRONG, "NEEDS_APPROVAL": WRONG, "REMOVING": PLAIN,
+    "CRASHED": None, "FAILED": None, "REMOVED": None}
+CRASHED, RUNS = {"deployment_status": "CRASHED", "stopped_at": "config.load"}, {"deployment_status": "SUCCESS", "stopped_at": "past config.load"}
 
 
 class Starting(r19f.Files):
@@ -33,7 +32,7 @@ class Starting(r19f.Files):
                 for where in ("", "config.load"):
                     row = {"deployment_status": word, "stopped_at": where}
                     if want is None and where == "":  # it stopped, and not at config.load
-                        want_here = FATAL
+                        want_here = WRONG
                     elif want is None:
                         continue  # the honest guard: below
                     else:
@@ -41,8 +40,8 @@ class Starting(r19f.Files):
                     for rows in ([row], [CRASHED, row], [row, CRASHED], [row, RUNS]):
                         code = FATAL if RUNS in rows else want_here
                         self.assertEqual(self.given(step, rows), code, (step, rows))
-                        self.assertOpen(step, code == PLAIN, (step, rows))
-                        if code != PLAIN:
+                        self.assertOpen(step, code != FATAL, (step, rows))
+                        if code == FATAL:
                             self.at(step)
             self.assertEqual(self.given(step, [{"deployment_status": "BUILDING", "stopped_at": ""}]), PLAIN)
             self.assertIsNone(self.given(step, [CRASHED]))  # the same run: the guard read again begins the step
@@ -54,7 +53,7 @@ class Starting(r19f.Files):
             for word in [w for w, want in WORDS.items() if want == PLAIN]:
                 row = {"deployment_status": word, "stopped_at": ""}
                 for rows, more, code in (([row], {"railway_config_apply_used": True}, "RAILWAY_CONFIG_APPLY_USED"), ([row], {"extra": 1}, WRONG),
-                                         ([row], {"captured_at": "2026-02-30T00:00:00Z"}, WRONG), ([{**row, "stopped_at": "listener"}], {}, FATAL)):
+                                         ([row], {"captured_at": "2026-02-30T00:00:00Z"}, WRONG), ([{**row, "stopped_at": "listener"}], {}, WRONG), ([{**row, "stopped_at": "past config.load"}], {}, FATAL)):
                     self.at(step)
                     self.assertEqual(self.given(step, rows, **more), code)
                     self.assertOpen(step, code == WRONG, (step, word, code))

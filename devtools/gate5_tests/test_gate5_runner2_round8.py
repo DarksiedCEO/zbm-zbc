@@ -242,17 +242,18 @@ class GuardFatalAlways(Exact, r4.Base):
         text = json.dumps({**g, "railway_config_apply_used": True})
         past = json.dumps({**g, "compliance_deployments": [{"deployment_status": "RUNNING", "stopped_at": "listener"}]})
         return [
-            ("dup_key+config_apply", text[:-1] + ', "railway_config_apply_used": false}', "RAILWAY_CONFIG_APPLY_USED"),
-            ("zero_width+config_apply", text.replace("config.load", "config.load\u200b"), "RAILWAY_CONFIG_APPLY_USED"),
-            ("nan+past_config_load", past[:-1] + ', "x": NaN}', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+            ("dup_key+config_apply", text[:-1] + ', "railway_config_apply_used": false}', "EVIDENCE_DUPLICATE_KEY"),
+            ("zero_width+config_apply", text.replace("config.load", "config.load\u200b"), "EVIDENCE_BAD_CHARACTER"),
+            ("nan+past_config_load", past[:-1] + ', "x": NaN}', "EVIDENCE_NON_FINITE_NUMBER"),
             ("truncated+config_apply", '{"railway_config_apply_used": true, "compliance_deployments": [',
-             "RAILWAY_CONFIG_APPLY_USED"),
+             "EVIDENCE_MALFORMED"),
             ("not_utf8+past", past.replace('"listener"', '"listener\xff"').encode("latin-1").decode("latin-1"),
-             "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+             "EVIDENCE_NOT_UTF8"),
         ]
 
     @rs.types_the_phrase()
-    def test_fatal_fact_halts_even_when_strictly_malformed(self):
+    def test_a_damaged_file_is_refused_whatever_it_says(self):
+        """Round 26: it is not searched, not shown and not asked about; the record says that nobody judged it."""
         for case, raw, code in self.fatal_variants():
             with self.subTest(case):
                 __import__("runner2_support").restart(self)
@@ -261,9 +262,9 @@ class GuardFatalAlways(Exact, r4.Base):
                 Path(path).write_bytes(raw.encode("latin-1") if case == "not_utf8+past" else raw.encode())
                 with patch.object(sr, "open_blockers", lambda n: []):
                     self.assertExact(code, self.call, "begin", "secret-commit", "--evidence", path)
-                self.assertTrue(self.stopped())
-                self.assertTrue((self.run / "STOP").exists())
+                self.assertFalse(self.stopped())
                 self.assertIsNone(self.status_of("secret-commit"))
+                self.assertEqual([(x["kind"], x["why"]) for x in sr.status(self.run)["guard_doubts"]], [("UNJUDGED", code)])
 
     def test_positive_control_malformed_without_fatal_fact_leaves_the_run_open(self):
         """Positive control (passes on 246926d0 too): a duplicate key with no fatal fact is a plain refusal."""
@@ -274,16 +275,6 @@ class GuardFatalAlways(Exact, r4.Base):
         self.assertFalse(self.stopped())
         self.assertExact("EVIDENCE_MALFORMED", self.begin_raw, '{"note": "cut off')
         self.assertFalse(self.stopped())
-
-    def test_raw_scan_of_unparsable_evidence(self):
-        for text, code in (('{"railway_config_apply_used": true', "RAILWAY_CONFIG_APPLY_USED"),
-                           ('{"railway_config_apply_used": false, "x": [', None),
-                           ('{"railway_config_apply_used": fal', None),
-                           ('{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.lo', None),
-                           ('{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "listener"', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
-                           ('{"compliance_deployments": [{"deployment_status": "RUNNING", "stopped_at": "con', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD")):
-            with self.subTest(text):
-                self.assertEqual(sr.guard_fatal_scan(text.encode()), code)
 
     def test_impossible_captured_at_is_malformed(self):
         self.at_secret_commit()

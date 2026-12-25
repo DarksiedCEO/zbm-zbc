@@ -551,7 +551,7 @@ Red team #4 (91ac2a14). What changed (not run against Railway):
   prove the commit is the remote main's tip; that is the operator's readback. Fetch main before the close, or it
   refuses `MERGE_COMMIT_UNVERIFIABLE`.
 - **Guard.** A fatal Compliance guard fact (`railway_config_apply_used` true, a deployment past `config.load`) stops
-  the run even if the rest of the evidence is malformed. [Round 25, Andre 2026-12-25 08:06 PT: only after you typed the phrase that is asked for; see "The Compliance guard".] (Round 8: also when the evidence is not even strict JSON,
+  the run even if the rest of the evidence is malformed. [Round 25, Andre 2026-12-25 08:06 PT: only after you typed the phrase that is asked for; Round 26: only for a file in its form; see "The Compliance guard".] (Round 8: also when the evidence is not even strict JSON,
   see the round-8 section.)
 - **Capacity.** An all-zero measurement refuses `CAPACITY_EMPTY_MEASUREMENT`. [Round 8: any store with zero or
   unknown growth refuses `CAPACITY_HOLD`, see below.] [N24: no growth any more; the refusal names the empty stores.]
@@ -813,8 +813,8 @@ keychain; the founder ledger was tested with synthetic files only):
   [Round 25, Andre 2026-12-25 08:06 PT: only after you typed the phrase that is asked for; see "The Compliance guard".]
   [Round 22, approved by Andre 2026-12-24] A guard whose ONLY fault is a Compliance deployment that is still starting (`deployment_status` BUILDING, DEPLOYING,
   INITIALIZING, QUEUED or WAITING; `stopped_at` is `""`, it stopped nowhere yet) refuses plainly, `COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN`: nothing is
-  begun and the run goes on. Wait until it has crashed at `config.load`, then read the guard and the export again. For SUCCESS and SLEEPING, and for SKIPPED (without `never started`),
-  NEEDS_APPROVAL, REMOVING, any other `stopped_at`, and any other fatal fact in the same guard, the runner asks you; only your typed phrase ends the run (Round 25).
+  begun and the run goes on. Wait until it has crashed at `config.load`, then read the guard and the export again. [Round 26: a damaged or wrongly formed file is scanned for nothing any more, it
+  is refused. Which row is good, waits, is asked back or is no row: the table in "The Compliance guard".]
 - **`stop` completes a half-written halt.** If a halt wrote the STOP record but not the FAIL of an open step (full
   disk, crash, power loss between them), `stop` writes the missing FAIL (also over an anchored FAIL intent whose
   record never landed), then removes crash-leftover temporary files of the runner's own name pattern
@@ -890,7 +890,7 @@ code does it (not run against Railway or a real keychain):
   refusals before reading (missing, not a regular file, too large) and strict refusals whose text cannot carry a
   fatal fact leave the run open. [Round 10: "cannot carry a fatal fact" now means: names no guard key at all; see the
   round-10 section.] [Round 22, Q-b, Andre 2026-12-24 13:51 PT: a value of another type, one of a deployment that is starting and one a line end cuts off
-  halt nothing; the file is refused, see "The Compliance guard" under Round 22.] [Round 25, Andre 2026-12-25 08:06 PT: nothing in a guard file ends the run by itself: only after you typed the phrase that is asked for, and a file that is no text never does; see "The Compliance guard".]
+  halt nothing; the file is refused, see "The Compliance guard" under Round 22.] [Round 25, Andre 2026-12-25 08:06 PT: nothing in a guard file ends the run by itself: only after you typed the phrase that is asked for, and a file that is no text never does; see "The Compliance guard".] [Round 26: such a file is refused before anything of it is looked at, shown or asked about.]
 - **`stop` finishes a revoke that could not be written.** A halt that revokes a PASS now names it in the STOP record
   (`facts.revoke`). `stop` FAILs every step whose latest record is a PASS that a chained STOP record names, or whose
   evidence the cross-run registry does not show claimed by this run and step with the marker covered by the
@@ -1012,7 +1012,7 @@ python3 -I -B -P deploy/gate5/sitting_runner.py begin baseline --run /absolute/p
   letter case or separator (compared lower-cased with everything but letters and digits removed), the run halts
   (`GUARD_EVIDENCE_MALFORMED`). Only unparsable text that names no guard key (and file-level refusals before reading)
   leaves the run open. [Round 19: `captured_at` and `unrelated_staged_changes` no longer count: exports and readbacks have them.]
-  [Round 22, Q-b, Andre 2026-12-24 13:51 PT: a guard key in damaged text ends nothing by itself; a fatal fact that can be read there does.] [Round 25, Andre 2026-12-25 08:06 PT: only after you typed the phrase that is asked for; see "The Compliance guard".]
+  [Round 22, Q-b, Andre 2026-12-24 13:51 PT: a guard key in damaged text ends nothing by itself; a fatal fact that can be read there does.] [Round 26: nothing in damaged text ends or asks anything: it is refused; see "The Compliance guard".]
 - **Wording.** decisions: `CODE_DRIFT:open_decisions.json` vs `DECISIONS_CHANGED` (see the bracket in round 9); the
   freeze command now shows `--reviewed-head`; the secret-provision example shows `captured_at`; the R6-Q1 one-time
   latch is described in the Writer bullet.
@@ -1586,7 +1586,7 @@ run does not see. If the begin is killed or the key store fails in between, begi
 is stopped between the two keeps the latch: no other run can do that step then; contact the coordinator.
 
 **secret-commit.** Two files at begin: `--evidence <guard>` and `--production-export <export>`. A mistake in the export is a
-plain refusal; a guard with a fatal fact stops the run once you typed that it is so (Round 25), a wrong shape is refused. At close add `live_variable_names`: for every service the
+plain refusal; a guard that says what must not be is asked back and stops the run only if you type that it is so (Round 25); any other one that is not clean is refused. At close add `live_variable_names`: for every service the
 writer wrote to, all its variable names in production after the commit. A name does not prove its value: that the services
 start with the values is shown only by the later steps.
 
@@ -1598,7 +1598,7 @@ compliance-commission is taken after the secret-commit PASS, best before you sta
 that name in `stagedChanges` (names only; the staged start command is in the guard). `COMMISSION_DRIFT:<what>` names a difference to the state
 after secret-commit. [Round 25] The freeze and every export of a sitting before Compliance's owner activation refuse a Compliance that Railway calls SUCCESS or SLEEPING:
 `COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN`: it must stop at config.load until routing gives it the Legal URL. If it stays up, contact the
-coordinator: a guard that shows it running is asked back, and your phrase ends the run. [Round 23] Every export the runner takes refuses a Compliance that is still BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING or
+coordinator. [Round 23] Every export the runner takes refuses a Compliance that is still BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING or
 REMOVING, `COMPLIANCE_HAS_NOT_ENDED_ITS_START:<status>:WAIT_AND_EXPORT_AGAIN`: nothing is recorded. Do not deploy it again meanwhile. Look at it on Railway until the status changes no more (before
 routing: CRASHED, its log ends at config.load), then export again. That takes minutes, not hours (not measured yet); after 30 minutes with the same status contact the coordinator.
 **What you will see at Compliance** [Round 23]: it runs a ready image, nothing is built; it has no health check and is not restarted (restart policy NEVER). It starts, its log ends at config.load, the
@@ -1658,7 +1658,7 @@ run id, so that renaming the directory loses nothing. Deleting the leftover late
   key of the guard's own as a key [Round 20: a quoted name followed by a colon, escapes decoded; not a word in a value or in running text; Round 21: a quote too many or too few in front hides none] (a
   guard cut short does) or is not text in any encoding; otherwise it is a plain refusal (an export cut
   short: `captured_at` and `unrelated_staged_changes`, which other files have too, do not count).
-  [Round 22, Q-b, Andre 2026-12-24 13:51 PT: only a fatal fact, or bytes that are no text, stops the run; Round 25: only your typed phrase does. `deployment_status` does not count either: a
+  [Round 22, Q-b, Andre 2026-12-24 13:51 PT: only a fatal fact, or bytes that are no text, stops the run; Round 25: only your typed phrase does; Round 26: only for a file in its form. `deployment_status` does not count either: a
   readback has it for other services. See "The Compliance guard" under Round 22.]
 - Export slot: a guard there is a plain refusal (`THE_EXPORT_FILE_IS_GUARD_EVIDENCE`).
 
@@ -1935,7 +1935,7 @@ command again. No other step or run can use it. A claim whose step was then clos
 - An entry of `admission_changes` that could never pass (a volume's id, service, path, size or region; mounts; the start command of
   coordinator, observer or backup-trigger; isEphemeral) refuses where it is written: `NO_DECISION_CAN_ALLOW_THIS_CHANGE_PUT_IT_BACK`. Put
   production back as sitting 1 left it. Whether a grown volume may be approved is a question for Andre.
-- A guard file that begins with a byte-order mark and is good otherwise: `EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE`, nothing begun.
+- A guard file that begins with a byte-order mark: `EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE`, nothing begun.
 
 **Evidence files, key by key** (written by `devtools/gate5_tests/evidence_table.py` from what the runner accepts; a test compares them):
 
@@ -1990,27 +1990,43 @@ comes next. A refusal that says that the disk or the keychain gave NO ANSWER is 
 - `alert_delivery_receipt_id` is your word: a value this run knows is refused, but an id of something else that the run has never seen (a new deployment, for example) passes.
 
 **An example of every file** is in `docs/deploy/gate5-examples/`: `<step>.begin.json`, `<step>.production-export.json` or `<step>.close.json`, and
-`full-export.json` for every full export. They are written by the same tool; a test gives each of them, with the ids, digests and times of that
+`full-export.json` for every full export. `guard-words-for-stopped_at.json` is no example of a file: it lists the four words of the Compliance guard [Round 26]. They are written by the same tool; a test gives each of them, with the ids, digests and times of that
 sitting put in, to the real begin and close. The ids and digests in them are numbered (`...0001`): never copy one into a real file.
 
 **The Compliance guard** (the `--evidence` file of `begin secret-commit` and `begin compliance-commission`; Q-b, Andre 2026-12-24 13:51 PT). The rows of `compliance_deployments` take
 exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.begin.json`.
-- A file of another shape (another key, a row as Railway shows it with an id or a time, `"false"` in quotes, a key that is missing) refuses
-  `GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN` and names each fault. A damaged file refuses `EVIDENCE_...`. The guard of the other step refuses
-  `THIS_IS_THE_GUARD_OF_<step>:...`. Nothing is begun by any of these: give the same begin again with the right file.
-- [Round 25, Andre 2026-12-25 08:06 PT] **Only you end the run by it.** If the file says, whatever else is wrong with it, that a Railway config apply was used or that Compliance started past `config.load`, the runner
-  records that doubt (`guard-doubt-<n>.json`, never removed), shows what it read and asks. Type `COMPLIANCE RAN PAST CONFIG.LOAD` or `RAILWAY CONFIG APPLY WAS USED` only if that is what you saw on
-  Railway: then the run is stopped for good. Any other answer, no terminal or Ctrl-C refuses `THE_GUARD_SAYS_WHAT_MUST_NOT_BE:NOTHING_BEGUN_NOTHING_ENDED`: correct the file. `status` and the next begin
-  show every doubt of the run. A file that is no text is refused like any other damaged one.
-- [Round 25, Andre 2026-12-25 08:06 PT] **A deployment that never started** (its image was not pulled, or Railway skipped it; no log of ours): `stopped_at` is `never started`, beside FAILED, SKIPPED or REMOVED.
-- [Round 25] A status or `config.load` in other letters or with a blank around it (`Crashed`, `config.load `) states nothing: the refusal shows the word and how it must be written.
-- A value that is missing, of another type, or cut off so that it could still be a harmless one says nothing: the corrected file is judged again.
-- A `deployment_status` is about Compliance only in a file that has the key `compliance_deployments`. Without it (the readback of the four services, given by mistake) nothing ends:
-  the refusal says which file belongs here. `stopped_at` and `railway_config_apply_used` count alone.
+- [Round 26] **The file is read once and judged in this order:** size, plain UTF-8 text (no byte order mark), nothing that looks like a password or key, its form, then its rows. A file that
+  fails one of the first four is refused (`EVIDENCE_TOO_LARGE`, `EVIDENCE_NOT_UTF8`, `EVIDENCE_HAS_A_BYTE_ORDER_MARK`, `EVIDENCE_MAY_CONTAIN_SECRET`, `EVIDENCE_...`,
+  `GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN`): it is not shown, not kept, and you are asked nothing about it. The refusal names each fault, a row and a key by its
+  number. **Nobody has judged such a file:** look on Railway yourself whether Compliance ran past config.load. Such a file, and a row with a word that is not accepted, leaves a record
+  `guard-doubt-<n>.json` of the kind UNJUDGED: when, which step, which row or why, and the file's sha256; no text of the file. `status` and every later begin show it, also after a corrected file.
+  One record for the same file and step, at most 200 in a run (then the refusal says that it was not recorded). A file that is no guard at all, one that is too large, and a row that only has to wait leave none. The guard of the other step refuses `THIS_IS_THE_GUARD_OF_<step>:...`.
+- [Round 26] **Did Compliance run past config.load? Then write exactly `past config.load`. If you do not know, look at its log on Railway. If you still cannot tell, call the coordinator.**
+  `stopped_at` takes exactly four words (`deployment_status`: the word Railway shows): `past config.load` (its log goes further: that must not be), `""` (Railway still works on it),
+  `never started` (no process of ours ever ran; Andre 2026-12-25 08:06 PT, for NEEDS_APPROVAL 10:51 PT), `config.load` (its log ends there). No other word, such as `listener`, is taken for one of them. What the runner makes of a row:
+
+  | `deployment_status` | `config.load` | `never started` | `""` | `past config.load` |
+  |---|---|---|---|---|
+  | CRASHED | good | not a row | not a row | asked back |
+  | FAILED, REMOVED | good | good | not a row | asked back |
+  | SKIPPED, NEEDS_APPROVAL | not a row | good | not a row | asked back |
+  | BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING, REMOVING | wait | wait | wait | asked back |
+  | SUCCESS, SLEEPING | wait | not a row | wait | asked back |
+
+  Not a row, and any other word, also in other letters or with a blank (`Crashed`, `config load`): `GUARD_EVIDENCE_MALFORMED:...`, with the accepted words. Wait:
+  `COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN`: right after a deployment Railway shows such a word for a few minutes. Look again in 5 minutes. Still SUCCESS or SLEEPING after 15 minutes:
+  open its log; if it goes further than config.load the row says `past config.load`. Still another of these words after 15 minutes: contact the coordinator.
+- [Round 25, Andre 2026-12-25 08:06 PT; Round 26] **Only you end the run by it.** If a row says `past config.load`, or `railway_config_apply_used` is true, the runner records that doubt
+  (`guard-doubt-<n>.json`, never removed), shows the rows it is about first and how many are left out, and asks once, for both facts together. `COMPLIANCE RAN PAST CONFIG.LOAD` or
+  `RAILWAY CONFIG APPLY WAS USED` counts only for a fact that the file states, and only if you saw it on Railway: then the run is stopped for good. No step needs the phrase. Any other answer, also a
+  phrase that is not exact, and no terminal refuse `THE_GUARD_SAYS_WHAT_MUST_NOT_BE:NOTHING_BEGUN_NOTHING_ENDED`; Ctrl-C refuses `INTERRUPTED_NOTHING_BEGUN`. If the file was wrong, give a new
+  one. If it is as the file says, or you are not sure: change nothing on Railway, leave the step as it is and contact the coordinator.
+- [Round 26] `status` and every later begin show every doubt of the run, an admission run also those of its sitting 1. A guard that was read before a doubted one refuses
+  `GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN`. If the doubt cannot be written (a full disk), the refusal says what the file states and asks nothing.
 - [Round 23] One row for EVERY deployment of Compliance, not only the latest: at least as many rows as the freeze, this run's records and the export beside the guard
   show different ones. Fewer refuses `GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:<rows>_OF_<known>`, names them, and nothing is begun. A deployment that was
   replaced has `deployment_status` REMOVED, and `stopped_at` `config.load` if its log ends there. One that Railway does not list any more: REMOVED, and `stopped_at` as you read it when it was
   the latest. **If the log of a deployment of Compliance ends elsewhere, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact the
-  coordinator.** Nothing is lost by waiting; a row with any other `stopped_at` ends the run.
+  coordinator.** Nothing is lost by waiting. [Round 26: no row ends the run by itself; see the table above.]
 
 **Decision fingerprints.** No decision text changed in Round 20: D01 stays `b50b1a14`, D07 stays `f391adba`.

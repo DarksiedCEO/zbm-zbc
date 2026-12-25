@@ -387,16 +387,18 @@ class FatalGuardFactFirst(r4.Base):
     """rt-gremlin validation-inconsistent:1718 (review): railway_config_apply_used=true is dropped (GUARD_SCHEMA, run
     not stopped) when any unrelated part of the guard evidence is malformed."""
 
-    @rs.types_the_phrase()
-    def test_fatal_fact_stops_despite_malformed_rows(self):
+    def test_a_fact_in_a_file_of_another_form_is_not_judged_and_not_lost(self):
+        """Round 26: the form comes first; the refusal names the fact, and the file leaves a record."""
         self.history(*before("secret-commit"))
         g = T.guard()
         g["railway_config_apply_used"] = True
         g["compliance_deployments"][0]["extra"] = "x"
         with patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", self.ev(g))
-        self.assertEqual(str(r), "RAILWAY_CONFIG_APPLY_USED")  # round 22 (Q-b): the fact, not the row, ends the run
-        self.assertTrue(self.stopped())
+        self.assertEqual(str(r), "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN")
+        self.assertIn("railway_config_apply_used", str(r.more))
+        self.assertFalse(self.stopped())
+        self.assertEqual([x["kind"] for x in sr.status(self.run)["guard_doubts"]], ["UNJUDGED"])
 
 
 # =========================================================================== 8. smaller items

@@ -129,15 +129,13 @@ class GuardText(r19f.Files):
         return json.dumps({**self.guard, **more}, indent=1)
 
     @rs.types_the_phrase()
-    def test_a_stated_fact_ends_the_run_behind_any_sign(self):
+    def test_a_guard_behind_any_sign_is_refused_whatever_it_says(self):
         for step in self.STEPS:
+            self.at(step)
             for sign in self.SIGNS:
-                for more, code in (({"railway_config_apply_used": True}, USED), ({"compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": ""}]}, PAST),
-                                   ({"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "listener"}]}, PAST)):
-                    self.at(step)
-                    got = self.begin_step(step, self.raw(mail(sign, self.one_a_line(**more))), self.ev(self.export))
-                    self.assertEqual(got, code, (step, sign))
-                    self.assertOpen(step, False, (step, sign))
+                for more in ({"railway_config_apply_used": True}, {"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "past config.load"}]}):
+                    self.assertEqual(self.begin_step(step, self.raw(mail(sign, self.one_a_line(**more))), self.ev(self.export)), "EVIDENCE_MALFORMED", (step, sign))
+                    self.assertOpen(step, True, (step, sign))
 
     def test_a_harmless_guard_behind_a_sign_is_refused_and_ends_nothing(self):
         for step in self.STEPS:
@@ -147,32 +145,6 @@ class GuardText(r19f.Files):
                     got = self.begin_step(step, self.raw(mail(sign, self.one_a_line(**more))), self.ev(self.export))
                     self.assertEqual(got, "EVIDENCE_MALFORMED", (step, sign))
                     self.assertOpen(step, True, (step, sign))
-
-    def test_each_form_of_a_value(self):
-        for key, value, code in (("railway_config_apply_used", "true", USED), ("railway_config_apply_used", '"true"', USED), ("railway_config_apply_used", "1", USED),
-                                 ("railway_config_apply_used", "false", None), ("railway_config_apply_used", '"no"', None), ("railway_config_apply_used", "tru", None),
-                                 ("railway_config_apply_used", "truely", None), ("railway_config_apply_used", "", None),
-                                 ("stopped_at", '"listener"', PAST), ("stopped_at", '"config.load"', None), ("stopped_at", '""', None), ("stopped_at", '"listen', None), ("stopped_at", "true", None),
-                                 *[("deployment_status", '"%s"' % w, None) for w in ("CRASHED", "FAILED", "REMOVED", "BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "WAITING")],
-                                 *[("deployment_status", '"%s"' % w, PAST) for w in ("SUCCESS", "SLEEPING", "REMOVING", "NEW_WORD")], ("deployment_status", "1", None)):
-            for start in ('a "word\n> ', 'a "word\r> ', 'a "word\n\u00a0'):
-                self.assertEqual(sr.guard_fatal_scan(('%s"%s": %s\n> "compliance_deployments": [\n' % (start, key, value)).encode()), code, (start, key, value))
-        for text in ('"\n> \\ "stopped_at": "listener"', '"\nhe wrote "railway_config_apply_used": true', '"\n> he wrote: "stopped_at": "listener"', '"\n> \\"stopped_at\\": "listener"', '"\n> 7 "stopped_at" "listener"'):
-            self.assertIsNone(sr.guard_fatal_scan(text.encode()), text)
-
-    def test_the_last_of_many_lines_counts_and_the_time_is_linear(self):
-        import time
-        self.assertEqual(sr.guard_fatal_scan(('"\n' + '> "stopped_at": "config.load"\n' * 50 + '> "stopped_at": "listener"\n').encode()), PAST)
-
-        def work(n):
-            took = []
-            for _ in range(3):
-                t0 = time.process_time()
-                sr.stated_fatal('> "' * n)
-                took.append(time.process_time() - t0)
-            return min(took)
-        self.assertLess(work(200_000), 20 * work(20_000) + 0.05)
-
 
 class Processes(words.Screens):
     """The real programs, each in a process of its own."""

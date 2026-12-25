@@ -1,0 +1,13 @@
+{
+ "what_this_is": "no evidence file: the four words that stopped_at takes in a row of the Compliance guard, and what each says. Look for the first one first",
+ "stopped_at": {
+  "past config.load": "its log goes further than config.load. That must not be: change nothing on Railway and contact the coordinator",
+  "": "Railway still works on it, so it has not ended yet",
+  "never started": "no process of ours ever ran: its image was not pulled, Railway skipped it, or it waits for an approval",
+  "config.load": "its log ends at config.load"
+ },
+ "a_row_that_says_what_must_not_be": {
+  "deployment_status": "CRASHED",
+  "stopped_at": "past config.load"
+ }
+}

@@ -14,6 +14,7 @@ import test_gate5_runner2_round19_files as r19f  # noqa: E402
 
 ASKED = "THE_GUARD_SAYS_WHAT_MUST_NOT_BE:NOTHING_BEGUN_NOTHING_ENDED"
 RAN, USED = ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "COMPLIANCE RAN PAST CONFIG.LOAD"), ("RAILWAY_CONFIG_APPLY_USED", "RAILWAY CONFIG APPLY WAS USED")
+GONE_PAST = "past config.load"
 MALFORMED = "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN"
 
 
@@ -41,14 +42,12 @@ class Guard(r19f.Files):
         return sr.status(self.run).get("guard_doubts", [])
 
     def bad(self):
-        """(a guard that says what must not be, its fact and phrase), clean in its shape or not."""
-        yield self.guard_of(row("SUCCESS")), RAN
-        yield self.guard_of(row("CRASHED", "listener")), RAN
-        yield self.guard_of(row("CRASHED", "")), RAN
-        yield self.guard_of(row("DEPLOYING", "not started")), RAN
+        """(a guard in its form that says what must not be, its fact and phrase)"""
+        yield self.guard_of(row("SUCCESS", GONE_PAST)), RAN
+        yield self.guard_of(row("CRASHED", GONE_PAST)), RAN
+        yield self.guard_of(row("DEPLOYING", GONE_PAST), row("SKIPPED", "x")), RAN
         yield self.guard_of(row("CRASHED"), railway_config_apply_used=True), USED
-        yield self.guard_of(row("SUCCESS"), extra=1), RAN
-        yield self.ev(None, raw='{"compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": "listener"}], "x": '), RAN
+        yield self.guard_of(row("SUCCESS"), railway_config_apply_used=True), USED
 
     def test_any_other_answer_ends_nothing(self):
         for step in self.STEPS:
@@ -59,7 +58,7 @@ class Guard(r19f.Files):
                     self.assertEqual(self.given(step, file, answer), ASKED, (step, answer))
                     self.assertOpen(step, True, answer)
                     n += 1
-                    self.assertEqual((len(self.doubts()), self.doubts()[-1]["fact"], self.doubts()[-1]["step"], self.doubts()[-1]["n"]), (n, fact, step, n))
+                    self.assertEqual((len(self.doubts()), self.doubts()[-1]["facts"], self.doubts()[-1]["step"], self.doubts()[-1]["n"]), (n, [fact], step, n))
             self.assertIsNone(self.given(step, self.guard_of(row("CRASHED"))))  # the corrected file, in the same run
             self.assertEqual(len(self.doubts()), n)  # and they stay
 
@@ -74,12 +73,12 @@ class Guard(r19f.Files):
                 self.assertOpen(step, False, fact)
                 self.assertEqual(len(self.questions), 1)
                 self.assertIn(phrase, self.questions[0])
-                self.assertEqual(self.doubts()[0]["fact"], fact)
+                self.assertEqual(self.doubts()[0]["facts"], [fact])
 
     def test_ctrl_c_at_the_question(self):
         step = self.STEPS[0]
         self.at(step)
-        got = self.given(step, self.guard_of(row("SUCCESS")), sr.Interrupted(2))
+        got = self.given(step, self.guard_of(row("SUCCESS", GONE_PAST)), sr.Interrupted(2))
         self.assertTrue(got.startswith("INTERRUPTED"), got)
         self.assertOpen(step, True, got)
         self.assertEqual(len(self.doubts()), 1)
@@ -87,12 +86,10 @@ class Guard(r19f.Files):
     def test_a_deployment_that_never_started(self):
         for step in self.STEPS:
             self.at(step)
-            for bad in (row("CRASHED", "never started"), row("DEPLOYING", "never started"), row("FAILED", "Never Started"), row("NEEDS_APPROVAL", "never started")):
-                got = self.given(step, self.guard_of(bad, row("CRASHED")), "no")
-                self.assertIn(got, (MALFORMED, ASKED), (step, bad))
+            for bad in (row("CRASHED", "never started"), row("FAILED", "Never Started"), row("SUCCESS", "never started")):
+                self.assertEqual(self.given(step, self.guard_of(bad, row("CRASHED")), "no"), MALFORMED, (step, bad))
                 self.assertOpen(step, True, bad)
-            self.assertEqual(self.given(step, self.guard_of(row("SUCCESS", "never started")), "no"), ASKED)
-            self.assertIsNone(self.given(step, self.guard_of(*[row(w, "never started") for w in ("FAILED", "SKIPPED", "REMOVED")], row("CRASHED"))), step)
+            self.assertIsNone(self.given(step, self.guard_of(*[row(w, "never started") for w in ("FAILED", "SKIPPED", "REMOVED", "NEEDS_APPROVAL")], row("CRASHED"))), step)
 
     def test_a_file_that_is_no_text(self):
         step = self.STEPS[0]
@@ -106,9 +103,9 @@ class Guard(r19f.Files):
     def test_a_doubt_that_was_changed_or_put_there(self):
         step = self.STEPS[0]
         self.at(step)
-        self.assertEqual(self.given(step, self.guard_of(row("SUCCESS")), "no"), ASKED)
+        self.assertEqual(self.given(step, self.guard_of(row("SUCCESS", GONE_PAST)), "no"), ASKED)
         f = next(self.run.glob("guard-doubt-*.json"))
-        f.write_text(json.dumps({**json.loads(f.read_text()), "fact": "nothing"}))
+        f.write_text(json.dumps({**json.loads(f.read_text()), "facts": ["RAILWAY_CONFIG_APPLY_USED"]}))
         self.assertEqual(self.doubts(), [{"file": f.name, "not_proven": "it is not as this run wrote it"}])
         self.assertIs(sr.status(self.run)["stopped"], False)
 
@@ -116,7 +113,7 @@ class Guard(r19f.Files):
         """The doubts were not read: `status` says that and goes on, a doubt that cannot be read is not called changed, and no begin asks or records past such a disk."""
         step = self.STEPS[0]
         self.at(step)
-        self.assertEqual(self.given(step, self.guard_of(row("SUCCESS")), "no"), ASKED)
+        self.assertEqual(self.given(step, self.guard_of(row("SUCCESS", GONE_PAST)), "no"), ASKED)
         f = next(self.run.glob("guard-doubt-*.json"))
         listing, reading = sr.names_in, sr.bounded_read
 
@@ -132,7 +129,7 @@ class Guard(r19f.Files):
         with patch.object(sr, "names_in", no_list):
             st = sr.status(self.run)
             self.assertEqual((st["stopped"], st["chain"], st["guard_doubts"]), (False, "VALID", "UNREADABLE:RUN_DIR_UNREADABLE:OSError"))
-            self.assertEqual(self.given(step, self.guard_of(row("SUCCESS")), "COMPLIANCE RAN PAST CONFIG.LOAD"), "RUN_DIR_UNREADABLE:OSError")
+            self.assertEqual(self.given(step, self.guard_of(row("SUCCESS", GONE_PAST)), "COMPLIANCE RAN PAST CONFIG.LOAD"), "THE_GUARD_SAYS_WHAT_MUST_NOT_BE:THE_DOUBT_COULD_NOT_BE_RECORDED:RUN_DIR_UNREADABLE")
             self.assertEqual(self.questions, [])
             self.assertEqual(self.given(step, self.guard_of(row("CRASHED"))), "RUN_DIR_UNREADABLE:OSError")
         with patch.object(sr, "bounded_read", no_read):

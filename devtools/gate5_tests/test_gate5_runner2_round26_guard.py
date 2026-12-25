@@ -6,6 +6,7 @@ import itertools
 import json
 import os
 import sys
+import types
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -15,6 +16,7 @@ sys.path[:0] = [str(TESTS.parents[1] / "deploy/gate5"), str(TESTS)]
 import credential_plan as cp  # noqa: E402
 import freeze_plan  # noqa: E402
 import sitting_runner as sr  # noqa: E402
+import test_gate5_runner2_round18b as r18b  # noqa: E402
 import test_gate5_runner2_round19_files as r19f  # noqa: E402
 
 RAN, USED = "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "RAILWAY_CONFIG_APPLY_USED"
@@ -83,6 +85,18 @@ class Judge(r19f.Files):
     def shown(self):
         return json.loads(self.before)["the_file_says"]
 
+    def asks_what_matters_first(self):
+        """No word that would be a good row stands on the screen before the one question."""
+        text = "\n".join(json.dumps(x) for x in self.lines)
+        asked = text.index("Did it run past config.load? Then write exactly: past config.load. If you do not know, look at its log on Railway. If you still cannot tell, call the coordinator")
+        for good in ("never started", '\\"config.load\\"', '"config.load"'):
+            self.assertGreater(text.find(good) if good in text else asked + 1, asked, good)
+
+    def one_unjudged(self, step, why, rows):
+        """The only record: of its own kind, with nothing of the file but its sha256."""
+        said = sr.status(self.run)["guard_doubts"]
+        self.assertEqual([(x["kind"], x["step"], x["why"], x["the_file_says"], x["facts"], x["file_sha256"]) for x in said], [("UNJUDGED", step, why, rows, [], sr.sha(Path(self.path).read_bytes()))])
+
     # ---- the table
     def test_every_status_word_at_every_place(self):
         self.assertEqual(set(freeze_plan.DEPLOYMENT_STATUSES), set(WANT) - {"CRASH", "Crashed", ""})
@@ -104,17 +118,18 @@ class Judge(r19f.Files):
             for status, place in itertools.product(("SUCCESS", "DEPLOYING", "CRASHED", "FAILED", "SKIPPED"), OTHER_PLACES):
                 self.assertEqual((self.give(step, self.of(row("CRASHED"), row(status, place))), self.questions), (UNKNOWN, []), (step, status, place))
             self.assertOpen(step, True, "")
-            self.assertEqual(self.files_of_doubts(), [])
+            self.assertEqual({x["kind"] for x in sr.status(self.run)["guard_doubts"]}, {"UNJUDGED"})
 
     def test_the_refusal_names_the_row_and_the_accepted_words(self):
         step = self.STEPS[0]
         self.at(step)
         self.give(step, self.of(row("CRASHED"), row("SKIPPED", ""), row("CRASHED", "x" * 201), row("Crashed"), row("CRASHED", "config.load\u00a0")))
         self.assertEqual([x["row"] for x in self.lines if "row" in x], [2, 3, 4, 5])
+        self.asks_what_matters_first()
         for word in ("never started", PAST, "NEEDS_APPROVAL", "a text of 201 characters that is not shown", 'exactly \\"CRASHED\\"', "invisible"):
             self.assertIn(word, self.screen)
         skipped = next(x for x in self.lines if x.get("row") == 2)
-        self.assertEqual(skipped["accepted_beside_this_status"], ["never started", PAST])
+        self.assertEqual(skipped["accepted_beside_this_status"], [PAST, "never started"])
         self.assertNotIn("xxx", self.screen)
 
     def test_no_row_is_left_out_in_silence(self):
@@ -210,7 +225,7 @@ class Judge(r19f.Files):
                 for answer in (SAY_RAN, SAY_USED):
                     self.assertEqual((self.give(step, data, answer), self.questions), (code, []), (step, data[:20]))
                 self.assertIn("no row of this file was looked at", self.screen)
-            self.assertEqual(self.files_of_doubts(), [])
+            self.assertEqual({x["kind"] for x in sr.status(self.run)["guard_doubts"]}, {"UNJUDGED"})
             self.assertOpen(step, True, "")
             self.assertIsNone(self.give(step, self.guard))
 
@@ -223,7 +238,7 @@ class Judge(r19f.Files):
                 for data in (json.dumps(guard).encode(), json.dumps(guard)[:-2].encode()):
                     self.assertEqual((self.give(step, data), self.questions), ("EVIDENCE_MAY_CONTAIN_SECRET", []))
                     self.assertNotIn(word, self.screen + self.kept())
-            self.assertEqual(self.files_of_doubts(), [])
+            self.assertEqual({x["kind"] for x in sr.status(self.run)["guard_doubts"]}, {"UNJUDGED"})
             self.give(step, self.of(row("CRASHED"), row("CRASHED", line)))
             self.assertIn("row 2 of compliance_deployments", self.screen)
 
@@ -243,7 +258,9 @@ class Judge(r19f.Files):
                 self.assertEqual((self.give(step, self.of(row("CRASHED"), row("CRASHED", PAST), **more), SAY_RAN), self.questions), (UNKNOWN, []))
                 self.assertIn("row 2", self.screen)
                 self.assertIn("rows_that_say_past_config.load", self.screen)
-                self.assertNotIn("hunter2", self.screen)
+                self.assertNotIn("hunter2", self.screen + self.kept())
+                self.asks_what_matters_first()
+                self.assertEqual(sr.status(self.run)["guard_doubts"][-1]["the_file_says"], [{"row": 2, "judged": "no", "stopped_at": PAST}])
             self.assertOpen(step, True, "")
 
     def test_the_file_is_read_once(self):
@@ -261,6 +278,67 @@ class Judge(r19f.Files):
         self.assertEqual(len(reads), 1)
         record = json.loads(sorted(self.run.glob("rec-*.json"))[-1].read_text())
         self.assertEqual((record["step"], record["evidence_sha256"]), (step, sr.evidence_identity(json.loads(json.dumps(self.guard)))))
+
+    # ---- a file that nobody could judge
+    def test_a_true_word_that_is_not_accepted_leaves_a_trace(self):
+        """The coordinator's case: "listener" was true. The corrected, clean file comes next, and still shows it."""
+        for step in self.STEPS:
+            self.at(step)
+            bad = self.of(row("CRASHED"), row("CRASHED", "listener"))
+            self.assertEqual(self.give(step, bad), UNKNOWN)
+            self.one_unjudged(step, UNKNOWN, [{"row": 2, "judged": "no"}])
+            self.assertNotIn("listener", self.screen + self.kept())
+            self.assertIn("guard-doubt-0001.json", self.screen)
+            for _ in range(3):  # the same bytes: one record
+                self.give(step, Path(self.path).read_bytes())
+            self.assertEqual(len(self.files_of_doubts()), 1)
+            self.assertIsNone(self.give(step, self.guard))
+            self.assertEqual(json.loads(self.before[:self.before.index("\n}") + 2])["guard_doubts_of_this_run"][0]["kind"], "UNJUDGED")
+
+    def test_every_file_that_cannot_be_judged_leaves_one(self):
+        for step in self.STEPS:
+            self.at(step)
+            text = json.dumps(self.guard)
+            other = {**self.guard, "staged_on_compliance": {}, "unrelated_staged_changes": 0} if step == "secret-commit" else None
+            for data, why in ((text[:-3].encode(), "EVIDENCE_MALFORMED"), (text.encode("utf-16"), "EVIDENCE_NOT_UTF8"), (b"\xef\xbb\xbf" + text.encode(), "EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE"),
+                              (json.dumps({**self.guard, "x": "ghp_" + "a1" * 18}).encode(), "EVIDENCE_MAY_CONTAIN_SECRET"), (json.dumps({**self.guard, "x": 1}).encode(), UNKNOWN),
+                              *([(json.dumps(other).encode(), "THIS_IS_THE_GUARD_OF_compliance-commission:NOTHING_BEGUN_GIVE_THE_GUARD_OF_THIS_STEP")] if other else [])):
+                self.at(step)
+                self.assertEqual(self.give(step, data), why)
+                self.one_unjudged(step, why, [])
+
+    def test_a_wait_and_another_file_leave_none(self):
+        for step in self.STEPS:
+            self.at(step)
+            self.assertEqual(self.give(step, self.of(row("SUCCESS"))), WAIT)
+            self.assertEqual(self.give(step, self.export), r19f.NO_GUARD)
+            self.assertEqual(self.files_of_doubts(), [])
+
+    def test_their_number_is_bounded_and_a_fact_is_still_kept(self):
+        step = self.STEPS[0]
+        self.at(step)
+        with patch.object(sr, "MOST_UNJUDGED", 3):
+            for n in range(5):
+                self.assertEqual(self.give(step, self.of(row("CRASHED", "x" * (n + 1)))), UNKNOWN)
+                self.assertEqual("TOO_MANY_FILES_THAT_COULD_NOT_BE_JUDGED" in self.screen, n >= 3)
+            self.assertEqual(len(self.files_of_doubts()), 3)
+            self.assertEqual(self.give(step, self.of(row("CRASHED", PAST))), ASKED)
+        self.assertEqual([x["kind"] for x in sr.status(self.run)["guard_doubts"]], ["UNJUDGED"] * 3 + ["ASKED"])
+
+    def test_the_record_cannot_be_written(self):
+        step = self.STEPS[0]
+        self.at(step)
+        with patch.object(sr, "_tmp_with", side_effect=OSError(errno.ENOSPC, "x")):
+            self.assertEqual(self.give(step, self.of(row("CRASHED", "listener"))), UNKNOWN)  # the refusal is the same, and it says so
+        self.assertIn("could_not_be_recorded", self.screen)
+        self.assertEqual(self.files_of_doubts(), [])
+
+    def test_an_older_guard_after_one_that_could_not_be_judged(self):
+        step = self.STEPS[0]
+        self.at(step)
+        at = lambda s: (sr.dt.datetime.now(sr.dt.timezone.utc) + sr.dt.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+        self.give(step, self.of(row("CRASHED", "listener"), captured_at=at(-1)))
+        self.assertEqual(self.give(step, {**self.guard, "captured_at": at(-90)}), "GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN")
 
     # ---- the doubt file
     def test_a_full_disk(self):
@@ -310,12 +388,12 @@ class Judge(r19f.Files):
             r = {a: b for a, b in {**good, **k}.items() if a != "hmac" and b is not None}
             return json.dumps({**r, "hmac": sr.mac(key, r)})
         record = sorted(self.run.glob("rec-*.json"))[-1].read_text()
-        files = {2: record, 3: "", 4: "{", 5: "[]", 6: signed(n=6, schema="gate5-guard-doubt-v1"), 7: signed(n=1), 8: signed(n=8, step="merge"), 9: signed(n=9, facts=[]), 10: signed(n=10, facts=None),
+        files = {2: record, 3: "", 4: "{", 5: "[]", 6: signed(n=6, schema="gate5-guard-doubt-v1"), 7: signed(n=1), 8: signed(n=8, step="merge"), 9: signed(n=9, facts=[]), 10: signed(n=10, facts=None), 17: signed(n=17, kind="UNJUDGED"), 18: signed(n=18, kind="x"), 19: signed(n=19, kind="UNJUDGED", facts=[]),
                  11: signed(n=11, facts=["x"]), 12: signed(n=12, step=["x"]), 13: signed(n=13, guard_captured_at="x"), 14: signed(n=14, facts=[["x"]]), 15: json.dumps({**good, "n": 15}), 16: signed(n=16)}
         for n, text in files.items():
             (self.run / ("guard-doubt-%04d.json" % n)).write_text(text)
         said = sr.status(self.run)["guard_doubts"]
-        self.assertEqual([x.get("not_proven") for x in said], [None, "it is not as this run wrote it", "it is empty", *["it is not as this run wrote it"] * 12, None])
+        self.assertEqual([x.get("not_proven") for x in said], [None, "it is not as this run wrote it", "it is empty", *["it is not as this run wrote it"] * 12, None, *["it is not as this run wrote it"] * 2, None])
         self.assertIs(sr.status(self.run)["stopped"], False)
 
     def test_a_guard_older_than_a_doubt(self):
@@ -353,8 +431,47 @@ class Judge(r19f.Files):
         self.assertOpen(step, True, "")
 
 
-for _n in [n for n in dir(Judge) if n.startswith("test") and n not in vars(Judge)]:
-    setattr(Judge, _n, None)
+class Admission(r18b.Runs):
+    """USURPER-3: every begin shows the doubts of the run; an admission run those of its sitting 1 too."""
+
+    def doubt_in(self, d):
+        run = types.SimpleNamespace(d=d, m=json.loads((d / "manifest.json").read_text()))
+        run.key = sr.keystore().get_key(run.m["run_id"])
+        guard = {"railway_config_apply_used": True, "compliance_deployments": [row("CRASHED")], "captured_at": "2026-12-25T10:00:00Z"}
+        return sr.keep_doubt(run, "secret-commit", [USED], guard, b"x")[0]
+
+    def begin_shows(self, step):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "confirm", side_effect=sr.Refused("X")), self.assertRaises(sr.Refused):
+            sr.main(["begin", step, "--run", str(self.d), "--plan", str(self.p)])
+        return json.loads(out.getvalue()[:out.getvalue().rindex("}") + 1])
+
+    def test_an_admission_run(self):
+        self.admission("decisions")
+        self.assertNotIn("guard_doubts", sr.status(self.d))
+        self.assertNotIn("guard_doubts_of_sitting_1", self.begin_shows("baseline"))
+        name = self.doubt_in(self.sitting1)
+        for shown in (self.begin_shows("baseline")["guard_doubts_of_sitting_1"], [x["in_sitting_1"] for x in sr.status(self.d)["guard_doubts"]]):
+            self.assertEqual([(x["n"], x["facts"]) for x in shown], [(1, [USED])])
+        real = sr.bounded_read
+
+        def reading(p, limit, code):
+            if Path(p).name == name:
+                raise sr.Refused(code + "_UNREADABLE")
+            return real(p, limit, code)
+        with patch.object(sr, "bounded_read", reading):
+            self.assertEqual(sr.status(self.d)["guard_doubts"], [{"in_sitting_1": {"file": name, "not_proven": "it could not be read"}}])
+        self.assertIs(sr.status(self.d)["stopped"], False)
+
+    def test_a_step_without_a_guard(self):
+        self.sitting("decisions")
+        self.doubt_in(self.d)
+        self.assertEqual([x["facts"] for x in self.begin_shows("baseline")["guard_doubts_of_this_run"]], [[USED]])
+
+
+for _c in (Judge, Admission):
+    for _n in [n for n in dir(_c) if n.startswith("test") and n not in vars(_c)]:
+        setattr(_c, _n, None)
 
 if __name__ == "__main__":
     unittest.main()

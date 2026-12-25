@@ -546,18 +546,18 @@ class GuardText(r13.LiveBase):
         fatal, bom = good.replace(b'"railway_config_apply_used": false', b'"railway_config_apply_used": true'), b"\xef\xbb\xbf"
         self.assertNotEqual(good, fatal)
         for name, data, want in (
-                ("a mark and a fatal fact", bom + fatal, ("RAILWAY_CONFIG_APPLY_USED", True)),
+                ("a mark and a fatal fact", bom + fatal, ("EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE", False)),
                 ("a fatal fact", fatal, ("RAILWAY_CONFIG_APPLY_USED", True)),
                 ("no text", b"\xff\xfe\xfd" + b"\x80" * 20, ("EVIDENCE_NOT_UTF8", False)),
                 ("cut off, one of its own keys", b'{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"', ("EVIDENCE_MALFORMED", False)),
-                ("cut off, and a fact in it", b'{"compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": "config.load"', ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", True)),
+                ("cut off, and a fact in it", b'{"compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": "past config.load"', ("EVIDENCE_MALFORMED", False)),
                 ("a wrong shape", json.dumps({**T.guard(), "note": 1}).encode(), ("GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN", False)),
                 ("cut off before any of its own", b'{"captured_at": "2026-12-2', ("EVIDENCE_MALFORMED", False)),
                 ("words of a guard, no key", b'{"note": "railway_config_apply_used was read', ("EVIDENCE_MALFORMED", False))):
             with self.subTest(name):
                 self.assertEqual(self.begin(data), want)
         self.assertEqual(self.begin(bom + good), ("EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE", False))
-        self.assertEqual(self.begin(bom + b'{"a": 1}'), (self.begin(b'{"a": 1}')[0], False))
+        self.assertEqual(self.begin(bom + b'{"a": 1}'), ("EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE", False))
 
     def test_quoted_keys(self):
         for text, keys in (('{"a": 1, "b" : [2', ["a", "b"]), ("{'a': \"b: c\", 'd':", ["a", "d"]), ('"a\\u0062": 1', ["ab"]), ('"a" "b": 1', ["b"]),

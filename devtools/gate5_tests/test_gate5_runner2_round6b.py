@@ -47,14 +47,13 @@ class CrashSafety(Refuses, r4.Base):
     def test_out_of_range_instant_is_a_refusal(self):
         self.assertRefused("EVIDENCE_TIMESTAMP_INVALID", sr.evidence_identity, {"x": "0001-01-01T00:00:00+01:00"})
 
-    @rs.types_the_phrase()
-    def test_fatal_guard_fact_wins_over_an_out_of_range_instant(self):
+    def test_a_guard_with_a_key_too_many_and_an_out_of_range_instant(self):
         self.history(*before("secret-commit"))
         g = {**T.guard(), "railway_config_apply_used": True, "note": "0001-01-01T00:00:00+01:00"}
         with patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", self.ev(g))
-        self.assertIsInstance(r, sr.Refused)
-        self.assertTrue(self.stopped())
+        self.assertEqual(str(r), "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN")
+        self.assertFalse(self.stopped())
 
     @rs.types_the_phrase()
     def test_unexpected_error_in_guard_verification_is_a_plain_refusal(self):

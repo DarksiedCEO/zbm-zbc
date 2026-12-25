@@ -377,23 +377,16 @@ class GuardKeyNamesHalt(Exact, r4.Base):
         self.assertTrue(self.stopped())
 
     def test_any_quoting_or_case_of_a_key_is_seen(self):
-        """Round 22 (Q-b): a key alone ends nothing; what is stated behind it does."""
-        for text in ("{'Railway-Config-Apply-Used': no", "{'STOPPED_AT': 'config.load'", '"Compliance Deployments" : CRASHED',
-                     '"captured_at" 2026-12-21, "stopped\\u0041t":'):
+        """Such a key says which file this is; nothing in damaged text is judged (round 26)."""
+        for text in ("{'Railway-Config-Apply-Used': no", "{'STOPPED_AT': 'config.load'", '"Compliance Deployments" : CRASHED', '"captured_at" 2026-12-21, "stopped\\u0041t":',
+                     "{'Railway-Config-Apply-Used': True", "{'STOPPED_AT': 'listener'", '"Compliance deployments": ["deployment status" : "RUNNING"', '"captured_at" 2026-12-21, "stopped\\u0041t": "api"'):
             with self.subTest(text):
-                self.assertEqual(sr._guard_fatal_text(text), (None, True))
-        for text, code in (("{'Railway-Config-Apply-Used': True", "RAILWAY_CONFIG_APPLY_USED"), ("{'STOPPED_AT': 'listener'", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
-                           ('"Compliance deployments": ["deployment status" : "RUNNING"', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"), ('"captured_at" 2026-12-21, "stopped\\u0041t": "api"', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD")):
-            with self.subTest(text):
-                self.assertEqual(sr.guard_fatal_scan(text.encode()), code)
-        # round 20: a KEY is a quoted name with a colon after it. A name in a value or in running text is no key: refused, not ended
+                self.assertTrue(sr.guard_key_named(text))
+        # round 20: a KEY is a quoted name with a colon after it. A name in a value or in running text is no key. Round 19: every export and readback has the last two
         for text in ("Railway-Config-Apply-Used: no", "deployment status = CRASHED", '{"note": "stopped_at and deployment_status were read"',
-                     '["railway_config_apply_used", 1'):
+                     '["railway_config_apply_used", 1', "captured_at 2026-12-21", "unrelated_staged_changes: 0"):
             with self.subTest(text):
-                self.assertIsNone(sr.guard_fatal_scan(text.encode()))
-        # round 19: every export and readback has these two; one cut short in the guard slot must not end the run
-        for text in ("captured_at 2026-12-21", "unrelated_staged_changes: 0"):
-            self.assertIsNone(sr.guard_fatal_scan(text.encode()), text)
+                self.assertFalse(sr.guard_key_named(text))
 
     def test_positive_control_text_naming_no_guard_key_leaves_the_run_open(self):
         """Positive control (holds on 3fa06c7a too): unparsable text that names no guard key is a plain refusal."""
@@ -541,16 +534,6 @@ class MutagenRT10(Exact, r4.Base):
         frozen = copy.deepcopy(self.frozen)
         frozen["input_sha256"]["open_decisions.json"] = "0" * 64
         self.assertExact("DECISIONS_CHANGED", sr.decisions_pinned, self.run_obj(), frozen)
-
-    def test_m26_m28_guard_text_decodes_byte_order_marks(self):
-        import codecs
-        text = '{"railway_config_apply_used": true}'
-        for data in (codecs.BOM_UTF16_LE + text.encode("utf-16-le"), codecs.BOM_UTF16_BE + text.encode("utf-16-be"),
-                     codecs.BOM_UTF32_LE + text.encode("utf-32-le"), codecs.BOM_UTF32_BE + text.encode("utf-32-be"),
-                     codecs.BOM_UTF8 + text.encode()):
-            with self.subTest(data=data[:4]):
-                self.assertEqual(sr.guard_text(data), text)
-
 
 # =========================================================================== round 10b: R10-Q1, R10-Q2 applied
 class Round10b(Exact, r4.Base):

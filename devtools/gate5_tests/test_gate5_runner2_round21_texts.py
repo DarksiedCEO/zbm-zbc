@@ -181,13 +181,14 @@ class GuardReader(r19f.Files):
                 "a quote before the fact": text[:i] + '" ' + text[i:]}
 
     @rs.types_the_phrase()
-    def test_the_begin_ends_the_run(self):
+    def test_the_begin_refuses_each_of_them(self):
+        """Round 26: damaged is damaged; nothing in it is judged, and nobody is asked."""
         self.at("secret-commit")
         for name in self.damaged():
             for step in self.STEPS:
                 self.at(step)
-                self.assertEqual(self.begin_step(step, self.text(self.damaged()[name]), self.ev(self.export)), "RAILWAY_CONFIG_APPLY_USED", (name, step))
-                self.assertOpen(step, False, name)
+                self.assertEqual(self.begin_step(step, self.text(self.damaged()[name]), self.ev(self.export)), "EVIDENCE_MALFORMED", (name, step))
+                self.assertOpen(step, True, name)
 
     def test_a_quote_behind_a_backslash_starts_no_token(self):
         """1.9 MB of quote and backslash took 8 s: each quote read 200 characters ahead. Compared with an ordinary text of the same size."""
@@ -203,21 +204,24 @@ class GuardReader(r19f.Files):
         self.assertLess(work('"\\') / work('"a": 1, '), 3)
 
     def test_one_character_less_or_more_anywhere(self):
-        """The fact is read unless the change stands in its own key or value, or between them (round 22, Q-b: such a file is refused, corrected and given again)."""
+        """No such change makes a clean guard of one that states the fact, unless it stands in its own key or value."""
         self.at("secret-commit")
         text = json.dumps({**self.guard, "railway_config_apply_used": True})
         own = range(text.index('"railway_config_apply_used"') - 1, text.index("true") + 5)
+
+        def safe(changed):
+            obj, wrong = sr.guard_in_form(changed.encode(), "compliance_guard")
+            return wrong is not None or "RAILWAY_CONFIG_APPLY_USED" in sr.guard_facts(obj)
         for i in [i for i in range(len(text)) if i not in own]:
-            self.assertIsNotNone(sr.guard_fatal_scan((text[:i] + text[i + 1:]).encode()), text[max(0, i - 9):i + 9])
+            self.assertTrue(safe(text[:i] + text[i + 1:]), text[max(0, i - 9):i + 9])
             for more in ('"', "'", ",", "\\"):
-                self.assertIsNotNone(sr.guard_fatal_scan((text[:i] + more + text[i:]).encode()), (more, text[max(0, i - 9):i + 9]))
+                self.assertTrue(safe(text[:i] + more + text[i:]), (more, text[max(0, i - 9):i + 9]))
 
     def test_words_in_a_value_are_no_key(self):
         for value in ("the guard says railway_config_apply_used: true", "the guard says 'railway_config_apply_used': true", "{'railway_config_apply_used': True}",
                       '{"railway_config_apply_used": true}', 'he read "stopped_at": "listener"', ", 'deployment_status': 'SUCCESS'"):
             text = json.dumps({"limitations": [value], "x": 1})[:-1] + ",,}"
-            self.assertIsNone(sr.guard_fatal_scan(text.encode()), value)
-        self.assertEqual(sr.guard_fatal_scan(repr({"a": 1, "railway_config_apply_used": True}).encode()), "RAILWAY_CONFIG_APPLY_USED")
+            self.assertEqual(str(sr.guard_in_form(text.encode(), "compliance_guard")[1]), "EVIDENCE_MALFORMED", value)
         text = "say 'a': 1, 'b': 2 \"c\": 3 \"d\" \"e\": 4\n\"f\" : 5 true \"g\": 6 word \"h\": 7"
         self.assertEqual(first_of(sr.placed_keys(text)), ["c", "e", "f", "g", "b"])
 

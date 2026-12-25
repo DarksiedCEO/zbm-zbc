@@ -5535,10 +5535,12 @@ COMMISSION_GUARD_EXTRA = frozenset({'staged_on_compliance', 'unrelated_staged_ch
 #   UNKNOWN: this word and this place say nothing together (or one of them is no accepted word): the refusal shows the accepted words.
 NEVER_STARTED, PAST = 'never started', 'past config.load'
 GUARD_PLACES = {
-    'config.load': 'its log ends at config.load',
-    NEVER_STARTED: 'no process of ours ever ran: its image was not pulled, Railway skipped it, or it waits for an approval',
+    PAST: 'its log goes further than config.load. That must not be: change nothing on Railway and contact the coordinator',
     '': 'Railway still works on it, so it has not ended yet',
-    PAST: 'its log goes further than config.load. That must not be: change nothing on Railway and contact the coordinator'}
+    NEVER_STARTED: 'no process of ours ever ran: its image was not pulled, Railway skipped it, or it waits for an approval',
+    'config.load': 'its log ends at config.load'}
+# Round 26 (coordinator, 2026-12-25): the one thing that matters stands first on every such screen, before any word that would be a good row.
+DID_IT_RUN_PAST = ('Did it run past config.load? Then write exactly: past config.load. If you do not know, look at its log on Railway. If you still cannot tell, call the coordinator')
 _IN_WORK = {'config.load': 'WAIT', NEVER_STARTED: 'WAIT', '': 'WAIT', PAST: 'FATAL'}
 _IT_RUNS = {'config.load': 'WAIT', NEVER_STARTED: 'UNKNOWN', '': 'WAIT', PAST: 'FATAL'}
 _IT_ENDED = {'config.load': 'CLEAN', NEVER_STARTED: 'CLEAN', '': 'UNKNOWN', PAST: 'FATAL'}
@@ -5584,7 +5586,7 @@ def unknown_row(n, row):
             out['in_' + key] = 'it holds a character that is no plain letter, sign or blank (it may be invisible): type the word by hand'
     if status in GUARD_TABLE and place in GUARD_PLACES:
         out['why'] = {NEVER_STARTED: 'with this status a process ran, so its log says where it ended'}.get(place, 'a deployment with this status has ended or never ran: say which')
-        out['accepted_beside_this_status'] = [p for p, a in GUARD_TABLE[status].items() if a != 'UNKNOWN']
+        out['accepted_beside_this_status'] = [p for p in GUARD_PLACES if GUARD_TABLE[status][p] != 'UNKNOWN']
     return out
 
 WAIT_HOW = ('right after a deployment Railway shows such a word for a few minutes, and it changes by itself. Change nothing. Look again in 5 minutes, read the guard and the export again and give the same '
@@ -5602,7 +5604,7 @@ def guard_fatal_first(ev, extra=frozenset()):
     rows = [(n, x, row_answer(x)) for n, x in enumerate(ev['compliance_deployments'], 1)]
     unknown = [unknown_row(n, x) for n, x, a in rows if a == 'UNKNOWN']
     if unknown:
-        raise refused_with(GUARD_MALFORMED, [{'accepted_words_for_stopped_at': GUARD_PLACES, 'for_deployment_status': 'the word Railway shows: ' + ', '.join(GUARD_TABLE)}, *unknown])
+        raise refused_with(GUARD_MALFORMED, [{'answer_this_first': DID_IT_RUN_PAST}, {'accepted_words_for_stopped_at': GUARD_PLACES, 'for_deployment_status': 'the word Railway shows: ' + ', '.join(GUARD_TABLE)}, *unknown])
     waits = [{'row': n, **x} for n, x, a in rows if a == 'WAIT']
     if waits:
         raise refused_with('COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN', [{'not_decided_yet': len(waits), 'how': WAIT_HOW}, *waits])
@@ -5697,7 +5699,7 @@ def every_compliance_row(guard, export, known):
             *[{'compliance_deployment': i, 'created': at, 'first_shown_by': step} for i, at, step in sorted(seen.values(), key=lambda x: canonical_instant(x[1]))],
             {'how': 'the guard has one row for every deployment of Compliance, at least for these. Look at each on Railway: where did it stop? Add its row and read the guard again. One that '
                     'was replaced is REMOVED: deployment_status REMOVED, stopped_at config.load if its log ends there. One that Railway does not list any more: REMOVED, and stopped_at as you read it when it '
-                    'was the latest (the guard of the step before). If it never started (no log of ours: its image was not pulled, or Railway skipped it): stopped_at "never started". If its log ends elsewhere, or nobody knows where it stopped: give no guard, '
+                    'was the latest (the guard of the step before). If it never started (no log of ours: its image was not pulled, Railway skipped it, or it waits for an approval): stopped_at "never started". If its log ends elsewhere, or nobody knows where it stopped: give no guard, '
                     'type nothing, leave the step as it is and contact the coordinator. Waiting costs nothing'}])
 
 def compliance_guard(ev):
@@ -6029,7 +6031,10 @@ DOUBT_LOOK = {'COMPLIANCE_STARTED_PAST_CONFIG_LOAD': 'open the log of every depl
               'RAILWAY_CONFIG_APPLY_USED': 'did anybody give `railway config apply`? Ask whoever worked on the project, and look at the activity of the production environment on Railway'}
 DOUBT_ROWS = 20  # rows of one doubt that are shown and kept; what is left out is counted
 DOUBT_SCHEMA = 'gate5-guard-doubt-v2'
-DOUBT_KEYS = frozenset({'schema', 'run_id', 'n', 'step', 'at', 'facts', 'guard_captured_at', 'file_sha256', 'the_file_says', 'hmac'})
+DOUBT_KEYS = frozenset({'schema', 'run_id', 'n', 'step', 'at', 'kind', 'facts', 'why', 'guard_captured_at', 'file_sha256', 'the_file_says', 'hmac'})
+# ASKED: the file states a fatal fact, and the operator was asked. UNJUDGED (coordinator, 2026-12-25): nobody could judge the file, or a row of it; so a wrong word that was true does not
+# vanish behind the corrected file. One for each file and step, at most MOST_UNJUDGED in a run; it holds no text of the file.
+DOUBT_KINDS, MOST_UNJUDGED = ('ASKED', 'UNJUDGED'), 200
 
 def guard_says(ev):
     """What a guard in its form says, the statements that are asked about first: words of the closed lists only, and how many rows are left out."""
@@ -6047,26 +6052,60 @@ def doubt_files(d):
     except OSError as e:
         raise Refused('RUN_DIR_UNREADABLE:' + type(e).__name__) from None
 
+def write_doubt(run, name, doubt, data):
+    """guard-doubt-<n>.json, whole or not at all (written aside, then linked: round 26, SI2 and BLACKOUT-5). Its number is one that is read again (LAB-3). doubt: what this kind of doubt says. Returns the
+    file's name; OSError or Refused when it could not be kept."""
+    n = 1 + max([int(DOUBT_FILE.fullmatch(e).group(1)) for e in doubt_files(run.d)], default=0)
+    need(n <= 9999, 'NO_NUMBER_IS_LEFT')
+    file = 'guard-doubt-%04d.json' % n
+    r = {'schema': DOUBT_SCHEMA, 'run_id': run.m['run_id'], 'n': n, 'step': name, 'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'file_sha256': sha(data), **doubt}
+    tmp = _tmp_with(run.d, (json.dumps({**r, 'hmac': mac(run.key, r)}, sort_keys=True) + '\n').encode(), '.doubt-')
+    try:
+        link(tmp, run.d / file)
+    finally:
+        _drop(tmp)
+    fsync_dir(run.d)
+    return file
+
+def why_not_kept(e):
+    return str(e).split(':')[0] if isinstance(e, Refused) else type(e).__name__
+
 def keep_doubt(run, name, facts, ev, data):
-    """guard-doubt-<n>.json, whole or not at all (written aside, then linked: round 26, SI2 and BLACKOUT-5). Its number is one that is read again (LAB-3). Returns (file name, what it says)."""
+    """The doubt of a file that states a fatal fact. Returns (file name, what it says)."""
     said = guard_says(ev)
     try:
-        n = 1 + max([int(DOUBT_FILE.fullmatch(e).group(1)) for e in doubt_files(run.d)], default=0)
-        need(n <= 9999, 'NO_NUMBER_IS_LEFT')
-        file = 'guard-doubt-%04d.json' % n
-        r = {'schema': DOUBT_SCHEMA, 'run_id': run.m['run_id'], 'n': n, 'step': name, 'at': dt.datetime.now(dt.timezone.utc).isoformat(), 'facts': facts,
-             'guard_captured_at': canonical_instant(ev['captured_at']), 'file_sha256': sha(data), 'the_file_says': said}
-        tmp = _tmp_with(run.d, (json.dumps({**r, 'hmac': mac(run.key, r)}, sort_keys=True) + '\n').encode(), '.doubt-')
-        try:
-            link(tmp, run.d / file)
-        finally:
-            _drop(tmp)
-        fsync_dir(run.d)
+        return write_doubt(run, name, {'kind': 'ASKED', 'facts': facts, 'why': 'THE_FILE_STATES_IT', 'guard_captured_at': canonical_instant(ev['captured_at']), 'the_file_says': said}, data), said
     except (OSError, Refused) as e:
-        why = str(e).split(':')[0] if isinstance(e, Refused) else type(e).__name__
-        raise refused_with(DOUBT_NOT_KEPT + why, [{'facts': facts, 'the_file_says': said, 'look_at': [DOUBT_LOOK[x] for x in facts], 'how': 'the guard file says what must not be, and '
-                                                   'the runner could not write that down, so it did not ask you anything. Change nothing on Railway. Contact the coordinator with this screen'}]) from None
-    return file, said
+        raise refused_with(DOUBT_NOT_KEPT + why_not_kept(e), [{'facts': facts, 'the_file_says': said, 'look_at': [DOUBT_LOOK[x] for x in facts], 'how': 'the guard file says what must not be, and '
+                                                               'the runner could not write that down, so it did not ask you anything. Change nothing on Railway. Contact the coordinator with this screen'}]) from None
+
+def rows_not_judged(obj):
+    """[{row, judged: no}]: the rows that have not the form of a row, or that the table does not know; and first, in a file that was not judged for another reason, those that say past config.load."""
+    rows = obj.get('compliance_deployments') if type(obj) is dict else None
+    rows = list(enumerate(rows if type(rows) is list else (), 1))
+    past = [n for n, x in rows if type(x) is dict and x.get('stopped_at') == PAST]
+    return [*[{'row': n, 'judged': 'no', 'stopped_at': PAST} for n in past], *[{'row': n, 'judged': 'no'} for n, x in rows if n not in set(past) and (
+        not (type(x) is dict and set(x) == GUARD_ROW and all(type(v) is str for v in x.values())) or row_answer(x) == 'UNKNOWN')]]
+
+def unjudged(run, name, e, obj, data):
+    """The refusal of a guard file that could not be judged, with the name of the record it leaves: when, which step, which rows or why, the file's sha256; no text of the file."""
+    rows = rows_not_judged(obj)
+    at = None
+    with contextlib.suppress(Refused, KeyError, TypeError):
+        at = canonical_instant(obj['captured_at'])
+    try:
+        kept = [r for r in (read_doubt(run, x)[0] for x in doubt_files(run.d)) if r is not None and r['kind'] == 'UNJUDGED']
+        same = next((r for r in kept if (r['step'], r['file_sha256']) == (name, sha(data))), None)
+        need(same is not None or len(kept) < MOST_UNJUDGED, 'TOO_MANY_FILES_THAT_COULD_NOT_BE_JUDGED')
+        file = 'guard-doubt-%04d.json' % same['n'] if same is not None else write_doubt(run, name, {
+            'kind': 'UNJUDGED', 'facts': [], 'why': str(e), 'guard_captured_at': at,
+            'the_file_says': [*rows[:DOUBT_ROWS], *([{'rows_not_shown': len(rows) - DOUBT_ROWS}] if len(rows) > DOUBT_ROWS else [])]}, data)
+        line = {'recorded_as': file, 'as': 'a guard that could not be judged'}
+    except (OSError, Refused) as x:
+        line = {'could_not_be_recorded': why_not_kept(x), 'so': 'keep this file, and tell the coordinator of it'}
+    said = Refused(str(e))
+    said.more = [*getattr(e, 'more', ()), line]  # its lines are bounded and counted already
+    return said
 
 def nearly(answer, phrases):
     """Whether what was typed is one of the phrases but for letter case, blanks or signs, or a slip of one or two letters."""
@@ -6089,7 +6128,7 @@ def guard_doubt(run, name, ev, data):
     except Refused as e:
         said_no = str(e)
     else:
-        said_no = 'nearly the phrase, but not exactly: it counts as any other answer' if nearly(answer, phrases) else 'another answer'
+        said_no = 'nearly the phrase, but not exactly (mistyped): the run is not stopped' if nearly(answer, phrases) else 'another answer'
     if answer in phrases:
         halt(run, name, phrases[answer], 'TYPED_BY_THE_OPERATOR')
         raise Refused(phrases[answer])
@@ -6109,52 +6148,59 @@ def read_doubt(run, file):
         r = strict_json(data, 'RECORD')[1]
         need(set(r) == DOUBT_KEYS and mac_ok(run.key, r), 'RECORD')
         need(r['schema'] == DOUBT_SCHEMA and r['run_id'] == run.m['run_id'] and r['n'] == int(DOUBT_FILE.fullmatch(file).group(1)) and BY_NAME[r['step']]['pre'] in GUARD_KINDS
-             and r['facts'] and set(r['facts']) <= set(DOUBT_PHRASES), 'RECORD')
-        canonical_instant(r['guard_captured_at']), canonical_instant(r['at'])
+             and r['kind'] in DOUBT_KINDS and type(r['facts']) is list and bool(r['facts']) == (r['kind'] == 'ASKED') and set(r['facts']) <= set(DOUBT_PHRASES), 'RECORD')
+        canonical_instant(r['at'])
+        need(r['guard_captured_at'] is not None or r['kind'] == 'UNJUDGED', 'RECORD')
+        if r['guard_captured_at'] is not None:
+            canonical_instant(r['guard_captured_at'])
     except (Refused, KeyError, TypeError, AttributeError, ValueError):
         return None, 'it is not as this run wrote it'
     return r, None
 
-def guard_doubts(run):
-    """The doubts recorded in this run, for `status` and the begin screens; a file under such a name that is none is named as that."""
+def own_doubts(run):
+    """The doubts recorded in this run; a file under such a name that is none is named as that."""
     out = []
     for e in doubt_files(run.d):
         r, why = read_doubt(run, e)
-        out.append({'file': e, 'not_proven': why} if r is None else {k: r[k] for k in ('n', 'at', 'step', 'facts', 'guard_captured_at', 'the_file_says')})
+        out.append({'file': e, 'not_proven': why} if r is None else {k: r[k] for k in ('n', 'at', 'step', 'kind', 'facts', 'why', 'guard_captured_at', 'file_sha256', 'the_file_says')})
     return out
 
-def doubts_of_sitting1(m, ks):
+def doubts_of_sitting1(m):
     """The doubts of the sitting 1 that an admission run is bound to (USURPER-3), or that they could not be read; [] for a sitting run."""
     if m['kind'] != 'admission':
         return []
     bound = m['sitting1']
     try:
-        return guard_doubts(types.SimpleNamespace(d=Path(bound['run_dir']), m=bound, key=ks.get_key(bound['run_id'])))
+        return own_doubts(types.SimpleNamespace(d=Path(bound['run_dir']), m=bound, key=keystore().get_key(bound['run_id'])))
     except (Refused, OSError) as e:
-        return 'UNREADABLE:' + credential_plan.shortened(safe_text(e), 100)
+        return [{'not_read': 'UNREADABLE:' + credential_plan.shortened(safe_text(e), 100)}]
+
+def guard_doubts(run):
+    """Every doubt that is about this run, for `status`: its own, then those of its sitting 1, marked as that."""
+    return [*own_doubts(run), *[{'in_sitting_1': x} for x in doubts_of_sitting1(run.m)]]
 
 def doubts_shown(run):
     """What every begin shows of the doubts, whatever its step."""
-    return {k: v for k, v in (('guard_doubts_of_this_run', guard_doubts(run)), ('guard_doubts_of_sitting_1', doubts_of_sitting1(run.m, run.ks))) if v}
+    return {k: v for k, v in (('guard_doubts_of_this_run', own_doubts(run)), ('guard_doubts_of_sitting_1', doubts_of_sitting1(run.m))) if v}
 
 def newer_than_doubts(run, ev):
     """Round 26 (rt-revenant REV-2): a clean guard that was read before a doubted one proves nothing against it. A doubted file with a time in the future counts from when it was given."""
     for e in doubt_files(run.d):
         r, why = read_doubt(run, e)
         need(why != 'it could not be read', 'GUARD_DOUBT_NOT_READ:GIVE_THE_SAME_COMMAND_AGAIN')
-        if r is not None:
+        if r is not None and r['guard_captured_at'] is not None:
             since = min(canonical_instant(r['guard_captured_at']), canonical_instant(r['at']))
             if canonical_instant(ev['captured_at']) < since:
                 raise refused_with('GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN', [{'this_guard_read_at': ev['captured_at'], 'doubted_guard_read_at': since, 'recorded_as': e}])
 
-NOT_JUDGED = {'judged': 'nothing: no row of this file was looked at, and nothing of it is shown or kept. So look on Railway yourself: ' + ' And: '.join(DOUBT_LOOK.values()) + ' If yes, contact the coordinator'}
+NOT_JUDGED = {'judged': 'nothing: no row of this file was looked at, and none of its text is shown or kept. So look on Railway yourself: ' + ' And: '.join(DOUBT_LOOK.values()) + ' If yes, contact the coordinator'}
 
-def guard_first(run, name, evidence, kind):
-    """At begin of a guarded step: the guard file, read ONCE (round 26, R25-S4), is judged before anything else. In this order: size, clean UTF-8, secret scan, form. A file that fails one of
-    them is refused, never shown, kept or asked about (GREMLIN-1, GREMLIN-3). Then the table (GUARD_TABLE): a fatal fact is recorded and asked back, and only a typed phrase halts
-    (guard_doubt); anything else that is not clean is a plain refusal. Another file given by mistake is named as that, by content (names_guard_key; round 19, class C).
-    Returns (the decoded guard, its identity): what was judged is what is recorded."""
-    data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
+ANY_DIGEST = re.compile(r'\b[0-9a-f]{16,64}\b')  # whole, or cut off with the file
+
+def guard_in_form(data, kind):
+    """The guard that these bytes hold. In this order: clean UTF-8, secret scan, form; a file that fails one of them is refused (GREMLIN-1, GREMLIN-3). Another file given by mistake is named as that,
+    by content (names_guard_key; round 19, class C). Returns (the decoded file, the refusal or None)."""
+    obj = None
     try:
         try:
             text = data.decode('utf-8')
@@ -6165,9 +6211,9 @@ def guard_first(run, name, evidence, kind):
         if text.startswith('\ufeff'):
             raise refused_with('EVIDENCE_HAS_A_BYTE_ORDER_MARK:SAVE_IT_WITHOUT_ONE', [NOT_JUDGED])
         try:
-            _, obj = strict_json(data, 'EVIDENCE')
+            obj = strict_json(data, 'EVIDENCE')[1]
         except Refused as e:
-            if secretish(json_unescaped(text)):
+            if secretish(ANY_DIGEST.sub('', json_unescaped(text))):  # a digest cannot be told from a key where the keys cannot be read; nothing of the file is shown or kept in either case
                 raise refused_with('EVIDENCE_MAY_CONTAIN_SECRET', [NOT_JUDGED]) from None
             hidden = {'the_character': 'a character that nobody sees stands in it, often from a copy out of a web page or a chat: type the words by hand'} if str(e) == 'EVIDENCE_BAD_CHARACTER' else {}
             raise refused_with(str(e), [{**NOT_JUDGED, **hidden, 'how': 'this file cannot be read as it stands. Correct it (a comma, a quote, a line cut off, a key that stands there twice) and '
@@ -6178,18 +6224,34 @@ def guard_first(run, name, evidence, kind):
         except Refused as e:
             raise refused_with(str(e), [{**NOT_JUDGED, **rows_with_a_secret(obj)}]) from None
         need(names_guard_key(obj), NOT_A_GUARD)
-        if guard_faults(obj, GUARD_KINDS[kind]):
+        faults = guard_faults(obj, GUARD_KINDS[kind])
+        if faults:
             other = next(k for k in GUARD_KINDS if k != kind)
             need(guard_faults(obj, GUARD_KINDS[other]), 'THIS_IS_THE_GUARD_OF_' + next(x['name'] for x in STEPS if x['pre'] == other) + ':NOTHING_BEGUN_GIVE_THE_GUARD_OF_THIS_STEP')
-        elif guard_facts(obj):
-            guard_doubt(run, name, obj, data)
-        guard_fatal_first(obj, GUARD_KINDS[kind])
-        newer_than_doubts(run, obj)
-        return obj, evidence_identity(obj)
-    except (Refused, OSError):
-        raise
+            raise refused_with(GUARD_MALFORMED, [{'answer_this_first': DID_IT_RUN_PAST}, *faults])
+        evidence_identity(obj)  # what refuses there refuses here, before anything is asked
+        return obj, None
+    except Refused as e:
+        return obj, e
     except Exception as e:  # noqa: BLE001
-        raise Refused('EVIDENCE_MALFORMED:' + type(e).__name__) from None
+        return obj, Refused('EVIDENCE_MALFORMED:' + type(e).__name__)
+
+def guard_first(run, name, evidence, kind):
+    """At begin of a guarded step: the guard file, read ONCE (round 26, R25-S4), is judged before anything else: size, then guard_in_form, then the table (GUARD_TABLE). A fatal fact is recorded and
+    asked back, and only a typed phrase halts (guard_doubt). A file or a row that nobody can judge is refused and leaves a record (unjudged); one that is not decided yet is only refused.
+    Returns (the decoded guard, its identity): what was judged is what is recorded."""
+    data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
+    obj, wrong = guard_in_form(data, kind)
+    if wrong is not None:
+        raise wrong if str(wrong) == NOT_A_GUARD else unjudged(run, name, wrong, obj, data) from None  # another file is no guard: nothing in it was said of Compliance
+    if guard_facts(obj):
+        guard_doubt(run, name, obj, data)
+    try:
+        guard_fatal_first(obj, GUARD_KINDS[kind])
+    except Refused as e:
+        raise unjudged(run, name, e, obj, data) if str(e) == GUARD_MALFORMED else e from None
+    newer_than_doubts(run, obj)
+    return obj, evidence_identity(obj)
 
 def rows_with_a_secret(obj):
     """Where in a guard the scan found it: the numbers of the rows, never a word of them."""

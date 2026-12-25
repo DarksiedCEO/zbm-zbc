@@ -383,7 +383,7 @@ class GuardHaltsOnAnything(Exact, r4.Base):
     def fatal_text(self):
         g = T.guard()
         return json.dumps({**g, "railway_config_apply_used": True,
-                           "compliance_deployments": [{"deployment_status": "RUNNING", "stopped_at": "listener"}]})
+                           "compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": "past config.load"}]})
 
     def assertHalted(self):
         self.assertTrue(self.stopped())
@@ -391,7 +391,8 @@ class GuardHaltsOnAnything(Exact, r4.Base):
         self.assertIsNone(self.status_of("secret-commit"))
 
     @rs.types_the_phrase()
-    def test_utf16_and_utf32_fatal_facts_halt(self):
+    def test_utf16_and_utf32_are_refused(self):
+        """Round 26 (GREMLIN-3): only plain UTF-8 is read; nobody is asked about a file that cannot be shown."""
         text = self.fatal_text()
         for case, data in (("utf-16 BOM", text.encode("utf-16")), ("utf-32 BOM", text.encode("utf-32")),
                            ("utf-16-be no BOM", text.encode("utf-16-be")),
@@ -399,8 +400,8 @@ class GuardHaltsOnAnything(Exact, r4.Base):
             with self.subTest(case):
                 __import__("runner2_support").restart(self)
                 self.at_secret_commit()
-                self.assertExact("RAILWAY_CONFIG_APPLY_USED", self.begin_bytes, data)
-                self.assertHalted()
+                self.assertExact("EVIDENCE_NOT_UTF8", self.begin_bytes, data)
+                self.assertEqual((self.stopped(), self.status_of("secret-commit")), (False, None))
 
     @rs.types_the_phrase()
     def test_undecodable_bytes_end_nothing(self):
@@ -410,45 +411,31 @@ class GuardHaltsOnAnything(Exact, r4.Base):
         self.assertEqual((self.stopped(), self.status_of("secret-commit")), (False, None))
 
     @rs.types_the_phrase()
-    def test_list_valued_status_in_strictly_malformed_evidence_halts(self):
+    def test_list_valued_status_in_strictly_malformed_evidence_is_refused(self):
         self.at_secret_commit()
         text = json.dumps({**T.guard(), "compliance_deployments": [{"deployment_status": ["RUNNING"],
                                                                      "stopped_at": "config.load"}]})
         dup = text[:-1] + ', "railway_config_apply_used": false}'
-        self.assertExact("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", self.begin_bytes, dup.encode())
-        self.assertHalted()
+        self.assertExact("EVIDENCE_DUPLICATE_KEY", self.begin_bytes, dup.encode())
+        self.assertFalse(self.stopped())
 
     @rs.types_the_phrase()
     def test_any_exception_in_the_guard_evaluation_is_a_plain_refusal(self):
         """Round 20: an error of the runner is no fact about production; nothing is begun and nothing passes."""
         self.at_secret_commit()
-        with patch.object(sr, "guard_fatal_scan", side_effect=TypeError("boom")):
-            self.assertExact("NOT_DONE:TypeError:TRY_AGAIN", self.begin_bytes, b'{"x": 1, "x": 2}')
+        with patch.object(sr, "guard_key_named", side_effect=TypeError("boom")):
+            self.assertExact("EVIDENCE_MALFORMED:TypeError", self.begin_bytes, b'{"x": 1, "x": 2}')
         self.assertEqual((self.stopped(), self.status_of("secret-commit")), (False, None))
         self.assertExact("RAILWAY_CONFIG_APPLY_USED", self.begin_bytes, self.fatal_text().encode())  # the same step, judged again
         self.assertHalted()
 
-    def test_truncated_value_spared_only_as_an_exact_prefix(self):
-        """Round 22 (Q-b): the start of a harmless value is no fact, a status of a deployment that is starting too; a value the end of a LINE cuts off says nothing."""
-        for text, code in (('{"compliance_deployments": [{"deployment_status": "SUCCESS', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
-                           ('{"compliance_deployments": [{"deployment_status": "RUNNING', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
-                           ('{"compliance_deployments": [{"deployment_status": "BUILDIN', None),
-                           ('{"compliance_deployments": [{"deployment_status": "CRASHE\n', None),
-                           ('{"compliance_deployments": [{"stopped_at": "config.lo\n', None),
-                           ('{"railway_config_apply_used": fal\n', None),
-                           ('{"compliance_deployments": [{"\\u0064eployment_status": "RUNNING', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD")):
+    def test_a_guard_cut_off_inside_a_value_is_known_as_a_guard(self):
+        """It is refused as any damaged file; the refusal does not say that another file belongs there."""
+        for text in ('{"compliance_deployments": [{"deployment_status": "CRASH', '{"compliance_deployments": [{"deployment_status": "SUCCESS',
+                     '{"compliance_deployments": [{"stopped_at": "config.lo', '{"railway_config_apply_used": fal', '{"compliance_deployments": [{"deployment_status": '):
             with self.subTest(text):
-                self.assertEqual(sr.guard_fatal_scan(text.encode()), code)
-
-    def test_positive_control_exact_prefix_of_a_stopped_status_is_not_fatal(self):
-        """Positive control (holds on dc96dca0 too, for the fact layer): a capture cut inside CRASHED/FAILED/REMOVED or
-        config.load is not a fact, and ends nothing (Q-b)."""
-        for text in ('{"compliance_deployments": [{"deployment_status": "CRASH', '{"compliance_deployments": [{"deployment_status": "REMOVED',
-                     '{"compliance_deployments": [{"deployment_status": "FAI', '{"compliance_deployments": [{"stopped_at": "config.lo',
-                     '{"railway_config_apply_used": fal', '{"compliance_deployments": [{"deployment_status": '):
-            with self.subTest(text):
-                self.assertEqual(sr._guard_fatal_text(text), (None, True))  # round 20: (no fact, a guard's own key)
-                self.assertIsNone(sr.guard_fatal_scan(text.encode()))
+                obj, wrong = sr.guard_in_form(text.encode(), "compliance_guard")
+                self.assertEqual((obj, str(wrong), sr.guard_key_named(text)), (None, "EVIDENCE_MALFORMED", True))
 
 
 # =========================================================================== 3. halt robustness (blackout)

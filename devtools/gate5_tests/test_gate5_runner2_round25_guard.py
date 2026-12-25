@@ -30,27 +30,25 @@ class Spelling(r19f.Files):
             self.assertIsNone(self.given(step, row("CRASHED")))  # the same run, the word corrected
 
     @rs.types_the_phrase()
-    def test_a_fact_in_other_letters_is_the_same_fact(self):
+    def test_a_word_in_other_letters_is_no_word(self):
+        """Round 26: every word is typed exactly, the one of the fact too: the refusal shows it."""
         for step in self.STEPS:
-            for bad in (row("Success"), row("success "), row("Sleeping", ""), row("Crashed", ""), row("Crashed", " "), row("crashed", "listener")):
-                self.at(step)
-                self.assertEqual(self.given(step, bad), FATAL, (step, bad))
-                self.assertOpen(step, False, bad)
+            self.at(step)
+            for bad in (row("Success"), row("success "), row("Sleeping", ""), row("Crashed", ""), row("Crashed", " "), row("crashed", "listener"), row("CRASHED", "Past config.load")):
+                self.assertEqual(self.given(step, bad), WRONG, (step, bad))
+                self.assertOpen(step, True, bad)
+            self.assertEqual(self.given(step, row("crashed", "past config.load")), FATAL)
+            self.assertOpen(step, False, step)
 
     def test_the_refusal_shows_the_word_and_the_right_one(self):
         self.at(self.STEPS[0])
-        faults = sr.guard_faults({**self.guard, "compliance_deployments": [row("CRASHED"), row("Crashed", "config.load ")]}, frozenset())
-        self.assertEqual([x["wrong"] for x in faults], ["row 2 of compliance_deployments, deployment_status", "row 2 of compliance_deployments, stopped_at"])
-        self.assertEqual(faults[0]["your_word"], '"Crashed":NOT_OUR_WORDS')
-        self.assertIn('exactly "CRASHED"', faults[0]["it_must_be"])
-        self.assertIn('exactly "config.load"', faults[1]["it_must_be"])
-
-    def test_in_a_damaged_file(self):
-        for text, want in (('{"compliance_deployments": [{"deployment_status": "Crashed", "stopped_at": "Config.load "}], "x": ', None),
-                           ('{"compliance_deployments": [{"deployment_status": "Crashed", "stopped_at": "Config.lo', None),
-                           ('{"compliance_deployments": [{"deployment_status": "success", "stopped_at": "Config.load "}], "x": ', FATAL)):
-            self.assertEqual(sr.guard_fatal_scan(text.encode()), want, text)
-
+        with self.assertRaises(sr.Refused) as no:
+            sr.guard_fatal_first({**self.guard, "compliance_deployments": [row("CRASHED"), row("Crashed"), row("CRASHED", "config.load ")]})
+        rows = [x for x in no.exception.more if "row" in x]
+        self.assertEqual([x["row"] for x in rows], [2, 3])
+        self.assertEqual(rows[0]["your_word"], '"Crashed":NOT_OUR_WORDS')
+        self.assertIn('exactly "CRASHED"', rows[0]["it_must_be"])
+        self.assertIn('exactly "config.load"', rows[1]["it_must_be"])
 
 for _n in [n for n in dir(Spelling) if n.startswith("test") and n not in vars(Spelling)]:
     setattr(Spelling, _n, None)

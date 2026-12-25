@@ -268,12 +268,15 @@ def text_cases():
             "staged_on_compliance", "unrelated_staged_changes")
     for k in keys:
         out["marks a guard|" + k] = lambda k=k: answer(sr.names_guard_key, {"a": [{k.upper(): 1}]})
-        out["named in text|" + k] = lambda k=k: answer(sr.guard_fatal_scan, ("{'%s': 1, x" % k.title()).encode())
-    for n, t in (("apply", '{"railway_config_apply_used": true, '), ("stopped", '{"stopped_at": "listener", '), ("status", '{"compliance_deployments": [{"deployment_status": "RUNNING", ')):
-        out["cut off text|" + n] = lambda t=t: answer(sr.guard_fatal_scan, t.encode())
+        out["named in text|" + k] = lambda k=k: answer(sr.guard_key_named, "{'%s': 1, x" % k.title())
+    for n, t in (("apply", '{"railway_config_apply_used": true, '), ("stopped", '{"stopped_at": "past config.load", ')):  # round 26: never judged
+        out["cut off text|" + n] = lambda t=t: answer(lambda: str(sr.guard_in_form(t.encode(), "compliance_guard")[1]))
     # round 21: what only the reader by pairs sees: a key behind a word, a key in the other kind of quotes
-    out["read by pairs|double"] = lambda: answer(sr.guard_fatal_scan, b'{"a": 1 word "stopped_at": "listener", x')
-    out["read by pairs|single"] = lambda: answer(sr.guard_fatal_scan, b"{\"a\": 1 word 'stopped_at': 'listener', x")
+    out["read by pairs|double"] = lambda: answer(sr.guard_key_named, '{"a": 1 word "stopped_at": "listener", x')
+    out["read by pairs|single"] = lambda: answer(sr.guard_key_named, "{\"a\": 1 word 'stopped_at': 'listener', x")
+    for status, places in sr.GUARD_TABLE.items():
+        for place in places:
+            out["guard row|%s|%s" % (status, place)] = lambda s=status, p=place: answer(sr.row_answer, {"deployment_status": s, "stopped_at": p})
     for e, c in (("b", "\b"), ("f", "\f"), ("n", "\n"), ("r", "\r"), ("t", "\t")):
         out["escape|" + e] = lambda e=e: answer(lambda: [ord(x) for x in sr.json_unescaped("\\" + e)])
     def a_guard(status="CRASHED", place="config.load", used=False):
@@ -286,12 +289,12 @@ def text_cases():
         def ask(prompt):
             asked.append(re.search('"([^"]+)"', prompt).group(1))
             return asked[-1] if answered else "no"
-        with tempfile.TemporaryDirectory() as d, patch.multiple(sr, names_in=lambda d: [], write_new=lambda *a: None, say=lambda *a: None, ask=ask, halt=lambda run, name, why, *a: halted.append(why)):
+        with tempfile.TemporaryDirectory() as d, patch.multiple(sr, names_in=lambda d: [], write_doubt=lambda *a: "guard-doubt-0001.json", say=lambda *a: None, ask=ask, halt=lambda run, name, why, *a: halted.append(why)):
             f = Path(d) / "guard.json"
             f.write_text(json.dumps(guard))
             with sr.signals_blocked():  # as in the real begin: the question puts that mask back, not another
                 return told(sr.guard_first, run, "secret-commit", str(f), "compliance_guard") + "|asked:" + ",".join(asked) + "|halted:" + ",".join(halted)
-    for code, guard in (("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", a_guard("SUCCESS")), ("RAILWAY_CONFIG_APPLY_USED", a_guard(used=True))):
+    for code, guard in (("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", a_guard("SUCCESS", "past config.load")), ("RAILWAY_CONFIG_APPLY_USED", a_guard(used=True))):
         for answered in (True, False):
             out["the guard says|%s %s" % (code, "typed" if answered else "not typed")] = lambda guard=guard, answered=answered: judged(guard, answered)
     for s in STATUS:
