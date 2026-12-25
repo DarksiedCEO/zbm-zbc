@@ -113,10 +113,15 @@ def robots_blocks_asset(site: Site, desk: Desk) -> None:
                       ["robots.txt forbids it to our crawler; check the rules for Googlebot as well", f"used on {pages[0]}"], pages)
 
 
+def _kept(x: Record) -> int:
+    """Every link of a page that the record accounts for: the total counts mail, phone and script links too."""
+    return len(x["links"]) + len(x["tel"]) + x["mailto_count"] + x["links_other"] + x["links_unreadable"]
+
+
 def orphan_page(site: Site, desk: Desk) -> None:
     site.unread(desk)
     whole = site.summary["complete"]
-    if any(p.x["links_total"] > len(p.x["links"]) for p in site.pages):
+    if any(p.x["links_total"] > _kept(p.x) for p in site.pages):
         doubt = "a page has more links than were kept"
     elif any(p.scripts_unread for p in site.pages):
         doubt = "scripts were not run, and they may add links"

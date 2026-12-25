@@ -173,6 +173,11 @@ def test_a_page_nobody_links_to() -> None:
         scripted = page("/x", 21, x={"scripts": 2}, render="NOT_RUN" if not doubt else "NOT_NEEDED")
         result = crawl(lonely, scripted, links=(link("/", "/x"),), linked=False, **doubt)
         assert "orphan_page" not in found(result) and "/lonely" in str(result.not_judged)
+    phone = page("/x", 23, x={"links_total": 3, "mailto_count": 1, "links_other": 1, "tel": [
+        {"href": "tel:+12135550123", "number": "", "text": "", "place": "footer"}]})
+    assert found(crawl(lonely, phone, links=(link("/", "/x"),), linked=False)) == {"orphan_page": [("/lonely",)]}
+    cut = page("/x", 23, x={"links_total": 9})
+    assert found(crawl(lonely, cut, links=(link("/", "/x"),), linked=False)) == {}
     left_out = page("/advert", 22, x={"index_blockers": ["NOINDEX_META"]})
     assert found(crawl(left_out, linked=False)) == {}
 

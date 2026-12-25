@@ -29,7 +29,7 @@ def page(path: str, n: int, *, x: dict[str, Any] | None = None, body: list[str] 
     texts = [prose(n)] if body is None else body
     extract = {
         "title": head, "titles": [head], "descriptions": [f"All about lamp number {n}."], "lang": "en", "canonicals": [],
-        "headings": [{"level": 1, "text": head, "alt": ""}], "hreflang": [], "links": [], "links_total": 0, "tel": [],
+        "headings": [{"level": 1, "text": head, "alt": ""}], "hreflang": [], "links": [], "links_total": 0, "links_other": 0, "links_unreadable": 0, "mailto_count": 0, "tel": [],
         "images": [], "assets": [], "scripts": 0, "forms": [], "jsonld": [], "offers": [], "index_blockers": [],
         "nap": {"phones": [], "addresses": [], "names": []},
         "blocks": [block("Home Lamps Contact", place="navigation"), block(head, "heading"),
