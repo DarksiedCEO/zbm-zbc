@@ -26,6 +26,8 @@ from reasons import R
 
 PIECE_MAX = 90_000                          # bytes of one piece; the request limit is 128 KiB of base64 and JSON
 PACKED_MAX = 40 * 1024 * 1024
+PAGES_MAX = 5000                            # far above a small business's site
+PER_DAY = 4                                 # a crawl, its correction and a second look; each may take minutes to judge
 WAIT_S = 2 * 60 * 60                        # an upload not finished by then is dropped
 
 
@@ -166,7 +168,7 @@ class CrawlsMixin:
         for f in pieces.files.values():
             f.seek(0)
         streams = [crawl_contract.unpacked(pieces.files[name], budget) for name in STREAMS]
-        return crawl_contract.check_records(*streams, summary, domains, self.settings.crawl_max_pages)
+        return crawl_contract.check_records(*streams, summary, domains, PAGES_MAX)
 
     def _crawl_on_ledger(self, summary: dict) -> bool:
         """Whether Arachne told the ledger that this crawl ended as the summary says. It proves the summary, not each
@@ -200,7 +202,7 @@ class CrawlsMixin:
             return prev
         since = self.now() - timedelta(days=1)
         if sum(c["tenant_id"] == tid and parse_iso(c["opened_at"]) > since for c in self.crawls.values()) \
-                >= self.settings.crawls_per_day:
+                >= PER_DAY:
             raise Throttled(R("CRAWL_DAILY_LIMIT"))
         return None
 

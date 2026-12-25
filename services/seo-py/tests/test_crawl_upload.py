@@ -121,7 +121,7 @@ def test_a_small_file_that_unpacks_into_a_huge_one_is_stopped_early(o, monkeypat
 
 
 def test_pages_and_packed_bytes_have_a_limit_and_nothing_is_cut(o, monkeypatch):
-    monkeypatch.setattr(o.settings, "crawl_max_pages", 1)
+    monkeypatch.setattr(svc_crawls, "PAGES_MAX", 1)
     refusal(o, "CRAWL_TOO_LARGE", SMALL)
     monkeypatch.setattr(svc_crawls, "PACKED_MAX", 10)
     uid = o.ok(open_crawl(o, summary(SMALL)), 201)["upload_id"]
@@ -130,7 +130,7 @@ def test_pages_and_packed_bytes_have_a_limit_and_nothing_is_cut(o, monkeypatch):
 
 
 def test_one_open_upload_and_so_many_a_day(o, monkeypatch):
-    monkeypatch.setattr(o.settings, "crawls_per_day", 2)
+    monkeypatch.setattr(svc_crawls, "PER_DAY", 2)
     uid = sent(o, SMALL)
     o.refused(open_crawl(o, summary(SMALL)), 409, "CRAWL_OPEN")
     o.ok(finish(o, uid))

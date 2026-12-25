@@ -85,14 +85,12 @@ judges it yet.
 - **Whose and when.** Every page, sitemap and probe is on a registered site (its `www.` twin counts as the same one), and
   the crawl ended at most 30 days ago and was made for this tenant. If the evidence ledger holds the end of this
   crawl as the summary tells it, that is noted (`on_ledger`); it proves the summary, not each page.
-- **Size.** `SEO_CRAWL_MAX_PAGES` pages, 40 MB packed, 200 MB unpacked (counted while unpacking), one open upload and
-  `SEO_CRAWLS_PER_DAY` uploads a day per tenant. Over a limit is a refusal, never a shorter crawl.
+- **Size.** 5,000 pages, 40 MB packed, 200 MB unpacked (counted while unpacking), one open upload and
+  four uploads a day per tenant. Over a limit is a refusal, never a shorter crawl.
 - **Nothing is left behind.** A crawl can hold names and reviews of real people. The pieces wait in files without a name,
   which the system frees when they are closed or the process is killed. They are closed at finish, stop, refusal, a
   full disk, a failed record, a stop switch, shutdown, and by themselves after two hours. The log and the ledger hold
   hashes and counts.
-- **Before the two settings are used in production** they must be added to
-  `deploy/docker/maintenance/app_env_names.json`; the maintenance launcher refuses a `SEO_` setting it does not know.
 
 **Judges.** `crawl_rules.judge` (27 rules) and `crawl_today.judge` (15 rules: what stays with today's audit, robots.txt
 and sitemap faults included) give the same form of answer and share no rule. Neither is reached from an entrypoint yet.

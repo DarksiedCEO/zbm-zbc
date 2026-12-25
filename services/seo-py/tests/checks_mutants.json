@@ -60,7 +60,7 @@
  {"file":"src/svc_crawls.py","old":"            except BaseException:            # the record may","new":"            except ZeroDivisionError:            # the record may","tests":"tests/test_crawl_upload.py"},
  {"file":"src/svc_crawls.py","old":"if self._closed or self.kill_code(tenant=tid, capability=\"checks\", write=True):","new":"if self._closed:","tests":"tests/test_crawl_upload.py"},
  {"file":"src/svc_crawls.py","old":"            except BaseException:\n                pieces.close()\n                raise","new":"            except ZeroDivisionError:\n                pieces.close()\n                raise","tests":"tests/test_crawl_upload.py"},
- {"file":"src/svc_crawls.py","old":">= self.settings.crawls_per_day","new":"> self.settings.crawls_per_day","tests":"tests/test_crawl_upload.py"},
+ {"file":"src/svc_crawls.py","old":">= PER_DAY","new":"> PER_DAY","tests":"tests/test_crawl_upload.py"},
  {"file":"src/svc_crawls.py","old":"if body[\"seq\"] != c[\"next_seq\"]:","new":"if False:","tests":"tests/test_crawl_upload.py"},
  {"file":"src/svc_crawls.py","old":"self.timer.start()","new":"pass","tests":"tests/test_crawl_upload.py"},
  {"file":"src/svc_tenants.py","old":"                self._drop_stopped_crawls()\n                return","new":"                return","tests":"tests/test_crawl_upload.py"},
