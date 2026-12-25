@@ -302,7 +302,9 @@ def _told_payment(cause: str, method: str, zone: tzinfo) -> str | None:
     placed = _PLACED.search(cause)
     if not known or not placed:
         return None
-    out = [f"Ordered {_day(placed.group(1).replace(' ', 'T') + ':00Z', zone)}.", known]
+    # Without the store's own zone every date names UTC itself: one line at the top of the page is easily missed.
+    utc = " (UTC)" if zone is timezone.utc else ""
+    out = [f"Ordered {_day(placed.group(1).replace(' ', 'T') + ':00Z', zone)}{utc}.", known]
     out += [v for k, v in _PAYMENT_NOTE.items() if method.startswith(k)]
     more = _ALSO_UNPAID.search(cause)
     if more:
@@ -310,7 +312,7 @@ def _told_payment(cause: str, method: str, zone: tzinfo) -> str | None:
     paid = _PAID_TOO.search(cause)
     if paid:
         when = _day(paid.group(1).replace(" ", "T") + ":00Z", zone)
-        out.append(f"The same items were paid for in an order of {when}, so check "
+        out.append(f"The same items were paid for in an order of {when}{utc}, so check "
                    "before you act.")
     return " ".join(out)
 

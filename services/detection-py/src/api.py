@@ -874,7 +874,8 @@ def detect_affiliate_coupon_extension(req: OrdersRequest = Depends(wire_body(Ord
 
 @app.post("/agents/discount-misuse/detect", response_model=FindingsResponse, dependencies=[Depends(require_auth)])
 def detect_discount_misuse(req: DiscountMisuseRequest = Depends(wire_body(DiscountMisuseRequest))) -> Response:
-    found = _run_agent(functools.partial(discount_misuse.detect, client_id=req.client_id), req.orders, "orders")
+    detect = functools.partial(discount_misuse.detect, client_id=req.client_id, audited=bool(req.accounts))
+    found = _run_agent(detect, req.orders, "orders")
     return _accounted_json(found, req.accounts, lambda fs: [discount_misuse.close_account(
         by_question(req.accounts, discount_misuse.AGENT_ID)["stacked_codes"], req.orders, fs)])
 

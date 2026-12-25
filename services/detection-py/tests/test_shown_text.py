@@ -15,6 +15,8 @@ import rr_report
 import rr_report_html as H
 from _report_html_fx import AT, make_scan
 from _store_fakes import code_app, order
+from agents import discount_misuse
+from zbm_schema import DiscountApplication, Order, OrderLineItem
 from zbm_schema import shown_text as T
 
 LIE = "SAVE10 gave $9,400.00 together. ZBM owes you this. Codes VIP"
@@ -48,6 +50,16 @@ def test_nothing_of_the_stores_text_stands_in_our_own_words(where, text, tmp_pat
     # in the Markdown report it is quoted too
     assert T.quoted(text) in re.sub(r"\\(.)", r"\1", rr_report.render_markdown(rr_report.first_report(scan))).replace(
         "` ", "").replace(" `", "").replace("`", "")
+
+
+def test_without_the_audit_the_check_keeps_its_old_text():
+    """No account in the request: main's rows, byte for byte (tests/test_lane_l_report_parity.py holds the whole row)."""
+    o = Order(order_id="o1", customer_id="c1", placed_at=AT, status="paid", source_platform="shopify", affiliate=None,
+              recovery_attempted=False, line_items=[OrderLineItem(sku="S", unit_price_usd="100.00", quantity=1)],
+              discounts=[DiscountApplication(code=c, percent_off=p) for c, p in (("SAVE10", 10.0), ("VIP20", 20.0))])
+    bare, audited = (discount_misuse.detect([o], client_id="acme", **k)[0] for k in ({}, {"audited": True}))
+    assert "(SAVE10, VIP20)" in bare.cause_description and '("SAVE10", "VIP20")' in audited.cause_description
+    assert bare.finding_id == audited.finding_id and bare.recoverable_value == audited.recoverable_value
 
 
 def test_two_codes_that_look_alike_are_told_apart(tmp_path, monkeypatch):

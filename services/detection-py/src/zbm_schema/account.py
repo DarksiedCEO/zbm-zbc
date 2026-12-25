@@ -152,12 +152,13 @@ class OpenAccount(BaseModel):
     def close(self, left_out: Mapping[str, int] | None = None, *, found: int, listed: int | None = None,
               rules: Mapping[str, int] | None = None, paid_later: Iterable[str] = ()) -> "Account":
         """The check's last word. ``left_out``: what it could not judge, taken out of what was looked at (0 counts
-        dropped); ``rules`` and ``paid_later`` (order ids) go with their words."""
+        dropped); ``rules`` and ``paid_later`` (order ids, kept in the order of their numbers, never in that of the
+        read: the same store gives the same page) go with their words."""
         left = _merged(self.left_out, left_out)
         kept = {**{r.word: r.value for r in self.rules}, **(rules or {})}
         return Account.model_validate({
             **self.model_dump(), "left_out": left, "looked_at": self.read - sum(x["n"] for x in left),
-            "rules": [{"word": w, "value": v} for w, v in sorted(kept.items())], "paid_later": list(paid_later),
+            "rules": [{"word": w, "value": v} for w, v in sorted(kept.items())], "paid_later": sorted(paid_later, key=lambda i: (len(i), i)),
             "found": found, "listed": found if listed is None else listed})
 
 
