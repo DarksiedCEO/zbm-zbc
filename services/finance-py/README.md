@@ -96,6 +96,15 @@ W3-2 / W3-5).
   `settled` / `settled_after`: no money can move any more without somebody here acting (days and sources in
   `src/svc_audit_desk.py`).
 
+Where that money stands in the books follows from its sum alone, never from what came first: the client owes the price minus
+what is here, anything beyond the price is unapplied, a loss is the client's debt and never our expense. If the entries say
+otherwise, Finance moves the difference with `F14`, which never touches cash, names its cause and cannot be reversed. Money
+that was taken back twice reads `unclear` (`MORE_WENT_BACK_THAN_CAME`) until the client paid the difference. A payment of
+exactly the price that came before the approval counts once Andre approves. An invoice whose own entry was reversed gets no
+yes and no page. A bank line Andre reversed by mistake: reverse that reversal, then settle it.
+`second_payment_on_its_way` beside a yes: the price is here and another payment of his for it is running; Andre has a break
+and must stop or refund that one, and nothing is `settled` meanwhile.
+
 Whose payment it is, the page says on which it was made (Stripe is asked if Finance does not know it yet), never the payment's
 metadata. If the two name different invoices, both read `unclear`, nobody gets a page, and Andre refunds it. A payment made on
 no page of ours counts for no invoice of the desk; for other callers' invoices it stays as it was. A receipt counts only

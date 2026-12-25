@@ -263,8 +263,10 @@ class AuditDeskMixin:
         if twice:
             causes.append("PAYMENT_NAMES_TWO_INVOICES")
         if inv["status"] in ("issued", "paid") and not inv.get("held_compliance") \
-                and (inv["status"] == "paid") != (m.here + m.withheld_applied > 0):
+                and (inv["status"] == "paid") != (m.counted > 0):
             causes.append("STATUS_DISAGREES")
+        if m.off and inv["status"] in ("issued", "paid"):
+            causes.append("OLD_LOSS_CORRECTED_BY_HAND" if self._corrected_by_hand(inv, m) else "BOOKS_DISAGREE")
         if any((rc.get("stripe") or {}).get("refund_unmatched") for rc in receipts):
             causes.append("OLD_REFUNDS_NOT_IDENTIFIED")
         pending = any((rc.get("stripe") or {}).get("refund_pending") for rc in receipts)
@@ -308,7 +310,7 @@ class AuditDeskMixin:
             return "on_its_way" if v["page"] == "being_paid" else "none"
         if m.nothing:
             return "gone"
-        if m.extra > 0 or m.here > m.total:
+        if m.extra > 0:
             return "extra"
         return "here" if m.price_is_here else "part"
 
@@ -325,7 +327,7 @@ class AuditDeskMixin:
         if v["stripe"] or v["causes"]:
             asked = self._ask_stripe(invoice_id) if v["stripe"] else asked
             with self.lock:
-                if "STATUS_DISAGREES" in v["causes"] and asked in ("ok", "not_needed"):
+                if {"STATUS_DISAGREES", "BOOKS_DISAGREE"} & set(v["causes"]) and asked in ("ok", "not_needed"):
                     op = Op(self, f"restate|{invoice_id}|{iso(self._now())}", ACTOR, invoice_id)
                     self._restate(op, invoice_id)
                     self._commit(op)
@@ -333,7 +335,9 @@ class AuditDeskMixin:
         said = ["STRIPE_DISAGREES"] if asked == "disagrees" else []
         if asked == "failed" and getattr(self.ports.stripe_in, "refused", ()):
             self._key_break()
-        self._unclear_breaks(v["inv"], v["causes"] + said, self._waiting(v, asked), asked in ("ok", "not_needed"))
+        # P40: the price is here and another payment of his is on its way: the yes stands, Andre must stop or refund that one
+        beside = ["SECOND_PAYMENT_ON_ITS_WAY"] * (v["page"] == "being_paid" and v["m"].price_is_here)
+        self._unclear_breaks(v["inv"], v["causes"] + said + beside, self._waiting(v, asked), asked in ("ok", "not_needed"))
         with self.lock:
             # the answer, whole, from this moment: news that came while Stripe was asked is seen here (P4)
             v = self._desk_view(invoice_id)
@@ -366,8 +370,10 @@ class AuditDeskMixin:
                 "content_sha256": inv["content_sha256"], "legal_ref": dict(inv["legal_ref"]),
                 "deliver_ok": yes, "why": [] if yes else self._desk_why(v, asked, state), "state": state,
                 "unclear": sorted(set(v["causes"])), "stripe": asked, "here": M.sfmt(m.here + m.unapplied),
-                "money_seen": v["seen"], "unapplied": M.sfmt(m.unapplied), "refunded": M.sfmt(m.refunded),
+                "money_seen": v["seen"], "unapplied": M.sfmt(m.unapplied + max(M.ZERO, m.counted - m.total)), "refunded": M.sfmt(m.refunded),
                 "charged_back": M.sfmt(m.charged_back), "failed_after_success": M.sfmt(m.failed), "by_hand": m.by_hand,
                 "dispute": "open" if v["dispute"] == "open" else "none",
                 "past_dispute": v["dispute"] if v["dispute"] in ("won", "lost") else "none",
-                "held": v["held"], "page": v["page"]}
+                "held": v["held"], "page": v["page"],
+                # beside a yes: the price is here, and another payment of his for it is running. Andre has a break (P40)
+                "second_payment_on_its_way": v["page"] == "being_paid" and m.seen}

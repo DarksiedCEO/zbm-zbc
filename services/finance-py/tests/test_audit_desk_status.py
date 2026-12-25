@@ -16,7 +16,7 @@ from test_stripe_incoming import checkout, keys, make, send, sent  # noqa: F401 
 PRICE = "750.00"
 FIELDS = {"invoice_id", "client_id", "entity", "kind", "status", "total", "currency", "content_sha256", "legal_ref",
           "deliver_ok", "state", "unclear", "stripe", "here", "money_seen", "unapplied", "refunded", "charged_back",
-          "failed_after_success", "by_hand", "dispute", "past_dispute", "held", "page", "settled", "settled_after", "why"}
+          "failed_after_success", "by_hand", "dispute", "past_dispute", "held", "page", "settled", "settled_after", "why", "second_payment_on_its_way"}
 
 
 @pytest.fixture

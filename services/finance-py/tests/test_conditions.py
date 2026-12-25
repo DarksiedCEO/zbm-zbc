@@ -25,7 +25,7 @@ PRICE = Decimal("750.00")
 
 
 def money(**over):
-    return MoneyNow(PRICE, **{"here": PRICE, "came_in": PRICE, **over})
+    return MoneyNow(PRICE, **{"here": PRICE, "came_in": PRICE, "billed": PRICE, **over})
 
 
 def good():
@@ -38,7 +38,7 @@ SHARED = {"stripe_agrees": [{"asked": x} for x in ("busy", "failed", "disagrees"
           "nothing_unclear": [{"causes": ["ANY"]}]}
 NO_YES = {**SHARED, "invoice_paid": [{"inv": {"status": x}} for x in ("draft", "issued", "void")],
           "price_is_here": [{"m": money(here=PRICE - 1)}, {"m": money(here=PRICE + 1)}, {"m": money(unapplied=Decimal(1))},
-                            {"m": money(here=Decimal(0), withheld=PRICE)}]}
+                            {"m": money(here=Decimal(0), withheld=PRICE)}, {"m": money(billed=Decimal(0))}]}
 NOT_SETTLED = {**SHARED, "no_page": [{"page": "open"}, {"page": "being_paid"}],
                "no_page_request_unanswered": [{"inv": {"status": "paid", "page_try": {"key": "k"}}}],
                "nothing_extra": [{"m": money(here=PRICE + 1)}, {"m": money(unapplied=Decimal(1))}]}

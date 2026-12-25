@@ -18,7 +18,7 @@ import stripe_facts as F
 from clock import iso, parse_iso
 from errors import Conflict, FinError, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
-from money_now import CASH, FEE_KEYS, MoneyNow, compute, line_sum
+from money_now import ALLOCATION, CASH, FEE_KEYS, LOSS, MoneyNow, compute, line_sum
 from ports import StripeDispute, StripeDisputes, StripePayment, StripeRefunds, StripeSession
 from service import Gather, Op, PostingRefused, derived_id, rid
 
@@ -43,8 +43,8 @@ def dispute_state(d: dict) -> str:
         return "won" if back else "open"
     if not d.get("finalized") or M.D(d["held"]) != 0:
         return "open"
-    if d["status"] == "lost":
-        return "lost"
+    if d["status"] == "lost":                        # over only when the money is seen to be gone (P22)
+        return "lost" if d.get("posted_txns") else "open"
     return "won" if d["status"] in DISPUTE_WON else "open"
 
 
@@ -112,39 +112,116 @@ class MoneyMixin:
         ix["n"] = len(self.entries)
         return ix["by"]
 
-    def _payment_entries(self, rc: dict, op: Op | None = None) -> list[dict]:
-        by, pi = self._entries_by_source(), (rc.get("stripe") or {}).get("payment_intent")
+    def _payment_ids(self, rc: dict, op: Op | None = None) -> set:
+        """What the entries of a payment are about: its receipt, bank lines given to it, disputes on it."""
+        pi = (rc.get("stripe") or {}).get("payment_intent")
         ids = {rc["receipt_id"]} | {x["receipt_id"] for x in self._all("receipts", op) if x.get("belongs_to") == rc["receipt_id"]}
         ids |= {d["dispute_id"] for d in self._all("stripe_disputes", op)
                                     if pi and d.get("payment_intent") == pi}
+        return ids
+
+    def _payment_entries(self, rc: dict, op: Op | None = None) -> list[dict]:
+        by, ids = self._entries_by_source(), self._payment_ids(rc, op)
         return [e for i in ids for e in by.get(i, ())] + \
             [e for e in map(self._as_booked, op.staged_entries if op else ())
              if (e.get("source") or {}).get("id") in ids]
 
+    def _counts(self, rc: dict, inv: dict, op: Op | None = None) -> bool:
+        """Does this payment count towards the invoice's price? From facts of the payment alone: it is this invoice's, it is
+        exactly the price, and it came in a way the invoice allows. That something else had paid already, or that the invoice
+        was not issued yet, does not matter (K1). Held money counts for nothing until its hold is released."""
+        if rc.get("invoice_id") == inv["invoice_id"]:
+            return True
+        if rc.get("held_compliance") or rc.get("invoice_id") or M.D(rc["amount"]) != M.D(inv["total"]):
+            return False
+        st = rc.get("stripe")
+        if not st:
+            return rc.get("reference_token") == inv["invoice_id"] and rc.get("into_account") == "1010"
+        page = self._page_of(op).get(st.get("payment_intent"))
+        return page == inv["invoice_id"] and bool(st.get("allowed")) and not self._named_twice(page)
+
     def _money_now(self, inv: dict, op: Op | None = None) -> MoneyNow:
-        applied, unapplied = self._invoice_receipts(inv["invoice_id"], op)
-        out = compute(M.D(inv["total"]), inv["status"] in ("issued", "paid", "returned"),
-                       [(self._payment_entries(rc, op), M.D(rc["amount"])) for rc in applied],
-                       [(self._payment_entries(rc, op), M.D(rc["amount"])) for rc in unapplied])
+        iid = inv["invoice_id"]
+        applied, unapplied = self._invoice_receipts(iid, op)
+        payments = [(rc, self._payment_entries(rc, op)) for rc in applied + unapplied]
+        own = [*self._entries_by_source().get(iid, ()), *(e for e in map(self._as_booked, op.staged_entries if op else ())
+                                                         if (e.get("source") or {}).get("id") == iid)]
+        # (a ZBC deposit is no receivable: its invoice has no entry of its own)
+        out = compute(M.D(inv["total"]), inv["entity"] == "zbm" and inv["status"] in ("issued", "paid", "returned"), own,
+                      [(entries, M.D(rc["amount"]), self._counts(rc, inv, op)) for rc, entries in payments])
         # money in that nobody but Andre says: neither Stripe, asked when he booked it, nor the bank feed since
         out.by_hand = any(e["memo_code"] == "FH" and line_sum(e, ("1010",)) > 0
                           and str(e["idempotency_key"]).split("|")[-1] not in (rc.get("feed_confirmed") or ())
-                          for rc in applied + unapplied for e in self._payment_entries(rc, op))
+                          for rc, entries in payments for e in entries)
         return out
 
+    def _restate_payment(self, op: Op, rct: str) -> None:
+        """After a movement: every invoice this payment is applied to or names."""
+        rc = op.get("receipts", rct) or {}
+        st = rc.get("stripe") or {}
+        for iid in sorted({rc.get("invoice_id"), rc.get("reference_token"), st.get("names_invoice_id"),
+                           self._page_of(op).get(st.get("payment_intent"))} - {None}):
+            self._restate(op, iid)
+
     def _restate(self, op: Op, invoice_id: str | None) -> None:
-        """The one place that says ``paid`` or ``issued`` after money moved on a ZBM service, retainer or subscription
-        invoice: paid while any of the price is here or only withheld, whichever payment it came from."""
+        """The one place that says, after money moved on a ZBM service, retainer or subscription invoice, whether it is paid
+        and where its money stands in the books: both from the sum of its payments, whichever came first."""
         inv = op.get("invoices", invoice_id) if invoice_id else None
         if inv is None or inv["entity"] != "zbm" or inv["kind"] == MEDIA or inv["status"] not in ("issued", "paid"):
             return
         m = self._money_now(inv, op)
-        if m.here + m.withheld_applied > 0:
+        if m.off and not self._corrected_by_hand(inv, m, op):
+            n = sum(e["memo_code"] == ALLOCATION for e in self._entries_by_source().get(invoice_id, ())) + \
+                sum(e["memo_code"] == ALLOCATION and e["source"]["id"] == invoice_id for e in op.staged_entries)
+            last = next((e["memo_code"] for e in reversed(op.staged_entries) if e["memo_code"] != ALLOCATION), None)
+            why = f"after {last}" if last else "an older record"
+            lines = [(J.dr if x > 0 else J.cr)(a, abs(x), f"client:{inv['client_id']}" if a == "1100" else None)
+                     for a, x in sorted(m.off.items())]
+            try:
+                self._post(op, "zbm", lines, ALLOCATION, {"kind": "allocation", "id": invoice_id, "why": why},
+                           f"F14|{invoice_id}|{n + 1}", actor=ACTOR, fact=True)
+            except PostingRefused:
+                pass                                 # a locked period: the status says BOOKS_DISAGREE until it can be posted
+        if m.counted > 0:
             if inv["status"] == "issued":
-                op.put("invoices", invoice_id, {**inv, "status": "paid", "paid_at": iso(self._now())})
+                inv = op.put("invoices", invoice_id, {**inv, "status": "paid", "paid_at": iso(self._now())})
+            if m.counted <= m.total:
+                self._now_applied(op, inv)
         elif inv["status"] == "paid" and not inv.get("held_compliance"):
             # AEGIS r10 RTM-05: a held invoice is never silently re-opened; Andre's release does it
             op.put("invoices", invoice_id, {**inv, "status": "issued", "paid_at": None})
+
+    def _now_applied(self, op: Op, inv: dict) -> None:
+        """A payment that counted beside another one is the invoice's payment now that the other is gone: its record and its
+        break say so."""
+        for rc in self._invoice_receipts(inv["invoice_id"], op)[1]:
+            if rc["status"] != "unapplied" or not self._counts(rc, inv, op):
+                continue
+            op.put("receipts", rc["receipt_id"], {**rc, "status": "matched", "invoice_id": inv["invoice_id"]})
+            b = op.get("breaks", rid("brk", "unapplied", rc["receipt_id"]))
+            if b is not None and b["status"] == "open":
+                op.put("breaks", b["break_id"], {**b, "status": "resolved", "resolution": {
+                    "basis": "the payment pays its invoice now", "at": iso(self._now())}})
+
+    def _corrected_by_hand(self, inv: dict, m: MoneyNow, op: Op | None = None) -> bool:
+        """An old loss stands on 5030 and Andre has since moved money between 5030 and this client's 1100 by free lines: Finance
+        cannot know whether he meant this loss. It posts nothing; reversing his correction is the way out."""
+        if LOSS not in m.off:
+            return False
+        return any(e["entity"] == "zbm" and e["memo_code"] == "correction" and not e.get("reverses_entry_id")
+                   and e["entry_id"] not in self._undone() and any(ln["account"] == LOSS or ln["account"] == "1100" and
+                                                                  ln["subledger"] == f"client:{inv['client_id']}"
+                                                                  for ln in e["lines"]) for e in self.entries)
+
+    def _undone(self) -> set:
+        """Entries that a reversal of Andre's took out of the books and no later one put back."""
+        out: set = set()
+        for e in self.entries:
+            what = e.get("reverses_entry_id")
+            if what:
+                out.add(what)
+                out.discard((self.entries_by_id.get(what) or {}).get("reverses_entry_id"))
+        return out
 
     # --- what is still unread ----------------------------------------------------------------------------------------
 
@@ -475,7 +552,11 @@ class MoneyMixin:
                 stripe += M.total(M.D(t["amount"]) for d in disputes for t in d.txns)
                 # one by one, each under its own identity, and nothing beside them
                 pairs = [(self._movement(ref, op) or {"receipt_id": None, "amount": None}, x[0])
-                         for ref, x in self._moves_of(p, refunds, disputes).items()]
+                         for ref, x in self._moves_of(p, refunds, [
+                             # one Finance refused to book (larger than its payment) and that gave everything back is no
+                             # movement of the client's money; while it withholds anything it stays a disagreement
+                             d for d in disputes if not (op.get("stripe_disputes", d.dispute_id) or {}).get("unbooked")
+                             or M.total(M.D(t["amount"]) for t in d.txns) != 0]).items()]
                 if booked != stripe or any(m["receipt_id"] != rc["receipt_id"] or m["amount"] not in (None, amount)
                                            for m, amount in pairs):
                     self._commit_news(op)
@@ -536,18 +617,28 @@ class MoneyMixin:
         if held and owner is not None:
             self._held_refund_mark(op, owner, held, rct, amt, amt, notes=self.HELD_RETURN_NOTE,
                                    how="returned by the bank")
-        self._restate(op, inv["invoice_id"] if inv else None)
+        self._restate_payment(op, rct)
         op.record(derived_id("rctx", rct), "deposit_returned", ACTOR, rct,
                   {"receipt_id": rct, "amount": M.fmt(amt), "entity": "zbm", "entry_id": e["entry_id"],
                    "return_code": body["return_code"]}, f"Client payment returned by the bank: {M.fmt(amt)}")
         return {"receipt_id": rct, "entry_id": e["entry_id"], "amount": M.fmt(amt)}
 
-    @staticmethod
-    def _gave_back(e: dict) -> bool:
-        """An entry of money that went back to the client: what releases a hold on it (``basis: refund``)."""
-        flow = (e.get("memo_code"), (e.get("source") or {}).get("kind"))
-        return flow in (("F7r", "stripe_refund"), ("F11x", "receipt_return")) or \
-            flow[0] == "FH" and flow[1] != "hand_dispute" and line_sum(e, CASH) < 0
+    def _gave_back(self, e: dict | None, rc: dict, basis: str) -> bool:
+        """An entry by which this held payment's money left us: what releases a hold on it. For ``refund`` whatever took it: a
+        refund, a bank return, a lost chargeback, a failed debit, Andre's own entry (P12): money that is gone holds nothing.
+        The exit of a REJECTED payment (OFAC) stays what it was: given back by a refund, a return or by hand."""
+        if e is None or (e.get("source") or {}).get("id") not in self._payment_ids(rc):
+            return False
+        memo, kind = e["memo_code"], (e.get("source") or {}).get("kind")
+        if (memo, kind) in (("F7r", "stripe_refund"), ("F11x", "receipt_return")) or \
+                memo == "FH" and kind != "hand_dispute" and line_sum(e, CASH) < 0:
+            return True
+        return basis == "refund" and (memo in ("F7l", "F13x") or memo == "FH" and line_sum(e, CASH) < 0)
+
+    def _gone_of(self, rc: dict) -> Decimal:
+        """How much of a held payment is gone for good: neither here nor only withheld."""
+        held = M.total(line_sum(e, ("1300",)) for e in self._payment_entries(rc))
+        return max(M.D((rc.get("stripe") or {}).get("refunded") or "0.00"), self._no_longer_here(rc) - held)
 
     def _no_longer_here(self, rc: dict) -> Decimal:
         """How much of a payment is gone again, by the journal."""
@@ -729,7 +820,7 @@ class MoneyMixin:
                 "difference": M.fmt(amt), "opened_at": iso(self._now()), "opened_on": self._today_la().isoformat(),
                 "owner": "andre", "explanation_code": "unknown", "status": "open", "receipt_id": receipt_id,
                 "resolution": None, "note": "money IN that was booked by hand: check it against the statement"})
-        self._restate(op, rc.get("invoice_id"))
+        self._restate_payment(op, receipt_id)
         if sign > 0 and check and inv is not None and not held:
             kind, why, ground = check
             self._open_compliance_hold(op, inv["invoice_id"], kind, why, receipt_id, M.fmt(amt), e["entry_id"],
@@ -750,6 +841,9 @@ class MoneyMixin:
         loose = line is not rc and line.get("status") == "unapplied" and line.get("bank_txn_ref_sha256") == ref \
             and line["entity"] == "zbm" and self._no_longer_here(line) == 0
         if known["amount"] not in (None, sign) or not (line is rc or loose):
+            if line.get("status") == "unapplied" and line.get("bank_txn_ref_sha256") == ref and self._no_longer_here(line) != 0:
+                raise Conflict("the entry of this bank line was reversed by a correction; reverse that correction first, then "
+                               "settle it again")
             raise Conflict("this movement is already in the books, for another payment or another amount; nothing was booked")
         if not loose and not (whose and self._named_twice(whose) and owner is not None and owner["status"] == "issued"
                               and owner["kind"] != MEDIA and M.D(owner["total"]) == amt):
@@ -775,7 +869,7 @@ class MoneyMixin:
         if b is not None and b["status"] == "open":
             op.put("breaks", b["break_id"], {**b, "status": "resolved", "resolution": {
                 "basis": "Andre settled it onto a payment", "approved_by": "andre", "at": iso(self._now())}})
-        self._restate(op, target["invoice_id"] if target else None)
+        self._restate_payment(op, rc["receipt_id"])
         op.record(derived_id("handa", ref), "movement_applied_by_hand", "andre", rc["receipt_id"],
                   {"receipt_id": rc["receipt_id"], "line_receipt_id": line["receipt_id"], "amount": M.fmt(amt)},
                   f"Andre settled a known movement onto a payment: {M.fmt(amt)}")

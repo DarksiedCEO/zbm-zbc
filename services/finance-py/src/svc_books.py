@@ -651,6 +651,8 @@ class BooksMixin:
                     except PostingRefused as exc:
                         raise InvalidReasons("invoice posting refused", exc.reasons) from None
             op.put("invoices", invoice_id, new)
+            self._restate(op, invoice_id)            # a wire of exactly the price that came before the approval counts now
+            new = op.get("invoices", invoice_id)
             resp = self._idem_add(op, key, h, {"invoice": new, "ledger_event_ids": op.events, "request_id": request_id})
             self._commit(op)
             return resp
@@ -764,11 +766,14 @@ class BooksMixin:
             inv = self.db["invoices"].get(invoice_id)
             if inv is None:
                 raise NotFound("no such invoice")
+            again = inv["entity"] == "zbm" and inv["kind"] != I2.MEDIA_KIND and inv["status"] == "paid" \
+                and self._money_now(inv).price_is_here
             return {"invoice_id": inv["invoice_id"], "entity": inv["entity"], "client_id": inv["client_id"],
                     "kind": inv["kind"], "status": inv["status"], "currency": inv.get("currency", "USD"),
                     "paid_at": inv.get("paid_at"),
-                    "refunded": bool(inv.get("refunded")) and M.D(inv["refunded"]) > 0,
-                    "charged_back": bool(inv.get("charged_back")) and M.D(inv["charged_back"]) > 0,
+                    # P17: true while the price is not here because money went back; not for ever once he paid again
+                    "refunded": bool(inv.get("refunded")) and M.D(inv["refunded"]) > 0 and not again,
+                    "charged_back": bool(inv.get("charged_back")) and M.D(inv["charged_back"]) > 0 and not again,
                     # AEGIS r4: a payment held by Compliance is not releasable for delivery (seo-py: INVOICE_HELD)
                     "held": bool(inv.get("held_compliance"))}
 
@@ -902,6 +907,7 @@ class BooksMixin:
                         if ucheck:
                             status = self._hold_unapplied(op, rct, att, ucheck, M.fmt(amt), str(ln["value_date"]),
                                                           "ACH or wire")
+                self._restate_payment(op, rct)
                 results.append({"receipt_id": rct, "status": status, "entry_id": e["entry_id"]})
             resp = self._idem_add(op, key, h, {"results": results, "ledger_event_ids": op.events,
                                                "request_id": request_id})
@@ -1457,6 +1463,8 @@ class BooksMixin:
             if entity not in C.ENTITIES:
                 raise NotFound("no such entity")
             rev = body.get("reverses_entry_id")
+            if rev and (self.entries_by_id.get(rev) or {}).get("memo_code") == "F14":
+                raise Conflict("this entry only puts an invoice's money where its sum belongs; Finance would post it again")
             if rev and not body.get("lines"):
                 orig = self.entries_by_id.get(rev)
                 if orig is None:
@@ -1484,7 +1492,9 @@ class BooksMixin:
                 raise InvalidReasons("correction refused", exc.reasons) from None
             about = (self._as_booked(e).get("source") or {}).get("id")      # a payment's own entry reversed
             about = (self.db["stripe_disputes"].get(about) or {}).get("receipt_id") or about
-            self._restate(op, (self.db["receipts"].get(about) or {}).get("invoice_id"))
+            self._restate(op, about if about in self.db["invoices"] else None)
+            if about in self.db["receipts"]:
+                self._restate_payment(op, about)
             resp = self._idem_add(op, key, h, {"entry": e, "ledger_event_ids": op.events, "request_id": request_id})
             self._commit(op)
             return resp
