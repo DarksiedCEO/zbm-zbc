@@ -1,0 +1,265 @@
+"""One real neighbour of the whole-chain test (test_20_whole_chain.py), as a process of its own behind HTTP on 127.0.0.1.
+
+``chain_program.py SERVICE`` with one JSON line of settings on standard input. It builds the service's real app with that
+service's own test set-up (rules approved, its own evidence ledger as a stand-in in memory), serves it with uvicorn, and
+prints one JSON line: its address and what others need to call it. After that each input line ``[act, {...}]`` is something
+a person or an outside company does there (Andre, Stripe, Shopify), answered with one line. The services share module names,
+so each needs its own process. Time is one file for all of them: nobody's clock runs by itself."""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+SERVICE = sys.argv[1]
+ROOT = Path(__file__).resolve().parents[2] / SERVICE
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
+GIVEN: dict = json.loads(sys.stdin.readline())
+TMP = Path(tempfile.mkdtemp(prefix="part-", dir=GIVEN["folder"]))
+CLIENT, WHY = "acme-1", "Founder approval (ADR 0022): approved by me as founder."
+Acts = dict[str, Callable]
+
+
+def now() -> datetime:
+    return datetime.fromisoformat(Path(GIVEN["time"]).read_text())
+
+
+def clock_of(kind: type) -> object:
+    """The service's own test clock, reading the common time."""
+    names = [f.name for f in dataclasses.fields(kind)]
+    shared = type("SharedClock", (kind,), {"at": property(lambda self: now(), lambda self, v: None)})
+    return shared(**{n: now() for n in names if n == "at"})
+
+
+def compliance() -> tuple[object, dict, Acts]:
+    os.environ["COMPLIANCE_SERVICE_TOKEN"] = "test-compliance-service-token-do-not-use"
+    import helpers as h
+    import test_service_area_gate as gate
+    from clock import FixedClock
+    from legal_client import HttpLegal37
+
+    clock = clock_of(FixedClock)
+    ports = h.passing_ports(clock)
+    legal = GIVEN["legal"]
+    ports.legal = HttpLegal37(legal["url"], legal["token"], legal["callers"]["compliance_38"], timeout=30)
+    x = h.Harness(ports=ports, clock=clock)
+    x.approve_seed()
+    x.run_controls()
+    facts = h.client_facts(targets=("US",), platforms=("web",), region="US-CA")
+    del facts["claims"]["claim_file_id"]  # null there; the desk takes no null, Compliance takes the statement without it
+    acts: Acts = {
+        "controls": lambda: bool(x.run_controls()),
+        "search": lambda result="no_match": gate.attest(x, CLIENT, result=result).status_code,
+        "order_facts": lambda: facts,
+    }
+    return x.app, {"token": h.SERVICE_TOKEN, "callers": h.CALLERS}, acts
+
+
+def legal() -> tuple[object, dict, Acts]:
+    os.environ["LEGAL_SERVICE_TOKEN"] = "test-legal-service-token-do-not-use-0123"
+    import helpers as h
+    from clock import FixedClock
+
+    x = h.Harness(clock=clock_of(FixedClock))
+    x.approve_rules()
+
+    def approve(doc: str, version: str, digest: str) -> None:
+        body = {"request_id": h.rid(), "version_sha256": digest, "rationale": WHY, "founder_confirms": True}
+        x.ok(x.apost(f"/legal/v1/documents/{doc}/versions/{version}/founder-approval", body))
+
+    body = {"request_id": h.rid(), "founder_confirms": True, "rationale": WHY}
+    x.ok(x.apost("/legal/v1/register/CQ-19/founder-determination", body))
+    msa = x.upload("client_msa", "Master Services Agreement (test text).\n", "1.0", "zbm")
+    approve("client_msa", "1.0", msa["sha256"])
+    names = ("client_legal_name", "audit_fee_usd", "msa_version")
+    text = "Audit for {{client_legal_name}}, fee {{audit_fee_usd}} USD, under MSA {{msa_version}}.\n"
+    form = {n: {"type": "string", "max_length": 200} for n in names}
+    sow = x.upload("sow_revenue_recovery", text, "1.0", "zbm", template_variables=form)
+    approve("sow_revenue_recovery", "1.0", sow["sha256"])
+
+    def offer(number: str, price: str) -> str:
+        """Andre fills the SOW for this order and invites the client: the token of the acceptance page."""
+        fill = dict(zip(names, ("Acme LLC", price, "1.0"), strict=True))
+        body = {"request_id": h.rid(), "entity": "zbm", "party_ref": f"client:{CLIENT}", "variables": fill}
+        s = x.ok(x.apost("/legal/v1/documents/sow_revenue_recovery/versions", body), 201)
+        approve("sow_revenue_recovery", s["version"], s["sha256"])
+        docs = [("client_msa", "1.0", msa["sha256"]), ("sow_revenue_recovery", s["version"], s["sha256"])]
+        shown = {"client_legal_name": "Acme LLC", "notice_email": "legal@acme.example", "contact_first_name": "Pat"}
+        body = {
+            "request_id": h.rid(),
+            "party_ref": f"client:{CLIENT}",
+            "documents": [dict(zip(("doc_id", "version", "doc_sha256"), d, strict=True)) for d in docs],
+            "display": {**shown, "sow_number": number, "sow_title": "Revenue Recovery Audit"},
+        }
+        return x.ok(x.apost("/legal/v1/client-acceptance-invitations", body), 201)["token"]
+
+    return x.app, {"token": h.SERVICE_TOKEN, "callers": h.CALLERS}, {"offer": offer}
+
+
+def finance() -> tuple[object, dict, Acts]:
+    os.environ["FIN_SERVICE_TOKEN"] = "test-fin-service-token-do-not-use-0123456"
+    import helpers as h
+    import stripe_sim
+    import test_stripe_incoming as si
+    from clients import HttpCompliance, HttpLegal
+    from clock import FixedClock
+    from stripe_incoming import StripeIncoming
+
+    clock = clock_of(FixedClock)
+    sim = stripe_sim.SimStripe(clock)
+    back = GIVEN["back"]
+    port = StripeIncoming(
+        stripe_sim.TEST_KEY, stripe_sim.TEST_WHSEC, False, back, back, transport=sim.transport(), clock=clock
+    )
+    keys = si.keys.__wrapped__(TMP)
+    x = h.Harness(env={**keys, "FIN_CARD_PREPAYMENTS": "1"}, clock=clock, stripe_in=port).ready()
+    x.sim = sim
+    le, co = GIVEN["legal"], GIVEN["compliance"]
+    x.svc.ports.legal = HttpLegal(le["url"], le["token"], le["callers"]["finance_31"], timeout=30, now=clock.now)
+    x.svc.ports.compliance = HttpCompliance(co["url"], co["token"], co["callers"]["finance_31"], timeout=30)
+
+    def andre(invoice: str, what: str) -> int:
+        inv = x.svc.db["invoices"][invoice]
+        body = {"request_id": h.rid(), "content_sha256": inv["content_sha256"]}
+        if what == "void":
+            return x.post(f"/fin/v1/invoices/{invoice}/void", {**body, "reason": "client_cancelled"}, andre=h.ANDRE_TOKEN
+                          ).status_code
+        body["decision"] = what
+        return x.post(f"/fin/v1/invoices/{invoice}/decision", body, andre=h.ANDRE_TOKEN).status_code
+
+    def pay(url: str) -> str:
+        sid = next(s for s, doc in sim.sessions.items() if doc["url"] == url)
+        pi = sim.pay(sid, method="card")
+        si.sent(x, "checkout.session.completed", {"id": sid, "object": "checkout.session"})
+        return pi
+
+    def refund(payment: str) -> str:
+        re = sim.refund(payment)
+        charge = sim.pis[payment]["latest_charge"]
+        si.sent(x, "charge.refunded", {"id": charge, "object": "charge", "payment_intent": payment})
+        return re
+
+    acts: Acts = {
+        "andre": andre,
+        "pay": pay,
+        "refund": refund,
+        "invoices": lambda: list(x.svc.db["invoices"].values()),
+        "pages": lambda: {s: d["status"] for s, d in sim.sessions.items()},
+    }
+    return x.app, {"token": h.SERVICE_TOKEN, "callers": {"audit_desk": h.CALLERS["audit_desk"]}}, acts
+
+
+def detection() -> tuple[object, dict, Acts]:
+    """With the real compliance client and the orchestrator's evidence ledger (a stand-in with ledger-rust's answers)."""
+    os.environ["DETECTION_SERVICE_IDENTITY"] = "on"
+    os.environ["DETECTION_SVCID_KEYS"] = json.dumps(GIVEN["keys"])
+    sys.path += [str(ROOT / "devtools"), str(ROOT.parent / "audit-py" / "tests"), str(ROOT.parent / "audit-py" / "src")]
+    import conftest  # noqa: F401  (sets the bearer token api reads at import)
+    import api
+    from _ledger_standin import TOKEN as LEDGER_TOKEN
+    from _ledger_standin import StandinLedger
+    from _metered_shopify import SHOP, Metered, sales
+    from _store_fakes import TOKEN, Clock, conn, write_connections, write_secret
+    from joint_audit import with_reads
+    from store_connector.compliance import compliance_from_env
+    from store_connector.ledger import ledger_from_env
+    from store_connector.service import StoreService
+
+    ledger = with_reads(StandinLedger())
+    co = GIVEN["compliance"]
+    env = {
+        "DETECTION_LEDGER_URL": ledger.url,
+        "DETECTION_LEDGER_TOKEN_FILE": ledger.token_file,
+        "DETECTION_COMPLIANCE_URL": co["url"],
+        "DETECTION_COMPLIANCE_TOKEN_FILE": write_secret(TMP, "compliance.token", co["token"]),
+        "DETECTION_COMPLIANCE_CALLER_TOKEN_FILE": write_secret(TMP, "caller.token", co["callers"]["revenue_recovery"]),
+    }
+
+    class Shop(Metered):
+        """120 orders of the last 59 days, some with two codes, some unpaid."""
+
+        now = property(lambda self: now())
+
+    seconds = Clock()  # what the reader's waiting costs; nobody really waits
+    shop = Shop(sales(120, at=now()), seconds)
+    shops = {
+        "none": write_connections(TMP, [], "none.json"),
+        "acme": write_connections(TMP, [conn(CLIENT, SHOP, write_secret(TMP, "store.token", TOKEN))]),
+    }
+    make = {
+        "ledger": ledger_from_env(env),
+        "transport": shop.transport,
+        "now": now,
+        "compliance": compliance_from_env(env),
+        "payment_checks_enabled": True,  # RR_STORE_PAYMENT_CHECKS_ENABLED=1: without it no scan can become a report
+    }
+
+    def connect(shop: str = "acme") -> bool:
+        api.STORE = StoreService(connections_file=shops[shop], monotonic=seconds.monotonic, sleep=seconds.sleep, **make)
+        return True
+
+    def currency(code: str) -> bool:
+        shop.currency = code
+        return True
+
+    connect("none")
+    acts: Acts = {"connect": connect, "currency": currency, "asked": lambda: len(shop.asked), "measure": lambda: api.STORE.measure(CLIENT)}
+    return api.app, {"ledger": {"url": ledger.url, "token": LEDGER_TOKEN}}, acts
+
+
+def client_portal() -> tuple[object, dict, Acts]:
+    import helpers as h
+    from app import create_app
+
+    le, desk = GIVEN["legal"], GIVEN["desk"]
+    over = {
+        "PORTAL_LEGAL_URL": le["url"],
+        "PORTAL_LEGAL_SERVICE_TOKEN": le["token"],
+        "PORTAL_LEGAL_CALLER_TOKEN": le["callers"]["client_portal"],
+        "PORTAL_REPORT_URL": desk["url"],
+        "PORTAL_REPORT_TOKEN": desk["token"],
+        "PORTAL_REPORT_LINK_KEY": desk["link_key"],
+    }
+    return create_app(h.settings(**over)), {"origin": h.ORIGIN}, {}
+
+
+PARTS = {
+    "compliance-py": compliance,
+    "legal-py": legal,
+    "finance-py": finance,
+    "detection-py": detection,
+    "client-portal-py": client_portal,
+}
+
+
+def main() -> None:
+    import uvicorn
+
+    out, sys.stdout = sys.stdout, sys.stderr  # only answers go to the test
+    app, facts, acts = PARTS[SERVICE]()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning", access_log=False))
+    threading.Thread(target=server.run, daemon=True).start()
+    while not server.started:
+        time.sleep(0.02)
+    port = server.servers[0].sockets[0].getsockname()[1]
+    print(json.dumps({**facts, "url": f"http://127.0.0.1:{port}"}), file=out, flush=True)
+    for line in sys.stdin:
+        act, kw = json.loads(line)
+        try:
+            said = {"said": acts[act](**kw)}
+        except Exception as e:  # the test shows it
+            said = {"error": f"{type(e).__name__}: {e}"}
+        print(json.dumps(said), file=out, flush=True)
+    os._exit(0)
+
+
+main()
