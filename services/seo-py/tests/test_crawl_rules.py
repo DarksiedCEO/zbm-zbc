@@ -17,7 +17,7 @@ from crawl_records import (
 
 import crawl_rules
 from crawl_rules import (
-    FINDINGS_MAX, OVERLAPS, PAGES_MAX, READS, RULES, Client, RecordError, State, judge,
+    FINDINGS_MAX, OVERLAPS, PAGES_MAX, READS, RULES, Client, Place, RecordError, State, judge,
 )
 from crawl_rules.contact import called_number, tel_fault
 from crawl_rules.index import code_fault
@@ -715,7 +715,7 @@ def test_the_answer_rules_at_their_edges() -> None:
     assert len(only(crawl(*(page(f"/x{i}", 20 + i, second_look=look) for i in range(4))), "bot_content_differs")) == 4
     assert len(only(crawl(*(page(f"/x{i}", 20 + i, second_look=look) for i in range(5))), "bot_content_differs")) == 1
     failed = answer("/f", 500, state="FAILED", reason="HTTP_5XX")
-    assert only(crawl(failed), "server_error") == [("/f",)]
+    assert only(crawl(failed, answer("/client-left", 499)), "server_error") == [("/f",)]
     packed = {"content-encoding": "gzip"}
     assert state(crawl(page("/z", 20, wire_bytes=100_000, headers=packed)), "huge_page") == State.NONE_FOUND
     assert state(crawl(page("/z", 20, wire_bytes=100_001, headers=packed)), "huge_page") == State.PARTLY
@@ -728,13 +728,17 @@ def test_chains_and_endless_lists_name_the_right_address_first() -> None:
     steps = [a for i in (2, 3) for a in (answer(f"{host}/lamp-{i}", 301, to=f"/lamp-{i}/"), answer(f"/lamp-{i}/", 301, to=f"/lamp-{i}"))]
     ways = tuple(link("/", f"{host}/lamp-{i}", 301) for i in (2, 3))
     assert only(crawl(*steps, links=ways), "redirect_chain") == [(f"{host}/lamp-2", f"{host}/lamp-3")]
+    apart = [a for n in "ab" for a in (answer(f"/{n}", 301, to=f"/{n}/new/"), answer(f"/{n}/new/", 301, to=f"/{n}/new"), page(f"/{n}/new", ord(n)))]
+    both = crawl(*apart, links=(link("/", "/a", 301), link("/", "/b", 301)))
+    assert only(both, "redirect_chain") == [("/a", "/"), ("/b", "/")], "two pages that moved, no setting"
     left = [answer(f"/dates/{i}", 0, state="SKIPPED", reason="TRAP_CHAIN", status=None, depth=9) for i in range(5)]
     (one,) = [f for f in crawl(page("/dates/start-here", 50, depth=2, in_sitemap=False), *left).findings if f.rule == "crawl_trap"]
     assert one.url == SITE + "/dates/start-here" and len(one.proof) == 4 and one.proof[1] == SITE + "/dates/0"
 
 
 @pytest.mark.parametrize(("offers", "text", "expected"), [
-    ([offer("38.00")], "The lamp itself is sold at only $48.00", "FOUND"),  # eight words are still a line with a price
+    ([offer("38.00")], "The lamp itself is yours for about $48.00", "FOUND"),  # eight words are still a line with a price
+    ([offer("38.00")], "The lamp itself is yours today for about $48.00", "NOT_JUDGED"),  # nine are running text
     ([offer("38.00")], "Price $48.00 for the lamp with its shade and a cord of three metres.", "FOUND"),
     ([offer("48.00", currency="EUR")], "Price: $48.00", "NOT_JUDGED"), ([offer("38.00")], "Price: 48 USD", "FOUND"),
     ([offer("48.00", currency="EUR")], "Price: 48 USD", "NOT_JUDGED"), ([offer("38.00", currency=None)], "Price: $48.00", "FOUND"),
@@ -794,6 +798,62 @@ def test_a_form_of_its_own_is_a_job_and_the_one_on_every_page_is_none() -> None:
     few = [p | {"extract": p["extract"] | {"forms": [usual]}} for p in CLEAN[:3]]
     assert only(alone(*few, *CLEAN[3:4], short), "thin_page") == [], "four pages do not make a form usual"
     assert only(alone(*around[:4], *CLEAN[4:], short), "thin_page") == [("/x",)], "five pages of nine do"
+
+
+def test_a_template_without_titles_names_its_first_page() -> None:
+    bare = [page(f"/t{i}", 20 + i, x={"titles": [], "headings": [{"level": 1, "text": f"Head {i}", "alt": ""}, {"level": 1, "text": "Last", "alt": ""}]})
+            for i in range(9)]
+    (one,) = [f for f in crawl(*bare).findings if f.rule == "title_missing"]
+    assert one.url == SITE + "/t0" and one.proof == ("the page is about: Head 0",) and len(one.pages) == 8
+
+
+def test_a_page_that_names_itself_as_its_canonical() -> None:
+    hidden = {"index_blockers": ["NOINDEX_META"]}
+    assert only(crawl(page("/x", 20, x=hidden | {"canonicals": [SITE + "/x"]})), "canonical_noindex_conflict") == []
+    twice = [page(f"/x{i}", 20 + i, x={"canonicals": [SITE + f"/x{i}", SITE + "/lamp-2"]}) for i in range(3)]
+    assert only(crawl(*twice), "canonical_multiple") == [("/x0", "/x1", "/x2")], "one foreign address on three pages is one cause"
+
+
+def test_language_versions_that_give_no_clear_answer() -> None:
+    for status in (401, 403, 429, 500):
+        lost = page("/x", 20, x=versions(("fr", "/fr"), ("de", "/gone")))
+        result = crawl(lost, answer("/fr", status), answer("/gone", 404))
+        assert only(result, "hreflang_target_bad") == [("/x",)] and "a language version gave no clear answer" in reasons(result, "hreflang_target_bad")
+    assert (code_fault("fr-419") or ("", ""))[1] == "Use fr, or fr with a country."
+    own = alone(page("/x", 20, x=versions(("en", "/x"))))
+    assert next(r.judged for r in own.looked if r.rule == "hreflang_target_bad") == 1
+
+
+def test_more_than_one_form_on_a_page() -> None:
+    fine = form(SITE + "/ok", check={"state": "CHECKED", "status": 200})
+    unclear, dead = form(SITE + "/post"), form("http://yourdomain.com/send")
+    assert only(crawl(page("/x", 20, x={"forms": [fine, dead]})), "form_dead") == only(
+        crawl(page("/x", 20, x={"forms": [unclear, dead]})), "form_dead") == [("/x",)]
+
+
+def test_phone_links_at_their_edges() -> None:
+    assert tel_fault("tel:8004272675", "(800) HARBOR-LAMP", set()) == "", "letters beyond the tenth are not dialled"
+    dead = [page(f"/x{i}", 20 + i, x={"tel": [{"href": "tel:1", "number": "1", "text": "Call", "place": "content"}]}) for i in range(3)]
+    assert only(crawl(*dead), "tel_dead") == [("/x0", "/x1", "/x2")]
+
+
+def test_addresses_and_cards_at_their_edges() -> None:
+    def says(address: str, *texts: str, client: Client = OWN) -> list[tuple[str, ...]]:
+        return only(crawl(with_nap(20, [*texts, address], addresses=[(address, "text")]), client=client), "nap_mismatch")
+    long_code = Client(names=OWN.names, phones=OWN.phones, places=(Place("12 Ferry Street", "Port Dunwick", "CA", "00041-1234"),))
+    assert says("12 Ferry Street, Port Dunwick, CA 00041", "Visit us", client=long_code) == []
+    assert says("12 Ferry Street, Port Dunwick, CA 00042", "Visit us", client=long_code) == [("/x20",)]
+    assert says("12 Ferry Street, Suite 4, Port Dunwick, CA 00041", "Visit us") == [], "the business left its suite out"
+    suite = Client(names=OWN.names, phones=OWN.phones, places=(Place("12 Ferry Street, Suite 4", "Port Dunwick", "CA", "00041"),))
+    nine = with_nap(20, ["Visit us", "12 Ferry Street, Suite 9"], addresses=[("12 Ferry Street, Suite 9, Port Dunwick, CA 00041", "text")])
+    assert only(crawl(nine, client=suite), "nap_mismatch") == [], "another suite may be a slip: said as not judged"
+    assert reasons(crawl(nine, client=suite), "nap_mismatch") == ["an address may be the business's own, written another way"]
+    split = with_nap(20, ["Visit us", "98 Mill Road", "Port Dunwick, CA 00041"], addresses=[("98 Mill Road, Port Dunwick, CA 00041", "text")])
+    assert only(crawl(split), "nap_mismatch") == [("/x20",)], "street and town stand in two blocks"
+    other = [("(213) 555-0177", "text")]
+    card = with_nap(20, ["Harbor Lamp Company", "Open daily", "(213) 555-0177"], phones=other)
+    assert only(crawl(card), "nap_mismatch") == [("/x20",)], "the name stands two blocks above the number"
+    assert only(crawl(with_nap(20, ["Harbor Lamp Company", "Fax", "(213) 555-0177"], phones=other)), "nap_mismatch") == []
 
 
 # --- the promises to the service --------------------------------------------------------------------------------------
