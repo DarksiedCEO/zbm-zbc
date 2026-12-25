@@ -1115,8 +1115,6 @@ def test_a_report_that_went_to_a_wrong_address_gets_a_new_link_after_all_gates(w
     w.allow["shop-1"] = False
     n = desk.book.jobs[job].n
     correct(desk, job, n, RIGHT, "TYPING_ERROR")
-    with pytest.raises(Refused, match="OPEN_JOB"):  # it is open again before the worker has looked
-        desk.take(order("order-0002"))
     run(w, desk, times=2)
     j = desk.book.jobs[job]
     assert door(desk, first["token"]) == "ended" and j.links == 1  # ended at once, although ALLOW is gone
@@ -1129,12 +1127,21 @@ def test_a_report_that_went_to_a_wrong_address_gets_a_new_link_after_all_gates(w
     assert w.states_of(desk, job) == STRAIGHT[:11] + ["DELIVERY", "DELIVERED", "DONE"] and w.wrong == []
 
 
-def test_a_payment_page_is_mailed_again_to_the_corrected_address(w):
+@pytest.mark.parametrize("built", [True, False])
+def test_a_page_that_went_to_a_wrong_address_is_replaced_before_the_right_one_gets_a_mail(w, built):
     desk, job = at(w, "PAYMENT")
     run(w, desk)
     correct(desk, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
+    if not built:
+        w.always["finance.replace"] = "no NO_SUCH_CALL"
     run(w, desk, times=3)
-    assert [b["to"] for b in mails(w, "payment_page")][1:] == [RIGHT] and w.invoice(desk, job)["pages"] == 1
+    j, sent = desk.book.jobs[job], mails(w, "payment_page")
+    assert "ADDRESS_NEEDS_NEW_PAGE" in j.alerts
+    if built:
+        assert [b["to"] for b in sent][1:] == [RIGHT] and w.invoice(desk, job)["pages"] == 2
+        assert sent[0]["url"] != sent[1]["url"] and w.count["finance.replace"] == 1
+    else:
+        assert len(sent) == 1 and (j.hold, j.hold_detail) == ("PAGE_REFUSED", "NO_SUCH_CALL")
 
 
 def test_what_a_correction_of_the_address_refuses(w):
@@ -1157,8 +1164,13 @@ def test_what_a_correction_of_the_address_refuses(w):
         correct(desk, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
 
 
-def test_no_correction_after_delivery_while_the_client_has_another_open_job(w):
+def test_a_correction_after_delivery_beside_a_new_order_of_the_same_client(w):
     desk, job = at(w, "DELIVERED")
-    desk.take(order("order-0002"))
+    other = desk.take(order("order-0002"))
+    correct(desk, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
     with pytest.raises(Refused, match="OPEN_JOB"):
-        correct(desk, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
+        desk.take(order("order-0003"))
+    desk.tick()
+    assert desk.book.jobs[job].state == "DELIVERED" and mails(w, "report_is_ready")[-1]["to"] == RIGHT
+    w.walk(desk, other, to="DELIVERED")
+    assert w.wrong == [] and len(w.live) == 3

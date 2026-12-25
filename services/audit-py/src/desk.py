@@ -21,6 +21,7 @@ from journal import Journal
 from ledger import Ledger, canonical
 from links import ReportLinks
 from ports import Neighbours, No, Silent
+from settings import Settings
 from store import DataDirLock, RecordLog
 from worker import SOW_OF, Worker
 
@@ -30,7 +31,7 @@ _PRICE = re.compile(r"[1-9][0-9]{0,6}\.[0-9]{2}\Z")
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,99}\Z")
 _EMAIL = re.compile(r"[^\s@<>,;:\"]{1,64}@[A-Za-z0-9.-]{1,190}\Z")
 _REASON = re.compile(r"[A-Z][A-Z_]{2,40}\Z")
-ACTS = {"continue": None, "stop": st.EV_STOP, "release": None, "reject": st.EV_REJECT}
+ACTS = {"continue": None, "stop": st.EV_STOP, "release": None, "reject": st.EV_REJECT, "seen": None}
 
 
 class AuditDesk:
@@ -45,6 +46,7 @@ class AuditDesk:
         killed: Callable[[str], bool] = lambda job: False,
         *,
         link_key: bytes,
+        settings: Settings = Settings(),
     ):
         self.founder, self.near, self.prices = founder, near, dict(prices)
         self._dir_lock = DataDirLock(data_dir)
@@ -60,7 +62,7 @@ class AuditDesk:
         except BaseException:
             self._dir_lock.release()
             raise
-        self.worker = Worker(self.journal, self.book, near, self.links, killed)
+        self.worker = Worker(self.journal, self.book, near, self.links, killed, settings)
         self._one_worker = threading.Lock()
 
     def close(self) -> None:
@@ -170,19 +172,25 @@ class AuditDesk:
         number: int,
         sha256: str | None = None,
         hold: int | None = None,
+        finding: int | None = None,
         reason: str = "NO_REASON_GIVEN",
     ) -> None:
         """Every act says what it is for: the ``move`` and its own ``number`` from the screen (``view``), the report
-        he looked at (``sha256``) for release and reject, the ``hold`` for continue. The last act sent again is
+        he looked at (``sha256``) for release and reject, the ``hold`` for continue, the ``finding`` for
+        seen (money that moved after the end). The last act sent again is
         already recorded; one that was overtaken by a later act is dead."""
         self.founder.verify(token)
         if what not in ACTS or not isinstance(reason, str) or not _REASON.match(reason):
             raise Refused("ACT_FORM")
-        data = {"act": what, "sha256": sha256, "hold": hold, "reason": reason}
+        data = {"act": what, "sha256": sha256, "hold": hold, "finding": finding, "reason": reason}
         with self.journal.lock:
             j = self._numbered(job, move, number, data)
             if j is None:
                 return
+            if (finding is not None) != (what == "seen"):
+                raise Refused("ACT_FORM")
+            if what == "seen" and (type(finding) is not int or finding != j.finding):
+                raise Refused("ANOTHER_FINDING")
             event = ACTS[what]
             if event and isinstance(st.outcome(j.state, event), st.Refuse):
                 raise Refused("NOT_IN_THIS_STATE")
@@ -218,7 +226,7 @@ class AuditDesk:
             raise Refused("OLD_ACT")
         if move != j.n:
             raise Refused("OLD_MOVE_NUMBER")
-        if j.ended:
+        if j.ended and data.get("act") != "seen":
             raise Refused("NOT_IN_THIS_STATE")
         return j
 
@@ -242,8 +250,6 @@ class AuditDesk:
                     raise Refused("ALREADY_STOPPED")
                 if same:
                     raise Refused("SAME_ADDRESS")
-                if any(o.open and o.client == j.client and o.id != j.id for o in list(self.book.jobs.values())):
-                    raise Refused("CLIENT_HAS_AN_OPEN_JOB")
                 body = {"nonce": secrets.token_hex(16), "body": {"email": email}}
                 kept = self.near.files.put(job, "contact", canonical(body))
             except Silent:
@@ -285,8 +291,9 @@ class AuditDesk:
             "hold": j.hold,
             "hold_detail": j.hold_detail,
             "hold_number": j.hold_no if j.hold else None,
+            "finding": j.finding,
             "next_act": j.acts + 1,
-            "waits_for": [] if j.wiped else list(self.worker.waits.get(j.id, [])),
+            "waits_for": [] if j.at_rest else list(self.worker.waits.get(j.id, [])),
             "report_sha256": j.report_sha,
             "address_corrected": j.addresses,
         }

@@ -9,6 +9,7 @@ proof that the client read the report."""
 from __future__ import annotations
 
 import hashlib
+import hmac
 from dataclasses import dataclass
 
 import link_tag
@@ -40,6 +41,10 @@ class ReportLinks:
 
     def mint(self) -> str:
         return link_tag.mint(self._key)
+
+    def seal(self, text: str) -> str:
+        """For the log: tells whether two private texts are the same, and nothing else."""
+        return hmac.new(self._key, b"seal\x1f" + text.encode(), hashlib.sha256).hexdigest()
 
     def job_of(self, token: str) -> tuple[Job, bool] | None:
         """The job of a token this service made and published, and whether this link is live by the records."""

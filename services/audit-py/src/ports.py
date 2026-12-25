@@ -57,6 +57,7 @@ class Compliance(Protocol):
 class Finance(Protocol):
     def draft(self, request_id: str, body: dict) -> dict: ...
     def page(self, request_id: str, invoice_id: str) -> dict: ...
+    def replace(self, request_id: str, invoice_id: str) -> dict: ...  # closes the open page, gives a new one
     def status(self, invoice_id: str) -> dict: ...
     def find(self, request_id: str) -> dict: ...  # a read: is there an invoice for this request id?
 
@@ -72,6 +73,8 @@ class Files(Protocol):
     def get(self, job: str, kind: str, sha256: str) -> bytes: ...
     def delete_job(self, job: str) -> None: ...
     def jobs(self) -> set[str]: ...  # a look at the disk: of whom is anything left?
+    def left(self, job: str) -> set[tuple[str, str]]: ...  # and what, by kind and name
+    def trim_job(self, job: str, kind: str, sha256: str) -> None: ...  # everything but this one file
 
 
 @dataclass(frozen=True)

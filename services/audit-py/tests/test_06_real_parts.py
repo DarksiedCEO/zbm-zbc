@@ -52,7 +52,7 @@ class RealWorld(World):
         )
         for target, names in (
             (o.desk.log, ("write_pending", "append_prepared", "clear_pending")),
-            (o.desk.near.files, ("put", "delete_job")),
+            (o.desk.near.files, ("put", "delete_job", "trim_job")),
         ):
             for name in names:
                 setattr(target, name, self._numbered(name, getattr(target, name)))
@@ -139,7 +139,7 @@ def test_killed_at_every_write_of_the_real_parts_too(tmp_path):
     life(plain)
     plain.close()
     for i in range(1, len(plain.points) + 1):
-        if plain.points[i - 1].split(" ")[1] not in ("put", "delete_job"):
+        if plain.points[i - 1].split(" ")[1] not in ("put", "delete_job", "trim_job"):
             continue  # the other places are walked with the stand-ins in test_04
         w = RealWorld(tmp_path / str(i))
         w.kill_at = i

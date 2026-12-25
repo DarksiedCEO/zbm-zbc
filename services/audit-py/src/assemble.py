@@ -15,6 +15,7 @@ from ledger import Ledger
 from local_parts import LocalFiles
 from ports import Neighbours
 from report_desk import ReportDesk
+from settings import Settings
 
 
 @dataclass(frozen=True)
@@ -39,11 +40,12 @@ def open_desk(
     link_key: bytes,
     portal_token: str,
     killed: Callable[[str], bool] = lambda job: False,
+    settings: Settings = Settings(),
 ) -> Office:
     files = KeptFiles(data_dir)
     try:
         local = replace(near, files=LocalFiles(files, CannotSay, Refusal))
-        desk = AuditDesk(data_dir, ledger, local, founder, clock, prices, killed, link_key=link_key)
+        desk = AuditDesk(data_dir, ledger, local, founder, clock, prices, killed, link_key=link_key, settings=settings)
         try:
             return Office(desk, ReportDesk(desk.links, portal_token), files)
         except BaseException:

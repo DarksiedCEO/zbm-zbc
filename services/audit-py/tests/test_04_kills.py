@@ -106,7 +106,7 @@ def test_3_real_processes_that_really_die(tmp_path):
 
 
 def _leave(folder, w):
-    keep = {k: v for k, v in w.__dict__.items() if k not in ("die", "kill_at", "clock", "ledger_off")}
+    keep = {k: v for k, v in w.__dict__.items() if k not in ("die", "kill_at", "clock", "ledger_off", "settings")}
     (folder / "world").write_text(json.dumps(tagged({**keep, "time": iso(w.clock.now())})))
     os._exit(9)
 
@@ -309,7 +309,7 @@ def test_6_every_open_job_of_a_random_life_can_still_be_ended_by_people(tmp_path
                 w.people(desk, j.id)
             desk.tick()
             w.clock.advance(days=4)
-        left = [(j.state, j.hold, j.hold_detail, j.silent) for j in desk.book.jobs.values() if not j.wiped]
+        left = [(j.state, j.hold, j.hold_detail, j.silent) for j in desk.book.jobs.values() if not j.at_rest]
         assert left == [], seed
         desk.close()
 

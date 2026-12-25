@@ -84,8 +84,15 @@ class Job:
     invoice_sha: str | None = None
     result_sha: str | None = None
     report_sha: str | None = None
+    delivered: bool = False  # once, for good
+    money_word: str = ""  # Finance's last words about the money, and a seal of the amounts
+    money_mark: str = ""
+    money_moved: datetime | None = None
+    finding: int | None = None  # the record of a money movement after the end that Andre has not seen
+    trimmed: bool = False  # the keeping time is over: at most the released report is left
     wipe_due: bool = False
     wiped: bool = False
+    at_rest: bool = False  # nothing about this job can change any more
 
     @property
     def link_lives(self) -> bool:
@@ -103,7 +110,8 @@ class Job:
 
     @property
     def open(self) -> bool:
-        return not self.ended and (self.state != DELIVERED or self.send_again)
+        """It may still read the client's store or site. A job that was delivered once never does again."""
+        return not self.ended and not self.delivered
 
     def key(self, name: str) -> str:
         return f"{self.state}:{self.tries.get(self.state, 0)}:{name}"
@@ -173,6 +181,7 @@ class Book:
         self._when(j, "since", at)
         j.act, j.again_for, j.silent, j.silent_since = None, None, None, None
         j.send_again = False
+        j.delivered = j.delivered or j.state == DELIVERED
         if j.state not in (DELIVERY, DELIVERED):
             self._end_link(j)
 
@@ -224,6 +233,8 @@ class Book:
         j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
         if d["act"] == "continue":
             j.again_for = d["hold"]
+        elif d["act"] == "seen":
+            j.finding = None
         else:
             j.stopped = j.stopped or d["act"] == "stop"
             j.act = Act(d["act"], d["sha256"], d["reason"])
@@ -253,6 +264,20 @@ class Book:
     def _on_link_opened(self, j: Job, d: dict, at: datetime | None) -> None:
         if j.link:
             j.link.opened = True
+
+    def _on_money(self, j: Job, d: dict, at: datetime | None) -> None:
+        moved = bool(j.money_word) or d["seen"]  # the first words are news only when money was there
+        j.money_word, j.money_mark = d["word"], d["mark"]
+        if moved:
+            self._when(j, "money_moved", at)
+            if j.ended:
+                j.finding = self._seq
+
+    def _on_trimmed(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.trimmed = True
+
+    def _on_at_rest(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.at_rest = True
 
     def _on_wipe_due(self, j: Job, d: dict, at: datetime | None) -> None:
         j.wipe_due = True

@@ -19,7 +19,7 @@ from plain import plain, tagged  # noqa: E402
 from standins import World, correct, order, tokens  # noqa: E402
 from test_06_real_parts import RealWorld  # noqa: E402
 
-RUNTIME = ("die", "clock", "ledger_off", "office", "point")
+RUNTIME = ("die", "clock", "ledger_off", "office", "point", "settings")
 
 
 def save(w: World, path: Path) -> None:

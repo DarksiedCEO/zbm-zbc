@@ -25,9 +25,9 @@ from journal import Journal
 from ledger import canonical, sha
 from links import CannotSay, ReportLinks, token_sha
 from ports import Neighbours, NewTry, No, NotYet, Silent
+from settings import Settings
 
 DEADLINE = timedelta(days=14)
-KEEP = timedelta(days=90)  # how long a report is kept: a question for Andre
 SOW_OF = {"store_audit": "sow_revenue_recovery", "site_audit": "sow_seo_audit"}
 LINE_OF = {"store_audit": "revenue_recovery_services", "site_audit": "seo_audit_services"}
 RETRY = (1, 5, 15, 60)  # minutes; then hourly
@@ -56,9 +56,10 @@ class Worker:
         near: Neighbours,
         links: ReportLinks,
         killed: Callable[[str], bool] = lambda job: False,
+        settings: Settings = Settings(),
     ):
         self.journal, self.book, self.near, self.killed = journal, book, near, killed
-        self.time, self.links = journal.time, links
+        self.time, self.links, self.set = journal.time, links, settings
         self._tidied: float | None = None
         self._strange: dict[str, float] = {}  # a folder no job knows -> when it was first seen
         self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
@@ -138,7 +139,7 @@ class Worker:
         if again:
             self.next_look.pop(j.id, None)
             return True
-        self._later(j.id, 60 if j.hold or j.ended else 1 if "CLOCK_UNSURE" in self._found else 10)
+        self._later(j.id, 60 * 24 if j.ended else 60 if j.hold else 1 if "CLOCK_UNSURE" in self._found else 10)
         return j.id not in self.next_look
 
     def _without_time(self, j: Job) -> bool:
@@ -156,6 +157,8 @@ class Worker:
         return False
 
     def _judge(self, j: Job) -> bool:
+        if j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep:
+            self._delete_what_is_over(j)  # before anybody is asked: a silent Finance does not keep a client's address
         for event, why in self._events(j):
             o = st.outcome(j.state, event)
             if isinstance(o, st.Move):
@@ -232,8 +235,7 @@ class Worker:
                 if not allowed:
                     yield st.EV_NOT_ALLOWED, "NOT_ALLOWED"
             if j.state == st.REFUND_DUE:
-                if allowed:
-                    self._alert(j, "REFUND_IS_DUE")
+                self._advise_refund(j, allowed)
                 return
         if self._too_late(j):
             yield st.EV_DEADLINE, "DEADLINE"
@@ -248,6 +250,14 @@ class Worker:
                 self._alert(j, n.code)
         if found:
             yield found
+
+    def _advise_refund(self, j: Job, allowed: bool) -> None:
+        """Only while ALLOW stands and the money lies here, free and at rest: a refund made beside a dispute, a hold or
+        another refund pays the client back twice."""
+        s = self._status(j)
+        free = s["dispute"] == "none" and not s["held"] and not _on_its_way(s)
+        due = s["deliver_ok"] or s["state"] in ("part", "extra")
+        self._alert(j, "REFUND_IS_DUE" if allowed and free and due else "NO_REFUND_NOW")
 
     def _lift_before_step(self, j: Job) -> None:
         """The gates above say yes again: a hold of theirs ends before anything goes out. A hold of the step itself,
@@ -289,6 +299,10 @@ class Worker:
             self._status_now = s
             if _seen(s) and not j.money_seen:
                 self.write("money_seen", j)
+            word = "/".join((s["state"], s["dispute"], "held" if s["held"] else "free"))
+            mark = self.links.seal("|".join((j.id, s["refunded"], s["charged_back"], str(s["money_seen"]))))
+            if (word, mark) != (j.money_word, j.money_mark):
+                self.write("money", j, word=word, mark=mark, seen=_seen(s))
         return self._status_now
 
     def _money_events(self, j: Job, s: dict) -> Iterator[Found]:
@@ -537,16 +551,23 @@ class Worker:
             return None
         if s["status"] != "issued":
             raise No("INVOICE_NOT_ISSUED")
-        done = sum(1 for k, c in j.calls.items() if k.startswith(j.key("page")) and c.answer == "yes")
-        last = done - 1 if s["page"] == "open" and done else done
-        page = self._call(
-            j,
-            f"page{last}",
-            "finance",
-            lambda b: _form(self.near.finance.page(f"{j.id}:{j.key(f'page{last}')}", j.invoice), url=str),
-            lambda a: {"url_file": self._save(j, {"url": a["url"]})},
-        )
-        self._mail(j, f"page{last}", "payment_page", **self._saved(j, page.facts["url_file"]))
+        pages = [c for k, c in j.calls.items() if k.startswith(j.key("page")) and c.answer == "yes"]
+        page = pages[-1] if pages and s["page"] == "open" else None
+        n = len(pages) - 1 if page else len(pages)
+        if page is None or page.facts["to"] != j.addresses:
+            ask, name = self.near.finance.page, f"page{len(pages)}"
+            if page:  # it shows the client's name and price, and its link went to a former address
+                self._alert(j, "ADDRESS_NEEDS_NEW_PAGE")
+                ask, name = self.near.finance.replace, f"page{len(pages)}-instead"
+            n = len(pages)
+            page = self._call(
+                j,
+                name,
+                "finance",
+                lambda b: _form(ask(f"{j.id}:{j.key(name)}", j.invoice), url=str),
+                lambda a: {"url_file": self._save(j, {"url": a["url"]}), "to": j.addresses},
+            )
+        self._mail(j, f"page{n}", "payment_page", **self._saved(j, page.facts["url_file"]))
         return None
 
     def _step_audit(self, j: Job) -> Found | None:
@@ -624,7 +645,7 @@ class Worker:
             raise No("PAGE_NOT_SHOWABLE") from None
 
     def _step_delivery(self, j: Job) -> Found:
-        if not j.link_lives or j.link.expires_at - self.now() < timedelta(days=1):
+        if not j.link_lives or j.link.expires_at - self.now() < min(timedelta(days=1), self.set.keep / 2):
             if j.link and not j.link.ended:
                 self.write("link_ended", j, why="EXPIRED")
             token = self.links.mint()
@@ -632,7 +653,7 @@ class Worker:
                 "token_sha256": token_sha(token),
                 "report_sha256": j.report_sha,
                 "request": self._save(j, {"token": token}),
-                "expires_at": iso(self.now() + KEEP),
+                "expires_at": iso(self.now() + self.set.keep),
             }
             self._last_look(j)
             self.write("link_published", j, still=self._same_words(j), **link)
@@ -665,8 +686,10 @@ class Worker:
             raise LookAgain()
 
     def _step_delivered(self, j: Job) -> Found | None:
-        if not self._access_gone(j) or _since(self.now(), j.since) < KEEP:
+        if not self._access_gone(j) or not j.trimmed:
             return None
+        if j.wiped:
+            return st.EV_YES, "LAST_DAY"
         return (st.EV_YES, "KEEPING_TIME_OVER") if self._settled(j) else None
 
     def _step_closing(self, j: Job) -> Found | None:
@@ -676,8 +699,13 @@ class Worker:
                     return None
         if j.invoice:
             s = self._status(j)
-            if s["status"] != "void" or s["page"] in ("open", "being_paid"):
+            if _on_its_way(s):
+                self._alert(j, "MONEY_ON_ITS_WAY")
+                return None
+            if s["status"] != "void" or s["page"] not in ("none", "ended"):
                 self._alert(j, "INVOICE_IS_TO_BE_VOIDED")
+                return None
+            if s["state"] != "none":
                 return None
         return (st.EV_YES, "NO_MONEY_CAN_ARRIVE") if self._access_gone(j) else None
 
@@ -720,21 +748,62 @@ class Worker:
         self._alert(j, "ACCESS_IS_TO_BE_REMOVED")
         return False
 
+    def _last_day(self, j: Job) -> bool:
+        """The last day on which anything is kept, whatever Finance says: counted from the last money movement. Andre
+        hears of it before."""
+        age = _since(self.now(), j.money_moved or j.since)
+        if age >= self.set.warn:
+            self._alert(j, "LAST_DAY_NEAR")
+        return age >= self.set.last
+
+    def _trim(self, j: Job) -> None:
+        """The keeping day: the result, the order, the client's address and every message go. What was released to the
+        client stays, as proof, until the money is settled or the last day has come."""
+        if j.trimmed:
+            return
+        if j.delivered and j.report_sha:
+            self._file(j, lambda f: f.trim_job(j.id, "report", j.report_sha))
+            if self._file(j, lambda f: f.left(j.id)) - {("report", j.report_sha)}:
+                raise _named(Silent("FILES_LEFT"), "files")
+        else:
+            self._wipe(j)
+        self.write("trimmed", j)
+
+    def _wipe(self, j: Job) -> None:
+        if j.wiped:
+            return
+        if not j.wipe_due:
+            self.write("wipe_due", j)
+        self._file(j, lambda f: f.delete_job(j.id))
+        if self._file(j, lambda f: f.left(j.id)):  # done is what a look at the disk says
+            raise _named(Silent("FILES_LEFT"), "files")
+        self.write("wiped", j)
+
+    def _delete_what_is_over(self, j: Job) -> None:
+        self._trim(j)
+        if (j.money_seen or j.delivered) and self._last_day(j):
+            self._wipe(j)
+
     def _after_end(self, j: Job) -> bool:
-        if j.wiped or (j.state != st.DONE and _since(self.now(), j.since) < KEEP):
+        """An ended job is not left, but it is looked at once a day until its money cannot move any more. What Finance
+        says otherwise than at the end goes to Andre, each day until he has seen it."""
+        if j.at_rest:
             return False
         try:
-            if j.state != st.DONE and (not self._access_gone(j) or (j.invoice and not self._settled(j))):
-                return False
-            if not j.wipe_due:
-                self.write("wipe_due", j)
-            self._file(j, lambda f: f.delete_job(j.id))
-            if j.id in self._file(j, lambda f: f.jobs()):  # done is what a look at the disk says
-                raise _named(Silent("FILES_LEFT"), "files")
+            over = j.state == st.DONE or _since(self.now(), j.since) >= self.set.keep
+            if over:
+                self._delete_what_is_over(j)
+            if j.finding:
+                self._alert(j, "MONEY_MOVED_AFTER_THE_END")
+            settled = True
+            last_day = over and _since(self.now(), j.money_moved or j.since) >= self.set.last
+            if not last_day and j.invoice and (j.money_seen or any(k.startswith(st.PAYMENT) for k in j.calls)):
+                settled = self._status(j).get("settled") is True  # a missing word is not a yes
+            if over and self._access_gone(j) and (last_day or (settled and not j.finding)):
+                self._wipe(j)
+                self.write("at_rest", j)
         except (No, NotYet) as n:
             self._alert(j, n.code)
-            return False
-        self.write("wiped", j)
         return False
 
     # ---- all jobs
@@ -768,10 +837,16 @@ class Worker:
                 if j is None:
                     if now - self._strange.setdefault(name, now) < 3600:
                         continue
-                elif not j.wiped:
+                elif not j.trimmed and not j.wiped:
                     continue
-                self.near.files.delete_job(name)
-                if name in self.near.files.jobs():
+                keep = {("report", j.report_sha)} if j is not None and not j.wiped else set()
+                if not self.near.files.left(name) - keep and keep:
+                    continue
+                if keep:
+                    self.near.files.trim_job(name, "report", j.report_sha)
+                else:
+                    self.near.files.delete_job(name)
+                if self.near.files.left(name) - keep:
                     raise Silent("FILES_LEFT")
                 if j is not None:
                     self._desk_alert("WIPED_FILES_CAME_BACK")
@@ -807,7 +882,7 @@ class Worker:
         for job_id in list(self.book.jobs):
             for _ in range(40):
                 due = self.next_look.get(job_id)
-                if self.book.jobs[job_id].wiped or (due is not None and self.time.counted() < due):
+                if self.book.jobs[job_id].at_rest or (due is not None and self.time.counted() < due):
                     break
                 looks += 1
                 try:

@@ -22,6 +22,7 @@ from ledger import LedgerRefused, LedgerSilent, sha  # noqa: E402
 from links import CannotSay, Ended  # noqa: E402
 from plugs import SiteAudit, StoreAudit  # noqa: E402
 from ports import Neighbours, No, NotYet, Silent  # noqa: E402
+from settings import Settings  # noqa: E402
 from worker import sow_number  # noqa: E402
 
 START = datetime(2027, 1, 4, 9, 0, tzinfo=timezone.utc)
@@ -61,7 +62,8 @@ def order(order_id="order-0001", client="shop-1", product="store_audit", **more)
 class World:
     """What is true outside. It outlives every restart of the service."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, settings=Settings()):
+        self.settings = settings
         self.folder = str(folder)
         self.clock = FixedClock(START)
         self.points: list[str] = []  # every numbered place where the process can die
@@ -82,6 +84,7 @@ class World:
         self.connected: dict[str, bool] = {}
         self.invoices: dict[str, dict] = {}
         self.by_request: dict[str, tuple] = {}
+        self.replaced: dict[str, int] = {}
         self.snapshots: dict[str, int] = {}
         self.site_runs: dict[str, dict] = {}
         self.site_started: set[str] = set()
@@ -140,6 +143,7 @@ class World:
             PRICES,
             lambda job: job in self.killed_jobs,
             link_key=KEY,
+            settings=self.settings,
         )
         for name in ("write_pending", "append_prepared", "clear_pending"):
             setattr(desk.log, name, self._numbered(name, getattr(desk.log, name)))
@@ -193,7 +197,8 @@ class World:
         state = next((word for word, true in words if true), "none")
         yes = state == "here" and not i["held"] and i["status"] == "paid"
         dispute = "open" if i["dispute"] == "open" else "none"
-        return {**out, "state": state, "deliver_ok": yes, "dispute": dispute, **i.get("says", {})}
+        calm = state in ("none", "here", "gone") and dispute == "none" and i["page"] in ("none", "ended")
+        return {**out, "state": state, "deliver_ok": yes, "dispute": dispute, "settled": calm, **i.get("says", {})}
 
     def take_back(self, inv, how="refunded", amount=None):
         """As Finance does it today: an invoice whose money all went back reads ``issued`` again."""
@@ -242,7 +247,7 @@ class World:
         """Single looks, so that it stops exactly on arriving in ``to``; without ``to``: until the files are gone."""
         for _ in range(turns):
             j = desk.book.jobs[job]
-            if j.state == to or j.wiped or (to and j.ended):
+            if j.state == to or j.at_rest or (to and j.ended):
                 break
             try:
                 if desk.worker.look(job):
@@ -265,6 +270,8 @@ def tap(desk, what, job, move, token=ANDRE, **more):
     more.setdefault("number", seen["next_act"])
     if what == "continue":
         more.setdefault("hold", seen["hold_number"])
+    if what == "seen":
+        more.setdefault("finding", seen["finding"])
     desk.act(token, what, job, move, **more)
 
 
@@ -433,6 +440,18 @@ class FinanceS(_S):
 
         return self.w.step("finance.page", effect)
 
+    def replace(self, request_id, invoice_id):
+        def effect():
+            i = self.w.invoices[invoice_id]
+            if i["money_seen"] or i["page"] == "being_paid":
+                raise No("MONEY_SEEN")
+            if self.w.replaced.get(request_id) != i["pages"]:
+                i.update(page="open", pages=i["pages"] + 1)
+                self.w.replaced[request_id] = i["pages"]
+            return {"url": f"https://pay.example.com/{invoice_id}/{i['pages']}"}
+
+        return self.w.step("finance.replace", effect)
+
     def find(self, request_id):
         def effect():
             made = self.w.by_request.get(request_id)
@@ -546,6 +565,16 @@ class FilesS(_S):
 
     def jobs(self):
         return {k[0] for k in self.w.kept}
+
+    def left(self, job):
+        return {k[1:] for k in self.w.kept if k[0] == job}
+
+    def trim_job(self, job, kind, sha256):
+        def effect():
+            for k in [k for k in self.w.kept if k[0] == job and k[1:] != (kind, sha256)]:
+                del self.w.kept[k]
+
+        self.w.step("files.trim_job", effect)
 
 
 def private_texts(w: World) -> list[str]:

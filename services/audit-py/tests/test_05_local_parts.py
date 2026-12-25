@@ -21,7 +21,7 @@ class Target:
             raise self.answer
         return self.answer
 
-    put = get = delete_job = jobs = _do
+    put = get = delete_job = jobs = left = trim_job = _do
 
 
 CALLS = [
@@ -29,6 +29,8 @@ CALLS = [
     ("get", ("aj", "result", "s")),
     ("delete_job", ("aj",)),
     ("jobs", ()),
+    ("left", ("aj",)),
+    ("trim_job", ("aj", "report", "s")),
 ]
 
 

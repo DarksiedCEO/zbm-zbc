@@ -36,3 +36,9 @@ class LocalFiles(_Local):
 
     def jobs(self) -> set[str]:
         return self._do("FILE", lambda: self._target.jobs())
+
+    def left(self, job: str) -> set[tuple[str, str]]:
+        return self._do("FILE", lambda: self._target.left(job))
+
+    def trim_job(self, job: str, kind: str, sha256: str) -> None:
+        self._do("FILE", lambda: self._target.trim_job(job, kind, sha256))
