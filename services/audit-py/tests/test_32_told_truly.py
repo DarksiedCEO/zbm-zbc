@@ -859,3 +859,94 @@ def test_a_wait_that_goes_on_by_itself_is_no_cause(a):
     before = len(desk.log.records)
     go(a, desk, 2)
     assert not [r for r in desk.log.records[before:] if r["kind"] in ("alert", "cleared")]
+
+
+# ---- what the mutants found untested
+def test_before_each_try_the_order_is_looked_at_also_when_its_next_look_is_far_away(a):
+    desk, job = at(a, "RELEASE")
+    a.post.always = "silent"
+    go(a, desk, 0.2, 5)
+    assert desk.book.andre_mail.items[0][1] == "REPORT_NEEDS_ANDRE"
+    a.invoice(desk, job)["dispute"] = "open"
+    desk.worker.next_look[job] = desk.worker.time.counted() + 10 * 3600
+    a.post.always = ""
+    before = len(told(a))
+    go(a, desk, 0.5, 5)
+    (mail,) = told(a)[before:]
+    assert "[DISPUTE_OPEN]" in mail["text"] and "REPORT_NEEDS_ANDRE" not in mail["text"]
+
+
+def test_a_status_of_a_minute_ago_is_no_answer_for_now(a):
+    desk, job = stopped(a)
+    desk.tick()
+    j = desk.book.jobs[job]
+    assert desk.worker.money_now(j) == "REFUND"
+    a.invoice(desk, job)["dispute"] = "open"
+    a.clock.advance(minutes=1)
+    assert desk.worker.money_now(j) == "DISPUTED"
+
+
+def test_a_second_movement_of_the_same_kind_is_told_too(a):
+    desk, job = at(a, "RELEASE")
+    for n, amount in enumerate(("75.00", "100.00")):
+        a.take_back(a.invoice(desk, job), amount=amount)
+        desk.nudge(job)
+        go(a, desk, 26, 60)
+        assert len(about(a, "PARTLY_TAKEN_BACK")) == n + 1
+
+
+def test_a_report_that_waited_behind_a_dispute_is_not_told_as_a_new_one(a):
+    desk, job = at(a, "RELEASE")
+    go(a, desk, 2)
+    for word in ("open", "won"):
+        a.invoice(desk, job)["dispute"] = word
+        desk.nudge(job)
+        go(a, desk, 26, 60)
+    assert len(about(a, "REPORT_NEEDS_ANDRE")) == 1 and desk.view(job)["waits_for"] == ["REPORT_NEEDS_ANDRE"]
+
+
+def test_a_cancel_after_the_money_was_seen_is_a_wish_also_before_the_audit_begins(a):
+    desk, job = at(a, "PAYMENT")
+    go(a, desk, 1)
+    a.press(desk, job)
+    a.pay(a.invoice(desk, job))
+    a.invoice(desk, job)["page"] = "being_paid"  # a second one is on its way, so the audit waits
+    go(a, desk, 0.5)
+    j = desk.book.jobs[job]
+    assert j.money_seen and j.state == "PAYMENT"
+    desk.cancel(job)
+    go(a, desk, 2)
+    assert j.state == "PAYMENT" and len(about(a, "CLIENT_CANCELS")) == 1
+
+
+def test_a_link_for_the_last_day_is_not_offered(a):
+    desk, job = at(a, "DELIVERED")
+    j = desk.book.jobs[job]
+    a.clock.advance(days=87)
+    desk.tick()
+    assert desk.link_is_over(j) and "link" in Desk(desk).order(sow_number(job))["acts"]
+    a.clock.advance(days=2)
+    desk.tick()
+    assert not j.trimmed and "link" not in Desk(desk).order(sow_number(job))["acts"]
+
+
+@pytest.mark.parametrize("text", ["1e999", "[NaN]", '{"a": -Infinity}', '{"a": {"b": 1, "b": 1}}'])
+def test_json_is_read_as_one_thing_or_not_at_all(text):
+    with pytest.raises(ValueError):
+        intake.read_json(text)
+    assert intake.read_json('{"a": [1, 2.5, 1e3]}') == {"a": [1, 2.5, 1000.0]}
+
+
+@pytest.mark.parametrize(
+    "reason, word",
+    [
+        ("STORE_TOKEN_HAS_WRITE_SCOPE", "store_extra"),
+        ("STORE_TOKEN_EXCESS_SCOPE", "store_extra"),
+        ("STORE_SCOPE_MISSING", "store_right"),
+    ],
+)
+def test_a_right_too_many_at_the_button_is_not_told_as_one_too_few(a, reason, word):
+    desk, job = at(a, "PAYMENT")
+    go(a, desk, 1)
+    a.size = {"readable": "unknown", "reason": reason, "orders_in_window": None}
+    assert a.press(desk, job) == (word, None)
