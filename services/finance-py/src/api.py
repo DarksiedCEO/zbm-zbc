@@ -273,7 +273,8 @@ NAMED_ROUTES: dict[str, tuple[tuple[str, re.Pattern], ...]] = {
     "payout_rail_gateway": (("POST", PAYOUT_RAIL_EVENTS_ROUTE),),
     "audit_desk": (("POST", AUDIT_STATUS_ROUTE), ("POST", re.compile(r"/fin/v1/invoices")),
                    ("POST", re.compile(r"/fin/v1/invoices/[A-Za-z0-9._:-]{1,128}/stripe-checkout(/replace)?")),
-                   ("GET", re.compile(r"/fin/v1/audit-desk/drafts/[A-Za-z0-9._:-]{1,128}"))),
+                   ("GET", re.compile(r"/fin/v1/audit-desk/drafts/[A-Za-z0-9._:-]{1,128}")),
+                   ("GET", re.compile(r"/fin/v1/audit-desk/money-setup"))),
     "ops_cron": (("POST", re.compile(r"/fin/v1/jobs/stripe-sessions/run")),),
     "ops_alerts": (("POST", re.compile(r"/fin/v1/ops/observations/run")),),
 }
@@ -574,6 +575,12 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
         the status, all from one moment, for an invoice this caller drafted (any other: 404). A POST because it writes:
         it asks Stripe and books a movement Finance had not heard of. No answer is ever kept or given twice."""
         return svc.audit_status(_id(invoice_id))
+
+    @app.get("/fin/v1/audit-desk/money-setup", dependencies=auth)
+    def audit_desk_money_setup(_: str = Depends(caller("audit_desk"))) -> dict:
+        """The two addresses Stripe sends clients back to, and whether Stripe's signed events reach us
+        (svc_money_setup.py). Asks nobody and writes nothing."""
+        return svc.money_setup()
 
     @app.get("/fin/v1/audit-desk/drafts/{request_id}", dependencies=auth)
     def audit_desk_draft(request_id: str, _: str = Depends(caller("audit_desk"))) -> dict:

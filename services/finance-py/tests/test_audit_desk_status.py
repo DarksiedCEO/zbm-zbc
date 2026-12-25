@@ -495,7 +495,8 @@ def test_everything_survives_a_restart(tmp_path, keys):  # noqa: F811
 
 ROUTES = {("POST", "/fin/v1/invoices/{invoice_id}/audit-status"), ("POST", "/fin/v1/invoices"),
           ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout"),
-          ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout/replace"), ("GET", "/fin/v1/audit-desk/drafts/{request_id}")}
+          ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout/replace"), ("GET", "/fin/v1/audit-desk/drafts/{request_id}"),
+          ("GET", "/fin/v1/audit-desk/money-setup")}
 
 
 def test_audit_desk_reaches_its_own_routes_and_nothing_else():
