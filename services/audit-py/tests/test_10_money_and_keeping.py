@@ -52,7 +52,7 @@ def test_a4_closing_ends_on_no_other_word_than_none(w, word):
     w.connected["shop-1"] = False
     run(w, desk, minutes=DAY, times=3)
     j = desk.book.jobs[job]
-    wanted = {"on_its_way": ("CLOSING",), "unclear": ("CLOSING",), "gone": ("REFUNDED",)}
+    wanted = {"on_its_way": ("CLOSING",), "unclear": ("CLOSING",), "gone": ("CHARGED_BACK",)}
     assert j.state in wanted.get(word, ("REFUND_DUE",))
     assert {"on_its_way": "MONEY_ON_ITS_WAY", "unclear": "MONEY_UNCLEAR"}.get(word, "CONTRACT_IS_AWAITED") in j.alerts
 
@@ -200,3 +200,47 @@ def test_a_shorter_keeping_time_is_kept_to(tmp_path):
     run(w, desk, minutes=DAY, times=12)
     assert desk.book.jobs[job].state == "DONE" and kinds(w, job) == []
     assert st.DONE == "DONE"
+
+
+@pytest.mark.parametrize("state", ["PAYMENT", "AUDIT", "RELEASE", "DELIVERY"])
+def test_a_debit_the_bank_took_back_holds_the_job_and_is_no_refund(w, state):
+    """Finance: ``gone`` with nothing refunded and nothing charged back. He never paid; Andre decides."""
+    desk, job = at(w, state)
+    inv, j = w.invoice(desk, job), desk.book.jobs[job]
+    inv["says"] = {"state": "gone", "deliver_ok": False, "money_seen": True}
+    run(w, desk, times=3)
+    assert (j.state, j.hold, j.hold_detail) == (state, "PARTLY_TAKEN_BACK", "BANK_TOOK_IT_BACK") and w.live == []
+    tap(desk, "stop", job, j.n)
+    run(w, desk, times=2)
+    assert j.state == "CHARGED_BACK" and "REFUND_IS_DUE" not in j.alerts
+
+
+def test_money_that_arrives_on_a_void_invoice_is_to_be_refunded(w):
+    desk, job = at(w, "PAYMENT")
+    run(w, desk)
+    tap(desk, "stop", job, desk.book.jobs[job].n)
+    desk.tick()
+    w.invoice(desk, job).update(status="void", page="ended", says={"state": "here", "deliver_ok": False})
+    run(w, desk, times=3)
+    j = desk.book.jobs[job]
+    assert j.state == "REFUND_DUE" and "REFUND_IS_DUE" in j.alerts
+
+
+def test_the_money_is_watched_after_the_files_are_gone(w):
+    """A card payment settles after about 18 months. The files go on the last day, the watching goes on."""
+    desk, job = at(w, "DELIVERED")
+    j, inv = desk.book.jobs[job], w.invoice(desk, job)
+    w.connected["shop-1"] = False
+    inv["says"] = {"settled": False}
+    run(w, desk, minutes=DAY, times=300)
+    assert j.wiped and not j.at_rest and j.state == "DONE"
+    inv["says"] = {"settled": False, "state": "disputed", "dispute": "open", "deliver_ok": False}
+    run(w, desk, minutes=DAY, times=2)
+    assert "MONEY_MOVED_AFTER_THE_END" in j.alerts
+    tap(desk, "seen", job, j.n)
+    inv["says"] = {"settled": True}
+    run(w, desk, minutes=DAY, times=2)
+    assert j.finding is not None  # it moved once more
+    tap(desk, "seen", job, j.n)
+    run(w, desk, minutes=DAY, times=2)
+    assert j.at_rest

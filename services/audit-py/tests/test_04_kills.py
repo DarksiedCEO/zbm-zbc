@@ -326,6 +326,8 @@ def test_6_every_open_job_of_a_random_life_can_still_be_ended_by_people(tmp_path
                 if inv:
                     inv["held"] = False
                     inv["dispute"] = "won" if inv["dispute"] == "open" else inv["dispute"]
+                if j.finding:
+                    tap(desk, "seen", j.id, j.n)
                 if j.state == st.REFUND_DUE and inv["taken_back"] != "full":
                     w.take_back(inv)
                 elif j.hold == "PARTLY_TAKEN_BACK":

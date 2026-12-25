@@ -273,7 +273,8 @@ class Worker:
         another refund pays the client back twice."""
         s = self._status(j)
         free = s["dispute"] == "none" and not s["held"] and not _on_its_way(s)
-        due = s["deliver_ok"] or s["state"] in ("part", "extra")
+        # on a paid invoice, money that is here without ``deliver_ok`` means that a refund is already under way
+        due = s["deliver_ok"] or s["state"] in ("part", "extra") or (s["state"] == "here" and s["status"] != "paid")
         self._alert(j, "REFUND_IS_DUE" if allowed and free and due else "NO_REFUND_NOW")
 
     def _lift_before_step(self, j: Job) -> None:
@@ -329,8 +330,11 @@ class Worker:
             self._alert(j, "MONEY_UNCLEAR")
             raise No("MONEY_UNCLEAR")
         if state == "gone":
-            taken = _cents(s["charged_back"]) > _cents(s["refunded"])
-            yield (st.EV_CHARGED_BACK, "CHARGED_BACK") if taken else (st.EV_ALL_BACK, "ALL_MONEY_BACK")
+            refunded, charged = _cents(s["refunded"]), _cents(s["charged_back"])
+            if refunded or charged:
+                yield (st.EV_CHARGED_BACK, "CHARGED_BACK") if charged > refunded else (st.EV_ALL_BACK, "ALL_MONEY_BACK")
+            else:  # the bank took a debit or transfer back: he never paid, and may pay on a page that Andre makes
+                yield st.EV_CHARGED_BACK if j.state == st.REFUND_DUE else st.EV_PART_BACK, "BANK_TOOK_IT_BACK"
             wrong = True
         elif state in ("part", "extra"):
             yield st.EV_PART_BACK, "PART_OF_THE_MONEY" if state == "part" else "EXTRA_MONEY_IS_WITH_US"
@@ -810,7 +814,7 @@ class Worker:
         """The last day on which anything is kept, whatever Finance says: counted from the last money movement. Andre
         hears of it before."""
         age = _since(self.now(), j.money_moved or j.since)
-        if age >= self.set.warn:
+        if age >= self.set.warn and not j.wiped:
             self._alert(j, "LAST_DAY_NEAR")
         return age >= self.set.last
 
@@ -854,10 +858,10 @@ class Worker:
             if j.finding:
                 self._alert(j, "MONEY_MOVED_AFTER_THE_END")
             settled = self._drafts_known(j)  # Andre may have closed the job before Finance knew
-            last_day = over and _since(self.now(), j.money_moved or j.since) >= self.set.last
-            if not last_day and j.invoice:
+            if j.invoice:
                 settled = self._status(j).get("settled") is True and settled  # a missing word is not a yes
-            if over and self._access_gone(j) and (last_day or (settled and not j.finding)):
+            # the files go on the last day; the money is watched until it is settled, a card's for about 18 months
+            if over and self._access_gone(j) and settled and not j.finding:
                 self._wipe(j)
                 self.write("at_rest", j)
         except (No, NotYet) as n:
