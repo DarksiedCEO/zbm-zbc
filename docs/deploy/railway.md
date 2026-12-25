@@ -538,6 +538,8 @@ otherwise. Examples are never real values.
 | `RR_STORE_KILL_SWITCH_FILE` | no | no | unset; set it to `/tmp/rr-store.KILL` | Revenue Recovery kill switch 2: a path; while a file exists there every sync stops (a running one at its next page) and held snapshots are not served, with no restart. Stop at once: `railway ssh` into detection, `touch /tmp/rr-store.KILL`. detection has no volume, so the file is gone after a restart or redeploy: use kill switch 1 for a stop that must survive one |
 | `RR_STORE_MAX_CONCURRENT_SYNCS` | no | no | `2` | store syncs at once across all clients, clamped 1..16 |
 | `RR_STORE_SYNC_DEADLINE_SECONDS` | no | no | `120` | hard deadline per sync, clamped 10..600 (not a finite number, e.g. `nan`, `inf` or text: 120) |
+| `RR_STORE_PAYMENT_CHECKS_ENABLED` | for the client audit | no | unset (**the payment check is OFF**) | exactly `1` is on. The client's audit needs it, `RR_STORE_CATALOG_READS_ENABLED=1` and `"catalog_reads": true` in the client's connection: while one is off, `POST /stores/measure` says no (`AUDIT_CHECKS_OFF`), so nobody is asked to pay for a report we cannot make (`docs/rr/contracts/store-read.md`) |
+| `RR_STORE_PROGRESS_DIR`, `RR_STORE_PROGRESS_KEY_FILE` | **do not set** | — | unset | a sealed copy on disk of a store read that is not finished. ADR 0020 says snapshots are never on disk; without them a restart begins the read again (`docs/rr/contracts/store-read.md`) |
 | `RR_STORE_CATALOG_READS_ENABLED` | no | no | unset (**catalog reads are OFF**) | the global switch for catalog reads (products, collections, menus; `docs/adr/0020-amendment-draft-read-catalog.md`, PROPOSED, needs your approval): exactly `1` is on, anything else is off. A client's catalog is read only when this is `1` AND its entry in `RR_STORE_CONNECTIONS` says `"catalog_reads": true`; that store's token must then also hold `read_products` and `read_online_store_navigation` (write scopes are refused either way). Read when detection starts, so changing it needs a redeploy of detection |
 | `DETECTION_COMPLIANCE_URL` | yes for store reads | no | `http://compliance.railway.internal:8380` (IaC) | ADR 0024: every sync and every snapshot handed to the scan path needs Compliance's current ALLOW for the client (`COMPLIANCE_NOT_ACTIVATED` 409 / `COMPLIANCE_UNAVAILABLE` 503, no store call made). Unset or unreadable token files: every client refused |
 | `DETECTION_COMPLIANCE_TOKEN` | yes for store reads | yes | ref `compliance.COMPLIANCE_SERVICE_TOKEN` (IaC) | becomes `DETECTION_COMPLIANCE_TOKEN_FILE`; read when detection starts |
@@ -1646,7 +1648,7 @@ an app that has any other scope.
     ~/zbm/scan-pca.json`.
 14. Read it: the dashboard's Revenue Recovery view (findings recorded on the ledger), and the client-style report
     from a checkout of the commit detection runs: `python3 services/detection-py/devtools/rr_report.py
-    ~/zbm/scan-pca.json --md ~/zbm/report-pca.md`. Review before anyone else sees it.
+    ~/zbm/scan-pca.json --md ~/zbm/report-pca.md`. That file is an internal draft: never send it. The client's report is the page (`--html`).
 15. Fix plan for one broken-store-flows finding (Lane B, `docs/rr/wiring-lane-b.md`; a plan is data you apply by hand,
     ZBM never writes to the store): `devtools/det-call POST /revenue-recovery/fix-plans --json
     '{"client_id": "pca", "finding_id": "<finding_id>"}'` → 201, a decision plan (state `draft`). Send it again with `"choices": {"s1": "<option_id>"}` added for the change plan

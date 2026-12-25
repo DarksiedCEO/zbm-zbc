@@ -42,6 +42,8 @@ WAIT = {
     "COMPLIANCE_NOT_ACTIVATED": HOUR,
     "STORE_CONFIG_INVALID": HOUR,
     "STORE_CREDENTIAL_UNREADABLE": HOUR,
+    "CONNECTIONS_NOT_CONFIGURED": HOUR,  # these two are our own setup: the client hears nothing
+    "AUDIT_CHECKS_OFF": HOUR,
     "STORE_BUDGET_EXHAUSTED": LONG,  # it counts by the UTC day
     # each of these used one of the few reads of the day
     "STORE_AUTH_REFUSED": LONG,

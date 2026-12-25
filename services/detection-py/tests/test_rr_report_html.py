@@ -219,7 +219,8 @@ def test_only_two_amounts_on_one_order_say_do_not_add(scan):
     rep = rr_report.first_report(scan)
     flow = next(r for r in rep["findings"] if r["agent_id"] == BSF)
     flow.update(entity_type="order", entity_id=f["entity_id"], amount_usd="1.00", evidence_class="ESTIMATED")
-    text = Page(H._render({**rep, "taken_at": scan["as_of"]}, {}, {a: [] for a in (DISC, BSF, PAY)}, 100, False,
+    text = Page(H._render({**rep, "taken_at": scan["as_of"], "paid_later": []}, {},
+                          {a: [] for a in (DISC, BSF, PAY)}, 100, False,
                           rr_report.scan_accounts(scan)).encode()).text
     assert "Do not add the two amounts." in text
 

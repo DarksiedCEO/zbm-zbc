@@ -274,7 +274,7 @@ class FakeShopify:
                                                                   [{"handle": s} for s in self.scopes]}},
                               "extensions": cost(requested=2, actual=2)})
         catalog_field = {m.PRODUCTS_QUERY: "products", m.COLLECTIONS_QUERY: "collections",
-                         m.MENUS_QUERY: "menus"}.get(body["query"])
+                         m.MENUS_QUERY: "menus", m.MENUS_QUERY_NO_ADDRESS: "menus"}.get(body["query"])
         if catalog_field is not None:
             return self._page(catalog_field, self.catalogs.get(handle, {}).get(catalog_field, []), body["variables"])
         # Lane N: the shipping-fee form of the orders query is sent only with its switch on (tests check which)

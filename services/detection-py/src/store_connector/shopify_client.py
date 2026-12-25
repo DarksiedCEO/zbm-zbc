@@ -40,6 +40,7 @@ from .net import DNS_GATE, DeadlineBackend, DnsGate, Resolver, system_resolve
 from .progress import CHANGES, ORDERS, OpenRead
 from .reasons import StoreError
 from .shop_domain import graphql_url, shop_host, token_url
+from .typed_link import drop_addresses, own_hosts
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 ALLOWED_SCOPES = frozenset({"read_orders", "read_all_orders"})
@@ -116,6 +117,7 @@ class CatalogRead:
     products: ConnectionRead
     collections: ConnectionRead
     menus: ConnectionRead
+    fields_refused: tuple = ()         # m.MENU_ADDRESS when Shopify did not give the addresses of typed links
 
 
 @dataclass
@@ -637,10 +639,13 @@ class ShopifySession:
 
     def _read_connection(self, query: str, model, field_name: str, *, page_size: int, max_items: int,
                          max_cost_points: float, max_pages: int = 1000,
-                         kept: Optional[OpenRead] = None) -> ConnectionRead:
+                         kept: Optional[OpenRead] = None, plainer: Optional[str] = None,
+                         clean: Callable[[list], list] = list) -> ConnectionRead:
         """Every node of one paginated catalog connection, up to ``max_items`` and the cost budget, from where ``kept``
         stopped. A page refused as too costly is retried at half the size (down to 1), as for orders. Never raises for
-        a cap: a cap reached is ``truncated_by``, so the caller can mark the part incomplete."""
+        a cap: a cap reached is ``truncated_by``, so the caller can mark the part incomplete. ``plainer``: the query
+        for the whole list when Shopify refuses this one; ``clean``: what is done to a page's nodes before they are
+        kept."""
         read = kept if kept is not None else _unkept(self._clock())
         old_cursor = read.part(field_name).cursor is not None
         step = page_size
@@ -651,9 +656,13 @@ class ShopifySession:
                 break
             size = part.size or page_size
             want = max(1, min(step, size, max_items - part.nodes))
+            may_drop = plainer is not None and not read.notes.get(f"{field_name}_plainer")
             try:
-                data, cost = self._graphql(query, {"first": want, "after": part.cursor}, model, soft=old_cursor)
-            except _FormRefused:                             # the cursor of an earlier step: this list again, whole
+                data, cost = self._graphql(query if may_drop or plainer is None else plainer,
+                                           {"first": want, "after": part.cursor}, model, soft=old_cursor or may_drop)
+            except _FormRefused:            # the cursor of an earlier step, or a field: this list again, whole
+                if not old_cursor:
+                    read.note(**{f"{field_name}_plainer": True})
                 old_cursor = False
                 read.forget(field_name)
                 continue
@@ -675,7 +684,7 @@ class ShopifySession:
                 raise StoreError("STORE_RESPONSE_INVALID")       # a cursor that does not advance would loop
             cut = (None if not more else "max_items" if part.nodes + len(conn.nodes) >= max_items
                    else "max_pages" if part.pages + 1 >= max_pages else None)
-            self._keep(read, field_name, conn.nodes, cursor=cursor, done=not more or cut is not None, cut=cut,
+            self._keep(read, field_name, clean(conn.nodes), cursor=cursor, done=not more or cut is not None, cut=cut,
                        size=size)
             if not part.done:
                 step = self._pace(cost, want, size)
@@ -693,14 +702,18 @@ class ShopifySession:
                                          page_size=m.PRODUCTS_PAGE_SIZE, max_items=max_products, **same)
         collections = self._read_connection(m.COLLECTIONS_QUERY, m.CollectionsData, "collections",
                                             page_size=m.COLLECTIONS_PAGE_SIZE, max_items=max_collections, **same)
+        read = kept if kept is not None else _unkept(self._clock())
+        own = own_hosts(self.host, (n.onlineStoreUrl for n in products.nodes))
         menus = self._read_connection(m.MENUS_QUERY, m.MenusData, "menus", page_size=m.MENUS_PAGE_SIZE,
-                                      max_items=max_menus, **same)
+                                      max_items=max_menus, plainer=m.MENUS_QUERY_NO_ADDRESS,
+                                      clean=lambda nodes: drop_addresses(nodes, own), **{**same, "kept": read})
         # Each menu is read on its own (L25): one that is too long, or that is not what the docs say, loses itself and
         # marks the menus incomplete; it used to lose the whole read, the orders too.
         kept = [n for raw in menus.nodes if (n := _parse(m.MenuNode, raw, dumped=True)) is not None]
         cut = "menu_too_long" if len(kept) < len(menus.nodes) else menus.truncated_by
         return CatalogRead(products=products, collections=collections,
-                           menus=ConnectionRead(nodes=kept, truncated_by=cut))
+                           menus=ConnectionRead(nodes=kept, truncated_by=cut),
+                           fields_refused=(m.MENU_ADDRESS,) if read.notes.get("menus_plainer") else ())
 
 
 def _instant(t: datetime) -> str:

@@ -69,6 +69,7 @@ WAITS = {
     # detection's words for a store that cannot be read now, and the orchestrator's one
     "COUNT_NOT_EXACT": Way("Shopify gives an exact number of orders", HOUR),
     "CONNECTIONS_NOT_CONFIGURED": Way("Andre has detection's list of connections set up", HOUR),
+    "AUDIT_CHECKS_OFF": Way("Andre has the checks of the audit switched on at detection", HOUR),
     "STORE_CANNOT_BE_READ": Way("nothing: the order is closed before any money, and the client is told", SOON),
     "REFUSAL_NOT_SENT": Way("nothing: Andre tells the client that his store cannot be audited", SOON),
     "STORE_READ_NOT_FINISHED": Way("the read of a big store goes on by itself", SOON),

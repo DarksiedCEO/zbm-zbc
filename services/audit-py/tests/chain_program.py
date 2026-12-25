@@ -56,7 +56,26 @@ def compliance() -> tuple[object, dict, Acts]:
     x.run_controls()
     facts = h.client_facts(targets=("US",), platforms=("web",), region="US-CA")
     del facts["claims"]["claim_file_id"]  # null there; the desk takes no null, Compliance takes the statement without it
+    def expired() -> list[str]:
+        """The rules whose date is over and that every US web client runs through, as Compliance's readiness names them."""
+        return x.svc.readiness()["us_web_client_activation"]["blocking_now"]
+
+    def renew() -> list[str]:
+        """Runbook step H: Andre re-verifies each of them from its page, with the runbook's own tool, and approves it."""
+        sys.path.append(str(ROOT / "devtools"))
+        from reverify_proposal import build
+
+        done = expired()
+        for rule in done:
+            row = x.get(f"/compliance/v1/register/{rule}").json()["row"]
+            page = b"<p>The page of the rule, saved today (test text).</p>"
+            proposal = x.propose({k: v for k, v in build(row, page, "The rule still holds.", now()).items() if k != "request_id"})
+            x.approve(proposal.json()["proposal"])
+        return done
+
     acts: Acts = {
+        "expired": expired,
+        "renew": renew,
         "controls": lambda: bool(x.run_controls()),
         "search": lambda result="no_match": gate.attest(x, CLIENT, result=result).status_code,
         "order_facts": lambda: facts,
@@ -205,17 +224,19 @@ def detection() -> tuple[object, dict, Acts]:
         now = property(lambda self: now())
 
     seconds = Clock()  # what the reader's waiting costs; nobody really waits
-    shop = Shop(sales(120, at=now()), seconds)
+    rights = ("read_orders", "read_products", "read_online_store_navigation")
+    shop = Shop(sales(120, at=now()), seconds, granted=rights)
     shops = {
         "none": write_connections(TMP, [], "none.json"),
-        "acme": write_connections(TMP, [conn(CLIENT, SHOP, write_secret(TMP, "store.token", TOKEN))]),
+        "acme": write_connections(TMP, [{**conn(CLIENT, SHOP, write_secret(TMP, "store.token", TOKEN)), "catalog_reads": True}]),
     }
     make = {
         "ledger": ledger_from_env(env),
         "transport": shop.transport,
         "now": now,
         "compliance": compliance_from_env(env),
-        "payment_checks_enabled": True,  # RR_STORE_PAYMENT_CHECKS_ENABLED=1: without it no scan can become a report
+        "payment_checks_enabled": True,  # RR_STORE_PAYMENT_CHECKS_ENABLED=1 and RR_STORE_CATALOG_READS_ENABLED=1:
+        "catalog_reads_enabled": True,  # without both, and the client's own catalog_reads, measure says no
     }
 
     def connect(shop: str = "acme") -> bool:

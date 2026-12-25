@@ -54,6 +54,12 @@ WORDS: dict[str, Plain] = {
         "Have the list set up. The client hears nothing of it, and his days do not count meanwhile.",
         "no store audit can go on, for any client.",
     ),
+    "AUDIT_CHECKS_OFF": Plain(
+        "Our own setup is missing: checks of the audit are switched off",
+        "Without them a client would pay and get no report. This is our fault, not the client's.",
+        "Have the payment check and the catalog reading switched on. The client hears nothing of it.",
+        "no store audit gets an invoice.",
+    ),
     "NOT_CONNECTED": Plain(
         "A client's store is not connected",
         "We have no connection to this client's store.",

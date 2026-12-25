@@ -32,6 +32,7 @@ from plugs import StoreAudit  # noqa: E402
 from ports import No, NotYet, Silent  # noqa: E402
 
 BASE = "http://detection.example"
+RIGHTS = ("read_orders", "read_products", "read_online_store_navigation")
 ROUTES = {("GET", "/stores/{client_id}/status"), ("POST", "/stores/sync"), ("POST", "/stores/measure"),
           ("POST", "/revenue-recovery/report")}
 
@@ -39,10 +40,11 @@ ROUTES = {("GET", "/stores/{client_id}/status"), ("POST", "/stores/sync"), ("POS
 @pytest.fixture
 def api(monkeypatch, tmp_path):
     out = load_api(monkeypatch, "on", {"audit_desk": [{"kid": sp.KID, "key": sp.KEY}]})
-    connections = write_connections(tmp_path, [conn("shop.1-a", "acme-store", write_secret(tmp_path, "t", TOKEN))])
+    connections = write_connections(tmp_path, [{**conn("shop.1-a", "acme-store", write_secret(tmp_path, "t", TOKEN)), "catalog_reads": True}])
     out.STORE = StoreService(connections_file=connections, ledger=MemoryLedger(), now=lambda: NOW,
-                             transport=CountingShopify(orders=[order(1)]).transport, monotonic=Clock().monotonic,
-                             sleep=Clock().sleep, compliance=AllowCompliance())
+                             transport=CountingShopify(orders=[order(1)], scopes=RIGHTS).transport,
+                             monotonic=Clock().monotonic, sleep=Clock().sleep, compliance=AllowCompliance(),
+                             payment_checks_enabled=True, catalog_reads_enabled=True)
     return out
 
 
@@ -87,7 +89,7 @@ def test_a_connected_store_is_read(api):
 
 @pytest.mark.parametrize("reason", reasons.REASONS)
 def test_every_real_refusal_of_a_read_has_the_written_meaning(api, monkeypatch, reason):
-    def refuse(client):
+    def refuse(client, **for_audit):
         raise StoreError(reason)
 
     monkeypatch.setattr(api.STORE, "sync", refuse)
@@ -141,34 +143,33 @@ def test_another_route_is_refused_for_this_caller(api):
             d._ask("POST", path, body={"client_id": "shop.1-a"}, limit=5)
 
 
-needs_measure = pytest.mark.skipif(not hasattr(StoreService, "measure"),
-                                   reason="the route comes with claude/rr-read1000-1-20261224")
-
-
-@needs_measure
 def test_the_real_measure_says_what_the_job_reads(api):
     plug = StoreAudit(real(api), None)
     assert plug.measure("shop.1-a") == {"readable": "yes", "orders": 1, "reason": ""}
     assert outcome(plug.measure, "shop-9") == ("NotYet", "NOT_CONNECTED")
 
 
-@needs_measure
+def test_a_check_of_the_audit_that_is_off_is_never_a_yes_and_never_a_read(api):
+    api.STORE._payments_enabled = False
+    assert outcome(real(api).sync, "shop.1-a") == ("NotYet", "AUDIT_CHECKS_OFF")
+    assert outcome(StoreAudit(real(api), None).measure, "shop.1-a") == ("No", "AUDIT_CHECKS_OFF")
+
+
 @pytest.mark.parametrize("change, want", [
     ({"currency": "EUR"}, ("yes", {"readable": "no", "orders": None, "reason": "STORE_CURRENCY_UNSUPPORTED"})),
     ({"tokens": {"acme-store": "another"}}, ("NotYet", "STORE_AUTH_REFUSED")),
     ({"scopes": []}, ("NotYet", "STORE_SCOPE_MISSING"))])
 def test_the_real_no_and_the_real_unknown(api, change, want):
-    fake = CountingShopify(orders=[order(1)])
+    fake = CountingShopify(orders=[order(1)], scopes=RIGHTS)
     for k, v in change.items():
         setattr(fake, k, v)
     api.STORE._transport = fake.transport
     assert outcome(StoreAudit(real(api), None).measure, "shop.1-a") == want
 
 
-@needs_measure
 def test_a_real_store_above_its_limit_ends_the_order(api, tmp_path):
-    shop = conn("shop.1-a", "acme-store", write_secret(tmp_path, "t2", TOKEN), max_orders=2)
+    shop = {**conn("shop.1-a", "acme-store", write_secret(tmp_path, "t2", TOKEN), max_orders=2), "catalog_reads": True}
     api.STORE._connections_file = write_connections(tmp_path, [shop], "small.json")
-    api.STORE._transport = CountingShopify(orders=[order(n) for n in (3, 2, 1)]).transport
+    api.STORE._transport = CountingShopify(orders=[order(n) for n in (3, 2, 1)], scopes=RIGHTS).transport
     got = StoreAudit(real(api), None).measure("shop.1-a")
     assert (got["readable"], got["reason"]) == ("no", "MORE_ORDERS_THAN_LIMIT")

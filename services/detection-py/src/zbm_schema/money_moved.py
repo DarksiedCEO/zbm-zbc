@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from decimal import Decimal
-from typing import Iterable
+from typing import Callable, Iterable
 
 # The money moved in full and none went back. "completed" is the word of sources that are not Shopify for a finished
 # order (zbm_schema.Order.status); Shopify never sends it.
@@ -34,14 +34,13 @@ NO_FIGURE: dict[str, str] = {
     "pending": "the payment has not arrived, so no money has moved",
     "expired": "the payment approval ran out before it was captured, so no money has moved",
     "voided": "the payment approval was cancelled, so no money has moved",
+    "paid_with_stored_value": "paid in part or in full with a gift card or store credit, and the store read does not "
+                              "say how much of it was money",
+    "payment_method_not_read": "Shopify did not tell us how the order was paid, so it can be a gift card or store "
+                               "credit and not money",
     "unknown": "the store gives no payment state, so it is not known that money moved",
 }
-# A paid order with a gift card or store credit among its payments (L19). The word is the reader's
-# (store_connector/translate.py); a test holds the two readings of an order together.
-PAID_WITH_STORED_VALUE = "paid_with_stored_value"
-STORED_VALUE_GATEWAYS = frozenset({"gift_card", "shopify_store_credit", "store_credit"})
-NO_FIGURE[PAID_WITH_STORED_VALUE] = ("paid, in part at least, with a gift card or store credit, and we cannot tell how "
-                                     "much of it was money")
+PAID_WITH_STORED_VALUE = "paid_with_stored_value"         # the word of store_connector/translate.payment_state (L19)
 REFUND_NOT_BOUNDED = "money went back on this order, and this check does not see how much the customer paid in the end"
 UNKNOWN_STATE = "a payment state we do not know, so it is not known that money moved"
 _WORD = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}", re.ASCII)
@@ -70,26 +69,22 @@ def capped(figure: Decimal, paid: Decimal) -> Decimal:
     return max(Decimal("0.00"), min(figure, paid))
 
 
-def order_state(node: object) -> str:
-    """The payment state of one order as it was read: Shopify's own, but a paid order whose payments name a gift card or
-    store credit is ``paid_with_stored_value``."""
-    word = state_word(node.displayFinancialStatus)
-    names = {"_".join(re.split(r"[\s_-]+", g.casefold().strip(" _-")))
-             for g in getattr(node, "paymentGatewayNames", None) or ()}
-    return PAID_WITH_STORED_VALUE if word == "paid" and names & STORED_VALUE_GATEWAYS else word
+def _shopify_state(node) -> object:
+    return node.displayFinancialStatus
 
 
-def orders_without_figure(nodes: Iterable) -> dict[str, int]:
+def orders_without_figure(nodes: Iterable, state: Callable[[object], object] = _shopify_state) -> dict[str, int]:
     """{payment state: orders} over one read's order nodes, for the states without a figure in any check (a refunded
     order can have one in the checks that see the refund). Test and cancelled orders
-    are in no check, so they are not counted; an order read twice counts once, by its first copy."""
+    are in no check, so they are not counted; an order read twice counts once, by its first copy. ``state``: the word
+    the checks get for an order's payment, where that says more than Shopify's own."""
     seen: set[str] = set()
     states: Counter = Counter()
     for n in nodes:
         if n.legacyResourceId in seen:
             continue
         seen.add(n.legacyResourceId)
-        word = order_state(n)
-        if not n.test and n.cancelledAt is None and no_figure_reason(word, refund_bounded=True) is not None:
-            states[word] += 1
+        if not n.test and n.cancelledAt is None and \
+                no_figure_reason(state(n), refund_bounded=True) is not None:
+            states[state_word(state(n))] += 1
     return dict(sorted(states.items()))

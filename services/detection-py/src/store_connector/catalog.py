@@ -4,7 +4,8 @@ Minimisation: only what the broken-store-flows checks need is kept. Per product:
 if it is plain ``[a-z0-9-]``), status, whether it is published to the Online Store (the URL itself is dropped) and
 up to 50 variants (id, availability, price, inventory policy). Per collection: id, handle, product count. Per menu
 item: id, menu handle, the first 64 printable characters of its title, type, depth, and the product/collection it
-points at. Nothing about a customer exists in this data.
+points at; for a link typed in as an address one word about where it leads, and never the address (typed_link.py).
+Nothing about a customer exists in this data.
 
 Conservative by rule, like the order translation: a part that was not read to its end is marked incomplete, never
 padded; a value the schema cannot hold (a non-USD or over-precise price) refuses the whole read
@@ -147,7 +148,8 @@ def _flatten(menus: list[m.MenuNode]) -> tuple[list[CatalogMenuItem], Counter, b
                 else:
                     target = prefix + number
             items.append(CatalogMenuItem(menu_item_id=f"shopify-menu-item-{item_number}", menu_handle=menu_handle,
-                                         title=_title(item.title), type=item.type, depth=depth, target_id=target))
+                                         title=_title(item.title), type=item.type, depth=depth, target_id=target,
+                                         leads_to=item.leads_to, leads_to_handle=item.leads_to_handle))
         return all(visit(child, menu_handle, depth + 1) for child in getattr(item, "items", []))
 
     for menu in menus:

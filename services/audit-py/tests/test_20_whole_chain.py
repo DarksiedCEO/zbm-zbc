@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx
@@ -43,8 +44,9 @@ from standins import ANDRE, PRICES, tap
 from worker import sow_number
 
 HERE = Path(__file__).resolve().parent
-CLIENT, EMAIL = "acme-1", "owner@acme.example"
-START = "2026-10-30T17:00:00+00:00"
+CLIENT, EMAIL, ANDRE_READS = "acme-1", "owner@acme.example", "andre@example.com"
+START = "2026-10-30T17:00:00+00:00"  # the seed register is approved, and no rule of a plain US web client is over
+OVER = "2026-12-25"  # the day (UTC) on which US-OFAC-04 of the seed register is over
 PORTAL, LINK_KEY = "test-audit-portal-token-do-not-use-01234567", "test-report-link-key-do-not-use-0123456789"
 PAY, READY = "Your audit: payment", "Your audit report is ready"
 BROWSER = {"X-Real-IP": "203.0.113.7", "User-Agent": "Mozilla/5.0 (TestBrowser)"}
@@ -170,9 +172,10 @@ def orchestrator_binary(tmp_path_factory) -> str:
 class House:
     """Every service up, one shop owner, one order taken."""
 
-    def __init__(self, folder: Path, orchestrator: str):
+    def __init__(self, folder: Path, orchestrator: str, start: str = START):
         self.folder, self.stops = folder, []
-        self.clock = FixedClock(parse_iso(START))
+        self.clock = FixedClock(parse_iso(start))
+        self.controlled = self.clock.now()
         self._tell_time()
         self.legal = self._part("legal-py")
         le = self.legal.facts
@@ -208,7 +211,7 @@ class House:
             link_key=LINK_KEY.encode(),
             portal_token=PORTAL,
             killed=lambda job: self.killed,
-            andre="andre@example.com",
+            andre=ANDRE_READS,
         )
         self.stops.append(office.close)
         server, desk_url = serve(office.portal)
@@ -266,6 +269,9 @@ class House:
         new = self.folder / "time.new"
         new.write_text(self.clock.now().isoformat())
         new.replace(self.folder / "time")
+        if self.clock.now() - self.controlled >= timedelta(hours=6):  # Compliance's own scheduler
+            self.compliance.controls()
+            self.controlled = self.clock.now()
 
     @property
     def state(self) -> str:
@@ -295,6 +301,11 @@ class House:
 
     def andre(self, what: str, **more) -> None:
         tap(self.desk, what, self.job, self.desk.book.jobs[self.job].n, **more)
+
+    @property
+    def store_reads(self) -> int:
+        """Questions for orders since the measuring, which was before the invoice."""
+        return self.detection.asked() - self.measured
 
     # ---- the shop owner in his mailbox and his browser
     @property
@@ -338,6 +349,7 @@ class House:
         assert self.finance.andre(invoice=self.invoice["invoice_id"], what="approve") == 200
         self.until("PAYMENT")
         self.desk.tick()
+        self.measured = self.detection.asked()
 
     def to_paid(self) -> str:
         """Returns Stripe's id of the payment."""
@@ -350,11 +362,11 @@ class House:
 
 
 @pytest.fixture
-def house(tmp_path, orchestrator_binary, _no_network):
+def house(request, tmp_path, orchestrator_binary, _no_network):
     made = House.__new__(House)
     made.stops = []
     try:
-        made.__init__(tmp_path, orchestrator_binary)
+        made.__init__(tmp_path, orchestrator_binary, getattr(request, "param", START))
         yield made
     finally:
         made.close()
@@ -408,7 +420,7 @@ def test_a_client_who_pays_on_the_open_page_after_the_stop_is_owed_his_money(hou
     house.until("CLOSING")
     house.finance.pay(url=address)
     house.until("REFUND_DUE", waits_for="REFUND_IS_DUE")
-    assert house.detection.asked() == 0
+    assert house.store_reads == 0
 
 
 def test_a_store_that_cannot_be_read_is_never_billed(house):
@@ -432,13 +444,13 @@ def test_the_client_pays_and_then_disputes(house, won):
     payment = house.to_paid()
     dispute = house.finance.dispute(payment=payment)
     house.passes(hours=2)
-    assert house.desk.view(house.job)["hold"] == "DISPUTE_OPEN" and house.detection.asked() == 0
+    assert house.desk.view(house.job)["hold"] == "DISPUTE_OPEN" and house.store_reads == 0
     house.finance.decided(dispute=dispute, won=won)
     if won:
         house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
     else:
         house.until("CHARGED_BACK")
-        assert house.detection.asked() == 0 and house.presses().status_code == 404
+        assert house.store_reads == 0 and house.presses().status_code == 404
     assert house.letters == [PAY]
 
 
@@ -455,9 +467,58 @@ def test_andre_sets_the_kill_switch_in_the_middle_and_takes_it_back(house):
     house.killed = True                                                                     # while he is paying
     house.finance.pay(url=pressed.headers["location"])
     house.passes(hours=2)
-    assert house.desk.view(house.job)["hold"] == "KILL_SWITCH" and house.detection.asked() == 0
+    assert house.desk.view(house.job)["hold"] == "KILL_SWITCH" and house.store_reads == 0
     house.killed = False
     house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
     house.andre("release", sha256=house.desk.view(house.job)["report_sha256"])
     house.until("DELIVERED")
     assert house.browser("GET", house.link("report")).status_code == 200 and house.letters == [PAY, READY]
+
+
+# ---- today: the rules in Compliance's register have a date
+@pytest.mark.parametrize("house", [(datetime.now(timezone.utc) - timedelta(hours=6)).isoformat()], indirect=True, ids=["now"])
+def test_on_todays_date_with_a_renewed_register(house):
+    """The other cases have a fixed date. This one is red on the day on which a rule cannot be renewed as the runbook says, or
+    on which something else in the chain has a date that is over. Six hours ago, because the orchestrator has the machine's
+    clock and scans nothing from its future."""
+    house.compliance.renew()
+    assert house.compliance.expired() == []
+    house.to_paid()
+    house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
+
+
+@pytest.mark.parametrize("house", [f"{OVER}T00:00:00+00:00"], indirect=True, ids=["over"])
+def test_a_rule_that_is_over_stops_the_order_before_the_invoice(house):
+    """NOT solved between the two sides, pinned here: Andre hears that Compliance does not allow this client, which is not so.
+    It is our own rule that is over, for every client. Neither its name nor the way to renew it reaches the audit job:
+    Compliance says ``andre_review``, as for a sanctions hit."""
+    house.until("CONTRACT")
+    house.signs()
+    assert house.compliance.search() == 200
+    house.until("CLEARANCE", waits_for="NOT_ALLOWED")
+    house.passes(hours=2)
+    assert house.finance.invoices() == [] and house.letters == []
+    (mail,) = [m for m in house.mail.to(ANDRE_READS) if "[NOT_ALLOWED]" in m["text"]]
+    assert house.compliance.expired() == ["US-OFAC-04"] and "US-OFAC-04" not in mail["text"]
+    house.compliance.renew()
+    house.until("ACCESS")                                                                   # by itself, within the hour
+
+
+@pytest.mark.parametrize("house", ["2026-12-24T20:00:00+00:00"], indirect=True, ids=["eve"])
+def test_a_client_who_paid_as_a_rule_ended_waits_and_goes_on_by_himself_after_the_renewal(house):
+    house.to_payment()
+    pressed = house.presses()
+    house.passes(hours=3)
+    assert house.compliance.expired() == []
+    house.finance.pay(url=pressed.headers["location"])
+    house.clock.advance(hours=2)                                                            # midnight, UTC
+    house._tell_time()
+    house.until("PAYMENT", waits_for="NOT_ALLOWED")
+    house.passes(hours=3)
+    assert house.compliance.expired() == ["US-OFAC-04"] and house.store_reads == 0
+    assert house.browser("GET", house.link("pay")).status_code == 404
+    told = house.presses()
+    assert told.status_code == 200 and "We have received your payment" in told.text
+    assert house.letters == [PAY] and house.invoice["status"] == "paid"
+    house.compliance.renew()
+    house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
