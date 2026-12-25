@@ -1,0 +1,358 @@
+"""The real clients of detection-py and orchestrator-go against their answers (tests/store_programs.py)."""
+
+import json
+from datetime import timedelta
+
+import httpx
+import pytest
+from net_detection import NO, SILENT, WAIT, HttpDetection
+from net_orchestrator import HttpOrchestrator
+from plugs import StoreAudit
+from ports import No, NotYet, Silent
+from standins import World, order, page
+from store_programs import KEY, KID, OPERATOR, REASONS, DetectionProgram, OrchestratorProgram
+from test_03_walks import STRAIGHT, mails
+from ways_out import WAITS
+
+SHOP = "shop.1-a"
+
+
+def clients(d, o=None):
+    detection = HttpDetection("http://detection.example", KID, KEY, d.transport())
+    return detection, HttpOrchestrator(
+        "https://orchestrator.example", OPERATOR, (o or OrchestratorProgram(d)).transport()
+    )
+
+
+@pytest.fixture
+def d():
+    out = DetectionProgram()
+    out.stores[SHOP] = None
+    return out
+
+
+def test_a_store_is_read_scanned_and_shown(d):
+    plug = StoreAudit(*clients(d))
+    assert plug.check_access(SHOP) and not plug.access_gone(SHOP) and plug.access_gone("shop-9")
+    r = plug.run(SHOP, "aj-1", 7)
+    assert (r.client_id, r.try_no, r.source) == (SHOP, 7, {"scan_id": "scan-1", "snapshot_id": "snap-1"})
+    assert r.data.endswith(b"\n") and json.loads(r.data)["scan_id"] == "scan-1"  # the exact bytes
+    assert plug.document(SHOP, r.data) == b"<!doctype html><p>report</p>"
+    assert d.seen[0] == ("GET", "/stores/shop.1-a/status")
+
+
+def test_every_reason_of_detection_has_one_meaning():
+    assert set(REASONS) == set(WAIT) | NO | SILENT
+    assert len(REASONS) == len(WAIT) + len(NO) + len(SILENT)
+
+
+@pytest.mark.parametrize("reason", REASONS)
+@pytest.mark.parametrize("which", ["sync", "scan"])
+def test_a_reason_means_the_same_from_both_programs(d, reason, which):
+    detection, orchestrator = clients(d)
+    d.stores[SHOP] = "snap-0"
+    d.reason = reason
+    with pytest.raises((No, NotYet, Silent)) as e:
+        (detection.sync if which == "sync" else orchestrator.scan)(SHOP)
+    kind = NotYet if reason in WAIT else No if reason in NO else Silent
+    assert type(e.value) is kind and e.value.code == reason
+    if kind is NotYet:
+        assert timedelta(minutes=2) <= e.value.wait <= timedelta(hours=6)
+
+
+def test_only_no_connection_means_no_connection(d):
+    plug = StoreAudit(*clients(d))
+    d.reason = "STORE_CONFIG_INVALID"
+    for ask in (plug.check_access, plug.access_gone):
+        with pytest.raises(Silent) as e:
+            ask(SHOP)
+        assert e.value.code == "STORE_CONFIG_INVALID"
+
+
+def test_a_scan_that_runs_for_somebody_else_is_waited_for(d):
+    o = OrchestratorProgram(d)
+    o.busy = True
+    with pytest.raises(NotYet) as e:
+        clients(d, o)[1].scan(SHOP)
+    assert (e.value.code, e.value.alert) == ("SCAN_IN_PROGRESS", False)
+
+
+@pytest.mark.parametrize(
+    "more, kind, why",
+    [
+        ({"client_id": "shop-2"}, No, "WRONG_CLIENT"),
+        ({"store_snapshot_id": "snap-9"}, Silent, "ANOTHER_SNAPSHOT"),
+        ({"store_snapshot_id": None}, Silent, "UNREADABLE"),
+        ({"ledger_verify": {"valid": False}}, No, "SCAN_NOT_ON_LEDGER"),
+        ({"ledger_verify": {"valid": "true"}}, No, "SCAN_NOT_ON_LEDGER"),
+        ({"ledger_verify": None}, No, "SCAN_NOT_ON_LEDGER"),
+        ({"non_live_data_source": True}, No, "NOT_A_STORES_DATA"),
+        ({"tenant_defaulted": True}, No, "NOT_A_STORES_DATA"),
+    ],
+)
+def test_a_scan_that_is_not_ours_is_not_used(d, more, kind, why):
+    o = OrchestratorProgram(d)
+    o.more = more
+    with pytest.raises(kind) as e:
+        StoreAudit(*clients(d, o)).run(SHOP, "aj-1", 0)
+    assert e.value.code == why
+
+
+def answers(status, **kw):
+    return httpx.MockTransport(lambda req: httpx.Response(status, **kw))
+
+
+@pytest.mark.parametrize(
+    "status, why",
+    [
+        (401, "DETECTION_ANSWERS_401"),
+        (403, "DETECTION_ANSWERS_403"),
+        (503, "NO_ANSWER"),
+        (500, "NO_ANSWER"),
+        (302, "NO_ANSWER"),
+        (404, "DETECTION_ANSWERS_404"),
+    ],
+)
+@pytest.mark.parametrize(
+    "body", [b"", b"[]", b'{"detail": "words"}', b'{"detail": {"reason": 5}}', b'{"detail": {"reason": "a b"}}']
+)
+def test_an_answer_without_a_reason_is_never_a_no(status, why, body):
+    d = HttpDetection("http://detection.example", KID, KEY, answers(status, content=body))
+    for ask in (d.status, d.sync, lambda c: d.report(c, b"{}")):
+        with pytest.raises(Silent) as e:
+            ask(SHOP)
+        assert e.value.code == why
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_key_is_a_wrong_setting_whatever_word_stands_in_it(status):
+    said = answers(status, json={"detail": {"reason": "STORE_CURRENCY_UNSUPPORTED"}})
+    with pytest.raises(Silent, match=f"DETECTION_ANSWERS_{status}"):
+        HttpDetection("http://detection.example", KID, KEY, said).sync(SHOP)
+
+
+def test_an_unknown_reason_is_not_a_no():
+    d = HttpDetection("http://detection.example", KID, KEY, answers(409, json={"detail": {"reason": "NEW_CODE"}}))
+    with pytest.raises(Silent, match="NEW_CODE"):
+        d.sync(SHOP)
+
+
+@pytest.mark.parametrize(
+    "status, kind, why",
+    [
+        (400, No, "SCAN_REFUSED"),
+        (422, No, "SCAN_REFUSED"),
+        (401, Silent, "ORCHESTRATOR_ANSWERS_401"),
+        (403, Silent, "ORCHESTRATOR_ANSWERS_403"),
+        (429, Silent, "ORCHESTRATOR_ANSWERS_429"),
+        (502, Silent, "NO_ANSWER"),
+    ],
+)
+def test_the_orchestrators_other_answers(status, kind, why):
+    o = HttpOrchestrator("https://orchestrator.example", OPERATOR, answers(status, json={"error": "words"}))
+    with pytest.raises(kind) as e:
+        o.scan(SHOP)
+    assert e.value.code == why
+
+
+def test_the_fixture_shop_is_no_client():
+    said = {"error": "fixture scans are disabled", "reason": "FIXTURE_SCAN_DISABLED"}
+    with pytest.raises(No, match="FIXTURE_SCAN_DISABLED"):
+        HttpOrchestrator("https://orchestrator.example", OPERATOR, answers(403, json=said)).scan("fixture-pool")
+
+
+@pytest.mark.parametrize("reason", ["REPORT_REFUSED", "RESULT_HASH_MISMATCH", "RESULT_NOT_READABLE"])
+def test_a_refused_report_is_a_no_and_a_changed_page_is_no_answer(reason):
+    d = HttpDetection("http://detection.example", KID, KEY, answers(422, json={"detail": {"reason": reason}}))
+    with pytest.raises(No, match=reason):
+        d.report(SHOP, b"{}")
+    d = HttpDetection(
+        "http://d.example", KID, KEY, answers(200, content=b"page", headers={"X-Report-SHA256": "0" * 64})
+    )
+    with pytest.raises(Silent, match="UNREADABLE"):
+        d.report(SHOP, b"{}")
+
+
+def test_a_result_that_is_too_large_is_a_no_and_not_an_outage(monkeypatch):
+    monkeypatch.setattr("net_orchestrator.RESULT_MAX", 10)
+    with pytest.raises(No, match="RESULT_TOO_LARGE"):
+        HttpOrchestrator("https://o.example", OPERATOR, answers(200, content=b"x" * 11)).scan(SHOP)
+    d = HttpDetection("http://d.example", KID, KEY, answers(413, content=b""))
+    with pytest.raises(No, match="RESULT_TOO_LARGE"):
+        d.report(SHOP, b"{}")
+
+
+@pytest.mark.parametrize("kid, key", [("", KEY), (KID, ""), (KID, "AB" * 32), (KID, "5a" * 31), ("a\nb", KEY)])
+def test_a_wrong_key_refuses_the_start_without_showing_it(kid, key):
+    with pytest.raises(ValueError) as e:
+        HttpDetection("http://detection.example", kid, key)
+    assert not key or key not in str(e.value)
+    assert KEY not in repr(vars(HttpDetection("http://detection.example", KID, KEY)))
+
+
+class StoreWorld(World):
+    """The whole job on the two real clients."""
+
+    def __init__(self, folder):
+        super().__init__(folder)
+        self.detection = DetectionProgram(lambda raw: page("report"))
+        self.orchestrator = OrchestratorProgram(self.detection)
+
+    def desk(self):
+        out = super().desk()
+        out.near.audits["store_audit"] = StoreAudit(*clients(self.detection, self.orchestrator))
+        self.detection.stores.setdefault("shop-1", None)
+        return out
+
+
+def test_the_whole_job_over_the_real_clients(tmp_path):
+    w = StoreWorld(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job, to="DELIVERED")
+    assert (
+        w.states_of(desk, job) == STRAIGHT[: len(w.states_of(desk, job))] and desk.book.jobs[job].state == "DELIVERED"
+    )
+    assert (w.detection.syncs, w.orchestrator.scans) == (1, 1)
+
+
+@pytest.mark.parametrize("reason, most", [("STORE_BUDGET_EXHAUSTED", 5), ("STORE_READS_DISABLED", 25)])
+def test_a_wait_asks_seldom_is_no_hold_and_goes_on_by_itself(tmp_path, reason, most):
+    w = StoreWorld(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job, to="AUDIT")
+    w.detection.reason, w.detection.seen = reason, []
+    for _ in range(3 * 24):
+        w.clock.advance(minutes=20)
+        desk.tick()
+    j = desk.book.jobs[job]
+    asked = [s for s in w.detection.seen if s[1] == "/stores/sync"]
+    assert (j.state, j.hold) == ("AUDIT", None) and 3 < len(asked) <= most
+    assert desk.view(job)["waits_for"] == [reason] and reason in j.alerts
+    w.detection.reason = None
+    w.clock.advance(hours=7)
+    w.walk(desk, job, to="DELIVERED")
+    assert desk.book.jobs[job].state == "DELIVERED" and w.orchestrator.scans == 1
+
+
+def test_a_read_that_runs_already_is_waited_for_without_a_word_to_andre(tmp_path):
+    w = StoreWorld(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job, to="AUDIT")
+    w.detection.reason = "STORE_SYNC_IN_PROGRESS"
+    for _ in range(9):
+        desk.tick()
+        w.clock.advance(minutes=11)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold) == ("AUDIT", None) and not j.alerts.get("STORE_SYNC_IN_PROGRESS")
+
+
+def test_a_trouble_of_the_store_that_stays_holds_after_three_reads(tmp_path):
+    w = StoreWorld(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job, to="AUDIT")
+    w.detection.reason, w.detection.seen = "STORE_UNAVAILABLE", []
+    for _ in range(20):
+        w.clock.advance(minutes=61)
+        desk.tick()
+    asked = [s for s in w.detection.seen if s[1] == "/stores/sync"]
+    assert desk.book.jobs[job].hold_detail == "TOO_MANY_TRIES" and len(asked) == 3
+
+
+def test_every_wait_has_a_way_out():
+    assert {*WAIT, "SCAN_IN_PROGRESS"} <= set(WAITS)
+
+
+def test_audits_that_were_begun_and_interrupted_are_counted(tmp_path):
+    w = World(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order(product="site_audit"))
+    w.walk(desk, job, to="AUDIT")
+    asked = []
+
+    def interrupted(request_id, client):
+        asked.append(request_id)
+        return {"client_id": client, "audit_id": "site-1", "status": "interrupted"}
+
+    desk.near.audits["site_audit"].seo.audit = interrupted
+    for _ in range(12):
+        desk.tick()
+        w.clock.advance(minutes=61)
+    assert desk.book.jobs[job].hold_detail == "TOO_MANY_TRIES" and len(set(asked)) == len(asked) == 3
+
+
+# ---- big stores: measured before the invoice, read in steps
+def at_access(tmp_path):
+    w = StoreWorld(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job, to="ACCESS")
+    return w, desk, job
+
+
+def test_a_store_that_cannot_be_read_ends_before_the_invoice_and_the_client_is_told_once(tmp_path):
+    w, desk, job = at_access(tmp_path)
+    w.detection.size = {"readable": "no", "orders_in_window": 5000, "reason": "STORE_TOO_LARGE"}
+    w.faults["mail.send"] = ["lost"]
+    w.walk(desk, job, to="CLOSING")
+    del w.detection.stores["shop-1"]  # the client's access is given back
+    w.walk(desk, job)
+    j = desk.book.jobs[job]
+    assert j.state == "CLOSED_UNPAID" and w.invoices == {} and "STORE_CANNOT_BE_READ" in j.alerts
+    assert len(mails(w, "store_cannot_be_audited")) == 1
+
+
+@pytest.mark.parametrize("how", ["unknown", "silent", "refused", "nonsense", "no number"])
+def test_no_invoice_before_the_word_yes(tmp_path, how):
+    w, desk, job = at_access(tmp_path)
+    d = w.detection
+    if how in ("silent", "refused"):
+        d.reason = {"silent": "STORE_UNAVAILABLE", "refused": "STORE_AUTH_REFUSED"}[how]
+    else:
+        d.size = {"unknown": {"readable": "unknown"}, "nonsense": {"readable": True}}.get(
+            how, {"orders_in_window": None}
+        )
+    for _ in range(12):
+        desk.tick()
+        w.clock.advance(minutes=30)
+    asked = sum(p == "/stores/measure" for _, p in d.seen)
+    assert desk.book.jobs[job].state == "ACCESS" and w.invoices == {} and 1 <= asked <= 8
+    d.reason, d.size = None, {}
+    w.clock.advance(hours=7)
+    w.walk(desk, job, to="DELIVERED")
+    assert desk.book.jobs[job].state == "DELIVERED"
+
+
+def test_a_big_store_is_read_in_steps_two_minutes_apart_and_no_step_is_a_try(tmp_path):
+    w = StoreWorld(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job, to="AUDIT")
+    w.detection.reason, w.detection.seen = "STORE_READ_NOT_FINISHED", []
+    for _ in range(40):
+        desk.tick()
+        w.clock.advance(minutes=1)
+    j = desk.book.jobs[job]
+    steps = len(w.detection.seen)
+    assert (j.state, j.hold) == ("AUDIT", None) and 18 <= steps <= 21 and "STORE_READ_NOT_FINISHED" not in j.alerts
+    w.detection.reason = None
+    for _ in range(3):
+        desk.tick()
+        w.clock.advance(minutes=1)
+    assert desk.book.jobs[job].result_sha and w.orchestrator.scans == 1
+
+
+def test_a_read_that_never_ends_comes_to_andre(tmp_path, monkeypatch):
+    monkeypatch.setattr("worker.WAITS_A_DAY", 20)
+    w = StoreWorld(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job, to="AUDIT")
+    w.detection.reason, w.detection.seen = "STORE_READ_NOT_FINISHED", []
+    for _ in range(60):
+        desk.tick()
+        w.clock.advance(minutes=2)
+    assert desk.book.jobs[job].hold_detail == "TOO_MANY_TRIES" and len(w.detection.seen) == 20

@@ -1,0 +1,334 @@
+"""The audit desk: opens the data folder, checks it against the ledger, takes orders, takes Andre's four acts, runs
+the worker.
+
+This is the entry point of the first version. There is no HTTP route, no real neighbour and no deployment yet."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import secrets
+import threading
+from typing import Any, Callable, Mapping
+
+import states as st
+from book import Book, Job
+from clock import Clock, Timekeeper
+from errors import BrokenLog, Refused, Unavailable
+from founder import FounderGate
+from journal import Journal
+from ledger import Ledger, canonical
+from links import ReportLinks
+from ports import Neighbours, No, Silent
+from settings import Settings
+from store import DataDirLock, RecordLog
+from ways_out import act, way
+from worker import SOW_OF, Worker
+
+MAX_OPEN = 20
+_CLIENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
+_PRICE = re.compile(r"[1-9][0-9]{0,6}\.[0-9]{2}\Z")
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{7,99}\Z")
+_EMAIL = re.compile(r"[^\s@<>,;:\"]{1,64}@[A-Za-z0-9.-]{1,190}\Z")
+_REASON = re.compile(r"[A-Z][A-Z_]{2,40}\Z")
+ACTS = {"continue": None, "stop": st.EV_STOP, "release": None, "reject": st.EV_REJECT, "seen": None}
+
+
+class AuditDesk:
+    def __init__(
+        self,
+        data_dir: str,
+        ledger: Ledger,
+        near: Neighbours,
+        founder: FounderGate,
+        clock: Clock,
+        prices: Mapping[str, str],
+        killed: Callable[[str], bool] = lambda job: False,
+        *,
+        link_key: bytes,
+        settings: Settings = Settings(),
+    ):
+        self.founder, self.near, self.prices = founder, near, dict(prices)
+        self._dir_lock = DataDirLock(data_dir)
+        try:
+            self.log = RecordLog(data_dir)
+            self.book = Book()
+            self.journal = Journal(self.log, ledger, self.book.apply, Timekeeper(clock))
+            self.links = ReportLinks(self.book, self.journal, near.files, link_key)
+            try:
+                self.journal.check()
+            except Unavailable:
+                pass  # it starts, does nothing and serves nothing, says so in ``health``, and asks again at each tick
+        except BaseException:
+            self._dir_lock.release()
+            raise
+        self.worker = Worker(self.journal, self.book, near, self.links, killed, settings)
+        self._one_worker = threading.Lock()
+
+    def close(self) -> None:
+        # a record that is being written is finished first: afterwards the folder may have a new owner
+        with self.journal.lock:
+            self.log.closed = True
+            self._dir_lock.release()
+
+    # ---- orders
+    def take(self, order: Any) -> str:
+        """The same order again is the same job, also after its end: ``view`` says in which state it is. Returns the job
+        id."""
+        try:
+            return self._take(order)
+        except Refused as no:
+            if no.reason != "ORDER_FORM":  # an order somebody meant: Andre hears how many, and why
+                self.worker.refused[no.reason] = self.worker.refused.get(no.reason, 0) + 1
+            raise
+
+    def _take(self, order: Any) -> str:
+        clean = self._order(order)
+        job = "aj-" + hashlib.sha256(clean["order_id"].encode()).hexdigest()[:32]
+        with self.journal.lock:
+            self.journal.settle()
+            known = self.book.jobs.get(job)
+            if known:
+                kept = self._kept_order(known)
+                same = (known.client, known.product) == (clean["client_id"], clean["product"])
+                if not same or (kept is not None and kept != clean):
+                    raise Refused("ORDER_ID_USED")
+                return job
+            open_ = [j for j in list(self.book.jobs.values()) if j.open]
+            if any(j.client == clean["client_id"] for j in open_):
+                raise Refused("CLIENT_HAS_AN_OPEN_JOB")
+            if len(open_) >= MAX_OPEN:
+                raise Refused("TOO_MANY_OPEN_JOBS")
+            try:
+                kept = self.near.files.put(job, "order", canonical({"nonce": secrets.token_hex(16), "body": clean}))
+            except Silent:
+                raise Unavailable("FILES_SILENT") from None
+            except No as n:
+                raise Refused(n.code) from None
+            self.journal.commit(
+                "job_taken",
+                {
+                    "job": job,
+                    "order_id": clean["order_id"],
+                    "client": clean["client_id"],
+                    "product": clean["product"],
+                    "order_sha256": kept,
+                },
+            )
+            return job
+
+    def _kept_order(self, j: Job) -> dict | None:
+        """None: deleted at the end of the job, so there is nothing left to compare with."""
+        try:
+            return json.loads(self.near.files.get(j.id, "order", j.order_sha))["body"]
+        except No:
+            if not j.open:
+                return None
+            raise Unavailable("FILE_GONE") from None
+        except Silent:
+            raise Unavailable("FILES_SILENT") from None
+
+    def _order(self, o: Any) -> dict:
+        if not isinstance(o, dict) or set(o) != {"order_id", "client_id", "product", "price", "contact", "facts"}:
+            raise Refused("ORDER_FORM")
+        contact = o["contact"]
+        ok = (
+            all(isinstance(o[k], str) for k in ("order_id", "client_id", "product", "price"))
+            and _ID.match(o["order_id"])
+            and _CLIENT.match(o["client_id"])
+            and _PRICE.match(o["price"])
+            and isinstance(contact, dict)
+            and set(contact) == {"email"}
+            and isinstance(contact["email"], str)
+            and _EMAIL.match(contact["email"])
+            and isinstance(o["facts"], dict)
+            and not {"legal_documents", "sanctions_attestation_id"} & set(o["facts"])  # Legal's and Compliance's own
+        )
+        if not ok:
+            raise Refused("ORDER_FORM")
+        said = [o["facts"].get("flags"), o["facts"].get("claims")]
+        if not all(isinstance(v, dict) and v and None not in v.values() for v in said) or None in o["facts"].values():
+            raise Refused("CLIENT_STATEMENT_MISSING")  # a question back to the client: never a value of ours
+        if o["product"] not in SOW_OF or o["product"] not in self.near.audits:
+            raise Refused("PRODUCT_NOT_SOLD")
+        if self.prices.get(o["product"]) != o["price"]:
+            raise Refused("NOT_THE_FIXED_PRICE")
+        try:
+            clean = json.loads(canonical(o))
+        except (TypeError, ValueError):
+            raise Refused("ORDER_FORM") from None
+        if len(canonical(clean)) > 60_000:
+            raise Refused("ORDER_FORM")
+        return clean
+
+    def cancel(self, job: str) -> None:
+        """The client's wish. Before money it closes the job; afterwards Andre decides."""
+        with self.journal.lock:
+            self.journal.settle()
+            j = self._job(job)
+            if not j.ended and not j.cancelled:
+                self.journal.commit("cancel", {"job": job})
+        self.nudge(job)
+
+    # ---- Andre
+    def act(
+        self,
+        token: str | None,
+        what: str,
+        job: str,
+        move: int,
+        *,
+        number: int,
+        sha256: str | None = None,
+        hold: int | None = None,
+        finding: int | None = None,
+        reason: str = "NO_REASON_GIVEN",
+    ) -> None:
+        """Every act says what it is for: the ``move`` and its own ``number`` from the screen (``view``), the report
+        he looked at (``sha256``) for release and reject, the ``hold`` for continue, the ``finding`` for
+        seen (money that moved after the end). The last act sent again is
+        already recorded; one that was overtaken by a later act is dead."""
+        self.founder.verify(token)
+        if what not in ACTS or not isinstance(reason, str) or not _REASON.match(reason):
+            raise Refused("ACT_FORM")
+        data = {"act": what, "sha256": sha256, "hold": hold, "finding": finding, "reason": reason}
+        with self.journal.lock:
+            j = self._numbered(job, move, number, data)
+            if j is None:
+                return
+            if (finding is not None) != (what == "seen"):
+                raise Refused("ACT_FORM")
+            if what == "seen" and (type(finding) is not int or finding != j.finding):
+                raise Refused("ANOTHER_FINDING")
+            event = ACTS[what]
+            if event and isinstance(st.outcome(j.state, event), st.Refuse):
+                raise Refused("NOT_IN_THIS_STATE")
+            on_report = what in ("release", "reject")
+            if (sha256 is not None and not on_report) or (hold is not None and what != "continue"):
+                raise Refused("ACT_FORM")
+            if on_report:
+                if j.state != st.RELEASE:
+                    raise Refused("NOT_IN_THIS_STATE")
+                if not j.report_sha or sha256 != j.report_sha:
+                    raise Refused("ANOTHER_REPORT")
+                if what == "reject" and j.rejects >= 2:
+                    raise Refused("REJECTED_TWICE")
+            if what == "continue" and (type(hold) is not int or j.hold is None or hold != j.hold_no):
+                raise Refused("ANOTHER_HOLD")
+            if what == "stop" and j.state in (st.REFUND_DUE, st.CLOSING) and reason == "NO_REASON_GIVEN":
+                raise Refused("REASON_NEEDED")
+            if what != "continue" and j.act and j.act.what == "stop":
+                raise Refused("ALREADY_STOPPED")
+            self.journal.commit("act", {"job": job, "n": move, "number": number, **data})
+            self.nudge(job)
+
+    def _numbered(self, job: str, move: int, number: int, data: dict) -> Job | None:
+        """The job, when this is a new act on the present screen. None: it is the last act once more."""
+        if type(move) is not int or type(number) is not int:
+            raise Refused("ACT_FORM")
+        self.journal.settle()
+        j = self._job(job)
+        last = j.last_act or {}
+        if number == j.acts and last.get("n") == move and all(last.get(k) == v for k, v in data.items()):
+            return None
+        if number != j.acts + 1:
+            raise Refused("OLD_ACT")
+        if move != j.n:
+            raise Refused("OLD_MOVE_NUMBER")
+        if j.ended and data.get("act") != "seen":
+            raise Refused("NOT_IN_THIS_STATE")
+        return j
+
+    def correct_address(self, token: str | None, job: str, move: int, email: str, reason: str, *, number: int) -> None:
+        """Andre's fifth act. From now on every message goes to ``email``. If the report was already sent, its link ends
+        and a new one goes out, after all gates were asked again. The address is kept in a file, never in the log."""
+        self.founder.verify(token)
+        if not isinstance(reason, str) or not _REASON.match(reason):
+            raise Refused("ACT_FORM")
+        if not isinstance(email, str) or not _EMAIL.match(email):
+            raise Refused("ADDRESS_FORM")
+        with self.journal.lock:
+            try:
+                same = self.worker._address(self._job(job)) == email
+                j = self._numbered(job, move, number, {"act": None, "reason": reason} if same else {"another": True})
+                if j is None:
+                    return
+                if isinstance(st.outcome(j.state, st.EV_ADDRESS), st.Refuse):
+                    raise Refused("NOT_IN_THIS_STATE")
+                if j.stopped:
+                    raise Refused("ALREADY_STOPPED")
+                if same:
+                    raise Refused("SAME_ADDRESS")
+                body = {"nonce": secrets.token_hex(16), "body": {"email": email}}
+                kept = self.near.files.put(job, "contact", canonical(body))
+            except Silent:
+                raise Unavailable("FILES_SILENT") from None
+            except No as n:
+                raise Refused(n.code) from None
+            data = {"job": job, "n": move, "number": number, "contact": kept, "reason": reason}
+            self.journal.commit("address", data)
+            self.nudge(job)
+
+    def _job(self, job: str) -> Job:
+        j = self.book.jobs.get(job)
+        if j is None:
+            raise Refused("NO_SUCH_JOB")
+        return j
+
+    # ---- running
+    def nudge(self, job: str) -> None:
+        """An event, a mail, a tap: look sooner. It says nothing about what is true."""
+        self.worker.stir(job)
+
+    def tick(self) -> int:
+        with self._one_worker:
+            if not self.journal.checked:
+                try:
+                    self.journal.check()
+                except Unavailable:
+                    return 0
+            return self.worker.tick()
+
+    def view(self, job: str) -> dict:
+        """What a screen shows: codes and numbers, nothing private."""
+        j = self._job(job)
+        causes = [] if j.at_rest else list(self.worker.waits.get(j.id, []))
+        if j.hold:
+            causes.insert(0, j.hold)
+        return {
+            "job": j.id,
+            "state": j.state,
+            "move": j.n,
+            "stopped": j.stopped,
+            "hold": j.hold,
+            "hold_detail": j.hold_detail,
+            "hold_number": j.hold_no if j.hold else None,
+            "finding": j.finding,
+            "next_act": j.acts + 1,
+            "waits_for": [] if j.at_rest else list(self.worker.waits.get(j.id, [])),
+            "ways_out": {c: {"needs": way(c).needs, "looks_again": way(c).again} for c in causes},
+            "ends_with": act(j.state, j.finding is not None),
+            "report_sha256": j.report_sha,
+            "address_corrected": j.addresses,
+        }
+
+    def health(self) -> dict:
+        why = (
+            self.journal.broken
+            or ("LOG_WRITE_FAULT" if self.log.fault else None)
+            or ("NOT_CHECKED_YET" if not self.journal.checked else None)
+            or ("CLOCK_UNSURE" if not self.worker.time.sure else None)
+            or self.worker.standing()
+        )
+        return {
+            "ok": why is None and not self.worker.errors,
+            "why": why,
+            "restart": why == "WORKER_STANDS",  # only then can a new process help; every other red is for a person
+            "ledger": getattr(self.journal.ledger, "why", "") or None,
+            "errors": dict(self.worker.errors),
+            "open": sum(j.open for j in list(self.book.jobs.values())),
+        }
+
+
+__all__ = ["AuditDesk", "BrokenLog"]

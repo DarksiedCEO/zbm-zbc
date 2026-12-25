@@ -1,0 +1,121 @@
+"""The two audits behind one plug (D1 is open: which one is sold is Andre's decision). A job never changes from one to
+the other."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from datetime import timedelta
+
+from ports import NewTry, No, NotYet, Result, Silent, code
+
+
+def _text(body: Any, *names: str) -> list[str]:
+    if not isinstance(body, dict):
+        raise Silent("UNREADABLE")
+    out = [body.get(n) for n in names]
+    if not all(isinstance(v, str) and v for v in out):
+        raise Silent("UNREADABLE")
+    return out
+
+
+def _connected(body: Any, client: str) -> bool:
+    """detection answers ``connected: false`` for every trouble it has, with a reason. Only NOT_CONNECTED means that
+    there
+    is no connection; any other reason means that it cannot tell."""
+    if _text(body, "client_id") != [client]:
+        raise No("WRONG_CLIENT")
+    if not isinstance(body.get("connected"), bool):
+        raise Silent("UNREADABLE")
+    if not body["connected"] and body.get("reason") != "NOT_CONNECTED":
+        raise Silent(code(body.get("reason")))
+    return body["connected"]
+
+
+class StoreAudit:
+    """detection-py reads the store (sync), orchestrator-go scans it. Neither has a key: each call is a new one."""
+
+    repeatable = False
+
+    def __init__(self, detection: Any, orchestrator: Any):
+        self.detection, self.orchestrator = detection, orchestrator
+
+    def check_access(self, client: str) -> bool:
+        return _connected(self.detection.status(client), client)
+
+    def access_gone(self, client: str) -> bool:
+        return not self.check_access(client)
+
+    def measure(self, client: str) -> dict | None:
+        """Before there is an invoice: can this store be read at all? Only the words yes and no are an answer."""
+        body = self.detection.measure(client)
+        if "client_id" in body and body["client_id"] != client:
+            raise No("WRONG_CLIENT")
+        (word,), orders = _text(body, "readable"), body.get("orders_in_window")
+        if word == "unknown":
+            raise NotYet("STORE_NOT_MEASURED", timedelta(hours=1))
+        if word not in ("yes", "no") or type(orders) is not int or orders < 0:
+            raise Silent("UNREADABLE")
+        return {"readable": word, "orders": orders, "reason": code(body.get("reason")) if word == "no" else ""}
+
+    def run(self, client: str, job: str, try_no: int) -> Result:
+        owner, ours = _text(self.detection.sync(client), "client_id", "snapshot_id")
+        if owner != client:
+            raise No("WRONG_CLIENT")
+        data = self.orchestrator.scan(client)
+        try:
+            scan = json.loads(data)
+        except (ValueError, TypeError):
+            raise Silent("UNREADABLE") from None
+        who, scan_id, snapshot = _text(scan, "client_id", "scan_id", "store_snapshot_id")
+        if who != client:
+            raise No("WRONG_CLIENT")
+        if snapshot != ours:
+            raise Silent("ANOTHER_SNAPSHOT")  # somebody else read the store in between: read it again
+        if scan.get("tenant_defaulted") is not False or scan.get("non_live_data_source") is not False:
+            raise No("NOT_A_STORES_DATA")
+        chain = scan.get("ledger_verify")
+        if not isinstance(chain, dict) or chain.get("valid") is not True:
+            raise No("SCAN_NOT_ON_LEDGER")
+        return Result(who, try_no, {"scan_id": scan_id, "snapshot_id": snapshot}, data)
+
+    def document(self, client: str, result: bytes) -> bytes:
+        return self.detection.report(client, result)
+
+
+class SiteAudit:
+    """seo-py: the same request id is the same audit. Andre starts the paid run and the render there."""
+
+    repeatable = True
+
+    def __init__(self, seo: Any):
+        self.seo = seo
+
+    def check_access(self, client: str) -> bool:
+        return _connected(self.seo.domain(client), client)
+
+    def access_gone(self, client: str) -> bool:
+        return True  # a public site is read: there is no access to give back
+
+    def measure(self, client: str) -> dict | None:
+        return None  # Andre starts each site audit himself
+
+    def run(self, client: str, job: str, try_no: int) -> Result:
+        body = self.seo.audit(f"{job}:site:{try_no}", client)
+        who, status, audit_id = _text(body, "client_id", "status", "audit_id")
+        if who != client:
+            raise No("WRONG_CLIENT")
+        if status == "interrupted":
+            raise NewTry()
+        if status == "needs_andre":
+            raise NotYet("NEEDS_ANDRE")
+        if status == "running":
+            raise NotYet("RUNNING", alert=False)
+        if status != "completed":
+            raise Silent("UNREADABLE")
+        data = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+        return Result(who, body.get("try_no", try_no), {"audit_id": audit_id}, data)
+
+    def document(self, client: str, result: bytes) -> bytes:
+        return self.seo.document(json.loads(result)["audit_id"])

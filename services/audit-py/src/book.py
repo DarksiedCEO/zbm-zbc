@@ -1,0 +1,288 @@
+"""The jobs as the log tells them. ``apply`` is the ONLY thing that changes a job: live after a commit, and again at
+every start.
+
+The log and the ledger carry ids, codes, hashes and times. Names, addresses, prices, findings and tokens are in the
+kept files, which can be deleted; a log line is for ever."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from clock import parse_iso
+from errors import BrokenLog
+from states import AUDIT, DELIVERED, DELIVERY, DOCUMENT, ENDS, RELEASE, TAKEN, allowed_moves
+
+_MOVES = allowed_moves()
+
+
+@dataclass
+class Call:
+    """One outside call: intended, and perhaps answered (``yes``, ``no``, ``later``)."""
+
+    at: datetime | None
+    request: str | None
+    answer: str | None = None
+    code: str = ""
+    facts: dict = field(default_factory=dict)
+
+
+@dataclass
+class Link:
+    token_sha256: str
+    report_sha256: str
+    request: str  # the kept file with the token
+    expires_at: datetime
+    ended: bool = False
+    opened: bool = False
+
+
+@dataclass
+class Act:
+    what: str
+    sha256: str | None
+    reason: str
+
+
+@dataclass
+class Job:
+    id: str
+    order_id: str
+    client: str
+    product: str
+    order_sha: str
+    since: datetime | None  # in this state; None: not known yet, see Book._when
+    state: str = TAKEN
+    n: int = 0  # moves made
+    money_seen: bool = False  # never goes back
+    cancelled: bool = False
+    act: Act | None = None  # Andre's word in this state
+    again_for: int | None = None  # the hold that his ``continue`` was for
+    acts: int = 0  # Andre's acts so far; the next one carries acts + 1
+    last_act: dict | None = None
+    contact_sha: str | None = None  # the corrected address; None: the one in the order
+    addresses: int = 0
+    link: Link | None = None  # the newest one; every earlier one has ended
+    links: int = 0
+    send_again: bool = False
+    stopped: bool = False  # Andre stopped it, for good
+    words: int = 0  # acts and wishes so far: the worker sees that a new one came in
+    rejects: int = 0
+    hold: str | None = None
+    hold_no: int = 0  # the number of the record that set it
+    hold_detail: str = ""
+    hold_since: datetime | None = None
+    held: timedelta = timedelta(0)  # in this state: a deadline does not run during a hold
+    silent: str | None = None  # who does not answer
+    silent_since: datetime | None = None
+    calls: dict[str, Call] = field(default_factory=dict)
+    tries: dict[str, int] = field(default_factory=dict)
+    alerts: dict[str, str] = field(default_factory=dict)
+    legal_ref: dict | None = None
+    msa_ref: dict | None = None
+    invoice: str | None = None
+    invoice_sha: str | None = None
+    result_sha: str | None = None
+    report_sha: str | None = None
+    delivered: bool = False  # once, for good
+    money_word: str = ""  # Finance's last words about the money, and a seal of the amounts
+    money_mark: str = ""
+    money_moved: datetime | None = None
+    finding: int | None = None  # the record of a money movement after the end that Andre has not seen
+    trimmed: bool = False  # the keeping time is over: at most the released report is left
+    wipe_due: bool = False
+    wiped: bool = False
+    at_rest: bool = False  # nothing about this job can change any more
+
+    @property
+    def link_lives(self) -> bool:
+        """By the records alone; its time is compared where it is opened."""
+        fine = self.link is not None and not self.link.ended and self.link.report_sha256 == self.report_sha
+        return fine and not self.stopped and not self.wipe_due and self.state in (DELIVERY, DELIVERED)
+
+    @property
+    def ended(self) -> bool:
+        return self.state in ENDS
+
+    @property
+    def asked_again(self) -> bool:
+        return self.hold is not None and self.again_for == self.hold_no
+
+    @property
+    def open(self) -> bool:
+        """It may still read the client's store or site. A job that was delivered once never does again."""
+        return not self.ended and not self.delivered
+
+    def key(self, name: str) -> str:
+        return f"{self.state}:{self.tries.get(self.state, 0)}:{name}"
+
+    def _lift(self, at: datetime | None) -> None:
+        if self.hold_since and at:
+            self.held += max(at - self.hold_since, timedelta(0))
+        self.hold, self.hold_detail, self.hold_since = None, "", None
+
+
+class Book:
+    def __init__(self) -> None:
+        self.jobs: dict[str, Job] = {}
+        self.tokens: dict[str, str] = {}  # sha256 of every token ever published -> its job
+        self.desk_alerts: dict[str, str | None] = {}
+        self._seq = 0
+        self._waiting: list[tuple[object, str]] = []  # times that the next record with a sure time will fill in
+
+    def _when(self, obj: object, name: str, at: datetime | None) -> None:
+        """A record made while the time was not sure counts from the next record that has one: never too early."""
+        setattr(obj, name, at)
+        if at is None:
+            self._waiting.append((obj, name))
+
+    def apply(self, rec: dict) -> None:
+        self._seq = rec["seq"]
+        d, at = rec["data"], parse_iso(rec["at"]) if rec["at"] is not None else None
+        if at is not None and self._waiting:
+            for obj, name in self._waiting:
+                over = {"hold_since": "hold", "silent_since": "silent"}.get(name)  # it ended before it had a time
+                if getattr(obj, name) is None and (over is None or getattr(obj, over) is not None):
+                    setattr(obj, name, at)
+            self._waiting = []
+        handler = getattr(self, f"_on_{rec['kind']}", None)
+        if handler is None:
+            raise BrokenLog("UNKNOWN_RECORD")
+        if rec["kind"] in ("format", "beat", "desk_alert", "orders_refused"):
+            handler(d)
+        elif rec["kind"] == "job_taken":
+            j = Job(d["job"], d["order_id"], d["client"], d["product"], d["order_sha256"], at)
+            self._when(j, "since", at)
+            self.jobs[j.id] = j
+        elif d["job"] not in self.jobs:
+            raise BrokenLog("UNKNOWN_RECORD")
+        else:
+            handler(self.jobs[d["job"]], d, at)
+
+    def _on_format(self, d: dict) -> None: ...
+
+    def _on_beat(self, d: dict) -> None: ...
+
+    def _on_orders_refused(self, d: dict) -> None: ...
+
+    def _on_job_taken(self) -> None: ...
+
+    def _on_desk_alert(self, d: dict) -> None:
+        self.desk_alerts[d["code"]] = d["day"]
+
+    def _on_moved(self, j: Job, d: dict, at: datetime | None) -> None:
+        if (j.state, d["to"]) not in _MOVES or d["from"] != j.state or d["n"] != j.n + 1:
+            raise BrokenLog("MOVE_NOT_ALLOWED")
+        if (j.state, d["to"]) == (RELEASE, AUDIT):
+            j.rejects += 1
+            j.result_sha = j.report_sha = None
+            for s in (AUDIT, DOCUMENT, RELEASE):
+                j.tries[s] = j.tries.get(s, 0) + 1
+        j._lift(at)
+        j.state, j.n, j.held = d["to"], d["n"], timedelta(0)
+        self._when(j, "since", at)
+        j.act, j.again_for, j.silent, j.silent_since = None, None, None, None
+        j.send_again = False
+        j.delivered = j.delivered or j.state == DELIVERED
+        if j.state not in (DELIVERY, DELIVERED):
+            self._end_link(j)
+
+    def _on_intended(self, j: Job, d: dict, at: datetime | None) -> None:
+        c = j.calls[d["key"]] = Call(at, d["request"])
+        self._when(c, "at", at)
+
+    def _on_answered(self, j: Job, d: dict, at: datetime | None) -> None:
+        c = j.calls[d["key"]]
+        c.answer, c.code, c.facts = d["answer"], d["code"], d["facts"]
+        for name in ("invoice", "invoice_sha", "result_sha", "report_sha"):
+            if name in d["facts"]:
+                setattr(j, name, d["facts"][name])
+
+    def _on_again(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.tries[j.state] = j.tries.get(j.state, 0) + 1
+        self._end_link(j)
+        j._lift(at)
+
+    def _on_contract(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.legal_ref, j.msa_ref = d["legal_ref"], d["msa_ref"]
+
+    def _on_held(self, j: Job, d: dict, at: datetime | None) -> None:
+        j._lift(at)
+        j.hold, j.hold_detail, j.hold_no = d["code"], d["detail"], self._seq
+        self._when(j, "hold_since", at)
+
+    def _on_lifted(self, j: Job, d: dict, at: datetime | None) -> None:
+        j._lift(at)
+
+    def _on_silent(self, j: Job, d: dict, at: datetime | None) -> None:
+        if j.silent is None:
+            self._when(j, "silent_since", at)
+        j.silent = d["who"]
+
+    def _on_heard(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.silent = j.silent_since = None
+
+    def _on_money_seen(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.money_seen = True
+
+    def _on_alert(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.alerts[d["code"]] = d["day"]
+
+    def _on_cancel(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.cancelled, j.words = True, j.words + 1
+
+    def _on_act(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
+        if d["act"] == "continue":
+            j.again_for = d["hold"]
+        elif d["act"] == "seen":
+            j.finding = None
+        else:
+            j.stopped = j.stopped or d["act"] == "stop"
+            j.act = Act(d["act"], d["sha256"], d["reason"])
+
+    def _on_address(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
+        j.contact_sha, j.addresses = d["contact"], j.addresses + 1
+        if j.state in (DELIVERY, DELIVERED):  # new keys: a new link and a new message
+            j.tries[DELIVERY] = j.tries.get(DELIVERY, 0) + 1
+            j.send_again = j.state == DELIVERED
+            self._end_link(j)
+            if j.hold == "DELIVERY_REFUSED":
+                j._lift(at)
+
+    def _end_link(self, j: Job) -> None:
+        if j.link:
+            j.link.ended = True
+
+    def _on_link_published(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.link = Link(d["token_sha256"], d["report_sha256"], d["request"], parse_iso(d["expires_at"]))
+        j.links += 1
+        self.tokens[d["token_sha256"]] = j.id
+
+    def _on_link_ended(self, j: Job, d: dict, at: datetime | None) -> None:
+        self._end_link(j)
+
+    def _on_link_opened(self, j: Job, d: dict, at: datetime | None) -> None:
+        if j.link:
+            j.link.opened = True
+
+    def _on_money(self, j: Job, d: dict, at: datetime | None) -> None:
+        moved = bool(j.money_word) or d["seen"]  # the first words are news only when money was there
+        j.money_word, j.money_mark = d["word"], d["mark"]
+        if moved:
+            self._when(j, "money_moved", at)
+            if j.ended:
+                j.finding = self._seq
+
+    def _on_trimmed(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.trimmed = True
+
+    def _on_at_rest(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.at_rest = True
+
+    def _on_wipe_due(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.wipe_due = True
+
+    def _on_wiped(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.wiped = True

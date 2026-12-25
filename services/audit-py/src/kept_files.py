@@ -131,7 +131,7 @@ class KeptFiles:
         total = 0
         for job in list(self._files.iterdir()):
             if job.name.startswith(_GONE):
-                shutil.rmtree(job)
+                shutil.rmtree(job, ignore_errors=True)      # ``jobs`` still names it when this failed
                 continue
             for path in list(job.rglob("*")):
                 if path.name.startswith(_TMP):
@@ -195,11 +195,14 @@ class KeptFiles:
         folder = self._path(job, "result", "0" * 64).parent.parent
         with self._mutex:
             self._open()
-            gone = self._files / f"{_GONE}{secrets.token_hex(8)}"
+            gone = self._files / f"{_GONE}{job}-{secrets.token_hex(8)}"
             try:
+                before = [p for p in self._files.iterdir() if self._job_of(p) == job and p != folder]
+                for old in before:                          # an earlier delete that did not finish
+                    shutil.rmtree(old)
                 os.rename(folder, gone)
             except FileNotFoundError:
-                return False
+                return bool(before)
             except OSError as exc:
                 raise CannotSay(f"a job's files could not be deleted ({type(exc).__name__})") from None
             try:
@@ -210,3 +213,49 @@ class KeptFiles:
             except OSError as exc:
                 raise CannotSay(f"a job's files are being deleted ({type(exc).__name__})") from None
             return True
+
+    @staticmethod
+    def _job_of(path: Path) -> str:
+        name = path.name
+        return name[len(_GONE):-17] if name.startswith(_GONE) else name
+
+    def jobs(self) -> set[str]:
+        """Every job of which anything is left on the disk, also a folder whose deletion did not finish. This is a look
+        at the disk, not a memory of what was done."""
+        with self._mutex:
+            self._open()
+            try:
+                return {self._job_of(p) for p in self._files.iterdir()}
+            except OSError as exc:
+                raise CannotSay(f"the data folder cannot be read ({type(exc).__name__})") from None
+
+    def left(self, job: str) -> set[tuple[str, str]]:
+        """What is on the disk of one job: (kind, name). A deletion that did not finish counts as kind ``gone``."""
+        self._path(job, "result", "0" * 64)
+        with self._mutex:
+            self._open()
+            try:
+                out = {("gone", p.name) for p in self._files.iterdir() if p.name.startswith(_GONE)
+                       and self._job_of(p) == job}
+                folder = self._files / job
+                return out | {(p.parent.name, p.name) for p in folder.rglob("*") if not p.is_dir()}
+            except OSError as exc:
+                raise CannotSay(f"a job's files cannot be listed ({type(exc).__name__})") from None
+
+    def trim_job(self, job: str, kind: str, sha256: str) -> None:
+        """Delete everything of the job but this one file."""
+        keep = self._path(job, kind, sha256)
+        with self._mutex:
+            self._open()
+            try:
+                for old in [p for p in self._files.iterdir() if p.name.startswith(_GONE) and self._job_of(p) == job]:
+                    shutil.rmtree(old)
+                folder = self._files / job
+                for path in list(folder.rglob("*")) if folder.exists() else []:
+                    if not path.is_dir() and path != keep:
+                        size = path.lstat().st_size
+                        path.unlink()
+                        self._total -= size
+                        _fsync_dir(path.parent)
+            except OSError as exc:
+                raise CannotSay(f"a job's files are being deleted ({type(exc).__name__})") from None

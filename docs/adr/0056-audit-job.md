@@ -1,0 +1,55 @@
+# ADR 0056: The audit job (`services/audit-py`)
+
+Status: proposed (Dec 24 2026, second round). On stand-ins. Not registered in CI, not deployed, not in force.
+
+## Context
+A paid audit (store audit or site audit) passes through eight services: Legal, Compliance, Finance, detection, the orchestrator, SEO,
+the portal and mail. Each has its own gate. Nothing carries one order from the first gate to the last.
+
+## Decision
+A small private service keeps one record per order and moves it through a fixed list of states. It asks the existing gates and never
+approves, pays, refunds or signs.
+
+1. **One table.** 13 states, 5 ends, 18 events: `src/states.py`. Every pair has a written answer (move, hold, stay, refuse). The worker
+   acts by this table only, and the log refuses a move that is not in it.
+2. **Write down before you act.** `src/journal.py`: the exact line is fsynced aside, the move and the line's anchor go to the ledger, then
+   the line goes into the log, then the state changes. The ledger refuses other content under an id it holds, so a second writer or an
+   old disk cannot write a different history. A line that was set aside is always completed.
+3. **The gate is read in the same look as the effect.** Money and ALLOW are read before every step. An event only causes a look.
+4. **Three answers.** yes, no (`No`), no answer (`Silent`), and `NotYet` when a person must act first (`src/ports.py`). No answer is
+   retried with the same key and the same saved bytes. A no stands until Andre says `continue`.
+5. **Andre's six acts:** `continue`, `stop`, `release`, `reject`, `correct_address`, `seen`, each with his own token for this service.
+   Each names the move, its own number from the screen, and its object: the report's sha256, the hold, or the finding. The last act sent
+   again is already recorded; an act that was overtaken is dead. `continue` asks again and does not replace a gate. His token is never
+   sent anywhere. `stop` takes hold at once, whoever is silent; in CLOSING and REFUND_DUE it closes the job on his word, with a reason.
+6. **Money seen is for ever**, and Finance's `deliver_ok` is the only yes. An ended job is asked once a day until the money is settled;
+   what moved after the end is told to Andre each day until he has seen it.
+7. **Private data is in files that can be deleted.** The log and the ledger carry ids, codes, hashes and times. On the keeping day
+   (90 days) all of it goes but the released report; that goes when Finance says `settled`, at the latest 180 days after the last money
+   movement (`src/settings.py`; the numbers are Andre's decision).
+8. **A time counts only while two sources agree** (`src/clock.py`): the wall clock, and the ledger's last fresh time plus a clock that only
+   counts forward. Otherwise nothing that needs a time happens. Order is the record's number.
+9. **One truth.** A link is live if and only if the log says so (`src/links.py`). The kept files are compared with the log at each start and
+   each hour. A deed is on record after a look from outside: the page passes the portal's own check (`src/report_page.py`, the same bytes
+   in both services), the link in the mail opens, the folder is empty.
+10. **One gate before every record** (`Journal.commit`): a line set aside is completed first, then the number of Andre's and the client's
+    words is compared with what the look saw.
+11. **No wait without an end that a person sees** (`src/ways_out.py`). `health` is red when nothing lands in the log for 90 minutes when
+    a due look waits for 10, or when no look comes to its end for 10. In an outage a silent neighbour is asked once in a round. Only the
+    standing worker asks for a restart (`restart: true`); every other red is for a person: a new process would find the same outage.
+
+## Wiring in this version
+`open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `ReportDesk` (the portal's
+route, an ASGI app to mount in the same process) and `AuditDesk` (`src/desk.py`: `take`, `cancel`, `act`,
+`correct_address`, `nudge`, `tick`, `view`, `health`).
+`AuditDesk` opens the log and the lock (`store.py`), checks the log against the ledger (`journal.py`), rebuilds the jobs (`book.py`) and
+runs `Worker` (`worker.py`), which calls the neighbours in `ports.py` through the two audits in `plugs.py` and the local parts in
+`local_parts.py`. The neighbours over the network are stand-ins in the tests.
+
+**Not there yet:** HTTP routes, a clock thread, a config, real clients for the eight neighbours and the ledger, sending the alerts
+(they are recorded only), the notice to a paid client who waits 7 days, the outside watcher,
+the backup of the sixth data folder. A store read or a scan can happen twice after a crash; that is accepted.
+
+## Consequences
+One worker, one process per data folder. If the ledger does not answer, nothing moves. If a provider does not answer for 24 hours, the job
+holds and goes on by itself when it answers.

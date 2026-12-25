@@ -77,6 +77,9 @@ Open item C6-04: Lane W (`internal/client/recheck.go`) adds orchestrator calls t
 from W's code and fails, naming them, until they are added to the orchestrator's allowlist (and the inventory and the
 pins in the test) at that merge. Whether the orchestrator should read fix plans at all is that merge's decision.
 
+Added Dec 24 2026, caller `audit_desk` (audit-py `src/net_detection.py`): `GET /stores/{client_id}/status`,
+`POST /stores/sync` and `POST /revenue-recovery/report`, nothing else. It never held the shared token.
+
 ## 2. Other shared bearers (inventoried, not changed in this slice)
 
 Each service below has a **service bearer** that several callers share, plus (where noted) a per-caller token that

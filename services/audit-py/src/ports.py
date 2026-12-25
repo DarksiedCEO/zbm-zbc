@@ -1,0 +1,115 @@
+"""What the job asks of its neighbours, and the only answers there are (design, rule 3: no answer is not a no).
+
+A call returns (yes), raises ``No(code)``, ``NotYet(code)`` (somebody has to do something first) or ``Silent``
+(timeout, 5xx, a body that cannot be read: it may or may not have taken effect). Text from outside is data: only the
+named fields are read, and a code that is not a short fixed word becomes ``REFUSED``.
+
+The real clients are the ``net_`` files; the tests bring stand-ins of the neighbours without one yet. No call here
+has a place for Andre's approval token, and none may get one.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, Protocol
+
+_CODE = re.compile(r"[A-Z][A-Z0-9_]{1,48}\Z")
+
+
+def code(value: Any) -> str:
+    return value if isinstance(value, str) and _CODE.match(value) else "REFUSED"
+
+
+class No(Exception):
+    def __init__(self, why: str):
+        self.code = code(why)
+        super().__init__(self.code)
+
+
+class NotYet(Exception):
+    """``wait``: nothing was begun, and asking again before that is of no use."""
+
+    def __init__(self, why: str, wait: timedelta | None = None, alert: bool = True):
+        self.code, self.wait, self.alert = code(why), wait, alert
+        super().__init__(self.code)
+
+
+class Silent(Exception):
+    """``NO_ANSWER`` is for a timeout, no connection or a 5xx: the neighbour itself is in trouble. Any other code is
+    about this one question."""
+
+    def __init__(self, why: str = "NO_ANSWER"):
+        self.code = code(why)
+        super().__init__(self.code)
+
+
+class NotAskedAgain(Silent):
+    """This neighbour did not answer another job a moment ago: in the same round it is not asked again."""
+
+
+class NewTry(Exception):
+    """An audit was interrupted at its owner and ended without a result: a new try may start."""
+
+
+class Legal(Protocol):
+    def accepted(self, client: str) -> dict: ...
+
+
+class Compliance(Protocol):
+    def request(self, request_id: str, client: str, facts: dict) -> dict: ...
+    def read(self, client: str) -> dict: ...
+
+
+class Finance(Protocol):
+    def draft(self, request_id: str, body: dict) -> dict: ...
+    def page(self, request_id: str, invoice_id: str) -> dict: ...
+    def replace(self, request_id: str, invoice_id: str) -> dict: ...  # closes the open page, gives a new one
+    def status(self, invoice_id: str) -> dict: ...
+    def find(self, request_id: str) -> dict: ...  # a read: is there an invoice for this request id?
+
+
+class Mail(Protocol):
+    def send(self, key: str, body: dict) -> dict: ...
+
+
+class Files(Protocol):
+    """Lane D's ``KeptFiles``, through ``local_parts.LocalFiles``."""
+
+    def put(self, job: str, kind: str, data: bytes) -> str: ...
+    def get(self, job: str, kind: str, sha256: str) -> bytes: ...
+    def delete_job(self, job: str) -> None: ...
+    def jobs(self) -> set[str]: ...  # a look at the disk: of whom is anything left?
+    def left(self, job: str) -> set[tuple[str, str]]: ...  # and what, by kind and name
+    def trim_job(self, job: str, kind: str, sha256: str) -> None: ...  # everything but this one file
+
+
+@dataclass(frozen=True)
+class Result:
+    client_id: str
+    try_no: int
+    source: dict  # ids only: they go into the log
+    data: bytes
+
+
+class Audit(Protocol):
+    """The plug (design section 7). ``repeatable``: the same try may be asked again and is the same audit."""
+
+    repeatable: bool
+
+    def check_access(self, client: str) -> bool: ...  # ready; or not yet
+    def access_gone(self, client: str) -> bool: ...
+    def measure(self, client: str) -> dict | None: ...  # {readable: yes|no, orders, reason}; None: nothing to measure
+    def run(self, client: str, job: str, try_no: int) -> Result: ...
+    def document(self, client: str, result: bytes) -> bytes: ...
+
+
+@dataclass(frozen=True)
+class Neighbours:
+    legal: Legal
+    compliance: Compliance
+    finance: Finance
+    mail: Mail
+    files: Files
+    audits: dict[str, Audit]  # by product
