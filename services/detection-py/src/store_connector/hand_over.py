@@ -8,6 +8,7 @@ the whole store and only the lists are short. Nothing here can end a read."""
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import datetime
 from decimal import Decimal
 
@@ -60,12 +61,10 @@ def unpaid(payments: list[OrderPaymentState], account: OpenAccount, *, most: int
     handed = {p.order_id for p in first}
     rest = [p for p in payments if p.order_id not in handed]
     left, settled, rules = failed_payments.left_out(rest, as_of=as_of)
-    words = {x.word: x.n for x in account.left_out}
-    for word, n in left.items():
-        words[word] = words.get(word, 0) + n
+    words = left + Counter({x.word: x.n for x in account.left_out})
     said = _with(
         account, looked_at=account.looked_at - sum(left.values()),
-        left_out=[{"word": w, "n": n} for w, n in sorted(words.items()) if n],
+        left_out=[{"word": w, "n": n} for w, n in sorted(words.items())],
         rules=[{"word": w, "value": v} for w, v in sorted(rules.items())],
         not_listed={"found": len(rest) - sum(left.values()), "paid_later": len(settled)})
     return first, said, sorted(settled, key=lambda i: (len(i), i))

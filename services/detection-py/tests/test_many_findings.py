@@ -131,6 +131,27 @@ def test_the_largest_amounts_are_listed_and_the_rest_is_added_up_to_the_cent():
     assert (a.not_listed.found, a.not_listed.with_amount, a.not_listed.estimated_usd) == (31, 31, sum(top[9:]))
 
 
+def test_two_codes_that_gave_no_more_than_one_are_judged_and_no_finding():
+    orders, codes, _, _ = read(World(tuple(Made(i, i, codes=2) for i in range(1, 21))))
+    orders = [o.model_copy(update={"discounts": [d.model_copy(update={"recorded_usd": Decimal(r)})
+                                                 for d, r in zip(o.discounts, ("0.00", "20.00"), strict=True)]})
+              if i < 8 else o for i, o in enumerate(orders)]
+    some, a = hand_over.stacked(orders, codes, most=5, client_id="acme")
+    closed = discount_misuse.close_account(a, some, discount_misuse.detect(some, client_id="acme", audited=True))
+    assert (closed.looked_at, closed.found, closed.listed) == (20, 12, 5)
+    assert [(b.word, b.n) for b in closed.kept_back] == [("nothing_beyond_one_code", 8)]
+
+
+def test_the_page_says_how_many_of_all_orders_have_an_amount(tmp_path, monkeypatch):
+    monkeypatch.setattr(hand_over, "MAX_LISTED", 5)
+    monkeypatch.setattr(hand_over, "MAX_RECORDS", 10)
+    raw = nodes(World(tuple(Made(i, i, codes=2) for i in range(1, 21))), AT)
+    for n in raw[:3]:
+        n["paymentGatewayNames"] = ["gift_card"]
+    text = Page(rr_report_html.render_html(make_scan(tmp_path, monkeypatch.setattr, orders=raw, catalog=NONE))).text
+    assert "est. $170.00 on 17 of 20 orders; 3 have no amount" in text
+
+
 def test_an_approval_that_can_still_be_captured_is_never_the_one_that_is_cut():
     """It lapses; an old unpaid order does not. And one that "may be the same cart" keeps the one it names."""
     late = [Made(i, 10 + i / 10, "PENDING") for i in range(1, 60)]
@@ -162,7 +183,7 @@ def test_an_account_whose_unlisted_part_does_not_fit_cannot_be_made(bad):
 
 @pytest.mark.parametrize("change", [
     lambda names: names[1:], lambda names: [*names, "shopify-order-1"], lambda names: [names[0], *names[:-1]],
-    lambda names: ["<b>", *names[1:]], lambda names: None])
+    lambda names: ["<b>", *names[1:]], lambda names: None, lambda names: [*names, names[0]]])
 def test_a_report_whose_named_orders_are_not_all_there_is_refused(change, tmp_path, monkeypatch):
     monkeypatch.setattr(hand_over, "MAX_LISTED", 5)
     monkeypatch.setattr(hand_over, "MAX_RECORDS", 100)
