@@ -128,6 +128,9 @@ class Worker:
         return again
 
     def _judge(self, j: Job) -> bool:
+        if j.old_link:  # before every gate, also on hold: ending a link that a stranger has is never wrong
+            self._ask(j, "links", lambda: self.near.links.revoke(j.id))
+            self.write("old_link_ended", j)
         for event, why in self._events(j):
             o = st.outcome(j.state, event)
             if isinstance(o, st.Move):
@@ -184,6 +187,8 @@ class Worker:
                 yield st.EV_REJECT, j.act.reason
             else:
                 yield (st.EV_STOP_PAID if self._paid(j) else st.EV_STOP), j.act.reason
+        if j.send_again:
+            yield st.EV_ADDRESS, "NEW_ADDRESS"
         if j.state in WITH_INVOICE and j.invoice:
             try:
                 yield from self._money_events(j, self._status(j))
@@ -372,8 +377,10 @@ class Worker:
 
     def _mail(self, j: Job, name: str, kind: str, **more: Any) -> None:
         def body() -> dict:
-            return {"to": self._saved(j, j.order_sha, "order")["contact"]["email"], "kind": kind, **more}
+            return {"to": self._address(j), "kind": kind, **more}
 
+        if j.addresses:  # another address is another message, with its own key
+            name = f"{name}-to{j.addresses}"
         self._call(
             j,
             "mail-" + name,
@@ -383,6 +390,11 @@ class Worker:
             body,
             MAIL_KEY_LIFE,
         )
+
+    def _address(self, j: Job) -> str:
+        if j.contact_sha:
+            return self._saved(j, j.contact_sha, "contact")["email"]
+        return self._saved(j, j.order_sha, "order")["contact"]["email"]
 
     def _remind(self, j: Job) -> None:
         due = [d for d in REMIND[j.state] if self._age(j) >= timedelta(days=d)]
@@ -571,7 +583,7 @@ class Worker:
         links = self.near.links
 
         def token() -> dict:
-            if j.tries.get(j.state):  # Andre said continue: the link of the earlier try ends first
+            if j.tries.get(j.state):  # continue, or a new address: the link of the earlier try ends first
                 self._ask(j, "links", lambda: links.revoke(j.id))
             return {"token": links.mint(), "expires_at": iso(self.now() + KEEP)}
 

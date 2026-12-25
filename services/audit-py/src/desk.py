@@ -202,6 +202,38 @@ class AuditDesk:
                 )
         self.nudge(job)
 
+    def correct_address(self, token: str | None, job: str, move: int, email: str, reason: str) -> None:
+        """Andre's fifth act. From now on every message goes to ``email``. If the report was already sent, its link ends
+        and a new one goes out, after all gates were asked again. The address is kept in a file, never in the log."""
+        self.founder.verify(token)
+        if type(move) is not int or not isinstance(reason, str) or not _REASON.match(reason):
+            raise Refused("ACT_FORM")
+        if not isinstance(email, str) or not _EMAIL.match(email):
+            raise Refused("ADDRESS_FORM")
+        with self.journal.lock:
+            self.journal.settle()
+            j = self._job(job)
+            if move != j.n:
+                raise Refused("OLD_MOVE_NUMBER")
+            if j.ended or isinstance(st.outcome(j.state, st.EV_ADDRESS), st.Refuse):
+                raise Refused("NOT_IN_THIS_STATE")
+            if j.stopped:
+                raise Refused("ALREADY_STOPPED")
+            if any(o.open and o.client == j.client and o.id != j.id for o in self.book.jobs.values()):
+                raise Refused("CLIENT_HAS_AN_OPEN_JOB")
+            try:
+                if self.worker._address(j) == email:
+                    return
+                body = {"nonce": secrets.token_hex(16), "body": {"email": email}}
+                kept = self.near.files.put(job, "contact", canonical(body))
+            except Silent:
+                raise Unavailable("FILES_SILENT") from None
+            except No as n:
+                raise Refused(n.code) from None
+            data = {"job": job, "n": move, "contact": kept, "reason": reason}
+            self.journal.commit("address", iso(self.worker.now()), data)
+        self.nudge(job)
+
     def _job(self, job: str) -> Job:
         j = self.book.jobs.get(job)
         if j is None:
@@ -229,6 +261,7 @@ class AuditDesk:
             "hold_detail": j.hold_detail,
             "waits_for": [] if j.wiped else list(self.worker.waits.get(j.id, [])),
             "report_sha256": j.report_sha,
+            "address_corrected": j.addresses,
         }
 
     def health(self) -> dict:

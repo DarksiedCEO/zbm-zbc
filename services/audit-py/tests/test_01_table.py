@@ -33,6 +33,7 @@ MOVES = (
         ("REFUND_DUE", "REFUNDED"),
         ("REFUND_DUE", "CLOSED_BY_ANDRE"),
         ("DELIVERED", "DONE"),
+        ("DELIVERED", "DELIVERY"),  # Andre corrects an address after the report was sent
     }
 )
 ENDS = {"DONE", "CLOSED_UNPAID", "REFUNDED", "CHARGED_BACK", "CLOSED_BY_ANDRE"}

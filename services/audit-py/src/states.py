@@ -37,6 +37,7 @@ ENDS = (DONE, CLOSED_UNPAID, REFUNDED, CHARGED_BACK, CLOSED_BY_ANDRE)
 
 # What one look can find. The order is the order they are judged in: a person's word and the money come before the gate.
 EV_STOP, EV_STOP_PAID, EV_REJECT = "stop", "stop_paid", "reject"
+EV_ADDRESS = "new_address"
 EV_CHARGED_BACK, EV_ALL_BACK, EV_PART_BACK = "charged_back", "all_back", "part_back"
 EV_DISPUTE, EV_MONEY_HELD, EV_MONEY_ARRIVED = "dispute_open", "money_held", "money_arrived"
 EV_CANCEL, EV_CANCEL_PAID = "cancel", "cancel_paid"
@@ -46,6 +47,7 @@ EVENTS = (
     EV_STOP,
     EV_STOP_PAID,
     EV_REJECT,
+    EV_ADDRESS,
     EV_CHARGED_BACK,
     EV_ALL_BACK,
     EV_PART_BACK,
@@ -93,6 +95,7 @@ _NOT_HERE = Refuse("NOT_IN_THIS_STATE")
 _NO_MONEY_YET = Stay("no invoice is looked at in this state")
 _NO_DEADLINE = Stay("this state has no deadline")
 _WISH = Stay("a paid client wants to cancel: Andre decides", alert=True)
+_NEXT_MAIL = Stay("used from the next message on")
 _ALREADY = Stay("already on its way out")
 
 
@@ -101,6 +104,7 @@ def _before_money(to: str, cannot: Outcome, deadline: Outcome, not_allowed: Outc
         EV_STOP: Move(CLOSING),
         EV_STOP_PAID: Move(CLOSING),
         EV_REJECT: _NOT_HERE,
+        EV_ADDRESS: _NEXT_MAIL,
         EV_CHARGED_BACK: _NO_MONEY_YET,
         EV_ALL_BACK: _NO_MONEY_YET,
         EV_PART_BACK: _NO_MONEY_YET,
@@ -123,6 +127,7 @@ def _with_money(to: str, cannot: Outcome, reject: Outcome = _NOT_HERE) -> dict[s
         EV_STOP: Move(REFUND_DUE),
         EV_STOP_PAID: Move(REFUND_DUE),
         EV_REJECT: reject,
+        EV_ADDRESS: _NEXT_MAIL,
         EV_CHARGED_BACK: Move(CHARGED_BACK),
         EV_ALL_BACK: Move(REFUND_DUE),
         EV_PART_BACK: Hold("PARTLY_TAKEN_BACK"),
@@ -160,6 +165,7 @@ TABLE: dict[str, dict[str, Outcome]] = {
     DELIVERY: _with_money(DELIVERED, Hold("DELIVERY_REFUSED")),
     DELIVERED: {
         **dict.fromkeys((EV_STOP, EV_STOP_PAID, EV_REJECT), _NOT_HERE),
+        EV_ADDRESS: Move(DELIVERY),  # it went to a wrong address: the old link is ended, all gates are asked again
         **dict.fromkeys(
             (EV_CHARGED_BACK, EV_ALL_BACK, EV_PART_BACK, EV_DISPUTE, EV_MONEY_HELD),
             Stay("the report is with the client; the money is Andre's matter", alert=True),
@@ -177,6 +183,7 @@ TABLE: dict[str, dict[str, Outcome]] = {
         **dict.fromkeys((EV_STOP, EV_CANCEL, EV_CANCEL_PAID), _ALREADY),
         EV_STOP_PAID: Move(REFUND_DUE),
         EV_REJECT: _NOT_HERE,
+        EV_ADDRESS: _NOT_HERE,
         **dict.fromkeys(
             (EV_CHARGED_BACK, EV_ALL_BACK, EV_PART_BACK, EV_DISPUTE, EV_MONEY_HELD, EV_MONEY_ARRIVED), Move(REFUND_DUE)
         ),
@@ -190,6 +197,7 @@ TABLE: dict[str, dict[str, Outcome]] = {
     REFUND_DUE: {
         **dict.fromkeys((EV_STOP, EV_STOP_PAID), Move(CLOSED_BY_ANDRE)),
         EV_REJECT: _NOT_HERE,
+        EV_ADDRESS: _NOT_HERE,
         EV_CHARGED_BACK: Move(CHARGED_BACK),
         EV_ALL_BACK: Move(REFUNDED),
         **dict.fromkeys((EV_PART_BACK, EV_DISPUTE), Stay("not all of it is back yet", alert=True)),

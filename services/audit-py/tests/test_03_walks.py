@@ -1075,3 +1075,91 @@ def test_without_an_answer_whether_an_invoice_exists_the_job_holds_and_andre_hea
     j = desk.book.jobs[job]
     assert j.state == "CLOSING" and j.hold and w.count["finance.draft"] == drafts
     assert "INVOICE_NOT_KNOWN" in j.alerts and "INVOICE_NOT_KNOWN" in desk.view(job)["waits_for"] + list(j.alerts)
+
+
+RIGHT = "right.person@example.com"
+
+
+def test_a_corrected_address_before_anything_was_sent(w):
+    desk, job = at(w, "CONTRACT")
+    desk.correct_address(ANDRE, job, 1, RIGHT, "CLIENT_CALLED")
+    size = len(desk.log)
+    desk.correct_address(ANDRE, job, 1, RIGHT, "CLIENT_CALLED")  # a second tap
+    assert len(desk.log) == size and desk.view(job)["address_corrected"] == 1
+    w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT and {b["to"] for b in w.sent.values()} == {RIGHT}
+    text = Path(w.folder, "audit_log.jsonl").read_text() + repr(w.events)
+    assert RIGHT not in text and "CLIENT_CALLED" in text
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_refused_address_is_corrected_and_the_report_goes_out_once_to_the_right_one(w, restart):
+    desk, job = at(w, "DELIVERY")
+    w.faults["mail.send"] = ["no ADDRESS_REFUSED"]
+    run(w, desk, times=3)
+    j = desk.book.jobs[job]
+    assert j.hold == "DELIVERY_REFUSED"
+    old = [t for t, link in w.links.items() if link["live"]]
+    desk.correct_address(ANDRE, job, j.n, RIGHT, "TYPING_ERROR")
+    if restart:
+        desk.close()
+        desk = w.desk()
+    desk.tick()
+    (mail,) = mails(w, "report_is_ready")
+    assert desk.book.jobs[job].state == "DELIVERED" and mail["to"] == RIGHT and mail["token"] not in old
+    assert [w.links[t]["live"] for t in [*old, mail["token"]]] == [False, True] and w.wrong == []
+
+
+def test_a_report_that_went_to_a_wrong_address_gets_a_new_link_after_all_gates(w):
+    desk, job = at(w, "DELIVERED")
+    (first,) = mails(w, "report_is_ready")
+    w.allow["shop-1"] = False
+    n = desk.book.jobs[job].n
+    desk.correct_address(ANDRE, job, n, RIGHT, "TYPING_ERROR")
+    with pytest.raises(Refused, match="OPEN_JOB"):  # it is open again before the worker has looked
+        desk.take(order("order-0002"))
+    run(w, desk, times=2)
+    j = desk.book.jobs[job]
+    assert not w.links[first["token"]]["live"] and len(w.links) == 1  # ended at once, although ALLOW is gone
+    assert (j.state, j.hold) == ("DELIVERY", "NOT_ALLOWED")
+    w.allow["shop-1"] = True
+    run(w, desk)
+    second = mails(w, "report_is_ready")[1]
+    assert j.state == "DELIVERED" and second["to"] == RIGHT and w.links[second["token"]]["live"]
+    w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT[:11] + ["DELIVERY", "DELIVERED", "DONE"] and w.wrong == []
+
+
+def test_a_payment_page_is_mailed_again_to_the_corrected_address(w):
+    desk, job = at(w, "PAYMENT")
+    run(w, desk)
+    desk.correct_address(ANDRE, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
+    run(w, desk, times=3)
+    assert [b["to"] for b in mails(w, "payment_page")][1:] == [RIGHT] and w.invoice(desk, job)["pages"] == 1
+
+
+def test_what_a_correction_of_the_address_refuses(w):
+    desk, job = at(w, "ACCESS")
+    n, size = desk.book.jobs[job].n, len(desk.log)
+    for token, move, email, reason, why in (
+        ("wrong", n, RIGHT, "TYPING_ERROR", "INVALID"),
+        (ANDRE, n - 1, RIGHT, "TYPING_ERROR", "OLD_MOVE"),
+        (ANDRE, n, "nobody", "TYPING_ERROR", "ADDRESS_FORM"),
+        (ANDRE, n, RIGHT, "his private words", "ACT_FORM"),
+    ):
+        with pytest.raises((Refused, FounderRefused), match=why):
+            desk.correct_address(token, job, move, email, reason)
+    assert len(desk.log) == size
+    desk.act(ANDRE, "stop", job, n)
+    with pytest.raises(Refused, match="STOPPED"):
+        desk.correct_address(ANDRE, job, n, RIGHT, "TYPING_ERROR")
+    desk.tick()
+    with pytest.raises(Refused, match="THIS_STATE"):
+        desk.correct_address(ANDRE, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
+
+
+def test_no_correction_after_delivery_while_the_client_has_another_open_job(w):
+    desk, job = at(w, "DELIVERED")
+    desk.take(order("order-0002"))
+    with pytest.raises(Refused, match="OPEN_JOB"):
+        desk.correct_address(ANDRE, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")

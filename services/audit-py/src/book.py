@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 
 from clock import parse_iso
 from errors import BrokenLog
-from states import AUDIT, DELIVERED, DOCUMENT, ENDS, RELEASE, TAKEN, allowed_moves
+from states import AUDIT, DELIVERED, DELIVERY, DOCUMENT, ENDS, RELEASE, TAKEN, allowed_moves
 
 _MOVES = allowed_moves()
 
@@ -48,6 +48,10 @@ class Job:
     cancelled: bool = False
     act: Act | None = None  # Andre's word in this state
     asked_again: bool = False
+    contact_sha: str | None = None  # the corrected address; None: the one in the order
+    addresses: int = 0
+    old_link: bool = False  # a link that went to a former address and has to end
+    send_again: bool = False
     stopped: bool = False  # Andre stopped it, for good
     words: int = 0  # acts and wishes so far: the worker sees that a new one came in
     rejects: int = 0
@@ -74,7 +78,7 @@ class Job:
 
     @property
     def open(self) -> bool:
-        return not self.ended and self.state != DELIVERED
+        return not self.ended and (self.state != DELIVERED or self.send_again)
 
     def key(self, name: str) -> str:
         return f"{self.state}:{self.tries.get(self.state, 0)}:{name}"
@@ -112,6 +116,7 @@ class Book:
         j._lift(at)
         j.state, j.n, j.since, j.held = d["to"], d["n"], at, timedelta(0)
         j.act, j.asked_again, j.silent, j.silent_since = None, False, None, None
+        j.send_again = False
 
     def _on_intended(self, j: Job, d: dict, at: datetime) -> None:
         j.calls[d["key"]] = Call(at, d["request"])
@@ -161,6 +166,18 @@ class Book:
         else:
             j.stopped = j.stopped or d["act"] == "stop"
             j.act = Act(d["act"], d["sha256"], d["reason"])
+
+    def _on_address(self, j: Job, d: dict, at: datetime) -> None:
+        j.words += 1
+        j.contact_sha, j.addresses = d["contact"], j.addresses + 1
+        if j.state in (DELIVERY, DELIVERED):  # new keys: a new link and a new message
+            j.tries[DELIVERY] = j.tries.get(DELIVERY, 0) + 1
+            j.old_link, j.send_again = True, j.state == DELIVERED
+            if j.hold == "DELIVERY_REFUSED":
+                j._lift(at)
+
+    def _on_old_link_ended(self, j: Job, d: dict, at: datetime) -> None:
+        j.old_link = False
 
     def _on_wiped(self, j: Job, d: dict, at: datetime) -> None:
         j.wiped = True

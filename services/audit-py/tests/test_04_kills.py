@@ -248,7 +248,9 @@ def random_life(tmp_path, seed):
                     )()
                 elif x < 0.14:
                     w.allow[j.client] = not w.allow.get(j.client, False)
-                elif x < 0.15:
+                elif x < 0.15 and not j.ended:
+                    desk.correct_address(ANDRE, job, j.n, f"new{turn}@example.com", "TYPING_ERROR")
+                elif x < 0.16:
                     w.killed_jobs ^= {job}
                 elif j.hold and x < 0.4:
                     desk.act(ANDRE, "continue", job, j.n)
@@ -337,3 +339,40 @@ def test_6_every_open_job_of_a_random_life_can_still_be_ended_by_people(tmp_path
         left = [(j.state, j.hold, j.hold_detail, j.silent) for j in desk.book.jobs.values() if not j.wiped]
         assert left == [], seed
         desk.close()
+
+
+def test_3_killed_at_every_point_of_a_correction_after_delivery(tmp_path):
+    def corrected(w):
+        for _ in range(10):
+            desk = None
+            try:
+                desk = w.desk()
+                job = desk.take(order())
+                j = w.walk(desk, job, to="DELIVERED") if desk.book.jobs[job].open else desk.book.jobs[job]
+                if not j.addresses and j.state == "DELIVERED":
+                    w.start = w.start or len(w.points)
+                    desk.correct_address(ANDRE, job, j.n, "right@example.com", "TYPING_ERROR")
+                w.walk(desk, job, to="DELIVERED") if desk.book.jobs[job].open else None
+                desk.tick()
+                if desk.book.jobs[job].state == "DELIVERED" and not desk.book.jobs[job].send_again:
+                    return desk, job
+            except (Killed, Unavailable):
+                pass
+            finally:
+                if desk:
+                    desk.close()
+        raise AssertionError("never delivered")
+
+    plain = World(tmp_path / "plain")
+    plain.start = 0
+    corrected(plain)
+    assert len(plain.points) > plain.start + 20
+    for i in range(plain.start + 1, len(plain.points) + 1):
+        w = World(tmp_path / str(i))
+        w.start, w.kill_at = 0, i
+        corrected(w)
+        to = [b["to"] for b in mails(w, "report_is_ready")]
+        live = [t for t, link in w.links.items() if link["live"]]
+        where = f"{i}: {plain.points[i - 1]}"
+        assert to[1:] == ["right@example.com"] and len(live) == 1 and w.wrong == [], where
+        assert live == [mails(w, "report_is_ready")[1]["token"]], where
