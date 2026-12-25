@@ -1961,6 +1961,9 @@ command again. No other step or run can use it. A claim whose step was then clos
 | admission (admission run) | close `--evidence` | `admission_run_id`, `checked`, `result` |
 <!-- evidence table: end -->
 
+**What a refusal shows (round 24).** The last line has the code. A line before it that begins with `{"how":` says in words what to do next. A file that is too old
+(`..._NOT_FRESH`) also says what is too old, how old it is and how old it may be. At such a refusal nothing was begun or closed: only the reading is done again.
+
 **An example of every file** is in `docs/deploy/gate5-examples/`: `<step>.begin.json`, `<step>.production-export.json` or `<step>.close.json`, and
 `full-export.json` for every full export. They are written by the same tool; a test gives each of them, with the ids, digests and times of that
 sitting put in, to the real begin and close. The ids and digests in them are numbered (`...0001`): never copy one into a real file.

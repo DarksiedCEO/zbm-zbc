@@ -267,9 +267,10 @@ class Refused(ValueError):
     def more(self, lines):
         self.lines = lines
 
-def need(ok, code):
+def need(ok, code, more=None):
+    """more: a function that gives the lines of the refusal."""
     if not ok:
-        raise Refused(code)
+        raise Refused(code) if more is None else refused_with(code, more())
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -4852,7 +4853,7 @@ def _baseline_check(ev, frozen, evidence_sha, now):
     age = now - captured
     # Round 10b: the same 60 s clock-skew allowance as every other point-in-time readback (fresh_capture, which the
     # baseline now also passes: captured after the step's UNKNOWN record, at most 30 minutes old).
-    need(-CAPTURE_SKEW <= age <= dt.timedelta(hours=2), 'BASELINE_NOT_FRESH')
+    need(-CAPTURE_SKEW <= age <= dt.timedelta(hours=2), 'BASELINE_NOT_FRESH', lambda: too_old('BASELINE', captured, None, now, dt.timedelta(hours=2)))
     target = plan_target(frozen)
     need(model['project']['id'] == target['project_id'] and model['environment']['id'] == target['environment_id'],
          'BASELINE_TARGET_NOT_FROZEN')
@@ -5097,14 +5098,34 @@ def confirm_replaced(run, images, replaced):
 CAPTURE_WINDOW = dt.timedelta(minutes=30)
 CAPTURE_SKEW = dt.timedelta(seconds=60)
 
+WHAT_WAS_READ = {'GUARD': 'the guard', 'READBACK': 'what the file shows of the four services', 'BASELINE': 'the export', 'ADOPT': 'the export', 'CONVERGE': 'the export', 'CONVERGED': 'the export',
+                 'INVENTORY': 'the export', 'SECRET_COMMIT_EXPORT': 'the production export', 'COMMISSION_EXPORT': 'the production export', 'CONVERGED_VALUES': 'the values in converged_values',
+                 'HEALTH': 'the health check', 'STAGED': 'the staged changes', 'CAPACITY': 'the sizes of the stores', 'IMAGES_BEFORE': 'the rows of the running deployments'}
+
+def lasted(d):
+    """A length of time in words: 45 seconds, 31 minutes, 3 hours 5 minutes."""
+    s = int(abs(d.total_seconds()))
+    h, m = s // 3600, s % 3600 // 60
+    say = lambda n, word: '%d %s%s' % (n, word, '' if n == 1 else 's')
+    return say(s, 'second') if s < 60 else say(m, 'minute') if not h else say(h, 'hour') + (' ' + say(m, 'minute') if m else '')
+
+def too_old(code, read, after, now, window=CAPTURE_WINDOW):
+    """The line of <code>_NOT_FRESH: what is too old, how old it is and may be, that nothing is lost, and the next command (round 24)."""
+    return [{
+        'too_old': WHAT_WAS_READ.get(code, 'what the file shows'), 'read_at': read.isoformat(),
+        'that_is': lasted(now - read) + (' ago' if read <= now else ' ahead of the clock of this Mac: is that time in UTC?'),
+        'it_may_be': 'at most ' + lasted(window) + ' old' + ('' if after is None else ', and read after the last record of this run (' + after + ')'),
+        'nothing_is_lost': 'nothing was begun or closed, and the run goes on',
+        'how': 'read it on Railway again now, write a new file with the time of that reading, and give the same command with it'}]
+
 def fresh_capture(value, after, now, code):
     """Round 7: a point-in-time readback's captured_at is one canonical instant, strictly after `after` (the step's
     UNKNOWN record for a close readback; the run's last record for a begin pre-check), at most CAPTURE_WINDOW before
     now and not in the future (CAPTURE_SKEW of clock difference allowed). Refuses <code>_NOT_FRESH."""
     need(type(value) is str and ISO_INSTANT.fullmatch(value) is not None, code + '_CAPTURED_AT_INVALID')
     t = dt.datetime.fromisoformat(canonical_instant(value).replace('Z', '+00:00'))
-    need(after is None or t > dt.datetime.fromisoformat(after), code + '_NOT_FRESH')
-    need(now - CAPTURE_WINDOW <= t <= now + CAPTURE_SKEW, code + '_NOT_FRESH')
+    need(after is None or t > dt.datetime.fromisoformat(after), code + '_NOT_FRESH', lambda: too_old(code, t, after, now))
+    need(now - CAPTURE_WINDOW <= t <= now + CAPTURE_SKEW, code + '_NOT_FRESH', lambda: too_old(code, t, after, now))
     return t
 
 def last_record_at(run):
@@ -5953,6 +5974,8 @@ def stop(d):
     with key_store_deadline(STOP_DEADLINE_SECONDS):
         try:
             return _stop(d)
+        except Interrupted:
+            raise Refused('INTERRUPTED_NOTHING_STOPPED') from None  # round 24: here too; after the typed answer the signals wait
         except Refused as e:
             if str(e).split(':')[0] not in ('RUN_LOCKED', 'RUN_DIR_UNREADABLE', 'STOP_FILE_UNREADABLE'):
                 raise
@@ -7405,7 +7428,7 @@ EXIT = {'PASS': 0, 'UNKNOWN': 0, 'FAIL': 2}
 STOP_EXIT = {'STOPPED': 0, 'STOPPING': 3}  # round 22 (L4): 2 is a refusal: this `stop` stopped nothing. 3: it holds, and `stop` is to be given again
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    ap = credential_plan.Arguments(description=__doc__, allow_abbrev=False)
     sub = ap.add_subparsers(dest='cmd')
     for c in ('status', 'init', 'begin', 'close', 'stop'):
         p = sub.add_parser(c, allow_abbrev=False); p.add_argument('--run', required=True)
@@ -7446,7 +7469,7 @@ if __name__ == '__main__':
         raise
     except Refused as e:
         # Refusal text is escaped: no newline or control character from a file name or evidence reaches the terminal.
-        for line in getattr(e, 'more', ()):
+        for line in credential_plan.with_how(str(e), getattr(e, 'more', ())):
             print(json.dumps(line), file=sys.stderr)
         print('SITTING_REFUSED: ' + credential_plan.shortened(safe_text(e), 300), file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths, ever

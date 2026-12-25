@@ -165,7 +165,7 @@ CLAUSES = {
     "state_is_here": ["Refused raise"], "state_read": ["OSError raise", "Refused raise"],
     "status": ["OSError answer", "Refused answer", "Refused answer", "Refused answer", "Refused answer", "OSError answer", "(Refused, OSError) answer", "Refused answer", "Refused answer"],
     "status.latch_of": ["(Refused, OSError) answer"], "status.look": ["Refused answer"], "still_here": ["FileNotFoundError answer", "OSError raise"],
-    "stop": ["Refused raise", "Interrupted raise"], "stop_claims": ["(Refused, OSError, ValueError) answer"],
+    "stop": ["Interrupted raise", "Refused raise", "Interrupted raise"], "stop_claims": ["(Refused, OSError, ValueError) answer"],
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"],
     "typed_instant": ["Refused raise"], "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"],
     "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"], "writer_state_to_disk": ["OSError raise"],

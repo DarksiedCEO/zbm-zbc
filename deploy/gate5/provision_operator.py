@@ -11,7 +11,6 @@ import sys
 if __name__=='__main__' and not (sys.flags.isolated and getattr(sys.flags,'safe_path',False)
                                  and sys.flags.dont_write_bytecode):
     sys.stderr.write('STOP: LAUNCH_NOT_ISOLATED; provisioning refused; rollout HOLD.\n');raise SystemExit(2)
-import argparse  # noqa: E402
 import getpass  # noqa: E402
 import hashlib  # noqa: E402
 import hmac  # noqa: E402
@@ -486,7 +485,7 @@ def is_pipe(fd):
 
 def main(argv=None):
     # allow_abbrev=False: every --confirm-* flag must be typed in full; a prefix is an unknown argument.
-    parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
+    parser=c.Arguments(description=__doc__,allow_abbrev=False)
     parser.add_argument('--apply',action='store_true');parser.add_argument('--binding');parser.add_argument('--state')
     parser.add_argument('--binding-sha256')  # round 7: sha256 of the exact bytes the runner validated
     # R14-Q1: the runner's latch pipes (the writer reports READY after its preflight and writes only after GO).
@@ -525,5 +524,7 @@ if __name__=='__main__':
     except BaseException as exc:
         if isinstance(exc,SystemExit):raise
         why=' ('+str(exc)+')' if isinstance(exc,Refused) and str(exc) in ('BINDING_SHA_MISMATCH',BY_HAND) else ''
+        how=c.how_of(BY_HAND) if BY_HAND in why else 'do not start the writer again. Give `status` on the run: it says what the writer did and what comes next'
+        say_last(json.dumps({'how':how}),'stderr')
         say_last('STOP: provisioning refused or uncertain'+why+'; rollout HOLD; no automatic retry.','stderr')
         raise SystemExit(2) from None

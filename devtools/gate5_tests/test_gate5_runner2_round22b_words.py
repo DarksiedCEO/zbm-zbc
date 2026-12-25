@@ -67,11 +67,11 @@ KEYS = "a key every export must have"
 FIELDS = "question, resolution or decided_by"
 # {program: {what is said, as in the source: why its last part, which is computed, may stand there}}.
 PROGRAMS = {
-    "writer_binding.py": {"'ID_MISMATCH:' + name": ROLE, "'STAGED_CHANGES_PRESENT:' + name": ROLE, "'NAMES:' + name": ROLE,
+    "writer_binding.py": {"json.dumps(line)": LINES, "'ID_MISMATCH:' + name": ROLE, "'STAGED_CHANGES_PRESENT:' + name": ROLE, "'NAMES:' + name": ROLE,
                           "'NEW_IDS_' + str(e)": MODEL, "'INVENTORY_' + str(e)": MODEL},
     "converged_values_readback.py": {"'NOT_THE_PLAN_SERVICE:' + role": ROLE, "'VALUE_MISSING:' + role + '.' + n": "a name our templates set: plan_names reads no other",
                                      "'STOP: ' + safe_text(e)": "one of the refusals above", "'STOP: ' + safe_text(type(e).__name__)": KIND},
-    "provision_operator.py": {"json.dumps(result)": "the result, not a refusal: names of the credential plan, on stdout",
+    "provision_operator.py": {"json.dumps({'how': how})": LINES, "json.dumps(result)": "the result, not a refusal: names of the credential plan, on stdout",
                               "COUNT_READ % len(first)": "how many characters were read, and more of our words behind it"}, "binding_proposal.py": {}, "capacity_report.py": {}, "credential_plan.py": {}, "provisioning_session.py": {},
     "sitting_runner.py": {
         "KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS": SECONDS,
@@ -338,7 +338,7 @@ class Screens(r14.ReadbackHelper):
             text = self.assertOurRefusal(self.program("writer_binding.py", base, new, self.put(e), str(self.private / "out.json")), what, "; rollout HOLD.")
             if what in ("a service's name", "a very long name") and "writer_binding.py" not in OWED:
                 self.assertIn('INVENTORY_SERVICE:"', text)
-                self.assertLess(len(text), 250)
+                self.assertLess(len(text.splitlines()[-1]), 250)
         self.assertOurRefusal(self.program("writer_binding.py", base, new, self.put("[" * 100000, raw=True), str(self.private / "out.json")), "nested", "; rollout HOLD.")
         self.assertFalse((self.private / "out.json").exists())
         self.assertEqual(self.program("writer_binding.py", base, new, self.put(inventory), str(self.private / "out.json")).returncode, 0)  # the control

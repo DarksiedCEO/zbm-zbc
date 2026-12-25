@@ -14,7 +14,7 @@ if __name__ == '__main__' and not (sys.flags.isolated and getattr(sys.flags, 'sa
                                    and sys.flags.dont_write_bytecode):
     sys.stderr.write('FREEZE_REFUSED: LAUNCH_NOT_ISOLATED (launch: python3 -I -B -P deploy/gate5/freeze_plan.py)\n')
     raise SystemExit(2)
-import argparse, datetime as dt, hashlib, importlib.util, json, math, os, re, shlex, stat, unicodedata  # noqa: E402
+import datetime as dt, hashlib, importlib.util, json, math, os, re, shlex, stat, unicodedata  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
@@ -1146,7 +1146,7 @@ def write_once(out, data, prefix):
         os.close(dfd)
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    ap = credential_plan.Arguments(description=__doc__, allow_abbrev=False)
     ap.add_argument('baseline'); ap.add_argument('out')
     ap.add_argument('--reviewed-head', help='REQUIRED for --kind sitting: the 40-hex lane head the review approved '
                     '(pinned for the merge step); refused for --kind admission')
@@ -1190,7 +1190,7 @@ if __name__ == '__main__':
     except Refused as e:
         # Round 10 (B5; rt-gremlin malformed-input-accepted:547): escaped like the sitting runner's refusals (safe_text):
         # no newline, carriage return, escape or other non-printable character from a file reaches the terminal.
-        for line in getattr(e, 'more', ()):
+        for line in credential_plan.with_how(str(e), getattr(e, 'more', ())):
             print(json.dumps(line), file=sys.stderr)
         print('FREEZE_REFUSED: ' + credential_plan.shortened(safe_text(e), 300), file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths

@@ -20,7 +20,14 @@ EXCLUDED = {
     "sitting_runner.capacity_report": "a module", "sitting_runner.provision_operator": "a module",
     "freeze_plan.credential_plan": "a module", "freeze_plan.phase_templates": "a module", "provision_operator.c": "a module",
     "sitting_runner.url_credential": "freeze_plan's function", "sitting_runner.secretish": "freeze_plan's function",
-    "sitting_runner.EvidenceKind": "a type", "writer_binding.safe_text": "freeze_plan's function"}
+    "sitting_runner.EvidenceKind": "a type", "writer_binding.safe_text": "freeze_plan's function",
+    "credential_plan.HOW": "sentences on a screen, no rule: test_gate5_runner2_round24_how",
+    "credential_plan.HOW_INSIDE": "sentences on a screen, no rule: test_gate5_runner2_round24_how",
+    "credential_plan.HOW_ENDINGS": "sentences on a screen, no rule: test_gate5_runner2_round24_how",
+    "credential_plan.HOW_BEHIND": "sentences on a screen, no rule: test_gate5_runner2_round24_how",
+    "credential_plan.HOW_KEYS": "sentences on a screen, no rule: test_gate5_runner2_round24_how",
+    "sitting_runner.WHAT_WAS_READ": "sentences on a screen, no rule: test_gate5_runner2_round24_how",
+}
 
 NOT_IN_A_SITTING = {
     "binding_proposal.py": "a proposal generator", "compliance_commission.py": "runs inside the pinned image; its bytes are pinned",

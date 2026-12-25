@@ -16,7 +16,7 @@ import sys
 # would make the sitting runner refuse CODE_UNLISTED mid-sitting), however this script is launched. Set before any
 # gate5 module is imported.
 sys.dont_write_bytecode = True
-import argparse, errno, json, os  # noqa: E402
+import errno, json, os  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent
@@ -100,7 +100,7 @@ def load(what, path):
         raise Refused('INPUT_IS_NO_JSON:' + what + ':IT_MAY_BE_CUT_OR_ANOTHER_FILE') from None
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__)
+    ap = op.c.Arguments(description=__doc__)
     ap.add_argument('original'); ap.add_argument('new_ids'); ap.add_argument('inventory'); ap.add_argument('out')
     a = ap.parse_args(argv)
     out = Path(a.out)
@@ -128,6 +128,8 @@ if __name__ == '__main__':
         raise SystemExit(main())
     except (Refused, fp.Refused) as e:
         # Round 22: nothing a file says is the last word here, also not through a refusal of freeze_plan's model.
+        for line in op.c.with_how(str(e), getattr(e, 'more', ())):
+            print(json.dumps(line), file=sys.stderr)
         print('BINDING_REFUSED: ' + safe_text(e) + '; rollout HOLD.', file=sys.stderr); raise SystemExit(2)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, RecursionError, MemoryError):
         # Round 8: any malformed or deeply nested input is a refusal with exit 2, never a traceback.

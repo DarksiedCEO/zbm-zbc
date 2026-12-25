@@ -184,7 +184,8 @@ class Processes(words.Screens):
         for what, (x, raw) in rows.items():
             r = self.program("freeze_plan.py", self.put(x, raw), str(self.private / "out.json"), *head)
             self.assertOurRefusal(r, what, "")
-            self.assertTrue(r.stderr.startswith(b"FREEZE_REFUSED: "), what)
+            how, said = r.stderr.splitlines()  # round 24: the sentence, then the code
+            self.assertTrue(how.startswith(b'{"how": "') and said.startswith(b"FREEZE_REFUSED: "), what)
             self.assertFalse((self.private / "out.json").exists())
         self.assertOurRefusal(self.program("freeze_plan.py", str(self.root / words.ORDER), str(self.private / "out.json"), *head), "no file", "")
 

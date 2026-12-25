@@ -573,7 +573,7 @@ class NoEchoToTheTerminal(Base):
                             str(run), "--plan", str(self.plan)], capture_output=True, text=True, timeout=60,
                            env={"HOME": str(home), "PATH": "/usr/bin:/bin"}, stdin=subprocess.DEVNULL)
         self.assertEqual(r.returncode, 2)
-        self.assertEqual(len(r.stderr.strip().splitlines()), 1, r.stderr)
+        self.assertEqual([x.split(" ")[0] for x in r.stderr.strip().splitlines()], ['{"how":', "SITTING_REFUSED:"], r.stderr)  # round 24: the sentence, then the code
         self.assertNotIn("\nSITTING_PASS", r.stderr)
 
 

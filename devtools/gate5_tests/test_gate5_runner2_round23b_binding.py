@@ -36,7 +36,9 @@ class Binding(unittest.TestCase):
         r = subprocess.run([sys.executable, "-B", str(GATE5 / "writer_binding.py"), *map(str, files or self.files), str(self.out)], capture_output=True, text=True,
                            env={"HOME": str(self.root), "PATH": "/usr/bin:/bin"}, timeout=60)
         self.assertNotIn("Traceback", r.stderr)
-        return r.returncode, r.stderr.strip()
+        *how, said = r.stderr.strip().splitlines() or [""]  # round 24: the sentence stands before the code
+        self.assertEqual([set(json.loads(x)) for x in how], [{"how"}] if r.returncode else [])
+        return r.returncode, said
 
     def here(self, *patches):
         """The same command in this process, with a disk that fails."""
