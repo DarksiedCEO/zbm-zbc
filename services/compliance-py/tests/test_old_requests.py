@@ -3,7 +3,9 @@ ALLOW, for any caller, however its first try ended and however long ago it was."
 
 from __future__ import annotations
 
+import hashlib
 import itertools
+import json
 
 import pytest
 
@@ -54,6 +56,30 @@ def test_a_request_whose_first_try_was_cut_off_is_older_than_what_was_ruled_sinc
         assert (out["allowed"], out["superseded"], read(h)["decision"]) == (False, True, "REFUSE")
         h.clock.advance(minutes=20)
     assert ask(h, request_id="r3")["allowed"] is True and read(h)["decision"] == "ALLOW"
+
+
+def test_the_cut_off_ruling_alone_is_trace_enough():
+    h = harness()
+    attest(h, CLIENT)
+    cut_off(h, "local_log_appended", request_id="r1", client_id=CLIENT, facts=facts())
+    h.ledger.events = [e for e in h.ledger.events if not e["event_type"].startswith("crossing_")]
+    assert ask(h, request_id="r2", legal_documents=WRONG)["allowed"] is False
+    out = ask(h, request_id="r1")
+    assert out["superseded"] is True and read(h)["decision"] == "REFUSE"
+    sent = hashlib.sha256(json.dumps(facts(), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    assert (out["request_id"], out["facts_sha256"]) == ("r1", sent)              # of what was asked, not of what was filled in
+
+
+def test_a_cut_off_request_stays_the_older_one_whatever_is_ruled_on_it_later():
+    h = harness()
+    attest(h, CLIENT)
+    cut_off(h, "local_log_appended", request_id="r1", client_id=CLIENT, facts=facts())
+    assert ask(h, request_id="r2", legal_documents=WRONG)["allowed"] is False
+    assert ask(h, request_id="r1")["allowed"] is False
+    h.svc.attestations.clear()                                                  # the search no longer counts
+    assert ask(h, request_id="r1")["allowed"] is False
+    attest(h, CLIENT)
+    assert ask(h, request_id="r1")["allowed"] is False and read(h)["decision"] == "REFUSE"
 
 
 def test_a_cut_off_first_try_counts_when_nothing_else_was_ruled():
@@ -119,6 +145,15 @@ def test_an_old_no_counts_and_the_yes_after_it_does_not():
     assert got["allowed"] is False and got["superseded"] is True
     assert judged(h, "yes", "o2")["allowed"] is False                           # o1's no came after o2 was asked
     assert judged(h, "yes", "o3")["allowed"] is True and current(h) == "ALLOW"
+
+
+def test_the_last_ruling_that_counted_overtakes_all_the_others():
+    h = harness()
+    attest(h, CLIENT)
+    for who in ("o1", "o2", "o3"):
+        assert judged(h, "yes", who)["allowed"] is True
+    assert judged(h, "no", "o1")["allowed"] is False
+    assert judged(h, "yes", "o3")["allowed"] is False and current(h) == "REFUSE"
 
 
 def test_every_order_of_two_requests():
