@@ -46,7 +46,7 @@ WORDS: dict[str, Plain] = {
         "Every client waits: one of our own rules in Compliance is over",
         "The last day of one of our rules has passed. No client did anything, and none of them hears of it.",
         "Renew it: step H of the runbook, about ten minutes. Then every waiting order goes on by itself.",
-        "every order waits. A payment that Finance holds already does not go on by itself: release it there, one by one.",
+        "every order waits. A payment that Finance holds already does not go on by itself: release it there.",
     ),
     "OUR_RULE_ENDS_SOON": Plain(
         "One of our own rules in Compliance ends soon",
