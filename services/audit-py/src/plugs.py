@@ -23,8 +23,8 @@ TOO_MUCH = frozenset(
 )
 # the client can give the right: he is reminded, and has his 14 days
 RIGHT_IS_MISSING = frozenset({"STORE_SCOPE_MISSING", "PAYMENT_METHODS_REFUSED"})
-# detection's switches (the names of its status) without which a paid scan becomes no report
-AUDIT_CHECKS = frozenset({"payment_checks", "catalog_reads"})
+# the checks a client buys, by detection's names: without one of them a paid scan becomes no report
+AUDIT_CHECKS = frozenset({"discount-misuse-v1", "failed-payments-v1", "broken-store-flows-v1"})
 
 
 def _text(body: Any, *names: str) -> list[str]:
@@ -70,9 +70,9 @@ class StoreAudit:
     def access_gone(self, client: str) -> bool:
         return not _connected(self.detection.status(client), client)
 
-    def measure(self, client: str) -> dict | None:
-        """Before there is an invoice: can this store be read at all? Only the words yes and no are an answer."""
-        body = self.detection.measure(client)
+    def measure(self, client: str, limit: float | None = None) -> dict | None:
+        """Before he pays: can this store be read at all? Only yes and no are an answer. ``limit``: seconds."""
+        body = self.detection.measure(client, limit)
         if "client_id" in body and body["client_id"] != client:
             raise No("WRONG_CLIENT")
         (word,), orders = _text(body, "readable"), body.get("orders_in_window")
@@ -84,7 +84,7 @@ class StoreAudit:
             raise Silent("UNREADABLE")
         if word == "no" and why in RIGHT_IS_MISSING:
             raise NotYet(why, timedelta(hours=6))
-        on = body.get("checks_on")
+        on = body.get("checks")
         named = isinstance(on, list) and all(isinstance(c, str) for c in on) and AUDIT_CHECKS <= set(on)
         if why == "AUDIT_CHECKS_OFF" or (word == "yes" and not named):
             raise NotYet("AUDIT_CHECKS_OFF", timedelta(hours=1))
@@ -134,7 +134,7 @@ class SiteAudit:
     def access_gone(self, client: str) -> bool:
         return True  # a public site is read: there is no access to give back
 
-    def measure(self, client: str) -> dict | None:
+    def measure(self, client: str, limit: float | None = None) -> dict | None:
         return None  # Andre starts each site audit himself
 
     def ready(self) -> list[str]:

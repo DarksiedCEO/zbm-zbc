@@ -43,6 +43,18 @@ WORDS: dict[str, Plain] = {
         "Look at the client in Compliance. When it says yes, the order goes on by itself.",
         "nothing goes out for this client, and the order waits.",
     ),
+    "OUR_RULE_IS_OVER": Plain(
+        "Every client waits: one of our own rules in Compliance is over",
+        "The last day of one of our rules has passed. No client did anything, and none of them hears of it.",
+        "Renew it: step H of the runbook, about ten minutes. Then every waiting order goes on by itself.",
+        "every order waits. A payment that Finance holds already does not go on by itself: release it there.",
+    ),
+    "OUR_RULE_ENDS_SOON": Plain(
+        "One of our own rules in Compliance ends soon",
+        "The end is near for one of our rules. Its last day ends for us at 4 or 5 in the afternoon, Los Angeles time.",
+        "Renew it before that: step H of the runbook, about ten minutes.",
+        "from then on every order waits, for every client.",
+    ),
     "ACCESS_REFUSED": Plain(
         "A client's store or site cannot be used as it is set up",
         "We are connected to something for this client that does not fit his order.",
@@ -57,9 +69,9 @@ WORDS: dict[str, Plain] = {
     ),
     "AUDIT_CHECKS_OFF": Plain(
         "Our own setup is missing: checks of the audit are switched off",
-        "Without them a client would pay and get no report. This is our fault, not the client's.",
+        "Without them there is no report, so we do not begin to read. This is our fault, not the client's.",
         "Have the payment check and the catalog reading switched on. The client hears nothing of it.",
-        "no store audit gets an invoice.",
+        "no client can pay for a store audit, and who has paid waits for his report.",
     ),
     "ORCHESTRATOR_REFUSED": Plain(
         "Our own setup is wrong: the scanner does not know the audit desk",
@@ -177,7 +189,7 @@ WORDS: dict[str, Plain] = {
     ),
     "COUNT_NOT_EXACT": Plain(
         "We cannot say yet how large a client's store is",
-        "Shopify gave no exact number of orders, so no invoice is made.",
+        "Shopify gave no exact number of orders, so no invoice or payment page is made.",
         "You have nothing to do now: we ask again every hour.",
         WAITS,
     ),
@@ -247,6 +259,18 @@ WORDS: dict[str, Plain] = {
         "The order is closed and its payment page too, so nobody can pay. Finance still shows the invoice as open.",
         "Void it in Finance.",
         "it stays on the list of open invoices. Nobody is charged.",
+    ),
+    "STORE_REFUSED_AT_PAYMENT": Plain(
+        "A client wanted to pay, and we cannot audit his store any more",
+        "We checked the store once more when he pressed the button. He got no payment page and was not charged by us.",
+        "Stop the order and void its invoice in Finance. Or wait: if he presses again, we check again.",
+        CLOSES,
+    ),
+    "STORE_NOT_CHECKED_AT_PAYMENT": Plain(
+        "A client wanted to pay, and we could not check his store",
+        "Our service that reads stores did not answer in time, so he got no payment page. He was asked to try again.",
+        "Nothing, if it was once. If it goes on, have that service looked at.",
+        "he can try again at any time until day 14.",
     ),
     "PAYMENT_NOT_COMPLETE": Plain(
         "A payment has begun and is not complete",
@@ -341,9 +365,9 @@ WORDS: dict[str, Plain] = {
         "the dispute is lost when that day is over.",
     ),
     "MONEY_HELD": Plain(
-        "Compliance holds a client's money",
-        "Compliance put a hold on this payment.",
-        "Look at the hold in Compliance. Do not refund before it is lifted.",
+        "A client's payment is on hold in Finance",
+        "Finance holds this payment, because Compliance did not allow the client when it arrived.",
+        "Once Compliance allows the client, release the payment in Finance. Do not refund before that.",
         "nothing goes out for this order.",
     ),
     "CLIENT_CANCELS": Plain(
@@ -577,7 +601,10 @@ NO_BUTTON = (
 
 
 def plain(cause: str, detail: str | None = None) -> Plain:
-    return WORDS.get(f"{cause}/{detail}") or WORDS.get(detail or "") or WORDS.get(cause) or UNKNOWN
+    w = WORDS.get(f"{cause}/{detail}") or WORDS.get(detail or "") or WORDS.get(cause) or UNKNOWN
+    if detail and detail != cause and cause.startswith("OUR_RULE_"):  # which one it is
+        w = w._replace(happened=w.happened.replace("one of our rules", detail))
+    return w
 
 
 # What Andre reads when the desk refuses what he wants to do. Nothing was changed then.
@@ -650,6 +677,10 @@ DONE = {
 }
 DONE_BEFORE = "This was done before, and it was not done twice."
 NOT_SURE = "The desk cannot confirm this now. Do the same again in a few minutes: it is never done twice."
+
+TOO_MANY_WRONG = (
+    "Too many wrong tokens came from this place. Nothing was done. Wait {time}, then try again with the right ones."
+)
 
 # What ``/health`` says
 HEALTH = {

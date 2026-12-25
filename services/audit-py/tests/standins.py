@@ -97,6 +97,7 @@ class World:
         self.late_try: int | None = None
         self.other_sync = False
         self.scan_on_ledger = True
+        self.rules: dict = {}  # rules_over, rules_soon_over: about our own rules at Compliance
         self.size: dict = {}
         self.tried: set[str] = set()
         self.wrong_setup: list[str] = []  # what a dry run of the scan finds
@@ -424,7 +425,9 @@ class ComplianceS(_S):
         return self.w.step("compliance.request", effect)
 
     def read(self, client):
-        yes = self.w.allow.get(client, False) and self.w.judged.get(client, False)
+        yes = (
+            self.w.allow.get(client, False) and self.w.judged.get(client, False) and not self.w.rules.get("rules_over")
+        )
         return self.w.step(
             "compliance.read",
             lambda: {
@@ -434,6 +437,7 @@ class ComplianceS(_S):
                 "current": True,
                 "seed_pinned": True,
                 "ruling_id": "rul-1",
+                **self.w.rules,
             },
         )
 
@@ -539,13 +543,13 @@ class DetectionS(_S):
 
         return self.w.step("detection.sync", effect)
 
-    def measure(self, client):
+    def measure(self, client, limit=None):
         def effect():
             return {
                 "orders_in_window": 120,
                 "exact": True,
                 "limit": 1000,
-                "checks_on": ["catalog_reads", "payment_checks"],
+                "checks": ["discount-misuse-v1", "failed-payments-v1", "broken-store-flows-v1"],
                 "readable": "yes",
                 "reason": None,
                 **self.w.size,

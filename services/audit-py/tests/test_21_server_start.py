@@ -130,6 +130,7 @@ def test_the_real_program_from_a_failed_start_to_a_clean_stop(tmp_path):
     assert seen["reaches_the_invoice"] and seen["measured"], seen["log"]
     assert seen["portal"] == [404, {"final": False}]
     assert "did not come with your sign-in" in seen["wrong_token"]
+    assert seen["guesses"] == [401] * 10 + [429] * 2
     assert seen["stop"][0] == 0 and "The order is stopped" in seen["stop"][1] and seen["closing"], seen["stop"]
     assert any("agreement" in s for s in seen["mails_to_andre"])
     assert seen["new_disk"][0] == 3 and "older copy, or a new disk" in seen["new_disk"][1]

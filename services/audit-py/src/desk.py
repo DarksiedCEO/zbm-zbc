@@ -12,6 +12,8 @@ import secrets
 import threading
 from typing import Any, Callable, Mapping
 
+import at_the_button
+import our_rules
 import states as st
 from book import Book, Job
 from clock import Clock, ClockUnsure, Timekeeper
@@ -349,9 +351,12 @@ class AuditDesk:
             self.teller.tick()
             return looks
 
-    def _stands(self, job: str, cause: str) -> tuple[str | None] | None:
+    def _stands(self, job: str | None, cause: str) -> tuple[str | None] | None:
         """Does the view still show this cause, and its detail? A job that was not looked at since the start: nobody
         knows, so no."""
+        if job is None:  # of the desk, not of an order
+            rules = our_rules.which(self.book, cause)
+            return (rules,) if rules else None
         j = self.book.jobs[job]
         if j.at_rest or job not in self.worker.waits:
             return (self.worker.why_not(j),) if cause == "STORE_CANNOT_BE_READ" else None
@@ -361,6 +366,8 @@ class AuditDesk:
             return (j.hold_detail,)
         if cause == "STORE_CANNOT_BE_READ":
             return (self.worker.why_not(j),)
+        if cause == "STORE_REFUSED_AT_PAYMENT" and cause in self.worker.waits[job]:
+            return (at_the_button.why(j),)
         return (None,) if cause in self.worker.waits[job] else None
 
     def view(self, job: str) -> dict:

@@ -37,7 +37,7 @@ HOLDS = {
     "DELIVERY_REFUSED": Way("continue makes a new link and a new mail; or a corrected address", HOUR),
     "PARTLY_TAKEN_BACK": Way("Finance says yes again", HOUR),
     "DISPUTE_OPEN": Way("the dispute is decided", HOUR),
-    "MONEY_HELD": Way("Compliance lets the money go", HOUR),
+    "MONEY_HELD": Way("Andre releases the payment at Finance, once Compliance allows the client", HOUR),
     "CLEANUP_REFUSED": Way("Finance is clear again; at the latest the last day of keeping", HOUR),
     "CLOSING_REFUSED": Way("Finance is clear again", HOUR),
 }
@@ -71,6 +71,7 @@ WAITS = {
     "FILES_NOT_DELETED": Way("the disk lets the files go", HOUR),
     "WIPED_FILES_CAME_BACK": Way("nothing: they are deleted again", HOUR),
     # detection's words for a store that cannot be read now, and the orchestrator's one
+    "OUR_RULE_IS_OVER": Way("Andre renews the rule at Compliance (runbook, step H)", HOUR),
     "AUDIT_CHECKS_OFF": Way("Andre has the checks of the audit switched on at detection", HOUR),
     "ORCHESTRATOR_REFUSED": Way("Andre has the desk's token for the scanner set right", HOUR),
     "ORCHESTRATOR_NOT_BY_THE_EDGE": Way("Andre has the scanner's public address set at the desk", HOUR),
@@ -87,6 +88,10 @@ WAITS = {
     "CONNECTIONS_NOT_CONFIGURED": Way("Andre has detection's list of connections set up", HOUR),
     "AUDIT_CHECKS_OFF": Way("Andre has the checks of the audit switched on at detection", HOUR),
     "STORE_CANNOT_BE_READ": Way("nothing: the order is closed before any money, and the client is told", SOON),
+    "STORE_REFUSED_AT_PAYMENT": Way(
+        "Andre stops the order; or a new press finds the store in order; at the latest day 14", SOON
+    ),
+    "STORE_NOT_CHECKED_AT_PAYMENT": Way("the client presses again and detection answers", SOON),
     "REFUSAL_NOT_SENT": Way("nothing: Andre tells the client that his store cannot be audited", SOON),
     "STORE_READ_NOT_FINISHED": Way("the read of a big store goes on by itself", SOON),
     "STORE_SYNC_IN_PROGRESS": Way("the other read of this store ends", SOON),

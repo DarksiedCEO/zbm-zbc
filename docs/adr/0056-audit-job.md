@@ -64,6 +64,9 @@ approves, pays, refunds or signs.
     own signature, tokens and addresses, reads no store and writes nothing. Each fault is ours: a hold, Andre hears each once by its name,
     the client hears nothing and his days do not run. A silent ledger or detection is a silence. Not proven by it: that the
     ledger token may also write, and that `/stores/snapshot` is open to the orchestrator.
+17. **The store is measured once more at the button** (`src/at_the_button.py`), before Finance is asked for a page. A store that cannot be
+    audited gets no page, and one that is still open is closed: at the press, or by the next look when the closing got no answer. A
+    missing right or a fault of ours makes no page and closes none. Who paid in the last moment is told that, not the refusal.
 
 ## Wiring in this version
 `open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `PortalDesk` (the portal's

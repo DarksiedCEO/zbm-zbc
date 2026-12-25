@@ -477,18 +477,17 @@ def test_on_todays_date_with_a_renewed_register(house):
 
 @pytest.mark.parametrize("house", [f"{OVER}T00:00:00+00:00"], indirect=True, ids=["over"])
 def test_a_rule_that_is_over_stops_the_order_before_the_invoice(house):
-    """NOT solved between the two sides, pinned here: Andre hears that Compliance does not allow this client, which is not so.
-    It is our own rule that is over, for every client. Compliance's read names it (``rules_over``); the job does not look at
-    that yet."""
+    """Andre is told once, and by its name, that one of our own rules is over; the client is told nothing."""
     house.until("CONTRACT")
     house.signs()
     assert house.compliance.search() == 200
-    house.until("CLEARANCE", waits_for="NOT_ALLOWED")
+    house.until("CLEARANCE", waits_for="OUR_RULE_IS_OVER")
     house.passes(hours=2)
     assert house.finance.invoices() == [] and house.letters == []
-    (mail,) = [m for m in house.mail.to(ANDRE_READS) if "[NOT_ALLOWED]" in m["text"]]
-    assert house.compliance.expired() == ["US-OFAC-04"] and "US-OFAC-04" not in mail["text"]
-    assert (house.allowance()["rules_over"], house.allowance()["rules_soon_over"]) == (["US-OFAC-04"], [])
+    about = [m["text"] for m in house.mail.to(ANDRE_READS) if "OUR_RULE_IS_OVER" in m["text"]]
+    assert len(about) == 1 and "US-OFAC-04" in about[0]
+    assert not [m for m in house.mail.to(ANDRE_READS) if "NOT_ALLOWED" in m["text"]]
+    assert house.compliance.expired() == ["US-OFAC-04"] == house.allowance()["rules_over"]
     house.compliance.renew()
     assert house.allowance()["rules_over"] == []
     house.until("ACCESS")                                                                   # by itself, within the hour
@@ -504,7 +503,7 @@ def test_a_client_who_paid_as_a_rule_ended_waits_and_goes_on_by_himself_after_th
     house.finance.pay(url=pressed.headers["location"])
     house.clock.advance(hours=2)                                                            # midnight, UTC
     house._tell_time()
-    house.until("PAYMENT", waits_for="NOT_ALLOWED")
+    house.until("PAYMENT", waits_for="OUR_RULE_IS_OVER")
     house.passes(hours=3)
     assert house.compliance.expired() == ["US-OFAC-04"] and house.store_reads == 0
     assert house.browser("GET", house.link("pay")).status_code == 404
@@ -550,7 +549,7 @@ def test_an_open_page_is_closed_within_the_hour_after_a_rule_ended(house):
         house.minute()
         open_for += 1
         assert open_for <= 60
-    assert house.desk.view(house.job)["hold"] == "NOT_ALLOWED" and house.presses().status_code == 503  # not now
+    assert "OUR_RULE_IS_OVER" in house.desk.view(house.job)["waits_for"] and house.presses().status_code == 503  # not now
     house.compliance.renew()
     house.passes(hours=2)
     assert house.desk.view(house.job)["hold"] is None
