@@ -930,6 +930,12 @@ class ComplianceService:
             return {**view, "allowed": bool(view["allowed"]) and now["decision"] == "ALLOW", "superseded": superseded,
                     "request_id": request_id, "facts_sha256": _sha(facts)}
 
+    def audit_desk_status(self, client_id: str) -> tuple[dict, dict]:
+        """The client's activation decision, and the dates of our own rules at the same moment."""
+        with self.lock:
+            v = self.current
+            return self.activation_status(client_id, "client"), readiness_mod.rule_dates(list(v.rows) if v else None, self._now())
+
     def _overtaken(self, principal: str, request_id: str, lane: Optional[str], subject_id: str,
                    first_try_lost: bool = False) -> bool:
         """K6: another request's ruling on this subject has counted since this request was first asked. Its facts are then

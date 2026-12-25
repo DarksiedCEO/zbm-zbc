@@ -96,6 +96,22 @@ def compute(rows: Optional[list[dict]], version: Optional[int], seed_pinned: boo
     return out
 
 
+SOON_DAYS = 14
+
+
+def rule_dates(rows: Optional[list[dict]], now: datetime) -> dict:
+    """For the audit job: which of OUR rules, among those that every US web client's activation runs through, are over
+    (``rules_over``, their ids) or end within ``SOON_DAYS`` (``rules_soon_over``, id and the UTC day from which it is over).
+    The same for every client, and nothing about any of them."""
+    today = now.astimezone(timezone.utc).date()
+    web = sorted((r for r in rows or [] if _applies_to_us_web_client(r, today)), key=lambda r: r["id"])
+    soon = [r for r in web if r.get("expires_at") and effective_status(r, today) == "verified"
+            and date.fromisoformat(r["expires_at"]) <= today + timedelta(days=SOON_DAYS)]
+    return {"rules_over": [r["id"] for r in web if effective_status(r, today) == "expired"],
+            "rules_soon_over": [{"id": r["id"], "over_from": r["expires_at"]}
+                                for r in sorted(soon, key=lambda r: (r["expires_at"], r["id"]))]}
+
+
 def summary_lines(r: dict) -> list[str]:
     """What the service prints at start-up and after each scheduled run (stdout; no personal data)."""
     lines = [f"compliance readiness {r['as_of']}: register "
@@ -122,4 +138,4 @@ def summary_lines(r: dict) -> list[str]:
     return lines
 
 
-__all__ = ["compute", "summary_lines", "US_WEB_CLIENT_FLAGS"]
+__all__ = ["compute", "rule_dates", "summary_lines", "US_WEB_CLIENT_FLAGS"]
