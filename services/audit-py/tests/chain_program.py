@@ -139,7 +139,7 @@ def finance() -> tuple[object, dict, Acts]:
     port = StripeIncoming(
         stripe_sim.TEST_KEY, stripe_sim.TEST_WHSEC, False, back, back, transport=sim.transport(), clock=clock
     )
-    keys = si.keys.__wrapped__(TMP)
+    keys = si.keys.__wrapped__(TMP) | {"FIN_STRIPE_SUCCESS_URL": back, "FIN_STRIPE_CANCEL_URL": back}
     x = h.Harness(env={**keys, "FIN_CARD_PREPAYMENTS": "1"}, clock=clock, stripe_in=port).ready()
     x.sim = sim
     le, co = GIVEN["legal"], GIVEN["compliance"]

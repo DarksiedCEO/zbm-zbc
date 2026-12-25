@@ -47,6 +47,7 @@ HERE = Path(__file__).resolve().parent
 CLIENT, EMAIL, ANDRE_READS = "acme-1", "owner@acme.example", "andre@example.com"
 START = "2026-10-30T17:00:00+00:00"  # the seed register is approved, and no rule of a plain US web client is over
 OVER = "2026-12-25"  # the day (UTC) on which US-OFAC-04 of the seed register is over
+ORIGIN = "https://accept.zbm.example"  # the portal's public address: in the mails, and where Stripe sends a client back to
 PORTAL, LINK_KEY = "test-audit-portal-token-do-not-use-01234567", "test-report-link-key-do-not-use-0123456789"
 PAY, READY = "Your audit: payment", "Your audit report is ready"
 BROWSER = {"X-Real-IP": "203.0.113.7", "User-Agent": "Mozilla/5.0 (TestBrowser)"}
@@ -156,8 +157,7 @@ class House:
         le = self.legal.facts
         self.compliance = self._part("compliance-py", legal=le)
         co = self.compliance.facts
-        origin = "https://accept.zbestmedia.com"
-        self.finance = self._part("finance-py", legal=le, compliance=co, back=f"{origin}/pay/back")
+        self.finance = self._part("finance-py", legal=le, compliance=co, back=f"{ORIGIN}/pay/back")
         orch_key, desk_key = secrets.token_hex(32), secrets.token_hex(32)
         keys = {"orchestrator": [{"kid": "chain-o", "key": orch_key}], "audit_desk": [{"kid": "chain-a", "key": desk_key}]}
         self.detection = self._part("detection-py", compliance=co, keys=keys)
@@ -165,8 +165,7 @@ class House:
         operator = secrets.token_urlsafe(48)
         url = self._orchestrator(orchestrator, de, orch_key, operator)
         self.money, self.mail, self.killed = Watched(), MailProgram(self.clock), False
-        portal_origin = "https://accept.example.com"
-        mail = HttpMail("https://mail.example", KEY, SENDER, portal_origin, REPLY, transport=self.mail.transport())
+        mail = HttpMail("https://mail.example", KEY, SENDER, ORIGIN, REPLY, transport=self.mail.transport())
         fi = self.finance.facts
         near = Neighbours(
             HttpLegal(le["url"], le["token"], le["callers"]["audit_desk"]),
@@ -194,7 +193,7 @@ class House:
         self.stops.append(lambda: setattr(server, "should_exit", True))
         self.desk = office.desk
         self.portal = self._part("client-portal-py", legal=le, desk={"url": desk_url, "token": PORTAL, "link_key": LINK_KEY})
-        self.origin = self.portal.facts["origin"]
+        assert self.portal.facts["origin"] == ORIGIN
         order = {
             "order_id": "order-0001",
             "client_id": CLIENT,
@@ -322,7 +321,7 @@ class House:
             "POST",
             f"/accept/{token}",
             data=form | {"company": "Acme LLC"},
-            headers={"Origin": self.origin, "Sec-Fetch-Site": "same-origin"},
+            headers={"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"},
         )
         assert done.status_code == 200, done.text[:500]
 
@@ -549,7 +548,9 @@ def test_an_open_page_is_closed_within_the_hour_after_a_rule_ended(house):
         house.minute()
         open_for += 1
         assert open_for <= 60
-    assert "OUR_RULE_IS_OVER" in house.desk.view(house.job)["waits_for"] and house.presses().status_code == 503  # not now
+    assert "OUR_RULE_IS_OVER" in house.desk.view(house.job)["waits_for"]
+    told = house.presses()
+    assert told.status_code == 200 and "Something on our side is not ready" in told.text and house.pages == ["expired"]
     house.compliance.renew()
     house.passes(hours=2)
     assert house.desk.view(house.job)["hold"] is None
