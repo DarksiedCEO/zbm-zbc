@@ -1729,10 +1729,16 @@ no service in `.railway/railway.ts` and no image. **What `.railway/railway.ts` d
 | Setting | In `railway.ts` | What a client gets when it is wrong | What notices it before |
 |---|---|---|---|
 | `FIN_STRIPE_INCOMING=1` with key and webhook secret | yes | no payment page | Finance refuses half a setting |
-| `FIN_STRIPE_WEBHOOK_SECRET` = the endpoint's own | yes | he has paid and we do not know it for hours | nothing at the start |
+| `FIN_STRIPE_WEBHOOK_SECRET` = the endpoint's own | yes | he has paid and we do not know it for hours | nothing at the start. Finance's hourly job opens a break for Andre (`stripe_events_missing`): once a payment page is over (paid, closed, or 23 h old) with no signed event since it was made, at once if the last deliveries carried a wrong signature, otherwise an hour later. **Before the first page nothing can prove it**: send a test event from Stripe |
 | `FIN_STRIPE_LIVE=1` with live keys | yes, `0` | his real card is refused | live keys with `0`, or test keys with `1`, refuse the start |
-| `FIN_STRIPE_SUCCESS_URL`, `FIN_STRIPE_CANCEL_URL` = `https://<portal>/pay/back` | yes | he has paid and stands on a dead page | only that it is `https` |
-| `PORTAL_REPORT_URL`, `PORTAL_REPORT_TOKEN`, `PORTAL_REPORT_LINK_KEY`, equal to the desk's | no | the links in his mails are 404 | one or two of three refuse the start; none, or another key, says nothing |
+| `FIN_STRIPE_SUCCESS_URL`, `FIN_STRIPE_CANCEL_URL` = `https://<portal>/pay/back` | yes | he has paid and stands on a dead page | that it is `https`; the desk's check before an invoice (below) |
+| `PORTAL_REPORT_URL`, `PORTAL_REPORT_TOKEN`, `PORTAL_REPORT_LINK_KEY`, equal to the desk's | no | the links in his mails are 404 | one or two of three refuse the start; the desk's check before an invoice (below) finds none, another key, a wrong address and a wrong token |
+
+**The desk's check before an invoice** (`before_money.py`, `net_portal.py`; in force once the desk's worker calls it): the desk
+makes a link that belongs to nothing, opens it at the portal's public address, and counts only the portal's own question about
+it as a yes. It reads the two return addresses and the word about Stripe's events from Finance
+(`GET /fin/v1/audit-desk/money-setup`). While something is wrong, no new invoice goes out, Andre gets a mail that names it, and
+the client hears nothing. Nothing is shown at that link, and nothing is sent to anybody.
 
 **Before any money: the order waits, nobody pays.** `FIN_CARD_PREPAYMENTS=1` and `FIN_CARD_MAX_INVOICE` at or above the
 price (not in `railway.ts`); `audit_desk` with a token of its own in `LEGAL_CALLER_TOKENS`, `COMPLIANCE_CALLER_TOKENS` and

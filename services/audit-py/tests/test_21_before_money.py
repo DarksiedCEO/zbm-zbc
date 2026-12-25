@@ -142,7 +142,7 @@ def test_a_portal_that_is_not_there_is_silent():
 
 
 def ask_desk(app, token, bearer=TOKEN):
-    with httpx.Client(transport=through(app), base_url="http://desk") as c:
+    with httpx.Client(transport=through(app), base_url="http://desk", timeout=5) as c:
         return c.post(
             "/audit/v1/portal/reports/open",
             json={"token": token, "opened": True},
