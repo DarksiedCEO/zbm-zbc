@@ -100,7 +100,7 @@ def test_andre_hears_that_nothing_can_be_written_down_and_when_it_is_over(w, mon
     if how == "ledger":
         over = [r["data"] for r in desk.log.records if r["kind"] == "desk_alert" and r["data"]["code"] == "LEDGER_IS_BACK"]
         assert len(over) == 1 and over[0]["hours"] > 60
-        assert any([None, "LEDGER_IS_BACK", None] in d["items"] for d in said if "items" in d)
+        assert any([None, "LEDGER_IS_BACK", None] in [i[:3] for i in d["items"]] for d in said if "items" in d)
 
 
 def test_a_short_silence_of_the_ledger_is_no_mail_and_a_restart_repeats_the_same_key(w):
