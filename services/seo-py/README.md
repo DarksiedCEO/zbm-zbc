@@ -157,6 +157,7 @@ within the byte cap, and enforces one hard deadline (twice `SEO_FETCH_TIMEOUT_SE
 | `POST /tenants/{tid}/checks/{kind}` | dashboard, seo_agent (+ Andre for clients) | run one check on supplied input; off until Andre releases `capability:checks` (`docs/adr/0017-amendments/2026-12-24-seo-checks.md`) |
 | `GET /tenants/{tid}/checks[/{cid}]` | dashboard, seo_agent, compliance_38 | recorded checks |
 | `POST /tenants/{tid}/crawls`, `.../{uid}/pieces`, `.../{uid}/finish`, `.../{uid}/stop`; `GET` both | dashboard, seo_agent (+ Andre to open a client's); compliance_38 reads | upload one finished Arachne crawl; behind `capability:checks` |
+| `GET /tenants/{tid}/crawls/{uid}/annex/{n}` | Andre | one numbered CSV file of a judged crawl's annex |
 | `POST /tenants/{tid}/check-reports` | Andre | the client document of chosen checks; recorded first |
 | `POST /tenants/{tid}/log-ingests`, `.../{iid}/chunks`, `.../{iid}/finish`; `GET` both | dashboard, seo_agent, hub (own tenant) | first-party log upload in line-aligned base64 chunks; Selene's `log_access` report (Wave 2) |
 | `GET /tenants/{tid}/audits/{aid}/drift?against={aid}` | scoped | search-truth drift between two completed audits (Wave 2) |

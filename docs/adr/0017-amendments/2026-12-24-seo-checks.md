@@ -77,8 +77,8 @@ cannot be drafted.
 
 `POST /crawls` with the crawl's summary, `POST /crawls/{uid}/pieces` with numbered gzip pieces of the `pages`, `links` and
 `robots` lines, `POST /crawls/{uid}/finish`; `/stop` drops an upload. `crawl_contract.py` reads Arachne's contract `arachne.v2`,
-`svc_crawls.py` holds the pieces. Same door and gates as every check. So far the crawl is received and counted; nothing
-judges it yet.
+`svc_crawls.py` holds the pieces. Same door and gates as every check. A finished crawl is judged at once and kept as a
+check of kind `site-crawl`.
 
 - **Whole or not at all.** Pages, links and robots.txt records must be as many as the summary says, and one bad record
   refuses all. An unknown field is allowed and named.
@@ -93,10 +93,22 @@ judges it yet.
   hashes and counts.
 
 **Judges.** `crawl_rules.judge` (27 rules) and `crawl_today.judge` (15 rules: what stays with today's audit, robots.txt
-and sitemap faults included) give the same form of answer and share no rule. Neither is reached from an entrypoint yet.
-Both say NONE_FOUND only when the crawl was complete and every item was judged. `crawl_today` leaves two kinds of false
-alarm of the page audit out: titles and descriptions of addresses that answered with an error or a redirect, and
-descriptions of pages kept out of search.
+and sitemap faults included) give the same form of answer and share no rule. Both say NONE_FOUND only when the crawl was
+complete and every item was judged. `crawl_today` leaves two kinds of false alarm of the page audit out: titles and
+descriptions of addresses that answered with an error or a redirect, and descriptions of pages kept out of search.
+
+**The document** (`crawl_report.py`) shows every rule with its state, the exact count, the first 20 addresses, and what
+the business facts were compared with. Names, numbers and addresses are compared only if the request says that the
+business record is complete. **The annex** (`annex_store.py`) has a row for every address the judges name, in numbered CSV
+files of 20,000 rows, each with its SHA-256 on the ledger and in the document. `crawl_rules` still names at most 50 findings
+per rule and 20 pages per finding; the document gives the number that is counted but not listed. The files lie under the data directory for 90 days
+and are given to Andre only, under the same switches and Compliance's current word. Quotes and addresses are checked for
+personal data before and after shortening; the name of a person cannot be recognised. `devtools/crawl_size.py` judges
+the largest crawl and prints time, memory and annex size.
+
+| Entrypoint | Module | Stored as | Read by |
+|---|---|---|---|
+| `POST /crawls/{uid}/finish` | `crawl_contract`, `crawl_rules`, `crawl_today`, `crawl_report` | `crawl_received`, annex files | `GET /checks`, `POST /check-reports`, `GET /crawls/{uid}/annex/{n}` |
 
 ## Not proven
 

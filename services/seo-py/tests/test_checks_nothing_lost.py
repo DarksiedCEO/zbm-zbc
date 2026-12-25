@@ -10,6 +10,7 @@ import pytest
 import ai_crawler_gate
 import ask_readiness
 import citation_audit
+import crawl_rules
 import duplicate_listings
 import feed_page_check
 import feed_validator
@@ -97,8 +98,18 @@ REPORTS = {
 }
 
 
+REPORTS["site-crawl"] = {
+    crawl_rules.Result: {"version": SHOWN, "findings": SHOWN, "not_judged": SHOWN, "looked": SHOWN},
+    crawl_rules.Finding: {
+        "rule": SHOWN, "url": SHOWN, "wrong": SHOWN, "proof": SHOWN, "pages": SHOWN, "more": SHOWN,
+        "do": "the rule's own instruction, shown once for the rule"},
+    crawl_rules.NotJudged: {"rule": SHOWN, "reason": SHOWN, "count": SHOWN, "examples": SHOWN},
+    crawl_rules.Looked: {
+        "rule": SHOWN, "state": SHOWN, "judged": SHOWN, "not_judged": SHOWN, "found": SHOWN, "not_listed": SHOWN}}
+
+
 def test_every_check_is_accounted_for():
-    assert set(REPORTS) == set(CHECKS)
+    assert set(REPORTS) == {*CHECKS, "site-crawl"}
 
 
 @pytest.mark.parametrize(("kind", "report"), [(k, r) for k, reports in REPORTS.items() for r in reports])

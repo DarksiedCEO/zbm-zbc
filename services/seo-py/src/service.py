@@ -29,6 +29,7 @@ import time
 from datetime import datetime
 from typing import Optional
 
+from annex_store import AnnexStore
 from clock import Clock, SystemClock, iso
 from config import Settings
 from errors import Conflict, NotFound, Unavailable
@@ -107,6 +108,7 @@ class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixi
         self.crawl_pieces: dict[str, object] = {}       # memory only: the nameless files that wait for finish
         self.crawl_summaries: dict[str, dict] = {}      # memory only
         self.crawls_finishing: set = set()              # memory only
+        self.annexes = AnnexStore(settings.data_dir)    # the annex files of judged crawls
         self.requests: dict[tuple, tuple] = {}
         # memory only
         self.running_audits: set = set()               # audits this process is running now
@@ -147,6 +149,7 @@ class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixi
         with self.lock:
             self._closed = True
             self._drop_stopped_crawls()
+            self.annexes.close()
             with self.log.lock:
                 self.log.closed = True
             if getattr(self, "_dir_lock", None) is not None:
@@ -161,6 +164,7 @@ class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixi
     def _start(self, *, observe_existing_on_start: bool = False) -> None:
         for r in self.log.iter_records():
             self._apply(r["kind"], r["data"], r["at"])
+        self._sweep_annexes()
         self._sweep_ingests()                    # expired log ingests keep counts only (AEGIS 4c0a805 T4)
         if observe_existing_on_start:
             # Constructor-only: refuse provisioning/repair, but retain normal lock

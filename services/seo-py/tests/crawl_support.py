@@ -6,6 +6,7 @@ import base64
 import gzip
 import json
 
+import crawl_records
 from checks_support import opened  # noqa: F401  (tests take both from here)
 from helpers import Harness, rid
 
@@ -15,7 +16,13 @@ SITE = "https://acme.test"
 
 def page(path: str = "/", links: tuple = (), **over) -> dict:
     url = path if "://" in path else SITE + path
-    extract = {"title": "Fixture", "text": "Synthetic text", "links": [{"url": SITE + x} for x in links]}
+    words = " ".join(f"{path.strip('/') or 'home'}{n}" for n in range(80))
+    clean = crawl_records.page("/", 1, body=[words], x={
+        "titles": [f"Title of {path}"], "descriptions": [f"About {path}"], "text": "Synthetic text",
+        "links": [{"url": SITE + x} for x in links], "links_total": len(links), "mailto_count": 0, "links_other": 0})
+    extract = clean["extract"]
+    if over.get("extract"):
+        over["extract"] = extract | over["extract"]
     return {"v": "arachne.v2", "crawl_id": CRAWL, "url": url, "key": url, "kind": "PAGE", "found_by": "link",
             "state": "DONE", "reason": None, "status": 200, "outcome": "FETCHED", "fetched_at": "2026-10-08T10:00:00Z",
             "checked_at": "2026-10-08T10:00:00Z", "ttfb_ms": 20, "ms": 30, "wire_bytes": 900, "headers": {},
@@ -27,9 +34,10 @@ def page(path: str = "/", links: tuple = (), **over) -> dict:
 
 
 def links_of(pages: list) -> list:
+    status = {p["url"]: p["status"] for p in pages}
     return [{"v": "arachne.v2", "crawl_id": CRAWL, "from": p["url"], "to": x["url"], "to_key": x["url"], "text": "x",
              "alt": None, "rel": None, "nofollow": False, "kind": "a", "place": "content", "internal": True,
-             "to_status": 200, "to_state": "DONE"}
+             "to_status": status.get(x["url"], 200), "to_state": "DONE"}
             for p in pages if p["kind"] == "PAGE" and (p["rendered_extract"] or p["extract"])
             for x in (p["rendered_extract"] or p["extract"]).get("links", ())]
 

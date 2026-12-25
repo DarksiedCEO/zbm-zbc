@@ -76,7 +76,7 @@ class ChecksMixin:
         if prev := self._idem(actor, rk, body):
             return prev
         since = self.now() - timedelta(days=1)
-        if sum(c["tenant_id"] == tid and parse_iso(c["at"]) > since for c in self.checks.values()) >= PER_DAY:
+        if sum(c["tenant_id"] == tid and c["kind"] in CHECKS and parse_iso(c["at"]) > since for c in self.checks.values()) >= PER_DAY:
             raise Throttled(R("CHECK_DAILY_LIMIT"))
         return None
 

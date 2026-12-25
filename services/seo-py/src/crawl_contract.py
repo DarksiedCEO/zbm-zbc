@@ -7,6 +7,7 @@ proved: that a page really said what its record says."""
 from __future__ import annotations
 
 import json
+import sys
 import zlib
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from typing import BinaryIO
 
 from agents import host_of
 from clock import parse_iso
+from crawl_rules import READS
 
 VERSION = "arachne.v2"
 UNPACKED_MAX = 200 * 1024 * 1024
@@ -50,6 +52,13 @@ SUMMARY = {
     "finished_at": TEXT, "counts": (dict,), "pages": (int,), "skipped": (dict,), "failed": (dict,),
     "closed_patterns": (list,), "urls_dropped": (int,),
 }
+EXTRACT_READ = {p.split(".")[2].removesuffix("[]") for own in READS.values() for p in own
+                if p.startswith("page.extract.")} | {"jsonld", "headings", "titles", "descriptions", "index_blockers",
+                                                     "mailto_count", "links_other"}
+PAGE_LINK_READ = tuple(sorted({p.split(".")[3] for own in READS.values() for p in own
+                               if p.startswith("page.extract.links[].")}))
+LINK_READ = tuple(sorted({p.split(".")[1].removesuffix("[]") for own in READS.values() for p in own
+                          if p.startswith("link.")}))
 KINDS = ("PAGE", "CHECK", "SITEMAP", "PROBE")
 STATES = ("DONE", "FAILED", "SKIPPED", "QUEUED")
 STREAMS = ("pages", "links", "robots")      # what is sent, beside the summary
@@ -137,6 +146,24 @@ def unpacked(packed: BinaryIO, budget: list[int]) -> Iterator[dict]:
         raise CrawlRefused("CRAWL_PIECES_UNREADABLE") from None
     if rest:
         yield _json(rest)
+
+
+def slim(record: dict) -> dict:
+    """Only what a judge reads, so that a large crawl fits into memory."""
+    for name in ("extract", "rendered_extract"):
+        if record[name] is not None:
+            record[name] = {k: v for k, v in record[name].items() if k in EXTRACT_READ}
+            record[name]["links"] = [_named(x, PAGE_LINK_READ) for x in record[name]["links"]]
+    return record
+
+
+def slim_link(record: dict) -> dict:
+    return _named(record, LINK_READ)
+
+
+def _named(record: dict, names: tuple[str, ...]) -> dict:
+    """The named fields only; an address that comes back a hundred thousand times is held once."""
+    return {k: sys.intern(record[k]) if type(record[k]) is str else record[k] for k in names if k in record}
 
 
 def _json(line: bytes) -> dict:

@@ -4,16 +4,18 @@ in the document is named NOT CHECKED, an item that could not be judged is counte
 
 from __future__ import annotations
 
+import crawl_report
 from client_report import _CSS, Branding, h, md, safe_text, safe_token
 
-RENDERER_VERSION = "seo-checks-report/1"
+RENDERER_VERSION = "seo-checks-report/2"        # 2: the whole website
 SHOWN_MAX = 2100              # a cut address or reply is a wrong one; every input is bounded below this
 SOURCES = {"owner_export": "an export the business supplied", "platform_export": "an export from the platform",
            "manual_lookup": "a person's lookup"}
 STATUS = {"OK": "CHECKED", "PARTIAL": "PARTLY CHECKED", "INSUFFICIENT_EVIDENCE": "NOT CHECKED"}
-LIMITS = ("This document covers supplied information only. Pages, page speed, search performance and answer engines "
-          "were not looked at.",
-          "It promises no ranking, traffic or citation, and gives no score.",
+NOT_READ = ("This document covers supplied information only. Pages, page speed, search performance and answer engines "
+            "were not looked at.")
+READ = "Search performance and answer engines were not looked at."
+LIMITS = ("It promises no ranking, traffic or citation, and gives no score.",
           "Nothing was changed anywhere. Each correction needs your approval first.")
 
 
@@ -46,11 +48,14 @@ def _section(rec: dict, check) -> list[tuple[str, str]]:
 
 def _sections(chosen: list[dict], checks: dict) -> list[tuple[str, list[tuple[str, str]]]]:
     by_kind = {c["kind"]: c for c in chosen}
-    out = [(check.title, _section(by_kind[kind], check)) for kind, check in checks.items() if kind in by_kind]
-    missing = [check.title for kind, check in checks.items() if kind not in by_kind]
+    crawl = by_kind.get(crawl_report.KIND)
+    out = [(crawl_report.TITLE, crawl_report.lines(crawl["result"]))] if crawl else []
+    out += [(check.title, _section(by_kind[kind], check)) for kind, check in checks.items() if kind in by_kind]
+    missing = [] if crawl else [crawl_report.TITLE]
+    missing += [check.title for kind, check in checks.items() if kind not in by_kind]
     if missing:
         out.append(("Not checked", [("p", "NOT CHECKED. This is not a clean result.")] + [("li", t) for t in missing]))
-    return [*out, ("Limits", [("li", x) for x in LIMITS])]
+    return [*out, ("Limits", [("li", x) for x in (READ if crawl else NOT_READ, *LIMITS)])]
 
 
 def render(chosen: list[dict], checks: dict, fmt: str, brand: Branding) -> bytes:

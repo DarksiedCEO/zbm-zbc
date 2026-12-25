@@ -27,7 +27,7 @@ import re
 import time
 from typing import Any, Callable, Optional
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Path, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
@@ -546,6 +546,11 @@ def create_app(service: SeoService, settings: config_mod.Settings) -> FastAPI:
     def crawl_stop(uid: str, req: dict = Depends(body(m.RequestOnly)),
                    scope: tuple = Depends(scoped(*CRAWL_CALLERS))) -> dict:
         return svc.stop_crawl(scope[0], scope[1], _id(uid), req)
+
+    @app.get(P + "/tenants/{tid}/crawls/{uid}/annex/{n}", dependencies=auth)
+    def crawl_annex(uid: str, n: int = Path(ge=1, le=100_000), who: str = Depends(andre),
+                    scope: tuple = Depends(scoped("dashboard"))) -> dict:
+        return svc.annex_file(scope[1], _id(uid), n)
 
     @app.get(P + "/tenants/{tid}/crawls", dependencies=auth)
     def crawls(scope: tuple = Depends(scoped(*CRAWL_CALLERS, "compliance_38"))) -> list:

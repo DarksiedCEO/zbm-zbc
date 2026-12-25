@@ -231,7 +231,7 @@ def huge_page(site: Site, desk: Desk) -> None:
         size = r["wire_bytes"] or 0
         if size > HUGE_BYTES:
             desk.saw(r["url"])
-            desk.find(r["url"], f"The page file has {round(size):,} bytes.", [])
+            desk.find(r["url"], f"The page file has {size / 1e6:.1f} MB.", [])
         elif size > PACKED_UNSURE and r["headers"].get("content-encoding"):
             desk.skip(r["url"], "only the packed size of the page is known")
         else:

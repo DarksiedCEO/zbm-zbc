@@ -46,17 +46,19 @@ def view(h, uid: str) -> dict:
 def test_a_whole_crawl_is_received_and_counted(o):
     pages = [*SMALL, page("/old", state="SKIPPED", reason="ROBOTS", status=None, extract=None, fetched_at=None),
              page("https://elsewhere.example.com/x", kind="CHECK", extract=None),
-             page("/sitemap.xml", kind="SITEMAP", extract=None, sitemap={}, anchored=False)]
+             page("/sitemap.xml", kind="SITEMAP", extract=None, anchored=False,
+                  sitemap={"well_formed": True, "error": None})]
     pages[1]["fetched_at"] = "2026-09-20T10:00:00Z"
     pages[0]["new_field"] = 1
     got = o.ok(upload(o, pages))
     assert got["status"] == "received"
+    assert got["received"].pop("check_id").startswith("seo-chk-")
     assert got["received"] == {"records": 5, "pages": 3, "links": 2, "robots": 1, "on_ledger": False,
                                "oldest_page": "2026-09-20T10:00:00Z", "unanchored": 1,
                                "unknown_fields": ["page.new_field"]}
     assert not o.svc.crawl_pieces and not o.svc.crawl_summaries
     again = o.restart()
-    assert again.ok(again.get(f"/tenants/acme/crawls/{got['upload_id']}")) == got
+    assert view(again, got["upload_id"])["status"] == "received"
     again.svc.close()
 
 

@@ -77,6 +77,7 @@ class ClientReportCreate(Strict):
 class CrawlOpen(Strict):
     request_id: RequestId
     summary: dict[StrictStr, object]                    # crawl_contract.py reads it field by field
+    record_is_complete: StrictBool = False              # the business record holds every name, number and address
 
 
 class CrawlPiece(Strict):
