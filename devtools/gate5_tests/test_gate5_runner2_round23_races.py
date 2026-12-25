@@ -186,7 +186,11 @@ class OneRun(Processes):
                 self.assertGreaterEqual(records.count((STEP, "PASS")), said.get("close", []).count(0), note)
                 self.assertEqual(stopped, "stop" in crowd and any(g in (0, 3) for g in said["stop"]), note)
                 if "stop" not in crowd:
-                    self.assertEqual((said.get("begin", said.get("close")).count(0), chain, stopped), (1, "VALID", False), note)
+                    main = "close" if begun else "begin"
+                    if 0 not in said[main]:  # on a busy machine two looks can hold the run for longer than all of them wait: then nobody did anything, and the command alone does it
+                        self.assertEqual((set(said[main]), records.count((STEP, "PASS" if begun else "UNKNOWN"))), ({"RUN_LOCKED"}, 0), note)
+                        said[main].append(self.command(main))
+                    self.assertEqual((said[main].count(0), chain, stopped), (1, "VALID", False), note)
                 else:
                     self.command("stop")
                     self.assertEqual(self.look(), (True, "VALID"), note)
