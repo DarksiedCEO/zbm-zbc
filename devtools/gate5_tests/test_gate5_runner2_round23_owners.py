@@ -288,7 +288,7 @@ class Question(Two):
             out, before = io.StringIO(), []
             with faults(), patch.object(sr, "confirm", asked), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
                 self.assertEqual(refused(sr.main, ["stop", "--run", str(self.b if what == "two runs" else self.a)]), "NOT_APPROVED", what)
-            line = json.loads(before[0])
+            line = next(x for x in map(json.loads, before[0].splitlines()) if "why_no_record_can_be_written" in x)
             self.assertEqual({k: v for k, v in line.items() if k not in ("why_no_record_can_be_written", "what_it_means")}, want, what)
             self.assertEqual((line["why_no_record_can_be_written"], len(before)), (why, 1), what)
 
