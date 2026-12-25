@@ -126,7 +126,7 @@ class EndState(Base):
                     self.deploy(ev, name, {"id": newest[1], "at": newest[2], "status": "SUCCESS"})
                     want = "NOT_DEPLOYED_SINCE:%s:%s" % (step, name)
                 elif how == "at the begin" and since == begun:
-                    self.deploy(ev, name, self.new(begun))
+                    self.deploy(ev, name, self.new(begun - US))  # the very time of the commit: a copied one (round 25)
                     want = "NOT_DEPLOYED_SINCE:%s:%s" % (step, name)
                 else:
                     self.deploy(ev, name, self.new(since + US))

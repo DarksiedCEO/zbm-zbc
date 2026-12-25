@@ -1847,7 +1847,8 @@ back, then deploy backup-trigger.
   second of that minute (`:59`); if a service was deployed in that same minute, deploy it once more.
 - [Round 25] **Never from the list of deployments**: a deployment is made after the commit it comes from. A time that is the creation time of a deployment in the same file refuses
   `COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:<service>`; nothing has to be deployed for it. The files of compliance-commission, the owner-activations, control-activation and portal show no
-  deployment: there the runner cannot see it, shows the time before the question of the close and asks you to look. It would come out only at capacity, where it cannot be corrected any more.
+  deployment: there the runner cannot see it, shows the time before the question of the close and asks you to look. At capacity the export shows the creation times: a
+  `committed_at` that is one of them (to the second) counts for nothing there; the begin of the step counts, nothing has to be deployed for it, and the screen names the services to look at.
 - **Several commits in one step.** One time is always enough: the time of the last commit; then every service has to be deployed after it. If you commit service by
   service and deploy each after its own commit, note the time of each and give `"committed_at": {"coordinator": "...", "observer": "..."}`: a time for every
   staged service and no other (`COMMITTED_AT_SERVICES`). Each deployment is then compared with its own commit. [Round 23] Not at compliance-commission and portal: their

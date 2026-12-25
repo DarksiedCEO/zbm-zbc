@@ -323,7 +323,7 @@ class EveryState(unittest.TestCase):
         self.assertEqual(got["get_stop"], {"latch_read"})
         self.assertEqual(got["stopped"], {"_load_chain", "load_chain", "Run.stopped", "status", "stop_seen"})
         self.assertEqual(got["latched"], {"Run.__init__", "Run.stopped", "_open_run", "latch_stop", "stop_complete", "stop_seen", "Command.__exit__", "_stop", "open_run", "_key_store_first"})
-        self.assertEqual(got["tail"], {"load_chain", "Chain.__init__", "Chain.stopped", "Run._commit", "_open_run", "status", "_stop"})
+        self.assertEqual(got["tail"], {"load_chain", "Chain.__init__", "Chain.stopped", "Run._commit", "_open_run", "clear_leftovers", "status", "_stop"})
         self.assertEqual(got["stop_recorded"], {"Chain.__init__", "Chain.stopped", "Run._write", "Run._commit", "halt", "stop_complete", "_stop"})
 
     def test_what_is_printed_and_where(self):

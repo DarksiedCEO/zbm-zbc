@@ -134,7 +134,7 @@ class Walked(run20.Base):
     def test_the_end_state_asks_for_a_deployment_after_the_last_commit(self):
         """J2: made after the begin of the step and before its commit, for each of the twelve services: 1 microsecond decides."""
         for name, step in run20.LAST.items():
-            for late, code in ((dt.timedelta(0), "NOT_DEPLOYED_SINCE:%s:%s" % (step, name)), (US, None)):
+            for late, code in ((-US, "NOT_DEPLOYED_SINCE:%s:%s" % (step, name)), (US, None)):  # at the very instant: a copied time (round 25)
                 ev, run, now = self.at("capacity", "capacity")
                 at = when(self.commit_of(run, step))
                 self.assertGreater(at, self.begun(run, step))

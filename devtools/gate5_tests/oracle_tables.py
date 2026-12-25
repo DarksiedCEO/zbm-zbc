@@ -1219,10 +1219,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                             ']{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ '
                                             ']?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])',
                                       'flags': 32},
-                    'NOT_FROM_THE_LIST': 'is this the time just before the commit? The time of a deployment is later, and at '
-                                         'capacity every service of this step would have to be deployed again. If it is from '
-                                         'the list of deployments: answer no to the question (not Ctrl-C), correct the file '
-                                         'and close again',
+                    'NOT_FROM_THE_LIST': 'is this the time just before the commit? The time of a deployment is later, and with '
+                                         'it the runner cannot see whether a service was deployed too early. If it is from the '
+                                         'list of deployments: answer no to the question (not Ctrl-C), correct the file and '
+                                         'close again',
                     'NOTE_THE_TIME': 'note the time now, before you approve the last commit of this step: the close file needs '
                                      'it. committed_at: the clock time just BEFORE you approved the last commit of this step, '
                                      'with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
@@ -1567,6 +1567,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['crash-notification', {'tuple': ['crash target', 'all', {'tuple': []}]}],
                                               ['schedule-activation', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['portal', {'tuple': ['phase', 'later', {'tuple': []}]}]]},
+                    'COPIED_HOW': 'committed_at of this step was copied from the list of deployments: it is the time of a '
+                                  'deployment, not of the commit. Nothing has to be deployed for that. The runner knows only '
+                                  'that these deployments were made after the step was begun, not that they came after its '
+                                  'commit. Look at the activity of the production environment on Railway now: a service that '
+                                  'was deployed BEFORE the commit does not run the change; deploy only that one once more, and '
+                                  'export again',
                     'FIRST_DUE_ANEW': 'If observer itself has an old number (the day changed after you staged it): note the '
                                       'time, set BACKUP_FIRST_DUE_UTC_SECONDS=%s on observer, commit, deploy observer, read '
                                       'its values and make the export again, and close with backup_first_due_utc_seconds the '

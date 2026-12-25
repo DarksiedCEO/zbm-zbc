@@ -864,7 +864,7 @@ COMMITTED_HOW = (COMMITTED_AT + '. If you did not note it: look at the activity 
                  'a little before it and after this begin. Never take it from the list of deployments: a deployment is made after its commit. If a service was deployed before the commit, it does not run the change: deploy it once more, then read back again')
 TYPED_INSTANT = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ ]?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])')
 
-NOT_FROM_THE_LIST = ('is this the time just before the commit? The time of a deployment is later, and at capacity every service of this step would have to be deployed again. If it is from the list of '
+NOT_FROM_THE_LIST = ('is this the time just before the commit? The time of a deployment is later, and with it the runner cannot see whether a service was deployed too early. If it is from the list of '
                      'deployments: answer no to the question (not Ctrl-C), correct the file and close again')
 NOTE_THE_TIME = ('note the time now, before you approve the last commit of this step: the close file needs it. ' + COMMITTED_AT + '. Deploy after the commit, not before it')
 # Round 23 (N26, rt-nemesis time_per_service): the steps whose close file has staged_services. Only there a time for each service says which commit is whose.
@@ -1118,6 +1118,25 @@ class RunLock:
             _BOUND.pop(str(self.d), None)
         os.close(self.fd)
         return False
+
+@contextlib.contextmanager
+def opened(d):
+    """Round 25 (rt-splitsecond S2): the directory `stop` asks about, open from before the question until the last write, without its lock (another command has it): what is moved to its path meanwhile
+    gets nothing. One that cannot be opened: nothing is written into any."""
+    if str(d) in _HELD_DIRS:
+        yield
+        return
+    try:
+        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        yield
+        return
+    _HELD_DIRS[str(d)] = [fd]
+    try:
+        yield
+    finally:
+        del _HELD_DIRS[str(d)]
+        os.close(fd)
 
 def still_here(d):
     """The path of a locked run directory still names it: asked right before a record is announced and before the writer gets GO."""
@@ -1730,6 +1749,8 @@ def _key_store_first(d, ks):
         seen.append(stop_sighted(d, 'STOP_SEEN', who=who))
         known.latches = latches(d, who, ks, together(seen), known.latches)
     known.latched = known.latches.get(main) == 'SET'
+    # Round 25 (rt-blackout BLACKOUT-4): a look at the directory that got no answer does not say that another one stands here.
+    need(who.place is None or who.place == who.own or not any([x.split(':')[0] == 'RUN_DIR_UNREADABLE' for x in who.unproven]), 'RUN_DIR_UNREADABLE:GIVE_THE_SAME_COMMAND_AGAIN')
     need(who.place is None or who.place == who.own, NOT_THE_RUNS_DIRECTORY)
     for e in ([who.error] if who.error is not None else []) + errors.get(main, []):
         raise e
@@ -1873,6 +1894,12 @@ def create_manifest(d, plan_sha, frozen, code, sitting1=None):
     own, foreign = entries(d)
     need(not foreign, 'RUN_DIR_UNEXPECTED_ENTRY')
     need(not own, 'RUN_DIR_NOT_EMPTY')
+    try:  # round 25 (rt-puppeteer PUP-3): what this command writes, every later one has to read
+        strict_json(canonical({'run_dir': str(d)}), 'MANIFEST')
+    except (Refused, ValueError):
+        raise refused_with('RUN_DIR_NAME_CANNOT_BE_READ_AGAIN', [{'run_directory': credential_plan.outside(d), 'how': 'the name of this directory holds a character that nobody sees, or one that no file of the '
+                                                                  'run may hold (it is often pasted from a page or a mail). Nothing was written. Make a new directory, type its name by hand, with plain '
+                                                                  'letters, and give the command with it'}]) from None
     kind = frozen.get('kind')
     need(kind in KINDS and (sitting1 is None) == (kind == 'sitting'), 'ADMISSION_RUN_INIT_REQUIRED'
          if kind == 'admission' else 'RUN_KIND')
@@ -2571,11 +2598,8 @@ def _open_run(d, ks, frozen, plan_sha, code, create, stopping, known):
     need(stopping or chain.tail != UNANCHORED_RECORD, 'STOP_NOT_ANCHORED:RUN_STOP_COMMAND_FIRST')
     run = Run(d, m, m_sha, chain, key, ks)
     run.latched = known.latched
-    if chain.tail != INTENT_WITHOUT_RECORD:  # there they are the proof of the crash
-        drop_prepared(d, [n for step, ns in cut_off(d, key, m['run_id']).items() if run.status(step) is None for n in ns])
-    for e in names_in(d):
-        if STRAY_TMP.fullmatch(e) and not WRITER_TMP.fullmatch(e) and sha_of(d / e) == m_sha:
-            _drop(d / e)  # the manifest's own bytes under a second name (L11)
+    if not stopping:
+        clear_leftovers(run)
     repair_onetime(run, best_effort=stopping)
     if not stopping:
         # Round 6: `stop` must always be able to record a STOP, whatever state the shared registry is in.
@@ -2583,6 +2607,14 @@ def _open_run(d, ks, frozen, plan_sha, code, create, stopping, known):
         # evidence). Round 22: damage or a conflict refuses for as long as it lasts (registry_guard).
         registry_guard(lambda: (onetime_not_lost(ks, m['target'], registry_check(ks)[0], run), repair_claims(run)))
     return run
+
+def clear_leftovers(run):
+    """Prepared bytes and a second name of the manifest that a killed command left. `stop` does it last, and never fails by it (round 25, rt-blackout BLACKOUT-5): it is no reason not to ask."""
+    if run.chain.tail != INTENT_WITHOUT_RECORD:  # there they are the proof of the crash
+        drop_prepared(run.d, [n for step, ns in cut_off(run.d, run.key, run.m['run_id']).items() if run.status(step) is None for n in ns])
+    for e in names_in(run.d):
+        if STRAY_TMP.fullmatch(e) and not WRITER_TMP.fullmatch(e) and sha_of(run.d / e) == run.m_sha:
+            _drop(run.d / e)  # the manifest's own bytes under a second name (L11)
 
 def sitting1_binding(path, target):
     """Round 10: read and verify a completed sitting-1 run for an admission run (Railway `target` = plan_target of
@@ -4119,27 +4151,43 @@ def made_after(ev, name, step, begun):
     need(canonical_instant(ld['at']) > canonical_instant(begun), 'NOT_DEPLOYED_SINCE:' + step + ':' + name)
     return ld
 
+def begin_if_copied(ev, run, step, name):
+    """Round 25 (coordinator, after rt-nemesis NEM-2): the begin of `step`, if the committed_at recorded for `name` there is (typed in whole seconds: to the second) the creation time of a deployment this
+    export or this run shows, else None. Such a time was copied from the list of deployments, so it is not the time of the commit, and nobody can type it any more: then the creation times themselves
+    count, from the begin of the step on. A time given for this service alone is compared with this service's deployments alone."""
+    f = chain_facts(run.chain, step) or {}
+    own = (f.get('committed_at_by_service') or {}).get(name)
+    given = own or f.get('committed_at')
+    if step not in COMMITTED_STEPS or given is None:
+        return None
+    made = [(s['service']['name'], s['latestDeployment']['at']) for s in ev['services'] if s['latestDeployment'] is not None] + [(n, at) for n, rows in deployments_seen(run).items() for _, at, _ in rows]
+    made = {canonical_instant(at) for n, at in made if own is None or n == name}
+    return chain_record(run.chain, step, 'UNKNOWN')['at'] if canonical_instant(given) in made | {at[:19] + '.000000Z' for at in made} else None
+
+COPIED_HOW = ('committed_at of this step was copied from the list of deployments: it is the time of a deployment, not of the commit. Nothing has to be deployed for that. The runner knows only that these '
+              'deployments were made after the step was begun, not that they came after its commit. Look at the activity of the production environment on Railway now: a service that was deployed BEFORE the '
+              'commit does not run the change; deploy only that one once more, and export again')
+
 def runs_the_plan(ev, frozen, run):
     """Round 20 (H5): every service of the plan runs a deployment made after the last step that changed it began, and Railway calls it
     neither failed nor unfinished. The way out of each refusal: deploy (or redeploy) that service, then a fresh export."""
-    last = last_changes(frozen, run)
+    last, by_begin = last_changes(frozen, run), {}
 
     def judge(name):
-        ld = made_after(ev, name, *last[name])
+        step, since = last[name]
+        ld = next(s['latestDeployment'] for s in ev['services'] if s['service']['name'] == name)
+        begun = begin_if_copied(ev, run, step, name) if ld is not None and canonical_instant(ld['at']) <= canonical_instant(since) else None
+        if begun is not None:
+            by_begin.setdefault(step, []).append(name)
+            since = begun
+        ld = made_after(ev, name, step, since)
         runs_now(ev, name, ld['status'])
         return '%s (%s, %s)' % (name, last[name][0], ld['status'])
-    try:
-        said = for_each(sorted(last), judge)
-    except Refused as e:
-        given = {x for step in {st for st, _ in last.values()} for f in [chain_facts(run.chain, step) or {}] for x in (f.get('committed_at'), *(f.get('committed_at_by_service') or {}).values()) if x}
-        taken = {n: last[n][0] for s in ev['services'] for n in [s['service']['name']] if n in last and s['latestDeployment'] is not None and canonical_instant(s['latestDeployment']['at']) in given}
-        if taken:  # round 25 (NEM-2): the step's own close had no deployment to compare with
-            e.more = [{'committed_at_was_the_time_of_the_deployment_itself': taken, 'what_it_means': 'at the close of these steps committed_at was taken from the list of deployments. It is recorded and cannot be '
-                       'corrected any more, so nothing shows that these deployments run the change'}, *e.more]
-        raise
+    said = for_each(sorted(last), judge)
     for s in ev['services']:  # the frozen plan changes every service (tested); one it did not change must run something all the same
         need(s['latestDeployment'] is not None, 'NOT_DEPLOYED:' + s['service']['name'])
-    return '. each service runs a deployment created after the last step that changed it began: ' + ', '.join(said) + health_read_before(ev, run)
+    return '. each service runs a deployment created after the last step that changed it began: ' + ', '.join(said) + health_read_before(ev, run) + ''.join(
+        ['. LOOK at %s of %s: %s' % (', '.join(sorted(n)), step, COPIED_HOW) for step, n in sorted(by_begin.items())])
 
 def health_read_before(ev, run):
     """Round 22: the services whose health was read (at their activation) before the deployment that runs at the end was made. The close files of those steps name no
@@ -6065,7 +6113,7 @@ def stop(d):
             if str(e).split(':')[0] not in ('RUN_LOCKED', 'RUN_DIR_UNREADABLE', 'STOP_FILE_UNREADABLE'):
                 raise
             try:
-                with signals_trapped():
+                with signals_trapped(), opened(d):
                     return stop_without_the_records(d, str(e))  # the run directory is another command's, away, or cannot be opened
             except Interrupted:
                 raise Refused('INTERRUPTED_NOTHING_STOPPED') from None  # at the question: after it the signals wait
@@ -6086,6 +6134,8 @@ def _stop(d):
                 if str(e).split(':')[0] in ('RUN_NOT_INITIALISED', 'INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY'):
                     raise
                 return stop_without_the_records(d, str(e))
+            except OSError as e:  # round 25 (BLACKOUT-5): a disk that gives no answer is no reason not to ask either
+                return stop_without_the_records(d, 'RUN_STATE_UNREADABLE:' + type(e).__name__)
             seen.append(run)
             claims, anchored = stop_claims(run)
             revoke = revoke_due(run, claims, anchored)  # round 9
@@ -6115,6 +6165,8 @@ def _stop(d):
             repair_claims(run, claims)  # round 9: best effort; the evidence of every committed record marked used
         except (Refused, OSError) as e:
             written = 'NOT_WRITTEN:' + credential_plan.shortened(safe_text(str(e) if isinstance(e, Refused) else type(e).__name__), 80)
+        with contextlib.suppress(Refused, OSError):
+            clear_leftovers(run)
         fsync_dir(d)
         run.later.append(({'run': 'STOPPED', 'anchored': True, 'step': name, 'revoked': sorted(revoke),
                            'evidence_claims': written}, None))
@@ -6148,7 +6200,7 @@ def stop_without_the_records(d, code):
     sighted = stop_sighted(d, 'STOP_COMMAND', decided='STOP_COMMAND', who=who)
     held_by = latches(d, who, ks, sighted)
     # The file goes into the run's own directory at its place, and with one whose run could not be asked: not into a copy, nor into what is proven to stand at a run's place for a while.
-    filed = _there(d) is True and (who.own == who.place or who.place is None or bool(who.unproven)) and (write_stop(d, 'stop', 'STOP_COMMAND:' + code) or 'STOP_FILE' in sighted.layers)
+    filed = str(d) in _HELD_DIRS and (who.own == who.place or who.place is None or bool(who.unproven)) and (write_stop(d, 'stop', 'STOP_COMMAND:' + code) or 'STOP_FILE' in sighted.layers)
     latched = 'SET' in held_by.values()
     need(sighted.durable or latched or filed, 'STOP_NOT_WRITTEN' + undurable(sighted))
     lines, everyone = whose_stop(who, sighted, held_by)

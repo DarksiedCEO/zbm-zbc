@@ -97,20 +97,52 @@ class FromTheList(seven.Base):
         self.assertEqual(len(refused), 3)
         self.assertEqual(shown, ["compliance-commission", *("owner-activation:" + o for o in ("ledger", "legal", "compliance", "finance", "seo")), "control-activation", "portal"])
 
-    def test_capacity_says_why(self):
-        """Where no file shows a deployment it cannot be refused at the close; at capacity the true reason comes first."""
-        self.up_to("control-activation")
+    def walk_with(self, times, before=lambda: None):
+        """A sitting whose control-activation gives committed_at = times(its close file); begun capacity and its close file come back."""
         step = "control-activation"
+        self.up_to(step)
         self.assertIsNone(self.begin(step, self.files(step)))
+        before()
         ev = self.close_file(step)
-        self.assertIsNone(self.close(step, {**ev, "committed_at": self.production.services["observer"]["latestDeployment"]["at"]}))
+        self.assertIsNone(self.close(step, {**ev, "committed_at": times(ev)}))
         for s in o22.STEPS[o22.STEPS.index(step) + 1:o22.STEPS.index("capacity")]:
             self.assertIsNone(self.begin(s, self.files(s)), s)
             self.assertIsNone(self.close(s, self.close_file(s)), s)
         self.assertIsNone(self.begin("capacity", self.files("capacity")))
-        got, more = self.more("close", "capacity", "--result", "PASS", "--evidence", self.ev(self.close_file("capacity")))
+        return self.close_file("capacity")
+
+    def at(self, name):
+        return self.production.services[name]["latestDeployment"]["at"]
+
+    def test_capacity_orders_no_deployment_for_a_copied_time(self):
+        """Coordinator, 2026-12-25: where the export shows the creation times, those count. Copied exactly, or as the list shows it, in whole seconds."""
+        for copy_of in (lambda ev: max(self.at("coordinator"), self.at("observer")), lambda ev: self.at("coordinator")[:19] + "Z"):
+            rs.restart(self)
+            ev = self.walk_with(copy_of)
+            self.assertIsNone(self.close("capacity", ev))
+            self.assertNotIn("deploy_once_more", self.screen)
+
+    def test_the_operator_is_told_what_the_runner_cannot_know(self):
+        ev = self.walk_with(lambda ev: max(self.at("coordinator"), self.at("observer")))
+        self.assertIsNone(self.close("capacity", ev))
+        self.assertIn("LOOK at ", self.screen)
+        self.assertIn("of control-activation: committed_at of this step was copied", self.screen)
+        self.assertIn("deploy only that one once more", self.screen)
+
+    def test_a_deployment_of_before_the_step_still_refuses(self):
+        """The begin of the step stays the limit, whatever committed_at says."""
+        ev = self.walk_with(lambda ev: self.at("observer"))
+        old = copy.deepcopy(ev)
+        began = next(r["at"] for r in self.chain() if (r["step"], r["status"]) == ("control-activation", "UNKNOWN"))
+        o22.service(old["end_state_export"], "coordinator")["latestDeployment"].update(id="00000000-0000-4000-8000-00000000abcd", at=sr.canonical_instant(began))
+        got, _ = self.more("close", "capacity", "--result", "PASS", "--evidence", self.ev(old))
+        self.assertEqual(got, "NOT_DEPLOYED_SINCE:control-activation:coordinator")
+
+    def test_a_time_that_nothing_shows_is_no_copy(self):
+        """A later committed_at that is no deployment's time still counts as the commit: nothing here says that it is wrong."""
+        ev = self.walk_with(lambda ev: sr.stamp(dt.datetime.fromisoformat(self.at("observer")) + dt.timedelta(seconds=5)), lambda: None)
+        got, more = self.more("close", "capacity", "--result", "PASS", "--evidence", self.ev(ev))
         self.assertTrue(got.startswith("NOT_DEPLOYED_SINCE:control-activation:"), got)
-        self.assertEqual(more[0]["committed_at_was_the_time_of_the_deployment_itself"]["observer"], step)
 
 
 class Orders(seven.Base):
