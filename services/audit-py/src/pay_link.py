@@ -34,9 +34,10 @@ LOOK_WAITS = 5.0  # the other way round; then the worker comes back in a minute
 AFTER_PAYMENT = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED)
 
 # what the portal is told. "not_now" is never "ended": the link may still be good
-PAGE, RECEIVED, ON_ITS_WAY = "page", "received", "on_its_way"
+PAGE, RECEIVED, ON_ITS_WAY, PART, DISPUTED = "page", "received", "on_its_way", "part", "disputed"
 ENDED, UNKNOWN, NOT_NOW, LIVE = "ended", "unknown", "not_now", "live"
-Word = Literal["page", "received", "on_its_way", "ended", "unknown", "not_now", "live"]
+Word = Literal["page", "received", "on_its_way", "part", "disputed", "ended", "unknown", "not_now", "live"]
+MONEY: dict[str, Word] = {"here": RECEIVED, "extra": RECEIVED, "part": PART, "disputed": DISPUTED}  # Finance's state
 
 
 # ---- the worker's part
@@ -210,11 +211,11 @@ class PayLinks:
                     word, url = self._press(self._fresh(), j, link)
                 except LookAgain:
                     continue
-                if word in (RECEIVED, ON_ITS_WAY) and j.state == st.PAYMENT:
-                    self._worker.next_look.pop(j.id, None)
+                if word not in (ENDED, NOT_NOW) and j.state == st.PAYMENT:
+                    self._worker.stir(j.id)  # money is on its way, or soon may be: looks are frequent for some hours
                 return word, url
         except No:
-            self._worker.next_look.pop(j.id, None)  # the worker holds the job and tells Andre
+            self._worker.stir(j.id)  # the worker holds the job and tells Andre
         except (NotYet, Silent, ClockUnsure, Unavailable, BrokenLog):
             pass
         finally:
@@ -230,8 +231,8 @@ class PayLinks:
         s = look._status(j)
         if s["page"] == "being_paid" or s["state"] == "on_its_way":
             return ON_ITS_WAY, None
-        if s["state"] in ("here", "part", "extra", "disputed"):
-            return RECEIVED, None
+        if s["state"] in MONEY:
+            return MONEY[s["state"]], None
         if not j.pay_lives:  # cancelled, or money was seen once: also when it has gone back since
             return ENDED, None
         clean = s["state"] == "none" and s["dispute"] == "none" and not s["held"] and s["status"] == "issued"

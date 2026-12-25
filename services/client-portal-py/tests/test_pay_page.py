@@ -113,6 +113,12 @@ def test_received_on_its_way_and_ended():
         job.start = (200, {"answer": answer})
         r = press(app)
         assert r.status == 200 and f"<h1>{title}</h1>" in r.text and "<form" not in r.text
+    for answer, title in (("part", "Part of your payment is with us"),
+                          ("disputed", "There is an open question about your payment")):
+        job.start = (200, {"answer": answer})
+        r = press(app)
+        assert r.status == 200 and f"<h1>{title}</h1>" in r.text and "Please reply to the email" in r.text
+        assert "again" not in r.text and "have received" not in r.text and "<form" not in r.text
     pages = set()
     for final in (True, False):
         job.look = job.start = (404, {"final": final})
@@ -133,7 +139,7 @@ def test_the_neutral_page_claims_nothing_and_asks_nobody():
 
 def every_page(app, job):
     out = [get(app), call(app, "GET", "/pay/back"), press(app, headers={"sec-fetch-site": "cross-site"})]
-    for answer in ("received", "on_its_way"):
+    for answer in ("received", "on_its_way", "part", "disputed"):
         job.start = (200, {"answer": answer})
         out.append(press(app))
     job.start = job.look = (404, {"final": True})
@@ -154,7 +160,7 @@ def test_every_page_is_strict_readable_and_names_nobody():
 
     app, job, _ = rig()
     pages = every_page(app, job)
-    assert [r.status for r in pages] == [200, 200, 403, 200, 200, 404, 503]
+    assert [r.status for r in pages] == [200, 200, 403, 200, 200, 200, 200, 404, 503]
     for r in pages:
         h, look = r.headers, Look()
         look.feed(r.text)
@@ -186,12 +192,29 @@ def test_limits_per_address_per_link_and_in_all():
     app, job, _ = rig(PORTAL_RATE_IP_PER_MINUTE="2")
     assert [get(app).status, press(app).status, get(app).status] == [200, 303, 429]
     app, job, mono = rig(PORTAL_RATE_TOKEN_PER_HOUR="2")
-    assert turns(app, 3) == [200, 200, 429]
+    assert turns(app, 5) == [200] * 5 and len(job.asked) == 2                   # over the limit the job is not asked
     assert [press(app, client=("203.0.113.9", 1)).status for _ in range(3)] == [303, 303, 429]     # a limit of its own
     mono.t += 3601
-    assert turns(app, 1) == [200]
+    asked = len(job.asked)
+    assert turns(app, 1) == [200] and len(job.asked) == asked + 1
     app, job, _ = rig(PORTAL_RATE_LEGAL_PER_MINUTE="1")
     assert turns(app, 2) == [200, 429] and call(app, "GET", f"/accept/{TOKEN}").status == 200
+
+
+def test_a_scanner_that_opens_one_link_200_times_turns_no_client_away():
+    app, job, _ = rig()                                                        # the limits as they are by default
+    pages = {(r.status, r.body) for r in (get(app, client=(f"198.51.{i // 100}.{i % 100}", 1)) for i in range(200))}
+    assert len(pages) == 1 and len(job.asked) == settings(**ON).token_per_hour and job.starts == []
+    r = get(app)
+    assert r.status == 200 and "Continue to Stripe" in r.text and press(app).headers["location"] == URL
+
+
+def test_over_the_limit_an_ended_link_shows_the_button_and_the_press_says_ended():
+    app, job, _ = rig(PORTAL_RATE_TOKEN_PER_HOUR="2")
+    job.look = job.start = (404, {"final": True})
+    assert [get(app).status for _ in range(3)] == [404, 404, 200]
+    r = press(app)
+    assert r.status == 404 and r.body == P.ENDED.html().encode()
 
 
 def test_slow_presses_do_not_pile_up_and_do_not_block_the_other_pages():

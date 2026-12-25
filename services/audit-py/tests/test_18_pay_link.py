@@ -176,10 +176,10 @@ def test_the_number_of_the_request_goes_up_only_when_the_page_has_ended(w, monke
 SAYS = {
     "received": [
         {"state": "here", "money_seen": True},
-        {"state": "part", "money_seen": True},
         {"state": "extra", "money_seen": True},
-        {"state": "disputed", "dispute": "open", "money_seen": True},
     ],
+    "part": [{"state": "part", "money_seen": True}],
+    "disputed": [{"state": "disputed", "dispute": "open", "money_seen": True}],
     "on_its_way": [{"state": "on_its_way"}, {"page": "being_paid"}],
     "ended": [{"state": "gone", "money_seen": True}, {"money_seen": True}],
     "not_now": [{"state": "unclear"}, {"held": True}, {"dispute": "open"}, {"status": "void"}, {"status": "draft"}],
@@ -191,6 +191,151 @@ def test_any_word_of_finance_but_none_gives_no_page(w, word, says):
     desk, job, token = ready(w)
     w.invoice(desk, job)["says"] = {"deliver_ok": False, **says}
     assert desk.pay.start(token) == (word, None) and "finance.page" not in w.count
+
+
+def minutes_until_found(w, desk, job):
+    """The clock goes on minute by minute; the service ticks each time."""
+    for minute in range(0, 12 * 60):
+        desk.tick()
+        if desk.book.jobs[job].state != "PAYMENT":
+            return minute
+        w.clock.advance(minutes=1)
+    raise AssertionError("not found in 12 hours")
+
+
+def quiet(w, desk, days):
+    for _ in range(round(days * 24 * 6)):
+        desk.tick()
+        w.clock.advance(minutes=10)
+
+
+def test_after_a_press_on_day_5_a_payment_20_minutes_later_is_found_within_10_minutes(w):
+    """A look is seldom after days in which nothing happened. The press comes from another thread, as in the server."""
+    desk, job, token = ready(w)
+    quiet(w, desk, 5)
+    with ThreadPoolExecutor(1) as pool:
+        assert pool.submit(desk.pay.start, token).result()[0] == "page"
+    quiet(w, desk, 20 / DAY)
+    w.pay(w.invoice(desk, job))
+    assert minutes_until_found(w, desk, job) <= 10
+
+
+@pytest.mark.parametrize("says", [{"state": "on_its_way"}, {"state": "part", "money_seen": True}])
+def test_other_words_about_money_bring_frequent_looks_too(w, says):
+    desk, job, token = ready(w)
+    quiet(w, desk, 5)
+    w.invoice(desk, job)["says"] = {"deliver_ok": False, **says}
+    desk.pay.start(token)
+    quiet(w, desk, 20 / DAY)
+    w.invoice(desk, job)["says"] = {}
+    w.pay(w.invoice(desk, job))
+    at_most = 60 if desk.book.jobs[job].hold else 10  # a job on hold is looked at once an hour
+    assert minutes_until_found(w, desk, job) <= at_most
+
+
+def test_opening_the_link_brings_no_look(w):
+    """A mail scanner opens it too, and each look is a question to Finance."""
+    desk, job, token = ready(w)
+    quiet(w, desk, 5)
+    before = w.count["finance.status"]
+    for _ in range(18):
+        desk.pay.look(token)
+        quiet(w, desk, 10 / DAY)
+    assert w.count["finance.status"] <= before + 1
+
+
+# ---- what becomes of a Stripe page that is open already
+def opened(w, day=0.0):
+    desk, job, token = ready(w)
+    quiet(w, desk, day)
+    assert desk.pay.start(token)[0] == "page"
+    return desk, job, token
+
+
+STOPS = {
+    "stop": (0, lambda w, desk, job: tap(desk, "stop", job, desk.book.jobs[job].n)),
+    "cancel": (0, lambda w, desk, job: desk.cancel(job)),
+    "late": (13.95, lambda w, desk, job: w.clock.advance(hours=2)),
+}
+
+
+@pytest.mark.parametrize("how", STOPS)
+def test_an_open_page_stays_payable_after_a_stop_a_cancel_or_the_deadline_and_the_money_goes_back(w, how):
+    """The job asks nobody to close the page, and nobody does: Stripe ends it after 23 hours. What is paid until then is
+    found, no audit begins, and Andre is told to refund it."""
+    day, then = STOPS[how]
+    desk, job, token = opened(w, day)
+    then(w, desk, job)
+    quiet(w, desk, 1 / 24)
+    j = desk.book.jobs[job]
+    assert j.state == "CLOSING" and w.invoice(desk, job)["page"] == "open" and "finance.replace" not in w.count
+    assert desk.pay.start(token)[0] in ("ended", "not_now")
+    w.clock.advance(hours=20)
+    w.pay(w.invoice(desk, job))
+    quiet(w, desk, 2 / 24)
+    assert j.state == "REFUND_DUE" and "REFUND_IS_DUE" in j.alerts and w.live == [] and j.result_sha is None
+    w.take_back(w.invoice(desk, job))
+    quiet(w, desk, 0.3)
+    assert j.state == "REFUNDED"
+
+
+def test_a_closing_job_whose_page_ended_unpaid_waits_for_andre(w):
+    """Finance voids no invoice that ever had a payment page (finance-py test_invoice_void.py,
+    test_any_checkout_history_refuses). So this job does not end by itself: Andre's stop with a reason ends it."""
+    desk, job, token = opened(w)
+    desk.cancel(job)
+    desk.tick()
+    w.invoice(desk, job)["page"] = "ended"
+    w.connected["shop-1"] = False
+    quiet(w, desk, 60)
+    j = desk.book.jobs[job]
+    assert j.state == "CLOSING" and desk.view(job)["waits_for"] == ["INVOICE_IS_TO_BE_VOIDED"]
+    tap(desk, "stop", job, j.n, reason="PAGE_ENDED_UNPAID")
+    desk.tick()
+    assert j.state == "CLOSED_BY_ANDRE"
+
+
+def test_money_on_an_open_page_after_andre_closed_the_job_is_told_to_him(w):
+    desk, job, token = opened(w)
+    tap(desk, "stop", job, desk.book.jobs[job].n)
+    desk.tick()
+    tap(desk, "stop", job, desk.book.jobs[job].n, reason="I_TAKE_IT_ON_ME")
+    desk.tick()
+    w.pay(w.invoice(desk, job))
+    quiet(w, desk, 2.1)  # an ended job is looked at once a day: one look finds the money, the next one tells
+    j = desk.book.jobs[job]
+    assert j.state == "CLOSED_BY_ANDRE" and j.finding and "MONEY_MOVED_AFTER_THE_END" in j.alerts
+
+
+def test_an_open_page_under_the_kill_switch_stays_payable_and_the_job_waits_with_the_money(w):
+    desk, job, token = opened(w)
+    w.killed_jobs.add(job)
+    quiet(w, desk, 1 / 24)
+    w.pay(w.invoice(desk, job))
+    quiet(w, desk, 1)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold) == ("PAYMENT", "KILL_SWITCH") and "detection.sync" not in w.count
+    assert "finance.replace" not in w.count
+    w.killed_jobs.clear()
+    w.walk(desk, job, to="DELIVERED")
+    assert j.state == "DELIVERED"  # paid once, delivered once; or Andre stops it, as below
+
+
+def test_an_open_page_after_allow_is_withdrawn(w):
+    """Finance closes it at its next hourly run (svc_stripe.job_stripe_sessions). Paid before that, Compliance holds the
+    money: nothing is delivered, and no refund is suggested while it is held."""
+    desk, job, token = opened(w)
+    w.allow["shop-1"] = False
+    quiet(w, desk, 1 / 24)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold) == ("PAYMENT", "NOT_ALLOWED") and "finance.replace" not in w.count
+    w.pay(w.invoice(desk, job))
+    w.invoice(desk, job)["held"] = True
+    quiet(w, desk, 0.1)
+    assert j.hold == "MONEY_HELD" and "detection.sync" not in w.count and w.live == []
+    tap(desk, "stop", job, j.n)
+    quiet(w, desk, 0.1)
+    assert j.state == "REFUND_DUE" and "NO_REFUND_NOW" in j.alerts and "REFUND_IS_DUE" not in j.alerts
 
 
 def test_never_a_page_after_money_was_seen_whatever_finance_says_later(w):

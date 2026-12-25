@@ -49,7 +49,7 @@ class PayUnavailable(Exception):
 
 @dataclass(frozen=True)
 class Answer:
-    word: str                                   # live | page | received | on_its_way | ended | unknown
+    word: str                                   # live | page | received | on_its_way | part | disputed | ended | unknown
     url: str = ""                               # only with ``page``
 
 
@@ -66,7 +66,7 @@ class PayClient:
         return self._ask(LOOK, {"token": token, "opened": opened}, self._look_s, ("live",))
 
     def start(self, token: str) -> Answer:
-        return self._ask(START, {"token": token}, self._start_s, ("page", "received", "on_its_way"))
+        return self._ask(START, {"token": token}, self._start_s, ("page", *SAID))
 
     def _ask(self, path: str, body: dict, limit: float, words: tuple[str, ...]) -> Answer:
         until = time.monotonic() + limit
@@ -143,6 +143,13 @@ ENDED = _page(
 RECEIVED = _page("We have received your payment", "You do not need to pay again. We will write to you.", REPLY)
 ON_ITS_WAY = _page("Your payment is on its way",
                    "A bank payment can take a few business days. You do not need to pay again. We will write to you.", REPLY)
+PART = _page("Part of your payment is with us",
+             "It does not cover the whole amount. This page cannot take the rest.",
+             "Please reply to the email that brought you here, and we will sort it out with you.")
+DISPUTED = _page("There is an open question about your payment",
+                 "Until it is settled, nothing can be paid through this link.",
+                 "Please reply to the email that brought you here, and we will sort it out with you.")
+SAID = {"received": RECEIVED, "on_its_way": ON_ITS_WAY, "part": PART, "disputed": DISPUTED}
 BACK_PAGE = _page("You can close this page", "We will write to you.")
 REFUSED = _page("This page did not open the payment page",
                 "The request did not come from our own page. Open the link in our email and press the button there.")
@@ -197,10 +204,14 @@ class PayPages:
         return name, 405, [(b"allow", allow), (b"referrer-policy", b"no-referrer")], b""
 
     def _limited(self, scope, token: str, what: str):
-        """As the report page: the address, the link, the ceiling, and only then the audit service."""
+        """As the report page: the address, the link, the ceiling, and only then the audit service. One thing differs: a
+        link that was opened too often still shows its button, without asking. A scanner must not turn the client away; the
+        page is the same for every link, and the press checks everything."""
         for limiter, key in ((self.app.by_ip, self.app.ip_key(scope)), (self.by_link[what], self.app.link_key(token)),
                              (self.calls, "global")):
             ok, retry = limiter.hit(key)
+            if not ok and limiter is self.by_link["look"]:
+                return self._answer(200, button_page(token))
             if not ok:
                 return self._answer(429, WAIT, (b"retry-after", str(retry).encode()))
         return None
@@ -223,7 +234,7 @@ class PayPages:
         got = await asyncio.shield(work)
         if got.word == "page":
             return 303, [(b"location", got.url.encode("ascii")), (b"referrer-policy", b"no-referrer")], b""
-        page = {"received": RECEIVED, "on_its_way": ON_ITS_WAY}.get(got.word)
+        page = SAID.get(got.word)
         return self._answer(200, page) if page else self._answer(404, ENDED)
 
     def _over(self, key: str, done: asyncio.Future) -> None:

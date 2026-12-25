@@ -52,9 +52,9 @@ cd src && python3 -m api                                # PORTAL_BIND_ADDR (127.
 | `GET /accept/{token}/document/{1,2}` and `/download` | the document's exact registered text (its SHA-256 is the fingerprint on the page) |
 | `GET /accept/not-now`, `GET /robots.txt` | static |
 | `GET /report/{token}` | the client's audit report behind its private link (`docs/rr/wiring-lane-reportdoc.md`). The audit service resolves the link and hands over the exact bytes; they are shown only if they match their SHA-256 and hold nothing but our own elements. Ended, revoked, unknown and forged links give one 404 page. The same limits as `/accept/...`, with a ceiling of its own on calls to the audit service (`PORTAL_RATE_LEGAL_PER_MINUTE`) |
-| `GET /pay/{token}` | the payment link's page (`src/pay.py`, ADR 0056): one button; opening it starts nothing. On with the report page's three settings |
-| `POST /pay/{token}` | the button: 303 to `https://checkout.stripe.com/...` and nowhere else, or "received", "on its way", "cannot be used" (404), "not right now" (503). `Referrer-Policy: no-referrer`, so there is no Origin to compare; the token is the secret, and a cross-site `Sec-Fetch-Site` is refused. Waits at most 60 s, on threads of its own (8 in all, 2 per link) |
-| `GET /pay/back` | where Stripe sends clients back to (Finance's `FIN_STRIPE_SUCCESS_URL` and `FIN_STRIPE_CANCEL_URL`): no token, no claim |
+| `GET /pay/{token}` | the payment link's page (`src/pay.py`, ADR 0056): one button; opening it starts nothing. A link opened more often than `PORTAL_RATE_TOKEN_PER_HOUR` still shows the button, without asking the audit service, so that a mail scanner turns no client away; the press has a limit of its own. On with the report page's three settings |
+| `POST /pay/{token}` | the button: 303 to `https://checkout.stripe.com/...` and nowhere else, or "received", "on its way", "part of it is with us", "an open question", "cannot be used" (404), "not right now" (503). `Referrer-Policy: no-referrer`, so there is no Origin to compare; the token is the secret, and a cross-site `Sec-Fetch-Site` is refused. Waits at most 60 s, on threads of its own (8 in all, 2 per link) |
+| `GET /pay/back` | where Stripe sends every client back to, paid or not: no token, no claim. **Finance's `FIN_STRIPE_SUCCESS_URL` and `FIN_STRIPE_CANCEL_URL` are both `https://<portal>/pay/back`** (the host of `PORTAL_PUBLIC_ORIGIN`) |
 
 Every unusable link (malformed, unknown, expired, revoked, used, a document changed, a page the service does not
 serve) gets the same 404 page.

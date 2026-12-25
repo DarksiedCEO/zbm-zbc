@@ -3,8 +3,8 @@
 ``POST /audit/v1/portal/payments/look``  ``{"token": "...", "opened": true}``  does the link still work? Asks no neighbour
   200  ``{"answer": "live"}``
 ``POST /audit/v1/portal/payments/start`` ``{"token": "..."}``  the client pressed the button
-  200  ``{"answer": "page", "url": "https://checkout.stripe.com/..."}``, ``{"answer": "received"}`` or
-       ``{"answer": "on_its_way"}``
+  200  ``{"answer": "page", "url": "https://checkout.stripe.com/..."}``, or ``{"answer": WORD}``:
+       ``received``, ``on_its_way``, ``part`` (not all of it is here), ``disputed``
 Both:
   404  ``{"final": true}`` the link has ended and will not come back; ``{"final": false}`` unknown token
   503  not now: ask again, with the same token. Never means "ended"

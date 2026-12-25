@@ -42,7 +42,15 @@ approves, pays, refunds or signs.
     the link asks nobody. Only the button on the portal's page asks: a look of its own, under a lock per job, with the gates and Finance's
     answer of that moment. Finance keeps one open page per invoice; the request's number goes up only when the page before has ended. The
     address of a payment page is handed out and never kept. Routes: `src/pay_desk.py`; pages: client-portal-py `src/pay.py`.
-    Finance's return address after a payment is the portal's `/pay/back`, which has no token and claims nothing.
+    Finance's return address after a payment (`FIN_STRIPE_SUCCESS_URL` and `FIN_STRIPE_CANCEL_URL`) is the portal's `/pay/back`, which
+    has no token and claims nothing. Two kinds of mail, `payment_page` (the first) and `reminder_payment`, both `{to, kind, token}`: the
+    mail service builds `https://<portal>/pay/<token>`; there is no `url`.
+    A press that finds or may bring money makes the looks frequent for some hours; an opening does not.
+    **A payment page that is open already** is not closed by a stop, a cancel, the deadline or the kill switch: Finance is not told of
+    them, and Stripe ends the page after 23 hours. Money paid until then is found and goes to REFUND_DUE (after `CLOSED_BY_ANDRE` it is a
+    finding; under the kill switch the job holds with it). When Compliance withdraws ALLOW, Finance's hourly job closes the page. An
+    invoice that ever had a page cannot be voided at Finance, so such a job in CLOSING ends only by Andre's stop with a reason. Open
+    decision: a route at Finance that closes the pages, and a void once they are closed unpaid.
 
 ## Wiring in this version
 `open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `PortalDesk` (the portal's

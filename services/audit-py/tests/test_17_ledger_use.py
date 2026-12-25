@@ -84,7 +84,10 @@ def test_orders_that_are_refused_all_day_costs_a_few_records_a_day(w):
         w.clock.advance(minutes=10)
         desk.tick()
     refused = [r for r in desk.log.records if r["kind"] in ("orders_refused", "desk_alert")]
-    assert 12 <= len(refused) <= 3 * 4 + 5 and len(w.events) - n <= 3 * 4 + 5 + 3
+    # the payment link and its mails of day 0, 1 and 3 are this client's own: one record, and two for each mail
+    link = [r for r in desk.log.records if r["kind"] == "pay_link" or ":mail-pay" in r["data"].get("key", "")]
+    assert len(link) == 1 + 3 * 2
+    assert 12 <= len(refused) <= 3 * 4 + 5 and len(w.events) - n - len(link) <= 3 * 4 + 5
 
 
 def test_a_nudge_brings_the_look_at_once_and_a_few_hours_of_often(w):
