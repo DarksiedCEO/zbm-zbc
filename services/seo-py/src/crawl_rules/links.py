@@ -132,13 +132,14 @@ def _kept(x: Record) -> int:
 
 def orphan_page(site: Site, desk: Desk) -> None:
     site.unread(desk)
-    whole = site.summary["complete"]
     if any(p.x["links_total"] > _kept(p.x) for p in site.pages):
         doubt = "a page has more links than were kept"
+    elif any(p.cut for p in site.pages):
+        doubt = "a page could not be read whole, and it may hold more links"
     elif any(p.scripts_unread for p in site.pages):
         doubt = "scripts were not run, and they may add links"
     else:
-        doubt = "" if whole else "the crawl was stopped before the end"
+        doubt = site.gaps[0] if site.gaps else ""
     linked: set[str] = set()
     for key, pages in site.linking.items():
         end = site.end_of(key)
@@ -208,7 +209,7 @@ def bot_content_differs(site: Site, desk: Desk) -> None:
                 found.append((names, (p.url, [SEEN.get(s["signal"], lambda s: f"different: {s['signal']}")(s)
                                               for s in look["signals"]])))
         elif look["state"] == "FAILED":
-            desk.skip(p.url, "the second look got no answer")
+            desk.skip(p.url, "the second look was not read to its end" if look.get("why") == "NOT_READ_WHOLE" else "the second look got no answer")
         else:
             desk.skip(p.url, WHY.get(look.get("why", ""), "the page was not looked at twice"))
     for hits in grouped(found).values():

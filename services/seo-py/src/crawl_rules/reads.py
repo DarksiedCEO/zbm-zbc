@@ -12,7 +12,7 @@ from typing import Any
 
 BASE = ("page.url", "page.key", "page.kind", "page.state", "page.status", "page.outcome", "page.reason", "page.soft_404",
         "page.depth", "page.render", "page.redirect_to", "page.extract", "page.rendered_extract", "summary.complete",
-        "summary.seed", "page.absence_judgeable")
+        "summary.seed", "summary.missing", "page.absence_judgeable", "page.extract.unread")
 KIND_OF_PAGE = ("page.extract.forms[].password", "page.extract.titles", "page.extract.headings[].level",
                 "page.extract.headings[].text", "page.extract.index_blockers", "page.extract.scripts")
 ROBOTS = ("robots.url", "robots.state", "robots.text", "robots.text_truncated")
@@ -76,7 +76,7 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
 
 
 # Read when they are there: records of older crawls lack them, and the rules then go by the rest.
-OPTIONAL = frozenset({"page.body_bytes", "page.extract.assets_total", "page.extract.forms[].onsubmit",
+OPTIONAL = frozenset({"summary.missing", "page.extract.unread", "page.body_bytes", "page.extract.assets_total", "page.extract.forms[].onsubmit",
                       "page.absence_judgeable", "page.extract.forms[].submit_buttons",
                       "page.extract.forms[].submit_buttons_disabled", *ROBOTS})
 Tree = dict[str, tuple[str, bool, "Tree"]]

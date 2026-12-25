@@ -24,6 +24,13 @@ QUOTE = 160
 MENU_WORDS = 15  # a line that many pages share is a menu or a slogan up to this length, and text beyond it
 SAME_TEXT = 0.8  # share of all groups of four words that two pages have in common when one is a copy of the other
 SHELF_MAX = 50
+STOPPED = "the crawl was stopped before the end"
+NOT_WHOLE = "the crawl did not see the whole site"
+LACKS = {"NOT_ENDED": STOPPED, "START_PAGE_NOT_READ": "the start page could not be read",
+         "PAGES_WITHOUT_ANSWER": "some pages gave no proper answer", "PAGES_NOT_READ_TO_THE_END": "some pages were not read to their end",
+         "SITEMAPS_WITHOUT_ANSWER": "a sitemap file gave no proper answer",
+         "ADDRESSES_OVER_A_LIMIT": "the site has more addresses than the crawl may follow",
+         "PAGES_OF_THE_LAST_CRAWL_NOT_ASKED": "pages known from the crawl before were not asked for"}
 # Addresses and first words of pages that do a job for one visitor and are not content.
 # A whole step of the address, or with a word that goes with it: /item/walnut-basket and /golf-cart-repair are goods and services.
 SERVICE_PATH = re.compile(r"(?:^|/)(?:(?:my|your|shopping|customer|client|member|patient|user|view|order|booking|forgot|reset|lost)[-_]?)*"
@@ -104,9 +111,9 @@ class Desk:
                                      do or RULES[self.rule][1],
                                      tuple(others[:self.pages_max]), len(others) - len(others[:self.pages_max])))
 
-    def close(self, *, complete: bool, findings_max: int | None = FINDINGS_MAX) -> tuple[list[Finding], list[NotJudged], Looked]:
-        if not complete:
-            self.skip("", "the crawl was stopped before the end")
+    def close(self, gaps: Iterable[str] = (), *, findings_max: int | None = FINDINGS_MAX) -> tuple[list[Finding], list[NotJudged], Looked]:
+        for gap in gaps:
+            self.skip("", gap)
         rows = [NotJudged(self.rule, why, len(items), tuple(i for i in items if i)[:EXAMPLES_MAX])
                 for why, items in self.left.items()]
         left = {i for items in self.left.values() for i in items if i} - self.judged
@@ -149,9 +156,19 @@ class Page:
 
     @cached_property
     def scripts_unread(self) -> bool:
-        """The page has scripts and nobody knows what they add."""
+        """Something may be on the page that nobody saw: what its scripts add, or what the crawler did not read."""
         return self.r.get("absence_judgeable") is False or (
             self.r["render"] in ("FAILED", "NOT_RUN") and self.source["scripts"] > 0)
+
+    @property
+    def cut(self) -> bool:
+        """The page itself was not read whole, scripts or not."""
+        return bool(self.source.get("unread") or self.x.get("unread"))
+
+    @property
+    def doubt(self) -> str:
+        """Why nothing can be called missing here, for a page that is ``scripts_unread``."""
+        return "the page could not be read whole" if self.cut else "scripts were not run, and they may fill the page"
 
     @cached_property
     def main(self) -> list[str]:
@@ -175,6 +192,13 @@ class Site:
         """Address, as written or by its identity, to record."""
         out = {r["key"]: r for r in self.records}
         return out | {r["url"]: r for r in self.records}
+
+    @cached_property
+    def gaps(self) -> list[str]:
+        """What the crawl did not see, in words; nothing for a complete one. Older records do not say what is missing."""
+        if self.summary["complete"]:
+            return []
+        return list(dict.fromkeys(LACKS.get(m, NOT_WHOLE) for m in self.summary.get("missing") or ["NOT_ENDED"]))
 
     @cached_property
     def pages(self) -> list[Page]:

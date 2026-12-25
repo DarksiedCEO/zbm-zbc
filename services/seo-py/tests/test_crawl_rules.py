@@ -917,6 +917,35 @@ def test_a_field_missing_anywhere_in_the_records_is_noticed() -> None:
     assert lack in reasons(judge([*CLEAN, drawn], LINKS, SUMMARY, OWN, robots=OPEN), "title_missing")
 
 
+@pytest.mark.parametrize(("missing", "reason"), [
+    ("NOT_ENDED", "the crawl was stopped before the end"), ("PAGES_WITHOUT_ANSWER", "some pages gave no proper answer"),
+    ("SITEMAPS_WITHOUT_ANSWER", "a sitemap file gave no proper answer"), ("NEW_WORD", "the crawl did not see the whole site"),
+])
+def test_an_incomplete_crawl_says_what_it_lacks(missing: str, reason: str) -> None:
+    result = crawl(complete=False, missing={missing: 1})
+    assert reasons(result, "title_multiple") == [reason]
+    lonely = crawl(page("/lonely", 20), linked=False, complete=False, missing={missing: 1})
+    assert only(lonely, "orphan_page") == [] and reason in reasons(lonely, "orphan_page")
+    assert state(result, "title_multiple") == State.PARTLY
+
+
+def test_a_page_that_was_not_read_whole_lacks_nothing_for_certain() -> None:
+    whole = "the page could not be read whole"
+    cut = page("/x", 20, x={"titles": [], "headings": [], "unread": ["LIMIT_BLOCKS"]}, body=["Soon."], absence_judgeable=False)
+    result = crawl(cut)
+    assert found(result) == {}
+    assert all(reasons(result, r) == [whole] for r in ("title_missing", "h1_missing", "thin_page", "duplicate_page", "js_only_content"))
+    lonely = crawl(page("/lonely", 21), cut, links=(link("/", "/x"),), linked=False)
+    assert only(lonely, "orphan_page") == [] and "a page could not be read whole, and it may hold more links" in reasons(lonely, "orphan_page")
+    ran = cut | {"extract": cut["extract"] | {"unread": []}}
+    assert reasons(crawl(ran), "title_missing") == ["scripts were not run, and they may fill the page"]
+
+
+def test_a_second_look_that_broke_off() -> None:
+    half = page("/x", 20, second_look={"state": "FAILED", "why": "NOT_READ_WHOLE", "signals": [], "status": 200})
+    assert "the second look was not read to its end" in reasons(crawl(half), "bot_content_differs")
+
+
 # --- the promises to the service --------------------------------------------------------------------------------------
 
 def test_the_output_is_bounded_and_says_what_is_left_out() -> None:

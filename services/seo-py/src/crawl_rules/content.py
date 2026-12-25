@@ -19,7 +19,6 @@ PHONE = re.compile(r"(?<!\d)\(?\d{3}\)?[ .-]?\d{3}[ .-]?\d{4}(?!\d)")
 MONEY = re.compile(r"[$€£]\s?\d")
 REACH_US = re.compile(r"\b(?:contact|contacto|directions|hours|horario|find us|visit us|locations?|ubicaci[oó]n|call us)\b", re.I)
 MANY_LINKS, MANY_PICTURES = 5, 3
-MAYBE_SCRIPTS = "scripts were not run, and they may fill the page"
 
 
 def count_words(texts: list[str]) -> int:
@@ -49,7 +48,7 @@ def js_only_content(site: Site, desk: Desk) -> None:
         before = count_words(main_texts(p.source))
         if p.scripts_unread:
             if before < FEW_WORDS:
-                desk.skip(p.url, MAYBE_SCRIPTS)
+                desk.skip(p.url, p.doubt)
             else:
                 desk.saw(p.url)
             continue
@@ -67,7 +66,7 @@ def _absent(site: Site, desk: Desk, lacks: Callable[[Page], bool], wrong: str) -
     hits = []
     for p in site.content:
         if lacks(p) and p.scripts_unread:
-            desk.skip(p.url, MAYBE_SCRIPTS)
+            desk.skip(p.url, p.doubt)
             continue
         desk.saw(p.url)
         if lacks(p):
@@ -102,7 +101,7 @@ def duplicate_page(site: Site, desk: Desk) -> None:
         return
     for p in site.content:
         if p.scripts_unread and count_words(site.body[p.url]) < FEW_WORDS:
-            desk.skip(p.url, MAYBE_SCRIPTS)
+            desk.skip(p.url, p.doubt)
         else:
             desk.saw(p.url)
     for group in site.twins:
@@ -208,7 +207,7 @@ def thin_page(site: Site, desk: Desk) -> None:
         if words >= FEW_WORDS or _does_a_job(p, usual_links, usual_pictures, usual_forms):
             desk.saw(p.url)
         elif p.scripts_unread:
-            desk.skip(p.url, MAYBE_SCRIPTS)
+            desk.skip(p.url, p.doubt)
         else:
             desk.saw(p.url)
             desk.find(p.url, "The page has next to no text of its own, and nothing else a visitor could use: no way to reach "

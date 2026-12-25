@@ -45,13 +45,13 @@ def judge(pages: Records, links: Records, summary: Record, client: Client, *, ro
         if lacks := sorted(absent & set(READS[rule])):
             for field in lacks:
                 desk.skip(field, "the records lack a field that the rule needs")
-            complete = True
+            gaps = []
         else:
             run(site, desk)
             if not site.pages and not desk.judged and not desk.left:
                 desk.skip("", "no page could be read")
-            complete = summary["complete"]
-        found, rows, row = desk.close(complete=complete, findings_max=findings_max)
+            gaps = site.gaps
+        found, rows, row = desk.close(gaps, findings_max=findings_max)
         findings += found
         not_judged += rows
         looked.append(row)
