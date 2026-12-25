@@ -47,7 +47,9 @@ class Job:
     money_seen: bool = False  # never goes back
     cancelled: bool = False
     act: Act | None = None  # Andre's word in this state
-    asked_again: bool = False
+    again_for: int | None = None  # the hold that his ``continue`` was for
+    acts: int = 0  # Andre's acts so far; the next one carries acts + 1
+    last_act: dict | None = None
     contact_sha: str | None = None  # the corrected address; None: the one in the order
     addresses: int = 0
     old_link: bool = False  # a link that went to a former address and has to end
@@ -56,6 +58,7 @@ class Job:
     words: int = 0  # acts and wishes so far: the worker sees that a new one came in
     rejects: int = 0
     hold: str | None = None
+    hold_no: int = 0  # the number of the record that set it
     hold_detail: str = ""
     hold_since: datetime | None = None
     held: timedelta = timedelta(0)  # in this state: a deadline does not run during a hold
@@ -77,6 +80,10 @@ class Job:
         return self.state in ENDS
 
     @property
+    def asked_again(self) -> bool:
+        return self.hold is not None and self.again_for == self.hold_no
+
+    @property
     def open(self) -> bool:
         return not self.ended and (self.state != DELIVERED or self.send_again)
 
@@ -93,6 +100,7 @@ class Book:
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
         self.desk_alerts: dict[str, str | None] = {}
+        self._seq = 0
         self._waiting: list[tuple[object, str]] = []  # times that the next record with a sure time will fill in
 
     def _when(self, obj: object, name: str, at: datetime | None) -> None:
@@ -102,6 +110,7 @@ class Book:
             self._waiting.append((obj, name))
 
     def apply(self, rec: dict) -> None:
+        self._seq = rec["seq"]
         d, at = rec["data"], parse_iso(rec["at"]) if rec["at"] is not None else None
         if at is not None and self._waiting:
             for obj, name in self._waiting:
@@ -143,7 +152,7 @@ class Book:
         j._lift(at)
         j.state, j.n, j.held = d["to"], d["n"], timedelta(0)
         self._when(j, "since", at)
-        j.act, j.asked_again, j.silent, j.silent_since = None, False, None, None
+        j.act, j.again_for, j.silent, j.silent_since = None, None, None, None
         j.send_again = False
 
     def _on_intended(self, j: Job, d: dict, at: datetime | None) -> None:
@@ -158,17 +167,15 @@ class Book:
                 setattr(j, name, d["facts"][name])
 
     def _on_again(self, j: Job, d: dict, at: datetime | None) -> None:
-        if d["new_try"]:
-            j.tries[j.state] = j.tries.get(j.state, 0) + 1
-            j._lift(at)
-        j.asked_again = False
+        j.tries[j.state] = j.tries.get(j.state, 0) + 1
+        j._lift(at)
 
     def _on_contract(self, j: Job, d: dict, at: datetime | None) -> None:
         j.legal_ref, j.msa_ref = d["legal_ref"], d["msa_ref"]
 
     def _on_held(self, j: Job, d: dict, at: datetime | None) -> None:
         j._lift(at)
-        j.hold, j.hold_detail = d["code"], d["detail"]
+        j.hold, j.hold_detail, j.hold_no = d["code"], d["detail"], self._seq
         self._when(j, "hold_since", at)
 
     def _on_lifted(self, j: Job, d: dict, at: datetime | None) -> None:
@@ -192,15 +199,15 @@ class Book:
         j.cancelled, j.words = True, j.words + 1
 
     def _on_act(self, j: Job, d: dict, at: datetime | None) -> None:
-        j.words += 1
+        j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
         if d["act"] == "continue":
-            j.asked_again = True
+            j.again_for = d["hold"]
         else:
             j.stopped = j.stopped or d["act"] == "stop"
             j.act = Act(d["act"], d["sha256"], d["reason"])
 
     def _on_address(self, j: Job, d: dict, at: datetime | None) -> None:
-        j.words += 1
+        j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
         j.contact_sha, j.addresses = d["contact"], j.addresses + 1
         if j.state in (DELIVERY, DELIVERED):  # new keys: a new link and a new message
             j.tries[DELIVERY] = j.tries.get(DELIVERY, 0) + 1

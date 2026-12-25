@@ -224,7 +224,7 @@ class World:
         elif s == st.DOCUMENT:
             self.rendered.add(j.client)
         elif s == st.RELEASE and j.report_sha and not j.act:
-            desk.act(ANDRE, "release", job, j.n, sha256=j.report_sha)
+            tap(desk, "release", job, j.n, sha256=j.report_sha)
         elif s == st.CLOSING and j.invoice:
             self.invoice(desk, job).update(status="void", page="ended")
         if s in (st.DELIVERED, st.CLOSING) or j.ended:
@@ -256,6 +256,20 @@ class World:
         return [st.TAKEN] + [
             r["data"]["to"] for r in desk.log.records if r["kind"] == "moved" and r["data"]["job"] == job
         ]
+
+
+def tap(desk, what, job, move, token=ANDRE, **more):
+    """Andre taps on the present screen: the act carries what the screen shows, unless the test says otherwise."""
+    seen = desk.view(job)
+    more.setdefault("number", seen["next_act"])
+    if what == "continue":
+        more.setdefault("hold", seen["hold_number"])
+    desk.act(token, what, job, move, **more)
+
+
+def correct(desk, job, move, email, reason, token=ANDRE, **more):
+    more.setdefault("number", desk.view(job)["next_act"])
+    desk.correct_address(token, job, move, email, reason, **more)
 
 
 def about_jobs(desk) -> int:

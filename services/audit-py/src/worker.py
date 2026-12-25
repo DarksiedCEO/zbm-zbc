@@ -172,8 +172,6 @@ class Worker:
         else:
             if j.hold:
                 self.write("lifted", j)
-        if j.asked_again:
-            self.write("again", j, new_try=False)
         return False
 
     def _nobody_answers(self, j: Job, s: Silent) -> None:
@@ -386,7 +384,7 @@ class Worker:
         """A recorded no stands until Andre says ``continue``: then a new try, under a new key."""
         if not j.asked_again:
             raise no
-        self.write("again", j, new_try=True)
+        self.write("again", j, still=self._same_words(j))
         raise LookAgain()
 
     def _save(self, j: Job, body: Any) -> str:

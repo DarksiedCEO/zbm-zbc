@@ -9,7 +9,7 @@ import states as st
 from book import Book
 from clock import FixedClock, iso, parse_iso
 from errors import Refused, Unavailable
-from standins import ANDRE, Killed, World, order
+from standins import tap, correct, Killed, World, order
 from test_03_walks import STRAIGHT, mails
 
 
@@ -230,9 +230,9 @@ def random_life(tmp_path, seed):
                 x = r.random()
                 if x < 0.02:
                     desk.cancel(job)
-                elif x < 0.06 and not j.ended:
-                    what = r.choice(["continue", "continue", "stop", "reject"])
-                    desk.act(ANDRE, what, job, j.n, sha256=j.report_sha, reason="A_GOOD_REASON")
+                elif x < 0.04 and not j.ended:
+                    what = "continue" if j.hold and r.random() < 0.5 else r.choice(["stop", "reject"])
+                    tap(desk, what, job, j.n, sha256=j.report_sha, reason="A_GOOD_REASON")
                 elif x < 0.12 and inv and inv["money_seen"] and inv["taken_back"] != "full":
                     r.choice(
                         [
@@ -248,11 +248,11 @@ def random_life(tmp_path, seed):
                 elif x < 0.14:
                     w.allow[j.client] = not w.allow.get(j.client, False)
                 elif x < 0.15 and not j.ended:
-                    desk.correct_address(ANDRE, job, j.n, f"new{turn}@example.com", "TYPING_ERROR")
+                    correct(desk, job, j.n, f"new{turn}@example.com", "TYPING_ERROR")
                 elif x < 0.16:
                     w.killed_jobs ^= {job}
                 elif j.hold and x < 0.4:
-                    desk.act(ANDRE, "continue", job, j.n)
+                    tap(desk, "continue", job, j.n)
             desk.tick()
         except Killed:
             w.kill_at = None
@@ -264,7 +264,7 @@ def random_life(tmp_path, seed):
         except (Refused, Unavailable):
             pass
         check(w, desk)
-        w.clock.advance(minutes=r.choice([1, 30, 61, 61, 60 * 24, 60 * 24 * 3]))
+        w.clock.advance(minutes=r.choice([1, 30, 61, 61, 61, 61, 60 * 24, 60 * 24 * 3, 60 * 24 * 9]))
     w.kill_at = None
     w.faults.clear()
     desk.close()
@@ -330,9 +330,9 @@ def test_6_every_open_job_of_a_random_life_can_still_be_ended_by_people(tmp_path
                 if j.state == st.REFUND_DUE and inv["taken_back"] != "full":
                     w.take_back(inv)
                 elif j.hold == "PARTLY_TAKEN_BACK":
-                    desk.act(ANDRE, "stop", j.id, j.n, reason="PARTLY_BACK")
+                    tap(desk, "stop", j.id, j.n, reason="PARTLY_BACK")
                 elif j.hold:
-                    desk.act(ANDRE, "continue", j.id, j.n)
+                    tap(desk, "continue", j.id, j.n)
                 w.people(desk, j.id)
             desk.tick()
             w.clock.advance(days=4)
@@ -351,7 +351,7 @@ def test_3_killed_at_every_point_of_a_correction_after_delivery(tmp_path):
                 j = w.walk(desk, job, to="DELIVERED") if desk.book.jobs[job].open else desk.book.jobs[job]
                 if not j.addresses and j.state == "DELIVERED":
                     w.start = w.start or len(w.points)
-                    desk.correct_address(ANDRE, job, j.n, "right@example.com", "TYPING_ERROR")
+                    correct(desk, job, j.n, "right@example.com", "TYPING_ERROR")
                 w.walk(desk, job, to="DELIVERED") if desk.book.jobs[job].open else None
                 desk.tick()
                 if desk.book.jobs[job].state == "DELIVERED" and not desk.book.jobs[job].send_again:

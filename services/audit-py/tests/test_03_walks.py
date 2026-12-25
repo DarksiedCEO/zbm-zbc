@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 import states as st
 from errors import FounderRefused, Refused, Unavailable
-from standins import about_jobs, ANDRE, FACTS, World, order, private_texts
+from standins import tap, correct, about_jobs, ANDRE, FACTS, World, order, private_texts
 
 SRC = Path(__file__).resolve().parents[1] / "src"
 STRAIGHT = [
@@ -85,11 +85,11 @@ def test_2_the_other_two_states_and_all_five_ends(tmp_path):
     life("charged", "RELEASE", lambda w, d, j: w.take_back(w.invoice(d, j), "charged_back"))
 
     def twice(w, d, j):
-        d.act(ANDRE, "stop", j, d.book.jobs[j].n, reason="CLIENT_IN_TROUBLE")
+        tap(d, "stop", j, d.book.jobs[j].n, reason="CLIENT_IN_TROUBLE")
         d.tick()
         with pytest.raises(Refused, match="REASON_NEEDED"):
-            d.act(ANDRE, "stop", j, d.book.jobs[j].n)
-        d.act(ANDRE, "stop", j, d.book.jobs[j].n, reason="MONEY_MAY_NOT_GO_BACK")
+            tap(d, "stop", j, d.book.jobs[j].n)
+        tap(d, "stop", j, d.book.jobs[j].n, reason="MONEY_MAY_NOT_GO_BACK")
 
     life("closed", "RELEASE", twice)
     assert seen == set(st.STATES) | set(st.ENDS) and ends == set(st.ENDS)
@@ -123,7 +123,7 @@ def test_5_events_after_an_end_change_nothing(w):
     assert desk.take(order()) == job
     run(w, desk, times=5)
     with pytest.raises(Refused):
-        desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+        tap(desk, "stop", job, desk.book.jobs[job].n)
     assert about_jobs(desk) == size
 
 
@@ -152,7 +152,7 @@ def test_8_money_seen_never_goes_back(w):
     desk.cancel(job)
     run(w, desk)
     assert desk.book.jobs[job].state == "PAYMENT"
-    desk.act(ANDRE, "stop", job, j.n)
+    tap(desk, "stop", job, j.n)
     run(w, desk)
     assert desk.book.jobs[job].state == "REFUND_DUE"
 
@@ -186,12 +186,12 @@ def test_trouble_with_the_money_stops_everything_and_continue_does_not_help(w, s
     desk, job = at(w, state)
     if state == "RELEASE":
         run(w, desk)
-        desk.act(ANDRE, "release", job, desk.book.jobs[job].n, sha256=desk.book.jobs[job].report_sha)
+        tap(desk, "release", job, desk.book.jobs[job].n, sha256=desk.book.jobs[job].report_sha)
     w.invoice(desk, job).update(change)
     before = {k: v for k, v in w.count.items() if k not in ("ledger.record", "finance.status")}
     for _ in range(3):
         run(w, desk, minutes=60 * 24)
-        desk.act(ANDRE, "continue", job, desk.book.jobs[job].n)
+        tap(desk, "continue", job, desk.book.jobs[job].n)
     j = desk.book.jobs[job]
     assert (j.state, j.hold_detail) == (state, hold) and w.live == []
     assert {k: v for k, v in w.count.items() if k not in ("ledger.record", "finance.status")} == before
@@ -206,7 +206,7 @@ def test_10_continue_does_not_replace_a_gate_that_says_no(w, state, gate):
     desk, job = at(w, state)
     if state == "RELEASE":
         run(w, desk)
-        desk.act(ANDRE, "release", job, desk.book.jobs[job].n, sha256=desk.book.jobs[job].report_sha)
+        tap(desk, "release", job, desk.book.jobs[job].n, sha256=desk.book.jobs[job].report_sha)
     if gate == "allow":
         w.allow["shop-1"] = False
     else:
@@ -215,7 +215,7 @@ def test_10_continue_does_not_replace_a_gate_that_says_no(w, state, gate):
     before = {k: v for k, v in w.count.items() if k not in reads}
     for _ in range(4):
         run(w, desk, minutes=60 * 24 * 6)
-        desk.act(ANDRE, "continue", job, desk.book.jobs[job].n)
+        tap(desk, "continue", job, desk.book.jobs[job].n)
     j = desk.book.jobs[job]
     assert (j.state, j.hold) == (state, "NOT_ALLOWED" if gate == "allow" else "KILL_SWITCH")
     assert {k: v for k, v in w.count.items() if k not in reads} == before
@@ -240,7 +240,8 @@ def test_10_continue_does_not_replace_a_gate_that_says_no(w, state, gate):
 def test_10_a_gate_that_needs_andre_is_waited_for_and_he_is_alerted_daily(w, state, product, alert):
     desk, job = at(w, state, product)
     run(w, desk, minutes=60 * 24, times=40)
-    desk.act(ANDRE, "continue", job, desk.book.jobs[job].n)
+    with pytest.raises(Refused, match="ANOTHER_HOLD"):  # there is no hold: nothing to continue
+        tap(desk, "continue", job, desk.book.jobs[job].n)
     run(w, desk, minutes=60 * 24, times=5)
     assert desk.book.jobs[job].state == state and w.live == []
     owed = [r for r in desk.log.records if r["kind"] == "alert" and r["data"]["code"] == alert]
@@ -299,7 +300,7 @@ def test_andres_acts_need_his_token(w, token, why):
     size = about_jobs(desk)
     for what in ("continue", "stop", "release", "reject"):
         with pytest.raises(FounderRefused, match=why):
-            desk.act(token, what, job, 1)
+            tap(desk, what, job, 1, token=token)
     assert about_jobs(desk) == size
 
 
@@ -316,23 +317,23 @@ def test_11_old_taps_do_nothing(w):
         (True, first, "ACT_FORM"),
     ):
         with pytest.raises(Refused, match=why):
-            desk.act(ANDRE, "release", job, move, sha256=digest)
+            tap(desk, "release", job, move, sha256=digest)
     assert about_jobs(desk) == size
-    desk.act(ANDRE, "reject", job, n, sha256=first, reason="WRONG_NUMBERS")
+    tap(desk, "reject", job, n, sha256=first, reason="WRONG_NUMBERS")
     desk.tick()
     j = desk.book.jobs[job]
     assert j.state == "RELEASE" and j.report_sha != first and j.n == n + 3
     with pytest.raises(Refused, match="OLD_MOVE"):
-        desk.act(ANDRE, "release", job, n, sha256=first)
+        tap(desk, "release", job, n, sha256=first)
     with pytest.raises(Refused, match="ANOTHER"):
-        desk.act(ANDRE, "release", job, j.n, sha256=first)
-    desk.act(ANDRE, "reject", job, j.n, sha256=j.report_sha)
+        tap(desk, "release", job, j.n, sha256=first)
+    tap(desk, "reject", job, j.n, sha256=j.report_sha)
     desk.tick()
     with pytest.raises(Refused, match="TWICE"):
-        desk.act(ANDRE, "reject", job, j.n, sha256=j.report_sha)
-    desk.act(ANDRE, "stop", job, j.n)
+        tap(desk, "reject", job, j.n, sha256=j.report_sha)
+    tap(desk, "stop", job, j.n)
     with pytest.raises(Refused, match="ALREADY_STOPPED"):
-        desk.act(ANDRE, "release", job, j.n, sha256=j.report_sha)
+        tap(desk, "release", job, j.n, sha256=j.report_sha)
     desk.tick()
     assert desk.book.jobs[job].state == "REFUND_DUE" and w.live == []
 
@@ -345,7 +346,7 @@ def test_11_a_word_that_comes_in_during_a_look_stops_the_next_effect(w):
     def step(name, effect, silent=None):
         if name == "compliance.read" and taps:
             taps.clear()
-            desk.act(ANDRE, "stop", job, j.n)
+            tap(desk, "stop", job, j.n)
         return real(name, effect, *([silent] if silent else []))
 
     w.step = step
@@ -427,7 +428,7 @@ def test_a_void_invoice_needs_andre_and_then_a_new_draft(w):
     w.invoice(desk, job)["status"] = "void"
     run(w, desk, times=3)
     assert desk.book.jobs[job].hold_detail == "INVOICE_VOID" and len(w.invoices) == 1
-    desk.act(ANDRE, "continue", job, desk.book.jobs[job].n)
+    tap(desk, "continue", job, desk.book.jobs[job].n)
     run(w, desk)
     assert len(w.invoices) == 2
     w.walk(desk, job)
@@ -452,7 +453,7 @@ def test_a_refusal_is_not_tried_again_until_andre_says_so(w, state, name, hold):
     run(w, desk, times=6)
     j = desk.book.jobs[job]
     assert (j.state, j.hold, j.hold_detail) == (state, hold, "REFUSED_THERE") and w.count[name] == before + 1
-    desk.act(ANDRE, "continue", job, j.n)
+    tap(desk, "continue", job, j.n)
     w.walk(desk, job)
     assert w.states_of(desk, job) == STRAIGHT and w.wrong == []
 
@@ -487,7 +488,7 @@ def test_three_store_reads_in_a_day_then_a_hold(w):
     run(w, desk, minutes=60 * 24, times=3)
     assert w.count["detection.sync"] == 3
     w.other_sync = False
-    desk.act(ANDRE, "continue", job, j.n)
+    tap(desk, "continue", job, j.n)
     w.walk(desk, job)
     assert w.states_of(desk, job) == STRAIGHT
 
@@ -570,7 +571,7 @@ def test_a_closing_job_waits_for_the_void_the_page_and_the_access(w):
     desk, job = at(w, "PAYMENT")
     run(w, desk)
     inv = w.invoice(desk, job)
-    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    tap(desk, "stop", job, desk.book.jobs[job].n)
     good = {"status": "void", "page": "ended"}
     for bad, connected in (
         ({"status": "issued"}, False),
@@ -590,7 +591,7 @@ def test_a_closing_job_waits_for_the_void_the_page_and_the_access(w):
 
 def test_a_refund_is_never_suggested_without_allow(w):
     desk, job = at(w, "RELEASE")
-    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    tap(desk, "stop", job, desk.book.jobs[job].n)
     w.allow["shop-1"] = False
     run(w, desk, times=3)
     j = desk.book.jobs[job]
@@ -760,7 +761,7 @@ def test_all_of_one_payment_back_and_a_second_one_still_here_is_not_refunded(w):
     inv = w.invoice(desk, job)
     w.take_back(inv)
     inv["unapplied"] = "750.00"
-    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    tap(desk, "stop", job, desk.book.jobs[job].n)
     run(w, desk, times=3)
     assert desk.book.jobs[job].state == "REFUND_DUE"
     inv["unapplied"] = "0.00"
@@ -771,12 +772,12 @@ def test_all_of_one_payment_back_and_a_second_one_still_here_is_not_refunded(w):
 def test_11_a_stop_during_the_look_that_would_release_is_not_lost(w):
     desk, job = at(w, "RELEASE")
     j = desk.book.jobs[job]
-    desk.act(ANDRE, "release", job, j.n, sha256=j.report_sha)
+    tap(desk, "release", job, j.n, sha256=j.report_sha)
     real = desk.near.compliance.read
 
     def read(client):
         desk.near.compliance.read = real
-        desk.act(ANDRE, "stop", job, j.n)
+        tap(desk, "stop", job, j.n)
         return real(client)
 
     desk.near.compliance.read = read
@@ -791,7 +792,7 @@ def test_an_invoice_made_by_a_call_that_later_looked_refused_is_found_again(w, t
     run(w, desk, times=3)
     j = desk.book.jobs[job]
     assert j.hold_detail == "REFUSED_THERE" and j.invoice is None and len(w.invoices) == 1
-    desk.act(ANDRE, then, job, j.n)
+    tap(desk, then, job, j.n)
     run(w, desk)
     assert j.invoice == "inv-1" and len(w.invoices) == 1 and j.state == ("INVOICE" if then == "continue" else "CLOSING")
     w.walk(desk, job)
@@ -852,7 +853,7 @@ def test_unclear_money_never_ends_a_job_and_andre_hears_of_it(w, state):
     desk, job = at(w, start)
     if start != state:
         run(w, desk)
-        desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+        tap(desk, "stop", job, desk.book.jobs[job].n)
         desk.tick()
     j, inv = desk.book.jobs[job], w.invoice(desk, job)
     if state == "CLOSING":
@@ -919,7 +920,7 @@ def test_11_a_stop_while_the_store_is_being_read_is_not_lost_by_the_move(w):
     def run_and_stop(*a):
         plug.run = real
         out = real(*a)
-        desk.act(ANDRE, "stop", job, j.n)
+        tap(desk, "stop", job, j.n)
         return out
 
     plug.run = run_and_stop
@@ -935,7 +936,7 @@ def test_11_a_stop_while_the_intent_is_written_stops_the_call(w):
         real(kind, data, still)
         if kind == "intended":
             desk.journal.commit = real
-            desk.act(ANDRE, "stop", job, j.n)
+            tap(desk, "stop", job, j.n)
 
     desk.journal.commit = commit
     desk.tick()
@@ -970,7 +971,7 @@ def test_a_stop_takes_hold_at_once_while_finance_is_silent(w):
     run(w, desk, times=30)
     j = desk.book.jobs[job]
     assert j.hold == "PROVIDER_SILENT"
-    desk.act(ANDRE, "stop", job, j.n)
+    tap(desk, "stop", job, j.n)
     assert desk.view(job)["stopped"] is True
     before = _outside(w)
     desk.tick()
@@ -996,7 +997,7 @@ def test_a_stop_takes_hold_in_every_state_while_every_neighbour_is_silent(w, sta
     for name in ("finance.status", "finance.find", "detection.status", "detection.sync", "orchestrator.scan"):
         w.always[name] = "silent"
     w.always["detection.report"] = w.always["mail.send"] = "silent"
-    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    tap(desk, "stop", job, desk.book.jobs[job].n)
     before = _outside(w)
     run(w, desk, times=5)
     seen = desk.view(job)
@@ -1015,7 +1016,7 @@ def test_a_stop_the_ledger_did_not_answer_still_stops_a_repeated_call(w):
         desk.near.compliance.read = real
         w.faults["ledger.record"] = ["silent"]
         with pytest.raises(Unavailable):
-            desk.act(ANDRE, "stop", job, j.n)
+            tap(desk, "stop", job, j.n)
         return real(client)
 
     desk.near.compliance.read = read
@@ -1039,7 +1040,7 @@ def _stopped_after_a_lost_draft(w, faults):
     desk, job = at(w, "INVOICE")
     w.faults["finance.draft"] = list(faults)
     run(w, desk, times=len(faults))
-    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    tap(desk, "stop", job, desk.book.jobs[job].n)
     w.connected["shop-1"] = False
     return desk, job, w.count["finance.draft"]
 
@@ -1082,9 +1083,11 @@ RIGHT = "right.person@example.com"
 
 def test_a_corrected_address_before_anything_was_sent(w):
     desk, job = at(w, "CONTRACT")
-    desk.correct_address(ANDRE, job, 1, RIGHT, "CLIENT_CALLED")
+    correct(desk, job, 1, RIGHT, "CLIENT_CALLED")
     size = about_jobs(desk)
-    desk.correct_address(ANDRE, job, 1, RIGHT, "CLIENT_CALLED")  # a second tap
+    correct(desk, job, 1, RIGHT, "CLIENT_CALLED", number=1)  # the same tap once more
+    with pytest.raises(Refused, match="SAME_ADDRESS"):
+        correct(desk, job, 1, RIGHT, "CLIENT_CALLED")
     assert about_jobs(desk) == size and desk.view(job)["address_corrected"] == 1
     w.walk(desk, job)
     assert w.states_of(desk, job) == STRAIGHT and {b["to"] for b in w.sent.values()} == {RIGHT}
@@ -1100,7 +1103,7 @@ def test_a_refused_address_is_corrected_and_the_report_goes_out_once_to_the_righ
     j = desk.book.jobs[job]
     assert j.hold == "DELIVERY_REFUSED"
     old = [t for t, link in w.links.items() if link["live"]]
-    desk.correct_address(ANDRE, job, j.n, RIGHT, "TYPING_ERROR")
+    correct(desk, job, j.n, RIGHT, "TYPING_ERROR")
     if restart:
         desk.close()
         desk = w.desk()
@@ -1115,7 +1118,7 @@ def test_a_report_that_went_to_a_wrong_address_gets_a_new_link_after_all_gates(w
     (first,) = mails(w, "report_is_ready")
     w.allow["shop-1"] = False
     n = desk.book.jobs[job].n
-    desk.correct_address(ANDRE, job, n, RIGHT, "TYPING_ERROR")
+    correct(desk, job, n, RIGHT, "TYPING_ERROR")
     with pytest.raises(Refused, match="OPEN_JOB"):  # it is open again before the worker has looked
         desk.take(order("order-0002"))
     run(w, desk, times=2)
@@ -1133,7 +1136,7 @@ def test_a_report_that_went_to_a_wrong_address_gets_a_new_link_after_all_gates(w
 def test_a_payment_page_is_mailed_again_to_the_corrected_address(w):
     desk, job = at(w, "PAYMENT")
     run(w, desk)
-    desk.correct_address(ANDRE, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
+    correct(desk, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
     run(w, desk, times=3)
     assert [b["to"] for b in mails(w, "payment_page")][1:] == [RIGHT] and w.invoice(desk, job)["pages"] == 1
 
@@ -1148,18 +1151,18 @@ def test_what_a_correction_of_the_address_refuses(w):
         (ANDRE, n, RIGHT, "his private words", "ACT_FORM"),
     ):
         with pytest.raises((Refused, FounderRefused), match=why):
-            desk.correct_address(token, job, move, email, reason)
+            correct(desk, job, move, email, reason, token=token)
     assert about_jobs(desk) == size
-    desk.act(ANDRE, "stop", job, n)
+    tap(desk, "stop", job, n)
     with pytest.raises(Refused, match="STOPPED"):
-        desk.correct_address(ANDRE, job, n, RIGHT, "TYPING_ERROR")
+        correct(desk, job, n, RIGHT, "TYPING_ERROR")
     desk.tick()
     with pytest.raises(Refused, match="THIS_STATE"):
-        desk.correct_address(ANDRE, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
+        correct(desk, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
 
 
 def test_no_correction_after_delivery_while_the_client_has_another_open_job(w):
     desk, job = at(w, "DELIVERED")
     desk.take(order("order-0002"))
     with pytest.raises(Refused, match="OPEN_JOB"):
-        desk.correct_address(ANDRE, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")
+        correct(desk, job, desk.book.jobs[job].n, RIGHT, "TYPING_ERROR")

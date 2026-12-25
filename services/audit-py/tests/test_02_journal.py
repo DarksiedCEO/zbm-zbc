@@ -187,5 +187,5 @@ def test_a_move_that_is_not_in_the_table_is_never_applied(w, change):
     book.apply(next(r for r in desk.log.records if r["kind"] == "job_taken"))
     move = {"job": job, "n": 1, "from": "TAKEN", "to": "CONTRACT", **change}
     with pytest.raises(BrokenLog, match="MOVE_NOT_ALLOWED"):
-        book.apply({"kind": "moved", "at": "2027-01-04T09:00:00Z", "data": move})
+        book.apply({"seq": 9, "kind": "moved", "at": "2027-01-04T09:00:00Z", "data": move})
     assert book.jobs[job].state == "TAKEN"

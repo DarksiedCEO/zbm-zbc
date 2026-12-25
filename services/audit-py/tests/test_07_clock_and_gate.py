@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 from clock import ClockUnsure, FixedClock, SystemClock, Timekeeper
 from errors import BrokenLog, Refused, Unavailable
-from standins import ANDRE, START, Killed, World, order
+from standins import tap, START, Killed, World, order
 from store import LOG_NAME, PENDING_NAME, StoreCorrupt
 from test_03_walks import STRAIGHT, at, mails, run
 
@@ -116,7 +116,7 @@ def test_a_wrong_clock_for_a_month_alerts_once_and_ends_nothing(w):
 def test_a_stop_needs_no_time(w, state, to):
     desk, job = at(w, state)
     w.clock.at += timedelta(days=400)
-    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    tap(desk, "stop", job, desk.book.jobs[job].n)
     desk.tick()
     j = desk.book.jobs[job]
     assert j.state == to and [r for r in desk.log.records if r["kind"] == "act"][-1]["at"] is None
@@ -145,7 +145,7 @@ def test_a_start_with_a_silent_ledger_does_nothing_says_so_and_goes_on_by_itself
     assert (desk.health()["ok"], desk.health()["why"]) == (False, "NOT_CHECKED_YET")
     assert {k: v for k, v in w.count.items() if k != "ledger.record"} == before
     with pytest.raises(Unavailable):
-        desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+        tap(desk, "stop", job, desk.book.jobs[job].n)
     with pytest.raises(Unavailable):
         desk.take(order("order-0002", client="shop-2"))
     w.always.clear()
@@ -280,14 +280,14 @@ def _thread(fn):
 def test_a25_a_stop_set_aside_by_a_silent_ledger_stops_the_move(w, silent):
     desk, job = at(w, "RELEASE")
     j = desk.book.jobs[job]
-    desk.act(ANDRE, "release", job, j.n, sha256=j.report_sha)
+    tap(desk, "release", job, j.n, sha256=j.report_sha)
     real = desk.near.compliance.read
 
     def read(client):
         desk.near.compliance.read = real
         if silent:
             w.faults["ledger.record"] = ["silent"]
-        t, _ = _thread(lambda: desk.act(ANDRE, "stop", job, j.n))
+        t, _ = _thread(lambda: tap(desk, "stop", job, j.n))
         t.join()
         return real(client)
 
@@ -307,7 +307,7 @@ def test_a26_a_stop_during_a_silent_call_does_not_wait_for_the_next_try(w):
 
     def send(key, body):
         desk.near.mail.send = real
-        desk.act(ANDRE, "stop", job, j.n)
+        tap(desk, "stop", job, j.n)
         w.faults["mail.send"] = ["silent"]
         return real(key, body)
 
@@ -339,7 +339,7 @@ def test_a27_close_waits_for_the_record_that_is_being_written(w):
     new = w.desk()
     assert new.book.jobs[job].cancelled
     with pytest.raises((Unavailable, Refused)):
-        desk.cancel(job) or desk.act(ANDRE, "stop", job, 1)
+        desk.cancel(job) or tap(desk, "stop", job, 1)
     new.tick()
     new.close()
     w.desk().close()

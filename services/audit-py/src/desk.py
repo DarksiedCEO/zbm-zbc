@@ -163,80 +163,92 @@ class AuditDesk:
         job: str,
         move: int,
         *,
+        number: int,
         sha256: str | None = None,
+        hold: int | None = None,
         reason: str = "NO_REASON_GIVEN",
     ) -> None:
-        """``move`` is the number on the screen he tapped, ``sha256`` the report he looked at. An old screen does
-        nothing."""
+        """Every act says what it is for: the ``move`` and its own ``number`` from the screen (``view``), the report
+        he looked at (``sha256``) for release and reject, the ``hold`` for continue. The last act sent again is
+        already recorded; one that was overtaken by a later act is dead."""
         self.founder.verify(token)
-        if what not in ACTS or type(move) is not int or not isinstance(reason, str) or not _REASON.match(reason):
+        if what not in ACTS or not isinstance(reason, str) or not _REASON.match(reason):
             raise Refused("ACT_FORM")
+        data = {"act": what, "sha256": sha256, "hold": hold, "reason": reason}
         with self.journal.lock:
-            self.journal.settle()
-            j = self._job(job)
-            if move != j.n:
-                raise Refused("OLD_MOVE_NUMBER")
-            if j.ended:
-                raise Refused("NOT_IN_THIS_STATE")
+            j = self._numbered(job, move, number, data)
+            if j is None:
+                return
             event = ACTS[what]
             if event and isinstance(st.outcome(j.state, event), st.Refuse):
                 raise Refused("NOT_IN_THIS_STATE")
-            if what in ("release", "reject"):
+            on_report = what in ("release", "reject")
+            if (sha256 is not None and not on_report) or (hold is not None and what != "continue"):
+                raise Refused("ACT_FORM")
+            if on_report:
                 if j.state != st.RELEASE:
                     raise Refused("NOT_IN_THIS_STATE")
                 if not j.report_sha or sha256 != j.report_sha:
                     raise Refused("ANOTHER_REPORT")
                 if what == "reject" and j.rejects >= 2:
                     raise Refused("REJECTED_TWICE")
+            if what == "continue" and (type(hold) is not int or j.hold is None or hold != j.hold_no):
+                raise Refused("ANOTHER_HOLD")
             if what == "stop" and j.state == st.REFUND_DUE and reason == "NO_REASON_GIVEN":
                 raise Refused("REASON_NEEDED")
-            if what != "continue" and j.act and j.act.what == "stop" != what:
+            if what != "continue" and j.act and j.act.what == "stop":
                 raise Refused("ALREADY_STOPPED")
-            same = j.asked_again if what == "continue" else bool(j.act and j.act.what == what)
-            if not same:
-                self.journal.commit(
-                    "act",
-                    {
-                        "job": job,
-                        "n": move,
-                        "act": what,
-                        "sha256": sha256 if what in ("release", "reject") else None,
-                        "reason": reason,
-                    },
-                )
-        self.nudge(job)
+            self.journal.commit("act", {"job": job, "n": move, "number": number, **data})
+            self.nudge(job)
 
-    def correct_address(self, token: str | None, job: str, move: int, email: str, reason: str) -> None:
+    def _numbered(self, job: str, move: int, number: int, data: dict) -> Job | None:
+        """The job, when this is a new act on the present screen. None: it is the last act once more."""
+        if type(move) is not int or type(number) is not int:
+            raise Refused("ACT_FORM")
+        self.journal.settle()
+        j = self._job(job)
+        last = j.last_act or {}
+        if number == j.acts and last.get("n") == move and all(last.get(k) == v for k, v in data.items()):
+            return None
+        if number != j.acts + 1:
+            raise Refused("OLD_ACT")
+        if move != j.n:
+            raise Refused("OLD_MOVE_NUMBER")
+        if j.ended:
+            raise Refused("NOT_IN_THIS_STATE")
+        return j
+
+    def correct_address(self, token: str | None, job: str, move: int, email: str, reason: str, *, number: int) -> None:
         """Andre's fifth act. From now on every message goes to ``email``. If the report was already sent, its link ends
         and a new one goes out, after all gates were asked again. The address is kept in a file, never in the log."""
         self.founder.verify(token)
-        if type(move) is not int or not isinstance(reason, str) or not _REASON.match(reason):
+        if not isinstance(reason, str) or not _REASON.match(reason):
             raise Refused("ACT_FORM")
         if not isinstance(email, str) or not _EMAIL.match(email):
             raise Refused("ADDRESS_FORM")
         with self.journal.lock:
-            self.journal.settle()
-            j = self._job(job)
-            if move != j.n:
-                raise Refused("OLD_MOVE_NUMBER")
-            if j.ended or isinstance(st.outcome(j.state, st.EV_ADDRESS), st.Refuse):
-                raise Refused("NOT_IN_THIS_STATE")
-            if j.stopped:
-                raise Refused("ALREADY_STOPPED")
-            if any(o.open and o.client == j.client and o.id != j.id for o in list(self.book.jobs.values())):
-                raise Refused("CLIENT_HAS_AN_OPEN_JOB")
             try:
-                if self.worker._address(j) == email:
+                same = self.worker._address(self._job(job)) == email
+                j = self._numbered(job, move, number, {"act": None, "reason": reason} if same else {"another": True})
+                if j is None:
                     return
+                if isinstance(st.outcome(j.state, st.EV_ADDRESS), st.Refuse):
+                    raise Refused("NOT_IN_THIS_STATE")
+                if j.stopped:
+                    raise Refused("ALREADY_STOPPED")
+                if same:
+                    raise Refused("SAME_ADDRESS")
+                if any(o.open and o.client == j.client and o.id != j.id for o in list(self.book.jobs.values())):
+                    raise Refused("CLIENT_HAS_AN_OPEN_JOB")
                 body = {"nonce": secrets.token_hex(16), "body": {"email": email}}
                 kept = self.near.files.put(job, "contact", canonical(body))
             except Silent:
                 raise Unavailable("FILES_SILENT") from None
             except No as n:
                 raise Refused(n.code) from None
-            data = {"job": job, "n": move, "contact": kept, "reason": reason}
+            data = {"job": job, "n": move, "number": number, "contact": kept, "reason": reason}
             self.journal.commit("address", data)
-        self.nudge(job)
+            self.nudge(job)
 
     def _job(self, job: str) -> Job:
         j = self.book.jobs.get(job)
@@ -268,6 +280,8 @@ class AuditDesk:
             "stopped": j.stopped,
             "hold": j.hold,
             "hold_detail": j.hold_detail,
+            "hold_number": j.hold_no if j.hold else None,
+            "next_act": j.acts + 1,
             "waits_for": [] if j.wiped else list(self.worker.waits.get(j.id, [])),
             "report_sha256": j.report_sha,
             "address_corrected": j.addresses,

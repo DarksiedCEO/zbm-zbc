@@ -10,6 +10,7 @@ from errors import Unavailable
 from founder import FounderGate
 from kept_files import CannotSay
 from standins import (
+    tap,
     ANDRE,
     PRICES,
     ComplianceS,
@@ -160,7 +161,7 @@ def test_a_mail_refused_then_continue_gives_a_new_link_and_ends_the_old_one(tmp_
         desk.tick()
         w.clock.advance(hours=1)
     assert desk.book.jobs[job].hold_detail == "ADDRESS_REFUSED"
-    desk.act(ANDRE, "continue", job, desk.book.jobs[job].n)
+    tap(desk, "continue", job, desk.book.jobs[job].n)
     desk.tick()
     old, new = [m["token"] for m in mails(w, "report_is_ready")]
     assert w.open(old)[0] == 404 and w.open(new)[0] == 200 and desk.book.jobs[job].state == "DELIVERED"
