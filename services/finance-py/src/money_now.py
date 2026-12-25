@@ -24,7 +24,8 @@ class MoneyNow:
     total: Decimal
     here: Decimal = M.ZERO                         # cash of the payments applied to the invoice
     unapplied: Decimal = M.ZERO                    # cash that names the invoice but could not be applied
-    withheld: Decimal = M.ZERO                     # in an undecided dispute
+    withheld: Decimal = M.ZERO                     # in an undecided dispute, whichever payment
+    withheld_applied: Decimal = M.ZERO             # ... of the payments applied to the invoice
     came_in: Decimal = M.ZERO
     refunded: Decimal = M.ZERO                     # net, over all payments
     charged_back: Decimal = M.ZERO                 # net, without what is only withheld
@@ -42,7 +43,7 @@ class MoneyNow:
 
     @property
     def extra(self) -> Decimal:
-        return max(M.ZERO, self.here + self.withheld - self.total) + max(M.ZERO, self.unapplied)
+        return max(M.ZERO, self.here + self.withheld_applied - self.total) + max(M.ZERO, self.unapplied)
 
     @property
     def price_is_here(self) -> bool:
@@ -85,11 +86,12 @@ def compute(total: Decimal, issued: bool, applied: Iterable[tuple], unapplied: I
                     out.came_in += moved            # the payment itself; less, if Andre reversed its entry
             out.charged_back -= held
             out.withheld += held
+            out.withheld_applied += held if name == "here" else M.ZERO
             setattr(out, name, getattr(out, name) + cash)
             if name == "unapplied" and cash + held + back != 0:
                 out.problems.append("BOOKS_DISAGREE")
             if cash < 0 or cash > amount or held < 0:
                 out.problems.append("MORE_WENT_BACK_THAN_CAME" if cash < 0 else "BOOKS_DISAGREE")
-    if issued and owed != total - out.here - out.withheld:
+    if issued and owed != total - out.here - out.withheld_applied:
         out.problems.append("BOOKS_DISAGREE")
     return out

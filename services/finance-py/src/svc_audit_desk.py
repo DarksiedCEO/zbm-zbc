@@ -212,14 +212,15 @@ class AuditDeskMixin:
         if any(rc.get("conflict") and rc["status"] not in ("refunded", "returned", "charged_back") for rc in receipts):
             causes.append("PAYMENT_NAMES_TWO_INVOICES")
         if inv["status"] in ("issued", "paid") and not inv.get("held_compliance") \
-                and (inv["status"] == "paid") != (m.here + m.withheld > 0):
+                and (inv["status"] == "paid") != (m.here + m.withheld_applied > 0):
             causes.append("STATUS_DISAGREES")
         if any((rc.get("stripe") or {}).get("refund_unmatched") for rc in receipts):
             causes.append("OLD_REFUNDS_NOT_IDENTIFIED")
         pending = any((rc.get("stripe") or {}).get("refund_pending") for rc in receipts)
         return {"inv": inv, "m": m, "page": page, "dispute": dispute, "causes": causes, "pending": pending,
                 "marked": self._invoice_marked(invoice_id, receipts),
-                "stripe": any(rc.get("stripe") for rc in receipts) or page == "being_paid",
+                # beside money already here, an open page is asked too: he may have paid again on it
+                "stripe": any(rc.get("stripe") for rc in receipts) or page == "being_paid" or page == "open" and m.seen,
                 # held, never why (AEGIS r6): the reason and the ground are Andre's
                 "held": bool(inv.get("held_compliance") or any(rc.get("held_compliance") for rc in receipts))}
 

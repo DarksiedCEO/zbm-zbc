@@ -12,7 +12,7 @@ from test_audit_desk_requests import issued, pay_page
 from test_audit_desk_status import dispute_event, refunded_event, status
 from test_redteam_round2 import (CENTS, PRICE, andre_page, bank_return, bend, books_equal_stripe, is_not_ok, is_ok, owed,
                                  page, paid, pay, st)  # noqa: F401  (st: a fixture)
-from test_stripe_incoming import keys  # noqa: F401  (a fixture)
+from test_stripe_incoming import keys, send  # noqa: F401  (keys: a fixture)
 
 BANK = "b" * 64
 
@@ -286,3 +286,47 @@ def test_out_of_a_held_bank_payment_that_went_back(st, how):
     assert s["held"] is False and s["status"] == "issued"
     pay(st, andre_page(st, iid))
     is_ok(st, iid)
+
+
+# --------------------------------------------------------------------------------------------- found by the walk
+
+@pytest.mark.parametrize("told", ["never", "not_found"])
+def test_a_second_payment_nobody_told_finance_of_is_never_a_yes(st, told):
+    iid = issued(st)
+    cs = pay_page(st, iid)["checkout"]
+    pi = st.sim.pay(cs["session_id"], method="card")                                   # its event is lost, or ...
+    if told == "not_found":                                                            # ... Stripe does not find its own page
+        st.sim.fail_next = [404]
+        assert send(st, "checkout.session.completed", {"id": cs["session_id"], "object": "checkout.session"}
+                    ).status_code == 503
+        st.sim.fail_next = []
+    st.receive("zbm", "1010", PRICE, iid)
+    s = is_not_ok(st, iid, "extra")
+    assert s["here"] == "1500.00" and s["page"] == "ended"
+    st.sim.refund(pi)                                                                  # not told of it either
+    is_ok(st, iid)
+    books_equal_stripe(st)
+
+
+def test_a_page_that_cannot_be_read_beside_the_price_is_not_a_yes(st):
+    iid = issued(st)
+    pay_page(st, iid)
+    st.receive("zbm", "1010", PRICE, iid)
+    for s in st.svc.db["stripe_sessions"].values():                                    # it could not be closed then
+        st.svc.db["stripe_sessions"][s["session_id"]] = {**s, "status": "invoice_paid"}
+    st.sim.fail_next = [500] * 9
+    assert is_not_ok(st, iid, "unclear")["stripe"] == "failed"
+    st.sim.fail_next = []
+    is_ok(st, iid)
+
+
+def test_a_dispute_on_money_that_was_not_applied_leaves_the_invoice_alone(st):
+    iid = issued(st)
+    cs = pay_page(st, iid)["checkout"]
+    st.svc.cfg.card_prepayments = False                                                # so the card payment is not applied
+    pi = pay(st, cs)
+    is_not_ok(st, iid, "extra")
+    du = st.sim.dispute(pi)
+    st.ok(dispute_event(st, "created", du, pi))
+    s = is_not_ok(st, iid, "disputed")
+    assert s["unclear"] == [] and s["status"] == "issued"

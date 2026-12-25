@@ -688,6 +688,8 @@ class StripeMixin:
         if kind == "session":
             truth["session"] = s = g.call("stripe", "session", (ev["object_id"],),
                                           lambda: port.session(ev["object_id"]), StripeSession(False))
+            if s.available and not s.found and ev["object_id"] in self.db["stripe_sessions"]:
+                truth["session"] = StripeSession(False)      # a page Finance made: "not there" is no answer
             if s.available and s.found and s.payment_intent:
                 truth["payment"] = read_payment(s.payment_intent)
         elif kind == "payment" or (kind == "charge" and ev["payment_intent"]):

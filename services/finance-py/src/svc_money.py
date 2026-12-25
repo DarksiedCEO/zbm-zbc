@@ -15,7 +15,7 @@ from clock import iso
 from errors import Conflict, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
 from money_now import CASH, FEE_KEYS, MoneyNow, compute, line_sum
-from ports import StripeDispute, StripeDisputes, StripePayment, StripeRefunds
+from ports import StripeDispute, StripeDisputes, StripePayment, StripeRefunds, StripeSession
 from service import Gather, Op, PostingRefused, derived_id, rid
 
 ACTOR = "intel_02_receivables"
@@ -105,7 +105,7 @@ class MoneyMixin:
         if inv is None or inv["entity"] != "zbm" or inv["kind"] == MEDIA or inv["status"] not in ("issued", "paid"):
             return
         m = self._money_now(inv, op)
-        if m.here + m.withheld > 0:
+        if m.here + m.withheld_applied > 0:
             if inv["status"] == "issued":
                 op.put("invoices", invoice_id, {**inv, "status": "paid", "paid_at": iso(self._now())})
         elif inv["status"] == "paid" and not inv.get("held_compliance"):
@@ -208,8 +208,9 @@ class MoneyMixin:
     # --- Stripe, asked now -------------------------------------------------------------------------------------------
 
     def _ask_stripe(self, invoice_id: str) -> str:
-        """Every Stripe payment of this invoice, read and booked now: payment, refunds, disputes. ``ok`` only if all of
-        it was read in time, booked, and equals the journal; ``busy`` | ``failed`` | ``disagrees`` otherwise."""
+        """Every Stripe payment of this invoice, read and booked now: payment, refunds, disputes; and every page that
+        may still be open, for a payment nobody told Finance of. ``ok`` only if all of it was read in time, booked, and
+        equals the journal; ``busy`` | ``failed`` | ``disagrees`` otherwise."""
         port = self.ports.stripe_in
         lk = self._stripe_lock()
         if not lk.acquire(timeout=LIVE_WAIT_S):
@@ -219,11 +220,24 @@ class MoneyMixin:
                 applied, unapplied = self._invoice_receipts(invoice_id)
                 pis = sorted({(rc.get("stripe") or {}).get("payment_intent") for rc in applied + unapplied} - {None}
                              | {s.get("payment_intent") for s in self._invoice_pages(invoice_id)} - {None})
+                pages = [s["session_id"] for s in self._invoice_pages(invoice_id) if self._page_state(s) == "open"]
                 now = iso(self._now())
                 self.__dict__["_ask_n"] = self.__dict__.get("_ask_n", 0) + 1
                 g = Gather(self, f"ask|{invoice_id}|{now}|{self._ask_n}", ACTOR, invoice_id)
             worst = "ok"
             with getattr(port, "within", lambda _s: nullcontext())(LIVE_BUDGET_S):
+                for sid in pages:
+                    a = g.call("stripe", "session", (sid,), lambda sid=sid: port.session(sid), StripeSession(False))
+                    if not (a.available and a.found and a.session_id == sid and a.livemode == self.cfg.stripe_livemode
+                            and a.status in ("open", "complete", "expired") and (a.status != "complete" or a.payment_intent)):
+                        worst = "failed"
+                    elif a.status != "open":
+                        with self.lock:
+                            op = Op(self, f"{g.op_id}|{sid}", ACTOR, invoice_id, g)
+                            op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": a.status,
+                                                            "payment_intent": a.payment_intent})
+                            self._commit(op)
+                        pis += [a.payment_intent] if a.payment_intent and a.payment_intent not in pis else []
                 for pi in pis:
                     said = self._ask_payment(g, port, pi)
                     if said != "ok":
