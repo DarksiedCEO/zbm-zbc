@@ -46,6 +46,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
     "sitting_runner.ENDS": (18, "the class and the text of each of the 9 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
     "sitting_runner.OUR_FILES": (4, "which files of the runner are recognised: test_gate5_runner2_round26_small.Files"),
+    "sitting_runner.CAPACITY_CLOSE": (2, "the two keys of the sitting that are measured, a second time (they are CAPACITY_MEASURED): round27_rules.Example.test_the_keys_of_capacity"),
     "sitting_runner.LOST_BY_TIME": (1, "one line on a screen: test_gate5_runner2_round25_state.TooLate"),
     "sitting_runner.KEPT_NOWHERE": (1, "one line on a screen: test_gate5_runner2_round23_kept_nowhere"),
     "sitting_runner._CORE": (8, "names on a screen: the row of backup-proof in MUST_RUN_FIRST"),
