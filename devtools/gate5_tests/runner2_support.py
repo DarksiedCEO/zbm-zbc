@@ -52,7 +52,7 @@ def once_made(case, prepare, runs=None):
     def go():
         if not made:
             prepare()
-            made.update(files={p: {f.name: f.read_bytes() for f in p.iterdir()} if p.exists() else None for p in places()}, bound=bound(), ks=copy.deepcopy(vars(case.ks)))
+            made.update(files={p: {f.name: (f.read_bytes(), f.stat().st_mode & 0o777) for f in p.iterdir()} if p.exists() else None for p in places()}, bound=bound(), ks=copy.deepcopy(vars(case.ks)))
             return
         assert bound() == made["bound"]
         for p, files in made["files"].items():
@@ -63,9 +63,10 @@ def once_made(case, prepare, runs=None):
                     p.rmdir()
                 continue
             p.mkdir(mode=0o700, exist_ok=True)
-            for n, data in files.items():
+            for n, (data, mode) in files.items():
                 with open(os.open(p / n, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
                     f.write(data)
+                    os.fchmod(f.fileno(), mode)  # round 23 (rt-counterfeit shadow): put back as it was, not only its bytes
         vars(case.ks).clear()
         vars(case.ks).update(copy.deepcopy(made["ks"]))
     return go
