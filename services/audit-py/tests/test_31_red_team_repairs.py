@@ -278,6 +278,15 @@ def test_the_tidying_never_deletes_the_file_of_an_order_that_is_being_taken(w, t
     kept.close()
 
 
+def test_what_is_known_when_the_lock_is_held_is_not_deleted(w):
+    """Between "no job knows this folder" and the deletion the order was taken."""
+    desk = w.desk()
+    job = desk.take(order())
+    desk.worker._strange[job] = 0.0  # as the tidying saw it a moment before
+    desk.worker._delete_strange(job)
+    assert any(k[0] == job for k in w.kept)
+
+
 def test_a_folder_that_nobody_knows_still_goes_after_an_hour(w):
     desk, job = at(w, "ACCESS")
     w.kept[("aj-" + "9" * 32, "order", "0" * 64)] = b"x"
@@ -380,3 +389,25 @@ def test_a_client_who_presses_while_we_are_busy_does_not_lose_his_days(w):
     ticks(w, desk, 3, hours=1)
     assert j.hold is None and w.press(desk, job)[0] == "page"
     assert at_the_button.busy_too_long([], w.clock.now()) is False
+
+
+def test_the_mail_without_a_record_waits_an_hour_from_the_first_failure():
+    from without_ledger import WithoutLedger
+
+    class M:
+        sent = []
+
+        def compose(self, kind, data):
+            return {"subject": "s", "text": "t"}
+
+        def send(self, key, body):
+            self.sent.append(key)
+
+    alone = WithoutLedger(M(), "andre@example.com")
+    for at_ in (100.0, 1000.0, 3699.0):
+        alone.tick("LEDGER_SILENT", at_, "main:7")
+    assert M.sent == []
+    for at_ in (3700.0, 3760.0, 90000.0):
+        alone.tick("LEDGER_SILENT", at_, "main:7")
+    assert M.sent == ["andre:main:7:ledger-silent"]
+    assert alone.tick(None, 97300.0, "main:7") == {"code": "LEDGER_IS_BACK", "hours": 27.0}
