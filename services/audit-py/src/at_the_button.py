@@ -41,9 +41,21 @@ LIMIT_S = 20.0  # the client is waiting, and the portal gives the whole press on
 SILENT = "silent"
 NOTHING_TO_MEASURE = {"readable": "yes"}  # a site audit
 REFUSED = "STORE_REFUSED_AT_PAYMENT"
+BUSY = frozenset({"STORE_SYNC_IN_PROGRESS", "STORE_SYNC_CAPACITY", "SCAN_IN_PROGRESS"})
+TOO_LONG = timedelta(hours=1)
 WATCH_S = 600.0
 AN_ANSWER_COUNTS = timedelta(minutes=10)
 IS_NEWS = timedelta(days=1)  # so long Andre's list shows a press that got no page for a passing cause
+
+
+def busy_too_long(asked: list[Call], now: datetime) -> bool:
+    """The last answer is "busy", and for an hour there was nothing better."""
+    since = None
+    for c in reversed(asked):
+        if c.answer in ("yes", "no"):
+            break
+        since = c.at or since
+    return bool(asked) and asked[-1].code in BUSY and since is not None and now - since >= TOO_LONG
 
 
 def store_says(look: Worker, j: Job) -> str | None:

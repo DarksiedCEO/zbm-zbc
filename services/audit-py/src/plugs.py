@@ -51,6 +51,15 @@ def _connected(body: Any, client: str) -> bool:
     return body["connected"]
 
 
+def _by(who: str, fn: Any, *args: Any) -> Any:
+    """Two services stand behind this plug: a silence has the name of the one that did not answer."""
+    try:
+        return fn(*args)
+    except Silent as s:
+        s.args = (s.code, who)
+        raise
+
+
 class StoreAudit:
     """detection-py reads the store (sync), orchestrator-go scans it. Neither has a key: each call is a new one."""
 
@@ -61,18 +70,18 @@ class StoreAudit:
 
     def check_access(self, client: str) -> bool:
         try:
-            return _connected(self.detection.status(client), client)
+            return _connected(_by("detection", self.detection.status, client), client)
         except Silent as s:
             if s.code == "CONNECTIONS_NOT_CONFIGURED":
                 raise No(s.code) from None  # a hold: his days do not run, he is not reminded, and Andre is told
             raise
 
     def access_gone(self, client: str) -> bool:
-        return not _connected(self.detection.status(client), client)
+        return not _connected(_by("detection", self.detection.status, client), client)
 
     def measure(self, client: str, limit: float | None = None) -> dict | None:
         """Before he pays: can this store be read at all? Only yes and no are an answer. ``limit``: seconds."""
-        body = self.detection.measure(client, limit)
+        body = _by("detection", self.detection.measure, client, limit)
         if "client_id" in body and body["client_id"] != client:
             raise No("WRONG_CLIENT")
         (word,), orders = _text(body, "readable"), body.get("orders_in_window")
@@ -93,13 +102,13 @@ class StoreAudit:
         return {"readable": word, "orders": orders, "reason": why if word == "no" else ""}
 
     def ready(self, limit: float | None = None) -> list[str]:
-        return self.orchestrator.dry_run(limit)
+        return _by("orchestrator", self.orchestrator.dry_run, limit)
 
     def run(self, client: str, job: str, try_no: int) -> Result:
-        owner, ours = _text(self.detection.sync(client), "client_id", "snapshot_id")
+        owner, ours = _text(_by("detection", self.detection.sync, client), "client_id", "snapshot_id")
         if owner != client:
             raise No("WRONG_CLIENT")
-        data = self.orchestrator.scan(client)
+        data = _by("orchestrator", self.orchestrator.scan, client)
         try:
             scan = json.loads(data)
         except (ValueError, TypeError):
@@ -117,7 +126,7 @@ class StoreAudit:
         return Result(who, try_no, {"scan_id": scan_id, "snapshot_id": snapshot}, data)
 
     def document(self, client: str, result: bytes) -> bytes:
-        return self.detection.report(client, result)
+        return _by("detection", self.detection.report, client, result)
 
 
 class SiteAudit:

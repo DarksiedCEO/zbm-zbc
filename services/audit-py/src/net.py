@@ -10,7 +10,6 @@ source)."""
 from __future__ import annotations
 
 import json
-import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -22,6 +21,7 @@ import httpx
 from ports import Silent
 
 MIB = 1024 * 1024
+BOTH_WAYS = 2  # socket.SHUT_RDWR; only this file may hold a socket, and it makes none itself
 LOOKS_UP_S = 0.1  # how often a long question looks whether it is cut short
 DEFAULT_S = 10.0  # each ``ask`` sets its own limit; this one is for a request that forgets to
 
@@ -66,7 +66,7 @@ class _Line:
     def _shut(self) -> None:
         if self._socket is not None:
             try:
-                self._socket.shutdown(socket.SHUT_RDWR)
+                self._socket.shutdown(BOTH_WAYS)
             except OSError:
                 pass  # it is closed already
 

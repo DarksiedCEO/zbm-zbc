@@ -41,7 +41,7 @@ WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.D
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
 LATE_AFTER = timedelta(days=7)  # from the payment: then the client hears once that it takes longer
 OUR_SETUP = frozenset({"CONNECTIONS_NOT_CONFIGURED", "AUDIT_CHECKS_OFF"}) | before_money.FAULTS
-BY_NAME = OUR_SETUP | WAIT.keys() | {our_rules.IS_OVER, at_the_button.REFUSED}  # a hold for one of these is told by it
+BY_NAME = OUR_SETUP | WAIT.keys() | {our_rules.IS_OVER, at_the_button.REFUSED} | at_the_button.BUSY  # a hold for one of these is told by it
 A_YES_IS_FRESH = timedelta(minutes=10)  # an older "the store can be read" is asked for again before the invoice
 # what only the client can do about his store before the invoice: he is reminded as for a store that is not connected
 CLIENTS_PART = frozenset(
@@ -61,7 +61,13 @@ PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only 
 FROM_GATES = ("MONEY_UNCLEAR", "INVOICE_CHANGED", "ACCEPTANCE_GONE", "ACCEPTANCE_CHANGED")
 QUESTION = timedelta(hours=1)  # a new question to Compliance at most this often
 QUESTION_REPEATS = timedelta(minutes=15)  # Compliance knows a request id for so long
-RUNS_A_DAY = 3
+RUNS_A_DAY = 3  # answers that came and could not be used; silence is not one of them
+# an audit's answer that is there and is no result. Every other word of ``Silent`` means that somebody did not answer
+UNUSABLE = frozenset({"ANOTHER_SNAPSHOT", "LATE_ANSWER", "REFUSED", "TOO_LONG", "UNREADABLE", "INTERRUPTED"})
+SERVICES = frozenset({"detection", "orchestrator"})  # both are "audit" here, and Andre hears which of them it is
+BACK = "PROVIDER_IS_BACK"
+BUSY = at_the_button.BUSY  # "wait your turn": for an hour nobody hears of it, then it is told like a silence
+TOLD_AFTER = timedelta(hours=1)  # a silence, and a "busy" without an end
 WAITS_A_DAY = 300  # questions that were put off: a read that never ends comes to Andre
 NOTHING_LANDS = 90 * 60  # seconds: the ledger is heard hourly
 PROOF = 24 * 3600  # seconds: while a job is at work, one record a day shows that a record can land
@@ -96,7 +102,7 @@ class Worker:
         self._tidied: float | None = None
         self.started = self.moved = self.time.counted()  # ``moved``: when the last look, or round, came to its end
         self.busy = False
-        self._quiet: set[str] = set()  # neighbours that gave no answer in this round
+        self._quiet: dict[str, str] = {}  # neighbours that gave no answer in this round, and the name of the service
         self._ours = False  # the last refusal of Compliance is about our own rules, not about a client
         self.refused: dict[str, int] = {}  # orders refused since the last record, by reason
         self.pay_opened: set[str] = set()  # jobs whose payment link was opened for the first time: not in the log yet
@@ -181,7 +187,10 @@ class Worker:
         with self.journal.lock:
             self._fresh(j)
             step = {"n": j.n + 1, "from": j.state, "to": to, "event": event, "why": why, "proof": sha(self._answers)}
+            told = self.time.sure and self._silence_was_told(j)
             self.write("moved", j, still=self._same_words(j), **step)
+            if told:  # the move ends the silence; he heard of it, so he hears that it is over
+                self._alert(j, BACK)
 
     # ---- one look
     @pay_link.alone
@@ -282,30 +291,38 @@ class Worker:
             o = st.outcome(j.state, st.EV_SILENT)
             assert isinstance(o, st.Hold)
             self._hold(j, o.code, who)
-        elif for_ >= timedelta(hours=1):
+        elif for_ >= TOLD_AFTER:
             self._alert(j, "PROVIDER_SILENT")
         k = self._misses[j.id] = self._misses.get(j.id, 0) + 1
         self._later(j.id, RETRY[min(k, len(RETRY)) - 1])
 
+    def _silence_was_told(self, j: Job) -> bool:
+        long = j.silent_since is not None and _since(self.now(), j.silent_since) >= TOLD_AFTER
+        return long and "PROVIDER_SILENT" in j.alerts
+
     def _heard(self, j: Job) -> None:
+        told = self._silence_was_told(j)
         self.write("heard", j)
+        if told:  # he heard of the silence, so he hears of its end
+            self._alert(j, BACK)
         if j.hold == "PROVIDER_SILENT":
             self.write("lifted", j)
 
     def _ask(self, j: Job, who: str, fn: Callable[[], Any]) -> Any:
         if who in self._quiet:
-            raise _named(NotAskedAgain(), who)
+            raise _named(NotAskedAgain(), self._quiet[who])
         try:
             out = fn()
         except Silent as s:
-            if self.busy and len(s.args) < 2 and s.code == "NO_ANSWER" and who not in ("files", "links"):
-                self._quiet.add(who)
-            raise _named(s, who) from None
+            s = _named(s, who)
+            if self.busy and s.code == "NO_ANSWER" and who not in ("files", "links"):
+                self._quiet[who] = s.args[1]
+            raise s from None
         except (No, NotYet, NewTry):
-            if j.hold == "PROVIDER_SILENT" and j.silent == who:
+            if j.hold == "PROVIDER_SILENT" and _same(j.silent, who):
                 self._heard(j)
             raise
-        if j.hold == "PROVIDER_SILENT" and j.silent == who:
+        if j.hold == "PROVIDER_SILENT" and _same(j.silent, who):
             self._heard(j)
         return out
 
@@ -705,7 +722,7 @@ class Worker:
         if self._put_off(mine):
             if mine[-1].code in CLIENTS_PART:
                 self._remind(j)
-            if mine[-1].code in OUR_SETUP:
+            if mine[-1].code in OUR_SETUP or self._busy_too_long(mine):
                 raise No(mine[-1].code)
             return None
         again = mine and (mine[-1].answer is None or self._fresh_yes(mine[-1]))
@@ -716,7 +733,8 @@ class Worker:
             self._wait_for(j, name, n)
             if n.code in CLIENTS_PART:
                 self._remind(j)
-            if n.code in OUR_SETUP:  # a hold, not a wait: the client's days do not run for our fault
+            mine = [c for k, c in j.calls.items() if k.startswith(j.key("measure"))]
+            if n.code in OUR_SETUP or self._busy_too_long(mine):  # a hold: his days do not run for what is ours
                 raise No(n.code) from None
             raise
         if size.get("readable", "yes") == "yes":
@@ -765,6 +783,9 @@ class Worker:
         self._found.append(last.code)
         self._look_in = max(1.0, (parse_iso(last.facts["until"]) - self.now()) / timedelta(minutes=1))
         return True
+
+    def _busy_too_long(self, mine: list[Call]) -> bool:
+        return at_the_button.busy_too_long(mine, self.now())
 
     def _wait_for(self, j: Job, name: str, n: NotYet) -> None:
         if n.wait:
@@ -843,6 +864,8 @@ class Worker:
             self._again_or(j, No("TOO_MANY_TRIES"))
         if mine and mine[-1][1].answer == "no":
             self._again_or(j, No(mine[-1][1].code))
+        if self._busy_too_long([c for _, c in mine]):
+            self._alert(j, mine[-1][1].code)
         if self._put_off([c for _, c in mine]):
             return None
         if self._age(j) >= timedelta(days=7):
@@ -866,6 +889,10 @@ class Worker:
         name = f"run{k}"
         try:
             self._call(j, name, "audit", lambda b: plug.run(j.client, j.id, no), keep)
+        except Silent as s:
+            if not plug.repeatable and s.code not in UNUSABLE:  # nobody answered: that is no try, and is asked again
+                self._answer(j, j.key(name), "later", s.code, {"until": iso(self.now())})
+            raise
         except NewTry:
             self._answer(j, j.key(name), "later", "INTERRUPTED", {"until": iso(self.now())})
             return None
@@ -1190,11 +1217,11 @@ class Worker:
 
     def tick(self) -> int:
         """Looks at every job that is due. Returns how many looks were made."""
-        self.busy, self._quiet = True, set()
+        self.busy, self._quiet = True, {}
         try:
             return self._tick()
         finally:
-            self.busy, self.moved, self._quiet = False, self.time.counted(), set()
+            self.busy, self.moved, self._quiet = False, self.time.counted(), {}
 
     def _tick(self) -> int:
         looks = 0
@@ -1242,8 +1269,13 @@ def _since(now: datetime, then: datetime | None) -> timedelta:
 
 
 def _begun(c: Call) -> bool:
-    """A neighbour that said "later" began nothing. An interrupted audit was begun."""
-    return c.answer != "later" or c.code == "INTERRUPTED"
+    """A neighbour that said "later", or nothing, used up no try. An interrupted audit was begun; so was one whose answer
+    this service could not write down (a crash), and there nobody knows more."""
+    return c.answer != "later" or c.code in UNUSABLE
+
+
+def _same(silent: str | None, who: str) -> bool:
+    return silent == who or (who == "audit" and silent in SERVICES)
 
 
 def _named(s: Silent, who: str) -> Silent:
