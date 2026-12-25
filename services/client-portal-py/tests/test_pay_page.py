@@ -133,6 +133,7 @@ def test_a_store_that_was_refused_at_the_button_gets_no_payment_page_and_a_true_
     app, job, _ = rig()
     for answer, title, does in (("store_no", "We cannot audit your store", "reply to the email"),
                                 ("store_right", "We cannot read your store at the moment", "use the link in our email"),
+                                ("store_extra", "Our access to your store has too many rights", "take away every right that is not"),
                                 ("our_side", "The payment page is closed for the moment", "Something on our side")):
         job.start = (200, {"answer": answer})
         r = press(app)
@@ -184,7 +185,7 @@ def test_every_page_is_strict_readable_and_names_nobody():
         assert ("lang", "en") in look.attrs and ("name", "viewport") in look.attrs
         assert not {"script", "img", "a", "iframe", "link", "input"} & set(look.tags)
         assert look.tags.count("button") == look.tags.count("form") <= 1
-        about_a_store = r.text in (P.STORE_NO.html(), P.STORE_RIGHT.html())      # only these two say what was ordered
+        about_a_store = r.text in (P.STORE_NO.html(), P.STORE_RIGHT.html(), P.STORE_EXTRA.html())      # only these say what was ordered
         for word in ("Acme", "shop", "$", "USD", "hurry", "last chance", "today", *(() if about_a_store else ("store", "audit"))):
             assert word not in re.sub(r"<style>.*?</style>", "", r.text)
 

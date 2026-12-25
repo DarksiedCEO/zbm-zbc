@@ -37,6 +37,7 @@ ENDS = (DONE, CLOSED_UNPAID, REFUNDED, CHARGED_BACK, CLOSED_BY_ANDRE)
 
 # What one look can find. The order is the order they are judged in: a person's word and the money come before the gate.
 EV_STOP, EV_STOP_PAID, EV_REJECT = "stop", "stop_paid", "reject"
+EV_CLOSE = "close"  # Andre ends an order that is being closed or waits for its refund, whatever others say
 EV_ADDRESS = "new_address"
 EV_CHARGED_BACK, EV_ALL_BACK, EV_PART_BACK = "charged_back", "all_back", "part_back"
 EV_DISPUTE, EV_MONEY_HELD, EV_MONEY_ARRIVED = "dispute_open", "money_held", "money_arrived"
@@ -47,6 +48,7 @@ EV_NO_AUDIT = "no_audit"  # this store cannot be read: found out before there is
 EVENTS = (
     EV_STOP,
     EV_STOP_PAID,
+    EV_CLOSE,
     EV_REJECT,
     EV_ADDRESS,
     EV_CHARGED_BACK,
@@ -65,6 +67,8 @@ EVENTS = (
     EV_SILENT,
     EV_NO_AUDIT,
 )
+# what the client's money did: whatever such an event does to an order, Andre hears of it
+MONEY_EVENTS = (EV_CHARGED_BACK, EV_ALL_BACK, EV_PART_BACK, EV_DISPUTE, EV_MONEY_HELD)
 
 
 @dataclass(frozen=True)
@@ -99,6 +103,7 @@ _NO_DEADLINE = Stay("this state has no deadline")
 _WISH = Stay("a paid client wants to cancel: Andre decides", alert=True)
 _NEXT_MAIL = Stay("used from the next message on")
 _ALREADY = Stay("already on its way out")
+_STOPPED = Stay("it is stopped already; to end it is an act of its own")
 
 
 def _before_money(to: str, cannot: Outcome, deadline: Outcome, not_allowed: Outcome) -> dict[str, Outcome]:
@@ -149,7 +154,7 @@ def _with_money(to: str, cannot: Outcome, reject: Outcome = _NOT_HERE) -> dict[s
 
 _TOO_EARLY = Stay("Compliance is not asked in this state")
 TABLE: dict[str, dict[str, Outcome]] = {
-    TAKEN: _before_money(CONTRACT, _NOT_HERE, _NO_DEADLINE, _TOO_EARLY),
+    TAKEN: _before_money(CONTRACT, Hold("ORDER_FILE_GONE"), _NO_DEADLINE, _TOO_EARLY),
     CONTRACT: _before_money(CLEARANCE, Hold("CONTRACT_DOES_NOT_FIT"), Move(CLOSING), _TOO_EARLY),
     CLEARANCE: _before_money(ACCESS, _NOT_ALLOWED, _NO_DEADLINE, _NOT_ALLOWED),
     ACCESS: _before_money(INVOICE, Hold("ACCESS_REFUSED"), Move(CLOSING), _NOT_ALLOWED),
@@ -182,7 +187,7 @@ TABLE: dict[str, dict[str, Outcome]] = {
         EV_SILENT: _SILENT,
     },
     CLOSING: {
-        EV_STOP: Move(CLOSED_BY_ANDRE),  # he takes it on himself; the invoice is still watched
+        EV_STOP: _STOPPED,
         **dict.fromkeys((EV_CANCEL, EV_CANCEL_PAID), _ALREADY),
         EV_STOP_PAID: Move(REFUND_DUE),
         EV_REJECT: _NOT_HERE,
@@ -198,7 +203,7 @@ TABLE: dict[str, dict[str, Outcome]] = {
         EV_SILENT: _SILENT,
     },
     REFUND_DUE: {
-        **dict.fromkeys((EV_STOP, EV_STOP_PAID), Move(CLOSED_BY_ANDRE)),
+        **dict.fromkeys((EV_STOP, EV_STOP_PAID), _STOPPED),
         EV_REJECT: _NOT_HERE,
         EV_ADDRESS: _NOT_HERE,
         EV_CHARGED_BACK: Move(CHARGED_BACK),
@@ -219,6 +224,8 @@ TABLE: dict[str, dict[str, Outcome]] = {
 
 for _state, _row in TABLE.items():
     _row[EV_NO_AUDIT] = Move(CLOSING) if _state in (ACCESS, INVOICE) else _NOT_HERE
+    # he takes it on himself; the invoice is still watched
+    _row[EV_CLOSE] = Move(CLOSED_BY_ANDRE) if _state in (CLOSING, REFUND_DUE) else _NOT_HERE
 
 
 class NoSuchPair(LookupError):

@@ -34,11 +34,15 @@ def test_the_image_starts_the_program_as_the_other_services_do():
     def lines(text):
         return [x for x in text[text.index("\nFROM ") :].splitlines() if x and not x.startswith("#")]
 
-    ours = [x for x in lines(IMAGE) if x not in lines(other)]
+    seo = lines((ROOT / "services/seo-py/Dockerfile").read_text())
+    kept = seo[seo.index(next(x for x in seo if "maintenance/launcher.py" in x)) :]
+    kept = kept[: kept.index("ENV BACKUP_LAUNCH_ENABLED=0") + 1]  # the dormant package of the backup, word for word
+    assert "\n".join(kept) in "\n".join(lines(IMAGE)) and len(kept) > 15
+    ours = [x for x in lines(IMAGE) if x not in lines(other) and x not in kept]
     assert [x.split(" ")[0] for x in ours] == ["COPY", "COPY", "WORKDIR", "ENV", "ENTRYPOINT"]
     start = json.loads(ours[-1].removeprefix("ENTRYPOINT "))
     assert start[1:5] == ["--port-var", "AUDIT_PORT", "--state-dir-var", "AUDIT_DATA_DIR"]
-    assert start[5:] == ["--", "/opt/venv/bin/python", "-m", "serve"]
+    assert start[5:] == ["--", "/opt/venv/bin/python", "-m", "api"]
 
 
 def test_every_package_is_in_the_lock_the_image_installs():

@@ -22,6 +22,11 @@ def _fsync_is_counted(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _andres_tool_remembers_here(monkeypatch, tmp_path):
+    monkeypatch.setenv("AUDIT_DESK_MEMORY", str(tmp_path / "andre-remembers.json"))
+
+
+@pytest.fixture(autouse=True)
 def _no_network(monkeypatch):
     import socket
 

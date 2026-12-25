@@ -18,7 +18,7 @@ from net import MIB, Net
 from ports import Silent
 
 WRITE_S, READ_S = 10.0, 60.0
-PAGE = 5000
+PAGE = 3000  # one page stays under the 4 MiB that the backup's relay lets through
 
 
 class HttpLedger:
@@ -90,7 +90,9 @@ class HttpLedger:
                     seq, before = e["seq"], out[-1]["seq"] if out else -1
                     if type(seq) is not int or seq <= before or e["department"] != DEPARTMENT:
                         raise LedgerSilent()
-                    out.append({k: e[k] for k in ("seq", "event_id", "event_type", "subject_id", "payload_sha256")})
+                    out.append(
+                        {k: e[k] for k in ("seq", "event_id", "event_type", "subject_id", "payload_sha256", "summary")}
+                    )
                 if len(page) < PAGE:
                     return out
                 after = f"&after_seq={out[-1]['seq']}"

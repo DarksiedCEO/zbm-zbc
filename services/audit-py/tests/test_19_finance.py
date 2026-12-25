@@ -14,9 +14,10 @@ from pathlib import Path
 import httpx
 import net_finance as F
 import pytest
+from errors import Refused
 from net_finance import HttpFinance
 from ports import No, NotYet, Silent
-from standins import START, World, correct, order, pay_tokens, tap
+from standins import ANDRE, START, World, correct, order, pay_tokens, tap
 from test_03_walks import STRAIGHT, mails
 
 HERE = Path(__file__).resolve().parent
@@ -276,6 +277,7 @@ class FinanceWorld(World):
     def desk(self):
         out = super().desk()
         object.__setattr__(out.near, "finance", self.client)
+        object.__setattr__(out.near, "stripe_test", True)  # its Finance has Stripe's test keys
         return out
 
     def stop(self):
@@ -611,6 +613,25 @@ def test_the_kill_switch_set_back_gives_a_new_page_under_the_same_link(w):
     assert released(w, desk, job).state == "DELIVERED" and len(pay_tokens(w)) == 1
 
 
+def test_a_client_who_is_turned_away_is_told_to_andre_whatever_page_he_had_before(w):
+    """Red team, BLK-3: he had a page and closed it; then Finance cannot get Legal's word."""
+    desk, job, _ = opened(w)
+    w.real.legal_answers(yes=False)
+    j = desk.book.jobs[job]
+    assert w.press(desk, job) == ("not_now", None)
+    desk.tick()
+    assert "PAYMENT_PAGE_NOT_GIVEN" not in j.alerts
+    for _ in range(4):
+        w.passes(desk)
+        w.press(desk, job)
+    assert "PAYMENT_PAGE_NOT_GIVEN" in j.alerts and "PAYMENT_PAGE_NOT_GIVEN" in desk.view(job)["waits_for"]
+    assert len([r for r in desk.log.records if r["kind"] == "turned_away"]) == 1  # one record for all of them
+    w.real.legal_answers(yes=True)
+    assert w.press(desk, job)[0] == "page"
+    desk.tick()
+    assert j.turned_away is None and "PAYMENT_PAGE_NOT_GIVEN" not in desk.view(job)["waits_for"]
+
+
 def test_when_stripe_reports_nothing_no_page_is_given_until_a_report_comes(w):
     """Seen by the real Finance: a page ended more than an hour ago, and Stripe's word about it never came."""
     desk, job, _ = opened(w)
@@ -675,3 +696,46 @@ def test_the_audit_does_not_start_while_a_second_payment_is_on_its_way(w, arrive
 def test_a_close_that_waits_for_a_setting_is_a_no_like_the_others(word):
     assert says("close", 409, reasons(word)) == (No, word)
     assert says("close", 409, reasons("DEPENDENCY_UNAVAILABLE:stripe")) == (Silent, "DEPENDENCY_UNAVAILABLE")
+
+
+# ---- after the desk's disk came back from a backup
+def test_the_real_finance_gives_the_same_page_after_a_restore(w):
+    from test_26_restored import lose_the_disk, night
+
+    desk, job = w.billed()
+    saved = night(w)
+    word, url = w.press(desk, job)
+    assert word == "page"
+    desk = lose_the_disk(w, desk, saved)
+    w.passes(desk, 2)
+    assert w.press(desk, job) == ("page", url)
+    desk.cancel(job)
+    w.passes(desk, 2)
+    saved = night(w)
+    w.passes(desk, 1)
+    desk = lose_the_disk(w, desk, saved, said="cold-" + "b" * 32)
+    w.passes(desk, 2)
+    assert w.press(desk, job)[0] == "ended"
+
+
+def test_an_order_lost_with_the_disk_finds_its_invoice_at_the_real_finance(w):
+    from test_26_restored import lose_the_disk, night
+
+    desk = w.desk()
+    desk.tick()
+    saved = night(w)
+    desk.close()
+    desk, job = w.billed()
+    invoice = desk.book.jobs[job].invoice
+    desk = lose_the_disk(w, desk, saved)
+    assert list(desk.book.lost.orders) == [job]
+    with pytest.raises(Refused, match="LOST_ORDER_HAS_AN_INVOICE"):
+        desk.settle_lost(ANDRE, job)
+    assert desk.take(order()) == job
+    w.passes(desk, 4)
+    j = desk.book.jobs[job]
+    assert (j.state, j.invoice) == ("PAYMENT", invoice) and len(w.real.invoices()) == 1
+    assert j.hold_detail == "MAIL_BEFORE_THE_RESTORE"
+    tap(desk, "continue", job, j.n)
+    w.passes(desk, 2)
+    assert w.press(desk, job)[0] == "page"

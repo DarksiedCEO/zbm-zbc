@@ -33,7 +33,8 @@ class Ledger(Protocol):
         ...
 
     def entries(self) -> list[dict]:
-        """Every record of this department: event_id, event_type, subject_id, payload_sha256."""
+        """Every record of this department, the oldest first: event_id, event_type, subject_id, payload_sha256,
+        summary."""
         ...
 
 

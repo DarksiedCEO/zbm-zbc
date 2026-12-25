@@ -155,7 +155,7 @@ def test_an_end_that_had_no_sure_time_gets_one_within_the_hour_and_the_files_go(
     desk.tick()
     assert j.state == "CLOSING"
     w.clock.at += timedelta(days=400)
-    tap(desk, "stop", job, j.n, reason="CLOSE_IT")
+    tap(desk, "close", job, j.n, reason="CLOSE_IT")
     desk.tick()
     assert (j.state, j.since) == ("CLOSED_BY_ANDRE", None)
     w.clock.at = w.clock.true
@@ -173,8 +173,8 @@ def test_an_invoice_that_can_still_be_paid_after_andre_closed_the_order_is_told_
     desk, job = at(w, "PAYMENT")
     j = desk.book.jobs[job]
     w.killed_jobs.add(job)
-    for reason in ("A_GOOD_REASON", "CLOSE_IT"):
-        tap(desk, "stop", job, j.n, reason=reason)
+    for what in ("stop", "close"):
+        tap(desk, what, job, j.n, reason="A_GOOD_REASON")
         desk.tick()
     assert j.state == "CLOSED_BY_ANDRE"
     run(w, desk, minutes=60 * 24, times=3)

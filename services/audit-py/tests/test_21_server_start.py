@@ -133,6 +133,14 @@ def test_the_real_program_from_a_failed_start_to_a_clean_stop(tmp_path):
     assert seen["guesses"] == [401] * 10 + [429] * 2
     assert seen["stop"][0] == 0 and "The order is stopped" in seen["stop"][1] and seen["closing"], seen["stop"]
     assert any("agreement" in s for s in seen["mails_to_andre"])
+    night = seen["owner"]
+    assert night["at_first"]["resting"] and night["at_first"]["ok"] and night["quiet"], night
+    assert night["proved"][0] == 200 and night["proved"][1]["status"] == "green", night
+    assert "resting" not in night["open"] and night["resumed"]["ready_for_backup"] is False
+    assert night["paused"]["ready_for_backup"] and night["still_whole"] == "green"
+    assert night["code"] == 143 and night["receipt"].get("service_closed") is True, night
+    assert seen["empty_under_the_owner"][0] == 2 and "Restore it first" in seen["empty_under_the_owner"][1]
+    assert "AUDIT_RESTORED_SET" in seen["new_disk"][1]
     assert seen["new_disk"][0] == 3 and "older copy, or a new disk" in seen["new_disk"][1]
     assert seen["secrets_shown"] == []
 
@@ -218,10 +226,14 @@ def test_the_emergency_switch_is_a_file(tmp_path):
     assert not killed(job)
     f.write_text("")
     assert killed(job)
-    f.write_text("AJ-000000000000\n")
+    other = "aj-" + "1" * 32
+    killed.orders = lambda: [job, other]
+    f.write_text(sow_number(other) + "\n")
     assert not killed(job)
-    f.write_text(f"AJ-000000000000\n{sow_number(job)}\n")
-    assert killed(job) and not killed("aj-" + "1" * 32)
+    f.write_text(f"{sow_number(job)}\n")
+    assert killed(job) and not killed(other)
+    f.write_text(f"AJ-000000000000\n{sow_number(job)}\n")  # nobody has the first one: then nobody knows what was meant
+    assert killed(job) and killed(other)
     f.unlink()
     f.mkdir()  # it is there and cannot be read: then it counts
     assert killed(job)

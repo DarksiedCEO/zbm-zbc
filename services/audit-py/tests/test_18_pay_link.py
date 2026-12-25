@@ -375,12 +375,12 @@ def test_a_refused_close_is_told_and_asked_again_after_an_hour(w):
     assert w.invoice(desk, job)["page"] == "ended"
 
 
-def test_a_second_stop_while_the_close_is_not_sure_ends_the_job_and_the_page_is_closed_all_the_same(w):
+def test_a_close_while_the_close_is_not_sure_ends_the_job_and_the_page_is_closed_all_the_same(w):
     desk, job, token = opened(w)
     w.always["finance.close"] = "silent"
     tap(desk, "stop", job, desk.book.jobs[job].n)
     desk.tick()
-    tap(desk, "stop", job, desk.book.jobs[job].n, reason="I_TAKE_IT_ON_ME")
+    tap(desk, "close", job, desk.book.jobs[job].n, reason="I_TAKE_IT_ON_ME")
     desk.tick()
     assert desk.book.jobs[job].state == "CLOSED_BY_ANDRE" and w.invoice(desk, job)["page"] == "open"
     w.always.clear()
@@ -864,8 +864,8 @@ def test_a_job_that_ended_while_the_time_was_not_sure_is_looked_at_when_it_is_su
     first, with the clock right again, broke."""
     desk, job, token = ready(w)
     w.clock.at += timedelta(days=400)
-    for reason in ("A_GOOD_REASON", "I_TAKE_IT_ON_ME"):
-        tap(desk, "stop", job, desk.book.jobs[job].n, reason=reason)
+    for what in ("stop", "close"):
+        tap(desk, what, job, desk.book.jobs[job].n, reason="A_GOOD_REASON")
         desk.worker.look(job)
     j = desk.book.jobs[job]
     assert j.state == "CLOSED_BY_ANDRE" and j.since is None

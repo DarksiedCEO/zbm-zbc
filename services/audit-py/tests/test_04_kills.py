@@ -211,6 +211,8 @@ def random_life(tmp_path, seed):
                     desk.cancel(job)
                 elif x < 0.04 and not j.ended:
                     what = "continue" if j.hold and r.random() < 0.5 else r.choice(["stop", "reject"])
+                    if what == "stop" and j.state in ("CLOSING", "REFUND_DUE"):
+                        what = "close"  # a second stop changes nothing
                     more = {"sha256": j.report_sha} if what == "reject" else {}
                     tap(desk, what, job, j.n, reason="A_GOOD_REASON", **more)
                 elif x < 0.12 and inv and inv["money_seen"] and inv["taken_back"] != "full":
@@ -291,7 +293,7 @@ def check(w, desk, since=None):
         inv = w.invoices.get(j.invoice or "")
         if j.ended and inv and inv["money_seen"] and inv["taken_back"] != "full" and j.id not in delivered:
             moved = [r["data"] for r in desk.log.records if r["kind"] == "moved" and r["data"]["job"] == j.id]
-            assert j.state == st.CLOSED_BY_ANDRE and moved[-1]["event"] in ("stop", "stop_paid")
+            assert j.state == st.CLOSED_BY_ANDRE and moved[-1]["event"] == "close"
         if j.state == st.DONE:
             assert j.id in delivered
         if j.wiped:

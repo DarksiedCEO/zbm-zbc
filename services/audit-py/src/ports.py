@@ -11,6 +11,7 @@ has a place for Andre's approval token, and none may get one.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Protocol
@@ -48,10 +49,10 @@ class No(Exception):
 
 
 class NotYet(Exception):
-    """``wait``: nothing was begun, and asking again before that is of no use."""
+    """``wait``: nothing was begun, and asking again before that is of no use. ``seconds_left``: of a read that goes on."""
 
-    def __init__(self, why: str, wait: timedelta | None = None, alert: bool = True):
-        self.code, self.wait, self.alert = code(why), wait, alert
+    def __init__(self, why: str, wait: timedelta | None = None, alert: bool = True, seconds_left: int | None = None):
+        self.code, self.wait, self.alert, self.seconds_left = code(why), wait, alert, seconds_left
         super().__init__(self.code)
 
 
@@ -88,13 +89,19 @@ class Finance(Protocol):
     def close_pages(self, request_id: str, invoice_id: str) -> dict: ...  # {"pages": closed | paid | being_paid}
     def status(self, invoice_id: str) -> dict: ...
     def find(self, request_id: str) -> dict: ...  # a read: is there an invoice for this request id?
-    def setup(self, limit: float | None = None) -> dict: ...  # its own payment setup: Stripe's return addresses, and whether Stripe's events come
+    def setup(
+        self, limit: float | None = None
+    ) -> dict: ...  # its own payment setup: Stripe's return addresses, and whether Stripe's events come
 
 
 class Portal(Protocol):
     origin: str  # where clients open their links
 
-    def wrong(self, limit: float | None = None) -> list[str]: ...  # what a client would find closed: words of net_portal.PORTAL_WRONG
+    heard: Callable[[], bool]  # can its question reach this desk now?
+
+    def wrong(
+        self, limit: float | None = None
+    ) -> list[str]: ...  # what a client would find closed: words of net_portal.PORTAL_WRONG
 
 
 class Mail(Protocol):
@@ -121,6 +128,14 @@ class Result:
     data: bytes
 
 
+class Page(bytes):
+    """The client's report, and its own word about itself: did it judge everything? ``yes``, ``partly``,
+    ``no``; None: it does
+    not say."""
+
+    complete: str | None = None
+
+
 class Audit(Protocol):
     """The plug (design section 7). ``repeatable``: the same try may be asked again and is the same audit."""
 
@@ -145,3 +160,4 @@ class Neighbours:
     files: Files
     audits: dict[str, Audit]  # by product
     portal: Portal
+    stripe_test: bool = False  # a sandbox: Stripe's test keys at Finance are no fault

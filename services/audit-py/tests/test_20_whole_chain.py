@@ -192,6 +192,7 @@ class House:
             None,
             {"store_audit": StoreAudit(HttpDetection(de["url"], "chain-a", desk_key), HttpOrchestrator(url, operator, Edge()))},
             HttpPortal(ORIGIN, LINK_KEY.encode(), knock, PublicWay(lambda: self.portal)),
+            stripe_test=True,
         )
         ledger = HttpLedger("http://ledger.test", LEDGER_TOKEN, LedgerProgram(self.clock.now).transport())
         office = open_desk(

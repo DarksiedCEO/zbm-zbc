@@ -27,7 +27,9 @@ class Desk:
     def __init__(self, desk):
         self.desk, self.app = desk, AndreDesk(desk, SERVICE)
 
-    def ask(self, method, path, body=None, *, service=SERVICE, token=ANDRE, raw=None, more=(), peer="10.0.0.1"):
+    def ask(
+        self, method, path, body=None, *, service=SERVICE, token=ANDRE, raw=None, more=(), peer="10.0.0.1", whole=False
+    ):
         headers = [(b"authorization", f"Bearer {service}".encode())] if service else []
         headers += [(b"x-andre-approval-token", token.encode())] if token else []
         data = raw if raw is not None else b"" if body is None else json.dumps(body).encode()
@@ -39,7 +41,12 @@ class Desk:
         async def send(message):
             out.append(message)
 
-        scope = {"type": "http", "method": method, "path": "/audit/v1/andre" + path, "headers": headers + list(more)}
+        scope = {
+            "type": "http",
+            "method": method,
+            "path": path if whole else "/audit/v1/andre" + path,
+            "headers": headers + list(more),
+        }
         scope["client"] = (peer, 5) if peer else None
         asyncio.run(self.app(scope, receive, send))
         head = {k.decode(): v.decode() for k, v in out[0]["headers"]}
@@ -170,7 +177,7 @@ def test_an_old_screen_is_refused_in_words(w):
         ("PAYMENT", {"stop", "address"}),
         ("RELEASE", {"stop", "address", "release", "reject"}),
         ("DELIVERED", {"address"}),
-        ("REFUND_DUE", {"stop"}),
+        ("REFUND_DUE", {"close"}),
     ],
 )
 def test_only_what_is_possible_is_offered_and_all_of_it_is_taken(w, tmp_path, state, acts):
@@ -187,6 +194,7 @@ def test_only_what_is_possible_is_offered_and_all_of_it_is_taken(w, tmp_path, st
     for i, act in enumerate(sorted(acts)):
         v, desk, job = there(tmp_path / str(i))
         more = {"email": "right@example.com"} if act == "address" else {}
+        more = {"reason": "CLIENT_AGREED", "sum": "750.00"} if act == "close" else more
         status, said = Desk(desk).act(sow_number(job), act, "request-9", **more)
         assert status == 200 and said["said"].endswith("."), (act, said)
 

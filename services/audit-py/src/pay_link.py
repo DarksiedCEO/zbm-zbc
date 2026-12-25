@@ -26,9 +26,11 @@ from clock import ClockUnsure
 from errors import BrokenLog, LookAgain, Unavailable
 from links import CannotSay, token_sha
 from ports import No, NotYet, Silent
+from restored import act_lost
 from ways_out import way
 
 if TYPE_CHECKING:
+    from rounds import Rounds
     from worker import Worker
 
 DEADLINE = timedelta(days=14)  # of a state that waits for the client
@@ -45,7 +47,7 @@ PAGE, RECEIVED, ON_ITS_WAY, PART, DISPUTED = "page", "received", "on_its_way", "
 ENDED, UNKNOWN, NOT_NOW, LIVE = "ended", "unknown", "not_now", "live"
 Word = Literal[
     "page", "received", "on_its_way", "part", "disputed", "ended", "unknown", "not_now", "live", "store_no", "store_right",
-    "our_side",
+    "store_extra", "our_side",
 ]
 MONEY: dict[str, Word] = {"here": RECEIVED, "extra": RECEIVED, "part": PART, "disputed": DISPUTED}  # Finance's state
 
@@ -57,7 +59,9 @@ def alone(look: Callable[..., bool]) -> Callable[..., bool]:
     @functools.wraps(look)
     def one_at_a_time(self: Worker, job_id: str) -> bool:
         lock = self.book.lock_of(job_id)
-        if not lock.acquire(timeout=LOOK_WAITS):
+        if not lock.acquire(timeout=0 if self.lane == "quick" else LOOK_WAITS):
+            if self.lane == "quick":  # a press or a long question has it: at the next round, in seconds
+                return False
             self.next_look[job_id] = self.time.counted() + 60
             return False
         try:
@@ -74,6 +78,8 @@ def step(look: Worker, j: Job, s: dict) -> None:
     if last and last[0].answer == "no":  # Finance refused at the last press: that stands until Andre says continue
         look._again_or(j, No(last[0].code))
     if last and last[0].answer is None and last[0].at and look.now() - last[0].at >= NO_PAGE_FOR:
+        look._alert(j, "PAYMENT_PAGE_NOT_GIVEN")
+    elif j.turned_away and look.now() - j.turned_away >= NO_PAGE_FOR:
         look._alert(j, "PAYMENT_PAGE_NOT_GIVEN")
     look._look_in = min(look._look_in, max((DEADLINE - look._age(j)) / timedelta(minutes=1), 1.0))
     look.watch.note(look, j)
@@ -159,7 +165,9 @@ def _closed(look: Worker, rid: str, j: Job) -> str:
 def before_the_looks(worker: Worker) -> None:
     """At each tick. A kill switch that was set or set back brings the look at once: it tells nobody by itself."""
     write_openings(worker)
-    worker.watch.tick(worker)
+    write_presses(worker)
+    if worker.lane is None:  # otherwise a lane of its own asks, so that no store read keeps it waiting
+        worker.watch.tick(worker)
     jobs = [j.id for j in list(worker.book.jobs.values()) if j.state == st.PAYMENT]
     now = {job_id for job_id in jobs if worker.killed(job_id)}
     for job_id in now ^ worker.pay_killed:
@@ -173,6 +181,20 @@ def left(j: Job) -> dict:
         return {}
     w = way("INVOICE_STAYS_ISSUED")
     return {"INVOICE_STAYS_ISSUED": {"who": w.who, "needs": w.needs}}
+
+
+def write_presses(worker: Worker) -> None:
+    """The first press that got no page, and the first that got one again (red team, BLK-3): whatever page he had before."""
+    for job_id, away in list(worker.turned_away.items()):
+        j = worker.book.jobs[job_id]
+        if j.state == st.PAYMENT and away != (j.turned_away is not None):
+            try:
+                worker.write("turned_away" if away else "page_again", j)
+            except Unavailable:
+                return
+            worker.stir(job_id)
+        if worker.turned_away.get(job_id) is away:
+            worker.turned_away.pop(job_id)
 
 
 def write_openings(worker: Worker) -> None:
@@ -248,6 +270,7 @@ class PayLinks:
     def __init__(self, worker: Worker, fresh: Callable[[], Worker]):
         """``fresh`` gives a worker for one press: it shares the log and the neighbours, not what the other one found."""
         self._worker, self._fresh = worker, fresh
+        self.gate: Rounds | None = None  # ``rounds.py``: at rest for the backup no press begins
         self._journal, self._book, self._links = worker.journal, worker.book, worker.links
 
     def _find(self, token: str) -> tuple[Job, PayLink] | None:
@@ -277,6 +300,16 @@ class PayLinks:
 
     def start(self, token: str) -> tuple[Word, str | None]:
         """The button. A page's address comes only with ``PAGE``."""
+        if self.gate is None:
+            return self._start(token)
+        if not self.gate.enter():
+            return NOT_NOW, None
+        try:
+            return self._start(token)
+        finally:
+            self.gate.leave()
+
+    def _start(self, token: str) -> tuple[Word, str | None]:
         try:
             with self._journal.lock:
                 found = self._find(token)
@@ -287,6 +320,7 @@ class PayLinks:
         j, link = found
         lock = self._book.lock_of(j.id)
         if not lock.acquire(timeout=PRESS_WAITS):
+            self._worker.turned_away[j.id] = True
             return NOT_NOW, None
         try:
             for _ in range(3):  # a word of Andre's or the client's came in between: from the start
@@ -300,46 +334,61 @@ class PayLinks:
         except No:
             self._worker.stir(j.id)  # the worker holds the job and tells Andre
         except (NotYet, Silent, ClockUnsure, Unavailable, BrokenLog):
-            pass
+            self._worker.turned_away[j.id] = True
+        except Exception:
+            self._worker.turned_away[j.id] = True
+            raise
         finally:
             lock.release()
         return NOT_NOW, None
 
     def _press(self, look: Worker, j: Job, link: PayLink) -> tuple[Word, str | None]:
         self._journal.settle()
+        look.store_asked = self._worker.store_asked
         look._words = j.words  # before anything is read: whatever comes in from here on is noticed
         if j.pay is not link or link.address != j.addresses or j.stopped or j.state not in (st.PAYMENT, *AFTER_PAYMENT):
             return ENDED, None
-        may = not look.killed(j.id) and self._allowed(look, j)
+        killed = look.killed(j.id)
+        may, silent = (False, None) if killed else self._allowed(look, j)
         s = look._status(j)
         if (money := _money_word(s)) is not None:
             return money, None
         if not j.pay_lives:  # cancelled, or money was seen once: also when it has gone back since
             return ENDED, None
+        if act_lost(look.book.lost, j):  # he may have stopped it before the disk was lost: Andre says so first
+            return NOT_NOW, None
         clean = s["state"] == "none" and s["dispute"] == "none" and not s["held"] and s["status"] == "issued"
         if not clean or look._too_late(j):
             return NOT_NOW, None
         if not may:
-            if not look._ours:
+            if silent:
+                raise silent
+            if killed or not look._ours:
                 return NOT_NOW, None
             return _money_word(close_if_over(look, j, refused=True)) or OUR_SIDE, None  # a rule of ours is over
         said = store_says(look, j)
         if said is not None:  # no page; one that is open from an earlier press goes when the store is refused
             s = close_if_over(look, j, refused=cannot_run(j))
             return _money_word(s) or said, None  # he may have paid on it in the last moment
+        if look.killed(j.id) or look._too_late(j):  # measuring takes up to twenty seconds
+            return NOT_NOW, None
         self._worker.watch.open.add(j.id)  # also when the answer gets lost
         url = _page(look, j, s)
         look._fresh(j)
-        if look.killed(j.id):  # set meanwhile: the worker closes the page
+        self._worker.turned_away[j.id] = False
+        if look.killed(j.id) or look._too_late(j):  # meanwhile: the worker closes the page
             return NOT_NOW, None
         return PAGE, url
 
     @staticmethod
-    def _allowed(look: Worker, j: Job) -> bool:
+    def _allowed(look: Worker, j: Job) -> tuple[bool, Silent | None]:
+        """He may have paid: Finance is asked all the same, and no page is made."""
         try:
-            return look._allowed(j)
-        except (No, Silent):  # he may have paid: Finance is asked all the same, and no page is made
-            return False
+            return look._allowed(j), None
+        except No:
+            return False, None
+        except Silent as s:
+            return False, s
 
 
 __all__ = ["PayLinks", "alone", "seen", "step", "write_openings"]

@@ -66,6 +66,76 @@ def behind(program) -> str:
     return f"http://127.0.0.1:{srv.server_address[1]}"
 
 
+def under_the_owner(env: dict, tmp: Path, port: int, post, running: list) -> dict:
+    """The night as the backup's own programs do it: their entry for a child, their channel, their reading of the
+    receipt. Two lines of the entry are changed here, as asked in INTERFACES.md: it does not know this service yet."""
+    cold = HERE.parents[2] / "deploy" / "docker" / "maintenance" / "cold"
+    text = (cold / "native_entrypoint.py").read_text()
+    for old, new in (
+        ("APP_PATHS={", f"APP_PATHS={{'audit':{str(SRC)!r},"),
+        ("if member=='compliance' and os.environ.get('COMPLIANCE_SCHEDULER_ENABLED','').strip()=='1':", "if 1:"),
+    ):
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    (tmp / "entry.py").write_text(text)
+    sys.path.append(str(cold))
+    from clean_receipt import python_receipt
+    from scheduler_channel import Parent
+
+    ours, theirs = socket.socketpair()
+    instance, out = "ab" * 16, open(tmp / "owner.log", "w+")
+    more = {
+        "ZBM_STARTUP_PROFILE": "existing-store",
+        "COLD_INSTANCE": instance,
+        "COLD_SCHEDULER_FD": str(theirs.fileno()),
+        "PYTHONPATH": os.pathsep.join([str(cold), env.get("PYTHONPATH", "")]).rstrip(os.pathsep),
+    }
+    p = subprocess.Popen(
+        [sys.executable, str(tmp / "entry.py"), "audit", "owner-1"],
+        env={**env, **more},
+        stdout=out,
+        stderr=out,
+        pass_fds=(theirs.fileno(),),
+    )
+    running.append((p, out))
+    theirs.close()
+
+    def ask(path: str) -> tuple:
+        head = {
+            "Authorization": f"Bearer {env['AUDIT_SERVICE_TOKEN']}",
+            "X-Andre-Approval-Token": env["AUDIT_ANDRE_APPROVAL_TOKEN"],
+        }
+        try:
+            with OPEN(urllib.request.Request(f"http://127.0.0.1:{port}{path}", headers=head), timeout=5) as r:
+                return r.status, json.loads(r.read())
+        except OSError:
+            return 0, {}
+
+    until = time.monotonic() + 35  # as long as the owner waits
+    while ask("/health")[0] != 200 and p.poll() is None and time.monotonic() < until:
+        time.sleep(0.1)
+    mails = len(post.mails)
+    time.sleep(1)
+    seen = {"at_first": ask("/health")[1], "quiet": len(post.mails) == mails, "proved": ask("/audit/v1/integrity")}
+    parent = Parent(ours, "owner-1", instance)
+    seen["resumed"] = parent.command("resume")
+    seen["open"] = ask("/health")[1]
+    time.sleep(1)
+    seen["paused"] = parent.command("pause")
+    seen["still_whole"] = ask("/audit/v1/integrity")[1].get("status")
+    p.send_signal(signal.SIGTERM)
+    seen["code"] = p.wait(40)
+    parent.close()
+    out.flush()
+    out.seek(0)
+    said = out.read()
+    try:
+        seen["receipt"] = python_receipt(said, p.pid, instance, "audit", "owner-1")
+    except ValueError as e:
+        seen["receipt"] = {"error": str(e), "log": said[-1500:]}
+    return seen
+
+
 def free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -224,8 +294,12 @@ def main() -> None:
         seen["mails_to_andre"] = [m["subject"] for m in post.mails if m["to"] == ["andre@example.com"]]
         p.send_signal(signal.SIGTERM)
         seen["stopped_again"] = p.wait(60)
+        seen["owner"] = under_the_owner(env, tmp, port, post, running)
         elsewhere = tmp / "empty"
         elsewhere.mkdir(mode=0o700)
+        seen["empty_under_the_owner"] = once(
+            {**env, "AUDIT_DATA_DIR": str(elsewhere), "ZBM_STARTUP_PROFILE": "existing-store"}
+        )
         seen["new_disk"] = once({**env, "AUDIT_DATA_DIR": str(elsewhere)})
     finally:
         for p, out in running:

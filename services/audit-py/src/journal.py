@@ -21,6 +21,7 @@ from typing import Callable
 from clock import Timekeeper
 from errors import BrokenLog, LookAgain, Unavailable
 from ledger import Ledger, LedgerRefused, LedgerSilent, sha
+from restored import lost, told
 from store import RecordLog, StoreWriteError
 
 ANCHOR = "log_anchor"
@@ -32,21 +33,51 @@ def _line_sha(line: bytes) -> str:
 
 
 FORMAT = 2
+KNOWS_MORE = "THE_LEDGER_KNOWS_MORE_THAN_THIS_DISK"
+KNOWS_NOT = "THE_LEDGER_DOES_NOT_KNOW_THIS_LOG"
+BOTH = "BOTH"  # more, and other lines too: not a disk from a backup of this log
+
+
+def _seal(strange: dict) -> str:
+    return sha(sorted([k, *v] for k, v in strange.items()))
+
+
+_NOTHING = _seal({})
 
 
 class Journal:
-    def __init__(self, log: RecordLog, ledger: Ledger, apply: Callable[[dict], None], time: Timekeeper):
+    def __init__(
+        self,
+        log: RecordLog,
+        ledger: Ledger,
+        apply: Callable[[dict], None],
+        time: Timekeeper,
+        restored_from: str | None = None,
+    ):
+        """``restored_from``: the backup somebody says this disk came from (``restored.py``)."""
         self.log, self.ledger, self._apply, self.time = log, ledger, apply, time
+        self._from = restored_from
+        self.branch: str | None = None  # the name of this log at the ledger; a new one after each restore
+        self._sets: set[str] = set()
+        self._sealed = _NOTHING
         self.lock = threading.RLock()
         self.broken: str | None = None
         self.checked = False  # against the ledger, since this start
         self.landed: float | None = None  # ``counted()``: when a record landed, or could have (``hear``)
         self.wrote: float | None = None  # ``counted()`` of the last record that is in the log
         with self.lock:
-            for i, rec in enumerate(log.records):
+            for i, (rec, line) in enumerate(zip(log.records, log.raw_lines())):
                 if i == 0 and (rec["kind"], rec["data"].get("v")) != ("format", FORMAT):
                     raise BrokenLog("LOG_FORMAT_UNKNOWN")
+                self._took(rec, line)
                 apply(rec)
+
+    def _took(self, rec: dict, line: bytes) -> None:
+        if rec["kind"] in ("format", "restored"):
+            self.branch = _line_sha(line)[:16]
+        if rec["kind"] == "restored":
+            self._sets.add(rec["data"]["set"])
+            self._sealed = rec["data"]["sealed"]
 
     # ---- writing: the one gate for every record, and so for every effect
     def commit(self, kind: str, data: dict, still: Callable[[], bool] | None = None) -> None:
@@ -116,15 +147,16 @@ class Journal:
         data = rec["data"]
         try:
             if rec["kind"] == "moved":
+                again = f".{self.branch}" if self._sets else ""  # the plain number may be taken by a lost move
                 self._record(
-                    f"aj.{data['job']}.{data['n']}",
+                    f"aj.{data['job']}.{data['n']}{again}",
                     MOVE,
                     data["job"],
                     sha(data),
                     f"audit job {data['job']} move {data['n']}: {data['from']} to {data['to']}",
                 )
-            eid, subject, digest = self._anchor(rec["seq"], line)
-            self._record(eid, ANCHOR, subject, digest, f"{rec['kind']} #{rec['seq']}")
+            eid, subject, digest = self._anchor(rec, line, self.branch)
+            self._record(eid, ANCHOR, subject, digest, told(rec))
         except LedgerSilent:
             raise Unavailable("LEDGER_SILENT") from None
         except LedgerRefused:
@@ -134,6 +166,7 @@ class Journal:
         except StoreWriteError:
             raise Unavailable("LOG_NOT_WRITABLE") from None
         self.landed = self.wrote = self.time.counted()
+        self._took(rec, line)
         self._apply(json.loads(line))
         self._forget_pending()
 
@@ -153,9 +186,33 @@ class Journal:
         self.broken = why
         raise BrokenLog(why)
 
-    def _anchor(self, seq: int, line: bytes) -> tuple[str, str, str]:
-        epoch = self.log.epoch or _line_sha(line)[:16]
-        return f"aj-log.{epoch}.{seq}", f"log:{epoch}", sha({"seq": seq, "line_sha256": _line_sha(line)})
+    @staticmethod
+    def _anchor(rec: dict, line: bytes, branch: str | None) -> tuple[str, str, str]:
+        if rec["kind"] in ("format", "restored"):  # each begins a name of its own
+            branch = _line_sha(line)[:16]
+        seq = rec["seq"]
+        return f"aj-log.{branch}.{seq}", f"log:{branch}", sha({"seq": seq, "line_sha256": _line_sha(line)})
+
+    def compare(self) -> tuple[str | None, list[dict], str]:
+        """This log against the ledger's records of it: (what is wrong, the ledger's lines that are not in this log and
+        were written after its last one, the seal over all that are not in it). Raises LedgerSilent."""
+        entries = [e for e in self.ledger.entries() if e["event_type"] == ANCHOR]
+        want, branch = {}, None
+        for rec, line in zip(self.log.records, self.log.raw_lines()):
+            eid, subject, digest = self._anchor(rec, line, branch)
+            branch = subject.removeprefix("log:")
+            want[eid] = (subject, digest)
+        got = {e["event_id"]: (e["subject_id"], e["payload_sha256"]) for e in entries}
+        strange = {k: v for k, v in got.items() if k not in want}
+        sealed = _seal(strange)
+        last = max((i for i, e in enumerate(entries) if e["event_id"] in want), default=-1)
+        after = [e for e in entries[last + 1 :]]
+        fits = all(got.get(k) == v for k, v in want.items())
+        if sealed != self._sealed:
+            wrong = KNOWS_MORE if fits else BOTH
+        else:
+            wrong = None if fits else KNOWS_NOT
+        return wrong, after, sealed
 
     # ---- at start, and again until the ledger answers
     def check(self) -> None:
@@ -164,19 +221,20 @@ class Journal:
         with self.lock:
             self.settle()
             try:
-                mine = {e["event_id"]: e for e in self.ledger.entries() if e["event_type"] == ANCHOR}
+                wrong, after, sealed = self.compare()
             except LedgerSilent:
                 raise Unavailable("LEDGER_SILENT") from None
-            want = {}
-            for seq, line in enumerate(self.log.raw_lines(), 1):
-                eid, subject, digest = self._anchor(seq, line)
-                want[eid] = (subject, digest)
-            got = {k: (e["subject_id"], e["payload_sha256"]) for k, e in mine.items()}
-            if set(got) - set(want):
+            restored = self._from is not None and self._from not in self._sets
+            if wrong and not (restored and len(self.log) and wrong == KNOWS_MORE):
+                if wrong == KNOWS_NOT:
+                    self._break("THE_LEDGER_DOES_NOT_KNOW_THIS_LOG")
                 self._break("THE_LEDGER_KNOWS_MORE_THAN_THIS_DISK")
-            if got != want:
-                self._break("THE_LEDGER_DOES_NOT_KNOW_THIS_LOG")
-            if not want:
+            if not len(self.log):
                 self._write("format", {"v": FORMAT, "log": secrets.token_hex(16)})
+            if restored:  # said by whoever restored it, and done once for each backup
+                found = lost(after)
+                clear = found.pop("clear") and wrong is not None  # nothing at the ledger: nobody knows what was done
+                say = {"set": self._from, "sealed": sealed, "doubt": not clear, "lines": len(after)}
+                self._write("restored", {**say, **found})
             self._write("beat", {})  # a fresh time from the ledger, and proof that a record can land
             self.checked = True

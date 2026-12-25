@@ -54,9 +54,16 @@ const audit = withoutPlatformBackups(service("audit", {
 
 **40 seconds to end** and not 15 as the others: a look that is running gets 20 seconds, and open requests get 5.
 
+**For the backup, when this service is its sixth store:** `AUDIT_STORE_MB` (whole megabytes, under the store's cap
+there). Only after a restore: `AUDIT_RESTORED_SET`, the name of the backup (`cold-` and 32 hex characters); the desk
+handles each backup once, so it may stay.
+
 **Left out, because the defaults are right:** `AUDIT_LINK_DAYS`, `AUDIT_KEEP_DAYS`, `AUDIT_LAST_DAYS`,
 `AUDIT_WARN_DAYS`, `AUDIT_SWITCH_INTERVAL_SECONDS`. `AUDIT_PORT` is set from `PORT` by the entrypoint.
 `AUDIT_PRICE_SITE_AUDIT` must not be set: this version refuses it.
+
+**In a sandbox only:** `AUDIT_STRIPE_TEST=1`. Finance has Stripe's test keys there. In production it stays away: then test keys are a
+fault (`STRIPE_TEST_KEYS`), and nobody gets an invoice that no real card can pay.
 
 ## What the others need for it
 
@@ -72,7 +79,22 @@ const audit = withoutPlatformBackups(service("audit", {
 - `devtools/test_deploy_config.py` and `.github/workflows/ci.yml` (their owner): the service in the tables, the image
   build and the smoke test.
 - **The backup.** `deploy/docker/maintenance/backup_config.py` knows exactly five services. This volume holds the desk's
-  log, and nothing copies it. A lost disk ends the desk: it refuses to start beside a ledger that knows more than it.
+  log and files, and nothing copies them yet. The desk's own side for the backup and for a restore is built; the sixth
+  store there is not. The image has the dormant package; `application-prerequisites.json` needs a list `audit`.
+
+## After a loss: orders that may be missing
+
+When all services came back from the same night, an order that came after that night is gone everywhere, also at the
+ledger. The desk cannot know it. Its mail says so: `[RESTORED, SAME_NIGHT]`. Before Andre's "recovery yes":
+
+1. In Stripe, list the payments since the time of the backup. In the mailbox, look for orders since then.
+2. Compare them with `andre.py list`. Is a client missing, he goes to step 3.
+3. Enter his order again, with the same order id if it is known: `andre.py new FILE.json`. The same order id gives the
+   same order number, so his documents at Legal fit when they are still there.
+4. **Did he pay already? Do not approve the new invoice in Finance: he would be asked to pay twice.** Stop there and
+   settle it by hand: either the audit is made for the payment that is in Stripe, or he gets it back.
+
+Not automatic yet: Finance could tell the desk of a payment that belongs to no invoice it knows.
 
 ## Andre's tool until the console exists
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import states as st
+from restored import WORDS as ALL_LOST
 
 HOUR, DAY = "within the hour, after a day within six hours", "once a day"
 SOON = "within ten minutes, later like the others"
@@ -25,6 +26,7 @@ class Way:
 
 HOLDS = {
     "KILL_SWITCH": Way("the switch is set back", HOUR),
+    "ORDER_FILE_GONE": Way("nothing: Andre stops it and has the order entered again under a new number", HOUR),
     "PROVIDER_SILENT": Way("the service that is named answers", HOUR),
     "NOT_ALLOWED": Way("Compliance says ALLOW", HOUR),
     "CONTRACT_DOES_NOT_FIT": Way("Legal holds an acceptance that fits the order", HOUR),
@@ -42,7 +44,9 @@ HOLDS = {
     "CLOSING_REFUSED": Way("Finance is clear again", HOUR),
 }
 WAITS = {
+    "LOOK_FAILS": Way("the program is mended; Andre tells the build team the order number", HOUR),
     "CLOCK_UNSURE": Way("the clock of this machine and the ledger agree again", SOON),
+    "PAPER_NAMES_NO_ORDER": Way("the client accepts the documents under the right order number", SOON),
     "CONTRACT_IS_AWAITED": Way("the client accepts; at the latest day 14", SOON),
     "INVOICE_NEEDS_ANDRE": Way("Andre approves or voids the draft at Finance", SOON),
     "INVOICE_NOT_KNOWN": Way("Finance says whether there is an invoice", HOUR),
@@ -53,7 +57,9 @@ WAITS = {
     "ADDRESS_NEEDS_NEW_PAGE": Way("Finance closes the old page and gives a new one", HOUR),
     "PAGE_NOT_CLOSED": Way("Finance closes the open payment page, or Stripe ends it after 23 hours", HOUR),
     "SECOND_PAYMENT_ON_ITS_WAY": Way("the second payment fails; or it arrives, and Andre refunds it at Stripe", SOON),
-    "PAYMENT_PAGE_NOT_GIVEN": Way("the client pressed and got no page: the next press that gets one; look at Finance", SOON),
+    "PAYMENT_PAGE_NOT_GIVEN": Way(
+        "the client pressed and got no page: the next press that gets one; look at Finance", SOON
+    ),
     "RULES_NOT_IN_FORCE": Way("Andre approves Finance's rules", SOON),
     "CARD_DISABLED": Way("Finance takes cards again (FIN_CARD_PREPAYMENTS)", SOON),
     "INVOICE_STAYS_ISSUED": Way(
@@ -72,6 +78,9 @@ WAITS = {
     "WIPED_FILES_CAME_BACK": Way("nothing: they are deleted again", HOUR),
     # detection's words for a store that cannot be read now, and the orchestrator's one
     "OUR_RULE_IS_OVER": Way("Andre renews the rule at Compliance (runbook, step H)", HOUR),
+    "RESTORED": Way("nothing: Andre looks at his list", DAY),
+    "ORDER_LOST": Way("the same order is entered again, or Andre takes it off his list", DAY),
+    **dict.fromkeys(ALL_LOST, Way("Andre lets the order go on, or does his act again", HOUR)),
     "AUDIT_CHECKS_OFF": Way("Andre has the checks of the audit switched on at detection", HOUR),
     "ORCHESTRATOR_REFUSED": Way("Andre has the desk's token for the scanner set right", HOUR),
     "ORCHESTRATOR_NOT_BY_THE_EDGE": Way("Andre has the scanner's public address set at the desk", HOUR),
@@ -85,9 +94,11 @@ WAITS = {
     "DETECTION_UNREADABLE": Way("scanner and detection of the same version are put in place", HOUR),
     "PORTAL_PAGES_OFF": Way("Andre has the portal's three report settings set (PORTAL_REPORT_*)", HOUR),
     "PORTAL_LINK_KEY_DIFFERS": Way("Andre has the portal's link key set as the desk has it", HOUR),
+    "PORTAL_BACK_PAGE_BROKEN": Way("the portal shows the page that Stripe sends clients back to", HOUR),
     "PORTAL_CANNOT_ASK_THE_DESK": Way("Andre has the desk's address and token set right at the portal", HOUR),
     "STRIPE_IS_OFF": Way("Andre has Stripe switched on at Finance", HOUR),
     "STRIPE_RETURN_ADDRESS_WRONG": Way("Andre has Finance's two return addresses set to the portal's page", HOUR),
+    "STRIPE_TEST_KEYS": Way("Andre has Stripe's live keys set at Finance; or this desk is a sandbox (AUDIT_STRIPE_TEST=1)", HOUR),
     "STRIPE_EVENTS_REFUSED": Way("the endpoint's own secret is set at Finance, and Stripe's next event comes", HOUR),
     "STRIPE_EVENTS_SILENT": Way("the endpoint at Stripe is set right, and Stripe's next event comes", HOUR),
     "PAYMENT_METHODS_REFUSED": Way("the client gives the right to read how an order was paid", LONG),
@@ -102,6 +113,8 @@ WAITS = {
     "STORE_READ_NOT_FINISHED": Way("the read of a big store goes on by itself", SOON),
     "STORE_SYNC_IN_PROGRESS": Way("the other read of this store ends", SOON),
     "STORE_SYNC_CAPACITY": Way("one of the other reads ends", SOON),
+    "AUDIT_QUEUE_IS_LONG": Way("the stores before it are read to their end", SOON),
+    "EARLIER_READS_FIRST": Way("the stores of those who paid earlier are read to their end", SOON),
     "SCAN_IN_PROGRESS": Way("the other scan ends", SOON),
     "STORE_READS_DISABLED": Way("Andre sets detection's kill switch back", HOUR),
     "NOT_CONNECTED": Way("Andre registers the store connection again", HOUR),
@@ -116,6 +129,7 @@ WAITS = {
     "STORE_TOKEN_EXCESS_SCOPE": Way("the client gives a credential with the named read rights only", LONG),
     "NOTICE_WAITS": Way("the mail provider answers", SOON),
     "NOTICE_NOT_SENT": Way("nothing: Andre tells the client that his audit takes longer", SOON),
+    "STOP_NOT_SENT": Way("nothing: Andre tells the client that his audit is stopped", SOON),
     "ORDERS_REFUSED": Way("nothing: Andre looks at the orders", DAY),
 }
 OTHER = Way("Andre looks at the service that is named", HOUR)
@@ -131,4 +145,4 @@ def act(state: str, finding: bool = False) -> str | None:
         return "seen" if finding else None
     if state == st.DELIVERED:
         return None  # the client has his report; the last day of keeping ends it
-    return "stop with a reason" if state in (st.CLOSING, st.REFUND_DUE) else "stop"
+    return "close with a reason" if state in (st.CLOSING, st.REFUND_DUE) else "stop"

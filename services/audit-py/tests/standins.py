@@ -106,8 +106,9 @@ class World:
         self.tried: set[str] = set()
         self.wrong_setup: list[str] = []  # what a dry run of the scan finds
         self.wrong_portal: list[str] = []
-        self.money_setup = {"stripe_incoming": True, "events": "ok", "success_url": BACK, "cancel_url": BACK}
+        self.money_setup = {"stripe_incoming": True, "livemode": True, "events": "ok", "success_url": BACK, "cancel_url": BACK}
         self.andre: str | None = None
+        self.restored_from: str | None = None  # the backup that somebody says this folder came from
         self.late: set[str] = set()
         self.heard, self.says_time = 0, True  # how often the ledger was asked for the time only
         self.scan_client: str | None = None
@@ -168,6 +169,7 @@ class World:
             link_key=KEY,
             settings=self.settings,
             andre=self.andre,
+            restored_from=self.restored_from,
         )
         for name in ("write_pending", "append_prepared", "clear_pending"):
             setattr(desk.log, name, self._numbered(name, getattr(desk.log, name)))
@@ -301,6 +303,8 @@ def tap(desk, what, job, move, token=ANDRE, **more):
     more.setdefault("number", seen["next_act"])
     if what == "continue":
         more.setdefault("hold", seen["hold_number"])
+    if what == "close":  # he types the price of the order
+        more.setdefault("sum", PRICES[desk.book.jobs[job].product])
     if what == "seen":
         more.setdefault("finding", seen["finding"])
     desk.act(token, what, job, move, **more)

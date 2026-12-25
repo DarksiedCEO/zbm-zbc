@@ -86,9 +86,11 @@ def test_2_the_other_two_states_and_all_five_ends(tmp_path):
     def twice(w, d, j):
         tap(d, "stop", j, d.book.jobs[j].n, reason="CLIENT_IN_TROUBLE")
         d.tick()
+        with pytest.raises(Refused, match="ALREADY_STOPPED"):
+            tap(d, "stop", j, d.book.jobs[j].n, reason="MONEY_MAY_NOT_GO_BACK")
         with pytest.raises(Refused, match="REASON_NEEDED"):
-            tap(d, "stop", j, d.book.jobs[j].n)
-        tap(d, "stop", j, d.book.jobs[j].n, reason="MONEY_MAY_NOT_GO_BACK")
+            tap(d, "close", j, d.book.jobs[j].n)
+        tap(d, "close", j, d.book.jobs[j].n, reason="MONEY_MAY_NOT_GO_BACK")
 
     life("closed", "RELEASE", twice)
     assert seen == set(st.STATES) | set(st.ENDS) and ends == set(st.ENDS)
@@ -257,9 +259,9 @@ def test_10_no_source_line_carries_andres_token_to_another_service():
     his, no outside call has a parameter for one, and no file here reads a setting."""
     allowed = {"founder.py", "desk.py", "errors.py", "assemble.py"}
     # the program's start reads the settings and hands his token to the gate and to nothing else; his own routes read
-    # it out of a request. The three launch files are the same in every service and speak to nobody.
+    # it out of a request. The launch files are the same in every service and speak to nobody.
     allowed |= {"config.py", "serve.py", "andre_desk.py"}
-    launch = {"dual_stack.py", "graceful_close.py", "launch_guard.py", "http_limits.py"}
+    launch = {"startup_profile.py", "dual_stack.py", "graceful_close.py", "launch_guard.py", "http_limits.py"}
     start = (SRC / "serve.py").read_text()
     assert (
         start.count("AUDIT_ANDRE_APPROVAL_TOKEN") == 2 and 'FounderGate.build(s["AUDIT_ANDRE_APPROVAL_TOKEN"]' in start
@@ -808,6 +810,13 @@ def test_11_a_stop_during_the_look_that_would_release_is_not_lost(w):
 def test_an_invoice_made_by_a_call_that_later_looked_refused_is_found_again(w, then):
     desk, job = at(w, "INVOICE")
     w.faults["finance.draft"] = ["lost", "no REFUSED_THERE"]
+    real = desk.near.finance.find
+
+    def not_there_yet(request_id):  # it is asked before each new try; the first call arrives only after that
+        desk.near.finance.find = real
+        return {**real(request_id), "found": False}
+
+    desk.near.finance.find = not_there_yet
     run(w, desk, times=3)
     j = desk.book.jobs[job]
     assert j.hold_detail == "REFUSED_THERE" and j.invoice is None and len(w.invoices) == 1

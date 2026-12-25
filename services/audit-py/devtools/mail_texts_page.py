@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 import mail_texts  # noqa: E402
+import money_line  # noqa: E402
 import plain_words  # noqa: E402
 from settings import Settings  # noqa: E402
 
@@ -20,7 +21,13 @@ WHEN = {
     "reminder_contract": "documents not accepted after 3 and 7 days",
     "reminder_access": "store not readable after 1, 3 and 7 days",
     "store_cannot_be_audited": "the store is too large, or does not sell in US dollars; before any invoice",
-    "audit_takes_longer": "paid 7 days ago and no report yet; once",
+    "store_has_nothing_to_audit": "the store has no orders, products or menus to judge; before any invoice",
+    "access_gone": "paid, and his store refuses our access: after 1, 3, 7, 14 and 30 days",
+    "access_too_little": "paid, and a read right is missing: after 1, 3, 7, 14 and 30 days",
+    "access_too_much": "paid, and our access has too many rights: after 1, 3, 7, 14 and 30 days",
+    "shop_is_closed": "paid, and his shop is closed: after 1, 3, 7, 14 and 30 days",
+    "audit_is_stopped": "the order was stopped after he paid, and his refund is due; once",
+    "audit_takes_longer": "paid 7 days ago, no report yet, and it is not up to him; once",
 }
 
 
@@ -43,6 +50,9 @@ def page() -> str:
     for key, w in {**plain_words.WORDS, "any other word": plain_words.UNKNOWN}.items():
         out += [f"## {w.subject}", f"{w.happened}  \n{w.do}  \nIf you do nothing: {w.otherwise}  \n[{key}]"]
     out += [
+        "# The line about the money",
+        "One of these stands in each mail and beside each order. It is made from what Finance says at that moment.",
+        *(f"- {sentence} [{code}]" for code, sentence in money_line.SAYS.items()),
         "# When the desk refuses something you want to do",
         "Not a mail: the answer on the screen, once there is one.",
         *(f"- {sentence} [{code}]" for code, sentence in plain_words.REFUSED.items()),

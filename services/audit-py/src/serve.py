@@ -15,12 +15,12 @@ import json
 import logging
 import sys
 import threading
-from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import config
 import plain_words as words
-from andre_desk import PREFIX, AndreDesk
+from andre_desk import INTEGRITY, PREFIX, AndreDesk
 from assemble import Office, open_desk
 from clock import SystemClock
 from errors import AuditError, BrokenLog
@@ -36,40 +36,28 @@ from net_orchestrator import HttpOrchestrator
 from net_portal import HttpPortal, Knock
 from plugs import StoreAudit
 from ports import Neighbours
-from store import StoreCorrupt
+from rounds import Rounds
+from startup_profile import existing_store_profile
+from stop_switch import STOP_FILE, StopSwitch
+from store import LOG_NAME, StoreCorrupt
 
 NAME = "audit-py"
 TICK_S = 10.0  # between two rounds; most rounds find nothing to do
 LAST_LOOK_S = 20.0
-STOP_FILE = "STOP"
 log = logging.getLogger("audit.serve")
 
 
-def stopped_by_file(folder: str) -> Callable[[str], bool]:
-    """The emergency switch: the file ``STOP`` in the data folder. Empty, or not readable: every order. Otherwise one
-    order number in each line."""
-    path = Path(folder, STOP_FILE)
-
-    def killed(job: str) -> bool:
-        from worker import sow_number
-
-        try:
-            named = path.read_text().split()
-        except FileNotFoundError:
-            return False
-        except (OSError, ValueError):
-            return True
-        return not named or sow_number(job) in named or job in named
-
-    return killed
+def stopped_by_file(folder: str) -> StopSwitch:
+    """The emergency switch (``stop_switch.py``). Before it knows the desk's orders, any word in it stops all of them."""
+    return StopSwitch(folder)
 
 
-def build(c: config.Config) -> tuple[Office, AndreDesk]:
+def build(c: config.Config, cut: threading.Event | None = None) -> tuple[Office, AndreDesk]:
     s, u = c.secrets, c.urls
     knock, link_key = Knock(), s["AUDIT_LINK_KEY"].encode()  # one for both: who asks, and who hears the question
     store = StoreAudit(
-        HttpDetection(u["AUDIT_DETECTION_URL"], c.detection_key_id, c.detection_key),
-        HttpOrchestrator(u["AUDIT_ORCHESTRATOR_URL"], s["AUDIT_ORCHESTRATOR_TOKEN"]),
+        HttpDetection(u["AUDIT_DETECTION_URL"], c.detection_key_id, c.detection_key, cut=cut),
+        HttpOrchestrator(u["AUDIT_ORCHESTRATOR_URL"], s["AUDIT_ORCHESTRATOR_TOKEN"], cut=cut),
     )
     near = Neighbours(
         legal=HttpLegal(u["AUDIT_LEGAL_URL"], s["AUDIT_LEGAL_TOKEN"], s["AUDIT_LEGAL_CALLER_TOKEN"]),
@@ -77,12 +65,16 @@ def build(c: config.Config) -> tuple[Office, AndreDesk]:
             u["AUDIT_COMPLIANCE_URL"], s["AUDIT_COMPLIANCE_TOKEN"], s["AUDIT_COMPLIANCE_CALLER_TOKEN"]
         ),
         finance=HttpFinance(u["AUDIT_FINANCE_URL"], s["AUDIT_FINANCE_TOKEN"], s["AUDIT_FINANCE_CALLER_TOKEN"]),
-        mail=HttpMail(u["AUDIT_MAIL_URL"], c.mail_key, c.mail_from, c.portal_origin, c.reply_to, c.settings.link_days),
+        mail=HttpMail(
+            u["AUDIT_MAIL_URL"], c.mail_key, c.mail_from, c.portal_origin, c.reply_to, c.settings.link_days, cut=cut
+        ),
         files=None,  # type: ignore[arg-type]  # ``open_desk`` puts the folder's own in
         audits={"store_audit": store},
-        portal=HttpPortal(c.portal_origin, link_key, knock),
+        portal=HttpPortal(c.portal_origin, link_key, knock, cut=cut),
+        stripe_test=c.stripe_test,
     )
     others = [v for k, v in s.items() if k != "AUDIT_ANDRE_APPROVAL_TOKEN"]
+    stop = stopped_by_file(c.data_dir)
     office = open_desk(
         c.data_dir,
         HttpLedger(u["AUDIT_LEDGER_URL"], s["AUDIT_LEDGER_TOKEN"]),
@@ -93,54 +85,84 @@ def build(c: config.Config) -> tuple[Office, AndreDesk]:
         link_key=link_key,
         portal_token=s["AUDIT_PORTAL_TOKEN"],
         knock=knock,
-        killed=stopped_by_file(c.data_dir),
+        killed=stop,
         settings=c.settings,
         andre=c.andre,
+        restored_from=c.restored_from,
+        store_mb=c.store_mb,
     )
+    stop.orders = lambda: list(office.desk.book.jobs)
     return office, AndreDesk(office.desk, s["AUDIT_SERVICE_TOKEN"])
 
 
+class CannotStart(Exception):
+    """A sentence for whoever starts it."""
+
+
 class Server:
-    """One ASGI app over the desk, and the thread that does the work."""
+    """One ASGI app over the desk, and the thread that does the work. For the backup's owner it is also the service:
+    ``state.service`` with ``scheduler``, ``close`` and ``closed`` (deploy/docker/maintenance/cold)."""
 
-    def __init__(self, office: Office, andre: AndreDesk, tick_s: float = TICK_S):
-        self.office, self.andre, self._tick_s = office, andre, tick_s
-        self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._work, name="worker", daemon=True)
-        self.broken: str | None = None  # why the worker gave up
+    def __init__(
+        self,
+        office: Office,
+        andre: AndreDesk,
+        tick_s: float = TICK_S,
+        *,
+        cut: threading.Event | None = None,
+        resting: bool = False,
+    ):
+        self.office, self.andre = office, andre
+        self.scheduler = Rounds(
+            lambda: self.office.desk.tick(),
+            tick_s,
+            cut or threading.Event(),
+            resting=resting,
+            beside=office.desk.beside(),
+        )
+        office.desk.worker.leaves = self.scheduler.leaves
+        office.desk.pay.gate = self.scheduler
+        office.desk.near.portal.heard = self.scheduler.heard
+        self.state = SimpleNamespace(service=self)
+        self.closed = False
+        self._stopping = False
 
-    def _work(self) -> None:
-        while not self._stop.is_set():
-            try:
-                self.office.desk.tick()
-            except BrokenLog as e:
-                self.broken = e.reason
-                log.error("the worker has stopped: %s", e.reason)
-                return
-            except AuditError as e:
-                log.warning("a round ended early: %s", e.reason)
-            except Exception as e:  # noqa: BLE001 - only the type: the text may hold private words
-                log.error("a round failed: %s", type(e).__name__)
-            self._stop.wait(self._tick_s)
+    @property
+    def _thread(self) -> threading.Thread:
+        return self.scheduler._thread
+
+    @_thread.setter
+    def _thread(self, thread: threading.Thread) -> None:
+        self.scheduler._thread = thread
 
     def start(self) -> None:
-        self._thread.start()
+        if self._thread.ident is None:  # it may rest already since before the server
+            self.scheduler.start()
 
     def stop(self) -> None:
-        self._stop.set()
-        self._thread.join(LAST_LOOK_S)
+        self._stopping = True
+        self.scheduler.stop()
+        ended = self.scheduler.ended(LAST_LOOK_S)
         self.office.close()
-        log.info("closed%s", "" if not self._thread.is_alive() else "; a look was still under way")
+        self.closed = ended  # a look or a press that still runs can write nothing any more
+        log.info("closed%s", "" if self.closed else "; a look was still under way")
+
+    def close(self) -> None:
+        if not self.closed:
+            self.stop()
 
     def health(self) -> tuple[int, dict]:
         said = self.office.desk.health()
-        dead = not self._thread.is_alive() and not self._stop.is_set()
+        dead = not self.scheduler.alive() and not self._stopping
+        if self.scheduler.resting and not dead and said["why"] in (None, "WORKER_STANDS", "A_LOOK_IS_OVERDUE"):
+            said = {**said, "why": None, "restart": False}
         why = (
-            self.broken
+            self.scheduler.broken
             or said["why"]
             or ("A_JOB_HAS_AN_ERROR" if said["errors"] else "WORKER_STANDS" if dead else None)
+            or ("A_SERVICE_IS_SILENT" if said["silent"] else None)  # the desk is sound, and an order waits for another
         )
-        restart = said["restart"] or (dead and self.broken is None)
+        restart = said["restart"] or (dead and self.scheduler.broken is None)
         out = {
             "ok": why is None,
             "service": NAME,
@@ -150,6 +172,10 @@ class Server:
             "ledger": said["ledger"],
             "open": said["open"],
         }
+        if said["silent"]:
+            out["silent"] = said["silent"]  # who, and an order waits for it
+        if self.scheduler.resting:
+            out["resting"] = True  # for the backup
         return (503 if restart else 200), out
 
     async def __call__(self, scope, receive, send) -> None:
@@ -158,7 +184,7 @@ class Server:
         if scope["type"] != "http":
             return None
         path = scope["path"]
-        if path.startswith(PREFIX + "/"):
+        if path.startswith(PREFIX + "/") or path == INTEGRITY:
             return await self.andre(scope, receive, send)
         if path != "/health":
             return await self.office.portal(scope, receive, send)
@@ -189,18 +215,36 @@ def main() -> int:
     logging.getLogger("httpx").setLevel(logging.WARNING)  # its INFO lines hold whole addresses
     try:
         c = config.load()
-        office, andre = build(c)
+        existing, cut = existing_store_profile(), threading.Event()
+        if existing and not Path(c.data_dir, LOG_NAME).is_file():
+            raise CannotStart("Its folder has no log, and it was started for a store that exists. Restore it first.")
+        office, andre = build(c, cut)
     except config.WrongSettings as e:
         print(
             f"{NAME} does not start. {len(e.sentences)} to mend:", *e.sentences, sep="\n- ", file=sys.stderr, flush=True
         )
         return 2
+    except CannotStart as e:
+        print(f"{NAME} does not start. {e}", file=sys.stderr, flush=True)
+        return 2
     except BrokenLog as e:
-        print(f"{NAME} does not start. {words.health(e.reason)} [{e.reason}]", file=sys.stderr, flush=True)
+        more = " If it was restored from a backup, set AUDIT_RESTORED_SET to the backup's name." * (
+            e.reason == "THE_LEDGER_KNOWS_MORE_THAN_THIS_DISK"
+        )
+        print(f"{NAME} does not start. {words.health(e.reason)}{more} [{e.reason}]", file=sys.stderr, flush=True)
         return 3
     except (CannotSay, StoreCorrupt, AuditError) as e:
         print(f"{NAME} does not start. Its folder cannot be used: {e}", file=sys.stderr, flush=True)
         return 3
+    # started by the backup's owner the worker rests until the owner has proved the store and says "resume"
+    app = Server(office, andre, cut=cut, resting=existing)
+    if existing:  # the owner looks for a worker at rest before the server begins
+        app.start()
+    run(app, c.bind, c.port)
+    return 0
+
+
+def run(app: Server, host: str, port: int) -> None:
     import uvicorn
 
     import dual_stack
@@ -213,9 +257,9 @@ def main() -> int:
     with launch_guard.sigterm_exits():
         dual_stack.serve(
             uvicorn,
-            Server(office, andre),
-            c.bind,
-            c.port,
+            app,
+            host,
+            port,
             NAME,
             http=HeadDeadlineH11Protocol,
             access_log=False,
@@ -228,7 +272,6 @@ def main() -> int:
             log_level="warning",
             lifespan="on",
         )
-    return 0
 
 
 if __name__ == "__main__":
