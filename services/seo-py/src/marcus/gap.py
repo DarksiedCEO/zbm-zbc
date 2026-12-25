@@ -139,7 +139,7 @@ def local(sites: Sites, client: Client, links: tuple[Link, ...]) -> Part:
     if not links:
         return Part(None, "Local fit: not known (we know the site, not the linking page).")
     seen = [w for x in links for w in _near(x)] + _bodies(sites, links)
-    states = {s for w in seen for s in _states(w)}
+    states = {s for w in seen for s in states_named(w)}
     here = client.state_name in states
     elsewhere = min(states - {client.state_name}, default=None)
     for place in (client.city, *client.nearby):
@@ -152,7 +152,7 @@ def local(sites: Sites, client: Client, links: tuple[Link, ...]) -> Part:
     return Part(0.0, "Nothing on the linking page that we read names your area.")
 
 
-def _states(words: tuple[str, ...]) -> set[str]:
+def states_named(words: tuple[str, ...]) -> set[str]:
     """The US states written out in these words; a longer name is read first ("West Virginia" is not "Virginia")."""
     line, found = f" {' '.join(words)} ", set()
     for name in sorted(nap.STATES, key=len, reverse=True):
