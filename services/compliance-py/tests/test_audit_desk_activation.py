@@ -167,6 +167,19 @@ def test_a_refusal_says_only_what_kind_it_is():
     assert kinds(ask(harness(), legal_documents=[{**MSA, "doc_id": "sow"}])) == ["order_incomplete", "andre_review"]
 
 
+def test_documents_legal_does_not_confirm_are_something_of_the_order():
+    from fakes import PassingLegal
+    from ports import ClientDocument
+
+    class NotAccepted(PassingLegal):
+        def client_document(self, *a):
+            return ClientDocument(True, True, False)
+
+    h = harness(legal=NotAccepted())
+    attest(h, "acme-1")
+    assert kinds(ask(h)) == ["order_incomplete"]
+
+
 def test_a_place_a_screening_and_a_hold_read_the_same():
     said = []
     for case in ("place", "match"):
@@ -190,7 +203,8 @@ def test_an_old_request_whose_newer_yes_was_closed_since_still_names_a_kind():
 def test_a_control_result_is_refused_by_the_callers_name_before_anything_else(control):
     """Red team P16: only the owner check behind the route refused it, and an unknown control answered 404."""
     h = harness()
-    h.svc.owner_caller = lambda cid: "audit_desk"
+    if control == "C-01":
+        h.svc.owner_caller = lambda cid: "audit_desk"                           # not even as the owner
     before = len(h.ledger.events)
     r = h.post(f"/compliance/v1/controls/{control}/results", CONTROL, caller="audit_desk")
     assert r.status_code == 403 and r.json()["detail"] == "this caller is not authorized for this route"
