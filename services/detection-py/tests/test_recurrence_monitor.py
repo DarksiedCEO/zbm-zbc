@@ -9,6 +9,7 @@ import sys
 from collections import Counter
 from datetime import timedelta
 from pathlib import Path
+from typing import get_args
 
 import pytest
 
@@ -16,6 +17,11 @@ from agents import recurrence_monitor as p4
 from agents import form_reply_tester as ft
 from agents import review_health as rh
 from agents import tap_to_call
+from store_connector.shopify_models import FinancialStatus
+from store_connector.translate import translate
+
+from _store_fakes import audit_nodes
+from _store_fakes import order as shop_order
 
 POOLS = Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"
 MODULE = Path(p4.__file__)
@@ -810,18 +816,22 @@ def test_supersede_boundary_a_recurrence_exactly_at_the_refix_counts():
 
 # ---------------------------------------------------------------- ruling 5: live wiring stays OFF
 def test_connector_statuses_are_not_known_statuses():
-    """The store connector hands over Shopify's financial status lowercased (store_connector/translate.py: it keeps
-    PAID and PARTIALLY_PAID orders); none is a known status here, so a live read would be unchecked, never judged,
-    until a connector-status mapping exists."""
-    from store_connector import translate
-    src = Path(translate.__file__).read_text()
-    assert "status=n.displayFinancialStatus.lower()" in src
-    emitted = {s.lower() for s in translate.ANALYSED_STATUSES}
-    assert emitted == {"paid", "partially_paid"} and not emitted & set(p4.KNOWN_STATUSES)
+    """No word the store connector hands over as an order's status is one this monitor knows, so a live read is
+    unchecked, never judged as recovered or as a leak, until a connector-status mapping exists. The words are those the
+    translator really gives: one order in each payment state of Shopify, and each paid with a gift card too."""
+    states = get_args(FinancialStatus)
+    assert {"PAID", "PARTIALLY_PAID", "PENDING", "AUTHORIZED", "REFUNDED"} <= set(states)
+    nodes = audit_nodes([shop_order(n, status=s, extra={"paymentGatewayNames": names}) for n, (s, names) in enumerate(
+        (s, names) for s in states for names in (["shopify_payments"], ["gift_card"]))])
+    emitted = {o.status for gift_cards in (False, True) for o in translate(nodes, gift_cards=gift_cards)[0]}
+    assert emitted == {"paid", "partially_paid", "paid_with_stored_value"} and not emitted & set(p4.KNOWN_STATUSES)
     cart = fix("fix-cart", SHOP, p4.CART, p4.CART_KEY)
-    live = [dict(order("ordlive", "2026-01-20T00:00:00Z"), status="paid")]
-    assert status_of(report(req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": live})])])),
-                     "fix-cart") == "unchecked:unknown_order_status"
+    for recovered in (True, False):
+        for word in sorted(emitted):
+            live = [dict(order("ordlive", "2026-01-20T00:00:00Z", recovered=recovered), status=word)]
+            rep = report(req(fixes=[cart], runs=[run(S1, [entry(SHOP, p4.CART, {"orders": live})])]))
+            assert status_of(rep, "fix-cart") == "unchecked:unknown_order_status", word
+            assert not rep.recurred and not rep.newly_found and not rep.still_fixed
 
 
 # ================================================================ replay of RR-S1, RR-S4 and RR-S5
