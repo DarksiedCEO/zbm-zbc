@@ -68,7 +68,7 @@ class SameCompliance(unittest.TestCase):
         self.assertEqual(c.exception.more[0], {"compliance": "status", "in_the_export": "SUCCESS", "in_the_guard": ["CRASHED"]})
         with self.assertRaises(sr.Refused) as c:
             sr.same_compliance(self.guard("CRASHED", names=("A", "X")), self.export("CRASHED", ("A", "B")))
-        self.assertEqual(c.exception.more[0], {"compliance": "names", "only_in_the_export": ["B"], "only_in_the_guard": ["X"]})
+        self.assertEqual(c.exception.more[0], {"compliance": "names", "only_in_the_export": ['"B":NOT_OUR_WORDS'], "only_in_the_guard": ['"X":NOT_OUR_WORDS']})
 
 
 class SecretCommit(r18e.Base):

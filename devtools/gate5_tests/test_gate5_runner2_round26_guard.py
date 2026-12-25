@@ -41,6 +41,13 @@ def row(status, place="config.load"):
     return {"deployment_status": status, "stopped_at": place}
 
 
+def one_a_line(screen, whose):
+    """The doubts a begin or a close shows, one line each, behind the line that counts them."""
+    lines = screen.splitlines()
+    at = next(i for i, x in enumerate(lines) if x.startswith('{"%s": ' % whose))
+    return [json.loads(x) for x in lines[at + 1:at + 1 + json.loads(lines[at])["the_newest_first"]]]
+
+
 class Judge(r19f.Files):
     def give(self, step, file, answer="no"):
         """begin with this guard (an object, or bytes). Leaves .screen (before and after), .questions, .lines. Returns the refusal or None."""
@@ -223,8 +230,8 @@ class Judge(r19f.Files):
             words = [{"railway_config_apply_used": True}, {"row": 2, "deployment_status": "SUCCESS", "stopped_at": PAST}, {"row": 1, "deployment_status": "CRASHED", "stopped_at": "config.load"}]
             self.assertEqual((self.shown(), json.loads(self.files_of_doubts()[0].read_text())["the_file_says"]), (words, words))
             self.assertIsNone(self.give(step, self.guard))
-            shown = json.loads(self.before[:self.before.index("\n}") + 2])["guard_doubts_of_this_run"]
-            self.assertEqual([(x["n"], x["facts"], x["the_file_says"]) for x in shown], [(1, [USED, RAN], words)])
+            self.assertEqual([(x["n"], x["facts"]) for x in one_a_line(self.before, "doubts_of_this_run")], [(1, [USED, RAN])])  # round 27: one line here, the words whole in status
+            self.assertEqual([x["the_file_says"] for x in sr.status(self.run)["guard_doubts"]], [words])
 
     def test_a_real_ctrl_c_at_the_question(self):
         """MUT-5: a signal of the system while the question waits, no exception raised by hand."""
@@ -294,8 +301,7 @@ class Judge(r19f.Files):
             self.at(step)
             for more in ({"hunter2": 1}, {"captured_at": "today"}):
                 self.assertEqual((self.give(step, self.of(row("CRASHED"), row("CRASHED", PAST), **more), SAY_RAN), self.questions), (UNKNOWN, []))
-                self.assertIn("row 2", self.screen)
-                self.assertIn("rows_that_say_past_config.load", self.screen)
+                self.assertIn('"in_rows": [2], "rows_in_all": 1', self.screen)
                 self.assertNotIn("hunter2", self.screen + self.kept())
                 self.asks_what_matters_first()
                 self.assertEqual(sr.status(self.run)["guard_doubts"][-1]["the_file_says"], [{"row": 2, "judged": "no", "stopped_at": PAST}])
@@ -331,7 +337,7 @@ class Judge(r19f.Files):
                 self.give(step, Path(self.path).read_bytes())
             self.assertEqual(len(self.files_of_doubts()), 1)
             self.assertIsNone(self.give(step, self.guard))
-            self.assertEqual(json.loads(self.before[:self.before.index("\n}") + 2])["guard_doubts_of_this_run"][0]["kind"], "UNJUDGED")
+            self.assertEqual([x["kind"] for x in one_a_line(self.before, "doubts_of_this_run")], ["UNJUDGED"])
 
     def test_every_file_that_cannot_be_judged_leaves_one(self):
         for step in self.STEPS:
@@ -434,7 +440,7 @@ class Judge(r19f.Files):
             (self.run / ("guard-doubt-%04d.json" % n)).write_text(text)
         (self.run / "guard-doubt-0020.json").symlink_to("/nowhere")
         said = sr.status(self.run)["guard_doubts"]
-        self.assertEqual([x.get("not_proven") for x in said], [None, "it is not as this run wrote it", "it is empty", *["it is not as this run wrote it"] * 12, None, *["it is not as this run wrote it"] * 2, None, "it is not as this run wrote it"])
+        self.assertEqual([x.get("not_proven") for x in said], [None, "it is not as this run wrote it", "it is empty", *["it is not as this run wrote it"] * 12, None, None, "it is not as this run wrote it", None, "it is not as this run wrote it"])
         self.assertIs(sr.status(self.run)["stopped"], False)
 
     def test_a_guard_older_than_a_doubt(self):
@@ -486,14 +492,14 @@ class Admission(r18b.Runs):
         out = io.StringIO()
         with contextlib.redirect_stdout(out), patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "confirm", side_effect=sr.Refused("X")), self.assertRaises(sr.Refused):
             sr.main(["begin", step, "--run", str(self.d), "--plan", str(self.p)])
-        return json.loads(out.getvalue()[:out.getvalue().rindex("}") + 1])
+        return out.getvalue()
 
     def test_an_admission_run(self):
         self.admission("decisions")
         self.assertNotIn("guard_doubts", sr.status(self.d))
-        self.assertNotIn("guard_doubts_of_sitting_1", self.begin_shows("baseline"))
+        self.assertNotIn("doubts_of_sitting_1", self.begin_shows("baseline"))
         name = self.doubt_in(self.sitting1)
-        for shown in (self.begin_shows("baseline")["guard_doubts_of_sitting_1"], [x["in_sitting_1"] for x in sr.status(self.d)["guard_doubts"]]):
+        for shown in (one_a_line(self.begin_shows("baseline"), "doubts_of_sitting_1"), [x["in_sitting_1"] for x in sr.status(self.d)["guard_doubts"]]):
             self.assertEqual([(x["n"], x["facts"]) for x in shown], [(1, [USED])])
         real = sr.bounded_read
 
@@ -508,7 +514,7 @@ class Admission(r18b.Runs):
     def test_a_step_without_a_guard(self):
         self.sitting("decisions")
         self.doubt_in(self.d)
-        self.assertEqual([x["facts"] for x in self.begin_shows("baseline")["guard_doubts_of_this_run"]], [[USED]])
+        self.assertEqual([x["facts"] for x in one_a_line(self.begin_shows("baseline"), "doubts_of_this_run")], [[USED]])
 
 
 for _c in (Judge, Admission):

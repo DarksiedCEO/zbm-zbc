@@ -138,8 +138,8 @@ CLAUSES = {
     "begin": ["Interrupted raise"],
     "binding_check": ["(provision_operator.Refused, ValueError, TypeError, KeyError, AttributeError) raise", "freeze_plan.Refused raise"],
     "bounded_read": ["(OSError, TypeError, ValueError) raise", "OSError raise"], "canonical_instant": ["(ValueError, OverflowError) raise"],
-    "claim_held": ["FileExistsError raise"], "confirm_custody": ["Refused raise"], "confirm_decisions": ["freeze_plan.Refused raise"],
-    "confirm_replaced": ["Refused raise"],
+    "claim_held": ["FileExistsError raise"], "confirm": ["Refused raise"], "confirm_custody": ["Refused raise"],
+    "confirm_decisions": ["freeze_plan.Refused raise"], "confirm_replaced": ["Refused raise"],
     "create_manifest": ["(Refused, ValueError) raise", "Refused raise", "FileExistsError raise", "OSError raise"],
     "decisions_obj": ["freeze_plan.Refused raise"], "doubt_files": ["OSError raise"], "doubts_of_sitting1": ["(Refused, OSError) answer"],
     "exists": ["FileNotFoundError answer"],
@@ -153,10 +153,10 @@ CLAUSES = {
     "latch_stop": ["(Refused, OSError) answer"], "latches": ["(Refused, OSError) answer"], "left_the_question": ["Refused answer"],
     "load_evidence_full": ["Refused raise", "Exception raise"], "look_patiently": ["Refused raise"], "lost_by_time": ["Refused answer"],
     "marks_of_two": ["FileNotFoundError answer", "OSError answer"], "may_be_named": ["freeze_plan.Refused answer"],
-    "no_file_there": ["FileNotFoundError answer", "OSError answer"], "open_run": ["Refused raise", "Refused raise"], "opened": ["OSError answer"],
-    "own_end": ["Refused answer"], "own_run": ["Refused answer", "Refused answer"],
-    "owners": ["Refused answer", "FileNotFoundError answer", "OSError answer"], "plan_of": ["Refused raise"],
-    "read_doubt": ["Refused answer", "(Refused, KeyError, TypeError, AttributeError, ValueError) answer"],
+    "no_file_there": ["FileNotFoundError answer", "OSError answer"], "nothing_by_hand": ["Refused raise", "(OSError, Refused) answer"],
+    "open_run": ["Refused raise", "Refused raise"], "opened": ["OSError answer"], "own_end": ["Refused answer"],
+    "own_run": ["Refused answer", "Refused answer"], "owners": ["Refused answer", "FileNotFoundError answer", "OSError answer"],
+    "plan_of": ["Refused raise"], "read_doubt": ["Refused answer", "(Refused, KeyError, TypeError, AttributeError, ValueError) answer"],
     "read_fingerprint": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
     "registry_check": ["Refused raise"], "registry_guard": ["OSError raise", "Refused raise"], "registry_is_sound": ["Refused raise"],
     "registry_locked": ["BlockingIOError raise"], "registry_state": ["Refused raise", "(Refused, OSError) answer"],
@@ -177,8 +177,8 @@ CLAUSES = {
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"], "too_late": ["Refused answer"],
     "typed_instant": ["Refused raise"], "unjudged": ["(OSError, Refused) answer"], "verify_close": ["Refused raise", "Exception raise"],
     "verify_pre": ["Refused raise", "Exception raise"], "whole_file": ["Refused raise"], "why_stopped": ["OSError answer", "Refused answer"],
-    "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"], "writer_state_to_disk": ["OSError raise"],
-    "writer_word": ["Refused answer", "Refused answer"], "wrote_it_all": ["Refused answer"]}
+    "write_doubt": ["OSError answer"], "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"],
+    "writer_state_to_disk": ["OSError raise"], "writer_word": ["Refused answer", "Refused answer"], "wrote_it_all": ["Refused answer"]}
 
 
 class Killed(BaseException):

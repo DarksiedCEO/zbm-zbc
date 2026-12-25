@@ -55,7 +55,11 @@ MUST = {
     "step_in_time": ["do not begin this step: it starts once per production"],
     "first_due_shown": ["set it on observer anew, commit and deploy observer before you close"],
     "_begin": ["perform actions, then close with evidence"],
-    "confirm_custody": ["do not go on to the writer, call the coordinator"],
+    "confirm_custody": ["are not sure: do not go on to the writer, call the coordinator"],
+    "confirm_decisions": ["is not sure: do not go on with the sitting and contact the coordinator"],
+    "confirm_replaced": ["correct it from what Railway shows|change nothing on Railway and contact the coordinator"],
+    "nothing_by_hand": ["Write down what was done|no rollback, no deploy, no redeploy|Then call the coordinator"],
+    "newer_than_doubts": ["Reading again does not help|contact the coordinator"],
     "clock_not_before": ["this clock is wrong", "then give the same command again"],
     "WriterQuestion.refusal": ["give the same command again, in this run"],
     "compliance_unfit": ["Do not deploy Compliance again while it starts|Then export again", "do not freeze|export again when the status is CRASHED",
@@ -65,7 +69,7 @@ MUST = {
 }
 # expressions without a sentence of their own: a constant, another function's answer or a list. Constants: the words they must hold
 NAMED = {
-    "COMMITTED_HOW": None, "OWN_CHANGES_WAIT": None, "TAKEN_HOW": None, "STAGED_OVER_HOW": None, "WAIT_HOW": "Look again in 5 minutes|Change nothing", "NOT_FROM_THE_LIST": None, "STAGED_PARTLY_HOW": None,
+    "COMMITTED_HOW": None, "OWN_CHANGES_WAIT": None, "TAKEN_HOW": None, "STAGED_OVER_HOW": None, "WAIT_HOW": "Look again in 5 minutes|Change nothing|do not look again, contact the coordinator", "NOT_FROM_THE_LIST": None, "STAGED_PARTLY_HOW": None,
     "HOW_NONE": None, "WAYS_OUT[reason]": None, "NO_SENTENCES": None}
 ANSWERS = {"typed_commits(obj['committed_at'])", "how", "said", "next_of(opened, writer_word(chain, d))", "credential_plan.how_of(late) or LATE_HOW", "credential_plan.how_of(BASELINE_TOO_OLD)", "list(again)", "wait",
            "committed[0]", "instant_of(ev['captured_at'])", "credential_plan.how_of(code)", "credential_plan.how_of('THE_EARLIER_STOP_HOLDS')", "at", "next_of(name, None)", "['compliance']"}

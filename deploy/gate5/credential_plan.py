@@ -468,7 +468,11 @@ HOW=(
  ('a check that this sitting will need later would refuse already now; the words behind the step name say why. Correct that first. If it is not plain what to correct, call the '
   'coordinator','NOT_READY'),
  # --- the run, its order, typed answers
- ('the phrase that was typed is not the one asked for. Give the same command again and type the phrase exactly as the screen shows it','NOT_APPROVED REPLACEMENT_NOT_CONFIRMED'),
+ ('the answer was not the words of the question, so it counts as no. If something on the screen is not as it should be, or if you are not sure: change nothing on Railway and contact the coordinator. If you did mean yes, '
+  'the same command shows the question once more','NOT_APPROVED'),
+ ('a deployment that ran at the begin was not confirmed. Compare it on Railway once more and correct the close file if that is wrong. If Railway itself shows another image, or if you are not sure: change nothing on Railway and '
+  'contact the coordinator','REPLACEMENT_NOT_CONFIRMED'),
+ ('nobody could rule out that a service was rolled back, deployed or redeployed by hand after the commit. No file shows that. Change nothing on Railway and call the coordinator','HAND_DEPLOYMENT'),
  ('the runner asks a question and needs a real terminal window for it. Give the command by hand in Terminal, not through a script, a pipe or another program','TERMINAL_REQUIRED TERMINAL_UNAVAILABLE'),
  ('you interrupted at the question. Give the same command again when you are ready','INTERRUPTED_NOTHING_BEGUN INTERRUPTED_NOTHING_STOPPED'),
  ('there is no step of this name. `status` lists the steps of this run; copy the name from there','UNKNOWN_STEP'),
@@ -617,7 +621,7 @@ HOW=(
   'RUN_DIR_NAME_CANNOT_BE_READ_AGAIN'),
  ('the guard file says something that would end this run. Look at Railway again: correct the file, or contact the coordinator','THE_GUARD_SAYS_WHAT_MUST_NOT_BE'),
  # --- round 26
- ('this guard was read before another one that said what must not be, so it proves nothing against that one. Read the guard and the export again now and give the same command with the new files','GUARD_OLDER_THAN_A_DOUBT'),
+ ('this guard was read before another file that this run doubted or could not judge, so it proves nothing against that one. Read the guard and the export again now and give the same command with the new files','GUARD_OLDER_THAN_A_DOUBT'),
  ('this run has recorded so many guard files that no more can be written down. Keep the file and contact the coordinator','NO_NUMBER_IS_LEFT TOO_MANY_FILES_THAT_COULD_NOT_BE_JUDGED'),
  ('a doubt that this run recorded earlier could not be read from the disk just now. Give the same command again; if it stays so, contact the coordinator','GUARD_DOUBT_NOT_READ'),
 )
