@@ -171,9 +171,8 @@ def test_an_invoice_nobody_paid_is_settled_once_a_transfer_for_it_can_no_longer_
     end = pay_page(st, iid)["checkout"]["expires_at"]
     assert settled(st, iid) == (False, day(st, 71)) and end[:10] == day(st, 1)        # 70 days after the page's end
     days(st, 72)
+    st.sim.fail_next = [500]
     assert status(st, iid, code=503)                                                  # the page's end is not known
-    for s in st.sim.sessions.values():
-        s["status"] = "expired"
     assert settled(st, iid)[0] is True
 
 

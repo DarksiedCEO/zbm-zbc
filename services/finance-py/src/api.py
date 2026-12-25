@@ -31,10 +31,11 @@ import hmac
 import logging
 import os
 import re
+import threading
 import time
 from typing import Any, Callable, Optional
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
@@ -662,10 +663,12 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
         return svc.deposit_return(who, req.request_id, _id(receipt_id), dump(req))
 
     @app.post("/fin/v1/receipts/{receipt_id}/movements", dependencies=auth, status_code=201)
-    def receipt_settle(receipt_id: str, _: str = Depends(andre("receipts/movements")),
+    def receipt_settle(receipt_id: str, response: Response, _: str = Depends(andre("receipts/movements")),
                        req: m.SettleMovement = Depends(body(m.SettleMovement))) -> dict:
         """Andre books ONE movement of a client's money that Finance is missing, under its Stripe or bank identity."""
-        return svc.settle_movement(req.request_id, _id(receipt_id), dump(req))
+        out = svc.settle_movement(req.request_id, _id(receipt_id), dump(req))
+        response.status_code = 200 if out["already_booked"] else 201
+        return out
 
     @app.post("/fin/v1/rails/{rail}/events", dependencies=auth)
     def rail_events(rail: str, who: str = Depends(caller("payout_rail_gateway")),
@@ -1040,11 +1043,20 @@ def _app_from_env() -> FastAPI:
 app = _app_from_env()
 
 
+def _ask_key_rights() -> None:
+    """Beside the start, never in its way: a Stripe that is slow or down must not keep Finance from starting."""
+    try:
+        app.state.service.check_stripe_key()
+    except Exception as exc:  # noqa: BLE001 - the hourly job asks again
+        log.warning("the Stripe key could not be checked at the start: %s", type(exc).__name__)
+
+
 def main() -> None:
     import serve
 
     host = os.environ.get("FIN_BIND_ADDR", "127.0.0.1")
     port = int(os.environ.get("FIN_PORT", "8410"))
+    threading.Thread(target=_ask_key_rights, daemon=True, name="stripe-key-check").start()
     serve.run(app, host=host, port=port)
 
 

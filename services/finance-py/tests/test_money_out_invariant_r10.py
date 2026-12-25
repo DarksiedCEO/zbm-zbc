@@ -44,6 +44,7 @@ MONEY_IN_GATED = {
     ("POST", "/fin/v1/receipts/{receipt_id}/apply"): "Andre applies unapplied money to an invoice (RTM-01)",
     ("POST", "/fin/v1/stripe/events"): "applies a Stripe payment",
     ("POST", "/fin/v1/invoices/{invoice_id}/audit-status"): "asks Stripe; books a payment Finance had not heard of",
+    ("POST", "/fin/v1/receipts/{receipt_id}/movements"): "Andre books or applies one movement of a client's money",
     ("POST", "/fin/v1/invoices/{invoice_id}/decision"): "Andre issues an invoice",
     ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout"): "opens a payment page",
     ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout/replace"): "closes a payment page and opens a new one",
@@ -69,8 +70,6 @@ NOT_CLIENT_MONEY = {
     ("POST", "/fin/v1/client-receipts/{client_receipt_id}/send"): "a document",
     ("POST", "/fin/v1/receipts/{receipt_id}/return"): "records a return the BANK made (a fact); a sanctions-held "
                                                        "one is flagged OFAC (RTM-05)",
-    ("POST", "/fin/v1/receipts/{receipt_id}/movements"): "Andre books one movement that already happened (Stripe or the "
-                                                          "bank moved the money); a held one is flagged like a return",
     ("POST", "/fin/v1/rails/{rail}/events"): "records what the payout rail did",
     ("POST", "/fin/v1/disputes"): "records a Stripe dispute (Stripe moves the money)",
     ("POST", "/fin/v1/disputes/{dispute_id}/outcome"): "records a dispute outcome",
@@ -133,6 +132,9 @@ BEHAVIOUR = {
         "test_compliance_gate_adr0024.py::test_a_payment_from_a_client_refused_at_booking_is_booked_and_held"],
     ("POST", "/fin/v1/invoices/{invoice_id}/audit-status"): [
         "test_audit_desk_status.py::test_a_refused_clients_payment_the_status_itself_finds_is_booked_and_held"],
+    ("POST", "/fin/v1/receipts/{receipt_id}/movements"): [
+        "test_one_register.py::test_money_compliance_does_not_allow_is_not_given_to_a_payment",
+        "test_one_register.py::test_money_in_by_hand_from_a_client_compliance_refuses_is_held"],
     ("POST", "/fin/v1/invoices/{invoice_id}/decision"): [
         "test_compliance_gate_adr0024.py::test_a_refused_or_lapsed_activation_refuses_the_invoice"],
     ("POST", "/fin/v1/invoices/{invoice_id}/stripe-checkout"): [

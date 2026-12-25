@@ -753,7 +753,7 @@ class BooksMixin:
             if full:
                 return dict(inv)
             out = {k: v for k, v in inv.items() if k not in ("held_compliance", "held_compliance_history",
-                                                                  "page_try", "page_replaced")}
+                                                                  "page_try", "page_replaced", "no_since")}
             out["held"] = bool(inv.get("held_compliance"))
             return out
 
@@ -810,8 +810,9 @@ class BooksMixin:
             results = []
             for ln in lines:
                 rct = rid("rct", ln["txn_ref_sha256"])
-                if op.get("receipts", rct):
-                    results.append({"receipt_id": rct, "status": "duplicate"})
+                known = self._feed_confirms(op, ln)              # one register for everybody who reports money (K2)
+                if known is not None:
+                    results.append(known)
                     continue
                 amt = ln["amount"]
                 entity, acct = ln["entity"], ln["account"]
@@ -1015,6 +1016,13 @@ class BooksMixin:
                                "event and is booked from there")
             if rc["status"] == "returned":
                 raise Conflict("this payment is already booked as returned by the bank; nothing was booked again")
+            known = self._movement(body["return_ref_sha256"])
+            if known is not None:
+                if known["receipt_id"] != receipt_id or known["amount"] != -M.D(rc["amount"]):
+                    raise Conflict("this bank reference is already in the books, for another payment or another amount; "
+                                   "nothing was booked")
+                return {"receipt_id": receipt_id, "entry_id": known["entry_id"], "already_booked": True,
+                        "ledger_event_ids": [], "request_id": request_id}
             inv = self.db["invoices"].get(rc.get("invoice_id") or "")
             if rc["status"] == "matched" and inv is not None and inv["kind"] == I2.MEDIA_KIND and rc["entity"] == "zbm":
                 op = Op(self, f"rret|{principal}|{request_id}", I2.ACTOR, receipt_id)

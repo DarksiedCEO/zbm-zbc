@@ -98,13 +98,13 @@ def owed(hr, client="acme-1"):
 def is_ok(hr, iid):
     s = status(hr, iid)
     assert (s["status"], s["state"], s["here"], s["dispute"], s["unclear"]) == ("paid", "here", PRICE, "none", []), s
-    assert s["deliver_ok"] is True
+    assert s["deliver_ok"] is True and s["why"] == []
     return s
 
 
 def is_not_ok(hr, iid, *states):
     s = status(hr, iid)
-    assert s["deliver_ok"] is False and (not states or s["state"] in states), s
+    assert s["deliver_ok"] is False and s["why"] and (not states or s["state"] in states), s
     return s
 
 
@@ -443,13 +443,13 @@ def test_m11_killed_between_the_payment_and_its_dispute(tmp_path, keys):  # noqa
     ledger.by_id = {e["event_id"]: e for e in events}
     hr.ledger = ledger
     again = durable(tmp_path, keys, hr)
-    assert dispute_mark(again, du) and not again.svc.db["stripe_disputes"][du].get("recorded")
+    assert dispute_mark(again, du) and du not in again.svc.db["stripe_disputes"]
     is_not_ok(again, iid, "disputed", "unclear")
     again.svc.close()
 
 
 def dispute_mark(hr, du):
-    return (hr.svc.db["stripe_disputes"].get(du) or {}).get("unread")
+    return [v for v in hr.svc._marks().values() if v["object_id"] == du]
 
 
 def durable(tmp_path, keys, old=None):  # noqa: F811
@@ -507,7 +507,7 @@ BAD_REFUND = {
     "null": on_charge(lambda c: {**c, "amount_refunded": None}), "text": on_charge(lambda c: {**c, "amount_refunded": "75000"}),
     "float": on_charge(lambda c: {**c, "amount_refunded": 75000.0}), "minus": on_charge(lambda c: {**c, "amount_refunded": -1}),
     "one cent too much": on_charge(lambda c: {**c, "amount_refunded": 75001}),
-    "zero": on_charge(lambda c: {**c, "amount_refunded": 0}), "not expanded": on_charge(lambda c: c["id"]),
+    "not expanded": on_charge(lambda c: c["id"]),
     "no charge": on_charge(lambda c: None)}
 
 
@@ -520,6 +520,18 @@ def test_m12_m21_m22_a_refund_event_is_never_used_up_by_an_odd_answer(st, name):
     assert deliver().status_code in (422, 503)
     is_not_ok(st, iid, "unclear")
     bend(st, None, None)
+    assert st.ok(deliver())["status"] == "refund_booked"
+    is_not_ok(st, iid, "gone")
+    books_equal_stripe(st)
+
+
+@pytest.mark.parametrize("sum_", [0, 100])
+def test_p45_the_refunds_themselves_count_not_the_sum_the_charge_shows(st, sum_):
+    """The charge's sum lags or was lowered: the refund is in the list with its transaction, so it is booked."""
+    iid, _, pi = paid(st)
+    st.sim.refund(pi)
+    deliver = signed(st, "charge.refunded", refund_said(st, pi))
+    bend(st, "/v1/payment_intents/", on_charge(lambda c: {**c, "amount_refunded": sum_}))
     assert st.ok(deliver())["status"] == "refund_booked"
     is_not_ok(st, iid, "gone")
     books_equal_stripe(st)
@@ -628,7 +640,8 @@ def test_m23_a_payment_belongs_to_the_invoice_of_its_page(st):
     cb = pay_page(st, b)["checkout"]
     pi = st.sim.pay(cb["session_id"], method="card", metadata={"invoice_id": a, "entity": "zbm"})
     completed(st, cb)
-    assert is_not_ok(st, a, "none")["money_seen"] is False
+    assert is_not_ok(st, a, "unclear")["here"] == "0.00"                        # it names him: nobody takes it for a "none"
+    assert page(st, a, "onboarding").status_code == 409
     s = is_not_ok(st, b, "unclear")
     assert s["unclear"] == ["PAYMENT_NAMES_TWO_INVOICES"] and s["unapplied"] == PRICE
     assert page(st, b, "onboarding").status_code == 409

@@ -105,8 +105,11 @@ def test_settle_never_books_an_identity_twice(st):
     asked = rid()
     first = st.ok(settle(st, rct, "out", "10.00", bank=BANK, request_id=asked), 201)
     assert st.ok(settle(st, rct, "out", "10.00", bank=BANK, request_id=asked), 201) == first
-    assert settle(st, rct, "out", "10.00", bank=BANK).status_code == 409
+    n = len(st.svc.entries)
+    again = st.ok(settle(st, rct, "out", "10.00", bank=BANK))                   # said once more: that is the answer
+    assert again["already_booked"] is True and again["entry_id"] == first["entry_id"] and first["already_booked"] is False
     assert settle(st, rct, "in", "10.00", bank=BANK).status_code == 409
+    assert settle(st, rct, "out", "10.01", bank=BANK).status_code == 409 and len(st.svc.entries) == n
     assert is_not_ok(st, iid, "part")["here"] == "740.00"
 
 
@@ -145,7 +148,8 @@ def test_settle_of_a_stripe_payment_asks_stripe_at_that_moment(st):
     st.ok(settle(st, rct, "out", "100.00", txn=txn), 201)
     refunded_event(st, pi)                                                            # the event after all: not twice
     s = is_not_ok(st, iid, "part")
-    assert s["here"] == "650.00" and settle(st, rct, "out", "100.00", txn=txn).status_code == 409
+    assert s["here"] == "650.00" and settle(st, rct, "out", "100.00", txn=txn).status_code == 200
+    assert s["refunded"] == "100.00" and s["failed_after_success"] == "0.00"          # P42: called what it is
     books_equal_stripe(st)
 
 
@@ -341,7 +345,7 @@ def test_a_second_refund_booked_by_hand_is_not_posted_again_by_its_event(st):
     st.ok(settle(st, receipt(st)["receipt_id"], "out", "50.00", txn=txn), 201)
     refunded_event(st, pi)
     s = is_not_ok(st, iid, "part")
-    assert s["here"] == "600.00" and s["refunded"] == "100.00", s
+    assert s["here"] == "600.00" and s["refunded"] == "150.00", s               # his own hand's counts too (P42)
     books_equal_stripe(st)
 
 

@@ -515,6 +515,7 @@ class BreakResolution(Strict):
     entry_id: Optional[Id] = None
     clears_by: Optional[date] = None
     evidence: list[Evidence] = Field(default_factory=list, max_length=20)
+    reason: Optional[Note] = None                 # needed for a Stripe event that Stripe's own answer never confirmed
 
 
 class ComplianceHoldRelease(Strict):
