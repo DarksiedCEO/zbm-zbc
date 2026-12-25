@@ -176,8 +176,8 @@ def test_cancelled_but_paid_on_the_open_page(w):
     [
         ({"dispute": "open"}, "DISPUTE_OPEN"),
         ({"held": True}, "MONEY_HELD"),
-        ({"refunded": "10.00", "taken_back": "part"}, "PARTLY_TAKEN_BACK"),
-        ({"dispute": "lost"}, "DISPUTE_OPEN"),
+        ({"refunded": "10.00", "taken_back": "part"}, "PART_OF_THE_MONEY"),
+        ({"dispute": "lost"}, "MONEY_UNCLEAR"),
     ],
 )
 @pytest.mark.parametrize("state", ["AUDIT", "DOCUMENT", "RELEASE", "DELIVERY"])
@@ -192,7 +192,7 @@ def test_trouble_with_the_money_stops_everything_and_continue_does_not_help(w, s
         run(w, desk, minutes=60 * 24)
         desk.act(ANDRE, "continue", job, desk.book.jobs[job].n)
     j = desk.book.jobs[job]
-    assert (j.state, j.hold) == (state, hold) and w.live == []
+    assert (j.state, j.hold_detail) == (state, hold) and w.live == []
     assert {k: v for k, v in w.count.items() if k not in ("ledger.record", "finance.status")} == before
     w.invoice(desk, job).update(dispute="won", held=False, refunded="0.00", taken_back="none")
     w.walk(desk, job)
@@ -722,7 +722,7 @@ def test_an_invoice_no_longer_paid_in_full_stops_the_job(w, state):
     w.invoice(desk, job).update(paid_in_full=False, status="issued")
     run(w, desk, times=3)
     j = desk.book.jobs[job]
-    assert (j.state, j.hold_detail) == (state, "NOT_PAID_IN_FULL") and w.live == []
+    assert (j.state, j.hold_detail) == (state, "FINANCE_DOES_NOT_SAY_YES") and w.live == []
 
 
 @pytest.mark.parametrize("change", ["dispute", "unpaid", "extra", "allow", "kill", "silent"])
@@ -804,3 +804,85 @@ def test_a_scan_that_is_not_on_the_ledger_is_never_used(w, value):
     run(w, desk, times=2)
     j = desk.book.jobs[job]
     assert (j.state, j.hold_detail, j.result_sha) == ("AUDIT", "SCAN_NOT_ON_LEDGER", None)
+
+
+GONE = object()
+
+
+@pytest.mark.parametrize(
+    "says",
+    [
+        {"deliver_ok": GONE},
+        {"deliver_ok": None},
+        {"deliver_ok": "true"},
+        {"deliver_ok": 1},
+        {"state": GONE},
+        {"state": "fine"},
+        {"state": "gone"},
+        {"dispute": "open"},
+        {"dispute": "lost"},
+        {"held": GONE},
+        {"held": True},
+        {"money_seen": GONE},
+        {"page": "?"},
+    ],
+)
+@pytest.mark.parametrize("state", ["PAYMENT", "DELIVERY"])
+def test_only_a_readable_yes_of_finance_is_a_yes(w, state, says):
+    """The rest of the answer still says that all is well, ``deliver_ok`` too where it is not the changed field."""
+    desk, job = at(w, state)
+    inv = w.invoice(desk, job)
+    w.pay(inv)
+    good = w.finance_says(inv)
+    assert good["deliver_ok"] is True
+    real = w.finance_says
+    w.finance_says = lambda i: {k: v for k, v in {**real(i), **says}.items() if v is not GONE}
+    run(w, desk, times=30)
+    j = desk.book.jobs[job]
+    assert j.state == state and j.hold == "PROVIDER_SILENT" and w.live == []
+    w.finance_says = real
+    w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT and w.wrong == []
+
+
+@pytest.mark.parametrize("state", ["PAYMENT", "DELIVERED", "CLOSING", "REFUND_DUE"])
+def test_unclear_money_never_ends_a_job_and_andre_hears_of_it(w, state):
+    start = {"CLOSING": "PAYMENT", "REFUND_DUE": "RELEASE"}.get(state, state)
+    desk, job = at(w, start)
+    if start != state:
+        run(w, desk)
+        desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+        desk.tick()
+    j, inv = desk.book.jobs[job], w.invoice(desk, job)
+    if state == "CLOSING":
+        inv.update(status="void", page="ended")
+    w.connected["shop-1"] = False
+    inv["says"] = {"state": "unclear", "deliver_ok": False}
+    run(w, desk, minutes=60 * 24 * 30, times=5)
+    assert j.state == state and "MONEY_UNCLEAR" in j.alerts
+
+
+def test_money_on_its_way_is_waited_for_past_the_deadline(w):
+    desk, job = at(w, "PAYMENT")
+    run(w, desk)
+    w.invoice(desk, job)["says"] = {"state": "on_its_way", "page": "ended"}
+    pages = w.count["finance.page"]
+    run(w, desk, minutes=60 * 24, times=20)
+    assert desk.book.jobs[job].state == "PAYMENT" and w.count["finance.page"] == pages
+
+
+def test_the_answer_to_the_request_at_compliance_decides_nothing(w):
+    """An old request id can repeat an old yes there. Only the read counts."""
+    desk, job = at(w, "CLEARANCE")
+    desk.near.compliance.request = lambda *a: {"allowed": True, "decision": "ALLOW", "ruling_id": "old"}
+    run(w, desk, times=3)
+    assert (desk.book.jobs[job].state, desk.book.jobs[job].hold) == ("CLEARANCE", "NOT_ALLOWED")
+
+
+def test_an_order_that_is_already_billed_is_final_for_this_draft(w):
+    desk, job = at(w, "INVOICE")
+    w.always["finance.draft"] = "no ORDER_ALREADY_BILLED"
+    run(w, desk, minutes=60 * 24, times=5)
+    j = desk.book.jobs[job]
+    assert w.count["finance.draft"] == 1 and j.hold_detail == "ORDER_ALREADY_BILLED"
+    assert len([r for r in desk.log.records if r["kind"] == "alert" and r["data"]["code"] == "INVOICE_REFUSED"]) == 5

@@ -176,6 +176,24 @@ class World:
     def pay(self, inv, amount=None):
         inv.update(status="paid", money_seen=True, paid_in_full=True, page="ended")
 
+    def finance_says(self, i):
+        """What is true in this world (``i``) in Finance's words. A test may set ``says`` to give any answer."""
+        out = {k: v for k, v in i.items() if k not in ("paid_in_full", "taken_back", "unapplied", "says", "pages")}
+        extra, lost = i["unapplied"] != "0.00", i["dispute"] == "lost" and i["taken_back"] == "none"
+        words = (
+            ("unclear", lost),
+            ("extra", extra),
+            ("gone", i["taken_back"] == "full"),
+            ("part", i["taken_back"] == "part"),
+            ("disputed", i["dispute"] == "open"),
+            ("here", i["paid_in_full"]),
+            ("on_its_way", i["page"] == "being_paid"),
+        )
+        state = next((word for word, true in words if true), "none")
+        yes = state == "here" and not i["held"] and i["status"] == "paid"
+        dispute = "open" if i["dispute"] == "open" else "none"
+        return {**out, "state": state, "deliver_ok": yes, "dispute": dispute, **i.get("says", {})}
+
     def take_back(self, inv, how="refunded", amount=None):
         """As Finance does it today: an invoice whose money all went back reads ``issued`` again."""
         part = amount is not None
@@ -353,7 +371,7 @@ class FinanceS(_S):
         return self.w.step("finance.page", effect)
 
     def status(self, invoice_id):
-        return self.w.step("finance.status", lambda: dict(self.w.invoices[invoice_id]))
+        return self.w.step("finance.status", lambda: self.w.finance_says(self.w.invoices[invoice_id]))
 
 
 class DetectionS(_S):

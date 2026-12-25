@@ -31,7 +31,8 @@ RETRY = (1, 5, 15, 60)  # minutes; then hourly
 WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED, st.CLOSING, st.REFUND_DUE)
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
 REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7)}
-PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while it is paid in full
+PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while Finance says yes
+FROM_FINANCE = ("MONEY_UNCLEAR", "INVOICE_CHANGED")  # found while the money was read, not in the step
 RUNS_A_DAY = 3
 DOC_REF = ("doc_id", "version", "doc_sha256", "acceptance_id")
 MAIL_KEY_LIFE = timedelta(hours=23)
@@ -217,13 +218,14 @@ class Worker:
         """The gates above say yes again: a hold of theirs ends before anything goes out. A hold of the step itself,
         or of a silent provider, ends in the step."""
         own = st.outcome(j.state, st.EV_CANNOT)
-        if j.hold and j.hold != "PROVIDER_SILENT" and not (isinstance(own, st.Hold) and own.code == j.hold):
+        steps_own = isinstance(own, st.Hold) and own.code == j.hold and j.hold_detail not in FROM_FINANCE
+        if j.hold and j.hold != "PROVIDER_SILENT" and not steps_own:
             self.write("lifted", j)
 
     def _too_late(self, j: Job) -> bool:
         if not isinstance(st.outcome(j.state, st.EV_DEADLINE), st.Move) or j.money_seen:
             return False
-        if j.state == st.PAYMENT and self._status(j)["page"] == "being_paid":
+        if j.state == st.PAYMENT and _on_its_way(self._status(j)):
             return False
         return self._age(j) >= DEADLINE
 
@@ -236,7 +238,7 @@ class Worker:
         if j.money_seen or j.state not in WITH_INVOICE or not j.invoice:
             return j.money_seen
         try:
-            return self._status(j)["money_seen"]
+            return _seen(self._status(j))
         except No:
             return False
 
@@ -250,28 +252,32 @@ class Worker:
                 raise No("INVOICE_CHANGED")
             self._answers.append(s)
             self._status_now = s
-            if s["money_seen"] and not j.money_seen:
+            if _seen(s) and not j.money_seen:
                 self.write("money_seen", j)
         return self._status_now
 
     def _money_events(self, j: Job, s: dict) -> Iterator[Found]:
-        extra = _cents(s["unapplied"]) > 0  # money that names this invoice and pays for nothing: a second payment
-        if extra:
-            self._alert(j, "EXTRA_MONEY_IS_WITH_US")
-        if extra:
-            yield st.EV_PART_BACK, "EXTRA_MONEY_IS_WITH_US"
-        elif s["taken_back"] == "full":
-            all_charged = _cents(s["charged_back"]) >= _cents(s["total"])
-            yield (st.EV_CHARGED_BACK, "CHARGED_BACK") if all_charged else (st.EV_ALL_BACK, "ALL_MONEY_BACK")
-        elif s["taken_back"] == "part":
-            yield st.EV_PART_BACK, "PARTLY_TAKEN_BACK"
-        elif j.state in PAID_FOR and not s["paid_in_full"]:
-            yield st.EV_PART_BACK, "NOT_PAID_IN_FULL"
-        if s["dispute"] == "open" or (s["dispute"] == "lost" and s["taken_back"] == "none"):
+        """Finance's word for the money, as events. Only ``deliver_ok`` is ever a yes; ``state`` says what is wrong."""
+        state, wrong = s["state"], False
+        if state == "unclear":
+            self._alert(j, "MONEY_UNCLEAR")
+            raise No("MONEY_UNCLEAR")
+        if state == "gone":
+            taken = _cents(s["charged_back"]) > _cents(s["refunded"])
+            yield (st.EV_CHARGED_BACK, "CHARGED_BACK") if taken else (st.EV_ALL_BACK, "ALL_MONEY_BACK")
+            wrong = True
+        elif state in ("part", "extra"):
+            yield st.EV_PART_BACK, "PART_OF_THE_MONEY" if state == "part" else "EXTRA_MONEY_IS_WITH_US"
+            wrong = True
+        if state == "disputed" or s["dispute"] == "open":
             yield st.EV_DISPUTE, "DISPUTE_OPEN"
+            wrong = True
         if s["held"]:
             yield st.EV_MONEY_HELD, "MONEY_HELD"
-        if s["money_seen"]:
+            wrong = True
+        if j.state in PAID_FOR and not s["deliver_ok"] and not wrong:
+            yield st.EV_PART_BACK, "FINANCE_DOES_NOT_SAY_YES"
+        if _seen(s):
             yield st.EV_MONEY_ARRIVED, "MONEY_ARRIVED"
 
     # ---- Compliance
@@ -474,9 +480,9 @@ class Worker:
 
     def _step_payment(self, j: Job) -> Found | None:
         s = self._status(j)
-        if s["paid_in_full"]:
+        if s["deliver_ok"]:
             return st.EV_YES, "PAID"
-        if s["page"] == "being_paid":
+        if _on_its_way(s):
             return None
         if j.money_seen:  # never a second page for an order on which money was seen
             self._alert(j, "PAYMENT_NOT_COMPLETE")
@@ -571,12 +577,11 @@ class Worker:
         return st.EV_YES, "DELIVERED"
 
     def _last_look(self, j: Job) -> None:
-        """Money and ALLOW once more, right before the link goes live. Anything wrong: begin again, and the new look
-        finds it and acts by the table."""
+        """ALLOW and, last, Finance once more, right before the link goes live. Anything wrong: begin again, and the
+        new look finds it and acts by the table."""
         self._status_now = None
         try:
-            found = [e for e, _ in self._money_events(j, self._status(j)) if e != st.EV_MONEY_ARRIVED]
-            fine = not found and self._allowed(j) and not self.killed(j.id)
+            fine = self._allowed(j) and self._status(j)["deliver_ok"] and not self.killed(j.id)
         except No:
             fine = False
         self._fresh(j)
@@ -586,8 +591,7 @@ class Worker:
     def _step_delivered(self, j: Job) -> Found | None:
         if not self._access_gone(j) or self.now() - j.since < KEEP:
             return None
-        s = self._status(j)
-        if s["dispute"] == "open" or _cents(s["unapplied"]) > 0:
+        if not self._settled(j):
             return None
         self._delete(j)
         return st.EV_YES, "KEEPING_TIME_OVER"
@@ -621,6 +625,11 @@ class Worker:
         raise AssertionError("REFUND_DUE has no step: the money and Andre decide")
 
     # ---- afterwards
+    def _settled(self, j: Job) -> bool:
+        """Nothing open about the money: the files may be needed as proof until then."""
+        s = self._status(j)
+        return s["dispute"] == "none" and s["state"] not in ("disputed", "extra", "unclear")
+
     def _access_gone(self, j: Job) -> bool:
         """An open job of the same client still needs the access."""
         if any(o.open and o.client == j.client and o.id != j.id for o in self.book.jobs.values()):
@@ -639,9 +648,7 @@ class Worker:
         if j.wiped or (j.state != st.DONE and self.now() - j.since < KEEP):
             return False
         try:
-            if j.state != st.DONE and (
-                not self._access_gone(j) or (j.invoice and self._status(j)["dispute"] == "open")
-            ):
+            if j.state != st.DONE and (not self._access_gone(j) or (j.invoice and not self._settled(j))):
                 return False
             self._delete(j)
         except (No, NotYet) as n:
@@ -715,7 +722,16 @@ def _cents(v: str) -> int:
     return int(whole) * 100 + int(part)
 
 
+def _on_its_way(s: dict) -> bool:
+    return s["page"] == "being_paid" or s["state"] == "on_its_way"
+
+
+def _seen(s: dict) -> bool:
+    return s["money_seen"] or s["state"] in ("here", "part", "extra", "disputed", "gone")
+
+
 def _status_form(body: Any) -> dict:
+    """A missing field, another type or a word we do not know: no answer. So it is never a yes."""
     s = _form(
         body,
         invoice_id=str,
@@ -724,24 +740,23 @@ def _status_form(body: Any) -> dict:
         status=str,
         total=str,
         currency=str,
+        deliver_ok=bool,
+        state=str,
         money_seen=bool,
-        paid_in_full=bool,
         refunded=str,
         charged_back=str,
-        taken_back=str,
         dispute=str,
         held=bool,
         page=str,
-        unapplied=str,
     )
-    for name in ("total", "refunded", "charged_back", "unapplied"):
+    for name in ("total", "refunded", "charged_back"):
         _cents(s[name])
     if (
         s["status"] not in ("draft", "issued", "paid", "void")
-        or s["taken_back"] not in ("none", "part", "full")
-        or s["dispute"] not in ("none", "open", "won", "lost")
+        or s["state"] not in ("none", "on_its_way", "here", "part", "extra", "disputed", "gone", "unclear")
+        or s["dispute"] not in ("none", "open")
         or s["page"] not in ("none", "open", "being_paid", "ended")
-        or ((s["paid_in_full"] or s["taken_back"] != "none") and not s["money_seen"])
+        or (s["deliver_ok"] and (s["state"] != "here" or s["dispute"] != "none" or s["held"]))
     ):
         raise Silent("UNREADABLE")
     return s
