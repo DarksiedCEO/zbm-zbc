@@ -464,7 +464,7 @@ STEPS = [
         'settings unchanged; captured_at = the instant of this readback (after this begin, at most 30 minutes old); '
         'record new rollback deployment IDs: per service deployment_id and deployment_created_at (round 19: Railway\'s own '
         'creation time; either the deployment the baseline export showed or a newer one)',
-        'Per service also `before`: the deployment that ran when you gave this begin (id, creation time, commit, image digest), read on Railway once more, '
+        'Per service also `before`: the deployment that ran when you read the file of this begin (id, creation time, commit, image digest), read on Railway once more, '
         'not copied from the file of the begin. Where it differs from that file, the close asks about it (round 21): a file copied '
         'wrong at the begin is no obstacle, a changed image is',
         'Begin first rehearses every later step in memory (round 18): the evidence an honest operator would give, built '
@@ -4738,7 +4738,7 @@ def images_before_check(ev, frozen, run):
     ledger_path_is_the_plans(ev['ledger_log_path'], frozen)
     others = deployments_rule(run, CUSTODY_STEP, {n: {**r, 'captured_at': ev['captured_at']} for n, r in rows.items()}, ())
     return ('images before the repoint, as claimed: ' + shown + others + '; LEDGER_LOG_PATH ' + ev['ledger_log_path'] + ', as ledger-switch sets it',
-            {'images_claimed': {n: {k: r[k] for k in CLAIMED} for n, r in rows.items()}, 'ledger_log_path': ev['ledger_log_path']})
+            {'images_claimed': {n: {k: r[k] for k in CLAIMED} for n, r in rows.items()}, 'images_captured_at': instant_of(ev['captured_at']), 'ledger_log_path': ev['ledger_log_path']})
 
 CLAIMED = ('deployment_id', 'deployment_created_at', 'image_sha256')
 
@@ -4774,7 +4774,7 @@ def replaced_rows(before, begun, run, now):
     return out
 
 def repoint_check(ev, frozen, run, now):
-    """The close of the repoint. Per service: `before`, the deployment that ran at the begin, and the row itself, the one that runs now: same
+    """The close of the repoint. Per service: `before`, the deployment that ran when the file of the begin was read, and the row itself, the one that runs now: same
     image, both of the pinned commit. Each hard refusal looks at these rows only, or is cleared by one more deployment of the service; the claim of the
     begin never refuses (images_before_check)."""
     need(type(ev) is dict and set(ev) == {'services', 'ledger', 'unrelated_staged_changes', 'captured_at'}
@@ -4795,7 +4795,7 @@ def repoint_check(ev, frozen, run, now):
         ids += sorted({r['deployment_id'].casefold(), was['deployment_id'].casefold()})
     need(len(set(ids)) == len(ids), 'READBACK_DEPLOYMENT_IDS_NOT_DISTINCT')
     begun = chain_record(run.chain, CUSTODY_STEP, 'UNKNOWN')
-    need(begun is not None and set((begun['facts'] or {}).get('images_claimed') or ()) == set(images), 'IMAGES_BEFORE_NOT_RECORDED')
+    need(begun is not None and set((begun['facts'] or {}).get('images_claimed') or ()) == set(images) and begun['facts'].get('images_captured_at'), 'IMAGES_BEFORE_NOT_RECORDED')
     shown = four_images(images)
     image_of_its_own(images, frozen)
     need(ev['unrelated_staged_changes'] == 0, 'REPOINT_STAGED_MISMATCH')
@@ -4811,18 +4811,23 @@ def repoint_check(ev, frozen, run, now):
         else:
             need(canonical_instant(r['deployment_created_at']) > canonical_instant(before[n]['deployment_created_at']), 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:' + n)
     for n, was in sorted(before.items()):
-        # Round 22 (K13): the deployment that ran at the begin was made by then. One made later cannot be it, whatever its page shows. By the Mac's clock it can look
-        # later only if that clock is behind: then the begin file, accepted before the begin, already named this very deployment.
+        # Round 22 (K13), round 23 (N27, rt-counterfeit early_change): what ran BEFORE is what was there when the file of the begin was READ (its captured_at), not when BEGIN
+        # was typed: a change made in between has made its deployments by then. One made later cannot be it, whatever its page shows. By the Mac's clock it can look
+        # later only if that clock is behind: then the begin file, accepted before the begin, already named this very deployment. By a clock that is ahead (CAPTURE_SKEW is allowed)
+        # a change made right after the reading looks earlier than it: so one with another image than the file says counts only from before that allowance.
+        read, same_image = begun['facts']['images_captured_at'], same_value('image_sha256', begun['facts']['images_claimed'][n]['image_sha256'], was['image_sha256'])
+        read = min(read, canonical_instant(begun['at'])) if same_image else stamp(dt.datetime.fromisoformat(read) - CAPTURE_SKEW)
         said = begun['facts']['images_claimed'][n]
         named = all([same_value(k, said[k], was[k]) for k in ('deployment_id', 'deployment_created_at')])
-        if not (named or canonical_instant(was['deployment_created_at']) <= canonical_instant(begun['at'])):
+        if not (named or canonical_instant(was['deployment_created_at']) <= read):
             raise refused_with('BEFORE_WAS_MADE_AFTER_THE_BEGIN:' + n, [{
-                'service': n, 'begin': begun['at'], 'your_before_was_created': was['deployment_created_at'], 'how': 'give under `before` the deployment that ran when you gave the begin, not the '
-                'one the change made. If its image is another one than the image of now: redeploy that earlier deployment, then read back again. If this deployment really ran '
-                'at the begin (it was made in the seconds before it): put the source branch back and start a new run; the repoint is only begun'}])
+                'service': n, 'the_file_of_the_begin_was_read': begun['facts']['images_captured_at'], 'begin': begun['at'], 'your_before_was_created': was['deployment_created_at'], 'in_that_file': said, 'how':
+                'something was deployed after you read the file of the begin. Give under `before` the deployment that ran when you read it, also if the new one ran by the time you typed BEGIN. If '
+                'its image is another one than the image of now: redeploy that earlier deployment, then read back again. If this deployment really ran when you read the file: (up to a '
+                'minute before): put the source branch back and start a new run; the repoint is only begun'}])
     replaced = {n: {'differs': rows, 'deployment_id': before[n]['deployment_id'], 'confirmed_by': LOOKED_UP if any([x['field'] == 'image_sha256' for x in rows]) else TYPED_NAME}
                 for n, rows in replaced_rows(before, begun, run, ev['services']).items()}
-    return ('repointed to production@' + pt.PRODUCTION_COMMIT + ', per service the same image as the deployment that ran at the begin: ' + shown
+    return ('repointed to production@' + pt.PRODUCTION_COMMIT + ', per service the same image as the deployment that ran when the file of the begin was read: ' + shown
             + '; LEDGER_LOG_PATH ' + ev['ledger']['ledger_log_path'] + ', as ledger-switch sets it'
             + ''.join(['; REPLACED for ' + n + ' (' + x['confirmed_by'] + '): ' + ', '.join([d['field'] + ' ' + d['now'] + ' in place of ' + d['earlier'] + ' (' + d['source'] + ')'
                        for d in x['differs']]) for n, x in sorted(replaced.items())]) + others,

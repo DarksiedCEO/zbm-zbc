@@ -213,7 +213,7 @@ def chain_pass(run_dir, plan_path, *names, images=None, facts=None, custody_extr
         held = custody_for(frozen, custody_extra) if n == 'production-branch-repoint' else None
         # Round 18: and main's tip as fetched then (the lane is not merged yet: the lane's base).
         run.append(n, 'UNKNOWN', facts={**({'custody_confirmed': held} if held is not None else {}), 'images_claimed': claimed(frozen, images),
-                                        'ledger_log_path': LEDGER_LOG, 'main_tip': str(sr.MERGE_BASE_COMMIT)} if n == 'production-branch-repoint' else None)
+                                        'images_captured_at': captured_at(), 'ledger_log_path': LEDGER_LOG, 'main_tip': str(sr.MERGE_BASE_COMMIT)} if n == 'production-branch-repoint' else None)
         f = facts.get(n)
         if n == 'production-branch-repoint' and f is None:
             f = {'images': images or dict(IMAGES)}
@@ -368,7 +368,7 @@ def begin_facts(name, frozen, run):
     runner2_support.py:133): computed by this module alone (independent_converge_roles), never by the runner's
     converge_roles / converge_begin."""
     if name == 'production-branch-repoint':
-        return {'images_claimed': claimed(frozen), 'ledger_log_path': LEDGER_LOG, 'main_tip': str(sr.MERGE_BASE_COMMIT)}  # round 21
+        return {'images_claimed': claimed(frozen), 'images_captured_at': captured_at(), 'ledger_log_path': LEDGER_LOG, 'main_tip': str(sr.MERGE_BASE_COMMIT)}  # round 21
     if name == 'secret-provision':
         return {'planned_writes': 1}  # round 21: what the writer announced with READY
     if name != 'closed-configuration' or not hasattr(sr, 'converge_roles'):

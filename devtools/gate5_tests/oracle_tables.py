@@ -221,12 +221,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'service deployment_id and deployment_created_at (round 19: '
                                                              "Railway's own creation time; either the deployment the baseline "
                                                              'export showed or a newer one)',
-                                                             'Per service also `before`: the deployment that ran when you gave '
-                                                             'this begin (id, creation time, commit, image digest), read on '
-                                                             'Railway once more, not copied from the file of the begin. Where '
-                                                             'it differs from that file, the close asks about it (round 21): a '
-                                                             'file copied wrong at the begin is no obstacle, a changed image '
-                                                             'is',
+                                                             'Per service also `before`: the deployment that ran when you read '
+                                                             'the file of this begin (id, creation time, commit, image '
+                                                             'digest), read on Railway once more, not copied from the file of '
+                                                             'the begin. Where it differs from that file, the close asks about '
+                                                             'it (round 21): a file copied wrong at the begin is no obstacle, '
+                                                             'a changed image is',
                                                              'Begin first rehearses every later step in memory (round 18): the '
                                                              'evidence an honest operator would give, built from the frozen '
                                                              "plan and local git, goes through each step's own begin and close "
@@ -719,10 +719,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'either the deployment the baseline export showed or a newer '
                                                                 'one)',
                                                                 'Per service also `before`: the deployment that ran when you '
-                                                                'gave this begin (id, creation time, commit, image digest), '
-                                                                'read on Railway once more, not copied from the file of the '
-                                                                'begin. Where it differs from that file, the close asks about '
-                                                                'it (round 21): a file copied wrong at the begin is no '
+                                                                'read the file of this begin (id, creation time, commit, image '
+                                                                'digest), read on Railway once more, not copied from the file '
+                                                                'of the begin. Where it differs from that file, the close asks '
+                                                                'about it (round 21): a file copied wrong at the begin is no '
                                                                 'obstacle, a changed image is',
                                                                 'Begin first rehearses every later step in memory (round 18): '
                                                                 'the evidence an honest operator would give, built from the '

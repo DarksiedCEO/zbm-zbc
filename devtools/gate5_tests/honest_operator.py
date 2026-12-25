@@ -92,6 +92,8 @@ class Production:
         """[(option, file)]."""
         with self.making(chain) as r:
             evidence, export = r.begin_evidence(step)
+        if step == REPOINT:
+            self.ran = self.running(FOUR)  # what the file shows: whatever is deployed later did not run "before" (round 23, N27)
         return [(o, x) for o, x in (("--evidence", evidence), ("--production-export", export)) if x is not None]
 
     def file_of_close(self, step, chain, again=False):
@@ -221,8 +223,6 @@ class Operator:
             b.write_bytes(self.production.binding(files[0][1]) if files and type(files[0][1]) is dict else b"{}")
             more = ["--binding", str(b)]
         no = self.command("begin", step, *[a for o, x in files for a in (o, self.given(x))], *more, **where)
-        if no is None and step == REPOINT:
-            self.production.ran = self.production.running(FOUR)
         return no
 
     def close(self, step, ev, result="PASS", **where):

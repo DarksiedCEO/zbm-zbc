@@ -701,7 +701,7 @@ class CustodyListAndConfirm(r13.LiveBase):
                          + ["HELD " + x + " " + head for x in existing + new])
         run = sr.open_run(self.run, self.plan)[0]
         rec = sr.chain_record(run.chain, "production-branch-repoint", "UNKNOWN")
-        self.assertEqual({k: v for k, v in rec["facts"].items() if k not in ("images_claimed", "ledger_log_path")}, {
+        self.assertEqual({k: v for k, v in rec["facts"].items() if k not in ("images_claimed", "images_captured_at", "ledger_log_path")}, {
             "custody_confirmed": existing + new, "main_tip": __import__("runner2_support").merge_fixture()[1]})
         self.assertEqual(rec["facts"]["images_claimed"], __import__("runner2_support").claimed(self.frozen))  # round 21: what the file of the begin says
         self.assertEqual(rec["facts"]["ledger_log_path"], "/data/ledger/ledger.jsonl")
