@@ -181,7 +181,7 @@ class Program:
                                             stderr=log)
         for _ in range(600):
             try:
-                if httpx.get(self.url + "/health", trust_env=False).status_code == 200:
+                if httpx.get(self.url + "/health", trust_env=False, timeout=5).status_code == 200:
                     return
             except httpx.HTTPError:
                 time.sleep(0.1)
