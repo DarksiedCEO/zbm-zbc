@@ -292,7 +292,8 @@ def redirect_chain(site: Site, desk: Desk) -> None:
 
 
 def crawl_trap(site: Site, desk: Desk) -> None:
-    desk.saw(site.summary["seed"])
+    if site.pages:
+        desk.saw(site.summary["seed"])
     skipped = [r for r in site.records if r["kind"] == "PAGE" and r["state"] == "SKIPPED" and r["reason"] in TRAPS]
     for folder, left in grouped((_folder(r["url"]), r) for r in skipped).items():
         read = [r for r in site.records if r["kind"] == "PAGE" and r["state"] == "DONE" and _folder(r["url"]) == folder]
