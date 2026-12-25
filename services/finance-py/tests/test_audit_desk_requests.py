@@ -117,15 +117,15 @@ def test_the_same_request_is_the_same_invoice_at_any_time(st):
 
 
 def test_one_live_invoice_per_accepted_sow(st):
-    inv = draft(st, body())["invoice"]
+    inv, other = draft(st, body())["invoice"], draft(st, body())["invoice"]     # drafts bill nobody
+    issue(st, inv)
     draft(st, body(), 409)
-    st.ok(st.post(f"/fin/v1/invoices/{inv['invoice_id']}/decision",
-                  {"request_id": rid(), "content_sha256": inv["content_sha256"], "decision": "reject"},
-                  andre=ANDRE_TOKEN))
-    assert draft(st, body())["invoice"]["invoice_id"] != inv["invoice_id"]      # Andre rejected the first
+    r = st.post(f"/fin/v1/invoices/{other['invoice_id']}/decision",
+                {"request_id": rid(), "content_sha256": other["content_sha256"], "decision": "approve"}, andre=ANDRE_TOKEN)
+    assert r.status_code == 409 and inv["invoice_id"] in r.text
 
 
-def test_two_requests_at_once_make_one_invoice(st):
+def test_one_request_sent_twice_at_once_makes_one_invoice(st):
     gate = threading.Barrier(2, timeout=20)
     legal = st.f["legal"]
     real = legal.sow_price
@@ -135,11 +135,11 @@ def test_two_requests_at_once_make_one_invoice(st):
         return real(*a)
     legal.sow_price = both
     codes = []
-    ts = [threading.Thread(target=lambda: codes.append(st.post("/fin/v1/invoices", body(),
+    ts = [threading.Thread(target=lambda: codes.append(st.post("/fin/v1/invoices", body(request_id="aj-1-draft"),
                                                                caller="audit_desk").status_code)) for _ in range(2)]
     [t.start() for t in ts]
     [t.join() for t in ts]
-    assert sorted(codes) == [201, 409] and len(st.svc.db["invoices"]) == 1
+    assert codes == [201, 201] and len(st.svc.db["invoices"]) == 1
 
 
 def test_other_callers_draft_as_before(st):

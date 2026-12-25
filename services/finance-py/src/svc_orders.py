@@ -1,7 +1,9 @@
 """
-One order, one price (red team wave 2, K5). An order is billed once, whoever drafts and by whichever acceptance link: the
+One order, one price (red team wave 2, K5). An order is billed once, whoever drafts and by whichever acceptance link: the issued
 invoices of one order for the same line of work together never exceed the price of its SOW. Legal says which order a SOW was
-accepted for and what it costs. The one place of this rule; it is asked at the draft and again when Andre approves.
+accepted for and what it costs. The one place of this rule. What decides is Andre's approval: the rule is asked there under the
+lock that also issues, so of two drafts the second one always meets the first as issued. A draft bills nobody and stands in
+nobody's way; at the draft the rule only says early what the approval would say.
 """
 
 from __future__ import annotations
@@ -44,11 +46,12 @@ def _codes(x: dict) -> dict:
 class OrdersMixin:
 
     def _order_mates(self, new: dict) -> list[dict]:
-        """The client's other ZBM service invoices for the same line of work, whatever their order. Under the lock."""
+        """The client's other ZBM service invoices for the same line of work that were issued and not voided, paid or not,
+        whatever their order. Under the lock."""
         if new["entity"] != "zbm" or new["kind"] != "service":
             return []
         return [x for x in self.db["invoices"].values() if x["invoice_id"] != new["invoice_id"] and x["entity"] == "zbm"
-                and x["kind"] == "service" and x["status"] != "void" and x["client_id"] == new["client_id"]
+                and x["kind"] == "service" and x["status"] not in ("draft", "void") and x["client_id"] == new["client_id"]
                 and set(_codes(x)) & set(_codes(new))]
 
     def _ask_orders(self, g: Gather, new: dict, own: bool = False) -> dict:
@@ -64,12 +67,13 @@ class OrdersMixin:
                           SowPrice(False)) for k in refs}
 
     def _order_rule(self, new: dict, said: dict) -> None:
-        """Refuses (409) an invoice that bills an order again; 503 when Legal has not said which orders these are. An invoice of
+        """Refuses (409) an invoice that would bill an order again, and names the invoices in the way; 503 when Legal has not said which orders these are. An invoice of
         the audit desk is always the whole price in one: it stands beside no other one of its order. Under the lock."""
         mates = self._order_mates(new)
-        if any(x["legal_ref"]["acceptance_id"] == new["legal_ref"]["acceptance_id"]
-               and AUDIT_DESK in (x.get("drafted_by"), new.get("drafted_by")) for x in mates):
-            raise Conflict("this accepted SOW already has an invoice")        # one acceptance: nothing to ask Legal
+        once = [x for x in mates if x["legal_ref"]["acceptance_id"] == new["legal_ref"]["acceptance_id"]
+                and AUDIT_DESK in (x.get("drafted_by"), new.get("drafted_by"))]
+        if once:
+            raise self._billed_already(once)          # one acceptance: nothing to ask Legal
         if any(_ref(x) not in said or not said[_ref(x)].available for x in (new, *mates) if mates):
             raise Unavailable("Legal (37) has not said for which order this SOW was accepted; ask again")
 
@@ -82,8 +86,15 @@ class OrdersMixin:
             return
         price = said[_ref(new)].price
         if price is None or AUDIT_DESK in {x.get("drafted_by") for x in (new, *mates)}:
-            raise Conflict("this accepted SOW already has an invoice")
+            raise self._billed_already(mates)
         for code, amount in _codes(new).items():
             if amount + M.total(_codes(x).get(code, M.ZERO) for x in mates) > M.D(price):
-                raise Conflict(f"the invoices of this order would bill more than its SOW says ({price}) for {code}; it already "
-                               "has an invoice")
+                raise self._billed_already([x for x in mates if code in _codes(x)], f"; together they would be more than the {price} "
+                                           f"its SOW says for {code}")
+
+    @staticmethod
+    def _billed_already(there: list[dict], why: str = "") -> Conflict:
+        names = ", ".join(f"{x['invoice_id']} ({x['status']}, {x['total']})" for x in there[:3])
+        more = f" and {len(there) - 3} more" if len(there) > 3 else ""
+        return Conflict(f"this accepted SOW already has an invoice: {names}{more}{why}. If that one is right, reject this draft; if it "
+                        "is wrong, Andre voids it first and then this one can be issued")
