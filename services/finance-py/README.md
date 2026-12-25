@@ -96,8 +96,13 @@ W3-2 / W3-5).
   A signed Stripe event is a claim: until an answer asked for after it agrees, there is no yes. After an hour the hourly
   job opens a break with both words (`stripe_event_unread`); the no stays until Stripe agrees, or Andre ends it through
   `POST /fin/v1/breaks/{id}/resolution` with a `reason`. An event that names no payment holds every yes that long.
-  `settled` / `settled_after`: no money can move any more without somebody here acting (days and sources in
+  `asked_at` is now; `stripe_unchanged_since` since when Stripe says exactly this (null: part of it was not answered).
+  `settled` / `settled_after`: no money can move any more without somebody here acting. Counted from the day each movement
+  happened (Stripe's or the bank's day; without one, the booking), by its kind and never by who booked it: card payment 540
+  days, bank transfer or debit 70, refund 40, any movement of a Stripe dispute and its end 180 (sources in
   `src/svc_audit_desk.py`).
+- A dispute Andre opened by hand and closed as `lost` stays `dispute: open` until at least its amount went back since it was
+  opened, or until he posts the outcome `settled` with a `reason`.
 
 Where that money stands in the books follows from its sum alone, never from what came first: the client owes the price minus
 what is here, anything beyond the price is unapplied, a loss is the client's debt and never our expense. If the entries say

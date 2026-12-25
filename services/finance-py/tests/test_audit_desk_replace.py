@@ -208,8 +208,8 @@ def test_bank_money_and_what_went_back_move_the_day(st):
     assert settled(st, iid) == (False, day(st, 70))
     days(st, 60)
     st.ok(settle(st, receipt(st)["receipt_id"], "out", PRICE, bank=BANK), 201)
-    assert settled(st, iid) == (False, day(st, 40))
-    days(st, 41)
+    assert settled(st, iid) == (False, day(st, 70))                                   # by hand or not: it is a transfer
+    days(st, 71)
     assert settled(st, iid)[0] is True                                                # all of it back, and quiet
 
 
@@ -219,7 +219,7 @@ def test_money_owed_back_or_an_open_dispute_is_never_settled(st):
     days(st, 2000)
     assert settled(st, iid)[0] is False
     st.ok(settle(st, receipt(st)["receipt_id"], "out", "700.00", bank=BANK), 201)
-    days(st, 41)
+    days(st, 71)
     assert settled(st, iid)[0] is True
 
 

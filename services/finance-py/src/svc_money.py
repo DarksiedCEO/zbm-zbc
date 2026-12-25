@@ -10,7 +10,7 @@ import json
 import time
 from contextlib import nullcontext
 from dataclasses import replace
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 
 import money as M
@@ -432,10 +432,19 @@ class MoneyMixin:
         states = {dispute_state(d) for d in self.db["stripe_disputes"].values() if d.get("payment_intent") in pis}
         if any(v["kind"] == "dispute" and self._mark_pi(v) in pis for v in self._marks().values()):
             states.add("open")
-        for d in self.db["disputes"].values():       # disputes Andre opened by hand on the invoice
-            if d["invoice_id"] == invoice_id:
-                states.add(d["status"] if d["status"] in ("open", "lost") else "won")
+        by_hand = [d for d in self.db["disputes"].values() if d["invoice_id"] == invoice_id]      # opened by Andre
+        lost = [d for d in by_hand if d["status"] == "lost"]
+        states |= {d["status"] if d["status"] == "open" else "lost" if d["status"] in ("lost", "settled") else "won"
+                   for d in by_hand}
+        if lost and self._went_back_since(min(d["opened_at"] for d in lost), receipts) < M.total(M.D(d["amount"]) for d in lost):
+            states.add("open")                       # lost: the money is owed back, and is still here (P10)
         return next((s for s in ("open", "lost", "won") if s in states), "none")
+
+    def _went_back_since(self, at: str, receipts: list[dict]) -> Decimal:
+        """What left us again, net, for these payments since then."""
+        return -M.total(line_sum(e, CASH) for rc in receipts for e in self._payment_entries(rc)
+                        if e["posted_at"] >= at and e["memo_code"] not in ("F13", "F11a", "F1")
+                        and not str(e["idempotency_key"]).startswith(FEE_KEYS))
 
     DISPUTED = "a dispute is open on this invoice"
 
@@ -622,7 +631,8 @@ class MoneyMixin:
         if cash != amt:
             raise Conflict("part of this payment already went back: book the rest as its own movement")
         debit = J.dr("1100", amt, f"client:{inv['client_id']}") if inv else J.dr("2070", amt)
-        e = self._post(op, "zbm", [debit, J.cr("1010", amt)], "F11x", {"kind": "receipt_return", "id": rct},
+        e = self._post(op, "zbm", [debit, J.cr("1010", amt)], "F11x",
+                       {"kind": "receipt_return", "id": rct, "on": str(body["value_date"])},
                        f"F11x|{rct}|{body['return_ref_sha256']}", actor=ACTOR, fact=True)
         op.put("receipts", rct, {**rc, "status": "returned", "returned": {
             "return_code": body["return_code"], "value_date": str(body["value_date"]),
@@ -776,7 +786,7 @@ class MoneyMixin:
         check = self._client_check(Gather(self, f"settle|{request_id}|compliance", ACTOR, receipt_id),
                                    owner["client_id"]) if owner is not None and sign > 0 else None
         with self._stripe_turn("a movement booked by hand") if pi else nullcontext():
-            what, did, fee = "bank", None, M.ZERO
+            what, did, fee, on = "bank", None, M.ZERO, body.get("value_date")
             if not by_bank:
                 g = Gather(self, f"settle|{request_id}|{iso(self._now())}", ACTOR, receipt_id)
                 seen = self._stripe_movements(g, pi)
@@ -784,11 +794,12 @@ class MoneyMixin:
                     raise Unavailable("Stripe cannot show this payment's movements now; nothing was booked")
                 if ref not in seen or seen[ref][0] != sign:
                     raise Conflict("Stripe shows no such movement of this payment with this amount")
-                _, what, did, fee = seen[ref]
+                _, what, did, fee, on = seen[ref]
             with self.lock:
                 rc = self.db["receipts"][receipt_id]
                 op = Op(self, f"settle|{request_id}", "andre", receipt_id)
-                known, src = self._movement(ref), {"kind": "hand_dispute" if did else f"hand_{what}", "id": did or receipt_id}
+                known = self._movement(ref)
+                src = self._dated({"kind": "hand_dispute" if did else f"hand_{what}", "id": did or receipt_id}, on and str(on))
                 if known is not None:
                     e_id = self._settle_known(op, request_id, rc, inv, owner, known, ref, sign, check)
                 else:
@@ -820,6 +831,9 @@ class MoneyMixin:
             raise Invalid("a bank movement on a Stripe payment only gives back what was taken beyond it")
         if not pi and not M.ZERO <= cash + sign <= M.D(rc["amount"]):
             raise Invalid("more than this payment ever brought, or more than is left of it")
+        if by_bank and body.get("value_date") and not date.fromisoformat(rc["value_date"]) <= body["value_date"] \
+                <= self._now().date():
+            raise Invalid("value_date is before this payment came or in the future; take it from the statement")
         acct, amt = "1010" if by_bank else "1060", abs(sign)
         other = ("1100", amt, f"client:{inv['client_id']}") if inv else ("2070", amt)
         lines = [J.dr(acct, amt), J.cr(*other)] if sign > 0 else [J.dr(*other), J.cr(acct, amt)]
@@ -891,7 +905,7 @@ class MoneyMixin:
         return e["entry_id"] if e else known["entry_id"]
 
     def _stripe_movements(self, g: Gather, pi: str) -> dict | None:
-        """{balance transaction id: (signed amount, what it is, dispute id or None, Stripe's fee)}: all that moved for a payment."""
+        """{balance transaction id: (signed amount, what it is, dispute id or None, Stripe's fee, its day)}: all that moved for a payment."""
         port = self.ports.stripe_in
         p = g.call("stripe", "payment", (pi,), lambda: port.payment(pi), StripePayment(False))
         refunds = g.call("stripe", "refunds", (pi,), lambda: port.refunds(pi), StripeRefunds(False))
@@ -908,13 +922,15 @@ class MoneyMixin:
 
     @staticmethod
     def _moves_of(p: StripePayment, refunds: StripeRefunds, disputes: list) -> dict:
-        out = {p.balance_txn: (M.D(p.gross), "payment", None, M.ZERO)} if p.found and p.balance_txn else {}
+        out = {p.balance_txn: (M.D(p.gross), "payment", None, M.ZERO, p.on)} if p.found and p.balance_txn else {}
         if p.found and p.failure_txn:
-            out[p.failure_txn] = (M.D(p.failure_amount), "failure", None, M.D(p.failure_fee or "0.00"))
+            out[p.failure_txn] = (M.D(p.failure_amount), "failure", None, M.D(p.failure_fee or "0.00"), p.failure_on)
         for r in refunds.items:
-            for ref, amount in ((r["txn_id"], r["txn_amount"]), (r["failure_txn_id"], r["failure_amount"])):
+            for ref, amount, on in ((r["txn_id"], r["txn_amount"], r.get("txn_on")),
+                                    (r["failure_txn_id"], r["failure_amount"], r.get("failure_on"))):
                 if ref:
-                    out[ref] = (M.D(amount), "refund", None, M.ZERO)
+                    out[ref] = (M.D(amount), "refund", None, M.ZERO, on)
         for d in disputes:
-            out.update({t["txn_id"]: (M.D(t["amount"]), "dispute", d.dispute_id, M.D(t["fee"])) for t in d.txns})
+            out.update({t["txn_id"]: (M.D(t["amount"]), "dispute", d.dispute_id, M.D(t["fee"]), t.get("on"))
+                        for t in d.txns})
         return out

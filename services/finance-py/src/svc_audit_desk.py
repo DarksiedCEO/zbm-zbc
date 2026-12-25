@@ -17,6 +17,7 @@ import reasons as R
 from clock import iso, parse_iso
 from errors import Conflict, NotFound, Unavailable
 from intelligences import i02_receivables as I2
+from money_now import CASH, line_sum
 from ports import SowPrice, StripeSession
 from service import Gather, InvalidReasons, Op, QuietGather, Refused, rid, sha
 
@@ -42,7 +43,7 @@ _ASKED = {"stripe_agrees": lambda v: v["asked"] in ("ok", "not_needed"), "no_dis
           "no_refund_pending": lambda v: not v["pending"], "nothing_unclear": lambda v: not v["causes"]}
 DELIVER = {**_ASKED, "invoice_paid": lambda v: v["inv"]["status"] == "paid", "price_is_here": lambda v: v["m"].price_is_here}
 SETTLED = {**_ASKED, "no_page": lambda v: v["page"] in ("none", "ended"),
-           "no_page_request_unanswered": lambda v: not v["inv"].get("page_try"), "nothing_extra": lambda v: v["m"].extra <= 0}
+           "no_page_request_unanswered": lambda v: not v["trying"], "nothing_extra": lambda v: v["m"].extra <= 0}
 
 
 def _version(ref: dict) -> str:
@@ -263,7 +264,10 @@ class AuditDeskMixin:
         if any((rc.get("stripe") or {}).get("refund_unmatched") for rc in receipts):
             causes.append("OLD_REFUNDS_NOT_IDENTIFIED")
         pending = any((rc.get("stripe") or {}).get("refund_pending") for rc in receipts)
-        return {"inv": inv, "m": m, "seen": m.seen or twice, "page": page, "dispute": dispute, "causes": causes, "pending": pending,
+        # a page whose making was never answered can be paid only until the end that was asked for it (P46)
+        t = inv.get("page_try")
+        trying = bool(t) and t["expires"] > int(self._now().timestamp())
+        return {"trying": trying, "inv": inv, "m": m, "seen": m.seen or twice, "page": page, "dispute": dispute, "causes": causes, "pending": pending,
                 "marked": self._invoice_marked(invoice_id, receipts),
                 # beside money already here, an open page is asked too: he may have paid again on it
                 "stripe": any(rc.get("stripe") for rc in receipts) or page == "being_paid" or page == "open" and m.seen
@@ -271,17 +275,35 @@ class AuditDeskMixin:
                 # held, never why (AEGIS r6): the reason and the ground are Andre's
                 "held": bool(inv.get("held_compliance") or any(rc.get("held_compliance") for rc in receipts))}
 
+    @staticmethod
+    def _days_open(e: dict, rc: dict) -> int | None:
+        """For how many days the movement of this entry can still be undone without anybody here acting: by what kind of money it
+        is, never by who booked it (P3). None: no money moved."""
+        kind = (e.get("source") or {}).get("kind") or ""
+        if "dispute" in kind:
+            return DISPUTE_DAYS
+        if line_sum(e, CASH) == 0:
+            return None
+        if line_sum(e, ("1010",)) != 0 or e["memo_code"] == "F13x" or kind == "hand_failure":
+            return BANK_DAYS                         # a transfer or a bank debit, in or out
+        if e["memo_code"] in ("F7r", "FH"):
+            return REFUND_DAYS
+        return BANK_DAYS if rc.get("method") == "stripe_ach" else CARD_DAYS
+
     def _settled_after(self, invoice_id: str) -> date | None:
         """The last day on which money of this invoice can still move without anybody here acting, by the days above. From
-        the day each movement was booked, never earlier than it happened. Nothing ever seen: a transfer for the invoice can
+        the day each movement happened at Stripe or the bank; where nobody said it, from its booking, which is never earlier. A
+        dispute counts from the day Finance read that it is over, too. Nothing ever seen: a transfer for the invoice can
         still come; the days of a bank payment after it was drafted, issued, or its last page ended (our own choice)."""
         days = []
         for rc in sum(self._invoice_receipts(invoice_id), []):
-            window = BANK_DAYS if rc.get("method") == "stripe_ach" or not rc.get("stripe") else CARD_DAYS
             for e in self._payment_entries(rc):
-                kind = (e.get("source") or {}).get("kind") or ""
-                more = DISPUTE_DAYS if "dispute" in kind else REFUND_DAYS if e["memo_code"] in ("F7r", "FH") else window
-                days.append(parse_iso(e["posted_at"]).date() + timedelta(days=more))
+                more, on = self._days_open(e, rc), None if e.get("reverses_entry_id") else (e.get("source") or {}).get("on")
+                if more is not None:
+                    days.append((date.fromisoformat(on) if on else parse_iso(e["posted_at"]).date()) + timedelta(days=more))
+            pi = (rc.get("stripe") or {}).get("payment_intent")
+            days += [date.fromisoformat(d["closed_on"]) + timedelta(days=DISPUTE_DAYS) for d in
+                     self.db["stripe_disputes"].values() if pi and d.get("payment_intent") == pi and d.get("closed_on")]
         if not days and self.db["invoices"][invoice_id]["status"] != "void":
             inv = self.db["invoices"][invoice_id]
             asked = [inv["drafted_at"], inv.get("issued_at"), *(s["expires_at"] for s in self._invoice_pages(invoice_id))]

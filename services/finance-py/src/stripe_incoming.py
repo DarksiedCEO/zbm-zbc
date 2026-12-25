@@ -129,6 +129,13 @@ def _iso(epoch: int) -> str:
     return datetime.fromtimestamp(epoch, tz=timezone.utc).isoformat()
 
 
+def _day(txn: Optional[dict]) -> Optional[str]:
+    """The day (UTC) a balance transaction was made; None if it does not say so: then the day of the booking counts."""
+    at = (txn or {}).get("created")
+    return datetime.fromtimestamp(at, timezone.utc).date().isoformat() if type(at) is int and 1577836800 <= at < 4070908800 \
+        else None
+
+
 class StripeIncoming:
     """The real adapter. ``transport`` is an ``httpx`` transport (tests pass a simulated Stripe)."""
 
@@ -352,7 +359,7 @@ class StripeIncoming:
                 gross=from_cents(bt["amount"]) if usd_bt else None, fee=from_cents(bt["fee"]) if usd_bt else None,
                 failure_txn=ft.get("id") if ft else None,
                 failure_amount=from_cents(ft["amount"]) if ft else None,
-                failure_fee=from_cents(ft["fee"]) if ft else None,
+                failure_fee=from_cents(ft["fee"]) if ft else None, on=_day(bt), failure_on=_day(ft),
                 amount_refunded=from_cents(back) if ch else None,
                 disputed=ch["disputed"] if type(ch.get("disputed")) is bool else None,
                 livemode=doc.get("livemode") is True)
@@ -374,7 +381,8 @@ class StripeIncoming:
             for t in doc["balance_transactions"]:
                 if t.get("currency") != "usd":
                     return StripeDispute(False, reason="a dispute balance transaction is not in USD")
-                txns.append({"txn_id": t["id"], "amount": from_cents(t["amount"]), "fee": from_cents(t["fee"])})
+                txns.append({"txn_id": t["id"], "amount": from_cents(t["amount"]), "fee": from_cents(t["fee"]),
+                             "on": _day(t)})
             return StripeDispute(True, found=True, dispute_id=doc.get("id"), payment_intent=pi,
                                  status=doc.get("status"), amount=from_cents(doc["amount"]), txns=tuple(txns),
                                  livemode=doc.get("livemode") is True)
@@ -407,7 +415,8 @@ class StripeIncoming:
                 items.append({"refund_id": r["id"], "status": r["status"], "amount": from_cents(r["amount"]),
                               "txn_id": txn["id"] if txn else None, "txn_amount": from_cents(txn["amount"]) if txn else None,
                               "failure_txn_id": back["id"] if back else None,
-                              "failure_amount": from_cents(back["amount"]) if back else None})
+                              "failure_amount": from_cents(back["amount"]) if back else None,
+                              "txn_on": _day(txn), "failure_on": _day(back)})
             return StripeRefunds(True, tuple(items))
         except (KeyError, TypeError, ValueError, AttributeError):
             return StripeRefunds(False, reason="stripe answer not understood")

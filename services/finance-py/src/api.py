@@ -725,7 +725,7 @@ def create_app(service: Service, settings: config_mod.Settings) -> FastAPI:
     @app.post("/fin/v1/disputes/{dispute_id}/outcome", dependencies=auth)
     def dispute_outcome(dispute_id: str, _: str = Depends(andre("disputes/outcome")),
                         req: m.DisputeOutcome = Depends(body(m.DisputeOutcome))) -> dict:
-        return svc.dispute_outcome(req.request_id, _id(dispute_id), req.outcome)
+        return svc.dispute_outcome(req.request_id, _id(dispute_id), req.outcome, req.reason)
 
     @app.post("/fin/v1/refunds/{campaign_id}", dependencies=auth, status_code=201)
     def refund(campaign_id: str, who: str = Depends(caller("scheduler")),

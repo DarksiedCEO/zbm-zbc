@@ -222,8 +222,10 @@ class Walk:
 
     def do_hand_dispute(self):
         if self.w.hand_open:
-            self.hr.ok(self.hr.post(f"/fin/v1/disputes/{self.w.hand_open.pop()}/outcome", {
-                "request_id": rid(), "outcome": self.r.choice(("won", "lost"))}, andre=ANDRE_TOKEN))
+            did, outcome = self.w.hand_open.pop(), self.r.choice(("won", "lost"))
+            for more in ({"outcome": outcome}, *([{"outcome": "settled", "reason": "agreed with him in writing"}]
+                                                 if outcome == "lost" else [])):
+                self.hr.ok(self.hr.post(f"/fin/v1/disputes/{did}/outcome", {"request_id": rid(), **more}, andre=ANDRE_TOKEN))
         elif self.r.random() < 0.4:
             self.w.hand_open.append(self.hr.ok(self.hr.post("/fin/v1/disputes", {
                 "request_id": rid(), "kind": "invoice_dispute", "invoice_id": self.iid, "amount": "10.00"},

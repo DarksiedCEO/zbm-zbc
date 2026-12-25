@@ -45,6 +45,7 @@ import money as M
 import reasons as R
 import stripe_facts as F
 from clock import iso
+from money_now import line_sum
 from errors import Conflict, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
 from intelligences import i02_receivables as I2
@@ -1654,7 +1655,7 @@ class StripeMixin:
         conflict = page is not None and belongs["names"] not in (None, page["invoice_id"]) \
             and belongs["names"] in self.db["invoices"]
         ok = not conflict and not belongs["nobodys"] and gross == M.D(p.amount_received) and self._stripe_invoice_ok(op, inv, p, gross)
-        src = {"kind": "receipt", "id": rct}
+        src = self._dated({"kind": "receipt", "id": rct}, p.on)
         value_date = self._today_la().isoformat()
         if ok:
             e = self._post(op, "zbm", [J.dr("1060", gross), J.cr("1100", gross, f"client:{inv['client_id']}")],
@@ -1731,7 +1732,7 @@ class StripeMixin:
         status = "currency_mismatch_break"
         if p.balance_txn is not None and p.gross is not None and p.fee is not None and M.D(p.gross) > 0:
             gross, fee = M.D(p.gross), M.D(p.fee)
-            src = {"kind": "receipt", "id": rct}
+            src = self._dated({"kind": "receipt", "id": rct}, p.on)
             e = self._post(op, "zbm", [J.dr("1060", gross), J.cr("2070", gross)], "F13", src,
                            f"F13u|{p.payment_intent}", actor=ACTOR)
             if fee > 0:
@@ -1873,7 +1874,8 @@ class StripeMixin:
         reversed_before = prior in ("charged_back", "returned")
         matched = prior in ("matched", "partially_refunded", "refunded") and inv is not None
         debit = J.dr("1100", delta, f"client:{inv['client_id']}") if inv is not None else J.dr("2070", delta)
-        e = self._post(op, "zbm", [debit, J.cr("1060", delta)], "F7r", {"kind": "stripe_refund", "id": rct},
+        e = self._post(op, "zbm", [debit, J.cr("1060", delta)], "F7r", self._dated(
+            {"kind": "stripe_refund", "id": rct}, self._refund_day(op, txn)),
                        f"F7r|{txn}", actor=ACTOR, fact=True)
         st = dict(rc.get("stripe") or {})
         st.update(refunded=M.fmt(total), refund_entry_ids=list(st.get("refund_entry_ids") or []) + [e["entry_id"]])
@@ -1998,7 +2000,7 @@ class StripeMixin:
         if simple:
             credit = J.cr("1100", delta, f"client:{inv['client_id']}") if inv is not None else J.cr("2070", delta)
             e = self._post(op, "zbm", [J.dr("1060", delta), credit], "F7r",
-                           {"kind": "stripe_refund_reversal", "id": rct}, f"F7r|{txn}",
+                           self._dated({"kind": "stripe_refund_reversal", "id": rct}, self._refund_day(op, txn)), f"F7r|{txn}",
                            actor=ACTOR, fact=True)
             st = dict(rc.get("stripe") or {})
             st.update(refunded=M.fmt(total),
@@ -2059,13 +2061,24 @@ class StripeMixin:
                   {"break_id": bid, "leg": "stripe_over_recovery", "difference": M.fmt(over)},
                   f"Break opened: refunded plus charged back exceeds the payment by {M.fmt(over)}")
 
+    @staticmethod
+    def _dated(src: dict, on: Optional[str]) -> dict:
+        """The source of an entry with the day its movement happened, when that is known."""
+        return {**src, "on": on} if on else {k: v for k, v in src.items() if k != "on"}
+
+    @staticmethod
+    def _refund_day(op: Op, txn: str) -> Optional[str]:
+        items = getattr(op, "refunds", None).items if getattr(op, "refunds", None) else ()
+        return next((r.get("txn_on") if r["txn_id"] == txn else r.get("failure_on") for r in items
+                     if txn in (r["txn_id"], r["failure_txn_id"])), None)
+
     def _entry_of(self, op: Op, key: str) -> Optional[dict]:
         return self._find_entry(op, "zbm", key)
 
     def _stripe_payment_failed(self, op: Op, rc: dict, p: StripePayment) -> str:
         """A payment Finance booked as succeeded failed afterwards (an ACH debit can): the money left the Stripe
         balance; the client owes the invoice again."""
-        ref, src = p.failure_txn, {"kind": "receipt_return", "id": rc["receipt_id"]}
+        ref, src = p.failure_txn, self._dated({"kind": "receipt_return", "id": rc["receipt_id"]}, p.failure_on)
         ff = M.D(p.failure_fee) if p.failure_fee is not None else M.ZERO
         if ref is None or p.failure_amount is None:
             # P32: no movement without its own identity: "failed" alone does not say that money went back
@@ -2138,17 +2151,18 @@ class StripeMixin:
                     op.put("media_buys", buy["buy_id"], {**buy, "payment_disputed": True})
             self._dispute_unbooked(op, rec, d, rct)
             return "dispute_anomaly_break"
-        # a loss that is overturned gives back money that was already booked as lost (M6)
-        loss = next((e for e in reversed(self._entries_by_source().get(did, [])) if e["memo_code"] == "F7l"), None)
-        # (a record from before ``lost`` was kept: what its loss entry says, whatever status it reached since)
-        lost = M.D(rec["lost"]) if "lost" in rec else (
-            M.total(M.D(ln["debit"]) for ln in loss["lines"]) if loss else M.ZERO)
+        # a loss that is overturned gives back money that was already booked as gone (M6): what the journal says is gone for this
+        # dispute, whoever booked it: our loss entries, or the withdrawal Andre booked by hand before Stripe's event came
+        about = self._entries_by_source().get(did, [])
+        loss = next((e for e in reversed(about) if e["memo_code"] == "F7l"), None)
+        lost = M.total(-line_sum(e, ("1300",)) for e in about if e["memo_code"] in ("F7l", "F7o")) - \
+            M.total(line_sum(e, ("1060",)) for e in about if e["memo_code"] == "FH")
         if held + lost - M.total(M.D(t["amount"]) for t in new) < 0:
             raise Invalid("Stripe reinstated more for this dispute than it withdrew")
         for t in new:
             if t["txn_id"] in posted:
                 continue
-            amt, fee = M.D(t["amount"]), M.D(t["fee"])
+            amt, fee, src = M.D(t["amount"]), M.D(t["fee"]), self._dated(src, t.get("on"))
             if amt < 0:
                 self._post(op, "zbm", [J.dr("1300", -amt), J.cr("1060", -amt)], "F7", src, f"F7|{t['txn_id']}",
                            actor=ACTOR, fact=True)
@@ -2158,9 +2172,9 @@ class StripeMixin:
                            actor=ACTOR, fact=True)
                 held -= amt
                 if held < 0:
-                    owed = next(ln for ln in loss["lines"] if ln["account"] != "1300")
                     back, held, lost = -held, M.ZERO, M.q(lost + held)
-                    self._post(op, "zbm", [J.dr("1300", back), J.cr(owed["account"], back, owed.get("subledger"))], "F7o",
+                    self._post(op, "zbm", [J.dr("1300", back), J.cr(
+                        "1100", back, f"client:{inv['client_id']}") if inv is not None else J.cr("2070", back)], "F7o",
                                src, f"F7o|{t['txn_id']}", actor=ACTOR, fact=True)
                     if rc is not None:
                         st_o = dict(rc.get("stripe") or {})
@@ -2180,6 +2194,7 @@ class StripeMixin:
             if self._entry_of(op, f"FH|{t['txn_id']}"):
                 self._fee_beside(op, t["txn_id"], "dispute", M.D(t["fee"]), src)
         first_seen = not rec.get("recorded")
+        src = self._dated(src, None)
         final = rec.get("final_status") or (rec["status"] if rec["finalized"] else None)
         if d.status not in DONE_DISPUTE:
             rec, final = {**rec, "finalized": False, "final_status": None}, None      # an inquiry that became a dispute
@@ -2208,6 +2223,10 @@ class StripeMixin:
         # final at once
         closing = d.status in DONE_DISPUTE and d.status != final and (d.status == "lost" or held == 0) \
             or d.status == "lost" and held > 0        # lost, and money is still withheld: the loss is booked, whenever seen (P23)
+        # the day Finance first read that it is over: Stripe names none (K4)
+        rec["closed_on"] = None if d.status not in DONE_DISPUTE else \
+            rec["closed_on"] if rec.get("closed_on") and rec.get("closed_as") == d.status else self._now().date().isoformat()
+        rec["closed_as"] = d.status if rec["closed_on"] else None
         if closing:
             rec.update(finalized=True, final_status=d.status)
             if d.status == "lost" and held > 0:

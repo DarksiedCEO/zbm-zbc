@@ -833,6 +833,8 @@ class BooksMixin:
                                                 "the line was booked", None)
                 check = checks.get(inv["client_id"]) if (ok_zbc or ok_zbm) else None
                 src = {"kind": "receipt", "id": rct}
+                if entity == "zbm":
+                    src["on"] = str(ln["value_date"])
                 try:
                     po = self._bank_stripe_payout(op, ln, amt, rct) if (inv is None and entity == "zbm"
                                                                          and acct == "1010") else None
@@ -1155,19 +1157,24 @@ class BooksMixin:
             self._commit(op)
             return resp
 
-    def dispute_outcome(self, request_id: str, dispute_id: str, outcome: str) -> dict:
+    def dispute_outcome(self, request_id: str, dispute_id: str, outcome: str, reason: Optional[str] = None) -> dict:
+        """``lost`` means that the client is owed money: on the audit desk's invoices the dispute stays open until that much went
+        back, or until Andre ends it here with ``settled`` and a reason (P10)."""
         with self.lock:
-            key, h, ent = self._idem("andre", request_id, f"dispute/{dispute_id}", outcome)
+            key, h, ent = self._idem("andre", request_id, f"dispute/{dispute_id}", [outcome, reason] if reason else outcome)
             if ent:
                 return ent["response"]
             d = self.db["disputes"].get(dispute_id)
             if d is None:
                 raise NotFound("no such dispute")
-            if d["status"] != "open":
-                raise Conflict(f"dispute is already {d['status']}")
+            if d["status"] != ("lost" if outcome == "settled" else "open"):
+                raise Conflict(f"dispute is already {d['status']}" if outcome != "settled" else
+                               f"only a lost dispute is settled; this one is {d['status']}")
+            if outcome == "settled" and len((reason or "").strip()) < 10:
+                raise Invalid("settling a lost dispute without the money going back needs a reason (10 characters or more)")
             op = Op(self, f"dspo|{request_id}", "andre", dispute_id)
-            new = {**d, "status": outcome, "closed_at": iso(self._now())}
-            op.record(derived_id("dspc", dispute_id), "dispute_closed", "andre", dispute_id,
+            new = {**d, "status": outcome, "closed_at": iso(self._now()), **({"reason": reason} if reason else {})}
+            op.record(derived_id("dspc", dispute_id, *(("settled",) if outcome == "settled" else ())), "dispute_closed", "andre", dispute_id,
                       {"dispute_id": dispute_id, "outcome": outcome}, f"Dispute closed: {outcome}")
             op.put("disputes", dispute_id, new)
             prof = self.db["profiles"].get(d.get("campaign_id") or "")
