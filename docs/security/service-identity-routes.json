@@ -54,6 +54,15 @@
     ["POST", "/revenue-recovery/fix-plans/undo"],
     ["POST", "/stores/sync"]
    ]
+  },
+  "audit_desk": {
+   "derived_from": "services/audit-py/src/net_detection.py (HttpDetection's calls of _ask)",
+   "routes": [
+    ["GET", "/stores/{client_id}/status"],
+    ["POST", "/revenue-recovery/report"],
+    ["POST", "/stores/measure"],
+    ["POST", "/stores/sync"]
+   ]
   }
  },
  "public": [

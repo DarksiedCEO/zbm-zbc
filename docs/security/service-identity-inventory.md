@@ -68,6 +68,10 @@ orchestrator never needs `/stores/sync`, `/stores/{id}/status`, `/fixtures/custo
 (Sweep C6-03, Dec 11: until then no caller could reach them with identity on). Routes with no caller are on no
 allowlist.
 
+Added Dec 24 2026, caller `audit_desk` (audit-py `src/net_detection.py`): `GET /stores/{client_id}/status`,
+`POST /stores/sync`, `POST /stores/measure` (it reaches Shopify too, with one count) and `POST /revenue-recovery/report`,
+nothing else. It never held the shared token.
+
 Open item C6-04: Lane W (`internal/client/recheck.go`) adds orchestrator calls to `GET
 /revenue-recovery/fix-plans/{plan_id}` and `POST /revenue-recovery/recheck`. When W merges, the drift test derives both
 from W's code and fails, naming them, until they are added to the orchestrator's allowlist (and the inventory and the

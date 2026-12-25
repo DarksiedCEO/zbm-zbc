@@ -26,7 +26,7 @@ import api
 import svc_identity as si
 from test_svc_identity import load_api, signed_headers
 
-CALLERS = ("orchestrator", "onboarding", "operator")
+CALLERS = ("orchestrator", "onboarding", "operator", "audit_desk")
 Q_I7_1 = frozenset(("POST", f"/agents/{n}/detect")
                    for n in ("broken-store-flows", "failed-payments", "refund-anomalies", "shipping-fee-leaks"))
 
@@ -213,7 +213,7 @@ def test_planted_allowlist_drift_is_reported_both_ways(derived, caller):
     allowed = set(si.ROUTE_ALLOWLIST[caller])
     dropped = sorted(allowed)[0]
     assert R.drift(derived[caller], allowed - {dropped}) == ([dropped], [])
-    extra = ("POST", "/stores/sync") if caller != "operator" else ("GET", "/fixtures/orders")
+    extra = ("POST", "/stores/sync") if caller not in ("operator", "audit_desk") else ("GET", "/fixtures/orders")
     assert R.drift(derived[caller], allowed | {extra}) == ([], [extra])
 
 
@@ -243,6 +243,10 @@ PINNED = {
         ("POST", "/revenue-recovery/fix-plans/applied"), ("POST", "/revenue-recovery/fix-plans/undo"),
         ("GET", "/revenue-recovery/fix-plans/{plan_id}"),
     },
+    "audit_desk": {
+        ("GET", "/stores/{client_id}/status"), ("POST", "/stores/sync"), ("POST", "/stores/measure"),
+        ("POST", "/revenue-recovery/report"),
+    },
 }
 FIX_PLAN_ROUTES = {r for r in PINNED["operator"] if "fix-plans" in r[1]}
 
@@ -255,10 +259,8 @@ def test_allowlist_is_pinned_exactly(caller):
 
 def test_no_route_is_held_by_no_caller_by_accident():
     # Every authed route either has a caller or is listed here as having none (so a new route is a decision).
-    # /stores/measure: the audit job will ask it before it bills; ``audit_desk`` gets it with that call (ADR 0055).
     # /revenue-recovery/recheck: Lane W's orchestrator will call it (open item C6-04), nobody does today.
-    no_caller = {("GET", "/fixtures/customers"), ("POST", "/revenue-recovery/recheck"),
-                 ("POST", "/revenue-recovery/report"), ("POST", "/stores/measure")}
+    no_caller = {("GET", "/fixtures/customers"), ("POST", "/revenue-recovery/recheck")}
     held = set().union(*(set(si.ROUTE_ALLOWLIST[c]) for c in CALLERS))
     authed = {r for r, a in R.app_routes(api.app).items() if a}
     assert authed - held == no_caller, sorted(authed - held)
@@ -362,6 +364,53 @@ def test_wrong_caller_on_each_new_route_is_403(signed_on, caller, path):
     client, ck = signed_on
     r = _send(client, ck, caller, path, json.dumps(BODIES[path]).encode())
     assert r.status_code == 403 and r.json() == {"detail": si.PUBLIC_403}
+
+
+AUDIT_ONLY = ("/stores/measure", "/revenue-recovery/report")
+
+
+@pytest.mark.parametrize("path", AUDIT_ONLY)
+def test_only_the_audit_job_may_measure_a_store_and_make_a_report(signed_on, path):
+    client, ck = signed_on
+    body = b'{"client_id":"acme"}'
+    for caller in CALLERS:
+        r = _send(client, ck, caller, path, body)
+        if caller == "audit_desk":                 # let in: measure answers, the report route misses the result
+            assert r.status_code == (200 if path == "/stores/measure" else 422), r.text
+        else:
+            assert r.status_code == 403 and r.json() == {"detail": si.PUBLIC_403}, caller
+    kid, key = ck["audit_desk"]
+    unsigned = client.post(path, content=body, headers=signed_headers("audit_desk", kid, "0" * 64, "POST", path, body))
+    assert unsigned.status_code == 401
+
+
+@pytest.mark.parametrize("path", ["/stores/snapshot", "/agents/discount-misuse/detect", "/revenue-recovery/recheck",
+                                  "/revenue-recovery/fix-plans"])
+def test_the_audit_job_may_nothing_else(signed_on, path):
+    client, ck = signed_on
+    r = _send(client, ck, "audit_desk", path, b'{"client_id":"acme"}')
+    assert r.status_code == 403 and r.json() == {"detail": si.PUBLIC_403}
+
+
+AUDIT_OK = '''
+class HttpDetection:
+    def _ask(self, method, path, **more):
+        return self._net.ask(method, path, **more)
+
+    def status(self, client):
+        return self._ask("GET", f"/stores/{client}/status", limit=1)
+
+    def measure(self, client):
+        return self._ask("POST", "/stores/measure", body={}, limit=1)
+'''
+
+
+def test_the_audit_jobs_calls_are_read_or_refused_never_guessed():
+    assert R.derive_audit_calls(AUDIT_OK) == {("GET", "/stores/x/status"), ("POST", "/stores/measure")}
+    for bad in (AUDIT_OK.replace('"/stores/measure"', "path"), AUDIT_OK + "\nELSE = '/stores/sync'\n",
+                AUDIT_OK + "\n    def raw(self):\n        return self._net.ask('POST', self.p)\n", "x = 1"):
+        with pytest.raises(R.Underivable):
+            R.derive_audit_calls(bad)
 
 
 @pytest.mark.parametrize("path", sorted(BODIES))
