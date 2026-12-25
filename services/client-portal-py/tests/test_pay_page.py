@@ -132,7 +132,8 @@ def test_received_on_its_way_and_ended():
 def test_a_store_that_was_refused_at_the_button_gets_no_payment_page_and_a_true_word():
     app, job, _ = rig()
     for answer, title, does in (("store_no", "We cannot audit your store", "reply to the email"),
-                                ("store_right", "We cannot read your store at the moment", "use the link in our email")):
+                                ("store_right", "We cannot read your store at the moment", "use the link in our email"),
+                                ("our_side", "The payment page is closed for the moment", "Something on our side")):
         job.start = (200, {"answer": answer})
         r = press(app)
         assert r.status == 200 and f"<h1>{title}</h1>" in r.text and does in " ".join(r.text.split())

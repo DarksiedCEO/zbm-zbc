@@ -92,8 +92,8 @@ class StoreAudit:
             raise No(why)  # not about the store itself: Andre decides, and nobody tells the client that it is his store
         return {"readable": word, "orders": orders, "reason": why if word == "no" else ""}
 
-    def ready(self) -> list[str]:
-        return self.orchestrator.dry_run()
+    def ready(self, limit: float | None = None) -> list[str]:
+        return self.orchestrator.dry_run(limit)
 
     def run(self, client: str, job: str, try_no: int) -> Result:
         owner, ours = _text(self.detection.sync(client), "client_id", "snapshot_id")
@@ -137,7 +137,7 @@ class SiteAudit:
     def measure(self, client: str, limit: float | None = None) -> dict | None:
         return None  # Andre starts each site audit himself
 
-    def ready(self) -> list[str]:
+    def ready(self, limit: float | None = None) -> list[str]:
         return []  # as above: he sees whether it runs
 
     def run(self, client: str, job: str, try_no: int) -> Result:

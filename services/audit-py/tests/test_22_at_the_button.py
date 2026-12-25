@@ -71,10 +71,10 @@ def test_a_yes_from_before_the_invoice_counts_when_it_is_fresh(w):
     [
         (NO, "store_no", "STORE_REFUSED_AT_PAYMENT"),
         ({**NO, "reason": "STORE_CURRENCY_UNSUPPORTED"}, "store_no", "STORE_REFUSED_AT_PAYMENT"),
-        ({**NO, "reason": "STORE_SHOP_MISMATCH"}, "not_now", "STORE_REFUSED_AT_PAYMENT"),
+        ({**NO, "reason": "STORE_SHOP_MISMATCH"}, "our_side", "STORE_REFUSED_AT_PAYMENT"),
         ({**NO, "reason": "PAYMENT_METHODS_REFUSED"}, "store_right", "PAYMENT_METHODS_REFUSED"),
-        ({**NO, "reason": "AUDIT_CHECKS_OFF"}, "not_now", "AUDIT_CHECKS_OFF"),
-        ({"checks": []}, "not_now", "AUDIT_CHECKS_OFF"),
+        ({**NO, "reason": "AUDIT_CHECKS_OFF"}, "our_side", "AUDIT_CHECKS_OFF"),
+        ({"checks": []}, "our_side", "AUDIT_CHECKS_OFF"),
         ({"readable": "unknown", "reason": "COUNT_NOT_EXACT"}, "not_now", "COUNT_NOT_EXACT"),
         ({"readable": "maybe"}, "not_now", "STORE_NOT_CHECKED_AT_PAYMENT"),
     ],

@@ -20,7 +20,7 @@ class Plain(NamedTuple):
 ITSELF = "You have nothing to do."
 WAITS = "the order waits. Nothing is lost and nobody is charged."
 PAID_WAITS = "the client has paid and waits for his report. After a week he gets one mail that it takes longer."
-NO_INVOICE = "no store audit gets an invoice. The client hears nothing of it, and his days do not count."
+NO_INVOICE = "no store audit gets an invoice or a payment page, and nobody is charged for one."
 CLOSES = "the order closes by itself on day 14, and nobody is charged."
 
 WORDS: dict[str, Plain] = {
@@ -87,7 +87,7 @@ WORDS: dict[str, Plain] = {
     ),
     "DRY_RUN_OFF": Plain(
         "Our own setup is missing: the scanner's test is switched off",
-        "Before each invoice we test whether a scan would run through. The scanner does not offer that test.",
+        "Before each invoice and each payment we test whether a scan would run through. The scanner does not offer that test.",
         "Have the test switched on at the scanner.",
         NO_INVOICE,
     ),
