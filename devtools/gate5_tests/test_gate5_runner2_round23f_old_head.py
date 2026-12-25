@@ -85,7 +85,7 @@ class OldWrite(operator.Sitting):
         self.ks.set_head(run_id, older)
         code, more = self.refusal("begin", "new-resources")
         self.assertEqual((code, len(more)), ("CHAIN_HEAD_MISMATCH", 1))
-        self.assertIn("it is older than the files: it names record 6 as the last one, and here are 7", more[0]["the_key_store"])
+        self.assertIn("it names record 6 as the last one, and here is more, each one this run's own, which it does not know yet: rec-0007.json", more[0]["the_key_store"])
         self.assertIn("the newer keychain back, then the same command again", more[0]["how"])
         self.ks.set_head(run_id, new)
         self.assertEqual(self.refusal("begin", "new-resources")[0], "PREVIOUS_STEP_NOT_PASS")

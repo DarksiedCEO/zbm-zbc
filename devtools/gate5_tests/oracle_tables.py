@@ -1256,11 +1256,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                        {'tuple': ['begun',
                                                   'the writer was released, or left a state file, and did not finish']}]]},
                     'STOP_UNREADABLE': 'STOP_FILE_UNREADABLE:NOT_KNOWN_WHETHER_STOPPED_TRY_AGAIN',
-                    'KEYSTORE_IS_OLDER': 'a power cut took the last write of the keychain, or the keychain was put back from '
-                                         'an older copy. Every file here is right: keep all of them. There are two ways: the '
-                                         'newer keychain back, then the same command again; or `stop`, which stops this run '
-                                         'for good. If the last step starts once per project: look on Railway first what it '
-                                         'did',
                     'KEYSTORE_VALUE': {'re': '[0-9A-Za-z:-]{1,200}', 'flags': 32},
                     'KEYCHAIN_MAY_ASK': 'writing the record: macOS may ask for the keychain password now. There are %d seconds '
                                         'for it. If the command then refuses KEYSTORE_WRITE_FAILED, unlock the keychain and '

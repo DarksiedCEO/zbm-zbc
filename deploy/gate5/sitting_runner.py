@@ -1349,19 +1349,14 @@ def damaged(name):
              'how': 'put the exact file back into this same directory, from a copy, and give the same command again. Without an exact copy this run is lost: '
                     'give `stop` and contact the coordinator'}]
 
-def old_head(seq, last):
-    """Round 23 (N23, rt-splitsecond w4_orphan_write): every record in the directory was read and is this run's own (_load_chain judged each before the head), and the key store names
-    another end than the last of them: the files are right, the key store is not. seq: of its head; last: of the last record."""
-    if seq < last:
-        return [{'the_key_store': 'it is older than the files: it names record %d as the last one, and here are %d, each one this run\'s own' % (seq, last), 'how': KEYSTORE_IS_OLDER}]
+def another_writing(last):
+    """Round 23 (N23, rt-splitsecond w4_orphan_write): every record in the directory was read and is this run's own (_load_chain judged each before the head), and the head names another
+    writing of the last one: the files are right, the key store is not. (A head behind the files: all_damage says it.) last: the number of the last record."""
     return [{'the_key_store': 'it names another writing of rec-%04d.json than the one in this directory. The file here is right and this run\'s own, and so is every other one: keep all of them '
                               'and put nothing back' % last,
              'what_happened': 'a command was killed while the keychain waited (for its password, say), the same command was given again, and the old write came last',
              'how': 'nothing was begun, closed or stopped by that, but this run cannot go on: the runner never corrects the key store. Give `stop` and contact the coordinator. If the last step '
                     'starts once per project: look on Railway first what it did'}]
-
-KEYSTORE_IS_OLDER = ('a power cut took the last write of the keychain, or the keychain was put back from an older copy. Every file here is right: keep all of them. There are two ways: the newer '
-                     'keychain back, then the same command again; or `stop`, which stops this run for good. If the last step starts once per project: look on Railway first what it did')
 
 def no_answer(code):
     """Whether a refusal of the run's own state means that nothing could be read (a locked keychain, a failed read), not that what was read is wrong."""
@@ -1389,7 +1384,10 @@ def all_damage(error, d, known):
         lines.append({'how': 'put ALL of these files back into this same directory, from a copy, exactly as they were, BEFORE you give any command. Then give the same command again. Nothing was '
                              'begun, closed or stopped by that. Without an exact copy of each this run is lost: `stop` stops it for good; contact the coordinator'})
     if any([here[n] for n in past]):
-        lines.append({'the_key_store': 'it is older than the files: %s' % ', '.join(n for n in past if here[n]) + ' is this run\'s own, and the key store does not know it yet', 'how': KEYSTORE_IS_OLDER})
+        lines.append({'the_key_store': 'it is older than the files: it names record %d as the last one, and here is more, each one this run\'s own, which it does not know yet: %s' % (
+            seq, ', '.join(n for n in past if here[n])), 'how': 'a power cut took the '
+                      'last write of the keychain, or the keychain was put back from an older copy. Every file here is right: keep all of them. There are two ways: the newer keychain back, then the '
+                      'same command again; or `stop`, which stops this run for good. If the last step starts once per project: look on Railway first what it did'})
     if any([here[n] is None for n in past]):
         lines.append({'not_from_this_run': [n for n in past if here[n] is None], 'how': 'the runner cannot tell what this is. Move it out of this directory, do not delete it, and give the same command again'})
     return refused_with(str(error), lines or error.more)
@@ -1991,7 +1989,7 @@ def _load_chain(d, m, m_sha, key=None, head=None, ks=None):
         # loads as stopped, and `stop` anchors the STOP record and writes the FAILs.
         tail = UNANCHORED_RECORD
     else:
-        raise refused_with('CHAIN_HEAD_MISMATCH', old_head(h_seq, last))
+        raise refused_with('CHAIN_HEAD_MISMATCH', another_writing(last) if h_seq == last > 0 else damaged('rec-%04d.json' % max(h_seq, 1)))
     out = Chain(chain, prev, stopped, tail)
     if (foreign or strange(d, names, m_sha)) and not out.stopped:
         raise refused_with('RUN_DIR_UNEXPECTED_ENTRY', [{'directory': str(d), 'how': 'something is in it that the runner did not write. Move it out of there, do not delete it, and give the same '

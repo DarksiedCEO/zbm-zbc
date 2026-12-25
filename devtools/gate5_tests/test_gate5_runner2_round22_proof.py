@@ -344,7 +344,8 @@ class Proof(r18.Base):
             st = self.status()[1]
             self.assertEqual(st["stopped"], "UNKNOWN")
             said = json.dumps(st["repair"])
-            for words in ("keep all of them", recs[-1].name, "the newer keychain back", "`stop`"):
+            behind = ", ".join(f.name for f in recs[-back:])
+            for words in ("keep all of them", "names record %d as the last one" % (len(recs) - back), "does not know yet: %s\"" % behind, "the newer keychain back", "`stop`"):
                 self.assertIn(words, said)
             for words in ("remove", "delete", "Move"):
                 self.assertNotIn(words, said)
