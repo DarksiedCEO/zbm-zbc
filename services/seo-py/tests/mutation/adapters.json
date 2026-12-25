@@ -1,0 +1,30 @@
+{
+ "modules": [
+  "src/checks/directory_listings.py",
+  "src/checks/duplicate_listings.py",
+  "src/checks/redirects.py",
+  "src/checks/review_replies.py",
+  "src/checks/shopping_feed.py",
+  "src/checks/ai_crawlers.py",
+  "src/checks/feed_pages.py",
+  "src/checks/structured_data.py",
+  "src/checks/question_answers.py",
+  "src/checks/profile_posts.py"
+ ],
+ "tests": [
+  "tests/test_checks.py",
+  "tests/test_checks_ai_crawlers.py",
+  "tests/test_checks_feed.py",
+  "tests/test_checks_feed_pages.py",
+  "tests/test_checks_local.py",
+  "tests/test_checks_posts.py",
+  "tests/test_checks_questions.py",
+  "tests/test_checks_redirects.py",
+  "tests/test_checks_reviews.py",
+  "tests/test_checks_structured_data.py"
+ ],
+ "cap": 40,
+ "shards": 4,
+ "seed": 1,
+ "timeout_factor": 5
+}

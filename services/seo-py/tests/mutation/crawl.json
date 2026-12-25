@@ -1,0 +1,16 @@
+{
+ "modules": [
+  "src/crawl_contract.py",
+  "src/svc_crawls.py",
+  "src/crawl_report.py",
+  "src/annex_store.py"
+ ],
+ "tests": [
+  "tests/test_crawl_upload.py",
+  "tests/test_crawl_audit.py"
+ ],
+ "cap": 80,
+ "shards": 10,
+ "seed": 1,
+ "timeout_factor": 5
+}
