@@ -1,0 +1,5 @@
+{
+ "go": false,
+ "service": "arachne-py",
+ "shards": 2
+}
