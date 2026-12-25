@@ -1,13 +1,11 @@
 """The programs of the walk, each started as it is started in production, all on 127.0.0.1.
 
-Real: ``python -m arachne`` (crawl, export), ``python -m api`` of seo-py and the child that judges, in production mode
+Real: ``python -m arachne`` (crawl, export, send), ``python -m api`` of seo-py and the child that judges, in production mode
 with durable folders. Stand-ins: the evidence ledger (its contract, over HTTP; ledger-rust is not built here) and
-Compliance (38), with compliance-py's own answer. ``Sender`` stands in for Arachne's sender until that command exists."""
+Compliance (38), with compliance-py's own answer."""
 
 from __future__ import annotations
 
-import base64
-import gzip
 import hashlib
 import json
 import os
@@ -108,6 +106,7 @@ class House:
             s.bind(("127.0.0.1", 0))
             self.port = s.getsockname()[1]
         self.plain = {"PATH": os.environ["PATH"], "HOME": str(folder), "TMPDIR": str(folder)}
+        self.to_seo = {"ARACHNE_SEO_TOKEN": derived("service"), "ARACHNE_SEO_CALLER_TOKEN": CALLERS["seo_agent"]}
         self.ledger = {"LEDGER_SERVICE_URL": self.near.url, "LEDGER_SERVICE_TOKEN": derived("ledger")}
         self.env = self.plain | self.ledger | {
             "SEO_SERVICE_TOKEN": derived("service"), "SEO_CALLER_TOKENS": json.dumps(CALLERS),
@@ -176,7 +175,7 @@ class House:
 
     def arachne(self, *args: str) -> subprocess.Popen:
         return subprocess.Popen(
-            [sys.executable, "-B", "-m", "arachne", *args], cwd=ARACHNE, env=self.plain | self.ledger,
+            [sys.executable, "-B", "-m", "arachne", *args], cwd=ARACHNE, env=self.plain | self.ledger | self.to_seo,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
     def crawling(self, tid: str, *more: str, crawl: str | None = None) -> subprocess.Popen:
@@ -208,7 +207,7 @@ class House:
 
 
 class Sender:
-    """STAND-IN for ``python -m arachne send`` (notes: rr-coord/INTERFACES.md). To be deleted when that exists."""
+    """What two hands do with a finished crawl: Andre opens the upload for his client, and Arachne sends it."""
 
     def __init__(self, house: House, tid: str, crawl: str) -> None:
         self.house, self.tid, self.crawl = house, tid, crawl
@@ -217,33 +216,30 @@ class Sender:
         self.busy = 0
 
     def opens(self) -> httpx.Response:
-        """Andre's own act for a client: the sender never has his token."""
+        """In the dashboard, with the crawl's summary: the crawler never has Andre's token."""
         r = self.house.ask("POST", f"/tenants/{self.tid}/crawls", {"summary": self.summary, "record_is_complete": True},
                            andre=True)
         self.upload = r.json().get("upload_id")
         return r
 
-    def pieces(self) -> None:
-        seq = 0
-        for stream in ("pages", "links", "robots"):
-            data = gzip.compress(self.house.exported(self.tid, self.crawl, stream))
-            for i in range(0, len(data), 90_000):
-                seq += 1
-                self.house.did("POST", f"/tenants/{self.tid}/crawls/{self.upload}/pieces", {
-                    "seq": seq, "stream": stream, "data_b64": base64.b64encode(data[i:i + 90_000]).decode()},
-                    caller="seo_agent")
+    def sending(self) -> subprocess.Popen:
+        return self.house.arachne("send", "--data", str(self.house.folder / "crawls" / self.tid), "--tenant", self.tid,
+                                  "--crawl", self.crawl, "--to", f"http://127.0.0.1:{self.house.port}")
 
-    def finish(self) -> httpx.Response:
-        body = {"request_id": str(uuid.uuid4())}
+    def told(self, run: subprocess.Popen) -> tuple[int, dict]:
+        out, err = run.communicate(timeout=300)
+        assert out, err[-3000:]
+        return run.returncode, json.loads(out.splitlines()[-1])
+
+    def send(self) -> tuple[int, dict]:
+        """Again for as long as it says: not now, another crawl is being judged."""
         while True:
-            r = self.house.ask("POST", f"/tenants/{self.tid}/crawls/{self.upload}/finish", body, caller="seo_agent")
-            if r.status_code != 503 or r.json()["detail"] != "CRAWL_JUDGE_BUSY":
-                return r
+            code, last = self.told(self.sending())
+            if (code, last["reason"]) != (4, "CRAWL_JUDGE_BUSY"):
+                return code, last
             self.busy += 1
-            time.sleep(0.2)
 
-    def all(self) -> httpx.Response:
+    def all(self) -> tuple[int, dict]:
         r = self.opens()
         assert r.status_code == 201, r.text
-        self.pieces()
-        return self.finish()
+        return self.send()

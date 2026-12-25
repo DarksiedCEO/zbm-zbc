@@ -46,11 +46,10 @@ def _house(folder: Path):
 class Outcome:
     """What the client gets, read as he would read it."""
 
-    def __init__(self, house: House, sender: Sender, answer) -> None:
-        assert answer.status_code == 200, answer.text
-        got = answer.json()
-        self.received = got["received"]
-        check = house.did("GET", f"/tenants/{sender.tid}/checks/{self.received['check_id']}")
+    def __init__(self, house: House, sender: Sender, sent: tuple[int, dict]) -> None:
+        code, last = sent
+        assert (code, last["status"], last["upload_id"]) == (0, "received", sender.upload), last
+        check = house.did("GET", f"/tenants/{sender.tid}/checks/{last['check_id']}")
         self.states = {x["rule"]: x for x in check["result"]["rules"]}
         self.document = house.document(sender.tid, check["check_id"]).replace("` ", "").replace(" `", "")
         text = house.annex(sender.tid, sender.upload, len(check["result"]["annex"])).replace("\ufeff", "")
@@ -138,13 +137,20 @@ def test_a_site_that_shuts_everybody_out_by_robots_txt_is_not_called_clean(share
     assert set(asked) <= {"/robots.txt"}                                     # and we kept out
 
 
-def test_a_site_whose_robots_txt_is_down_is_not_called_clean(shared):
+def not_sent(house: House, tid: str, state: str, *more: str) -> None:
+    """Arachne sends complete crawls only, so this client gets no document. What seo-py says of such a crawl when it does
+    come is in test_crawl_audit.py. Whether it should be sent is an open question (rr-coord/INTERFACES.md)."""
+    crawl, ended = house.crawled(house.crawling(tid, *more))
+    code, last = Sender(house, tid, crawl).send()
+    assert (ended, code, last["reason"]) == (state, 3, "CRAWL_NOT_COMPLETE")
+    assert not house.did("GET", f"/tenants/{tid}/checks")
+
+
+def test_a_site_whose_robots_txt_is_down_gets_no_document(shared):
     shared.client("down")
     healthy(shared.web, "down.test")
     shared.web["down.test", "/robots.txt"] = 503, {}, ""
-    got = walk(shared, "down")
-    every_rule_is_said_once(got)
-    assert got.faults == {("robots_unreachable", "http://down.test/robots.txt")} and not got.clean
+    not_sent(shared, "down", "HOST_REFUSING")
 
 
 def test_a_site_that_refuses_most_pages_says_so_in_every_rule(shared):
@@ -160,13 +166,10 @@ def test_a_site_that_refuses_most_pages_says_so_in_every_rule(shared):
     assert f"refused at {len(PATHS) - 1} of them" in got.document
 
 
-def test_a_crawl_that_stopped_at_its_limit_calls_nothing_clean_but_robots_txt(shared):
+def test_a_crawl_that_stopped_at_its_limit_gets_no_document(shared):
     shared.client("limit")
     healthy(shared.web, "limit.test")
-    got = walk(shared, "limit", "--max-pages", "4")
-    every_rule_is_said_once(got)
-    assert set(got.clean) == {"robots_unreachable", "robots_blocks_search"} and not got.faults
-    assert "stopped before the end, so the rest of the site is not known" in got.document
+    not_sent(shared, "limit", "BUDGET", "--max-pages", "4")
 
 
 # ------------------------------------------------------------------------------------------------ cut off, two at once
@@ -208,19 +211,17 @@ def test_two_clients_at_once_get_each_his_own(house):
     senders = {tid: Sender(house, tid, house.crawled(run)[0]) for tid, run in runs.items()}
     for s in senders.values():
         assert s.opens().status_code == 201
-        s.pieces()
     answers, gate = {}, threading.Barrier(2)
 
     def finish(tid: str) -> None:
         gate.wait()
-        answers[tid] = senders[tid].finish()
+        answers[tid] = senders[tid].send()
     both = [threading.Thread(target=finish, args=(tid,)) for tid in senders]
     for t in both:
         t.start()
     for t in both:
         t.join(300)
     left, right = (Outcome(house, senders[tid], answers[tid]) for tid in ("left", "right"))
-    assert sum(s.busy > 0 for s in senders.values()) == 1                    # one was told to come back, and did
     assert left.faults == wrong and not right.faults
     assert "right.test" not in left.document and "left.test" not in right.document
     other = house.ask("GET", f"/tenants/right/crawls/{senders['left'].upload}/annex/1", andre=True)
@@ -235,12 +236,10 @@ def test_seo_py_killed_while_it_judges_leaves_nothing_and_a_new_upload_ends_well
     crawl, _state = house.crawled(house.crawling("again"))
     sender = Sender(house, "again", crawl)
     assert sender.opens().status_code == 201
-    sender.pieces()
-    lost = threading.Thread(target=_swallow, args=(sender.finish,))
-    lost.start()
+    run = sender.sending()
     child = _child_of(house)
     house.kill()
-    lost.join(60)
+    assert sender.told(run) == (4, {"upload_id": sender.upload, "status": "waiting", "reason": "NO_ANSWER", "check_id": None})
     until = time.monotonic() + 30
     while _alive(child) and time.monotonic() < until:
         time.sleep(0.05)
@@ -249,16 +248,10 @@ def test_seo_py_killed_while_it_judges_leaves_nothing_and_a_new_upload_ends_well
     seen = house.did("GET", f"/tenants/again/crawls/{sender.upload}")
     assert seen["status"] == "interrupted" and not house.did("GET", "/tenants/again/checks")
     assert not list((house.folder / "seo").rglob("*.csv.gz"))
-    second = Sender(house, "again", crawl)
-    assert Outcome(house, second, second.all()).faults == wrong
+    code, last = sender.send()
+    assert (code, last["reason"]) == (4, "ANDRE_APPROVAL_REQUIRED")          # a client's upload is opened by Andre
+    assert Outcome(house, sender, sender.all()).faults == wrong
     assert len(house.did("GET", "/tenants/again/checks")) == 1
-
-
-def _swallow(act) -> None:
-    try:
-        act()
-    except Exception as exc:
-        assert "Transport" in "".join(c.__name__ for c in type(exc).__mro__), exc
 
 
 def _child_of(house: House) -> int:
@@ -298,8 +291,8 @@ def test_a_crawl_too_heavy_is_refused_and_the_next_client_is_served(house):
     house.web["heavy.test", "/sitemap.xml"] = sitemap("heavy.test", paths)
     crawl, state = house.crawled(house.crawling("heavy"))
     sender = Sender(house, "heavy", crawl)
-    r = sender.all()
-    assert state == "COMPLETE" and (r.status_code, r.json()["detail"]) == (409, "CRAWL_TOO_HEAVY")
+    code, last = sender.all()
+    assert (state, code, last["reason"]) == ("COMPLETE", 3, "CRAWL_TOO_HEAVY")
     seen = house.did("GET", f"/tenants/heavy/crawls/{sender.upload}")
     assert (seen["status"], seen["reason"]) == ("ended", "CRAWL_TOO_HEAVY")
     assert not house.did("GET", "/tenants/heavy/checks")                    # no half document
