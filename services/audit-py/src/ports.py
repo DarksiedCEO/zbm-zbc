@@ -15,6 +15,25 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Protocol
 
+# What can be wrong in our own setup of the scan. Found before the invoice (``Audit.ready``); after the payment each of
+# them would mean: he has paid and gets no report. The first three are about the way to the orchestrator, the others
+# are its own words (``DryRunResult`` there).
+SCAN_SETUP = frozenset(
+    {
+        "ORCHESTRATOR_REFUSED",
+        "ORCHESTRATOR_NOT_BY_THE_EDGE",
+        "DRY_RUN_OFF",
+        "LEDGER_REFUSED",
+        "LEDGER_ROUTE_REFUSED",
+        "LEDGER_BROKEN",
+        "LEDGER_UNREADABLE",
+        "DETECTION_REFUSED",
+        "DETECTION_ROUTE_REFUSED",
+        "DETECTION_UNREADABLE",
+    }
+)
+SCAN_SILENT = {"LEDGER_SILENT": "ledger", "DETECTION_SILENT": "detection"}  # a neighbour that gave it no answer
+
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{1,48}\Z")
 
 
@@ -103,6 +122,7 @@ class Audit(Protocol):
     def check_access(self, client: str) -> bool: ...  # ready; or not yet
     def access_gone(self, client: str) -> bool: ...
     def measure(self, client: str) -> dict | None: ...  # {readable: yes|no, orders, reason}; None: nothing to measure
+    def ready(self) -> list[str]: ...  # what would stop any audit now: words of SCAN_SETUP, SCAN_SILENT; []: nothing
     def run(self, client: str, job: str, try_no: int) -> Result: ...
     def document(self, client: str, result: bytes) -> bytes: ...
 

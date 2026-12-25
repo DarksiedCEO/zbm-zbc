@@ -512,6 +512,7 @@ def causes():
 
     import net_detection
     import net_finance
+    import ports
     import worker
 
     found = {o.code for row in st.TABLE.values() for o in row.values() if isinstance(o, st.Hold)}
@@ -526,6 +527,7 @@ def causes():
     told = {"stop", "reject", "NEW_ADDRESS", "DEADLINE", "MONEY_ARRIVED", "PAID", "ISSUED"}
     found |= {w for w in stays if isinstance(w, str) and w.isupper()} - told
     found = {w for w in found if w.isupper()} | net_finance.ANDRE  # without a compared word such as "none"
+    found |= ports.SCAN_SETUP
     return found | (set(net_detection.WAIT) - net_detection.QUIET) | {net_detection.OUR_FAULT, "COUNT_NOT_EXACT"}
 
 

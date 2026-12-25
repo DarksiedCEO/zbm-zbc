@@ -99,6 +99,7 @@ class World:
         self.scan_on_ledger = True
         self.size: dict = {}
         self.tried: set[str] = set()
+        self.wrong_setup: list[str] = []  # what a dry run of the scan finds
         self.andre: str | None = None
         self.late: set[str] = set()
         self.heard, self.says_time = 0, True  # how often the ledger was asked for the time only
@@ -559,6 +560,9 @@ class DetectionS(_S):
 
 
 class OrchestratorS(_S):
+    def dry_run(self):
+        return self.w.step("orchestrator.dry_run", lambda: list(self.w.wrong_setup))
+
     def scan(self, client):
         def effect():
             self.w.count["scans made"] = k = self.w.count.get("scans made", 0) + 1

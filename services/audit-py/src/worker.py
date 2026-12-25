@@ -25,7 +25,7 @@ from errors import BrokenLog, LookAgain, Unavailable
 from journal import Journal
 from ledger import canonical, sha
 from links import CannotSay, ReportLinks, token_sha
-from ports import Neighbours, NewTry, No, NotAskedAgain, NotYet, Silent
+from ports import SCAN_SETUP, SCAN_SILENT, Neighbours, NewTry, No, NotAskedAgain, NotYet, Silent
 from settings import Settings
 
 DEADLINE = pay_link.DEADLINE
@@ -35,7 +35,7 @@ RETRY = (1, 5, 15, 60)  # minutes; then hourly
 WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED, st.CLOSING, st.REFUND_DUE)
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
 LATE_AFTER = timedelta(days=7)  # from the payment: then the client hears once that it takes longer
-OUR_SETUP = frozenset({"CONNECTIONS_NOT_CONFIGURED", "AUDIT_CHECKS_OFF"})
+OUR_SETUP = frozenset({"CONNECTIONS_NOT_CONFIGURED", "AUDIT_CHECKS_OFF"}) | SCAN_SETUP
 A_YES_IS_FRESH = timedelta(minutes=10)  # an older "the store can be read" is asked for again before the invoice
 # what only the client can do about his store before the invoice: he is reminded as for a store that is not connected
 CLIENTS_PART = frozenset(
@@ -164,7 +164,7 @@ class Worker:
     def _hold(self, j: Job, why: str, detail: str) -> None:
         if (j.hold, j.hold_detail) != (why, detail):
             self.write("held", j, code=why, detail=detail)
-        self._alert(j, why)
+        self._alert(j, detail if detail in OUR_SETUP else why)  # each fault of ours by its name, so each one once
 
     def _move(self, j: Job, to: str, event: str, why: str) -> None:
         with self.journal.lock:
@@ -705,6 +705,18 @@ class Worker:
             return st.EV_YES, "CONNECTED"
         return self._measured(j)
 
+    def _a_scan_would_run(self, j: Job) -> None:
+        """Before each new invoice, and never from memory. What is wrong here is ours: a hold, so the client's days do
+        not run, and he hears nothing."""
+        wrong = self._ask(j, "audit", self.near.audits[j.product].ready)
+        ours = [w for w in wrong if w in SCAN_SETUP]
+        for w in ours:
+            self._alert(j, w)
+        if ours:
+            raise No(ours[0])
+        for w in wrong:
+            raise _named(Silent(w), SCAN_SILENT.get(w, "audit"))
+
     def why_not(self, j: Job) -> str | None:
         """Why this store cannot be audited, as it was measured."""
         said = [c.facts.get("reason") for k, c in j.calls.items() if ":measure" in k and c.answer == "yes"]
@@ -757,6 +769,7 @@ class Worker:
                 raise No("CONTRACT_GONE")
             self._fits(j, msa, sows)
         if drafted is None:  # once Finance was asked there may be an invoice: then the store holds nothing up
+            self._a_scan_would_run(j)
             found = self._still_readable(j)
             if found is None or found[0] != st.EV_YES:
                 return found

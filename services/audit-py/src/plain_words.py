@@ -20,6 +20,7 @@ class Plain(NamedTuple):
 ITSELF = "You have nothing to do."
 WAITS = "the order waits. Nothing is lost and nobody is charged."
 PAID_WAITS = "the client has paid and waits for his report. After a week he gets one mail that it takes longer."
+NO_INVOICE = "no store audit gets an invoice. The client hears nothing of it, and his days do not count."
 CLOSES = "the order closes by itself on day 14, and nobody is charged."
 
 WORDS: dict[str, Plain] = {
@@ -59,6 +60,66 @@ WORDS: dict[str, Plain] = {
         "Without them a client would pay and get no report. This is our fault, not the client's.",
         "Have the payment check and the catalog reading switched on. The client hears nothing of it.",
         "no store audit gets an invoice.",
+    ),
+    "ORCHESTRATOR_REFUSED": Plain(
+        "Our own setup is wrong: the scanner does not know the audit desk",
+        "The token that the desk shows to the scanner is not the right one. This is our fault, not the client's.",
+        "Have the same token set at both.",
+        NO_INVOICE,
+    ),
+    "ORCHESTRATOR_NOT_BY_THE_EDGE": Plain(
+        "Our own setup is wrong: the audit desk calls the scanner at the wrong address",
+        "The scanner only answers at its public address, and the desk calls it at an inner one.",
+        "Have the scanner's public address set at the desk.",
+        NO_INVOICE,
+    ),
+    "DRY_RUN_OFF": Plain(
+        "Our own setup is missing: the scanner's test is switched off",
+        "Before each invoice we test whether a scan would run through. The scanner does not offer that test.",
+        "Have the test switched on at the scanner.",
+        NO_INVOICE,
+    ),
+    "LEDGER_REFUSED": Plain(
+        "Our own setup is wrong: the ledger does not know the scanner",
+        "The scanner's token for the ledger is not the right one. A paid scan would have failed.",
+        "Have the ledger's token set at the scanner.",
+        NO_INVOICE,
+    ),
+    "LEDGER_ROUTE_REFUSED": Plain(
+        "Our own setup is wrong: the scanner has no right to use the ledger",
+        "The ledger knows the scanner and does not let it in. A paid scan would have failed.",
+        "Have the scanner's rights at the ledger set.",
+        NO_INVOICE,
+    ),
+    "LEDGER_BROKEN": Plain(
+        "The ledger says that its own records do not fit together",
+        "The chain of its records is broken, so no scan may write to it.",
+        "Have it looked at today. This is more than a wrong setting.",
+        NO_INVOICE,
+    ),
+    "LEDGER_UNREADABLE": Plain(
+        "Our own setup is wrong: the scanner does not reach the ledger",
+        "What answers at the ledger's address does not answer like the ledger.",
+        "Have the ledger's address at the scanner checked.",
+        NO_INVOICE,
+    ),
+    "DETECTION_REFUSED": Plain(
+        "Our own setup is wrong: the scanner's signature is refused",
+        "The scanner signs with a key that the checks do not accept. A paid scan would have failed.",
+        "Have the same key set at the scanner and at detection.",
+        NO_INVOICE,
+    ),
+    "DETECTION_ROUTE_REFUSED": Plain(
+        "Our own setup is wrong: a check of the audit is closed to the scanner",
+        "The scanner is known, and one of the checks does not let it in. A paid scan would have failed.",
+        "Have it looked at: detection is probably an older version than the scanner.",
+        NO_INVOICE,
+    ),
+    "DETECTION_UNREADABLE": Plain(
+        "Our own setup is wrong: the scanner and the checks do not understand each other",
+        "One of the checks gave an answer that the scanner cannot use. A paid scan would have failed.",
+        "Have it looked at: the two are probably of different versions.",
+        NO_INVOICE,
     ),
     "PAYMENT_METHODS_REFUSED": Plain(
         "A client's key does not let us read how an order was paid",

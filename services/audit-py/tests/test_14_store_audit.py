@@ -8,7 +8,7 @@ import pytest
 from net_detection import NO, SILENT, WAIT, HttpDetection
 from net_orchestrator import HttpOrchestrator
 from plugs import StoreAudit
-from ports import No, NotYet, Silent
+from ports import SCAN_SETUP, SCAN_SILENT, No, NotYet, Silent
 from standins import World, order, page, tap
 from store_programs import KEY, KID, OPERATOR, REASONS, DetectionProgram, OrchestratorProgram
 from test_03_walks import STRAIGHT, mails
@@ -575,3 +575,117 @@ def test_a_question_about_the_store_is_never_taken_for_a_draft(tmp_path, fault):
         assert "INVOICE_NOT_KNOWN" not in j.alerts and w.count.get("finance.find", 0) == 0
     else:
         assert list(w.by_request) == [f"{job}:invoice:0"]
+
+
+# ---- the dry run: would a scan run through? Asked before every new invoice
+SILENCES = sorted(SCAN_SILENT)
+
+
+def setup_wrong(w, word):
+    """Each fault as it would come: at the door of the orchestrator, or as its own word."""
+    o = w.orchestrator
+    if word == "ORCHESTRATOR_REFUSED":
+        o.token = "another"
+    elif word == "ORCHESTRATOR_NOT_BY_THE_EDGE":
+        o.by_the_edge = False
+    elif word == "DRY_RUN_OFF":
+        o.dry_run_on = False
+    else:
+        o.wrong = [word]
+
+
+def setup_right(w):
+    o = w.orchestrator
+    o.token, o.by_the_edge, o.dry_run_on, o.wrong = OPERATOR, True, True, []
+
+
+@pytest.mark.parametrize("word", sorted(SCAN_SETUP))
+def test_no_invoice_while_a_scan_could_not_run(tmp_path, word):
+    """Wrong signing key, wrong ledger token, not through the edge ...: found before the money. It is our fault: Andre
+    hears its name once, the client nothing, and his fourteen days do not run."""
+    w, desk, job = at_access(tmp_path)
+    setup_wrong(w, word)
+    for _ in range(16 * 24):
+        desk.tick()
+        w.clock.advance(hours=1)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold, j.hold_detail, w.invoices) == ("INVOICE", "INVOICE_REFUSED", word, {})
+    told = [r["data"]["code"] for r in desk.log.records if r["kind"] == "alert"]
+    assert told.count(word) == 1 and "INVOICE_REFUSED" not in told
+    held = [r["data"]["detail"] for r in desk.log.records if r["kind"] == "held"]
+    assert held.count(word) == 1 and held[-1] == word
+    assert [b["kind"] for b in w.sent.values() if b["kind"] != "for_andre"] == []
+    setup_right(w)
+    w.walk(desk, job, to="DELIVERED")
+    assert j.state == "DELIVERED" and w.orchestrator.scans == 1
+
+
+def test_andre_hears_all_that_is_wrong_at_once_and_a_new_fault_by_its_own_name(tmp_path):
+    w, desk, job = at_access(tmp_path)
+    w.orchestrator.wrong = ["LEDGER_SILENT", "LEDGER_REFUSED", "DETECTION_REFUSED"]
+    desk.tick()
+    j = desk.book.jobs[job]
+    assert {"LEDGER_REFUSED", "DETECTION_REFUSED"} <= set(j.alerts) and j.hold_detail == "LEDGER_REFUSED"
+    w.orchestrator.wrong = ["DETECTION_ROUTE_REFUSED"]
+    w.clock.advance(hours=2)
+    desk.tick()
+    assert "DETECTION_ROUTE_REFUSED" in j.alerts and w.invoices == {}
+
+
+@pytest.mark.parametrize("word", SILENCES)
+def test_a_neighbour_that_gives_the_scanner_no_answer_is_a_silence_with_its_name(tmp_path, word):
+    w, desk, job = at_access(tmp_path)
+    w.orchestrator.wrong = [word]
+    desk.tick()
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold, j.silent, w.invoices) == ("INVOICE", None, SCAN_SILENT[word], {})
+    w.clock.advance(minutes=2)
+    w.orchestrator.wrong = []
+    desk.tick()
+    assert len(w.invoices) == 1
+
+
+def test_the_dry_run_is_asked_before_each_new_invoice_and_never_from_memory(tmp_path):
+    w, desk, job = held_before_the_invoice(tmp_path)
+    assert w.orchestrator.dry_runs == 0
+    w.orchestrator.wrong = ["DETECTION_REFUSED"]
+    for _ in range(9):
+        w.clock.advance(hours=1)
+        desk.tick()
+    asked_before = w.orchestrator.dry_runs
+    assert asked_before >= 2 and w.invoices == {} and asked(w) == 1  # the store is not asked for nothing
+    w.orchestrator.wrong = []
+    w.clock.advance(hours=1)
+    desk.tick()
+    assert len(w.invoices) == 1 and w.orchestrator.dry_runs == asked_before + 1 and asked(w) == 2
+    w.orchestrator.wrong = ["DETECTION_REFUSED"]  # there is an invoice now: nothing here holds the payment up
+    w.walk(desk, job, to="AUDIT")
+    assert desk.book.jobs[job].state == "AUDIT" and w.orchestrator.dry_runs == asked_before + 1
+
+
+@pytest.mark.parametrize(
+    "status, body, why",
+    [
+        (200, {"ready": True, "wrong": ["LEDGER_REFUSED"]}, "UNREADABLE"),
+        (200, {"ready": False, "wrong": []}, "UNREADABLE"),
+        (200, {"ready": 1, "wrong": []}, "UNREADABLE"),
+        (200, {"ready": True}, "UNREADABLE"),
+        (200, {"ready": False, "wrong": ["A_NEW_WORD"]}, "UNREADABLE"),
+        (200, {"ready": False, "wrong": [["LEDGER_REFUSED"]]}, "UNREADABLE"),
+        (200, [], "UNREADABLE"),
+        (400, {}, "ORCHESTRATOR_ANSWERS_400"),
+        (429, {}, "ORCHESTRATOR_ANSWERS_429"),
+        (502, {}, "NO_ANSWER"),
+        (302, {}, "NO_ANSWER"),
+    ],
+)
+def test_only_a_clear_answer_of_the_dry_run_counts(status, body, why):
+    o = HttpOrchestrator("https://orchestrator.example", OPERATOR, answers(status, json=body))
+    with pytest.raises(Silent) as e:
+        o.dry_run()
+    assert e.value.code == why
+
+
+def test_an_orchestrator_from_before_the_dry_run_is_no_yes():
+    o = HttpOrchestrator("https://orchestrator.example", OPERATOR, answers(404))
+    assert o.dry_run() == ["DRY_RUN_OFF"]
