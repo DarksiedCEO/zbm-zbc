@@ -2141,7 +2141,7 @@ class Run:
             try:
                 fsync_dir(self.d)  # round 22 (R22-Q1): its name too, before the head can name it: a power cut in between still reads as a crash
                 new = [i for i in identities if i not in claims]
-                for identity in new or ([sha(data)] if starts else []):  # round 23 (N16): the same files again: this try claims its own bytes
+                for identity in [*new, *([sha(data)] if starts else [])]:  # round 23 (N16), round 25 (REV-1): every try of a one-time step claims its own bytes, also when its files are new
                     claim_held(identity, self.m['run_id'], name, self.ks)
                 self._commit(tmp, r, seq, sha(data), live)
             finally:
