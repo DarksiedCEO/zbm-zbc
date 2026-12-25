@@ -13,7 +13,7 @@ import pytest
 
 import rr_report_html
 from _audit_world import (DEAD, EMPTY, FREE, MIN_AGE, STACKED, UNBUYABLE, UNPAID, UNPAID_T, Link, Made, Page, World,
-                          _seen, catalog, expected_dead, expected_empty, expected_products, expected_stacked,
+                          _seen, catalog, elsewhere, expected_dead, expected_empty, expected_products, expected_stacked,
                           expected_unpaid, nodes, random_world)
 from _report_html_fx import AT, make_scan
 from _store_fakes import FakeShopify, cost
@@ -24,7 +24,8 @@ REASON = {
     "refund": "refund", "not paid": "has not come in", "automatic": "automatic", "shipping": "shipping",
     "gift card": "gift card in the basket",
     "later paid order": "a later paid order has the same items", "too new": "too new to judge",
-    "typed": "typed in as an address", "other page": "another kind of page"}
+    "typed": "typed in as an address"}
+LINK = ("menu link to a product or collection", "menu links to products and collections")
 
 
 def page_of(w: World, tmp_path, monkeypatch, **kw) -> Page:
@@ -32,11 +33,13 @@ def page_of(w: World, tmp_path, monkeypatch, **kw) -> Page:
     return Page(rr_report_html.render_html(scan))
 
 
-def check(page: Page, title: str, want, unit: str) -> None:
+def check(page: Page, title: str, want, unit: str, many: str = "", beyond: int = 0) -> None:
     line = page.checks.get(title)
     assert line is not None, f"{title}: no line on the page"
-    units = unit if want.read == 1 else unit + "s"
-    if not want.looked:
+    units = unit if want.read == 1 else many or unit + "s"
+    if not want.read and beyond:
+        assert line.startswith("Nothing to check. Your menus have no link to a product or collection."), line
+    elif not want.looked:
         assert line.startswith("Could not check."), line
         assert "othing found" not in line, line
     elif want.found:
@@ -60,8 +63,10 @@ def check_all(w: World, tmp_path, monkeypatch) -> Page:
     page = page_of(w, tmp_path, monkeypatch)
     check(page, STACKED, expected_stacked(w), "order")
     check(page, UNPAID_T, expected_unpaid(w), "order")
-    check(page, DEAD, expected_dead(w), "menu link")
-    check(page, EMPTY, expected_empty(w), "menu link")
+    check(page, DEAD, expected_dead(w), *LINK, beyond=elsewhere(w))
+    check(page, EMPTY, expected_empty(w), *LINK, beyond=elsewhere(w))
+    told = re.findall(r"Your menus also have ([0-9,]+) links? to (?:another page|other pages), such as", page.text)
+    assert [int(n) for n in told] == [elsewhere(w)] * bool(elsewhere(w))        # once, with the number
     for title, want in zip((UNBUYABLE, FREE), expected_products(w)):
         check(page, title, want, "product")
     want, line = expected_unpaid(w), page.checks[UNPAID_T]
@@ -146,6 +151,27 @@ def test_l10_the_amount_names_the_orders_that_have_one(tmp_path, monkeypatch):
     w = World((Made(1, 2, codes=2), *(Made(i, i, "PARTIALLY_PAID", codes=2) for i in range(2, 11))))
     page = page_of(w, tmp_path, monkeypatch)
     assert page.text.count("on 1 of 10 orders; 9 have no amount") == 2        # the first screen and the section
+
+
+ORDINARY = (Link(1, "home"), Link(2, "all products"), Link(3, "page"), Link(4, "blog"), Link(5, "policy"),
+            Link(6, "search"), Link(7, "article"), Link(8, "all collections"))
+
+
+@pytest.mark.parametrize("links", [ORDINARY, (*ORDINARY, Link(9, "good"), Link(10, "full")), (Link(1, "page"),)])
+def test_links_to_other_pages_do_not_spoil_the_all_clear(links, tmp_path, monkeypatch):
+    """The menu Shopify makes for a new store is home, all products and a contact page."""
+    page = check_all(World(tuple(Made(i, i) for i in range(1, 31)), links), tmp_path, monkeypatch)
+    assert "real result" in page.text and "all-clear" not in page.text and "Not judged" not in page.checks[DEAD]
+    assert "This check does not cover" in page.checks[DEAD] and "does not cover" not in page.checks[EMPTY]
+
+
+def test_links_to_other_pages_do_not_make_up_for_a_typed_address(tmp_path, monkeypatch):
+    """L4: one typed address among nine product links is ten percent; twenty links elsewhere change nothing."""
+    many = tuple(Link(100 + i, "page") for i in range(20))
+    w = World((Made(1, 1),), (*(Link(i, "good") for i in range(1, 9)), Link(9, "typed"), *many))
+    page = check_all(w, tmp_path, monkeypatch)
+    assert "Nothing found in the 8 of 9 menu links to products and collections we could judge." in page.checks[DEAD]
+    assert "real result" not in page.text
 
 
 def test_only_a_page_with_every_question_answered_says_it_is_a_real_result(tmp_path, monkeypatch):

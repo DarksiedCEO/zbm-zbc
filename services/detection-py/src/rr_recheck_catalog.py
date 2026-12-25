@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from agents import broken_store_flows as bsf
 from zbm_schema import Finding
-from zbm_schema.catalog import CATALOG_GAP_SPECS, CatalogMenuItem, StoreCatalog
+from zbm_schema.catalog import CATALOG_GAP_SPECS, OWN_LINK, CatalogMenuItem, StoreCatalog
 
 WHOLE_PART_GAPS = frozenset({"products_truncated_by", "collections_truncated_by", "menus_truncated_by",
                              "menu_items_capped", "menu_items_bad_id"})
@@ -37,11 +37,14 @@ if set(CATALOG_GAP_SPECS) != WHOLE_PART_GAPS | set(ENTITY_GAP_REASONS) or WHOLE_
 
 def _link_unresolved(item: CatalogMenuItem) -> bool:
     """A PRODUCT or COLLECTION link BSF-1/BSF-2 skip: no target the read could resolve, or one of the other kind."""
+    if item.leads_to in ("unknown", *OWN_LINK):        # of a resolved catalog: an address nobody can place
+        return True
     return item.type in ("PRODUCT", "COLLECTION") and (item.target_id is None or item.target_kind_mismatch)
 
 
 def entity_gaps(catalog: StoreCatalog) -> dict[str, frozenset[str]]:
     """Entity id -> the ``CATALOG_GAPS`` counters that entity is counted in (only entities with a gap)."""
+    catalog = catalog.resolved()
     out: dict[str, set[str]] = {}
     collections = {c.collection_id: c for c in catalog.collections}
     for item in catalog.menu_items:

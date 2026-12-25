@@ -25,7 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_serializer, model_validator
 
 from .limits import HANDLE_PATTERN, Id
 from .money import ExactBool, ExactInt, Money
@@ -68,6 +68,9 @@ ProductStatus = Literal["ACTIVE", "ARCHIVED", "DRAFT", "UNLISTED"]
 InventoryPolicy = Literal["CONTINUE", "DENY"]
 MenuItemType = Literal["ARTICLE", "BLOG", "CATALOG", "COLLECTION", "COLLECTIONS", "CUSTOMER_ACCOUNT_PAGE",
                        "FRONTPAGE", "HTTP", "METAOBJECT", "PAGE", "PRODUCT", "SEARCH", "SHOP_POLICY"]
+
+# Where a link typed in as an address leads (store_connector/typed_link.py). The address itself is never kept.
+LeadsTo = Literal["outside", "own_collection", "own_other", "own_product", "unknown"]
 
 # Canonical numeric ids only: a leading zero is refused (R2), so string equality is numeric equality.
 PRODUCT_ID_PATTERN = r"^shopify-product-[1-9][0-9]{0,19}$"
@@ -144,6 +147,22 @@ class CatalogMenuItem(_Strict):
     depth: ExactInt = Field(ge=1, le=MAX_MENU_DEPTH)
     # shopify-product-<n> / shopify-collection-<n> for PRODUCT / COLLECTION items whose resourceId parsed; else None
     target_id: TargetId | None = None
+    # HTTP items only, and never written when there is none: the word, and the handle beside own_product/own_collection
+    leads_to: LeadsTo | None = None
+    leads_to_handle: Handle | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler):
+        out = handler(self)
+        return {k: v for k, v in out.items() if v is not None or k not in ("leads_to", "leads_to_handle")}
+
+    @model_validator(mode="after")
+    def _word_fits(self):
+        if self.leads_to is not None and self.type != "HTTP":
+            raise ValueError("only a typed link leads to a word")
+        if (self.leads_to_handle is not None) != (self.leads_to in ("own_product", "own_collection")):
+            raise ValueError("a handle belongs to a product or a collection of the shop's own")
+        return self
 
     @property
     def target_kind_mismatch(self) -> bool:
@@ -157,6 +176,9 @@ class CatalogMenuItem(_Strict):
         if self.type == "COLLECTION":
             return not self.target_id.startswith(COLLECTION_PREFIX)
         return False
+
+
+OWN_LINK = {"own_product": "PRODUCT", "own_collection": "COLLECTION"}      # leads_to -> the item type it really is
 
 
 class StoreCatalog(_Strict):
@@ -179,6 +201,22 @@ class StoreCatalog(_Strict):
             if len(ids) != len(set(ids)):
                 raise ValueError(f"a {label} id appears twice in the catalog")
         return self
+
+    def resolved(self) -> "StoreCatalog":
+        """This catalog with every typed address to a product or collection it holds turned into the link it is. An
+        address whose handle is not here, or is here twice, stays as it was typed."""
+        ids: dict[tuple[str, str], list[str]] = {}
+        for kind, handle, target in [*(("PRODUCT", p.handle, p.product_id) for p in self.products),
+                                     *(("COLLECTION", c.handle, c.collection_id) for c in self.collections)]:
+            if handle is not None:
+                ids.setdefault((kind, handle), []).append(target)
+        items = []
+        for i in self.menu_items:
+            kind = OWN_LINK.get(i.leads_to or "")
+            hits = ids.get((kind, i.leads_to_handle), []) if kind else []
+            items.append(i.model_copy(update={"type": kind, "target_id": hits[0], "leads_to": None,
+                                              "leads_to_handle": None}) if len(hits) == 1 else i)
+        return self.model_copy(update={"menu_items": items})
 
     def linked_product_ids(self) -> frozenset[str]:
         """Products a navigation PRODUCT item points at."""

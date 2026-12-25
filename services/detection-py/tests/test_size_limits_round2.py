@@ -153,7 +153,7 @@ def test_l25_one_menu_we_cannot_read_loses_that_menu_and_nothing_else(bad, tmp_p
     scan = make_scan(tmp_path, monkeypatch.setattr, orders=nodes(w, AT), catalog=cat)
     page = Page(H.render_html(scan))
     line = page.checks["Menu links that lead nowhere"]
-    assert "We could judge 2 of 2 menu links. Found 1." in line and "could not read" in line
+    assert "We could judge 2 of 2 menu links to products and collections. Found 1." in line and "could not read" in line
     assert "We could judge 2 of 2 orders. Found 1." in page.checks["Discount codes used together"]
     assert scan["store_coverage"]["agents"]["broken-store-flows-v1"]["covered"] is False
 

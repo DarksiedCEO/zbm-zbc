@@ -549,12 +549,14 @@ NOT_READ = "Not checked. We did not read this part of your store, so we cannot s
 def _judged(a: Account) -> str:
     """One account in words."""
     spec = QUESTIONS[a.question]
-    unit = spec.one if a.read == 1 else spec.many
-    of = f"{a.looked_at:,} of {a.read:,} {unit}"
-    if not a.read:
+    unit = spec.one if a.in_scope == 1 else spec.many
+    of = f"{a.looked_at:,} of {a.in_scope:,} {unit}"
+    if a.nothing_to_check:
+        text = f"Nothing to check. Your menus have no {spec.one.replace('menu link', 'link')}."
+    elif not a.in_scope:
         text = f"Could not check. There were no {spec.many} to look at."
     elif not a.looked_at:
-        text = f"Could not check. We could not judge any of the {a.read:,} {unit}."
+        text = f"Could not check. We could not judge any of the {a.in_scope:,} {unit}."
     elif a.found:
         groups = ""
         if a.question == "unpaid_orders" and a.found_beyond:
@@ -568,7 +570,13 @@ def _judged(a: Account) -> str:
         text = f"Nothing found in {of}."
     else:
         text = f"Nothing found in the {of} we could judge. This is not an all-clear."
-    return text + (f" {CUTS[a.cut_by]}." if a.cut_by else "")
+    text += f" {CUTS[a.cut_by]}." if a.cut_by else ""
+    if a.not_covered and a.question == "dead_links":            # said once: the other question is about the same links
+        text += (" Your menus also have " + _n(
+            a.not_covered, "link to another page, such as", "links to other pages, such as")
+            + " a text page, your home page or another site. This check does not cover "
+            + ("it." if a.not_covered == 1 else "those."))
+    return text
 
 
 def _judged_section(accounts: dict[str, Account]) -> str:
@@ -613,8 +621,8 @@ def _not_checked(rep: dict, accounts: dict[str, Account]) -> str:
     others = [_name(a["agent_id"]) for a in rep["agents"] if a["agent_id"] not in R.FIRST_REPORT_AGENTS]
     if others:
         out.append(f"<p>Not part of this first audit: {_t('; '.join(others))}.</p>")
-    units = {QUESTIONS[q].many for q in accounts}
-    parts = [w for u, w in (("orders", "orders"), ("products", "products"), ("menu links", "menus")) if u in units]
+    parts = [w for w, asked in (("orders", ("stacked_codes", "unpaid_orders")), ("products", ("unbuyable_products",)),
+                                ("menus", ("dead_links",))) if any(q in accounts for q in asked)]
     out.append(f"<p>This audit read your {_and(parts)}. It does not test your checkout, your ads, your emails or your "
                "site's speed.</p>")
     return "".join(out)
@@ -638,7 +646,7 @@ def _answer(accounts: dict[str, Account]) -> str:
     read: dict[str, str] = {}
     for a in accounts.values():
         spec = QUESTIONS[a.question]
-        read[spec.many] = _n(a.read, spec.one)
+        read[spec.many] = _n(a.in_scope, spec.one, spec.many)
     found = [a for a in accounts.values() if a.found]
     whole = R.completeness(accounts)
     more = " See \u201cWhat we could judge\u201d below."
