@@ -110,7 +110,8 @@ class Worker:
         now = self.now()
         if j.ended or j.state == st.DELIVERED:
             money = j.money_moved or j.since
-            days = (j.since + self.set.keep, money + self.set.warn, money + self.set.last)
+            days = [j.since + self.set.keep, money + self.set.warn, money + self.set.last]
+            days += [j.link.expires_at] if j.link_lives else []
             return min([DAILY, *(max(1.0, (day - now) / timedelta(minutes=1)) for day in days if day > now)])
         quiet = _since(now, j.since).total_seconds()
         if j.id in self._stirred:
@@ -204,9 +205,12 @@ class Worker:
                 return True
         return False
 
-    def _end_late_link(self, j: Job) -> None:
-        """A link whose line was set aside and completed by a later round, or by the next start, went live on gates that
-        were asked long ago. If its message was never begun, nobody has it: it ends, and a new look asks anew."""
+    def _end_old_link(self, j: Job) -> None:
+        """A link whose time is over ends by a record: until then the portal says "not now", never "ended". And a link
+        whose line was set aside and completed by a later round, or by the next start, went live on gates that were asked
+        long ago. If its message was never begun, nobody has it: it ends, and a new look asks anew."""
+        if j.link_lives and self.now() >= j.link.expires_at:
+            self.write("link_ended", j, why="EXPIRED")
         if not j.link_lives or self._own_link.get(j.id) == j.link.token_sha256:
             return
         mail = f":mail-report{j.links}"
@@ -214,7 +218,7 @@ class Worker:
             self.write("link_ended", j, why="LATE")
 
     def _judge(self, j: Job) -> bool:
-        self._end_late_link(j)
+        self._end_old_link(j)
         if j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep:
             self._delete_what_is_over(j)  # before anybody is asked: a silent Finance does not keep a client's address
             if j.wiped:
@@ -793,7 +797,7 @@ class Worker:
             raise No("PAGE_NOT_SHOWABLE") from None
 
     def _step_delivery(self, j: Job) -> Found:
-        if not j.link_lives or j.link.expires_at - self.now() < min(timedelta(days=1), self.set.keep / 2):
+        if not j.link_lives or j.link.expires_at - self.now() < min(timedelta(days=1), self.set.link / 2):
             if j.link and not j.link.ended:
                 self.write("link_ended", j, why="EXPIRED")
             token = self.links.mint()
@@ -801,7 +805,7 @@ class Worker:
                 "token_sha256": token_sha(token),
                 "report_sha256": j.report_sha,
                 "request": self._save(j, {"token": token}),
-                "expires_at": iso(self.now() + self.set.keep),
+                "expires_at": iso(self.now() + self.set.link),
             }
             self._last_look(j)
             self.write("link_published", j, still=self._same_words(j), **link)
