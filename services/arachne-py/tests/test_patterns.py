@@ -104,7 +104,7 @@ def test_pages_only_the_sitemap_names_come_before_what_may_be_a_trap(rig, site):
 
 
 def test_what_was_left_out_is_not_let_in_by_the_next_page_of_the_same_kind(rig, site):
-    """Pages the sitemap vouches for go on being read after their pattern is closed, and all lead to one more address."""
+    """Pages the sitemap vouches for are read after their pattern is closed too, and all lead to one more address."""
     listed = [f"/visit-0/?sid={i}" for i in range(40)]
     site["/sitemap.xml"] = "<urlset>" + "".join(f"<url><loc>{HOME}{p}</loc></url>" for p in listed) + "</urlset>"
     site["/"] = "x"
@@ -113,3 +113,21 @@ def test_what_was_left_out_is_not_let_in_by_the_next_page_of_the_same_kind(rig, 
     crawl, state = rig.go(pattern_samples=10)
     assert state == "COMPLETE" and rig.store.closed(crawl) == {"/visit-N?sid"}
     assert set(listed) <= set(site.paths()) and "/visit-0/?sid=late" not in site.paths()
+
+
+def test_addresses_an_ordinary_page_gives_are_read_even_when_their_pattern_is_closed_meanwhile(rig, site):
+    site["/"] = link(*(f"/visit-0/?sid={i}" for i in range(40)))
+    site["/visit-0/"] = endless("", TRAPS["session"])
+    crawl, state = rig.go(pattern_samples=5)
+    assert state == "COMPLETE" and rig.store.closed(crawl) == {"/visit-N?sid"}
+    assert all(f"/visit-0/?sid={i}" in site.paths() for i in range(40)) and len(site.paths()) == 41
+
+
+def test_an_ordinary_page_vouches_for_what_a_trap_found_first(rig, site):
+    many = [f"/visit-0/?sid={i}" for i in range(1, 40)]
+    site["/"] = link("/visit-0/?sid=0", "/o")
+    site["/visit-0/"] = lambda h: prose(0) + link(*many) if h.path.endswith("sid=0") else endless(
+        "", TRAPS["session"])(h)
+    site["/o"] = link(*many)
+    crawl, _ = rig.go(pattern_samples=5)
+    assert rig.store.closed(crawl) == {"/visit-N?sid"} and set(many) <= set(site.paths())

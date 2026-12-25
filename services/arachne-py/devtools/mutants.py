@@ -333,7 +333,7 @@ FIRST: dict[str, str] = {
     'if state == "RENDER" and self.rendering:': 'add_nothing',
     '["renders"] >= self.config.max_renders:': 'budget_for_renders',
     'self._settled(row, seen if needed else raw': 'empty_without_its_scripts',
-    '"unshare", "--net", "--pid"': 'every_way_out',
+    '"unshare", "--net", "--pid"': 'no_way_out',
     'if request["method"] != "GET":': 'every_way_out',
     'if paused.get("frameId") != self.frame:': 'every_way_out',
     'if _is(url.host, TRACKERS) and not listed:': 'every_way_out or may_be_a_tracker',
