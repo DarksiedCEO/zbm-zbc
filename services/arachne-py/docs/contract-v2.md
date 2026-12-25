@@ -91,6 +91,15 @@ CHECK), and the bare action address of a GET form on the site (as CHECK). `forms
 longer. On a client's own site a faster pace can be agreed with him (`agreed_pace` in the crawl's configuration, told to
 the evidence ledger); his crawl-delay still holds.
 
+**Main text in the second look.** `second_look.main_text` is null, or `{differs, basis, words_crawler, words_browser,
+similarity, only_crawler, only_browser}`: the page's main text as our crawler was served it beside what a plain browser
+got. `differs` is strict: one block of text more, less or changed. `similarity` is the share of words the two have in
+common, 0 to 1; `only_crawler` and `only_browser` show up to 10 blocks each, 200 characters long. `basis`: `LANDMARK`
+(`main`, `article`), or `REST` when one of the two marks no main part (all outside navigation, header, footer, sidebar and
+comments). A page can differ from itself from one minute to the next, so `differs` alone is no proof of a page for bots.
+Both sides are the HTML as sent: on a page with `render` `NEEDED_OK` the text a script writes was **not** compared.
+`state` is judged as before, without these words: `SAME` does not say that the main text is the same.
+
 **Second look.** A sample: of each template the first two pages met, then one in twenty drawn by the crawl's random
 number (a site cannot know which), at most ten a template and 200 a crawl. `summary.second_look` {templates,
 templates_chosen, pages_chosen, pages_looked_at} says how far it reaches. Only on a client's own site, with his consent recorded in the crawl's configuration (and so on the
@@ -170,7 +179,7 @@ Department `arachne`, actor `arachne`, event ids `arachne-...`: `crawl_started`,
 the crawl) and `pages_deleted`. Before Dec 25, 2026 the drafts said `seo`; no real ledger ever got them.
 
 ## Changes
-- `forms[].submit_buttons`, `submit_buttons_disabled`: added on Dec 25, 2026 (second branch).
+- `second_look.main_text`, `forms[].submit_buttons`, `submit_buttons_disabled`: added on Dec 25, 2026 (second branch).
 - `status_...` and `not_a_script` in `render_reach.refused`: added on Dec 25, 2026 (second branch). Pages whose script or
   data request was answered 401, 403 or the like are no longer `absence_judgeable`.
 - `text_dropped`, `summary.texts_dropped`, `render_script_hosts`: added on Dec 25, 2026.

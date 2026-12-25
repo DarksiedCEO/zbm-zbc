@@ -89,6 +89,17 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
     "words": (["test_sitemaps.py"], [
         (r'[^\W\d_]+', r'\w+'), ("if len(a) < ENOUGH or len(b) < ENOUGH:", "if False:"), (">= ALIKE", ">= 0"),
     ]),
+    "words ": (["test_words.py"], [
+        ('if b["place"] == "content"]\n    if main:', 'if True]\n    if main:'),
+        ('if b["place"] not in AROUND], "REST"', 'if True], "REST"'),
+        ("if basis != other:", "if False:"),
+        ('"differs": bool(only_a or only_b)', '"differs": bool(only_a)'),
+        ("list(blocks)[:SAMPLES]", "list(blocks)"),
+        ("text[:SAMPLE]", "text"),
+    ]),
+    "engine      ": (["test_incremental.py"], [
+        ('and row["status"] == page["status"]:', ":"),
+    ]),
     "extract": (["test_extract.py"], [
         ("self._close_link()                             #", "pass  #"),
         ('if "svg" not in self.silent:', "if True:"),

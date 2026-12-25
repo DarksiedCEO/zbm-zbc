@@ -167,6 +167,27 @@ def test_a_page_that_is_different_for_a_browser(rig, site, tmp_path):
     reader.close()
 
 
+def test_the_main_text_a_browser_gets_is_set_beside_ours(rig, site, tmp_path):
+    def served(ours, theirs):
+        return lambda h: ours if "ZBM" in h.headers["User-Agent"] else theirs
+    menu = "<nav>Menu</nav>"
+    site["/"] = menu + "<main>" + prose(0) + link("/x/swap", "/y/z/nav", "/z/z/z/wall") + "</main>"
+    site["/x/swap"] = served(f"{menu}<main id=a><p>Hats from 49 dollars today</p></main>",
+                             f"{menu}<main id=a><p>Hats from 39 dollars today</p></main>")
+    site["/y/z/nav"] = served(f"{menu}<main id=b>{prose(2)}</main>", f"<nav>Other</nav><main id=b>{prose(2)}</main>")
+    site["/z/z/z/wall"] = served(f"<main id=c>{prose(3)}</main>", (403, {}, "<main id=c>Go away</main>"))
+    crawl, _ = rig.go(own_site_consent=word())
+    reader = Reader(tmp_path / "data", "acme")
+    looks = {p["url"].removeprefix(HOME): p["second_look"] for p in reader.pages(crawl) if p["kind"] == "PAGE"}
+    reader.close()
+    swap = looks["/x/swap"]
+    assert swap["state"] == "SAME" and swap["main_text"] == {
+        "differs": True, "basis": "LANDMARK", "words_crawler": 5, "words_browser": 5, "similarity": 0.8,
+        "only_crawler": ["Hats from 49 dollars today"], "only_browser": ["Hats from 39 dollars today"]}
+    assert looks["/"]["main_text"]["differs"] is False and looks["/y/z/nav"]["main_text"]["differs"] is False
+    assert looks["/z/z/z/wall"]["state"] == "DIFFERENT" and looks["/z/z/z/wall"]["main_text"] is None
+
+
 def test_the_second_look_is_a_sample_of_every_template_and_says_how_far_it_reaches(rig, site, tmp_path):
     site["/"] = link(*(f"/p/{i}" for i in range(40)), "/about")
     for i in range(40):

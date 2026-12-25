@@ -231,10 +231,10 @@ class Reader:
         if look is not None and look["second"]:
             return json.loads(look["second"])
         if look is not None and look["state"] == "FAILED":
-            return {"state": "FAILED", "signals": [], "status": look["status"]}
+            return {"state": "FAILED", "signals": [], "status": look["status"], "main_text": None}
         consent = json.loads(c["config"]).get("own_site_consent")
         why = "NO_CONSENT" if consent is None else "NOT_REACHED" if look is not None else "NOT_CHOSEN"
-        return {"state": "NOT_CHECKED", "signals": [], "status": None, "why": why}
+        return {"state": "NOT_CHECKED", "signals": [], "status": None, "why": why, "main_text": None}
 
     def raw(self, crawl: str, url: str) -> bytes:
         sha = self._row(crawl, url)["raw_sha"]

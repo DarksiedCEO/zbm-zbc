@@ -592,12 +592,15 @@ class Crawl:
 
     def _compare(self, row: sqlite3.Row, extract: dict | None) -> None:
         page = self.store.row(self.id, row["key"].removesuffix("#look"))
-        told = {"state": "FAILED", "signals": [], "status": row["status"]}
+        told = {"state": "FAILED", "signals": [], "status": row["status"], "main_text": None}
         if page is not None and page["extract_sha"] and row["status"] not in TRANSIENT_STATUS:
             ours, theirs = (SimpleNamespace(state="OK", status=r["status"], final_url=r["redirect_to"])
                             for r in (page, row))
-            result = diff.access_diff(ours, theirs, json.loads(self.store.get(page["extract_sha"])), extract)
+            source = json.loads(self.store.get(page["extract_sha"]))
+            result = diff.access_diff(ours, theirs, source, extract)
             told |= {"state": "DIFFERENT" if result["signals"] else "SAME", "signals": result["signals"]}
+            if extract is not None and row["status"] == page["status"]:
+                told["main_text"] = words.main_text(source, extract)
         return self.store.done(row, second=json.dumps(told))
 
     def _read_probe(self, row: sqlite3.Row, extract: dict, sketch: list[str], facts: dict) -> None:
