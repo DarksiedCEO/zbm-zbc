@@ -36,7 +36,7 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "sitting_runner.ENDS": (22, "the class and the text of each of the 11 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
     "sitting_runner._CORE": (8, "names on a screen: the row of backup-proof in MUST_RUN_FIRST"),
     "sitting_runner.STOP_EXIT": (2, "the exit status of the real `stop`: test_gate5_runner2_round22_state.StopAlwaysWorks"),
-    "sitting_runner.DEPLOY_AGAIN": (4, "which refusals name every service at once: test_gate5_runner2_round22_time.OneCommitPerService"),
+    "sitting_runner.DEPLOY_AGAIN": (9, "which refusals name every service at once: test_gate5_runner2_round22_time.OneCommitPerService, test_gate5_runner2_round23b_all"),
     "sitting_runner.EVIDENCE_KINDS": (14, "captured_at of four exports, of writer_export, of commission_export, and of the exports inside the staged and the capacity file: export_for checks the same instant itself; code and ids "
                                           "of decisions, writer_state and attest: empty or unused, these kinds have no instant and no id"),
 }

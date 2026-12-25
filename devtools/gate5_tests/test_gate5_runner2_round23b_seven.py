@@ -139,6 +139,7 @@ class EveryRow(Base):
 for _c in (AllSeven, EveryRow, Base):
     for _n in [n for n in dir(_c) if n.startswith("test_") and n not in vars(_c)]:
         setattr(_c, _n, None)
+del _c
 
 if __name__ == "__main__":
     unittest.main()

@@ -142,7 +142,7 @@ class OneJudgement(unittest.TestCase):
                         got.setdefault(n.func.id, set()).add(f.name)
         # commission_export_check asks it of the Ledger alone, before the one-shot: the other services need not run yet, so judge_deployments does not fit.
         self.assertEqual(got, {"not_older": {"deployment_rule", "judge_deployments"}, "runs_now": {"judge_deployments", "runs_the_plan", "commission_export_check"},
-                               "judge_deployments": {"verify_facts", "since_sitting1"}, "known_before": {"verify_facts", "since_sitting1"}})
+                               "judge_deployments": {"verify_facts", "since_sitting1"}, "known_before": {"verify_facts", "since_sitting1", "_begin"}})  # _begin: how many deployments of Compliance the run knows (round 23, N15)
 
 
 if __name__ == "__main__":

@@ -1782,7 +1782,8 @@ back, then deploy backup-trigger.
   begin screen says so.
 - **Read everything after the last commit**: every `captured_at` in the file, the converged values, the live names and the start command of the commissioning too.
   `COMMITTED_AT_AFTER_THE_READBACK` names the readback that is older (`read_before_the_commit`).
-- A refusal because of the deployments names ALL services to deploy once more (`deploy_once_more`), not one after the other.
+- A refusal because of the deployments names ALL services to deploy once more (`deploy_once_more`, with the reason of each under `why`), and all that are only starting
+  (`wait_for`), not one after the other [Round 23: also a deployment shown before, an older one, one that is gone, and a service that is down].
 - The note of capacity names services deployed again after their health was read at their activation: look at them once more.
 
 **Deployment status.** Every export must show `status` for every deployment, from the first one on (the freeze refuses

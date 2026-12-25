@@ -3693,24 +3693,34 @@ def deployments_rule(run, step, rows, redeployed):
     return ''.join(['; ' + x for x in for_each(sorted(rows), lambda n: deployment_rule(
         run, step, n, rows[n]['deployment_id'], rows[n]['deployment_created_at'], rows[n]['captured_at'], None if redeployed is None else n in redeployed)) if x])
 
-DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:', 'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:')
+DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:', 'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:', 'DEPLOYMENT_GONE:', 'READBACK_REPLAYED:', 'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:',
+                'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:', 'SERVICE_NOT_RUNNING:')  # what one more deployment of the service clears
+ONLY_WAIT = 'SERVICE_NOT_RUNNING_YET:'
 
 def for_each(names, judge):
-    """[judge(name)]; what one more deployment of a service clears is said of all services in one refusal (round 22, K31)."""
-    said, first, again = [], None, {}
+    """[judge(name)]; what one more deployment of a service clears, or only waiting, is said of all services in one refusal (round 22, K31; round 23, N5: every such code)."""
+    said, first, again, wait = [], None, {}, []
     for n in names:
         try:
             said.append(judge(n))
         except Refused as e:
-            if not str(e).startswith(DEPLOY_AGAIN):
+            code = str(e)
+            if not code.startswith((*DEPLOY_AGAIN, ONLY_WAIT)):
                 if first is None:
                     raise
                 break  # said when these are cleared
-            first = first or str(e)
-            again[n] = str(e).split(':')[0]
+            first = first or code
+            if code.startswith(ONLY_WAIT):
+                wait.append(n)
+            else:
+                again[n] = code.split(':')[0]
     if first is not None:
-        raise refused_with(first, [{'deploy_once_more': list(again), 'why': again, 'how': 'each of these runs a deployment made before the change was committed, or none (NOT_DEPLOYED). Deploy each once more '
-                                    '(also one Railway did not deploy because no value of it changed: no second commit is needed), then read back or export again. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for every staged service'}])
+        raise refused_with(first, [*([{'deploy_once_more': list(again), 'why': again, 'how': 'first see that your file shows what Railway shows now. Then deploy each of these once more, also one that '
+                                       'Railway did not deploy because no value of it changed (no second commit is needed), and read back or export again. why: NOT_DEPLOYED and DEPLOYMENT_GONE: it runs '
+                                       'none; SERVICE_NOT_RUNNING: it is down; READBACK_REPLAYED and DEPLOYMENT_NOT_THE_ONE_SEEN_LAST: an earlier step showed this deployment already; the others: it was '
+                                       'made too early. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for '
+                                       'every staged service'}] if again else []),
+                                   *([{'wait_for': wait, 'how': 'Railway is still starting these. Wait, then export again'}] if wait else [])])
     return said
 
 def newest_seen(run, name):
@@ -3776,11 +3786,13 @@ def judge_deployments(ev, run, frozen):
     one; an older one, or none where there was one, refuses (not_older). In an admission run nothing is deployed any more, so
     every service must also run now (runs_now); a sitting asks that at its end (runs_the_plan). Returns the end of the note."""
     same, since, words = [], {}, []
-    for s in ev['services']:
-        name, ld = s['service']['name'], s['latestDeployment']
+    shown = {s['service']['name']: s['latestDeployment'] for s in ev['services']}
+
+    def judge(name):
+        ld = shown[name]
         if ld is None:
             need(newest_seen(run, name) is None, 'DEPLOYMENT_GONE:' + name)
-            continue
+            return
         if newest_seen(run, name) is not None:
             step = not_older(run, name, ld['id'], ld['at'])
             same.append(name) if step is None else since.setdefault(step, []).append(name)
@@ -3788,6 +3800,7 @@ def judge_deployments(ev, run, frozen):
             runs_now(ev, name, ld['status'])
         if ld['status'] != 'SUCCESS':
             words.append(name + ' ' + ld['status'])
+    for_each(shown, judge)
     out = ''.join(['; redeployed since ' + st + ': ' + ', '.join(sorted(names)) for st, names in since.items()])
     out += '; same deployment as last seen: ' + ', '.join(sorted(same)) if same else ''
     out += '; deployment status not SUCCESS: ' + ', '.join(sorted(words)) if words else ''
@@ -3859,11 +3872,12 @@ def runs_the_plan(ev, frozen, run):
     """Round 20 (H5): every service of the plan runs a deployment made after the last step that changed it began, and Railway calls it
     neither failed nor unfinished. The way out of each refusal: deploy (or redeploy) that service, then a fresh export."""
     last = last_changes(frozen, run)
-    made = dict(zip(sorted(last), for_each(sorted(last), lambda n: made_after(ev, n, *last[n]))))
-    said = []
-    for name, ld in made.items():
+
+    def judge(name):
+        ld = made_after(ev, name, *last[name])
         runs_now(ev, name, ld['status'])
-        said.append('%s (%s, %s)' % (name, last[name][0], ld['status']))
+        return '%s (%s, %s)' % (name, last[name][0], ld['status'])
+    said = for_each(sorted(last), judge)
     for s in ev['services']:  # the frozen plan changes every service (tested); one it did not change must run something all the same
         need(s['latestDeployment'] is not None, 'NOT_DEPLOYED:' + s['service']['name'])
     return '. each service runs a deployment created after the last step that changed it began: ' + ', '.join(said) + health_read_before(ev, run)
