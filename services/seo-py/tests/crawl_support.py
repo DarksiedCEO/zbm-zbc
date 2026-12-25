@@ -31,7 +31,13 @@ def links_of(pages: list) -> list:
              "alt": None, "rel": None, "nofollow": False, "kind": "a", "place": "content", "internal": True,
              "to_status": 200, "to_state": "DONE"}
             for p in pages if p["kind"] == "PAGE" and (p["rendered_extract"] or p["extract"])
-            for x in (p["rendered_extract"] or p["extract"])["links"]]
+            for x in (p["rendered_extract"] or p["extract"]).get("links", ())]
+
+
+def robots(text: str | None = "User-agent: *\nDisallow: /admin/\n", **over) -> dict:
+    return {"v": "arachne.v2", "crawl_id": CRAWL, "origin": SITE, "host": "acme.test", "url": SITE + "/robots.txt",
+            "final_url": SITE + "/robots.txt", "status": 200, "state": "READ", "fetched_at": "2026-10-08T09:00:00Z",
+            "text": text, "text_length": text and len(text), "text_sha256": None, "text_truncated": False} | over
 
 
 def summary(pages: list, **over) -> dict:
@@ -41,7 +47,9 @@ def summary(pages: list, **over) -> dict:
     return {"v": "arachne.v2", "crawl_id": CRAWL, "seed": SITE + "/", "state": "COMPLETE", "stopped_by": None,
             "complete": True, "finished_at": "2026-10-08T11:00:00Z", "counts": counts,
             "pages": sum(p["kind"] == "PAGE" and p["state"] == "DONE" for p in pages), "skipped": {}, "failed": {},
-            "closed_patterns": [], "urls_dropped": 0} | over
+            "closed_patterns": [], "urls_dropped": 0, "tenant": "acme", "last_root": "a" * 64, "rows": len(pages),
+            "requests": len(pages) + 1, "soft_404_site": False,
+            "records": {"pages": len(pages), "links": len(links_of(pages)), "changes": 0, "robots": 1}} | over
 
 
 def packed(records: list) -> bytes:
@@ -66,6 +74,7 @@ def sent(h: Harness, pages: list, links: list | None = None, told: dict | None =
     uid = h.ok(open_crawl(h, told or summary(pages)), 201)["upload_id"]
     h.ok(piece(h, uid, 1, "pages", packed(pages)))
     h.ok(piece(h, uid, 2, "links", packed(links_of(pages) if links is None else links)))
+    h.ok(piece(h, uid, 3, "robots", packed([robots()])))
     return uid
 
 

@@ -82,7 +82,7 @@ class CrawlOpen(Strict):
 class CrawlPiece(Strict):
     request_id: RequestId
     seq: Annotated[StrictInt, Field(ge=1, le=1_000_000)]
-    stream: Literal["pages", "links"]
+    stream: Literal["pages", "links", "robots"]
     data_b64: Annotated[StrictStr, Field(min_length=4, max_length=120_000)]
 
 

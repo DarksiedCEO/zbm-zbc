@@ -51,14 +51,11 @@
  {"file":"src/checks/profile_posts.py","old":"any(\"id\" in item for item in body[\"items\"])","new":"False","tests":"tests/test_checks_posts.py"},
  {"file":"src/crawl_contract.py","old":"or r[\"key\"] in keys","new":"or False","tests":"tests/test_crawl_upload.py"},
  {"file":"src/crawl_contract.py","old":"if r[\"kind\"] != \"CHECK\" and _site","new":"if r[\"kind\"] == \"PAGE\" and _site","tests":"tests/test_crawl_upload.py"},
- {"file":"src/crawl_contract.py","old":"len(keys) + looks != sum","new":"len(keys) != sum","tests":"tests/test_crawl_upload.py"},
- {"file":"src/crawl_contract.py","old":"or any(links_due.values())","new":"","tests":"tests/test_crawl_upload.py"},
  {"file":"src/crawl_contract.py","old":"if done != summary[\"pages\"] or","new":"if","tests":"tests/test_crawl_upload.py"},
  {"file":"src/crawl_contract.py","old":"if unzip.unused_data or packed.read(1):","new":"if False:","tests":"tests/test_crawl_upload.py"},
  {"file":"src/crawl_contract.py","old":"budget[0] < 0 or","new":"False or","tests":"tests/test_crawl_upload.py"},
  {"file":"src/crawl_contract.py","old":"if page_records > pages_max:","new":"if False:","tests":"tests/test_crawl_upload.py"},
  {"file":"src/crawl_contract.py","old":"timedelta(minutes=-5) <= age <= AGE_MAX","new":"age <= AGE_MAX","tests":"tests/test_crawl_upload.py"},
- {"file":"src/crawl_contract.py","old":"if links_due.get(r[\"from\"], 0) == 0:","new":"if False:","tests":"tests/test_crawl_upload.py"},
  {"file":"src/crawl_contract.py","old":"if record[\"v\"] != VERSION:","new":"if False:","tests":"tests/test_crawl_upload.py"},
  {"file":"src/svc_crawls.py","old":"            except BaseException:            # the record may","new":"            except ZeroDivisionError:            # the record may","tests":"tests/test_crawl_upload.py"},
  {"file":"src/svc_crawls.py","old":"if self._closed or self.kill_code(tenant=tid, capability=\"checks\", write=True):","new":"if self._closed:","tests":"tests/test_crawl_upload.py"},
@@ -66,5 +63,8 @@
  {"file":"src/svc_crawls.py","old":">= self.settings.crawls_per_day","new":"> self.settings.crawls_per_day","tests":"tests/test_crawl_upload.py"},
  {"file":"src/svc_crawls.py","old":"if body[\"seq\"] != c[\"next_seq\"]:","new":"if False:","tests":"tests/test_crawl_upload.py"},
  {"file":"src/svc_crawls.py","old":"self.timer.start()","new":"pass","tests":"tests/test_crawl_upload.py"},
- {"file":"src/svc_tenants.py","old":"                self._drop_stopped_crawls()\n                return","new":"                return","tests":"tests/test_crawl_upload.py"}
+ {"file":"src/svc_tenants.py","old":"                self._drop_stopped_crawls()\n                return","new":"                return","tests":"tests/test_crawl_upload.py"},
+ {"file":"src/crawl_contract.py","old":"or any(got[name] != summary[\"records\"][name] for name in STREAMS)","new":"","tests":"tests/test_crawl_upload.py"},
+ {"file":"src/svc_crawls.py","old":"if s[\"tenant\"] != tid:","new":"if False:","tests":"tests/test_crawl_upload.py"},
+ {"file":"src/svc_crawls.py","old":"and e.get(\"payload_sha256\") == want","new":"","tests":"tests/test_crawl_upload.py"}
 ]

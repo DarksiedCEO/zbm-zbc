@@ -18,16 +18,15 @@ from typing import BinaryIO
 
 import crawl_contract
 from clock import parse_iso
-from crawl_contract import CrawlRefused
+from crawl_contract import STREAMS, CrawlRefused
 from envelope import sha
 from errors import Conflict, Forbidden, Invalid, NotFound, Throttled, Unavailable
-from ledger import derived_id
+from ledger import LedgerQueryFailed, derived_id, payload_sha256
 from reasons import R
 
 PIECE_MAX = 90_000                          # bytes of one piece; the request limit is 128 KiB of base64 and JSON
 PACKED_MAX = 40 * 1024 * 1024
 WAIT_S = 2 * 60 * 60                        # an upload not finished by then is dropped
-STREAMS = ("pages", "links")
 
 
 class Pieces:
@@ -73,6 +72,8 @@ class CrawlsMixin:
                    for c in self.crawls.values()):
                 raise Conflict(R("CRAWL_OPEN"))
             s = self._judged(crawl_contract.check_summary, body["summary"], self._domains(tid), self.now())
+            if s["tenant"] != tid:
+                raise Forbidden(R("CRAWL_OTHER_TENANT"))
             uid = derived_id("crl", tid, actor, rk)
             data = {"upload_id": uid, "tenant_id": tid, "client_id": client, "crawl_id": s["crawl_id"],
                     "finished_at": s["finished_at"], "complete": s["complete"], "summary_sha256": sha(s)}
@@ -137,6 +138,7 @@ class CrawlsMixin:
             refused, got = None, None
             try:
                 got = self._read_crawl(pieces, summary, self._domains(tid))
+                on_ledger = self._crawl_on_ledger(summary)
             except CrawlRefused as exc:
                 refused = exc.code
             pieces.close()                                 # before the record: a failed record must not keep them
@@ -148,6 +150,7 @@ class CrawlsMixin:
                     self._end_crawl(actor, uid, refused)
                     raise Conflict(R(refused))
                 data = {"upload_id": uid, "records": got.records, "pages": got.pages, "links": got.links,
+                        "robots": got.robots, "on_ledger": on_ledger,
                         "oldest_page": got.oldest_page, "unanchored": got.unanchored,
                         "unknown_fields": list(got.unknown_fields)}
                 self._commit("crawl_received", self._req(data, actor, rk, body, uid), actor,
@@ -162,8 +165,18 @@ class CrawlsMixin:
         budget = [crawl_contract.UNPACKED_MAX]
         for f in pieces.files.values():
             f.seek(0)
-        pages, links = (crawl_contract.unpacked(pieces.files[name], budget) for name in STREAMS)
-        return crawl_contract.check_records(pages, links, summary, domains, self.settings.crawl_max_pages)
+        streams = [crawl_contract.unpacked(pieces.files[name], budget) for name in STREAMS]
+        return crawl_contract.check_records(*streams, summary, domains, self.settings.crawl_max_pages)
+
+    def _crawl_on_ledger(self, summary: dict) -> bool:
+        """Whether Arachne told the ledger that this crawl ended as the summary says. It proves the summary, not each
+        page. A crawl it does not hold is still taken: the document says so."""
+        want = payload_sha256(crawl_contract.end_on_ledger(summary))
+        try:
+            return any(e.get("event_type") == "crawl_finished" and e.get("subject_id") == summary["crawl_id"]
+                       and e.get("payload_sha256") == want for e in self.rec.client.entries())
+        except LedgerQueryFailed:
+            raise Unavailable(R("LEDGER_UNAVAILABLE")) from None
 
     def stop_crawl(self, actor: str, tid: str, uid: str, body: dict) -> dict:
         """Dropping what waits is always possible: no switch or gate stands in its way, only the record of it."""
@@ -260,7 +273,7 @@ class CrawlsMixin:
 
     def _a_crawl_received(self, d, at):
         self.crawls[d["upload_id"]].update(status="received", received={k: d[k] for k in (
-            "records", "pages", "links", "oldest_page", "unanchored", "unknown_fields")})
+            "records", "pages", "links", "robots", "on_ledger", "oldest_page", "unanchored", "unknown_fields")})
 
     def _crawl_status(self, c: dict) -> str:
         if c["status"] != "open" or c["upload_id"] in self.crawl_pieces:

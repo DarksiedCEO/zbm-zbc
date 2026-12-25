@@ -15,7 +15,7 @@ import pytest
 import crawl_contract
 import svc_crawls
 from crawl_support import (
-    CRAWL, SITE, finish, links_of, open_crawl, opened, packed, page, piece, sent, summary, upload,
+    CRAWL, SITE, finish, links_of, open_crawl, opened, packed, page, piece, robots, sent, summary, upload,
 )
 from helpers import rid
 from ledger import LedgerNotRecorded
@@ -51,8 +51,9 @@ def test_a_whole_crawl_is_received_and_counted(o):
     pages[0]["new_field"] = 1
     got = o.ok(upload(o, pages))
     assert got["status"] == "received"
-    assert got["received"] == {"records": 5, "pages": 3, "links": 2, "oldest_page": "2026-09-20T10:00:00Z",
-                               "unanchored": 1, "unknown_fields": ["page.new_field"]}
+    assert got["received"] == {"records": 5, "pages": 3, "links": 2, "robots": 1, "on_ledger": False,
+                               "oldest_page": "2026-09-20T10:00:00Z", "unanchored": 1,
+                               "unknown_fields": ["page.new_field"]}
     assert not o.svc.crawl_pieces and not o.svc.crawl_summaries
     again = o.restart()
     assert again.ok(again.get(f"/tenants/acme/crawls/{got['upload_id']}")) == got
@@ -66,24 +67,24 @@ def refusal(h, code: str, pages: list, links: list | None = None, told: dict | N
     assert not h.svc.crawl_pieces and h.ledger.of_type("crawl_ended") and MARK not in kept(h)
 
 
-def test_a_cut_export_is_refused(o, monkeypatch):
-    monkeypatch.setattr(o.settings, "crawls_per_day", 48)
-    told = summary([*SMALL, page("/lost")])
-    refusal(o, "CRAWL_INCOMPLETE_UPLOAD", SMALL, told=told)
-    refusal(o, "CRAWL_INCOMPLETE_UPLOAD", SMALL, told=told | {"pages": 2})                    # another kind is missing
-    refusal(o, "CRAWL_INCOMPLETE_UPLOAD", SMALL, links=[])
-    refusal(o, "CRAWL_INCOMPLETE_UPLOAD", [page("/", ())], links=[link("/", "/a")])
+@pytest.mark.parametrize("over", [{"pages": 1}, {"pages": 3}] + [
+    {"records": {"pages": 2, "links": 2, "robots": 1} | {name: n}}
+    for name in ("pages", "links", "robots") for n in (0, 9)])
+def test_a_cut_export_is_refused(o, over):
+    refusal(o, "CRAWL_INCOMPLETE_UPLOAD", SMALL, told=summary(SMALL) | over)
 
 
-def link(source: str, target: str) -> dict:
-    return links_of([page(source, (target,))])[0]
+def test_the_ledger_is_asked_whether_the_crawl_took_place(o):
+    told = summary(SMALL)
+    ended = {"crawl_id": CRAWL, "state": "COMPLETE", "last_root": "a" * 64, "rows": 2, "requests": 3}
+    o.ledger.record_event("arachne-end-1", "arachne", "crawl_finished", "arachne", CRAWL, ended, "ended")
+    assert o.ok(upload(o, SMALL, told=told))["received"]["on_ledger"] is True
+    assert o.ok(upload(o, SMALL, told=told | {"requests": 4}))["received"]["on_ledger"] is False
 
 
-def test_second_looks_are_counted_as_arachne_counts_them(o):
-    looked = page("/", second_look={"state": "SAME", "signals": [], "status": 200})
-    told = summary([looked])
-    refusal(o, "CRAWL_INCOMPLETE_UPLOAD", [looked], told=told)
-    o.ok(upload(o, [looked], told=told | {"counts": {"DONE": 2}}))
+def test_a_crawl_made_for_another_tenant_opens_nothing(o):
+    o.refused(open_crawl(o, summary(SMALL, tenant="globex")), 403, "CRAWL_OTHER_TENANT")
+    assert not o.svc.crawls
 
 
 @pytest.mark.parametrize("broken", [
@@ -146,6 +147,7 @@ def test_pieces_come_in_order_and_a_repeated_one_counts_once(o):
     for _ in range(2):
         assert o.ok(piece(o, uid, 1, "pages", data, request_id=key))["next_seq"] == 2
     o.ok(piece(o, uid, 2, "links", packed(links_of(SMALL))))
+    o.ok(piece(o, uid, 3, "robots", packed([robots()])))
     assert o.ok(finish(o, uid))["received"]["records"] == 2
 
 
@@ -246,8 +248,8 @@ def test_a_full_disk_drops_them(o):
     uid, files = waiting(o)
     with open("/dev/full", "wb", buffering=0) as full:           # a real "no space left on device"
         o.svc.crawl_pieces[uid].files["pages"] = full
-        o.refused(piece(o, uid, 3, "pages", b"more"), 503, "STORE_UNAVAILABLE")
-        assert files[1].closed
+        o.refused(piece(o, uid, 4, "pages", b"more"), 503, "STORE_UNAVAILABLE")
+        assert files[1].closed and files[2].closed
     files[0].close()
     gone(o, uid, files)
 
@@ -269,7 +271,7 @@ def test_a_disk_too_full_to_begin_opens_nothing(o, monkeypatch):
 def test_a_ledger_that_fails_drops_them(o, step):
     uid, files = waiting(o)
     o.ledger.fail = True
-    assert (piece(o, uid, 3, "pages", b"x") if step == "piece" else finish(o, uid)).status_code == 503
+    assert (piece(o, uid, 4, "pages", b"x") if step == "piece" else finish(o, uid)).status_code == 503
     o.ledger.fail = False
     o.svc.verify_integrity(force=True, always=True)
     gone(o, uid, files)
@@ -305,7 +307,7 @@ def test_a_killed_process_leaves_nothing(tmp_path):
     try:
         assert child.stdout.readline().startswith("seo-crl-")
         held = [os.readlink(p) for p in Path(f"/proc/{child.pid}/fd").iterdir()]
-        assert sum(x.startswith(str(data)) and x.endswith("(deleted)") for x in held) == 2       # they do wait here
+        assert sum(x.startswith(str(data)) and x.endswith("(deleted)") for x in held) == 3       # they do wait here
         child.send_signal(signal.SIGKILL)
     finally:
         child.kill()

@@ -38,14 +38,22 @@ LINK = {
     "rel": (str, list, NONE), "nofollow": (bool,), "kind": TEXT, "place": TEXT, "internal": (bool,),
     "to_status": (int, NONE), "to_state": TEXT,
 }
+ROBOTS = {
+    "v": TEXT, "crawl_id": TEXT, "origin": TEXT, "host": TEXT, "url": TEXT, "final_url": MAYBE_TEXT,
+    "status": (int, NONE), "state": TEXT, "fetched_at": MAYBE_TEXT, "text": MAYBE_TEXT, "text_length": (int, NONE),
+    "text_sha256": MAYBE_TEXT, "text_truncated": (bool,),
+}
 SUMMARY = {
-    "v": TEXT, "crawl_id": TEXT, "seed": TEXT, "state": TEXT, "stopped_by": MAYBE_TEXT, "complete": (bool,),
+    "v": TEXT, "crawl_id": TEXT, "tenant": TEXT, "last_root": MAYBE_TEXT, "rows": (int,), "requests": (int,),
+    "records": (dict,), "soft_404_site": (bool,), "seed": TEXT, "state": TEXT, "stopped_by": MAYBE_TEXT,
+    "complete": (bool,),
     "finished_at": TEXT, "counts": (dict,), "pages": (int,), "skipped": (dict,), "failed": (dict,),
     "closed_patterns": (list,), "urls_dropped": (int,),
 }
 KINDS = ("PAGE", "CHECK", "SITEMAP", "PROBE")
 STATES = ("DONE", "FAILED", "SKIPPED", "QUEUED")
-NO_SECOND_LOOK = ("NO_CONSENT", "NOT_CHOSEN")
+STREAMS = ("pages", "links", "robots")      # what is sent, beside the summary
+GENESIS = "0" * 64                          # the ledger's word for "no batch at all"
 
 
 class CrawlRefused(ValueError):
@@ -61,6 +69,7 @@ class Received:
     records: int
     pages: int
     links: int
+    robots: int
     oldest_page: str | None                 # when the oldest page body in the crawl was received
     unanchored: int                         # records whose batch is not on the evidence ledger
     unknown_fields: tuple[str, ...]         # allowed by the contract; named so that nobody misses them
@@ -86,7 +95,8 @@ def _site(host: str | None) -> str:
 def check_summary(summary: object, domains: tuple[str, ...], now: datetime) -> dict:
     """Before the first piece is taken: the crawl ended, recently, on this client's site."""
     s = _fields(summary, SUMMARY, set(), "summary")
-    if s["state"] not in ENDED or any(type(n) is not int or n < 0 for n in (*s["counts"].values(), s["pages"])):
+    numbers = [*s["counts"].values(), s["pages"], *(s["records"].get(name) for name in STREAMS)]
+    if s["state"] not in ENDED or any(type(n) is not int or n < 0 for n in numbers):
         raise CrawlRefused("CRAWL_RECORD_INVALID")
     try:
         age = now - parse_iso(s["finished_at"])
@@ -97,6 +107,13 @@ def check_summary(summary: object, domains: tuple[str, ...], now: datetime) -> d
     if _site(host_of(s["seed"])) not in {_site(d) for d in domains}:
         raise CrawlRefused("DOMAIN_NOT_AUTHORIZED")
     return s
+
+
+def end_on_ledger(summary: dict) -> dict:
+    """What Arachne told the evidence ledger when this crawl ended, rebuilt from the summary: the payload of its
+    ``crawl_finished`` event. If the ledger holds it, the summary is the one of a crawl that took place."""
+    return {"crawl_id": summary["crawl_id"], "state": summary["state"], "last_root": summary["last_root"] or GENESIS,
+            "rows": summary["rows"], "requests": summary["requests"]}
 
 
 def unpacked(packed: BinaryIO, budget: list[int]) -> Iterator[dict]:
@@ -131,22 +148,22 @@ def _json(line: bytes) -> dict:
         raise CrawlRefused("CRAWL_PIECES_UNREADABLE") from None
 
 
-def check_records(pages: Iterable[dict], links: Iterable[dict], summary: dict, domains: tuple[str, ...],
-                  pages_max: int) -> Received:
+def check_records(pages: Iterable[dict], links: Iterable[dict], robots: Iterable[dict], summary: dict,
+                  domains: tuple[str, ...], pages_max: int) -> Received:
     """Every record once. Nothing is kept but counts, so a large crawl costs no memory here."""
     sites, unknown = {_site(d) for d in domains}, set()
-    keys, links_due = set(), {}
-    done = looks = unanchored = page_records = 0
+    keys: set[str] = set()
+    done = unanchored = page_records = 0
     oldest = None
     for r in pages:
         _fields(r, PAGE, unknown, "page")
         if r["crawl_id"] != summary["crawl_id"] or r["kind"] not in KINDS or r["state"] not in STATES \
-                or r["key"] in keys:
+                or r["key"] in keys or any(x is not None and type(x.get("links")) is not list
+                                           for x in (r["extract"], r["rendered_extract"])):
             raise CrawlRefused("CRAWL_RECORD_INVALID")
         keys.add(r["key"])
         if r["kind"] != "CHECK" and _site(host_of(r["url"])) not in sites:
             raise CrawlRefused("DOMAIN_NOT_AUTHORIZED")
-        looks += r["second_look"].get("state") != "NOT_CHECKED" or r["second_look"].get("why") not in NO_SECOND_LOOK
         unanchored += r["state"] in ("DONE", "FAILED") and not r["anchored"]
         if r["kind"] == "PAGE":
             page_records += 1
@@ -155,24 +172,13 @@ def check_records(pages: Iterable[dict], links: Iterable[dict], summary: dict, d
             done += r["state"] == "DONE"
             if r["fetched_at"] is not None:
                 oldest = min(oldest or r["fetched_at"], r["fetched_at"])
-            links_due[r["url"]] = _links_of(r["rendered_extract"] or r["extract"])
-    received = 0
-    for r in links:
-        _fields(r, LINK, unknown, "link")
-        if r["crawl_id"] != summary["crawl_id"]:
-            raise CrawlRefused("CRAWL_RECORD_INVALID")
-        received += 1
-        if links_due.get(r["from"], 0) == 0:
-            raise CrawlRefused("CRAWL_INCOMPLETE_UPLOAD")
-        links_due[r["from"]] -= 1
-    # the crawl's own counts take in the second looks, which the records show inside the page they belong to
-    if done != summary["pages"] or len(keys) + looks != sum(summary["counts"].values()) or any(links_due.values()):
+    got = {"pages": len(keys)}
+    for name, stream, form in (("links", links, LINK), ("robots", robots, ROBOTS)):
+        got[name] = 0
+        for r in stream:
+            if _fields(r, form, unknown, {"links": "link"}.get(name, name))["crawl_id"] != summary["crawl_id"]:
+                raise CrawlRefused("CRAWL_RECORD_INVALID")
+            got[name] += 1
+    if done != summary["pages"] or any(got[name] != summary["records"][name] for name in STREAMS):
         raise CrawlRefused("CRAWL_INCOMPLETE_UPLOAD")
-    return Received(len(keys), page_records, received, oldest, unanchored, tuple(sorted(unknown)))
-
-
-def _links_of(extract: dict | None) -> int:
-    links = [] if extract is None else extract.get("links")
-    if type(links) is not list:
-        raise CrawlRefused("CRAWL_RECORD_INVALID")
-    return len(links)
+    return Received(len(keys), page_records, got["links"], got["robots"], oldest, unanchored, tuple(sorted(unknown)))

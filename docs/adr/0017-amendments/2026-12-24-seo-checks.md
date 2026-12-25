@@ -75,15 +75,16 @@ cannot be drafted.
 
 ## A whole crawl comes in
 
-`POST /crawls` with the crawl's summary, `POST /crawls/{uid}/pieces` with numbered gzip pieces of the `pages` and `links`
-lines, `POST /crawls/{uid}/finish`; `/stop` drops an upload. `crawl_contract.py` reads Arachne's contract `arachne.v2`,
+`POST /crawls` with the crawl's summary, `POST /crawls/{uid}/pieces` with numbered gzip pieces of the `pages`, `links` and
+`robots` lines, `POST /crawls/{uid}/finish`; `/stop` drops an upload. `crawl_contract.py` reads Arachne's contract `arachne.v2`,
 `svc_crawls.py` holds the pieces. Same door and gates as every check. So far the crawl is received and counted; nothing
 judges it yet.
 
-- **Whole or not at all.** The records must add up to the crawl's own counts (second looks included), every page's links
-  must be there, and one bad record refuses all. An unknown field is allowed and named.
+- **Whole or not at all.** Pages, links and robots.txt records must be as many as the summary says, and one bad record
+  refuses all. An unknown field is allowed and named.
 - **Whose and when.** Every page, sitemap and probe is on a registered site (its `www.` twin counts as the same one), and
-  the crawl ended at most 30 days ago.
+  the crawl ended at most 30 days ago and was made for this tenant. If the evidence ledger holds the end of this
+  crawl as the summary tells it, that is noted (`on_ledger`); it proves the summary, not each page.
 - **Size.** `SEO_CRAWL_MAX_PAGES` pages, 40 MB packed, 200 MB unpacked (counted while unpacking), one open upload and
   `SEO_CRAWLS_PER_DAY` uploads a day per tenant. Over a limit is a refusal, never a shorter crawl.
 - **Nothing is left behind.** A crawl can hold names and reviews of real people. The pieces wait in files without a name,
