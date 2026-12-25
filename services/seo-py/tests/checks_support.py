@@ -57,4 +57,6 @@ SAMPLES = {
     "review-replies": lambda: supplied(vertical="hvac", reviews=[
         {"review_id": "r", "stars": 5, "text": "Great", "reviewer_reviews": 3, "account_age_days": 400,
          "same_day_new_accounts": 0}]),
+    "shopping-feed": lambda: supplied(as_of="2026-10-08T08:00:00Z", target_country="US", currency="USD",
+                                      rows=[{"id": "SKU-ONE", "title": "Fixture Sweater"}]),
 }

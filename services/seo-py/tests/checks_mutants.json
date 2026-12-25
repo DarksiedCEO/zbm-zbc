@@ -24,5 +24,9 @@
  {"file":"src/checks/review_replies.py","old":"if d.flag_suspected_fake:","new":"if False:","tests":"tests/test_checks_reviews.py"},
  {"file":"src/checks/review_replies.py","old":"\"reply_for_owner\" if d.route_to_owner else \"reply_drafted\"","new":"\"reply_drafted\"","tests":"tests/test_checks_reviews.py"},
  {"file":"src/checks/review_replies.py","old":"person=True, reply=d.reply","new":"person=d.route_to_owner, reply=d.reply","tests":"tests/test_checks_reviews.py"},
- {"file":"src/checks_report.py","old":"return safe_text(value, SHOWN_MAX)","new":"return safe_text(value)","tests":"tests/test_checks_reviews.py"}
+ {"file":"src/checks_report.py","old":"return safe_text(value, SHOWN_MAX)","new":"return safe_text(value)","tests":"tests/test_checks_reviews.py"},
+ {"file":"src/checks/shopping_feed.py","old":"if not body[\"as_of\"].startswith(body[\"observed_on\"] + \"T\"):","new":"if False:","tests":"tests/test_checks_feed.py"},
+ {"file":"src/checks/shopping_feed.py","old":"elif catalog is None:","new":"elif False:","tests":"tests/test_checks_feed.py"},
+ {"file":"src/checks/shopping_feed.py","old":"{\"status\": \"unavailable\"} if catalog is None","new":"{\"status\": \"unavailable\"} if not catalog","tests":"tests/test_checks_feed.py"},
+ {"file":"src/checks/shopping_feed.py","old":"None if issues is None else","new":"None if issues else","tests":"tests/test_checks_feed.py"}
 ]

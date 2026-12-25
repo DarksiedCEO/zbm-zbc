@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from checks import (
-    directory_listings, duplicate_listings, redirects, review_replies,
+    directory_listings, duplicate_listings, redirects, review_replies, shopping_feed,
 )
 
 CHECKS = {c.kind: c for c in (
-    directory_listings.CHECK, duplicate_listings.CHECK, redirects.CHECK, review_replies.CHECK,
+    directory_listings.CHECK, duplicate_listings.CHECK, redirects.CHECK, review_replies.CHECK, shopping_feed.CHECK,
 )}

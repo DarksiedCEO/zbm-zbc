@@ -25,6 +25,7 @@ Finished modules that need no fetcher, vendor, key or model are reached through 
 | `POST /checks/duplicate-listings` | `checks/duplicate_listings.py` | `duplicate_listings` (L5), `nap` | the same | the same |
 | `POST /checks/redirects` | `checks/redirects.py` | `redirect_planner` (X4) | the same | the same |
 | `POST /checks/review-replies` | `checks/review_replies.py` | `review_responder` (L7) | the same | the same |
+| `POST /checks/shopping-feed` | `checks/shopping_feed.py` | `feed_validator` (C1) | the same | the same |
 
 ## Per check
 
@@ -41,6 +42,9 @@ personal data is judged but not kept. No redirect is set: applying one belongs t
 
 **review-replies.** One vetted wording per review, chosen by stars and kind of business. No reviewer name is accepted and
 no word of a review is kept. Every reply waits for the owner; nothing is posted from here.
+
+**shopping-feed.** At most 400 rows, and no more than the service's request limit of 128 KiB: a large feed has to be
+checked in parts, and a double id across parts is not seen. Without the store's catalog no row reads as clean.
 
 ## Not proven
 
