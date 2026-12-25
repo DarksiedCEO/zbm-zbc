@@ -52,6 +52,7 @@ def _lock_free(svc) -> bool:
 def test_r6_internal_controls_retried_after_the_clock_moved_is_not_a_lasting_409(hs):
     """``control_result_recorded`` carried ``tested_at`` (the clock) in a payload whose id had no payload hash: the
     same scheduler request retried a minute later was a 409 on every retry."""
+    hs.ledger.verify_ok = False           # C-11 answers something new: a control that answers the same has no line of its own
     st = _fail_once(hs, lambda t: t == "local_log_appended", kind="control_result")
     fixed = rid("ctl")
     r = hs.post("/compliance/v1/controls/internal/run", {"request_id": fixed}, caller="scheduler")

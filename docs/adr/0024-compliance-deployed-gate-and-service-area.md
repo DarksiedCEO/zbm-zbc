@@ -343,6 +343,16 @@ the internal network that pings an outside heartbeat monitor only while `/health
 healthcheck exemption and a `scheduler` token held somewhere; in process there is no token to leak. C-11 still blocks
 every gate until it has passed once (it is `never_run` until the first run) and whenever it is older than 24 h.
 
+**One record per run, not per control (Dec 24 2026, the daily backup's size limit).** Every run writes one
+`control_run_recorded` event and one local line, ledger first (ADR 0006 point 4); no `last_passed_at` moves without it,
+so every gate still rests on a run the ledger shows. It names every internal control: `recorded_in_full` (result, detail
+or status differ from last time: the control has its own `control_result` record in the same run, as before) or
+`unchanged`, with the result and the local log line of its last full record. `answers_sha256` is the SHA-256 of all full
+answers `{control id: {result, detail, by}}` as JSON with sorted keys, no spaces, ASCII only. The full answers of an
+unchanged run are not kept again: they stand, word for word, at the named lines. The question to the sanctions provider
+is still recorded first in every run; its list version is recorded when it changes. A run that is cut off has no run
+record and passes nothing it did not record. Old logs, and logs that mix both forms, are read as they are.
+
 ### 7. Deployment
 
 `services/compliance-py/Dockerfile` (the legal-py pattern: pinned digest, hash-locked wheels, uid 10001,

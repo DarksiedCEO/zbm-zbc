@@ -319,7 +319,7 @@ class ComplianceService:
         self.reconcile_required: list[str] = []  # voidable problems pending Andre (at start; after a reconcile)
         self._reconciling = False
         for rec in self.log.iter_records():
-            self._apply(rec["kind"], rec["data"]["record"])
+            self._apply(rec["kind"], rec["data"]["record"], rec["seq"])
         if not self.log.in_memory:
             # AEGIS N14-4 / N15-1 / N15-2: the local log must match what the ledger anchors (no truncated tail,
             # no rewritten line, no register version behind the ledger's, no stray ruling, no newer lease from
@@ -444,7 +444,7 @@ class ComplianceService:
         for e in list(event_ids) + list(data.get("attempted_event_ids") or []):
             self._named.pop(e, None)
             self._pending_rulings.pop(e, None)
-        self._apply(kind, record)
+        self._apply(kind, record, rec["seq"])
         return record
 
     def assess_log(self) -> "i11_evidence_audit.Assessment":
@@ -600,7 +600,8 @@ class ComplianceService:
                     "ledger_event_ids": [eid]}
             return self._idem_store(key, h, resp)
 
-    def _apply(self, kind: str, r: dict) -> None:
+    def _apply(self, kind: str, r: dict, seq: Optional[int] = None) -> None:
+        """``seq``: the local log line this record is."""
         if kind in ("proposal", "proposal_redraft"):
             self.proposals[r["proposal_id"]] = {**r, "status": "open", "decided_at": None, "note": None}
         elif kind == "decision":
@@ -635,8 +636,16 @@ class ComplianceService:
             prev = self.control_state.get(r["control_id"], {})
             st = {"last_result": r["result"], "last_tested_at": r["tested_at"],
                   "last_passed_at": r["tested_at"] if r["result"] == "pass" else prev.get("last_passed_at"),
-                  "evidence": r["evidence"], "by": r["by"], "detail": r.get("detail")}
+                  "evidence": r["evidence"], "by": r["by"], "detail": r.get("detail"), "full_line": seq}
             self.control_state[r["control_id"]] = st
+        elif kind == "control_run":
+            for cid, u in r["unchanged"].items():
+                st = self.control_state.get(cid) or {}
+                if (st.get("last_result"), st.get("full_line")) != (u["result"], u["full_line"]):
+                    self.control_state.pop(cid, None)       # not the answer this record speaks of: as if it never ran
+                    continue
+                passed = r["tested_at"] if u["result"] == "pass" else st["last_passed_at"]
+                self.control_state[cid] = {**st, "last_tested_at": r["tested_at"], "last_passed_at": passed}
         elif kind == "hold_open":
             self.holds[r["hold_id"]] = dict(r)
         elif kind == "hold_release":
@@ -1546,6 +1555,36 @@ class ComplianceService:
                                         "evidence": evidence, "by": by, "detail": detail}, events)
         return events
 
+    def _same_answer(self, cid: str, result: str, detail: str, by: str, now: datetime) -> bool:
+        """The control answers word for word what its last full record says, and its status does not move."""
+        d, st = self.control_defs.get(cid), self.control_state.get(cid)
+        if d is None or st is None or st.get("full_line") is None or \
+                (st["last_result"], st["detail"], st["by"], st["evidence"]) != (result, detail, by, []):
+            return False
+        rows = self.rows_by_id()
+        sim = {**st, "last_passed_at": iso(now) if result == "pass" else st["last_passed_at"]}
+        return control_status(d, st, rows, now)["status"] == control_status(d, sim, rows, now)["status"]
+
+    def _record_control_run(self, answers: dict[str, dict], op: str, now: datetime) -> list[str]:
+        """ADR 0024 section 6: one record per run, on the ledger first, and only then does ``last_passed_at`` move. A control
+        that answers something else than last time gets its full record (and status change) before it. The run's record
+        names every control: ``recorded_in_full``, or ``unchanged`` with its result and the local log line that holds its
+        full answer. ``answers_sha256`` is the SHA-256 of all full answers, {control id: {result, detail, by}}, as JSON with
+        sorted keys, no spaces and ASCII only (``ledger.canonical``)."""
+        same = {cid for cid, a in answers.items() if self._same_answer(cid, a["result"], a["detail"], a["by"], now)}
+        changed = [cid for cid in answers if cid not in same]
+        events: list[str] = []
+        for cid in changed:
+            a = answers[cid]
+            events += self._control_result(cid, a["result"], iso(now), [], a["by"], op, a["detail"])
+        record = {"tested_at": iso(now), "answers_sha256": sha256_text(canonical(answers)), "recorded_in_full": changed,
+                  "unchanged": {cid: {"result": answers[cid]["result"], "full_line": self.control_state[cid]["full_line"]}
+                                for cid in sorted(same)}}
+        eid = self._record(derived_id("run", op), "control_run_recorded", i05_control_monitor.ACTOR, "controls:internal",
+                           record, f"Internal controls run: {len(answers)} answered, {len(changed)} changed")
+        self._commit("control_run", record, [eid])
+        return [*events, eid]
+
     def push_control_result(self, principal: str, cid: str, request_id: str, body: dict) -> dict:
         with self.lock:
             owner = self.owner_caller(cid)
@@ -1610,12 +1649,13 @@ class ComplianceService:
             lv = ports._call("sanctions_provider", "current_list_version", (), lambda: prov.current_list_version(), None)
             if isinstance(lv, str) and 0 < len(lv) <= 128:
                 results["C-04"] = (True, "provider list version refreshed")
+            else:
+                results["C-04"] = (False, "sanctions provider unavailable: list version unknown")
+            if results["C-04"][0] and lv != (self.sanctions_list or {}).get("list_version"):
                 events.append(self._record(derived_id("slv", op), "control_result_recorded", i08_sanctions.ACTOR,
                                            "control:C-04", {"list_version_sha256": sha256_text(lv)},
                                            "Sanctions list version refreshed"))
                 self._commit("sanctions_list", {"list_version": lv, "refreshed_at": iso(now)}, events[-1:])
-            else:
-                results["C-04"] = (False, "sanctions provider unavailable: list version unknown")
             payouts = [r for r in self.rulings.values() if r["gate"] == "payout"]
             results["C-05"] = i05_control_monitor.test_c05(payouts, now)
             ledger_ok, log_ok = ledger_ok_pre, log_ok_pre
@@ -1626,12 +1666,12 @@ class ComplianceService:
             results["C-12"] = i05_control_monitor.test_c12()
             results["C-15"] = i05_control_monitor.test_c15(rows, today)
             results["C-17"] = i05_control_monitor.test_c17()
+            answers = {}
             for cid in INTERNAL_CONTROLS:
                 ok, detail = results[cid]
-                d = self.control_defs.get(cid)
-                intel = (d or {}).get("owner_intelligence") or "i05_control_monitor"
-                actor = "intel_" + intel[1:]
-                events += self._control_result(cid, "pass" if ok else "fail", iso(now), [], actor, op, detail)
+                intel = (self.control_defs.get(cid) or {}).get("owner_intelligence") or "i05_control_monitor"
+                answers[cid] = {"result": "pass" if ok else "fail", "detail": detail, "by": "intel_" + intel[1:]}
+            events += self._record_control_run(answers, op, now)
             for oid, exp in self._newly_expired(rows, today):
                 events.append(self._record(derived_id("exp", oid, exp), "obligation_expired", i01_register.ACTOR,
                                            f"obligation:{oid}", {"obligation_id": oid, "expires_at": exp},
