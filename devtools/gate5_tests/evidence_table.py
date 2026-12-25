@@ -65,7 +65,7 @@ def table(seen, steps):
         lines.append("| %s | %s | %s |" % (step, slot, keys(ev)))
     # Round 21 (rt-inquisitor J8): the admission run, whose capacity takes no export and whose attestation names the run.
     first = {(step, kind): ev for step, kind, ev, _, _ in reversed(seen)}
-    capacity = {k: v for k, v in first["capacity", "capacity"].items() if k != "end_state_export"}
+    capacity = {k: v for k, v in first["capacity", "capacity"].items() if k not in ("end_state_export", "portal_health_read_from")}
     for name, ev in (("baseline", first["baseline", "baseline"]), ("capacity", capacity), ("admission", {**first["backup-proof", "attest"], "admission_run_id": ""})):
         lines.append("| %s (admission run) | close `--evidence` | %s |" % (name, keys(ev)))
     return "\n".join(lines) + "\n"

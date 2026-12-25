@@ -657,7 +657,8 @@ STEPS = [
     step('capacity', 'local', ['portal'], ['After this begin measure all five stores: source_bytes, source_files, available_bytes; run capacity_report on the file. No client is needed, and no growth '
         'is written: the record says that growth is not measured in production',
         'Close evidence: measured_at, stores and (round 19) end_state_export, a full production export taken after this begin: it must '
-        'equal what the frozen plan leaves; the admission run later compares production with it',
+        'equal what the frozen plan leaves; the admission run later compares production with it. portal_health_read_from (round 24): open https://<the portal\'s domain>/health in a browser once more '
+        'and copy the address from its address bar: the domain in the export must be that one',
         'The end state must show, for every service, a deployment created after the begin of the last step that changed it (round 20). '
         'NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, DEPLOYMENT_GONE or an OLDER deployment names the service: redeploy its '
         'current configuration (a removed one too), look at its health again, take a fresh export and close again; for '
@@ -3584,7 +3585,15 @@ def commission_export_check(ev, frozen, run, now):
         runs_now(ev, n, ld['status'])
     return 'production against the state after secret-commit: ' + export_note(ev, model, want)
 
-def end_state_check(ev, frozen, run, after, now):
+PORTAL_HEALTH_ADDRESS = re.compile(r'https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})/health', re.ASCII | re.IGNORECASE)
+
+def portal_host(address):
+    """Round 24 (rt-nemesis small_things): the host the portal's health was read from. No plan knows the portal's domain, so a typo in the export could not be seen before the admission run. The export's own host is lower case already (freeze_plan.HOSTNAME)."""
+    found = PORTAL_HEALTH_ADDRESS.fullmatch(address) if type(address) is str else None
+    need(found is not None, 'CAPACITY_PORTAL_HEALTH_ADDRESS')
+    return found.group(1).casefold()
+
+def end_state_check(ev, frozen, run, after, now, address):
     """Round 19 (class D): (note, comparable model) of the export that shows what sitting 1 left: fresh after the capacity begin, on
     the plan's target, equal to expected_end in every compared field."""
     model = export_for(ev, frozen, after, now, 'END_STATE', kind='admission')
@@ -3598,8 +3607,12 @@ def end_state_check(ev, frozen, run, after, now):
     need(not left, 'END_STATE_NOT_THE_PLANS:' + labels_text(left))
     ran = runs_the_plan(ev, frozen, run)
     portal = expected['services']['client-portal']
-    return (export_note(ev, model, expected) + ran + '. taken from the export, by their form only: the portal image '
-            + portal['source']['image'] + ' and domain ' + portal['domains']['serviceDomains'][0]), comparable(model)
+    shown, host = portal['domains']['serviceDomains'][0].removesuffix(PORTAL_DOMAIN_PORT), portal_host(address)
+    need(shown == host, 'PORTAL_DOMAIN_IS_NOT_WHERE_ITS_HEALTH_WAS_READ', lambda: [{
+        'domain_in_the_export': shown, 'health_was_read_from': host, 'how': 'one of the two was copied wrong. Open https://<domain>/health in a browser with the domain that '
+        'Railway shows for client-portal, correct the one that differs and give the same command again. If the page does not answer at that domain, call the coordinator'}])
+    return (export_note(ev, model, expected) + ran + '. taken from the export, by its form only: the portal image '
+            + portal['source']['image'] + '; its domain ' + portal['domains']['serviceDomains'][0] + ' is the one its health was read from'), comparable(model)
 
 def comparison_rules_text():
     """Round 16 (REDESIGN A item 4): the static comparison rules, generated from FIELD_SPECS and NULLABLE_FIELDS. The
@@ -4340,7 +4353,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         need(type(ev.get('measured_at')) is str and ISO_INSTANT.fullmatch(ev['measured_at']) is not None,
              'CAPACITY_MEASURED_AT_NOT_CANONICAL')
         try:
-            result = capacity_report.sitting_report({k: v for k, v in ev.items() if k != 'end_state_export'}, now, profile=json.loads(gate5_text('capacity_profile.json')),
+            result = capacity_report.sitting_report({k: v for k, v in ev.items() if k not in ('end_state_export', 'portal_health_read_from')}, now, profile=json.loads(gate5_text('capacity_profile.json')),
                                                     future_skew_seconds=CAPTURE_SKEW.total_seconds())  # round 11
         except (ValueError, TypeError, AttributeError, KeyError) as e:
             # Only capacity_report's own codes are shown; any other message (e.g. a fromisoformat error that repeats
@@ -4354,13 +4367,13 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         note = result['note']
         run = run_of(d, ctx)
         if run.m['kind'] != 'sitting':
-            need('end_state_export' not in ev, 'CAPACITY_SCHEMA')
+            need(not {'end_state_export', 'portal_health_read_from'} & set(ev), 'CAPACITY_SCHEMA')
             return note, None
         # Round 19 (class D): sitting 1's last step also proves what sitting 1 left: a full export equal to the plan's end state.
         need('end_state_export' in ev, 'CAPACITY_END_STATE_EXPORT_REQUIRED')
         begun = chain_record(run.chain, step or STEP_OF_KIND[kind], 'UNKNOWN')
         need(begun is not None, 'CAPACITY_STEP_NOT_BEGUN')
-        more, end = end_state_check(ev['end_state_export'], frozen, run, begun['at'], now)
+        more, end = end_state_check(ev['end_state_export'], frozen, run, begun['at'], now, ev.get('portal_health_read_from'))
         return note + '; end state of sitting 1: ' + more, {'end_state': end}
     if kind == 'adopt':
         # Round 12 (path A, ADOPT): a fresh export after this step's begin. Round 13: compared field by field with the
@@ -6725,7 +6738,7 @@ class Rehearsal:
                 portal['source'] = {'image': 'rehearsal/portal@sha256:' + sha(b'portal')}
             if portal['domains']['serviceDomains'] == [PORTAL_UNKNOWN['domain']]:
                 portal['domains'] = {'serviceDomains': ['rehearsal.example.com' + PORTAL_DOMAIN_PORT], 'customDomains': []}
-            return {'end_state_export': self.export(), 'measured_at': self.tick(), 'stores': {
+            return {'end_state_export': self.export(), 'portal_health_read_from': 'https://' + self.state['services']['client-portal']['domains']['serviceDomains'][0].split(':')[0] + '/health', 'measured_at': self.tick(), 'stores': {
                 m: {'source_bytes': 1, 'source_files': 1, 'available_bytes': 2 ** 32} for m in capacity_report.MEMBERS}}
         need(kind == 'attest', 'REHEARSAL_HAS_NO_EVIDENCE')
         self.apply(name)

@@ -96,7 +96,7 @@ class Base(r4.Base):
         if export is not None:
             change(export)
             ev["end_state_export"] = export
-        return ev
+        return rs.with_portal_health(ev)
 
 
 class Unplanned(Base):
@@ -135,7 +135,7 @@ class EndOfSittingOne(Base):
         self.assertNotIn("LEDGER_SERVICE_URL", s["compliance"]["variableNames"])
         self.assertEqual(s["legal"]["deploy"]["memoryBytes"], 512_000_000)
         self.assertNotIn("latestDeployment", s["legal"])
-        self.assertIn("taken from the export, by their form only: the portal image " + rs.PORTAL_IMAGE, said)
+        self.assertIn("taken from the export, by its form only: the portal image " + rs.PORTAL_IMAGE + "; its domain portal-example.up.railway.app:8480 is the one its health was read from", said)
 
     def test_an_end_state_that_is_not_the_plans_refuses_by_name(self):
         self.at_capacity()

@@ -398,7 +398,7 @@ and compared with them by a test. This table explains what they mean.]
 | compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) and `start_command_captured_at` (round 19) |
 | ledger-switch | staged ledger and compliance, `captured_at`, plus `compliance_variable_names` (after the commit) with its own `compliance_names_captured_at` (round 17): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
 | routing | staged routing services (`captured_at`) plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>, "deployment_id": <UUID>, "deployment_created_at": <instant>, "captured_at": <instant>}` (round 19: five fields; every row's `deployment_id` new, see rounds 8 and 9) |
-| capacity | a sitting run also: `end_state_export`, a full export taken after this begin (rounds 19, 20). `measured_at` (one canonical instant) and five stores with `source_bytes`, `source_files` and `available_bytes`, all as `capacity_report.py` reads them; nothing 0 in bytes or files; result `TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED` (N24: no growth; a refusal names every store and its reason, and says what to do). Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`). Round 11: `capacity_report.py` inside the runner allows the same 60 s ahead (on its own, the command allows none and refuses `FRESH_MEASUREMENT_REQUIRED`); a `measured_at` more than 60 s ahead refuses `CAPACITY_FRESH_MEASUREMENT_REQUIRED` |
+| capacity | a sitting run also: `end_state_export`, a full export taken after this begin (rounds 19, 20), and `portal_health_read_from`, the address in the browser when the portal's health is read once more, `https://<domain>/health` (round 24). `measured_at` (one canonical instant) and five stores with `source_bytes`, `source_files` and `available_bytes`, all as `capacity_report.py` reads them; nothing 0 in bytes or files; result `TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED` (N24: no growth; a refusal names every store and its reason, and says what to do). Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`). Round 11: `capacity_report.py` inside the runner allows the same 60 s ahead (on its own, the command allows none and refuses `FRESH_MEASUREMENT_REQUIRED`); a `measured_at` more than 60 s ahead refuses `CAPACITY_FRESH_MEASUREMENT_REQUIRED` |
 | schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used); `captured_at` (round 17) |
 | crash-notification | (round 17) `{"service": "backup-trigger", "deployment_id": <UUID, not recorded before in this run>, "deployment_created_at": <instant after begin (round 19)>, "deployment_status": "CRASHED", "crashed_at": <instant after begin>, "matching_email_received": true, "captured_at": <instant>}` |
 | backup-proof, schedule-removal, portal, admission | attestation `result` PASS with exactly the step's named checks, taken from its action text (each action split at `; `, admission's at `, `; order free; a missing, extra or other check refuses `ATTESTATION_CHECKS_NOT_STEP`; R4-Q4, Andre 2026-12-21). The runner still records the operator's typing, not a probe |
@@ -1660,8 +1660,11 @@ run id, so that renaming the directory loses nothing. Deleting the leftover late
 
 **Sitting 1 ends with proof of its end state** (approved by Andre 2026-12-23). The capacity close of a sitting run also needs
 `end_state_export`: a full export taken after the capacity begin. It must equal what the frozen plan leaves
-(`END_STATE_NOT_THE_PLANS:<what>`). The portal image and domain, which no plan knows, are taken from it by their form only (a
-digest-pinned image; one `<host>:8480` service domain) and shown to you. It is recorded in the run.
+(`END_STATE_NOT_THE_PLANS:<what>`). The portal image, which no plan knows, is
+taken from it by its form only (digest-pinned) and shown to you. It is recorded in the run. [Round 24] The portal's domain, which no plan knows either
+(one `<host>:8480` service domain), must be the host its health was read from: open `https://<domain>/health` in a browser once more and copy the address from the address
+bar into `portal_health_read_from`. Another host refuses `PORTAL_DOMAIN_IS_NOT_WHERE_ITS_HEALTH_WAS_READ` and shows both; nothing is closed, correct the file and close again.
+The runner opens no page itself: an address typed off the export instead of copied from the browser proves nothing.
 
 **Every service must run at the admission run too** [Round 21]. The freeze of the admission plan and the baseline of its run judge the deployments as
 the sitting does: each id and creation time belongs to that service, none is gone or older than the one sitting 1 recorded, and Railway
@@ -1955,7 +1958,7 @@ command again. No other step or run can use it. A claim whose step was then clos
 | backup-proof | close `--evidence` | `checked`, `result` |
 | schedule-removal | close `--evidence` | `checked`, `result` |
 | portal | close `--evidence` | `checked`, `committed_at`, `result` |
-| capacity | close `--evidence` | `end_state_export` (a full export), `measured_at`, `stores` (by owner: `available_bytes`, `source_bytes`, `source_files`) |
+| capacity | close `--evidence` | `end_state_export` (a full export), `measured_at`, `portal_health_read_from`, `stores` (by owner: `available_bytes`, `source_bytes`, `source_files`) |
 | baseline (admission run) | close `--evidence` | a full export |
 | capacity (admission run) | close `--evidence` | `measured_at`, `stores` (by owner: `available_bytes`, `source_bytes`, `source_files`) |
 | admission (admission run) | close `--evidence` | `admission_run_id`, `checked`, `result` |
@@ -1963,6 +1966,11 @@ command again. No other step or run can use it. A claim whose step was then clos
 
 **What a refusal shows (round 24).** The last line has the code. A line before it that begins with `{"how":` says in words what to do next. A file that is too old
 (`..._NOT_FRESH`) also says what is too old, how old it is and how old it may be. At such a refusal nothing was begun or closed: only the reading is done again.
+
+**What the runner does not see (declared in round 24).**
+- A kill of the runner after FAIL is typed and before its first marker is written loses that answer: the step is still open. Give the same close with FAIL again.
+- The same confirmation phrase typed for the same question a second time is accepted: it proves that somebody typed it, not that he looked again.
+- `alert_delivery_receipt_id` is your word: a value this run knows is refused, but an id of something else that the run has never seen (a new deployment, for example) passes.
 
 **An example of every file** is in `docs/deploy/gate5-examples/`: `<step>.begin.json`, `<step>.production-export.json` or `<step>.close.json`, and
 `full-export.json` for every full export. They are written by the same tool; a test gives each of them, with the ids, digests and times of that

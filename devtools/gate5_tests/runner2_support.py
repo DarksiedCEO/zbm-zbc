@@ -1280,6 +1280,15 @@ def with_every_row(argv, frozen_path, write):
     return argv[:i] + [write({**g, "compliance_deployments": NEVER_REPLACED + gone})] + argv[i + 1:] if gone else argv
 
 
+def with_portal_health(ev):
+    """The close file of a sitting's capacity with portal_health_read_from: the domain its own export shows. For the fixtures that build such a file; no helper completes a close."""
+    if type(ev) is not dict or "end_state_export" not in ev or "portal_health_read_from" in ev:
+        return ev
+    portal = next((s for s in ev["end_state_export"].get("services", []) if s["service"]["name"] == "client-portal"), None)
+    shown = ((portal or {}).get("domains") or {}).get("serviceDomains") or ["portal-example.up.railway.app:8480"]  # an export without one is refused for that
+    return {**ev, "portal_health_read_from": "https://" + str(shown[0]).split(":")[0] + "/health"}
+
+
 def and_every_row(build):
     """build's arguments of a begin, its guard with a row for every deployment of Compliance."""
     return lambda argv, frozen_path, write: with_every_row(build(argv, frozen_path, write), frozen_path, write)

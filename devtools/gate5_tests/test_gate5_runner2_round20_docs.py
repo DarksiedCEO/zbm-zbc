@@ -55,7 +55,7 @@ class TheEvidenceTable(r19.Walk):
             ev = self.at(step, kind)[0]
             wanted = set(ev["services"]["ledger"]) if step in ("routing", "production-branch-repoint") else {
                 "start_command_captured_at", "start_command_readback"} if kind == "commission" else {
-                "end_state_export", "measured_at"} if kind == "capacity" else {"live_variable_names", "live_names_captured_at", "staged_names"} if kind == "secret_commit" else set(ev)
+                "end_state_export", "portal_health_read_from", "measured_at"} if kind == "capacity" else {"live_variable_names", "live_names_captured_at", "staged_names"} if kind == "secret_commit" else set(ev)
             self.assertEqual({k for k in wanted if k not in row}, set(), step)
 
 

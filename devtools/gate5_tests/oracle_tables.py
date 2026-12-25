@@ -607,7 +607,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'Close evidence: measured_at, stores and (round 19) '
                                                              'end_state_export, a full production export taken after this '
                                                              'begin: it must equal what the frozen plan leaves; the admission '
-                                                             'run later compares production with it',
+                                                             'run later compares production with it. portal_health_read_from '
+                                                             "(round 24): open https://<the portal's domain>/health in a "
+                                                             'browser once more and copy the address from its address bar: the '
+                                                             'domain in the export must be that one',
                                                              'The end state must show, for every service, a deployment created '
                                                              'after the begin of the last step that changed it (round 20). '
                                                              'NOT_DEPLOYED, NOT_DEPLOYED_SINCE, SERVICE_NOT_RUNNING, '
@@ -1142,7 +1145,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Close evidence: measured_at, stores and (round 19) '
                                                                 'end_state_export, a full production export taken after this '
                                                                 'begin: it must equal what the frozen plan leaves; the '
-                                                                'admission run later compares production with it',
+                                                                'admission run later compares production with it. '
+                                                                'portal_health_read_from (round 24): open https://<the '
+                                                                "portal's domain>/health in a browser once more and copy the "
+                                                                'address from its address bar: the domain in the export must '
+                                                                'be that one',
                                                                 'The end state must show, for every service, a deployment '
                                                                 'created after the begin of the last step that changed it '
                                                                 '(round 20). NOT_DEPLOYED, NOT_DEPLOYED_SINCE, '
@@ -1340,6 +1347,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'PORTAL_UNKNOWN': {'dict': [['image', '<approved-public-portal-digest>'],
                                                 ['domain', '<Railway-returned-portal-domain>:8480']]},
                     'END_STATE_KEYS': {'set': ['deployments', 'env', 'services', 'volumes']},
+                    'PORTAL_HEALTH_ADDRESS': {'re': 'https://((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63})/health',
+                                              'flags': 258},
                     'CONVERGED_VALUES_KEYS': {'set': ['captured_at', 'roles']},
                     'EXPORT_SOURCE': "source: the operator's export of production; the runner compares its content and checks "
                                      'its capture time, it does not read Railway itself',

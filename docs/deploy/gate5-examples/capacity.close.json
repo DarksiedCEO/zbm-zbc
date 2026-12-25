@@ -1,6 +1,7 @@
 {
  "end_state_export": "<a full export: see full-export.json>",
  "measured_at": "2026-12-28T18:51:20.000000Z",
+ "portal_health_read_from": "https://rehearsal.example.com/health",
  "stores": {
   "compliance": {
    "available_bytes": 4294967296,

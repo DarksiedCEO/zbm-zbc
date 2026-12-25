@@ -400,6 +400,10 @@ HOW=(
  ('a store is too large, too full or measured as empty; the words behind the code name it and why. Leave the step open, raise no limit yourself and call the coordinator','CAPACITY_HOLD '
   'CAPACITY_EMPTY_MEASUREMENT'),
  ('this step needs a full export of production in the same file, as end_state_export. Make one now, put it in and give the same command again','CAPACITY_END_STATE_EXPORT_REQUIRED'),
+ ('portal_health_read_from must be the address the health of the portal was read from, as the browser shows it: https://<domain>/health. Open that page once more, copy the address and give the same command '
+  'again','CAPACITY_PORTAL_HEALTH_ADDRESS'),
+ ('the domain of the portal in the export is not the one its health was read from, so one of them was copied wrong. Compare both with what Railway shows for client-portal, correct the wrong one and give the '
+  'same command again','PORTAL_DOMAIN_IS_NOT_WHERE_ITS_HEALTH_WAS_READ'),
  # --- secret-commit
  ('the names in the file are not exactly the names the credential writer wrote. Copy them again from the staged changes on Railway; add nothing and leave nothing out. If Railway really shows other names, '
   'commit nothing and call the coordinator','SECRET_COMMIT_NAMES_NOT_WRITER_STATE SECRET_COMMIT_NAMES_NOT_BEGIN_EXPORT SECRET_COMMIT_SERVICES_NOT_WRITER_STATE'),

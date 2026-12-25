@@ -345,7 +345,7 @@ FORM = {
     "crash": {"service": SCREEN, "deployment_id": "images", "deployment_created_at": "images", "deployment_status": "export", "crashed_at": TIME,
               "matching_email_received": SCREEN, "captured_at": TIME},
     "schedule": {"cron": "export", "trigger_launch_enabled": SCREEN, "first_due_utc_seconds": SCREEN, "captured_at": TIME},
-    "capacity": {"measured_at": TIME, "stores": SCREEN, "end_state_export": "export"},
+    "capacity": {"measured_at": TIME, "stores": SCREEN, "end_state_export": "export", "portal_health_read_from": SCREEN},
     "commission": "output"}
 
 

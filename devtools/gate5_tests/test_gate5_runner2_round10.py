@@ -329,6 +329,7 @@ class FreshAfterBegin(Exact, r4.Base):
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "capacity")
             ev["end_state_export"] = rs.end_export(self.frozen, self.run)
+            ev = rs.with_portal_health(ev)
             self.assertExact("CAPACITY_NOT_FRESH", self.close, "capacity", ev)
             self.assertEqual(self.close("capacity", {**ev, "measured_at": now_canonical()}), 0)
 
