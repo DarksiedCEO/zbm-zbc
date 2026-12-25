@@ -89,6 +89,10 @@ W3-2 / W3-5).
   True only if exactly the price is here now and nothing is open, held, pending, unread or unclear, AND
   Stripe, asked at that moment, says the same as the journal. `state` says why not: `none`, `on_its_way`, `here`, `part`, `extra`, `disputed`, `gone`, `unclear` (causes in `unclear`;
   a break tells Andre). `stripe`: `ok`, `busy`, `failed`, `disagrees`, `not_needed`. 503 means nobody knows yet, never "no".
+  `why` names every reason of a no; a cause that lasts a day (Stripe not readable, a refund pending) opens a break.
+  A signed Stripe event is a claim: until an answer asked for after it agrees, there is no yes. After an hour the hourly
+  job opens a break with both words (`stripe_event_unread`); the no stays until Stripe agrees, or Andre ends it through
+  `POST /fin/v1/breaks/{id}/resolution` with a `reason`. An event that names no payment holds every yes that long.
   `settled` / `settled_after`: no money can move any more without somebody here acting (days and sources in
   `src/svc_audit_desk.py`).
 
@@ -156,7 +160,9 @@ L3 compares 1060 (less payouts in transit) with Stripe's balance.
 Settings (all required when on; refuses to start otherwise):
 - `FIN_STRIPE_SECRET_KEY_FILE`: absolute path to a file, mode 600, holding a `sk_test_`/`rk_test_` key (or
   `sk_live_`/`rk_live_` with `FIN_STRIPE_LIVE=1`; a restricted `rk_` key needs write on Checkout Sessions and read on
-  PaymentIntents, Charges, Disputes, Payouts and Balance). Interim until the vault exists.
+  Checkout Sessions, PaymentIntents, Charges, Refunds, Disputes, Balance transactions, Payouts and Balance). Finance asks
+  once for each kind at the start and every hour; a refusal (401, 403) is a break at once and `key_refused` in `/health`:
+  until it is put right no paid client gets a yes. Interim until the vault exists.
 - `FIN_STRIPE_WEBHOOK_SECRET_FILE`: the endpoint's `whsec_` secret, same file rules.
 - `FIN_STRIPE_SUCCESS_URL`, `FIN_STRIPE_CANCEL_URL`: https pages Stripe sends the client back to.
 - `FIN_STRIPE_LIVE`: `1` only for live keys.

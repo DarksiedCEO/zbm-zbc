@@ -753,7 +753,7 @@ class BooksMixin:
             if full:
                 return dict(inv)
             out = {k: v for k, v in inv.items() if k not in ("held_compliance", "held_compliance_history",
-                                                                  "page_try", "page_replaced")}
+                                                                  "page_try", "page_replaced", "no_since")}
             out["held"] = bool(inv.get("held_compliance"))
             return out
 

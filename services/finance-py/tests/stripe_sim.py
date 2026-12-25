@@ -79,6 +79,8 @@ class SimStripe:
             return self._json(200, {k: v for k, v in s.items() if not k.startswith("_")})
         if request.method == "GET":
             parts = p.strip("/").split("/")
+            if dict(query) == {"limit": "1"}:                  # "may I read this at all?"
+                return self._list([])
             if p == "/v1/balance":
                 return self._json(200, self.balance_doc())
             if len(parts) == 4 and parts[1] == "checkout" and parts[2] == "sessions":

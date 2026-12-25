@@ -43,6 +43,7 @@ from typing import Optional
 
 import money as M
 import reasons as R
+import stripe_facts as F
 from clock import iso
 from errors import Conflict, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
@@ -50,7 +51,6 @@ from intelligences import i02_receivables as I2
 from ledger import derived_id
 from ports import StripeCheckout, StripeDispute, StripePayment, StripePayout, StripeRefunds, StripeSession
 from service import Gather, InvalidReasons, Op, PostingRefused, Refused, rid
-from stripe_incoming import from_cents, to_cents
 
 ACTOR = I2.ACTOR
 STRIPE_DEP = "DEPENDENCY_UNAVAILABLE:stripe"
@@ -90,7 +90,7 @@ def act_ground(act) -> Optional[str]:
 
 
 METHOD_LABEL = {"card": "card (Stripe)", "us_bank_account": "ACH bank debit (Stripe)"}
-DONE_DISPUTE = ("won", "lost", "warning_closed", "prevented")
+DONE_DISPUTE = F.DONE_DISPUTE
 
 
 def parse_event(payload: str) -> dict:
@@ -110,12 +110,9 @@ def parse_event(payload: str) -> dict:
         raise Invalid("Stripe event is missing its id, type, livemode or object id")
     pi = obj.get("payment_intent")
     pi = pi.get("id") if isinstance(pi, dict) else pi
-    # what the SIGNED event says was taken back, in cents: an answer of Stripe that says less must explain it
-    said = obj.get("amount" if typ.startswith("charge.dispute.") else "amount_refunded" if typ.startswith("charge.")
-                   else "")
     return {"event_id": eid, "type": typ, "livemode": live, "object_id": obj["id"],
             "payment_intent": pi if isinstance(pi, str) and _SID.fullmatch(pi) else None,
-            "taken": said if type(said) is int and said >= 0 else 0}
+            "claim": F.claim_of(typ, obj)}
 
 
 def _page_pi(a: StripeSession) -> dict:
@@ -634,6 +631,13 @@ class StripeMixin:
             return {"closed": 0, "failed": 0, "checked": 0, "refused_clients": refused_clients,
                     "activation_unknown": unknown, "activation_checked": len(clients), "holds_released": released,
                     "holds_changed": converted + upgraded}
+        self._job_marks(prefix)
+        done = self._job_close_pages(prefix, refused_ids)
+        self.check_stripe_key()
+        return {**done, "refused_clients": refused_clients, "activation_unknown": unknown,
+                "activation_checked": len(clients), "holds_released": released, "holds_changed": converted + upgraded}
+
+    def _job_close_pages(self, prefix: str, refused_ids: set) -> dict:
         with self._stripe_turn("stripe-sessions job"):
             with self.lock:
                 todo = []
@@ -677,9 +681,7 @@ class StripeMixin:
                     else:
                         failed += 1
                 self._commit(op)
-            return {"closed": closed, "failed": failed, "checked": len(todo), "refused_clients": refused_clients,
-                    "activation_unknown": unknown, "activation_checked": len(clients), "holds_released": released,
-                    "holds_changed": converted + upgraded}
+            return {"closed": closed, "failed": failed, "checked": len(todo)}
 
     # ================================================================== webhook events
 
@@ -705,14 +707,15 @@ class StripeMixin:
         self._mark(ev, kind)
         with self._stripe_turn("webhook"):
             out = self._stripe_event_serial(principal, request_id, ev)
-        self._unmark(ev["event_id"])
+        self._drop_marks([ev["event_id"]])
         return out
 
     def _stripe_event_serial(self, principal: str, request_id: str, ev: dict) -> dict:
         port = self.ports.stripe_in
         with self.lock:
-            if ev["event_id"] in self.db["stripe_events"]:
+            if self._event_done(ev["event_id"]):
                 return {"event_id": ev["event_id"], "status": "duplicate", "ledger_event_ids": []}
+            asked_at = self._mark_number()
         g = Gather(self, f"sev|{principal}|{request_id}", ACTOR, ev["event_id"])
         kind = event_kind(ev["type"]) if ev["livemode"] == self.cfg.stripe_livemode else None
 
@@ -743,8 +746,8 @@ class StripeMixin:
                 truth["dispute"] = d = replace(d, payment_intent=ev["payment_intent"] or known)
             elif d.available and ev["payment_intent"] not in (None, d.payment_intent):
                 truth["dispute"] = d = StripeDispute(False)  # another payment than the signed event names (M20)
-            if d.available and d.found and (to_cents(d.amount) < ev["taken"] or d.status == "won" and not d.txns):
-                # less than the signed event says, or won without the money's way back (M22): no usable answer
+            if d.available and d.found and not F.claim_met(ev["claim"], None, None, {ev["object_id"]: d}):
+                # less than the signed event says, or decided without any movement (M22): no usable answer
                 truth["dispute"] = d = StripeDispute(False)
             if d.available and d.found and d.payment_intent:
                 with self.lock:
@@ -758,12 +761,15 @@ class StripeMixin:
         if kind in ("charge", "payment") and p is not None and p.available and not p.found and self._known_payment(
                 ev["object_id"] if kind == "payment" else ev["payment_intent"]):
             truth["payment"] = p = StripePayment(False)      # a payment Finance knows is never "not there"
-        if p is not None and p.available and p.found and self._refunds_wanted(p, ev["type"], ev["taken"]):
+        if p is not None and p.available and p.found and self._refunds_wanted(p, ev["type"], ev["claim"]):
             truth["refunds"] = g.call("stripe", "refunds", (p.payment_intent,),
                                       lambda: port.refunds(p.payment_intent), StripeRefunds(False))
-            if ev["taken"] and kind == "charge" and truth["refunds"].available and \
-                    M.total(M.D(r["amount"]) for r in truth["refunds"].items) < M.D(from_cents(ev["taken"])):
-                truth["refunds"] = StripeRefunds(False)       # fewer refunds than the signed event says (M21)
+        if p is not None and p.available and p.found:
+            with self.lock:
+                booked_rc = self.db["receipts"].get(rid("rct", "stripe", p.payment_intent))
+            if kind != "dispute" and not F.claim_met(ev["claim"], p, truth.get("refunds"), {}) \
+                    or F.problem(p, truth.get("refunds"), booked_rc):
+                truth["payment"] = p = StripePayment(False)   # not what the signed event says (M21, P9), or not possible
         if any(not a.available for a in truth.values()):
             # nothing is recorded as handled: the gateway answers Stripe non-2xx and Stripe sends the event again
             raise Unavailable("Stripe could not be read back; the event will be retried", ledger_event_ids=g.events)
@@ -771,7 +777,7 @@ class StripeMixin:
             raise Invalid("Stripe answered from the other mode (test vs live)")
         check = self._payment_activation(g, truth.get("payment"))
         with self.lock:
-            if ev["event_id"] in self.db["stripe_events"]:
+            if self._event_done(ev["event_id"]):
                 return {"event_id": ev["event_id"], "status": "duplicate", "ledger_event_ids": g.events}
             to_close: list = []
             if kind == "dispute" and "payment" in truth:
@@ -814,8 +820,10 @@ class StripeMixin:
                 if kind == "dispute":
                     self._stripe_dispute_refused(ev, truth["dispute"])
                 raise
+            met = [ev["event_id"]]
             if "payment" in truth and truth["payment"].found:
-                self._payment_was_read(op, truth["payment"].payment_intent)
+                met += self._marks_met(op, asked_at, truth["payment"], truth.get("refunds"), {})
+            self._end_marks(op, met, "read_with_another_event", ev["event_id"])
             op.put("stripe_events", ev["event_id"], {"event_id": ev["event_id"], "type": ev["type"],
                                                     "object_id": ev["object_id"], "status": status,
                                                     "at": iso(self._now())})
@@ -826,6 +834,7 @@ class StripeMixin:
                          if rec["status"] == "invoice_paid"]
             resp = {"event_id": ev["event_id"], "status": status, "ledger_event_ids": op.events}
             self._commit(op)
+            self._drop_marks(met)
         if to_close:
             # the invoice is paid: its other open pages are closed at Stripe now (the daily job retries a failure)
             g2 = Gather(self, f"sev|{ev['event_id']}|close", ACTOR, ev["event_id"])
@@ -876,13 +885,13 @@ class StripeMixin:
         with self.lock:
             return self._booked(pi) or any(pi and s.get("payment_intent") == pi for s in self.db["stripe_sessions"].values())
 
-    def _refunds_wanted(self, p: StripePayment, typ: str, taken: int) -> bool:
+    def _refunds_wanted(self, p: StripePayment, typ: str, claim: dict) -> bool:
         """Refunds are read one by one whenever there is one, was one, or the event is about one."""
         with self.lock:
             st = (self.db["receipts"].get(rid("rct", "stripe", p.payment_intent)) or {}).get("stripe") or {}
         return p.charge_status == "succeeded" and (
             M.D(p.amount_refunded or "0.00") != M.D(st.get("refunded") or "0.00") or bool(st.get("refund_pending"))
-            or taken or typ.startswith("refund.") or typ in ("charge.refunded", "charge.refund.updated"))
+            or "refunded" in claim or typ.startswith("refund.") or typ in ("charge.refunded", "charge.refund.updated"))
 
     @staticmethod
     def _dispute_unbooked(op: Op, rec: dict, d: StripeDispute, rct: Optional[str]) -> None:
@@ -901,6 +910,8 @@ class StripeMixin:
             if s.found and p is not None and p.found:
                 return self._unknown_checkout(op, s, p)
             return "unknown_session"
+        if rec["status"] == "complete" and s.status != "complete":
+            raise Unavailable("Stripe says that a page the client is done with is not; retried later")
         if s.status in ("complete", "expired") and (rec["status"] != s.status
                                                     or s.payment_intent and not rec.get("payment_intent")):
             op.put("stripe_sessions", rec["session_id"], {**rec, "status": s.status, "payment_intent": s.payment_intent})

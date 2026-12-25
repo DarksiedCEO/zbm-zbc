@@ -16,7 +16,7 @@ from test_stripe_incoming import checkout, keys, make, send, sent  # noqa: F401 
 PRICE = "750.00"
 FIELDS = {"invoice_id", "client_id", "entity", "kind", "status", "total", "currency", "content_sha256", "legal_ref",
           "deliver_ok", "state", "unclear", "stripe", "here", "money_seen", "unapplied", "refunded", "charged_back",
-          "failed_after_success", "by_hand", "dispute", "past_dispute", "held", "page", "settled", "settled_after"}
+          "failed_after_success", "by_hand", "dispute", "past_dispute", "held", "page", "settled", "settled_after", "why"}
 
 
 @pytest.fixture
@@ -41,6 +41,7 @@ def status(hr, iid, code=200):
 def view(hr, iid, *names):
     """The named fields; ``dispute`` here is the open one or else the past one."""
     s = status(hr, iid)
+    assert s["deliver_ok"] == (s["why"] == []), s
     s = {**s, "dispute": s["dispute"] if s["dispute"] == "open" else s["past_dispute"]}
     assert not s["deliver_ok"] or (s["status"], s["state"], s["here"], s["unapplied"]) == ("paid", "here", s["total"], "0.00")
     return tuple(s[n] for n in names)
@@ -364,8 +365,7 @@ def test_a_page_past_its_end_without_word_is_read_back(st):
     st.clock.advance(hours=25)
     st.sim.fail_next = [500]
     status(st, inv["invoice_id"], 503)                                          # nobody knows: never "none"
-    status(st, inv["invoice_id"], 503)                                          # Stripe still says open: the same
-    st.sim.sessions[cs["session_id"]]["status"] = "expired"
+    assert st.sim.sessions[cs["session_id"]]["status"] == "open"                # Stripe still says open: it is closed there
     assert view(st, inv["invoice_id"], "page", "money_seen") == ("ended", False)
 
 
@@ -486,7 +486,8 @@ def test_everything_survives_a_restart(tmp_path, keys):  # noqa: F811
     a.ok(dispute_event(a, "created", big))
     marks = dict(a.svc.db["stripe_disputes"])
     b = build(a)
-    assert b.svc.db["stripe_disputes"] == marks and marks[du]["unread"] and marks[big]["unbooked"]
+    assert b.svc.db["stripe_disputes"] == marks and marks[big]["unbooked"]
+    assert [v["object_id"] for v in b.svc._marks().values()] == [du]            # the event nobody could read yet
     b.svc.db["invoices"][iid]["drafted_by"] = "audit_desk"
     assert view(b, iid, "status", "dispute") == ("paid", "open")
     b.svc.close()

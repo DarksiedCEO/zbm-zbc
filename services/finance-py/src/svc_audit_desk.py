@@ -35,6 +35,15 @@ DUE_DAYS = 15
 #   a lost dispute can be reversed at any time ("weeks or months", no limit given): 180 is our own choice
 CARD_DAYS, BANK_DAYS, REFUND_DAYS, DISPUTE_DAYS = 540, 70, 40, 180
 
+# Every condition of a yes, and of "nothing can move any more", by name: all must hold. Each has its own test
+# (tests/test_conditions.py); a condition without one fails there. ``v``: ``_desk_view`` plus ``asked``.
+_ASKED = {"stripe_agrees": lambda v: v["asked"] in ("ok", "not_needed"), "no_dispute": lambda v: v["dispute"] != "open",
+          "not_held": lambda v: not v["held"], "no_unread_event": lambda v: not v["marked"],
+          "no_refund_pending": lambda v: not v["pending"], "nothing_unclear": lambda v: not v["causes"]}
+DELIVER = {**_ASKED, "invoice_paid": lambda v: v["inv"]["status"] == "paid", "price_is_here": lambda v: v["m"].price_is_here}
+SETTLED = {**_ASKED, "no_page": lambda v: v["page"] in ("none", "ended"),
+           "no_page_request_unanswered": lambda v: not v["inv"].get("page_try"), "nothing_extra": lambda v: v["m"].extra <= 0}
+
 
 def _version(ref: dict) -> str:
     return ref["version"] if isinstance(ref["version"], str) else f"{ref['version']}.0"
@@ -227,6 +236,8 @@ class AuditDeskMixin:
             g = Gather(self, f"audit-status|{invoice_id}|{iso(self._now())}", ACTOR, invoice_id)
             for sid in todo:
                 a = g.call("stripe", "session", (sid,), lambda sid=sid: port.session(sid), StripeSession(False))
+                if a.available and a.found and a.status == "open":      # its time here is over: nobody pays on it any more
+                    a = self._expire_page(g, sid)
                 if not (a.available and a.found and a.session_id == sid and a.status in ("complete", "expired")
                         and a.livemode == self.cfg.stripe_livemode and (a.status == "expired" or a.payment_intent)):
                     raise Unavailable("Stripe has not said how a payment page of this invoice ended; ask again")
@@ -259,7 +270,8 @@ class AuditDeskMixin:
         return {"inv": inv, "m": m, "page": page, "dispute": dispute, "causes": causes, "pending": pending,
                 "marked": self._invoice_marked(invoice_id, receipts),
                 # beside money already here, an open page is asked too: he may have paid again on it
-                "stripe": any(rc.get("stripe") for rc in receipts) or page == "being_paid" or page == "open" and m.seen,
+                "stripe": any(rc.get("stripe") for rc in receipts) or page == "being_paid" or page == "open" and m.seen
+                or self._invoice_marked(invoice_id, receipts, nameless=False),
                 # held, never why (AEGIS r6): the reason and the ground are Andre's
                 "held": bool(inv.get("held_compliance") or any(rc.get("held_compliance") for rc in receipts))}
 
@@ -280,19 +292,9 @@ class AuditDeskMixin:
             days = [parse_iso(max(x for x in asked if x)).date() + timedelta(days=BANK_DAYS)]
         return max(days, default=None)
 
-    def _settled(self, v: dict, asked: str, after: date | None) -> bool:
-        """True: no page can be paid, nothing is open, held, pending, unread, unclear or owed back, and the days are over.
-        A void invoice on which nothing was ever paid is settled at once."""
-        inv, m = v["inv"], v["m"]
-        if v["page"] not in ("none", "ended") or inv.get("page_try") or v["dispute"] == "open" or v["held"] \
-                or v["marked"] or v["pending"] or v["causes"] or asked not in ("ok", "not_needed") or m.extra > 0:
-            return False
-        return after is None or self._today_la() > after
-
-    @staticmethod
-    def _desk_ok(v: dict) -> bool:
-        return (v["inv"]["status"] == "paid" and v["m"].price_is_here and v["dispute"] != "open" and not v["held"]
-                and not v["marked"] and not v["pending"] and not v["causes"])
+    def _settled(self, v: dict, after: date | None) -> bool:
+        """A void invoice on which nothing was ever paid is settled at once."""
+        return all(holds(v) for holds in SETTLED.values()) and (after is None or self._today_la() > after)
 
     @staticmethod
     def _desk_state(v: dict) -> str:
@@ -327,19 +329,41 @@ class AuditDeskMixin:
                     self._restate(op, invoice_id)
                     self._commit(op)
                 v = self._desk_view(invoice_id)
-        if asked == "disagrees":
-            v["causes"].append("STRIPE_DISAGREES")
-        self._unclear_breaks(v["inv"], v["causes"])
+        said = ["STRIPE_DISAGREES"] if asked == "disagrees" else []
+        if asked == "failed" and getattr(self.ports.stripe_in, "refused", ()):
+            self._key_break()
+        self._unclear_breaks(v["inv"], v["causes"] + said, self._waiting(v, asked), asked in ("ok", "not_needed"))
+        with self.lock:
+            # the answer, whole, from this moment: news that came while Stripe was asked is seen here (P4)
+            v = self._desk_view(invoice_id)
+            v["causes"] += said
+            return self._desk_answer({**v, "asked": asked}, asked)
+
+    @staticmethod
+    def _waiting(v: dict, asked: str) -> list[str]:
+        """What usually ends by itself; if it lasts a day Andre gets a break (P39)."""
+        return ["STRIPE_NOT_READABLE"] * (asked in ("failed", "busy")) + ["REFUND_PENDING"] * bool(v["pending"])
+
+    def _desk_why(self, v: dict, asked: str, state: str) -> list[str]:
+        """Every reason for a no, in words Andre can act on; empty only beside a yes."""
+        said = {"none": "NOT_PAID", "on_its_way": "PAYMENT_ON_ITS_WAY", "part": "PART_IS_MISSING", "extra": "MORE_THAN_THE_PRICE",
+                "gone": "MONEY_WENT_BACK"}
+        out = [*v["causes"], *self._waiting(v, asked)]
+        out += ["EVENT_NOT_CONFIRMED"] * v["marked"] + ["DISPUTE_OPEN"] * (v["dispute"] == "open")
+        out += ["HELD_BY_COMPLIANCE"] * v["held"]
+        out += [said[s] for s in (state,) if s in said]
+        return sorted(set(out)) or ["NOT_PAID"]
+
+    def _desk_answer(self, v: dict, asked: str) -> dict:
         inv, m, state = v["inv"], v["m"], self._desk_state(v)
         if asked in ("failed", "busy") and state in ("here", "extra", "part"):
             state = "unclear"
-        with self.lock:
-            after = self._settled_after(invoice_id)
-        return {"settled": self._settled(v, asked, after), "settled_after": after.isoformat() if after else None,
+        after, yes = self._settled_after(inv["invoice_id"]), all(holds(v) for holds in DELIVER.values())
+        return {"settled": self._settled(v, after), "settled_after": after.isoformat() if after else None,
                 "invoice_id": inv["invoice_id"], "client_id": inv["client_id"], "entity": inv["entity"],
                 "kind": inv["kind"], "status": inv["status"], "total": inv["total"], "currency": inv["currency"],
                 "content_sha256": inv["content_sha256"], "legal_ref": dict(inv["legal_ref"]),
-                "deliver_ok": self._desk_ok(v) and asked in ("ok", "not_needed"), "state": state,
+                "deliver_ok": yes, "why": [] if yes else self._desk_why(v, asked, state), "state": state,
                 "unclear": sorted(set(v["causes"])), "stripe": asked, "here": M.sfmt(m.here + m.unapplied),
                 "money_seen": m.seen, "unapplied": M.sfmt(m.unapplied), "refunded": M.sfmt(m.refunded),
                 "charged_back": M.sfmt(m.charged_back), "failed_after_success": M.sfmt(m.failed), "by_hand": m.by_hand,

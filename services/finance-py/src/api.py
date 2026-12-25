@@ -31,6 +31,7 @@ import hmac
 import logging
 import os
 import re
+import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -1040,11 +1041,20 @@ def _app_from_env() -> FastAPI:
 app = _app_from_env()
 
 
+def _ask_key_rights() -> None:
+    """Beside the start, never in its way: a Stripe that is slow or down must not keep Finance from starting."""
+    try:
+        app.state.service.check_stripe_key()
+    except Exception as exc:  # noqa: BLE001 - the hourly job asks again
+        log.warning("the Stripe key could not be checked at the start: %s", type(exc).__name__)
+
+
 def main() -> None:
     import serve
 
     host = os.environ.get("FIN_BIND_ADDR", "127.0.0.1")
     port = int(os.environ.get("FIN_PORT", "8410"))
+    threading.Thread(target=_ask_key_rights, daemon=True, name="stripe-key-check").start()
     serve.run(app, host=host, port=port)
 
 

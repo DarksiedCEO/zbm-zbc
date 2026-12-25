@@ -1088,11 +1088,13 @@ class FinanceService:
             holds = sum(1 for i in self.db["invoices"].values() if i.get("held_compliance")) \
                 + sum(1 for r in self.db["receipts"].values() if r.get("held_compliance")) \
                 + sum(1 for b in self.db["breaks"].values() if b.get("kind") == "founder_alert" and b["status"] == "open")
+        refused = sorted(getattr(self.ports.stripe_in, "refused", ()))
         return {"status": "ok", "service": "finance-py", "rules_version": self.rules_version,
                 "in_memory": self.log.in_memory, "rules_pinned": self.rules_pinned, "production": self.rules_pinned,
                 "entities": list(C.ENTITIES), "reconcile_mode": self.reconcile_mode,
                 "reconcile_required": bool(self.reconcile_required), "log_write_fault": bool(self.log.fault),
-                "stripe_incoming": {"wired": self.cfg.stripe_incoming, "livemode": self.cfg.stripe_livemode},
+                "stripe_incoming": {"wired": self.cfg.stripe_incoming, "livemode": self.cfg.stripe_livemode,
+                                    **({"key_refused": refused} if refused else {})},     # no paid client gets a yes (P43)
                 # AEGIS r5 C2: a count only (no ids): the private heartbeat check pings only while this is 0
                 "compliance_holds_open": holds}
 

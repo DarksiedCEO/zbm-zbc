@@ -98,13 +98,13 @@ def owed(hr, client="acme-1"):
 def is_ok(hr, iid):
     s = status(hr, iid)
     assert (s["status"], s["state"], s["here"], s["dispute"], s["unclear"]) == ("paid", "here", PRICE, "none", []), s
-    assert s["deliver_ok"] is True
+    assert s["deliver_ok"] is True and s["why"] == []
     return s
 
 
 def is_not_ok(hr, iid, *states):
     s = status(hr, iid)
-    assert s["deliver_ok"] is False and (not states or s["state"] in states), s
+    assert s["deliver_ok"] is False and s["why"] and (not states or s["state"] in states), s
     return s
 
 
@@ -443,13 +443,13 @@ def test_m11_killed_between_the_payment_and_its_dispute(tmp_path, keys):  # noqa
     ledger.by_id = {e["event_id"]: e for e in events}
     hr.ledger = ledger
     again = durable(tmp_path, keys, hr)
-    assert dispute_mark(again, du) and not again.svc.db["stripe_disputes"][du].get("recorded")
+    assert dispute_mark(again, du) and du not in again.svc.db["stripe_disputes"]
     is_not_ok(again, iid, "disputed", "unclear")
     again.svc.close()
 
 
 def dispute_mark(hr, du):
-    return (hr.svc.db["stripe_disputes"].get(du) or {}).get("unread")
+    return [v for v in hr.svc._marks().values() if v["object_id"] == du]
 
 
 def durable(tmp_path, keys, old=None):  # noqa: F811

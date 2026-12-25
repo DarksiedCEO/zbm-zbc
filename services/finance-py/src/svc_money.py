@@ -6,13 +6,17 @@ whether an invoice is paid, whether a payment page may exist, and whether there 
 
 from __future__ import annotations
 
+import json
+import time
 from contextlib import nullcontext
 from dataclasses import replace
+from datetime import timedelta
 from decimal import Decimal
 
 import money as M
-from clock import iso
-from errors import Conflict, Invalid, NotFound, Unavailable
+import stripe_facts as F
+from clock import iso, parse_iso
+from errors import Conflict, FinError, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
 from money_now import CASH, FEE_KEYS, MoneyNow, compute, line_sum
 from ports import StripeDispute, StripeDisputes, StripePayment, StripeRefunds, StripeSession
@@ -22,6 +26,10 @@ ACTOR = "intel_02_receivables"
 MEDIA = "media_prepayment"
 LIVE_BUDGET_S = 8                                  # all of Stripe's answers for one status read
 LIVE_WAIT_S = 5                                    # ... and how long it waits for the Stripe turn
+UNREAD, SEEN = "unread", "seen"                    # ``stripe_events``: not finished; read by somebody, not yet handled
+MARK_LEG = "stripe_event_unread"
+MARK_AGE = timedelta(hours=1)                      # then Andre hears of it
+MAX_JOB_MARKS, MARK_JOB_S = 25, 20                 # one run of the job
 DISPUTE_WON = ("won", "warning_closed", "prevented")
 
 
@@ -114,62 +122,190 @@ class MoneyMixin:
 
     # --- what is still unread ----------------------------------------------------------------------------------------
 
+    # A verified event is a claim (``stripe_facts``). It is written down with a number before anything is asked, in memory
+    # and, when it can take money back, in the log. It ends only by an answer whose first question came after it and that
+    # satisfies the claim, by its own handling, or by Andre (``resolve_break``). While it stands there is no yes.
+
     def _marks(self) -> dict:
-        """Verified events whose work is not finished, from the moment the signature was checked. In memory, so that a
-        ledger that is down cannot hide one; those that can take money back are written to the log as well."""
-        return self.__dict__.setdefault("_stripe_marks", {})
+        marks = self.__dict__.get("_stripe_marks")
+        if marks is None:                            # after a start: what the log still holds, older than any question
+            marks = self._stripe_marks = {k: dict(v["mark"]) for k, v in self.db["stripe_events"].items()
+                                          if v["status"] == UNREAD}
+        return marks
+
+    def _mark_number(self) -> int:
+        """Every mark there is now has this number or a lower one. Under the lock."""
+        self._marks()
+        return self.__dict__.setdefault("_mark_n", 0)
+
+    def _event_done(self, event_id: str) -> bool:
+        return (self.db["stripe_events"].get(event_id) or {}).get("status", UNREAD) not in (UNREAD, SEEN)
 
     def _mark(self, ev: dict, kind: str | None) -> None:
         if kind not in ("session", "payment", "charge", "dispute"):
             return
-        pi = ev["object_id"] if kind == "payment" else ev["payment_intent"]
+        eid, claim = ev["event_id"], ev["claim"]
         with self.lock:
-            if ev["event_id"] in self.db["stripe_events"]:
+            if self._event_done(eid) or eid in self._marks():
                 return
-            self._marks()[ev["event_id"]] = {"kind": kind, "object_id": ev["object_id"], "payment_intent": pi}
-            op = Op(self, f"sev|{ev['event_id']}|unread", ACTOR, ev["event_id"])
-            if kind == "dispute":
-                rec = self.db["stripe_disputes"].get(ev["object_id"]) or self._new_dispute(ev["object_id"], None)
-                pi = rec.get("payment_intent") or pi
-                if not rec.get("unread") or rec.get("payment_intent") != pi:
-                    op.put("stripe_disputes", ev["object_id"], {**rec, "payment_intent": pi, "unread": True})
-            elif kind == "charge":
-                self._mark_receipt(op, pi, ev["object_id"], ev["event_id"])
+            self._mark_n = self._mark_number() + 1
+            mark = {"kind": kind, "type": ev["type"], "object_id": ev["object_id"], "claim": claim,
+                    "payment_intent": ev["object_id"] if kind == "payment" else ev["payment_intent"], "at": iso(self._now())}
+            self._marks()[eid] = {**mark, "n": self._mark_n}
+            if kind not in ("charge", "dispute") and not claim:
+                return
+            op = Op(self, f"sev|{eid}|unread", ACTOR, eid)
+            op.put("stripe_events", eid, {"event_id": eid, "type": ev["type"], "object_id": ev["object_id"],
+                                          "status": UNREAD, "at": mark["at"], "mark": {**mark, "n": 0}})
             try:
                 self._commit(op)
             except Unavailable:
                 pass                                # the mark in memory stands; the event itself will answer 503
 
-    def _mark_receipt(self, op: Op, pi: str | None, charge: str | None, why: str) -> None:
-        for rc in self.db["receipts"].values():
-            st = rc.get("stripe") or {}
-            if st and (st.get("payment_intent") == pi or pi is None and st.get("charge") == charge) and not rc.get("unread"):
-                op.put("receipts", rc["receipt_id"], {**rc, "unread": why})
+    def _mark_pi(self, v: dict) -> str | None:
+        """The payment a mark is about: named by the event, or known here for its dispute or charge."""
+        if v["payment_intent"]:
+            return v["payment_intent"]
+        if v["kind"] == "dispute":
+            return (self.db["stripe_disputes"].get(v["object_id"]) or {}).get("payment_intent")
+        return next((st["payment_intent"] for st in (rc.get("stripe") or {} for rc in self.db["receipts"].values())
+                     if st.get("charge") == v["object_id"]), None)
 
-    def _unmark(self, event_id: str | None = None, pi: str | None = None) -> None:
+    def _marks_met(self, op: Op, asked_at: int, p: StripePayment, refunds: StripeRefunds | None, disputes: dict) -> list:
+        """The marks this answer ends. ``asked_at``: ``_mark_number()`` before its first question. Under the lock."""
+        pi = p.payment_intent
+        pages = {s["session_id"] for s in self._all("stripe_sessions", op) if s.get("payment_intent") == pi}
+        out = []
+        for eid, v in self._marks().items():
+            if v["n"] > asked_at or not (v["object_id"] in pages or self._mark_pi(v) == pi):
+                continue
+            if F.claim_met(v["claim"], p, refunds, disputes):
+                out.append(eid)
+            else:
+                v["said"] = F.words(p, refunds, disputes)
+        rct = rid("rct", "stripe", pi)
+        if (op.get("receipts", rct) or {}).get("unread"):        # written before marks had numbers
+            op.put("receipts", rct, {k: v for k, v in op.get("receipts", rct).items() if k != "unread"})
+        return out
+
+    def _end_marks(self, op: Op, ids: list, how: str, own: str | None = None) -> None:
+        """In the commit that books what was read. Afterwards ``_drop_marks``. ``own``: the event being handled now."""
+        for eid in ids:
+            rec = op.get("stripe_events", eid)
+            if rec is not None and rec["status"] == UNREAD and eid != own:
+                op.put("stripe_events", eid, {**{k: v for k, v in rec.items() if k != "mark"}, "status": SEEN, "how": how})
+            b = op.get("breaks", rid("brk", MARK_LEG, eid))
+            if b is not None and b["status"] == "open":
+                op.put("breaks", b["break_id"], {**b, "status": "resolved", "resolution": {
+                    "basis": "Stripe's answer agrees with the event now", "at": iso(self._now())}})
+
+    def _drop_marks(self, ids: list) -> None:
         with self.lock:
-            marks = self._marks()
-            pages = {s["session_id"] for s in self.db["stripe_sessions"].values() if pi and s.get("payment_intent") == pi}
-            for k in [k for k, v in marks.items() if k == event_id or (pi and v["payment_intent"] == pi)
-                      or v["object_id"] in pages]:
-                del marks[k]
+            for eid in ids:
+                self._marks().pop(eid, None)
 
-    @staticmethod
-    def _payment_was_read(op: Op, pi: str | None) -> None:
-        """Stripe's answers about this payment are read and booked in this operation: nothing older is unread."""
-        rct = rid("rct", "stripe", pi) if pi else None
-        rc = op.get("receipts", rct) if rct else None
-        if rc is not None and rc.get("unread"):
-            op.put("receipts", rct, {k: v for k, v in rc.items() if k != "unread"})
-
-    def _invoice_marked(self, invoice_id: str, receipts: list[dict]) -> bool:
+    def _invoice_marked(self, invoice_id: str, receipts: list[dict], nameless: bool = True) -> bool:
+        """``nameless``: an event that names no payment Finance can find may be about this one."""
         pages = self._invoice_pages(invoice_id)
         pis = {(rc.get("stripe") or {}).get("payment_intent") for rc in receipts} | {s.get("payment_intent") for s in pages}
-        ids = {(rc.get("stripe") or {}).get("charge") for rc in receipts} | {s["session_id"] for s in pages}
+        ids = {s["session_id"] for s in pages}
         pis.discard(None)
-        ids.discard(None)
         return any(rc.get("unread") for rc in receipts) or any(
-            v["payment_intent"] in pis or v["object_id"] in ids for v in list(self._marks().values()))
+            v["object_id"] in ids or self._mark_pi(v) in pis or nameless and v["kind"] in ("charge", "dispute")
+            and self._mark_pi(v) is None for v in self._marks().values())
+
+    def check_stripe_key(self) -> None:
+        """At the start of the process and once an hour: may our key read all that a yes needs?"""
+        if not self.cfg.stripe_incoming:
+            return
+        port = self.ports.stripe_in
+        with getattr(port, "within", lambda _s: nullcontext())(LIVE_BUDGET_S):
+            known = getattr(port, "rights", lambda: False)()
+        self._key_break(known)
+
+    def _key_break(self, known: bool = False) -> None:
+        """A read Stripe refuses to our key is a wrong setting: every paid client waits. Andre hears of it at once (P43).
+        ``known``: every kind was asked just now, so none refused closes the break."""
+        refused = sorted(getattr(self.ports.stripe_in, "refused", ()))
+        with self.lock:
+            bid = rid("brk", "stripe_key_refused")
+            b = self.db["breaks"].get(bid)
+            op = Op(self, f"stripe-key|{iso(self._now())}", ACTOR, "stripe-key")
+            if refused and (b is None or b["status"] != "open" or b["refused"] != refused):
+                op.put("breaks", bid, {
+                    "break_id": bid, "leg": "stripe_key_refused", "subject": "zbm:stripe:key", "difference": "0.00",
+                    "opened_at": iso(self._now()), "opened_on": self._today_la().isoformat(), "owner": "andre",
+                    "explanation_code": "unknown", "status": "open", "receipt_id": None, "resolution": None,
+                    "refused": refused, "note": "Stripe refuses our key these reads: " + ", ".join(refused)
+                    + ". No paid client gets a yes until the key may read them (README, Stripe settings)"})
+                op.record(derived_id("brk", bid, *refused), "break_opened", "intel_07_reconciliation", bid,
+                          {"break_id": bid, "leg": "stripe_key_refused"}, "Break opened: Stripe refuses our key a read")
+            elif not refused and known and b is not None and b["status"] == "open":
+                op.put("breaks", bid, {**b, "status": "resolved", "resolution": {
+                    "basis": "Stripe answers every kind of read again", "at": iso(self._now())}})
+            self._commit(op)
+
+    def _job_marks(self, prefix: str) -> None:
+        """Hourly: every event that is still unread is asked for again (bounded, oldest first, in turns); one that is an hour
+        old and still not confirmed becomes a break for Andre with both words. The mark stays, and so does the no, until
+        Stripe agrees or Andre ends it with a reason (``resolve_break``)."""
+        port, end = self.ports.stripe_in, time.monotonic() + MARK_JOB_S
+        with self.lock:
+            marks = self._marks()
+            ids = sorted(marks, key=lambda k: (marks[k].get("tried", 0), marks[k]["n"], k))[:MAX_JOB_MARKS]
+            for k in ids:
+                marks[k]["tried"] = marks[k].get("tried", 0) + 1
+        for eid in ids:
+            if time.monotonic() > end:
+                break
+            with self.lock:
+                v = self._marks().get(eid)
+                pi = self._mark_pi(v) if v else None
+            if v is None:
+                continue
+            with self._stripe_turn("an unread event"), getattr(port, "within", lambda _s: nullcontext())(LIVE_BUDGET_S):
+                self._ask_mark(Gather(self, f"{prefix}|mark|{eid}", ACTOR, eid), port, eid, v, pi)
+        with self.lock:
+            op = Op(self, f"{prefix}|marks", ACTOR, "stripe-events")
+            for eid, v in self._marks().items():
+                bid = rid("brk", MARK_LEG, eid)
+                if op.get("breaks", bid) is not None or self._now() - parse_iso(v["at"]) < MARK_AGE:
+                    continue
+                op.put("breaks", bid, {
+                    "break_id": bid, "leg": MARK_LEG, "subject": "zbm:stripe:event", "difference": "0.00",
+                    "opened_at": iso(self._now()), "opened_on": self._today_la().isoformat(), "owner": "andre",
+                    "explanation_code": "unknown", "status": "open", "receipt_id": None, "resolution": None,
+                    "event_id": eid, "note": f"Stripe's event {eid} ({v['type']}) says {json.dumps(v['claim'], sort_keys=True)}; "
+                    f"Stripe's answer: {v.get('said', 'none')}. Until it ends no invoice it may be about is a yes"[:400]})
+                op.record(derived_id("brk", bid), "break_opened", "intel_07_reconciliation", bid,
+                          {"break_id": bid, "leg": MARK_LEG, "event_id": eid}, "Break opened: a Stripe event is not confirmed")
+            self._commit(op)
+
+    def _ask_mark(self, g: Gather, port, eid: str, v: dict, pi: str | None) -> None:
+        with self.lock:
+            asked_at = self._mark_number()
+        if v["kind"] == "session":
+            a = g.call("stripe", "session", (v["object_id"],), lambda: port.session(v["object_id"]), StripeSession(False))
+            pi = a.payment_intent
+            with self.lock:
+                rec = self.db["stripe_sessions"].get(v["object_id"])
+                if a.available and (rec is None or a.found and a.status in ("expired", "complete")
+                                    and a.livemode == self.cfg.stripe_livemode):
+                    op = Op(self, f"{g.op_id}|page", ACTOR, eid, g)
+                    if rec is not None and rec["status"] == "open":
+                        op.put("stripe_sessions", rec["session_id"], {**rec, "status": a.status, "payment_intent": pi})
+                    if not pi:                       # a page nobody paid on, or none of ours
+                        self._end_marks(op, [eid], "read_by_job")
+                    self._commit(op)
+                    if not pi:
+                        self._drop_marks([eid])
+                elif a.available:
+                    v["said"] = f"page {a.status}"
+        elif pi is None and v["kind"] == "dispute":
+            d = g.call("stripe", "dispute", (v["object_id"],), lambda: port.dispute(v["object_id"]), StripeDispute(False))
+            pi = d.payment_intent
+        if pi:
+            self._ask_payment(g, port, pi, asked_at)
 
     def _invoice_dispute(self, invoice_id: str, receipts: list[dict]) -> str:
         """``open``, else the worst past one: ``lost`` | ``won`` | ``none``."""
@@ -177,7 +313,7 @@ class MoneyMixin:
         pis |= {s.get("payment_intent") for s in self._invoice_pages(invoice_id)}
         pis.discard(None)
         states = {dispute_state(d) for d in self.db["stripe_disputes"].values() if d.get("payment_intent") in pis}
-        if any(v["kind"] == "dispute" and v["payment_intent"] in pis for v in list(self._marks().values())):
+        if any(v["kind"] == "dispute" and self._mark_pi(v) in pis for v in self._marks().values()):
             states.add("open")
         for d in self.db["disputes"].values():       # disputes Andre opened by hand on the invoice
             if d["invoice_id"] == invoice_id:
@@ -199,7 +335,7 @@ class MoneyMixin:
             return self.DISPUTED
         if not m.nothing:
             return "money for this invoice is already here; give it back or apply it first"
-        if m.seen and self._invoice_marked(invoice_id, applied + unapplied):
+        if m.seen and self._invoice_marked(invoice_id, applied + unapplied, nameless=False):
             return "Stripe reported a change on this invoice's payment that is not read yet"
         if inv["kind"] != MEDIA and m.problems:
             return "Finance's records about this invoice's money disagree; Andre settles it first"
@@ -220,7 +356,14 @@ class MoneyMixin:
                 applied, unapplied = self._invoice_receipts(invoice_id)
                 pis = sorted({(rc.get("stripe") or {}).get("payment_intent") for rc in applied + unapplied} - {None}
                              | {s.get("payment_intent") for s in self._invoice_pages(invoice_id)} - {None})
-                pages = [s["session_id"] for s in self._invoice_pages(invoice_id) if self._page_state(s) == "open"]
+                # a debit that failed before any money came is over (N6): only an event that names it opens it again (P27)
+                over = {s["payment_intent"] for s in self._invoice_pages(invoice_id) if s["status"] == "payment_failed"}
+                pis = [x for x in pis if x not in over or self._booked(x) or any(
+                    self._mark_pi(v) == x for v in self._marks().values())]
+                marked = {v["object_id"] for v in self._marks().values()}
+                pages = [s["session_id"] for s in self._invoice_pages(invoice_id)
+                         if self._page_state(s) == "open" or s["session_id"] in marked and not s.get("payment_intent")]
+                asked_at = self._mark_number()
                 now = iso(self._now())
                 self.__dict__["_ask_n"] = self.__dict__.get("_ask_n", 0) + 1
                 g = Gather(self, f"ask|{invoice_id}|{now}|{self._ask_n}", ACTOR, invoice_id)
@@ -236,21 +379,29 @@ class MoneyMixin:
                             op = Op(self, f"{g.op_id}|{sid}", ACTOR, invoice_id, g)
                             op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": a.status,
                                                             "payment_intent": a.payment_intent})
+                            ended = [k for k, v in self._marks().items() if v["object_id"] == sid and v["n"] <= asked_at
+                                    and a.status == "expired"]
+                            self._end_marks(op, ended, "read_by_status")
                             self._commit(op)
+                            self._drop_marks(ended)
                         pis += [a.payment_intent] if a.payment_intent and a.payment_intent not in pis else []
                 for pi in pis:
-                    said = self._ask_payment(g, port, pi)
-                    if said != "ok":
-                        with self.lock:
-                            op = Op(self, f"ask|{invoice_id}|{pi}|unread", ACTOR, invoice_id)
-                            self._mark_receipt(op, pi, None, "not readable when asked")
-                            self._commit(op)
-                        worst = said
+                    said = self._ask_payment(g, port, pi, asked_at)
+                    worst = said if said != "ok" else worst
             return worst
         finally:
             lk.release()
 
-    def _ask_payment(self, g: Gather, port, pi: str) -> str:
+    def _commit_news(self, op: Op) -> None:
+        """An answer that says only what is written already writes nothing (P28)."""
+        if op.named or any(k != "put" for k, _ in op.ops) or any(
+                rec != self.db[coll].get(key) for coll, recs in op.staged.items() for key, rec in recs.items()):
+            self._commit(op)
+
+    def _ask_payment(self, g: Gather, port, pi: str, asked_at: int | None = None) -> str:
+        if asked_at is None:
+            with self.lock:
+                asked_at = self._mark_number()
         p = g.call("stripe", "payment", (pi,), lambda: port.payment(pi), StripePayment(False))
         if not (p.available and p.found and p.livemode == self.cfg.stripe_livemode):
             return "failed"
@@ -266,7 +417,10 @@ class MoneyMixin:
                         and d.payment_intent in (None, pi)):
                     return "failed"
                 disputes.append(replace(d, payment_intent=pi))
-            if p.disputed and not disputes:
+            if p.disputed and not disputes or any(map(F.dispute_problem, disputes)):
+                return "disagrees"
+        with self.lock:
+            if F.problem(p, refunds, self.db["receipts"].get(rid("rct", "stripe", pi))):
                 return "disagrees"
         check = self._payment_activation(g, p)
         with self.lock:
@@ -275,12 +429,11 @@ class MoneyMixin:
             try:
                 self._stripe_payment(op, p)
                 for d in disputes:
-                    if d.status == "won" and not d.txns:
-                        return "disagrees"           # won, and no word of the money's way back
                     self._stripe_dispute(op, d)
-            except (Invalid, PostingRefused, Unavailable):
+            except (Invalid, PostingRefused, Unavailable, M.MoneyError):
                 return "failed"
-            self._payment_was_read(op, pi)
+            met = self._marks_met(op, asked_at, p, refunds, {d.dispute_id: d for d in disputes})
+            self._end_marks(op, met, "read_at_stripe")
             rc = op.get("receipts", rid("rct", "stripe", pi))
             if rc is not None:
                 booked = M.total(line_sum(e, ("1060",)) for e in self._payment_entries(rc, op)
@@ -289,17 +442,25 @@ class MoneyMixin:
                 stripe += M.total(M.D(x) for r in refunds.items for x in (r["txn_amount"], r["failure_amount"]) if x)
                 stripe += M.total(M.D(t["amount"]) for d in disputes for t in d.txns)
                 if booked != stripe:
-                    self._commit(op)
+                    self._commit_news(op)
+                    self._drop_marks(met)
                     return "disagrees"
-            self._commit(op)
-        self._unmark(pi=pi)
+            self._commit_news(op)
+            self._drop_marks(met)
         return "ok"
 
-    def _unclear_breaks(self, inv: dict, causes: list[str]) -> None:
-        """One break per invoice and cause for Andre; closed again by itself once that cause is gone."""
+    def _unclear_breaks(self, inv: dict, causes: list[str], waiting: list[str], answered: bool) -> None:
+        """One break per invoice and cause for Andre. ``waiting``: causes that usually end by themselves: a break after a
+        day. Closed again by itself once the cause is gone, but only by an answer, never by silence (P30)."""
         with self.lock:
+            inv = self.db["invoices"][inv["invoice_id"]]
             op = Op(self, f"unclear|{inv['invoice_id']}|{'|'.join(causes)}", ACTOR, inv["invoice_id"])
-            for b in self.db["breaks"].values():
+            was = inv.get("no_since") or {}
+            since = {c: was.get(c) or iso(self._now()) for c in waiting}
+            if since != was:
+                op.put("invoices", inv["invoice_id"], {**inv, "no_since": since})
+            causes = causes + [c for c, at in since.items() if self._now() - parse_iso(at) >= timedelta(days=1)]
+            for b in self.db["breaks"].values() if answered else ():
                 if b.get("leg") == "invoice_unclear" and b["status"] == "open" and b.get("cause") not in causes \
                         and b["subject"] == f"zbm:invoice:{inv['invoice_id']}"[:160]:
                     op.put("breaks", b["break_id"], {**b, "status": "resolved", "resolution": {
@@ -434,9 +595,12 @@ class MoneyMixin:
                 resp = self._idem_add(op, key, h, {"receipt_id": receipt_id, "entry_id": e["entry_id"],
                                                    "ledger_event_ids": op.events, "request_id": request_id})
                 self._commit(op)
-            if pi:
-                self._ask_payment(Gather(self, f"settle|{request_id}|{iso(self._now())}|after", ACTOR, receipt_id),
-                                  self.ports.stripe_in, pi)
+            if pi:                                   # the movement is booked: whatever this look says, the answer stands
+                try:
+                    self._ask_payment(Gather(self, f"settle|{request_id}|{iso(self._now())}|after", ACTOR, receipt_id),
+                                      self.ports.stripe_in, pi)
+                except (FinError, M.MoneyError):
+                    pass                             # the next status asks again
         return resp
 
     def _stripe_movements(self, g: Gather, pi: str) -> dict | None:
