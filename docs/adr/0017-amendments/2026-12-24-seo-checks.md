@@ -23,6 +23,7 @@ Finished modules that need no fetcher, vendor, key or model are reached through 
 |---|---|---|---|---|
 | `POST /checks/directory-listings` | `checks/directory_listings.py` | `citation_audit` (L4), `nap` | `check_recorded` | `GET /checks`, `POST /check-reports` |
 | `POST /checks/duplicate-listings` | `checks/duplicate_listings.py` | `duplicate_listings` (L5), `nap` | the same | the same |
+| `POST /checks/redirects` | `checks/redirects.py` | `redirect_planner` (X4) | the same | the same |
 
 ## Per check
 
@@ -32,6 +33,10 @@ refused until he does. Websites are not compared: the record holds none.
 
 **duplicate-listings.** Judges supplied pairs. A pair in which neither side carries the client's recorded name is not
 judged, so a merge is never proposed for somebody else's listings. Nothing is merged or marked from here.
+
+**redirects.** Plans from a supplied crawl. Old and new addresses must be on a host registered to the client, exactly as
+an audit's domain must; an old site that is being left behind has to be registered too. An address that looks like
+personal data is judged but not kept. No redirect is set: applying one belongs to SEO-X1, which is not connected.
 
 ## Not proven
 

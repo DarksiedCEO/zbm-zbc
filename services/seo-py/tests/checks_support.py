@@ -52,4 +52,6 @@ SAMPLES = {
     "directory-listings": lambda: supplied(business_open=True, listings=[
         {"listing_id": "yelp", "status": "open", "fields": fields()}]),
     "duplicate-listings": lambda: supplied(pairs=[{"pair_id": "p", "first": side(), "second": side()}]),
+    "redirects": lambda: supplied(old_pages=[{"url": "https://acme.test/x", "key": "k"}], new_pages=[], crawl=[
+        {"url": "https://acme.test/x", "status": 404}]),
 }

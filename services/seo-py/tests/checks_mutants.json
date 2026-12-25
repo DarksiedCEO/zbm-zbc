@@ -15,5 +15,10 @@
  {"file":"src/checks/duplicate_listings.py","old":"if own not in {","new":"if False and own not in {","tests":"tests/test_checks_local.py"},
  {"file":"src/checks/duplicate_listings.py","old":"person=old is None","new":"person=False","tests":"tests/test_checks_local.py"},
  {"file":"src/checks/duplicate_listings.py","old":"case \"leave_both\":","new":"case \"never\":","tests":"tests/test_checks_local.py"},
- {"file":"src/checks/duplicate_listings.py","old":"{\"a\": \"first\", \"b\": \"second\"}","new":"{\"b\": \"first\", \"a\": \"second\"}","tests":"tests/test_checks_local.py"}
+ {"file":"src/checks/duplicate_listings.py","old":"{\"a\": \"first\", \"b\": \"second\"}","new":"{\"b\": \"first\", \"a\": \"second\"}","tests":"tests/test_checks_local.py"},
+ {"file":"src/checks/redirects.py","old":"if urlsplit(url).hostname not in ctx.domains:","new":"if False:","tests":"tests/test_checks_redirects.py"},
+ {"file":"src/checks/redirects.py","old":"body[\"old_pages\"] + body[\"new_pages\"]","new":"body[\"old_pages\"]","tests":"tests/test_checks_redirects.py"},
+ {"file":"src/checks/redirects.py","old":"WITHHELD if personal_data(unquote(url)) else url","new":"url","tests":"tests/test_checks_redirects.py"},
+ {"file":"src/checks/redirects.py","old":"personal_data(unquote(url))","new":"personal_data(url)","tests":"tests/test_checks_redirects.py"},
+ {"file":"src/checks/redirects.py","old":"unread if v.reason in NOT_JUDGED else findings","new":"findings","tests":"tests/test_checks_redirects.py"}
 ]
