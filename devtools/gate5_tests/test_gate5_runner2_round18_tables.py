@@ -125,7 +125,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_a_file_that_is_no_clean_text test_a_secret_is_never_shown_or_kept asks_what_matters_first test_a_fact_in_a_file_of_another_form_is_not_judged_and_not_lost
             test_a_damaged_file_is_refused_whatever_it_says""",
         "the evidence identity has no literal (it names whatever the test built); its own rules are tested apart": """
-            test_the_file_is_read_once test_every_fault_of_the_export_is_a_plain_refusal test_declared_places_only
+            test_the_file_is_read_once one_unjudged test_a_guard_older_than_a_doubt test_every_fault_of_the_export_is_a_plain_refusal test_declared_places_only
             test_an_order_without_meaning_is_no_difference""",
         "searches or prepares what the code wrote or listed; the expectation is a literal": """
             beside_records lay refusal told times test_a_deployment_of_before_the_commit test_no_order_leads_to_a_second_go test_one_look_without_an_answer test_the_older_keychain_is_named
