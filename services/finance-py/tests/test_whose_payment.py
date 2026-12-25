@@ -119,7 +119,7 @@ def test_a_payment_booked_on_the_other_invoice_before_this_rule_reads_unclear_on
     st.sim.pay(ca["session_id"], method="card")
     completed(st, ca)
     rc = next(iter(st.svc.db["receipts"].values()))
-    rc["invoice_id"], rc["stripe"]["names_invoice_id"] = b, b                   # as the old rule booked it
+    st.svc.db["receipts"][rc["receipt_id"]] = {**rc, "invoice_id": b, "stripe": {**rc["stripe"], "names_invoice_id": b}}   # old rule
     st.svc.db["invoices"][a]["status"], st.svc.db["invoices"][b]["status"] = "issued", "paid"
     for iid in (a, b):
         s = is_not_ok(st, iid, "unclear")
