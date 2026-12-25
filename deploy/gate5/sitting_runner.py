@@ -267,10 +267,22 @@ def canonical(obj):
     return (json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=True) + '\n').encode()
 
 def refused_with(code, more):
-    """A refusal with lines for the operator (JSON objects, printed before it): what to record or correct."""
+    """A refusal with lines for the operator (JSON objects, printed before it): what to record or correct. However large the file is they speak of, they stay short
+    (round 23, N10, rt-siphon commits_echo): what is left out is counted."""
     e = Refused(code)
-    e.more = more
+    e.more = [*[limited(x) for x in more[:MOST_ROWS]], *([{'lines_not_shown': len(more) - MOST_ROWS}] if len(more) > MOST_ROWS else [])]
     return e
+
+MOST_ROWS, MOST_ITEMS, MOST_TEXT, MOST_WORD = 120, 30, 1500, 200  # lines of a refusal; entries of a list or object in it; characters of a text, and of one in a list
+
+def limited(x, most=MOST_TEXT):
+    if type(x) is str:
+        return x if len(x) <= most else x[:most - 100] + '...[CUT:%d]...' % (len(x) - most + 20) + x[-80:]
+    if type(x) in (list, tuple):
+        return [limited(v, MOST_WORD) for v in x[:MOST_ITEMS]] + (['[CUT:%d more]' % (len(x) - MOST_ITEMS)] if len(x) > MOST_ITEMS else [])
+    if type(x) is dict:
+        return {limited(k, MOST_WORD): limited(v, most) for k, v in list(x.items())[:MOST_ITEMS]} | ({'[CUT]': '%d more' % (len(x) - MOST_ITEMS)} if len(x) > MOST_ITEMS else {})
+    return x
 
 # Round 22 (K29, K5): a run directory is opened once, by the lock, and everything of it is then read and written through that descriptor: what
 # stands at its path meanwhile (a copy, an empty directory, nothing) never gets a record and never answers for it.
@@ -4042,7 +4054,9 @@ def at_the_commit(run, step, kind, ev, now):
     need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
     own = given if type(given) is dict else {}
     if own and (type(ev.get('staged_services')) is not list or sorted(own) != sorted(ev['staged_services'])):
-        raise refused_with('COMMITTED_AT_SERVICES', [{'your_file_has_a_time_for': sorted(own), 'how': 'one time for the whole step, or a time for each service in staged_services and no other'}])
+        staged = {x for x in ev['staged_services'] if type(x) is str} if type(ev.get('staged_services')) is list else set()
+        raise refused_with('COMMITTED_AT_SERVICES', [{'staged_but_without_a_time': [credential_plan.outside(n) for n in sorted(staged - set(own))], 'a_time_but_not_in_staged_services': [
+            credential_plan.outside(n) for n in sorted(set(own) - staged)], 'how': 'one time for the whole step, or a time for each service in staged_services and no other'}])
     begin, last = canonical_instant(begun['at']), max(own.values()) if own else given
     if min(own.values(), default=last) <= begin:
         raise commit_refused('COMMITTED_AT_NOT_AFTER_THE_BEGIN')
