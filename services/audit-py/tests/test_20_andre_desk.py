@@ -14,6 +14,7 @@ from ledger import LedgerSilent
 from standins import ANDRE, World, order, page, tokens
 from test_03_walks import at, mails, run
 from worker import sow_number
+from wrong_tokens import ADDRESSES, WrongTokens
 
 SERVICE = "s" * 40
 sys.path.append(str(Path(__file__).resolve().parents[1] / "devtools"))
@@ -26,7 +27,7 @@ class Desk:
     def __init__(self, desk):
         self.desk, self.app = desk, AndreDesk(desk, SERVICE)
 
-    def ask(self, method, path, body=None, *, service=SERVICE, token=ANDRE, raw=None, more=()):
+    def ask(self, method, path, body=None, *, service=SERVICE, token=ANDRE, raw=None, more=(), peer="10.0.0.1"):
         headers = [(b"authorization", f"Bearer {service}".encode())] if service else []
         headers += [(b"x-andre-approval-token", token.encode())] if token else []
         data = raw if raw is not None else b"" if body is None else json.dumps(body).encode()
@@ -39,6 +40,7 @@ class Desk:
             out.append(message)
 
         scope = {"type": "http", "method": method, "path": "/audit/v1/andre" + path, "headers": headers + list(more)}
+        scope["client"] = (peer, 5) if peer else None
         asyncio.run(self.app(scope, receive, send))
         head = {k.decode(): v.decode() for k, v in out[0]["headers"]}
         return out[0]["status"], head, out[1]["body"]
@@ -406,3 +408,70 @@ def test_a_body_that_is_too_long_is_not_read_to_its_end(w):
     path = f"/audit/v1/andre/orders/{sow_number(job)}/acts"
     asyncio.run(app({"type": "http", "method": "POST", "path": path, "headers": headers}, receive, send))
     assert out[0]["status"] == 413 and len(sent) == 7
+
+
+# ---- wrong tokens
+@pytest.fixture
+def d(w):
+    desk, _ = at(w, "RELEASE")
+    d = Desk(desk)
+    d.now = 1000.0
+    d.app.wrong = WrongTokens(lambda: d.now)
+    return d
+
+
+def guess(d, n, **how):
+    return [d.ask("GET", "/orders", **({"token": "x" * 40} | how))[0] for _ in range(n)]
+
+
+def test_after_ten_wrong_tokens_an_address_waits_also_with_the_right_ones(d, caplog):
+    caplog.set_level("INFO")
+    assert guess(d, 9) == [403] * 9 and d.ask("GET", "/orders")[0] == 200  # nine are a bad day
+    assert guess(d, 1, service="y" * 40) == [401]
+    status, head, body = d.ask("GET", "/orders")
+    said = json.loads(body)
+    assert (status, head["retry-after"], said["code"]) == (429, "900", "TOO_MANY_WRONG_TOKENS")
+    assert "Wait 15 minutes" in said["said"] and "orders" not in said
+    d.now += 899.5
+    assert "Wait one minute," in d.json("GET", "/orders")[1]["said"]
+    d.now += 0.5
+    assert guess(d, 9) == [403] * 9 and d.ask("GET", "/orders")[0] == 200
+    text = caplog.text
+    assert text.count("too many wrong tokens") == 1 and "10.0.0.1" not in text and "xxxx" not in text
+
+
+def test_somebody_elses_guesses_do_not_lock_andre_out(d):
+    assert guess(d, 30, peer="10.0.0.9")[-1] == 429
+    assert guess(d, 30, peer=None)[-1] == 429
+    assert d.ask("GET", "/orders")[0] == 200
+
+
+def test_old_wrong_tokens_do_not_add_up(d):
+    for _ in range(5):
+        assert guess(d, 9) == [403] * 9
+        d.now += 900
+    assert d.ask("GET", "/orders")[0] == 200
+
+
+def test_the_list_of_addresses_does_not_grow_without_end(d):
+    for k in range(ADDRESSES + 50):
+        d.app.wrong.wrong(f"10.1.{k // 250}.{k % 250}")
+    assert len(d.app.wrong._seen) == ADDRESSES
+
+
+def test_an_act_from_a_waiting_address_does_nothing(d):
+    number = d.json("GET", "/orders")[1]["orders"][0]["order"]
+    body = {**d.order(number)["acts"]["stop"], "request_id": "request-9"}
+    guess(d, 10)
+    records = len(d.desk.log.records)
+    assert d.ask("POST", f"/orders/{number}/acts", body)[0] == 429 and len(d.desk.log.records) == records
+
+
+def test_the_tool_says_how_long_to_wait(d, capsys):
+    guess(d, 10)
+
+    def call(method, path, body):
+        status, _, raw = d.ask(method, path, body)
+        return status, raw
+
+    assert tool.main(["list"], call) == 1 and "Wait 15 minutes" in capsys.readouterr().out

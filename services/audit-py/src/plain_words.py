@@ -566,6 +566,10 @@ DONE = {
 DONE_BEFORE = "This was done before, and it was not done twice."
 NOT_SURE = "The desk cannot confirm this now. Do the same again in a few minutes: it is never done twice."
 
+TOO_MANY_WRONG = (
+    "Too many wrong tokens came from this place. Nothing was done. Wait {time}, then try again with the right ones."
+)
+
 # What ``/health`` says
 HEALTH = {
     None: "The audit desk works.",
