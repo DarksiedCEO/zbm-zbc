@@ -1992,6 +1992,7 @@ exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.be
   `GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN` and names each fault. A damaged file refuses `EVIDENCE_...`. The guard of the other step refuses
   `THIS_IS_THE_GUARD_OF_<step>:...`. Nothing is begun by any of these: give the same begin again with the right file.
 - What ends the run, whatever else is wrong with the file: it says that a Railway config apply was used, or that Compliance started past `config.load`; or it is no text at all.
+- [Round 25] A status or `config.load` in other letters or with a blank around it (`Crashed`, `config.load `) states nothing: the refusal shows the word and how it must be written.
 - A value that is missing, of another type, or cut off so that it could still be a harmless one says nothing: the corrected file is judged again.
 - A `deployment_status` is about Compliance only in a file that has the key `compliance_deployments`. Without it (the readback of the four services, given by mistake) nothing ends:
   the refusal says which file belongs here. `stopped_at` and `railway_config_apply_used` count alone.

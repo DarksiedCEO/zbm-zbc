@@ -5466,6 +5466,10 @@ def guard_faults(ev, extra):
         if not (type(x) is dict and set(x) == GUARD_ROW and all(type(v) is str for v in x.values())) and len(out) < 8:
             out.append({'wrong': 'row %d of compliance_deployments' % (n + 1), 'it_must_be': 'exactly deployment_status and stopped_at, both text in quotes',
                         'not_a_key_of_a_row': quoted(set(x) - GUARD_ROW) if type(x) is dict else []})
+        for k, words in (('deployment_status', tuple(freeze_plan.DEPLOYMENT_STATUSES)), ('stopped_at', ('config.load',))) if type(x) is dict else ():
+            right = next((w for w in words if type(x.get(k)) is str and x[k] != w and spelled(x[k]) == spelled(w)), None)
+            if right is not None and len(out) < 8:  # round 25 (rt-gremlin GREMLIN-1)
+                out.append({'wrong': 'row %d of compliance_deployments, %s' % (n + 1, k), 'your_word': credential_plan.outside(x[k]), 'it_must_be': 'exactly ' + json.dumps(right) + ', in these letters and without a blank'})
     asks('compliance_variable_names', lambda v: type(v) is list and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in v) and len(v) == len(set(v)),
          'a list of the names of variables, each once, names only')
     # Round 8 (rt-inquisitor claim-falsified checklist:669): an impossible instant (2026-02-30T...) is a wrong shape too.
@@ -5844,6 +5848,10 @@ def guard_key_named(text):
 
 # Round 22 (rule 37, and Q-b): what a guard file STATES, whatever else is wrong with it. Damage is no fact: a value that is missing, of another type or cut short says nothing, and the
 # corrected file is judged again before anything is begun.
+def spelled(word):
+    """Round 25 (rt-gremlin GREMLIN-1): a word of the guard without its letter case and outer blanks. Such a difference states nothing: the file is refused, and nothing ends."""
+    return word.strip().casefold()
+
 def guard_fact(key, v, cut=False, ours=True):
     """The fatal fact that a key with this value states, or None. cut: the text ended inside the value: it may still have become a harmless one. In a list: what its items state.
     ours: compliance_deployments stands in the same text. Without it a deployment_status may be that of any service (N1: a readback given by mistake)."""
@@ -5852,14 +5860,16 @@ def guard_fact(key, v, cut=False, ours=True):
     if _mark(key) == 'railwayconfigapplyused':
         return 'RAILWAY_CONFIG_APPLY_USED' if v is True or is_int(v) and v != 0 or type(v) is str and v.strip().casefold() in ('true', 'yes', '1') else None
     harmless = {'stoppedat': ('', 'config.load'), 'deploymentstatus': ('', *STOPPED_STATUSES, *STILL_STARTING)}.get(_mark(key))
-    if harmless is None or not ours and _mark(key) == 'deploymentstatus' or type(v) is not str or v in harmless or cut and any([x.startswith(v) for x in harmless]):
+    if harmless is None or not ours and _mark(key) == 'deploymentstatus' or type(v) is not str or any([
+            spelled(v) == spelled(x) or cut and spelled(x).startswith(spelled(v)) for x in harmless]):
         return None
     return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
 
 def row_facts(pairs, ours):
     """The facts one JSON object states, every occurrence of a key looked at; also a deployment that stopped, and not at config.load."""
     said = lambda key: [v for k, v in pairs if _mark(k) == key]  # noqa: E731
-    nowhere = ours and any([type(v) is str and v in STOPPED_STATUSES for v in said('deploymentstatus')]) and '' in said('stoppedat')
+    nowhere = ours and any([type(v) is str and spelled(v) in map(spelled, STOPPED_STATUSES) for v in said('deploymentstatus')]) and any([
+        type(v) is str and spelled(v) == '' for v in said('stoppedat')])
     return [guard_fact(k, v, ours=ours) for k, v in pairs] + (['COMPLIANCE_STARTED_PAST_CONFIG_LOAD'] if nowhere else [])
 
 GUARD_VALUE = re.compile(r'[\s\[]{0,64}(?:([Tt]rue|[0-9]{1,30})(?![\w.])|"((?:[^"\\\r\n]|\\.){0,200})("|\Z)|\x27((?:[^\x27\\\r\n]|\\.){0,200})(\x27|\Z)|([Tt]ru)\Z)')

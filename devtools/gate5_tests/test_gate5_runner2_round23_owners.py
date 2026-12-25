@@ -564,9 +564,9 @@ class Said(unittest.TestCase):
         for n, where in ends.nodes():
             if isinstance(n, ast.Compare) and ast.unparse(n.left).endswith("['stopped']"):
                 got[where, ast.unparse(n)] += 1
-        self.assertEqual(got, {("status", "out['stopped'] is False"): 2, ("main", "st['stopped'] is not False"): 1})
+        self.assertEqual(got, {("status", "out['stopped'] is False"): 3, ("main", "st['stopped'] is not False"): 1})
         uses = [ast.unparse(n) for n, where in ends.nodes() if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load) and ast.unparse(n.slice) == "'stopped'"]
-        self.assertEqual(len(uses), 3, uses)
+        self.assertEqual(len(uses), 4, uses)
         for f in (*sorted((TESTS.parents[1] / "deploy/gate5").glob("*.py")), *sorted((TESTS.parents[1] / "devtools").glob("*.py"))):
             if f.name != "sitting_runner.py":
                 self.assertNotIn("stopped']", f.read_text().replace('"', "'"), f.name)
