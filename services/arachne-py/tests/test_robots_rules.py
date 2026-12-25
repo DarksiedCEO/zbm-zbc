@@ -3,6 +3,7 @@ import time
 import pytest
 
 from arachne.robots_rules import read
+from arachne.urls import parse
 from primitives.fetch import PRODUCT_TOKEN
 
 
@@ -10,6 +11,13 @@ def test_an_encoded_dollar_is_a_character_and_not_the_end_of_the_path():
     r = read("User-agent: *\nDisallow: /%24\n")
     assert not r.allowed("/$%20.pdf") and not r.allowed("/$") and r.allowed("/a")
     assert read("User-agent: *\nDisallow: /a$\n").allowed("/ab")
+
+
+@pytest.mark.parametrize("path, allowed", [
+    ("/private.html", False), ("/*.html", True), ("/%2A.html", True), ("/a%2Fb", False), ("/a/b", True)])
+def test_encoded_and_raw_spellings_as_our_own_addresses_carry_them(path, allowed):
+    rules = read("User-agent: *\nDisallow: /\nAllow: /%2A.html\nAllow: /a/b\n")
+    assert rules.allowed(parse("http://shop.test" + path).url.removeprefix("http://shop.test")) is allowed
 
 
 def test_the_longest_rule_wins_and_allow_wins_a_tie():

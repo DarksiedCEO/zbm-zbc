@@ -19,7 +19,7 @@ class Rules:
     sitemaps: tuple[str, ...]
 
     def allowed(self, path: str) -> bool:
-        return self.parsed.allowed(PRODUCT_TOKEN, path)
+        return self.parsed.decide(PRODUCT_TOKEN, path)["allowed"]
 
 
 def _delay(text: str) -> float:

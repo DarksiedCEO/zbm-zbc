@@ -8,16 +8,24 @@ the RFC's longest-match rule or the ``*`` / ``$`` wildcards).
   are merged); if none, the ``*`` group(s); if none, everything is allowed;
 - the most specific (longest) matching rule wins; on equal length ``allow`` wins; an empty ``disallow`` value
   matches nothing; ``/robots.txt`` is always allowed;
-- paths are compared after percent-encoding normalisation of unreserved characters only.
+- an encoded reserved character is the character itself, never its raw form, in rules and in paths (2.2.2): only
+  escapes of unreserved characters are decoded, so ``%2F`` is not ``/``. Only a ``*`` written as such is a wildcard
+  and only a final ``$`` written as such is the end; a ``*`` or ``$`` in a path is the character, as ``%2A`` and
+  ``%24`` are in a rule (2.2.3).
 """
 
 from __future__ import annotations
 
+import re
+import string
 from dataclasses import dataclass, field
-from urllib.parse import quote, unquote
+from urllib.parse import quote
 
 MAX_LINES = 20_000
 MAX_RULE = 2000
+_ESCAPE = re.compile(r"(%[0-9A-Fa-f]{2})")
+_UNRESERVED = frozenset(string.ascii_letters + string.digits + "-._~")
+_RAW_KEPT = ":/?#[]@!&'()+,;="              # the reserved characters but "*" and "$", which are compared encoded
 
 
 @dataclass
@@ -49,7 +57,7 @@ class Robots:
 
     def decide(self, token: str, path: str) -> dict:
         rules, kind = self.group_for(token)
-        p = _norm(path or "/")
+        p = _literal(path or "/")
         if p == "/robots.txt":
             return {"allowed": True, "group": kind, "rule": None}
         best = None
@@ -66,46 +74,42 @@ class Robots:
         return {"allowed": best[1], "group": kind, "rule": ("allow: " if best[1] else "disallow: ") + best[2]}
 
 
-def _norm(path: str) -> str:
-    try:
-        return quote(unquote(path), safe="/?=&*$%:;@+,!~'()[]-._")
-    except (UnicodeError, ValueError):
-        return path
+def _literal(text: str) -> str:
+    """``text`` as it is compared: escapes of unreserved characters decoded, every other escape kept in upper case,
+    everything else that is not a reserved character encoded."""
+    out = []
+    for i, part in enumerate(_ESCAPE.split(text)):
+        if i % 2 == 0:
+            out.append(quote(part, safe=_RAW_KEPT, errors="surrogatepass"))
+        else:
+            char = chr(int(part[1:], 16))
+            out.append(char if char in _UNRESERVED else part.upper())
+    return "".join(out)
 
 
 def _match_len(pattern: str, path: str):
-    """Length of ``pattern`` (its specificity) when it matches ``path`` from the start, else None."""
+    """Length of ``pattern`` (its specificity) when it matches ``path`` (a ``_literal``) from the start, else None."""
     anchored = pattern.endswith("$")
-    body = _norm(pattern[:-1] if anchored else pattern)
-    return len(pattern) if _matches(body.split("*"), anchored, path) else None
+    pieces = [_literal(p) for p in (pattern[:-1] if anchored else pattern).split("*")]
+    return len(pattern) if _matches(pieces, anchored, path) else None
 
 
 def _matches(pieces: list, anchored: bool, path: str) -> bool:
     """Do the literal ``pieces`` between the rule's ``*`` wildcards appear in ``path`` in order, the first at its start
     and, when ``anchored``, the last at its end? No regular expression: a robots.txt is a stranger's text, and one
     ``.*`` per wildcard backtracks exponentially. Taking each piece at its leftmost place is exact, and the search
-    never goes back. A path ``_norm`` could not encode may still hold a newline: a wildcard does not cross
-    it, and an end anchor also matches just before a final one (what the regular expression decided)."""
+    never goes back."""
     if not path.startswith(pieces[0]):
         return False
     pos = len(pieces[0])
-    wildcard_end = path.find("\n", pos)            # a wildcard starting at ``pos`` stops here (-1: never)
-    middle = pieces[1:-1] if anchored else pieces[1:]
-    for piece in middle:
+    if anchored and len(pieces) == 1:
+        return pos == len(path)
+    for piece in pieces[1:-1] if anchored else pieces[1:]:
         at = path.find(piece, pos)
-        if at < 0 or 0 <= wildcard_end < at:
+        if at < 0:
             return False
         pos = at + len(piece)
-        if 0 <= wildcard_end < pos:                # the newline was in the piece itself: look for the next one
-            wildcard_end = path.find("\n", pos)
-    if not anchored:
-        return True
-    ends = (len(path), len(path) - 1) if path.endswith("\n") else (len(path),)
-    if len(pieces) == 1:
-        return pos in ends
-    last = pieces[-1]
-    return any(path.endswith(last, pos, end) and not 0 <= wildcard_end < end - len(last)
-               for end in ends)
+    return not anchored or path.endswith(pieces[-1], pos)
 
 
 def parse(text: str) -> Robots:

@@ -7,10 +7,10 @@ import pytest
 
 SERVICES = Path(__file__).resolve().parents[2]
 SHARED = [f"primitives/{n}.py" for n in ("__init__", "fetch", "parse", "robots", "diff")] + ["ledger.py"]
-# Carried ahead of its merge: the linear matcher of seo-py commit 38f75fc0. It holds only while seo-py still has the
+# Carried ahead of its merge: the linear matcher of seo-py commit fb8a6dfc. It holds only while seo-py still has the
 # exact file it replaces; once that commit is merged the two are compared like the others, and this entry can go.
 AHEAD = {"primitives/robots.py": ("4e52f75109944504dc689b3210ab5aa6dcb62bc5ae0290d6a535fe10de8b15fa",
-                                  "899e4b634f886a794f58209a2c2d05e2ee6cd67afc8cea6591b1be816db9d0ce")}
+                                  "9ad882675e15bce43d4498421c6bc36d7b3b2ce9736e2c2168c06f7fabfbce77")}
 
 
 @pytest.mark.parametrize("name", SHARED)
