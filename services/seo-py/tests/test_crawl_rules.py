@@ -941,6 +941,20 @@ def test_a_page_that_was_not_read_whole_lacks_nothing_for_certain() -> None:
     assert reasons(crawl(ran), "title_missing") == ["scripts were not run, and they may fill the page"]
 
 
+def test_a_page_whose_drawn_form_was_not_read_whole() -> None:
+    drawn = page("/x", 20, body=["Soon."])["extract"] | {"unread": ["LIMIT_TEXT"]}
+    result = crawl(page("/x", 20, body=["Soon."], render="NEEDED_OK", rendered_extract=drawn, absence_judgeable=False))
+    assert found(result) == {} and reasons(result, "thin_page") == ["the page could not be read whole"]
+    lonely = crawl(page("/lonely", 20), linked=False, complete=False, missing={"SITEMAPS_WITHOUT_ANSWER": 1, "NOT_ENDED": 1})
+    assert next(n for n in lonely.not_judged if n.rule == "orphan_page" and n.examples).reason == "a sitemap file gave no proper answer"
+
+
+def test_a_free_offer_does_not_end_the_look_at_prices() -> None:
+    free = page("/free", 20, x={"offers": [offer("0")]}, body=[prose(20), "A free first talk."])
+    wrong = page("/x", 21, x={"offers": [offer("38.00")]}, body=[prose(21), "Price: $48.00"])
+    assert only(crawl(free, wrong), "schema_mismatch") == [("/x",)]
+
+
 def test_a_second_look_that_broke_off() -> None:
     half = page("/x", 20, second_look={"state": "FAILED", "why": "NOT_READ_WHOLE", "signals": [], "status": 200})
     assert "the second look was not read to its end" in reasons(crawl(half), "bot_content_differs")
