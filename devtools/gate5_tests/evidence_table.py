@@ -66,12 +66,19 @@ def table(seen, steps):
         lines.append("| %s | %s | %s |" % (step, slot, keys(ev)))
     # Round 21 (rt-inquisitor J8): the admission run, whose capacity takes no export and whose attestation names the run.
     first = {(step, kind): ev for step, kind, ev, _, _ in reversed(seen)}
-    capacity = {k: v for k, v in first["capacity", "capacity"].items() if k not in ("end_state_export", "portal_health_read_from")}
+    capacity = admission_capacity(seen)
     for name, ev in (("baseline", first["baseline", "baseline"]), ("capacity", capacity), ("admission", {**first["backup-proof", "attest"], "admission_run_id": ""})):
         lines.append("| %s (admission run) | close `--evidence` | %s |" % (name, keys(ev)))
     return "\n".join(lines) + "\n"
 
 
+def admission_capacity(seen):
+    """The close file of capacity in an admission run (round 27: it has an example of its own)."""
+    ev = next(ev for step, kind, ev, _, _ in seen if (step, kind) == ("capacity", "capacity"))
+    return {k: ev[k] for k in ("measured_at", "stores")}
+
+
+ADMISSION_CAPACITY = "admission.capacity.close.json"
 SLOTS = {"begin `--evidence`": "begin", "begin `--production-export`": "production-export", "close `--evidence`": "close"}
 
 
@@ -95,6 +102,7 @@ def examples(seen, steps):
             out[name_of(step, slot)] = plain(ev)
         elif THE_EXPORT not in out:
             out[THE_EXPORT] = {k: plain(v) for k, v in ev.items()}
+    out[ADMISSION_CAPACITY] = plain(admission_capacity(seen))
     import sitting_runner as sr
     out[THE_WORDS] = {"what_this_is": "no evidence file: the four words that stopped_at takes in a row of the Compliance guard, and what each says. Look for the first one first",
                       "stopped_at": dict(sr.GUARD_PLACES), "a_row_that_says_what_must_not_be": {"deployment_status": "CRASHED", "stopped_at": sr.PAST}}

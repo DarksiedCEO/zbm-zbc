@@ -252,7 +252,7 @@ class Matrix(Two):
         said, text = self.look("stop", self.b)
         self.assertEqual((said, self.typed), (EVERY, ["STOP %s %s" % (a, b)]))
         self.assertIn("the phrase stops BOTH of these runs", text)
-        self.assertIn("put each directory back at its own place", text)
+        self.assertIn("If only one of them is to stop: do not answer, and contact the coordinator", text)
         first, last = [json.loads(x) for x in text.splitlines()]
         self.assertEqual(set(first["the_runs_it_stops"]), {a, b})
         self.assertEqual((last["run"], last["stop_held_for"]), ("STOPPED", {a: ["MARKER", "KEY_STORE"], b: ["MARKER", "KEY_STORE"]}))
@@ -282,7 +282,7 @@ class Question(Two):
                 ("another command holds it", self.held_by_another, {"run_id": self.ids["A"]}, "RUN_LOCKED"),
                 ("no answer", lambda: self.silent("A"), {"run_directory": str(self.a)}, "KEYSTORE_READ_FAILED"),
                 ("two runs", contextlib.nullcontext, {"the_runs_it_stops": {self.ids["A"][:8]: "the run whose directory this is", self.ids["B"][:8]: "the run whose place this is: its own "
-                                                                            "directory is elsewhere"}}, "RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON")):
+                                                                            "directory is elsewhere"}}, "RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY_CALL_THE_COORDINATOR")):
             self.again()
             if what == "two runs":
                 self.swap()
@@ -544,12 +544,13 @@ class Said(unittest.TestCase):
             "_run_writer": {"WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED"}, "_run_writer.on_ready": {"STEP_FAILED_STOPPED:", ":RUN_STOPPED_BEFORE_GO"}, "_stop": {"STOPPED"},
             "end_or_leave": {"STEP_FAILED_STOPPED:"}, "halt": {"STEP_FAILED_STOPPED:"}, "launch_guard": {"RUN_STOPPED_BEFORE_WRITER"}, "stop_seen": {"RUN_STOPPED"},
             "_sitting1_read": {"SITTING1_STOPPED"}}.items()},
-        **{f: ({"SITTING1_STOPPED"}, "the admission run ends; what the screen says of sitting 1 is sitting1_is_stopped") for f in ("Command.look_at_sitting1", "sitting1_bound.__enter__", "sitting1_stops")},
+        **{f: ({"SITTING1_STOPPED"}, "the admission run ends; what the screen says of sitting 1 is sitting1_is_stopped") for f in ("sitting1_goes_on", "sitting1_bound.__enter__", "sitting1_stops")},
         "sitting1_is_stopped": ({"SITTING1_STOPPED"}, "with NOT_FOR_EVERY_RUN and the lines of whose_stop unless every owner is held: Sitting1"),
         "stop_seen_unbound": ({"RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY"}, "no run is there yet: it is said of the path"),
         "stop": ({"INTERRUPTED_NOTHING_STOPPED"}, "nothing"), "main": ({"not needed: a run is stopped whatever became of its plan"}, "help"),
         "stop_without_the_records": ({"INTERRUPTED_NOTHING_STOPPED", "NO_RUN_IS_PROVEN_TO_BE_STOPPED", "STOPPED", "THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED"},
                                      "STOPPED only if every owner is held: Matrix"),
+        "reservation_says": ({"is stopped", "it is reserved for this run and not begun. Whether this run "}, "what `status` found of this run, or that it is not known"),
         "whose_stop": ({"nobody can say yet whether the run whose directory this is, "}, "that it is not known")}
 
     def test_no_other_text_says_stopped(self):
@@ -567,7 +568,7 @@ class Said(unittest.TestCase):
                 got[where, ast.unparse(n)] += 1
         self.assertEqual(got, {("status", "out['stopped'] is False"): 3, ("main", "st['stopped'] is not False"): 1})
         uses = [ast.unparse(n) for n, where in ends.nodes() if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load) and ast.unparse(n.slice) == "'stopped'"]
-        self.assertEqual(len(uses), 4, uses)
+        self.assertEqual(len(uses), 7, uses)  # round 27: three hand it on whole: what_now and reservation_says (which ask `is False` and `is True`), and STANDS
         for f in (*sorted((TESTS.parents[1] / "deploy/gate5").glob("*.py")), *sorted((TESTS.parents[1] / "devtools").glob("*.py"))):
             if f.name != "sitting_runner.py":
                 self.assertNotIn("stopped']", f.read_text().replace('"', "'"), f.name)

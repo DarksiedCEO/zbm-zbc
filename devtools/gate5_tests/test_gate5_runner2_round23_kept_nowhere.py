@@ -24,7 +24,7 @@ NOWHERE = "NOTHING_DURABLE_TREAT_RUN_AS_STOPPED"
 SENTENCE = {"this_run_is_stopped_but_no_place_kept_it": "neither the disk nor the key store took this stop, so a later command may not know of it. Give no further command on this run, whatever "
             "else this refusal says: not now, not after a restart, and not when the disk or the keychain works again. Call the coordinator"}
 # every place that can say it, and the refusal by which the test below reaches it
-CALLERS = {"Command.__enter__": 1, "Command.__exit__": 1, "halt": 2, "open_run": 1, "sitting1_is_stopped": 1, "stop_seen": 1, "stop_seen_unbound": 1, "stop_without_the_records": 1}
+CALLERS = {"Command.__enter__": 1, "Command.__exit__": 1, "halt": 3, "open_run": 1, "sitting1_is_stopped": 1, "stop_seen": 1, "stop_seen_unbound": 1, "stop_without_the_records": 1}
 
 
 def refusal(fn, *a, **k):

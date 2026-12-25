@@ -50,7 +50,7 @@ class Examples(operator.Sitting):
             if step not in h.CLOSED_BY_BEGIN:
                 self.assertIsNone(self.close(step, the_example(step, "close `--evidence`", self.close_file(step))), step)
         self.assertIn("SITTING1_COMPLETE", self.screen)
-        self.assertEqual(used, {f.name for f in E.EXAMPLES.iterdir()} - {E.THE_WORDS})  # round 26: that one is a list of words, no evidence file
+        self.assertEqual(used, {f.name for f in E.EXAMPLES.iterdir()} - {E.THE_WORDS, E.ADMISSION_CAPACITY})  # round 26: that one is a list of words, no evidence file
         self.assertEqual(len(used), 24)
 
     def test_the_full_export_is_a_baseline(self):

@@ -280,7 +280,7 @@ class Table(r18.Base):
 O_ATTESTED = {"merge"}
 
 
-SHOWS = {"stop_without_the_records": 1, "said_it": 1, "show_facts": 1, "said": 1, "say": 1, "StopWatch.look": 1, "confirm_decisions": 2, "_run_writer.on_ready": 1, "_close_locked": 3}
+SHOWS = {"stop_without_the_records": 1, "said_it": 1, "show_facts": 1, "said": 1, "say": 1, "confirm_decisions": 2, "_run_writer.on_ready": 1, "_close_locked": 3}
 
 
 class EveryState(unittest.TestCase):
@@ -320,7 +320,7 @@ class EveryState(unittest.TestCase):
         got = {}
         for (what, where), n in r18.uses(TREE, pick).items():
             got.setdefault(what, set()).add(where)
-        self.assertEqual(got["get_stop"], {"latch_read", "LatchWatch.run"})
+        self.assertEqual(got["get_stop"], {"latch_read"})
         self.assertEqual(got["stopped"], {"_load_chain", "load_chain", "Run.stopped", "status", "stop_seen"})
         self.assertEqual(got["latched"], {"Run.__init__", "Run.ask_the_latch", "Run.stopped", "_open_run", "latch_stop", "stop_complete", "stop_seen", "Command.__exit__", "_stop", "open_run", "_key_store_first"})
         self.assertEqual(got["tail"], {"load_chain", "Chain.__init__", "Chain.stopped", "Run._commit", "_open_run", "clear_leftovers", "status", "_stop"})

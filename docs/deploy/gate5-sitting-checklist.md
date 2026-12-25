@@ -437,7 +437,7 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
   does not undo it.
 - **Run-directory anchor.** The key store also holds, per run directory, its run id and manifest sha256 (created
   once). A removed run directory refuses `RUN_DIR_MISSING`; [Round 21: any other directory in its place, also an empty one,
-  refuses `RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK...` and leaves no mark;] `init` or a first `begin` in an anchored
+  refuses `RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY...` and leaves no mark;] `init` or a first `begin` in an anchored
   directory refuses. Every new run needs a new directory.
 - **status** takes a shared lock: it never reports INVALID because a write is in progress; if a `begin`/`close` holds
   the directory longer than 3 s (e.g. at its typed confirmation) it reports `BUSY` and exits 3.
@@ -503,8 +503,7 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
    (Round 26) Look only: stage nothing, commit nothing and press no deploy, redeploy or rollback button in production. Write down the exact words: (a) the entry of one earlier commit in the activity of the
    environment: an id, a time with seconds, the services, the deployments it started? (b) one deployment that came from it: does it say why it was made (commit, redeploy, rollback, push), and by whom?
    (c) which of the words Redeploy, Rollback, Restart stand in the menu of that deployment and of an older one? Show all of it to the coordinator.
-   (Round 26) On the throwaway run, never on the real one: lock the keychain (Keychain Access, Lock) and give `status`: does macOS open a window for the password, once or again and again? While the credential
-   writer runs the runner asks the keychain every 3 seconds whether a `stop` holds; after the first question without an answer it asks no more and says so. Write down whether that window took the keyboard.
+   (Round 26) On the throwaway run, never on the real one: lock the keychain (Keychain Access, Lock) and give `status`: does macOS open a window for the password, once or again and again? Write down whether that window took the keyboard.
    (Round 23) Andre looks up in the password manager how many characters the real B2 key id and the real B2 application key have, and shows the values to nobody. The
    writer takes a key id of at least 10 and an application key of at least 20 characters. If one of his is shorter, stop and tell the coordinator: the writer would
    refuse the right value. Write the two numbers down: at secret-provision the screen says how many characters it read.
@@ -628,7 +627,7 @@ defended.
 - **What must run first** [Round 22]. The begin screen names the services each step needs (`these_must_run_before_you_act`). compliance-commission refuses unless its export shows
   the ledger running; right before you commit the one-shot, look at the ledger's health yourself: running is not healthy, and the one-shot can be started only once.
 - **Writer step closed by hand.** `close secret-provision --result PASS` with no writer-state.json at all is FAIL +
-  STOP (`WRITER_STATE_ABSENT`), never PASS. [Round 22: it only refuses, `WRITER_STATE_MISSING`: put the exact file back, or close FAIL. The runner cannot tell whether the writer was released.]
+  STOP (`WRITER_STATE_ABSENT`), never PASS. [Round 22: it only refuses, `WRITER_STATE_MISSING`. Round 27: put nothing in its place, and contact the coordinator before you close FAIL. The runner cannot tell whether the writer was released.]
 - **Evidence registry.** One marker with no key-store anchor yet no longer wedges the run; `stop` works whatever
   state the registry is in; the registry lock waits at most 5 s (`EVIDENCE_REGISTRY_BUSY`; before the record the step
   stays open: retry; after the record see round 6b).
@@ -1552,7 +1551,7 @@ together. It does not say that production will do what the plan expects.
   freeze again). From this begin until the merge, nobody merges anything else to main: the runner cannot prevent it, and a
   moved main cannot be repaired in this sitting.
 - The merge you close with must be newer than main was at this begin (`MERGE_DONE_BEFORE_REPOINT`).
-- Begin at most 3 h 30 min after the baseline PASS (`BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD`; take a new baseline in a new run: a run takes only one. `status` says it too, under `too_late` [Round 26]).
+- Begin at most 3 h 30 min after the baseline PASS (`BASELINE_TOO_OLD_FOR_THE_STEPS_AHEAD`; take a new baseline in a new run: a run takes only one. `status` says it too, under `too_late` [Round 26], and [Round 27] `begin decisions` refuses it already).
   That is the 6 hours between two full comparisons minus an allowance of 2 h 30 min: repoint 60 min, merge 60 min,
   new-resources 30 min.
 - closed-configuration's 6 hours count from the latest full comparison of production: the new-resources PASS (decision of
@@ -1652,7 +1651,7 @@ run id, so that renaming the directory loses nothing. Deleting the leftover late
 - `status` answers `stopped`: true, false or "UNKNOWN" (the key store, the registry or the directory gave no answer; ask again). [Round 23: or "NOT_FOR_EVERY_RUN", see
   "Whose stop it is" under Round 22.]
   Exit 2 for true and UNKNOWN, also while busy; exit 3 only for busy and not stopped.
-- Not a stop: a locked keychain, a foreign file in the run directory (`.DS_Store`: remove it), a renamed directory (put it back).
+- Not a stop: a locked keychain, a foreign file in the run directory (`.DS_Store`: remove it), a renamed directory (contact the coordinator).
 - "perform actions", PASS and INITIALISED are printed only after the command's last look. A STOP that lands before that turns a
   PASS just recorded into FAIL.
 - `stop` prints a line before it asks the keychain anything.
@@ -1721,14 +1720,15 @@ A merge commit made on a moved main cannot be repaired in this run.
 
 **Damage** [Round 22]. A file of the run (the manifest, a record), the registry of used evidence or an item in the key store that is missing or is not what the runner wrote,
 another directory at the run's path, or a sitting 1 in such a state, ends nothing. Every command refuses by name for as long as it lasts, says which file, and leaves no mark:
-`status` shows chain `INVALID:<code>`, `stopped: "UNKNOWN"` and `repair`. Put the exact file back into the SAME directory (a copy of the whole directory under its name is not the
-directory: `RUN_DIR_NOT_BOUND_TO_MANIFEST`) and give the same command again. Only the exact bytes let the run go on: the key store holds the sha256 of its last record.
-Every damaged or missing file is named at once. **Put ALL of them back before you give any command.** Never delete a file of the run: a record that the key store does not know
-yet is the run's own; then the keychain is the older one, and there are two ways: the newer keychain back, or `stop`.
+`status` shows chain `INVALID:<code>`, `stopped: "UNKNOWN"` and `repair`. Every damaged or missing file is named at once. Only the exact bytes let the run go on: the key store holds the
+sha256 of its last record; a copy of the whole directory under its name is not the directory (`RUN_DIR_NOT_BOUND_TO_MANIFEST`).
+**[Round 27] Put nothing back and take nothing away**: not in the run directory, not in `.gate5-evidence-used`, not in the keychain, and no copy of them. Look on Railway what was done last, change nothing there,
+and contact the coordinator with the screen. Neither the runner nor this list ever asks for anything of the three: which copy is the newest cannot be proven on this Mac, and with an older one a step that
+starts once would start twice. The coordinator has a page of his own for it. Never delete a file of the run: a record that the key store does not know yet is the run's own.
 - **What may stop a run for good** is only what is proven to be about this very run: (a) your own word (a STOP file, `stop`, a typed FAIL, Ctrl-C) for the run that the key store names
   for this path; (b) the key store's own words; (c) a STOP or FAIL record with this run's signature, or the bytes of the last announced record left behind unfinished (`.new-...`: a crash
   inside a record write, R4-Q6 a); (d) what the running command itself did or read. A file name, a file of another run, or a file that cannot be read stops nothing.
-- **The last record is missing** (`RECORD_MISSING`; R22-Q1, Andre 2026-12-24 08:54 PT): without such leftover bytes nothing is ended; no command goes on until the exact file is back.
+- **The last record is missing** (`RECORD_MISSING`; R22-Q1, Andre 2026-12-24 08:54 PT): without such leftover bytes nothing is ended; no command goes on without the exact file.
 - **After a stop that says `STOP_NOT_ANCHORED`**: give `stop` or `status` again as soon as the keychain answers, BEFORE anything is restored (but if it also says
   `NOTHING_DURABLE_TREAT_RUN_AS_STOPPED`: no command at all, call the coordinator). **Limit:** when neither the key store nor the disk takes a stop, only its record in the run directory
   holds it. If the run's key is then missing from the keychain, `status` says UNKNOWN and nothing begins; but if that record is lost in the meantime and the key comes back, nothing remembers
@@ -1736,7 +1736,7 @@ yet is the run's own; then the keychain is the older one, and there are two ways
   that no command looked at afterwards, is lost if the run directory and `.gate5-stops` are BOTH put back to an older state together. **Limit:** a STOP file in a renamed run directory that is
   removed by hand before the key store could say which run it is (`status` then says `MARKER_OF_THIS_PATH`) does not hold the run once the directory is back at its own place.
 - **Whose stop it is** [Round 23]. A directory can stand for two runs: the one whose PLACE it stands at, and the one whose OWN directory it is (you exchanged two run directories, or moved
-  one to the name of another). A STOP file or a `stop` there stops BOTH; the question of `stop` names both first. To stop only one: put each directory back, and give `stop` there.
+  one to the name of another). A STOP file or a `stop` there stops BOTH; the question of `stop` names both first. If only one is to stop: contact the coordinator before you answer.
   `stop_held_for` names each run (the first 8 characters of its id) with what holds it. `stopped: "NOT_FOR_EVERY_RUN"`, or `stop` with exit status 3, means: a run here is not held.
   `not_stopped` names it; `could_not_be_asked` says that nobody knows yet: leave the STOP file in the directory, go on with no run in it, and give `stop` again when the key store answers.
 - **A copy of a run directory** (another disk, a backup under another name) is not the run. `stop` there refuses `THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED` and names the run's own
@@ -1744,33 +1744,36 @@ yet is the run's own; then the keychain is the older one, and there are two ways
 - **Before you restore the keychain, or the whole Mac, from a backup: stop, and look on Railway first** whether the credential writer or the one-shot of Compliance ran. Begin nothing before
   the coordinator answered. The runner refuses `ONE_TIME_LATCH_LOST:<step>` when a step that runs once per project was begun and the key store forgot it, and
   `ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:<step>` when its record is gone: there is no way around either. [Round 26] This is judged first, whatever
-  else is wrong with the registry. **Never put `.gate5-evidence-used` back on your own**: the runner asks for it only when the keychain is proven to know every claim in it; otherwise the keychain may be
-  the older one, and with all three put back a step that starts once would start twice. **Limit:** if the registry of used evidence AND the keychain are both put
-  back and the record is gone, nothing on this Mac remembers the step; only Railway does.
+  else is wrong with the registry. [Round 27] Before such a step takes its latch, the runner also looks through every directory below `~/.codex/private`: a record of the step there, for the same production, refuses
+  `ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY` and names the run and the directory; a directory that cannot be read, or a damaged record, refuses `ONE_TIME_STEP_NOT_KNOWN_FROM_ANOTHER_DIRECTORY`.
+  The time and a stop are asked once more in that same moment, after the hidden entries of the credential writer: a run that is stopped or can no longer be completed never takes the latch.
+  A step whose begin was cut off right after the latch is **reserved**: `status` says `reserved_for_this_run` and whether it can still begin there. If that run is stopped or too late, the step can begin in NO run any more: coordinator.
+  Another run that asks for the step is told what the first run's own `status` says, with its directory; copies of that directory are named as copies.
+  **Limit:** if the registry of used evidence AND the keychain are both older and no record of the step is left below that directory, nothing on this Mac remembers the step; only Railway does.
 - **Limits that cannot be seen.** Somebody renames the leftover `.new-...` bytes into the place of the record before any command looked: the run goes on with that exact record (a one-time step
   stays begun and never starts again). The runner is killed in the instant between the record's file and the removal of its `.new-...` bytes, and that file is lost before the next command: it
   reads as a crash.
 - **The practice run** uses the same registry and the same keychain as the sitting. It only begins and fails `baseline`, which uses no evidence and is no one-time step, so it leaves nothing that
   blocks the sitting. Never practise `secret-provision` or `compliance-commission` on the sitting Mac: the project's one start would be used up.
-- **Keep copies.** After each step copy the files of the run directory to another disk (`cp -p <run>/* <copy>/`). `init` keeps the plan as `plan.json` in the run directory: if your plan
+- **Keep copies.** After each step copy the files of the run directory to another disk (`cp -p <run>/* <copy>/`): for the coordinator. Do not lay them anywhere below `~/.codex/private`, and never put one back yourself. `init` keeps the plan as `plan.json` in the run directory: if your plan
   file is gone, begin and close say `PLAN_UNREADABLE` and name that copy.
 - **`stop` works when nothing else does** (its one limit: "When `stop` cannot work", below): without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
   `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
   command halts before its next record, before the writer gets its go-ahead and before it says that something may be done; then give `stop` again, which writes the records.
-  [Round 26] If `held_by` names only `KEY_STORE` (the disk took nothing), a credential writer that is ALREADY running is ended some seconds later, when the key store answers there too: look at its
-  terminal, and press Ctrl-C there if it goes on. Exit status: **0** stopped, and its records stand. **3** your STOP is in place, but [Round 26] something failed after
+  [Round 27] **If the disk is full, `stop` does not end a credential writer that is ALREADY running** (`held_by` names only `KEY_STORE`): press Ctrl-C in the writer's own terminal. Every other command sees the stop
+  before its next record. While the disk is full no record can be written: make room on this Mac and give `stop` again until it answers 0; the stop holds already. Exit status: **0** stopped, and its records stand. **3** your STOP is in place, but [Round 26] something failed after
   your phrase or no record can be written (`next` says what to do; with damaged files another `stop` changes nothing), or a run could not be asked (`could_not_be_asked` says what to do), or
   another command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0; or
   the key store gave no answer in time [Round 23]: the stop holds, its records are not written: unlock the keychain and give `stop` again. **2** refused: this `stop`
   stopped nothing: read the line and give it again.
 - **When `stop` cannot work** [Round 23]: when neither the key store nor the directory says which run it is. So: the key store gives no answer or was reset, AND the directory is away, or its mode is not 0700;
   or the key store was reset AND the manifest is gone or another directory stands there. Then `stop` refuses (exit 2: `RUN_DIR_MODE_0700`, `RUN_NOT_INITIALISED`, `RUN_DIR_NOT_EMPTY`) and nothing is
-  stopped. No other command goes on either. Mend ONE of the two (unlock the keychain; the directory back at its place; `chmod 700`; the manifest back), give no other command, and give `stop` again.
-  If you can mend neither: give no further command on this run and call the coordinator.
+  stopped. No other command goes on either. Unlock the keychain, connect the disk the directory is on, or `chmod 700` the directory; give no other command, and give `stop` again. [Round 27] With nothing at the path and a silent keychain it says both
+  (`RUN_DIR_MISSING:AND_THE_KEY_STORE_GAVE_NO_ANSWER`). If none of the three is the matter: give no further command on this run, lay nothing there, and call the coordinator.
 - **While a command waits for an answer, leave the run directory where it is.** If it is moved, the command refuses; no record ever goes into another directory.
-- **After a keychain reset** (or on another Mac) `init` refuses `EVIDENCE_REGISTRY_UNANCHORED:NOTHING_WAS_WRITTEN`: the record of the one-time steps was in that keychain too. It says what to look at on
-  Railway and which directory to put away. If the old registry shows that a one-time step was used, or it cannot be read whole, no way is offered: contact the coordinator.
+- **After a keychain reset** (or on another Mac) `init` refuses `EVIDENCE_REGISTRY_UNANCHORED:NOTHING_WAS_WRITTEN`: the record of the one-time steps was in that keychain too. [Round 27] The
+  runner offers no way out of it: change nothing, look on Railway what was done last, and contact the coordinator.
 
 **What `status` says about an open secret-provision** [Round 21]. The writer ran to its end: close PASS. The writer did NOT finish (its state file has
 another word than COMPLETE_HOLD): some values may be written; close FAIL, contact the coordinator. The state file cannot be read now: free the disk, `status` again.
@@ -1805,9 +1808,9 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
 6. Compliance ran past config.load, or `railway config apply` was used, and you typed that it is so. The guard file alone ends nothing: what
    it says is recorded (`guard-doubt-<n>.json`), shown and asked back; any other answer refuses, and a wrong file is corrected.
 7. A file of the run (the manifest, a record), its directory (`RUN_DIR_MISSING`), the registry of used evidence or an item of the run in the
-   key store (`KEYSTORE_ITEM_MISSING`: the keychain was reset, or this is another Mac or another user: then go back to the first) is damaged
-   or gone, and there is no exact copy. Nothing is ended by it: every command refuses, and with the exact files back in the same directory
-   the run goes on. `stop` stops the run all the same.
+   key store (`KEYSTORE_ITEM_MISSING`: the keychain was reset, or this is another Mac or another user: then go to the first) is damaged or
+   gone. Nothing is ended by it: every command refuses. Put nothing back and take nothing away, and contact the coordinator: only with the
+   exact files can the run go on. `stop` stops the run all the same.
 8. control-activation or schedule-activation is not closed 60 minutes before the first due (11:00 UTC on the day after closed-configuration,
    Los Angeles date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer. The wait after a command that ran
    while the Mac's clock was ahead (`CLOCK_IS_BEHIND_THE_LAST_RECORD`) can bring this about, and row 9 too: the screen says what it leaves.
@@ -1859,16 +1862,18 @@ leave the step open: correct the file. `DEPLOYMENT_NOT_AFTER_THE_COMMIT:<service
 then read back again. Order in every one of these steps: note the time, commit, deploy, read back. At schedule-activation: read
 back, then deploy backup-trigger.
 [Round 22] More about this time:
-- **With the seconds** (`COMMITTED_AT_NEEDS_THE_SECONDS`): a deployment of the same minute can be older than the commit. If you find no seconds anywhere, give the last
-  second of that minute (`:59`); if a service was deployed in that same minute, deploy it once more.
+- **With the seconds** (`COMMITTED_AT_NEEDS_THE_SECONDS`): a deployment of the same minute can be older than the commit. [Round 27] Look again: the activity of the
+  production environment on Railway has the time of that commit; open the entry to see the seconds. If you find none, do not make them up: contact the coordinator.
 - [Round 25] **Never from the list of deployments**: a deployment is made after the commit it comes from. A time that is the creation time of a deployment in the same file refuses
   `COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:<service>`; nothing has to be deployed for it. The files of compliance-commission, the owner-activations, control-activation and portal show no
-  deployment: there the runner cannot see it, shows the time before the question of the close and asks you to look. At capacity the export shows the creation times: a
+  deployment, that of routing shows some: there the runner cannot see it. [Round 27] So it shows the time before the question of EVERY close with a commit, names the services whose deployments the file does not show, and asks you to look. At capacity the export shows the creation times: a
   `committed_at` that is one of them (to the second) counts for nothing there; the begin of the step counts, nothing has to be deployed for it, and the screen names the services to look at.
+  [Round 27] It does not matter for which service the time was typed: each is compared with the deployments of ALL services, those in the file and those any earlier step showed.
   [Round 26] Times are compared to the second when one of the two has no fraction. In a close file that shows a deployment of the very same second the runner names the service and asks: a quick commit
   can be like that, a copied time too.
 - [Round 26] **After a commit, until capacity is closed: no rollback, and no deploy or redeploy by hand**, but where the runner or this checklist asks for one, and never of an older
-  deployment (only the repoint orders an older one). A rollback brings back the old image AND the old variables as a new deployment. Do not commit without deploying (Alt + Deploy, Alt+Shift+Enter), but where a step
+  deployment. [Round 27] Only a step's own `rollback` orders an older one: those of the repoint, merge, closed-configuration, secret-commit, ledger-switch and crash-notification. There the old image
+  and the old variables are what is wanted. A rollback brings back the old image AND the old variables as a new deployment. Do not commit without deploying (Alt + Deploy, Alt+Shift+Enter), but where a step
   says so. **Open (item 46): it is not proven that Redeploy starts a service with its NEW variables. Until the coordinator says that it is proven, or how a service is deployed instead, begin no sitting.**
   **Not seen by the runner:** exports show the settings of a service, not those its process was started with. Of detection, orchestrator, stripe-gateway and backup-trigger nothing in the sitting shows it. No file shows that, so the close and capacity ask it.
   **Limit:** a rollback that you do not know of is not seen.
@@ -1950,7 +1955,7 @@ command again. No other step or run can use it. A claim whose step was then clos
   (`DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST`): deploy that service once more, or freeze again. An admission plan is frozen from an export made after the last record of sitting 1
   (`BASELINE_NOT_AFTER_SITTING_1:EXPORT_AGAIN`), and knows every id sitting 1 recorded.
 - A run directory is bound by its path and inode. A restart changes neither. A restored backup is another directory: `status` says what
-  every command will say, `RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON`. [Round 21: looking at such a
+  every command will say, `RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY_CALL_THE_COORDINATOR`. [Round 21: looking at such a
   directory never ends the run, whatever it holds: a backup, another run, nothing. Only a STOP file in it counts: it cannot be told from a
   person's stop.]
 - `INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY`: nothing was begun; make a new directory.
@@ -2000,7 +2005,7 @@ command again. No other step or run can use it. A claim whose step was then clos
 
 **What a refusal shows (round 24).** The last line has the code. A line before it that begins with `{"how":` says in words what to do next. A file that is too old
 (`..._NOT_FRESH`) also says what is too old, how old it is and how old it may be. At such a refusal nothing was begun or closed: only the reading is done again.
-[Round 25] Every refusal of a command has that line, or one that begins with another word and says the same (`next`, `the_step_is_begun`, `the_step_is_closed`). Not a word of the command itself that is mistyped
+[Round 25] Every refusal of a command has that line [Round 27: also a program that was started wrongly, was interrupted while it loaded (`INTERRUPTED_WHILE_THE_PROGRAM_LOADED`: give the command again) or lacks a file (`CODE_FILE_MISSING`: coordinator)], or one that begins with another word and says the same (`next`, `the_step_is_begun`, `the_step_is_closed`). Not a word of the command itself that is mistyped
 (the program then shows how it is used). The line `{"this_command":` says what your command did, and only that line does: "it recorded nothing", what it wrote although no step came of it [Round 26], "the step IS begun", "the step IS closed PASS", or
 "the run is stopped". It is missing where the runner could not prove it: then give `status`. If the step IS begun or closed, never give the same command again, whatever else stands there: `status` says what
 comes next. A refusal that says that the disk or the keychain gave NO ANSWER is no damage: give the same command again, move nothing and put nothing back.

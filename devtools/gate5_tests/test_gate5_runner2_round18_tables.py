@@ -123,12 +123,12 @@ class TestsDoNotAskTheCode(unittest.TestCase):
         "what the run itself recorded or printed is read back: that is the answer under test, no table of the code (round 26)": """
             test_through_the_real_begin test_an_admission_run test_their_number_is_bounded_and_a_fact_is_still_kept test_any_other_place_is_unknown_beside_every_word
             test_a_file_that_is_no_clean_text test_a_secret_is_never_shown_or_kept asks_what_matters_first test_a_fact_in_a_file_of_another_form_is_not_judged_and_not_lost
-            test_a_damaged_file_is_refused_whatever_it_says""",
+            test_a_damaged_file_is_refused_whatever_it_says screen_of states test_no_order_in_any_state test_what_counts_as_an_order test_every_pair test_every_open_step test_an_old_baseline_before_the_repoint test_the_keys_of_capacity""",
         "the evidence identity has no literal (it names whatever the test built); its own rules are tested apart": """
             test_the_file_is_read_once one_unjudged test_a_guard_older_than_a_doubt test_every_fault_of_the_export_is_a_plain_refusal test_declared_places_only
             test_an_order_without_meaning_is_no_difference""",
         "searches or prepares what the code wrote or listed; the expectation is a literal": """
-            beside_records lay refusal told times test_a_deployment_of_before_the_commit test_no_order_leads_to_a_second_go test_one_look_without_an_answer test_the_older_keychain_is_named
+            beside_records lay refusal times test_a_deployment_of_before_the_commit test_one_look_without_an_answer test_the_older_keychain_is_named
             phases stop_record markers test_stop_between_decisions_unknown_and_its_pass_inside_begin
             test_stop_works_whatever_the_registry_state test_expectations_come_from_the_topology_plan
             test_templates_stage_fin_data_dir_not_the_inert_finance_data_dir

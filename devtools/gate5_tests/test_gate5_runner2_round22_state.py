@@ -26,7 +26,7 @@ import test_gate5_runner2_round21_dirs as dirs  # noqa: E402
 from table_pins import K  # noqa: E402
 
 refused, STEPS = r18.refused, landed.STEPS
-BACK = "RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON"
+BACK = "RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY_CALL_THE_COORDINATOR"
 HEX, LEFT = "a" * 64, ".new-" + "0" * 32
 
 
@@ -610,7 +610,8 @@ class NewRunAfterAReset(r18.Base):
     """Rule 25 (K18)."""
 
     def test_before_anything_is_written(self):
-        for claimed, way in (("merge", True), ("secret-provision", False), ("compliance-commission", False), (None, False)):
+        """Round 27 (R26-REV-1): one way for all of them, the coordinator; also where no claim of a one-time step is seen."""
+        for claimed in ("merge", "secret-provision", "compliance-commission", None):
             with self.subTest(claimed=claimed):
                 rs.restart(self)
                 reg = self.root / sr.REGISTRY_NAME
@@ -627,15 +628,11 @@ class NewRunAfterAReset(r18.Base):
                         self.call(*argv)
                     self.assertRegex(str(c.exception), "^EVIDENCE_(REGISTRY_UNANCHORED|MARKER_MALFORMED):NOTHING_WAS_WRITTEN$")
                     said = c.exception.more[0]
-                    self.assertEqual("put this directory away" in said["how"], way)
-                    self.assertEqual("do not remove anything. Contact the coordinator" in said["how"], not way)
+                    self.assertIn("put nothing back and take nothing away", said["how"])
+                    self.assertIn("contact the coordinator", said["how"])
                     self.assertEqual(said["directory"], str(reg.resolve()))
                 self.assertEqual((list(self.run.iterdir()), self.ks.keys, self.ks.dirs, {f.name: f.read_bytes() for f in reg.iterdir()}), ([], {}, {}, before))
                 self.assertIsNot(self.status()[1]["stopped"], True)
-                if way:
-                    reg.rename(self.root / "put-away")
-                    self.assertIsNone(refused(self.call, "init"))
-                    self.assertIsNone(refused(self.call, "begin", "baseline"))
 
     def new_run_dir(self):
         self.run = self.root / ("run-" + uuid.uuid4().hex[:8])
@@ -648,7 +645,7 @@ class NewRunAfterAReset(r18.Base):
         with self.assertRaises(sr.Refused) as c:
             self.call("init")
         self.assertEqual(str(c.exception), "EVIDENCE_REGISTRY_MISSING:NOTHING_WAS_WRITTEN")
-        self.assertIn("do not remove anything", c.exception.more[0]["how"])
+        self.assertIn("take nothing away", c.exception.more[0]["how"])
 
 
 class LostRows(unittest.TestCase):

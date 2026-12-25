@@ -1,0 +1,30 @@
+{
+ "measured_at": "2026-12-28T18:51:20.000000Z",
+ "stores": {
+  "compliance": {
+   "available_bytes": 4294967296,
+   "source_bytes": 1,
+   "source_files": 1
+  },
+  "finance": {
+   "available_bytes": 4294967296,
+   "source_bytes": 1,
+   "source_files": 1
+  },
+  "ledger": {
+   "available_bytes": 4294967296,
+   "source_bytes": 1,
+   "source_files": 1
+  },
+  "legal": {
+   "available_bytes": 4294967296,
+   "source_bytes": 1,
+   "source_files": 1
+  },
+  "seo": {
+   "available_bytes": 4294967296,
+   "source_bytes": 1,
+   "source_files": 1
+  }
+ }
+}

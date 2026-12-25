@@ -19,7 +19,7 @@ import test_gate5_runner2_round11 as r11  # noqa: E402
 import test_gate5_runner2_round18_stop as r18  # noqa: E402
 
 refused = r18.refused
-BACK = "RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON"
+BACK = "RUN_DIR_NOT_BOUND_TO_MANIFEST:THIS_IS_NOT_THE_RUNS_OWN_DIRECTORY_CALL_THE_COORDINATOR"
 HALF = "INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY"
 BEFORE = ("baseline", "decisions", "production-branch-repoint", "merge", "new-resources", "closed-configuration")
 

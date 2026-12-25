@@ -228,7 +228,7 @@ class WriterGo(Landed):
                                                                                               types.SimpleNamespace(returncode=3))[-1]):
                 self.call(*self.argv("secret-provision"))
         at = order.index("READY")
-        self.assertEqual([x for x in order[at:order.index("GO") + 1]], ["READY", "launch_guard", "stop_seen", "take_onetime", "record", "stop_seen", "stop_seen", "show", "GO"])
+        self.assertEqual([x for x in order[at:order.index("GO") + 1]], ["READY", "launch_guard", "stop_seen", "take_onetime", "stop_seen", "record", "stop_seen", "stop_seen", "show", "GO"])
 
 
 if __name__ == "__main__":

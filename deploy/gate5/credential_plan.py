@@ -377,12 +377,12 @@ HOW=(
  ('client-portal must still be empty at this point, and it is not. Make the export again; if it is really so, change nothing and call the coordinator','BASELINE_PORTAL_NOT_EMPTY'),
  ('Railway shows a word for the state of a deployment that this runner does not know. Change nothing and send the word to the coordinator','DEPLOYMENT_STATUS_NOT_KNOWN'),
  ('this export was made before sitting 1 ended. Make a new one now and give the same command with it','BASELINE_NOT_AFTER_SITTING_1'),
- ('this is the same file as at the begin of the step. Commit the staged changes, wait until the services run, make a NEW export and give the same command with it','CONVERGED_SAME_AS_BEGIN'),
+ ('this is the same file as at the begin of the step. Commit the staged changes, wait until the services run (Compliance: until it has ended at config.load, which is right before its owner activation), make a NEW export and give the same command with it','CONVERGED_SAME_AS_BEGIN'),
  ('the values were read too close to the begin of the step to prove anything. Read them once more after the commit and give the same command with the new file','CONVERGED_VALUES_NOT_AFTER_BEGIN'),
  # --- deployments
  ('the service named here is not running yet. Wait until Railway shows it as running, make the export or read it again, and give the same command with the new file','SERVICE_NOT_RUNNING_YET'),
  ('the service named here has no deployment of its own that this step can count. Look at your file first: it must show what Railway shows now. If it does, deploy that service once more, wait until it '
-  'runs, read it again and give the same command with the new file','''DEPLOYMENT_NOT_AFTER_THE_COMMIT DEPLOYMENT_NOT_AFTER_BEGIN NOT_DEPLOYED_SINCE NOT_DEPLOYED DEPLOYMENT_GONE READBACK_REPLAYED
+  'runs (Compliance before its owner activation: until it has ended at config.load), read it again and give the same command with the new file','''DEPLOYMENT_NOT_AFTER_THE_COMMIT DEPLOYMENT_NOT_AFTER_BEGIN NOT_DEPLOYED_SINCE NOT_DEPLOYED DEPLOYMENT_GONE READBACK_REPLAYED
   DEPLOYMENT_NOT_THE_ONE_SEEN_LAST DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST SERVICE_NOT_RUNNING'''),
  ('the file shows a deployment that is newer than the time the file itself was read, so one of the two times is wrong. Read the service again and write both down, then give the same command again',
   'DEPLOYMENT_CREATED_AFTER_READBACK'),
@@ -399,7 +399,10 @@ HOW=(
  ('this service does not run the image it ran before, or the digest was copied wrong. Copy the digest of the running deployment again. If it is really another image, Railway built it anew: deploy the '
   'deployment that ran before the begin once more (Redeploy on ITS row, no new build), wait until it runs and read back again. If that is not possible, call the coordinator','REPOINT_IMAGE_CHANGED'),
  ('this service does not run the image it ran before, or the digest was copied wrong. Copy the digest of the running deployment again. If it is really another image, change nothing more and call the '
-  'coordinator','READBACK_IMAGE_NOT_REPOINT_IMAGE READBACK_LEDGER_NOT_OWNER_IMAGE LEDGER_OWNER_IMAGE_NOT_IN_PLAN'),
+  'coordinator','READBACK_IMAGE_NOT_REPOINT_IMAGE'),
+ ('from the ledger switch on the Ledger must run its NEW owner image, the one the plan names. The file shows another one, or the digest was copied wrong. Copy the digest of the running deployment again. If it is really '
+  'another image, change nothing more and call the coordinator','READBACK_LEDGER_NOT_OWNER_IMAGE'),
+ ('the plan does not name the owner image of the Ledger, so nothing can be compared with it. Change nothing and call the coordinator','LEDGER_OWNER_IMAGE_NOT_IN_PLAN'),
  ('the row of this service shows a deployment that does not run. Take the row of the one that runs now, and give the same command again','IMAGES_BEFORE_NOT_RUNNING'),
  ('the path of the Ledger\'s log is not one on its volume, or is not the plan\'s. Look up LEDGER_LOG_PATH of the service ledger once more and correct the file. If production really has this path, change '
   'nothing and call the coordinator','LEDGER_LOG_PATH_NOT_ON_VOLUME LEDGER_LOG_PATH_NOT_THE_PLANS LEDGER_VOLUME_CHANGED'),
@@ -498,17 +501,17 @@ HOW=(
  ('the path given with --run is not a private directory for a run. Take one below ~/.codex/private, not a link, that only you can open (chmod 700), and give the same command again',
   'RUN_DIR_MUST_BE_PRIVATE RUN_DIR_MODE_0700 RUN_DIR_IS_THE_RUNNERS_OWN'),
  ('this is a copy of a run directory, and a copy stops nothing. Give `stop` with the directory of the run itself','THIS_IS_A_COPY_OF_A_RUN_DIRECTORY'),
- ('there is no directory at the path given with --run. Check the path. If the directory was moved or its disk is away, put the original back; never put a copy there','RUN_DIR_MISSING'),
+ ('there is no directory at the path given with --run. Check the path, and whether its disk is connected. If the directory was moved or is gone: put nothing there, also no copy, and call the coordinator','RUN_DIR_MISSING'),
  ('the run directory could not be read. Look whether its disk is connected and whether the directory is still yours, then give the same command again','RUN_DIR_UNREADABLE RUN_STATE_UNREADABLE'),
- ('another directory stands where the run\'s own one was. Put the original back, not a copy, and give the same command again','RUN_DIR_NOT_BOUND_TO_MANIFEST'),
+ ('this is not the run\'s own directory: it is a copy, another one, or one that was moved. Go on with nothing in it, put nothing back, take nothing away, and call the coordinator','RUN_DIR_NOT_BOUND_TO_MANIFEST'),
  ('there is something in the run directory that the runner did not write. Move it out, delete nothing, and give the same command again. For a new run take an empty directory',
   'RUN_DIR_UNEXPECTED_ENTRY RUN_DIR_NOT_EMPTY'),
  ('this directory cannot take a new run any more. Make a new, empty directory below ~/.codex/private and give init with it','RUN_DIR_ANCHORED INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY '
   'RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY'),
  ('there is no run in this directory yet. Give init first, or check the path after --run','RUN_NOT_INITIALISED'),
  ('there is a run in this directory already. `status` shows it; for a new run take a new, empty directory','RUN_ALREADY_INITIALISED'),
- ('a file of this run, or its item in the keychain, is not what the runner wrote. Put back the exact file from a copy, or go back to the Mac and the user the '
-  'run was begun with, and give the same command again. Without them, call the coordinator','''MANIFEST_SCHEMA MANIFEST_HMAC_INVALID MANIFEST_MISSING MANIFEST_MALFORMED MANIFEST_NOT_UTF8 RECORD_SCHEMA
+ ('a file of this run, or its item in the keychain, is not what the runner wrote. If this is not the Mac and the user the run was begun with: go to those. Otherwise '
+  'put nothing back, take nothing away, look on Railway what the last step did, and call the coordinator','''MANIFEST_SCHEMA MANIFEST_HMAC_INVALID MANIFEST_MISSING MANIFEST_MALFORMED MANIFEST_NOT_UTF8 RECORD_SCHEMA
   RECORD_HMAC_INVALID RECORD_NOT_BOUND_TO_RUN RECORD_TOO_LARGE RECORD_TRANSITION RECORD_EXISTS RECORD_MISSING RECORD_MALFORMED CHAIN_BROKEN CHAIN_GAP CHAIN_HEAD_INVALID CHAIN_HEAD_MISMATCH
   EVIDENCE_REUSED_IN_CHAIN RUN_DIR_ANCHOR_INVALID RUN_DIR_ANCHOR_MISMATCH KEYSTORE_ITEM_MISSING ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN'''),
  ('the keychain did not answer. Unlock it (Keychain Access, login) and give the same command again','KEYSTORE_READ_FAILED KEYSTORE_WRITE_FAILED'),
@@ -516,8 +519,8 @@ HOW=(
   'keychain and call the coordinator','KEYSTORE_KEY_INVALID'),
  ('there is no macOS keychain here. A run is begun and led on the founder\'s Mac only','KEYSTORE_UNAVAILABLE'),
  ('another run is writing down its evidence just now. Wait a moment and give the same command again','EVIDENCE_REGISTRY_BUSY'),
- ('the runner\'s own record of used evidence (.gate5-evidence-used) and the keychain do not fit together, and nothing goes on while it lasts. One of them may be an older copy: put neither of them back, take nothing '
-  'away, and call the coordinator','''EVIDENCE_REGISTRY EVIDENCE_REGISTRY_MISSING EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_UNANCHORED EVIDENCE_REGISTRY_ANCHOR_INVALID
+ ('the runner\'s own record of used evidence (.gate5-evidence-used) and the keychain do not fit together, and nothing goes on while it lasts. Put nothing back, take nothing away, look on Railway '
+  'what was done last, and call the coordinator','''EVIDENCE_REGISTRY EVIDENCE_REGISTRY_MISSING EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_UNANCHORED EVIDENCE_REGISTRY_ANCHOR_INVALID
   EVIDENCE_REGISTRY_ENTRY EVIDENCE_MARKER_MALFORMED'''),
  ('the disk gave no answer when the runner looked at its own record of used evidence (.gate5-evidence-used). That says nothing about the record: move nothing there and exchange nothing. Give the same command '
   'again. If it stays so, look whether the disk is connected and has room, then give the same command again','EVIDENCE_REGISTRY_UNREADABLE'),
@@ -546,7 +549,7 @@ HOW=(
  ('--sitting1 was given together with the plan of a sitting. For the admission run the plan is the wrong file: give the same command with the admission plan. Do not leave --sitting1 out here: that would set '
   'up a second sitting','SITTING1_ONLY_FOR_ADMISSION_RUN'),
  ('the directory given as sitting 1 is this run\'s own. Give the one of the finished sitting 1','SITTING1_IS_THIS_RUN'),
- ('the directory of sitting 1 is not where it was. Put it back, or connect its disk, and give the same command again','SITTING1_NOT_FOUND'),
+ ('the directory of sitting 1 is not where it was. If its disk is away: connect it and give the same command again. If it was moved or is gone: put nothing there, also no copy, and call the coordinator','SITTING1_NOT_FOUND'),
  ('sitting 1 could not be read: the disk gave no answer. Look whether its disk is connected and give the same command again. Move nothing','SITTING1_UNREADABLE'),
  ('another command is working on sitting 1. Wait until it has ended and give the same command again. Begin nothing in sitting 1','SITTING1_LOCKED'),
  ('this is not the finished sitting 1 that the plan was made from. Check the path after --sitting1. If it is the right one, call the coordinator',
@@ -569,7 +572,7 @@ HOW=(
  ('the writer did not finish. Some values may be written in production, and it can be started only once. Do not start it again; `status` says what to do','WRITER_NOT_COMPLETE WRITER_STATE_MISSING '
   'WRITER_STATE_ALREADY_PRESENT WRITER_STATE_NO_NAMES'),
  ('writer-state.json could not be read now. That says nothing about what the writer did. Change nothing in it and give the same command again; if it stays so, look whether the disk is connected','WRITER_STATE_UNREADABLE'),
- ('writer-state.json is not what the writer wrote. Change nothing in it. Put back the exact file if you have it; `status` says what to do next','''WRITER_STATE_CHANGED WRITER_STATE_SCHEMA
+ ('writer-state.json is not what the writer wrote. Change nothing in it and put nothing in its place. `status` says what to do next','''WRITER_STATE_CHANGED WRITER_STATE_SCHEMA
   WRITER_STATE_TOO_MANY_NAMES WRITER_STATE_MALFORMED WRITER_STATE_MAY_CONTAIN_SECRET WRITER_STATE_NOT_UTF8 WRITER_STATE_DUPLICATE_KEY'''),
  ('the disk did not take the writer\'s last file. Make room or connect the disk, change nothing, and give the same command again','WRITER_STATE_NOT_ON_DISK'),
  # --- freeze and binding commands
@@ -616,6 +619,10 @@ HOW=(
  ('the name of the run directory holds a character that nobody sees. Make a new directory, type its name by hand with plain letters, and give the command with it',
   'RUN_DIR_NAME_CANNOT_BE_READ_AGAIN'),
  ('the guard file says something that would end this run. Look at Railway again: correct the file, or contact the coordinator','THE_GUARD_SAYS_WHAT_MUST_NOT_BE'),
+ # --- round 27
+ ('a record in another directory below ~/.codex/private says that this step was begun there. It starts once per production. Put nothing back, take nothing away, look on Railway what it did, and call the coordinator',
+  'ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY'),
+ ('another directory below ~/.codex/private could not be read, or a record in it is damaged, so nobody can say whether this step was begun there. The line above names it and says what to do','ONE_TIME_STEP_NOT_KNOWN_FROM_ANOTHER_DIRECTORY'),
  # --- round 26
  ('this guard was read before another one that said what must not be, so it proves nothing against that one. Read the guard and the export again now and give the same command with the new files','GUARD_OLDER_THAN_A_DOUBT'),
  ('this run has recorded so many guard files that no more can be written down. Keep the file and contact the coordinator','NO_NUMBER_IS_LEFT TOO_MANY_FILES_THAT_COULD_NOT_BE_JUDGED'),

@@ -112,7 +112,8 @@ class TwoProcessesAtTheLatch(r18.Base):
                 self.assertEqual([self.status_of(STEP, run=r) for r in (a, b)], ["PASS", None])
                 self.assertEqual([(r / "writer-state.json").exists() for r in (a, b)], [True, False])
                 self.assertEqual([sr.status(r)["stopped"] for r in (a, b)], [False, False])
-                self.assertIn(got[1 - won][0], {FREE: ("ONE_TIME_STEP_ALREADY_STARTED", "KEYSTORE_WRITE_FAILED"), HELD: ("KEYSTORE_WRITE_FAILED",),
+                self.assertIn(got[1 - won][0], {FREE: ("ONE_TIME_STEP_ALREADY_STARTED", "KEYSTORE_WRITE_FAILED", "ONE_TIME_STEP_BEGUN_IN_ANOTHER_DIRECTORY"), HELD: ("KEYSTORE_WRITE_FAILED",),
+                                                # round 27: the third: the other one took the latch and wrote its record between this one's two looks
                                                 HELD_AND_SILENT: ("ONE_TIME_STEP_ALREADY_STARTED",)}[how])
                 self.assertEqual([waited for _, waited in got.values()], [how != FREE] * 2)
             seen[how, won] += 1

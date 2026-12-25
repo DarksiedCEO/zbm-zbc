@@ -394,7 +394,7 @@ class CanonicalSingleUse(Base):
                                                                         "stopped_at": "config.load"}]
         held = (self.ks if hasattr(self, "ks") else sr.KEYSTORE).onetime  # R6-Q1: evidence rule only: the latches as if they were the second run's
         held.update(dict.fromkeys(held, sr.load_manifest(run2)[0]["run_id"]))
-        with patch.object(sr, "open_blockers", lambda n: []):
+        with patch.object(sr, "open_blockers", lambda n: []), patch.object(sr, "not_begun_elsewhere", lambda run, name: None):  # round 27: the first run's record would refuse it
             self.call("begin", "compliance-commission", "--evidence", self.ev(g2), run=run2)
         with self.assertRaises(sr.Refused):
             self.close("compliance-commission", raw=json.dumps(commission(), indent=3), run=run2)

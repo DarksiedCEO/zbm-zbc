@@ -246,7 +246,8 @@ class TheInstantAPersonTypes(landed.Landed):
             with self.assertRaises(sr.Refused) as c:
                 sr.typed_instant(text)
             self.assertEqual(str(c.exception), "COMMITTED_AT_NEEDS_THE_SECONDS")
-            self.assertIn(":59", c.exception.more[0]["how"])
+            self.assertNotIn(":59", c.exception.more[0]["how"])  # round 27 (rt-counterfeit R26-CF2): a made-up second is the time of no deployment, so it hid a copied one
+            self.assertIn("do not make them up", c.exception.more[0]["how"])
 
     def test_before_the_commit_the_screen_and_status_name_it(self):
         self.assertEqual(set(sr.COMMITTED_STEPS), set(COMMITTED))

@@ -1,6 +1,7 @@
 """Round 25, what `status` says and what a command does come from one rule. Whole sittings by the runner's own commands (honest_operator). Synthetic data only."""
 import copy
 import datetime as dt
+import json
 import os
 import sys
 import tempfile
@@ -13,6 +14,7 @@ sys.path[:0] = [str(TESTS.parents[1] / "deploy/gate5"), str(TESTS)]
 import credential_plan as c  # noqa: E402
 import honest_operator  # noqa: E402
 import runner2_support as rs  # noqa: E402
+from table_pins import K  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round22b_operator as o22  # noqa: E402
 import test_gate5_runner2_round23b_seven as seven  # noqa: E402
@@ -66,7 +68,7 @@ class TooLate(seven.Base):
         self.assertIsNone(self.begin("ledger-switch", self.files("ledger-switch")))
         self.assertIn("this_run_cannot_be_completed_any_more", self.screen)
         self.assertIn("this_run_cannot_be_completed_any_more", self.now()["too_late"])
-        self.assertTrue(self.now()["open_step"]["actions"])
+        self.assertEqual(self.now()["open_step"]["actions"], [])  # round 27: one voice
 
     def test_the_six_hours(self):
         self.walk("closed-configuration", 7, "BASELINE_STALE:STOP_AND_CONTACT_THE_COORDINATOR_NO_FRESH_RUN_RECOVERY")
@@ -90,7 +92,7 @@ class FromTheList(seven.Base):
     def test_a_whole_sitting(self):
         self.begin_a_sitting()
         self.assertIsNone(self.command("init"))
-        refused, shown = [], []
+        refused, shown, unseen = [], [], {}
         for step in o22.STEPS:
             self.assertIsNone(self.begin(step, self.files(step)), step)
             if step in honest_operator.CLOSED_BY_BEGIN:
@@ -110,12 +112,16 @@ class FromTheList(seven.Base):
                     self.assertNotIn("deploy_once_more", str(more))
                     self.assertEqual(self.state(), before)
                     refused.append(step)
-                else:
-                    shown.append(step)
+                shown.append(step)  # round 27 (rt-counterfeit R26-CF2): at every close with a commit, also where the file shows some deployments
             self.assertIsNone(self.close(step, ev), step)
             self.assertEqual("look_at_committed_at" in self.screen, step in shown, step)
+            if step in shown:
+                line = next(json.loads(x) for x in self.screen.splitlines() if x.startswith('{"look_at_committed_at"'))
+                unseen[step] = line.get("this_file_shows_no_deployment_of", [])
         self.assertEqual(len(refused), 3)
-        self.assertEqual(shown, ["compliance-commission", *("owner-activation:" + o for o in ("ledger", "legal", "compliance", "finance", "seo")), "control-activation", "portal"])
+        self.assertEqual(shown, list(K.sitting_runner.COMMITTED_STEPS))
+        self.assertEqual(unseen, {"closed-configuration": [], "secret-commit": ["backup-trigger", "client-portal", "compliance", "coordinator", "finance", "legal", "observer", "seo"], "routing": ["compliance", "finance", "legal", "seo"], "compliance-commission": ["compliance"], "control-activation": ["coordinator", "observer"], "portal": ["client-portal"],
+                                  **{"owner-activation:" + o: [o] for o in ("ledger", "legal", "compliance", "finance", "seo")}})
 
     def walk_with(self, times, before=lambda: None):
         """A sitting whose control-activation gives committed_at = times(its close file); begun capacity and its close file come back."""
@@ -169,7 +175,7 @@ class FromTheList(seven.Base):
                 self.assertIn("rolled back", self.screen)
 
     def test_a_time_for_each_service(self):
-        """Round 26 (rt-mutagen R25-MUT-2, MUT-6): one time for each service. The time of ANOTHER service's deployment is no copy for this one: refused if this one was deployed before it. Its OWN is a copy."""
+        """Round 26 (rt-mutagen R25-MUT-2, MUT-6): one time for each service. Round 27 (rt-labyrinth R26-LAB-1): a time that is the one of ANY service's deployment is a copy, for whichever service it was typed: it counts for nothing, and the service it was typed for is to be looked at."""
         step = "control-activation"
         for which in ("another's", "its own"):
             rs.restart(self)
@@ -187,8 +193,8 @@ class FromTheList(seven.Base):
                 self.assertIsNone(self.begin(s, self.files(s)), s)
                 self.assertIsNone(self.close(s, self.close_file(s)), s)
             self.assertIsNone(self.begin("capacity", self.files("capacity")))
-            self.assertEqual(self.close("capacity", self.close_file("capacity")), "NOT_DEPLOYED_SINCE:control-activation:coordinator" if which == "another's" else None)
-        self.assertRegex(self.screen, "LOOK at coordinator of control-activation")
+            self.assertEqual(self.close("capacity", self.close_file("capacity")), None)
+            self.assertRegex(self.screen, "LOOK at coordinator of control-activation")
 
     def test_the_same_second_is_asked_at_the_close(self):
         """CF2: where the close file shows the deployment, an exact copy refuses; the same second may be an honest commit: the services are named before the question."""
