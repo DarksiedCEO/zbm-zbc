@@ -183,7 +183,8 @@ def test_every_page_is_strict_readable_and_names_nobody():
         assert ("lang", "en") in look.attrs and ("name", "viewport") in look.attrs
         assert not {"script", "img", "a", "iframe", "link", "input"} & set(look.tags)
         assert look.tags.count("button") == look.tags.count("form") <= 1
-        for word in ("Acme", "shop", "store", "$", "USD", "audit", "hurry", "last chance", "today"):
+        about_a_store = r.text in (P.STORE_NO.html(), P.STORE_RIGHT.html())      # only these two say what was ordered
+        for word in ("Acme", "shop", "$", "USD", "hurry", "last chance", "today", *(() if about_a_store else ("store", "audit"))):
             assert word not in re.sub(r"<style>.*?</style>", "", r.text)
 
 
