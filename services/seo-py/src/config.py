@@ -30,7 +30,9 @@ KNOWN_CALLERS = ("dashboard", "seo_agent", "scheduler", "hub", "finance_31", "co
 _PRINTABLE = re.compile(r"[\x21-\x7e]{32,512}")
 TENANT_ID = re.compile(r"[a-z][a-z0-9-]{1,39}")
 CAPABILITY_SWITCHES = ("fetch", "render", "ai_probe", "audit", "entity_write", "prompt_sets", "logs", "schedules",
-                       "reports")
+                       "reports", "checks")
+# Engaged from the first start until Andre releases it (recorded like any release); nothing else opens it.
+DEFAULT_OFF = frozenset({"checks"})
 PROVIDER_SWITCHES = ("web", "openai", "anthropic", "google", "perplexity", "gsc")
 
 # Pricing, locked by Andre (spec Oct 6). Config only: nothing in this service charges, quotes or invoices; payments

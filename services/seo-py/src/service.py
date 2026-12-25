@@ -29,6 +29,7 @@ import time
 from datetime import datetime
 from typing import Optional
 
+from annex_store import AnnexStore
 from clock import Clock, SystemClock, iso
 from config import Settings
 from errors import Conflict, NotFound, Unavailable
@@ -36,6 +37,8 @@ from ledger import DEPARTMENT, LedgerConflict, LedgerQueryFailed, LedgerRecordEr
 from reasons import R
 from store import DISCARDED_NAME, PENDING_NAME, DataDirBusy, RecordLog, StoreCorrupt, StoreWriteError, verify_lines
 from svc_audits import AuditsMixin
+from svc_checks import ChecksMixin
+from svc_crawls import CrawlsMixin
 from svc_engines import EnginesMixin
 from svc_entity import EntityMixin, ZBM_ENTITY
 from svc_gsc import GscMixin
@@ -72,7 +75,7 @@ def request_sha(body: dict) -> str:
 
 
 class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixin, SchedulesMixin, ManagerMixin,
-                 GscMixin, EnginesMixin, ReportsMixin):
+                 GscMixin, EnginesMixin, ReportsMixin, ChecksMixin, CrawlsMixin):
     def __init__(self, settings: Settings, recorder: Recorder, log: RecordLog, ports=None,
                  clock: Optional[Clock] = None, lock_token: Optional[str] = None, *,
                  observe_existing_on_start: bool = False):
@@ -99,6 +102,15 @@ class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixi
         self.gsc_reads: dict[str, list] = {}             # tenant -> times of recorded Search Console reads (budget)
         self.engine_runs: dict[str, dict] = {}          # Wave 4: metered answer-engine runs (svc_engines.py)
         self.client_reports: dict[str, dict] = {}       # recorded client-report renders (svc_reports.py)
+        self.checks: dict[str, dict] = {}               # recorded checks on supplied input (svc_checks.py)
+        self.check_reports: dict[str, dict] = {}
+        self.crawls: dict[str, dict] = {}               # uploads of a whole crawl (svc_crawls.py)
+        self.crawl_pieces: dict[str, object] = {}       # memory only: the nameless files that wait for finish
+        self.crawl_summaries: dict[str, dict] = {}      # memory only
+        self.crawls_finishing: set = set()              # memory only
+        self.crawl_judging = threading.Lock()           # one crawl at a time: each may take crawl_judge.MEMORY_MAX
+        self.crawl_children: dict[str, object] = {}     # the process that judges it now
+        self.annexes = AnnexStore(settings.data_dir)    # the annex files of judged crawls
         self.requests: dict[tuple, tuple] = {}
         # memory only
         self.running_audits: set = set()               # audits this process is running now
@@ -138,6 +150,8 @@ class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixi
         refused, ``verify_integrity`` does no ledger I/O, and the integrity and job routes answer 503 SERVICE_CLOSED."""
         with self.lock:
             self._closed = True
+            self._drop_stopped_crawls()
+            self.annexes.close()
             with self.log.lock:
                 self.log.closed = True
             if getattr(self, "_dir_lock", None) is not None:
@@ -152,6 +166,7 @@ class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixi
     def _start(self, *, observe_existing_on_start: bool = False) -> None:
         for r in self.log.iter_records():
             self._apply(r["kind"], r["data"], r["at"])
+        self._sweep_annexes()
         self._sweep_ingests()                    # expired log ingests keep counts only (AEGIS 4c0a805 T4)
         if observe_existing_on_start:
             # Constructor-only: refuse provisioning/repair, but retain normal lock

@@ -27,7 +27,7 @@ import re
 import time
 from typing import Any, Callable, Optional
 
-from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request, status
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Path, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ValidationError
@@ -35,6 +35,7 @@ from starlette.concurrency import run_in_threadpool
 
 import config as config_mod
 import models as m
+from checks.registry import CHECKS
 from errors import Forbidden, Invalid, NotFound, SeoError
 from founder import HEADER as FOUNDER_HEADER
 from founder import FounderGate
@@ -496,6 +497,68 @@ def create_app(service: SeoService, settings: config_mod.Settings) -> FastAPI:
     def audit(aid: str, scope: tuple = Depends(scoped("dashboard", "seo_agent", "hub", "finance_31",
                                                       "compliance_38"))) -> dict:
         return svc.audit_view(scope[1], _id(aid), full=scope[0] != "finance_31")
+
+    # ------------------------------------------------------------------ checks on supplied input (svc_checks.py)
+
+    def check_route(kind: str) -> Callable:
+        def run(request: Request, req: dict = Depends(body(CHECKS[kind].model)),
+                scope: tuple = Depends(scoped("dashboard", "seo_agent"))) -> dict:
+            return svc.run_check(scope[0], scope[1], kind, req, andre=andre_if_presented(request))
+        return run
+
+    for check_kind in CHECKS:
+        app.post(P + "/tenants/{tid}/checks/" + check_kind, dependencies=auth, status_code=201,
+                 name=f"check {check_kind}")(check_route(check_kind))
+
+    @app.get(P + "/tenants/{tid}/checks", dependencies=auth)
+    def checks(scope: tuple = Depends(scoped("dashboard", "seo_agent", "compliance_38"))) -> list:
+        return svc.checks_view(scope[1])
+
+    @app.get(P + "/tenants/{tid}/checks/{cid}", dependencies=auth)
+    def check(cid: str, scope: tuple = Depends(scoped("dashboard", "seo_agent", "compliance_38"))) -> dict:
+        return svc.check_view(scope[1], _id(cid))
+
+    @app.post(P + "/tenants/{tid}/check-reports", dependencies=auth, status_code=201)
+    def check_report(req: dict = Depends(body(m.CheckReportCreate)), who: str = Depends(andre),
+                     scope: tuple = Depends(scoped("dashboard"))) -> dict:
+        return svc.render_check_report(scope[1], req)
+
+    # ------------------------------------------------------------------ a whole crawl (svc_crawls.py)
+
+    CRAWL_CALLERS = ("dashboard", "seo_agent")
+
+    @app.post(P + "/tenants/{tid}/crawls", dependencies=auth, status_code=201)
+    def open_crawl(request: Request, req: dict = Depends(body(m.CrawlOpen)),
+                   scope: tuple = Depends(scoped(*CRAWL_CALLERS))) -> dict:
+        return svc.open_crawl(scope[0], scope[1], req, andre=andre_if_presented(request))
+
+    @app.post(P + "/tenants/{tid}/crawls/{uid}/pieces", dependencies=auth)
+    def crawl_piece(uid: str, req: dict = Depends(body(m.CrawlPiece)),
+                    scope: tuple = Depends(scoped(*CRAWL_CALLERS))) -> dict:
+        return svc.add_crawl_piece(scope[0], scope[1], _id(uid), req)
+
+    @app.post(P + "/tenants/{tid}/crawls/{uid}/finish", dependencies=auth)
+    def crawl_finish(uid: str, req: dict = Depends(body(m.RequestOnly)),
+                     scope: tuple = Depends(scoped(*CRAWL_CALLERS))) -> dict:
+        return svc.finish_crawl(scope[0], scope[1], _id(uid), req)
+
+    @app.post(P + "/tenants/{tid}/crawls/{uid}/stop", dependencies=auth)
+    def crawl_stop(uid: str, req: dict = Depends(body(m.RequestOnly)),
+                   scope: tuple = Depends(scoped(*CRAWL_CALLERS))) -> dict:
+        return svc.stop_crawl(scope[0], scope[1], _id(uid), req)
+
+    @app.get(P + "/tenants/{tid}/crawls/{uid}/annex/{n}", dependencies=auth)
+    def crawl_annex(uid: str, n: int = Path(ge=1, le=100_000), who: str = Depends(andre),
+                    scope: tuple = Depends(scoped("dashboard"))) -> dict:
+        return svc.annex_file(scope[1], _id(uid), n)
+
+    @app.get(P + "/tenants/{tid}/crawls", dependencies=auth)
+    def crawls(scope: tuple = Depends(scoped(*CRAWL_CALLERS, "compliance_38"))) -> list:
+        return svc.crawls_view(scope[1])
+
+    @app.get(P + "/tenants/{tid}/crawls/{uid}", dependencies=auth)
+    def crawl(uid: str, scope: tuple = Depends(scoped(*CRAWL_CALLERS, "compliance_38"))) -> dict:
+        return svc.crawl_view(scope[1], _id(uid))
 
     # ------------------------------------------------------------------ first-party log ingests (Wave 2)
 

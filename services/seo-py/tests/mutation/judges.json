@@ -1,0 +1,17 @@
+{
+ "modules": [
+  "src/crawl_today.py",
+  "src/primitives/robots.py"
+ ],
+ "tests": [
+  "tests/test_crawl_today.py",
+  "tests/test_robots_linear_match.py"
+ ],
+ "copy": [
+  "fixtures"
+ ],
+ "cap": 120,
+ "shards": 6,
+ "seed": 1,
+ "timeout_factor": 5
+}

@@ -9,7 +9,8 @@ Kill switches, each refusing with its own reason code:
   global                 everything that observes or writes (reads of stored state stay available)
   write                  every state change except the kill switches themselves
   tenant:<id>            everything for that tenant
-  capability:<name>      fetch, render, ai_probe, audit, entity_write, prompt_sets
+  capability:<name>      fetch, render, ai_probe, audit, entity_write, prompt_sets, logs, schedules, reports, checks
+                         (``checks`` is engaged until Andre releases it: config.DEFAULT_OFF)
   provider:<name>        web (all outbound crawling), openai, anthropic, google, perplexity, gsc (Search Console)
 Engaging is easy, releasing is not: the dashboard or Compliance (38) may ENGAGE any switch; only Andre releases one.
 An engage the ledger cannot record still takes effect at once, in memory (``volatile``: fail closed), and is
@@ -23,7 +24,7 @@ import re
 from typing import Optional
 
 from agents import domain_match
-from config import CAPABILITY_SWITCHES, PROVIDER_SWITCHES, TENANT_ID
+from config import CAPABILITY_SWITCHES, DEFAULT_OFF, PROVIDER_SWITCHES, TENANT_ID
 from errors import Conflict, Forbidden, Invalid, NotFound, Unavailable
 from primitives import Killed
 from reasons import R
@@ -80,7 +81,7 @@ class TenantsMixin:
             t = self.tenants.get(tenant)
             if (t is not None and t["killed"]) or ("tenant", tenant) in vol:
                 return "KILLED_TENANT"
-        if capability is not None and (capability in env.killed_capabilities or s["capability"].get(capability)
+        if capability is not None and (capability in env.killed_capabilities or s["capability"].get(capability, capability in DEFAULT_OFF)
                                        or ("capability", capability) in vol):
             return "KILLED_CAPABILITY"
         if provider is not None and (provider in env.killed_providers or s["provider"].get(provider)
@@ -115,7 +116,7 @@ class TenantsMixin:
         s, env = self.switches, self.settings
         return {"global": bool(s["global"] or env.kill_global), "global_by_env": env.kill_global,
                 "write": bool(s["write"]),
-                "capabilities": {c: bool(s["capability"].get(c) or c in env.killed_capabilities)
+                "capabilities": {c: bool(s["capability"].get(c, c in DEFAULT_OFF) or c in env.killed_capabilities)
                                  for c in CAPABILITY_SWITCHES},
                 "capabilities_by_env": list(env.killed_capabilities),
                 "providers": {p: bool(s["provider"].get(p) or p in env.killed_providers) for p in PROVIDER_SWITCHES},
@@ -151,7 +152,9 @@ class TenantsMixin:
                     raise                                 # a release must be recorded to take effect
                 if not any(v["kind"] == kind and v["arg"] == arg for v in self.volatile_kills):
                     self.volatile_kills.append({"kind": kind, "arg": arg})
+                self._drop_stopped_crawls()
                 return {**self.switch_view(), "recorded": False}
+            self._drop_stopped_crawls()
             return {**self.switch_view(), "recorded": True}
 
     def _a_switch_set(self, d, at):

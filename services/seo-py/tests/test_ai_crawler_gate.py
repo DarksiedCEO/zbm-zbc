@@ -164,10 +164,13 @@ def test_wave1_alone_splits_at_separators_and_cuts_long_rules():
     assert len(wave1.parse("User-agent: *\nDisallow: /" + "x" * 2500 + "\n").groups[0].rules[0][1]) == wave1.MAX_RULE
 
 
-def test_wave1_alone_decodes_reserved_escapes():
-    """RFC 9309 2.2.2 keeps "%2F" and "%2A" encoded; Wave 1 decodes them, so it blocks /files/a/b for both."""
-    assert not wave1.parse("User-agent: *\nDisallow: /files/a%2Fb\n").allowed("x", "/files/a/b")
-    assert not wave1.parse("User-agent: *\nDisallow: /files/%2A\n").allowed("x", "/files/a/b")
+def test_wave1_alone_keeps_reserved_escapes():
+    """RFC 9309 2.2.2 keeps "%2F" and "%2A" encoded. Wave 1 decoded both until Dec 24 2026, so /files/a/b was blocked
+    by either rule."""
+    slash = wave1.parse("User-agent: *\nDisallow: /files/a%2Fb\n")
+    assert slash.allowed("x", "/files/a/b") and not slash.allowed("x", "/files/a%2fb")
+    star = wave1.parse("User-agent: *\nDisallow: /files/%2A\n")
+    assert star.allowed("x", "/files/a/b") and not star.allowed("x", "/files/*")
 
 
 def test_a_reserved_percent_escape_in_a_path_is_review_for_that_path_only():

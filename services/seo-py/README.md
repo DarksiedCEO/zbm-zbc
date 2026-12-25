@@ -70,7 +70,7 @@ MUST failure or ERROR.
 | `SEO_NON_PRODUCTION` | `0` | `1` allows an in-memory run without `SEO_DATA_DIR` (tests only) |
 | `SEO_DATA_DIR` | — | the record log and its lock (flock: one process per directory) |
 | `SEO_KILL_GLOBAL` | `0` | `1` starts with the global kill switch engaged; it cannot be released at runtime |
-| `SEO_KILLED_CAPABILITIES` | empty | comma list of `fetch`, `render`, `ai_probe`, `audit`, `entity_write`, `prompt_sets`, `logs`, `schedules`, `reports` killed at start (sticky) |
+| `SEO_KILLED_CAPABILITIES` | empty | comma list of `fetch`, `render`, `ai_probe`, `audit`, `entity_write`, `prompt_sets`, `logs`, `schedules`, `reports`, `checks` killed at start (sticky) |
 | `SEO_KILLED_PROVIDERS` | empty | comma list of `web`, `openai`, `anthropic`, `google`, `perplexity` killed at start (sticky) |
 | `SEO_FETCH_TIMEOUT_SECONDS` | `10` | per-phase timeout (1..60); the whole response must arrive within twice this |
 | `SEO_FETCH_MAX_BYTES` | 2 MiB | decoded body cap (64 KiB..10 MiB) |
@@ -147,13 +147,18 @@ within the byte cap, and enforces one hard deadline (twice `SEO_FETCH_TIMEOUT_SE
 | `POST /tenants/{tid}/finance-client` | Andre | bind a client tenant to its Finance (31) client id, against which paid runs' invoices are checked (W3-2) |
 | `GET`, `POST /kill-switches` | dashboard, compliance_38 | engage any switch; releasing needs Andre |
 | `GET /tenants/{tid}/entity` | scoped | the canonical entity record with source, provenance, authority, freshness, history |
-| `POST /tenants/{tid}/entity` | Andre | create a client tenant canonical record from1–5 supplied field records; exact replay returns its current view |
+| `POST /tenants/{tid}/entity` | Andre | create a client tenant canonical record from 1–6 supplied field records; exact replay returns its current view |
 | `POST /entities/{eid}/fields` | Andre | set one field (version-checked; the old value goes to history) |
 | `POST /tenants/{tid}/prompt-sets`, `GET .../{psid}` | dashboard, seo_agent | versioned prompt sets |
 | `POST /tenants/{tid}/audits` | dashboard, seo_agent (+ Andre for clients) | run an audit; `invoice_id` (Finance 31) required for a client tenant and verified with Finance; `invoice_override` (Andre, only when Finance cannot answer) |
 | `GET /tenants/{tid}/audits[/{aid}]` | scoped (finance_31 gets status only) | audits and reports |
 | `POST /tenants/{tid}/audits/{aid}/client-report` | Andre | the client-facing report of a completed audit, `{"request_id", "format": "markdown" \| "html"}`; recorded first (`client_report_rendered` with the document's SHA-256), answered as JSON with the document in `content` (ADR 0017, "Client report") |
 | `GET /tenants/{tid}/audits/{aid}/client-reports` | dashboard, compliance_38 | the recorded renders of one audit (ids and hashes, never the document) |
+| `POST /tenants/{tid}/checks/{kind}` | dashboard, seo_agent (+ Andre for clients) | run one check on supplied input; off until Andre releases `capability:checks` (`docs/adr/0017-amendments/2026-12-24-seo-checks.md`) |
+| `GET /tenants/{tid}/checks[/{cid}]` | dashboard, seo_agent, compliance_38 | recorded checks |
+| `POST /tenants/{tid}/crawls`, `.../{uid}/pieces`, `.../{uid}/finish`, `.../{uid}/stop`; `GET` both | dashboard, seo_agent (+ Andre to open a client's); compliance_38 reads | upload one finished Arachne crawl; behind `capability:checks` |
+| `GET /tenants/{tid}/crawls/{uid}/annex/{n}` | Andre | one numbered CSV file of a judged crawl's annex |
+| `POST /tenants/{tid}/check-reports` | Andre | the client document of chosen checks; recorded first |
 | `POST /tenants/{tid}/log-ingests`, `.../{iid}/chunks`, `.../{iid}/finish`; `GET` both | dashboard, seo_agent, hub (own tenant) | first-party log upload in line-aligned base64 chunks; Selene's `log_access` report (Wave 2) |
 | `GET /tenants/{tid}/audits/{aid}/drift?against={aid}` | scoped | search-truth drift between two completed audits (Wave 2) |
 | `POST /tenants/{tid}/schedules`, `.../{sid}/status`; `GET` both | dashboard, seo_agent (+ Andre for clients) | scheduled re-audits; drift report per consecutive pair (Wave 2) |
@@ -190,6 +195,6 @@ recommendation; do not treat it as an instruction to expand crawl scope. See
 
 ### Client canonical facts (ADR0045)
 
-Create an existing client tenant's entity through `POST /seo/v1/tenants/{tid}/entity` with the existing dashboard caller and Andre approval. Supply a request UUID and a `fields` list, for example `{"field":"telephone","value":"202-555-0100","source":"client_statement","provenance":"Explicit synthetic example","authority":"first_party"}`. The example is synthetic, not client data. Each list entry must name one of name, street_address, locality, region or telephone;1–5distinct entries are permitted and omitted fields stay absent. The existing personal-data key scanner is unchanged; use the strict field-record shape, not arbitrary extra keys.
+Create an existing client tenant's entity through `POST /seo/v1/tenants/{tid}/entity` with the existing dashboard caller and Andre approval. Supply a request UUID and a `fields` list, for example `{"field":"telephone","value":"202-555-0100","source":"client_statement","provenance":"Explicit synthetic example","authority":"first_party"}`. The example is synthetic, not client data. Each list entry must name one of name, street_address, locality, region, telephone or postal_code; 1–6 distinct entries are permitted and omitted fields stay absent. The existing personal-data key scanner is unchanged; use the strict field-record shape, not arbitrary extra keys.
 
 Creation stores supplied provenance without independently verifying it. It requires no payment or Compliance fact and grants no audit entitlement. Paid audits retain their existing Finance/Compliance gates. Use the returned entity ID and existing expected-version field update route for later corrections. Reuse the exact creation body/request ID only for replay; it returns the current view after later updates or restart. A changed/reordered body under that ID conflicts, and a new creation request cannot replace an existing entity. No facts, provider configuration, report delivery or human review are inferred.

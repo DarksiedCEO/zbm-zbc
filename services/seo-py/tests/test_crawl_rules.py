@@ -1,0 +1,599 @@
+"""crawl_rules: each rule finds its fault, stays silent on the look-alike, and says when it could not judge."""
+
+from __future__ import annotations
+
+import ast
+import copy
+import re
+from collections.abc import Iterator
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+import pytest
+from crawl_records import (
+    CLEAN, HOME, LINKS, OWN, SITE, SUMMARY, answer, block, crawl, found, link, page, prose,
+)
+
+import crawl_rules
+from crawl_rules import (
+    FINDINGS_MAX, OVERLAPS, PAGES_MAX, READS, RULES, Client, RecordError, State, judge,
+)
+from crawl_rules.contact import called_number, tel_fault
+from crawl_rules.index import code_fault
+from crawl_rules.site import Desk, Site
+from crawl_rules.structured import amount
+
+SRC = Path(crawl_rules.__file__).parent
+
+
+def state(result: crawl_rules.Result, rule: str) -> State:
+    return next(row.state for row in result.looked if row.rule == rule)
+
+
+def reasons(result: crawl_rules.Result, rule: str) -> list[str]:
+    return [n.reason for n in result.not_judged if n.rule == rule]
+
+
+def test_a_clean_complete_crawl_finds_nothing_and_says_so() -> None:
+    result = crawl()
+    assert found(result) == {} and [r.rule for r in result.looked] == list(RULES)
+    assert {r.state for r in result.looked} == {State.NONE_FOUND} and not result.not_judged
+
+
+def test_an_unfinished_crawl_is_never_none_found() -> None:
+    result = crawl(complete=False)
+    assert {r.state for r in result.looked} == {State.PARTLY, State.NOT_JUDGED}
+    assert "the crawl was stopped before the end" in reasons(result, "title_multiple")
+
+
+def test_a_page_that_did_not_answer_keeps_a_rule_from_none_found() -> None:
+    silent = page("/lamp-9", 9, state="FAILED", reason="TIMEOUT", status=None, extract=None)
+    assert state(crawl(silent, linked=False), "title_multiple") == State.PARTLY
+    forbidden = silent | {"state": "SKIPPED", "reason": "ROBOTS"}
+    assert state(crawl(forbidden, linked=False), "title_multiple") == State.NONE_FOUND
+
+
+# --- reaching the business --------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("href", "label", "fault"), [
+    ("tel:", "Call us", True), ("tel:call-now", "Call us", True), ("tel:+1213555012", "(213) 555-0123", True),
+    ("tel:+12135550199", "Call (213) 555-0123", True), ("tel:5550123", "555-0123", True), ("tel:+4420", "London", True),
+    ("tel:+12135550123", "Call (213) 555-0123", False), ("tel:213.555.0123", "213-555-0123", False),
+    ("tel:+1-213-555-0123;ext=12", "(213) 555-0123 ext. 12", False), ("tel:2135550123,12", "(213) 555-0123", False),
+    ("tel:+18005550144", "(213) 555-0123", False), ("tel:18003569377", "1-800-FLOWERS", False),
+    ("tel:1-800-FLOWERS", "1-800-FLOWERS", False), ("tel:911", "911", False), ("tel:+442079460000", "020 7946 0000", False),
+    ("tel:+12135550123", "Call us", False)])
+def test_tap_to_call(href: str, label: str, fault: bool) -> None:
+    result = crawl(page("/x", 20, x={"tel": [{"href": href, "number": "", "text": label, "place": "content"}]}))
+    assert found(result) == ({"tel_dead": [("/x",)]} if fault else {})
+
+
+def test_one_wrong_number_in_every_footer_is_one_finding() -> None:
+    tel = [{"href": "tel:", "number": "", "text": "Call", "place": "footer"}]
+    result = crawl(*(page(f"/x{i}", 20 + i, x={"tel": tel}) for i in range(30)))
+    (one,) = result.findings
+    assert (one.rule, len(one.pages), one.more) == ("tel_dead", PAGES_MAX, 29 - PAGES_MAX)
+    assert called_number("tel:+1 (213) 555-0123 x4") == "+12135550123" and not tel_fault("tel:988", "988", set())
+
+
+def form(action: str, kind: str = "http", check: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"action": action, "action_kind": kind, "method": "POST", "fields": [{"name": "m", "type": "text"}], "password": False,
+            "check": check or {"state": "NOT_CHECKED", "why": "POST"}}
+
+
+@pytest.mark.parametrize(("f", "scripts", "expected"), [
+    (form("https://forms.example.com/x"), 0, "FOUND"), (form("http://yourdomain.com/send"), 0, "FOUND"),
+    (form(SITE + "/s", check={"state": "CHECKED", "status": 404}), 0, "FOUND"),
+    (form("javascript:void(0)", "javascript"), 0, "FOUND"), (form("javascript:void(0)", "javascript"), 3, "NOT_JUDGED"),
+    (form(SITE + "/s"), 0, "NOT_JUDGED"), (form(SITE + "/x", "same_page"), 0, "NOT_JUDGED"),
+    (form(SITE + "/s", check={"state": "CHECKED", "status": 200}), 0, "NONE_FOUND"),
+    (form("https://forms.host.test/x"), 0, "NOT_JUDGED")])
+def test_forms(f: dict[str, Any], scripts: int, expected: str) -> None:
+    result = crawl(page("/x", 20, x={"forms": [f], "scripts": scripts}))
+    assert state(result, "form_dead") == expected and set(found(result)) <= {"form_dead"}
+
+
+def with_nap(n: int, texts: list[str], place: str = "content", **nap: list[tuple[str, str]]) -> dict[str, Any]:
+    entries = {k: [{"value": v, "source": s, "place": place} for v, s in nap.get(k, [])] for k in ("phones", "addresses", "names")}
+    head = f"Lamp number {n}"
+    return page(f"/x{n}", n, x={"nap": entries, "blocks": [block(head, "heading"), block(prose(n)),
+                                                             *(block(t, place=place) for t in texts)]})
+
+
+def test_another_phone_address_or_name_as_the_own_one() -> None:
+    phone = with_nap(20, ["Call us on (213) 555-0177."], phones=[("(213) 555-0177", "text")])
+    street = with_nap(21, ["Harbor Lamp Company", "99 Mill Road, Port Dunwick, CA 00041"],
+                      addresses=[("99 Mill Road, Port Dunwick, CA 00041", "text")])
+    name = with_nap(22, ["Harbor Candle Works", "12 Ferry St., Port Dunwick, CA 00041"],
+                    addresses=[("12 Ferry St., Port Dunwick, CA 00041", "text")], names=[("Harbor Candle Works", "beside_address")])
+    assert found(crawl(phone, street, name)) == {"nap_mismatch": [("/x20",), ("/x21",), ("/x22",)]}
+
+
+def test_the_own_details_written_another_way_are_no_fault() -> None:
+    same = with_nap(20, ["Visit us", "12 Ferry St, Port Dunwick, California 00041", "213.555.0123"],
+                    phones=[("213.555.0123", "text")], addresses=[("12 Ferry St, Port Dunwick, California 00041", "text")],
+                    names=[("Visit us", "beside_address"), ("Harbor Lamp Company, LLC", "beside_address")])
+    assert found(crawl(same)) == {}
+
+
+def test_a_supplier_named_in_an_article_is_not_judged() -> None:
+    supplier = with_nap(20, ["Our glass comes from a mill that answers on (310) 555-0188 most days."],
+                        phones=[("(310) 555-0188", "text")])
+    result = crawl(supplier)
+    assert found(result) == {} and reasons(result, "nap_mismatch") == ["another phone stands in the text, perhaps of another business"]
+
+
+def test_another_name_where_the_other_pages_have_the_own_one() -> None:
+    def footer(n: int, name: str) -> dict[str, Any]:
+        address = "12 Ferry Street, Port Dunwick, CA 00041"
+        return with_nap(n, [f"{name}, {address}"], "footer", addresses=[(address, "text")], names=[(name, "beside_address")])
+    own = [footer(n, "Harbor Lamp Company") for n in range(20, 34)]
+    assert found(crawl(*own, footer(40, "Dunwick Light Center"))) == {"nap_mismatch": [("/x40",)]}
+    assert found(crawl(*own, footer(40, "Visit our shop"), footer(41, "Our Port Dunwick location"))) == {}
+    assert found(crawl(footer(40, "Free parking behind the house"))) == {}  # nothing to compare with
+
+
+def test_a_number_said_to_be_of_another_firm_is_not_the_own_one_because_the_footer_is_near() -> None:
+    lab = with_nap(20, ["The glass works at Dunwick has its own number: (310) 555-0188."], phones=[("(310) 555-0188", "text")])
+    lab["extract"]["blocks"] += [block("Visit us", place="footer"), block("Harbor Lamp Company, 12 Ferry Street", place="footer")]
+    assert found(crawl(lab)) == {}
+    card = with_nap(21, ["Harbor Lamp Company", "(310) 555-0188"], phones=[("(310) 555-0188", "text")])
+    assert found(crawl(card)) == {"nap_mismatch": [("/x21",)]}
+
+
+def test_what_the_client_did_not_give_is_not_judged() -> None:
+    wrong = with_nap(20, ["Call us on (213) 555-0177."], phones=[("(213) 555-0177", "text")])
+    assert state(crawl(wrong, client=Client()), "nap_mismatch") == State.NOT_JUDGED
+
+
+# --- addresses --------------------------------------------------------------------------------------------------------
+
+def test_links_to_pages_that_are_gone() -> None:
+    result = crawl(answer("/old", 404), answer("/moved", 301, to="/old"), links=(
+        link("/", "/old", 404), link("/lamp-2", "/old", 404), link("/lamp-3", "/moved", 301), link("/", "/wall", 403),
+        link("/", "http://other.test/gone", 410, internal=False), link("/", "http://other.test/deny", 429, internal=False)))
+    assert found(result) == {"broken_link": [("/old", "/", "/lamp-2"), ("/moved", "/lamp-3")],
+                             "broken_external_link": [("http://other.test/gone", "/")]}
+    assert reasons(result, "broken_link") == reasons(result, "broken_external_link") == ["the address gave no clear answer"]
+
+
+def test_links_that_were_not_asked_are_not_judged() -> None:
+    result = crawl(links=(link("/", "http://other.test/a", None, "NOT_CHECKED", internal=False),))
+    assert state(result, "broken_external_link") == State.NOT_JUDGED
+
+
+def test_a_circle_is_one_finding_whatever_leads_into_it() -> None:
+    steps = [answer("/a", 301, to="/b"), answer("/b", 302, to="/c"), answer("/c", 301, to="/b"), answer("/fine", 301, to="/lamp-2")]
+    result = crawl(*steps, links=(link("/lamp-4", "/a", 301), link("/lamp-5", "/c", 301)))
+    assert found(result) == {"redirect_loop": [("/a", "/lamp-4", "/lamp-5")]}
+    cookie = [s | {"headers": {"set-cookie": "seen=1"}} for s in steps]
+    assert state(crawl(*cookie), "redirect_loop") == State.PARTLY
+
+
+def test_files_that_are_gone_or_forbidden() -> None:
+    uses = {"assets": [SITE + "/a.css", SITE + "/b.js", SITE + "/cart/c.js", "http://cdn.test/d.js"],
+            "images": [{"url": SITE + "/e.png", "alt": ""}, {"url": SITE + "/f.png", "alt": ""}]}
+    skipped = {"state": "SKIPPED", "reason": "ROBOTS"}
+    files = [answer("/a.css", 404, kind="CHECK"), answer("/b.js", 0, kind="CHECK", **skipped),
+             answer("/cart/c.js", 0, kind="CHECK", **skipped), answer("http://cdn.test/d.js", 0, kind="CHECK", **skipped),
+             answer("/e.png", 403, kind="CHECK"), answer("/f.png", 200, kind="CHECK")]
+    result = crawl(page("/x", 20, x=uses), page("/y", 21, x=uses), *files)
+    assert found(result) == {"broken_asset": [("/a.css", "/x", "/y")], "robots_blocks_asset": [("/b.js", "/x", "/y")]}
+    assert state(crawl(page("/x", 20, x=uses)), "broken_asset") == State.NOT_JUDGED
+
+
+def test_a_page_nobody_links_to() -> None:
+    lonely = page("/lonely", 20)
+    assert found(crawl(lonely, linked=False)) == {"orphan_page": [("/lonely",)]}
+    assert found(crawl(lonely, answer("/was", 301, to="/lonely"), links=(link("/", "/was", 301),), linked=False)) == {}
+    for doubt in ({"complete": False}, {}):
+        scripted = page("/x", 21, x={"scripts": 2}, render="NOT_RUN" if not doubt else "NOT_NEEDED")
+        result = crawl(lonely, scripted, links=(link("/", "/x"),), linked=False, **doubt)
+        assert "orphan_page" not in found(result) and "/lonely" in str(result.not_judged)
+    phone = page("/x", 23, x={"links_total": 3, "mailto_count": 1, "links_other": 1, "tel": [
+        {"href": "tel:+12135550123", "number": "", "text": "", "place": "footer"}]})
+    assert found(crawl(lonely, phone, links=(link("/", "/x"),), linked=False)) == {"orphan_page": [("/lonely",)]}
+    cut = page("/x", 23, x={"links_total": 9})
+    assert found(crawl(lonely, cut, links=(link("/", "/x"),), linked=False)) == {}
+    left_out = page("/advert", 22, x={"index_blockers": ["NOINDEX_META"]})
+    assert found(crawl(left_out, linked=False)) == {}
+
+
+def test_slow_answers() -> None:
+    assert found(crawl(page("/x", 20, ttfb_ms=2400), page("/y", 21, ttfb_ms=900))) == {"slow_page": [("/x",)]}
+    all_slow = judge([p | {"ttfb_ms": 3000} for p in CLEAN], LINKS, SUMMARY, OWN)
+    assert [(f.rule, f.url) for f in all_slow.findings] == [("slow_page", SITE + "/")]
+    assert state(crawl(page("/x", 20, outcome="CARRIED", ttfb_ms=2400)), "slow_page") == State.PARTLY
+
+
+def test_the_second_look() -> None:
+    def look(state: str, **more: Any) -> dict[str, Any]:
+        return {"state": state, "signals": [], "status": 200} | more
+    other = look("DIFFERENT", signals=[{"signal": "status", "bot": 200, "human": 403}])
+    assert found(crawl(page("/x", 20, second_look=other))) == {"bot_content_differs": [("/x",)]}
+    many = crawl(*(page(f"/x{i}", 20 + i, second_look=other) for i in range(6)))
+    assert [len(paths) for paths in found(many)["bot_content_differs"]] == [6]
+    refused = [p | {"second_look": look("NOT_CHECKED", why="NO_CONSENT")} for p in CLEAN]
+    assert state(judge(refused, LINKS, SUMMARY, OWN), "bot_content_differs") == State.NOT_JUDGED
+
+
+# --- canonicals and languages -----------------------------------------------------------------------------------------
+
+def test_canonicals() -> None:
+    def names(*urls: str, **more: Any) -> dict[str, Any]:
+        return {"canonicals": [SITE + u for u in urls]} | more
+    elsewhere = {"index_blockers": ["CANONICAL_ELSEWHERE"]}
+    result = crawl(  # a canonical may name an address that redirects to a live page: Google follows it
+        page("/two", 20, x=names("/two", "/lamp-2")), page("/dead", 21, x=names("/old", **elsewhere)),
+        page("/moved", 22, x=names("/was", **elsewhere)), page("/lost", 27, x=names("/away", **elsewhere)),
+        page("/back", 28, x=names("/home", index_blockers=["NOINDEX_META"])), answer("/home", 301, to="/back"),
+        answer("/away", 301, to="/old"), page("/hid", 23, x=names("/lamp-2", index_blockers=["NOINDEX_META"])),
+        page("/fine", 24, x=names("/fine")), page("/variant", 25, x=names("/lamp-2", **elsewhere)),
+        page("/both", 26, x=names("/old", index_blockers=["NOINDEX_META"])), answer("/old", 404), answer("/was", 301, to="/lamp-3"))
+    assert found(result) == {"canonical_multiple": [("/two",)], "canonical_target_bad": [("/dead", "/both"), ("/lost",)],
+                             "canonical_noindex_conflict": [("/hid",)]}
+
+
+def test_a_canonical_setting_that_is_wrong_everywhere_is_one_finding() -> None:
+    pages = [page(f"/x{i}", 20 + i, x={"canonicals": [f"http://www.shop.test/x{i}"]}) for i in range(4)]
+    assert found(crawl(*pages, *(answer(f"http://www.shop.test/x{i}", 404) for i in range(4)))) == {
+        "canonical_target_bad": [("/x0", "/x1", "/x2", "/x3")]}
+    assert found(crawl(*pages, *(answer(f"http://www.shop.test/x{i}", 301, to=f"/x{i}") for i in range(4)))) == {}
+
+
+def test_a_canonical_whose_redirects_have_no_known_end_is_not_judged() -> None:
+    lost = page("/x", 20, x={"canonicals": [SITE + "/a"]})
+    assert state(crawl(lost, answer("/a", 301, to="/unread")), "canonical_target_bad") == State.PARTLY
+    circle = [answer("/a", 301, to="/b"), answer("/b", 301, to="/a")]
+    assert found(crawl(lost, *circle)) == {"redirect_loop": [("/a",)], "canonical_target_bad": [("/x",)]}
+
+
+def test_language_codes() -> None:
+    good = ("en", "en-GB", "zh-Hant", "zh-Hant-TW", "x-default", "X-Default", "PT-br")
+    assert not any(map(code_fault, good)) and all(map(code_fault, ("en-uk", "en_gb", "english", "xx", "en-", "", "xx-419")))
+    unread, advice = code_fault("es-419") or ("", "")
+    assert "Google does not support" in unread and "valid" not in unread and advice.startswith("Use es, or es with a country")
+    assert "GB" in (code_fault("en-uk") or ("", ""))[0] and "does not exist" in (code_fault("xx-419") or ("", ""))[0]
+    latin = crawl(page("/x", 20, x={"hreflang": [{"hreflang": "es-419", "href": SITE + "/x"}]}))
+    assert [(f.rule, f.do) for f in latin.findings] == [("hreflang_bad_code", advice)]
+
+
+def versions(*pairs: tuple[str, str]) -> dict[str, Any]:
+    return {"hreflang": [{"hreflang": c, "href": SITE + u} for c, u in pairs]}
+
+
+def test_language_versions() -> None:
+    result = crawl(
+        page("/en", 20, x=versions(("en", "/en"), ("es", "/es"), ("x-default", "/lamp-2"))), page("/es", 21, x=versions(("es", "/es"))),
+        page("/a", 22, x=versions(("en-uk", "/b"), ("en-us", "/a"))), page("/b", 23, x=versions(("en-uk", "/b"), ("en-us", "/a"))),
+        page("/c", 24, x=versions(("en", "/c"), ("fr", "/gone"))), answer("/gone", 404))
+    assert found(result) == {"hreflang_no_return": [("/en",)], "hreflang_bad_code": [("/a", "/b")],
+                             "hreflang_target_bad": [("/c",)]}
+    assert state(crawl(page("/c", 24, x=versions(("fr", "/unread")))), "hreflang_no_return") == State.PARTLY
+
+
+# --- content ----------------------------------------------------------------------------------------------------------
+
+def head(title: str, **more: Any) -> dict[str, Any]:
+    return {"titles": [title], "headings": [{"level": 1, "text": title, "alt": ""}]} | more
+
+
+def test_a_missing_page_that_answers_as_if_it_existed() -> None:
+    gone = page("/gone", 20, x=head("Page not found"), body=["Sorry, this page does not exist."])
+    looks = page("/looks", 21, soft_404=True)
+    article = page("/article", 22, x=head("What page not found means"))
+    sold = page("/sold", 23, x=head("Brass lamp, no longer available", offers=[offer("40.00")]), body=["It cost $40.00."])
+    assert found(crawl(gone, looks, article, sold)) == {"soft_404": [("/gone", "/"), ("/looks", "/")]}
+    whole = crawl(gone, soft_404_site=True)
+    assert found(whole) == {"soft_404": [("/", "/gone")]}
+
+
+def test_the_same_text_silences_the_same_title_and_description() -> None:
+    twin = {"titles": ["One lamp"], "descriptions": ["One lamp."]}
+    pages = [page("/one", 20, x=twin), page("/two", 20, x=twin, body=[prose(20), "New."]), page("/three", 21, x=twin)]
+    result = crawl(*pages)
+    assert found(result) == {"duplicate_page": [("/one", "/two")], "title_duplicate": [("/one", "/three")],
+                             "description_duplicate": [("/one", "/three")]}
+
+
+STOCK = [prose(900 + i, 2) for i in range(10)]
+
+
+def from_stock(i: int, k: int = 6) -> list[str]:
+    """A body put together from a small stock of paragraphs, as sites with one text module per topic have."""
+    return [STOCK[(i * 3 + j * (1 + i % 3)) % 10] for j in range(k)]
+
+
+@pytest.mark.parametrize("count", [5, 12, 60])
+def test_a_page_with_a_real_body_is_never_thin_however_much_it_shares(count: int) -> None:
+    pages = [page(f"/x{i}", 100 + i, body=from_stock(i)) for i in range(count)]
+    everywhere = [page(f"/y{i}", 200 + i, body=[prose(777, 7)]) for i in range(count)]
+    for site in (pages, everywhere, [*pages, *everywhere]):
+        result = judge(site, [], SUMMARY, OWN)
+        assert not [f for f in result.findings if f.rule == "thin_page"] and state(result, "thin_page") == State.NONE_FOUND
+
+
+def test_a_search_box_on_every_page_is_not_the_job_of_a_thin_page() -> None:
+    box = {"forms": [form(SITE + "/search") | {"method": "GET", "fields": [{"name": "q", "type": "search"}]}]}
+    pages = [page(f"/x{i}", 20 + i, x=box) for i in range(12)]
+    result = crawl(*pages, page("/thin", 40, x=box, body=["Blanket: text follows."]))
+    assert found(result)["thin_page"] == [("/thin",)]
+
+
+def test_copies_are_found_among_pages_that_all_share_half_their_text() -> None:
+    towns = [page(f"/t{i}", 100 + i, body=[prose(800 + i % 12), prose(900 + i % 11), f"In town {i}."]) for i in range(396)]
+    result = judge(towns, [], SUMMARY, OWN, findings_max=None)
+    assert sorted(len(f.pages) for f in result.findings if f.rule == "duplicate_page") == [2] * 132
+
+
+def test_a_menu_without_any_landmark_does_not_fill_a_thin_page() -> None:
+    def bare(path: str, n: int, *texts: str) -> dict[str, Any]:
+        menu = [block(f"Lamps for room {i}", "list_item", "unknown") for i in range(30)]
+        return page(path, n, x={"blocks": [*menu, *(block(t, place="unknown") for t in texts)]})
+    pages = [bare(f"/x{i}", 20 + i, prose(20 + i)) for i in range(8)]
+    assert found(crawl(*pages, bare("/thin", 40, "More soon."), linked=False))["thin_page"] == [("/thin",)]
+
+
+def test_a_large_group_of_pages_with_one_text_is_one_finding() -> None:
+    for count in (8, 60):
+        pages = [page(f"/town-{i}", 100 + i, body=[prose(5), prose(6), f"We come to town number {i}."]) for i in range(count)]
+        result = judge([*CLEAN, *pages], LINKS, SUMMARY, OWN, pages_max=None)
+        (one,) = [f for f in result.findings if f.rule == "duplicate_page"]
+        assert len(one.pages) == count - 1
+
+
+def test_the_same_text_for_a_reason_is_no_fault() -> None:
+    pair = versions(("en-us", "/us"), ("en-gb", "/gb"))
+    pages = [page("/us", 20, x=pair), page("/gb", 20, x=pair), page("/lamp-2/print", 2, x={"index_blockers": ["NOINDEX_META"]}),
+             page("/lamp-3?ref=mail", 3, x={"index_blockers": ["CANONICAL_ELSEWHERE"], "canonicals": [SITE + "/lamp-3"]}),
+             page("/list", 30, x=head("All lamps")), page("/list?page=2", 31, x=head("All lamps"))]
+    assert found(crawl(*pages)) == {}
+
+
+def test_more_than_one_title_or_description() -> None:
+    pages = [page("/a", 20, x={"titles": ["Lamp A", "Shop"]}), page("/b", 21, x={"titles": ["Lamp B", "Shop"]}),
+             page("/c", 22, x={"titles": ["Lamp C", "Other"]}), page("/d", 23, x={"descriptions": ["One.", "Two."]}),
+             page("/e", 24, x={"descriptions": ["Same.", "Same."]})]
+    assert found(crawl(*pages)) == {"title_multiple": [("/a", "/b"), ("/c",)], "description_multiple": [("/d",)]}
+
+
+JOBS: list[tuple[dict[str, Any], list[str]]] = [
+    (head("Contact"), ["Open Monday to Friday, 8 to 5."]), (head("Horario"), ["Lunes a viernes de 9 a 18."]),
+    (head("Directions"), ["Call (213) 555-0123 at the gate."]), ({"forms": [form(SITE + "/s")]}, ["Book a visit."]),
+    ({}, ["A gift card for $25."]), ({"links": [{"url": f"{SITE}/only/{i}"} for i in range(5)]}, ["Our range."]),
+    ({"images": [{"url": f"{SITE}/{i}.png", "alt": ""} for i in range(3)]}, ["Our work."])]
+
+
+@pytest.mark.parametrize(("x", "body"), JOBS)
+def test_a_short_page_that_does_a_job_is_not_thin(x: dict[str, Any], body: list[str]) -> None:
+    assert "thin_page" not in found(crawl(page("/x", 20, x=x, body=body)))
+
+
+@pytest.mark.parametrize(("x", "body"), [
+    ({}, ["More soon."]), ({}, []), (head("Contact"), ["Coming soon."]), ({}, ["We open again on Monday at 9 with news."]),
+    ({"links": [{"url": f"{SITE}/only/{i}"} for i in range(4)]}, ["Our range."])])
+def test_a_short_page_without_a_job_is_thin(x: dict[str, Any], body: list[str]) -> None:
+    assert found(crawl(page("/x", 20, x=x, body=body))) == {"thin_page": [("/x",)]}
+
+
+@pytest.mark.parametrize("path", ["/login", "/account/login/", "/cart", "/thank-you.html", "/search?q=x", "/my-account", "/?s=lamp"])
+def test_service_pages_raise_no_content_finding(path: str) -> None:
+    assert found(crawl(page(path, 20, x={"titles": ["Lamp number 2"]}, body=["Hello."]), linked=False)) == {}
+    guarded = page("/members", 20, x={"forms": [form(SITE + "/in") | {"password": True}]}, body=["Hello."])
+    assert set(found(crawl(guarded))) == set()
+
+
+def test_content_that_only_scripts_add() -> None:
+    shell = page("/x", 20, x={"scripts": 3}, body=[])
+    ran = shell | {"render": "NEEDED_OK", "rendered_extract": page("/x", 20, body=[prose(20), prose(40)])["extract"]}
+    assert found(crawl(ran)) == {"js_only_content": [("/x",)]}
+    unread = crawl(shell | {"render": "NOT_RUN"})
+    assert found(unread) == {} and state(unread, "js_only_content") == state(unread, "thin_page") == State.PARTLY
+
+
+# --- prices -----------------------------------------------------------------------------------------------------------
+
+def offer(price: str | None = None, **more: Any) -> dict[str, Any]:
+    return {"item": "Lamp", "name": None, "price": price, "lowPrice": None, "highPrice": None, "currency": "USD", "period": None,
+            "availability": None, "source": "jsonld"} | more
+
+
+@pytest.mark.parametrize(("offers", "text", "expected"), [
+    ([offer("38.00")], "Price: $48.00", "FOUND"), ([offer("48")], "Price: $48.00", "NONE_FOUND"),
+    ([offer("1299.00")], "Now $1,299.00, was $1,499.00", "NONE_FOUND"), ([offer("38.00")], "Ask us for a price.", "NOT_JUDGED"),
+    ([offer("38.00")], "Preis: 48,00 €", "NOT_JUDGED"), ([offer(lowPrice="40", highPrice="60")], "From $48", "NONE_FOUND"),
+    ([offer("38.00"), offer("48.00")], "Price: $52.00", "NOT_JUDGED")])
+def test_the_price_in_the_markup(offers: list[dict[str, Any]], text: str, expected: str) -> None:
+    assert state(crawl(page("/x", 20, x={"offers": offers}, body=[prose(20), text])), "schema_mismatch") == expected
+
+
+def test_a_price_under_another_heading_is_not_the_pages_own() -> None:
+    p = page("/x", 20, x={"offers": [offer("38.00")]})
+    p["extract"]["blocks"].append(block("Shade $12.00", under=("Lamp number 20", "Goes well with")))
+    assert state(crawl(p), "schema_mismatch") == State.NOT_JUDGED
+
+
+def test_amounts() -> None:
+    read = {"1,299.00": "1299.00", "1.299,00": "1299.00", "1299": "1299", "48.5": "48.5", "1,299": "1299", "12.": "12"}
+    assert {k: amount(k) for k in read} == {k: Decimal(v) for k, v in read.items()}
+    assert amount("1.299") is amount("free") is amount(None) is None
+
+
+def product(*issues: str, name: str | None = "Lamp") -> dict[str, Any]:
+    return {"jsonld": [{"valid_json": True, "error": None, "nodes": [{
+        "types": ["Product"], "issues": [{"code": "RECOMMENDED_MISSING", "property": i} for i in issues], "props": {"name": name}}]}]}
+
+
+def test_an_offer_without_a_price() -> None:
+    assert found(crawl(page("/x", 20, x=product()))) == {"schema_incomplete": [("/x",)]}
+    assert found(crawl(page("/x", 20, x=product("offers")))) == {}
+    assert found(crawl(page("/x", 20, x=product() | {"offers": [offer("5.00")]}, body=[prose(20), "$5.00"]))) == {}
+    other = page("/x", 20, x=product() | {"offers": [offer("5.00", item="Shade")]}, body=[prose(20), "$5.00"])
+    assert found(crawl(other)) == {} and state(crawl(other), "schema_incomplete") == State.NOT_JUDGED
+
+
+# --- the promises to the service --------------------------------------------------------------------------------------
+
+def test_the_output_is_bounded_and_says_what_is_left_out() -> None:
+    thin = [page(f"/x{i}", 100 + i, body=["Soon."]) for i in range(FINDINGS_MAX + 12)]
+    result = crawl(*thin)
+    row = next(r for r in result.looked if r.rule == "thin_page")
+    assert (sum(f.rule == "thin_page" for f in result.findings), row.found, row.not_listed) == (FINDINGS_MAX, FINDINGS_MAX + 12, 12)
+    assert all(len(p) <= 160 for f in result.findings for p in f.proof)
+
+
+def test_the_limits_can_be_changed_and_the_counts_stay_exact() -> None:
+    pages = [*CLEAN, *(page(f"/x{i}", 100 + i, body=["Soon."]) for i in range(60)),
+             *(page(f"/y{i}", 200 + i, x={"titles": [f"Lamp Y{i}", "Shop"]}) for i in range(30))]
+
+    def counts(**limits: int | None) -> tuple[int, int, int, int, int, int]:
+        result = judge(pages, LINKS, SUMMARY, OWN, **limits)
+        thin = next(r for r in result.looked if r.rule == "thin_page")
+        shared = next((f for f in result.findings if f.rule == "title_multiple"), None)
+        assert thin.found == 60 and (shared is None or len(shared.pages) + shared.more == 29)
+        return (sum(f.rule == "thin_page" for f in result.findings), thin.found, thin.not_listed,
+                len(shared.pages) if shared else -1, shared.more if shared else -1, len(result.looked))
+    assert counts() == (50, 60, 10, 20, 9, len(RULES))
+    assert counts(findings_max=None, pages_max=None) == (60, 60, 0, 29, 0, len(RULES))
+    assert counts(findings_max=3, pages_max=0) == (3, 60, 57, 0, 29, len(RULES))
+    assert counts(findings_max=0) == (0, 60, 60, -1, -1, len(RULES))
+    with pytest.raises(ValueError, match="0 or more"):
+        counts(pages_max=-1)
+
+
+def test_proof_is_one_printable_line() -> None:
+    bad = page("/x", 20, x={"titles": ["A\nB\u202e" + "x" * 500, "Shop"]})
+    (one,) = crawl(bad).findings
+    assert one.proof[0].startswith("1: A B x") and len(one.proof[0]) == 160 and one.proof[0].isprintable()
+
+
+class Spy(dict[str, Any]):
+    """A record that notes which of its fields are read."""
+
+    def __init__(self, data: dict[str, Any], path: str, log: set[str]) -> None:
+        super().__init__({k: watch(v, f"{path}.{k}".replace(".rendered_extract.", ".extract."), log) for k, v in data.items()})
+        self.path, self.log = path, log
+
+    def note(self, key: str) -> None:
+        self.log.add(f"{self.path}.{key}".replace("page.rendered_extract.", "page.extract."))
+
+    def __getitem__(self, key: str) -> Any:
+        self.note(key)
+        return super().__getitem__(key)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        self.note(key)
+        return super().get(key, default)
+
+    def __contains__(self, key: object) -> bool:
+        self.note(str(key))
+        return super().__contains__(key)
+
+    def __iter__(self) -> Iterator[str]:
+        raise AssertionError("a rule walks over all fields of a record")
+
+    keys = values = items = __iter__  # type: ignore[assignment]
+
+
+def watch(value: Any, path: str, log: set[str]) -> Any:
+    if isinstance(value, dict):
+        return Spy(value, path, log)
+    return [watch(v, path + "[]", log) for v in value] if isinstance(value, list) else value
+
+
+def busy_site() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Pages that make every rule go through its whole code."""
+    tel = [{"href": "tel:1", "number": "1", "text": "Call", "place": "content"}]
+    pages = [*CLEAN, page("/a", 20, x=product() | versions(("en-uk", "/b"), ("fr", "/gone")) | {"tel": tel, "titles": ["T", "S"]}),
+             page("/b", 21, x={"offers": [offer("3.00")], "canonicals": [SITE + "/gone"], "descriptions": ["a", "b"]},
+                  body=[prose(21), "$4.00"]), page("/c", 22, body=["Soon."], ttfb_ms=9000),
+             page("/d", 22, x={"assets": [SITE + "/a.css", SITE + "/b.css"], "forms": [form("javascript:x", "javascript")], "links_total": 1,
+                               "links": [{"url": SITE + "/"}], "images": [{"url": SITE + "/a.png", "alt": ""}]}, body=[]),
+             page("/e", 23, x={"index_blockers": ["NOINDEX_META"], "canonicals": [SITE + "/", SITE + "/b"]}),
+             page("/i", 27, x={"index_blockers": ["NOINDEX_META"], "canonicals": [SITE + "/lamp-2"]}),
+             answer("/b.css", 0, kind="CHECK", state="SKIPPED", reason="ROBOTS"),
+             page("/f", 24, x=head("Not found"), body=[]), page("/g", 25, x={"scripts": 1}, body=[]) | {
+                 "render": "NEEDED_OK", "rendered_extract": page("/g", 25, body=[prose(25), prose(45)])["extract"]},
+             with_nap(26, ["Call us (213) 555-0177"], phones=[("(213) 555-0177", "text")],
+                      addresses=[("12 Ferry Street, Port Dunwick, CA 00041", "text")], names=[("Harbor Oil", "beside_address")]),
+             page("/h", 20, second_look={"state": "DIFFERENT", "signals": [{"signal": "h1"}], "status": 200}),
+             answer("/gone", 404), answer("/r", 301, to="/r"), answer("/a.css", 404, kind="CHECK")]
+    links = [*LINKS, link("/", "/gone", 404), link("/", "/r", 301), link("/", "http://o.test/", 404, internal=False)]
+    return pages, links
+
+
+@pytest.mark.parametrize("rule", list(RULES))
+def test_a_rule_reads_only_the_fields_on_its_list(rule: str) -> None:
+    pages, links = busy_site()
+    log: set[str] = set()
+    site = Site([watch(p, "page", log) for p in pages], [watch(k, "link", log) for k in links], watch(SUMMARY, "summary", log), OWN)
+    desk = Desk(rule)
+    crawl_rules.JUDGES[rule](site, desk)
+    listed = {re.sub(r"\[\]", "", p) for p in READS[rule]}
+    roots = {".".join(p.split(".")[:i]) for p in listed for i in range(2, p.count(".") + 2)}
+    inside = tuple(p + "." for p in listed if p.endswith((".offers", ".headers", ".second_look", ".check", ".props", ".issues")))
+    read = {re.sub(r"\[\]", "", p) for p in log}
+    assert {p for p in read - roots if not p.startswith(inside)} == set()
+    assert desk.findings, "the busy site must take the rule through its code"
+
+
+@pytest.mark.parametrize("field", sorted({p for own in READS.values() for p in own if p.startswith("page.extract.")}))
+def test_a_missing_field_stops_only_the_rules_that_need_it(field: str) -> None:
+    pages, links = copy.deepcopy(busy_site())
+    path = field.removeprefix("page.").split(".")
+
+    def drop(value: Any, steps: list[str]) -> None:
+        name = steps[0].removesuffix("[]")
+        if len(steps) == 1:
+            value.pop(name, None)
+        else:
+            inner = value.get(name)
+            for v in inner if isinstance(inner, list) else [inner] if inner else []:
+                drop(v, steps[1:])
+    for p in pages:
+        if p["extract"]:
+            drop(p, path)
+    result = judge(pages, links, SUMMARY, OWN)
+    need = {rule for rule, own in READS.items() if any(p.startswith((field, field.removesuffix("[]"))) for p in own)}
+    lacking = {n.rule for n in result.not_judged if n.reason == "the records lack a field that the rule needs"}
+    assert field in READS["thin_page"] or lacking
+    assert lacking and lacking <= need and all(state(result, r) == State.NOT_JUDGED for r in lacking)
+    assert set(RULES) - lacking
+
+
+def test_unknown_records_and_fields_are_ignored_and_other_contracts_refused() -> None:
+    robots = {"v": "arachne.v2", "kind": "ROBOTS", "url": SITE + "/robots.txt", "rows": 3}
+    more = [p | {"tenant": "t"} for p in CLEAN]
+    assert judge([robots, *more], LINKS, SUMMARY | {"tenant": "t", "last_root": "x", "rows": 9}, OWN) == judge(
+        CLEAN, LINKS, SUMMARY, OWN)
+    with pytest.raises(RecordError):
+        judge([HOME | {"v": "arachne.v3"}], [], SUMMARY, OWN)
+
+
+def test_the_overlaps_name_findings_that_the_agents_have() -> None:
+    assert set(OVERLAPS) <= set(RULES)
+    for agent, code in {pair for pairs in OVERLAPS.values() for pair in pairs}:
+        assert f'"{code}"' in (SRC.parent / "agents" / f"{agent}.py").read_text(encoding="utf-8")
+
+
+def test_the_package_is_pure_and_promises_nothing() -> None:
+    allowed = {"__future__", "re", "unicodedata", "zlib", "collections", "functools", "typing", "urllib", "statistics", "decimal",
+               "dataclasses", "enum", "nap", "crawl_rules"}
+    text = ""
+    for path in SRC.glob("*.py"):
+        text += (source := path.read_text(encoding="utf-8"))
+        for node in ast.walk(ast.parse(source)):
+            names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(
+                node, ast.ImportFrom) else []
+            assert {n.split(".")[0] for n in names} <= allowed, path.name
+            assert not (isinstance(node, ast.Name) and node.id == "open")
+    said = " ".join(t for pair in RULES.values() for t in pair).lower()
+    assert "decide which" in RULES["canonical_noindex_conflict"][1]
+    assert not re.search(r"\brank|guarante|\bscore|traffic", said) and set(READS) == set(RULES)
+
+
+def test_the_same_records_give_the_same_result() -> None:
+    pages, links = busy_site()
+    before = copy.deepcopy((pages, links))
+    assert judge(pages, links, SUMMARY, OWN) == judge(iter(pages), iter(links), SUMMARY, OWN) and (pages, links) == before

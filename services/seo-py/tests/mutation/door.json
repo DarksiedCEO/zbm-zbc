@@ -1,0 +1,17 @@
+{
+ "modules": [
+  "src/svc_checks.py",
+  "src/checks/__init__.py",
+  "src/checks_report.py"
+ ],
+ "tests": [
+  "tests/test_checks.py",
+  "tests/test_checks_every_kind.py",
+  "tests/test_checks_feed.py",
+  "tests/test_checks_reviews.py"
+ ],
+ "cap": 60,
+ "shards": 10,
+ "seed": 1,
+ "timeout_factor": 5
+}

@@ -47,7 +47,7 @@ class SwitchSet(Strict):
 
 
 class EntityValue(Strict):
-    field: Literal["name", "street_address", "locality", "region", "telephone"]
+    field: Literal["name", "street_address", "locality", "region", "telephone", "postal_code"]
     value: Annotated[StrictStr, Field(min_length=1, max_length=200)]
     source: Annotated[StrictStr, Field(max_length=40)]
     provenance: Annotated[StrictStr, Field(min_length=1, max_length=200)]
@@ -56,7 +56,7 @@ class EntityValue(Strict):
 
 class EntityCreate(Strict):
     request_id: RequestId
-    fields: Annotated[list[EntityValue], Field(min_length=1, max_length=5)]
+    fields: Annotated[list[EntityValue], Field(min_length=1, max_length=6)]
 
 
 class EntityFieldSet(Strict):
@@ -72,6 +72,26 @@ class EntityFieldSet(Strict):
 class ClientReportCreate(Strict):
     request_id: RequestId
     format: Literal["markdown", "html"]
+
+
+class CrawlOpen(Strict):
+    request_id: RequestId
+    summary: dict[StrictStr, object]                    # crawl_contract.py reads it field by field
+    record_is_complete: StrictBool = False              # the business record holds every name, number and address
+
+
+class CrawlPiece(Strict):
+    request_id: RequestId
+    seq: Annotated[StrictInt, Field(ge=1, le=1_000_000)]
+    stream: Literal["pages", "links", "robots"]
+    data_b64: Annotated[StrictStr, Field(min_length=4, max_length=120_000)]
+
+
+class CheckReportCreate(Strict):
+    request_id: RequestId
+    format: Literal["markdown", "html"]
+    check_ids: Annotated[list[Annotated[StrictStr, Field(pattern=r"^seo-chk-[0-9a-f]{40}$")]],
+                         Field(min_length=1, max_length=20)]
 
 
 class AuditCreate(Strict):

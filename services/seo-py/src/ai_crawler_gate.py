@@ -40,7 +40,7 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   whitespace but space and tab, is
   longer than 2,000 characters (the parser cuts it), has more than two ``*`` (a fail-closed cap; matching itself is
   linear), or has a percent escape of a reserved or other non-unreserved ASCII character (a fail-closed policy: the
-  gate matches these octet by octet as 2.2.2 says, but Wave 1 decodes "%2F" to "/" and "%2A" to a wildcard, so
+  gate matches these octet by octet as 2.2.2 says, but some readers decode "%2F" to "/", so
   readers disagree); and for every crawler when a key that is not user-agent, allow or disallow looks like one once
   invisible characters and look-alikes are folded and everything but letters is set aside: its letters equal one
   ("Dis" + soft hyphen + "allow", "User agent", "User_agent"), start with one or with one of Google's typo stems
@@ -66,7 +66,7 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   and whitespace are set aside, or "%2A" ("* all", "*/1.0", NBSP or ZWSP then "*", a full-width star), which a
   reader may take as the global group;
 - otherwise per path: a path with such an escape is ``path_ambiguous_encoding``; else Wave 1's parser picks the
-  groups (named groups merged, else ``*``) and the gate matches rules itself, never with Wave 1's regex matcher:
+  groups (named groups merged, else ``*``) and the gate matches rules itself, never with Wave 1's matcher:
   rule and path become octets (``octets``: an escape of an unreserved character decoded, every other escape and raw
   non-ASCII kept as escaped octets, nothing decoded to Unicode), ``matches`` compares them with prefix / leftmost
   find / suffix only. Specificity (2.2.2, "percent-encoded prior to comparison") is the length of the canonical
@@ -314,8 +314,8 @@ def _odd(ch: str) -> bool:
 
 
 def _bad_escape(text: str) -> bool:
-    """A percent escape of a reserved or other non-unreserved ASCII octet: RFC 9309 2.2.2 keeps it encoded, Wave 1
-    decodes it."""
+    """A percent escape of a reserved or other non-unreserved ASCII octet: RFC 9309 2.2.2 keeps it encoded, some
+    readers decode it."""
     return any(int(h, 16) < 0x80 and chr(int(h, 16)) not in _UNRESERVED for h in _ESCAPE.findall(text))
 
 
@@ -612,7 +612,7 @@ def _decide(view: _View, rules: list, path: str) -> tuple:
     """("allowed", None), ("blocked", winning disallow pattern) or ("ambiguous", None) for ``path``. The longest
     matching rule wins, allow on a tie, under each of ``READINGS``; when the readings do not all give the same
     allow / block answer the path is ambiguous. An empty disallow matches nothing; the literal path /robots.txt is
-    always allowed. Matching is ``matches`` on octets, never Wave 1's regex matcher."""
+    always allowed. Matching is ``matches`` on octets, never Wave 1's matcher."""
     p = octets(path)
     if path == _ROBOTS_TXT:                     # the literal path only; "/%72obots.txt" is judged like any path
         return "allowed", None
