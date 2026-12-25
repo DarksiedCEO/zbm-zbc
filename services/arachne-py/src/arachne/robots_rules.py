@@ -1,8 +1,5 @@
-"""Which paths robots.txt leaves open, in time linear in the rule.
-
-The certified parser reads the file. Its matcher turns ``*`` into a backtracking ``.*``: six wildcards against a
-100-character path took 11 seconds, so one robots.txt could stop a crawler. This matcher takes the leftmost place for
-each piece between wildcards, which finds a match whenever there is one."""
+"""One site's robots.txt as it applies to us. Parsing and matching are the certified file's (primitives.robots); this
+module adds the one line it does not read, Crawl-delay."""
 
 from __future__ import annotations
 
@@ -15,44 +12,14 @@ from primitives.fetch import PRODUCT_TOKEN
 DELAY_MAX = 86_400.0
 
 
-def match(pattern: str, path: str) -> bool:
-    """``path`` begins with ``pattern`` (``*`` any run of characters, a final ``$`` the end). Both normalised."""
-    anchored = pattern.endswith("$")
-    pieces = (pattern[:-1] if anchored else pattern).split("*")
-    if not path.startswith(pieces[0]):
-        return False
-    at = len(pieces[0])
-    if len(pieces) == 1:
-        return not anchored or at == len(path)
-    for piece in pieces[1:-1]:
-        found = path.find(piece, at)
-        if found < 0:
-            return False
-        at = found + len(piece)
-    if anchored:
-        return len(path) - len(pieces[-1]) >= at and path.endswith(pieces[-1])
-    return path.find(pieces[-1], at) >= 0
-
-
 @dataclass(frozen=True)
 class Rules:
-    rules: tuple[tuple[bool, int, str], ...]           # allow, specificity, normalised pattern
+    parsed: certified.Robots
     delay: float
     sitemaps: tuple[str, ...]
 
     def allowed(self, path: str) -> bool:
-        path = certified._norm(path or "/")
-        if path == "/robots.txt":
-            return True
-        best = (-1, True)                              # longest rule; allow wins a tie
-        for allow, size, pattern in self.rules:
-            if (size, allow) > best and match(pattern, path):
-                best = (size, allow)
-        return best[1]
-
-
-def _normalised(pattern: str) -> str:
-    return certified._norm(pattern[:-1]) + "$" if pattern.endswith("$") else certified._norm(pattern)
+        return self.parsed.allowed(PRODUCT_TOKEN, path)
 
 
 def _delay(text: str) -> float:
@@ -86,6 +53,4 @@ def _delay(text: str) -> float:
 
 def read(text: str) -> Rules:
     parsed = certified.parse(text)
-    rules = dict.fromkeys((allow, len(p), _normalised(p)) for allow, p in parsed.group_for(PRODUCT_TOKEN)[0]
-                          if p or allow)
-    return Rules(tuple(rules), _delay(text), tuple(dict.fromkeys(parsed.sitemaps)))
+    return Rules(parsed, _delay(text), tuple(dict.fromkeys(parsed.sitemaps)))

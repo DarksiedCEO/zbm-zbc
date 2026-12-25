@@ -1,22 +1,15 @@
-import itertools
 import time
 
 import pytest
 
-from arachne.robots_rules import match, read
-from primitives import robots as certified
+from arachne.robots_rules import read
 from primitives.fetch import PRODUCT_TOKEN
 
 
-def test_it_agrees_with_the_certified_matcher_on_every_small_rule():
-    for parts in itertools.product("/ab*$", repeat=4):
-        pattern = "/" + "".join(parts)
-        if "$" in pattern[:-1]:
-            continue                                   # a $ inside a rule is a plain character in both
-        text = f"User-agent: *\nDisallow: {pattern}\n"
-        old, new = certified.parse(text), read(text)
-        for path in ("/", "/a", "/ab", "/aab", "/abab", "/a/b", "/b/a/b", "/ba", "//"):
-            assert new.allowed(path) == old.allowed(PRODUCT_TOKEN, path), (pattern, path)
+def test_an_encoded_dollar_is_a_character_and_not_the_end_of_the_path():
+    r = read("User-agent: *\nDisallow: /%24\n")
+    assert not r.allowed("/$%20.pdf") and not r.allowed("/$") and r.allowed("/a")
+    assert read("User-agent: *\nDisallow: /a$\n").allowed("/ab")
 
 
 def test_the_longest_rule_wins_and_allow_wins_a_tie():
@@ -42,7 +35,7 @@ def test_crawl_delay_values(value, seconds):
 
 def test_a_rule_made_to_hang_a_matcher_costs_nothing():
     began = time.process_time()
-    assert not match("/" + "*a" * 900 + "b", "/" + "a" * 2000)
+    assert read("User-agent: *\nDisallow: /" + "*a" * 900 + "b\n").allowed("/" + "a" * 2000)
     assert time.process_time() - began < 1
 
 
