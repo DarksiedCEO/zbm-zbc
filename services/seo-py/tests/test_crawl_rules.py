@@ -661,6 +661,141 @@ def test_an_offer_without_a_price() -> None:
     assert found(crawl(other)) == {} and state(crawl(other), "schema_incomplete") == State.NOT_JUDGED
 
 
+# --- limits, order and which page leads -------------------------------------------------------------------------------
+
+def words(n: int, seed: int = 0) -> str:
+    return " ".join(f"w{seed}x{i}" for i in range(n))
+
+
+def alone(*pages: dict[str, Any], **summary: Any) -> crawl_rules.Result:
+    """The pages by themselves, without the clean site around them."""
+    return judge(list(pages), [], SUMMARY | summary, OWN, robots=OPEN)
+
+
+def only(result: crawl_rules.Result, rule: str) -> list[tuple[str, ...]]:
+    return found(result).get(rule, [])
+
+
+def test_the_sitemap_rules_at_their_edges() -> None:
+    listed = {"in_sitemap": True}
+    header, meta = ({"index_blockers": [b]} for b in ("NOINDEX_HEADER", "NOINDEX_META"))
+    proofs = [f.proof[0] for f in crawl(page("/h", 20, x=header), page("/m", 21, x=meta)).findings if f.rule == "sitemap_noindex"]
+    assert proofs == ["noindex stands in a header of its answer", "noindex stands in the page"]
+    assert only(crawl(*(page(f"/h{i}", 20 + i, x=meta) for i in range(8))), "sitemap_noindex")[0][0] == "/h0"
+    moved = [answer(f"/m{i}", 301, to=t, **listed) for i, t in enumerate(["/lamp-2", "/lamp-3"])]
+    assert only(crawl(*moved), "sitemap_bad_url") == [("/m0",), ("/m1",)], "two addresses that moved for reasons of their own"
+    hosts = [answer(f"/s{i}", 301, **listed) | {"redirect_to": f"http://{h}.test/s{i}"} for i, h in enumerate(["one", "two"])]
+    assert only(crawl(*hosts), "sitemap_bad_url") == [("/s0",), ("/s1",)]
+    www = [answer(f"http://www.shop.test/lamp-{i}", 301, to=f"/lamp-{i}", **listed) for i in (2, 3)]
+    assert only(crawl(*www), "sitemap_bad_url")[0][0] == "http://www.shop.test/lamp-2"
+    assert state(crawl(page("/kept", 20, status=304, outcome="NOT_MODIFIED")), "sitemap_bad_url") == State.NONE_FOUND
+    files = [sitemap("/slow.xml", 503), sitemap("/bad.xml", well_formed=False)]
+    assert only(crawl(*files), "sitemap_unreadable") == [("/bad.xml",)]
+    told = robots(f"User-agent: *\nSitemap: {SITE}/unasked.xml\nSitemap: {SITE}/dead.xml\n")
+    result = crawl(sitemap("/dead.xml", 404), rules=(told,))
+    assert only(result, "robots_sitemap_dead") == [("/dead.xml",)]
+    assert reasons(result, "robots_sitemap_dead") == ["the sitemap that robots.txt names gave no clear answer"]
+    deep = answer("/deep", 0, state="SKIPPED", reason="DEPTH", status=None, **listed)
+    assert only(crawl(deep, rules=()), "robots_blocks_listed") == [], "left out for its depth, not by robots.txt"
+
+
+def test_the_answer_rules_at_their_edges() -> None:
+    assert only(crawl(page("/x", 20, ttfb_ms=1800)), "slow_page") == [] and only(crawl(page("/x", 20, ttfb_ms=1801)), "slow_page")
+    middle = alone(*(page(f"/{i}", i, ttfb_ms=ms) for i, ms in enumerate([900, 900, 1800, 2400, 2600])))
+    assert only(middle, "slow_page") == [("/4",), ("/3",)], "the middle page is not slow, so each slow page speaks for itself"
+    assert "2.6 seconds" in middle.findings[0].wrong or "2.6 seconds" in next(f.wrong for f in middle.findings if f.rule == "slow_page")
+    odd = answer("/odd", 400) | {"redirect_to": SITE + "/gone"}
+    assert only(crawl(odd, answer("/gone", 404), links=(link("/", "/odd", 400),)), "broken_link") == []
+    file = {"assets": [SITE + "/a.css"]}
+    assert reasons(crawl(page("/x", 20, x=file), answer("/a.css", 400, kind="CHECK")), "broken_asset") == ["the address gave no clear answer"]
+    assert reasons(crawl(page("/x", 20, x=file)), "robots_blocks_asset") == ["the file was not asked in this crawl"]
+    far = answer("/far", 0, state="SKIPPED", reason="HOPS", status=None)
+    assert reasons(crawl(far), "redirect_loop") == ["too many redirects to follow to the end"] and not reasons(crawl(), "redirect_loop")
+    look = {"state": "DIFFERENT", "signals": [{"signal": "h1"}], "status": 200}
+    assert len(only(crawl(*(page(f"/x{i}", 20 + i, second_look=look) for i in range(4))), "bot_content_differs")) == 4
+    assert len(only(crawl(*(page(f"/x{i}", 20 + i, second_look=look) for i in range(5))), "bot_content_differs")) == 1
+    failed = answer("/f", 500, state="FAILED", reason="HTTP_5XX")
+    assert only(crawl(failed), "server_error") == [("/f",)]
+    packed = {"content-encoding": "gzip"}
+    assert state(crawl(page("/z", 20, wire_bytes=100_000, headers=packed)), "huge_page") == State.NONE_FOUND
+    assert state(crawl(page("/z", 20, wire_bytes=100_001, headers=packed)), "huge_page") == State.PARTLY
+    assert state(crawl(page("/z", 20, wire_bytes=2_000_000, headers=packed)), "huge_page") == State.PARTLY
+    assert only(crawl(*(page(f"/z{i}", 20 + i, wire_bytes=2_000_001) for i in range(8))), "huge_page")[0][0] == "/z0"
+
+
+def test_chains_and_endless_lists_name_the_right_address_first() -> None:
+    host = "http://www.shop.test"
+    steps = [a for i in (2, 3) for a in (answer(f"{host}/lamp-{i}", 301, to=f"/lamp-{i}/"), answer(f"/lamp-{i}/", 301, to=f"/lamp-{i}"))]
+    ways = tuple(link("/", f"{host}/lamp-{i}", 301) for i in (2, 3))
+    assert only(crawl(*steps, links=ways), "redirect_chain") == [(f"{host}/lamp-2", f"{host}/lamp-3")]
+    left = [answer(f"/dates/{i}", 0, state="SKIPPED", reason="TRAP_CHAIN", status=None, depth=9) for i in range(5)]
+    (one,) = [f for f in crawl(page("/dates/start-here", 50, depth=2, in_sitemap=False), *left).findings if f.rule == "crawl_trap"]
+    assert one.url == SITE + "/dates/start-here" and len(one.proof) == 4 and one.proof[1] == SITE + "/dates/0"
+
+
+@pytest.mark.parametrize(("offers", "text", "expected"), [
+    ([offer("38.00")], "The lamp itself is sold at only $48.00", "FOUND"),  # eight words are still a line with a price
+    ([offer("38.00")], "Price $48.00 for the lamp with its shade and a cord of three metres.", "FOUND"),
+    ([offer("48.00", currency="EUR")], "Price: $48.00", "NOT_JUDGED"), ([offer("38.00")], "Price: 48 USD", "FOUND"),
+    ([offer("48.00", currency="EUR")], "Price: 48 USD", "NOT_JUDGED"), ([offer("38.00", currency=None)], "Price: $48.00", "FOUND"),
+    ([offer(lowPrice="40")], "Price: $48.00", "NONE_FOUND"), ([offer(lowPrice="40", highPrice="48")], "Price: $48.00", "NONE_FOUND"),
+    ([offer(lowPrice="40", highPrice="47")], "Price: $48.00", "FOUND"), ([offer(highPrice="47")], "Price: $48.00", "FOUND"),
+])
+def test_prices_at_their_edges(offers: list[dict[str, Any]], text: str, expected: str) -> None:
+    several = page("/a", 21, x={"offers": [offer("1"), offer("2")]})
+    result = crawl(page("/x", 20, x={"offers": offers}, body=[prose(20), text]))
+    assert state(result, "schema_mismatch") == expected
+    assert bool(only(crawl(several, page("/x", 20, x={"offers": offers}, body=[prose(20), text])), "schema_mismatch")) == (expected == "FOUND")
+
+
+def test_markup_at_its_edges() -> None:
+    assert amount("1,299,000") == Decimal(1299000) == amount("1.299.000")
+    p = page("/x", 20, x={"offers": [offer("38.00")]})
+    p["extract"]["blocks"].append(block("Shade $12.00", under=("Lamp number 20", "Goes well with")))
+    p["extract"]["headings"].append({"level": 2, "text": "Goes well with", "alt": ""})
+    assert state(crawl(p), "schema_mismatch") == State.NOT_JUDGED
+    plain = product("offers")
+    plain["jsonld"][0]["nodes"][0]["issues"].append({"code": "REQUIRED_MISSING", "property": "image"})
+    plain["jsonld"][0]["nodes"][0]["issues"].append({"code": "RECOMMENDED_MISSING", "property": "name"})
+    assert only(crawl(page("/x", 20, x=plain)), "schema_incomplete") == []
+    broken = {"jsonld": [{"valid_json": False, "error": "JSON_INVALID", "nodes": []}]}
+    (one,) = [f for f in crawl(*(page(f"/b{i}", 20 + i, x=broken) for i in range(9))).findings if f.rule == "schema_unparsable"]
+    assert one.url == SITE + "/b0" and "1 of 1 blocks" in one.proof[0]
+
+
+def test_too_few_pages_to_know_what_is_shared() -> None:
+    four, five = ([page(f"/{i}", i, depth=1) for i in range(n)] for n in (4, 5))
+    for rule in ("thin_page", "duplicate_page"):
+        assert reasons(alone(*four), rule) == ["too few pages to tell a page's own text from what all pages share"]
+        assert state(alone(*five), rule) == State.NONE_FOUND
+
+
+def test_word_limits() -> None:
+    assert only(crawl(page("/x", 20, body=[words(49)])), "thin_page") and not only(crawl(page("/x", 20, body=[words(50)])), "thin_page")
+
+    def added(before: int, after: int) -> dict[str, Any]:
+        return page("/x", 20, x={"scripts": 1}, body=[words(before)] if before else []) | {
+            "render": "NEEDED_OK", "rendered_extract": page("/x", 20, body=[words(after)])["extract"]}
+    said = {pair: bool(only(crawl(added(*pair)), "js_only_content")) for pair in [(0, 99), (0, 100), (40, 119), (40, 120), (49, 200), (50, 200)]}
+    assert said == {(0, 99): False, (0, 100): True, (40, 119): False, (40, 120): True, (49, 200): True, (50, 200): False}
+    unread = {n: state(crawl(page("/x", 20, x={"scripts": 1}, body=[words(n)], render="NOT_RUN")), "js_only_content") for n in (49, 50)}
+    assert unread == {49: State.PARTLY, 50: State.NONE_FOUND}
+    copies = {n: reasons(crawl(page("/x", 20, x={"scripts": 1}, body=[words(n)], render="NOT_RUN")), "duplicate_page") for n in (49, 50)}
+    assert copies[49] and not copies[50]
+
+
+def test_a_form_of_its_own_is_a_job_and_the_one_on_every_page_is_none() -> None:
+    usual = form(SITE + "/news")
+    around = [p | {"extract": p["extract"] | {"forms": [usual]}} for p in CLEAN]
+    short = page("/x", 20, x={"forms": [usual]}, body=["Soon."])
+    other = page("/y", 21, x={"forms": [usual, form(SITE + "/book")]}, body=["Soon."])
+    fields = page("/z", 22, x={"forms": [usual | {"fields": [{"name": "size", "type": "text"}]}]}, body=["Soon."])
+    assert only(alone(*around, short, other, fields), "thin_page") == [("/x",)]
+    few = [p | {"extract": p["extract"] | {"forms": [usual]}} for p in CLEAN[:3]]
+    assert only(alone(*few, *CLEAN[3:4], short), "thin_page") == [], "four pages do not make a form usual"
+    assert only(alone(*around[:4], *CLEAN[4:], short), "thin_page") == [("/x",)], "five pages of nine do"
+
+
 # --- the promises to the service --------------------------------------------------------------------------------------
 
 def test_the_output_is_bounded_and_says_what_is_left_out() -> None:
