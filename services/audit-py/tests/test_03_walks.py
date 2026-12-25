@@ -944,3 +944,18 @@ def test_11_a_stop_while_the_intent_is_written_stops_the_call(w):
         r["data"].get("to") or r["data"].get("code") for r in desk.log.records if r["kind"] in ("moved", "answered")
     ]
     assert asked[-2:] == ["CLOSING", "TOO_LATE"] and w.invoices == {}
+
+
+def test_the_price_is_here_but_finance_does_not_say_yes(w):
+    """For example a refund that is still pending: the job stays in PAYMENT and Andre hears of it."""
+    desk, job = at(w, "PAYMENT")
+    run(w, desk)
+    inv, pages = w.invoice(desk, job), w.count["finance.page"]
+    w.pay(inv)
+    inv["says"] = {"deliver_ok": False}
+    run(w, desk, minutes=60 * 24, times=20)
+    j = desk.book.jobs[job]
+    assert j.state == "PAYMENT" and "PAYMENT_NOT_COMPLETE" in j.alerts and w.count["finance.page"] == pages
+    del inv["says"]
+    w.walk(desk, job)
+    assert w.states_of(desk, job) == STRAIGHT
