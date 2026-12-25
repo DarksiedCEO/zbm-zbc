@@ -3,11 +3,13 @@
   "src/crawl_contract.py",
   "src/svc_crawls.py",
   "src/crawl_report.py",
-  "src/annex_store.py"
+  "src/annex_store.py",
+  "src/crawl_judge.py"
  ],
  "tests": [
   "tests/test_crawl_upload.py",
-  "tests/test_crawl_audit.py"
+  "tests/test_crawl_audit.py",
+  "tests/test_crawl_judge.py"
  ],
  "cap": 80,
  "shards": 10,

@@ -100,15 +100,29 @@ descriptions of addresses that answered with an error or a redirect, and descrip
 **The document** (`crawl_report.py`) shows every rule with its state, the exact count, the first 20 addresses, and what
 the business facts were compared with. Names, numbers and addresses are compared only if the request says that the
 business record is complete. **The annex** (`annex_store.py`) has a row for every address the judges name, in numbered CSV
-files of 20,000 rows, each with its SHA-256 on the ledger and in the document. `crawl_rules` still names at most 50 findings
-per rule and 20 pages per finding; the document gives the number that is counted but not listed. The files lie under the data directory for 90 days
+files of 20,000 rows, each with its SHA-256 on the ledger and in the document. The files lie under the data directory for 90 days
 and are given to Andre only, under the same switches and Compliance's current word. Quotes and addresses are checked for
-personal data before and after shortening; the name of a person cannot be recognised. `devtools/crawl_size.py` judges
-the largest crawl and prints time, memory and annex size.
+personal data before and after shortening; the name of a person cannot be recognised.
+
+**One crawl cannot stop the service** (`crawl_judge.py`). Every crawl is judged in a child process that may hold 1 GiB
+and run for ten minutes. It gets no setting or token, ends with the service, and is ended by a stop switch. A crawl that
+needs more is refused (`CRAWL_TOO_HEAVY`), never judged in part. One crawl is judged at a time: another finish gets 503
+`CRAWL_JUDGE_BUSY`, its upload stays, and the same request can be sent again. So the container needs 1 GiB above what the
+service itself uses. Measured with `devtools/crawl_size.py` on 2026-12-25:
+
+| Crawl | Most memory | Processor time | Annex |
+|---|---|---|---|
+| 5,000 pages, 490,000 links | 656 MB | 28 s | 495,010 rows, 25 files, 119 MB |
+| 5,000 pages of 500 words | 916 MB | 15 s | 1 MB |
+| 1,000 pages of 1,500 words | 649 MB | 8 s | under 1 MB |
+
+A large site with much text (5,000 pages of 1,500 words) is over the limit and is refused until `crawl_rules` needs less
+memory for its comparison of texts. Four of the largest annexes a day for 90 days would fill about 43 GB of the data
+volume; nothing but the upload limits bounds that yet.
 
 | Entrypoint | Module | Stored as | Read by |
 |---|---|---|---|
-| `POST /crawls/{uid}/finish` | `crawl_contract`, `crawl_rules`, `crawl_today`, `crawl_report` | `crawl_received`, annex files | `GET /checks`, `POST /check-reports`, `GET /crawls/{uid}/annex/{n}` |
+| `POST /crawls/{uid}/finish` | `crawl_judge`, `crawl_contract`, `crawl_rules`, `crawl_today`, `crawl_report` | `crawl_received`, annex files | `GET /checks`, `POST /check-reports`, `GET /crawls/{uid}/annex/{n}` |
 
 ## Not proven
 

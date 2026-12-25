@@ -166,7 +166,8 @@ def lines(kept: dict) -> list[tuple[str, str]]:
         out.append(("p", f"{kept['withheld']} addresses or quotes in the annex look like personal data and are "
                          "withheld."))
     if kept["annex"]:
-        out.append(("p", "Annex: the listed addresses, as CSV. Check a file by its SHA-256."))
+        what = "the listed addresses" if any(x["not_listed"] for x in kept["rules"]) else "every address with a fault"
+        out.append(("p", f"Annex: {what}, as CSV. Check a file by its SHA-256."))
         out += [("li", f"File {a['file']} of {len(kept['annex'])}: {a['rows']} rows, SHA-256 {a['sha256']}")
                 for a in kept["annex"]]
     if not crawl["on_ledger"]:

@@ -18,9 +18,8 @@ from datetime import timedelta
 from typing import BinaryIO
 
 import crawl_contract
+import crawl_judge
 import crawl_report
-import crawl_rules
-import crawl_today
 from annex_store import KEEP_DAYS
 from checks import FIRST_PARTY
 from clock import parse_iso
@@ -29,7 +28,6 @@ from envelope import sha
 from errors import Conflict, Forbidden, Invalid, NotFound, Throttled, Unavailable
 from ledger import LedgerQueryFailed, derived_id, payload_sha256
 from reasons import R
-from svc_audits import _where
 
 log = logging.getLogger("seo.crawls")
 PIECE_MAX = 90_000                          # bytes of one piece; the request limit is 128 KiB of base64 and JSON
@@ -141,8 +139,10 @@ class CrawlsMixin:
             c, rk, prev = self._crawl_step("crawl_finish", actor, tid, uid, body)
             if prev:
                 return self.crawl_view(tid, uid)
-            pieces, summary = self.crawl_pieces.pop(uid), self.crawl_summaries.pop(uid)
             record = self.entity_for_tenant(tid)
+            if not self.crawl_judging.acquire(blocking=False):
+                raise Unavailable(R("CRAWL_JUDGE_BUSY"))            # nothing happened: the upload still waits
+            pieces, summary = self.crawl_pieces.pop(uid), self.crawl_summaries.pop(uid)
             pieces.timer.cancel()
             self.crawls_finishing.add(uid)
         try:
@@ -153,6 +153,8 @@ class CrawlsMixin:
                 data = self._judge_crawl(uid, c, pieces, summary, record)
             except CrawlRefused as exc:
                 refused = exc.code
+                if exc.why:
+                    log.error("a crawl was not judged: %s, %s", refused, exc.why)
             except OSError:
                 raise Unavailable(R("STORE_UNAVAILABLE")) from None
             pieces.close()                                 # before the record: a failed record must not keep them
@@ -175,46 +177,27 @@ class CrawlsMixin:
         finally:
             pieces.close()
             with self.lock:
+                self.crawl_children.pop(uid, None)
                 self.crawls_finishing.discard(uid)
+                self.crawl_judging.release()
                 if c["status"] != "received":
                     self.annexes.drop(uid)
 
     def _judge_crawl(self, uid: str, c: dict, pieces: Pieces, summary: dict, record: dict | None) -> dict:
-        """Read twice: once to see that the crawl is whole and this client's, once to judge it."""
-        got = crawl_contract.check_records(*self._streams(pieces), summary, self._domains(c["tenant_id"]),
-                                           PAGES_MAX)
-        pages, links, robots = self._streams(pieces)
-        held, joined = [crawl_contract.slim(r) for r in pages], [crawl_contract.slim_link(r) for r in links]
-        client, compared = _client_facts(record) if c["record_is_complete"] else (crawl_rules.Client(), None)
-        try:
-            results = [crawl_rules.judge(held, joined, summary, client),
-                       crawl_today.judge(held, joined, robots, summary)]
-        except (LookupError, TypeError, AttributeError, ValueError) as exc:
-            if isinstance(exc, CrawlRefused):
-                raise
-            # a record that lacks what the contract promises inside ``extract``; only the place is logged, never a value
-            log.error("a crawl could not be judged: %s at %s", type(exc).__name__, _where(exc))
-            raise CrawlRefused("CRAWL_RECORD_INVALID") from None
-        shown = crawl_report.Shown()
-        annex = self.annexes.write(uid, crawl_report.files(crawl_report.annex(results, shown)))
-        told = {"crawl_id": summary["crawl_id"], "day": summary["finished_at"][:10], "complete": summary["complete"],
-                "pages": got.pages, "pages_read": summary["pages"], "oldest_page": got.oldest_page,
-                "on_ledger": self._crawl_on_ledger(summary)}
-        result = crawl_report.record(results, told, compared, annex, shown.withheld)
+        def started(child) -> None:
+            with self.lock:
+                self.crawl_children[uid] = child
+                self._drop_stopped_crawls()                # a stop that came before there was a child to end
+        done = crawl_judge.apart(pieces.files, {
+            "summary": summary, "domains": self._domains(c["tenant_id"]), "pages_max": PAGES_MAX,
+            "facts": _client_facts(record) if c["record_is_complete"] else None,
+            "annex": str(self.annexes.root / uid), "on_ledger": self._crawl_on_ledger(summary)}, started)
+        result = done["result"]
         check = {"check_id": derived_id("chk", c["tenant_id"], "crawl", uid), "tenant_id": c["tenant_id"],
-                 "kind": crawl_report.KIND, "source": "own_crawler", "observed_on": told["day"],
+                 "kind": crawl_report.KIND, "source": "own_crawler", "observed_on": result["crawl"]["day"],
                  "input_sha256": c["summary_sha256"], "result": result, "result_sha256": sha(result),
                  "record_version": (record or {}).get("version")}
-        return {"upload_id": uid, "records": got.records, "pages": got.pages, "links": got.links, "robots": got.robots,
-                "on_ledger": told["on_ledger"], "oldest_page": got.oldest_page, "unanchored": got.unanchored,
-                "unknown_fields": list(got.unknown_fields), "check": check}
-
-    @staticmethod
-    def _streams(pieces: Pieces) -> list:
-        budget = [crawl_contract.UNPACKED_MAX]
-        for f in pieces.files.values():
-            f.seek(0)
-        return [crawl_contract.unpacked(pieces.files[name], budget) for name in STREAMS]
+        return {"upload_id": uid} | done["received"] | {"check": check}
 
     def _crawl_on_ledger(self, summary: dict) -> bool:
         """Whether Arachne told the ledger that this crawl ended as the summary says. It proves the summary, not each
@@ -329,6 +312,11 @@ class CrawlsMixin:
                 tid = self.crawls[uid]["tenant_id"]
                 if self._closed or self.kill_code(tenant=tid, capability="checks", write=True):
                     self._drop_pieces(uid)
+            for uid, child in self.crawl_children.items():
+                tid = self.crawls[uid]["tenant_id"]
+                if self._closed or self.kill_code(tenant=tid, capability="checks", write=True):
+                    child.kill()
+                    child.wait()
 
     def _end_crawl(self, actor: str, uid: str, reason: str, request: dict | None = None) -> None:
         self._drop_pieces(uid)
@@ -372,11 +360,9 @@ class CrawlsMixin:
             return [self.crawl_view(tid, uid) for uid, c in self.crawls.items() if c["tenant_id"] == tid][-1000:]
 
 
-def _client_facts(record: dict | None) -> tuple[crawl_rules.Client, dict]:
+def _client_facts(record: dict | None) -> dict:
     """The business's own first-party facts, for the rule and in words for the document."""
     held = {k: f["value"] for k, f in (record or {}).get("fields", {}).items() if f["authority"] in FIRST_PARTY}
     names, phones = ([held[k]] if k in held else [] for k in ("name", "telephone"))
     where = [held.get(k, "") for k in ("street_address", "locality", "region", "postal_code")]
-    places = [crawl_rules.Place(*where)] if all(where[:3]) else []
-    client = crawl_rules.Client(tuple(names), tuple(phones), tuple(places))
-    return client, {"name": names, "number": phones, "address": [", ".join(filter(None, where))] if places else []}
+    return {"name": names, "number": phones, "address": [where] if all(where[:3]) else []}

@@ -15,7 +15,7 @@ import crawl_report
 from checks_support import RECORD, SAMPLES, report, run
 from crawl_rules import Finding, Looked, NotJudged, Result, State
 from crawl_support import (
-    SITE, finish, links_of, open_crawl, opened, packed, page, piece, robots, sent, summary, upload,
+    SITE, finish, here, links_of, open_crawl, opened, packed, page, piece, robots, sent, summary, upload,
 )
 from helpers import rid
 
@@ -64,7 +64,7 @@ def test_faults_of_both_judges_reach_the_document_and_the_annex(o, fmt):
     assert rule(c, "broken_link")["found"] == rule(c, "title_missing")["found"] == rule(c, "server_error")["found"] == 1
     doc = document(o, c, fmt)
     for said in ("Page without a title: 1 found.", SITE + "/t", "Link to a page that is gone: 1 found.", SITE + "/gone",
-                 "listed once, as errors", "Annex: the listed addresses", c["result"]["annex"][0]["sha256"]):
+                 "listed once, as errors", "Annex: every address with a fault", c["result"]["annex"][0]["sha256"]):
         assert said in doc, said
     got = o.ok(annex(o, c["upload_id"]))
     told = {(r[0], r[2], r[5]) for r in rows(got)}
@@ -129,6 +129,7 @@ def test_hostile_page_text_stays_text(o):
 # ---------------------------------------------------------------------------------------------- large, and nothing cut
 
 def test_the_document_shows_twenty_and_the_annex_has_all_in_numbered_files(o, monkeypatch):
+    here(monkeypatch)
     monkeypatch.setattr(crawl_report, "FILE_ROWS", 40)
     c = judged(o, site(*(page(f"/p{n}", extract={"titles": []}) for n in range(90))))
     doc = document(o, c)
@@ -140,6 +141,19 @@ def test_the_document_shows_twenty_and_the_annex_has_all_in_numbered_files(o, mo
     assert {r[2] for r in got if r[0] == "title_missing"} == {f"{SITE}/p{n}" for n in range(90)}
     assert all(f["sha256"] in doc for f in files)
     o.refused(annex(o, c["upload_id"], len(files) + 1), 404, "ANNEX_NOT_FOUND")
+
+
+def test_every_fault_and_every_page_it_shows_on_is_in_the_annex(o):
+    dead = [f"/dead-{n}" for n in range(60)]
+    pages = [page("/", ("/a", "/b"), depth=0), *(page(f"/p{n}", tuple(dead)) for n in range(30)),
+             *(page(d, status=404, extract=None, in_sitemap=False) for d in dead)]
+    c = judged(o, pages)
+    got = [r for f in c["result"]["annex"] for r in rows(o.ok(annex(o, c["upload_id"], f["file"])))]
+    links = {(r[2], r[5]) for r in got if r[0] == "broken_link"}
+    assert links >= {(SITE + d, f"{SITE}/p{n}") for d in dead for n in range(30)}
+    assert not [r for r in got if r[5].startswith("and ")] and not any(x["not_listed"] for x in c["result"]["rules"])
+    doc = document(o, c)
+    assert "Annex: every address with a fault" in doc and "not listed anywhere" not in doc
 
 
 def result(findings: list, not_judged: tuple = (), **looked) -> list:
@@ -278,6 +292,7 @@ def test_an_annex_whose_record_fails_is_removed(o):
 
 
 def test_a_disk_that_fills_while_the_annex_is_written_leaves_none(o, monkeypatch):
+    here(monkeypatch)
     uid = sent(o, site())
     real = os.fsync
 

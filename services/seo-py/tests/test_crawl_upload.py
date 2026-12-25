@@ -15,7 +15,7 @@ import pytest
 import crawl_contract
 import svc_crawls
 from crawl_support import (
-    CRAWL, SITE, finish, links_of, open_crawl, opened, packed, page, piece, robots, sent, summary, upload,
+    CRAWL, SITE, finish, here, links_of, open_crawl, opened, packed, page, piece, robots, sent, summary, upload,
 )
 from helpers import rid
 from ledger import LedgerNotRecorded
@@ -116,6 +116,7 @@ def test_unreadable_pieces_refuse_the_crawl(o, data):
 # ------------------------------------------------------------------------------------------------ size and number
 
 def test_a_small_file_that_unpacks_into_a_huge_one_is_stopped_early(o, monkeypatch):
+    here(monkeypatch)
     monkeypatch.setattr(crawl_contract, "UNPACKED_MAX", 5 * 1024 * 1024)
     uid = o.ok(open_crawl(o, summary(SMALL)), 201)["upload_id"]
     o.ok(piece(o, uid, 1, "pages", gzip.compress(b"\n" * 60 * 1024 * 1024)))
@@ -283,7 +284,8 @@ def test_a_reader_that_breaks_drops_them(o, monkeypatch):
     uid, files = waiting(o)
 
     def broken(*_a):
-        raise MemoryError
+        raise RuntimeError
+    here(monkeypatch)
     monkeypatch.setattr(crawl_contract, "check_records", broken)
     assert finish(o, uid).status_code == 500
     gone(o, uid, files)

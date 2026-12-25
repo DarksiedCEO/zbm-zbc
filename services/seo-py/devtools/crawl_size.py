@@ -1,80 +1,84 @@
-"""The largest crawl the upload takes, judged for real: how long it takes, how much memory, how large the annex is.
+"""What one crawl costs, judged by the real child process under its real limits.
 
-    python3 devtools/crawl_size.py [PAGES] [LINKS_PER_PAGE]
+    python3 devtools/crawl_size.py links [PAGES] [LINKS_PER_PAGE]
+    python3 devtools/crawl_size.py text [PAGES] [WORDS_PER_PAGE]
 
-Every page links to the same dead addresses, which is the crawl with the most annex rows for its size: one row for each
-link. Synthetic, offline, in this process, with an address-space limit so that it cannot take the machine down."""
+``links``: every page links to the same dead addresses, the crawl with the most annex rows for its size. ``text``: every
+page has its own words, the crawl that needs the most memory for its size. Synthetic and offline."""
 
 from __future__ import annotations
 
 import gzip
-import io
 import json
+import random
 import resource
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(HERE / "src"), str(HERE / "tests")]
-resource.setrlimit(resource.RLIMIT_AS, (4 * 1024 ** 3,) * 2)
 
-import crawl_contract  # noqa: E402
-import crawl_report  # noqa: E402
-import crawl_rules  # noqa: E402
+import crawl_judge  # noqa: E402
 import crawl_support as cs  # noqa: E402
-import crawl_today  # noqa: E402
+from crawl_contract import CrawlRefused  # noqa: E402
 
 
-def zipped(records) -> tuple[bytes, int]:
-    out, size = io.BytesIO(), 0
-    with gzip.GzipFile(fileobj=out, mode="wb", compresslevel=5) as f:
-        for r in records:
-            line = json.dumps(r).encode() + b"\n"
-            size += len(line)
-            f.write(line)
-    return out.getvalue(), size
-
-
-def main(pages: int = 5000, links: int = 75) -> None:
+def linked(pages: int, links: int):
     dead = [f"/dead-{n}" for n in range(links)]
-    live = [cs.page(f"/page-{n}", tuple(dead)) for n in range(pages - links)]
-    everything = live + [cs.page(p, status=503, extract=None) for p in dead]
-    joined = cs.links_of(everything)
-    told = cs.summary(everything)
-    (packed_pages, a), (packed_links, b) = zipped(everything), zipped(joined)
-    print(f"{pages} pages, {len(joined)} links: {(a + b) / 1e6:.0f} MB unpacked, "
-          f"{(len(packed_pages) + len(packed_links)) / 1e6:.1f} MB packed")
-    del live, everything, joined
+    yield from (cs.page(f"/page-{n}", tuple(dead)) for n in range(pages - links))
+    yield from (cs.page(p, status=404, extract=None) for p in dead)
 
-    def streams():
-        budget = [crawl_contract.UNPACKED_MAX]
-        return [crawl_contract.unpacked(io.BytesIO(x), budget) for x in (packed_pages, packed_links, gzip.compress(
-            json.dumps(cs.robots()).encode()))]
-    start = time.process_time()
 
-    def lap(what: str) -> None:
-        nonlocal start
-        rss = next(x for x in Path("/proc/self/status").read_text().splitlines() if x.startswith("VmRSS"))
-        held = int(rss.split()[1]) / 1024
-        print(f"{what}: {time.process_time() - start:.1f} s of processor time, {held:.0f} MB held")
-        start = time.process_time()
-    lap("ready")
-    crawl_contract.check_records(*streams(), told, ("acme.test",), pages)
-    lap("whole and theirs")
-    p, k, r = streams()
-    p, k = [crawl_contract.slim(x) for x in p], [crawl_contract.slim_link(x) for x in k]
-    lap("read")
-    results = [crawl_rules.judge(p, k, told, crawl_rules.Client())]
-    lap("crawl_rules")
-    results.append(crawl_today.judge(p, k, r, told))
-    lap("crawl_today")
-    rows = [(n, len(data)) for data, n in crawl_report.files(crawl_report.annex(results, crawl_report.Shown()))]
-    lap("annex")
-    print(f"annex: {sum(n for n, _ in rows)} rows in {len(rows)} files, {sum(b for _, b in rows) / 1e6:.0f} MB, "
-          f"largest file {max(b for _, b in rows) / 1e6:.1f} MB")
-    print(f"most memory at any moment: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f} MB")
+def written(pages: int, words: int):
+    chance = random.Random(1)                                      # noqa: S311 - test data, the same every time
+    known = ["".join(chance.choices("abcdefghijklmnopqrstuvwxyz", k=chance.randint(3, 10))) for _ in range(30_000)]
+    for n in range(pages):
+        p = cs.page(f"/page-{n}")
+        block = p["extract"]["blocks"][0] | {"place": "content", "kind": "text"}
+        p["extract"]["blocks"] = [block | {"text": " ".join(chance.choices(known, k=words))}]
+        yield p
+
+
+def main(kind: str = "links", pages: int = 5000, each: int = 100) -> None:
+    make = {"links": linked, "text": written}[kind]
+    size = count = 0
+    with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryFile() as a, tempfile.TemporaryFile() as b, \
+            tempfile.TemporaryFile() as c:
+        with gzip.GzipFile(fileobj=a, mode="wb", compresslevel=5) as to_pages, \
+                gzip.GzipFile(fileobj=b, mode="wb", compresslevel=5) as to_links:
+            for p in make(pages, each):
+                line = json.dumps(p).encode() + b"\n"
+                size += to_pages.write(line)
+                for x in cs.links_of([p]):
+                    x["to_status"] = 404
+                    size += to_links.write(json.dumps(x).encode() + b"\n")
+                    count += 1
+        c.write(cs.packed([cs.robots()]))
+        told = cs.summary([cs.page("/")])
+        told |= {"pages": pages, "records": told["records"] | {"pages": pages, "links": count, "robots": 1}}
+        for f in (a, b, c):
+            f.flush()
+        print(f"{kind}: {pages} pages, {count} links, {size / 1e6:.0f} MB unpacked, "
+              f"{(a.tell() + b.tell()) / 1e6:.1f} MB packed", flush=True)
+        begun = time.monotonic()
+        try:
+            done = crawl_judge.apart(dict(zip(crawl_judge.STREAMS, (a, b, c), strict=True)), {
+                "summary": told, "domains": ["acme.test"], "pages_max": pages, "facts": None, "on_ledger": False,
+                "annex": str(Path(folder) / "annex")}, lambda _child: None)
+        except CrawlRefused as exc:
+            print(f"refused: {exc.code}, {exc.why}")
+        else:
+            files = done["result"]["annex"]
+            print(f"judged; annex: {sum(x['rows'] for x in files)} rows in {len(files)} files, "
+                  f"{sum(x['bytes'] for x in files) / 1e6:.0f} MB, "
+                  f"largest {max(x['bytes'] for x in files) / 1e6:.1f} MB")
+        used = resource.getrusage(resource.RUSAGE_CHILDREN)
+        print(f"child: {used.ru_maxrss / 1024:.0f} MB at most, {used.ru_utime + used.ru_stime:.0f} s of processor "
+              f"time, {time.monotonic() - begun:.0f} s on the clock; this process: "
+              f"{resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f} MB")
 
 
 if __name__ == "__main__":
-    main(*map(int, sys.argv[1:]))
+    main(*sys.argv[1:2], *map(int, sys.argv[2:]))

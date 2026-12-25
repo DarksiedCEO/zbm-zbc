@@ -6,12 +6,18 @@ import base64
 import gzip
 import json
 
+import crawl_judge
 import crawl_records
 from checks_support import opened  # noqa: F401  (tests take both from here)
 from helpers import Harness, rid
 
 CRAWL = "c" + "0" * 24
 SITE = "https://acme.test"
+
+
+def here(monkeypatch) -> None:
+    """Judge in this process, so that a test can change a limit or break a part of it."""
+    monkeypatch.setattr(crawl_judge, "apart", lambda files, job, _started: crawl_judge.judge(files, job))
 
 
 def page(path: str = "/", links: tuple = (), **over) -> dict:
@@ -80,9 +86,11 @@ def finish(h: Harness, uid: str, tid: str = "acme", step: str = "finish", reques
 def sent(h: Harness, pages: list, links: list | None = None, told: dict | None = None) -> str:
     """Opened, and every piece sent: only finish is missing."""
     uid = h.ok(open_crawl(h, told or summary(pages)), 201)["upload_id"]
-    h.ok(piece(h, uid, 1, "pages", packed(pages)))
-    h.ok(piece(h, uid, 2, "links", packed(links_of(pages) if links is None else links)))
-    h.ok(piece(h, uid, 3, "robots", packed([robots()])))
+    streams = (("pages", pages), ("links", links_of(pages) if links is None else links), ("robots", [robots()]))
+    parts = [(name, data[i:i + 80_000]) for name, records in streams for data in [packed(records)]
+             for i in range(0, len(data), 80_000)]
+    for seq, (name, part) in enumerate(parts, 1):
+        h.ok(piece(h, uid, seq, name, part))
     return uid
 
 

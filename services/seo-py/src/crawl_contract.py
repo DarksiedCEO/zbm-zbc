@@ -66,11 +66,11 @@ GENESIS = "0" * 64                          # the ledger's word for "no batch at
 
 
 class CrawlRefused(ValueError):
-    """The crawl is not taken. ``code`` is a reason from reasons.py; nothing of the input is quoted."""
+    """The crawl is not taken. ``code`` is a reason from reasons.py, ``why`` is for the log; neither quotes the input."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, why: str = ""):
         super().__init__(code)
-        self.code = code
+        self.code, self.why = code, why
 
 
 @dataclass(frozen=True)

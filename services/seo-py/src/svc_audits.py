@@ -21,8 +21,6 @@ from __future__ import annotations
 
 import logging
 import re
-import traceback
-from pathlib import Path
 from typing import Optional
 
 from agents import RunContext, bots, delia, entity_check, osei, probes, roman, selene
@@ -31,6 +29,7 @@ from clock import iso
 from envelope import CAPABILITIES, DATA_CLASSES, DECISIONS, EFFECT_CLASSES, envelope, sha, worst_outcome
 from errors import Conflict, Forbidden, Invalid, NotFound
 from ledger import derived_id
+from places import where as place_of
 from primitives import Killed
 from primitives import diff as diff_mod
 from primitives.parse import SCHEMA_RULES_VERSION
@@ -188,7 +187,7 @@ class AuditsMixin:
                 # AEGIS SEO Wave 3 L2: which step failed and where (module:function:line inside this service), never
                 # the exception's message (it could quote crawled content)
                 agent = getattr(exc, "seo_agent", None) or "report"
-                where = _where(exc)
+                where = place_of(exc)
                 log.error("audit run failed: %s in %s at %s", type(exc).__name__, agent, where)
                 with self.lock:
                     self._gate()
@@ -390,22 +389,7 @@ def _step(ctx, agent: str, task: str, fn):
         raise
 
 
-_SRC = Path(__file__).resolve().parent
 _AGENTS = frozenset({"selene", "delia", "roman", "entity_check", "callum", "naomi", "osei"})
-
-
-def _where(exc: BaseException) -> str:
-    """``module:function:line`` of the innermost frame inside this service's source (no message, no values)."""
-    best = "unknown"
-    for fr in traceback.extract_tb(exc.__traceback__):
-        try:
-            rel = Path(fr.filename).resolve().relative_to(_SRC)
-        except ValueError:
-            continue
-        mod = ".".join(rel.with_suffix("").parts)
-        if re.fullmatch(r"[A-Za-z0-9_.]{1,80}", mod) and re.fullmatch(r"[A-Za-z0-9_<>]{1,80}", fr.name or ""):
-            best = f"{mod}:{fr.name}:{fr.lineno}"
-    return best
 
 
 def _authorize(t: dict, body: dict, andre: bool) -> None:

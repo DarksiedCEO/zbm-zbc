@@ -17,27 +17,24 @@ KEEP_DAYS = 90
 FOLDER = "crawl-annex"
 
 
+def write(folder: Path, files: Iterable[tuple[bytes, int]]) -> list[dict]:
+    """[{file, rows, bytes, sha256}]. Whoever asked removes the folder if this fails or ends midway (``drop``)."""
+    out = []
+    folder.mkdir(mode=0o700, parents=True)
+    for n, (data, rows) in enumerate(files, 1):
+        fd = os.open(folder / f"{n:03}.csv", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        out.append({"file": n, "rows": rows, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    return out
+
+
 class AnnexStore:
     def __init__(self, data_dir: str | None):
         self._own = tempfile.mkdtemp(prefix="seo-annex-") if data_dir is None else None      # non-production only
         self.root = Path(data_dir or self._own) / FOLDER
-
-    def write(self, uid: str, files: Iterable[tuple[bytes, int]]) -> list[dict]:
-        """All or nothing: [{file, rows, bytes, sha256}]."""
-        folder, out = self.root / uid, []
-        try:
-            folder.mkdir(mode=0o700, parents=True)
-            for n, (data, rows) in enumerate(files, 1):
-                fd = os.open(folder / f"{n:03}.csv", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-                with os.fdopen(fd, "wb") as f:
-                    f.write(data)
-                    f.flush()
-                    os.fsync(f.fileno())
-                out.append({"file": n, "rows": rows, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
-        except BaseException:
-            self.drop(uid)
-            raise
-        return out
 
     def read(self, uid: str, told: dict) -> bytes | None:
         """None when the file is gone; ValueError when it is not the recorded one."""

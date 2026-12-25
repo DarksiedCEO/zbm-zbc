@@ -108,6 +108,8 @@ class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixi
         self.crawl_pieces: dict[str, object] = {}       # memory only: the nameless files that wait for finish
         self.crawl_summaries: dict[str, dict] = {}      # memory only
         self.crawls_finishing: set = set()              # memory only
+        self.crawl_judging = threading.Lock()           # one crawl at a time: each may take crawl_judge.MEMORY_MAX
+        self.crawl_children: dict[str, object] = {}     # the process that judges it now
         self.annexes = AnnexStore(settings.data_dir)    # the annex files of judged crawls
         self.requests: dict[tuple, tuple] = {}
         # memory only
