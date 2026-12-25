@@ -111,7 +111,10 @@ def parse_event(payload: str) -> dict:
         raise Invalid("Stripe event is missing its id, type, livemode or object id")
     pi = obj.get("payment_intent")
     pi = pi.get("id") if isinstance(pi, dict) else pi
+    charge = obj["id"] if typ.startswith("charge.") and obj["id"].startswith("ch_") else obj.get("charge")
+    charge = charge.get("id") if isinstance(charge, dict) else charge
     return {"event_id": eid, "type": typ, "livemode": live, "object_id": obj["id"],
+            "charge": charge if isinstance(charge, str) and _SID.fullmatch(charge) else None,
             "payment_intent": pi if isinstance(pi, str) and _SID.fullmatch(pi) else None,
             "claim": F.claim_of(typ, obj)}
 
@@ -727,6 +730,10 @@ class StripeMixin:
             raise Refused("Stripe event signature not verified", [R.item(
                 STRIPE_DEP, "the Stripe-Signature did not verify (wrong secret, stale or altered body)")])
         ev = parse_event(payload)
+        if ev["payment_intent"] is None and ev["charge"]:       # it names only our charge: that is a payment we know
+            with self.lock:
+                ev["payment_intent"] = next((st["payment_intent"] for st in (rc.get("stripe") or {} for rc in
+                                             self.db["receipts"].values()) if st.get("charge") == ev["charge"]), None)
         kind = event_kind(ev["type"]) if ev["livemode"] == self.cfg.stripe_livemode else None
         # before waiting for anything: from here on a status read knows that something is on its way (M11, M12, M17)
         self._mark(ev, kind)

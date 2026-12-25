@@ -482,3 +482,20 @@ def test_p33_a_page_answer_nobody_can_read_is_not_a_refusal(st, cut):  # noqa: F
     bend(st, None, None)
     st.ok(page(st, iid))
     assert len(st.sim.sessions) == 1                                            # the page that was made, not a second one
+
+
+@pytest.mark.parametrize("typ", ["charge.refunded", "refund.created", "charge.failed"])
+def test_an_event_that_names_only_our_charge_is_about_its_payment(st, typ):  # noqa: F811
+    """It was taken for an event about nobody and used up."""
+    inv, _, pi, _ = paid_rr(st)
+    ch = charge(st, pi)["id"]
+    if typ == "charge.failed":
+        st.sim.fail_after_success(pi)
+        obj = {"id": ch, "object": "charge"}
+    else:
+        re_ = st.sim.refund(pi)
+        obj = {"id": ch, "object": "charge", "amount_refunded": 120000} if typ == "charge.refunded" else \
+            {"id": re_, "object": "refund", "charge": ch}
+    st.ok(send(st, typ, obj))
+    assert st.svc.db["invoices"][inv["invoice_id"]]["status"] == "issued"
+    st.ok(send(st, typ.replace("charge.failed", "charge.refunded"), {"id": "ch_nobody", "object": "charge"}))
