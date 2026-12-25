@@ -981,9 +981,11 @@ class Worker:
         at_it, waiting = [], []
         for o in sorted((o for o in list(self.book.jobs.values()) if o.state == st.AUDIT), key=_paid_first):
             c = last(o)
+            if o.hold and o.id != j.id:
+                continue
             if c is not None and c.code == NOT_FINISHED:
                 at_it.append(o.id)
-            elif o.id == j.id or (c is None and o.hold is None):
+            elif o.id == j.id or c is None:
                 waiting.append(o.id)
         return j.id in at_it[:FEW] or j.id in waiting[: max(0, FEW - len(at_it))]
 

@@ -62,6 +62,9 @@ handles each backup once, so it may stay.
 `AUDIT_WARN_DAYS`, `AUDIT_SWITCH_INTERVAL_SECONDS`. `AUDIT_PORT` is set from `PORT` by the entrypoint.
 `AUDIT_PRICE_SITE_AUDIT` must not be set: this version refuses it.
 
+**In a sandbox only:** `AUDIT_STRIPE_TEST=1`. Finance has Stripe's test keys there. In production it stays away: then test keys are a
+fault (`STRIPE_TEST_KEYS`), and nobody gets an invoice that no real card can pay.
+
 ## What the others need for it
 
 | Service | What |

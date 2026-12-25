@@ -98,7 +98,7 @@ def _known(look: Worker, j: Job, only_yes: bool = False) -> tuple[str, str, dict
     """The store's last answer of this day, for a press for which it is not asked again. ``as_of``: when it was given."""
     for k, c in reversed(list(j.calls.items())):
         if ":measure" in k and c.at and look.now() - c.at < DAY and _asked_the_store(c.answer, c.facts):
-            if c.code == SPENT or (only_yes and c.answer == SILENT):
+            if only_yes and c.answer == SILENT:
                 continue
             if c.answer == SILENT or (only_yes and _word(c) is not None):
                 break

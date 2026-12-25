@@ -91,3 +91,13 @@ def test_a_no_is_not_kept_longer_than_the_questions_make_it(w):
     assert w.press(desk, job)[0] == "store_no"  # not asked again yet
     w.clock.advance(hours=3)
     assert w.press(desk, job)[0] == "page"
+
+
+def test_a_yes_before_the_last_no_opens_nothing_when_the_questions_are_used_up(w):
+    desk, job, _ = ready(w)  # measured yes on the way here
+    w.clock.advance(minutes=11)
+    w.size = {"readable": "no", "reason": "MORE_ORDERS_THAN_LIMIT", "orders_in_window": 2000}
+    assert w.press(desk, job)[0] == "store_no"
+    limited(w, desk, a_day=0)
+    w.clock.advance(minutes=11)
+    assert w.press(desk, job)[0] == "our_side" and "finance.page" not in w.count

@@ -121,6 +121,91 @@ def test_one_order_is_never_in_both_lanes_and_everybody_gets_his_report(w, runni
     assert desk.worker.errors == {} and desk.log.verify()
 
 
+def test_the_hourly_question_of_a_held_payment_is_the_long_lanes(w):
+    desk, job = order_with_an_open_page(w)
+    long, _ = desk.beside()
+    w.wrong_setup = ["LEDGER_REFUSED"]
+    w.clock.advance(minutes=11)
+    assert w.press(desk, job)[0] == "our_side"
+    desk.tick()
+    assert desk.book.jobs[job].hold_detail == "LEDGER_REFUSED"
+    w.wrong_setup = []
+    w.clock.advance(hours=1, minutes=1)
+    asked = w.count["orchestrator.dry_run"]
+    desk.tick()
+    assert w.count["orchestrator.dry_run"] == asked and job in desk.worker.long_due
+    long()
+    desk.tick()
+    assert w.count["orchestrator.dry_run"] == asked + 1 and desk.book.jobs[job].hold is None
+
+
+def runs(desk, job):
+    return {k: c.answer for k, c in desk.book.jobs[job].calls.items() if ":run" in k}
+
+
+def test_the_quick_lane_leaves_no_half_question_behind(w):
+    desk, job = at(w, "AUDIT")
+    long, _ = desk.beside()
+    w.killed_jobs.add(job)
+    desk.tick()  # waiting for the long lane or not: the switch is seen here
+    assert desk.book.jobs[job].hold == "KILL_SWITCH"
+    w.killed_jobs.clear()
+    desk.nudge(job)
+    desk.worker.long_due[job] = (-1, False)  # as when a word came in since: the quick lane looks itself
+    desk.tick()
+    assert runs(desk, job) == {} and job in desk.worker.long_due
+    long()
+    desk.tick()
+    long()
+    assert desk.book.jobs[job].state in ("DOCUMENT", "RELEASE")
+
+
+def test_the_switch_is_seen_while_an_order_waits_for_the_long_lane(w):
+    desk, job = at(w, "AUDIT")
+    desk.beside()
+    desk.tick()
+    assert job in desk.worker.long_due
+    w.killed_jobs.add(job)
+    desk.tick()
+    assert desk.book.jobs[job].hold == "KILL_SWITCH"
+
+
+def test_an_order_in_which_something_happens_goes_before_all_that_are_left(w):
+    desk = w.desk()
+    jobs = [desk.take(order(f"order-2{k:03}", client=f"shop-2{k}")) for k in range(6)]
+    desk.worker.first.clear()
+    left = desk.worker._in_order()
+    begun = next(left)
+    last = [x for x in jobs if x != begun][-1]
+    desk.nudge(last)
+    assert next(left) == last
+    assert sorted([begun, last, *left]) == sorted(jobs)  # nobody twice, nobody forgotten
+
+
+def test_the_quick_lane_does_not_wait_for_an_order_that_is_in_another(w):
+    desk, job = order_with_an_open_page(w)
+    desk.beside()
+    desk.nudge(job)
+    inside, out = threading.Event(), threading.Event()
+
+    def somebody():
+        with desk.book.lock_of(job):
+            inside.set()
+            out.wait(10)
+
+    t = threading.Thread(target=somebody)
+    t.start()
+    inside.wait(5)
+    asked, at_ = w.count["finance.status"], time.monotonic()
+    desk.tick()
+    took = time.monotonic() - at_
+    out.set()
+    t.join(5)
+    assert took < 2 and w.count["finance.status"] == asked
+    desk.tick()
+    assert w.count["finance.status"] > asked  # at the next round
+
+
 def test_a_word_for_an_order_whose_own_read_runs_is_taken_right_after_it(w, running):
     desk, job = at(w, "AUDIT")
     s, reads = running(desk)
@@ -158,6 +243,7 @@ def test_an_order_that_waits_for_the_long_lane_is_not_overdue_and_not_asked_twic
     assert w.count == asked and job in desk.worker.long_due
     w.clock.advance(minutes=5)
     desk.tick()
+    desk.worker.next_look[job] = 0.0
     for lane in desk.worker.lanes:  # the long one comes back, from another order
         lane.moved = desk.journal.time.counted()
     assert desk.worker.standing() is None
@@ -225,6 +311,33 @@ def test_who_waits_for_something_else_keeps_nobody_waiting(w):
         desk.tick()
         w.clock.advance(minutes=3)
     assert [desk.book.jobs[x].state for x in jobs] == ["AUDIT", "AUDIT", "RELEASE", "RELEASE"]
+
+
+def test_a_read_that_was_begun_and_then_held_keeps_nobody_waiting_and_goes_on_later(w):
+    desk = w.desk()
+    jobs = [paid(w, desk, k) for k in range(4)]
+    order_of = big(w, desk, 4)
+    desk.worker.next_look.clear()
+    desk.tick()
+    assert order_of == ["shop-10", "shop-11"]
+    w.killed_jobs.update(jobs[:2])
+    for _ in range(3):
+        w.clock.advance(minutes=3)
+        for x in jobs:
+            desk.nudge(x)
+        desk.tick()
+    assert set(order_of[2:]) == {"shop-12", "shop-13"}
+    w.killed_jobs.clear()
+    del order_of[:]
+    w.clock.advance(minutes=3)
+    for x in jobs:
+        desk.nudge(x)
+    desk.tick()
+    assert set(order_of) <= {"shop-10", "shop-11"} and order_of  # four are begun: the two who paid first
+    for _ in range(40):
+        w.clock.advance(minutes=3)
+        desk.tick()
+    assert {desk.book.jobs[x].state for x in jobs} == {"RELEASE"}
 
 
 def test_the_view_says_that_earlier_reads_come_first(w):
