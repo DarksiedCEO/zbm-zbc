@@ -4,7 +4,7 @@ import json
 import os
 import random
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 import states as st
@@ -183,7 +183,7 @@ def random_life(tmp_path, seed):
     desk = w.desk()
     clients = ["shop-1", "shop-2"]
     jobs: list[str] = []
-    since: dict[str, object] = {}  # job -> the true time at which the client could first have his report, or the end
+    since: dict[str, datetime] = {}  # job -> the true time at which it was delivered, or came to its end
     for turn in range(150):
         for name in FAULTY:
             if r.random() < 0.04:
@@ -296,7 +296,8 @@ def check(w, desk, since=None):
         elif j.trimmed:
             assert {k[1] for k in w.kept if k[0] == j.id} <= {"report"}
         if since is not None and (j.delivered or j.ended):
-            began = since.setdefault(j.id, w.clock.true)
+            # from the move's own moment: with a silent ledger its line can wait for days until the job shows it
+            began = since.setdefault(j.id, datetime.fromisoformat(w.decided[f"{j.id}:{j.n}"]))
             if j.trimmed or j.wiped:  # nothing goes early, whatever the wall clock said
                 assert w.clock.true - began >= timedelta(days=89), j.id
     if desk.journal.checked and desk.worker.time.sure:
@@ -315,6 +316,14 @@ def test_6_random_lives(tmp_path, block):
         ends |= {j.state for j in desk.book.jobs.values() if j.ended}
         desk.close()
     assert len(ends) >= 4  # the lives are not all the same
+
+
+@pytest.mark.parametrize("seed", [81, 2039, 2140])
+def test_6_random_lives_that_were_red_once(tmp_path, seed):
+    """81: a job ended while the time was not sure, and its next look broke (5670f891; test_18 has it as a walk of its
+    own). 2039, 2140: a move waited nine days for a silent ledger, and this file counted the keeping time from the day it
+    was seen, not from the move."""
+    random_life(tmp_path, seed)[1].close()
 
 
 def test_6_every_open_job_of_a_random_life_can_still_be_ended_by_people(tmp_path):

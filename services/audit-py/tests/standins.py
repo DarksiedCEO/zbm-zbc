@@ -103,6 +103,7 @@ class World:
         self.heard, self.says_time = 0, True  # how often the ledger was asked for the time only
         self.scan_client: str | None = None
         self.ledger_off = timedelta(0)
+        self.decided: dict[str, str] = {}  # job:move -> the true time at which its line was set aside, to be completed
 
     # ---- faults
     def _raise(self, name):
@@ -161,6 +162,8 @@ class World:
         def run(*a):
             self.point("before " + name)
             out = fn(*a)
+            if name == "write_pending" and (rec := json.loads(a[0]))["kind"] == "moved":
+                self.decided[f"{rec['data']['job']}:{rec['data']['n']}"] = self.clock.true.isoformat()
             self.point("after " + name)
             return out
 
