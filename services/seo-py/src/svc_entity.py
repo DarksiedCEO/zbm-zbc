@@ -20,12 +20,13 @@ from errors import Conflict, Invalid
 from reasons import R
 
 ZBM_ENTITY = "ent-zbm"
-FIELDS = ("name", "street_address", "locality", "region", "telephone")
+FIELDS = ("name", "street_address", "locality", "region", "telephone", "postal_code")
 FRESH_DAYS = 180            # a field not re-confirmed for this long is reported "stale" (a review prompt, not an error)
 SEED_PROVENANCE = "Department 2 merged spec, founder-approved 2026-10-06 (Andre's own NAP)"
 SEED = {"name": "Z Best Media", "street_address": "5318 East 2nd Street", "locality": "Long Beach", "region": "CA",
         "telephone": "(562) 248-6617"}
 SOURCE = re.compile(r"[a-z][a-z0-9_]{1,39}")
+_ZIP = re.compile(r"[0-9]{5}(?:-[0-9]{4})?")
 _VALUE = re.compile(r"[\x20-\x7e]{1,200}")
 AUTHORITIES = ("first_party", "first_party_platform", "third_party", "inferred")
 
@@ -46,6 +47,8 @@ def validate_field(field: str, data: dict) -> None:
             or data["authority"] not in AUTHORITIES or not _VALUE.fullmatch(data["provenance"]):
         raise Invalid(R("ENTITY_VALUE_INVALID"))
     if field == "telephone" and len(phone_digits(value)) != 10:
+        raise Invalid(R("ENTITY_VALUE_INVALID"))
+    if field == "postal_code" and not _ZIP.fullmatch(value):
         raise Invalid(R("ENTITY_VALUE_INVALID"))
 
 

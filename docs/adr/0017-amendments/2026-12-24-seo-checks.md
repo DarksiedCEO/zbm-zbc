@@ -1,0 +1,35 @@
+# ADR 0017 amendment: SEO checks on supplied input
+
+Finished modules that need no fetcher, vendor, key or model are reached through one door. Test counts:
+[docs/test-counts.md](../../test-counts.md). Nothing here is in force: the door is shut until Andre releases it.
+
+## Rules
+
+1. `capability:checks` is engaged from the first start; only Andre's recorded release opens it. The global, write and
+   tenant switches apply too. There is no new environment variable.
+2. A client's check needs Andre's approval, a bound client id and Compliance's current activation, as its audit does.
+   It asks for no invoice. **Andre decides** whether checks are billed and at what price.
+3. The input is supplied, never fetched. It says who supplied it and the day it was observed (at most 30 days ago).
+   Only its SHA-256 is kept.
+4. `check_recorded` is on the ledger and the log before the answer leaves. At most 20 checks per tenant in 24 hours.
+5. An item that could not be judged is counted and makes the check PARTIAL, or INSUFFICIENT_EVIDENCE when none could.
+6. The client's own record must hold first-party values for what is compared; an inferred value is refused by name.
+7. A client sees results only in a document Andre releases. The document names every kind it does not cover as NOT
+   CHECKED, never uses a check that a later one replaced, and promises no ranking.
+
+## Wiring map
+
+| Entrypoint (`/seo/v1/tenants/{tid}`) | Adapter | Module | Stored as | Read by |
+|---|---|---|---|---|
+| `POST /checks/directory-listings` | `checks/directory_listings.py` | `citation_audit` (L4), `nap` | `check_recorded` | `GET /checks`, `POST /check-reports` |
+
+## Per check
+
+**directory-listings.** Compares name, address, phone and open status with the canonical record. The record gained one
+optional field, `postal_code`; Z Best Media's own record has none, because Andre never stated one, so its check is
+refused until he does. Websites are not compared: the record holds none.
+
+## Not proven
+
+No check has judged real client data. That a listing was copied correctly from a directory rests on whoever supplied
+it.

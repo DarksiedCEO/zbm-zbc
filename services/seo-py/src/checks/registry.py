@@ -1,0 +1,7 @@
+"""The checks this service offers, in the order the client document lists them. One line per wired module."""
+
+from __future__ import annotations
+
+from checks import directory_listings
+
+CHECKS = {c.kind: c for c in (directory_listings.CHECK,)}

@@ -35,6 +35,7 @@ from starlette.concurrency import run_in_threadpool
 
 import config as config_mod
 import models as m
+from checks.registry import CHECKS
 from errors import Forbidden, Invalid, NotFound, SeoError
 from founder import HEADER as FOUNDER_HEADER
 from founder import FounderGate
@@ -496,6 +497,31 @@ def create_app(service: SeoService, settings: config_mod.Settings) -> FastAPI:
     def audit(aid: str, scope: tuple = Depends(scoped("dashboard", "seo_agent", "hub", "finance_31",
                                                       "compliance_38"))) -> dict:
         return svc.audit_view(scope[1], _id(aid), full=scope[0] != "finance_31")
+
+    # ------------------------------------------------------------------ checks on supplied input (svc_checks.py)
+
+    def check_route(kind: str) -> Callable:
+        def run(request: Request, req: dict = Depends(body(CHECKS[kind].model)),
+                scope: tuple = Depends(scoped("dashboard", "seo_agent"))) -> dict:
+            return svc.run_check(scope[0], scope[1], kind, req, andre=andre_if_presented(request))
+        return run
+
+    for check_kind in CHECKS:
+        app.post(P + "/tenants/{tid}/checks/" + check_kind, dependencies=auth, status_code=201,
+                 name=f"check {check_kind}")(check_route(check_kind))
+
+    @app.get(P + "/tenants/{tid}/checks", dependencies=auth)
+    def checks(scope: tuple = Depends(scoped("dashboard", "seo_agent", "compliance_38"))) -> list:
+        return svc.checks_view(scope[1])
+
+    @app.get(P + "/tenants/{tid}/checks/{cid}", dependencies=auth)
+    def check(cid: str, scope: tuple = Depends(scoped("dashboard", "seo_agent", "compliance_38"))) -> dict:
+        return svc.check_view(scope[1], _id(cid))
+
+    @app.post(P + "/tenants/{tid}/check-reports", dependencies=auth, status_code=201)
+    def check_report(req: dict = Depends(body(m.CheckReportCreate)), who: str = Depends(andre),
+                     scope: tuple = Depends(scoped("dashboard"))) -> dict:
+        return svc.render_check_report(scope[1], req)
 
     # ------------------------------------------------------------------ first-party log ingests (Wave 2)
 

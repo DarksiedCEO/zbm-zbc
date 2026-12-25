@@ -1,0 +1,15 @@
+[
+ {"file":"src/svc_tenants.py","old":"s[\"capability\"].get(capability, capability in DEFAULT_OFF)","new":"s[\"capability\"].get(capability)","tests":"tests/test_checks.py"},
+ {"file":"src/svc_checks.py","old":"if not andre:","new":"if False:","tests":"tests/test_checks.py"},
+ {"file":"src/svc_checks.py","old":"None if client is None else self._verify_compliance(client)","new":"None","tests":"tests/test_checks.py"},
+ {"file":"src/svc_checks.py","old":"(now.domains, now.record) != (ctx.domains, ctx.record)","new":"False","tests":"tests/test_checks.py"},
+ {"file":"src/svc_checks.py","old":"if c is None or c[\"tenant_id\"] != tid:","new":"if c is None:","tests":"tests/test_checks.py"},
+ {"file":"src/svc_checks.py","old":">= PER_DAY","new":"> PER_DAY","tests":"tests/test_checks.py"},
+ {"file":"src/svc_checks.py","old":"c[\"tenant_id\"] == tid and parse_iso","new":"parse_iso","tests":"tests/test_checks.py"},
+ {"file":"src/svc_checks.py","old":"if not 0 <= age <= INPUT_MAX_AGE_DAYS:","new":"if age > INPUT_MAX_AGE_DAYS:","tests":"tests/test_checks.py"},
+ {"file":"src/svc_checks.py","old":"latest[c[\"kind\"]] != c[\"check_id\"]","new":"False","tests":"tests/test_checks.py"},
+ {"file":"src/svc_checks.py","old":"if rec[\"document_sha256\"] != digest:","new":"if False:","tests":"tests/test_checks.py"},
+ {"file":"src/checks/__init__.py","old":" or held[f][\"authority\"] not in FIRST_PARTY","new":"","tests":"tests/test_checks.py"},
+ {"file":"src/checks/__init__.py","old":"\"PARTIAL\" if not_judged else \"OK\"","new":"\"OK\"","tests":"tests/test_checks.py"},
+ {"file":"src/svc_entity.py","old":"if field == \"postal_code\" and not _ZIP.fullmatch(value):","new":"if False:","tests":"tests/test_checks.py"}
+]
