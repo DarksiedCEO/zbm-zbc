@@ -579,16 +579,17 @@ class Crawl:
         if row["status"] != 200:
             return []
         name = facts["template"] = row["template"] or self._template(row, extract)
-        t = self.store.template(self.id, name)
-        looks = self.store.one("SELECT count(*) FROM url WHERE crawl=? AND kind='LOOK'", self.id)[0]
-        if not self.own_site or looks >= self.config.second_look_pages:
-            return []
-        drawn = zlib.crc32((self.id + "look" + row["key"]).encode()) % LOOK_ONE_IN == 0
-        if t["looks"] >= LOOKS_MAX or not (t["looks"] < LOOKS_FIRST or drawn):
-            return []
-        self.store.chosen(self.id, name)
+        with self.store.tx():                          # looked up and counted in one: never one too many
+            if not self.own_site or not self._choose(row, self.store.template(self.id, name)):
+                return []
+            self.store.chosen(self.id, name)
         page = urls.parse(row["url"])
         return [Found(Url(page.url, page.key + "#look", page.host, page.gate), kind="LOOK", found_on=row["url"])]
+
+    def _choose(self, row: sqlite3.Row, t: sqlite3.Row) -> bool:
+        chosen = self.store.one("SELECT sum(looks) FROM template WHERE crawl=?", self.id)[0]
+        drawn = zlib.crc32((self.id + "look" + row["key"]).encode()) % LOOK_ONE_IN == 0
+        return chosen < self.config.second_look_pages and t["looks"] < LOOKS_MAX and (t["looks"] < LOOKS_FIRST or drawn)
 
     def _compare(self, row: sqlite3.Row, extract: dict | None) -> None:
         page = self.store.row(self.id, row["key"].removesuffix("#look"))

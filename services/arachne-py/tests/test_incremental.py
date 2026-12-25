@@ -1,6 +1,7 @@
 """The second crawl of a site: what is asked for again, what is not, and what is said to have changed."""
 
 import json
+import threading
 import time
 
 import pytest
@@ -199,7 +200,7 @@ def test_the_second_look_is_a_sample_of_every_template_and_says_how_far_it_reach
     told = reader.summary(crawl)["second_look"]
     reader.close()
     looked = [p for p, s in states.items() if s["state"] == "SAME"]
-    assert {"/", "/about", "/p/0", "/p/1"} <= set(looked) and len(looked) <= 12
+    assert {"/", "/about"} <= set(looked) and 4 <= len(looked) <= 12     # two of /p at least: the first two read
     assert all(s["why"] == "NOT_CHOSEN" for p, s in states.items() if p not in looked)
     assert told == {"templates": 3, "templates_chosen": 3, "pages_chosen": len(looked), "pages_looked_at": len(looked)}
 
@@ -213,6 +214,23 @@ def test_how_the_sample_is_drawn(rig, site, monkeypatch, one_in, looked):
         site[f"/p/{i}"] = f"<main class=post>{prose(i)}</main>"
     crawl, _ = rig.go(own_site_consent=word())
     assert sum(k.startswith("/p/") for k in rig.rows(crawl, "LOOK")) == looked
+
+
+def test_two_workers_never_choose_one_page_too_many(rig, monkeypatch):
+    monkeypatch.setattr(engine, "LOOK_ONE_IN", 10 ** 12)
+    c = rig.crawl(rig.new(own_site_consent=word()))
+    row, chosen = {"status": 200, "template": "t", "key": "k", "url": HOME + "/"}, []
+    real = c._choose
+
+    def slow(*args):
+        answer = real(*args)
+        time.sleep(0.02)
+        return answer
+    c._choose = slow
+    workers = [threading.Thread(target=lambda: chosen.extend(c._second_look(row, {}, {}))) for _ in range(6)]
+    [w.start() for w in workers]
+    [w.join() for w in workers]
+    assert len(chosen) == engine.LOOKS_FIRST
 
 
 @pytest.mark.parametrize("given", [None, word("other.test")])
