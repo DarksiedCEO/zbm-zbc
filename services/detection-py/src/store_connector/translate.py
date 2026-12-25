@@ -156,8 +156,19 @@ def _order(n: m.OrderNode, oid: str) -> tuple[Optional[Order], Optional[str], in
         return None, "schema_refused", zero_lines
 
 
-def translate(nodes: list) -> tuple[list[Order], dict]:
-    """(orders the agents can read, aggregate counts). Nothing per-order is kept beyond the Order itself."""
+def _gift_card(n: m.OrderNode) -> Optional[str]:
+    """Why codes used together cannot be judged on this order, or None. Codes do not count for a gift card, but its
+    price is in the sum a code alone is worked out on, so a real stack looks like no more than one code (L14)."""
+    if len(n.discountApplications.nodes) < 2:
+        return None
+    flags = [getattr(li, "isGiftCard", None) for li in n.lineItems.nodes]
+    return "gift_card_line" if True in flags else "gift_card_flag_not_read" if None in flags else None
+
+
+def translate(nodes: list, *, gift_cards: bool = False) -> tuple[list[Order], dict]:
+    """(orders the agents can read, aggregate counts). Nothing per-order is kept beyond the Order itself.
+    ``gift_cards``: the read asked which lines are gift cards; an order with two or more codes and such a line, or a
+    line Shopify did not say it of, is left out. Off, the result is main's."""
     orders: list[Order] = []
     excluded: Counter = Counter()
     zero_lines = non_code_discounts = 0
@@ -206,6 +217,9 @@ def translate(nodes: list) -> tuple[list[Order], dict]:
         if non_code:
             non_code_discounts += non_code
             excluded["non_code_discount_present"] += 1
+            continue
+        if gift_cards and (reason := _gift_card(n)):
+            excluded[reason] += 1
             continue
         # One order's money is translated on its own: whatever it holds, a refusal excludes THAT order under a
         # disclosed reason and every other order in the read is still analysed (money lane r2, gremlin C2).

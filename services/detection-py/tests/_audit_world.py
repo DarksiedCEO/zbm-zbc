@@ -34,6 +34,8 @@ class Made:
     item: str = ""                  # the variant it holds; "" = one nobody else has
     test: bool = False
     cancelled: bool = False
+    gift: bool = False              # a gift card is in the basket too
+    no_id: bool = False             # the line has no variant id (a deleted item): the same as nothing, whatever its SKU
     copy: str = ""                  # "" | "same" | "later_refunded" | "undated_refunded"
 
 
@@ -64,10 +66,11 @@ def _node(o: Made, at: datetime) -> list[dict]:
     item = o.item or f"own-{o.n}"
     number = 1 + sum(ord(c) * 131 ** i for i, c in enumerate(item)) % 10 ** 12
     line = {"sku": item, "quantity": 1, "originalUnitPriceSet": money("100.00"),
-            "variant": {"legacyResourceId": str(number)}, "isGiftCard": False}
+            "variant": None if o.no_id else {"legacyResourceId": str(number)}, "isGiftCard": False}
+    gift = [{**line, "sku": "GIFT", "variant": {"legacyResourceId": "77"}, "isGiftCard": True}] * o.gift
     created = at - timedelta(days=o.age)
-    node = order(o.n, codes=apps, lines=[line], status=o.state, created=created, test=o.test, cancelled=o.cancelled,
-                 refunded="70.00" if o.state == "REFUNDED" else "0.00", extra={"updatedAt": _z(created)})
+    node = order(o.n, codes=apps, lines=[line, *gift], status=o.state, created=created, test=o.test,
+                 cancelled=o.cancelled, refunded="70.00" if o.state == "REFUNDED" else "0.00", extra={"updatedAt": _z(created)})
     if o.copy == "same":
         return [node, dict(node)]
     if o.copy:
@@ -147,7 +150,9 @@ def expected_stacked(w: World) -> Want:
         why = ("came back twice" if r is None else "test order" if r.test else "cancelled" if r.cancelled else
                "refund" if r.state in ("REFUNDED", "PARTIALLY_REFUNDED") else
                "not paid" if r.state in UNPAID and r.state != "PARTIALLY_PAID" else
-               "automatic" if r.other == "automatic" else "shipping" if r.other == "shipping" else None)
+               "automatic" if r.other == "automatic" else
+               "gift card" if r.gift and r.codes + (r.other == "shipping") >= 2 else
+               "shipping" if r.other == "shipping" else None)
         if why:
             left[why] += 1
             continue
@@ -158,6 +163,8 @@ def expected_stacked(w: World) -> Want:
 
 def expected_unpaid(w: World) -> Want:
     seen, left, looked, open_ = _seen(w), Counter(), 0, []
+    seen = [replace(o, item="") if o.no_id else replace(o, item=f"{o.item} and a gift") if o.gift and o.item else o
+            for o in seen]
     paid = [o for o in seen if (r := _resolved(o)) and r.state in ("PAID", "PARTIALLY_REFUNDED") and o.item
             and not o.test and not o.cancelled]
     used: set = set()
@@ -222,10 +229,10 @@ def random_world(seed: int) -> World:
         orders.append(Made(n, round(r.uniform(0.1, 55), 2), state, codes=r.choice((0, 0, 1, 2)),
                            other=r.choices(("", "automatic", "shipping"), (8, 1, 1))[0],
                            item=r.choice(("", "", "", "mug", "tee")), test=r.random() < .04,
-                           cancelled=r.random() < .04))
+                           cancelled=r.random() < .04, gift=r.random() < .1, no_id=r.random() < .15))
     for i in range(r.randint(0, 3)):
         orders.append(Made(900 + i, round(r.uniform(8, 50), 2), codes=2,
-                           copy=r.choice(("same", "undated_refunded"))))
+                           copy=r.choice(("same", "later_refunded", "undated_refunded"))))
     links = tuple(Link(n, r.choice(("good", "gone", "draft", "empty", "full", "typed", "page")))
                   for n in range(1, r.randint(1, 20)))
     return World(tuple(orders), links, sold_out=r.randint(0, 3), free=r.randint(0, 2))

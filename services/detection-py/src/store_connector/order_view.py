@@ -16,7 +16,7 @@ reset partway), and its copies can disagree (AUTHORIZED on page 1, PAID on page 
     The place in the read proves nothing about which is later.
 
 A field only one copy carries is not compared: it is a field one form of the query selected and the other did not
-(the customer form given up between the two pages), never a disagreement.
+(a form given up between the two pages), never a disagreement. The same holds for the line fields the audit adds.
 
 Every check of the store sync consumes only this view (store_connector.service), main's ``translate`` too since round 2
 (L8: a PAID copy with a stacked discount kept its figure although a later copy said REFUNDED). ``translate`` itself is
@@ -28,6 +28,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from pydantic import BaseModel
+
+from .orders_query import SELECTIONS
 
 CONFLICT_REASON = "order_copies_conflict"        # the coded reason each RR check's ``left_out`` uses
 DUPLICATE_REASON = "duplicate_in_read"           # an extra identical copy (the name every check already used)
@@ -55,6 +57,7 @@ class OrderView:
 
 
 CHANGED = "updatedAt"
+LINE_KEYS = tuple(SELECTIONS[k].field for k in ("line_variant.variant", "line_gift_card.isGiftCard"))
 
 
 def _agree(copies: list) -> bool:
@@ -69,12 +72,24 @@ def _latest(group: list) -> BaseModel | None:
     stamps = [getattr(n, CHANGED, None) for n in group]
     if None in stamps:
         return None
-    last = [n for n, t in zip(group, stamps) if t == max(stamps)]
-    return last[0] if _agree([_fields(n) for n in last]) else None
+    newest = max(stamps)
+    last = [n for n, t in zip(group, stamps) if t == newest]
+    return last[0] if _agree(_contents(last)) else None
 
 
 def _fields(node: BaseModel) -> dict:
     return node.model_dump(mode="json")
+
+
+def _contents(group: list) -> list:
+    """Every copy as plain data, each line without the audit fields that not every copy was asked for."""
+    dumped = [_fields(n) for n in group]
+    for key in LINE_KEYS:
+        if not all(key in line for d in dumped for line in d["lineItems"]["nodes"]):
+            for d in dumped:
+                for line in d["lineItems"]["nodes"]:
+                    line.pop(key, None)
+    return dumped
 
 
 def build(nodes) -> OrderView:
@@ -89,7 +104,7 @@ def build(nodes) -> OrderView:
         copies.setdefault(n.legacyResourceId, []).append(n)
     orders, conflicted, duplicates = [], [], 0
     for group in copies.values():                       # dicts keep first-insertion order: first-copy order
-        keep = group[0] if len(group) == 1 or _agree([_fields(n) for n in group]) else _latest(group)
+        keep = group[0] if len(group) == 1 or _agree(_contents(group)) else _latest(group)
         if keep is not None:
             orders.append(keep)
             duplicates += len(group) - 1

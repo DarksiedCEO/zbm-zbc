@@ -556,6 +556,17 @@ def _judged_section(accounts: dict[str, Account]) -> str:
             f'judge, and what we had to leave out.</p><ul class="list">{"".join(items)}</ul></section>')
 
 
+# store_coverage.order_fields_refused (store_connector/orders_query.AUDIT_GROUPS) -> what that means for the reader
+REFUSED_FIELDS = {
+    "line_variant": "Shopify did not tell us which product each order line is. So unpaid orders are shown one by one, "
+                    "and we could not see whether a later paid order has the same items.",
+    "line_gift_card": "Shopify did not tell us which order lines are gift cards. So orders with two or more discount "
+                      "codes were left out.",
+    "order_changed": "Shopify did not tell us when each order last changed. So an order that came twice with different "
+                     "content was left out.",
+}
+
+
 def _not_checked(rep: dict, accounts: dict[str, Account]) -> str:
     out, notes = [], R.without_figure_lines(rep)
     if rep["window"].get("lookback_limited_by_scope"):
@@ -563,6 +574,7 @@ def _not_checked(rep: dict, accounts: dict[str, Account]) -> str:
     if (rep.get("payment_counts") or {}).get("customer_matching_not_covered"):
         notes.append("Shopify did not let us compare customers between orders, so unpaid and paid orders were matched "
                      "by their items only.")
+    notes += [REFUSED_FIELDS.get(g, "Shopify did not give us one of the facts we asked for.") for g in rep.get("refused", ())]
     if notes:
         out.append(f'<ul class="list">{"".join(f"<li>{_t(n)}</li>" for n in notes)}</ul>')
     others = [_name(a["agent_id"]) for a in rep["agents"] if a["agent_id"] not in R.FIRST_REPORT_AGENTS]
@@ -713,6 +725,10 @@ def render_html(scan: dict, *, sample: bool = False, max_bytes: int = MAX_HTML_B
     rep = R.first_report(scan)
     accounts = R.scan_accounts(scan)
     rep["coverage_zone"] = {"store_timezone": scan["store_coverage"].get("store_timezone")}
+    refused = scan["store_coverage"].get("order_fields_refused") or []
+    if not isinstance(refused, list) or not all(isinstance(g, str) for g in refused):
+        raise R.ReportInputError("the list of refused order fields is not readable")
+    rep["refused"] = sorted(set(refused))
     rep["taken_at"] = scan["store_coverage"].get("taken_at")
     if not all(isinstance(rep[k], str) and rep[k] for k in ("scan_id", "shop", "snapshot_id")):
         raise R.ReportInputError("the scan does not name itself, its store or its store read")

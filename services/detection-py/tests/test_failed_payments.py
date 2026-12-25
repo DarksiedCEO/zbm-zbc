@@ -16,12 +16,11 @@ from fastapi.testclient import TestClient
 import api
 import rr_report
 from _payment_kind import kind, no_figure_in
-from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, money, order,
-                          write_connections, write_secret)
+from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, audit_nodes, conn, money,
+                          order, write_connections, write_secret)
 from agents import failed_payments as fp
 from conftest import TEST_SERVICE_TOKEN
 from safety.hallucination_check import check as hallucination_check
-from store_connector import shopify_models as m
 from store_connector.payments import translate_payments
 from store_connector.service import StoreService, payment_checks_enabled
 from zbm_schema import EvidenceClass, LeakCategory
@@ -37,7 +36,7 @@ def _fixture(name: str) -> dict:
 
 
 def _nodes(raw: list) -> list:
-    return [m.OrderNode.model_validate_json(json.dumps(n)) for n in raw]
+    return audit_nodes(raw)
 
 
 def _line(sku: str, qty: int, price: str) -> dict:

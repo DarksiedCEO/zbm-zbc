@@ -26,6 +26,7 @@ STACKED_WORDS = {
     "targeted_discount_code_not_modelled": "some_items_code", "per_item_fixed_discount_not_modelled": "some_items_code",
     "discount_code_format": "odd_code", "zero_value_code": "odd_code",
     "discount_allocation_unmatched": "sums_differ", "discount_total_mismatch": "sums_differ",
+    "gift_card_line": "gift_card_line", "gift_card_flag_not_read": "record_unreadable",
     "recorded_discount_exceeds_subtotal": "sums_differ", "schema_refused": "record_unreadable",
 }
 

@@ -62,6 +62,11 @@ already read are also turned into payment-state records (``store_connector.payme
 ``payments`` list, the coverage note a ``payments`` count object and ``failed-payments-v1`` as covered. Off, the
 snapshot is exactly as before.
 
+The audit's own order fields (red team round 2: L7, L8, L14): with the payment or the catalog checks on, the orders
+query also asks when an order last changed (``updatedAt``), which variant a line is and whether it is a gift card. Each
+of the three may be refused by Shopify without the others: what is missing is named in the coverage note
+(``order_fields_refused``) and every rule that needs it has its safe answer (order_view.py, payments.py, translate.py).
+
 Customer matching for the payment checks (Andre's approval, Dec 9 2026): only when the service was ALSO built with
 ``payment_customer_matching_enabled`` (environment ``RR_STORE_PAYMENT_CUSTOMER_MATCHING_ENABLED=1``; default off; it
 does nothing while the payment checks are off). The orders query then adds ``customer { id }`` and nothing else; the id
@@ -567,17 +572,20 @@ class StoreService:
             session.exchange_client_credentials(secrets_held[0], secrets_held[1])
         session.preflight()
         ship_fee_on = self._ship_fee_on(conn)
+        audit = self._payments_enabled or with_catalog
         read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days,
                                    max_orders=conn.budget.max_orders,
                                    max_cost_points=conn.budget.max_cost_points,
                                    shipping_fee=ship_fee_on,
+                                   # what the client's audit needs beyond main's fields; off, the call is main's
+                                   **({"audit_fields": True} if audit else {}),
                                    # the decided bool itself, never a literal (rt-gremlin G3); off: the call is main's
                                    **({"with_customer": self._customer_matching} if self._customer_matching else {}))
         # Every check reads ONLY the order view (docs/rr/contracts/order-identity.md): one node per order id, the latest
         # copy where copies differ, and an order whose copies do not say which is later left out (for payments kept as a
         # possible payer only). main's translate is unchanged; what the view took away is added to its counts.
         view = order_view.build(read.orders)
-        orders, counts = translate(list(view.orders))
+        orders, counts = translate(list(view.orders), **({"gift_cards": True} if audit else {}))
         accounts = {}
         counts["orders_read"] = len(read.orders)
         counts["orders_excluded"] = view.disclose({"left_out": counts["orders_excluded"]})["left_out"]
@@ -609,7 +617,7 @@ class StoreService:
                 payments = payments[0], view.disclose(payments[1])
                 if read.customer_form_refused is not None:
                     payments[1]["customer_matching_not_covered"] = read.customer_form_refused
-        if payments is not None or catalog is not None:     # both switches off: the snapshot is main's
+        if audit:                                           # both switches off: the snapshot is main's
             accounts[check_accounts.STACKED] = check_accounts.stacked(view, counts["orders_excluded"],
                                                                       read.truncated_by)
         if payments is not None:
@@ -704,6 +712,8 @@ class StoreService:
         without_figure = orders_without_figure(order_view.build(read.orders).orders)
         if without_figure:                  # absent when every order may have a figure (the note is then main's)
             coverage["orders_without_figure"] = without_figure
+        if read.fields_refused:             # the audit's fields Shopify did not give (orders_query.AUDIT_GROUPS)
+            coverage["order_fields_refused"] = list(read.fields_refused)
         hashed_extra: dict = {}
         if accounts:                        # docs/rr/contracts/check-account.md: opened here, closed by each check
             hashed_extra["accounts"] = {k: [a.model_dump(mode="json") for a in v] for k, v in accounts.items()}

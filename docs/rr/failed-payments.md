@@ -26,7 +26,7 @@ built; whether it ships is Andre's call (question Q-I2 in `/home/claude/briefs/f
 | `test` | test orders are left out |
 | `currencyCode` | non-USD orders are left out (as everywhere in Revenue Recovery) |
 | `displayFinancialStatus` | the payment state: `AUTHORIZED`, `PENDING`, `PARTIALLY_PAID`, `EXPIRED`, `VOIDED` are checked; `PAID`, `PARTIALLY_REFUNDED`, `REFUNDED` mark a completed purchase (re-order matching) |
-| `lineItems { sku quantity currentQuantity originalUnitPriceSet }` + `pageInfo.hasNextPage` | the merchandise amount and the item signature for re-order matching |
+| `lineItems { quantity currentQuantity originalUnitPriceSet variant { legacyResourceId } }` + `pageInfo.hasNextPage` | the merchandise amount and the item signature for re-order matching (the variant is a field group of its own that Shopify may refuse: then nothing is matched) |
 | `totalDiscountsSet` | subtracted from the merchandise amount |
 | `totalRefundedSet`, `edited` | an order with a refund or an edit has no exact merchandise amount |
 
@@ -89,20 +89,21 @@ state (`zbm_schema/payments.py`, `OrderPaymentState`). Nothing about a person is
 - `same_items_paid_at`: the `createdAt` of that matched paid order (set exactly when `completed_by_paid`); a
   hand-built record may carry it with `open`, and the check judges it the same way (inside the grouping window).
 - `items_key`: an opaque key of the item signature (first 24 hex characters of a SHA-256 over the signature): equal
-  items give equal keys; null when the order has no signature. `sku_keys`: one such key per distinct sku, sorted (at
-  most 50); a line **without a sku** gives the key of the empty sku, the **unknown-item key**
-  (`zbm_schema.payments.UNKNOWN_ITEM_KEY`): such an item cannot be compared, so it may be any item (AEGIS round 3,
-  F1). No item text is kept; keys are pseudonymous, not secret (skus are guessable).
+  items give equal keys; null when the order has no signature. `sku_keys`: one such key per distinct **variant**, sorted
+  (at most 50; the field keeps its old name), and none when a line has no variant id. A SKU is no identity since Dec 24
+  2026 (red team round 2, L7): shops leave it empty or use one for many items, and an unpaid order was then hidden behind
+  somebody else's paid one. No item text is kept; keys are pseudonymous, not secret (ids are guessable).
 - `shared_item_paid_at` (AEGIS round 3, F2): the `createdAt` of the order nearest in time to this one, before or
   after it, **in which money moved** (`PAID`, `PARTIALLY_REFUNDED`, `PARTIALLY_PAID`; first copies, not test,
-  cancelled or not, any currency; never the order itself) and that **may share an item** with it: a shared sku key, or the
-  unknown-item key on either side, or a paid order whose items cannot be read (no signature) which may share any item.
+  cancelled or not, any currency; never the order itself) and that **may share an item** with it: a shared key, or a
+  paid order with more lines than were read, which may share any item (`UNKNOWN_ITEM_KEY`). A paid line without a
+  variant id shares nothing.
   Null when there is none. A fully `REFUNDED` order is not one (the money went back).
 
-The item signature is the sorted multiset of (`sku` or empty, summed `quantity`, `originalUnitPriceSet.shopMoney`
-amount and currency) over the lines with a positive quantity, with quantities summed per (sku, unit price, currency)
+The item signature is the sorted multiset of (variant id, summed `quantity`, `originalUnitPriceSet.shopMoney`
+amount and currency) over the lines with a positive quantity, with quantities summed per (variant id, unit price, currency)
 first, so one line of quantity 2 equals two lines of quantity 1 (AEGIS round 1, item 3b). An order whose lines run past
-one page (`hasNextPage`) or that has no such line has no signature and is grouped with nothing. The read is
+one page (`hasNextPage`), that has no such line, or that has a line without a variant id has no signature and is grouped with nothing. The read is
 newest-first (`sortKey: CREATED_AT, reverse: true`), so every order created after a checked order is in the same read
 even when the read was cut short (an order created before the oldest one read is not seen).
 
@@ -283,9 +284,9 @@ year (an open authorization is a state at the read, not a rate over the window),
 | Customer re-ordered the same items and paid after the failure (within the grouping window, 7 days by default) | the paid order completes the one attempt nearest before it (disclosed in the report); another capturable authorization of the intent keeps an ESTIMATED figure |
 | A paid order of the same items created BEFORE the failure | completes nothing (AEGIS r2 item 3); within the window the figure is ESTIMATED "maybe paid" (r3 F2: a double submit) |
 | Paid or partly paid order sharing an item, other price or items, within the window (either side) | ESTIMATED "maybe paid" (r3 F2) |
-| Lines without a sku | the unknown-item key: may be any item, so it may be the same cart as, or paid by, any purchase (r3 F1) |
-| Retry with an added item or a changed price (shares a sku, within the window) | the later figure is ESTIMATED "may be the same cart" |
-| Same items split over lines differently (1 + 1 vs 2) | the same items (quantities summed per sku, unit price, currency) |
+| Lines without a variant id (deleted or typed-in item, field refused) | no match: the order stands for itself, nothing completes it |
+| Retry with an added item or a changed price (shares a variant, within the window) | the later figure is ESTIMATED "may be the same cart" |
+| Same items split over lines differently (1 + 1 vs 2) | the same items (quantities summed per variant, unit price, currency) |
 | Customer re-ordered with different items, quantities or a changed price | not completed: the old order is still reported, ESTIMATED when the re-order shares an item within the window (r3 F2); a re-order sharing no item is not recognised (needs the customer link, below) |
 | Authorization older than `authorized_observed_max_age_days` | finding kept, no figure: "authorization likely expired; recapture not assumed" |
 | A different customer bought the same items soon after | completes one attempt created before it (stated false negative for that attempt, counted in the report's disclosure line); other authorizations keep an ESTIMATED figure |

@@ -25,8 +25,8 @@ from fastapi.testclient import TestClient
 import api
 import rr_report
 from _payment_kind import kind, no_figure_in
-from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost, money, order,
-                          write_connections, write_secret)
+from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost, money,
+                          only_asked, order, plain, write_connections, write_secret)
 from agents import failed_payments as fp
 from conftest import TEST_SERVICE_TOKEN
 from safety.hallucination_check import check as hallucination_check
@@ -39,7 +39,8 @@ AUTH = {"Authorization": f"Bearer {TEST_SERVICE_TOKEN}"}
 ROUTE = "/agents/failed-payments/detect"
 CT = [{"sku": "CAT-TREE", "quantity": 1, "originalUnitPriceSet": money("120.00")}]
 CT_SALE = [{"sku": "CAT-TREE", "quantity": 1, "originalUnitPriceSet": money("110.00")}]
-NO_SKU = [{"sku": None, "quantity": 1, "originalUnitPriceSet": money("120.00")}]
+# no SKU, but an item Shopify knows (L7: without a variant id nothing is matched, test_orders_audit_fields.py)
+NO_SKU = [{"sku": None, "quantity": 1, "originalUnitPriceSet": money("120.00"), "variant": {"legacyResourceId": "7"}}]
 NO_REORDER = "no paid order of the same items was matched to this attempt"
 MAYBE_PAID = "may already be paid for; check before capturing"
 
@@ -64,7 +65,7 @@ class CustomerShopify(FakeShopify):
     def handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else {}
         q = getattr(m, "ORDERS_QUERY_WITH_CUSTOMER", None)
-        if q is None or body.get("query") != q:
+        if q is None or plain(body.get("query")) != q:
             return super().handle(request)
         self.requests.append(request)
         self.graphql_bodies.append(body)
@@ -75,7 +76,7 @@ class CustomerShopify(FakeShopify):
             n = dict(n)
             if n["legacyResourceId"] in self.customers:
                 n["customer"] = self.customers[n["legacyResourceId"]]
-            nodes.append(n)
+            nodes.append(only_asked(n, body["query"]))
         v = body["variables"]
         start = int(v["after"].split(":")[1]) if v["after"] else 0
         page = nodes[start:start + v["first"]]
@@ -306,7 +307,7 @@ def test_customer_switch_on_requests_exactly_customer_id_and_nothing_else(client
     assert not words & (set(m.FORBIDDEN_FIELDS) - {"customer"})
     orders = [order(1, lines=CT, status="AUTHORIZED", created=d(5))]
     snap, _, _, svc, fake = run(client, tmp_path, monkeypatch, orders, customers={"5001": CA}, **ON)
-    queries = [b["query"] for b in fake.graphql_bodies]
+    queries = [plain(b["query"]) for b in fake.graphql_bodies]
     assert queries == [m.PREFLIGHT_QUERY, m.ORDERS_QUERY_WITH_CUSTOMER]
     assert svc.status("acme")["payment_customer_matching"] is True
     assert snap["coverage"]["payments"]["customer_compared"] is True
@@ -321,7 +322,7 @@ def test_customer_switch_off_sends_the_old_query_and_never_customer(client, tmp_
     sw = {"payment_checks_enabled": payments_on, "payment_customer_matching_enabled": not payments_on}
     svc = service(tmp_path, fake, **sw)
     svc.sync("acme")
-    assert [b["query"] for b in fake.graphql_bodies] == [m.PREFLIGHT_QUERY, m.ORDERS_QUERY]
+    assert [plain(b["query"]) for b in fake.graphql_bodies] == [m.PREFLIGHT_QUERY, m.ORDERS_QUERY]
     snap = json.loads(svc.snapshot("acme"))
     assert "payment_customer_matching" not in svc.status("acme")
     assert snap["coverage"]["customer_data"] == ("none collected: no customer, name, email, phone, address or IP was "

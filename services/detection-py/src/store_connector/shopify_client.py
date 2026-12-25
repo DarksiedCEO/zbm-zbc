@@ -68,10 +68,10 @@ class _TooCostly(Exception):
 
 
 class _FormRefused(Exception):
-    """The customer form of the orders query (Lane I customer matching) was refused: a GraphQL error answer other than
-    throttling, cost, shop state or a server error, or an envelope that does not parse. The read goes on with the plain
-    query; customer matching is NOT COVERED with ``reason`` (a fixed code of ours, never Shopify's text). Same pattern
-    as Lane J's refund form. Data the customer model refuses (a malformed customer node) is NOT this: the read fails
+    """A form of the orders query with a soft field group (the customer id, the audit's fields) was refused: a GraphQL
+    error answer other than throttling, cost, shop state or a server error, or an envelope that does not parse. The
+    read goes on with the widest form that Shopify takes (orders_query.narrower); a customer field given up makes
+    customer matching NOT COVERED with ``reason`` (a fixed code of ours, never Shopify's text). Data the customer model refuses (a malformed customer node) is NOT this: the read fails
     STORE_RESPONSE_INVALID, as before (tests/test_failed_payments_leak39.py)."""
 
     def __init__(self, reason: str):
@@ -115,6 +115,8 @@ class OrdersRead:
     # Lane I customer matching: why the customer form was given up, if it was (None: not asked for, or every page read
     # with it). When given up, some pages were read without the id, so no customer may be compared for this read.
     customer_form_refused: Optional[str] = None
+    # The audit's field groups (orders_query.AUDIT_GROUPS) asked for and given up during the read, sorted.
+    fields_refused: tuple = ()
 
 
 def _throttle_wait(cost: Optional[m.Cost]) -> float:
@@ -342,7 +344,8 @@ class ShopifySession:
         return data
 
     def read_orders(self, *, now: datetime, lookback_days: int, max_orders: int, max_cost_points: float,
-                    max_pages: int = 1000, shipping_fee: bool = False, with_customer: bool = False) -> OrdersRead:
+                    max_pages: int = 1000, shipping_fee: bool = False, with_customer: bool = False,
+                    audit_fields: bool = False) -> OrdersRead:
         """Orders created in the lookback window, newest first, capped. ``preflight`` must have run.
 
         ``shipping_fee`` (Lane N, default off): send ``ORDERS_QUERY_SHIPPING_FEE`` and parse ``OrderNodeShipFee``
@@ -367,15 +370,19 @@ class ShopifySession:
 
         Both on (integration-7): ``ORDERS_QUERY_SHIPPING_FEE_WITH_CUSTOMER``, each switch adding only its own fields.
 
+        ``audit_fields`` (the payment or the catalog checks on): updatedAt on the order, variant and isGiftCard on its
+        lines. With more than one soft group in the form, a refused page is asked again without one of them, then
+        without two (orders_query.narrower), and the first form Shopify accepts is used for the rest of the read:
+        everything said above about the customer form holds for whichever form was refused.
+
         Every form is the ONE composed query (orders_query.compose; docs/rr/contracts/orders-query.md) for the groups
         the switches turn on, so the bytes depend only on which switches are on. Both switches must be real booleans
         (C1): anything else is a TypeError before any request."""
-        groups = oq.groups_for_switches(shipping_fee=shipping_fee, customer=with_customer)
-        # a refused form drops its SOFT groups (contract: only customer_id among the wired ones); hard groups stay
-        soft = frozenset(g for g in groups if oq.GROUPS[g].soft)
-        forms = {True: m.orders_form(groups), False: m.orders_form(groups - soft)}
-        use_customer = with_customer
-        customer_refused: Optional[str] = None
+        asked = form = oq.groups_for_switches(shipping_fee=shipping_fee, customer=with_customer, audit=audit_fields)
+        next_forms: list = []                                # what is left to try since Shopify last refused a form
+        refused_why = ""                                     # why the form that began this search was refused
+        given_up: dict = {}                                  # group -> why, once a form without it was accepted
+        safe = 1                                             # the last page size it was accepted at
         limited = False
         if lookback_days > READ_ORDERS_WINDOW_DAYS and "read_all_orders" not in self.stats.granted_scopes:
             lookback_days, limited = READ_ORDERS_WINDOW_DAYS, True
@@ -384,7 +391,6 @@ class ShopifySession:
         orders: list = []
         after: Optional[str] = None
         size = m.ORDERS_PAGE_SIZE                            # the page size of the form in use
-        accepted: dict = {}                                  # form (True: customer) -> last size accepted, this read
         drop_to: Optional[int] = None                        # plain form on its first, normal size: if refused, here
         truncated: Optional[str] = None
         if self.stats.cost_points >= max_cost_points:
@@ -392,18 +398,24 @@ class ShopifySession:
         for _ in range(max_pages):
             self._check_alive()
             want = min(size, max_orders - len(orders))
-            query, model = forms[use_customer]
+            query, model = m.orders_form(form)
+            may_drop = any(oq.GROUPS[g].soft for g in form)
+            soft = may_drop and not given_up                 # one search in a read: later errors are errors
             try:
-                data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model, soft=use_customer)
+                data, cost = self._graphql(query, {"first": want, "after": after, "q": q}, model, soft=soft)
             except _FormRefused as e:
-                use_customer, customer_refused = False, e.reason
-                size, drop_to = self._plain_start(accepted, None)
+                if not next_forms:
+                    next_forms, refused_why = oq.narrower(form), e.reason
+                form = next_forms.pop(0)
+                size, drop_to = self._plain_start(safe, None)
                 self.stats.page_size_final = size
                 continue
             except _TooCostly as e:
-                if size == 1 and use_customer:
-                    use_customer, customer_refused = False, "customer_query_too_costly"
-                    size, drop_to = self._plain_start(accepted, e.requested)
+                if size == 1 and may_drop:
+                    if not next_forms:
+                        next_forms, refused_why = oq.narrower(form), "customer_query_too_costly"
+                    form = next_forms.pop(0)
+                    size, drop_to = self._plain_start(safe, e.requested)
                     self.stats.page_size_final = size
                     continue
                 if drop_to is not None:                       # the plain form's one refusal at its normal size
@@ -419,8 +431,9 @@ class ShopifySession:
                 self.stats.page_size_final = size
                 continue
             self.stats.pages += 1
-            accepted[use_customer] = want
-            drop_to = None
+            safe, drop_to, next_forms = want, None, []
+            for g in asked - form:
+                given_up.setdefault(g, refused_why)
             conn = data.orders
             if len(conn.nodes) > want:
                 raise StoreError("STORE_RESPONSE_INVALID")
@@ -444,16 +457,15 @@ class ShopifySession:
             truncated = "max_pages"
         return OrdersRead(orders=orders, truncated_by=truncated, window_start=start, lookback_days=lookback_days,
                           lookback_limited_by_scope=limited, stats=self.stats,
-                          customer_form_refused=customer_refused if with_customer else None)
+                          customer_form_refused=given_up.get(oq.CUSTOMER_ID),
+                          fields_refused=tuple(sorted(set(given_up) & set(oq.AUDIT_GROUPS))))
 
     @staticmethod
-    def _plain_start(accepted: dict, refused_cost: Optional[float]) -> tuple[int, Optional[int]]:
-        """(page size, size to drop to on a cost refusal) for the plain form after the customer form is given up
-        (Q-ORF-1). Known safe: the size the customer form (a superset of the plain form) was last accepted at, else
-        1. A cost refusal of the customer form at or under the documented single-query cap means Shopify's limit here
+    def _plain_start(safe: int, refused_cost: Optional[float]) -> tuple[int, Optional[int]]:
+        """(page size, size to drop to on a cost refusal) for a narrower form after a wider one is given up (Q-ORF-1).
+        ``safe``: the size the wider form (a superset) was last accepted at, else 1. A cost refusal of the customer form at or under the documented single-query cap means Shopify's limit here
         is lower than documented: start at the known-safe size, never above (rt-siphon). Otherwise start at the normal
         size, refused at most once before dropping to the known-safe size."""
-        safe = accepted.get(True) or 1
         if refused_cost is not None and refused_cost <= MAX_SINGLE_QUERY_COST:
             return safe, None
         return m.ORDERS_PAGE_SIZE, safe

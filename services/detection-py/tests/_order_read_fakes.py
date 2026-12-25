@@ -13,7 +13,7 @@ import tempfile
 
 import _gql_cost as gq
 import _shipfee_fixtures as sfx
-from _store_fakes import NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost, in_window
+from _store_fakes import NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost, in_window, only_asked
 from _store_fakes import write_connections, write_secret
 from store_connector.service import StoreService
 
@@ -52,10 +52,12 @@ class AnyFormShopify(FakeShopify):
             n.setdefault("totalPriceSet", {"shopMoney": {"amount": "100.00", "currencyCode": "USD"},
                                            "presentmentMoney": {"amount": "100.00", "currencyCode": "USD"}})
             n.setdefault("shippingLines", {"pageInfo": {"hasNextPage": False}, "nodes": []})
+            n = only_asked(n, query)
             nodes.append({k: v for k, v in n.items() if k in want})
         v = body["variables"]
         if self.pager is not None:
             page, has_next, end = self.pager(self, nodes, v, idx)
+            page = [only_asked(n, query) for n in page]
         else:
             start = int(v["after"].split(":")[1]) if v["after"] else 0
             page = nodes[start:start + v["first"]]

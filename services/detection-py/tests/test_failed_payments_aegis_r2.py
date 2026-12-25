@@ -18,7 +18,6 @@ hand under that rule and say so ("AEGIS r3 F2").
 
 from __future__ import annotations
 
-import json
 import random
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -29,12 +28,11 @@ from fastapi.testclient import TestClient
 import api
 import rr_report
 from _payment_kind import kind, no_figure_in
-from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, money, order,
-                          write_connections, write_secret)
+from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, audit_nodes, conn, money,
+                          order, write_connections, write_secret)
 from agents import failed_payments as fp
 from conftest import TEST_SERVICE_TOKEN
 from safety.hallucination_check import check as hallucination_check
-from store_connector import shopify_models as m
 from store_connector.payments import translate_payments
 from store_connector.service import StoreService
 from zbm_schema import Finding
@@ -357,7 +355,7 @@ def test_record_model_refuses_unsorted_sku_keys_and_completed_without_a_time():
 
 def test_records_carry_opaque_keys_and_no_item_text():
     raw = [order(1, lines=CT_TOY, status="AUTHORIZED", created=d(4))]
-    (rec,), _ = translate_payments([m.OrderNode.model_validate_json(json.dumps(n)) for n in raw])
+    (rec,), _ = translate_payments(audit_nodes(raw))
     dumped = rec.model_dump_json()
     assert "CAT-TREE" not in dumped and "TOY" not in dumped
     assert rec.items_key is not None and len(rec.sku_keys) == 2
@@ -404,7 +402,7 @@ def test_seeded_property_no_capturable_authorization_without_a_figure_and_one_ob
     rng = random.Random(20261209)
     window = fp.intent_window(fp.DEFAULT_RULES)
     for _ in range(400):
-        recs, _ = translate_payments([m.OrderNode.model_validate_json(json.dumps(n)) for n in _random_store(rng)])
+        recs, _ = translate_payments(audit_nodes(_random_store(rng)))
         findings = fp.detect(recs, client_id="acme", as_of=NOW)
         by_id = {r.order_id: r for r in recs}
         figured = {f.entity_id for f in findings if kind(f) != "none"}

@@ -16,7 +16,8 @@ import httpx
 import pytest
 
 from _store_fakes import (CATALOG_SCOPES, CC_ID, CC_SECRET, NOW, TOKEN, AllowCompliance, Clock, FakeShopify,
-                          MemoryLedger, conn, load_catalog_fixture, order, write_connections, write_secret)
+                          MemoryLedger, conn, load_catalog_fixture, order, plain, write_connections,
+                          write_secret)
 from store_connector import shopify_models as m
 from store_connector.catalog import translate_catalog
 from store_connector.config import Secret, catalog_reads_enabled, load_connections
@@ -64,7 +65,7 @@ def _fake(name="planted", scopes=CATALOG_SCOPES, **kw) -> FakeShopify:
 
 
 def _queries(fake: FakeShopify) -> list[str]:
-    return [b["query"] for b in fake.graphql_bodies]
+    return [plain(b["query"]) for b in fake.graphql_bodies]
 
 
 # ---- the scope policy ----------------------------------------------------------------------------------------

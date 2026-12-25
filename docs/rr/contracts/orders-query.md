@@ -68,7 +68,18 @@ are UNVERIFIED against Shopify's docs (see "Open items"). Nothing here was check
 | `refunds` | J (refund anomalies, RQ-4) | `RR_STORE_REFUND_CHECKS_ENABLED` | `refunds.totalPriceSet`: `totalPriceSet { shopMoney }` (subsumed by `shipping_fee.totalPriceSet`). `refunds.refunds`: `refunds(first: 5) { refundLineItems(first: 25) {...} orderAdjustments(first: 10) {...} }`. `refunds.lineItemId`: `id` on each line item | **no**: declared from Lane J's head d8dbb47, which is not merged here | soft (Lane J's design): dropped, plain form, refund check NOT COVERED |
 | `shipping_fee` | N (shipping and fee leaks) | `RR_STORE_SHIPPING_FEE_CHECKS_ENABLED` and at least one configured shipping-fee rule for the client | `shipping_fee.presentmentCurrencyCode`, `shipping_fee.totalPriceSet` (`shopMoney` and `presentmentMoney`), `shipping_fee.shippingLines` (`first: 5`; `code`, `originalPriceSet`, `discountedPriceSet`) | yes | hard: a refusal fails the read closed (as before) |
 
-Lanes O, R and S have no group yet (not built). Lane I's payment checks and Lanes C, E and L read only main's fields.
+| `line_variant` | the client's audit (L7: the same item is the same variant, never the same SKU) | `RR_STORE_PAYMENT_CHECKS_ENABLED` or `RR_STORE_CATALOG_READS_ENABLED` (with the connection's `catalog_reads`) | `line_variant.variant`: `variant { legacyResourceId }` on each line item | yes | soft: no order is matched with another by its items |
+| `line_gift_card` | the client's audit (L14) | `RR_STORE_PAYMENT_CHECKS_ENABLED` or `RR_STORE_CATALOG_READS_ENABLED` | `line_gift_card.isGiftCard`: `isGiftCard` on each line item | yes | soft: an order with two or more codes is left out, and counted |
+| `order_changed` | the client's audit (L8) | `RR_STORE_PAYMENT_CHECKS_ENABLED` or `RR_STORE_CATALOG_READS_ENABLED` | `order_changed.updatedAt`: `updatedAt` after `createdAt` | yes | soft: copies of an order that differ are left out of every check |
+
+**Which field did Shopify refuse?** It does not say in a form we may trust, so the client tries: the refused page is asked
+again without one soft group, then without two, and so on (`orders_query.narrower`), and the first form Shopify accepts is
+used from there on. No field is lost for another's sake. There is one such search in a read: once a field was given up,
+a later error is no refusal of a field and fails the read (H5). A refusal costs one request and no points. What was given up is
+`customer_form_refused` (with the reason) and `fields_refused`; the coverage note then has `order_fields_refused`.
+
+Lanes O, R and S have no group yet (not built). Lane I's payment checks and Lanes C, E and L read main's fields; with the payment or the catalog checks on, the
+three audit groups come with them.
 
 The customer id is used for matching only. It is read-only, never appears in findings, reports, logs or the ledger in
 readable form, and sits behind its own switch, which is off by default (day brief Dec 11). One `customer_id` group
@@ -90,17 +101,29 @@ it against this table, so the numbers cannot drift from the code.
 |---|---|---|---|---|
 | `(none)` | yes | 381 | 3792 | 2 |
 | `customer_id` | yes | 382 | 3802 | 2 |
+| `line_variant` | yes | 431 | 4292 | 2 |
 | `refunds` | no | 1060 | 10582 | 0 |
 | `shipping_fee` | yes | 411 | 4092 | 2 |
+| `customer_id+line_variant` | yes | 432 | 4302 | 2 |
 | `customer_id+refunds` | no | 1061 | 10592 | 0 |
 | `customer_id+shipping_fee` | yes | 412 | 4102 | 2 |
+| `line_variant+refunds` | no | 1110 | 11082 | 0 |
+| `line_variant+shipping_fee` | yes | 461 | 4592 | 2 |
 | `refunds+shipping_fee` | no | 1088 | 10862 | 0 |
+| `customer_id+line_variant+refunds` | no | 1111 | 11092 | 0 |
+| `customer_id+line_variant+shipping_fee` | yes | 462 | 4602 | 2 |
 | `customer_id+refunds+shipping_fee` | no | 1089 | 10872 | 0 |
+| `line_variant+refunds+shipping_fee` | no | 1138 | 11362 | 0 |
+| `customer_id+line_variant+refunds+shipping_fee` | no | 1139 | 11372 | 0 |
+
+`line_gift_card` and `order_changed` are one plain field each: the estimator prices them at 0, so they are not in the
+table.
 
 Rules the tests enforce:
 - every WIRED combination fits 1,000 points at page size 1;
 - a group may be marked wired only if EVERY combination containing it fits at page size 1;
-- adding any group raises the cost (no group is free, so none can hide in another's budget).
+- adding any group raises the cost, but for the two plain fields, which must add exactly 0 (none can hide in another's
+  budget).
 
 What the estimate says, if the rule is right (both need the docs check):
 - **Lane J's refund group does not fit even one order per page** (about 1,060 points; `refunds(first: 5)` x
@@ -125,9 +148,8 @@ What the estimate says, if the rule is right (both need the docs check):
    one, or widen the shared selection. Never select the same field twice.
 3. Add a `FieldGroup`: lane, every environment switch that must be on, the selection keys, `wired=False`, and `soft`.
    Soft means a refusal drops the group and the lane is NOT COVERED. Hard means a refusal fails the read.
-   `read_orders` re-asks a refused page without ALL soft groups (`GROUPS[g].soft`), and its refusal reasons
-   name the customer. So only one wired group may be soft (a test enforces this). Wiring a second one (Lane J's
-   `refunds`) first needs per-group peeling and reasons, as Lane J's head does (customer first, then refunds).
+   Any number of wired groups may be soft: `orders_query.narrower` gives them up one at a time (since Dec 24 2026).
+   `refunds` has its place in that order already.
 4. Add the group to `groups_for_switches` as a keyword-only `bool` with default `False`, so existing callers send
    exactly what they did.
 5. Write the response node model (`extra="forbid"`) for every wired combination that includes the group, and add
@@ -168,6 +190,10 @@ Merging Lane J (head d8dbb47, owned by another engineer, still changing):
   connector refuses that scope today, and the scope change is Andre's decision).
 - **D13**: whether a merged or deleted customer keeps the same id across orders.
 - **D14**: query cost of `orderAdjustments(first: 10)` and `customer { id }` per order.
+- **D15**: `Order.updatedAt`: name, and that it moves on a payment, a refund and an edit.
+- **D16**: `LineItem.variant { legacyResourceId }`: name, null for a deleted or custom item, whether it needs
+  `read_products`.
+- **D17**: `LineItem.isGiftCard`: name.
 - **OQ-COST**: Shopify's per-field requested-cost rule. The table above is an estimate.
 - **OQ-COST-DA**: the estimator counts the unbounded `LineItem.discountAllocations` list (no `first:`) as ONE object
   (`UNBOUNDED_LIST_FACTOR = 1`). This assumption is load-bearing: if Shopify sizes it as 5 or more objects, main's own

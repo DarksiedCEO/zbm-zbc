@@ -16,7 +16,7 @@ import pytest
 
 import _shipfee_fixtures as sfx
 from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost,
-                          write_connections, write_secret)
+                          only_asked, plain, write_connections, write_secret)
 from store_connector import shopify_models as m
 from store_connector.service import CUSTOMER_DATA_ID_ONLY, CUSTOMER_DATA_ID_REFUSED, StoreService
 
@@ -37,7 +37,7 @@ class BothFormsShopify(FakeShopify):
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else {}
-        query = body.get("query")
+        query = plain(body.get("query"))
         if query not in ORDERS_FORMS:
             return super().handle(request)
         self.requests.append(request)
@@ -48,7 +48,7 @@ class BothFormsShopify(FakeShopify):
             return self.json({"errors": [{"message": "Access denied for customer field.",
                                           "extensions": {"code": "ACCESS_DENIED"}}], "extensions": cost()})
         # each form gets exactly the fields it selects (the node models refuse anything else)
-        nodes = [dict(n) for n in self.shops["acme-store"]]
+        nodes = [only_asked(n, body["query"]) for n in self.shops["acme-store"]]
         if query in CUSTOMER_QUERIES:
             nodes = [dict(n, customer=CUSTOMER) for n in nodes]
         if query in (m.ORDERS_QUERY, m.ORDERS_QUERY_WITH_CUSTOMER):
@@ -76,7 +76,7 @@ def _service(tmp_path, *, ship: bool, payments: bool, customer: bool, refuse: bo
 
 
 def _orders_queries(fake) -> list[str]:
-    return [b["query"] for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY]
+    return [plain(b["query"]) for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY]
 
 
 @pytest.mark.parametrize(("ship", "customer", "want"), [
