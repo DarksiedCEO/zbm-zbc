@@ -102,10 +102,7 @@ CASES = {
 }
 
 
-LATER = pytest.mark.xfail(strict=True, reason="PLAN-2 step 3: updatedAt is not asked of Shopify yet, so it is left out")
-
-
-@pytest.mark.parametrize("name", [pytest.param(n, marks=LATER) if "later copy" in n else n for n in CASES])
+@pytest.mark.parametrize("name", CASES)
 def test_the_page_says_what_the_store_holds(name, tmp_path, monkeypatch):
     check_all(CASES[name], tmp_path, monkeypatch)
 

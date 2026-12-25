@@ -30,10 +30,9 @@ from fastapi.testclient import TestClient
 
 import api
 from _payment_kind import kind, no_figure_in
-from _store_fakes import NOW, money, order
+from _store_fakes import NOW, audit_nodes, money, order, variant_of
 from agents import failed_payments as fp
 from conftest import TEST_SERVICE_TOKEN
-from store_connector import shopify_models as m
 from store_connector.payments import PAID_MATCH_WINDOW_DAYS, translate_payments
 from test_failed_payments_aegis_r2 import CT, CT_SALE, CT_TOY, d, run, summary
 from zbm_schema.payments import (MAX_INTENT_WINDOW_DAYS, UNKNOWN_ITEM_KEY, FailedPaymentRules, PaymentState, item_key,
@@ -44,8 +43,10 @@ ROUTE = "/agents/failed-payments/detect"
 MAYBE_PAID = "may already be paid for; check before capturing"
 
 
-def line(sku: str, price: str, qty: int = 1) -> dict:
-    return {"sku": sku, "quantity": qty, "originalUnitPriceSet": money(price)}
+def line(sku: str, price: str, qty: int = 1, variant: str | None = None) -> dict:
+    """``variant``: the item's variant id; without one, the fake makes one for the SKU, and none for no SKU."""
+    return {"sku": sku, "quantity": qty, "originalUnitPriceSet": money(price)} | (
+        {"variant": {"legacyResourceId": variant}} if variant else {})
 
 
 def methods(findings: list) -> dict[str, str]:
@@ -61,16 +62,16 @@ def client() -> TestClient:
 
 def test_f1_a1_retry_at_a_sale_price_without_skus_is_one_observed_figure(client, tmp_path, monkeypatch):
     # p9 A1: two exact authorizations, one line each with no sku, $120 (5 days) then $110 (4 days). Different items
-    # keys (the price differs), so two intents, both capturable; both hold the no-sku key, so the later one may be the
+    # keys (the price differs), so two intents, both capturable; both hold the same variant (L7), so the later one may be the
     # same cart: 5001 OBSERVED $120, 5002 ESTIMATED $110 (09284a8: both OBSERVED, $230).
-    orders = [order(2, lines=[line("", "110.00")], status="AUTHORIZED", created=d(4)),
-              order(1, lines=[line("", "120.00")], status="AUTHORIZED", created=d(5))]
+    orders = [order(2, lines=[line("", "110.00", variant="7")], status="AUTHORIZED", created=d(4)),
+              order(1, lines=[line("", "120.00", variant="7")], status="AUTHORIZED", created=d(5))]
     snap, findings, row = run(client, tmp_path, monkeypatch, orders)
     assert summary(findings) == [("shopify-order-5001", "open"),
                                  ("shopify-order-5002", "lowered")]
     assert methods(findings)["shopify-order-5002"] == "fp_auth_maybe_same_cart"
     assert no_figure_in(row)
-    assert all(p["sku_keys"] == [UNKNOWN_ITEM_KEY] for p in snap["payments"])
+    assert all(p["sku_keys"] == [item_key("fp-variant-v1", "7")] for p in snap["payments"])
 
 
 def test_f1_a1b_control_with_skus_gives_the_same_classes(client, tmp_path, monkeypatch):
@@ -84,25 +85,24 @@ def test_f1_a1b_control_with_skus_gives_the_same_classes(client, tmp_path, monke
 
 def test_f1_a2_retry_that_added_an_item_without_skus_is_one_observed_figure(client, tmp_path, monkeypatch):
     # p9 A2: $120 (5 days), then $120 + $5 (4 days), no skus: 5001 OBSERVED $120, 5002 ESTIMATED $125 (was $245 OBS).
-    orders = [order(2, lines=[line("", "120.00"), line("", "5.00")], status="AUTHORIZED", created=d(4)),
-              order(1, lines=[line("", "120.00")], status="AUTHORIZED", created=d(5))]
+    orders = [order(2, lines=[line("", "120.00", variant="7"), line("", "5.00", variant="8")], status="AUTHORIZED",
+                    created=d(4)),
+              order(1, lines=[line("", "120.00", variant="7")], status="AUTHORIZED", created=d(5))]
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
     assert summary(findings) == [("shopify-order-5001", "open"),
                                  ("shopify-order-5002", "lowered")]
     assert no_figure_in(row)
 
 
-def test_f1_an_item_without_a_sku_may_be_any_item(client, tmp_path, monkeypatch):
-    # A cart with a no-sku line (4 days) after a cart of sku CAT-TREE only (5 days): the no-sku item may be the cat
-    # tree, so the later figure is ESTIMATED. And the other way round (the earlier cart holds the no-sku line).
+def test_f1_an_item_without_a_variant_id_is_no_other_item(client, tmp_path, monkeypatch):
+    # Replaced on Dec 24 2026 (L7, coordinator: no id = no match). It said that an item without a sku may be any item, so
+    # a cart with one was called the same cart as every other. Each of the two orders now stands for itself.
     for k, (early, late) in enumerate([(CT, [line("", "120.00")]), ([line("", "120.00")], CT)]):
         orders = [order(2, lines=late, status="AUTHORIZED", created=d(4)),
                   order(1, lines=early, status="AUTHORIZED", created=d(5))]
         _, findings, _ = run(client, tmp_path / str(k), monkeypatch, orders)
-        assert summary(findings) == [("shopify-order-5001", "open"),
-                                     ("shopify-order-5002", "lowered")], k
-        later = next(f for f in findings if f["entity_id"] == "shopify-order-5002")
-        assert "May be the same cart as shopify-order-5001" in later["cause_description"], k
+        assert summary(findings) == [("shopify-order-5001", "open"), ("shopify-order-5002", "open")], k
+        assert not any("same cart" in f["cause_description"] for f in findings), k
 
 
 def test_f1_no_sku_key_is_the_empty_sku_hash_and_a_wildcard():
@@ -276,7 +276,7 @@ def test_f3_read_matching_within_30_days_then_the_window_equals_matching_within_
     for case in range(250):
         nodes = [order(k, lines=CT if rng.random() < 0.8 else CT_SALE, status=rng.choice(statuses),
                        created=base + timedelta(hours=rng.choice(hours))) for k in range(1, rng.randint(2, 10))]
-        records, _ = translate_payments([m.OrderNode.model_validate_json(json.dumps(n)) for n in nodes])
+        records, _ = translate_payments(audit_nodes(nodes))
         for w in (7, 8, 10, 15, 29, 30):
             got = {r.order_id.removeprefix("shopify-order-"): r.same_items_paid_at.isoformat().replace("+00:00", "Z")
                    for r in records if r.same_items_paid_at is not None
@@ -376,7 +376,7 @@ def test_seeded_property_no_observed_figure_with_a_paid_order_sharing_an_item_in
                        refunded="1.00" if st in ("REFUNDED", "PARTIALLY_REFUNDED") else "0.00",
                        created=d(rng.choice([1, 2, 3, 3.5, 4, 5, 6, 7, 8, 10, 12])))
                  for k in range(1, rng.randint(2, 9))]
-        recs, _ = translate_payments([m.OrderNode.model_validate_json(json.dumps(n)) for n in nodes])
+        recs, _ = translate_payments(audit_nodes(nodes))
         by_id = {r.order_id: r for r in recs}
         moved = [n for n in nodes if n["displayFinancialStatus"] in ("PAID", "PARTIALLY_REFUNDED", "PARTIALLY_PAID")]
         findings = fp.detect(recs, client_id="acme", as_of=NOW)
@@ -384,7 +384,8 @@ def test_seeded_property_no_observed_figure_with_a_paid_order_sharing_an_item_in
         for o in observed:
             for p in moved:          # computed here from the raw nodes, independently of the connector's index
                 at = datetime.fromisoformat(p["createdAt"].replace("Z", "+00:00"))
-                keys = {item_key("fp-sku-v1", li["sku"]) for li in p["lineItems"]["nodes"]}
+                keys = {item_key("fp-variant-v1", v["legacyResourceId"]) for li in p["lineItems"]["nodes"]
+                        if (v := variant_of(li["sku"]))}
                 assert not (abs(at - o.placed_at) <= window and may_share_an_item(keys, o.sku_keys)), (
                     case, o.order_id, p["legacyResourceId"])
         for i, a in enumerate(observed):

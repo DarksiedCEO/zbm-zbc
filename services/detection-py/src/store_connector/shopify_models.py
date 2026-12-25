@@ -10,15 +10,17 @@ The queries are constants; nothing a client or caller supplies is ever interpola
 
 from __future__ import annotations
 
+from itertools import combinations
 from types import MappingProxyType
 from typing import Any, Literal, Optional, Union
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, create_model, model_validator
 
 # The orders query and its page sizes live in orders_query.py (the ONE composed query, Andre Dec 9 2026; contract
 # docs/rr/contracts/orders-query.md). ORDERS_QUERY there is main's text, unchanged (a test pins its SHA-256).
-from .orders_query import (CUSTOMER_ID, CUSTOMER_ID_SELECTION, DISCOUNT_APPLICATIONS_PER_ORDER,  # noqa: F401
-                           LINE_ITEMS_PER_ORDER, ORDERS_PAGE_SIZE, ORDERS_QUERY, SELECTIONS, SHIPPING_FEE,
+from .orders_query import (AUDIT_GROUPS, CUSTOMER_ID, CUSTOMER_ID_SELECTION,  # noqa: F401
+                           DISCOUNT_APPLICATIONS_PER_ORDER, GROUPS, LINE_GIFT_CARD, LINE_ITEMS_PER_ORDER,
+                           LINE_VARIANT, ORDER_CHANGED, ORDERS_PAGE_SIZE, ORDERS_QUERY, SELECTIONS, SHIPPING_FEE,
                            SHIPPING_LINES_PER_ORDER, compose, group_set, selections_for)
 
 API_VERSION = "2026-10"          # ADR 0020 S4: "Latest stable" on Oct 24 2026; supported at least 12 months
@@ -272,17 +274,44 @@ class OrdersDataShipFeeWithCustomer(_Node):
     orders: OrdersConnectionShipFeeWithCustomer
 
 
-# The response model of each WIRED composed form (orders_query.GROUPS[...].wired). The existing classes are kept, so
-# every lane's isinstance checks (shipping_fee.py) and parsing are what they were. A group declared for a lane that
-# is not merged on this branch (Lane J's ``refunds``) has no model here: asking for it is refused, never guessed.
-# Read-only in-process (round 2, rt-counterfeit C1): a write raises TypeError, so no code can map an unwired group to a
-# model at runtime.
+class VariantRef(_Node):
+    legacyResourceId: str = Field(pattern=r"^[0-9]{1,20}$")
+
+
+_BASE_MODELS = {frozenset(): (OrderNode, OrdersData), frozenset({SHIPPING_FEE}): (OrderNodeShipFee, OrdersDataShipFee),
+                frozenset({CUSTOMER_ID}): (OrderNodeWithCustomer, OrdersDataWithCustomer),
+                frozenset({SHIPPING_FEE, CUSTOMER_ID}): (OrderNodeShipFeeWithCustomer, OrdersDataShipFeeWithCustomer)}
+
+
+def _with_audit(node: type, groups: frozenset) -> type:
+    """The answer to a form with audit fields: ``node`` plus exactly the fields of ``groups``, each required. A line's
+    ``variant`` is null when the item was deleted or typed in by hand."""
+    line, order = {}, {}
+    if LINE_VARIANT in groups:
+        line["variant"] = (Optional[VariantRef], ...)
+    if LINE_GIFT_CARD in groups:
+        line["isGiftCard"] = (bool, ...)
+    if ORDER_CHANGED in groups:
+        order["updatedAt"] = (AwareDatetime, ...)
+    if line:
+        one = create_model("AuditLine", __base__=LineItemNode, **line)
+        order["lineItems"] = (create_model("AuditLines", __base__=LineItems,
+                                           nodes=(list[one], Field(max_length=LINE_ITEMS_PER_ORDER))), ...)
+    kind = create_model(f"Audit{node.__name__}", __base__=node, **order)
+    page = create_model("AuditOrders", __base__=_Node, pageInfo=(OrdersPageInfo, ...),
+                        nodes=(list[kind], Field(max_length=250)))
+    return create_model("AuditOrdersData", __base__=_Node, orders=(page, ...))
+
+
+# The response model of each WIRED composed form (orders_query.GROUPS[...].wired). The hand-written classes are kept, so
+# every lane's isinstance checks (shipping_fee.py) and parsing are what they were; a form with audit fields extends
+# them. A group declared for a lane that is not merged on this branch (Lane J's ``refunds``) has no model here: asking
+# for it is refused, never guessed. Read-only in-process (round 2, rt-counterfeit C1): a write raises TypeError, so no
+# code can map an unwired group to a model at runtime.
 _ORDERS_MODELS = MappingProxyType({
-    frozenset(): OrdersData,
-    frozenset({SHIPPING_FEE}): OrdersDataShipFee,
-    frozenset({CUSTOMER_ID}): OrdersDataWithCustomer,
-    frozenset({SHIPPING_FEE, CUSTOMER_ID}): OrdersDataShipFeeWithCustomer,
-})
+    base | frozenset(extra): _with_audit(node, frozenset(extra)) if extra else data
+    for base, (node, data) in _BASE_MODELS.items()
+    for n in range(len(AUDIT_GROUPS) + 1) for extra in combinations(AUDIT_GROUPS, n)})
 
 
 def orders_form(groups) -> tuple:
@@ -291,8 +320,8 @@ def orders_form(groups) -> tuple:
     on = group_set(groups)
     model = _ORDERS_MODELS.get(on)
     if model is None:
-        raise LookupError("orders query group not wired on this branch: " + ", ".join(sorted(on - {SHIPPING_FEE,
-                                                                                                CUSTOMER_ID})))
+        raise LookupError("orders query group not wired on this branch: " + ", ".join(
+            sorted(g for g in on if not GROUPS[g].wired)))
     return compose(on), model
 
 

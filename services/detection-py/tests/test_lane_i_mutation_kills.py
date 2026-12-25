@@ -22,7 +22,6 @@ Survivors argued EQUIVALENT (no test can kill them; the reason is in the report 
 from __future__ import annotations
 
 import re
-import json
 import random
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -34,12 +33,11 @@ from fastapi.testclient import TestClient
 import api
 import rr_report
 from _payment_kind import kind, no_figure_in
-from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, money, order,
-                          write_connections, write_secret)
+from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, audit_nodes, conn, money,
+                          order, write_connections, write_secret)
 from agents import failed_payments as fp
 from conftest import TEST_SERVICE_TOKEN
 from safety.hallucination_check import check as hallucination_check
-from store_connector import shopify_models as m
 from store_connector.payments import translate_payments
 from store_connector.service import StoreService
 from zbm_schema import Finding
@@ -444,7 +442,7 @@ def test_mut_i_12_13_paid_matching_agrees_with_an_independent_reference_on_rando
     rng = random.Random(20261209)
     for case in range(300):
         nodes = _attempt_nodes(rng, rng.randint(2, 9))
-        records, _ = translate_payments([m.OrderNode.model_validate_json(json.dumps(n)) for n in nodes])
+        records, _ = translate_payments(audit_nodes(nodes))
         got = {r.order_id.removeprefix("shopify-order-"): r.same_items_paid_at.isoformat().replace("+00:00", "Z")
                for r in records if r.same_items_paid_at is not None}
         assert got == _reference_matches(nodes), (case, [(n["legacyResourceId"], n["displayFinancialStatus"],

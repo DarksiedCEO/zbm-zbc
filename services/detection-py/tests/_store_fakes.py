@@ -3,6 +3,7 @@ injected clock, an in-memory ledger, and secret/connection file writers. No netw
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -157,6 +158,8 @@ def cost(requested=100, actual=50, available=900, restore=100, maximum=1000) -> 
                                         "restoreRate": restore}}}
 
 
+# the forms without a customer, with and without the audit's fields
+PLAIN_FORMS = frozenset(m.compose(g) for g in m._ORDERS_MODELS if m.CUSTOMER_ID not in g)
 MAX_PAGE_SIZE = 250            # Shopify's largest ``first``
 
 
@@ -169,16 +172,41 @@ def in_window(nodes: list, q: str) -> list:
     return [n for n in nodes if datetime.fromisoformat(n["createdAt"].replace("Z", "+00:00")) >= start]
 
 
+def variant_of(sku: str | None) -> dict | None:
+    """A made-up variant for a made-up SKU: the same SKU, the same variant; no SKU, an item Shopify knows no variant
+    of. A test about SKUs and variants that do not go together gives the line its own ``variant``."""
+    return {"legacyResourceId": str(int.from_bytes(hashlib.sha256(sku.encode()).digest()[:6]))} if sku else None
+
+
 def only_asked(node: dict, query: str) -> dict:
-    """The order without the fields this query does not name, as Shopify answers (only for the fields the audit may ask
-    for on top of main's; a test's own odd field still gets through)."""
-    node = {k: v for k, v in node.items() if k != "updatedAt" or "updatedAt" in query}
+    """The order with the fields the audit may ask for on top of main's exactly as this query names them: left out
+    when not asked for, made up when asked for and the test gave none. Any other odd field of a test gets through."""
+    node = {k: v for k, v in node.items() if k != "updatedAt"} | (
+        {"updatedAt": node.get("updatedAt", node["createdAt"])} if "updatedAt" in query else {})
     lines = node.get("lineItems")
     if isinstance(lines, dict):
-        drop = {k for k in ("variant", "isGiftCard") if k not in query}
-        node["lineItems"] = {**lines, "nodes": [{k: v for k, v in li.items() if k not in drop}
-                                                for li in lines["nodes"]]}
+        made = {k: f for k, f in (("variant", lambda li: variant_of(li.get("sku"))), ("isGiftCard", lambda li: False))
+                if k in query}
+        node["lineItems"] = {**lines, "nodes": [
+            {k: v for k, v in li.items() if k not in ("variant", "isGiftCard")}
+            | {k: li[k] if k in li else f(li) for k, f in made.items()} for li in lines["nodes"]]}
     return node
+
+
+PLAIN_OF = {m.compose(g): m.compose(g - frozenset(m.AUDIT_GROUPS)) for g in m._ORDERS_MODELS}
+
+
+def plain(query: str) -> str:
+    """The query without the fields the audit adds to every form while the payment or the catalog checks are on (their
+    own tests: test_orders_audit_fields.py), so a test about another field names main's or its own lane's form."""
+    return PLAIN_OF.get(query, query)
+
+
+def audit_nodes(raw: list) -> list:
+    """The orders parsed as a read with the audit's fields gives them."""
+    query, model = m.orders_form(frozenset(m.AUDIT_GROUPS))
+    page = {"orders": {"pageInfo": {"hasNextPage": False}, "nodes": [only_asked(n, query) for n in raw]}}
+    return model.model_validate_json(json.dumps(page)).orders.nodes
 
 
 class FakeShopify:
@@ -245,7 +273,7 @@ class FakeShopify:
         if catalog_field is not None:
             return self._page(catalog_field, self.catalogs.get(handle, {}).get(catalog_field, []), body["variables"])
         # Lane N: the shipping-fee form of the orders query is sent only with its switch on (tests check which)
-        assert body["query"] in (m.ORDERS_QUERY, m.ORDERS_QUERY_SHIPPING_FEE)
+        assert body["query"] in PLAIN_FORMS
         v = body["variables"]
         assert 1 <= v["first"] <= MAX_PAGE_SIZE, v
         nodes = self.shops[handle] if self.any_age else in_window(self.shops[handle], v["q"])

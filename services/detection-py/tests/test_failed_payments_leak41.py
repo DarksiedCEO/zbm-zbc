@@ -27,8 +27,8 @@ from fastapi.testclient import TestClient
 
 import api
 import rr_report
-from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, MemoryLedger, conn, cost, money, order, write_connections,
-                          write_secret)
+from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, MemoryLedger, conn, cost, money, order, plain,
+                          write_connections, write_secret)
 from agents import failed_payments as fp
 from store_connector import payments as sp
 from store_connector import shopify_models as m
@@ -63,7 +63,7 @@ def env_service(tmp_path: Path, fake, env: dict) -> StoreService:
 
 
 def queries(fake) -> list[str]:
-    return [b["query"] for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY]
+    return [plain(b["query"]) for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY]
 
 
 def two_orders() -> list[dict]:
@@ -337,7 +337,7 @@ class RefusingShopify(CustomerShopify):
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content) if request.content else {}
-        if body.get("query") == m.ORDERS_QUERY_WITH_CUSTOMER and self.times != 0:
+        if plain(body.get("query")) == m.ORDERS_QUERY_WITH_CUSTOMER and self.times != 0:
             v = body["variables"]
             if (int(v["after"].split(":")[1]) if v["after"] else 0) >= self.from_offset:
                 if self.times is not None:
@@ -399,7 +399,7 @@ def test_a_refused_customer_field_falls_back_to_the_plain_query_and_marks_custom
     plain_pages = 2 if case == "too-costly" else 1
     assert q[-plain_pages:] == [m.ORDERS_QUERY] * plain_pages
     assert set(q[:-plain_pages]) == {m.ORDERS_QUERY_WITH_CUSTOMER}
-    assert [b["variables"]["after"] for b in fake.graphql_bodies if b["query"] == m.ORDERS_QUERY] == \
+    assert [b["variables"]["after"] for b in fake.graphql_bodies if plain(b["query"]) == m.ORDERS_QUERY] == \
         [None, "c:1"][:plain_pages]
     # the check ran exactly as with the switch off: same records, same findings, same words
     assert snap["payments"] == off_snap["payments"] and off == findings == []
@@ -436,7 +436,7 @@ def test_a_refusal_on_page_two_drops_the_ids_already_read_and_compares_no_custom
                            from_offset=m.ORDERS_PAGE_SIZE)
     snap, findings, md, svc = run_fake(client, tmp_path / "on", monkeypatch, fake,
                                        payment_customer_matching_enabled=True)
-    assert [(b["query"] == m.ORDERS_QUERY, b["variables"]["after"]) for b in fake.graphql_bodies
+    assert [(plain(b["query"]) == m.ORDERS_QUERY, b["variables"]["after"]) for b in fake.graphql_bodies
             if b["query"] != m.PREFLIGHT_QUERY] == [(False, None), (False, f"c:{m.ORDERS_PAGE_SIZE}"),
                                                     (True, f"c:{m.ORDERS_PAGE_SIZE}")]
     assert snap["payments"] == off_snap["payments"] and findings == off == []

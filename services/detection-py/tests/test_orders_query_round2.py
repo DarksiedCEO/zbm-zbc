@@ -147,7 +147,7 @@ def test_rt_counterfeit_c1_writes_fail_and_change_nothing():
     assert oq.compose({"customer_id"}) == customer_q and "email" not in customer_q
     with pytest.raises(LookupError):
         m.orders_form({"refunds"})
-    assert [g for g in oq.GROUPS if oq.GROUPS[g].soft and oq.GROUPS[g].wired] == ["customer_id"]
+    assert {g for g in oq.GROUPS if oq.GROUPS[g].soft and oq.GROUPS[g].wired} == {"customer_id", *oq.AUDIT_GROUPS}
 
 
 def test_registry_members_are_frozen_all_the_way_down():

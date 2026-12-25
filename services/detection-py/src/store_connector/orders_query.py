@@ -20,6 +20,7 @@ docs; a name Shopify refuses fails closed (the lane is NOT COVERED or the read f
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import combinations
 from types import MappingProxyType
 from typing import AbstractSet
 
@@ -57,8 +58,13 @@ _MONEY = "{ shopMoney { amount currencyCode } }"
 
 # ---- group names (sorted; the switch that turns each on is in GROUPS) ---------------------------------------------
 CUSTOMER_ID = "customer_id"
+LINE_GIFT_CARD = "line_gift_card"
+LINE_VARIANT = "line_variant"
+ORDER_CHANGED = "order_changed"
 REFUNDS = "refunds"
 SHIPPING_FEE = "shipping_fee"
+# What the client's audit needs beyond main's fields (red team round 2: L8, L7, L14). Each may be refused on its own.
+AUDIT_GROUPS = (LINE_VARIANT, LINE_GIFT_CARD, ORDER_CHANGED)
 
 
 @dataclass(frozen=True)
@@ -115,6 +121,10 @@ OPEN_ITEMS = MappingProxyType({
     "D12": "scope and protected customer data level for Order.customer.id (Lanes I and J)",
     "D13": "whether a merged or deleted customer keeps the same id across orders (Lanes I and J)",
     "D14": "query cost of orderAdjustments(first: 10) and customer { id } per order (Lane J)",
+    "D15": "Order.updatedAt: name, and that it moves on a payment, a refund and an edit (from memory)",
+    "D16": "LineItem.variant { legacyResourceId }: name, null for a deleted or custom item, whether it needs "
+           "read_products (from memory)",
+    "D17": "LineItem.isGiftCard: name (from memory)",
     "OQ-COST": "Shopify's per-field requested-cost rule (only the 1,000-point single-query cap, ADR 0020 S6, is "
                "checked); the contract's cost table is an estimate by tests/_gql_cost.py",
     "OQ-COST-DA": "the estimator counts the unbounded LineItem.discountAllocations list (no first:) as ONE object; "
@@ -124,6 +134,7 @@ OPEN_ITEMS = MappingProxyType({
 
 # The ONE order of every selection. compose() places selections in this order, whatever order groups arrive in.
 _SELECTION_LIST = (
+    Selection("order_changed.updatedAt", "order_head", "order", "updatedAt", "updatedAt ", ("D15",)),
     Selection("shipping_fee.presentmentCurrencyCode", "order_head", "order", "presentmentCurrencyCode",
               "presentmentCurrencyCode ", ("OQ-N",)),
     Selection("shipping_fee.totalPriceSet", "order_head", "order", "totalPriceSet",
@@ -144,10 +155,22 @@ _SELECTION_LIST = (
     Selection("customer_id.customer", "after_financial_status", "order", "customer", "customer { id } ",
               ("D11", "D12", "D13", "D14")),
     Selection("refunds.lineItemId", "line_head", "line", "id", "id ", ("D4",)),
+    Selection("line_variant.variant", "line_head", "line", "variant", "variant { legacyResourceId } ", ("D16",)),
+    Selection("line_gift_card.isGiftCard", "line_head", "line", "isGiftCard", "isGiftCard ", ("D17",)),
 )
 SELECTIONS = MappingProxyType({s.key: s for s in _SELECTION_LIST})
 
+_AUDIT_SWITCHES = ("RR_STORE_PAYMENT_CHECKS_ENABLED", "RR_STORE_CATALOG_READS_ENABLED")      # either of them
 GROUPS = MappingProxyType({
+    LINE_GIFT_CARD: FieldGroup(
+        LINE_GIFT_CARD, "audit: a gift card in the basket changes what a code counted for (L14)", _AUDIT_SWITCHES,
+        ("line_gift_card.isGiftCard",), wired=True, soft=True),
+    LINE_VARIANT: FieldGroup(
+        LINE_VARIANT, "audit: the same item is the same variant, never the same SKU (L7)", _AUDIT_SWITCHES,
+        ("line_variant.variant",), wired=True, soft=True),
+    ORDER_CHANGED: FieldGroup(
+        ORDER_CHANGED, "audit: of copies that differ, the one that changed last (L8)", _AUDIT_SWITCHES,
+        ("order_changed.updatedAt",), wired=True, soft=True),
     CUSTOMER_ID: FieldGroup(
         CUSTOMER_ID, "I (payments) and J (refunds): same-customer matching",
         ("RR_STORE_PAYMENT_CHECKS_ENABLED", "RR_STORE_PAYMENT_CUSTOMER_MATCHING_ENABLED",
@@ -237,13 +260,26 @@ def compose_declared(groups: AbstractSet[str]) -> str:
     return "".join(out)
 
 
-def groups_for_switches(*, shipping_fee: bool, customer: bool, refunds: bool = False) -> frozenset:
+def narrower(groups: AbstractSet[str]) -> list:
+    """What to ask instead of a refused form, in order: without one of its soft groups, then without two, and so on to
+    the hard groups alone. Shopify does not say which field it refused, so the first form it accepts tells: no field
+    is lost for another's sake."""
+    on = group_set(groups)
+    order = (CUSTOMER_ID, REFUNDS, *AUDIT_GROUPS)            # the one most likely to be refused first
+    soft = [g for g in order if g in on and GROUPS[g].soft]
+    return [on - set(drop) for n in range(1, len(soft) + 1) for drop in combinations(soft, n)]
+
+
+def groups_for_switches(*, shipping_fee: bool, customer: bool, refunds: bool = False,
+                        audit: bool = False) -> frozenset:
     """The groups for the lane switches as the caller has already combined them (Lane N: environment switch AND a
-    configured rule; customer: a lane's checks AND its customer-matching switch). Only real booleans (C1): anything
+    configured rule; customer: a lane's checks AND its customer-matching switch; audit: the payment or the catalog
+    checks, whichever is on). Only real booleans (C1): anything
     else is a TypeError. A switch for a group not wired on this branch (``refunds``) is a LookupError."""
-    for v in (shipping_fee, customer, refunds):
+    for v in (shipping_fee, customer, refunds, audit):
         if type(v) is not bool:
             raise TypeError("orders query switches must be bool")
-    on = frozenset(g for g, on in ((SHIPPING_FEE, shipping_fee), (CUSTOMER_ID, customer), (REFUNDS, refunds)) if on)
+    on = frozenset(g for g, on in ((SHIPPING_FEE, shipping_fee), (CUSTOMER_ID, customer), (REFUNDS, refunds),
+                                   *((g, audit) for g in AUDIT_GROUPS)) if on)
     _refuse_unwired(on)                       # refunds=True: LookupError until Lane J is merged and wires it
     return on

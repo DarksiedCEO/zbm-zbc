@@ -4,8 +4,8 @@ Reads only fields ``ORDERS_QUERY`` already fetches (ADR 0020 section 4); asks Sh
 the service's payment-check switch is on (``RR_STORE_PAYMENT_CHECKS_ENABLED=1``, default off).
 
 Kept per order in a checked state: its id, created time, payment state, the merchandise amount after recorded
-discounts (or why there is no exact one), opaque keys of its items (the whole signature, and each sku: hashes, so no
-item text is kept), when a paid order of the same items created after it was matched to it, that order's created
+discounts (or why there is no exact one), opaque keys of its items (the whole signature, and each variant id: hashes; a
+line without a variant id is matched with nothing, a SKU never counts, L7), when a paid order of the same items created after it was matched to it, that order's created
 time, and the created time of the nearest order in which money moved that may share an item with it (AEGIS r3 F2).
 The check groups attempts into purchase intents from those keys at ``as_of`` (agents/failed_payments.py).
 No name, email, phone or address is read or kept. The customer is not read unless the customer-matching switch is on
@@ -89,9 +89,11 @@ def _usd(money: m.MoneyV2) -> Decimal | None:
 
 
 def _signature(n: m.OrderNode) -> Signature | None:
-    """The sorted (sku, quantity, unit price, currency) over the lines with a positive quantity, quantities summed per
-    (sku, unit price, currency) first, so one line of 2 equals two lines of 1 (AEGIS r1 item 3b). None when the lines
-    run past one page or there is no such line (such an order matches nothing)."""
+    """The sorted (variant id, quantity, unit price, currency) over the lines with a positive quantity, quantities
+    summed per (variant id, unit price, currency) first, so one line of 2 equals two lines of 1 (AEGIS r1 item 3b).
+    None when the lines run past one page, there is no such line, or a line has no variant id (a deleted or typed-in
+    item, or Shopify refused the field): such an order matches nothing. A SKU is no identity (L7): shops leave it
+    empty or use one for many items, and an unpaid order was then hidden behind somebody else's paid one."""
     if n.lineItems.pageInfo.hasNextPage:
         return None
     quantities: dict[tuple[str, str, str], int] = defaultdict(int)
@@ -103,8 +105,24 @@ def _signature(n: m.OrderNode) -> Signature | None:
             amount = str(Decimal(price.amount).normalize())
         except InvalidOperation:
             return None
-        quantities[(li.sku or "", amount, price.currencyCode)] += li.quantity
-    return tuple(sorted((sku, qty, amount, cur) for (sku, amount, cur), qty in quantities.items())) or None
+        if (item := _variant(li)) is None:
+            return None
+        quantities[(item, amount, price.currencyCode)] += li.quantity
+    return tuple(sorted((item, qty, amount, cur) for (item, amount, cur), qty in quantities.items())) or None
+
+
+def _variant(li: m.LineItemNode) -> str | None:
+    ref = getattr(li, "variant", None)
+    return None if ref is None else ref.legacyResourceId
+
+
+def _item_keys(n: m.OrderNode) -> list[str]:
+    """The sorted distinct keys of the variants on the order. A line without a variant id gives none. Lines past one
+    page give UNKNOWN_ITEM_KEY: what was not read may be any item."""
+    if n.lineItems.pageInfo.hasNextPage:
+        return [UNKNOWN_ITEM_KEY]
+    return sorted({item_key("fp-variant-v1", v) for li in n.lineItems.nodes
+                   if li.quantity > 0 and (v := _variant(li)) is not None})
 
 
 def _merchandise_net(n: m.OrderNode) -> tuple[AmountBasis, Decimal | None]:
@@ -172,13 +190,9 @@ class _Attempt:
         return self.at, len(self.oid), self.oid
 
 
-def _items_keys(sig: Signature | None) -> tuple[str | None, list[str]]:
-    """(the key of the whole signature, the sorted distinct keys of its skus). A line without a sku gives
-    UNKNOWN_ITEM_KEY (AEGIS r3 F1: an item that cannot be compared may be any item)."""
-    if sig is None:
-        return None, []
-    items = item_key("fp-items-v1", json.dumps(sig, separators=(",", ":")))
-    return items, sorted({item_key("fp-sku-v1", sku) for sku, _, _, _ in sig})   # sku "" -> UNKNOWN_ITEM_KEY
+def _items_key(sig: Signature | None) -> str | None:
+    """The key of the whole signature, or None: the order is grouped with nothing."""
+    return None if sig is None else item_key("fp-items-v2", json.dumps(sig, separators=(",", ":")))
 
 
 def _counted(n, i: int, first: set[int]) -> bool:
@@ -222,8 +236,8 @@ def _paid_by_signature(nodes: list, first: set[int], who: list[int | None]) -> d
 
 class _MoneyMoved:
     """The orders in which money moved (MONEY_MOVED_STATES; first copies, not test, cancelled or not, any currency),
-    indexed by sku key, for "the nearest one that may share an item with this attempt" (AEGIS r3 F2). An order whose
-    items cannot be read (no signature: lines past one page, an unreadable price) may share any item."""
+    indexed by item key, for "the nearest one that may share an item with this attempt" (AEGIS r3 F2). An order with
+    more lines than were read may share any item; a line without a variant id shares none."""
 
     def __init__(self, nodes: list, first: set[int], disclosed: int | None = None):
         by_key: dict[str, list[tuple[datetime, str]]] = defaultdict(list)
@@ -235,8 +249,7 @@ class _MoneyMoved:
             # ``disclosed``: only the first ``disclosed`` nodes are counted in ``cancelled`` (the copies of conflicted
             # orders appended after them lower figures but are disclosed as conflicted, not here)
             self.cancelled += n.cancelledAt is not None and (disclosed is None or i < disclosed)
-            sig = _signature(n)
-            keys = _items_keys(sig)[1] if sig is not None else [UNKNOWN_ITEM_KEY]
+            keys = _item_keys(n)
             entry = (n.createdAt, n.legacyResourceId)
             everyone.append(entry)
             for k in keys:
@@ -380,11 +393,11 @@ def translate_payments(nodes: list, *, customers: bool = False,
             continue
         basis, net = _merchandise_net(n)
         sig = _signature(n)
-        items_key, sku_keys = _items_keys(sig)
         try:
             record = OrderPaymentState(order_id=f"shopify-order-{n.legacyResourceId}", placed_at=n.createdAt,
                                        financial_status=state, amount_basis=basis, merchandise_net_usd=net,
-                                       items_key=items_key, sku_keys=sku_keys)
+                                       items_key=_items_key(sig),
+                                       sku_keys=_item_keys(n) if sig is not None else [])
         except (ValidationError, ValueError):
             left_out["schema_refused"] += 1      # one order the record cannot hold never fails the whole read
             continue
