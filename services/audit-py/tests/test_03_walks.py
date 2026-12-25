@@ -3,6 +3,7 @@ taps), 12 (wrong client), and the limits of an order."""
 
 import ast
 import re
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -886,3 +887,25 @@ def test_an_order_that_is_already_billed_is_final_for_this_draft(w):
     j = desk.book.jobs[job]
     assert w.count["finance.draft"] == 1 and j.hold_detail == "ORDER_ALREADY_BILLED"
     assert len([r for r in desk.log.records if r["kind"] == "alert" and r["data"]["code"] == "INVOICE_REFUSED"]) == 5
+
+
+@pytest.mark.parametrize(
+    "says",
+    [{"current": False}, {"seed_pinned": False}, {"ruling_id": None}, {"ruling_id": ""}, {"decision": "REFUSE"}],
+)
+def test_allow_needs_every_part_of_compliances_answer(w, says):
+    desk, job = at(w, "DELIVERY")
+    real = desk.near.compliance.read
+    desk.near.compliance.read = lambda client: {**real(client), **says}
+    run(w, desk, times=3)
+    assert (desk.book.jobs[job].state, desk.book.jobs[job].hold) == ("DELIVERY", "NOT_ALLOWED") and w.live == []
+
+
+def test_12_the_job_itself_checks_whose_result_a_plug_hands_over(w):
+    desk, job = at(w, "AUDIT")
+    plug = desk.near.audits["store_audit"]
+    real = plug.run
+    plug.run = lambda *a: replace(real(*a), client_id="shop-2")
+    run(w, desk, times=2)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold_detail, j.result_sha) == ("AUDIT", "WRONG_CLIENT", None)
