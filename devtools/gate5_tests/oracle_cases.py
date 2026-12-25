@@ -1312,8 +1312,12 @@ CASES = {
         ('sitting_runner.GUARD_TABLE', (7, 1), 'dict', 1),]),
     'guard row|SKIPPED|never started': ('"CLEAN"', [
         ('sitting_runner.GUARD_TABLE', (), 'dict', 11), ('sitting_runner.GUARD_TABLE', (11, 1), 'dict', 1),]),
+    'guard row|SLEEPING|': ('"WAIT"', [
+        ('sitting_runner.GUARD_TABLE', (1, 1), 'dict', 2),]),
     'guard row|SLEEPING|config.load': ('"WAIT"', [
         ('sitting_runner.GUARD_TABLE', (), 'dict', 1), ('sitting_runner.GUARD_TABLE', (1, 1), 'dict', 0),]),
+    'guard row|SUCCESS|': ('"WAIT"', [
+        ('sitting_runner.GUARD_TABLE', (0, 1), 'dict', 2),]),
     'guard row|WAITING|': ('"WAIT"', [
         ('sitting_runner.GUARD_TABLE', (6, 1), 'dict', 2),]),
     'guard row|WAITING|never started': ('"WAIT"', [
@@ -1496,15 +1500,6 @@ CASES = {
         ('sitting_runner.STEPS', (21,), 'dict', 2), ('sitting_runner.BY_NAME', (21, 1), 'dict', 2),]),
     'needs|sitting secret-commit': ('["secret-provision"]', [
         ('sitting_runner.STEPS', (7,), 'dict', 2), ('sitting_runner.BY_NAME', (7, 1), 'dict', 2),]),
-    'never started|CRASHED': ('refused:GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN|asked:|halted:', [
-        ('sitting_runner.GUARD_TABLE', (8, 1), 'dict', 1), ('sitting_runner.GUARD_TABLE', (8, 1), 'dict', 2),
-        ('sitting_runner.GUARD_TABLE', (8, 1), 'dict', 3),]),
-    'never started|SLEEPING': ('refused:GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN|asked:|halted:', [
-        ('sitting_runner.GUARD_TABLE', (1, 1), 'dict', 1), ('sitting_runner.GUARD_TABLE', (1, 1), 'dict', 2),
-        ('sitting_runner.GUARD_TABLE', (1, 1), 'dict', 3),]),
-    'never started|SUCCESS': ('refused:GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN|asked:|halted:', [
-        ('sitting_runner.GUARD_TABLE', (0, 1), 'dict', 1), ('sitting_runner.GUARD_TABLE', (0, 1), 'dict', 2),
-        ('sitting_runner.GUARD_TABLE', (0, 1), 'dict', 3),]),
     'new-resources|adopt|as it is': ('ok', [
         ('sitting_runner.EMPTY_DOMAINS', (), 'dict', 0), ('sitting_runner.EMPTY_DOMAINS', (), 'dict', 1),
         ('sitting_runner.EXPECTED_STEPS', (), 'tuple', 1), ('sitting_runner.EVIDENCE_KINDS', (), 'dict', 1),
@@ -2114,9 +2109,9 @@ CASES = {
     'the full sync is refused with|EOPNOTSUPP': ('fsync [7]', [
         ('credential_plan.NO_FULL_SYNC', (), 'tuple', 1),]),
     'the guard says|COMPLIANCE_STARTED_PAST_CONFIG_LOAD typed': ('refused:COMPLIANCE_STARTED_PAST_CONFIG_LOAD|asked:COMPLIANCE RAN PAST CONFIG.LOAD|halted:COMPLIANCE_STARTED_PAST_CONFIG_LOAD', [
-        ('sitting_runner.DOUBT_PHRASES', (), 'dict', 0), ('sitting_runner.DOUBT_LOOK', (), 'dict', 0),]),
+        ('sitting_runner.DOUBT_PHRASES', (), 'dict', 0),]),
     'the guard says|RAILWAY_CONFIG_APPLY_USED typed': ('refused:RAILWAY_CONFIG_APPLY_USED|asked:RAILWAY CONFIG APPLY WAS USED|halted:RAILWAY_CONFIG_APPLY_USED', [
-        ('sitting_runner.DOUBT_PHRASES', (), 'dict', 1), ('sitting_runner.DOUBT_LOOK', (), 'dict', 1),]),
+        ('sitting_runner.DOUBT_PHRASES', (), 'dict', 1),]),
     'unpinned|sitting decisions': ('refused:PLAN_REVIEWED_HEAD_NOT_PINNED', [
         ('sitting_runner.PINNED_PLAN_STEPS', (), 'tuple', 0),]),
     'unpinned|sitting merge': ('refused:PLAN_REVIEWED_HEAD_NOT_PINNED', [
@@ -2273,11 +2268,13 @@ WITHOUT = {
     'sitting_runner.DEPLOY_AGAIN': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8)],
     'sitting_runner.DOUBT_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2), ((), 'set', 3), ((), 'set', 4), ((), 'set', 5), ((), 'set', 6), ((), 'set', 7), ((), 'set', 8), ((), 'set', 9), ((), 'set', 10), ((), 'set', 11)],
     'sitting_runner.DOUBT_KINDS': [((), 'tuple', 0), ((), 'tuple', 1)],
+    'sitting_runner.DOUBT_LOOK': [((), 'dict', 0), ((), 'dict', 1)],
     'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1)],
     'sitting_runner.EVIDENCE_KINDS': [((0, 1, 2, 1), 'tuple', 0), ((1, 1, 2, 1), 'tuple', 0), ((2, 1, 2, 1), 'tuple', 0), ((3, 1, 2, 1), 'tuple', 0), ((4, 1), 'row', 2), ((4, 1), 'row', 3), ((5, 1), 'row', 2), ((5, 1), 'row', 3), ((9, 1, 2, 1), 'tuple', 1), ((9, 1, 2, 1), 'tuple', 2), ((17, 1, 2, 1), 'tuple', 1), ((19, 1, 2, 1), 'tuple', 0), ((21, 1, 2, 1), 'tuple', 0), ((22, 1), 'row', 3)],
     'sitting_runner.GUARD_KEY_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
     'sitting_runner.GUARD_PLACES': [((), 'dict', 0), ((), 'dict', 1), ((), 'dict', 2), ((), 'dict', 3)],
     'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
+    'sitting_runner.GUARD_TABLE': [((0, 1), 'dict', 1), ((0, 1), 'dict', 3), ((1, 1), 'dict', 1), ((1, 1), 'dict', 3), ((2, 1), 'dict', 3), ((3, 1), 'dict', 3), ((4, 1), 'dict', 3), ((5, 1), 'dict', 3), ((6, 1), 'dict', 3), ((7, 1), 'dict', 3), ((8, 1), 'dict', 1), ((8, 1), 'dict', 2), ((8, 1), 'dict', 3), ((9, 1), 'dict', 2), ((9, 1), 'dict', 3), ((10, 1), 'dict', 2), ((10, 1), 'dict', 3), ((11, 1), 'dict', 0), ((11, 1), 'dict', 2), ((11, 1), 'dict', 3), ((12, 1), 'dict', 0), ((12, 1), 'dict', 2), ((12, 1), 'dict', 3)],
     'sitting_runner.HEALTH_STEPS': [((), 'tuple', 5)],
     'sitting_runner.KEPT_NOWHERE': [((), 'dict', 0)],
     'sitting_runner.LOST_BY_TIME': [((), 'dict', 0)],

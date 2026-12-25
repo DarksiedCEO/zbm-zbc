@@ -35,7 +35,8 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "credential_plan.REQUIRED": (7, "names forbidden on backup-trigger: plan() and names_precheck refuse any name there but its two, before REQUIRED is asked"),
     "capacity_report.BESIDE_THE_MEASUREMENT": (2, "what the close file holds beside the measurement: test_gate5_runner2_round25_screen.TheOtherPrograms"),
     "freeze_plan.BYTE_ORDER_MARK": (2, "one line on a screen: test_gate5_runner2_round25_screen.TheOtherPrograms"),
-    "sitting_runner.GUARD_TABLE": (16, "UNKNOWN is also the answer for what is not in the table, and past config.load is FATAL beside any word: round26_guard has every word at every place through the real begin"),
+    "sitting_runner.DOUBT_LOOK": (2, "one line on a screen: round26_guard.test_he_is_sent_to_what_the_doubt_is_about"),
+    "sitting_runner.GUARD_TABLE": (23, "UNKNOWN is also the answer for what is not in the table, and past config.load is FATAL beside any word: round26_guard has every word at every place through the real begin"),
     "sitting_runner.GUARD_PLACES": (4, "what each accepted word says, on a screen; that it is accepted: round26_guard"),
     "sitting_runner.DOUBT_KEYS": (12, "the keys of a doubt file: round26_guard.test_files_that_are_no_doubt"),
     "sitting_runner.DOUBT_KINDS": (2, "the kinds of a doubt file: round26_guard.test_files_that_are_no_doubt"),
@@ -127,9 +128,8 @@ RAISED_ELSEWHERE = {
     **{"the guard says|" + c + " typed": "refused:%s|asked:%s|halted:%s" % (c, phrase, c) for c, phrase in (
         ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "COMPLIANCE RAN PAST CONFIG.LOAD"), ("RAILWAY_CONFIG_APPLY_USED", "RAILWAY CONFIG APPLY WAS USED"))},
     **{"one time|sitting " + s: "refused:ONE_TIME_STEP_ALREADY_STARTED" for s in ("secret-provision", "compliance-commission")},  # round 26: need_the_latch names the run that holds it
-    # round 26: guard_fatal_first raises these two with the rows and what to do, without a need() of its own
+    # round 26: guard_fatal_first raises this with the rows and what to do, without a need() of its own
     **{"guard|deployment " + s: "refused:COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN" for s in ("BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "SUCCESS", "WAITING")},
-    **{"never started|" + s: "refused:GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN|asked:|halted:" for s in ("CRASHED", "SLEEPING", "SUCCESS")},
     # round 22 (Q-b): guard_faults names every fault itself
     **{"compliance-commission|commission_guard||without " + k: "refused:GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN" for k in ("staged_on_compliance", "unrelated_staged_changes")},
     # round 22: the case itself says whether the refusal told what to do

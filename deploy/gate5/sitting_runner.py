@@ -6277,7 +6277,7 @@ def keep_doubt(run, name, facts, ev, data):
     try:
         return write_doubt(run, name, {'kind': 'ASKED', 'facts': facts, 'why': 'the file states it', 'guard_captured_at': canonical_instant(ev['captured_at']), 'the_file_says': said}, data), said
     except (OSError, Refused) as e:
-        raise refused_with(DOUBT_NOT_KEPT + why_not_kept(e), [{'facts': facts, 'the_file_says': said, 'look_at': [DOUBT_LOOK[x] for x in facts], 'how': 'the guard file says what must not be, and '
+        raise refused_with(DOUBT_NOT_KEPT + why_not_kept(e), [{'facts': facts, 'the_file_says': said, 'look_at': [v for k, v in DOUBT_LOOK.items() if k in facts], 'how': 'the guard file says what must not be, and '
                                                                'the runner could not write that down, so it did not ask you anything. Change nothing on Railway. Contact the coordinator with this screen'}]) from None
 
 def rows_not_judged(obj):
@@ -6319,7 +6319,7 @@ def guard_doubt(run, name, ev, data):
     facts = guard_facts(ev)
     phrases = {DOUBT_PHRASES[x]: x for x in facts}
     file, said = keep_doubt(run, name, facts, ev, data)
-    say(run.d, run, name, json.dumps({'the_guard_says_what_must_not_be': facts, 'the_file_says': said, 'recorded_as': file, 'look_at': [DOUBT_LOOK[x] for x in facts],
+    say(run.d, run, name, json.dumps({'the_guard_says_what_must_not_be': facts, 'the_file_says': said, 'recorded_as': file, 'look_at': [v for k, v in DOUBT_LOOK.items() if k in facts],
                                       'what_the_phrase_means': 'you saw it on Railway yourself. It stops this run for good, and nothing takes that back. No step needs it',
                                       'any_other_answer': 'nothing is begun and nothing is ended. That is right whenever you are not sure, or the file is wrong'}, indent=1))
     answer = None
@@ -6333,7 +6333,7 @@ def guard_doubt(run, name, ev, data):
     if answer in phrases:
         halt(run, name, phrases[answer], 'TYPED_BY_THE_OPERATOR')
         raise Refused(phrases[answer])
-    raise refused_with(DOUBT_CODE, [{'facts': facts, 'recorded_as': file, 'answer': said_no, 'look_at': [DOUBT_LOOK[x] for x in facts], 'how': 'if '
+    raise refused_with(DOUBT_CODE, [{'facts': facts, 'recorded_as': file, 'answer': said_no, 'look_at': [v for k, v in DOUBT_LOOK.items() if k in facts], 'how': 'if '
                                      'the file was wrong: read the guard again on Railway and give the same begin with the new file. If it is as the file says, or you are not sure: change nothing on Railway, '
                                      'leave the step as it is and contact the coordinator. Waiting costs nothing'}])
 
