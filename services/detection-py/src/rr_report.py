@@ -30,7 +30,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from zbm_schema.catalog import CATALOG_GAP_SPECS, CatalogCountsError, catalog_gaps
 from zbm_schema.payments import MAX_INTENT_WINDOW_DAYS
 from zbm_schema.money import WIRE_PATTERN, money_context, sum_money
-from zbm_schema.money_moved import NO_FIGURE
+from zbm_schema.money_moved import no_figure_reason, state_word
 
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
@@ -555,11 +555,12 @@ def first_report(scan: dict) -> dict:
 
 
 def _without_figure(cov: dict) -> dict[str, int]:
-    """The coverage note's count of orders that get no figure in any check. A state or number this report cannot say
-    refuses the report: the count explains figures that are missing, so it is never dropped."""
+    """The coverage note's count of orders that get no figure in any check. A word that is not a plain one, a state
+    that may have a figure, or a number that is none refuses the report: the count explains figures that are missing, so it is never dropped."""
     counts = cov["orders_without_figure"]
     if not isinstance(counts, dict) or not counts or not all(
-            k in NO_FIGURE and type(v) is int and v > 0 for k, v in counts.items()):
+            k == state_word(k) and no_figure_reason(k, refund_bounded=True) is not None and type(v) is int and v > 0
+            for k, v in counts.items()):
         raise ReportInputError("the count of orders without a figure is not readable")
     return dict(sorted(counts.items()))
 
@@ -570,7 +571,7 @@ def without_figure_lines(rep: dict) -> list[str]:
     if not counts:
         return []
     n = sum(counts.values())
-    why = "; ".join(f"{v:,} {k.replace('_', ' ')} ({NO_FIGURE[k]})" for k, v in counts.items())
+    why = "; ".join(f"{v:,} {k.replace('_', ' ')} ({no_figure_reason(k, refund_bounded=True)})" for k, v in counts.items())
     return [f"{n:,} order{' gets' if n == 1 else 's get'} no dollar figure in any check, because a figure is never "
             f"more than the money that moved: {why}."]
 

@@ -7,7 +7,7 @@ far is known, and Shopify's fields do not say it. The store goes through the rea
 from __future__ import annotations
 
 import random
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
 import pytest
@@ -157,6 +157,135 @@ def test_a_refund_on_a_partly_paid_order_has_no_figure(scan):
     found = [f for f in scan(store)["findings"] if f["agent_id"] == "refund-anomalies-v1"]
     assert [(f["entity_id"], f["recoverable_value"]) for f in found] == [(oid, None)]
     assert "$" not in found[0]["cause_description"]
+
+
+def test_a_null_state_is_not_taken_for_paid():
+    from zbm_schema.money_moved import no_figure_reason
+    assert no_figure_reason(None) == no_figure_reason("") == no_figure_reason("UNKNOWN") is not None
+    assert no_figure_reason("PAID") is no_figure_reason("partially_refunded", refund_bounded=True) is None
+
+
+ALLOWED = {"paid", "completed"}
+WORDS = ("partially_paid", "partially_refunded", "refunded", "authorized", "pending", "expired", "voided", "unknown",
+         "none", "new_state", "paid_in_instalments", "unpaid", "paid2", "prepaid", "abandoned_cart", "cancelled")
+
+
+def test_only_the_named_states_may_have_a_figure():
+    from zbm_schema import money_moved as mm
+    rnd = random.Random(1)
+    made_up = {"".join(rnd.choices("abcdefghijklmnopqrstuvwxyz_", k=rnd.randint(1, 20))) for _ in range(500)}
+    for word in {*WORDS, *made_up, "", " ", "$5.00 <b>", "PAİD", "pаid", "paid\n<i>", 7, True, None, ("paid",)}:
+        if word not in ALLOWED:
+            assert mm.no_figure_reason(word), word
+            if mm.state_word(word) not in mm.REFUNDED_STATES:
+                assert mm.no_figure_reason(word, refund_bounded=True), word
+    assert mm.PAID_IN_FULL == ALLOWED and mm.REFUNDED_STATES == {"partially_refunded", "refunded"}
+
+
+@pytest.mark.parametrize("word", WORDS)
+def test_no_check_that_prices_an_order_gives_a_figure_in_any_other_state(word):
+    """Each check is handed the word itself, past every reader that would refuse it (``model_construct`` skips
+    validation), so the rule stands on its own. Each case has a control: the same order, paid, has a figure."""
+    from agents import discount_misuse, failed_payments, refund_anomalies, shipping_fee_leaks
+    from store_connector.coupons import _sole_code_amounts
+    from zbm_schema import DiscountApplication, Order, OrderLineItem
+    from zbm_schema.payments import AmountBasis, OrderPaymentState
+    from zbm_schema.refunds import OrderRefundRecord, RefundLine
+    from zbm_schema.shipping_fee import ShipFeeOrderRecord, ShippingCharge, ShippingFeeRules
+    at = datetime(2026, 10, 19, tzinfo=timezone.utc)
+
+    class Word(str):
+        """A payment state as the records' enums behave: a text with a ``value``."""
+        value = property(str)
+
+    def made(model, status, **fields):
+        return model.model_construct(order_id="o1", placed_at=at, **status, **fields)
+
+    def priced(state: str) -> dict[str, bool]:
+        def an_order(*codes):
+            return made(Order, {"status": state}, customer_id="c", source_platform="shopify", affiliate=None,
+                        line_items=[OrderLineItem(sku="A", unit_price_usd="100.00", quantity=1)],
+                        discounts=[DiscountApplication(code=c, percent_off=p, recorded_usd=f"{p}.00")
+                                   for c, p in codes])
+        enum = {"financial_status": Word(state)}
+        refund = made(OrderRefundRecord, enum, cancelled=False, edited=False, refunded_usd=Decimal("300.00"),
+                      lines_complete=True, codes_complete=True, codes=[],
+                      lines=[RefundLine(sku="A", quantity=1, current_quantity=0, unit_price_usd="100.00",
+                                        line_discount_usd="0.00")])
+        shipped = made(ShipFeeOrderRecord, enum, cancelled=False, edited=False,
+                       refunded_usd=Decimal("0.00"), shipping_complete=True, total_shop_usd=Decimal("100.00"),
+                       presentment_currency="USD", shipping_lines=[ShippingCharge(
+                           code="std", original_usd="0.00", charged_usd="0.00")])
+        payment = made(OrderPaymentState, enum, amount_basis=AmountBasis.EXACT,
+                       merchandise_net_usd=Decimal("100.00"), same_items_paid_at=None, items_key=None, sku_keys=[],
+                       shared_item_paid_at=None, customer_compared=None)
+        rules = ShippingFeeRules(paid_rate_floors=[{"code": "std", "floor_usd": "7.99"}])
+
+        def figure(findings) -> bool:
+            return any(f.recoverable_value is not None for f in findings)
+        try:
+            failed = figure(failed_payments.detect([payment], client_id="acme", as_of=NOW))
+        except KeyError:                                         # a word it has no text for: refused, no finding
+            failed = False
+        return {"stacked": figure(discount_misuse.detect([an_order(("A", 10), ("B", 20))], client_id="acme")),
+                "coupon": bool(_sole_code_amounts([an_order(("A", 10))])),
+                "refund": figure(refund_anomalies.detect([refund], client_id="acme")),
+                "shipping": figure(shipping_fee_leaks.detect([shipped], client_id="acme", rules=rules)),
+                "failed payment": failed}
+    assert priced("paid") == {"stacked": True, "coupon": True, "refund": True, "shipping": True,
+                              "failed payment": False}
+    may = {"refund", "shipping"} if word in ("partially_refunded", "refunded") else set()     # they see the refund
+    assert {k for k, v in priced(word).items() if v} == may
+
+
+def test_an_unknown_word_is_counted_and_named_in_both_reports(scan):
+    from types import SimpleNamespace as Node
+
+    import rr_report_html
+    from zbm_schema.money_moved import orders_without_figure
+    counts = orders_without_figure([Node(legacyResourceId="1", test=False, cancelledAt=None,
+                                         displayFinancialStatus="NEW_STATE")])
+    assert counts == {"new_state": 1}
+    store = Store()
+    store.add("PAID", codes=STACK)
+    result = scan(store)
+    result["store_coverage"]["orders_without_figure"] = counts
+    want = "1 new state (a payment state we do not know, so it is not known that money moved)"
+    assert want in rr_report.render_markdown(rr_report.build_report(result))
+    assert want in rr_report_html.render_html(result).decode()
+
+
+def test_the_store_reader_refuses_an_unknown_word_before_any_check(scan):
+    """store_connector/shopify_models.py FinancialStatus is a closed list, so the whole read fails. The rule does not
+    rely on it (the tests above)."""
+    store = Store()
+    store.add("PAID")
+    store.nodes[0]["displayFinancialStatus"] = "NEW_STATE"
+    with pytest.raises(AssertionError):                          # the helper expects 200 from /stores/sync
+        scan(store)
+
+
+def test_the_count_counts_once_and_only_orders_a_check_looks_at():
+    from types import SimpleNamespace as Node
+
+    from zbm_schema.money_moved import orders_without_figure
+    node = Node(legacyResourceId="1", test=False, cancelledAt=None, displayFinancialStatus="PENDING")
+    others = [Node(**{**vars(node), "legacyResourceId": str(i), **kw}) for i, kw in enumerate(
+        ({"test": True}, {"cancelledAt": NOW}, {"displayFinancialStatus": "PAID"}, {"displayFinancialStatus": None},
+         {"displayFinancialStatus": "REFUNDED"}, {"displayFinancialStatus": "PARTIALLY_REFUNDED"}),
+        start=2)]
+    assert orders_without_figure([node, node, *others]) == {"pending": 1, "unknown": 1}
+
+
+@pytest.mark.parametrize("bad", [None, [], {}, {"pending": 0}, {"pending": True}, {"pending": "2"}, {"paid": 1},
+                                 {"refunded": 1}, {"$5.00 <b>": 1}, {"Pending": 1}])
+def test_a_count_that_is_not_readable_refuses_the_report(scan, bad):
+    store = Store()
+    store.add("PENDING")
+    result = scan(store)
+    result["store_coverage"]["orders_without_figure"] = bad
+    with pytest.raises(rr_report.ReportInputError):
+        rr_report.build_report(result)
 
 
 def test_every_agent_that_prices_an_order_asks_the_one_rule():

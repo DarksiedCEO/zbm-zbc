@@ -43,9 +43,13 @@ not, and drives them all with every payment state and with random stores).
 
 | Order | Figure |
 |---|---|
-| partly paid, authorized, pending, expired, voided, no state given | none, in any check |
-| paid in full | stacked discounts and coupon uses: at most what the customer paid for the items; shipping: at most the money kept |
+| **any state but the ones below**, a word nobody knows included (partly paid, authorized, pending, expired, voided, no state given) | none, in any check |
+| paid in full (`paid`; `completed` from sources that are not Shopify) | stacked discounts and coupon uses: at most what the customer paid for the items; shipping: at most the money kept |
 | partly or fully refunded | refunds: at most the money refunded; shipping: at most the money kept; not in the discount check |
+
+The rule names the states that may have a figure; it does not list the ones that may not. The refunded states may have
+one only in a check that holds its figure to the refund. A word Shopify adds later fails the whole store read first
+(`shopify_models.FinancialStatus` is a closed list), but the rule does not rely on that.
 
 The read counts the orders of the first row (`coverage.orders_without_figure`), and the Markdown and HTML reports say how
 many there are and why. The store connector still hands partly paid orders to the discount check (main pins that): the

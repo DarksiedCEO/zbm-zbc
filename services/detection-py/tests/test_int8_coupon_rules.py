@@ -49,3 +49,18 @@ def test_the_routes_claim_book_gives_up_before_its_caller_does():
     limit = int(re.search(r"upstreamCallTimeout = (\d+) \* time\.Second", go.read_text(encoding="utf-8")).group(1))
     assert api.COUPON_BOOK_DEADLINE_S < limit
     assert api.coupon_claim_book()._deadline_s == api.COUPON_BOOK_DEADLINE_S
+
+
+def test_store_events_are_read_once_and_never_counted():
+    """The bound counts claims; the cursor still moves past the department's other events, so a shared ledger's store
+    reads are fetched once, not again by every request."""
+    led = MemoryLedger()
+    for i in range(9):
+        led.record(f"s{i}", "rr_store_sync_completed", "acme", {}, "sync")
+    book = cc.ClaimBook(led, max_entries=1)
+    asked = []
+    real = led.read_events
+    led.read_events = lambda after, limit: asked.append(after) or real(after, limit)
+    book.sync()
+    book.sync()
+    assert asked == [None, 8] and book._entries == 0

@@ -6,7 +6,8 @@ usage: python3 devtools/joint_scan.py --orchestrator BINARY [--out DIR]
 
 Real: the orchestrator process, every route of this service, the store connector, the detectors, the claim book, the
 report. The page is rendered in this process from the scan's bytes: no caller holds POST /revenue-recovery/report yet
-(the audit job will). Stand-ins: Shopify (tests/_store_fakes.py), Compliance (always ALLOW) and the evidence ledger (tests/
+(the audit job will). Stand-ins: Shopify (tests/_store_fakes.py), Compliance (always ALLOW) and the evidence ledger
+(tests/
 _ledger_standin.py with /ledger/verify and /ledger/head added; it does not check its
 own chain, and answers an event with the stored entry as ledger-rust does). Everything binds to
 127.0.0.1. Prints one line per check; exit 0 when all hold, 1 when one does not. Not collected by pytest: the test
@@ -109,7 +110,8 @@ def store_nodes() -> list[dict]:
             node["discountApplications"] = {**node["discountApplications"], "nodes": [app]}
             node["lineItems"] = {**node["lineItems"], "nodes": [line]}
         extra.append(node)
-    for i, (state, days) in enumerate(NOT_PAID_IN_FULL.items()):   # a stacked discount and a price on money that has not moved
+    # A stacked discount and a price, on money that has not moved or not all of it.
+    for i, (state, days) in enumerate(NOT_PAID_IN_FULL.items()):
         extra.append(order(800 + i, status=state, created=NOW - timedelta(days=days),
                            codes=[code_app("SAVE10", pct=10.0), code_app("VIP20", pct=20.0)]))
     return sorted(planted_store() + extra, key=lambda n: n["createdAt"], reverse=True)

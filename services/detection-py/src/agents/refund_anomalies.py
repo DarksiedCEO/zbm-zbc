@@ -179,7 +179,7 @@ def _order_finding(r: OrderRefundRecord, client_id: str, rules: RefundAnomalyRul
             # Cents toward zero (AEGIS round 2, item 2); refunded and items are whole cents, so the excess shown
             # equals refunded - items - (the allowance rounded up), the text's own arithmetic.
             excess = _cents_down(r.refunded_usd - items - allowance)
-            why = no_figure_reason(r.financial_status.value)
+            why = no_figure_reason(r.financial_status.value, refund_bounded=True)
             if excess > 0 and why is not None:
                 return _over_no_figure_finding(r, client_id, why)
             if excess > 0:
@@ -268,7 +268,7 @@ def _attribute(r: OrderRefundRecord, rules: RefundAnomalyRules) -> _Attribution:
     refunded = Fraction(r.refunded_usd)
     if not off or refunded == 0:
         return _Attribution(skus, Fraction(0), None)
-    if no_figure_reason(r.financial_status.value) is not None:
+    if no_figure_reason(r.financial_status.value, refund_bounded=True) is not None:
         return _Attribution(skus, Fraction(0), "payment_incomplete")
     if len(skus) != 1 or "" in skus:
         return _Attribution(skus, Fraction(0), "several_skus")
