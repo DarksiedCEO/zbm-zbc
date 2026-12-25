@@ -31,5 +31,9 @@
  {"file":"src/checks/shopping_feed.py","old":"None if issues is None else","new":"None if issues else","tests":"tests/test_checks_feed.py"},
  {"file":"src/checks/ai_crawlers.py","old":"if body[\"domain\"] not in ctx.domains:","new":"if False:","tests":"tests/test_checks_ai_crawlers.py"},
  {"file":"src/checks/ai_crawlers.py","old":"if v.finding == \"person_checks\":","new":"if False:","tests":"tests/test_checks_ai_crawlers.py"},
- {"file":"src/checks/ai_crawlers.py","old":"distinct([c[\"name\"] for c in body[\"crawlers\"]])","new":"pass","tests":"tests/test_checks_ai_crawlers.py"}
+ {"file":"src/checks/ai_crawlers.py","old":"distinct([c[\"name\"] for c in body[\"crawlers\"]])","new":"pass","tests":"tests/test_checks_ai_crawlers.py"},
+ {"file":"src/checks/feed_pages.py","old":"return urlsplit(url).hostname in ctx.domains","new":"return True","tests":"tests/test_checks_feed_pages.py"},
+ {"file":"src/checks/feed_pages.py","old":"elif unsure:","new":"elif False:","tests":"tests/test_checks_feed_pages.py"},
+ {"file":"src/checks/feed_pages.py","old":"not p[\"checked_at\"].startswith(body[\"observed_on\"] + \"T\")","new":"False","tests":"tests/test_checks_feed_pages.py"},
+ {"file":"src/checks/feed_pages.py","old":"read if len(read) <= EVIDENCE_MAX else","new":"read if True else","tests":"tests/test_checks_feed_pages.py"}
 ]

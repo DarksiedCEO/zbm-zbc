@@ -27,6 +27,7 @@ Finished modules that need no fetcher, vendor, key or model are reached through 
 | `POST /checks/review-replies` | `checks/review_replies.py` | `review_responder` (L7) | the same | the same |
 | `POST /checks/shopping-feed` | `checks/shopping_feed.py` | `feed_validator` (C1) | the same | the same |
 | `POST /checks/ai-crawlers` | `checks/ai_crawlers.py` | `ai_crawler_gate` (C3) | the same | the same |
+| `POST /checks/feed-pages` | `checks/feed_pages.py` | `feed_page_check` (C2) | the same | the same |
 
 ## Per check
 
@@ -50,6 +51,9 @@ checked in parts, and a double id across parts is not seen. Without the store's 
 **ai-crawlers.** Judges supplied observations of one registered site, at most 8 paths. A crawler for which robots.txt,
 the page itself or the crawler's own answer is missing is not judged. Which crawlers are wanted is the owner's choice
 and part of the input.
+
+**feed-pages.** The feed link and the captured page must both be on a registered site, and the capture must be from the
+day the check names. Page text is kept only as an extract of at most 300 characters where a field differs.
 
 ## Not proven
 

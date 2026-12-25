@@ -47,6 +47,17 @@ def side(status: str = "open", updated: int | None = None, **over) -> dict:
     return {"status": status, "updated_days_ago": updated, "fields": fields(**over)}
 
 
+def feed_pair(ref: str, feed: dict | None = None, page: dict | None = None, captured: bool = True) -> dict:
+    """A feed item and the page it agrees with; ``captured=False``: there is no page."""
+    link = "https://acme.test/products/sweater"
+    base = {"url": link, "locale": "en-US", "truncated": False, "title": "Fixture Sweater", "image_url": link + ".jpg",
+            "og_image": None, "tax_display": "not_shown", "was_price_text": None, "price_texts": ["$19.99"],
+            "availability_text": "In stock", "structured_data": [], "variants": []}
+    return {"pair_id": ref, "checked_at": "2026-10-08T10:00:00Z", "page": base | (page or {}) if captured else None,
+            "feed_item": {"id": "SKU-ONE", "title": "Fixture Sweater", "price": "19.99 USD", "availability": "in_stock",
+                          "image_link": link + ".jpg", "link": link} | (feed or {})}
+
+
 # one small valid body per kind, for what must hold for every check
 SAMPLES = {
     "directory-listings": lambda: supplied(business_open=True, listings=[
@@ -60,4 +71,5 @@ SAMPLES = {
     "shopping-feed": lambda: supplied(as_of="2026-10-08T08:00:00Z", target_country="US", currency="USD",
                                       rows=[{"id": "SKU-ONE", "title": "Fixture Sweater"}]),
     "ai-crawlers": lambda: supplied(domain="acme.test", paths=["/"], crawlers=[{"name": "ClaudeBot", "want": "allow"}]),
+    "feed-pages": lambda: supplied(pairs=[feed_pair("p", captured=False)]),
 }
