@@ -253,10 +253,10 @@ class AuditDeskMixin:
         with self.lock:
             v = self._desk_view(invoice_id)
         asked = "not_needed"
-        if v["stripe"]:
-            asked = self._ask_stripe(invoice_id)
+        if v["stripe"] or v["causes"]:
+            asked = self._ask_stripe(invoice_id) if v["stripe"] else asked
             with self.lock:
-                if "STATUS_DISAGREES" in v["causes"] and asked == "ok":
+                if "STATUS_DISAGREES" in v["causes"] and asked in ("ok", "not_needed"):
                     op = Op(self, f"restate|{invoice_id}|{iso(self._now())}", ACTOR, invoice_id)
                     self._restate(op, invoice_id)
                     self._commit(op)

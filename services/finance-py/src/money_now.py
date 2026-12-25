@@ -81,8 +81,8 @@ def compute(total: Decimal, issued: bool, applied: Iterable[tuple], unapplied: I
                 elif memo == "FH":
                     out.failed -= moved
                     out.by_hand = out.by_hand or moved > 0
-                elif moved > 0:
-                    out.came_in += moved
+                else:
+                    out.came_in += moved            # the payment itself; less, if Andre reversed its entry
             out.charged_back -= held
             out.withheld += held
             setattr(out, name, getattr(out, name) + cash)

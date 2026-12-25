@@ -1465,6 +1465,9 @@ class BooksMixin:
                 if exc.status == 409:
                     raise Refused("correction refused", exc.reasons) from None
                 raise InvalidReasons("correction refused", exc.reasons) from None
+            about = (self._as_booked(e).get("source") or {}).get("id")      # a payment's own entry reversed
+            about = (self.db["stripe_disputes"].get(about) or {}).get("receipt_id") or about
+            self._restate(op, (self.db["receipts"].get(about) or {}).get("invoice_id"))
             resp = self._idem_add(op, key, h, {"entry": e, "ledger_event_ids": op.events, "request_id": request_id})
             self._commit(op)
             return resp

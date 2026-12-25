@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from dataclasses import replace
+from decimal import Decimal
 
 import money as M
 from clock import iso
@@ -66,12 +67,19 @@ class MoneyMixin:
                 unapplied.append(rc)
         return applied, unapplied
 
+    def _as_booked(self, e: dict) -> dict:
+        """An exact reversal Andre posted belongs to what it reverses, however often it is reversed again."""
+        first = e
+        while first.get("reverses_entry_id") in self.entries_by_id:
+            first = self.entries_by_id[first["reverses_entry_id"]]
+        return e if first is e else {**e, **{k: first.get(k) for k in ("memo_code", "source", "idempotency_key")}}
+
     def _entries_by_source(self) -> dict:
         """The journal by what each entry is about (kept up to date; the journal is append-only)."""
         ix = self.__dict__.setdefault("_source_ix", {"n": 0, "by": {}})
         if ix["n"] > len(self.entries):
             ix.update(n=0, by={})
-        for e in self.entries[ix["n"]:]:
+        for e in map(self._as_booked, self.entries[ix["n"]:]):
             ix["by"].setdefault((e.get("source") or {}).get("id"), []).append(e)
         ix["n"] = len(self.entries)
         return ix["by"]
@@ -81,7 +89,8 @@ class MoneyMixin:
         ids = {rc["receipt_id"]} | {d["dispute_id"] for d in self._all("stripe_disputes", op)
                                     if pi and d.get("payment_intent") == pi}
         return [e for i in ids for e in by.get(i, ())] + \
-            [e for e in (op.staged_entries if op else ()) if (e.get("source") or {}).get("id") in ids]
+            [e for e in map(self._as_booked, op.staged_entries if op else ())
+             if (e.get("source") or {}).get("id") in ids]
 
     def _money_now(self, inv: dict, op: Op | None = None) -> MoneyNow:
         applied, unapplied = self._invoice_receipts(inv["invoice_id"], op)
@@ -260,7 +269,7 @@ class MoneyMixin:
             self._payment_was_read(op, pi)
             rc = op.get("receipts", rid("rct", "stripe", pi))
             if rc is not None:
-                booked = M.total(line_sum(e, CASH) for e in self._payment_entries(rc, op)
+                booked = M.total(line_sum(e, ("1060",)) for e in self._payment_entries(rc, op)
                                  if not str(e["idempotency_key"]).startswith(FEE_KEYS))
                 stripe = M.D(p.gross) + (M.D(p.failure_amount) if p.failure_amount else M.ZERO)
                 stripe += M.total(M.D(x) for r in refunds.items for x in (r["txn_amount"], r["failure_amount"]) if x)
@@ -322,6 +331,18 @@ class MoneyMixin:
                    "return_code": body["return_code"]}, f"Client payment returned by the bank: {M.fmt(amt)}")
         return {"receipt_id": rct, "entry_id": e["entry_id"], "amount": M.fmt(amt)}
 
+    @staticmethod
+    def _gave_back(e: dict) -> bool:
+        """An entry of money that went back to the client: what releases a hold on it (``basis: refund``)."""
+        flow = (e.get("memo_code"), (e.get("source") or {}).get("kind"))
+        return flow in (("F7r", "stripe_refund"), ("F11x", "receipt_return")) or \
+            flow == ("FH", "hand") and line_sum(e, CASH) < 0
+
+    def _no_longer_here(self, rc: dict) -> Decimal:
+        """How much of a payment is gone again, by the journal."""
+        return M.D(rc["amount"]) - M.total(line_sum(e, CASH) for e in self._payment_entries(rc)
+                                           if not str(e["idempotency_key"]).startswith(FEE_KEYS))
+
     def _known_movement(self, ref: str) -> bool:
         if any(ref in str(e["idempotency_key"]).split("|") for e in self.entries):
             return True
@@ -330,7 +351,9 @@ class MoneyMixin:
     def settle_movement(self, request_id: str, receipt_id: str, body: dict) -> dict:
         """Andre only: one movement Finance is missing. A Stripe payment's movement must be one Stripe itself shows, asked
         now, with this amount; a bank movement carries the hash of the bank's reference. Never an identity that is
-        already in the books. Money IN that only this entry says is shown as ``by_hand`` and opens a break."""
+        already in the books. Money IN that only this entry says is shown as ``by_hand`` and opens a break. If more
+        went back than a Stripe payment brought, the client's bank payment of the difference is booked on it: up to
+        nothing and never above, so it can never be a reason for a yes."""
         sign = M.D(body["amount"]) if body["direction"] == "in" else -M.D(body["amount"])
         with self.lock:
             key, h, ent = self._idem("andre", request_id, f"receipt-movement/{receipt_id}",
@@ -345,12 +368,12 @@ class MoneyMixin:
             if rc["entity"] != "zbm" or rc["status"] == "stripe_payout" or (inv is not None and inv["kind"] == MEDIA):
                 raise Conflict("only a movement of a ZBM service, retainer or subscription payment is booked here")
             pi = (rc.get("stripe") or {}).get("payment_intent")
-            ref = body["stripe_txn"] if pi else body["bank_ref_sha256"]
-            if not ref or (body["bank_ref_sha256"] if pi else body["stripe_txn"]):
-                raise Invalid("a Stripe payment's movement names stripe_txn, a bank payment's bank_ref_sha256")
+            if bool(body["stripe_txn"]) == bool(body["bank_ref_sha256"]) or (body["stripe_txn"] and not pi):
+                raise Invalid("a Stripe payment's movement names stripe_txn, a bank movement bank_ref_sha256")
+            ref, by_bank = body["stripe_txn"] or body["bank_ref_sha256"], not body["stripe_txn"]
         with self._stripe_turn("a movement booked by hand") if pi else nullcontext():
             did = None
-            if pi:
+            if not by_bank:
                 g = Gather(self, f"settle|{request_id}|{iso(self._now())}", ACTOR, receipt_id)
                 seen = self._stripe_movements(g, pi)
                 if seen is None:
@@ -364,10 +387,12 @@ class MoneyMixin:
                     raise Conflict("this movement is already in the books")
                 cash = M.total(line_sum(e, CASH) for e in self._payment_entries(rc)
                                if not str(e["idempotency_key"]).startswith(FEE_KEYS))
+                if pi and by_bank and not (sign > 0 and cash + sign <= 0):
+                    raise Invalid("a bank movement on a Stripe payment only gives back what was taken beyond it")
                 if not pi and not M.ZERO <= cash + sign <= M.D(rc["amount"]):
                     raise Invalid("more than this payment ever brought, or more than is left of it")
                 op = Op(self, f"settle|{request_id}", "andre", receipt_id)
-                acct, amt = "1060" if pi else "1010", abs(sign)
+                acct, amt = "1010" if by_bank else "1060", abs(sign)
                 other = ("1100", amt, f"client:{inv['client_id']}") if inv else ("2070", amt)
                 lines = [J.dr(acct, amt), J.cr(*other)] if sign > 0 else [J.dr(*other), J.cr(acct, amt)]
                 e = self._post(op, "zbm", lines, "FH", {"kind": "hand_dispute" if did else "hand", "id": did or receipt_id},

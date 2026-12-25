@@ -1238,11 +1238,10 @@ class StripeMixin:
             if basis in ("refund", "ofac_rejected_return"):
                 eid = body.get("entry_id")
                 e = self.entries_by_id.get(eid or "")
-                if e is None or e.get("memo_code") not in ("F7r", "F11x") \
-                        or (e.get("source") or {}).get("id") != receipt_id:
-                    raise Conflict("this release names a Stripe refund (F7r) or a bank return (F11x) of this money "
-                                   "(entry_id)")
-                refunded = M.D(rc["amount"]) if e["memo_code"] == "F11x" else \
+                if e is None or not self._gave_back(e) or (e.get("source") or {}).get("id") != receipt_id:
+                    raise Conflict("this release names a Stripe refund (F7r), a bank return (F11x) or Andre's own entry "
+                                   "of money paid back (FH) of this money (entry_id)")
+                refunded = self._no_longer_here(rc) if e["memo_code"] != "F7r" else \
                     M.D((rc.get("stripe") or {}).get("refunded") or "0.00")
                 if refunded < M.D(hold["amount"]):
                     raise Conflict(f"refunds booked ({M.fmt(refunded)}) do not cover the held amount ({hold['amount']})")
@@ -1476,14 +1475,13 @@ class StripeMixin:
                                    "the sender at Stripe first")
                 order = {e["entry_id"]: i for i, e in enumerate(self.entries)}
                 e = self.entries_by_id.get(eid)
-                back = e is not None and (e.get("memo_code"), (e.get("source") or {}).get("kind")) in \
-                    (("F7r", "stripe_refund"), ("F11x", "receipt_return"))
-                if not back or (e.get("source") or {}).get("id") != hold["receipt_id"]:
-                    raise Conflict("entry_id is not a Stripe refund (F7r) or bank return (F11x) of this held payment")
+                if e is None or not self._gave_back(e) or (e.get("source") or {}).get("id") != hold["receipt_id"]:
+                    raise Conflict("entry_id is not a Stripe refund (F7r), a bank return (F11x) or Andre's own entry of "
+                                   "money paid back (FH) of this held payment")
                 if order.get(eid, -1) <= order.get(hold["payment_entry_id"], 10 ** 12):
                     raise Conflict("the refund entry is not after the payment entry in the journal")
                 rc = self.db["receipts"].get(hold["receipt_id"]) or {}
-                refunded = M.D(rc["amount"]) if e["memo_code"] == "F11x" else \
+                refunded = self._no_longer_here(rc) if e["memo_code"] != "F7r" else \
                     M.D((rc.get("stripe") or {}).get("refunded") or "0.00")
                 if refunded < M.D(hold["amount"]):
                     raise Conflict(f"refunds booked ({M.fmt(refunded)}) do not cover the held amount ({hold['amount']})")
@@ -1689,6 +1687,7 @@ class StripeMixin:
             if len(fits) != 1:
                 return [], pending, False
             known = {t for t, _ in moves[:fits[0]]}
+        known |= {t for t, _ in moves if self._known_movement(t)}    # also one Andre booked by hand (FH)
         return [(t, a) for t, a in moves if t not in known], pending, True
 
     def _stripe_refund(self, op: Op, rct: str, p: StripePayment) -> Optional[str]:
