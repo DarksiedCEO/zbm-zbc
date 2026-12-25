@@ -35,6 +35,9 @@ LOST_RUNS = (  # (what happens, the test that shows it)
     ("The keychain, or the Mac, is put back from a backup after secret-provision or compliance-commission was begun (`ONE_TIME_LATCH_LOST`), or the record of that step is gone "
      "(`ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE`; also when a begin that was cut off before its record left no prepared bytes): the step can never start again, in any run. Look on Railway "
      "first, then contact the coordinator.", "test_gate5_runner2_round22_proof.Once.test_after_go_whatever_is_put_back"),
+    ("A command is killed while the keychain waits for an answer, the same command is given again and passes, and only then does the first one's write reach the keychain "
+     "(`CHAIN_HEAD_MISMATCH`, \"it names another writing\"). The files are right, the key store is not, and the runner never corrects it. So, after a kill: if macOS still asks for the "
+     "keychain password, press Cancel there before you give any command.", "test_gate5_runner2_round23f_old_head.OldWrite.test_it_lands_after_the_next_command"),
 )
 
 # Round 22 (audit i): the causes that end a run (sitting_runner.ENDS) that no person asked for -> the rows that name them, and the rows nothing in the code ends:
@@ -42,7 +45,7 @@ LOST_RUNS = (  # (what happens, the test that shows it)
 CAUSES = {"RECORD_UNCERTAIN": (1, 2), "WRITER_UNFINISHED": (3,), "SIGNAL": (1, 5), "RAILWAY_CONFIG_APPLY_USED": (6,), "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": (6,),
           "GUARD_EVIDENCE_UNDECODABLE": (6,)}
 ASKED_FOR = ("STOP_SEEN", "STOP_COMMAND", "OPERATOR_FAIL", "SITTING1_STOPPED")
-NO_CAUSE = (4, 7, 8, 9, 10)
+NO_CAUSE = (4, 7, 8, 9, 10, 11)
 
 
 def listed():

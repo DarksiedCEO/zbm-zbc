@@ -1763,6 +1763,10 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
 10. The keychain, or the Mac, is put back from a backup after secret-provision or compliance-commission was begun (`ONE_TIME_LATCH_LOST`),
    or the record of that step is gone (`ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE`; also when a begin that was cut off before its record
    left no prepared bytes): the step can never start again, in any run. Look on Railway first, then contact the coordinator.
+11. A command is killed while the keychain waits for an answer, the same command is given again and passes, and only then does the first
+   one's write reach the keychain (`CHAIN_HEAD_MISMATCH`, "it names another writing"). The files are right, the key store is not, and the
+   runner never corrects it. So, after a kill: if macOS still asks for the keychain password, press Cancel there before you give any
+   command.
 <!-- lost runs: end -->
 
 While production-branch-repoint is only begun there is a way back: see "The way back while the repoint is only begun" below.
