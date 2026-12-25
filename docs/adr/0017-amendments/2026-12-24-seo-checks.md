@@ -22,12 +22,16 @@ Finished modules that need no fetcher, vendor, key or model are reached through 
 | Entrypoint (`/seo/v1/tenants/{tid}`) | Adapter | Module | Stored as | Read by |
 |---|---|---|---|---|
 | `POST /checks/directory-listings` | `checks/directory_listings.py` | `citation_audit` (L4), `nap` | `check_recorded` | `GET /checks`, `POST /check-reports` |
+| `POST /checks/duplicate-listings` | `checks/duplicate_listings.py` | `duplicate_listings` (L5), `nap` | the same | the same |
 
 ## Per check
 
 **directory-listings.** Compares name, address, phone and open status with the canonical record. The record gained one
 optional field, `postal_code`; Z Best Media's own record has none, because Andre never stated one, so its check is
 refused until he does. Websites are not compared: the record holds none.
+
+**duplicate-listings.** Judges supplied pairs. A pair in which neither side carries the client's recorded name is not
+judged, so a merge is never proposed for somebody else's listings. Nothing is merged or marked from here.
 
 ## Not proven
 

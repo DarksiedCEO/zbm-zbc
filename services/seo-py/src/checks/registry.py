@@ -2,6 +2,6 @@
 
 from __future__ import annotations
 
-from checks import directory_listings
+from checks import directory_listings, duplicate_listings
 
-CHECKS = {c.kind: c for c in (directory_listings.CHECK,)}
+CHECKS = {c.kind: c for c in (directory_listings.CHECK, duplicate_listings.CHECK)}

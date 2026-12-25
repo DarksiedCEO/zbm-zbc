@@ -41,3 +41,15 @@ def report(h: Harness, ids: list, tid: str = "acme", fmt: str = "markdown", requ
 def found(answer: dict) -> dict:
     """ref -> code."""
     return {f["ref"]: f["code"] for f in answer["result"]["findings"]}
+
+
+def side(status: str = "open", updated: int | None = None, **over) -> dict:
+    return {"status": status, "updated_days_ago": updated, "fields": fields(**over)}
+
+
+# one small valid body per kind, for what must hold for every check
+SAMPLES = {
+    "directory-listings": lambda: supplied(business_open=True, listings=[
+        {"listing_id": "yelp", "status": "open", "fields": fields()}]),
+    "duplicate-listings": lambda: supplied(pairs=[{"pair_id": "p", "first": side(), "second": side()}]),
+}
