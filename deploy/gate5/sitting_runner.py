@@ -5725,7 +5725,12 @@ def _stop(d):
             except Refused as e:
                 if str(e).split(':')[0] in ('RUN_NOT_INITIALISED', 'INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY'):
                     raise
-                return stop_without_the_records(d, str(e))
+                silent = str(e).split(':')[0] in ('KEYSTORE_READ_FAILED', 'KEYSTORE_WRITE_FAILED')
+                if silent:  # round 23 (N11, rt-siphon stop_slow): the stop will hold, but its records can still be written, and only by another `stop`
+                    show(json.dumps({'records': 'NOT_WRITTEN_BY_THIS_COMMAND', 'next': 'the key store gave no answer in time. This `stop` holds the run all the same (held_by). Then unlock the keychain and '
+                                     'give `stop` again until it answers 0: it writes the records (STOP, and FAIL for a begun step)'}))
+                done = stop_without_the_records(d, str(e))
+                return 'STOPPING' if silent else done
             seen.append(run)
             claims, anchored = stop_claims(run)
             revoke = revoke_due(run, claims, anchored)  # round 9
@@ -5735,8 +5740,11 @@ def _stop(d):
         # also with a STOP record already chained (the FAIL that should follow it is missing).
         uncommitted = run.chain.tail == INTENT_WITHOUT_RECORD
         open_steps = [n for n, st in chain_state(run.chain).items() if st == 'UNKNOWN']
-        # Round 22: a run that is not stopped yet is stopped by it; refused only when every layer of a stop is there already.
-        need(unanchored or uncommitted or open_steps or revoke or not run.latched or not run.chain.stop_recorded, 'NOTHING_TO_ANCHOR')
+        # Round 22: a run that is not stopped yet is stopped by it. Round 23 (N4, rt-inquisitor p51, rt-splitsecond race_stop_again): when every layer of a stop is there
+        # already, by whichever command, that is the answer (0), not a refusal: nothing is typed and nothing written.
+        if not (unanchored or uncommitted or open_steps or revoke or not run.latched or not run.chain.stop_recorded):
+            run.later.append(({'run': 'STOPPED', 'anchored': True, 'nothing_left_to_write': 'the STOP record, the FAIL of every begun step and the latch in the key store are there'}, None))
+            return 'STOPPED'
         with interruptible():
             confirm('STOP ' + run.head_code())
         run.sighted('STOP_COMMAND', decided='STOP_COMMAND')  # round 18: typed and accepted: durable before anything else
@@ -7120,7 +7128,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
     return result
 
 EXIT = {'PASS': 0, 'UNKNOWN': 0, 'FAIL': 2}
-STOP_EXIT = {'STOPPED': 0, 'STOPPING': 3}  # round 22 (L4): 2 is a refusal: this `stop` stopped nothing
+STOP_EXIT = {'STOPPED': 0, 'STOPPING': 3}  # round 22 (L4): 2 is a refusal: this `stop` stopped nothing. 3: it holds, and `stop` is to be given again
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)

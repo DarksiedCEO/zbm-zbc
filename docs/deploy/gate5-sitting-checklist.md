@@ -1487,7 +1487,7 @@ fetch origin/main and the reviewed head into this checkout first (a full, not sh
 STOP file in a run directory that has no run yet makes that directory unusable (`RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY`).
 `status` shows `stop_latch`: NOT_SET, SET, UNREADABLE (exit 2), or NOT_READ (no run in the directory yet, or the run is
 busy: the key store was not asked). When a refused command already completed the stop,
-`stop` answers `NOTHING_TO_ANCHOR`: nothing is left to do. [Round 22: on a run that is not stopped, `stop` stops it, after the typed `STOP <head>`.]
+`stop` answers 0 and says `nothing_left_to_write` [Round 23; it refused `NOTHING_TO_ANCHOR`]. [Round 22: on a run that is not stopped, `stop` stops it, after the typed `STOP <head>`.]
 
 **Exports.** One credential filter covers every string of an export, at the freeze and in the runner
 (`BASELINE_MAY_CONTAIN_SECRET`). Build commands follow the start command's rule: no `=`, `@`, quotes, braces or `&`. A
@@ -1694,7 +1694,8 @@ yet is the run's own; then the keychain is the older one, and there are two ways
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
   `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
   command halts at its next look; then give `stop` again, which writes the records. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but another
-  command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0. **2** refused: this `stop`
+  command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0; or
+  the key store gave no answer in time [Round 23]: the stop holds, its records are not written: unlock the keychain and give `stop` again. **2** refused: this `stop`
   stopped nothing: read the line and give it again.
 - **While a command waits for an answer, leave the run directory where it is.** If it is moved, the command refuses; no record ever goes into another directory.
 - **After a keychain reset** (or on another Mac) `init` refuses `EVIDENCE_REGISTRY_UNANCHORED:NOTHING_WAS_WRITTEN`: the record of the one-time steps was in that keychain too. It says what to look at on

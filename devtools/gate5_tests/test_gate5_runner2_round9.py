@@ -564,7 +564,7 @@ class RevokeCompletedByStop(Exact, r4.Base):
         st = sr.status(self.run)
         self.assertEqual((st["chain"], st["stopped"]), ("VALID", True))
         self.assertEqual(self.status_of("baseline"), "FAIL")
-        self.assertExact("NOTHING_TO_ANCHOR", self.stop_cmd)
+        self.assertEqual(self.stop_cmd(), 0)  # round 23 (N4): it refused NOTHING_TO_ANCHOR
 
     def test_positive_control_plain_stop_after_a_claimed_pass_keeps_it(self):
         """Positive control (holds on dc96dca0 too): a PASS whose evidence is claimed is not revoked by stop."""

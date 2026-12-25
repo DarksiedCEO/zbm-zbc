@@ -107,7 +107,7 @@ class Runs(r11.Admission, r18.Base):
             self.assertEqual(self.act("init"), "RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY", note)
             return
         self.assertEqual(st["chain"], "VALID", note)
-        self.assertIn(self.act("stop"), (None, "NOTHING_TO_ANCHOR"), note)
+        self.assertIsNone(self.act("stop"), note)
         self.assertComplete(note)
 
     def assertComplete(self, note):

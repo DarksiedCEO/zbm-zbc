@@ -141,7 +141,7 @@ class Faults(r18.Base):
 # command -> (what is recorded for its step before it, after it, what the command says when it is given again after it was done)
 DONE = {"init": (None, None, "RUN_ALREADY_INITIALISED"), "first begin": (None, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY"),
         "begin": (None, "UNKNOWN", "STEP_ALREADY_BEGUN_NO_RETRY"), "close PASS": ("UNKNOWN", "PASS", "STEP_NOT_OPEN"),
-        "close FAIL": ("UNKNOWN", "FAIL", "STEP_NOT_OPEN"), "stop": ("UNKNOWN", "FAIL", "NOTHING_TO_ANCHOR")}
+        "close FAIL": ("UNKNOWN", "FAIL", "STEP_NOT_OPEN"), "stop": ("UNKNOWN", "FAIL", None)}
 STEP = {"init": "baseline", "first begin": "baseline", "begin": "merge", "close PASS": "backup-proof", "close FAIL": "backup-proof", "stop": "backup-proof"}
 
 # (stopped, the step now, the same command again: "done" or its refusal, the step after that). Stopped only: a typed FAIL or a STOP file
@@ -188,14 +188,13 @@ EXPECTED = {
     ("close FAIL", "disk full"): [(True, "FAIL", "STEP_NOT_OPEN", "FAIL"), (True, "UNKNOWN", "done", "FAIL")],
     ("close FAIL", "output gone"): [(True, "FAIL", "STEP_NOT_OPEN", "FAIL")],
     ("close FAIL", "signal"): [(False, "UNKNOWN", "done", "FAIL"), (True, "FAIL", "STEP_NOT_OPEN", "FAIL")],
-    ("stop", "key store does not answer"): [(True, "FAIL", "NOTHING_TO_ANCHOR", "FAIL"), (True, "UNKNOWN", "done", "FAIL")],
-    ("stop", "key store takes no write"): [(True, "FAIL", "NOTHING_TO_ANCHOR", "FAIL"), (True, "FAIL", "done", "FAIL"),
-        (True, "UNKNOWN", "done", "FAIL")],
-    ("stop", "registry busy"): [(True, "FAIL", "NOTHING_TO_ANCHOR", "FAIL")],
-    ("stop", "file unreadable"): [(True, "FAIL", "NOTHING_TO_ANCHOR", "FAIL"), (True, "UNKNOWN", "done", "FAIL")],
-    ("stop", "disk full"): [(True, "FAIL", "NOTHING_TO_ANCHOR", "FAIL"), (True, "UNKNOWN", "done", "FAIL")],
-    ("stop", "output gone"): [(True, "FAIL", "NOTHING_TO_ANCHOR", "FAIL")],
-    ("stop", "signal"): [(True, "FAIL", "NOTHING_TO_ANCHOR", "FAIL"), (True, "UNKNOWN", "done", "FAIL")],}
+    ("stop", "key store does not answer"): [(True, "FAIL", "done", "FAIL"), (True, "UNKNOWN", "done", "FAIL")],
+    ("stop", "key store takes no write"): [(True, "FAIL", "done", "FAIL"), (True, "UNKNOWN", "done", "FAIL")],
+    ("stop", "registry busy"): [(True, "FAIL", "done", "FAIL")],
+    ("stop", "file unreadable"): [(True, "FAIL", "done", "FAIL"), (True, "UNKNOWN", "done", "FAIL")],
+    ("stop", "disk full"): [(True, "FAIL", "done", "FAIL"), (True, "UNKNOWN", "done", "FAIL")],
+    ("stop", "output gone"): [(True, "FAIL", "done", "FAIL")],
+    ("stop", "signal"): [(True, "FAIL", "done", "FAIL"), (True, "UNKNOWN", "done", "FAIL")],}
 
 
 class Matrix(Faults):
