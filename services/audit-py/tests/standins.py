@@ -198,7 +198,7 @@ class World:
         state = next((word for word, true in words if true), "none")
         yes = state == "here" and not i["held"] and i["status"] == "paid"
         dispute = "open" if i["dispute"] == "open" else "none"
-        calm = state in ("none", "here", "gone") and dispute == "none" and i["page"] in ("none", "ended")
+        calm = state in ("none", "here", "part", "gone") and dispute == "none" and i["page"] in ("none", "ended")
         return {**out, "state": state, "deliver_ok": yes, "dispute": dispute, "settled": calm, **i.get("says", {})}
 
     def take_back(self, inv, how="refunded", amount=None):

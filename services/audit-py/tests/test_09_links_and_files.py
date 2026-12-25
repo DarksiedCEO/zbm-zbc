@@ -92,6 +92,14 @@ def test_g2_after_a_restart_with_a_silent_ledger_the_link_is_not_now_never_ended
     assert door(desk, token) == "live"
 
 
+def test_a_log_that_is_found_broken_or_not_checked_serves_nothing(w):
+    desk, job, token = delivered(w)
+    desk.journal.checked = False  # the time alone is still sure
+    assert door(desk, token) == "not now"
+    desk.journal.checked, desk.journal.broken = True, "THE_LEDGER_KNOWS_MORE_THAN_THIS_DISK"
+    assert door(desk, token) == "not now"
+
+
 def test_at_its_time_a_link_is_not_served_and_then_ends_by_a_record(w):
     desk, job, token = delivered(w)
     end = desk.book.jobs[job].link.expires_at
@@ -357,3 +365,17 @@ def test_a_folder_whose_deletion_did_not_finish_is_still_named(tmp_path, monkeyp
     monkeypatch.undo()
     assert files.delete_job("job-1") is True and files.jobs() == set()
     files.close()
+
+
+@pytest.mark.parametrize("name,state", [("trim_job", "DELIVERED"), ("delete_job", "DELIVERED")])
+def test_a_delete_that_only_says_it_is_done_is_not_believed(w, name, state):
+    desk, job = at(w, state)
+    w.connected["shop-1"] = False
+    real = getattr(desk.near.files, name)
+    setattr(desk.near.files, name, lambda *a: None)
+    run(w, desk, minutes=60 * 24, times=100)
+    j = desk.book.jobs[job]
+    assert not (j.trimmed if name == "trim_job" else j.wiped) and j.silent == "files"
+    setattr(desk.near.files, name, real)
+    run(w, desk, minutes=60 * 24, times=5)
+    assert j.wiped and w.kept == {}
