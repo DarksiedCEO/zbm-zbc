@@ -154,7 +154,7 @@ def test_what_was_checked_is_no_part_of_the_content_andre_approves(st):  # noqa:
 
 
 @pytest.mark.parametrize("answer, unreadable", [((200, {"rules_pinned": True}), True), ((200, {**GOOD, "sows": [{}]}), True),
-                                                ((503, {}), False), ((404, {}), False), ((200, {**GOOD, "client_id": "else"}), False)])
+                                                ((503, {}), False), ((403, {}), False), ((404, {}), True), ((200, {**GOOD, "client_id": "else"}), False)])
 def test_the_client_tells_an_answer_without_a_price_from_silence(answer, unreadable):
     code, doc = answer
     port = HttpLegal("http://legal.internal", "a" * 64, "b" * 64, transport=httpx.MockTransport(lambda r: httpx.Response(code, json=doc)))

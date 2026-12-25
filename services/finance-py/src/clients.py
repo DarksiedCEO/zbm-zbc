@@ -108,7 +108,9 @@ class _Base:
         """ADR 0024: an idempotent read-style POST (a fixed request_id makes the retry the same request)."""
         return self._call("POST", path, None, body)
 
-    def _call(self, method: str, path: str, params: Optional[dict], body: Optional[dict]) -> Optional[object]:
+    def _call(self, method: str, path: str, params: Optional[dict], body: Optional[dict],
+              absent: Optional[object] = None) -> Optional[object]:
+        """``absent``: what a 404 means to this caller; negative like everything else, if not said."""
         deadline = time.monotonic() + self._timeout
         url = f"{self._base}{path}"
         for _attempt in range(2):
@@ -126,6 +128,8 @@ class _Base:
                 return None
             if status >= 500:
                 continue
+            if status == 404:
+                return absent
             if status != 200:
                 return None
             try:
@@ -379,7 +383,8 @@ class HttpLegal(_Base):
         "not accepted"; anything Finance cannot read is unavailable."""
         if not (isinstance(client_id, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,100}", client_id)):
             return SowPrice(False)
-        d = self._get(f"/legal/v1/clients/{client_id}/accepted-documents")
+        # 404: a Legal from before this read. It never can name a price; that is an answer, and no silence
+        d = self._call("GET", f"/legal/v1/clients/{client_id}/accepted-documents", None, None, absent={})
         try:
             if d["client_id"] != client_id or d["rules_pinned"] is not True or not isinstance(d["sows"], list):
                 return SowPrice(False)
