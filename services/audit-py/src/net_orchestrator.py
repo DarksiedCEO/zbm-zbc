@@ -25,10 +25,10 @@ class HttpOrchestrator:
     def close(self) -> None:
         self._net.close()
 
-    def dry_run(self) -> list[str]:
+    def dry_run(self, limit: float | None = None) -> list[str]:
         """Would a scan run through now, whoever's store it is? It asks its own ledger and detection as in a scan,
         reads no store and writes nothing. ``[]`` is the only yes."""
-        a = self._net.ask("POST", "/revenue-recovery/dry-run", limit=DRY_RUN_S)
+        a = self._net.ask("POST", "/revenue-recovery/dry-run", limit=limit or DRY_RUN_S)
         if a.status == 401:
             return ["ORCHESTRATOR_REFUSED"]
         if a.status == 404 or (a.status == 403 and reason_of(a, "reason") == "DRY_RUN_OFF"):

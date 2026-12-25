@@ -157,9 +157,13 @@ STORE_RIGHT = _page("We cannot read your store at the moment",
                     "Before a payment we check that we can read your store. The connection or one of its read permissions is "
                     "missing now. So we did not open a payment page, and this attempt has not charged you.",
                     "Please check in your store's settings that our access is still there, then use the link in our email "
-                    "again. If you need help, reply to that email.")
+                    "again after about ten minutes. If you need help, reply to that email.")
+OUR_SIDE = _page("The payment page is closed for the moment",
+                 "Something on our side is not ready, and we take no payment before it is. You did nothing wrong, and this "
+                 "attempt has not charged you.",
+                 "We have been told. Please use the link in our email again in a few hours.", REPLY)
 SAID = {"received": RECEIVED, "on_its_way": ON_ITS_WAY, "part": PART, "disputed": DISPUTED, "store_no": STORE_NO,
-        "store_right": STORE_RIGHT}
+        "store_right": STORE_RIGHT, "our_side": OUR_SIDE}
 BACK_PAGE = _page("You can close this page", "We will write to you.")
 REFUSED = _page("This page did not open the payment page",
                 "The request did not come from our own page. Open the link in our email and press the button there.")

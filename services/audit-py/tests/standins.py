@@ -564,7 +564,7 @@ class DetectionS(_S):
 
 
 class OrchestratorS(_S):
-    def dry_run(self):
+    def dry_run(self, limit=None):
         return self.w.step("orchestrator.dry_run", lambda: list(self.w.wrong_setup))
 
     def scan(self, client):

@@ -20,7 +20,7 @@ from datetime import timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
 import states as st
-from at_the_button import is_final, refused_there, store_says
+from at_the_button import OUR_SIDE, cannot_run, refused_there, store_says
 from book import Job, PayLink
 from clock import ClockUnsure
 from errors import BrokenLog, LookAgain, Unavailable
@@ -44,7 +44,8 @@ AFTER_PAYMENT = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED)
 PAGE, RECEIVED, ON_ITS_WAY, PART, DISPUTED = "page", "received", "on_its_way", "part", "disputed"
 ENDED, UNKNOWN, NOT_NOW, LIVE = "ended", "unknown", "not_now", "live"
 Word = Literal[
-    "page", "received", "on_its_way", "part", "disputed", "ended", "unknown", "not_now", "live", "store_no", "store_right"
+    "page", "received", "on_its_way", "part", "disputed", "ended", "unknown", "not_now", "live", "store_no", "store_right",
+    "our_side",
 ]
 MONEY: dict[str, Word] = {"here": RECEIVED, "extra": RECEIVED, "part": PART, "disputed": DISPUTED}  # Finance's state
 
@@ -75,8 +76,10 @@ def step(look: Worker, j: Job, s: dict) -> None:
     if last and last[0].answer is None and last[0].at and look.now() - last[0].at >= NO_PAGE_FOR:
         look._alert(j, "PAYMENT_PAGE_NOT_GIVEN")
     look._look_in = min(look._look_in, max((DEADLINE - look._age(j)) / timedelta(minutes=1), 1.0))
-    if refused_there(look, j):  # nobody asks him for money; a page whose closing got no answer at the press closes now
-        close_if_over(look, j, refused=is_final(j))
+    clear_no = refused_there(look, j)
+    if cannot_run(j):  # a page whose closing got no answer at the press closes now
+        s = close_if_over(look, j, refused=True)
+    if clear_no or _money_word(s) is not None:  # nobody asks him for money
         return
     if j.pay is None or j.pay.address != j.addresses:
         if j.pay and s["page"] == "open":  # it shows the client's name and price, and its link went to a wrong address
@@ -309,11 +312,15 @@ class PayLinks:
         if not j.pay_lives:  # cancelled, or money was seen once: also when it has gone back since
             return ENDED, None
         clean = s["state"] == "none" and s["dispute"] == "none" and not s["held"] and s["status"] == "issued"
-        if not may or not clean or look._too_late(j):
+        if not clean or look._too_late(j):
             return NOT_NOW, None
+        if not may:
+            if not look._ours:
+                return NOT_NOW, None
+            return _money_word(close_if_over(look, j, refused=True)) or OUR_SIDE, None  # a rule of ours is over
         said = store_says(look, j)
         if said is not None:  # no page; one that is open from an earlier press goes when the store is refused
-            s = close_if_over(look, j, refused=is_final(j))
+            s = close_if_over(look, j, refused=cannot_run(j))
             return _money_word(s) or said, None  # he may have paid on it in the last moment
         url = _page(look, j, s)
         look._fresh(j)
