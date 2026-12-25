@@ -22,12 +22,13 @@ back."""
 from __future__ import annotations
 
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 import states as st
 from book import Call, Job
-from net_detection import QUIET, WAIT
+from errors import LookAgain
+from net_detection import HOUR, QUIET, WAIT
 from ports import SCAN_SETUP, No, NotYet, Silent
 
 if TYPE_CHECKING:
@@ -36,6 +37,8 @@ if TYPE_CHECKING:
 STORE_NO, STORE_RIGHT, OUR_SIDE, NOT_NOW = "store_no", "store_right", "our_side", "not_now"
 LIMIT_S = 20.0  # the client is waiting, and the portal gives the whole press one minute
 SILENT = "silent"
+REFUSED = "STORE_REFUSED_AT_PAYMENT"
+WATCH_S = 600.0
 AN_ANSWER_COUNTS = timedelta(minutes=10)
 IS_NEWS = timedelta(days=1)  # so long Andre's list shows a press that got no page for a passing cause
 
@@ -48,13 +51,17 @@ def store_says(look: Worker, j: Job) -> str | None:
     if fresh and last[0].answer in ("yes", "no", "later"):
         return _word(last[0])
     silent_before = fresh and last[0].answer == SILENT
-    answer, code, facts = _asked(look, j)
+    got = _asked(look, j)
     look._fresh(j)
-    if answer != SILENT or not silent_before:  # pressing again and again while nobody answers is one record
-        key = j.key(f"measure{len(_asked_here(j))}")
-        look.write("measured", j, still=look._same_words(j), key=key, answer=answer, code=code, facts=facts)
-        last = [j.calls[key]]
-    return _word(last[0])
+    if got[0] == SILENT and silent_before:  # pressing again and again while nobody answers is one record
+        return NOT_NOW
+    return _word(_record(look, j, *got))
+
+
+def _record(look: Worker, j: Job, answer: str, code: str, facts: dict) -> Call:
+    key = j.key(f"measure{len(_asked_here(j))}")
+    look.write("measured", j, still=look._same_words(j), key=key, answer=answer, code=code, facts=facts)
+    return j.calls[key]
 
 
 def _asked(look: Worker, j: Job) -> tuple[str, str, dict]:
@@ -84,7 +91,7 @@ def refused_there(look: Worker, j: Job) -> bool:
         return False
     c = last[0]
     if c.answer in ("yes", "no"):
-        look._alert(j, "STORE_REFUSED_AT_PAYMENT")
+        look._alert(j, REFUSED)
         return True
     if look.now() - (c.at or look.now()) < IS_NEWS and c.code not in QUIET:
         for word in c.facts.get("wrong", [c.code]) if c.answer == "later" else ["STORE_NOT_CHECKED_AT_PAYMENT"]:
@@ -97,6 +104,68 @@ def cannot_run(j: Job) -> bool:
     invoice stays open. A silence says nothing, so it neither closes a page nor ends an earlier fault."""
     said = [w for w in map(_word, _asked_here(j)) if w != NOT_NOW]
     return bool(said) and said[-1] is not None
+
+
+def hold_for_us(look: Worker, j: Job) -> None:
+    """While a known fault of ours stands the job is held, as before the invoice: his days and the reminders stand still.
+    Hourly, or when Andre says ``continue``, it is asked again, because after a fault nobody may ever press again."""
+    fault = _fault_of_ours(j)
+    if fault is None:
+        return
+    asked = _asked_here(j)[-1].at or look.now()
+    wait = WAIT.get(fault, HOUR)
+    if j.asked_again or look.now() - asked >= wait:
+        got = _asked(look, j)
+        look._fresh(j)
+        _record(look, j, *got)
+        if j.asked_again:
+            look.write("again", j, still=look._same_words(j))
+        raise LookAgain()
+    look._look_in = min(look._look_in, max((wait - (look.now() - asked)) / timedelta(minutes=1), 1.0))
+    raise No(fault)
+
+
+def _fault_of_ours(j: Job) -> str | None:
+    said = [c for c in _asked_here(j) if _word(c) != NOT_NOW][-1:]
+    if not said or _word(said[0]) != OUR_SIDE:
+        return None
+    return said[0].code if said[0].answer == "later" else REFUSED
+
+
+class Watch:
+    """While a payment page is open: would a scan still run? One question in ten minutes for all pages together. A fault
+    is written down in each of their jobs, as if he had pressed, and the job's own look closes the page. The stores are
+    not measured here. ``open`` is Finance's word of the last look, and every page that a press asks for."""
+
+    def __init__(self) -> None:
+        self.open: set[str] = set()
+        self._next = 0.0  # ``counted()``
+        self._found: dict[str, tuple[datetime, list[str]]] = {}
+
+    def tick(self, worker: Worker) -> None:
+        jobs = worker.book.jobs
+        mine = [i for i in list(self.open) if jobs[i].state == st.PAYMENT and jobs[i].product == "store_audit"]
+        if not mine or not worker.time.sure or worker.time.counted() < self._next:
+            return
+        self._next = worker.time.counted() + WATCH_S
+        at = worker.now()
+        try:
+            wrong = worker.near.audits["store_audit"].ready(LIMIT_S)
+        except (No, NotYet, Silent):
+            return
+        if ours := [w for w in wrong if w in SCAN_SETUP]:
+            for job_id in mine:
+                self._found[job_id] = (at, ours)
+                worker.stir(job_id)
+
+    def note(self, look: Worker, j: Job) -> None:
+        """In the job's own look. An answer that a press got after the question is newer, and stands."""
+        at, ours = self._found.pop(j.id, (None, []))
+        if at is None or look.now() - at > AN_ANSWER_COUNTS:  # he may have been paying meanwhile: then it is asked anew
+            return
+        last = _asked_here(j)[-1:]
+        if not (last and last[0].at and last[0].at > at and _word(last[0]) != NOT_NOW):
+            _record(look, j, "later", ours[0], {"wrong": ours})
 
 
 def why(j: Job) -> str | None:
@@ -122,4 +191,15 @@ def _word(c: Call) -> str | None:
     return OUR_SIDE if known else NOT_NOW
 
 
-__all__ = ["NOT_NOW", "STORE_NO", "STORE_RIGHT", "OUR_SIDE", "cannot_run", "refused_there", "store_says", "why"]
+__all__ = [
+    "NOT_NOW",
+    "OUR_SIDE",
+    "STORE_NO",
+    "STORE_RIGHT",
+    "Watch",
+    "cannot_run",
+    "hold_for_us",
+    "refused_there",
+    "store_says",
+    "why",
+]

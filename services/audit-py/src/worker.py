@@ -16,6 +16,7 @@ import secrets
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator
 
+import at_the_button
 import our_rules
 import pay_link
 import report_page
@@ -26,6 +27,7 @@ from errors import BrokenLog, LookAgain, Unavailable
 from journal import Journal
 from ledger import canonical, sha
 from links import CannotSay, ReportLinks, token_sha
+from net_detection import WAIT
 from ports import SCAN_SETUP, SCAN_SILENT, Neighbours, NewTry, No, NotAskedAgain, NotYet, Silent
 from settings import Settings
 
@@ -37,6 +39,7 @@ WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.D
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
 LATE_AFTER = timedelta(days=7)  # from the payment: then the client hears once that it takes longer
 OUR_SETUP = frozenset({"CONNECTIONS_NOT_CONFIGURED", "AUDIT_CHECKS_OFF"}) | SCAN_SETUP
+BY_NAME = OUR_SETUP | WAIT.keys() | {our_rules.IS_OVER, at_the_button.REFUSED}  # a hold for one of these is told by it
 A_YES_IS_FRESH = timedelta(minutes=10)  # an older "the store can be read" is asked for again before the invoice
 # what only the client can do about his store before the invoice: he is reminded as for a store that is not connected
 CLIENTS_PART = frozenset(
@@ -96,6 +99,7 @@ class Worker:
         self.refused: dict[str, int] = {}  # orders refused since the last record, by reason
         self.pay_opened: set[str] = set()  # jobs whose payment link was opened for the first time: not in the log yet
         self.pay_killed: set[str] = set()  # jobs in PAYMENT under the kill switch at the last tick
+        self.watch = at_the_button.Watch()
         self._strange: dict[str, float] = {}  # a folder no job knows -> when it was first seen
         self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
         self._misses: dict[str, int] = {}
@@ -168,8 +172,7 @@ class Worker:
     def _hold(self, j: Job, why: str, detail: str) -> None:
         if (j.hold, j.hold_detail) != (why, detail):
             self.write("held", j, code=why, detail=detail)
-        ours = detail in OUR_SETUP or detail == our_rules.IS_OVER
-        self._alert(j, detail if ours else why)  # each fault of ours by its name, so each one once
+        self._alert(j, detail if detail in BY_NAME else why)  # each fault of ours by its name, so each one once
 
     def _move(self, j: Job, to: str, event: str, why: str) -> None:
         with self.journal.lock:
@@ -410,6 +413,7 @@ class Worker:
                 raise No("INVOICE_CHANGED")
             self._answers.append(s)
             self._status_now = s
+            (self.watch.open.add if s["page"] == "open" else self.watch.open.discard)(j.id)
             if _seen(s) and not j.money_seen:
                 self.write("money_seen", j)
             word = "/".join((s["state"], s["dispute"], "held" if s["held"] else "free"))

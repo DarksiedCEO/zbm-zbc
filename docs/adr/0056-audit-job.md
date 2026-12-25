@@ -69,6 +69,10 @@ approves, pays, refunds or signs.
     of ours (also a rule of ours that is over) get no page, and one that is still open is closed: at the press, or by the next look when
     the closing got no answer. A silence, or a read that waits for its turn, makes no page and closes none. Who paid in the last moment
     is told that, not the refusal. The first press that finds a yes makes a new page; an answer counts for ten minutes.
+18. **A known fault of ours in the payment step is a hold too:** the client's 14 days and the reminders stand still, and it is asked again
+    hourly (a used-up budget: every six hours) or when Andre says `continue`. While any payment page is open, the worker asks the dry run
+    once in ten minutes for all of them together (`at_the_button.Watch`); a known fault is recorded in each of their jobs and closes the
+    page. A silence does nothing, and the stores are not measured there.
 
 ## Wiring in this version
 `open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `PortalDesk` (the portal's

@@ -167,10 +167,10 @@ def test_andre_hears_of_it_once_and_which_no_it_was(tmp_path):
 
 def test_a_passing_trouble_leaves_andres_list_after_a_day(w, pays):
     desk, job = pays
-    w.size = {**NO, "reason": "AUDIT_CHECKS_OFF"}
+    w.size = {"readable": "unknown", "reason": "COUNT_NOT_EXACT"}
     press(desk, job)
     desk.tick()
-    assert desk.view(job)["waits_for"] == ["AUDIT_CHECKS_OFF"]
+    assert desk.view(job)["waits_for"] == ["COUNT_NOT_EXACT"]
     w.clock.advance(hours=25)
     desk.tick()
     assert desk.view(job)["waits_for"] == []
