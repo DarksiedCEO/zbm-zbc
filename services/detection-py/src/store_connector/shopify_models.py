@@ -30,6 +30,11 @@ PREFLIGHT_QUERY = (
     "currentAppInstallation { accessScopes { handle } } }"
 )
 
+# How many orders the search holds, up to ``limit`` (service.measure and the second step of a long read). From the
+# public docs (read Dec 24 2026 by the report engineer): needs read_orders only; EXACT, or AT_LEAST when there are more.
+ORDERS_COUNT_QUERY = ("query RrOrdersCount($q: String!, $limit: Int!) { "
+                      "ordersCount(query: $q, limit: $limit) { count precision } }")
+
 # ---- catalog and navigation (docs/adr/0020-amendment-draft-read-catalog.md, PROPOSED; off unless switched on) ----
 # Read only for a connection with catalog reads switched on (config.catalog_reads_enabled). Needs read_products
 # (products, variants, collections) and read_online_store_navigation (menus). Nothing a caller supplies is
@@ -426,6 +431,10 @@ class ProductsData(_Node):
 class CountNode(_Node):
     count: int = Field(ge=0, le=10**9)
     precision: Literal["AT_LEAST", "EXACT"]
+
+
+class OrdersCountData(_Node):
+    ordersCount: Optional[CountNode]
 
 
 class CollectionNode(_Node):

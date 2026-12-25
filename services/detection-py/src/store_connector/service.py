@@ -76,9 +76,15 @@ before. If Shopify refuses the customer field (an error answer to the customer f
 which), the read goes on with the plain query, no customer is compared for that read, and the payment counts carry
 ``customer_matching_not_covered`` with a fixed reason code (the report lists customer matching NOT COVERED).
 
+Long reads (docs/rr/contracts/store-read.md): one sync is one step of a read. A step that reaches its deadline keeps
+every page it got (progress.py) and answers STORE_READ_NOT_FINISHED; the next sync goes on from there, as the same read:
+one snapshot, one budget of points and orders, one read of the day. The snapshot's ``taken_at`` is the moment the read
+was opened.
+
 Tenancy: every map is keyed by client_id; a sync uses only that client's registration and credential; the
 connections file refuses one shop under two clients. Snapshots live in process memory only (no disk, nothing
-personal in them) and are lost on restart.
+personal in them) and are lost on restart; the pages of a read that is not finished too, unless a folder and a key are
+set for them (progress.py).
 """
 
 from __future__ import annotations
@@ -91,7 +97,7 @@ import secrets
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 import httpx
@@ -102,14 +108,15 @@ from zbm_schema.shipping_fee import ShippingFeeRules
 
 from . import accounts as check_accounts
 from . import order_view
+from . import orders_query as oq
 from . import shopify_models as m
 from .compliance import NotConfiguredCompliance, compliance_from_env
 from zbm_schema.catalog import (MAX_CATALOG_COLLECTIONS, MAX_CATALOG_MENUS, MAX_CATALOG_PRODUCTS, StoreCatalog,
                                 catalog_gaps)
 
 from .catalog import translate_catalog
-from .config import (ClientCredentialsRef, Connection, StaticTokenRef, catalog_reads_enabled, load_connections,
-                     read_secret_file)
+from .config import (HARD_MAX_SNAPSHOT_AGE_HOURS, ClientCredentialsRef, Connection, StaticTokenRef,
+                     catalog_reads_enabled, load_connections, read_secret_file)
 from .coupons import AGENT_ID as COUPON_AGENT_ID
 from .coupons import COVERAGE_WHY as COUPON_COVERAGE_WHY
 from .coupons import COVERAGE_WHY_OVER_CAP as COUPON_COVERAGE_WHY_OVER_CAP
@@ -121,6 +128,7 @@ from .payments import COVERAGE_WHY_CUSTOMER as PAYMENTS_COVERAGE_WHY_CUSTOMER
 from .payments import COVERAGE_WHY_CUSTOMER_NONE as PAYMENTS_COVERAGE_WHY_CUSTOMER_NONE
 from .payments import COVERAGE_WHY_CUSTOMER_REFUSED as PAYMENTS_COVERAGE_WHY_CUSTOMER_REFUSED
 from .payments import translate_payments
+from .progress import MemoryShelf, OpenRead, shelf_from_env
 from .net import DnsGate, system_resolve
 from .reasons import StoreError
 from .refunds import AGENT_ID as REFUNDS_AGENT_ID
@@ -140,6 +148,17 @@ MAX_SNAPSHOT_BYTES = 7 * 1024 * 1024
 DEFAULT_SYNC_DEADLINE_S = 120.0
 DATA_SOURCE = "shopify"
 DEFAULT_MAX_CONCURRENT_SYNCS = 2
+# orchestrator-go takes at most this many records of one kind in a snapshot (MaxSnapshotOrders), a check this many in
+# one request (api.MAX_BATCH_ITEMS).
+MAX_HANDED_OVER = 1000
+# After these a read that kept pages is still good: the next sync goes on with it. After any other word it is kept only
+# if this step brought pages (one bad answer after an hour of reading), so nothing that never works is tried for ever.
+GOES_ON = frozenset({"STORE_DEADLINE_EXCEEDED", "STORE_UNAVAILABLE", "STORE_THROTTLED", "STORE_READS_DISABLED",
+                     "STORE_AUTH_REFUSED", "STORE_SHOP_UNAVAILABLE", "LEDGER_COMPLETION_UNRECORDED"})
+ENDS = frozenset({"STORE_REGISTRATION_CHANGED", "STORE_SHOP_MISMATCH", "STORE_SNAPSHOT_TOO_LARGE",
+                  "STORE_API_VERSION_MISMATCH", "STORE_CURRENCY_UNSUPPORTED"})
+TOO_MANY_WHY = ("not checked: this check has to see all orders at once and takes at most "
+                f"{MAX_HANDED_OVER:,} of them, and this read holds more")
 CATALOG_AGENT_ID = "broken-store-flows-v1"
 REFUND_CHECKS_ENV = "RR_STORE_REFUND_CHECKS_ENABLED"
 
@@ -244,6 +263,22 @@ def _canonical(obj) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
 
 
+def _progress(read: OpenRead) -> dict[str, int | None]:
+    return {"orders_read": len(read.ids), "orders_expected": read.notes.get("expected")}
+
+
+def _handed_over(orders: list[Order], accounts: Optional[dict]) -> list[Order]:
+    """The orders in the snapshot. One scan request takes MAX_HANDED_OVER; a larger read hands over only the orders
+    that can hold codes used together, and its account says how many it kept back (docs/rr/contracts/
+    check-account.md, ``kept_back``). A read that is still too large is refused whole: nothing is cut off in silence."""
+    if len(orders) <= MAX_HANDED_OVER:
+        return orders
+    handed = [o for o in orders if len(o.discounts) > 1]
+    if not accounts or len(handed) > MAX_HANDED_OVER:
+        raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
+    return handed
+
+
 def _strict_bools(**switches) -> None:
     """C1: refuse (TypeError, naming the switch) any switch value that is not exactly True or False. Local copy: move
     to zbm_guards.strict_bool when claude/rr-guards-1-20261211 merges."""
@@ -264,7 +299,7 @@ class StoreService:
                  catalog_reads_enabled: bool = False, refund_checks_enabled: bool = False,
                  coupon_checks_enabled: bool = False, revenue_anomaly_checks_enabled: bool = False,
                  shipping_fee_checks_enabled: bool = False, payment_checks_enabled: bool = False,
-                 payment_customer_matching_enabled: bool = False):
+                 payment_customer_matching_enabled: bool = False, shelf: Optional[MemoryShelf] = None):
         if max_concurrent_syncs < 1:
             raise ValueError("max_concurrent_syncs must be at least 1")
         # C1 (round 2, rt-gremlin G2/G3): every switch must be a real bool, refused HERE with an error naming it. A
@@ -298,6 +333,7 @@ class StoreService:
         self.max_concurrent_syncs = max_concurrent_syncs
         self._state = threading.Lock()
         self._snapshots: dict[str, Snapshot] = {}
+        self._shelf = shelf if shelf is not None else MemoryShelf()      # reads that are not finished (progress.py)
         self._syncs_today: dict[tuple[str, str], int] = {}
         # ADR 0024: Compliance's current ALLOW before every sync and every snapshot read; unset = refuse every client
         self._compliance = compliance if compliance is not None else NotConfiguredCompliance()
@@ -332,7 +368,8 @@ class StoreService:
             cap = int(env.get("RR_STORE_MAX_CONCURRENT_SYNCS") or DEFAULT_MAX_CONCURRENT_SYNCS)
         except ValueError:
             cap = DEFAULT_MAX_CONCURRENT_SYNCS
-        return cls(max_concurrent_syncs=min(max(cap, 1), 16), compliance=compliance_from_env(env),
+        return cls(shelf=shelf_from_env(env), max_concurrent_syncs=min(max(cap, 1), 16),
+                   compliance=compliance_from_env(env),
                    connections_file=(env.get("RR_STORE_CONNECTIONS_FILE") or "").strip() or None,
                    kill_file=(env.get("RR_STORE_KILL_SWITCH_FILE") or "").strip() or None,
                    disabled=(env.get("RR_STORE_READS_DISABLED") or "").strip() == "1",
@@ -365,6 +402,7 @@ class StoreService:
         if conn is None:
             with self._state:
                 self._snapshots.pop(client_id, None)       # deregistered: its data goes too
+            self._shelf.drop(client_id)
             raise StoreError("NOT_CONNECTED")
         return conn
 
@@ -389,6 +427,8 @@ class StoreService:
                   **catalog, **coupons, **revenue,
                   "snapshot_id": snap.snapshot_id if snap else None,
                   "snapshot_taken_at": snap.taken_at.isoformat() if snap else None}
+        if (read := self._open_read(conn, self._now())) is not None:
+            result["read_open"] = {**_progress(read), "opened_at": read.opened_at.isoformat(), "steps": read.steps}
         if self._refunds_enabled:
             # AEGIS (Lane J round 1, item 5): the key exists only when the switch is on; off, the shape is main's.
             result["refund_checks"] = True
@@ -453,6 +493,62 @@ class StoreService:
         with_rules = self._ship_fee_enabled
         return now is not None and _registration(now, with_rules) == _registration(conn, with_rules)
 
+    # ---- the read that is not finished ----------------------------------------------------------------------
+
+    def _binding(self, conn: Connection) -> str:
+        """What a kept read belongs to: the registration and everything that decides what is asked. Another one is
+        another read. The limits (orders, points) are not in it: they may be raised while a read goes on."""
+        groups = oq.groups_for_switches(shipping_fee=self._ship_fee_on(conn), customer=self._customer_matching,
+                                        audit=self._payments_enabled or self._reads_catalog(conn))
+        return hashlib.sha256(repr((conn.shop, conn.credential, conn.approval.approval_ref, conn.budget.lookback_days,
+                                    self._reads_catalog(conn), m.API_VERSION, m.orders_form(groups)[0],
+                                    m.CATALOG_QUERIES)).encode()).hexdigest()
+
+    def _open_read(self, conn: Connection, now: datetime) -> Optional[OpenRead]:
+        """The client's unfinished read, if it is still of use: under this registration, and young enough that its
+        snapshot will have half of its allowed life left. Otherwise it is deleted."""
+        read = self._shelf.get(conn.client_id)
+        if read is None:
+            return None
+        age_h = (now - read.opened_at).total_seconds() / 3600.0
+        if read.head["binding"] != self._binding(conn) or not -0.02 <= age_h <= conn.budget.snapshot_max_age_hours / 2:
+            self._shelf.drop(conn.client_id)
+            return None
+        return read
+
+    def _after_failure(self, conn: Connection, code: str) -> StoreError:
+        """What the caller is told, and whether the pages read so far stay."""
+        read = self._shelf.get(conn.client_id)
+        if read is None:
+            return StoreError(code)
+        if not any(p.pages for p in read.parts.values()) or code in ENDS or (code not in GOES_ON and not read.fresh):
+            self._shelf.drop(conn.client_id)
+            return StoreError(code)
+        if code == "STORE_DEADLINE_EXCEEDED" and read.fresh:
+            return StoreError("STORE_READ_NOT_FINISHED", _progress(read))
+        return StoreError(code)
+
+    @staticmethod
+    def _secrets(conn: Connection) -> tuple:
+        cred = conn.credential
+        if isinstance(cred, StaticTokenRef):
+            return (read_secret_file(cred.token_file),)
+        assert isinstance(cred, ClientCredentialsRef)
+        return read_secret_file(cred.client_id_file), read_secret_file(cred.client_secret_file)
+
+    def _session(self, conn: Connection, with_catalog: bool, deadline_s: float) -> ShopifySession:
+        return ShopifySession(conn.shop, deadline_s=deadline_s, transport=self._transport, monotonic=self._mono,
+                              sleep=self._sleep, resolve=self._resolve, dns_gate=self._dns_gate, clock=self._now,
+                              kill_check=self.killed, catalog_reads=with_catalog)
+
+    @staticmethod
+    def _sign_in(session: ShopifySession, conn: Connection, secrets_held: tuple) -> None:
+        if isinstance(conn.credential, StaticTokenRef):
+            session.use_static_token(secrets_held[0])
+        else:
+            session.exchange_client_credentials(secrets_held[0], secrets_held[1])
+        session.preflight()
+
     # ---- the sync --------------------------------------------------------------------------------------------
 
     def sync(self, client_id: str) -> dict:
@@ -476,37 +572,39 @@ class StoreService:
 
     def _sync_locked(self, conn: Connection) -> dict:
         now = self._now()
+        self._shelf.tidy(load_connections(self._connections_file),
+                         now - timedelta(hours=HARD_MAX_SNAPSHOT_AGE_HOURS / 2))
+        going_on = self._open_read(conn, now)
+        paid_for = going_on is not None and going_on.fresh > 0   # the step before brought pages: the same read
         day = (conn.client_id, now.date().isoformat())
         with self._state:
-            if self._syncs_today.get(day, 0) >= conn.budget.syncs_per_day:
+            if not paid_for and self._syncs_today.get(day, 0) >= conn.budget.syncs_per_day:
                 raise StoreError("STORE_BUDGET_EXHAUSTED")
-        cred = conn.credential
-        if isinstance(cred, StaticTokenRef):
-            secrets_held = (read_secret_file(cred.token_file),)
-        else:
-            assert isinstance(cred, ClientCredentialsRef)
-            secrets_held = (read_secret_file(cred.client_id_file), read_secret_file(cred.client_secret_file))
+        secrets_held = self._secrets(conn)
         sync_id = self._new_sync_id()
         base = {"sync_id": sync_id, "client_id": conn.client_id, "platform": "shopify", "shop": conn.shop,
-                "api_version": m.API_VERSION, "credential_kind": cred.kind,
+                "api_version": m.API_VERSION, "credential_kind": conn.credential.kind,
                 "approval_ref": conn.approval.approval_ref, "requested_at": now.isoformat()}
+        if going_on is not None:
+            base |= {"read_id": going_on.head["read_id"], "step": going_on.steps + 1}
         try:
             self._ledger.record(f"rrs.{sync_id}.requested", "rr_store_read_requested", conn.client_id, base,
                                 f"rrs1 requested client={conn.client_id} shop={conn.shop} v={m.API_VERSION}")
         except LedgerNotRecorded:
             raise StoreError("LEDGER_UNAVAILABLE") from None
+        if going_on is not None:
+            going_on.begin_step()                    # before the first call: a step that gets nowhere is not free twice
         with self._state:
-            self._syncs_today[day] = self._syncs_today.get(day, 0) + 1
+            self._syncs_today[day] = self._syncs_today.get(day, 0) + (not paid_for)
             for k in [k for k in self._syncs_today if k[1] != day[1]]:
                 del self._syncs_today[k]
 
         with_catalog = self._reads_catalog(conn)
-        session = ShopifySession(conn.shop, deadline_s=self._deadline, transport=self._transport,
-                                 monotonic=self._mono, sleep=self._sleep, resolve=self._resolve,
-                                 dns_gate=self._dns_gate, kill_check=self.killed, catalog_reads=with_catalog)
+        session = self._session(conn, with_catalog, self._deadline)
         failure: Optional[str] = None
         try:
-            snap, counts, truncated_by, payments, extra = self._read(conn, now, secrets_held, session, with_catalog)
+            snap, counts, truncated_by, payments, extra = self._read(conn, now, secrets_held, session, with_catalog,
+                                                                          sync_id)
         except StoreError as e:
             failure = e.code
         except Exception:  # noqa: BLE001 - anything else from the read is a malformed answer
@@ -515,10 +613,12 @@ class StoreService:
             # A NEW error, raised outside the except block: no __cause__ / __context__, and no frame of the read on its
             # traceback, so nothing the read held (a customer id, a response's text) is reachable from what sync
             # raises (rt-gremlin, Dec 11 2026: re-raising the client's error kept the pydantic error as __context__).
-            self._record_failed(sync_id, conn, failure, session)
-            raise StoreError(failure)
+            told = self._after_failure(conn, failure)
+            self._record_failed(sync_id, conn, told.code, session)
+            raise told
         if not self._registration_unchanged(conn):
             # AEGIS M1: re-registered (another shop, credential or approval) or deregistered while reading
+            self._shelf.drop(conn.client_id)
             self._record_failed(sync_id, conn, "STORE_REGISTRATION_CHANGED", session)
             raise StoreError("STORE_REGISTRATION_CHANGED")
         st = session.stats
@@ -537,13 +637,15 @@ class StoreService:
                                 f"read={counts['orders_read']} analysed={counts['orders_analysed']} "
                                 f"pages={st.pages} cost={int(st.cost_points)}")
         except LedgerNotRecorded:
-            # AEGIS L1: requests WERE made; the read is discarded because its completion is not on the ledger
+            # AEGIS L1: requests WERE made; there is no snapshot because its completion is not on the ledger. The pages
+            # stay with the open read, so the next sync asks the store for nothing it already gave.
             self._record_failed(sync_id, conn, "LEDGER_COMPLETION_UNRECORDED", session)
             raise StoreError("LEDGER_COMPLETION_UNRECORDED") from None
         with self._state:
             stored = self._registration_unchanged(conn)
             if stored:
                 self._snapshots[conn.client_id] = snap
+        self._shelf.drop(conn.client_id)         # the snapshot stands (or never will): the pages have done their part
         if not stored:
             # the completion is on the ledger but the snapshot was discarded: say so (best effort, outside the lock)
             self._record_failed(sync_id, conn, "STORE_REGISTRATION_CHANGED", session)
@@ -561,19 +663,25 @@ class StoreService:
             conn.shipping_fee_rules.configured())
 
     def _read(self, conn: Connection, now: datetime, secrets_held: tuple, session: ShopifySession,
-              with_catalog: bool) -> tuple[Snapshot, dict, Optional[str], Optional[tuple[list, dict]], dict]:
+              with_catalog: bool, sync_id: str,
+              ) -> tuple[Snapshot, dict, Optional[str], Optional[tuple[list, dict]], dict]:
         """Token, preflight, the orders pages (and the catalog, switch on), translation and the snapshot:
         (snapshot, counts, truncated_by, payments, extra). ``extra`` holds the switched-on checks' counts for the
         completion record, in the order they were always written (catalog, refunds, coupon_uses, revenue,
         shipping_fee). The nodes read (with a customer id, switch on) live only in this frame."""
-        if isinstance(conn.credential, StaticTokenRef):
-            session.use_static_token(secrets_held[0])
-        else:
-            session.exchange_client_credentials(secrets_held[0], secrets_held[1])
-        session.preflight()
+        self._sign_in(session, conn, secrets_held)
+        granted = session.stats.granted_scopes
+        kept = self._open_read(conn, now)
+        if kept is None or kept.head["facts"]["granted"] != granted:         # what the shop shows us has changed
+            kept = self._shelf.start(conn.client_id, OpenRead.opening(
+                client_id=conn.client_id, binding=self._binding(conn), read_id=sync_id, opened_at=now,
+                facts={"granted": granted}))
+            kept.begin_step()
+        session.carry(kept)
+        now = kept.opened_at                         # the moment the whole read speaks for
         ship_fee_on = self._ship_fee_on(conn)
         audit = self._payments_enabled or with_catalog
-        read = session.read_orders(now=now, lookback_days=conn.budget.lookback_days,
+        read = session.read_orders(kept=kept, now=now, lookback_days=conn.budget.lookback_days,
                                    max_orders=conn.budget.max_orders,
                                    max_cost_points=conn.budget.max_cost_points,
                                    shipping_fee=ship_fee_on,
@@ -592,7 +700,8 @@ class StoreService:
         catalog = catalog_counts = None
         if with_catalog:
             cread = session.read_catalog(max_products=MAX_CATALOG_PRODUCTS, max_collections=MAX_CATALOG_COLLECTIONS,
-                                         max_menus=MAX_CATALOG_MENUS, max_cost_points=conn.budget.max_cost_points)
+                                         max_menus=MAX_CATALOG_MENUS, kept=kept,
+                                         max_cost_points=conn.budget.max_cost_points)
             catalog, catalog_counts = translate_catalog(cread)
         refunds = coupons = revenue = ship_fee = payments = None
         if self._refunds_enabled or self._coupons_enabled or self._revenue_enabled or ship_fee_on or \
@@ -699,6 +808,8 @@ class StoreService:
             "newest_order_analysed": max(created).isoformat() if created else None,
         }
         refused = getattr(read, "customer_form_refused", None)
+        if read.over_time is not None:      # from when to when, and whether what changed meanwhile was seen
+            window["over_time"] = read.over_time
         # a read in which no order named a customer compared nothing (payments counts say so; rt-counterfeit Dec 11)
         none_given = (payments is not None and refused is None
                       and payments[1].get("no_customer_named") is True)
@@ -709,6 +820,7 @@ class StoreService:
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agents,
                     "customer_data": customer_data}
+        handed = _handed_over(orders, accounts)
         without_figure = orders_without_figure(order_view.build(read.orders).orders)
         if without_figure:                  # absent when every order may have a figure (the note is then main's)
             coverage["orders_without_figure"] = without_figure
@@ -717,6 +829,9 @@ class StoreService:
         hashed_extra: dict = {}
         if accounts:                        # docs/rr/contracts/check-account.md: opened here, closed by each check
             hashed_extra["accounts"] = {k: [a.model_dump(mode="json") for a in v] for k, v in accounts.items()}
+            if len(handed) < len(orders):   # the check adds up: what it is handed and this are all we looked at
+                hashed_extra["accounts"][check_accounts.STACKED][0]["kept_back"] = [
+                    {"word": "under_two_codes", "n": len(orders) - len(handed)}]
         if catalog is not None:
             complete = catalog.products_complete and catalog.collections_complete and catalog.menus_complete
             agents[CATALOG_AGENT_ID] = {"covered": complete, "why": _catalog_why(catalog, catalog_counts)}
@@ -735,6 +850,9 @@ class StoreService:
             records, revenue_counts, facts = revenue
             facts = dict(facts)
             coverage["agents"][REVENUE_AGENT_ID] = {"covered": facts.pop("covered"), "why": facts.pop("why")}
+            if len(records) > MAX_HANDED_OVER:
+                records = []
+                coverage["agents"][REVENUE_AGENT_ID] = {"covered": False, "why": TOO_MANY_WHY}
             coverage["revenue"] = {**revenue_counts, **facts}
             hashed_extra["revenue_orders"] = [r.model_dump(mode="json") for r in records]
         # Lane N: with the environment switch on, the rules (even none) are part of the registration the snapshot holds.
@@ -743,6 +861,9 @@ class StoreService:
             ship_records, ship_counts = ship_fee
             rules = conn.shipping_fee_rules or ShippingFeeRules()
             coverage["agents"][SHIPPING_FEE_AGENT_ID] = shipping_fee_coverage(rules)
+            if len(ship_records) > MAX_HANDED_OVER:
+                ship_records = []
+                coverage["agents"][SHIPPING_FEE_AGENT_ID] = {"covered": False, "why": TOO_MANY_WHY}
             coverage["shipping_fee"] = ship_counts
             hashed_extra["shipping_fee"] = [r.model_dump(mode="json") for r in ship_records]
             hashed_extra["shipping_fee_rules"] = rules.model_dump(mode="json")
@@ -755,7 +876,9 @@ class StoreService:
             coverage["agents"][PAYMENTS_AGENT_ID] = {"covered": True, "why": why}
             coverage["payments"] = payment_counts
             hashed_extra["payments"] = [r.model_dump(mode="json") for r in payment_records]
-        order_json = [o.model_dump(mode="json") for o in orders]
+            if len(payment_records) > MAX_HANDED_OVER:       # it groups orders by item: no part of them can be cut off
+                raise StoreError("STORE_SNAPSHOT_TOO_LARGE")
+        order_json = [o.model_dump(mode="json") for o in handed]
         refund_counts = None
         snapshot_id, body = self._encode(conn, coverage, order_json, hashed_extra)
         if refunds is not None:
@@ -763,6 +886,8 @@ class StoreService:
             conflict = refund_counts["left_out"].get(order_view.CONFLICT_REASON, 0)
             entry = ({"covered": False, "why": ORDER_COPIES_CONFLICT_WHY.format(n=conflict)} if conflict
                      else {"covered": True, "why": REFUNDS_COVERAGE_WHY})
+            if len(records) > MAX_HANDED_OVER:
+                records, entry = [], {"covered": False, "why": TOO_MANY_WHY}
             with_refunds = {**coverage, "agents": {**coverage["agents"], REFUNDS_AGENT_ID: entry},
                             "refunds": refund_counts}
             full_id, full = self._encode(conn, with_refunds, order_json,

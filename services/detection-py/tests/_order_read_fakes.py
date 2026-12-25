@@ -13,8 +13,8 @@ import tempfile
 
 import _gql_cost as gq
 import _shipfee_fixtures as sfx
-from _store_fakes import NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost, in_window, only_asked
-from _store_fakes import write_connections, write_secret
+from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost, in_window,
+                          only_asked, write_connections, write_secret)
 from store_connector.service import StoreService
 
 FAKE_CUSTOMER = {"id": "gid://shopify/Customer/" + "5550100" * 2}      # fake, built from a 555-01xx pattern

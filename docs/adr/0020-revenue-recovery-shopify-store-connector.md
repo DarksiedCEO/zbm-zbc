@@ -130,6 +130,8 @@ signed approval (as in ooh-py's gate) is the upgrade path.
   two resolver threads (`DnsGate`), and every resolved address must be public unicast (`is_global`, not multicast):
   loopback, private, link-local (169.254.169.254), CGNAT, reserved and mapped-loopback answers are refused before a
   socket opens. No proxy from the environment, no redirects followed.
+- **Long reads** (Dec 24 2026, `docs/rr/contracts/store-read.md`): a sync is one step of a read. At its deadline the pages
+  are kept and the next sync goes on; the limits below are for the whole read.
 - **Hard deadline** per sync (default 120 s, `RR_STORE_SYNC_DEADLINE_SECONDS`, 10-600) covering the exchange, every
   page, every wait, every name lookup and every socket operation (`DeadlineBackend`, the seo-py pattern); the body
   loop stops at the deadline (a slow drip is `STORE_DEADLINE_EXCEEDED`). Per-request timeout 30 s within it.
@@ -141,12 +143,12 @@ signed approval (as in ooh-py's gate) is the upgrade path.
   and `INTERNAL_SERVER_ERROR` retry at most twice. A wait that would cross the deadline is not slept.
 - **Pagination (S8):** `orders(first, after, query: "created_at:>='<start>'", sortKey: CREATED_AT, reverse: true)`,
   newest first; 10 orders per page, halved down to 1 on `MAX_COST_EXCEEDED` (S6: 1,000-point single-query cap); a
-  cursor that does not advance is refused; caps: `max_orders` (≤ 1,000), `max_cost_points` per sync, 1,000 pages.
+  cursor that does not advance is refused; caps: `max_orders` (≤ 10,000), `max_cost_points` per read, twice as many pages as orders.
   Hitting a cap is recorded as `truncated_by` and the window actually read is in the coverage note.
 - **Bulk operations: not used.** They need the `bulkOperationRunQuery` mutation, deliver results from a signed URL on
   another host (S9: `storage.googleapis.com` in the example), and complete asynchronously over minutes to days —
-  against the read-only, `*.myshopify.com`-only, hard-deadline constraints. Capped pagination covers a 1,000-order
-  snapshot.
+  against the read-only, `*.myshopify.com`-only, hard-deadline constraints. Pagination over several steps covers 10,000
+  orders.
 - **Strict parsing:** every node model forbids unknown fields and is parsed in strict JSON mode; a node carrying a
   field the query never asked for (an email, a customer) is `STORE_RESPONSE_INVALID` and nothing is kept; partial
   answers (`data` + `errors`) are refused.
@@ -175,7 +177,7 @@ differs in any of them, so a client never gets a shop it no longer owns.
 `RR_STORE_KILL_SWITCH_FILE` (`touch` it: every sync stops, a running sync stops at its next page, and held
 snapshots are not served — no restart). **Per-tenant budget** (in the connection entry, with hard ceilings):
 `syncs_per_day` (default 4, ≤ 24; counted per UTC day, in process memory — a restart resets it), `max_orders`
-(1,000), `max_cost_points` (50,000, ≤ 200,000), `lookback_days` (60, ≤ 365), `snapshot_max_age_hours` (24, ≤ 168).
+(1,000, ≤ 10,000), `max_cost_points` (50,000, ≤ 1,000,000), `lookback_days` (60, ≤ 365), `snapshot_max_age_hours` (24, ≤ 168).
 
 ### 6. Protected customer data and minimisation (S11)
 

@@ -66,7 +66,8 @@ def test_a_field_refused_in_the_middle_of_a_read_is_given_up_from_there_on():
 
 
 def test_the_forms_are_the_audits_only_with_the_payment_or_the_catalog_checks():
-    for switches, on in (({}, False), ({"refund_checks_enabled": True}, False), ({"payment_checks_enabled": True}, True)):
+    for name, on in (("disabled", False), ("refund_checks_enabled", False), ("payment_checks_enabled", True)):
+        switches = {name: on or name.startswith("refund")}
         fake = AnyFormShopify([order(1)])
         run_sync(fake, **switches)
         assert all((FIELD[g] in fake.orders_bodies[0]["query"]) is on for g in oq.AUDIT_GROUPS), switches
