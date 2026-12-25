@@ -523,6 +523,38 @@ def create_app(service: SeoService, settings: config_mod.Settings) -> FastAPI:
                      scope: tuple = Depends(scoped("dashboard"))) -> dict:
         return svc.render_check_report(scope[1], req)
 
+    # ------------------------------------------------------------------ a whole crawl (svc_crawls.py)
+
+    CRAWL_CALLERS = ("dashboard", "seo_agent")
+
+    @app.post(P + "/tenants/{tid}/crawls", dependencies=auth, status_code=201)
+    def open_crawl(request: Request, req: dict = Depends(body(m.CrawlOpen)),
+                   scope: tuple = Depends(scoped(*CRAWL_CALLERS))) -> dict:
+        return svc.open_crawl(scope[0], scope[1], req, andre=andre_if_presented(request))
+
+    @app.post(P + "/tenants/{tid}/crawls/{uid}/pieces", dependencies=auth)
+    def crawl_piece(uid: str, req: dict = Depends(body(m.CrawlPiece)),
+                    scope: tuple = Depends(scoped(*CRAWL_CALLERS))) -> dict:
+        return svc.add_crawl_piece(scope[0], scope[1], _id(uid), req)
+
+    @app.post(P + "/tenants/{tid}/crawls/{uid}/finish", dependencies=auth)
+    def crawl_finish(uid: str, req: dict = Depends(body(m.RequestOnly)),
+                     scope: tuple = Depends(scoped(*CRAWL_CALLERS))) -> dict:
+        return svc.finish_crawl(scope[0], scope[1], _id(uid), req)
+
+    @app.post(P + "/tenants/{tid}/crawls/{uid}/stop", dependencies=auth)
+    def crawl_stop(uid: str, req: dict = Depends(body(m.RequestOnly)),
+                   scope: tuple = Depends(scoped(*CRAWL_CALLERS))) -> dict:
+        return svc.stop_crawl(scope[0], scope[1], _id(uid), req)
+
+    @app.get(P + "/tenants/{tid}/crawls", dependencies=auth)
+    def crawls(scope: tuple = Depends(scoped(*CRAWL_CALLERS, "compliance_38"))) -> list:
+        return svc.crawls_view(scope[1])
+
+    @app.get(P + "/tenants/{tid}/crawls/{uid}", dependencies=auth)
+    def crawl(uid: str, scope: tuple = Depends(scoped(*CRAWL_CALLERS, "compliance_38"))) -> dict:
+        return svc.crawl_view(scope[1], _id(uid))
+
     # ------------------------------------------------------------------ first-party log ingests (Wave 2)
 
     LOG_CALLERS = ("dashboard", "seo_agent", "hub")

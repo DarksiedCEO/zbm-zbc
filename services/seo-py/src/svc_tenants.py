@@ -152,7 +152,9 @@ class TenantsMixin:
                     raise                                 # a release must be recorded to take effect
                 if not any(v["kind"] == kind and v["arg"] == arg for v in self.volatile_kills):
                     self.volatile_kills.append({"kind": kind, "arg": arg})
+                self._drop_stopped_crawls()
                 return {**self.switch_view(), "recorded": False}
+            self._drop_stopped_crawls()
             return {**self.switch_view(), "recorded": True}
 
     def _a_switch_set(self, d, at):

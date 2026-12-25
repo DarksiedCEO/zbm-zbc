@@ -74,6 +74,18 @@ class ClientReportCreate(Strict):
     format: Literal["markdown", "html"]
 
 
+class CrawlOpen(Strict):
+    request_id: RequestId
+    summary: dict[StrictStr, object]                    # crawl_contract.py reads it field by field
+
+
+class CrawlPiece(Strict):
+    request_id: RequestId
+    seq: Annotated[StrictInt, Field(ge=1, le=1_000_000)]
+    stream: Literal["pages", "links"]
+    data_b64: Annotated[StrictStr, Field(min_length=4, max_length=120_000)]
+
+
 class CheckReportCreate(Strict):
     request_id: RequestId
     format: Literal["markdown", "html"]

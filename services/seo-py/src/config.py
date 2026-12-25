@@ -146,6 +146,8 @@ class Settings:
     bot_verify_max: int = 200
     schedule_budget_runs: int = 8
     schedule_period_days: int = 30
+    crawl_max_pages: int = 5000
+    crawls_per_day: int = 4
     invoice_verification: str = "finance"
     finance_url: Optional[str] = None
     finance_token: Optional[str] = field(default=None, repr=False)
@@ -500,6 +502,8 @@ def load(env: Optional[dict] = None) -> Settings:
     s.bot_verify_max = _int(env, "SEO_BOT_VERIFY_MAX", 200, 1, 5000)
     s.schedule_budget_runs = _int(env, "SEO_SCHEDULE_BUDGET_RUNS", 8, 1, 100)
     s.schedule_period_days = _int(env, "SEO_SCHEDULE_PERIOD_DAYS", 30, 1, 365)
+    s.crawl_max_pages = _int(env, "SEO_CRAWL_MAX_PAGES", 5000, 1, 20_000)
+    s.crawls_per_day = _int(env, "SEO_CRAWLS_PER_DAY", 4, 1, 48)
     _finance(env, s)
     _compliance(env, s)
     _gsc(env, s)

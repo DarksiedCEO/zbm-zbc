@@ -37,6 +37,7 @@ from reasons import R
 from store import DISCARDED_NAME, PENDING_NAME, DataDirBusy, RecordLog, StoreCorrupt, StoreWriteError, verify_lines
 from svc_audits import AuditsMixin
 from svc_checks import ChecksMixin
+from svc_crawls import CrawlsMixin
 from svc_engines import EnginesMixin
 from svc_entity import EntityMixin, ZBM_ENTITY
 from svc_gsc import GscMixin
@@ -73,7 +74,7 @@ def request_sha(body: dict) -> str:
 
 
 class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixin, SchedulesMixin, ManagerMixin,
-                 GscMixin, EnginesMixin, ReportsMixin, ChecksMixin):
+                 GscMixin, EnginesMixin, ReportsMixin, ChecksMixin, CrawlsMixin):
     def __init__(self, settings: Settings, recorder: Recorder, log: RecordLog, ports=None,
                  clock: Optional[Clock] = None, lock_token: Optional[str] = None, *,
                  observe_existing_on_start: bool = False):
@@ -102,6 +103,10 @@ class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixi
         self.client_reports: dict[str, dict] = {}       # recorded client-report renders (svc_reports.py)
         self.checks: dict[str, dict] = {}               # recorded checks on supplied input (svc_checks.py)
         self.check_reports: dict[str, dict] = {}
+        self.crawls: dict[str, dict] = {}               # uploads of a whole crawl (svc_crawls.py)
+        self.crawl_pieces: dict[str, object] = {}       # memory only: the nameless files that wait for finish
+        self.crawl_summaries: dict[str, dict] = {}      # memory only
+        self.crawls_finishing: set = set()              # memory only
         self.requests: dict[tuple, tuple] = {}
         # memory only
         self.running_audits: set = set()               # audits this process is running now
@@ -141,6 +146,7 @@ class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixi
         refused, ``verify_integrity`` does no ledger I/O, and the integrity and job routes answer 503 SERVICE_CLOSED."""
         with self.lock:
             self._closed = True
+            self._drop_stopped_crawls()
             with self.log.lock:
                 self.log.closed = True
             if getattr(self, "_dir_lock", None) is not None:
