@@ -107,7 +107,8 @@ def load(what, path):
     try:
         return json.loads(text, object_pairs_hook=fp._no_dupes, parse_constant=fp._no_constants)  # round 27 (rt-gremlin GREMLIN-5): as strict as the freeze
     except fp.Refused as e:
-        raise Refused('INPUT_' + str(e).removeprefix('BASELINE_') + ':' + what + ':CORRECT_THAT_FILE') from None
+        need(str(e) != 'BASELINE_DUPLICATE_KEY', 'INPUT_DUPLICATE_KEY:' + what + ':CORRECT_THAT_FILE')
+        raise Refused('INPUT_NON_FINITE_NUMBER:' + what + ':CORRECT_THAT_FILE') from None
     except (ValueError, RecursionError):
         raise Refused('INPUT_IS_NO_JSON:' + what + ':IT_MAY_BE_CUT_OR_ANOTHER_FILE') from None
 

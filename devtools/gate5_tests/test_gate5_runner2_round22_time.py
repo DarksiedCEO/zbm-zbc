@@ -218,7 +218,7 @@ COMPARES = {
     "repoint_check": 5, "replaced_rows": 2, "same_compliance": 2, "every_compliance_row": 1, "since_sitting1": 2, "health_read_before": 1,  # two files, or a file and a record
     "_verify_kind": 4,  # the crash: two pairs; schedule-activation: its readback is its commit
     "_baseline_check": 1, "export_for": 2, "converge_values": 2, "verify_facts": 1,  # older limits of single exports; the health instant recorded
-    "clock_goes_on": 1, "six_hour_rule": 1, "last_full_comparison": 1, "newer_than_doubts": 3, "read_doubt": 1, "unjudged": 1, "keep_doubt": 1, "_run_writer.on_ready": 2}  # records and the clock
+    "clock_goes_on": 1, "six_hour_rule": 1, "last_full_comparison": 1, "newer_than_doubts": 5, "read_doubt": 1, "read_at": 1, "instant": 1, "_run_writer.on_ready": 2}  # records and the clock
 
 
 class NoOtherComparison(unittest.TestCase):

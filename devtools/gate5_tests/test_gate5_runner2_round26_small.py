@@ -175,12 +175,16 @@ class Programs(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             f, link = Path(d) / "m.json", Path(d) / "link.json"
             link.symlink_to(f)
-            for data, path in ((json.dumps(good).encode("utf-16"), f), (b"\xef\xbb\xbf" + json.dumps(good).encode(), f), (json.dumps(good).encode(), link), (json.dumps(good).encode("utf-16-le"), f)):
+            for data, path in ((json.dumps(good).encode("utf-16"), f), (json.dumps(good).encode(), link), (json.dumps(good).encode("utf-16-le"), f)):
                 f.write_bytes(data)
                 runner = refusal(sr.load_evidence_full, path)[0]
                 with self.assertRaises(ValueError) as e:
                     sr.capacity_report.measurement(path)
                 self.assertEqual(str(e.exception).split(":")[0], runner.split(":")[0], data[:4])
+            f.write_bytes(b"\xef\xbb\xbf" + json.dumps(good).encode())  # a mark: both name it (round 27)
+            self.assertIn("invisible mark", str(refusal(sr.load_evidence_full, f)))
+            with self.assertRaisesRegex(ValueError, "^EVIDENCE_HAS_A_BYTE_ORDER_MARK$"):
+                sr.capacity_report.measurement(f)
             f.write_bytes(json.dumps(good).encode())
             self.assertEqual(sr.capacity_report.measurement(f), good)
 

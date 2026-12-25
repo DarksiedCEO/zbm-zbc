@@ -204,7 +204,7 @@ class AStopThatHolds(landed.Landed):
             got, words = self.left("mistyped")
         self.assertEqual(got, "NOT_APPROVED")
         self.assertIn("whether one holds could not be read now", words)
-        self.assertIn("type the phrase exactly", words)
+        self.assertIn("it counts as no", words)
 
 
 class AnObjectToCopy(end.Admission):

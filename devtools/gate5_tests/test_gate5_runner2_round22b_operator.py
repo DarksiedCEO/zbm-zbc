@@ -7,6 +7,7 @@ Synthetic data only."""
 import collections
 import copy
 import datetime as dt
+import json
 import sys
 import unittest
 import uuid
@@ -18,6 +19,7 @@ sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import honest_operator as h  # noqa: E402
 import runner2_support as rs  # noqa: E402
+import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round13 as r13  # noqa: E402
 from table_pins import K  # noqa: E402
 
@@ -142,10 +144,10 @@ MISTAKES = (
     # times
     ("read 31 minutes ago", "both", CAPTURED, put("captured_at", shifted(minutes=-31)),
      "BASELINE_NOT_FRESH IMAGES_BEFORE_NOT_FRESH DEPLOYMENT_CREATED_AFTER_READBACK BASELINE_DEPLOYMENT_AFTER_THE_EXPORT STAGED_NOT_FRESH "
-     "GUARD_NOT_FRESH READBACK_NOT_FRESH LEDGER_SWITCH_NOT_FRESH HEALTH_NOT_FRESH CRASH_AFTER_THE_READBACK SCHEDULE_NOT_FRESH"),
+     "GUARD_OLDER_THAN_A_DOUBT READBACK_NOT_FRESH LEDGER_SWITCH_NOT_FRESH HEALTH_NOT_FRESH CRASH_AFTER_THE_READBACK SCHEDULE_NOT_FRESH"),
     ("Los Angeles time written as UTC", "both", CAPTURED, put("captured_at", shifted(hours=-8)),
      "BASELINE_NOT_FRESH IMAGES_BEFORE_NOT_FRESH DEPLOYMENT_CREATED_AFTER_READBACK BASELINE_DEPLOYMENT_AFTER_THE_EXPORT STAGED_NOT_FRESH "
-     "GUARD_NOT_FRESH READBACK_NOT_FRESH LEDGER_SWITCH_NOT_FRESH HEALTH_NOT_FRESH CRASH_AFTER_THE_READBACK SCHEDULE_NOT_FRESH"),
+     "GUARD_OLDER_THAN_A_DOUBT READBACK_NOT_FRESH LEDGER_SWITCH_NOT_FRESH HEALTH_NOT_FRESH CRASH_AFTER_THE_READBACK SCHEDULE_NOT_FRESH"),
     ("a time in the future", "both", CAPTURED, put("captured_at", shifted(minutes=5)),
      "BASELINE_NOT_FRESH IMAGES_BEFORE_NOT_FRESH REPOINT_NOT_FRESH ADOPT_NOT_FRESH CONVERGE_NOT_FRESH STAGED_NOT_FRESH INVENTORY_NOT_FRESH "
      "GUARD_NOT_FRESH SECRET_COMMIT_EXPORT_NOT_FRESH READBACK_NOT_FRESH COMMISSION_EXPORT_NOT_FRESH LEDGER_SWITCH_NOT_FRESH HEALTH_NOT_FRESH "
@@ -301,6 +303,14 @@ class Mistakes(Sitting):
                 if where in (at, "both") and x is not None and fits(x):
                     self.tried(what, lambda i=i, x=x, change=change: give(i, change(x, self)))
 
+    def read_now(self, step, files, given):
+        """Round 27 (item 3): at the two steps with a guard he reads production again before each try, as the screens say: a guard older than a refused one is none. A time that is the mistake stays."""
+        if step not in ("secret-commit", "compliance-commission"):
+            return given
+        read = {json.dumps(x["captured_at"]) for _, x in files}
+        now = sr.stamp(self.production.at + dt.timedelta(milliseconds=1))
+        return [(o, {**x, "captured_at": now} if type(x) is dict and json.dumps(x.get("captured_at")) in read else x) for o, x in given]
+
     def test_every_mistake_is_refused_and_costs_nothing(self):
         self.enterContext(rs.parsed_once())
         self.begin_a_sitting()
@@ -311,8 +321,8 @@ class Mistakes(Sitting):
             for what, at, act, _ in COMMANDS:
                 if at == "begin":
                     self.tried(what + ", begin", lambda act=act: act(self, step, files))
-            self.make_them("begin", step, [x for _, x in files], lambda i, x: self.begin(step, [*files[:i], (files[i][0], x), *files[i + 1:]]))
-            self.assertIsNone(self.begin(step, files), step)
+            self.make_them("begin", step, [x for _, x in files], lambda i, x: self.begin(step, self.read_now(step, files, [*files[:i], (files[i][0], x), *files[i + 1:]])))
+            self.assertIsNone(self.begin(step, self.read_now(step, files, files)), step)
             if step in h.CLOSED_BY_BEGIN:
                 continue
             self.given_at_begin, ev, self.as_it_was = files, self.close_file(step), self.state()

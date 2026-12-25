@@ -61,6 +61,7 @@ SAYS = {
     ("(module)", "FAIL"): "counts as no|A FAIL ends this run for good|change nothing on Railway|contact the coordinator", ("confirm", "answer"): "it counts as no|not the words of the question: it counts as no",
     ("confirm_decisions", "founder"): "check every row", ("status", "what_it_means"): "a begin was cut off before its record. It is not begun, and only this run can begin it",
     ("confirm_replaced", "before_you_answer"): "Open this deployment of|not one of your files", ("too_old", "that_is"): "ahead of the clock of this Mac", ("too_old", "it_may_be"): "at most ",
+    ("newer_than_doubts", "this_one_is_older_by"): "Is captured_at in UTC?",
     ("unknown_row", "judged"): "says nothing yet, neither good nor bad", ("guard_faults", "wrong"): "", ("guard_faults", "it_must_be"): "exactly deployment_status and stopped_at",
     ("same_compliance", "look_at"): "One of the two files is wrong", ("(module)", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"): "", ("(module)", "RAILWAY_CONFIG_APPLY_USED"): "", ("(module)", "judged"): "nothing: no row of this file was looked at|look on Railway yourself|contact the coordinator",
     ("unjudged", "as"): "could not be judged", ("unjudged", "so"): "tell the coordinator of it", ("unjudged", "nobody_judged_that"): "look at it on Railway now, and tell the coordinator",

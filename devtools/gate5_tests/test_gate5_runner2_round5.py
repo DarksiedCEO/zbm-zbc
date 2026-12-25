@@ -396,7 +396,7 @@ class FatalGuardFactFirst(r4.Base):
         with patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", self.ev(g))
         self.assertEqual(str(r), "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN")
-        self.assertIn("railway_config_apply_used", str(r.more))
+        self.assertIn("RAILWAY_CONFIG_APPLY_USED", str(r.more))
         self.assertFalse(self.stopped())
         self.assertEqual([x["kind"] for x in sr.status(self.run)["guard_doubts"]], ["UNJUDGED"])
 

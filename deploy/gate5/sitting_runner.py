@@ -6493,7 +6493,7 @@ def newer_than_doubts(run, ev):
             now = dt.datetime.now(dt.timezone.utc)
             ahead = instant(since) > now + CAPTURE_SKEW  # the clock was ahead when that file was given (NEM-2)
             raise refused_with('GUARD_OLDER_THAN_A_DOUBT:' + ('THE_CLOCK_WAS_AHEAD' if ahead else 'READ_THE_GUARD_AGAIN'), [{
-                'this_guard_read_at': ev['captured_at'], 'the_other_was_given_at' if told is None else 'the_other_was_read_at': since, 'recorded_as': e,
+                'this_guard_read_at': ev['captured_at'], 'the_other_was_given_at' if told is None else 'the_other_was_read_at': since, 'this_one_is_older_by': lasted(instant(since) - instant(canonical_instant(ev['captured_at']))) + '. Is captured_at in UTC?', 'recorded_as': e,
                 **({'no_guard_counts_as_newer_until': since, 'that_is_in': lasted(instant(since) - now), 'how': 'when that other file was given, the clock of this Mac was ahead of the time it shows now. Reading again does not '
                     'help before the time that stands here. See that the clock is right now (set automatically), do not change it by hand, and contact the coordinator'} if ahead else {})}])
 

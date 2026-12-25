@@ -64,7 +64,7 @@ class NotEnded(seven.Base):
                 ld["log_ends_at"] = place
             got, more = self.more("close", CLOSED, "--result", "PASS", "--evidence", self.ev(ev))
             self.assertEqual((got, self.state()), ("COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:FAILED:LOOK_AT_ITS_LOG", before), place)
-            self.assertEqual((more[0]["compliance_deployment"], more[0]["your_file_says_its_log_ends_at"]), (ld["id"], place))
+            self.assertEqual((more[0]["compliance_deployment"], more[0]["your_file_says_its_log_ends_at"]), (ld["id"], place and "a text of %d characters that is not shown" % len(place)))  # round 27: a pasted log line is not printed
             for x in ("deploy Compliance once more", '"log_ends_at": "config.load"', "contact the coordinator"):
                 self.assertIn(x, more[0]["how"])
         ld["status"] = "CRASHED"  # any other place, whatever the word

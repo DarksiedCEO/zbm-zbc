@@ -167,7 +167,9 @@ class Operator:
     # ---- at the keyboard
     def types_the_phrase(self, phrase):
         if self.mistypes:
-            raise sr.Refused("NOT_APPROVED")
+            no = sr.Refused("NOT_APPROVED")
+            no.mistyped = True  # as confirm marks it: the right words, not exactly
+            raise no
 
     def looks_it_up(self, prompt):
         """The last 12 characters of the digest of the deployment the screen names: from its page on Railway, not from a file."""
