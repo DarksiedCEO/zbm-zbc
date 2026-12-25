@@ -548,7 +548,7 @@ STEPS = [
         '(refusal, a wrong entry three times, Ctrl-C), begin refuses WRITER_PREFLIGHT_NOTHING_BEGUN and the step can be '
         'begun again',
         'Round 13 (option A): when production has none of a backup/alert value, the writer asks for it and creates '
-        'it: coordinator BACKUP_RESTIC_PASSWORD (32-128 characters), BACKUP_B2_KEY_ID, BACKUP_B2_APPLICATION_KEY and '
+        'it: coordinator BACKUP_RESTIC_PASSWORD (32-128 characters), BACKUP_B2_KEY_ID (at least 10), BACKUP_B2_APPLICATION_KEY (at least 20) and '
         'observer BACKUP_RESEND_API_KEY (at least 32 characters); begin lists them under writer_will_ask_for. Type '
         'each from the password manager, twice, hidden; never paste it anywhere else; evidence carries names only'],
         'Reconcile names-only state against fresh remote names; never rerun; prepare separately approved continuation.', 'writer_state',
@@ -790,7 +790,7 @@ def secret_scan(text, obj, code='EVIDENCE_MAY_CONTAIN_SECRET'):
 # any other string Python reads as an instant (hour-only offset, comma decimal, basic format, space separator...)
 # refuses EVIDENCE_TIMESTAMP_NOT_CANONICAL, so one capture has one spelling. An instant outside datetime's range
 # refuses EVIDENCE_TIMESTAMP_INVALID (never an OverflowError).
-ISO_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})')
+ISO_INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-5][0-9])')
 # Round 8 (rt-gremlin encoding-confusion:567): every date spelling fromisoformat reads starts with the 4-digit year:
 # calendar (2026-12-14, 20261214) and ISO week dates (2026-W51-1, 2026W511). Any of them that is an aware instant and
 # not ISO_INSTANT refuses as non-canonical.
@@ -799,8 +799,8 @@ INSTANT_PREFIX = re.compile(r'[0-9]{4}')
 def canonical_instant(value):
     """An instant in canonical form -> one UTC spelling; Refused if it does not parse or leaves datetime's range."""
     try:
+        need(ISO_INSTANT.fullmatch(value) is not None, 'EVIDENCE_TIMESTAMP_INVALID')  # round 23 (N20): here too, so that no caller can read minutes above 59 in an offset
         t = dt.datetime.fromisoformat(value.replace('Z', '+00:00'))
-        need(t.tzinfo is not None, 'EVIDENCE_TIMESTAMP_INVALID')
         u = t.astimezone(dt.timezone.utc)
         # Round 11 (rt-gremlin crash-on-input:614): built from the fields with a zero-padded 4-digit year (strftime's
         # %Y does not pad years below 1000 on every platform), so the result always fullmatches ISO_INSTANT.
@@ -860,10 +860,15 @@ COMMITTED_AT = ('committed_at: the clock time just BEFORE you approved the last 
                 '2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z')
 COMMITTED_HOW = (COMMITTED_AT + '. If you did not note it: look at the activity of the production environment on Railway for the time of that commit, and give it, or a time '
                  'a little before it and after this begin. If a service was deployed before the commit, it does not run the change: deploy it once more, then read back again')
-TYPED_INSTANT = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ ]?([Zz]|UTC|[+-][0-9]{2}:?[0-9]{2})')
+TYPED_INSTANT = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ ]?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])')
 
-NOTE_THE_TIME = ('note the time now, before you approve the last commit of this step: the close file needs it. ' + COMMITTED_AT + '. Deploy after the commit, not before it. If you commit '
-                 'service by service, note the time of each: committed_at can also be {service: time} for every staged service')
+NOTE_THE_TIME = ('note the time now, before you approve the last commit of this step: the close file needs it. ' + COMMITTED_AT + '. Deploy after the commit, not before it')
+# Round 23 (N26, rt-nemesis time_per_service): the steps whose close file has staged_services. Only there a time for each service says which commit is whose.
+TIME_FOR_EACH_STEPS = tuple(s for s in COMMITTED_STEPS if s not in ('compliance-commission', 'portal'))
+TIME_FOR_EACH = '. If you commit service by service, note the time of each: committed_at can also be {service: time} for every staged service'
+
+def note_the_time(step):
+    return NOTE_THE_TIME + (TIME_FOR_EACH if step in TIME_FOR_EACH_STEPS else '')
 
 NO_COMMIT_HERE = ('nothing is staged: the names the writer set are live already. There is no commit in this step: leave committed_at out of the close file; deploy the services after this '
                   'begin. If you do commit something here: note the time just before, with the seconds, and give it as committed_at')
@@ -1396,7 +1401,8 @@ def all_damage(error, d, known):
         lines.append({'how': 'put ALL of these files back into this same directory, from a copy, exactly as they were, BEFORE you give any command. Then give the same command again. Nothing was '
                              'begun, closed or stopped by that. Without an exact copy of each this run is lost: `stop` stops it for good; contact the coordinator'})
     if any([here[n] for n in past]):
-        lines.append({'the_key_store': 'it is older than the files: %s' % ', '.join(n for n in past if here[n]) + ' is this run\'s own, and the key store does not know it yet', 'how': 'a power cut took the '
+        lines.append({'the_key_store': 'it is older than the files: it names record %d as the last one, and here is more, each one this run\'s own, which it does not know yet: %s' % (
+            seq, ', '.join(n for n in past if here[n])), 'how': 'a power cut took the '
                       'last write of the keychain, or the keychain was put back from an older copy. Every file here is right: keep all of them. There are two ways: the newer keychain back, then the '
                       'same command again; or `stop`, which stops this run for good. If the last step starts once per project: look on Railway first what it did'})
     if any([here[n] is None for n in past]):
@@ -1417,6 +1423,15 @@ def state_read(read, name=None):
 def undurable(sighting, latched=False):
     """The suffix of a refusal when neither the marker nor the key-store latch holds the stop."""
     return '' if sighting is None or sighting.durable or latched else ':' + NOTHING_DURABLE
+
+def another_writing(last):
+    """Round 23 (N23, rt-splitsecond w4_orphan_write): every record in the directory was read and is this run's own (_load_chain judged each before the head), and the head names another
+    writing of the last one: the files are right, the key store is not. (A head behind the files: all_damage says it.) last: the number of the last record."""
+    return [{'the_key_store': 'it names another writing of rec-%04d.json than the one in this directory. The file here is right and this run\'s own, and so is every other one: keep all of them '
+                              'and put nothing back' % last,
+             'what_happened': 'a command was killed while the keychain waited (for its password, say), the same command was given again, and the old write came last',
+             'how': 'Nothing was begun, closed or stopped by that. This run is lost all the same: the runner never corrects the key store. `stop` stops it; contact the coordinator. If the last step '
+                    'starts once per project: look on Railway first what it did'}]
 
 # ------------------------------------------------------------------------------------------------ child processes
 _DEADLINE = [None]
@@ -2000,7 +2015,7 @@ def _load_chain(d, m, m_sha, key=None, head=None, ks=None):
         # loads as stopped, and `stop` anchors the STOP record and writes the FAILs.
         tail = UNANCHORED_RECORD
     else:
-        raise refused_with('CHAIN_HEAD_MISMATCH', damaged('rec-%04d.json' % max(h_seq, 1)))
+        raise refused_with('CHAIN_HEAD_MISMATCH', another_writing(last) if h_seq == last > 0 else damaged('rec-%04d.json' % max(h_seq, 1)))
     out = Chain(chain, prev, stopped, tail)
     if (foreign or strange(d, names, m_sha)) and not out.stopped:
         raise refused_with('RUN_DIR_UNEXPECTED_ENTRY', [{'directory': str(d), 'how': 'something is in it that the runner did not write. Move it out of there, do not delete it, and give the same '
@@ -3120,7 +3135,7 @@ def status(d):
             # Round 20: a step that is begun although its command could not say so (a terminal gone, no answer): its actions again.
             s = BY_NAME[opened]
             out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, writer_word(chain, d)),
-                                **({'before_you_commit': NO_COMMIT_HERE if nothing_to_commit(types.SimpleNamespace(chain=chain), opened) else NOTE_THE_TIME} if opened in COMMITTED_STEPS else {})}
+                                **({'before_you_commit': NO_COMMIT_HERE if nothing_to_commit(types.SimpleNamespace(chain=chain), opened) else note_the_time(opened)} if opened in COMMITTED_STEPS else {})}
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
         if (kind_of[0] and out['stopped'] is False and chain_ok == 'VALID' and registry == 'VALID' and sitting1 in (None, 'VALID')
@@ -3871,14 +3886,16 @@ def deployments_rule(run, step, rows, redeployed):
              'DEPLOYMENT_CREATED_AT_INVALID:' + name)
     ids_are_what_they_say([('deployment', n, r['deployment_id'], r['deployment_created_at']) for n, r in sorted(rows.items())], run)
     return ''.join(['; ' + x for x in for_each(sorted(rows), lambda n: deployment_rule(
-        run, step, n, rows[n]['deployment_id'], rows[n]['deployment_created_at'], rows[n]['captured_at'], None if redeployed is None else n in redeployed)) if x])
+        run, step, n, rows[n]['deployment_id'], rows[n]['deployment_created_at'], rows[n]['captured_at'], None if redeployed is None else n in redeployed), step) if x])
 
 DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:', 'NOT_DEPLOYED_SINCE:', 'NOT_DEPLOYED:', 'DEPLOYMENT_GONE:', 'READBACK_REPLAYED:', 'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:',
                 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:', 'SERVICE_NOT_RUNNING:')  # what one more deployment of the service clears
 ONLY_WAIT = 'SERVICE_NOT_RUNNING_YET:'
+OWN_COMMITS = ('. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for every staged service')
 
-def for_each(names, judge):
-    """[judge(name)]; what one more deployment of a service clears, or only waiting, is said of all services in one refusal (round 22, K31; round 23, N5: every such code)."""
+def for_each(names, judge, closing=None):
+    """[judge(name)]; closing: the step whose close file is judged, None where no step with a commit is open.
+    What one more deployment of a service clears, or only waiting, is said of all services in one refusal (round 22, K31; round 23, N5: every such code)."""
     said, first, again, wait = [], None, {}, []
     for n in names:
         try:
@@ -3898,8 +3915,7 @@ def for_each(names, judge):
         raise refused_with(first, [*([{'deploy_once_more': list(again), 'why': again, 'how': 'first see that your file shows what Railway shows now. Then deploy each of these once more, also one that '
                                        'Railway did not deploy because no value of it changed (no second commit is needed), and read back or export again. why: NOT_DEPLOYED and DEPLOYMENT_GONE: it runs '
                                        'none; SERVICE_NOT_RUNNING: it is down; READBACK_REPLAYED and DEPLOYMENT_NOT_THE_ONE_SEEN_LAST: an earlier step showed this deployment already; the others: it was '
-                                       'made too early. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for '
-                                       'every staged service'}] if again else []),
+                                       'made too early' + (OWN_COMMITS if closing in TIME_FOR_EACH_STEPS else '')}] if again else []),
                                    *([{'wait_for': wait, 'how': 'Railway is still starting these. Wait, then export again'}] if wait else [])])
     return said
 
@@ -4234,6 +4250,8 @@ def at_the_commit(run, step, kind, ev, now):
     given, begun = typed_commits(ev['committed_at']), chain_record(run.chain, step, 'UNKNOWN')
     need(begun is not None, 'READBACK_STEP_NOT_BEGUN')
     own = given if type(given) is dict else {}
+    if own and step not in TIME_FOR_EACH_STEPS:
+        raise refused_with('COMMITTED_AT_SERVICES', [{'how': 'this step takes one time, not one for each service: the time just before its last commit'}])
     if own and (type(ev.get('staged_services')) is not list or sorted(own) != sorted(ev['staged_services'])):
         staged = {x for x in ev['staged_services'] if type(x) is str} if type(ev.get('staged_services')) is list else set()
         raise refused_with('COMMITTED_AT_SERVICES', [{'staged_but_without_a_time': [credential_plan.outside(n) for n in sorted(staged - set(own))], 'a_time_but_not_in_staged_services': [
@@ -4390,7 +4408,7 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             need(compliance is None or freeze_plan.DEPLOYMENT_STATUSES[compliance['status']] not in ('running', 'asleep'),
                  'COMPLIANCE_RUNS_BEFORE_COMMISSIONING:WAIT_AND_EXPORT_AGAIN')  # round 21: here a plain refusal; one step later the guard ends the run for it
             # Round 23 (N14): every service of the phase, not only those the file lists as staged: the runner knows itself that all of them change (all variables again).
-            ran = for_each(must_run(step, expected_staged(step)), lambda n: '%s (%s)' % (n, made_after(ev['converged_export'], n, step, changed_at(run, step, n))['status']))
+            ran = for_each(must_run(step, expected_staged(step)), lambda n: '%s (%s)' % (n, made_after(ev['converged_export'], n, step, changed_at(run, step, n))['status']), step)
             converge_values(ev['converged_values'], frozen, due, begun['at'], now)
             return (note + '; converged: ' + proven + '; deployed after this step began, with the status Railway shows: ' + ', '.join(ran)
                     + '; the plan\'s non-secret values read back after the begin (converged_values); observer first due '
@@ -6189,7 +6207,7 @@ def begin_screen(name, kind, head, pre):
     return {'step': name, 'run_kind': kind, 'chain_head': head, 'actions': s['actions'] + ((ADMISSION_RUN_NOTE,) if kind == 'admission' else ()),
             'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
             **({'starts_only_once': STARTS_ONLY_ONCE} if name in ONE_TIME_STEPS else {}),
-            **({'before_you_commit': NOTE_THE_TIME} if name in COMMITTED_STEPS else {}), **must_run_first(name),
+            **({'before_you_commit': note_the_time(name)} if name in COMMITTED_STEPS else {}), **must_run_first(name),
             **({'the_close_wants_a_new_deployment_of': sorted(expected_staged(name)), 'about_the_new_deployments': ALL_NEW} if name == 'closed-configuration' else {})}
 
 # Round 23 (N14, rt-revenant f1_old_deployments).
@@ -6906,13 +6924,36 @@ def baseline_fresh(run, now=None):
 def clock_goes_on(run, now):
     """Round 22 (K34): at every begin and close, and as each PASS or UNKNOWN record is written: the clock is not behind the run's last record (its init, before the
     first). No allowance: every "later than" of this run rests on it. (now: an aware datetime.)"""
-    clock_not_before(dt.datetime.fromisoformat(run.chain[-1]['at'] if run.chain else run.m['created_at']), now)
+    clock_not_before(dt.datetime.fromisoformat(run.chain[-1]['at'] if run.chain else run.m['created_at']), now, limits_of(run))
 
-def clock_not_before(last, now):
+def limits_of(run):
+    """The instants after which this run cannot be completed any more, as far as they are known: [(what, instant)]."""
+    state, out = chain_state(run.chain), []
+    due = (chain_facts(run.chain, 'closed-configuration') or {}).get('first_due_utc_seconds')
+    if is_int(due) and any([state.get(n) != 'PASS' for n in FIRST_DUE_STEPS]):
+        out.append(('control-activation and schedule-activation must be closed one hour before the first due', dt.datetime.fromtimestamp(due, dt.timezone.utc) - FIRST_DUE_MARGIN))
+    if run.m.get('kind') == 'sitting' and state.get('closed-configuration') != 'PASS' and last_full_comparison(run) is not None:
+        out.append(('closed-configuration must be closed within 6 hours of the last full comparison', last_full_comparison(run) + BASELINE_MAX_GAP))
+    return out
+
+WHICH_CLOCK = 'IF_THE_NETWORK_SAYS_THE_SAME_TIME_WAIT_AND_NEVER_SET_IT'
+
+def clock_not_before(last, now, limits=()):
+    """Round 23 (N25, rt-nemesis clock_set_right): the run cannot know which of the two was wrong: the clock now (it is behind the network), or the clock when the last
+    record was written (it was ahead, and is right now). Only the network says it. Setting a right clock to please this rule makes every later comparison with Railway wrong."""
     if now < last:
-        wait = math.ceil((last - now).total_seconds())
-        raise refused_with('CLOCK_IS_BEHIND_THE_LAST_RECORD:' + ('WAIT_%d_SECONDS_AND_TRY_AGAIN' % wait if wait <= 120 else 'THE_CLOCK_IS_WRONG_SET_IT_AND_TRY_AGAIN'), [
-            {'clock_now': now.isoformat(), 'last_record': last.isoformat(), 'how': 'compare the clock of this computer with the time of the network'}])
+        wait, until = math.ceil((last - now).total_seconds()), last.replace(microsecond=0) + dt.timedelta(seconds=1)
+        shown = {'utc': stamp(until), **({'america_los_angeles': until.astimezone(LA_TZ).strftime('%Y-%m-%d %H:%M:%S %Z')} if LA_TZ is not None else {})}
+        costs = [{'if_you_wait': what, 'by_utc': stamp(at), 'left_then': '%d minutes' % ((at - until).total_seconds() // 60) if at > until else
+                  'none: this run cannot be completed. Do not set the clock, change nothing on Railway and contact the coordinator'} for what, at in limits]
+        raise refused_with('CLOCK_IS_BEHIND_THE_LAST_RECORD:' + ('WAIT_%d_SECONDS_AND_TRY_AGAIN' % wait if wait <= 120 else WHICH_CLOCK), [
+            {'clock_now': now.isoformat(), 'last_record': last.isoformat(), 'nothing_is_lost': 'nothing was begun, closed or stopped by this refusal',
+             'first': 'compare the clock of this computer with https://time.gov or a phone'},
+            {'if_they_differ': 'this clock is wrong: turn on "Set time and date automatically" (System Settings), so that it shows the time of the network, and give the same command again'},
+            {'if_they_agree': 'this clock is right, and it was ahead when the last record was written. NEVER set it to another time than the network\'s: what Railway shows would then be older '
+                              'than your steps, and they could not be closed. Wait until the time below, then give the same command again', 'wait_until': shown,
+             'afterwards': 'what you read, committed or deployed before that time counts as older than the last record: read it again then, and where the close asks for it, deploy once more (never the one-shot of compliance-commission)'},
+            *costs])
 
 def within_six_hours(at, now, code):
     clock_not_before(at, now)

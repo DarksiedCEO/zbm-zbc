@@ -71,7 +71,8 @@ PROGRAMS = {
                           "'NEW_IDS_' + str(e)": MODEL, "'INVENTORY_' + str(e)": MODEL},
     "converged_values_readback.py": {"'NOT_THE_PLAN_SERVICE:' + role": ROLE, "'VALUE_MISSING:' + role + '.' + n": "a name our templates set: plan_names reads no other",
                                      "'STOP: ' + safe_text(e)": "one of the refusals above", "'STOP: ' + safe_text(type(e).__name__)": KIND},
-    "provision_operator.py": {"json.dumps(result)": "the result, not a refusal: names of the credential plan, on stdout"}, "binding_proposal.py": {}, "capacity_report.py": {}, "credential_plan.py": {}, "provisioning_session.py": {},
+    "provision_operator.py": {"json.dumps(result)": "the result, not a refusal: names of the credential plan, on stdout",
+                              "COUNT_READ % len(first)": "how many characters were read, and more of our words behind it"}, "binding_proposal.py": {}, "capacity_report.py": {}, "credential_plan.py": {}, "provisioning_session.py": {},
     "sitting_runner.py": {
         "KEYCHAIN_MAY_ASK % self.HEAD_WRITE_SECONDS": SECONDS,
         **dict.fromkeys((

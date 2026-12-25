@@ -138,6 +138,9 @@ def token(value,role):
   need(1<=len(value)<=4096 and all(33<=ord(c)<=126 for c in value))
   if role[1]=='BACKUP_RESTIC_PASSWORD':need(32<=len(value)<=128)
   if role[1]=='BACKUP_RESEND_API_KEY':need(len(value)>=32)
+  # Round 23 (N21, rt-gremlin zone.py): floors only, no format. Examples in Backblaze's API documents, read by the coordinator on 2026-12-24: 25 and 12 characters (id), 27 (key); no length is documented.
+  if role[1]=='BACKUP_B2_KEY_ID':need(len(value)>=10)
+  if role[1]=='BACKUP_B2_APPLICATION_KEY':need(len(value)>=20)
  else:need(re.fullmatch('[0-9a-f]{64}',value)is not None)
  return value
 
@@ -241,7 +244,7 @@ PRESERVE_ONLY=frozenset({('detection','DETECTION_LEDGER_TOKEN')})
 # Round 13 (Andre 05:39 PT "Fix all issues with the absolute best fix"; coordinator chose option A): the four backup and
 # alert credentials are OPERATOR-ENTERED. When no slot of the role (itself or a direct copy) exists, the writer asks for
 # the value with hidden Terminal input (typed from the password manager, twice), checks its format with token() (as
-# for an existing value: printable ASCII, restic 32-128 characters, Resend at least 32) and creates the names. Their
+# for an existing value: printable ASCII, restic 32-128 characters, Resend at least 32, B2 keyID at least 10 and applicationKey at least 20) and creates the names. Their
 # absence before the writer is the only absence of a non-generated role that names_precheck accepts; plan() itself is
 # unchanged (an operator-entered role still absent at plan() refuses).
 OPERATOR_ENTERED=frozenset({('coordinator','BACKUP_RESTIC_PASSWORD'),('coordinator','BACKUP_B2_KEY_ID'),('coordinator','BACKUP_B2_APPLICATION_KEY'),('observer','BACKUP_RESEND_API_KEY')})

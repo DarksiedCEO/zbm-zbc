@@ -341,12 +341,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'step can be begun again',
                                                              'Round 13 (option A): when production has none of a backup/alert '
                                                              'value, the writer asks for it and creates it: coordinator '
-                                                             'BACKUP_RESTIC_PASSWORD (32-128 characters), BACKUP_B2_KEY_ID, '
-                                                             'BACKUP_B2_APPLICATION_KEY and observer BACKUP_RESEND_API_KEY (at '
-                                                             'least 32 characters); begin lists them under '
-                                                             'writer_will_ask_for. Type each from the password manager, twice, '
-                                                             'hidden; never paste it anywhere else; evidence carries names '
-                                                             'only']}],
+                                                             'BACKUP_RESTIC_PASSWORD (32-128 characters), BACKUP_B2_KEY_ID (at '
+                                                             'least 10), BACKUP_B2_APPLICATION_KEY (at least 20) and observer '
+                                                             'BACKUP_RESEND_API_KEY (at least 32 characters); begin lists them '
+                                                             'under writer_will_ask_for. Type each from the password manager, '
+                                                             'twice, hidden; never paste it anywhere else; evidence carries '
+                                                             'names only']}],
                                                  ['rollback',
                                                   'Reconcile names-only state against fresh remote names; never rerun; prepare '
                                                   'separately approved continuation.'],
@@ -852,11 +852,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Round 13 (option A): when production has none of a '
                                                                 'backup/alert value, the writer asks for it and creates it: '
                                                                 'coordinator BACKUP_RESTIC_PASSWORD (32-128 characters), '
-                                                                'BACKUP_B2_KEY_ID, BACKUP_B2_APPLICATION_KEY and observer '
-                                                                'BACKUP_RESEND_API_KEY (at least 32 characters); begin lists '
-                                                                'them under writer_will_ask_for. Type each from the password '
-                                                                'manager, twice, hidden; never paste it anywhere else; '
-                                                                'evidence carries names only']}],
+                                                                'BACKUP_B2_KEY_ID (at least 10), BACKUP_B2_APPLICATION_KEY (at '
+                                                                'least 20) and observer BACKUP_RESEND_API_KEY (at least 32 '
+                                                                'characters); begin lists them under writer_will_ask_for. Type '
+                                                                'each from the password manager, twice, hidden; never paste it '
+                                                                'anywhere else; evidence carries names only']}],
                                                     ['rollback',
                                                      'Reconcile names-only state against fresh remote names; never rerun; '
                                                      'prepare separately approved continuation.'],
@@ -1192,7 +1192,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                           'by this run',
                     'JSON_VALUES_LIMIT': 100000,
                     'JSON_STRING': {'re': '"(?:[^"\\\\]|\\\\.)*"', 'flags': 32},
-                    'ISO_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})',
+                    'ISO_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-5][0-9])',
                                     'flags': 32},
                     'INSTANT_PREFIX': {'re': '[0-9]{4}', 'flags': 32},
                     'COMMITTED_STEPS': {'tuple': ['closed-configuration', 'secret-commit', 'compliance-commission', 'routing',
@@ -1209,14 +1209,18 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                      'run the change: deploy it once more, then read back again',
                     'TYPED_INSTANT': {'re': '([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt '
                                             ']{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ '
-                                            ']?([Zz]|UTC|[+-][0-9]{2}:?[0-9]{2})',
+                                            ']?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])',
                                       'flags': 32},
                     'NOTE_THE_TIME': 'note the time now, before you approve the last commit of this step: the close file needs '
                                      'it. committed_at: the clock time just BEFORE you approved the last commit of this step, '
                                      'with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
-                                     '2026-12-24T22:05:30Z. Deploy after the commit, not before it. If you commit service by '
-                                     'service, note the time of each: committed_at can also be {service: time} for every '
-                                     'staged service',
+                                     '2026-12-24T22:05:30Z. Deploy after the commit, not before it',
+                    'TIME_FOR_EACH_STEPS': {'tuple': ['closed-configuration', 'secret-commit', 'routing',
+                                                      'owner-activation:ledger', 'owner-activation:legal',
+                                                      'owner-activation:compliance', 'owner-activation:finance',
+                                                      'owner-activation:seo', 'control-activation']},
+                    'TIME_FOR_EACH': '. If you commit service by service, note the time of each: committed_at can also be '
+                                     '{service: time} for every staged service',
                     'NO_COMMIT_HERE': 'nothing is staged: the names the writer set are live already. There is no commit in '
                                       'this step: leave committed_at out of the close file; deploy the services after this '
                                       'begin. If you do commit something here: note the time just before, with the seconds, '
@@ -1518,6 +1522,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                'DEPLOYMENT_NOT_THE_ONE_SEEN_LAST:', 'DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:',
                                                'SERVICE_NOT_RUNNING:']},
                     'ONLY_WAIT': 'SERVICE_NOT_RUNNING_YET:',
+                    'OWN_COMMITS': '. If you committed service by service and deployed each after its own commit, say so in '
+                                   "this step's close file: committed_at = {service: time} for every staged service",
                     'STEP_CHANGES': {'dict': [['production-branch-repoint', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['closed-configuration', {'tuple': ['phase', 'all', {'tuple': []}]}],
                                               ['secret-commit', {'tuple': ['writer', 'repo-sourced', {'tuple': []}]}],
@@ -1688,6 +1694,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'ADMISSION_BASELINE_STALE': 'ADMISSION_BASELINE_STALE:RERUN_AS_A_NEW_ADMISSION_RUN',
                     'ADMISSION_CAPACITY_STALE': 'ADMISSION_CAPACITY_STALE:RERUN_AS_A_NEW_ADMISSION_RUN',
                     'FULL_COMPARISON_STEPS': {'tuple': ['baseline', 'new-resources']},
+                    'WHICH_CLOCK': 'IF_THE_NETWORK_SAYS_THE_SAME_TIME_WAIT_AND_NEVER_SET_IT',
                     'WRITER_GRACE_SECONDS': 5,
                     'WRITER_STOP_POLL_SECONDS': 0.1,
                     'STOP_DURING_WRITER': 'STOP_DURING_WRITER',
@@ -1849,7 +1856,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                  'ADMISSION_NEVER': {'dict': [['volume', {'tuple': ['id', 'serviceId', 'mountPath', 'sizeMB', 'region']}],
                                               ['environment', {'tuple': ['isEphemeral']}], ['service', {'tuple': ['mounts']}],
                                               ['admin service', {'tuple': ['deploy:startCommand']}]]},
-                 'CANONICAL_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-9]{2})',
+                 'CANONICAL_INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-5][0-9])',
                                        'flags': 32},
                  'HOSTNAME': {'re': '(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+',
                               'flags': 32},
@@ -2195,6 +2202,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                         'CLI_OUTPUT_LIMIT': 2000000,
                         'NEW_ENTRY': ' (new)',
                         'ENTRY_TRIES': 3,
+                        'COUNT_READ': '%d characters were read. Compare this number with the length of the value in the '
+                                      'password manager. If they differ, the copy was cut or carries a character that is not '
+                                      'shown: press Enter at the next prompt without typing anything; the value is then asked '
+                                      'again',
                         'BY_HAND': 'WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY'},
  'capacity_report': {'MEMBERS': {'set': ['compliance', 'finance', 'ledger', 'legal', 'seo']},
                      'SOURCE_FILES': 32,

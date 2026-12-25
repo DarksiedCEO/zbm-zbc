@@ -185,7 +185,7 @@ LATE = {
         MERGE_SECOND_PARENT_NOT_REVIEWED_HEAD MERGE_REVIEWED_HEAD_NOT_PLAN ATTESTATION_CHECKS_NOT_STEP
         ATTESTATION_INCOMPLETE DECISIONS_NOT_CONFIRMED DEPLOYMENT_STATUS_IS_NOT_PROOF CONVERGED_SAME_AS_BEGIN""",
     "CLOCK: when a readback is taken and how long people take": """
-        CLOCK_IS_BEHIND_THE_LAST_RECORD:THE_CLOCK_IS_WRONG_SET_IT_AND_TRY_AGAIN CLOCK_IS_BEHIND_THE_LAST_RECORD:WAIT_*_SECONDS_AND_TRY_AGAIN
+        CLOCK_IS_BEHIND_THE_LAST_RECORD:IF_THE_NETWORK_SAYS_THE_SAME_TIME_WAIT_AND_NEVER_SET_IT CLOCK_IS_BEHIND_THE_LAST_RECORD:WAIT_*_SECONDS_AND_TRY_AGAIN
         CRASH_AFTER_THE_READBACK:WAIT_AND_READ_THE_SAME_CRASH_AGAIN BEFORE_WAS_MADE_AFTER_THE_BEGIN:*
         *_NOT_FRESH *_NOT_AFTER_BEGIN *_NOT_AFTER_LAST_RECORD CONVERGED_VALUES_NOT_AFTER_BEGIN CRASH_NOT_AFTER_BEGIN
         COMMITTED_AT_NOT_AFTER_THE_BEGIN COMMITTED_AT_AFTER_THE_READBACK DEPLOYMENT_NOT_AFTER_THE_COMMIT:*""",
@@ -581,7 +581,7 @@ class BeforeTheRepoint(r13.LiveBase):
         for r, code in ((run(baseline=9, merge=7, new_resources=1), None), (run(baseline=9, new_resources=6), None),
                         (run(baseline=9, new_resources=6.001), stale), (run(baseline=1), None), (run(baseline=7, merge=1), stale),
                         (run(merge=1), "PREVIOUS_STEP_NOT_PASS"), (run(baseline=1, new_resources=-0.1),
-                                                                      "CLOCK_IS_BEHIND_THE_LAST_RECORD:THE_CLOCK_IS_WRONG_SET_IT_AND_TRY_AGAIN")):
+                                                                      "CLOCK_IS_BEHIND_THE_LAST_RECORD:IF_THE_NETWORK_SAYS_THE_SAME_TIME_WAIT_AND_NEVER_SET_IT")):
             self.assertEqual(refused(sr.six_hour_rule, r, "closed-configuration", now), code)
 
 

@@ -498,6 +498,9 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
    (Round 22) Check the clock of the Mac against the network (System Settings, "Set time and date automatically" is on; then compare it with
    https://time.gov or a phone): every rule "later than" of the sitting compares this clock with Railway's. If it is off by more than a second, set it
    before `init`. Find out where Railway shows the time of a commit of the environment WITH its seconds.
+   (Round 23) Andre looks up in the password manager how many characters the real B2 key id and the real B2 application key have, and shows the values to nobody. The
+   writer takes a key id of at least 10 and an application key of at least 20 characters. If one of his is shorter, stop and tell the coordinator: the writer would
+   refuse the right value. Write the two numbers down: at secret-provision the screen says how many characters it read.
 5. Delete the throwaway run directory and its keychain items (`zbm-gate5-sitting.*` for that run id and directory).
 
 ### Approved operating notes (R4-Q5, R4-Q6, Andre 2026-12-21)
@@ -1127,7 +1130,7 @@ Path A (built after R12-Q1, approved 01:42 PT, and R12-Q2, approved 01:49 PT, bo
 
 **The four backup and alert secrets: where they are entered (the one place).** At `begin secret-provision`, the
 writer asks for each of these that production does not have, and creates it:
-- coordinator `BACKUP_RESTIC_PASSWORD` (32 to 128 characters), `BACKUP_B2_KEY_ID`, `BACKUP_B2_APPLICATION_KEY`
+- coordinator `BACKUP_RESTIC_PASSWORD` (32 to 128 characters), `BACKUP_B2_KEY_ID` (at least 10), `BACKUP_B2_APPLICATION_KEY` (at least 20)
   (each is also copied to ledger, legal, compliance, finance and seo);
 - observer `BACKUP_RESEND_API_KEY` (at least 32 characters).
 
@@ -1135,6 +1138,9 @@ How to enter them:
 - Type each from the password manager, twice, at the hidden prompt `<service>.<NAME> NEW value from the password
   manager (hidden)`. Do not enter them anywhere else: not in the Railway dashboard before the sitting, and not in a
   chat.
+- [Round 23] After the first of the two entries the screen says how many characters were read. Compare that number with the length of the value in
+  the password manager: a copy can be cut, or carry a character nobody sees, and then both entries are wrong in the same way. If the numbers differ, press
+  Enter at the second prompt without typing anything: the value is asked again. The two lower limits for B2 are no format: Backblaze documents no length (examples in its API documents, read by the coordinator on 2026-12-24: 25 and 12 characters for the id, 27 for the key).
 - Printable characters only, no spaces. If the two entries differ or the length or a character is wrong, the writer
   says so (naming the variable, never the value) and asks again, up to 3 tries. Nothing is written before every
   value is known. A third failure ends the writer in its preflight, before READY: nothing is recorded, no
@@ -1785,11 +1791,16 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
    or gone, and there is no exact copy. Nothing is ended by it: every command refuses, and with the exact files back in the same directory
    the run goes on. `stop` stops the run all the same.
 8. control-activation or schedule-activation is not closed 60 minutes before the first due (11:00 UTC on the day after closed-configuration,
-   Los Angeles date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer.
+   Los Angeles date): both must be closed by 10:00 UTC, 02:00 in Los Angeles in winter, 03:00 in summer. The wait after a command that ran
+   while the Mac's clock was ahead (`CLOCK_IS_BEHIND_THE_LAST_RECORD`) can bring this about, and row 9 too: the screen says what it leaves.
 9. More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.
 10. The keychain, or the Mac, is put back from a backup after secret-provision or compliance-commission was begun (`ONE_TIME_LATCH_LOST`),
    or the record of that step is gone (`ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE`; also when a begin that was cut off before its record
    left no prepared bytes): the step can never start again, in any run. Look on Railway first, then contact the coordinator.
+11. A command is killed while the keychain waits for an answer, the same command is given again and passes, and only then does the first
+   one's write reach the keychain (`CHAIN_HEAD_MISMATCH`, "it names another writing"). The files are right, the key store is not, and the
+   runner never corrects it. So, after a kill: if macOS still asks for the keychain password, press Cancel there before you give any
+   command.
 <!-- lost runs: end -->
 
 While production-branch-repoint is only begun there is a way back: see "The way back while the repoint is only begun" below.
@@ -1826,7 +1837,8 @@ back, then deploy backup-trigger.
   second of that minute (`:59`); if a service was deployed in that same minute, deploy it once more.
 - **Several commits in one step.** One time is always enough: the time of the last commit; then every service has to be deployed after it. If you commit service by
   service and deploy each after its own commit, note the time of each and give `"committed_at": {"coordinator": "...", "observer": "..."}`: a time for every
-  staged service and no other (`COMMITTED_AT_SERVICES`). Each deployment is then compared with its own commit.
+  staged service and no other (`COMMITTED_AT_SERVICES`). Each deployment is then compared with its own commit. [Round 23] Not at compliance-commission and portal: their
+  files list no staged services, so they take one time only, and their screens offer nothing else.
 - **Nothing staged at secret-commit.** If the export at its begin shows no staged change, the names are live already: there is no commit, and `committed_at` is left out. The
   begin screen says so.
 - **Read everything after the last commit**: every `captured_at` in the file, the converged values, the live names and the start command of the commissioning too.
@@ -1888,7 +1900,13 @@ command again. No other step or run can use it. A claim whose step was then clos
   sitting does this about 350 times.
 - `provision_operator.py --apply` typed by hand refuses (`WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY`).
 - `CLOCK_IS_BEHIND_THE_LAST_RECORD` [Round 22: at every begin and close]: `WAIT_<n>_SECONDS_AND_TRY_AGAIN`, or, from two minutes on,
-  `THE_CLOCK_IS_WRONG_SET_IT_AND_TRY_AGAIN`: compare the Mac's clock with the network. Nothing is begun or closed by such a refusal.
+  `IF_THE_NETWORK_SAYS_THE_SAME_TIME_WAIT_AND_NEVER_SET_IT`. Nothing is begun or closed by such a refusal. [Round 23] The runner cannot know which
+  clock was wrong, the one now or the one that wrote the last record. Compare the Mac with https://time.gov or a phone:
+  - They differ: the clock of the Mac is wrong. Turn on "Set time and date automatically" and give the same command again.
+  - They agree: the Mac was ahead when the last record was written. NEVER set it to another time than the network's: what Railway shows would then be
+    older than your steps, and they could not be closed. Wait until the time the screen names (`wait_until`), then give the same command again. What
+    was read, committed or deployed before that time counts as older: read it again then; the close says what to deploy once more. The screen also says what the
+    wait leaves of the 6 hours and of the hour before the first due. If nothing is left, this run is lost (list "How a run can still be lost").
 - [Round 22] `CRASH_AFTER_THE_READBACK:WAIT_AND_READ_THE_SAME_CRASH_AGAIN`: `crashed_at` is later than `captured_at`. Read the same crash again; no second one is needed.
 - [Round 22] `GUARD_AND_EXPORT_DISAGREE:GUARD_OLDER_THAN_THE_DEPLOYMENT:READ_BOTH_AGAIN`: Compliance was deployed after the guard was read. Read the guard, then the export.
 - [Round 22] What the export of the FREEZE showed counts as seen: a rollback made between the freeze and the baseline refuses
