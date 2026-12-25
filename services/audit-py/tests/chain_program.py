@@ -225,7 +225,7 @@ def detection() -> tuple[object, dict, Acts]:
     import api
     from _ledger_standin import TOKEN as LEDGER_TOKEN
     from _ledger_standin import StandinLedger
-    from _metered_shopify import SHOP, Metered, sales
+    from _metered_shopify import GOODS, SHOP, Metered, sales
     from _store_fakes import TOKEN, Clock, conn, write_connections, write_secret
     from joint_audit import with_reads
     from store_connector.compliance import compliance_from_env
@@ -249,7 +249,7 @@ def detection() -> tuple[object, dict, Acts]:
 
     seconds = Clock()  # what the reader's waiting costs; nobody really waits
     rights = ("read_orders", "read_products", "read_online_store_navigation")
-    shop = Shop(sales(120, at=now()), seconds, granted=rights)
+    shop = Shop(sales(120, at=now()), seconds, granted=rights, catalog=GOODS)
     shops = {
         "none": write_connections(TMP, [], "none.json"),
         "acme": write_connections(TMP, [{**conn(CLIENT, SHOP, write_secret(TMP, "store.token", TOKEN)), "catalog_reads": True}]),

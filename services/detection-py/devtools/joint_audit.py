@@ -44,6 +44,7 @@ import uvicorn  # noqa: E402
 
 import api  # noqa: E402
 from _counting_shopify import CountingShopify  # noqa: E402
+from _metered_shopify import GOODS  # noqa: E402
 from _ledger_standin import TOKEN as LEDGER_TOKEN  # noqa: E402
 from _ledger_standin import StandinLedger  # noqa: E402
 from _store_fakes import (  # noqa: E402
@@ -236,7 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         shop = {**conn("shop-1", "acme-store", write_secret(tmp, "store.token", TOKEN)), "catalog_reads": READER}
         nodes = [order(n, codes=[code_app("SAVE10", pct=10.0), code_app("VIP20", pct=20.0)]) for n in (3, 2, 1)]
         api.STORE = StoreService(connections_file=write_connections(tmp, [shop]), ledger=ledger_from_env(env),
-                                 transport=CountingShopify(orders=nodes, scopes=RIGHTS).transport,
+                                 transport=CountingShopify(orders=nodes, scopes=RIGHTS, catalogs={"acme-store": GOODS}).transport,
                                  monotonic=Clock().monotonic, sleep=Clock().sleep, now=lambda: NOW,
                                  compliance=AllowCompliance(), payment_checks_enabled=READER, catalog_reads_enabled=READER)
         server = uvicorn.Server(uvicorn.Config(api.app, host="127.0.0.1", port=0, log_level="warning"))
