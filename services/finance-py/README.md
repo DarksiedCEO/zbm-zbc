@@ -78,12 +78,15 @@ paid time and whether anything was refunded or charged back — no amounts, line
 reaches no other route but the token-free `GET /health` (403 everywhere else, `tests/test_seo_route_allowlist.py`; ADR 0009 decision 2, ADR 0017
 W3-2 / W3-5).
 
-## The audit job (`audit_desk`): five routes
+## The audit job (`audit_desk`): six routes
 
 - `POST /fin/v1/invoices`: one line for a SOW the client accepted, at the price Legal reads from it. Andre still issues it.
 - `POST /fin/v1/invoices/{id}/stripe-checkout`: the payment page, only for its own invoice, never once money was seen on it.
 - `POST /fin/v1/invoices/{id}/stripe-checkout/replace`: the link went to a wrong address: the old page is closed at Stripe
   first, then a new one. `GET /fin/v1/audit-desk/drafts/{request_id}`: did this draft request make an invoice.
+- `POST /fin/v1/invoices/{id}/stripe-checkout/close`: the order is over: every open page of the invoice is closed at Stripe,
+  nothing else (no void, no refund). `pages` is what Stripe says now, never what was asked: `closed`, `paid`, `being_paid`;
+  503: not sure, ask again. The same id asked again closes what is open then. It needs no ALLOW and no SOW in force.
 - `POST /fin/v1/invoices/{id}/audit-status`, body `{}` (anything else: 422): a POST because it asks Stripe and books what
   Finance had not heard of; repeat it freely, every answer is new. **Act only on `deliver_ok`**.
   True only if exactly the price is here now and nothing is open, held, pending, unread or unclear, AND

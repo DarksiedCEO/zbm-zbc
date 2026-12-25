@@ -194,14 +194,7 @@ class AuditDeskMixin:
         with self._stripe_turn("checkout: close the pages of a SOW not in force"):
             with self.lock:
                 pages = [s["session_id"] for s in self._invoice_pages(invoice_id) if s["status"] == "open"]
-            for sid in pages:
-                a = self._expire_page(g, sid)
-                if a.available and a.found and a.status in ("expired", "complete"):
-                    with self.lock:
-                        op = Op(self, f"desk-sow|{sid}", ACTOR, invoice_id, g)
-                        op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": a.status,
-                                                        "payment_intent": a.payment_intent})
-                        self._commit(op)
+            self._close_pages(g, f"desk-sow|{invoice_id}", invoice_id, pages)
         raise Refused("no payment page for this invoice", [R.item("LEGAL_NOT_CURRENT", "the accepted SOW is no longer in "
                                                                                        "force")], ledger_event_ids=g.events)
 

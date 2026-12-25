@@ -190,6 +190,52 @@ class StripeMixin:
         return g.call("stripe", "expire_session", (session_id,), lambda: port.expire_session(session_id),
                       StripeSession(False))
 
+    def _close_pages(self, g: Gather, op_id: str, subject: str, session_ids: list) -> dict:
+        """Close these pages at Stripe and write down what Stripe says each one IS now: {id: ``expired`` | ``complete``, or None
+        when Stripe did not say}. In the Stripe turn. The one way a page is closed because it may not be paid any more."""
+        said = {sid: self._expire_page(g, sid) for sid in session_ids}
+        out = {sid: a.status if a.available and a.found and a.status in ("expired", "complete") else None
+               for sid, a in said.items()}
+        with self.lock:
+            op = Op(self, op_id, ACTOR, subject, g)
+            for sid, status in out.items():
+                if status:
+                    op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": status, **_page_pi(said[sid]),
+                                                    "expired_at": iso(self._now())})
+            self._commit(op)
+        return out
+
+    def close_pages(self, request_id: str, invoice_id: str) -> dict:
+        """The order is over: nobody may pay on this invoice's pages any more (P47). Closes only: no void, no refund, no new
+        page. The answer is what Stripe says now, also for an id asked before. No ALLOW and no SOW in force is needed: it is
+        asked because one of them is gone."""
+        self._desk_checkout_key(request_id, invoice_id, "stripe-checkout-close")
+        with self._stripe_turn("checkout: close an invoice's pages"):
+            try:
+                self._settle_page_try("audit_desk", request_id, invoice_id)       # a page whose making was never answered
+            except Refused as exc:
+                raise Unavailable("Stripe has not said whether a page was made; ask again") from exc
+            with self.lock:
+                self._desk_invoice(invoice_id)
+                todo = [s["session_id"] for s in self._invoice_pages(invoice_id) if s["status"] in ("open", "invoice_paid")]
+            g = Gather(self, f"desk-close|{request_id}|{iso(self._now())}", ACTOR, invoice_id)
+            if None in self._close_pages(g, f"desk-close|{request_id}", invoice_id, todo).values():
+                raise Unavailable("Stripe did not say that every page is closed; ask again", ledger_event_ids=g.events)
+            with self.lock:
+                done = [dict(s) for s in self._invoice_pages(invoice_id) if s["status"] == "complete"]
+            for s in done:                            # he is done with it: did his payment arrive?
+                pi = s.get("payment_intent")
+                if not pi or not self._booked(pi) and self._ask_payment(g, self.ports.stripe_in, pi) != "ok":
+                    raise Unavailable("Stripe has not said how a page he completed ended; ask again",
+                                      ledger_event_ids=g.events)
+            with self.lock:
+                left = {self._page_state(s) for s in self._invoice_pages(invoice_id)}
+                paid = any(self._booked(s.get("payment_intent")) for s in self._invoice_pages(invoice_id))
+        if left & {None, "open"}:
+            raise Unavailable("a page of this invoice is still open; ask again", ledger_event_ids=g.events)
+        return {"request_id": request_id, "invoice_id": invoice_id,
+                "pages": "being_paid" if "being_paid" in left else "paid" if paid else "closed"}
+
     def _close_client_pages(self, g: Gather, op_id: str, client_id: str) -> tuple[list[str], int]:
         """AEGIS F-5: Compliance answered REFUSE for this client, so no page of theirs may stay payable: every open
         page of every invoice of the client is expired at Stripe and recorded expired here. A page Stripe does not
@@ -282,16 +328,9 @@ class StripeMixin:
                 todo = [i for i in asked[request_id] if self._page_state(self.db["stripe_sessions"][i]) == "open"]
             g = Gather(self, f"desk-replace|{request_id}|{iso(self._now())}", ACTOR, invoice_id)
             for sid in todo:                          # (one he paid on is settled, and refused, by the page rules below)
-                a = self._expire_page(g, sid)
-                if not (a.available and a.found and a.status in ("expired", "complete")):
+                if not self._close_pages(g, f"desk-replace|{request_id}|{sid}", invoice_id, [sid])[sid]:
                     raise Unavailable("Stripe did not say that the old page is closed; no new page, ask again",
                                       ledger_event_ids=g.events)
-                with self.lock:
-                    op = Op(self, f"desk-replace|{request_id}|{sid}", ACTOR, invoice_id, g)
-                    done = {"status": a.status, "payment_intent": a.payment_intent} if a.status == "complete" else \
-                        {"status": "expired", "expired_at": iso(self._now())}
-                    op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], **done})
-                    self._commit(op)
         return {**self._checkout_page("audit_desk", request_id, invoice_id, key, h, None), "replaced": asked[request_id]}
 
     def _checkout_last_look(self, principal: str, request_id: str, invoice_id: str, resp: dict) -> None:
@@ -306,13 +345,7 @@ class StripeMixin:
         if rec.get("status") == "open":
             g = Gather(self, f"chk-last|{principal}|{request_id}|{iso(self._now())}", ACTOR, invoice_id)
             with self._stripe_turn("checkout: close a page that may not be paid"):
-                a = self._expire_page(g, sid)
-                if a.available and a.found and a.status in ("expired", "complete"):
-                    with self.lock:
-                        op = Op(self, f"chk-last|{sid}", ACTOR, invoice_id, g)
-                        op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], "status": a.status,
-                                                        **_page_pi(a), "expired_at": iso(self._now())})
-                        self._commit(op)
+                self._close_pages(g, f"chk-last|{sid}", invoice_id, [sid])
         raise self._no_page(why or "this payment page is over; ask for a new one")
 
     def _no_page(self, why: str) -> Exception:
@@ -667,21 +700,9 @@ class StripeMixin:
                     reserve.put("stripe_sessions", s["session_id"], {**s, "close_sweep_order": last_order + offset})
                 self._commit(reserve)
             g = Gather(self, f"{prefix}|stripe", ACTOR, "stripe-sessions")
-            results = {s["session_id"]: self._expire_page(g, s["session_id"]) for s in todo}
-            with self.lock:
-                op = Op(self, f"{prefix}|stripe", ACTOR, "stripe-sessions", g)
-                closed = failed = 0
-                for s in todo:
-                    a = results[s["session_id"]]
-                    cur = self.db["stripe_sessions"][s["session_id"]]
-                    if a.available and a.found and a.status in ("expired", "complete"):
-                        op.put("stripe_sessions", s["session_id"], {**cur, "status": a.status, **_page_pi(a),
-                                                                    "expired_at": iso(self._now())})
-                        closed += 1
-                    else:
-                        failed += 1
-                self._commit(op)
-            return {"closed": closed, "failed": failed, "checked": len(todo)}
+            said = self._close_pages(g, f"{prefix}|stripe", "stripe-sessions", [s["session_id"] for s in todo])
+            closed = sum(status is not None for status in said.values())
+            return {"closed": closed, "failed": len(todo) - closed, "checked": len(todo)}
 
     # ================================================================== webhook events
 
