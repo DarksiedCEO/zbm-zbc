@@ -14,7 +14,8 @@ from pydantic import Field, StrictStr
 
 from models import RequestOnly
 
-FINDINGS_MAX = 400
+ITEMS_MAX = 400                         # items one check takes where each can bring a finding
+FINDINGS_MAX = 2 * ITEMS_MAX            # so that none is dropped, points about something else included
 REF = r"^[a-z0-9][a-z0-9_-]{0,63}$"
 Ref = Annotated[StrictStr, Field(pattern=REF)]
 FIRST_PARTY = ("first_party", "first_party_platform")
@@ -72,11 +73,14 @@ def finding(code: str, ref: str, *, person: bool = False, **detail) -> dict:
     return {"code": code, "ref": ref, "needs_person": person, "detail": detail}
 
 
-def result(items: int, not_judged: list[dict], findings: list[dict], limits: list[str]) -> dict:
-    """``not_judged``: findings about items the module could not judge. They count, and the outcome says so."""
+def result(items: int, not_judged: list[dict], findings: list[dict], limits: list[str],
+           elsewhere: list[dict] | None = None) -> dict:
+    """``not_judged``: findings about items the module could not judge. They count, and the outcome says so.
+    ``elsewhere``: open points about something that is not among the items; they too keep the outcome from OK."""
+    elsewhere = elsewhere or []
     judged = items - len({f["ref"] for f in not_judged})
-    every = not_judged + findings
-    return {"outcome": "INSUFFICIENT_EVIDENCE" if judged == 0 else "PARTIAL" if not_judged else "OK",
+    every = not_judged + findings + elsewhere
+    return {"outcome": "INSUFFICIENT_EVIDENCE" if judged == 0 else "PARTIAL" if not_judged or elsewhere else "OK",
             "items": items, "judged": judged, "findings": every[:FINDINGS_MAX],
             "findings_dropped": max(0, len(every) - FINDINGS_MAX), "limits": limits}
 

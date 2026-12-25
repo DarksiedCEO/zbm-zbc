@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from pydantic import Field, StrictStr
 
 import schema_markup
-from checks import FINDINGS_MAX, Check, CheckInput, Context, NotTheirDomain, Ref, distinct, finding, result
+from checks import ITEMS_MAX, Check, CheckInput, Context, NotTheirDomain, Ref, distinct, finding, result
 from models import Strict
 
 PLACE_MAX = 200
@@ -25,7 +25,7 @@ class Page(Strict):
 
 
 class Input(CheckInput):
-    pages: Annotated[list[Page], Field(min_length=1, max_length=FINDINGS_MAX // 20)]      # one finding a script
+    pages: Annotated[list[Page], Field(min_length=1, max_length=ITEMS_MAX // 20)]      # one finding a script
 
 
 def _points(verdict: schema_markup.ScriptVerdict) -> list[str]:
@@ -46,7 +46,7 @@ def run(body: dict, ctx: Context) -> dict:
             if v.verdict == "invalid":
                 findings.append(finding("markup_wrong", ref, points=_points(v)))
             elif page["visible"] is None:
-                unread.append(finding("page_not_seen", ref, person=True))
+                unread.append(finding("page_not_seen", ref, person=True, points=_points(v)))
             elif v.verdict == "needs_review":
                 findings.append(finding("markup_review", ref, person=True, points=_points(v)))
     return result(scripts, unread, findings,

@@ -38,6 +38,7 @@ def test_each_review_gets_a_vetted_reply_or_none(o):
 def test_a_regulated_or_unknown_business_never_confirms_a_visit(o, vertical):
     got = o.ok(run(o, KIND, body(review("r", 3), vertical=vertical)), 201)
     assert got["result"]["findings"][0]["detail"]["reply"] == WORDINGS[True, "mid"]
+    assert any("not one we know" in x for x in got["result"]["limits"]) is (vertical == "other")
 
 
 def test_no_word_of_the_review_is_kept(o):

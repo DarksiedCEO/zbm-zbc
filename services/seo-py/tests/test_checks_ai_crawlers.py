@@ -57,6 +57,13 @@ def test_an_encoded_star_in_robots_txt_is_a_review_here_too(o):
     assert found(got) == {"ClaudeBot": "not_known"}
 
 
+def test_googles_policy_token_open_while_googlebot_is_shut_is_said(o):
+    got = o.ok(run(o, KIND, body({"name": "Google-Extended", "want": "allow"},
+                                 text=OPEN + "User-agent: Googlebot\nDisallow: /blog/\n")), 201)
+    assert found(got) == {"Google-Extended": "crawler_note"}
+    assert "Googlebot is blocked on /blog/one" in got["result"]["findings"][0]["detail"]["note"][0]
+
+
 @pytest.mark.parametrize("domain", ["globex.test", "www.acme.test"])
 def test_a_site_that_is_not_this_clients_is_refused(o, domain):
     o.refused(run(o, KIND, body(crawler(), domain=domain)), 403, "DOMAIN_NOT_AUTHORIZED")

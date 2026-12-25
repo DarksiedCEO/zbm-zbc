@@ -10,7 +10,7 @@
  {"file":"src/svc_checks.py","old":"latest[c[\"kind\"]] != c[\"check_id\"]","new":"False","tests":"tests/test_checks.py"},
  {"file":"src/svc_checks.py","old":"if rec[\"document_sha256\"] != digest:","new":"if False:","tests":"tests/test_checks.py"},
  {"file":"src/checks/__init__.py","old":" or held[f][\"authority\"] not in FIRST_PARTY","new":"","tests":"tests/test_checks.py"},
- {"file":"src/checks/__init__.py","old":"\"PARTIAL\" if not_judged else \"OK\"","new":"\"OK\"","tests":"tests/test_checks.py"},
+ {"file":"src/checks/__init__.py","old":"\"PARTIAL\" if not_judged or elsewhere else \"OK\"","new":"\"PARTIAL\" if elsewhere else \"OK\"","tests":"tests/test_checks.py"},
  {"file":"src/svc_entity.py","old":"if field == \"postal_code\" and not _ZIP.fullmatch(value):","new":"if False:","tests":"tests/test_checks.py"},
  {"file":"src/checks/duplicate_listings.py","old":"if own not in {","new":"if False and own not in {","tests":"tests/test_checks_local.py"},
  {"file":"src/checks/duplicate_listings.py","old":"person=old is None","new":"person=False","tests":"tests/test_checks_local.py"},
@@ -26,7 +26,7 @@
  {"file":"src/checks/review_replies.py","old":"person=True, reply=d.reply","new":"person=d.route_to_owner, reply=d.reply","tests":"tests/test_checks_reviews.py"},
  {"file":"src/checks_report.py","old":"return safe_text(value, SHOWN_MAX)","new":"return safe_text(value)","tests":"tests/test_checks_reviews.py"},
  {"file":"src/checks/shopping_feed.py","old":"if not body[\"as_of\"].startswith(body[\"observed_on\"] + \"T\"):","new":"if False:","tests":"tests/test_checks_feed.py"},
- {"file":"src/checks/shopping_feed.py","old":"elif catalog is None:","new":"elif False:","tests":"tests/test_checks_feed.py"},
+ {"file":"src/checks/shopping_feed.py","old":"elif report.status == \"degraded\":","new":"elif False:","tests":"tests/test_checks_feed.py"},
  {"file":"src/checks/shopping_feed.py","old":"{\"status\": \"unavailable\"} if catalog is None","new":"{\"status\": \"unavailable\"} if not catalog","tests":"tests/test_checks_feed.py"},
  {"file":"src/checks/shopping_feed.py","old":"None if issues is None else","new":"None if issues else","tests":"tests/test_checks_feed.py"},
  {"file":"src/checks/ai_crawlers.py","old":"if body[\"domain\"] not in ctx.domains:","new":"if False:","tests":"tests/test_checks_ai_crawlers.py"},
@@ -38,5 +38,9 @@
  {"file":"src/checks/feed_pages.py","old":"read if len(read) <= EVIDENCE_MAX else","new":"read if True else","tests":"tests/test_checks_feed_pages.py"},
  {"file":"src/checks/structured_data.py","old":"if urlsplit(page[\"url\"]).hostname not in ctx.domains:","new":"if False:","tests":"tests/test_checks_structured_data.py"},
  {"file":"src/checks/structured_data.py","old":"elif page[\"visible\"] is None:","new":"elif False:","tests":"tests/test_checks_structured_data.py"},
- {"file":"src/checks/structured_data.py","old":"page[\"visible\"], [name], page[\"url\"]","new":"page[\"visible\"], [], page[\"url\"]","tests":"tests/test_checks_structured_data.py"}
+ {"file":"src/checks/structured_data.py","old":"page[\"visible\"], [name], page[\"url\"]","new":"page[\"visible\"], [], page[\"url\"]","tests":"tests/test_checks_structured_data.py"},
+ {"file":"src/checks/__init__.py","old":"not_judged or elsewhere else","new":"not_judged else","tests":"tests/test_checks_feed.py"},
+ {"file":"src/checks/shopping_feed.py","old":"if x[\"id\"] not in supplied]","new":"if False]","tests":"tests/test_checks_feed.py"},
+ {"file":"src/checks/shopping_feed.py","old":"elif p.notices:","new":"elif False:","tests":"tests/test_checks_feed.py"},
+ {"file":"src/checks/ai_crawlers.py","old":"if v.notes:","new":"if False:","tests":"tests/test_checks_ai_crawlers.py"}
 ]

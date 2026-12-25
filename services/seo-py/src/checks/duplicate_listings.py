@@ -44,7 +44,7 @@ def _listing(side: dict) -> dict:
 def run(body: dict, ctx: Context) -> dict:
     own = nap.loose(nap.name_key(ctx.facts("name")["name"]))
     distinct([p["pair_id"] for p in body["pairs"]])
-    unread, findings = [], []
+    unread, findings, apart = [], [], {}
     for pair in body["pairs"]:
         ref, a, b = pair["pair_id"], _listing(pair["first"]), _listing(pair["second"])
         if own not in {nap.loose(nap.name_key(x.get("name"))) for x in (a, b)}:
@@ -53,7 +53,7 @@ def run(body: dict, ctx: Context) -> dict:
         v = duplicate_listings.check({"pair_id": ref, "listing_a": a, "listing_b": b})
         match v.action:
             case "leave_both":
-                continue
+                apart[ref] = v.reason.replace("_", " ")
             case "merge_or_remove_duplicate":
                 findings.append(finding("duplicate", ref))
             case "mark_old_listing_moved":
@@ -63,8 +63,11 @@ def run(body: dict, ctx: Context) -> dict:
                 findings.append(finding("may_be_duplicate", ref, person=True, reason=v.reason.replace("_", " ")))
             case _:
                 unread.append(finding("unreadable", ref, person=True, reason=v.reason.replace("_", " ")))
-    return result(len(body["pairs"]), unread, findings,
-                  ["Only the supplied pairs were compared. No directory was searched for further duplicates."])
+    limits = ["Only the supplied pairs were compared. No directory was searched for further duplicates."]
+    if apart:
+        limits.append("Two separate listings, to be left alone: "
+                      + "; ".join(f"{ref} ({why})" for ref, why in apart.items()) + ".")
+    return result(len(body["pairs"]), unread, findings, limits)
 
 
 CHECK = Check(

@@ -68,6 +68,8 @@ def run(body: dict, ctx: Context) -> dict:
             unread.append(finding("not_known", v.crawler, person=True, **detail))
         elif v.finding != "ok":
             findings.append(finding(v.finding, v.crawler, change_in=list(v.handoff.layers), **detail))
+        if v.notes:
+            findings.append(finding("crawler_note", v.crawler, person=True, note=list(v.notes)))
     return result(len(report.verdicts), unread, findings,
                   [f"Only these paths of {body['domain']} were judged: {', '.join(body['paths'])}.",
                    "Being reachable does not mean being cited."])
@@ -78,6 +80,7 @@ CHECK = Check(
     "Whether the AI search crawlers you want can reach your pages, and whether those you do not want are kept out.",
     Input, run, {
         "not_known": ("Not known for this crawler", "Supply what is missing, then check again."),
+        "crawler_note": ("Another crawler decides here", "Read the note, then decide whether to open that crawler too."),
         "blocked_but_wanted": ("A crawler you want is blocked", "Open the place shown for this crawler."),
         "reachable_but_unwanted": ("A crawler you do not want can get in", "Close the place shown for this crawler."),
     })

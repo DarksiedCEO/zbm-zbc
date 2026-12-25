@@ -75,7 +75,7 @@ def _theirs(url: str, ctx: Context) -> bool:
 
 
 def _seen(verdict: feed_page_check.FieldVerdict) -> str:
-    read = "; ".join(f"{name.replace('_', ' ')} {value}" for name, value in verdict.evidence)
+    read = f"{verdict.reason.replace('_', ' ')}: feed {verdict.feed_value}, page {verdict.page_value}"
     return read if len(read) <= EVIDENCE_MAX else read[:EVIDENCE_MAX - 1] + "…"
 
 
@@ -88,13 +88,14 @@ def run(body: dict, ctx: Context) -> dict:
             raise NotTheirDomain
     unread, findings = [], []
     for report in feed_page_check.check(body["pairs"]):
+        variant = report.matched_variant and report.matched_variant[:EVIDENCE_MAX]
         wrong = [f for f in report.fields if f.verdict == "mismatch"]
         unsure = {f.field: f.reason.replace("_", " ") for f in report.fields if f.verdict == "needs_review"}
         if wrong:
             findings.append(finding("feed_differs", report.pair_id, differs={f.field: _seen(f) for f in wrong},
-                                    not_known=unsure))
+                                    not_known=unsure, variant=variant))
         elif unsure:
-            unread.append(finding("not_compared", report.pair_id, person=True, not_known=unsure))
+            unread.append(finding("not_compared", report.pair_id, person=True, not_known=unsure, variant=variant))
     return result(len(body["pairs"]), unread, findings,
                   ["The page is what the supplier of this check captured. It may have changed since."])
 

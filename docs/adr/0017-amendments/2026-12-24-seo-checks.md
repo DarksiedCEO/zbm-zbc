@@ -13,6 +13,9 @@ Finished modules that need no fetcher, vendor, key or model are reached through 
    Only its SHA-256 is kept.
 4. `check_recorded` is on the ledger and the log before the answer leaves. At most 20 checks per tenant in 24 hours.
 5. An item that could not be judged is counted and makes the check PARTIAL, or INSUFFICIENT_EVIDENCE when none could.
+   An open point about something that is not among the supplied items (Google reports an issue on a product in another
+   part of the feed) also makes it PARTIAL, and is named as such. Every field of a module's report is shown or left
+   out for a written reason (`tests/test_checks_nothing_lost.py`).
 6. The client's own record must hold first-party values for what is compared; an inferred value is refused by name.
 7. A client sees results only in a document Andre releases. The document names every kind it does not cover as NOT
    CHECKED, never uses a check that a later one replaced, and promises no ranking.
@@ -47,7 +50,7 @@ personal data is judged but not kept. No redirect is set: applying one belongs t
 no word of a review is kept. Every reply waits for the owner; nothing is posted from here.
 
 **shopping-feed.** At most 400 rows, and no more than the service's request limit of 128 KiB: a large feed has to be
-checked in parts, and a double id across parts is not seen. Without the store's catalog no row reads as clean.
+checked in parts, and a double id across parts is not seen. A later version for the whole feed has to close that. Without the store's catalog no row reads as clean.
 
 **ai-crawlers.** Judges supplied observations of one registered site, at most 8 paths. A crawler for which robots.txt,
 the page itself or the crawler's own answer is missing is not judged. Which crawlers are wanted is the owner's choice

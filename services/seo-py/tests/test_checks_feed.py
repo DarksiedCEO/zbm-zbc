@@ -63,6 +63,27 @@ def test_googles_own_error_reaches_the_row(o):
     assert not any("Merchant Center's own findings" in x for x in got["result"]["limits"])
 
 
+def test_an_issue_about_an_item_elsewhere_is_shown_and_never_reads_as_clean(o):
+    issues = [{"id": "NOT-IN-ROWS", "severity": s, "code": "policy_violation"} for s in ("error", "warning")]
+    got = o.ok(run(o, KIND, body([row()], merchant_issues=issues)), 201)
+    assert found(got) == {"issue-1": "issue_elsewhere", "issue-2": "issue_elsewhere"}
+    assert got["result"]["findings"][0]["detail"] == {"item": "NOT-IN-ROWS", "severity": "error",
+                                                      "google_code": "policy_violation"}
+    assert (got["result"]["outcome"], got["result"]["judged"], got["result"]["items"]) == ("PARTIAL", 1, 1)
+    doc = o.ok(report(o, [got["check_id"]]), 201)["content"].replace("\\", "")
+    assert "an item that is not among the supplied rows" in doc and "NOT-IN-ROWS" in doc and "policy_violation" in doc
+    assert "The same id used twice in different parts" in doc
+
+
+def test_a_warning_from_google_and_a_sale_that_is_over_are_shown(o):
+    over = {"sale_price": "15.00 USD", "sale_price_effective_date": "2026-09-01T00:00:00Z/2026-09-10T00:00:00Z"}
+    got = o.ok(run(o, KIND, body([row(**over)], merchant_issues=[
+        {"id": "SKU-ONE", "severity": "warning", "code": "image_small"}])), 201)
+    assert found(got) == {"row-1": "feed_note"} and got["result"]["outcome"] == "OK"
+    note = " ".join(got["result"]["findings"][0]["detail"]["note"])
+    assert "Merchant Center reported a warning" in note and "does not apply" in note and "image small" in note
+
+
 @pytest.mark.parametrize("over", [{"as_of": "2026-10-09T08:00:00Z"}, {"as_of": "2026-10-08"}, {"currency": "ZZZ"},
                                   {"catalog": [product(), product()]}])
 def test_malformed_input_is_refused(o, over):

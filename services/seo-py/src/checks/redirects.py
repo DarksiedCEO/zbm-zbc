@@ -12,7 +12,7 @@ from pydantic import Field, StrictInt, StrictStr
 
 import redirect_planner
 from agents.prompt_guard import personal_data
-from checks import FINDINGS_MAX, Check, CheckInput, Context, NotTheirDomain, finding, result
+from checks import ITEMS_MAX, Check, CheckInput, Context, NotTheirDomain, finding, result
 from models import Strict
 
 Url = Annotated[StrictStr, Field(min_length=1, max_length=2048)]
@@ -37,7 +37,7 @@ class Seen(Page):
 
 
 class Input(CheckInput):
-    old_pages: Annotated[list[Page], Field(min_length=1, max_length=FINDINGS_MAX)]      # one finding each at most
+    old_pages: Annotated[list[Page], Field(min_length=1, max_length=ITEMS_MAX)]      # one finding each at most
     new_pages: Annotated[list[NewPage], Field(max_length=1000)]
     crawl: Annotated[list[Seen], Field(max_length=2000)]
 

@@ -45,9 +45,11 @@ def run(body: dict, _ctx: Context) -> dict:
         else:
             findings.append(finding("reply_for_owner" if d.route_to_owner else "reply_drafted", d.review_id,
                                     person=True, reply=d.reply))
-    return result(len(drafts), unread, findings,
-                  ["Every reply needs the owner's approval. None was posted.",
-                   "The sign that a review asks for money comes from a word list. It can miss one."])
+    limits = ["Every reply needs the owner's approval. None was posted.",
+              "The sign that a review asks for money comes from a word list. It can miss one."]
+    if any("unknown_vertical_treated_as_regulated" in d.notes for d in drafts):
+        limits.append("The kind of business is not one we know, so the most careful wording was used.")
+    return result(len(drafts), unread, findings, limits)
 
 
 CHECK = Check(

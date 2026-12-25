@@ -35,6 +35,7 @@ def test_pairs_are_judged_stored_and_shown(o):
     doc = again.ok(report(again, [got["check_id"]]), 201)["content"]
     assert "Mark the old listing as moved. Do not delete it." in doc and "old listing: first" in doc
     assert RECORD["street_address"] not in doc
+    assert "left alone: two\\_lines (different phones)" in doc or "left alone: two_lines (different phones)" in doc
 
 
 def test_nothing_is_proposed_for_a_stranger_even_when_the_module_would_merge(o):

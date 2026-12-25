@@ -46,4 +46,5 @@ def test_a_capture_from_another_day_and_a_twin_are_refused(o):
 def test_page_text_is_kept_only_as_a_short_extract(o):
     got = o.ok(run(o, KIND, body(feed_pair("p", page={"title": "Another thing " * 100}))), 201)
     shown = got["result"]["findings"][0]["detail"]
-    assert max(len(v) for part in shown.values() for v in part.values()) <= 300
+    assert "title" in shown["differs"] | shown["not_known"]
+    assert max(len(v) for v in shown["differs"].values()) <= 300

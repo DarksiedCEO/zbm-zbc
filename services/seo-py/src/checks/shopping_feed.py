@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StrictBool, StrictInt, StrictStr
 
 import feed_validator
-from checks import FINDINGS_MAX, Check, CheckInput, Context, finding, result
+from checks import ITEMS_MAX, Check, CheckInput, Context, finding, result
 from models import Strict
 
 Text = Annotated[StrictStr, Field(max_length=6000)]
@@ -41,9 +41,13 @@ class Input(CheckInput):
     currency: Annotated[StrictStr, Field(pattern=r"^[A-Z]{3}$")]
     account_shipping: StrictBool | None = None
     rows: Annotated[list[Annotated[dict[StrictStr, Text | list[Text]], Field(max_length=100)]],
-                    Field(min_length=1, max_length=FINDINGS_MAX)]                       # one finding each at most
+                    Field(min_length=1, max_length=ITEMS_MAX)]                          # one finding each at most
     catalog: Annotated[list[Product], Field(max_length=1000)] | None = None
-    merchant_issues: Annotated[list[Issue], Field(max_length=1000)] | None = None
+    merchant_issues: Annotated[list[Issue], Field(max_length=ITEMS_MAX)] | None = None
+
+
+def _said(points: tuple) -> list[str]:
+    return [f"{p.attribute.replace('_', ' ')}: {p.text}" for p in points]
 
 
 def run(body: dict, _ctx: Context) -> dict:
@@ -58,21 +62,29 @@ def run(body: dict, _ctx: Context) -> dict:
     unread, findings = [], []
     for p in report.products:
         ref = f"row-{p.row}"
+        said = {"item": p.offer_id, "check": _said(p.reviews), "note": _said(p.notices)}
         if p.errors:
-            findings.append(finding("feed_error", ref, item=p.offer_id, fix=[f.text for f in p.errors],
-                                    also_check=[f.text for f in p.reviews]))
-        elif catalog is None:
-            unread.append(finding("half_checked", ref, person=True, item=p.offer_id))
+            findings.append(finding("feed_error", ref, fix=_said(p.errors), **said))
+        elif report.status == "degraded":
+            unread.append(finding("half_checked", ref, person=True, **said))
         elif p.reviews:
-            findings.append(finding("feed_review", ref, person=True, item=p.offer_id,
-                                    check=[f.text for f in p.reviews]))
-    limits = ["Only the supplied rows were read. A double id in another part of the feed is not seen.",
+            findings.append(finding("feed_review", ref, person=True, **said))
+        elif p.notices:
+            findings.append(finding("feed_note", ref, **said))
+    supplied = {p.offer_id for p in report.products}
+    elsewhere = [finding("issue_elsewhere", f"issue-{n}", person=True, item=x["id"], severity=x["severity"],
+                         google_code=x["code"])
+                 for n, x in enumerate(issues or [], 1) if x["id"] not in supplied]
+    if len(elsewhere) != report.unmatched_diagnostics:
+        raise ValueError("Google's issues cannot be placed")
+    limits = ["Only the supplied rows were read. The same id used twice in different parts of a feed is not "
+              "seen.",
               "The feed was not compared with the live product pages, and nothing was submitted to Google."]
     if catalog is None:
         limits.append("No store catalog was supplied, so prices, stock and product codes are not confirmed.")
     if issues is None:
         limits.append("Google Merchant Center's own findings were not supplied.")
-    return result(len(report.products), unread, findings, limits)
+    return result(len(report.products), unread, findings, limits, elsewhere)
 
 
 CHECK = Check(
@@ -81,5 +93,8 @@ CHECK = Check(
     Input, run, {
         "half_checked": ("The row is only half checked", "Supply the store catalog, then check it again."),
         "feed_error": ("The row has an error", "Correct it as shown before the feed is submitted."),
+        "feed_note": ("The row is correct, with a note", "Read the note. It may need nothing."),
+        "issue_elsewhere": ("Google reports an issue about an item that is not among the supplied rows",
+                            "Check the part of the feed that holds this item. It is not an error of these rows."),
         "feed_review": ("The row needs a look", "Decide each point shown. The rules do not settle it."),
     })
