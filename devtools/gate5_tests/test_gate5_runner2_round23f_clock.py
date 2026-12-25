@@ -44,7 +44,8 @@ class AheadForOneCommand(operator.Sitting):
             self.assertEqual(self.close("merge", self.close_file("merge")), WHICH)
         rows = heard[-1]
         self.assertEqual(self.state(), (7, False))
-        self.assertEqual([r["if_you_wait"] for r in rows[3:]], ["closed-configuration must be closed within 6 hours of the last full comparison"])
+        self.assertEqual(rows[-1], {"how": "then give the same command again"})
+        self.assertEqual([r["if_you_wait"] for r in rows[3:-1]], ["closed-configuration must be closed within 6 hours of the last full comparison"])
         until = dt.datetime.fromisoformat(rows[2]["wait_until"]["utc"].replace("Z", "+00:00"))
         self.production.at = until
         self.assertIsNone(self.close("merge", self.close_file("merge", again=True)))

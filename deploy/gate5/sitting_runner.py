@@ -720,7 +720,7 @@ def strict_json(data, code):
     except Refused as e:
         raise Refused(code + '_' + str(e)) from None
     except (ValueError, RecursionError, MemoryError):
-        raise Refused(code + '_MALFORMED') from None
+        raise refused_with(code + '_MALFORMED', freeze_plan.BYTE_ORDER_MARK if text.startswith('\ufeff') else ()) from None
     need(type(obj) is dict, code + '_NOT_AN_OBJECT')
     for n, s in enumerate(nodes(obj)):
         need(n < JSON_VALUES_LIMIT, code + '_TOO_MANY_VALUES')  # round 18: before anything walks it again
@@ -1348,14 +1348,14 @@ def stop_sighted(d, where, decided=False, found=(), who=None, of=None):
 
 def damaged(name):
     """What the operator does about a file of the run that is not what the runner wrote (round 22). The commands say it of ALL files at once (all_damage)."""
-    return [{'file': name, 'what_it_means': 'this is not what the runner wrote there. Nothing was begun, closed or stopped by that, and nothing goes on while it lasts',
+    return [{'file': name, 'what_it_means': 'this is not what the runner wrote there, and nothing goes on while it lasts',
              'how': 'put the exact file back into this same directory, from a copy, and give the same command again. Without an exact copy this run is lost: '
                     'give `stop` and contact the coordinator'}]
 
 def not_read(name):
     """The same for a file that could not be read (round 23, N8): the disk gave no answer, or a link stands there."""
-    return [{'could_not_be_read': name, 'how': 'the disk gave no answer, or this is a link and not the file itself. Nothing was begun, closed or stopped by that. Give the same command again. If it '
-             'stays so, move what stands there out of this directory, do not delete it, and give the command again; if the run then misses the file, put the exact file back, from a copy'}]
+    return [{'could_not_be_read': name, 'how': 'the disk gave no answer, or this is a link and not the file itself. Give the same command again. If it '
+             'stays so: look whether the disk is connected and whether an ordinary file stands there; if it is a link or a folder, do not delete it and call the coordinator'}]
 
 def items_gone(d):
     """Which of the run's three items the key store does not have (round 23, N8). The run is the one the anchor of this path names, else the one the manifest claims: asked for, never judged."""
@@ -1371,8 +1371,8 @@ def items_gone(d):
         except Refused as e:
             if str(e) == 'KEYSTORE_ITEM_MISSING':
                 gone.append(what)
-    return [{'not_in_the_key_store': gone, 'how': 'the keychain was reset or put back from an older copy, or this is another Mac or another user than the run was begun with: go back to that one. Nothing '
-             'was begun, closed or stopped by that. If it is gone for good this run is lost: `stop` stops it; contact the coordinator'}] if gone else []
+    return [{'not_in_the_key_store': gone, 'how': 'the keychain was reset or put back from an older copy, or this is another Mac or another user than the run was begun with: go back to that one. '
+             'If it is gone for good this run is lost: `stop` stops it; contact the coordinator'}] if gone else []
 
 def no_answer(code):
     """Whether a refusal of the run's own state means that nothing could be read (a locked keychain, a failed read), not that what was read is wrong."""
@@ -1400,8 +1400,8 @@ def all_damage(error, d, known):
     past = sorted(n for n in here if int(n[4:8]) > seq)
     lines = [{'file': n, 'it_is': 'not what the runner wrote' if n in names else 'missing'} for n in bad]
     if bad:
-        lines.append({'how': 'put ALL of these files back into this same directory, from a copy, exactly as they were, BEFORE you give any command. Then give the same command again. Nothing was '
-                             'begun, closed or stopped by that. Without an exact copy of each this run is lost: `stop` stops it for good; contact the coordinator'})
+        lines.append({'how': 'put ALL of these files back into this same directory, from a copy, exactly as they were, BEFORE you give any command. Then give the same command again. '
+                             'Without an exact copy of each this run is lost: `stop` stops it for good; contact the coordinator'})
     if any([here[n] for n in past]):
         lines.append({'the_key_store': 'it is older than the files: it names record %d as the last one, and here is more, each one this run\'s own, which it does not know yet: %s' % (
             seq, ', '.join(n for n in past if here[n])), 'how': 'a power cut took the '
@@ -1432,7 +1432,7 @@ def another_writing(last):
     return [{'the_key_store': 'it names another writing of rec-%04d.json than the one in this directory. The file here is right and this run\'s own, and so is every other one: keep all of them '
                               'and put nothing back' % last,
              'what_happened': 'a command was killed while the keychain waited (for its password, say), the same command was given again, and the old write came last',
-             'how': 'Nothing was begun, closed or stopped by that. This run is lost all the same: the runner never corrects the key store. `stop` stops it; contact the coordinator. If the last step '
+             'how': 'This run is lost all the same: the runner never corrects the key store. `stop` stops it; contact the coordinator. If the last step '
                     'starts once per project: look on Railway first what it did'}]
 
 # ------------------------------------------------------------------------------------------------ child processes
@@ -2753,8 +2753,8 @@ def registry_guard(fn):
                                                    'into it first: it may be the record of used evidence itself, moved into this place. Then contact the coordinator'}]) from None
         if str(e) not in (*REGISTRY_DAMAGE, 'EVIDENCE_REGISTRY_CONFLICT'):
             raise
-        raise refused_with(str(e), [{'directory': str(registry_dir()), 'what_it_means': 'the record of used evidence is damaged, incomplete or an older copy. Nothing was begun, closed or '
-                                     'stopped by that, and nothing goes on while it lasts', 'how': 'put the whole directory back as it was and give the same command again; if there is '
+        raise refused_with(str(e), [{'directory': str(registry_dir()), 'what_it_means': 'the record of used evidence is damaged, incomplete or an older copy, and '
+                                     'nothing goes on while it lasts', 'how': 'put the whole directory back as it was and give the same command again; if there is '
                                      'no exact copy: contact the coordinator'}]) from None
 
 def record(d, name):
@@ -2990,6 +2990,14 @@ def whose_stop(who, sighting, latched):
                                      '`stop` again when the key store answers, or when the directory is back at its own place'}
     return out, not missing and not who.unproven and (bool(who.runs) or who.copy_of is None)
 
+def why_stopped(chain):
+    """Round 25 (rt-inquisitor p76): what the first STOP record of the run says, in the words of ENDS; without one only that nobody wrote it down."""
+    r = next((r for r in chain if r['status'] == 'STOP'), None)
+    if r is None:
+        return 'not written down: the stop is held (stop_held_by), but the run has no STOP record. `stop` writes it'
+    cause = (r['note'] or '').split(':')[0]
+    return '%s (%s), at %s, step %s' % (ENDS[cause][1] if cause in ENDS else 'the note of the STOP record says it', cause if cause in ENDS else 'no known cause', r['at'], r['step'])
+
 def status(d):
     """Round 4: taken under a SHARED lock, so it never reads a transition half written (no false INVALID while a
     begin or close writes). A writer holding the lock past STATUS_LOCK_WAIT_SECONDS (e.g. waiting at a typed
@@ -3132,6 +3140,8 @@ def status(d):
             except Refused as e:
                 out['control_schedule_activation_deadline'] = 'UNAVAILABLE:' + credential_plan.shortened(safe_text(e), 60)
         answered(out, latch)
+        if out['stop_held_by']:
+            out['stopped_because'] = why_stopped(chain)
         opened = next((n for n, st in state.items() if st == 'UNKNOWN'), None)
         if opened is not None and out['stopped'] is False:
             # Round 20: a step that is begun although its command could not say so (a terminal gone, no answer): its actions again.
@@ -4502,8 +4512,12 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         need(begun is not None, 'CRASH_STEP_NOT_BEGUN')
         need(type(ev['crashed_at']) is str and ISO_INSTANT.fullmatch(ev['crashed_at']) is not None
              and type(ev['captured_at']) is str and ISO_INSTANT.fullmatch(ev['captured_at']) is not None, 'CRASH_SCHEMA')
-        deployments_rule(run, 'crash-notification', {CRASH_TARGET: {**ev, 'captured_at': ev['crashed_at']}},
-                         must_run('crash-notification', {CRASH_TARGET}))
+        try:
+            deployments_rule(run, 'crash-notification', {CRASH_TARGET: {**ev, 'captured_at': ev['crashed_at']}}, must_run('crash-notification', {CRASH_TARGET}))
+        except Refused as e:
+            if not str(e).startswith(DEPLOY_AGAIN):
+                raise
+            raise refused_with(str(e), [CRASH_OF_AN_OLD_ONE]) from None
         need(i not in recorded_strings(run), 'CRASH_DEPLOYMENT_ALREADY_RECORDED')
         at = [dt.datetime.fromisoformat(canonical_instant(ev[k]).replace('Z', '+00:00')) for k in ('crashed_at', 'captured_at')]
         need(dt.datetime.fromisoformat(begun['at']) < at[0], 'CRASH_NOT_AFTER_BEGIN')
@@ -4590,6 +4604,9 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
             ev = {k: v for k, v in ev.items() if k != 'admission_run_id'}
         return attest_step(ev, step), None
 
+CRASH_OF_AN_OLD_ONE = {'how': 'the file shows a crash of a deployment that was there before this step. The step needs the crash of a NEW one. First look whether the id and the time were copied from the '
+                              'right row. If they were: make the approved crash once more, as the step says, with a new deployment of backup-trigger, wait for its e-mail, and give the file of that '
+                              'crash. A new deployment that runs well is no crash and does not help'}
 CRASH_TARGET = 'backup-trigger'  # D09 (RESOLVED): the approved synthetic crash target
 CRASH_KEYS = frozenset({'service', 'deployment_id', 'deployment_created_at', 'deployment_status', 'crashed_at', 'matching_email_received',
                         'captured_at'})
@@ -5128,7 +5145,6 @@ def too_old(code, read, after, now, window=CAPTURE_WINDOW):
         'too_old': WHAT_WAS_READ.get(code, 'what the file shows'), 'read_at': read.isoformat(),
         'that_is': lasted(now - read) + (' ago' if read <= now else ' ahead of the clock of this Mac: is that time in UTC?'),
         'it_may_be': 'at most ' + lasted(window) + ' old' + ('' if after is None else ', and read after the last record of this run (' + after + ')'),
-        'nothing_is_lost': 'nothing was begun or closed, and the run goes on',
         'how': 'read it on Railway again now, write a new file with the time of that reading, and give the same command with it'}]
 
 def fresh_capture(value, after, now, code):
@@ -5439,12 +5455,12 @@ def same_compliance(guard, export):
         if what == 'status' and ok and ld and not canonical_instant(guard['captured_at']) > canonical_instant(ld['at']):
             # Round 22 (K2): the words agree, but this deployment was made after the guard was read: where it stopped is in no file.
             raise refused_with('GUARD_AND_EXPORT_DISAGREE:GUARD_OLDER_THAN_THE_DEPLOYMENT:READ_BOTH_AGAIN', [
-                {'compliance': 'deployment', 'created': ld['at'], 'guard_read_at': guard['captured_at'], 'how': 'nothing is begun. Read the guard again, then take the export again'}])
+                {'compliance': 'deployment', 'created': ld['at'], 'guard_read_at': guard['captured_at'], 'how': 'read the guard again, then take the export again'}])
         if not ok:
             raise refused_with('GUARD_AND_EXPORT_DISAGREE:' + what + ':READ_BOTH_AGAIN', [
                 {'compliance': 'status', 'in_the_export': theirs, 'in_the_guard': ours} if what == 'status' else
                 {'compliance': 'names', 'only_in_the_export': theirs, 'only_in_the_guard': ours},
-                {'how': 'one of the two files is older than the other, or a row or a name was left out. Nothing is begun. When no deployment of '
+                {'how': 'one of the two files is older than the other, or a row or a name was left out. When no deployment of '
                  'Compliance is on its way any more, read the guard and take the export again, one right after the other'}])
 
 def every_compliance_row(guard, export, known):
@@ -5456,10 +5472,10 @@ def every_compliance_row(guard, export, known):
     if rows < len(seen):
         raise refused_with('GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:%d_OF_%d' % (rows, len(seen)), [
             *[{'compliance_deployment': i, 'created': at, 'first_shown_by': step} for i, at, step in sorted(seen.values(), key=lambda x: canonical_instant(x[1]))],
-            {'how': 'the guard has one row for every deployment of Compliance, at least for these. Nothing is begun. Look at each on Railway: where did it stop? Add its row and read the guard again. One that '
+            {'how': 'the guard has one row for every deployment of Compliance, at least for these. Look at each on Railway: where did it stop? Add its row and read the guard again. One that '
                     'was replaced is REMOVED: deployment_status REMOVED, stopped_at config.load if its log ends there. One that Railway does not list any more: REMOVED, and stopped_at as you read it when it '
                     'was the latest (the guard of the step before). If one has no log of ours (its image never started), its log ends elsewhere, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact '
-                    'the coordinator. Nothing is lost by waiting; a row with any other stopped_at ends the run'}])
+                    'the coordinator. Waiting costs nothing; a row with any other stopped_at ends the run'}])
 
 def compliance_guard(ev):
     """Content checks of guard evidence already parsed by guard_fatal_first (these refusals leave the step open)."""
@@ -5584,6 +5600,8 @@ def show_facts(facts):
 
 LANDED = {'PASS': 'PASS_COMMITTED_THEN_', 'UNKNOWN': 'STEP_IS_BEGUN_THEN_'}
 SEE_STATUS = {'the_step_is_begun': 'do not begin it again: status --run <run> shows its actions and what comes next'}
+SEE_CLOSED = {'the_step_is_closed': 'it is closed PASS and stays so: do not give this command again. status --run <run> shows what comes next'}
+ORDERS = frozenset({'how', 'next', 'deploy_once_more', 'wait_for', 'first'})  # keys of a refusal's lines that tell what to do about ITS command
 
 class Command:
     """Round 18: the ONE frame of every command that changes a run (init, begin, close, stop). On entry, BEFORE the lock
@@ -5593,7 +5611,7 @@ class Command:
     says on success (a go-ahead, a PASS, INITIALISED) waits in run.later and is printed here, after that last look."""
     def __init__(self, d, name):
         self.d, self.name, self.seen = d, name, []
-        self.lock, self.trap = RunLock(d), signals_trapped()
+        self.lock, self.trap, self.had = RunLock(d), signals_trapped(), None
     def __enter__(self):
         sighting = stop_sighted(self.d, 'STOP_SEEN_AT_START_OF_COMMAND')
         try:
@@ -5643,15 +5661,31 @@ class Command:
     def passed(run):
         return () if run.passed is None else (run.passed,)
 
-    @staticmethod
-    def how_it_stands(run, error):
-        """Round 20: a refusal of a command that had already committed its record says so."""
+    def how_it_stands(self, run, error):
+        """Round 20: a refusal of a command that had already committed its record says so. Round 25 (rt-blackout r3_clock_back): it keeps the facts of its lines and loses their orders, which
+        are for a command that did nothing; what to do now is what `status` says. And every refusal carries what the command did (what_it_did)."""
         text = str(error) if isinstance(error, Refused) else type(error).__name__
         if run is None or run.halted or run.landed not in LANDED or 'LEFT_OPEN' in text:
-            return error if isinstance(error, Refused) else Refused('NOT_DONE:' + text + ':TRY_AGAIN')
-        new = Refused(LANDED[run.landed] + text)
-        new.more = getattr(error, 'more', ()) or ([SEE_STATUS] if run.landed == 'UNKNOWN' else ())
+            new = error if isinstance(error, Refused) else Refused('NOT_DONE:' + text + ':TRY_AGAIN')
+            here = credential_plan.HOW_AT.get((text.split(':')[0], self.name, run is not None and run.status(self.name) == 'UNKNOWN'))
+            if here is not None and new is error:
+                new.more = [*[x for x in getattr(error, 'more', ()) if 'how' not in x], {'how': here}]
+        else:
+            new = Refused(LANDED[run.landed] + text)
+            facts = [{k: v for k, v in x.items() if k not in ORDERS} for x in getattr(error, 'more', ())]
+            new.more = [*[x for x in facts if x], {'what_came_after': credential_plan.about(text)}, SEE_STATUS if run.landed == 'UNKNOWN' else SEE_CLOSED]
+        new.stands = self.what_it_did(run)
         return new
+
+    def what_it_did(self, run):
+        """A key of credential_plan.STANDS, or None where it is not proven: a begin or close that committed no record of its own and announced none recorded nothing."""
+        if self.name in ('init', 'stop'):
+            return None
+        if run is None:
+            return 'nothing'  # the run was never loaded: there was nothing to write a record with
+        if run.halted or run.chain.pending is not None:
+            return 'stopped' if stop_complete(run) else None
+        return {'UNKNOWN': 'begun', 'PASS': 'closed'}.get(run.landed, 'nothing')
 
     def look_at_the_run(self):
         """Round 20 (rt-inquisitor p8): a refusal that came before the run was read (a mistyped plan path, a foreign file) hides no
@@ -5870,7 +5904,7 @@ def guard_first(run, name, evidence, kind):
             halt(run, name, fatal, 'MALFORMED_EVIDENCE')
             raise Refused(fatal)
         if unread:
-            raise refused_with(unread, [{'how': 'this file cannot be read as it stands. Nothing was begun. Correct it (a comma, a quote, a line cut off, a key that stands there twice) and '
+            raise refused_with(unread, [{'how': 'this file cannot be read as it stands. Correct it (a comma, a quote, a line cut off, a key that stands there twice) and '
                                          'give the same begin again'}] + ([] if _guard_fatal_text(guard_text(data))[1] else [
                                              {'which_file': 'it shows no key of the Compliance guard. The guard belongs behind --evidence: what you read of the deployments and variables of Compliance'}]))
         other = next(k for k in GUARD_KINDS if k != kind)
@@ -6134,9 +6168,12 @@ def init(d, plan_path, sitting1=None):
         need(kind == 'sitting' or sitting1 is not None, 'ADMISSION_RUN_INIT_REQUIRED')
         binding = None
         if kind == 'admission':
+            own = False
+            with contextlib.suppress(Refused, OSError):  # one that is not there, or cannot be read, is refused by name below
+                own = dir_id(run_dir(sitting1)) == dir_id(d)
+            need(not own, 'SITTING1_IS_THIS_RUN')  # before its lock, which this very command holds
             given = sitting1_for_plan(sitting1, plan_target(frozen))
             binding = given['binding']
-            need(binding['dir_id'] != dir_id(d), 'SITTING1_IS_THIS_RUN')
             need(given == frozen['sitting1'], 'SITTING1_NOT_THE_PLANS')  # round 19: the run and end state the plan was frozen from
         m, m_sha = create_manifest(d, plan_sha, frozen, code, binding)
         run = Run(d, m, m_sha, [])
@@ -6914,8 +6951,9 @@ def confirm_custody(labels, head):
     for x in labels:
         try:
             confirm('HELD ' + x + ' ' + head)
-        except Refused:
-            raise Refused('CUSTODY_NOT_CONFIRMED:' + x) from None
+        except Refused as e:
+            raise refused_with('CUSTODY_NOT_CONFIRMED:' + x, [{'the_question': credential_plan.about(str(e)), 'how': 'if you have this value at hand: give the same command again and type each phrase '
+                               'exactly as the screen shows it, in a Terminal window. If you do not find it: do not go on to the writer, call the coordinator'}]) from None
 
 def custody_confirmed(run):
     """The values confirmed held at production-branch-repoint begin (its UNKNOWN record), or None."""
@@ -6983,13 +7021,13 @@ def clock_not_before(last, now, limits=()):
         costs = [{'if_you_wait': what, 'by_utc': stamp(at), 'left_then': '%d minutes' % ((at - until).total_seconds() // 60) if at > until else
                   'none: this run cannot be completed. Do not set the clock, change nothing on Railway and contact the coordinator'} for what, at in limits]
         raise refused_with('CLOCK_IS_BEHIND_THE_LAST_RECORD:' + ('WAIT_%d_SECONDS_AND_TRY_AGAIN' % wait if wait <= 120 else WHICH_CLOCK), [
-            {'clock_now': now.isoformat(), 'last_record': last.isoformat(), 'nothing_is_lost': 'nothing was begun, closed or stopped by this refusal',
+            {'clock_now': now.isoformat(), 'last_record': last.isoformat(),
              'first': 'compare the clock of this computer with https://time.gov or a phone'},
-            {'if_they_differ': 'this clock is wrong: turn on "Set time and date automatically" (System Settings), so that it shows the time of the network, and give the same command again'},
+            {'if_they_differ': 'this clock is wrong: turn on "Set time and date automatically" (System Settings), so that it shows the time of the network'},
             {'if_they_agree': 'this clock is right, and it was ahead when the last record was written. NEVER set it to another time than the network\'s: what Railway shows would then be older '
-                              'than your steps, and they could not be closed. Wait until the time below, then give the same command again', 'wait_until': shown,
+                              'than your steps, and they could not be closed. Wait until the time below', 'wait_until': shown,
              'afterwards': 'what you read, committed or deployed before that time counts as older than the last record: read it again then, and where the close asks for it, deploy once more (never the one-shot of compliance-commission)'},
-            *costs])
+            *costs, {'how': 'then give the same command again'}])
 
 def within_six_hours(at, now, code):
     clock_not_before(at, now)
@@ -7482,9 +7520,11 @@ if __name__ == '__main__':
         raise
     except Refused as e:
         # Refusal text is escaped: no newline or control character from a file name or evidence reaches the terminal.
-        for line in credential_plan.with_how(str(e), getattr(e, 'more', ())):
+        for line in credential_plan.screen(str(e), getattr(e, 'more', ()), getattr(e, 'stands', None)):
             print(json.dumps(line), file=sys.stderr)
         print('SITTING_REFUSED: ' + credential_plan.shortened(safe_text(e), 300), file=sys.stderr); raise SystemExit(2)
     except BaseException as e:  # noqa: BLE001 - no traceback paths, ever
+        for line in credential_plan.screen('UNEXPECTED', ()):
+            print(json.dumps(line), file=sys.stderr)
         print('SITTING_REFUSED: unexpected ' + type(e).__name__ + '; run status', file=sys.stderr)
         raise SystemExit(2)

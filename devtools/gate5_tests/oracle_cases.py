@@ -1643,9 +1643,9 @@ CASES = {
         ('sitting_runner.RECORD_KEYS', (), 'set', 11),]),
     'record|without step': ('refused:RECORD_SCHEMA', [
         ('sitting_runner.RECORD_KEYS', (), 'set', 12),]),
-    'refused after a record landed|PASS': ('["PASS_COMMITTED_THEN_X", []]', [
-        ('sitting_runner.LANDED', (), 'dict', 0),]),
-    'refused after a record landed|UNKNOWN': ('["STEP_IS_BEGUN_THEN_X", [["the_step_is_begun"]]]', [
+    'refused after a record landed|PASS': ('["PASS_COMMITTED_THEN_X", [["what_came_after"], ["the_step_is_closed"]]]', [
+        ('sitting_runner.LANDED', (), 'dict', 0), ('sitting_runner.SEE_CLOSED', (), 'dict', 0),]),
+    'refused after a record landed|UNKNOWN': ('["STEP_IS_BEGUN_THEN_X", [["what_came_after"], ["the_step_is_begun"]]]', [
         ('sitting_runner.LANDED', (), 'dict', 1), ('sitting_runner.SEE_STATUS', (), 'dict', 0),]),
     'registry marker|without n': ('refused:EVIDENCE_REGISTRY_BROKEN', [
         ('sitting_runner.MARKER_KEYS', (), 'set', 0),]),
@@ -2148,8 +2148,10 @@ CASES = {
         ('sitting_runner.WRITER_FLAGS', (), 'tuple', 2), ('sitting_runner.WRITER_FLAGS', (), 'tuple', 3),]),
 }
 WITHOUT = {
+    'capacity_report.BESIDE_THE_MEASUREMENT': [((), 'set', 0), ((), 'set', 1)],
     'credential_plan.REQUIRED': [((), 'set', 0), ((), 'set', 1), ((), 'set', 3), ((), 'set', 4), ((), 'set', 5), ((), 'set', 6), ((), 'set', 7)],
     'freeze_plan.BUILD_FIELDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
+    'freeze_plan.BYTE_ORDER_MARK': [((), 'list', 0), ((0,), 'dict', 0)],
     'freeze_plan.DEPLOY_EXCLUDED': [((), 'tuple', 0)],
     'freeze_plan.DEPLOY_FIELDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16)],
     'freeze_plan.DEPLOY_OBSERVED': [((), 'tuple', 0), ((), 'tuple', 1)],
@@ -2157,6 +2159,7 @@ WITHOUT = {
     'freeze_plan.LATEST_DEPLOYMENT_KEYS': [((), 'tuple', 1)],
     'freeze_plan.STEP_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16), ((), 'tuple', 17), ((), 'tuple', 18), ((), 'tuple', 19), ((), 'tuple', 20), ((), 'tuple', 21), ((), 'tuple', 22), ((), 'tuple', 23), ((), 'tuple', 24)],
     'sitting_runner.CONTROL_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
+    'sitting_runner.CRASH_OF_AN_OLD_ONE': [((), 'dict', 0)],
     'sitting_runner.DEPLOY_AGAIN': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8)],
     'sitting_runner.ENDS': [((0, 1), 'tuple', 0), ((0, 1), 'tuple', 1), ((1, 1), 'tuple', 0), ((1, 1), 'tuple', 1), ((2, 1), 'tuple', 0), ((2, 1), 'tuple', 1), ((3, 1), 'tuple', 0), ((3, 1), 'tuple', 1), ((4, 1), 'tuple', 0), ((4, 1), 'tuple', 1), ((5, 1), 'tuple', 0), ((5, 1), 'tuple', 1), ((6, 1), 'tuple', 0), ((6, 1), 'tuple', 1), ((7, 1), 'tuple', 0), ((7, 1), 'tuple', 1), ((8, 1), 'tuple', 0), ((8, 1), 'tuple', 1), ((9, 1), 'tuple', 0), ((9, 1), 'tuple', 1)],
     'sitting_runner.EVIDENCE_KINDS': [((0, 1, 2, 1), 'tuple', 0), ((1, 1, 2, 1), 'tuple', 0), ((2, 1, 2, 1), 'tuple', 0), ((3, 1, 2, 1), 'tuple', 0), ((4, 1), 'row', 2), ((4, 1), 'row', 3), ((5, 1), 'row', 2), ((5, 1), 'row', 3), ((9, 1, 2, 1), 'tuple', 1), ((9, 1, 2, 1), 'tuple', 2), ((17, 1, 2, 1), 'tuple', 1), ((19, 1, 2, 1), 'tuple', 0), ((21, 1, 2, 1), 'tuple', 0), ((22, 1), 'row', 3)],
@@ -2164,6 +2167,7 @@ WITHOUT = {
     'sitting_runner.GUARD_SHARED_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
     'sitting_runner.HEALTH_STEPS': [((), 'tuple', 5)],
     'sitting_runner.KEPT_NOWHERE': [((), 'dict', 0)],
+    'sitting_runner.ORDERS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2), ((), 'set', 3), ((), 'set', 4)],
     'sitting_runner.OWNER_ORDER': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4)],
     'sitting_runner.STOP_EXIT': [((), 'dict', 0), ((), 'dict', 1)],
     'sitting_runner._CORE': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],

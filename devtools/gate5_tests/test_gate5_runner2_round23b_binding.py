@@ -73,7 +73,7 @@ class Binding(unittest.TestCase):
             fails = {"side_effect": OSError(errno.EIO, "x")}
             p = patch.object(os, "write", full) if name == "write" else patch.object(os, "link", **fails) if name == "link" else patch.object(wb.fp.credential_plan, "to_disk", **fails)
             with self.subTest(name):
-                self.assertEqual(self.here(p), "THIS_DISK_DID_NOT_TAKE_THE_BINDING:%s:NOTHING_IS_AT_THE_FINAL_NAME:MAKE_ROOM_AND_GIVE_THE_SAME_COMMAND_AGAIN" % ("ENOSPC" if name == "write" else "EIO"))
+                self.assertEqual(self.here(p), "THIS_DISK_DID_NOT_TAKE_THE_BINDING:%s:NOTHING_IS_AT_THE_FINAL_NAME:%s_AND_GIVE_THE_SAME_COMMAND_AGAIN" % (("ENOSPC", "MAKE_ROOM") if name == "write" else ("EIO", "LOOK_AT_THE_DISK")))
                 self.assertEqual(list(self.private.iterdir()), [])
                 self.assertEqual(self.here(), 0)
                 self.whole()

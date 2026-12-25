@@ -9,7 +9,9 @@ rehearsal's arithmetic.
 """
 import argparse
 import datetime as dt
+import importlib.util
 import json
+import re
 from pathlib import Path
 
 PROFILE = Path(__file__).with_name('capacity_profile.json')
@@ -17,6 +19,8 @@ MEMBERS = {'ledger', 'legal', 'compliance', 'finance', 'seo'}
 SOURCE_FILES = 32  # deploy/docker/maintenance/cold/cold_capture.py: a store with more files gets no backup
 BACKUP_RESERVE = 2097152  # quota_capture.RESERVE: a backup leaves this much of the volume free
 MOST_BYTES = 2 ** 63 - 1
+WORD = re.compile('[A-Z][A-Z0-9_]{0,80}')  # a word of ours, never a text of a file or of a library
+INSTANT = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-5][0-9])')  # as the runner reads it (freeze_plan.CANONICAL_INSTANT)
 TODAY_ONLY = 'TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED'
 TODAY_NOTE = ("today's bytes, files and free space of all five stores are below the limits (measured after begin); growth is NOT measured in "
               'production: there is no client before opening')
@@ -68,7 +72,7 @@ def sitting_report(observation, now, profile=None, future_skew_seconds=0):
         rows.append(dict(store=name, source_bytes=size, cap_bytes=cap, percent=None if size is None else 100 * size // cap, source_files=files,
                          files_limit=SOURCE_FILES, available_bytes=free, a_backup_needs_bytes=need, reasons=reasons))
     refusal = 'EMPTY_MEASUREMENT:' + ','.join(empty) if empty else 'HOLD:' + ','.join(':'.join(h) for h in holds) if holds else None
-    ways = [{'store': name, 'how': 'a store that runs is never empty: measure it again'} for name in empty] or [
+    ways = [{'store': name, 'how': 'a store that runs is never empty. Look whether the command named this service and its folder correctly, and measure it again'} for name in empty] or [
         {'store': name, 'reason': reason, 'how': WAYS_OUT[reason]} for name, reason in holds]
     return dict(schema=2, measured_at=observation['measured_at'], measurement_origin='operator-supplied; verify custody at sitting',
                 status='HOLD' if refusal else TODAY_ONLY, refusal=refusal, ways_out=ways, note=None if refusal else TODAY_NOTE, stores=rows,
@@ -118,22 +122,56 @@ def strict(raw):
         raise ValueError('NON_FINITE_NUMBER')
     return json.loads(raw, object_pairs_hook=no_dupes, parse_constant=no_constant)
 
-def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('measurement', help='Private JSON byte-count export, no client content')
-    args = p.parse_args()
-    raw = Path(args.measurement).read_bytes()
-    if len(raw) > 8192:
-        raise ValueError('MEASUREMENT_BOUND')
-    result = sitting_report(strict(raw), dt.datetime.now(dt.timezone.utc))
+LARGEST_FILE = 2_000_000  # as the sitting runner reads evidence
+BESIDE_THE_MEASUREMENT = {'portal_health_read_from', 'end_state_export'}  # what the close file of the step capacity holds beside it
+
+
+def credentials():
+    """credential_plan.py beside this file, by its path: the sentences and the clean parser. Only for the command, not for who imports this module."""
+    spec = importlib.util.spec_from_file_location('credential_plan', Path(__file__).with_name('credential_plan.py'))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def measurement(path):
+    """The measurement of a file that holds it alone or is the close file of the step (round 25: the step says "run capacity_report on the file"). A refusal has a word."""
+    try:
+        with open(path, 'rb') as f:
+            raw = f.read(LARGEST_FILE + 1)
+    except OSError:
+        raise ValueError('EVIDENCE_UNREADABLE') from None
+    if len(raw) > LARGEST_FILE:
+        raise ValueError('EVIDENCE_TOO_LARGE')
+    try:
+        file = strict(raw)
+    except ValueError as e:
+        raise ValueError('EVIDENCE_' + str(e) if str(e) in ('DUPLICATE_KEY', 'NON_FINITE_NUMBER') else 'EVIDENCE_MALFORMED') from None
+    except RecursionError:
+        raise ValueError('EVIDENCE_MALFORMED') from None
+    if type(file) is not dict:
+        raise ValueError('EVIDENCE_NOT_AN_OBJECT')
+    observation = {k: v for k, v in file.items() if k not in BESIDE_THE_MEASUREMENT}
+    if type(observation.get('measured_at')) is not str or INSTANT.fullmatch(observation['measured_at']) is None:
+        raise ValueError('CAPACITY_MEASURED_AT_NOT_CANONICAL' if 'measured_at' in observation else 'CAPACITY_MEASUREMENT_SCHEMA')
+    return observation
+
+
+def main(argv=None):
+    c = credentials()
+    p = c.Arguments(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('measurement', help='Private JSON byte-count export, no client content; or the close file of the step capacity')
+    path = p.parse_args(argv).measurement
+    try:
+        result = sitting_report(measurement(path), dt.datetime.now(dt.timezone.utc))
+    except (Exception, KeyboardInterrupt) as e:  # round 22: also a size no float can hold (OverflowError) or a file nested too deep for the parser (RecursionError); never a traceback
+        code = str(e) if type(e) is ValueError and WORD.fullmatch(str(e)) else 'NOT_DONE:' + type(e).__name__
+        code = code if code.startswith(('EVIDENCE_', 'CAPACITY_', 'NOT_DONE')) else 'CAPACITY_' + code
+        print(json.dumps({'status': 'HOLD', 'refusal': code, 'ways_out': c.screen(code, ()), 'category': 'INVALID_OR_STALE_CAPACITY_MEASUREMENT'}))
+        return 2
     print(json.dumps(result, indent=2))
     return 2 if result['status'] == 'HOLD' else 0
 
 
 if __name__ == '__main__':
-    try:
-        raise SystemExit(main())
-    except (Exception, KeyboardInterrupt):  # round 22: also a size no float can hold (OverflowError) or a file nested too deep
-        # for the parser (RecursionError); never a traceback
-        print('{"status":"HOLD","category":"INVALID_OR_STALE_CAPACITY_MEASUREMENT"}')
-        raise SystemExit(2)
+    raise SystemExit(main())

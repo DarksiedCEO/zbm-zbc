@@ -375,8 +375,8 @@ def rows():
         det, "latestDeployment", {"id": U1, "at": "2026-12-24T18:00:00Z", "status": "SUCCESS"}, {"id": U1, "at": "2026-12-23T17:00:00Z", "status": "SUCCESS"},
         {"id": U1, "at": AFTER_CAPTURE, "status": "SUCCESS"}))
     ld = {"id": U1, "at": "2026-12-22T10:00:00Z", "status": "FAILED"}  # round 23: where the log ends has its place on compliance alone; which place it is, is judged at the freeze (round23b_ended)
-    bad("log_ends_at on another service", "BASELINE_VALUE:latestDeployment", *put(det, "latestDeployment", {**ld, "log_ends_at": "config.load"}))
-    bad("log_ends_at that is no short text", "BASELINE_VALUE:latestDeployment", *put(lambda b: svc(b, "compliance"), "latestDeployment", *[
+    bad("log_ends_at on another service", "BASELINE_VALUE:latestDeployment", *put(det, "latestDeployment", {**ld, "log_ends_at": "config.load"}, {**ld, "log_ends_at": 7}))
+    bad("log_ends_at that is no short text", "BASELINE_VALUE:latestDeployment.log_ends_at", *put(lambda b: svc(b, "compliance"), "latestDeployment", *[
         {**ld, "log_ends_at": x} for x in ("", 7, None, ["config.load"], ("in the pull " * 6)[:65], "config.load\n")]))
     bad("log_ends_at", ["compliance:latestDeployment"], *put(lambda b: svc(b, "compliance"), "latestDeployment", {**ld, "log_ends_at": "config.load"},
                                                               {**ld, "log_ends_at": "listening"}, {**ld, "log_ends_at": ("in the pull " * 6)[:64]}))

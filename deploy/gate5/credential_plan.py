@@ -302,8 +302,10 @@ def writer_asks(names,readable=frozenset()):
  return existing,operator_entry(names)
 
 # Round 24 (Andre and the coordinator, 2026-12-25): no refusal of the sitting runner, the freeze or the writer binding reaches the screen as a bare code. One sentence for a person
-# who is no programmer: what it is about, and what to do next. The sentence stands beside the code, it changes none. It is added where a refusal is printed (with_how), and only
+# who is no programmer: what it is about, and what to do next. The sentence stands beside the code, it changes none. It is added where a refusal is printed (screen), and only
 # to one that brings no line of its own that says what to do. A code with a longer beginning wins over a shorter one; then the endings that every kind of file has (HOW_ENDINGS).
+# Round 25: a sentence never says what the command did or did not do (begun, closed, written, stopped): the name of a code does not know it. The runner proves it where the command ends,
+# and STANDS says it on a line of its own. "Damaged" and "put it back" only for a code that comes from what was READ; one that says "no answer" is asked again.
 HOW=(
  # --- a file that is not in the form
  ('the evidence file does not have the form this step takes. The table "Evidence files, key by key" in the checklist lists its keys, and docs/deploy/gate5-examples holds a right file for each step. '
@@ -313,8 +315,12 @@ HOW=(
  ('the export is not in the form the runner reads ("Export shape" in the checklist; docs/deploy/gate5-examples/full-export.json is a right one). Make the export again as the checklist says, change '
   'nothing in it by hand, and give the same command with the new file','''BASELINE_SCHEMA BASELINE_VALUE BASELINE_FIELD_MISSING BASELINE_UNKNOWN_KEY BASELINE_MALFORMED BASELINE_NOT_UTF8 BASELINE_BAD_CHARACTER BASELINE_TOO_DEEP BASELINE_DUPLICATE_KEY
   BASELINE_NON_FINITE_NUMBER BASELINE_VARIABLE_NAME BASELINE_VARIABLE_NAME_DUPLICATE BASELINE_VARIABLE_NAMES_TOO_MANY BASELINE_EPHEMERAL'''),
+ ('log_ends_at, which you wrote into the export for compliance, must be "config.load" exactly like that: no blank, no line end, small letters, and only if the log of that deployment really ends there. Correct '
+  'this one value and give the same command again','BASELINE_VALUE:latestDeployment.log_ends_at'),
  ('two places of the export say different things, so it was put together from two readings or changed by hand. Make the whole export again in one go and give the same command with the new file',
-  'BASELINE_INCONSISTENT VOLUME_ATTACHMENT VOLUME_IDS SERVICE_IDS BASELINE_DEPLOYMENT_AFTER_THE_EXPORT'),
+  'BASELINE_INCONSISTENT VOLUME_ATTACHMENT VOLUME_IDS SERVICE_IDS'),
+ ('the export shows a deployment that is newer than the time the export itself was made, so one of the two times is wrong. Look at captured_at first: it must be in UTC with a Z at the end, not the time '
+  'of Los Angeles (that is 7 or 8 hours less). Export again, write the time of that moment in UTC, and give the same command with the new file','BASELINE_DEPLOYMENT_AFTER_THE_EXPORT'),
  ('a time is not written the way the runner reads it. Write it like 2026-12-24T18:05:09Z (day, T, time in UTC with seconds, Z), copied from what Railway shows, and give the same command again',
   '''EVIDENCE_TIMESTAMP_INVALID EVIDENCE_TIMESTAMP_NOT_CANONICAL DEPLOYMENT_CREATED_AT_INVALID READBACK_CAPTURED_AT_INVALID CAPTURED_AT_NOT_CANONICAL CAPACITY_MEASURED_AT_NOT_CANONICAL'''),
  ('this step needs a file and none was given. Give the same command again with --evidence <file>; the list "Evidence files, key by key" in the checklist says which','EVIDENCE_REQUIRED PRE_EVIDENCE_REQUIRED'),
@@ -324,14 +330,14 @@ HOW=(
  ('the file was changed while the question was on the screen. Look at it again, and give the same command again with a file that nothing else writes to','EVIDENCE_CHANGED_AT_CONFIRMATION'),
  ('this file, or an export inside it, was used already by another step or another run. Read production again now, write a new file and give the same command with it','EVIDENCE_ALREADY_USED'),
  # --- the guard
- ('the two guard files were given in each other\'s place, or the guard of another step was given. Nothing was begun. Give the file that belongs there and the same command again',
+ ('the two guard files were given in each other\'s place, or the guard of another step was given. Give the file that belongs there and the same command again',
   'THIS_IS_THE_GUARD_OF_secret-commit THIS_IS_THE_GUARD_OF_compliance-commission THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE THE_EXPORT_FILE_IS_GUARD_EVIDENCE'),
- ('the file begins with an invisible mark that some editors write. Nothing was begun. Save it as plain UTF-8 text without a byte order mark and give the same command again','EVIDENCE_HAS_A_BYTE_ORDER_MARK'),
- ('Compliance is still starting and has shown nothing yet. Nothing was begun. Wait until Railway shows that it has ended, read the guard again and give the same command with the new file',
+ ('the file begins with an invisible mark that some editors write. Save it as plain UTF-8 text without a byte order mark and give the same command again','EVIDENCE_HAS_A_BYTE_ORDER_MARK'),
+ ('Compliance is still starting and has shown nothing yet. Wait until Railway shows that it has ended, read the guard again and give the same command with the new file',
   'COMPLIANCE_IS_STILL_STARTING'),
- ('the guard says what must not be: Compliance ran past config.load, or railway config apply was used, or the file is no text. The run is stopped and stays so. Change nothing on Railway and call the '
+ ('the guard says what must not be: Compliance ran past config.load, or railway config apply was used, or the file is no text. Change nothing on Railway and call the '
   'coordinator','COMPLIANCE_STARTED_PAST_CONFIG_LOAD RAILWAY_CONFIG_APPLY_USED GUARD_EVIDENCE_UNDECODABLE'),
- ('the guard file is not in its form. Nothing was begun. docs/deploy/gate5-examples holds a right one for this step: correct the file from what Railway shows and give the same command again',
+ ('the guard file is not in its form. docs/deploy/gate5-examples holds a right one for this step: correct the file from what Railway shows and give the same command again',
   'GUARD_EVIDENCE_MALFORMED'),
  ('the names in the guard are not the ones Compliance must have at this point. Read the variable names of compliance on Railway again; if they are really like that, change nothing and call the coordinator',
   'COMPLIANCE_LEGAL_TOKENS_ABSENT COMPLIANCE_LEGAL_URL_PRESENT COMMISSION_GUARD_COMPLIANCE_NAMES'),
@@ -339,10 +345,13 @@ HOW=(
   'COMPLIANCE_HAS_NOT_ENDED_ITS_START COMPLIANCE_RUNS_BEFORE_COMMISSIONING'),
  ('Compliance did not stop where it must stop before it is commissioned. Open its log on Railway, change nothing and call the coordinator','COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD'),
  # --- production is not what the plan says: export again
- ('staged changes are waiting on Railway where none may be. Open the project and look at them: discard what does not belong to this step (never commit it), make the export again and give the same '
-  'command with it','BASELINE_STAGED STAGED_CHANGES_PRESENT STAGED_VOLUME_CHANGES'),
+ ('the export shows staged changes, and at this point none may be waiting. Open the project on Railway and look at them. If one belongs to a step of this sitting, or if you do not know whose it is: '
+  'commit nothing, discard nothing and call the coordinator. Only what you staged yourself by mistake is discarded. Then make the export again and give the same command with it','BASELINE_STAGED STAGED_CHANGES_PRESENT STAGED_VOLUME_CHANGES'),
  ('not every change of this step is staged yet. Stage the ones that are missing, exactly as the step says, make the export again and give the same command with it',
-  'STAGED_INCOMPLETE SECRET_COMMIT_STAGED_INCOMPLETE CONVERGE_STAGED_MISSING COMMISSION_LEDGER_URL_NOT_STAGED COMMISSION_START_COMMAND_NOT_STAGED'),
+  'CONVERGE_STAGED_MISSING COMMISSION_LEDGER_URL_NOT_STAGED COMMISSION_START_COMMAND_NOT_STAGED'),
+ ('the names behind the code are names the credential writer wrote, and the export does not show them as staged, while others of the writer are. Type no value for any of them: the writer made some '
+  'of these values and nobody else knows them. If the export was copied wrong, make it again. If a part was committed already: commit the rest that is staged, and nothing else, then export again. If '
+  'a name is nowhere on Railway, call the coordinator','STAGED_INCOMPLETE SECRET_COMMIT_STAGED_INCOMPLETE'),
  ('what is staged is not exactly what this step stages: something is missing, something more is there, or the file was copied wrong. Compare the file with the staged changes on Railway. If the file is '
   'wrong, correct it; if Railway has more, discard the part that does not belong here. Then give the same command again',
   'STAGED_MISMATCH STAGED_SERVICES_NOT_FROZEN_PHASE COMMISSION_STAGED_MISMATCH REPOINT_STAGED_MISMATCH'),
@@ -352,7 +361,13 @@ HOW=(
  ('production is not what the frozen plan leaves at the end. The labels say where. Make the export again; if it is really so, look which step should have set it, change nothing by hand and call the '
   'coordinator','END_STATE_NOT_THE_PLANS'),
  ('not every value of this step has reached production. The labels say which. Look on Railway whether the staged changes were committed and the services deployed, then make the export again and give '
-  'the same command with it','ADOPT_INCOMPLETE CONVERGE_INCOMPLETE CONVERGED_INCOMPLETE CONVERGE_VALUE CONVERGE_FIRST_DUE_NOT_READ_BACK'),
+  'the same command with it','CONVERGE_INCOMPLETE CONVERGED_INCOMPLETE CONVERGE_VALUE'),
+ ('observer does not have the first due time that this close needs: 11:00 UTC on the day after the close, by the date of Los Angeles. After midnight there it is one day later than what you staged. Set '
+  'the variable of the first due time on observer anew to that day, note the time, commit, deploy observer, then export and read the values again. Reading again alone does not help','CONVERGE_FIRST_DUE_NOT_READ_BACK'),
+ ('this step changes nothing on Railway, and the export is not as the plan expects it. The labels say where. Make the export again and look whether it was a wrong reading. If it is really so: stage '
+  'nothing, change nothing and call the coordinator','ADOPT_INCOMPLETE'),
+ ('something changed on Railway since closed-configuration, or the export was copied wrong. The labels say where. Do not start the writer. Make the export again; if it is really so, change nothing and '
+  'call the coordinator','INVENTORY_NOT_CONVERGED'),
  ('the services, volumes or ids in this file are not those of zbm-zbc production that the plan was made for. Check that the export was made from that project and environment. If it was: change nothing '
   'and call the coordinator','''BASELINE_TARGET_NOT_FROZEN BASELINE_SERVICE_ID_DRIFT BASELINE_VOLUME_ID_DRIFT BASELINE_VOLUME_ATTACHMENT_DRIFT EXISTING_SERVICE_SET VOLUME_OWNERS TARGET_NAMES TARGET_IDS
   TARGET TARGET_CHANGED ROLE_SET ID_MISMATCH NEW_IDS_NOT_ADOPTED INVENTORY_SERVICE INVENTORY_INCOMPLETE NAMES'''),
@@ -378,23 +393,26 @@ HOW=(
   'and call the coordinator','READBACK_NOT_PRODUCTION_* REPOINT_SOURCE REPOINT_COMMIT IMAGES_BEFORE_COMMIT'),
  ('an image digest is not one, or is the same for two services, so it was copied into the wrong place. Copy the 64 characters after sha256: again from the deployment of each service and give the same '
   'command again','IMAGE_DIGEST IMAGE_DIGEST_OF_TWO_SERVICES IMAGE_DIGEST_OF_ANOTHER_SERVICE'),
+ ('this service does not run the image it ran before, or the digest was copied wrong. Copy the digest of the running deployment again. If it is really another image, Railway built it anew: deploy the '
+  'deployment that ran before the begin once more (Redeploy on ITS row, no new build), wait until it runs and read back again. If that is not possible, call the coordinator','REPOINT_IMAGE_CHANGED'),
  ('this service does not run the image it ran before, or the digest was copied wrong. Copy the digest of the running deployment again. If it is really another image, change nothing more and call the '
-  'coordinator','REPOINT_IMAGE_CHANGED READBACK_IMAGE_NOT_REPOINT_IMAGE READBACK_LEDGER_NOT_OWNER_IMAGE LEDGER_OWNER_IMAGE_NOT_IN_PLAN'),
+  'coordinator','READBACK_IMAGE_NOT_REPOINT_IMAGE READBACK_LEDGER_NOT_OWNER_IMAGE LEDGER_OWNER_IMAGE_NOT_IN_PLAN'),
  ('the row of this service shows a deployment that does not run. Take the row of the one that runs now, and give the same command again','IMAGES_BEFORE_NOT_RUNNING'),
  ('the path of the Ledger\'s log is not one on its volume, or is not the plan\'s. Look up LEDGER_LOG_PATH of the service ledger once more and correct the file. If production really has this path, change '
   'nothing and call the coordinator','LEDGER_LOG_PATH_NOT_ON_VOLUME LEDGER_LOG_PATH_NOT_THE_PLANS LEDGER_VOLUME_CHANGED'),
  ('the names of Compliance on Railway are not those this step leaves. Read them again. If LEDGER_SERVICE_URL is still there or a name is missing, finish what the step says, then give the same command '
   'with a new file','COMMISSION_LEDGER_URL_STILL_ON_COMPLIANCE LEDGER_SWITCH_COMPLIANCE_NAMES'),
- ('the guard and the export beside it say different things about Compliance, so one of them is older or was copied wrong. Nothing was begun. Read both again, one right after the other, and give the same '
+ ('the guard and the export beside it say different things about Compliance, so one of them is older or was copied wrong. Read both again, one right after the other, and give the same '
   'command with the two new files','GUARD_AND_EXPORT_DISAGREE'),
- ('the guard must have one row for every deployment Compliance ever had, also the replaced ones. Nothing was begun. Add the missing rows from the list of deployments on Railway and give the same command again',
+ ('the guard must have one row for every deployment Compliance ever had, also the replaced ones. Add the missing rows from the list of deployments on Railway and give the same command again',
   'GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS'),
  ('the row "before" names a deployment that was made only after this step was begun. Give the one that ran before the begin, and the same command again','BEFORE_WAS_MADE_AFTER_THE_BEGIN'),
  # --- the clock and the time of the commit
  ('by the clock of this Mac it is earlier than the last record of this run. Look whether the clock is right (set by the network). If it is, wait until the time of the last record has passed and give the same '
   'command again. Never set the clock by hand to get on','CLOCK_IS_BEHIND_THE_LAST_RECORD'),
- ('committed_at must be the time of the last commit of this step, with its seconds, and per service only the services this step commits. Take it from the list of deployments on Railway and give the same '
-  'command again','COMMITTED_AT_NEEDS_THE_SECONDS COMMITTED_AT_SERVICES COMMITTED_AT_REQUIRED'),
+ ('committed_at must be the time just before you approved the last commit of this step, with its seconds, and per service only the services this step commits. Take it from your note or from the '
+  'activity of the environment on Railway (the commit), never from a deployment: that comes after its commit. Then give the same command again',
+  'COMMITTED_AT_NEEDS_THE_SECONDS COMMITTED_AT_SERVICES COMMITTED_AT_REQUIRED COMMITTED_AT_NOT_READ COMMITTED_AT_NOT_AFTER_THE_BEGIN COMMITTED_AT_AFTER_THE_READBACK'),
  # --- the sizes of the stores
  ('the five stores were measured too long ago, or before this step was begun. Measure all five again now and give the same command with the new file','CAPACITY_FRESH_MEASUREMENT_REQUIRED'),
  ('a store is too large, too full or measured as empty; the words behind the code name it and why. Leave the step open, raise no limit yourself and call the coordinator','CAPACITY_HOLD '
@@ -429,8 +447,8 @@ HOW=(
  ('only the service the step names may be crashed. If you crashed another one, call the coordinator; if the file is wrong, correct it','CRASH_TARGET_NOT_APPROVED'),
  ('the schedule or its switch is not as the step sets it (0 11 * * * and "1"). Look at the variables on Railway, correct what is wrong there or in the file, and give the same command again',
   'SCHEDULE_READBACK'),
- ('the first due time is not the one this sitting recorded, or not 11:00 UTC on the day after closed-configuration (Los Angeles date). Take the number the runner showed at closed-configuration, correct '
-  'the file and give the same command again','FIRST_DUE_INVALID'),
+ ('the first due time in the file is not the one this sitting recorded when closed-configuration was closed. `status` shows the deadline that follows from it, one hour earlier. Read the variable of '
+  'observer on Railway again. If the file is wrong, correct it and give the same command again; if observer really has another value, call the coordinator','FIRST_DUE_INVALID'),
  ('too little time is left before the first backup is due (at least 60 minutes are needed). Do not activate anything. Call the coordinator: this is on the list "How a run can still be lost"',
   'FIRST_DUE_IN_PAST FIRST_DUE_TOO_SOON'),
  # --- git and the merge
@@ -442,26 +460,27 @@ HOW=(
   'MERGE_SECOND_PARENT_NOT_REVIEWED_HEAD MERGE_DOES_NOT_CONTAIN_REVIEWED_HEAD MERGE_REVERTED_ON_MAIN MERGE_DONE_BEFORE_REPOINT MERGE_LANE_EMPTY'),
  ('the lane is on main already, or main has moved since the review. This plan cannot be used. Begin nothing and call the coordinator: a new review and a new freeze are needed',
   'MERGE_ALREADY_ON_MAIN MAIN_MOVED_NOT_IN_REVIEWED_HEAD REVIEWED_HEAD_HAS_OTHER_CODE'),
- ('a check that this sitting will need later would refuse already now; the words behind the step name say why. Nothing was begun. Correct that first. If it is not plain what to correct, call the '
+ ('a check that this sitting will need later would refuse already now; the words behind the step name say why. Correct that first. If it is not plain what to correct, call the '
   'coordinator','NOT_READY'),
  # --- the run, its order, typed answers
- ('the phrase that was typed is not the one asked for. Nothing was recorded. Give the same command again and type the phrase exactly as the screen shows it','NOT_APPROVED REPLACEMENT_NOT_CONFIRMED'),
+ ('the phrase that was typed is not the one asked for. Give the same command again and type the phrase exactly as the screen shows it','NOT_APPROVED REPLACEMENT_NOT_CONFIRMED'),
  ('the runner asks a question and needs a real terminal window for it. Give the command by hand in Terminal, not through a script, a pipe or another program','TERMINAL_REQUIRED TERMINAL_UNAVAILABLE'),
- ('you interrupted at the question. Nothing was begun, closed or stopped. Give the same command again when you are ready','INTERRUPTED_NOTHING_BEGUN INTERRUPTED_NOTHING_STOPPED'),
+ ('you interrupted at the question. Give the same command again when you are ready','INTERRUPTED_NOTHING_BEGUN INTERRUPTED_NOTHING_STOPPED'),
  ('there is no step of this name. `status` lists the steps of this run; copy the name from there','UNKNOWN_STEP'),
  ('an earlier step is not closed PASS yet. `status` shows which one is next: do that one first','PREVIOUS_STEP_NOT_PASS'),
  ('this step is begun already and is never begun twice. `status` shows its actions and what comes next','STEP_ALREADY_BEGUN_NO_RETRY'),
  ('this step is not open: it was never begun, or it is closed already. `status` shows how it stands and what comes next','STEP_NOT_OPEN'),
  ('this step belongs to the other kind of run (the sitting, or the admission run after it). Check --run and the step name','STEP_NOT_IN_ADMISSION_RUN STEP_NOT_IN_RUN_KIND ADMISSION_NOT_IN_SITTING1'),
  ('--result takes PASS or FAIL, in capital letters. FAIL ends the run for good','RESULT'),
- ('the run is stopped and stays stopped; nothing can be begun or closed in it. `status` says who stopped it. Go on only as the coordinator says','RUN_STOPPED RUN_STOPPED_DURING_RECORD '
+ ('the run is stopped and stays stopped; nothing can be begun or closed in it. `status` shows what holds the stop and, where the run could still write it down, what caused it '
+  '(stopped_because). Go on only as the coordinator says','RUN_STOPPED RUN_STOPPED_DURING_RECORD '
   'RUN_STOPPED_DURING_COMMAND RUN_STOPPED_BEFORE_WRITER RECORD_LINK_ERROR_RUN_STOPPED WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED STOP_DURING_WRITER'),
  ('the step is recorded as failed and the run is stopped for good. Do nothing more on Railway for this step. Give `stop` on this run once (it writes what may still be missing), then call the coordinator',
   'STEP_FAILED_STOPPED STOP_NOT_ANCHORED'),
  ('no place took the stop, so a later command may not know of it. Give no other command on this run. Make room on the disk and unlock the keychain, then give `stop` again','STOP_NOT_WRITTEN'),
- ('it could not be read whether this run is stopped, so nothing was done. Look whether the disk is connected and give the same command again','STOP_FILE_UNREADABLE'),
+ ('it could not be read whether this run is stopped. Look whether the disk is connected and give the same command again','STOP_FILE_UNREADABLE'),
  ('another command is working on this run. Wait until it has ended, then give the same command again. If none is running, look for another terminal window where one is waiting for an answer','RUN_LOCKED'),
- ('an open decision blocks this step. Nothing was begun. The decision must be taken and written by the founder first: call the coordinator','OPEN_DECISIONS ADMISSION_BLOCKED_BY_DECISIONS'),
+ ('an open decision blocks this step. The decision must be taken and written by the founder first: call the coordinator','OPEN_DECISIONS ADMISSION_BLOCKED_BY_DECISIONS'),
  ('the file of decisions is not the one this run was begun with, or was not confirmed as it stands. Change nothing in it and call the coordinator','DECISIONS_CHANGED DECISIONS_NOT_CONFIRMED'),
  ('the file of decisions (open_decisions.json) is not in its form. Do not edit it yourself. Call the coordinator','''DECISIONS_SCHEMA DECISIONS_EMPTY DECISIONS_ID DECISIONS_DUPLICATE_ID DECISIONS_BLOCKS_EMPTY
   DECISIONS_BLOCKS_NOT_A_STEP DECISIONS_TEXT_CHARACTER DECISIONS_TEXT_FORM DECISIONS_DUPLICATE_KEY DECISIONS_MALFORMED DECISIONS_NOT_AN_OBJECT DECISIONS_NOT_UTF8 DECISIONS_NON_FINITE_NUMBER
@@ -483,16 +502,20 @@ HOW=(
   'RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY'),
  ('there is no run in this directory yet. Give init first, or check the path after --run','RUN_NOT_INITIALISED'),
  ('there is a run in this directory already. `status` shows it; for a new run take a new, empty directory','RUN_ALREADY_INITIALISED'),
- ('a file of this run, or its item in the keychain, is not what the runner wrote. Nothing was begun, closed or stopped by that. Put back the exact file from a copy, or go back to the Mac and the user the '
+ ('a file of this run, or its item in the keychain, is not what the runner wrote. Put back the exact file from a copy, or go back to the Mac and the user the '
   'run was begun with, and give the same command again. Without them, call the coordinator','''MANIFEST_SCHEMA MANIFEST_HMAC_INVALID MANIFEST_MISSING MANIFEST_MALFORMED MANIFEST_NOT_UTF8 RECORD_SCHEMA
   RECORD_HMAC_INVALID RECORD_NOT_BOUND_TO_RUN RECORD_TOO_LARGE RECORD_TRANSITION RECORD_EXISTS RECORD_MISSING RECORD_MALFORMED CHAIN_BROKEN CHAIN_GAP CHAIN_HEAD_INVALID CHAIN_HEAD_MISMATCH
-  EVIDENCE_REUSED_IN_CHAIN RUN_DIR_ANCHOR_INVALID RUN_DIR_ANCHOR_MISMATCH KEYSTORE_ITEM_MISSING KEYSTORE_KEY_INVALID ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN'''),
+  EVIDENCE_REUSED_IN_CHAIN RUN_DIR_ANCHOR_INVALID RUN_DIR_ANCHOR_MISMATCH KEYSTORE_ITEM_MISSING ONE_TIME_LATCH_HELD_BY_ANOTHER_RUN'''),
  ('the keychain did not answer. Unlock it (Keychain Access, login) and give the same command again','KEYSTORE_READ_FAILED KEYSTORE_WRITE_FAILED'),
+ ('the keychain answered with something that is no key of a run. Give the same command again. If it stays so, look whether this is the Mac and the user the run was begun with; change nothing in the '
+  'keychain and call the coordinator','KEYSTORE_KEY_INVALID'),
  ('there is no macOS keychain here. A run is begun and led on the founder\'s Mac only','KEYSTORE_UNAVAILABLE'),
  ('another run is writing down its evidence just now. Wait a moment and give the same command again','EVIDENCE_REGISTRY_BUSY'),
  ('the runner\'s own record of used evidence is damaged, incomplete or an older copy. Nothing goes on while it lasts. Put the whole directory .gate5-evidence-used back as it was; if there is no exact '
   'copy, call the coordinator','''EVIDENCE_REGISTRY EVIDENCE_REGISTRY_MISSING EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_UNANCHORED EVIDENCE_REGISTRY_ANCHOR_INVALID
-  EVIDENCE_REGISTRY_UNREADABLE EVIDENCE_REGISTRY_ENTRY EVIDENCE_MARKER_MALFORMED'''),
+  EVIDENCE_REGISTRY_ENTRY EVIDENCE_MARKER_MALFORMED'''),
+ ('the disk gave no answer when the runner looked at its own record of used evidence (.gate5-evidence-used). That says nothing about the record: move nothing there and exchange nothing. Give the same command '
+  'again. If it stays so, look whether the disk is connected and has room, then give the same command again','EVIDENCE_REGISTRY_UNREADABLE'),
  ('this step can be started only once for this production, and another run started it. Do not try it in another way. Look on Railway what it did, change nothing and call the coordinator',
   'ONE_TIME_STEP_ALREADY_STARTED ONE_TIME_LATCH_LOST ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE'),
  # --- the plan and the code
@@ -510,10 +533,15 @@ HOW=(
  ('this Python cannot do what the runner needs. Use the Python the checklist names, and give the same command again','THIS_PYTHON_CANNOT_WORK_INSIDE_AN_OPEN_DIRECTORY TZDATA_UNAVAILABLE'),
  # --- sitting 1 and the admission run
  ('an admission run is set up with init and needs the directory of the finished sitting 1: init --sitting1 <its run directory> --run <a new directory> --plan <the admission plan>',
-  'ADMISSION_RUN_INIT_REQUIRED SITTING1_REQUIRED'),
- ('--sitting1 belongs only to an admission run. Give the same command again without it','SITTING1_ONLY_FOR_ADMISSION SITTING1_ONLY_FOR_ADMISSION_RUN'),
+  'ADMISSION_RUN_INIT_REQUIRED'),
+ ('an admission plan is frozen from a new export and the finished sitting 1. Give the same command again with --sitting1 <the run directory of sitting 1>','SITTING1_REQUIRED'),
+ ('--sitting1 belongs only to an admission plan (--kind admission). Look which of the two you want to freeze: for the admission plan add --kind admission, for a sitting leave --sitting1 out',
+  'SITTING1_ONLY_FOR_ADMISSION'),
+ ('--sitting1 was given together with the plan of a sitting. For the admission run the plan is the wrong file: give the same command with the admission plan. Do not leave --sitting1 out here: that would set '
+  'up a second sitting','SITTING1_ONLY_FOR_ADMISSION_RUN'),
  ('the directory given as sitting 1 is this run\'s own. Give the one of the finished sitting 1','SITTING1_IS_THIS_RUN'),
- ('the directory of sitting 1 is not where it was. Put it back, or connect its disk, and give the same command again','SITTING1_NOT_FOUND SITTING1_UNREADABLE'),
+ ('the directory of sitting 1 is not where it was. Put it back, or connect its disk, and give the same command again','SITTING1_NOT_FOUND'),
+ ('sitting 1 could not be read: the disk gave no answer. Look whether its disk is connected and give the same command again. Move nothing','SITTING1_UNREADABLE'),
  ('another command is working on sitting 1. Wait until it has ended and give the same command again. Begin nothing in sitting 1','SITTING1_LOCKED'),
  ('this is not the finished sitting 1 that the plan was made from. Check the path after --sitting1. If it is the right one, call the coordinator',
   '''SITTING1_NOT_A_SITTING_RUN SITTING1_NOT_COMPLETE SITTING1_NOT_THE_PLANS SITTING1_CHANGED SITTING1_TARGET_MISMATCH SITTING1_END_STATE_NOT_RECORDED'''),
@@ -524,17 +552,19 @@ HOW=(
   'BINDING_INVALID BINDING_NOT_RUN_TARGET BINDING_NOT_INVENTORY BINDING_NOT_NEW_RESOURCES BINDING_SHA_MISMATCH INVENTORY_EXPIRED_AT_READY BINDING_MALFORMED BINDING_NOT_UTF8 BINDING_DUPLICATE_KEY'),
  ('the values named here were not confirmed as being in your hands at production-branch-repoint, or are not now. Do not start the writer. Find them in the password manager first; if one is missing, call the '
   'coordinator','CUSTODY_NOT_CONFIRMED'),
- ('the names on Railway are not as the writer needs them before it starts; the labels say which. Nothing was written. Change nothing and call the coordinator','WRITER_PRECHECK '
-  'WRITER_NAMES_THAT_WERE_THERE_BEFORE WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN'),
- ('the writer checked and did not start. Nothing was begun and nothing was written. Look whether railway is signed in and the export and the binding are fresh, and give the same command again. If it '
+ ('the names on Railway are not as the writer needs them before it starts; the labels say which. Change nothing and call the coordinator','WRITER_PRECHECK'),
+ ('the writer ran, and its state file names a variable it had no reason to write: one that was there before, or one that is not in the credential plan. Values may stand in production. Do not start it again, '
+  'change nothing and call the coordinator','WRITER_NAMES_THAT_WERE_THERE_BEFORE WRITER_NAME_NOT_IN_THE_CREDENTIAL_PLAN'),
+ ('the writer checked and ended before its go-ahead, without which it writes no value. Look whether railway is signed in and the export and the binding are fresh, and give the same command again. If it '
   'refuses again, call the coordinator','WRITER_PREFLIGHT_NOTHING_BEGUN'),
  ('the writer did not get its go-ahead. Never start it in another way. `status` says whether the step is begun, and what comes next',
   'WRITER_TIMEOUT WRITER_READY_INVALID WRITER_NOT_RELEASED WRITER_PREFLIGHT CHAIN_HEAD_MOVED_BEFORE_WRITER PREPARED_BYTES_LEFT_NO_GO'),
  ('the credential writer is started by the sitting runner only. Give begin secret-provision to the runner','WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY'),
  ('the writer did not finish. Some values may be written in production, and it can be started only once. Do not start it again; `status` says what to do','WRITER_NOT_COMPLETE WRITER_STATE_MISSING '
   'WRITER_STATE_ALREADY_PRESENT WRITER_STATE_NO_NAMES'),
- ('writer-state.json is not what the writer wrote, or cannot be read. Change nothing in it. Put back the exact file if you have it; `status` says what to do next','''WRITER_STATE_CHANGED WRITER_STATE_SCHEMA
-  WRITER_STATE_UNREADABLE WRITER_STATE_TOO_MANY_NAMES WRITER_STATE_MALFORMED WRITER_STATE_MAY_CONTAIN_SECRET WRITER_STATE_NOT_UTF8 WRITER_STATE_DUPLICATE_KEY'''),
+ ('writer-state.json could not be read now. That says nothing about what the writer did. Change nothing in it and give the same command again; if it stays so, look whether the disk is connected','WRITER_STATE_UNREADABLE'),
+ ('writer-state.json is not what the writer wrote. Change nothing in it. Put back the exact file if you have it; `status` says what to do next','''WRITER_STATE_CHANGED WRITER_STATE_SCHEMA
+  WRITER_STATE_TOO_MANY_NAMES WRITER_STATE_MALFORMED WRITER_STATE_MAY_CONTAIN_SECRET WRITER_STATE_NOT_UTF8 WRITER_STATE_DUPLICATE_KEY'''),
  ('the disk did not take the writer\'s last file. Make room or connect the disk, change nothing, and give the same command again','WRITER_STATE_NOT_ON_DISK'),
  # --- freeze and binding commands
  ('give the reviewed commit with --reviewed-head: its full 40 characters, as the review names it','REVIEWED_HEAD_REQUIRED REVIEWED_HEAD_COMMIT'),
@@ -543,7 +573,28 @@ HOW=(
  ('the output must be written below ~/.codex/private, with its full path. Give the same command again with such a path','OUT_MUST_BE_PRIVATE'),
  ('one of the three input files could not be read or is no JSON; the word behind the code says which. Look at that file, make it again if it is cut, and give the same command again',
   'INPUT_NOT_READ INPUT_IS_NO_JSON INPUT_NOT_AN_OBJECT'),
- ('the disk did not take the binding file. The words behind the code say whether it is there. Make room and give the same command again','THIS_DISK_DID_NOT_TAKE_THE_BINDING'),
+ ('the disk did not take the binding file. The words behind the code say why and whether it is there. Do what they say and give the same command again','THIS_DISK_DID_NOT_TAKE_THE_BINDING'),
+ ('the folder of the output path is not there, or a part of the path is no folder. Look for a typing slip in the path. If the folder is to be new, make it first (mkdir -m 700 <folder>). Then give the same '
+  'command again','OUT_FOLDER_IS_NOT_THERE'),
+ ('the file name of the output is too long. Give a shorter one and the same command again','OUT_NAME_TOO_LONG'),
+ ('one of the three input files is JSON, but not an export of production; the word behind the code says which of them. Look whether two files were exchanged, give the right one and the same command again',
+  'INPUT_IS_NO_EXPORT'),
+ ('the program ended because of something nobody foresaw. Give `status` on the run: it says what was recorded and what comes next. Send the whole screen to the coordinator before you go on','UNEXPECTED'),
+ ('the program ended because of something nobody foresaw. Use no plan and no binding file of this command. Change nothing on Railway and send the whole screen to the coordinator','PLAN_NOT_MADE '
+  'BINDING_NOT_MADE'),
+ # --- the readback of the values (converged_values_readback.py)
+ ('the plan, or what Railway answered, is not of zbm-zbc production and its services. Check the path after --plan and that railway is signed in to that project. If both are right, call the coordinator',
+  'NOT_THE_AUTHORIZED_TARGET NOT_THE_PLAN_SERVICE'),
+ ('the plan names a variable that this step does not read. Never correct a plan by hand. Check the path after --plan; if it is the plan of this sitting, call the coordinator','CREDENTIAL_NAME_IN_PLAN '
+  'NAME_NOT_IN_OUR_PLAN'),
+ ('Railway does not show a value the plan sets; the words behind the code name the service and the variable. Look whether the staged changes were committed, then give the same command again','VALUE_MISSING'),
+ ('the values were not read to the end. Check the path after --plan and the folder of --out, that railway is signed in and answers, and give the same command again with a new name after --out',
+  'READBACK_NOT_DONE'),
+ # --- the six hours
+ ('more than 6 hours have passed since production was last compared in full, and closed-configuration must come before that. This run cannot go on: change nothing more on Railway and call the coordinator',
+  'BASELINE_STALE'),
+ ('more than 6 hours have passed since this admission run read production, so it can admit nothing any more. Set up a new admission run: a new export, a new freeze, a new run directory. Sitting 1 stays as it is',
+  'ADMISSION_BASELINE_STALE ADMISSION_CAPACITY_STALE'),
  # --- what may stand in no file
  ('the file holds something that looks like a password or key. Never write one into a file for the runner. Take it out, delete the old file, and give the same command again. If it was a real one, tell the '
   'coordinator','EVIDENCE_MAY_CONTAIN_SECRET BASELINE_MAY_CONTAIN_SECRET BASELINE_CREDENTIAL'),
@@ -557,7 +608,7 @@ HOW_INSIDE=('this must not happen: it is an error in the program, not in what yo
   MERGE_MAIN_TIP_NOT_RECORDED MERGE_REVIEWED_HEAD_NOT_PINNED WRITER_TARGET_NOT_RUN_TARGET REHEARSAL_HAS_NO_EVIDENCE REHEARSAL_IS_FOR_A_SITTING''')
 HOW_ENDINGS=(
  ('_STEP_NOT_BEGUN','this step is not begun, or its record cannot be found. `status` shows how it stands and what comes next'),
- ('_NOT_FRESH','what you read is too old, or was read before the last record of this run. Nothing is lost: read it again now and give the same command with the new file'),
+ ('_NOT_FRESH','what you read is too old, or was read before the last record of this run. Read it again now and give the same command with the new file'),
  ('_CAPTURED_AT_INVALID','captured_at is missing or not written like 2026-12-24T18:05:09Z (UTC, with seconds). Write down when you read it, and give the same command again'),
  ('_NOT_PLAN_TARGET','the export is not of the project and environment of the plan. Make it from zbm-zbc production and give the same command with it'),
  *[(x,'the export was made too early for this step. Make it again now and give the same command with it') for x in ('_NOT_AFTER_LAST_RECORD','_NOT_AFTER_BEGIN')],
@@ -570,7 +621,20 @@ HOW_ENDINGS=(
   '_BAD_CHARACTER','_NON_FINITE_NUMBER','_TOO_MANY_VALUES','_TOO_DEEP','_INCOMPLETE')],
 )
 HOW_BEHIND=('PASS_COMMITTED_THEN_','STEP_IS_BEGUN_THEN_','SITTING1_','NEW_IDS_','INVENTORY_')  # a code that stands behind another word
-HOW_KEYS=frozenset({'how','next','if_they_differ','the_step_is_begun','deploy_once_more','wait_for','this_run_is_stopped_but_no_place_kept_it'})  # a line with one of these says what to do already
+HOW_KEYS=frozenset({'how','next','if_they_differ','the_step_is_begun','the_step_is_closed','committed_at','deploy_once_more','wait_for','this_run_is_stopped_but_no_place_kept_it'})  # a line with one of these says what to do already
+# A code that nobody gave a row: only what is always true. The tests refuse it wherever it is printed (runner2_support.on_the_screen).
+HOW_NONE='for this refusal there is no explanation yet. Change nothing on Railway, give `status` on the run, and send the whole screen to the coordinator'
+# What the command did, proven by the runner where the command ended (sitting_runner.Command.what_it_did). No other sentence says it.
+STANDS={'nothing':'it recorded nothing: no step was begun or closed by it','begun':'the step IS begun','closed':'the step IS closed PASS and stays so','stopped':'the run is stopped and stays stopped'}
+# One code, two meanings: (code, step, whether the step is open) -> the sentence at that place. Asked by the runner (Command.how_it_stands), before the table above.
+HOW_AT={
+ ('BASELINE_STAGED','closed-configuration',True):'the export shows changes that are still staged. If they are the changes of this step: commit them (note the time just before, for committed_at), wait until the '
+  'services are deployed, then export and read the values again and give the same command with the new file. If something is staged that this step does not name, commit nothing and call the coordinator',
+ ('FIRST_DUE_INVALID','closed-configuration',True):'the first due time must be 11:00 UTC on the day after this close, by the date of Los Angeles. After midnight there it is one day later than the value you '
+  'staged. Then set BACKUP_FIRST_DUE_UTC_SECONDS on observer anew to that day, note the time, commit, deploy observer, export and read the values again. A changed file alone does not help. If it is the '
+  'same day, correct the number in the file',
+}
+HOW_AT[('STAGED_CHANGES_PRESENT','closed-configuration',True)]=HOW_AT[('BASELINE_STAGED','closed-configuration',True)]
 
 def how_of(text):
  """The sentence for a refusal's text, or None. PASS_COMMITTED_THEN_ and the like: what stands behind them is looked up, unless the whole has a row of its own."""
@@ -583,9 +647,24 @@ def how_of(text):
  for before in HOW_BEHIND:
   if text.startswith(before):
    said=how_of(text[len(before):])
-   if said:return {'PASS_COMMITTED_THEN_':'the step IS closed PASS and stays so. After that: ','STEP_IS_BEGUN_THEN_':'the step IS begun; do not begin it again. After that: ','SITTING1_':'this is about sitting 1: ',
+   if before in LANDED:return LANDED[before]+about(text[len(before):])
+   if said:return {'SITTING1_':'this is about sitting 1: ',
      'NEW_IDS_':'this is about the second file (the export of new-resources): ','INVENTORY_':'this is about the fresh export (the inventory): '}[before]+said
  return next((s for end,s in HOW_ENDINGS if word.endswith(end)),None)
+
+LANDED={'PASS_COMMITTED_THEN_':'the step IS closed PASS and stays so: do not give this command again. `status` says what comes next. What came after it: ',
+ 'STEP_IS_BEGUN_THEN_':'the step IS begun: do not begin it again. `status` shows its actions and what comes next. What came after it: '}
+
+def about(text):
+ """What a refusal is about, without what to do: the first part of its sentence."""
+ said=how_of(text)
+ return said.split('. ')[0] if said else 'an error of the disk or the system'
+
+def screen(text,lines,stands=None):
+ """Everything that stands on the screen before a refusal's code (round 25): its lines, a sentence in every case, and what the command did, where the runner could prove it (a key of STANDS)."""
+ out=with_how(text,lines)
+ if not any(type(x) is dict and HOW_KEYS&set(x) for x in out):out=[*out,{'how':HOW_NONE}]
+ return [*out,*([{'this_command':STANDS[stands]}] if stands else [])]
 
 def with_how(text,lines):
  """The lines to print before a refusal: its own, and the sentence if none of them says what to do."""
@@ -593,5 +672,6 @@ def with_how(text,lines):
  return [*lines,*([{'how':said}] if said else [])]
 
 class Arguments(argparse.ArgumentParser):
- """The parser of every gate5 command: an argument it does not know is shown with its control characters written out (round 24, rt-puppeteer p6_screens)."""
+ """The parser of every gate5 command an operator gives in a sitting: an argument it does not know is shown with its control characters written out (round 24, rt-puppeteer p6_screens; round 25: also
+ capacity_report and converged_values_readback). compliance_commission.py runs inside the image, whose bytes are pinned, and report_cli.py is no part of a sitting: both have the plain parser."""
  def error(self,message):super().error(message.encode('unicode_escape').decode('ascii'))

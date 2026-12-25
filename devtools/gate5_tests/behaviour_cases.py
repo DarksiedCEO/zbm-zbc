@@ -559,7 +559,7 @@ def synced(name):
 
 
 def refusal_after(landed):
-    e = sr.Command.how_it_stands(types.SimpleNamespace(halted=False, landed=landed), sr.Refused("X"))
+    e = sr.Command(Path("/x"), "merge").how_it_stands(types.SimpleNamespace(halted=False, landed=landed, chain=sr.Chain([], "0" * 64, False), status=lambda n: None), sr.Refused("X"))
     return str(e), [sorted(m) for m in getattr(e, "more", ())]
 
 

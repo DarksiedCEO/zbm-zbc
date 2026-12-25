@@ -1,8 +1,12 @@
 """Shared offline helpers for the Gate 5 sitting-runner tests (no TestCase here). Synthetic data only."""
 import copy
 import datetime as _dt
+import functools
+import json as _json
 import os
+import re as _re
 import uuid as _uuid
+from pathlib import Path
 
 import leak_guard  # noqa: F401  round 19b: every test leaves the process as it found it
 import sitting_runner as sr
@@ -1453,3 +1457,72 @@ def phase_roles(frozen, phase_name):
     assert phase_name == "closed-configuration"
     return list(O.CONVERGE_PHASE_ROLES)
 
+
+# ---- round 25: what stands on the screen, checked wherever a refusal leaves a command, in whatever test of the suite
+SAYS_IT_AGAIN = _re.compile(r"(?:same|this) (?:begin|close|command)(?: \w+)? again|give the same (?:begin|command)", _re.I)
+DOES_NOT_KNOW = _re.compile(r"[Nn]othing (?:was|is|has been) (?:begun|closed|written|recorded|stopped|done|lost)|[Nn]o step was begun")
+RESTORES = _re.compile(r"damaged|put (?:it|them|the (?:exact|whole|original)|back)", _re.I)
+INVENTED = _re.compile(r"[A-Z]|[a-z ]+|KILLED_HERE")  # a refusal a test makes up; no code of ours is one letter or a word in small letters
+ALONE = [True]  # a test with several processes on one run sets it to False: what is new on the disk may then be another one's
+SEEN = os.environ.get("GATE5_SEEN_CODES")  # a file outside the checkout: every code that reached a screen is written there, one a line, over all processes of a run of the suite
+
+
+def records_of(run):
+    """[(name, status)] of the records on the disk, whoever reads them."""
+    out = []
+    for f in sorted(Path(run).glob("rec-*.json")) if run is not None else ():
+        try:
+            out.append((f.name, _json.loads(f.read_text())["status"]))
+        except (ValueError, OSError, KeyError, TypeError):
+            out.append((f.name, "?"))
+    return out
+
+
+def on_the_screen(e, before, after):
+    """The rules for every refusal that is printed. None, or what is wrong. before, after: records_of the run."""
+    code, c = str(e), sr.credential_plan
+    word = code.split(":")[0]
+    lines = c.screen(code, getattr(e, "more", ()), getattr(e, "stands", None))
+    if INVENTED.fullmatch(word):
+        return None
+    if SEEN:
+        with open(SEEN, "a") as f:
+            f.write(word + "\n")
+    if any(x.get("how") == c.HOW_NONE for x in lines):
+        return "no sentence for " + code
+    stands = next((x["this_command"] for x in lines if "this_command" in x), None)
+    words = " ".join(_json.dumps(v) for x in lines for k, v in x.items() if k != "this_command")
+    if DOES_NOT_KNOW.search(words):
+        return "%s says what the command did: %s" % (code, words)
+    if word.startswith(tuple(c.LANDED)) and SAYS_IT_AGAIN.search(words.replace("do not give this command again", "")):
+        return "%s is behind a record and says to give the command again: %s" % (code, words)
+    if sr.no_answer(word) and RESTORES.search(words):
+        return "%s is no answer and speaks of damage: %s" % (code, words)
+    if ALONE[0] and stands == c.STANDS["nothing"] and [x for x in after if x not in before and x[1] in ("UNKNOWN", "PASS")]:
+        return "%s says that nothing was recorded, and %s are new" % (code, [x for x in after if x not in before])
+    if stands in (c.STANDS["begun"], c.STANDS["closed"]) and ALONE[0] and before == after:
+        return "%s says that the step is begun or closed, and no record is new" % code
+    return None
+
+
+def _watched(command, run_of_call):
+    @functools.wraps(command)
+    def go(*a, **k):
+        run = run_of_call(*a, **k)
+        before = records_of(run)
+        try:
+            return command(*a, **k)
+        except sr.Refused as e:
+            wrong = on_the_screen(e, before, records_of(run))
+            if wrong:
+                raise AssertionError(wrong) from e
+            raise
+    return go
+
+
+def _run_in(argv=None):
+    argv = list(argv or ())
+    return argv[argv.index("--run") + 1] if "--run" in argv[:-1] else None
+
+
+sr.main = _watched(sr.main, _run_in)

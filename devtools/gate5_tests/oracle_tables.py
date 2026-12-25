@@ -1561,6 +1561,13 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['crash', 'crash-notification'], ['schedule', 'schedule-activation'],
                                               ['capacity', 'capacity'], ['compliance_guard', None], ['writer_export', None],
                                               ['commission_guard', None], ['commission_export', None], ['attest', None]]},
+                    'CRASH_OF_AN_OLD_ONE': {'dict': [['how',
+                                                      'the file shows a crash of a deployment that was there before this step. '
+                                                      'The step needs the crash of a NEW one. First look whether the id and '
+                                                      'the time were copied from the right row. If they were: make the '
+                                                      'approved crash once more, as the step says, with a new deployment of '
+                                                      'backup-trigger, wait for its e-mail, and give the file of that crash. A '
+                                                      'new deployment that runs well is no crash and does not help']]},
                     'CRASH_TARGET': 'backup-trigger',
                     'CRASH_KEYS': {'set': ['captured_at', 'crashed_at', 'deployment_created_at', 'deployment_id',
                                            'deployment_status', 'matching_email_received', 'service']},
@@ -1594,6 +1601,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'SEE_STATUS': {'dict': [['the_step_is_begun',
                                              'do not begin it again: status --run <run> shows its actions and what comes '
                                              'next']]},
+                    'SEE_CLOSED': {'dict': [['the_step_is_closed',
+                                             'it is closed PASS and stays so: do not give this command again. status --run '
+                                             '<run> shows what comes next']]},
+                    'ORDERS': {'set': ['deploy_once_more', 'first', 'how', 'next', 'wait_for']},
                     'GUARD_KINDS': {'dict': [['compliance_guard', {'set': []}],
                                              ['commission_guard',
                                               {'set': ['staged_on_compliance', 'unrelated_staged_changes']}]]},
@@ -1965,7 +1976,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                            'ADOPTED: create nothing, delete nothing, stage nothing; the runner checks a fresh '
                                            'export against the plan (every id, attachment, mount, size, region; client-portal '
                                            'empty, D01)']]},
-                 'DATA_PATH_NAME': {'re': '[A-Z][A-Z0-9_]*(_DATA_DIR|_LOG_PATH)', 'flags': 32}},
+                 'DATA_PATH_NAME': {'re': '[A-Z][A-Z0-9_]*(_DATA_DIR|_LOG_PATH)', 'flags': 32},
+                 'BYTE_ORDER_MARK': {'list': [{'dict': [['how',
+                                                         'the file begins with an invisible mark that some editors write (a '
+                                                         'byte order mark). Save it as plain UTF-8 text without it, change '
+                                                         'nothing else, and give the same command again']]}]}},
  'credential_plan': {'NO_FULL_SYNC': {'tuple': ['ENOTSUP', 'EOPNOTSUPP', 'ENOTTY', 'EINVAL', 'ENOSYS']},
                      'QUOTED': {'re': '"[^"]*"(?:\\[CUT:[0-9]+\\])?(?::[A-Z_]+)?', 'flags': 32},
                      'GENERATED': {'set': [{'tuple': ['client-portal', 'PORTAL_EVIDENCE_KEY']},
@@ -2220,6 +2235,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                      'SOURCE_FILES': 32,
                      'BACKUP_RESERVE': 2097152,
                      'MOST_BYTES': 9223372036854775807,
+                     'WORD': {'re': '[A-Z][A-Z0-9_]{0,80}', 'flags': 32},
+                     'INSTANT': {'re': '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,6})?(Z|[+-][0-9]{2}:[0-5][0-9])',
+                                 'flags': 32},
                      'TODAY_ONLY': 'TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED',
                      'TODAY_NOTE': "today's bytes, files and free space of all five stores are below the limits (measured "
                                    'after begin); growth is NOT measured in production: there is no client before opening',
@@ -2235,7 +2253,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                             'all five stores again, close again'],
                                            ['GROWTH_IS_NOT_MEASURED_HERE',
                                             'take one_client_growth_bytes out of the file: there is no client before opening, '
-                                            'so nobody can have measured it; close again']]}},
+                                            'so nobody can have measured it; close again']]},
+                     'LARGEST_FILE': 2000000,
+                     'BESIDE_THE_MEASUREMENT': {'set': ['end_state_export', 'portal_health_read_from']}},
  'converged_values_readback': {'PLAN_LIMIT': 4000000,
                                'SERVICE_SLOT': {'re': '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
                                                 'flags': 32}},

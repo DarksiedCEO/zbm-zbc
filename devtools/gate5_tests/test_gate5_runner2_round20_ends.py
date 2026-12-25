@@ -131,7 +131,7 @@ CLAUSES = {
     "_mark_stop": ["FileExistsError answer", "OSError answer", "OSError answer"], "_run_writer": ["Refused raise", "Refused answer"],
     "_stop": ["Refused raise", "(Refused, OSError) answer"], "_there": ["OSError answer"],
     "_there_by_path": ["FileNotFoundError answer", "OSError answer"], "_tmp_with": ["BaseException raise"],
-    "_verify_kind": ["freeze_plan.Refused raise", "(ValueError, TypeError, AttributeError, KeyError) raise"],
+    "_verify_kind": ["freeze_plan.Refused raise", "(ValueError, TypeError, AttributeError, KeyError) raise", "Refused raise"],
     "_wait_watching_stop": ["subprocess.TimeoutExpired raise"],
     "ask": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
     "baseline_check": ["Refused raise", "freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError) raise"],

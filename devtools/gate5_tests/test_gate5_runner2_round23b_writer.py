@@ -271,16 +271,16 @@ class TheRealWriter(we.TheRealWriter):
                 self.addCleanup(os.close, ready_r)
                 os.write(go_w, lines)
                 os.close(go_w)
-                state, started = self.root / "state-of-this-case.json", []
+                state, started, released = self.root / "state-of-this-case.json", [], [False]
                 state.unlink(missing_ok=True)
-                with patch.object(po, "validate", lambda b: None), patch.object(po, "preflight", lambda *a, **k: ({}, {})), \
+                with patch.object(po, "RELEASED", released), patch.object(po, "validate", lambda b: None), patch.object(po, "preflight", lambda *a, **k: ({}, {})), \
                         patch.object(po, "write_phase", lambda *a: started.append(1)), contextlib.suppress(po.Refused):
                     po.execute_latched({}, str(state), None, None, None, None, ready_fd=ready_w, go_fd=go_r)
                 if not starts:
                     for fd in (ready_w, go_r):
                         with contextlib.suppress(OSError):
                             os.close(fd)
-                self.assertEqual((bool(started), state.exists()), (starts, starts))
+                self.assertEqual((bool(started), state.exists(), released), (starts, starts, [starts]))  # round 25: its last words depend on it
                 self.assertEqual(os.read(ready_r, 200), b"READY 0\n" + said)
 
 

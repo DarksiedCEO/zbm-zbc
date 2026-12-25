@@ -57,6 +57,7 @@ class Interrupted(BaseException):
 # Round 6b: set by the signal handler; CLI.call refuses to start any new `railway` call once it is set (a TERM from
 # the runner on the operator's STOP). Residual: a call already forked when the signal lands (macOS has no PDEATHSIG).
 STOPPING=[False]
+RELEASED=[False]  # this process got GO: from here on it may write
 
 def _on_signal(signum,frame):
     STOPPING[0]=True
@@ -243,6 +244,7 @@ def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd
         asked+=1;os.write(ready_fd,b'HERE %d\n'%asked)
     os.close(ready_fd);os.close(go_fd)
     need(got==b'GO\n')
+    RELEASED[0]=True
     path=Path(state_path)
     try:fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     except OSError:raise Refused('existing or unavailable run record; no retry') from None
@@ -524,7 +526,10 @@ if __name__=='__main__':
     except BaseException as exc:
         if isinstance(exc,SystemExit):raise
         why=' ('+str(exc)+')' if isinstance(exc,Refused) and str(exc) in ('BINDING_SHA_MISMATCH',BY_HAND) else ''
-        how=c.how_of(BY_HAND) if BY_HAND in why else 'do not start the writer again. Give `status` on the run: it says what the writer did and what comes next'
+        # Round 25 (rt-blackout r2_railway_down, rt-nemesis writer_two_orders): before its go-ahead it wrote nothing and knows it; what to do then is the runner's to say.
+        how=c.how_of(BY_HAND) if BY_HAND in why else (
+            'the writer had its go-ahead: values may be written. It is never started again. Give `status` on the run: it says what comes next' if RELEASED[0] else
+            'the writer ended before its go-ahead and wrote no value. What to do now stands in the lines of the sitting runner below')
         say_last(json.dumps({'how':how}),'stderr')
         say_last('STOP: provisioning refused or uncertain'+why+'; rollout HOLD; no automatic retry.','stderr')
         raise SystemExit(2) from None

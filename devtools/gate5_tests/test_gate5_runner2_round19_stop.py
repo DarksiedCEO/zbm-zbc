@@ -333,7 +333,7 @@ class EveryState(unittest.TestCase):
         got = r18.uses(TREE, lambda n: "print" if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "print" else None)
         self.assertEqual({w: n for (_, w), n in got.items()}, {
             "Run._may_ask": 1,  # round 22 (K12): before a record, that macOS may ask for the password: no go-ahead
-            "show": 1, "stop": 1, "main": 2, "": 3})  # round 20: show() is the one print of a command; stop's line comes before it
+            "show": 1, "stop": 1, "main": 2, "": 4})  # round 20: show() is the one print of a command; stop's line comes before it
         shows = r18.uses(TREE, lambda n: "show" if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "show" else None)
         self.assertEqual({w: n for (_, w), n in shows.items()}, SHOWS)
 
