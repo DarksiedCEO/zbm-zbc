@@ -712,7 +712,7 @@ class Crawl:
         out = []
         for f in found:
             key, page = f.url.key, f.kind == "PAGE"
-            left = trap or ("TRAP_PATTERN" if key in own and names[key] in shut and key not in known else None)
+            left = trap or ("TRAP_PATTERN" if key in own and names[key] in shut else None)
             out.append(replace(f, chain=chain, bred=page and key in own, skip=f.skip or (left if page else None)))
         return out
 

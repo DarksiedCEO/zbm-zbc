@@ -180,6 +180,17 @@ def test_the_second_look_is_a_sample_of_every_template_and_says_how_far_it_reach
     assert told == {"templates": 3, "templates_chosen": 3, "pages_chosen": len(looked), "pages_looked_at": len(looked)}
 
 
+@pytest.mark.parametrize("one_in, looked", [(10 ** 12, 2), (1, 10)])
+def test_how_the_sample_is_drawn(rig, site, monkeypatch, one_in, looked):
+    """The first two of a template, then by the draw, and never more than ten."""
+    monkeypatch.setattr(engine, "LOOK_ONE_IN", one_in)
+    site["/"] = "<header>x</header>" + link(*(f"/p/{i}" for i in range(20)))
+    for i in range(20):
+        site[f"/p/{i}"] = f"<main class=post>{prose(i)}</main>"
+    crawl, _ = rig.go(own_site_consent=word())
+    assert sum(k.startswith("/p/") for k in rig.rows(crawl, "LOOK")) == looked
+
+
 @pytest.mark.parametrize("given", [None, word("other.test")])
 def test_without_the_owners_consent_nobody_pretends_to_be_a_browser(rig, site, tmp_path, given):
     site["/"] = prose(1)

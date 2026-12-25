@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 SERVICE = Path(__file__).resolve().parents[1]
-LIMIT_S = 1800                     # for the unbroken code; a mutant gets four times what that took, one test five minutes
+LIMIT_S = 1800                     # for the unbroken code; a mutant gets four times what that took
 ONE_TEST_S = 300
 # source file (a trailing space: the same file, other tests) -> (tests that must notice, [(as written, as broken)])
 MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
@@ -144,7 +144,7 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ("trap = None if others else", "trap ="),
         ("copy = not others and", "copy ="),
         ("others = bool(new - own)", "others = False"),
-        ("names[key] in shut and key not in known", "names[key] in shut"),
+        ("names[key] in shut else None", "names[key] in shut and key not in known else None"),
         ("in known - passed]", "in known]"),
         ("in known - passed]", "in set()]"),
         ("while len(line) < 4 and", "while len(line) < 1 and"),
@@ -305,7 +305,7 @@ FIRST: dict[str, str] = {
     'chain = row["chain"] + 1 if copy else 0': 'calendar_without_end',
     'if self._probed() else 0': 'after_the_probe',
     'skip="HOPS" if row["hops"] >= self.config.max_hops else None': 'redirect_chain',
-    'if set(left) != {"QUEUED"}:': 'on_the_move or every_page_once',
+    'if set(left) != {"QUEUED"}:': 'exactly_as_many',
     'extract["title"] == probe["title"] and': 'answers_200',
     'hard"] >= HARD_MAX': 'keeps_refusing',
     'if url.key in out or not (inside or outside):': 'other_sites_are_left',
@@ -316,8 +316,8 @@ FIRST: dict[str, str] = {
     'and fresh': 'date_of_today',
     'self._hold_the_sitemap_to_its_word(row, facts["text_sha"])': 'one_lie',
     'if not self.own_site or': 'pretends_to_be_a_browser',
-    'not (t["looks"] < LOOKS_FIRST or drawn)': 'second_look_is_a_sample',
-    'if t["looks"] >= LOOKS_MAX or': 'second_look_is_a_sample',
+    'not (t["looks"] < LOOKS_FIRST or drawn)': 'how_the_sample',
+    'if t["looks"] >= LOOKS_MAX or': 'how_the_sample',
     'urls.gate_key(consent["site"]) == self.seed.gate': 'pretends_to_be_a_browser',
     'urls.gate_key(pace["site"]) == self.seed.gate': 'agreed_pace',
     'if self.evidence is not None and not self.evidence.may_go_on(self.id):': 'goes_away',

@@ -179,8 +179,27 @@ def test_a_trap_that_branches_is_cut_by_the_number_of_copies(rig, site):
     site["/"] = link("/t/1")
     site["*"] = lambda h: "<p>the same five words again and again " + link(
         *(f"/t/{int(h.path[3:]) * 10 + d}" for d in range(10))) if h.path.startswith("/t/") else (404, {}, "")
-    crawl, state = rig.go(same_max=30)
+    crawl, state = rig.go(same_max=30, pattern_samples=10 ** 6, max_pages=400)
     assert state == "COMPLETE" and len(site.paths()) < 330
+    assert "TRAP_SAME" in {r["reason"] for r in rig.rows(crawl).values()}
+
+
+def test_pages_with_the_same_words_are_followed_as_long_as_they_lead_somewhere_else(rig, site):
+    names = [f"{a}{b}" for a in "abcd" for b in "efgh"]
+    site["/"] = link("/list?page=0")
+    for i, name in enumerate(names):
+        more = [f"/list?page={i + 1}"] if i < len(names) - 1 else []
+        site[f"/list?page={i}"] = f"<p>this is page {i} of the list of all our things</p>" + link(f"/{name}/x", *more)
+        site[f"/{name}/x"] = prose(i)
+    _, state = rig.go(same_max=3)
+    assert state == "COMPLETE" and all(f"/{name}/x" in site.paths() for name in names)
+
+
+def test_a_site_of_exactly_as_many_pages_as_allowed_is_complete(rig, site):
+    site["/"] = link("/a")
+    site["/a"] = lambda h: (time.sleep(0.5), "x")[1]
+    crawl, state = rig.go(workers=3, max_pages=2)
+    assert state == "COMPLETE" and rig.rows(crawl)["/a"]["status"] == 200
 
 
 def test_a_relative_link_that_nests_into_itself(rig, site):
@@ -193,12 +212,13 @@ def test_a_relative_link_that_nests_into_itself(rig, site):
 def test_a_site_that_answers_200_for_everything(rig, site):
     site["*"] = "<title>Oops</title><p>we could not find what you were looking for" + link("deep/x/")
     site["/robots.txt"], site["/sitemap.xml"] = "", (404, {}, "")
-    site["/"] = "<title>Shop</title>" + prose(1) + link("/real", "/gone")
+    site["/"] = "<title>Shop</title>" + prose(1) + link("/real", "/gone", "/help")
     site["/real"] = "<title>Real</title>" + prose(2)
+    site["/help"] = "<title>Help</title><p>we could not find what you were looking for"
     crawl, state = rig.go()
     rows = rig.rows(crawl)
     assert state == "COMPLETE" and rig.store.crawl(crawl)["soft_404"] == 1
-    assert {p: r["soft_404"] for p, r in rows.items()} == {"/": 0, "/real": 0, "/gone": 1}
+    assert {p: r["soft_404"] for p, r in rows.items()} == {"/": 0, "/real": 0, "/gone": 1, "/help": 0}
 
 
 def test_pages_are_judged_only_after_the_probe_is_read(rig, site):

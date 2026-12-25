@@ -101,3 +101,15 @@ def test_pages_only_the_sitemap_names_come_before_what_may_be_a_trap(rig, site):
         site[f"/only{i}"] = prose(i)
     rig.go(max_pages=12)
     assert all(f"/only{i}" in site.paths() for i in range(5))
+
+
+def test_what_was_left_out_is_not_let_in_by_the_next_page_of_the_same_kind(rig, site):
+    """Pages the sitemap vouches for go on being read after their pattern is closed, and all lead to one more address."""
+    listed = [f"/visit-0/?sid={i}" for i in range(40)]
+    site["/sitemap.xml"] = "<urlset>" + "".join(f"<url><loc>{HOME}{p}</loc></url>" for p in listed) + "</urlset>"
+    site["/"] = "x"
+    site["/visit-0/"] = endless("", lambda p, n: [f"/visit-0/?sid={n}"] if "sid=" in p and p[14:].isdecimal()
+                                and int(p[14:]) < 30 else ["/visit-0/?sid=late"])
+    crawl, state = rig.go(pattern_samples=10)
+    assert state == "COMPLETE" and rig.store.closed(crawl) == {"/visit-N?sid"}
+    assert set(listed) <= set(site.paths()) and "/visit-0/?sid=late" not in site.paths()
