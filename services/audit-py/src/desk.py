@@ -67,9 +67,8 @@ class AuditDesk:
         self._one_worker = threading.Lock()
 
     def close(self) -> None:
-        with (
-            self.journal.lock
-        ):  # a record that is being written is finished first: the folder may then have a new owner
+        # a record that is being written is finished first: afterwards the folder may have a new owner
+        with self.journal.lock:
             self.log.closed = True
             self._dir_lock.release()
 
