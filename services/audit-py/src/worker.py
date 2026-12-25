@@ -33,6 +33,7 @@ LINE_OF = {"store_audit": "revenue_recovery_services", "site_audit": "seo_audit_
 RETRY = (1, 5, 15, 60)  # minutes; then hourly
 WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED, st.CLOSING, st.REFUND_DUE)
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
+LATE_AFTER = timedelta(days=7)  # from the payment: then the client hears once that it takes longer
 REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7)}
 PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while Finance says yes
 # found at a gate, not in the step: these holds end before the step begins
@@ -207,8 +208,8 @@ class Worker:
 
     def _end_old_link(self, j: Job) -> None:
         """A link whose time is over ends by a record: until then the portal says "not now", never "ended". And a link
-        whose line was set aside and completed by a later round, or by the next start, went live on gates that were asked
-        long ago. If its message was never begun, nobody has it: it ends, and a new look asks anew."""
+        whose line was set aside and completed by a later round, or by the next start, went live on gates asked long
+        ago. If its message was never begun, nobody has it: it ends, and a new look asks anew."""
         if j.link_lives and self.now() >= j.link.expires_at:
             self.write("link_ended", j, why="EXPIRED")
         if not j.link_lives or self._own_link.get(j.id) == j.link.token_sha256:
@@ -315,6 +316,7 @@ class Worker:
         if self._too_late(j):
             yield st.EV_DEADLINE, "DEADLINE"
         self._lift_before_step(j)
+        self._notice(j)
         try:
             found = getattr(self, "_step_" + j.state.lower())(j)
         except No as n:
@@ -495,7 +497,7 @@ class Worker:
         """``before`` looks at the saved message right before each try, the first and every repeated one."""
 
         def body() -> dict:
-            return {"to": self._address(j), "kind": kind, **more}
+            return {"to": self._address(j), "kind": kind, **more, **self.near.mail.compose(kind, more)}
 
         def send(b: dict) -> Any:
             before(b)
@@ -525,6 +527,23 @@ class Worker:
                 self._mail(j, f"day{due[-1]}", "reminder_" + j.state.lower())
             except No:
                 self._alert(j, "REMINDER_NOT_SENT")
+
+    def _notice(self, j: Job) -> None:
+        """Paid a week ago and no report: the client hears it, once in the life of the job. All gates said yes in this
+        look; a trouble with this mail never keeps the audit waiting."""
+        waits = j.state in (st.AUDIT, st.DOCUMENT, st.RELEASE) or (j.state == st.DELIVERY and j.hold is not None)
+        if not waits or j.cancelled or j.stopped or _since(self.now(), j.paid_at) < LATE_AFTER:
+            return
+        mine = [(k, c.answer) for k, c in j.calls.items() if ":mail-late" in k]
+        again = j.key("mail-late" + (f"-to{j.addresses}" if j.addresses else ""))
+        if mine and mine[-1] != (again, None):  # answered; or lost in a former step or address: one is enough
+            return
+        try:
+            self._mail(j, "late", "audit_takes_longer")
+        except No:
+            self._alert(j, "NOTICE_NOT_SENT")
+        except Silent:
+            self._found.append("NOTICE_WAITS")
 
     # ---- the ten steps, the keeping time, the closing
     def _step_taken(self, j: Job) -> Found:

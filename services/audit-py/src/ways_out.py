@@ -80,6 +80,8 @@ WAITS = {
     "STORE_SCOPE_MISSING": Way("the client gives the missing read right", LONG),
     "STORE_TOKEN_HAS_WRITE_SCOPE": Way("the client gives a credential that can only read", LONG),
     "STORE_TOKEN_EXCESS_SCOPE": Way("the client gives a credential with the named read rights only", LONG),
+    "NOTICE_WAITS": Way("the mail provider answers", SOON),
+    "NOTICE_NOT_SENT": Way("nothing: Andre tells the client that his audit takes longer", SOON),
     "ORDERS_REFUSED": Way("nothing: Andre looks at the orders", DAY),
 }
 OTHER = Way("Andre looks at the service that is named", HOUR)

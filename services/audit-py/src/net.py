@@ -52,7 +52,7 @@ class Net:
     ):
         if not base_url.startswith(("http://", "https://")):
             raise ValueError("a neighbour's address must begin with http:// or https://")
-        if not all(headers.values()):
+        if any(v.strip() in ("", "Bearer") for v in headers.values()):
             raise ValueError("a neighbour's token is empty")
         self._base, self._sign = base_url.rstrip("/"), sign
         self._client = httpx.Client(

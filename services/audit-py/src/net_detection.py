@@ -86,15 +86,15 @@ def meaning(reason: str) -> No | NotYet | Silent:
     return No(reason) if reason in NO else Silent(reason)
 
 
-def reason_of(a: Answer, *path: str) -> str | None:
-    """The reason word at this place of a refusal, or None."""
+def reason_of(a: Answer, *path: str, any_word: bool = False) -> str | None:
+    """The reason word at this place of a refusal, or None. ``any_word``: also one that is not written as our codes."""
     try:
         got: Any = a.json()
     except Silent:
         return None
     for name in path:
         got = got.get(name) if isinstance(got, dict) else None
-    return got if isinstance(got, str) and code(got) == got else None
+    return got if isinstance(got, str) and (any_word or code(got) == got) else None
 
 
 class HttpDetection:

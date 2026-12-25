@@ -98,6 +98,7 @@ class World:
         self.scan_on_ledger = True
         self.size: dict = {}
         self.tried: set[str] = set()
+        self.andre: str | None = None
         self.late: set[str] = set()
         self.heard, self.says_time = 0, True  # how often the ledger was asked for the time only
         self.scan_client: str | None = None
@@ -129,6 +130,9 @@ class World:
         return out
 
     # ---- the service
+    def neighbours(self, near):
+        """For a test that puts a real client in."""
+
     def ledger(self):
         return LedgerS(self)
 
@@ -141,6 +145,7 @@ class World:
             FilesS(self),
             {"store_audit": StoreAudit(DetectionS(self), OrchestratorS(self)), "site_audit": SiteAudit(SeoS(self))},
         )
+        self.neighbours(near)
         desk = AuditDesk(
             self.folder,
             self.ledger(),
@@ -151,6 +156,7 @@ class World:
             lambda job: job in self.killed_jobs,
             link_key=KEY,
             settings=self.settings,
+            andre=self.andre,
         )
         for name in ("write_pending", "append_prepared", "clear_pending"):
             setattr(desk.log, name, self._numbered(name, getattr(desk.log, name)))
@@ -570,6 +576,9 @@ class SeoS(_S):
 
 
 class MailS(_S):
+    def compose(self, kind, data):
+        return {}
+
     def send(self, key, body):
         def effect():
             if body["kind"] == "report_is_ready" and token_sha(body["token"]) in self.w.late:

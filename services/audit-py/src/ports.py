@@ -71,6 +71,7 @@ class Finance(Protocol):
 
 
 class Mail(Protocol):
+    def compose(self, kind: str, data: dict) -> dict[str, str]: ...  # its words, saved before the first try
     def send(self, key: str, body: dict) -> dict: ...
 
 
