@@ -70,10 +70,10 @@ class First(landed.Landed):
 
     def test_the_first_claim_of_another_run_in_between(self):
         """It makes its whole claim after this command saw no registry: at the wait for the lock, and at every read of the key store."""
-        lock = sr.RegistryLock.locked
+        lock = sr.registry_locked
 
         def another():
-            with patch.object(sr.RegistryLock, "locked", staticmethod(lock)):
+            with patch.object(sr, "registry_locked", lock):
                 hit.append(self.claim(7))
         for at in ("the lock", "the key store"):
             self.never()
@@ -84,7 +84,7 @@ class First(landed.Landed):
                     another()
                 return lock(d)
             if at == "the lock":
-                with patch.object(sr.RegistryLock, "locked", staticmethod(locked)):
+                with patch.object(sr, "registry_locked", locked):
                     self.assertIsNone(self.claim(1))
                 self.assertEqual(hit, [None])
                 self.assertEqual(len(list(self.reg.iterdir())), 2)

@@ -2202,6 +2202,20 @@ def registry_link(prev, evidence_sha):
 
 REGISTRY_LOCK_WAIT_SECONDS = 5.0
 
+def registry_locked(d):
+    """A descriptor of the directory that holds an exclusive lock on it."""
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    deadline = time.monotonic() + REGISTRY_LOCK_WAIT_SECONDS
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                os.close(fd)
+                raise Refused('EVIDENCE_REGISTRY_BUSY') from None
+            time.sleep(0.05)
+
 class RegistryLock:
     """Exclusive flock on the evidence-used registry directory (created 0700 if missing): one claim at a time across
     runs that share the private root. Round 6: waits at most REGISTRY_LOCK_WAIT_SECONDS, then refuses
@@ -2216,7 +2230,7 @@ class RegistryLock:
                 return self  # round 7 (status): nothing to lock and nothing created; registry_state reads the anchor
             # Round 23 (N22, rt-splitsecond race_first_claim): there is nothing of the registry to lock yet, so whether there is one, and whether the key store knows
             # one, is asked under a lock on the directory it is made in: the first claim of another run is not seen half done.
-            above = self.locked(reg.parent)
+            above = registry_locked(reg.parent)
             try:
                 if not exists(reg):
                     need(keystore().get_registry(registry_id()) is None, 'EVIDENCE_REGISTRY_MISSING')  # round 22 (L9): never an empty one in the place of one that was moved away
@@ -2224,22 +2238,8 @@ class RegistryLock:
             finally:
                 os.close(above)
         need(is_kind(reg, stat.S_ISDIR), 'EVIDENCE_REGISTRY')
-        self.fd = self.locked(reg)
+        self.fd = registry_locked(reg)
         return self
-    @staticmethod
-    def locked(d):
-        """A descriptor of the directory that holds an exclusive lock on it."""
-        fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
-        deadline = time.monotonic() + REGISTRY_LOCK_WAIT_SECONDS
-        while True:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                return fd
-            except BlockingIOError:
-                if time.monotonic() >= deadline:
-                    os.close(fd)
-                    raise Refused('EVIDENCE_REGISTRY_BUSY') from None
-                time.sleep(0.05)
     def __exit__(self, *exc):
         if self.fd is not None:
             os.close(self.fd)
