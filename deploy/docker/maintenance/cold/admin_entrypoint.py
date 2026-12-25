@@ -2,17 +2,20 @@
 import os,sys,signal,threading,time,re
 from pathlib import Path
 from datetime import datetime,timezone
-ROLES={'coordinator','observer','trigger','repair','recover','recover-trigger'}
+ROLES={'coordinator','observer','trigger','repair','recover','recover-trigger','capacity'}
 REPAIRS={'inspect','retry-upload','resume-originals','resume-sealed','finish-cleanup','recover-catalog','finish-advance','finish-repaired-run','rearm-idle'}
 class Refused(ValueError):pass
 
 def configuration(env,argv):
  if not argv or argv[0]not in ROLES or env.get('BACKUP_LAUNCH_ENABLED')!='1':raise Refused('explicit fixed role required')
- if len(argv)!=(2 if argv[0]=='repair' else 1) or (argv[0]=='repair' and argv[1]not in REPAIRS):raise Refused('fixed role/command required')
+ if argv[0]=='capacity':
+  if not (argv[1:]==['seen'] or argv[1:2]==['status'] and len(argv)<=3 and all(re.fullmatch('[1-9][0-9]{0,5}',v) for v in argv[2:])):raise Refused('capacity status [clients] | capacity seen')
+ elif len(argv)!=(2 if argv[0]=='repair' else 1) or (argv[0]=='repair' and argv[1]not in REPAIRS):raise Refused('fixed role/command required')
  role=argv[0];token=env.get('BACKUP_COORD_TOKEN','')
  if not re.fullmatch('[0-9a-f]{64}',token):raise Refused('dedicated coordination credential required')
  result={'role':role,'token':token}
  if role=='repair':result['command']=argv[1]
+ if role=='capacity':result['capacity']=argv[1:]
  if role in ('coordinator','recover'):
   from capacity_policy import parse
   policy=parse(env.get('BACKUP_CAPACITY_POLICY'))
@@ -46,6 +49,17 @@ def volume():
   p.mkdir(mode=0o700,exist_ok=True)
  return root
 
+def capacity_watch(env,root,token,sender,stop):
+ """In a thread of its own; what goes wrong with it never keeps the observer from its backup alerts."""
+ try:
+  from capacity_policy import SETTING,initialize
+  if env.get(SETTING):initialize(env)
+  from capacity_watch import Watch
+  watch=Watch(root,token,sender.profile,sender)
+ except Exception as exc:
+  print('CAPACITY_WATCH_NOT_STARTED '+type(exc).__name__,flush=True);return None
+ threading.Thread(target=watch.run,args=(stop,),name='capacity-watch',daemon=True).start();return watch
+
 def main(env=None,argv=None):
  env=dict(os.environ if env is None else env);argv=sys.argv[1:] if argv is None else argv
  c=configuration(env,argv)
@@ -70,6 +84,12 @@ def main(env=None,argv=None):
   client=Client('coordinator','coordinator.railway.internal',27002,c['token'])
   print(canonical(operator_command(client,c['command'])).decode(),flush=True)
   return 0
+ if c['role']=='capacity':
+  import json
+  client=Client('observer','observer.railway.internal',27003,c['token']);said=c['capacity']
+  answer=client.call('/submit',{'action':'capacity-seen'}) if said==['seen'] else client.call('/status',{'kind':'capacity_status','clients':int(said[1]) if len(said)>1 else None})
+  print(json.dumps(answer,indent=1),flush=True)
+  return 0
  if c['role']=='trigger':
   client=Client('coordinator','coordinator.railway.internal',27002,c['token'])
   status=client.call('/status',{'kind':'scheduled_backup'});due=status['observer']['monitoring']['expected_due']
@@ -85,7 +105,7 @@ def main(env=None,argv=None):
   from cold_alerts import Alerts
   sender=Sender.from_environment(env)
   control=Control(root/'control/monitor.sqlite',c['token'],first_due=c['first_due'],cadence=86400,grace=900)
-  alerts=Alerts(control,root/'control/outbox',sender.profile,sender);srv=control.server();thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
+  alerts=Alerts(control,root/'control/outbox',sender.profile,sender);control.capacity=capacity_watch(env,root/'control',c['token'],sender,stop);srv=control.server();thread=threading.Thread(target=srv.serve_forever,daemon=True);thread.start()
   try:
    while not stop.wait(1):alerts.tick(datetime.now(timezone.utc))
   finally:srv.shutdown();srv.server_close();thread.join(3);control.close()

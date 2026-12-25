@@ -41,6 +41,26 @@ The persistent role continues owning ingress and coordination after recovery. St
 
 This is a recovery procedure, not an automatic rollout toggle. Missing catalog, incomplete member, unsupported payment-history interval or unavailable signed provider replay keeps admission closed. A synthetic local provider is not proof of live B2, Stripe or inbox operation.
 
+## How full the stores are (capacity watch)
+
+The observer asks the five owners once a day, read-only, for the bytes and the number of their source files and the free space of their volume
+(`capacity_watch.py`). It keeps no client out and stops no backup. Its state and its outbox are files of its own, so a full one never stands in the
+way of a backup. It mails through the same sender, to the same two addresses, with the subject `ZBM backup: DISK_PRESSURE`; the line `phase` says it all, for
+example `storage.EARLY.legal.files-16-of-32.days-left-40`:
+
+| Level | When | Mail |
+|---|---|---|
+| EARLY | half of a limit, or at most 42 days until it at the present pace | weekly |
+| URGENT | 80 % of a limit, or at most 14 days | daily |
+| FULL | over a limit: the services stay open, and there is no new backup of ANY store | daily |
+| `measurement.URGENT` | a store was not measured for 36 hours | daily |
+
+A mail repeats until the cause is gone or somebody says that he has seen it; when it gets worse it is told again. From a job on the private network with the
+coordination token: `admin_launcher.py capacity status` (or `capacity status 12` with the number of clients, for the growth per client) and
+`admin_launcher.py capacity seen`. The settings stand together at the top of `capacity_watch.py`. A raised cap must be given to the observer as
+`BACKUP_CAPACITY_POLICY` too; without it the observer warns of the caps approved in 2026. A dead observer sends nothing: only Railway's crash mail tells.
+Not yet proven: an answer of real owners on Railway, a real mail.
+
 ## Bounds and deferred proof
 
 The current profile is a measured first-client local envelope, not a general production quota or SLA. Source, repository, control-directory and incident limits fail closed; filesystem/free-space checks do not replace platform capacity proof. Mac limit adjustments do not authorize Railway changes. Preserve an exact last-good catalog and cold application keys outside the lost store. Restore must refuse insufficient capacity, missing keys or unavailable/corrupt remote data.
