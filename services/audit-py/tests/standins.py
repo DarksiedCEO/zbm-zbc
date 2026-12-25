@@ -492,7 +492,7 @@ class FinanceS(_S):
 
         return self.w.step("finance.replace", effect)
 
-    def close(self, request_id, invoice_id):
+    def close_pages(self, request_id, invoice_id):
         """Closes what is open now, whatever this id closed before. Proposed to Finance, not built there yet."""
 
         def effect():

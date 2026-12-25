@@ -4,7 +4,7 @@ A call returns (yes), raises ``No(code)``, ``NotYet(code)`` (somebody has to do 
 (timeout, 5xx, a body that cannot be read: it may or may not have taken effect). Text from outside is data: only the
 named fields are read, and a code that is not a short fixed word becomes ``REFUSED``.
 
-The real clients are the ``net_`` files; the tests bring stand-ins of the neighbours without one yet. No call here
+The real clients are the ``net_`` files; the tests bring stand-ins of the others. No call here
 has a place for Andre's approval token, and none may get one.
 """
 
@@ -66,7 +66,7 @@ class Finance(Protocol):
     def draft(self, request_id: str, body: dict) -> dict: ...
     def page(self, request_id: str, invoice_id: str) -> dict: ...
     def replace(self, request_id: str, invoice_id: str) -> dict: ...  # closes the open page, gives a new one
-    def close(self, request_id: str, invoice_id: str) -> dict: ...  # every open page; {"pages": closed|paid|being_paid}
+    def close_pages(self, request_id: str, invoice_id: str) -> dict: ...  # {"pages": closed | paid | being_paid}
     def status(self, invoice_id: str) -> dict: ...
     def find(self, request_id: str) -> dict: ...  # a read: is there an invoice for this request id?
 

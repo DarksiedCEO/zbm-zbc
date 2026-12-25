@@ -286,13 +286,13 @@ def test_an_open_page_is_closed_at_the_next_tick(w, why):
 @pytest.mark.parametrize("why", OVER)
 def test_a_payment_in_the_moment_before_the_close(w, why):
     desk, job, token = opened(w)
-    real = desk.near.finance.close
+    real = desk.near.finance.close_pages
 
     def close(rid, inv):
         w.pay(w.invoice(desk, job))
         return real(rid, inv)
 
-    desk.near.finance.close = close
+    desk.near.finance.close_pages = close
     OVER[why](w, desk, job)
     run(w, desk, times=3)
     j = desk.book.jobs[job]
@@ -317,13 +317,13 @@ def test_what_the_close_changed_is_acted_on_in_the_same_round(w):
 
 def test_a_bank_payment_under_way_at_the_close_is_waited_for(w):
     desk, job, token = opened(w)
-    real = desk.near.finance.close
+    real = desk.near.finance.close_pages
 
     def close(rid, inv):
         w.invoice(desk, job)["page"] = "being_paid"
         return real(rid, inv)
 
-    desk.near.finance.close = close
+    desk.near.finance.close_pages = close
     desk.cancel(job)
     run(w, desk, times=3)
     j = desk.book.jobs[job]
@@ -352,7 +352,7 @@ def test_not_sure_is_asked_again_and_never_read_as_closed(w, why, answer):
 def test_an_answer_that_is_no_known_word_is_not_sure(w):
     desk, job, token = opened(w)
     for body in ({}, {"pages": "unsure"}, {"pages": True}, [], None):
-        desk.near.finance.close = lambda rid, inv, body=body: body
+        desk.near.finance.close_pages = lambda rid, inv, body=body: body
         desk.cancel(job)
         run(w, desk)
         assert [c.get("answer") for c in closes(desk)] == [None] and desk.view(job)["waits_for"] == ["finance"]

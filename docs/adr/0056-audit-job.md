@@ -54,6 +54,11 @@ approves, pays, refunds or signs.
     switch is set back, the next press makes a new page. Finance gives every page 23 hours (`CHECKOUT_TTL`) and takes no other time.
 14. **An invoice that had a page and was not paid** cannot be voided at Finance today. The job ends as CLOSED_UNPAID once the page has
     ended; `view` says under `left` that the invoice is still issued and that this is Andre's. Money that arrives later is a finding.
+15. **Finance over the network** (`src/net_finance.py`). Its reason codes are in three groups: it ends by itself, Andre sets something, it
+    stands until his `continue`. A refusal in words only and a code nobody knows are never read as a no about money. A press that got no
+    page for an hour is told to Andre. Two routes Finance does not have yet answer "not offered yet": the closing of pages, which Andre
+    hears of and which is asked again every six hours, and the list of changes, which nothing calls yet. `tests/test_19_finance.py` runs
+    the job against finance-py's real app.
 
 ## Wiring in this version
 `open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `PortalDesk` (the portal's
