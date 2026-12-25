@@ -77,6 +77,26 @@ class Known(o22.Sitting):
         self.assertEqual(record["facts"]["alert_delivery_receipt_id"], ev["alert_delivery_receipt_id"])
         self.assertIn(json.dumps(ev["alert_delivery_receipt_id"]), record["note"])
 
+    def test_a_piece_of_a_value_or_a_value_with_a_word(self):
+        """Round 23, N13 (rt-labyrinth receipt_forms): short forms and labels of everything the run knows; honest receipts of several forms pass."""
+        ev = self.up_to(CONTROL)
+        ids = [i for i in self.on_disk(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")]
+        digests = self.on_disk(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
+        heads = [h.sr.sha(p.read_bytes()) for p in sorted(self.run.glob("rec-*.json"))]
+        i = next(x for x in ids if x in json.dumps(self.chain()[-3:]))
+        wrong = [i[:8], i[:13], i[-12:], "deployment:" + i, "id." + i.upper(), i.replace("-", "")[:20], digests[5][:12], digests[5][20:40], "image@" + digests[7][:9], rs.PRODUCTION[:8], "commit:" + rs.PRODUCTION[:7],
+                 *[x[:8] for x in heads], "head_" + heads[2][:8]]
+        before = self.state()
+        for v in wrong:
+            self.assertEqual(self.close(CONTROL, {**ev, "alert_delivery_receipt_id": v}), REUSED, v)
+        self.assertEqual(self.state(), before)
+        known = h.sr.known_values(h.sr.open_run(self.run, self.plan)[0], self.frozen)
+        places = {m[k:k + 8] for m in known if re.fullmatch("[0-9a-f-]{32,}", m) for k in range(len(m) - 7)}
+        self.assertLess(len(places), 45000)  # of 16 ** 8: 1 in 95,000
+        for honest in ("49a3999c-0ce1-4ea6-ab68-afcd6dc2e794", "re_9f8Kq2LmZx7Vb", "<20261224.101112.abc@mail.example.com>"[1:-1], "msg_2Zq9XwTt0Yb1", "delivered-2026-12-24T10:11:12Z"):
+            self.assertIsNone(h.sr.copied_from(honest, known), honest)
+        self.assertIsNone(self.close(CONTROL, {**ev, "alert_delivery_receipt_id": "49a3999c-0ce1-4ea6-ab68-afcd6dc2e794"}))
+
 
 if __name__ == "__main__":
     unittest.main()

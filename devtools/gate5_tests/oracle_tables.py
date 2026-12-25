@@ -1556,6 +1556,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'DIGEST_TAIL': 12,
                     'CAPTURE_WINDOW': {'seconds': 1800.0},
                     'CAPTURE_SKEW': {'seconds': 60.0},
+                    'MARK_LENGTH': 7,
+                    'KNOWN_MARK': {'re': '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|[0-9a-f]{40}', 'flags': 32},
                     'STATE_MISSING': 'WRITER_STATE_MISSING',
                     'COMMISSION_GUARD_EXTRA': {'set': ['staged_on_compliance', 'unrelated_staged_changes']},
                     'STOP_DEADLINE_SECONDS': 60.0,

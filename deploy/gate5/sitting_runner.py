@@ -4041,7 +4041,10 @@ def verify_facts(kind, ev, d, frozen, step=None, ctx=None, evidence_sha=None, no
                 note += judge_deployments(ev if key is None else ev[key], known, frozen)
         facts = with_ids(facts, ids)
     if closing == 'control-activation':  # round 22 (K38): last, because an id of the plan is named by the rule before it
-        need(ev['alert_delivery_receipt_id'].casefold() not in known_values(run_of(d, ctx), frozen), 'ALERT_RECEIPT_REUSED')
+        copied = copied_from(ev['alert_delivery_receipt_id'], known_values(run_of(d, ctx), frozen))
+        if copied:
+            raise refused_with('ALERT_RECEIPT_REUSED', [{'your_receipt': ev['alert_delivery_receipt_id'], 'this_run_knows': copied, 'how': 'it is, is a part of, or contains a value of this run '
+                                                         '(an id, a digest, a commit, a chain head or a name). Take the id of the delivered test alert from the mail provider\'s own page'}])
     capture_gate(kind, ev, None if EVIDENCE_KINDS[kind].when == 'none' else run_of(d, ctx), step or STEP_OF_KIND[kind], now)
     if closing in HEALTH_STEPS:
         facts = {**(facts or {}), 'health_read_at': instant_of(ev['captured_at'])}
@@ -4954,8 +4957,26 @@ def known_values(run, frozen):
     sha256 that stands anywhere in its plan, its manifest or its records, its chain head, the seed, and the names of services and steps."""
     text = json.dumps([frozen, run.m, list(run.chain)]).casefold()
     head = getattr(run.chain, 'head_sha', ZERO)
-    return {*recorded_strings(run), *re.findall('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|[0-9a-f]{40}', text), head, head[:8],
+    return {*recorded_strings(run), *KNOWN_MARK.findall(text), head, head[:8],
             SEED_SHA256, *freeze_plan.ALL_SERVICES, *BY_NAME}
+
+MARK_LENGTH = 7  # a short commit; nothing shorter is recognised
+
+def copied_from(value, known):
+    """The value of this run that a typed one was copied from, or None: it is that value, or (round 23, N13, rt-labyrinth receipt_forms) a piece of an id, digest, commit or
+    chain head, with or without a word before it (deployment:<id>, the first 12 of a digest), or it contains one. An honest receipt of the mail provider is a random UUID: it is one piece, so by chance it is never refused (it would have to be a known id).
+    Of another form, with a random piece of 8 hex characters: about 1 in 100,000 (the test counts the places); a new test alert has a new id."""
+    v = value.casefold()
+    if v in known:
+        return v
+    marks = {m for k in known if KNOWN_MARK.fullmatch(k) for m in (k, k.replace('-', ''))}
+    pieces = [p for p in {v, *re.split('[^0-9a-z-]+', v)} if len(p) >= MARK_LENGTH]
+    for m in sorted(marks):
+        if m in v or any([p in m for p in pieces]):
+            return m
+    return None
+
+KNOWN_MARK = re.compile('[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|[0-9a-f]{40}')
 
 def production_readback(services, run, names, step, now, redeployed=(), ledger=None):
     """Per service: repo, production branch, full production commit, the repoint image digest, and its deployment (see

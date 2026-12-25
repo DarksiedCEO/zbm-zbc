@@ -1507,6 +1507,7 @@ from the network (a partial or shallow clone) refuses `MERGE_COMMIT_UNVERIFIABLE
 together. It does not say that production will do what the plan expects.
 
 **Before the repoint.**
+  [Round 23] Also a piece of an id, digest, commit or chain head of this run (from 7 characters on), with or without a word before it (`deployment:<id>`), or a value that contains one.
 - Fetch origin/main and the reviewed head (full clone). The lane must NOT be merged yet (`MERGE_ALREADY_ON_MAIN`), and main
   must not have a commit the reviewed head lacks (`MAIN_MOVED_NOT_IN_REVIEWED_HEAD`: bring main into the lane, review again,
   freeze again). From this begin until the merge, nobody merges anything else to main: the runner cannot prevent it, and a
