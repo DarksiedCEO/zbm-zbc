@@ -543,6 +543,18 @@ WORDS: dict[str, Plain] = {
         "Read it, then release it, or stop the order.",
         HE_WAITS,
     ),
+    "REPORT_NEEDS_ANDRE/COMPLETE": Plain(
+        "A report is ready for you to check",
+        "A client's report is done, and it could judge everything. He does not get it before you release it.",
+        "Read it, then release it or reject it. If you reject it, the audit is made again.",
+        HE_WAITS,
+    ),
+    "REPORT_NEEDS_ANDRE/PARTLY_AND_REJECTED_TWICE": Plain(
+        "A report is ready for you to check, for the last time. It could judge only a part",
+        "Some of its questions have no answer. You rejected two before, so this one cannot be rejected.",
+        "Read what is missing, then release it, or stop the order.",
+        HE_WAITS,
+    ),
     "REPORT_NEEDS_ANDRE/PARTLY": Plain(
         "A report is ready for you to check. It could judge only a part",
         "Some of its questions have no answer. He does not get it before you release it.",

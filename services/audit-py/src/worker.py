@@ -154,7 +154,7 @@ class Worker:
         now = self.now()
         if j.ended or j.state == st.DELIVERED:
             money = j.money_moved or j.since
-            days = [j.since + self.set.keep, money + self.set.warn, money + self.set.last]
+            days = [(j.kept_since or j.since) + self.set.keep, money + self.set.warn, money + self.set.last]
             days += [j.link.expires_at] if j.link_lives else []
             return min([DAILY, *(max(1.0, (day - now) / timedelta(minutes=1)) for day in days if day > now)])
         quiet = _since(now, j.since).total_seconds()
@@ -479,7 +479,11 @@ class Worker:
 
     def keeping_is_over(self, j: Job) -> bool:
         """By the clock, whether or not a look has deleted anything yet."""
-        return j.trimmed or (j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep)
+        return j.trimmed or (j.state == st.DELIVERED and self.kept_for(j) <= timedelta(0))
+
+    def kept_for(self, j: Job) -> timedelta:
+        """How long the report of a delivered order can still be opened by anybody."""
+        return self.set.keep - _since(self.now(), j.kept_since or j.since)
 
     def order_is_over(self, j: Job) -> bool:
         """By the clock alone. In PAYMENT Finance has a word too: a payment on its way keeps the order open."""
@@ -878,8 +882,11 @@ class Worker:
 
     def why_not(self, j: Job) -> str | None:
         """Why this store cannot be audited, as it was measured."""
-        said = [c.facts.get("reason") for k, c in j.calls.items() if ":measure" in k and c.answer == "yes"]
-        return (said[-1] or None) if said else None
+        said = [c.facts for k, c in j.calls.items() if ":measure" in k and c.answer == "yes"]
+        if not said or not said[-1].get("reason"):
+            return None
+        missing = ", ".join(said[-1].get("missing") or [])
+        return said[-1]["reason"] + (f": no {missing}" if missing else "")
 
     def _put_off(self, mine: list[Call]) -> bool:
         """The last answer was "later", and that time has not come."""
@@ -1044,15 +1051,16 @@ class Worker:
                 "token_sha256": token_sha(token),
                 "report_sha256": j.report_sha,
                 "request": self._save(j, {"token": token}),
-                "expires_at": iso(self.now() + self.set.link),
+                "expires_at": iso(
+                    self.now() + (min(self.set.link, self.kept_for(j)) if j.kept_since else self.set.link)
+                ),
             }
             self._last_look(j)
             self.write("link_published", j, still=self._same_words(j), **link)
             self._own_link[j.id] = link["token_sha256"]
         token = self._saved(j, j.link.request)["token"]
-        days = max(
-            1, int((j.link.expires_at - self.now()) / timedelta(days=1) + 0.05)
-        )  # it may have waited since it was made
+        left = (j.link.expires_at - self.now()) / timedelta(days=1)  # it may have waited since it was made
+        days = max(1, int(left + 0.05))
         self._mail(
             j, f"report{j.links}", "report_is_ready", lambda b: self._opens(j, b["token"]), token=token, days=days
         )

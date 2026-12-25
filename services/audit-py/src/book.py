@@ -114,6 +114,7 @@ class Job:
     result_sha: str | None = None
     report_sha: str | None = None
     complete: str | None = None  # the report's own word: did it judge everything? yes, partly, no
+    kept_since: datetime | None = None  # the keeping time counts from here: a new link to the same person moves nothing
     delivered: bool = False  # once, for good
     money_word: str = ""  # Finance's last words about the money, and a seal of the amounts
     money_mark: str = ""
@@ -307,6 +308,8 @@ class Book:
         j.act, j.again_for, j.silent, j.silent_since = None, None, None, None
         j.send_again = False
         j.delivered = j.delivered or j.state == DELIVERED
+        if j.state == DELIVERED and j.kept_since is None:
+            self._when(j, "kept_since", at)
         if j.state not in (DELIVERY, DELIVERED):
             self._end_link(j)
 
@@ -406,6 +409,8 @@ class Book:
         self._requested(j, d)
         self.lost.acted(j.id, "address")
         j.contact_sha, j.addresses = d["contact"], j.addresses + 1
+        if d["reason"] != "NEW_LINK":  # another person may read it, for the whole time
+            j.kept_since = None
         if j.state in (DELIVERY, DELIVERED):  # new keys: a new link and a new message
             j.tries[DELIVERY] = j.tries.get(DELIVERY, 0) + 1
             j.send_again = j.state == DELIVERED

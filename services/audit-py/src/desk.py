@@ -383,7 +383,9 @@ class AuditDesk:
     def link_is_over(self, j: Job) -> bool:
         """He has had his report, and its link does not open it any more: Andre may give a new one."""
         try:
-            return j.state == st.DELIVERED and not (j.link_lives and self.worker.now() < j.link.expires_at)
+            if j.state != st.DELIVERED or self.worker.kept_for(j) < timedelta(days=2):
+                return False
+            return not (j.link_lives and self.worker.now() < j.link.expires_at)
         except ClockUnsure:
             return False
 
@@ -489,7 +491,9 @@ class AuditDesk:
         if cause == "REPORT_NEEDS_ANDRE":
             if j.complete == "no":
                 return "NOTHING_JUDGED"
-            return "REJECTED_TWICE" if j.rejects >= 2 else "PARTLY" if j.complete == "partly" else None
+            if j.complete == "partly":
+                return "PARTLY_AND_REJECTED_TWICE" if j.rejects >= 2 else "PARTLY"
+            return "REJECTED_TWICE" if j.rejects >= 2 else "COMPLETE" if j.complete == "yes" else None
         if cause == j.hold:
             return j.hold_detail
         if cause == "STORE_CANNOT_BE_READ":

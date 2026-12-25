@@ -100,10 +100,11 @@ def read_private(path: Path, limit: int) -> bytes | None:
         return None
     except OSError as exc:
         raise CannotSay(f"a kept file could not be opened ({type(exc).__name__})") from None
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
+        os.close(fd)
+        raise CannotSay("a kept file is not what was written")
     with os.fdopen(fd, "rb") as fh:
-        st = os.fstat(fh.fileno())
-        if not stat.S_ISREG(st.st_mode) or st.st_size > limit:
-            raise CannotSay("a kept file is not what was written")
         try:
             return fh.read(limit + 1)
         except OSError as exc:

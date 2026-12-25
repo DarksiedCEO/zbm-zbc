@@ -11,6 +11,7 @@ from datetime import timedelta
 from ports import NewTry, No, NotYet, Result, Silent, code
 
 
+NOTHING = "NOTHING_TO_AUDIT"  # ``missing``: what the store has none of, so that a question of the report finds nothing
 # the store itself cannot be audited, and nobody can change that: the order ends before the invoice
 TOO_MUCH = frozenset(
     {
@@ -19,6 +20,7 @@ TOO_MUCH = frozenset(
         "MORE_TIME_THAN_LIMIT",
         "STORE_QUERY_TOO_COSTLY",
         "STORE_CURRENCY_UNSUPPORTED",
+        NOTHING,
     }
 )
 # the client can give the right: he is reminded, and has his 14 days
@@ -90,7 +92,10 @@ class StoreAudit:
             raise NotYet("AUDIT_CHECKS_OFF", timedelta(hours=1))
         if word == "no" and why not in TOO_MUCH:
             raise No(why)  # not about the store itself: Andre decides, and nobody tells the client that it is his store
-        return {"readable": word, "orders": orders, "reason": why if word == "no" else ""}
+        said = {"readable": word, "orders": orders, "reason": why if word == "no" else ""}
+        if said["reason"] == NOTHING and isinstance(body.get("missing"), list):
+            said["missing"] = [m for m in ("orders", "products", "menus") if m in body["missing"]]
+        return said
 
     def ready(self, limit: float | None = None) -> list[str]:
         return self.orchestrator.dry_run(limit)
