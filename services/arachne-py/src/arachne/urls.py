@@ -19,6 +19,8 @@ _UNRESERVED = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 _ESCAPE = re.compile(r"%([0-9A-Fa-f]{2})|%")
 _IGNORED = re.compile(r"[\t\r\n]")
 _SESSION_PATH = re.compile(r";(?:jsessionid|phpsessid)=[^/;?]*", re.I)
+PARAMETERS_MAX = 3
+_CODE = re.compile(r"(?=[^/]*\d)(?=[^/]*[A-Za-z])[A-Za-z0-9]{8,}")   # letters and digits mixed: made by a machine
 _LABEL = re.compile(r"[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?")
 
 
@@ -116,6 +118,18 @@ def parse(href: str, base: str | None = None) -> Url:
         raise BadUrl("too long")
     ordered = sorted(pairs, key=lambda p: p.partition("=")[0])          # stable: a=2&a=1 keeps its order
     return Url(url, origin + ("?" + "&".join(ordered) if ordered else ""), host, gate_key(host))
+
+
+def pattern(url: str) -> str:
+    """The form an address shares with others made by the same rule: numbers and codes in the path are blanks, so is
+    the last segment, and a parameter counts by its name alone. More than three parameters are one form: a filter that
+    keeps adding names would otherwise never repeat."""
+    parts = urlsplit(url)
+    names = sorted({p.partition("=")[0] for p in parts.query.split("&") if p})
+    segments = ["#" if _CODE.fullmatch(s) else re.sub(r"\d+", "N", s) for s in parts.path.split("/") if s]
+    if names:
+        return "/" + "/".join(segments) + "?" + ("&".join(names) if len(names) <= PARAMETERS_MAX else "+")
+    return "/" + "/".join([*segments[:-1], "*"] if segments else [])
 
 
 def repeats(path: str) -> bool:

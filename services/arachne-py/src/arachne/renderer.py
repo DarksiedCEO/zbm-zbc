@@ -208,7 +208,9 @@ class _Page:
         method, p, session = message.get("method"), message.get("params", {}), message.get("sessionId")
         if method == "Fetch.requestPaused":
             self.waiting.append(p)
-        elif method == "Page.loadEventFired":
+        elif method == "Page.loadEventFired" or (method == "Page.frameStoppedLoading" and self.given
+                                                 and p["frameId"] == self.frame):
+            # the second alone comes when a script wanted to leave the page: its load event is then never sent
             self.loaded, self.quiet_since = True, time.monotonic()
         elif method == "Page.javascriptDialogOpening":
             self.pipe.send("Page.handleJavaScriptDialog", {"accept": False}, session)
@@ -273,7 +275,7 @@ class _Page:
                 return self.fulfil(number, got.status, {**got.headers, "location": got.redirect_to}, b"")
             why = got.state.lower()
         self.blocked[why] += 1
-        if why in ("navigation", "frame"):             # "no content" leaves the page standing; an error would replace it
+        if why in ("navigation", "frame"):             # "no content" leaves the page standing, an error would not
             return self.fulfil(number, 204, {}, b"")
         self.pipe.send("Fetch.failRequest", {"requestId": number, "errorReason": "BlockedByClient"}, self.session)
         return None

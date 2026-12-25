@@ -1,0 +1,93 @@
+"""Pages without end that look real, and catalogues that only look endless."""
+
+import hashlib
+
+import pytest
+
+from arachne.reader import Reader
+from arachne.urls import pattern
+from test_engine import HOME, link, prose
+
+
+@pytest.mark.parametrize("url, form", [
+    ("/", "/"), ("/about", "/*"), ("/p/hat", "/p/*"), ("/p/12/red", "/p/N/*"), ("/visit-0/?sid=9f", "/visit-N?sid"),
+    ("/shop?page=2&sort=x", "/shop?page&sort"), ("/x?a=1&b=1&c=1&d=1", "/x?+"), ("/s/9f8e7d6c5b/cart", "/s/#/*")])
+def test_the_form_of_an_address(url, form):
+    assert pattern(HOME + url) == form
+
+
+def endless(prefix, make):
+    """A page with words of its own whose links lead to ever new addresses."""
+    def page(h):
+        n = hashlib.sha256(h.path.encode()).hexdigest()[:8]
+        return f"<title>View {n}</title><h1>View {n}</h1>" + prose(n) + link(*make(h.path, n), "/")
+    return page
+
+
+TRAPS = {
+    "session": lambda path, n: [f"/visit-0/?sid={n}{i}" for i in range(2)],
+    "calendar": lambda path, n: [f"/visit-0/?month={int(path.split('=')[-1]) + d}" for d in (1, -1)],
+    "filters": lambda path, n: [f"{path}{'&'}f{path.count('=') * 3 + i}=on" for i in range(3)],
+    "two that feed each other": lambda path, n: [f"/{'b' if path.startswith('/visit') else 'visit-0'}/?sid={n}{i}"
+                                                 for i in range(2)],
+    "paths": lambda path, n: [f"/visit-0/{n}{i}a/" for i in range(2)],
+}
+
+
+@pytest.mark.parametrize("name", TRAPS)
+def test_a_trap_of_real_looking_pages_is_closed_by_its_structure_and_the_site_is_whole(rig, site, tmp_path, name):
+    start = {"calendar": "/visit-0/?month=5", "paths": "/visit-0/1/"}.get(name, "/visit-0/?sid=1")
+    site["/"] = link(start, *(f"/p{i}" for i in range(30)))
+    for i in range(30):
+        site[f"/p{i}"] = prose(i) + link(f"/p{(i + 1) % 30}", start)
+    site["*"] = lambda h: endless("", TRAPS[name])(h) if h.path.startswith(("/visit-0/", "/b/")) else (404, {}, "")
+    crawl, state = rig.go(pattern_samples=20)
+    assert state == "COMPLETE" and len(site.paths()) < 31 + 140
+    assert all(f"/p{i}" in site.paths() for i in range(30))
+    reader = Reader(tmp_path / "data", "acme")
+    closed = reader.summary(crawl)["closed_patterns"]
+    reader.close()
+    assert closed and all(c["pattern"].startswith(("/visit-N", "/b")) and c["read"] >= 10 for c in closed)
+    assert sum(c["left_out"] for c in closed) > 0
+
+
+def catalogue(site, products, related, listing):
+    site["/"] = link("/shop?page=1")
+    pages = (products + listing - 1) // listing
+    for i in range(products):
+        near = [f"/item?id={(i * 7919 + k * 104729) % products}" for k in range(related)]
+        site[f"/item?id={i}"] = f"<title>Item {i}</title>" + prose(i, 12) + link(*near)
+    for n in range(1, pages + 1):
+        shown = [f"/item?id={i}" for i in range((n - 1) * listing, min(n * listing, products))]
+        site[f"/shop?page={n}"] = link(*shown, *([f"/shop?page={n + 1}"] if n < pages else []))
+
+
+@pytest.mark.parametrize("related, listing", [(0, 5), (3, 5), (3, 60)])
+def test_a_catalogue_of_one_pattern_is_read_whole(rig, site, related, listing):
+    catalogue(site, 300, related, listing)
+    crawl, state = rig.go(pattern_samples=20)
+    assert state == "COMPLETE" and rig.store.closed(crawl) == set()
+    assert len([p for p in site.paths() if p.startswith("/item")]) == 300
+
+
+def test_what_a_closed_pattern_left_out_is_read_when_an_ordinary_page_names_it(rig, site):
+    way = [f"/{chr(97 + i // 26)}{chr(97 + i % 26)}/x" for i in range(30)]
+    site["/"] = link("/visit-0/?sid=1", way[0])
+    site["/visit-0/"] = endless("", lambda p, n: [f"/visit-0/?sid={int(p.split('=')[1]) + 1}"])
+    for here, there in zip(way, way[1:]):
+        site[here] = prose(here) + link(there)
+    site[way[-1]] = link("/visit-0/?sid=12", "/visit-0/?sid=900")
+    crawl, _ = rig.go(pattern_samples=10)
+    assert "/visit-0/?sid=12" in site.paths() and "/visit-0/?sid=900" in site.paths()
+    assert "/visit-0/?sid=901" not in site.paths()
+
+
+def test_the_ceiling_holds_when_no_rule_sees_the_trap(rig, site):
+    def page(h):
+        n = hashlib.sha256(h.path.encode()).hexdigest()
+        word = "".join(chr(97 + int(c, 16)) for c in n[:10])
+        return prose(n) + link(*(f"/{word}{k}/{word}/{k}" for k in "xyz"))
+    site["*"] = page
+    site["/robots.txt"], site["/sitemap.xml"] = "", (404, {}, "")
+    crawl, state = rig.go(max_pages=60)
+    assert state == "BUDGET" and len(site.paths()) == 60 and rig.store.crawl(crawl)["stopped_by"] == "max_pages"

@@ -24,7 +24,7 @@ def _agreement(name: str, given: object, more: set[str]) -> None:
 @dataclass(frozen=True)
 class Config:
     max_requests: int = 20_000             # everything that is sent: pages, robots.txt, sitemaps, checks, sub-requests
-    max_pages: int = 5_000
+    max_pages: int = 5_000                 # the ceiling no trap can pass, whatever the rules below make of it
     max_wire_bytes: int = 5 * 1024 ** 3
     max_urls: int = 200_000                # known addresses; more are counted as dropped
     max_seconds: int = 6 * 3600
@@ -36,6 +36,7 @@ class Config:
     max_hops: int = 10
     chain_max: int = 50                    # near copies of the page before, in a row
     same_max: int = 200                    # pages with the same words, before links found only there are left alone
+    pattern_samples: int = 100             # pages of one address pattern that lead only to more of the same
     tries: int = 3
     render: bool = False
     render_seconds: int = 45               # for one page, waiting for the host's turn included

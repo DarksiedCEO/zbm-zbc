@@ -47,6 +47,14 @@ class Reader:
         return {r[0]: r[1] for r in self.store.all(
             "SELECT reason, count(*) FROM url WHERE crawl=? AND state=? GROUP BY reason", crawl, state)}
 
+    def _closed(self, crawl: str) -> list[dict]:
+        """Address patterns that led only to more of themselves: how many were read and how many left alone."""
+        return [{"pattern": name, "read": self._of(crawl, name, "DONE"), "left_out": self._of(crawl, name, "SKIPPED")}
+                for name in sorted(self.store.closed(crawl))]
+
+    def _of(self, crawl: str, name: str, state: str) -> int:
+        return self.store.one("SELECT count(*) FROM url WHERE crawl=? AND pattern=? AND state=?", crawl, name, state)[0]
+
     def summary(self, crawl: str) -> dict:
         c = self.store.crawl(crawl)
         states = self.store.all("SELECT state, count(*) FROM url WHERE crawl=? GROUP BY state", crawl)
@@ -59,7 +67,7 @@ class Reader:
             "created_at": _time(c["created"]),
             "finished_at": _time(c["finished"]), "counts": {r[0]: r[1] for r in states}, "pages": pages,
             "skipped": self._by_reason(crawl, "SKIPPED"), "failed": self._by_reason(crawl, "FAILED"),
-            "urls_dropped": c["urls_dropped"], "requests": c["requests"],
+            "closed_patterns": self._closed(crawl), "urls_dropped": c["urls_dropped"], "requests": c["requests"],
             "requests_by_purpose": json.loads(c["purposes"]), "wire_bytes": c["wire_bytes"], "renders": c["renders"],
             "repeated_after_crash": c["repeated"], "soft_404_site": bool(c["soft_404"]),
             "lastmod_trusted": None if c["lastmod_trusted"] is None else bool(c["lastmod_trusted"]),

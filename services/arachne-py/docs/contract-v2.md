@@ -34,7 +34,7 @@ Seed with `http://shop.test/`. `--delay 0` is accepted with `--loopback-test` on
 | `kind` | `PAGE`; `CHECK` (status only: the answer's headers are read, its body is not downloaded); `SITEMAP`; `PROBE` |
 | `found_by` | what led here first: `seed`, `link`, `redirect`, `sitemap`, `canonical`, `hreflang`, `form`, `asset`, `probe`. Not `link` = no page read so far links to it; use the `link` records to be sure |
 | `state` | `DONE` (an answer is stored), `FAILED` (no answer after all tries), `SKIPPED` (never requested), `QUEUED` (not reached) |
-| `reason` | for FAILED: a fetch state (`TIMEOUT`, `REFUSED_ADDRESS`, `TOO_LARGE`, ...). For SKIPPED: `ROBOTS`, `DEPTH`, `TRAP_REPEAT`, `TRAP_CHAIN`, `TRAP_SAME`, `HOPS` |
+| `reason` | for FAILED: a fetch state (`TIMEOUT`, `REFUSED_ADDRESS`, `TOO_LARGE`, ...). For SKIPPED: `ROBOTS`, `DEPTH`, `TRAP_REPEAT`, `TRAP_CHAIN`, `TRAP_SAME`, `TRAP_PATTERN`, `HOPS` |
 | `status` | HTTP status of the last answer; can also be set on FAILED |
 | `outcome` | `FETCHED`, `NOT_MODIFIED` (304), `CARRIED` (sitemap says unchanged, no request sent) |
 | `fetched_at`, `checked_at` | when these bytes were received (a 304 or carried page keeps the old time); when we last asked the site or its sitemap |
@@ -106,12 +106,13 @@ services/seo-py/src/marcus/sources.py, with these rulings from this side:
 ## `summary`
 `state` (`RUNNING`, `COMPLETE`, `BUDGET` + `stopped_by`, `KILLED`, `HOST_REFUSING`, `WAITING_LEDGER`), `complete`
 (true only if nothing is left QUEUED and nothing was dropped), `counts` by state, `skipped` by reason, `failed` by
-reason, `urls_dropped`, `requests`, `requests_by_purpose`, `wire_bytes`, `renders`, `repeated_after_crash`,
+reason, `closed_patterns` [{pattern, read, left_out}] (addresses made by one rule that led only to more of the same; a page
+missing from such a pattern says nothing), `urls_dropped`, `requests`, `requests_by_purpose`, `wire_bytes`, `renders`, `repeated_after_crash`,
 `soft_404_site`, `lastmod_trusted`, `per_1000_pages` {requests, wire_bytes, renders, seconds}.
 **Absence is a finding only when `complete` is true.**
 
 ## Changes
-- `links[].place` and `alt`, `links_feed`, `checked_at`, `lastmod`, `page_date`, `links_other`, the pace: added on Dec 24
+- `links[].place` and `alt`, `links_feed`, `checked_at`, `lastmod`, `page_date`, `links_other`, the pace, `closed_patterns`, `TRAP_PATTERN`: added on Dec 24
   after v2 was announced; nothing announced was changed or removed.
 - **v2** (Dec 24, 2026, before any code read v1; from the benchmark engineer's eight gaps): records for canonical,
   hreflang and GET-form targets, `found_by`; `forms[].action_kind` and `check`; `tel` is now a list of objects;

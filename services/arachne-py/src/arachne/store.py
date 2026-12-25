@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from arachne.urls import Url
+from arachne.urls import Url, pattern
 
 TENANT = re.compile(r"[a-z][a-z0-9-]{1,39}")               # seo-py's tenant ids
 STATES = ("QUEUED", "LEASED", "FETCHED", "RENDER", "DONE", "FAILED", "SKIPPED")
@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS url(
   crawl TEXT NOT NULL REFERENCES crawl(id), key TEXT NOT NULL, seq INTEGER NOT NULL, url TEXT NOT NULL,
   gate TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, priority INTEGER NOT NULL,
   depth INTEGER, chain INTEGER NOT NULL DEFAULT 0, hops INTEGER NOT NULL DEFAULT 0, found_on TEXT, found_by TEXT,
+  pattern TEXT NOT NULL DEFAULT '', bred INTEGER NOT NULL DEFAULT 0,
   in_sitemap INTEGER NOT NULL DEFAULT 0, lastmod TEXT, attempts INTEGER NOT NULL DEFAULT 0,
   read_attempts INTEGER NOT NULL DEFAULT 0, not_before REAL NOT NULL DEFAULT 0, token TEXT,
   sent INTEGER NOT NULL DEFAULT 0, forced INTEGER NOT NULL DEFAULT 0,
@@ -52,6 +53,12 @@ CREATE TABLE IF NOT EXISTS blob(sha TEXT PRIMARY KEY, size INTEGER NOT NULL, z B
 CREATE TABLE IF NOT EXISTS template(
   crawl TEXT NOT NULL, id TEXT NOT NULL, judged INTEGER NOT NULL DEFAULT 0, needed INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(crawl, id)) STRICT;
+CREATE TABLE IF NOT EXISTS pattern(
+  crawl TEXT NOT NULL, name TEXT NOT NULL, dry INTEGER NOT NULL DEFAULT 0, wet INTEGER NOT NULL DEFAULT 0,
+  closed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(crawl, name)) STRICT;
+CREATE TABLE IF NOT EXISTS echo(
+  crawl TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, PRIMARY KEY(crawl, name, key)) STRICT, WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS url_pattern ON url(crawl, pattern, state);
 CREATE TABLE IF NOT EXISTS asset(
   crawl TEXT NOT NULL, key TEXT NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, sha TEXT NOT NULL,
   PRIMARY KEY(crawl, key)) STRICT;
@@ -96,6 +103,7 @@ class Found:
     found_by: str = "link"
     lastmod: str | None = None
     in_sitemap: bool = False
+    bred: bool = False             # found on a page of its own pattern, or on one that such a page led to
     skip: str | None = None        # known and counted, never requested
 
     @property
@@ -231,9 +239,11 @@ class TenantStore(Db):
                 else:
                     con.execute(
                         "INSERT INTO url(crawl, key, seq, url, gate, kind, state, reason, priority, depth, chain, hops,"
-                        " found_on, found_by, in_sitemap, lastmod) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        " found_on, found_by, in_sitemap, lastmod, pattern, bred)"
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (crawl, f.url.key, count, f.url.url, f.url.gate, f.kind, "SKIPPED" if f.skip else "QUEUED",
-                         f.skip, f.priority, f.depth, f.chain, f.hops, f.found_on, f.found_by, f.in_sitemap, f.lastmod))
+                         f.skip, f.priority, f.depth, f.chain, f.hops, f.found_on, f.found_by, f.in_sitemap, f.lastmod,
+                         pattern(f.url.key), f.bred))
                     count += 1
                     new += 1
             if dropped:
@@ -248,12 +258,34 @@ class TenantStore(Db):
         if f.depth is not None and (old["depth"] is None or f.depth < old["depth"]):
             con.execute("UPDATE url SET depth=?, priority=min(priority, ?), found_on=coalesce(found_on, ?)"
                         " WHERE crawl=? AND key=?", (f.depth, f.priority, f.found_on, *where))
+        if not f.bred:                             # an ordinary page vouches for it
+            con.execute("UPDATE url SET bred=0 WHERE crawl=? AND key=? AND bred=1", where)
         if f.kind == "PAGE" and old["kind"] == "CHECK" and old["state"] == "QUEUED":
             con.execute("UPDATE url SET kind='PAGE', priority=? WHERE crawl=? AND key=?", (f.priority, *where))
         trap = old["state"] == "SKIPPED" and old["reason"] != "ROBOTS"
         if trap and f.skip is None:                # a trap led here first, an ordinary page links to it too
             con.execute("UPDATE url SET state='QUEUED', reason=NULL, chain=?, priority=?, depth=?, found_on=?"
                         " WHERE crawl=? AND key=?", (f.chain, f.priority, f.depth, f.found_on, *where))
+
+    def note_pattern(self, crawl: str, name: str, others: bool, known: list[str], samples: int) -> None:
+        """A page of this pattern led to new ones of it. It was dry if it led to nothing else: to no new page of another
+        pattern, and to no page known from elsewhere that this pattern had not yet led to. When enough were read and
+        nine in ten were dry, the pattern is closed: its own offspring is no longer asked for."""
+        with self.tx() as con:
+            echoes = con.executemany("INSERT OR IGNORE INTO echo VALUES(?,?,?)",
+                                     [(crawl, name, key) for key in known]).rowcount
+            dry = not others and echoes <= 0
+            con.execute("INSERT OR IGNORE INTO pattern(crawl, name) VALUES(?,?)", (crawl, name))
+            con.execute("UPDATE pattern SET dry=dry+?, wet=wet+? WHERE crawl=? AND name=?",
+                        (int(dry), int(not dry), crawl, name))
+            shut = con.execute("UPDATE pattern SET closed=1 WHERE crawl=? AND name=? AND closed=0 AND dry>=? AND"
+                               " dry>=9*wet", (crawl, name, samples)).rowcount
+            if shut:
+                con.execute("UPDATE url SET state='SKIPPED', reason='TRAP_PATTERN' WHERE crawl=? AND pattern=?"
+                            " AND bred=1 AND state='QUEUED' AND in_sitemap=0", (crawl, name))
+
+    def closed(self, crawl: str) -> set[str]:
+        return {r["name"] for r in self.all("SELECT name FROM pattern WHERE crawl=? AND closed=1", crawl)}
 
     def gates(self, crawl: str, after: str = "") -> Iterator[str]:
         """Hosts with something queued, each once, by index jumps (never a scan of the queue)."""

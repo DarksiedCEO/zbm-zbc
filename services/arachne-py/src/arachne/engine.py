@@ -13,6 +13,7 @@ import time
 import zlib
 from collections import deque
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -553,15 +554,7 @@ class Crawl:
 
     def _links(self, row: sqlite3.Row, extract: dict, sketch: list[str], facts: dict) -> list[Found]:
         """Every address this page gives, with the reason for the ones that will not be asked for."""
-        parent = self.store.row(self.id, urls.parse(row["found_on"]).key) if row["found_on"] else None
-        copy = parent is not None and parent["sketch"] is not None and words.alike(sketch, json.loads(parent["sketch"]))
-        chain = row["chain"] + 1 if copy else 0
-        same = self.store.one("SELECT count(*) FROM url WHERE crawl=? AND skeleton=?", self.id, facts["skeleton"])[0]
-        depth = (row["depth"] or 0) + 1
-        trap = "DEPTH" if depth > self.config.max_depth else "TRAP_CHAIN" if chain >= self.config.chain_max \
-            else "TRAP_SAME" if same >= self.config.same_max else None
-        base = {"found_on": row["url"], "chain": chain, "depth": depth}
-        out: dict[str, Found] = {}
+        depth, out = (row["depth"] or 0) + 1, {}
 
         def add(href: str, by: str, outside: bool, kind: str = "PAGE") -> None:
             try:
@@ -571,8 +564,10 @@ class Crawl:
             inside = urls.in_scope(url, self.hosts)
             if url.key in out or not (inside or outside):
                 return
-            skip = "TRAP_REPEAT" if inside and urls.repeats(url.path) else trap if inside else None
-            out[url.key] = Found(url, kind=kind if inside else "CHECK", found_by=by, skip=skip, **base)
+            skip = None if not inside else "DEPTH" if depth > self.config.max_depth else \
+                "TRAP_REPEAT" if urls.repeats(url.path) else None
+            out[url.key] = Found(url, kind=kind if inside else "CHECK", found_by=by, skip=skip, found_on=row["url"],
+                                 depth=depth)
 
         for link in extract["links"]:
             add(link["url"], "link", self.config.check_external)
@@ -586,7 +581,48 @@ class Crawl:
         if self.config.check_assets:
             for href in [*extract["assets"], *(i["url"] for i in extract["images"])]:
                 add(href, "asset", self.config.check_external, "CHECK")
-        return list(out.values())
+        return self._without_traps(row, list(out.values()), sketch, facts["skeleton"])
+
+    def _line(self, row: sqlite3.Row) -> list[sqlite3.Row]:
+        """This page and the three it was found through."""
+        line = [row]
+        while len(line) < 4 and line[-1]["found_on"]:
+            up = self.store.row(self.id, urls.parse(line[-1]["found_on"]).key)
+            if up is None:
+                break
+            line.append(up)
+        return line
+
+    def _without_traps(self, row: sqlite3.Row, found: list[Found], sketch: list[str], skeleton: str) -> list[Found]:
+        """Marks what a site without end would have us ask for next.
+
+        A catalogue is told from a trap by what else its pages do: they lead to pages of other patterns, or to pages
+        known from elsewhere, because the set is finite. Pages that only ever lead to new ones of their own kind are a
+        trap, whatever they are called and whatever they say. The other two rules find it sooner when the pages are also
+        copies: of the page before, or word for word of many. Neither holds for a page that leads somewhere else."""
+        line = self._line(row)
+        kin, passed = {r["pattern"] for r in line}, {r["key"] for r in line}
+        names = {f.url.key: urls.pattern(f.url.key) for f in found}
+        known = {f.url.key for f in found if self.store.row(self.id, f.url.key) is not None}
+        own = {k for k, name in names.items() if name in kin}
+        new = {f.url.key for f in found if f.kind == "PAGE" and f.skip is None} - known
+        others = bool(new - own)
+        parent = line[1]["sketch"] if len(line) > 1 else None
+        copy = not others and parent is not None and words.alike(sketch, json.loads(parent))
+        chain = row["chain"] + 1 if copy else 0
+        same = self.store.one("SELECT count(*) FROM url WHERE crawl=? AND skeleton=?", self.id, skeleton)[0]
+        trap = None if others else "TRAP_CHAIN" if chain >= self.config.chain_max \
+            else "TRAP_SAME" if same >= self.config.same_max else None
+        if new & own and len(line) > 1:
+            elsewhere = [f.url.key for f in found if f.kind == "PAGE" and f.url.key in known - passed]
+            self.store.note_pattern(self.id, row["pattern"], others, elsewhere, self.config.pattern_samples)
+        shut = self.store.closed(self.id)
+        out = []
+        for f in found:
+            key, page = f.url.key, f.kind == "PAGE"
+            left = trap or ("TRAP_PATTERN" if key in own and names[key] in shut and key not in known else None)
+            out.append(replace(f, chain=chain, bred=page and key in own, skip=f.skip or (left if page else None)))
+        return out
 
     # ------------------------------------------------------------------------------------------------- sitemaps
 
