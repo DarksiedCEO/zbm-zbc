@@ -4,6 +4,7 @@ from Finance at the moment it is said, a cause that comes back is a new cause, a
 import ast
 import builtins
 import hashlib
+import importlib.util
 import io
 import json
 import re
@@ -817,9 +818,9 @@ def test_a_client_id_is_one_for_every_service():
         "a" * 65,
     ]
     assert all(map(intake.is_client, ids)) and not any(map(intake.is_client, bad))
-    source = (services / "legal-py/src/textguard.py").read_text()
-    scope = {}
-    exec(compile(source, "textguard", "exec"), scope)  # Legal's own function
+    spec = importlib.util.spec_from_file_location("legal_textguard", services / "legal-py/src/textguard.py")
+    legal = importlib.util.module_from_spec(spec)  # Legal's own function
+    spec.loader.exec_module(legal)
     rules = {
         "finance-py/src/models.py": r'CLIENT_ID_RE = re\.compile\(r"(.*?)"\)',
         "compliance-py/src/api.py": r're\.fullmatch\(r"(.*?)", client_id\)',
@@ -828,7 +829,7 @@ def test_a_client_id_is_one_for_every_service():
     for path, where in rules.items():
         rule = re.compile(re.search(where, (services / path).read_text())[1])
         assert all(rule.fullmatch(i) for i in ids), path
-    assert not any(scope["ip_in"](i) for i in ids) and all(scope["ip_in"](i) for i in bad[2:5])
+    assert not any(legal.ip_in(i) for i in ids) and all(legal.ip_in(i) for i in bad[2:5])
 
 
 # ---- the store that has nothing to judge (point 20)
