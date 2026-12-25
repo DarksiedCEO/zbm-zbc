@@ -578,8 +578,9 @@ def test_a_closing_job_waits_for_the_void_the_page_and_the_access(w):
     inv = w.invoice(desk, job)
     tap(desk, "stop", job, desk.book.jobs[job].n)
     good = {"status": "void", "page": "ended"}
+    w.always["finance.close"] = "silent"  # nobody says that the open page is closed
     for bad, connected in (
-        ({"status": "issued"}, False),
+        ({"status": "issued", "page": "none"}, False),  # it never had a page: Finance lets Andre void it
         ({"page": "open"}, False),
         ({"page": "being_paid"}, False),
         ({}, True),

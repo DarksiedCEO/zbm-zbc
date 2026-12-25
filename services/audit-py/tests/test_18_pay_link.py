@@ -6,11 +6,13 @@ import logging
 import threading
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 from pathlib import Path
 
 import pay_desk as D
 import pay_link as P
 import pytest
+from clock import parse_iso
 from errors import Unavailable
 from ports import No
 from standins import Killed, World, correct, door, order, pay_tokens, tap, tokens
@@ -244,98 +246,311 @@ def test_opening_the_link_brings_no_look(w):
     assert w.count["finance.status"] <= before + 1
 
 
-# ---- what becomes of a Stripe page that is open already
+# ---- no money for an order that is over: an open page is closed
 def opened(w, day=0.0):
     desk, job, token = ready(w)
     quiet(w, desk, day)
     assert desk.pay.start(token)[0] == "page"
+    desk.tick()
     return desk, job, token
 
 
-STOPS = {
-    "stop": (0, lambda w, desk, job: tap(desk, "stop", job, desk.book.jobs[job].n)),
-    "cancel": (0, lambda w, desk, job: desk.cancel(job)),
-    "late": (13.95, lambda w, desk, job: w.clock.advance(hours=2)),
+OVER = {
+    "stop": lambda w, desk, job: tap(desk, "stop", job, desk.book.jobs[job].n),
+    "cancel": lambda w, desk, job: desk.cancel(job),
+    "late": lambda w, desk, job: w.clock.advance(days=14),
+    "kill": lambda w, desk, job: w.killed_jobs.add(job),
+    "no ALLOW": lambda w, desk, job: (w.allow.update({"shop-1": False}), desk.nudge(job)),
 }
+ENDS_JOB = ("stop", "cancel", "late")
 
 
-@pytest.mark.parametrize("how", STOPS)
-def test_an_open_page_stays_payable_after_a_stop_a_cancel_or_the_deadline_and_the_money_goes_back(w, how):
-    """The job asks nobody to close the page, and nobody does: Stripe ends it after 23 hours. What is paid until then is
-    found, no audit begins, and Andre is told to refund it."""
-    day, then = STOPS[how]
-    desk, job, token = opened(w, day)
-    then(w, desk, job)
-    quiet(w, desk, 1 / 24)
-    j = desk.book.jobs[job]
-    assert j.state == "CLOSING" and w.invoice(desk, job)["page"] == "open" and "finance.replace" not in w.count
-    assert desk.pay.start(token)[0] in ("ended", "not_now")
-    w.clock.advance(hours=20)
-    w.pay(w.invoice(desk, job))
-    quiet(w, desk, 2 / 24)
-    assert j.state == "REFUND_DUE" and "REFUND_IS_DUE" in j.alerts and w.live == [] and j.result_sha is None
-    w.take_back(w.invoice(desk, job))
-    quiet(w, desk, 0.3)
-    assert j.state == "REFUNDED"
+def closes(desk):
+    return [r["data"] for r in desk.log.records if ":close" in r["data"].get("key", "")]
 
 
-def test_a_closing_job_whose_page_ended_unpaid_waits_for_andre(w):
-    """Finance voids no invoice that ever had a payment page (finance-py test_invoice_void.py,
-    test_any_checkout_history_refuses). So this job does not end by itself: Andre's stop with a reason ends it."""
+@pytest.mark.parametrize("why", OVER)
+def test_an_open_page_is_closed_at_the_next_tick(w, why):
     desk, job, token = opened(w)
+    OVER[why](w, desk, job)
+    desk.tick()
+    assert w.invoice(desk, job)["page"] == "ended" and w.count["finance.close"] == 1
+    asked, answered = closes(desk)
+    assert answered["answer"] == "yes" and answered["facts"] == {"pages": "closed"}
+    run(w, desk, times=5)
+    assert w.count["finance.close"] == 1 and desk.pay.start(token)[1] is None  # nothing is open: nobody is asked again
+    j = desk.book.jobs[job]
+    assert j.state == ("CLOSING" if why in ENDS_JOB else "PAYMENT")
+
+
+@pytest.mark.parametrize("why", OVER)
+def test_a_payment_in_the_moment_before_the_close(w, why):
+    desk, job, token = opened(w)
+    real = desk.near.finance.close
+
+    def close(rid, inv):
+        w.pay(w.invoice(desk, job))
+        return real(rid, inv)
+
+    desk.near.finance.close = close
+    OVER[why](w, desk, job)
+    run(w, desk, times=3)
+    j = desk.book.jobs[job]
+    assert closes(desk)[-1]["facts"] == {"pages": "paid"} and j.money_seen and w.live == []
+    assert "detection.sync" not in w.count
+    if why in ENDS_JOB:
+        assert j.state == "REFUND_DUE" and "REFUND_IS_DUE" in j.alerts
+        w.take_back(w.invoice(desk, job))
+        run(w, desk, times=3)
+        assert j.state == "REFUNDED"
+    else:
+        assert (j.state, j.hold) == ("PAYMENT", "KILL_SWITCH" if why == "kill" else "NOT_ALLOWED")
+
+
+def test_a_bank_payment_under_way_at_the_close_is_waited_for(w):
+    desk, job, token = opened(w)
+    real = desk.near.finance.close
+
+    def close(rid, inv):
+        w.invoice(desk, job)["page"] = "being_paid"
+        return real(rid, inv)
+
+    desk.near.finance.close = close
     desk.cancel(job)
-    desk.tick()
-    w.invoice(desk, job)["page"] = "ended"
-    w.connected["shop-1"] = False
-    quiet(w, desk, 60)
+    run(w, desk, times=3)
     j = desk.book.jobs[job]
-    assert j.state == "CLOSING" and desk.view(job)["waits_for"] == ["INVOICE_IS_TO_BE_VOIDED"]
-    tap(desk, "stop", job, j.n, reason="PAGE_ENDED_UNPAID")
-    desk.tick()
-    assert j.state == "CLOSED_BY_ANDRE"
+    assert closes(desk)[-1]["facts"] == {"pages": "being_paid"} and w.count["finance.close"] == 1
+    assert j.state == "CLOSING" and desk.view(job)["waits_for"] == ["MONEY_ON_ITS_WAY"]
 
 
-def test_money_on_an_open_page_after_andre_closed_the_job_is_told_to_him(w):
+@pytest.mark.parametrize("why", OVER)
+@pytest.mark.parametrize("answer", ["silent", "lost"])
+def test_not_sure_is_asked_again_and_never_read_as_closed(w, why, answer):
     desk, job, token = opened(w)
+    w.always["finance.close"] = answer
+    OVER[why](w, desk, job)
+    run(w, desk, times=4)
+    j = desk.book.jobs[job]
+    if answer == "silent":  # nothing happened there: the page is still open
+        assert w.count["finance.close"] >= 4 and w.invoice(desk, job)["page"] == "open"
+        assert len(closes(desk)) == 1 and desk.view(job)["waits_for"] == ["finance"]
+        assert j.state == ("CLOSING" if why in ENDS_JOB else "PAYMENT") and "PROVIDER_SILENT" in j.alerts
+        w.always.clear()
+        run(w, desk, times=2)
+        assert len({c["key"] for c in closes(desk)}) == 1 and closes(desk)[-1]["answer"] == "yes"
+    assert w.invoice(desk, job)["page"] == "ended"
+
+
+def test_an_answer_that_is_no_known_word_is_not_sure(w):
+    desk, job, token = opened(w)
+    for body in ({}, {"pages": "unsure"}, {"pages": True}, [], None):
+        desk.near.finance.close = lambda rid, inv, body=body: body
+        desk.cancel(job)
+        run(w, desk)
+        assert [c.get("answer") for c in closes(desk)] == [None] and desk.view(job)["waits_for"] == ["finance"]
+
+
+def test_a_refused_close_is_told_and_asked_again_after_an_hour(w):
+    desk, job, token = opened(w)
+    w.always["finance.close"] = "no NO_SUCH_CALL"
+    tap(desk, "stop", job, desk.book.jobs[job].n)
+    for _ in range(6):
+        desk.tick()
+        desk.nudge(job)
+    j = desk.book.jobs[job]
+    assert w.count["finance.close"] == 1 and j.state == "CLOSING" and "PAGE_NOT_CLOSED" in j.alerts
+    assert "PAGE_NOT_CLOSED" in desk.view(job)["waits_for"]
+    run(w, desk, times=2)
+    assert w.count["finance.close"] == 2
+    w.always.clear()
+    run(w, desk, times=2)
+    assert w.invoice(desk, job)["page"] == "ended"
+
+
+def test_a_second_stop_while_the_close_is_not_sure_ends_the_job_and_the_page_is_closed_all_the_same(w):
+    desk, job, token = opened(w)
+    w.always["finance.close"] = "silent"
     tap(desk, "stop", job, desk.book.jobs[job].n)
     desk.tick()
     tap(desk, "stop", job, desk.book.jobs[job].n, reason="I_TAKE_IT_ON_ME")
     desk.tick()
-    w.pay(w.invoice(desk, job))
-    quiet(w, desk, 2.1)  # an ended job is looked at once a day: one look finds the money, the next one tells
-    j = desk.book.jobs[job]
-    assert j.state == "CLOSED_BY_ANDRE" and j.finding and "MONEY_MOVED_AFTER_THE_END" in j.alerts
+    assert desk.book.jobs[job].state == "CLOSED_BY_ANDRE" and w.invoice(desk, job)["page"] == "open"
+    w.always.clear()
+    run(w, desk, times=2)
+    assert w.invoice(desk, job)["page"] == "ended"
 
 
-def test_an_open_page_under_the_kill_switch_stays_payable_and_the_job_waits_with_the_money(w):
+def test_a_press_at_the_same_time_as_the_stop(w):
+    """Finance is at work on the page when Andre stops. Nobody gets the page, and it is closed."""
+    desk, job, token = ready(w)
+    at_work, go, real = threading.Event(), threading.Event(), desk.near.finance.page
+
+    def page(rid, inv):
+        out = real(rid, inv)
+        at_work.set()
+        go.wait(10)
+        return out
+
+    desk.near.finance.page = page
+    with ThreadPoolExecutor(2) as pool:
+        press = pool.submit(desk.pay.start, token)
+        assert at_work.wait(10)
+        tap(desk, "stop", job, desk.book.jobs[job].n)
+        tick = pool.submit(desk.tick)
+        go.set()
+        assert press.result(20) == ENDED
+        tick.result(20)
+    run(w, desk, times=2)
+    assert w.invoice(desk, job)["page"] == "ended" and w.count["finance.close"] == 1 and w.wrong == []
+
+
+def test_the_kill_switch_during_a_press_hands_out_no_page(w):
+    desk, job, token = ready(w)
+    during(desk, "page", lambda: w.killed_jobs.add(job))
+    assert desk.pay.start(token) == NOT_NOW
+    desk.tick()
+    assert w.invoice(desk, job)["page"] == "ended"
+
+
+@pytest.mark.parametrize("why", ["kill", "no ALLOW"])
+def test_after_the_switch_is_set_back_the_same_link_gives_a_new_page_and_a_second_close_closes_it(w, why):
     desk, job, token = opened(w)
-    w.killed_jobs.add(job)
-    quiet(w, desk, 1 / 24)
-    w.pay(w.invoice(desk, job))
-    quiet(w, desk, 1)
-    j = desk.book.jobs[job]
-    assert (j.state, j.hold) == ("PAYMENT", "KILL_SWITCH") and "detection.sync" not in w.count
-    assert "finance.replace" not in w.count
-    w.killed_jobs.clear()
+    for n in (1, 2):
+        OVER[why](w, desk, job)
+        desk.tick()
+        assert w.invoice(desk, job)["page"] == "ended" and w.count["finance.close"] == n
+        w.killed_jobs.clear()
+        w.allow["shop-1"] = True
+        run(w, desk, times=2)
+        assert desk.pay.start(token)[0] == "page" and w.invoice(desk, job)["pages"] == n + 1
+    assert len({c["key"] for c in closes(desk)}) == 2 and len(pay_mails(w)) == 1
     w.walk(desk, job, to="DELIVERED")
-    assert j.state == "DELIVERED"  # paid once, delivered once; or Andre stops it, as below
+    assert w.wrong == []
 
 
-def test_an_open_page_after_allow_is_withdrawn(w):
-    """Finance closes it at its next hourly run (svc_stripe.job_stripe_sessions). Paid before that, Compliance holds the
-    money: nothing is delivered, and no refund is suggested while it is held."""
+def test_the_kill_switch_and_the_deadline_do_not_wait_for_a_seldom_look(w):
     desk, job, token = opened(w)
-    w.allow["shop-1"] = False
-    quiet(w, desk, 1 / 24)
+    quiet(w, desk, 0.9)  # looks are hourly now
+    w.killed_jobs.add(job)
+    desk.tick()
+    assert w.invoice(desk, job)["page"] == "ended"
+    w.killed_jobs.clear()
+    desk.tick()
     j = desk.book.jobs[job]
-    assert (j.state, j.hold) == ("PAYMENT", "NOT_ALLOWED") and "finance.replace" not in w.count
+    assert j.hold is None
+    quiet(w, desk, 12.95)
+    assert desk.pay.start(token)[0] == "page" and j.state == "PAYMENT"  # asked for on the last day
+    late = None
+    for minute in range(0, 6 * 60):
+        desk.tick()
+        if w.invoice(desk, job)["page"] == "ended":
+            late = minute
+            break
+        w.clock.advance(minutes=1)
+    (since,) = [parse_iso(r["at"]) for r in kinds(desk, "moved") if r["data"]["to"] == "PAYMENT"]
+    held = [parse_iso(r["at"]) for r in desk.log.records if r["kind"] in ("held", "lifted")][-2:]
+    age = w.clock.now() - since - (held[1] - held[0])
+    assert late and timedelta(days=14) <= age <= timedelta(days=14, minutes=2)
+
+
+@pytest.mark.parametrize("why", ENDS_JOB)
+def test_a_closed_unpaid_job_ends_although_finance_voids_no_invoice_that_had_a_page(w, why):
+    """finance-py test_invoice_void.py, test_any_checkout_history_refuses. The job does not wait for ever; what is left,
+    and for whom, stands in the view, also after a restart, until a look sees the void."""
+    desk, job, token = opened(w)
+    OVER[why](w, desk, job)
+    w.connected["shop-1"] = False
+    run(w, desk, times=2)
+    assert desk.book.jobs[job].state == "CLOSED_UNPAID" and w.invoice(desk, job)["status"] == "issued"
+    desk.close()
+    desk = w.desk()
+    left = desk.view(job)["left"]
+    assert list(left) == ["INVOICE_STAYS_ISSUED"] and left["INVOICE_STAYS_ISSUED"]["who"] == "Andre"
+    assert desk.take(order("order-0002"))  # and the client may order again
+    w.invoice(desk, job)["status"] = "void"
+    run(w, desk, minutes=DAY, times=2)
+    assert desk.view(job)["left"] == {} and len(kinds(desk, "invoice_void")) == 1
+
+
+def test_an_invoice_that_never_had_a_page_is_still_waited_for(w):
+    desk, job, token = ready(w)
+    w.connected["shop-1"] = False
+    desk.cancel(job)
+    run(w, desk, times=5)
+    assert desk.view(job)["waits_for"] == ["INVOICE_IS_TO_BE_VOIDED"] and "finance.close" not in w.count
+    assert list(desk.view(job)["left"]) == ["INVOICE_STAYS_ISSUED"]
+    w.invoice(desk, job)["status"] = "void"
+    run(w, desk, times=8)
+    assert desk.book.jobs[job].state == "CLOSED_UNPAID" and desk.view(job)["left"] == {}
+
+
+def test_money_after_the_job_closed_itself_is_told_to_andre(w):
+    desk, job, token = opened(w)
+    desk.cancel(job)
+    w.connected["shop-1"] = False
+    run(w, desk, times=2)
+    assert desk.book.jobs[job].state == "CLOSED_UNPAID"
     w.pay(w.invoice(desk, job))
-    w.invoice(desk, job)["held"] = True
-    quiet(w, desk, 0.1)
-    assert j.hold == "MONEY_HELD" and "detection.sync" not in w.count and w.live == []
-    tap(desk, "stop", job, j.n)
-    quiet(w, desk, 0.1)
-    assert j.state == "REFUND_DUE" and "NO_REFUND_NOW" in j.alerts and "REFUND_IS_DUE" not in j.alerts
+    quiet(w, desk, 2.1)
+    j = desk.book.jobs[job]
+    assert j.finding and "MONEY_MOVED_AFTER_THE_END" in j.alerts
+
+
+def stopping(w, why):
+    """The page is open, then the order is over; a restart after every kill, until nothing is open any more."""
+    for _ in range(12):
+        desk = None
+        try:
+            desk = w.desk()
+            job = desk.take(order())
+            j = desk.book.jobs[job]
+            if not w.over:
+                w.walk(desk, job, to="PAYMENT")
+                desk.tick()
+                assert w.press(desk, job)[0] == "page"
+                w.start, w.over = len(w.points), True
+            if why == "kill" or (why == "stop" and not j.stopped) or (why == "cancel" and not j.cancelled):
+                OVER[why](w, desk, job)
+            for _ in range(4):
+                desk.tick()
+                w.clock.advance(minutes=61)
+            if w.invoice(desk, job)["page"] == "ended":
+                return desk, job
+        except (Killed, Unavailable):
+            pass
+        finally:
+            if desk:
+                desk.close()
+    raise AssertionError("still open")
+
+
+@pytest.mark.parametrize("why", ["stop", "cancel", "kill"])
+def test_killed_at_every_point_of_the_close(tmp_path, why):
+    plain = World(tmp_path / "plain")
+    plain.over = False
+    stopping(plain, why)
+    names = plain.points[plain.start :]
+    assert "before finance.close" in names and "after finance.close" in names
+    for i in range(1, len(names) + 1):
+        w = World(tmp_path / str(i))
+        w.over, w.arm = False, i
+        desk, job = armed(w, why)
+        where = f"{i}: {names[i - 1]}"
+        assert w.invoice(desk, job)["pages"] == 1 and w.wrong == [] and w.count["finance.close"] <= 2, where
+        assert len({c["key"] for c in closes(desk)}) == 1, where
+
+
+def armed(w, why):
+    """``stopping`` with the kill at the ``w.arm``-th point after the order is over."""
+    point = w.point
+
+    def count(name):
+        if w.over and w.kill_at is None and w.arm:
+            w.kill_at, w.arm = w.start + w.arm, 0
+        point(name)
+
+    w.point = count
+    return stopping(w, why)
 
 
 def test_never_a_page_after_money_was_seen_whatever_finance_says_later(w):

@@ -167,6 +167,7 @@ FAULTY = CALLS + [
     "files.trim_job",
     "finance.find",
     "finance.replace",
+    "finance.close",
     "detection.status",
     "detection.sync",
     "orchestrator.scan",

@@ -222,7 +222,7 @@ def test_every_hold_and_every_cause_of_waiting_has_its_way_out():
 def _all_silent(w):
     for name in ("legal.accepted", "compliance.read", "compliance.request", "finance.draft", "finance.page"):
         w.always[name] = "silent"
-    for name in ("finance.status", "finance.find", "finance.replace", "detection.status", "detection.sync"):
+    for name in ("finance.status", "finance.find", "finance.replace", "finance.close", "detection.status", "detection.sync"):
         w.always[name] = "silent"
     for name in ("orchestrator.scan", "detection.report", "mail.send"):
         w.always[name] = "silent"

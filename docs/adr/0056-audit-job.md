@@ -46,11 +46,14 @@ approves, pays, refunds or signs.
     has no token and claims nothing. Two kinds of mail, `payment_page` (the first) and `reminder_payment`, both `{to, kind, token}`: the
     mail service builds `https://<portal>/pay/<token>`; there is no `url`.
     A press that finds or may bring money makes the looks frequent for some hours; an opening does not.
-    **A payment page that is open already** is not closed by a stop, a cancel, the deadline or the kill switch: Finance is not told of
-    them, and Stripe ends the page after 23 hours. Money paid until then is found and goes to REFUND_DUE (after `CLOSED_BY_ANDRE` it is a
-    finding; under the kill switch the job holds with it). When Compliance withdraws ALLOW, Finance's hourly job closes the page. An
-    invoice that ever had a page cannot be voided at Finance, so such a job in CLOSING ends only by Andre's stop with a reason. Open
-    decision: a route at Finance that closes the pages, and a void once they are closed unpaid.
+13. **No money for an order that is over** (`pay_link.close_if_over`). When Finance's status says that a page is open and the job is on its
+    way to an end or at one (Andre's stop, the client's cancel, the deadline), under the kill switch, or no longer allowed, Finance is
+    asked to close every page of the invoice: a call with intent and answer. `closed`, `paid` and `being_paid` are answers; anything else
+    is "not sure", which is asked again and never read as closed. What was paid in the last moment goes to REFUND_DUE, or waits with the
+    job under the kill switch. The switch is compared at every tick; the deadline has a look of its own. The link itself stays: when the
+    switch is set back, the next press makes a new page. Finance gives every page 23 hours (`CHECKOUT_TTL`) and takes no other time.
+14. **An invoice that had a page and was not paid** cannot be voided at Finance today. The job ends as CLOSED_UNPAID once the page has
+    ended; `view` says under `left` that the invoice is still issued and that this is Andre's. Money that arrives later is a finding.
 
 ## Wiring in this version
 `open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `PortalDesk` (the portal's

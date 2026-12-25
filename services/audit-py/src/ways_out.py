@@ -20,6 +20,7 @@ LONG = "within six hours"
 class Way:
     needs: str  # what ends it by itself
     again: str  # when the job looks again
+    who: str = ""  # for what is left after an end: whose it is
 
 
 HOLDS = {
@@ -50,6 +51,10 @@ WAITS = {
     "MONEY_ON_ITS_WAY": Way("the payment arrives or fails", SOON),
     "MONEY_UNCLEAR": Way("Andre settles it at Finance", HOUR),
     "ADDRESS_NEEDS_NEW_PAGE": Way("Finance closes the old page and gives a new one", HOUR),
+    "PAGE_NOT_CLOSED": Way("Finance closes the open payment page, or Stripe ends it after 23 hours", HOUR),
+    "INVOICE_STAYS_ISSUED": Way(
+        "the invoice is void at Finance. While Finance voids none that had a payment page, it stays in its books", DAY, "Andre"
+    ),
     "AUDIT_TAKES_LONG": Way("the audit ends", SOON),
     "NEEDS_ANDRE": Way("Andre does his part at the service that is named", SOON),
     "REPORT_NEEDS_ANDRE": Way("Andre releases or rejects the report", SOON),

@@ -242,7 +242,8 @@ class World:
         elif s == st.RELEASE and j.report_sha and not j.act:
             tap(desk, "release", job, j.n, sha256=j.report_sha)
         elif s == st.CLOSING and j.invoice:
-            self.invoice(desk, job).update(status="void", page="ended")
+            if self.invoice(desk, job)["pages"] == 0:  # Finance voids no invoice that ever had a page
+                self.invoice(desk, job)["status"] = "void"
         if s in (st.DELIVERED, st.CLOSING) or j.ended:
             self.connected[j.client] = False
 
@@ -487,6 +488,17 @@ class FinanceS(_S):
             return {"url": f"https://checkout.stripe.com/c/pay/{invoice_id}/{i['pages']}"}
 
         return self.w.step("finance.replace", effect)
+
+    def close(self, request_id, invoice_id):
+        """Closes what is open now, whatever this id closed before. Proposed to Finance, not built there yet."""
+
+        def effect():
+            i = self.w.invoices[invoice_id]
+            if i["page"] == "open":
+                i["page"] = "ended"
+            return {"pages": "paid" if i["money_seen"] else "being_paid" if i["page"] == "being_paid" else "closed"}
+
+        return self.w.step("finance.close", effect)
 
     def find(self, request_id):
         def effect():
