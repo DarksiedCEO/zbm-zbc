@@ -282,8 +282,8 @@ class Order(Base):
 
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
-    "stop_without_the_records": 2, "left_the_question": 1, "whose_stop": 2, "sitting1_is_stopped": 1, "clock_not_before": 1, "Command.how_it_stands": 1,  # what is printed
-    "guard_says": 1, "guard_doubt": 1,  # what the guard file says, for the screen and for its doubt file: the evidence itself is not changed
+    "stop_without_the_records": 3, "_close_locked": 1, "left_the_question": 1, "whose_stop": 2, "sitting1_is_stopped": 1, "clock_not_before": 1, "Command.how_it_stands": 1,  # what is printed
+    "write_doubt": 2, "guard_in_form": 3, "guard_fatal_first": 1, "guard_faults": 1,  # a doubt file and lines of a refusal: the guard itself is not changed
     "onetime_not_lost": 1,  # the claims of one run, less those its prepared bytes account for
     "stop_sighted": 1,  # the names of markers, each once
     "_verify_kind": 9, "images_before_check": 4, "held_images": 1,
@@ -292,7 +292,7 @@ COPIES = {
     "repoint_check": 4, "production_readback": 2,  # the rows, each with its instant, for the one deployment rule
     "with_ids": 2, "verify_facts": 3, "typed_commits": 1, "known_before": 1,  # facts, not evidence
     # not evidence: the plan, the model that check_baseline returned, records, constants and printed objects
-    "": 3, "limited": 1, "begin_screen": 1, "must_run_first": 1, "status": 1, "_begin": 5, "confirm_replaced": 1, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
+    "": 4, "limited": 1, "begin_screen": 1, "must_run_first": 1, "status": 1, "_begin": 5, "confirm_replaced": 1, "services_changed": 1, "_run_writer.on_ready": 1, "binding_check": 1, "expected_after": 1, "export_for": 2, "frozen_names": 1, "mac": 1,
     "phase_effects": 1, "plan_converges": 3, "with_parts": 1, "writer_budget": 1, "onetime_not_lost": 1,  # (the last: the claims of the registry; round 23, N16)
     # the rehearsal makes evidence; it takes none
     "Rehearsal.apply": 1, "Rehearsal.begin_evidence": 3, "Rehearsal.binding": 2, "Rehearsal.close_evidence": 1, "Rehearsal.closing": 7,

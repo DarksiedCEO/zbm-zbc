@@ -392,8 +392,9 @@ class Judge(r19f.Files):
                  11: signed(n=11, facts=["x"]), 12: signed(n=12, step=["x"]), 13: signed(n=13, guard_captured_at="x"), 14: signed(n=14, facts=[["x"]]), 15: json.dumps({**good, "n": 15}), 16: signed(n=16)}
         for n, text in files.items():
             (self.run / ("guard-doubt-%04d.json" % n)).write_text(text)
+        (self.run / "guard-doubt-0020.json").symlink_to("/nowhere")
         said = sr.status(self.run)["guard_doubts"]
-        self.assertEqual([x.get("not_proven") for x in said], [None, "it is not as this run wrote it", "it is empty", *["it is not as this run wrote it"] * 12, None, *["it is not as this run wrote it"] * 2, None])
+        self.assertEqual([x.get("not_proven") for x in said], [None, "it is not as this run wrote it", "it is empty", *["it is not as this run wrote it"] * 12, None, *["it is not as this run wrote it"] * 2, None, "it is not as this run wrote it"])
         self.assertIs(sr.status(self.run)["stopped"], False)
 
     def test_a_guard_older_than_a_doubt(self):
@@ -435,7 +436,7 @@ class Admission(r18b.Runs):
     """USURPER-3: every begin shows the doubts of the run; an admission run those of its sitting 1 too."""
 
     def doubt_in(self, d):
-        run = types.SimpleNamespace(d=d, m=json.loads((d / "manifest.json").read_text()))
+        run = types.SimpleNamespace(wrote=[], d=d, m=json.loads((d / "manifest.json").read_text()))
         run.key = sr.keystore().get_key(run.m["run_id"])
         guard = {"railway_config_apply_used": True, "compliance_deployments": [row("CRASHED")], "captured_at": "2026-12-25T10:00:00Z"}
         return sr.keep_doubt(run, "secret-commit", [USED], guard, b"x")[0]

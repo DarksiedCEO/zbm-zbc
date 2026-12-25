@@ -511,12 +511,12 @@ HOW=(
   'keychain and call the coordinator','KEYSTORE_KEY_INVALID'),
  ('there is no macOS keychain here. A run is begun and led on the founder\'s Mac only','KEYSTORE_UNAVAILABLE'),
  ('another run is writing down its evidence just now. Wait a moment and give the same command again','EVIDENCE_REGISTRY_BUSY'),
- ('the runner\'s own record of used evidence is damaged, incomplete or an older copy. Nothing goes on while it lasts. Put the whole directory .gate5-evidence-used back as it was; if there is no exact '
-  'copy, call the coordinator','''EVIDENCE_REGISTRY EVIDENCE_REGISTRY_MISSING EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_UNANCHORED EVIDENCE_REGISTRY_ANCHOR_INVALID
+ ('the runner\'s own record of used evidence (.gate5-evidence-used) and the keychain do not fit together, and nothing goes on while it lasts. One of them may be an older copy: put neither of them back, take nothing '
+  'away, and call the coordinator','''EVIDENCE_REGISTRY EVIDENCE_REGISTRY_MISSING EVIDENCE_REGISTRY_BROKEN EVIDENCE_REGISTRY_CONFLICT EVIDENCE_REGISTRY_UNANCHORED EVIDENCE_REGISTRY_ANCHOR_INVALID
   EVIDENCE_REGISTRY_ENTRY EVIDENCE_MARKER_MALFORMED'''),
  ('the disk gave no answer when the runner looked at its own record of used evidence (.gate5-evidence-used). That says nothing about the record: move nothing there and exchange nothing. Give the same command '
   'again. If it stays so, look whether the disk is connected and has room, then give the same command again','EVIDENCE_REGISTRY_UNREADABLE'),
- ('this step can be started only once for this production, and another run started it. Do not try it in another way. Look on Railway what it did, change nothing and call the coordinator',
+ ('this step can be started only once for this production, and it was begun, or another run holds it. Do not try it in another way. Look on Railway what it did, change nothing and call the coordinator',
   'ONE_TIME_STEP_ALREADY_STARTED ONE_TIME_LATCH_LOST ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE'),
  # --- the plan and the code
  ('the plan file is not the one this run was begun with, or was changed. Give the same command with the original file (the run directory holds a copy of it)',
@@ -640,6 +640,8 @@ HOW_KEYS=frozenset({'how','next','if_they_differ','the_step_is_begun','the_step_
 HOW_NONE='for this refusal there is no explanation yet. Change nothing on Railway, give `status` on the run, and send the whole screen to the coordinator'
 # What the command did, proven by the runner where the command ended (sitting_runner.Command.what_it_did). No other sentence says it.
 STANDS={'nothing':'it recorded nothing: no step was begun or closed by it','begun':'the step IS begun','closed':'the step IS closed PASS and stays so','stopped':'the run is stopped and stays stopped'}
+# Before what a command wrote although no step came of it (sitting_runner: Run.wrote).
+NO_STEP_BUT='no step was begun or closed by it. But: '
 
 def how_of(text):
  """The sentence for a refusal's text, or None. PASS_COMMITTED_THEN_ and the like: what stands behind them is looked up, unless the whole has a row of its own."""
@@ -669,7 +671,7 @@ def screen(text,lines,stands=None):
  """Everything that stands on the screen before a refusal's code (round 25): its lines, a sentence in every case, and what the command did, where the runner could prove it (a key of STANDS)."""
  out=with_how(text,lines)
  if not any(type(x) is dict and HOW_KEYS&set(x) for x in out):out=[*out,{'how':HOW_NONE}]
- return [*out,*([{'this_command':STANDS[stands]}] if stands else [])]
+ return [*out,*([{'this_command':STANDS.get(stands,stands)}] if stands else [])]
 
 def with_how(text,lines):
  """The lines to print before a refusal: its own, and the sentence if none of them says what to do."""

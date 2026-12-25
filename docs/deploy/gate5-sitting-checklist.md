@@ -499,6 +499,9 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
    (Round 22) Check the clock of the Mac against the network (System Settings, "Set time and date automatically" is on; then compare it with
    https://time.gov or a phone): every rule "later than" of the sitting compares this clock with Railway's. If it is off by more than a second, set it
    before `init`. Find out where Railway shows the time of a commit of the environment WITH its seconds.
+   (Round 26) Look only: stage nothing, commit nothing and press no deploy, redeploy or rollback button in production. Write down the exact words: (a) the entry of one earlier commit in the activity of the
+   environment: an id, a time with seconds, the services, the deployments it started? (b) one deployment that came from it: does it say why it was made (commit, redeploy, rollback, push), and by whom?
+   (c) which of the words Redeploy, Rollback, Restart stand in the menu of that deployment and of an older one? Show all of it to the coordinator.
    (Round 23) Andre looks up in the password manager how many characters the real B2 key id and the real B2 application key have, and shows the values to nobody. The
    writer takes a key id of at least 10 and an application key of at least 20 characters. If one of his is shorter, stop and tell the coordinator: the writer would
    refuse the right value. Write the two numbers down: at secret-provision the screen says how many characters it read.
@@ -1737,7 +1740,9 @@ yet is the run's own; then the keychain is the older one, and there are two ways
   directory: give `stop` there, also when that directory is gone.
 - **Before you restore the keychain, or the whole Mac, from a backup: stop, and look on Railway first** whether the credential writer or the one-shot of Compliance ran. Begin nothing before
   the coordinator answered. The runner refuses `ONE_TIME_LATCH_LOST:<step>` when a step that runs once per project was begun and the key store forgot it, and
-  `ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:<step>` when its record is gone: there is no way around either. **Limit:** if the registry of used evidence AND the keychain are both put
+  `ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:<step>` when its record is gone: there is no way around either. [Round 26] This is judged first, whatever
+  else is wrong with the registry. **Never put `.gate5-evidence-used` back on your own**: the runner asks for it only when the keychain is proven to know every claim in it; otherwise the keychain may be
+  the older one, and with all three put back a step that starts once would start twice. **Limit:** if the registry of used evidence AND the keychain are both put
   back and the record is gone, nothing on this Mac remembers the step; only Railway does.
 - **Limits that cannot be seen.** Somebody renames the leftover `.new-...` bytes into the place of the record before any command looked: the run goes on with that exact record (a one-time step
   stays begun and never starts again). The runner is killed in the instant between the record's file and the removal of its `.new-...` bytes, and that file is lost before the next command: it
@@ -1749,7 +1754,8 @@ yet is the run's own; then the keychain is the older one, and there are two ways
 - **`stop` works when nothing else does** (its one limit: "When `stop` cannot work", below): without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
   `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
-  command halts at its next look; then give `stop` again, which writes the records. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but a run could not be asked (`could_not_be_asked` says what to do), or
+  command halts before its next record, before the writer gets its go-ahead and before it says that something may be done; then give `stop` again, which writes the records.
+  [Round 26] If `held_by` names only `KEY_STORE` (the disk took nothing), a credential writer that is ALREADY running is not ended by it: press Ctrl-C in its own terminal. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but a run could not be asked (`could_not_be_asked` says what to do), or
   another command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0; or
   the key store gave no answer in time [Round 23]: the stop holds, its records are not written: unlock the keychain and give `stop` again. **2** refused: this `stop`
   stopped nothing: read the line and give it again.
@@ -1803,7 +1809,8 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
 9. More than 6 hours pass between the last full comparison (baseline, then new-resources) and closed-configuration.
 10. The keychain, or the Mac, is put back from a backup after secret-provision or compliance-commission was begun (`ONE_TIME_LATCH_LOST`),
    or the record of that step is gone (`ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE`; also when a begin that was cut off before its record
-   left no prepared bytes): the step can never start again, in any run. Look on Railway first, then contact the coordinator.
+   left no prepared bytes): the step can never start again, in any run. Look on Railway first, then contact the coordinator. [Round 26] The runner itself
+   never removes those bytes (`.new-...`) while the step has no record, also not after a disk that gave no answer; do not remove them either.
 11. A command is killed while the keychain waits for an answer, the same command is given again and passes, and only then does the first
    one's write reach the keychain (`CHAIN_HEAD_MISMATCH`, "it names another writing"). The files are right, the key store is not, and the
    runner never corrects it. So, after a kill: if macOS still asks for the keychain password, press Cancel there before you give any
@@ -1850,6 +1857,11 @@ back, then deploy backup-trigger.
   `COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:<service>`; nothing has to be deployed for it. The files of compliance-commission, the owner-activations, control-activation and portal show no
   deployment: there the runner cannot see it, shows the time before the question of the close and asks you to look. At capacity the export shows the creation times: a
   `committed_at` that is one of them (to the second) counts for nothing there; the begin of the step counts, nothing has to be deployed for it, and the screen names the services to look at.
+  [Round 26] Times are compared to the second when one of the two has no fraction. In a close file that shows a deployment of the very same second the runner names the service and asks: a quick commit
+  can be like that, a copied time too.
+- [Round 26] **After a commit, until capacity is closed: no rollback, and no deploy or redeploy by hand**, but where the runner or this checklist asks for one; then redeploy the LATEST deployment of that
+  service, never an older one (only the repoint orders an older one). A rollback brings back the old image AND the old variables as a new deployment. No file shows that, so the close and capacity ask it.
+  **Limit:** a rollback that you do not know of is not seen.
 - **Several commits in one step.** One time is always enough: the time of the last commit; then every service has to be deployed after it. If you commit service by
   service and deploy each after its own commit, note the time of each and give `"committed_at": {"coordinator": "...", "observer": "..."}`: a time for every
   staged service and no other (`COMMITTED_AT_SERVICES`). Each deployment is then compared with its own commit. [Round 23] Not at compliance-commission and portal: their
