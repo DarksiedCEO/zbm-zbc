@@ -1,13 +1,15 @@
-# ADR 0020 amendment (DRAFT) — read-only catalog and navigation scopes for broken store flows
+# ADR 0020 amendment — read-only catalog and navigation scopes for broken store flows
 
-Status: **PROPOSED — needs Andre's approval.** Not in force. Written by eng-leak-1 (Lane A), Dec 8 2026, after the
-founder decision (Dec 8, 22:15 PT) that broken store flows is the first sellable leak type and that ADR 0020 stays
-read-only with no write scopes. The code for it ships **switched off**; nothing below changes what a connected store
-is asked for until Andre approves this amendment and turns both switches on for a named client.
+Status: **ACCEPTED by Andre, Dec 25 2026**: the product catalog at 08:06 PT, the store menus at 08:50 PT, for the paid
+audit. Its text is in ADR 0020 (sections 3, 4, 6, 8 and 9) since that day. Written by eng-leak-1 (Lane A), Dec 8 2026,
+after the founder decision (Dec 8, 22:15 PT) that broken store flows is the first sellable leak type and that ADR 0020
+stays read-only with no write scopes. **Both switches stay off by default**: nothing below changes what a connected store
+is asked for until Andre turns on the switch in the deployment and the one of a named client. Every write right stays
+refused. The file keeps the word "draft" in its name because the code refers to it by that name.
 
 ## What changes in ADR 0020
 
-### Section 4 "Minimum scopes" — proposed replacement text
+### Section 4 "Minimum scopes" — replacement text
 
 - **Minimum scopes (orders):** `read_orders` (required) and `read_all_orders` (optional), unchanged.
 - **Catalog scopes (only for a connection with catalog reads on):** `read_products` (products, variants,
@@ -65,23 +67,22 @@ The merchant (or Andre for the client's own Dev Dashboard app) adds **`read_prod
 new scopes on the install. The data-processing notice to the merchant must add "products, collections and
 navigation menus (no customer data)".
 
-## Why this is safe to approve
+## Why this is safe
 
 - Read scopes only; the write refusal is unchanged and is tested in both modes
   (`tests/test_store_catalog.py`, `tests/test_store_connector.py::test_scope_policy`).
 - No customer data: catalog objects hold none, and the queries ask for no customer field (pinned by a test over the
   query text).
-- Off by default twice over; with either switch off, the connector behaves byte-for-byte as approved today (no
+- Off by default twice over; with either switch off, the connector behaves byte-for-byte as before this amendment (no
   catalog query is sent; tested).
 
-## What Andre is asked to decide
+## What Andre decided, and what is still open
 
-1. Approve or refuse adding `read_products` and `read_online_store_navigation` as optional, per-client read scopes.
-2. If approved: which client(s) get `"catalog_reads": true`, and when the environment switch is set in deployment.
-3. Whether to add `read_publications` too (Q-A2): without it, a menu link to an unpublished collection is not
+1. **Approved Dec 25 2026:** `read_products` and `read_online_store_navigation` as optional, per-client read scopes.
+2. **Still Andre's, for each client:** who gets `"catalog_reads": true`, and when the switch is set in the deployment.
+3. **Not approved, not asked for:** `read_publications` (Q-A2). Without it, a menu link to an unpublished collection is not
    detected.
-4. The open test-expectation question Q-A1 (`/home/claude/briefs/leak-questions.md`): a new leak category needs a
-   change to `tests/test_dollar_range.py` that only Andre can approve.
+4. Q-A1, a test expectation, was settled apart from this amendment (`docs/rr/wiring-lane-h.md`).
 
 ## Unverified
 

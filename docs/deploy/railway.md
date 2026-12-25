@@ -556,7 +556,7 @@ otherwise. Examples are never real values.
 | `DETECTION_SVCID_REVOKED_KIDS` | no | no | unset | key ids refused at once, with commas between |
 | `DETECTION_SVCID_MAX_SKEW_S`, `DETECTION_SVCID_MAX_OVERLAP_S` | no | no | `120`, `604800` | seconds two clocks may differ (5..300); how long an old key may overlap the new one (60..2592000) |
 | `RR_STORE_PROGRESS_DIR`, `RR_STORE_PROGRESS_KEY_FILE` | **do not set** | — | unset | a sealed copy on disk of a store read that is not finished. ADR 0020 says snapshots are never on disk; without them a restart begins the read again (`docs/rr/contracts/store-read.md`) |
-| `RR_STORE_CATALOG_READS_ENABLED` | no | no | unset (**catalog reads are OFF**) | the global switch for catalog reads (products, collections, menus; `docs/adr/0020-amendment-draft-read-catalog.md`, PROPOSED, needs your approval): exactly `1` is on, anything else is off. A client's catalog is read only when this is `1` AND its entry in `RR_STORE_CONNECTIONS` says `"catalog_reads": true`; that store's token must then also hold `read_products` and `read_online_store_navigation` (write scopes are refused either way). Read when detection starts, so changing it needs a redeploy of detection |
+| `RR_STORE_CATALOG_READS_ENABLED` | no | no | unset (**catalog reads are OFF**) | the global switch for catalog reads (products, collections, menus; ADR 0020, amendment `docs/adr/0020-amendment-draft-read-catalog.md`, accepted by you on Dec 25 2026; the switch stays off until you set it): exactly `1` is on, anything else is off. A client's catalog is read only when this is `1` AND its entry in `RR_STORE_CONNECTIONS` says `"catalog_reads": true`; that store's token must then also hold `read_products` and `read_online_store_navigation` (write scopes are refused either way). Read when detection starts, so changing it needs a redeploy of detection |
 | `DETECTION_COMPLIANCE_URL` | yes for store reads | no | `http://compliance.railway.internal:8380` (IaC) | ADR 0024: every sync and every snapshot handed to the scan path needs Compliance's current ALLOW for the client (`COMPLIANCE_NOT_ACTIVATED` 409 / `COMPLIANCE_UNAVAILABLE` 503, no store call made). Unset or unreadable token files: every client refused |
 | `DETECTION_COMPLIANCE_TOKEN` | yes for store reads | yes | ref `compliance.COMPLIANCE_SERVICE_TOKEN` (IaC) | becomes `DETECTION_COMPLIANCE_TOKEN_FILE`; read when detection starts |
 | `DETECTION_COMPLIANCE_CALLER_TOKEN` | yes for store reads | yes | (you) | detection's `revenue_recovery` caller token at Compliance; becomes `DETECTION_COMPLIANCE_CALLER_TOKEN_FILE` |
@@ -1572,7 +1572,10 @@ an app for stores in your organization"):
 2. On its **Versions** page create a version: Scopes = **`read_orders` only** (no other scope, no `write_` scope:
    detection refuses the credential with `STORE_TOKEN_EXCESS_SCOPE` / `STORE_TOKEN_HAS_WRITE_SCOPE`, before reading
    any order). The App URL can stay the default. Select **Release**. (`read_orders` covers orders from the last 60
-   days, which is the default `lookback_days`.)
+   days, which is the default `lookback_days`.) **For the paid audit** the scopes are three: `read_orders`,
+   `read_products` and `read_online_store_navigation`, together with `RR_STORE_CATALOG_READS_ENABLED=1` and
+   `"catalog_reads": true` in the store's connection. While the catalog is off, the two extra scopes are themselves
+   `STORE_TOKEN_EXCESS_SCOPE`.
 3. **Install** it: Installs card → Install app → pick your store → Install, approving the scope.
 4. Check that the store is in the **same organization** as the app: Dev Dashboard → the store must be listed there.
    Shopify: "Owning a store or having it installed doesn't automatically place it in your org"; if it is not, the token
