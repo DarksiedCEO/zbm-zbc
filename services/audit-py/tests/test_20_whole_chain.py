@@ -3,9 +3,8 @@ orchestrator-go and the client portal as processes, this service's real desk, fi
 
 Stand-ins: Stripe (Finance's simulator behind its real adapter), Shopify (detection's fake behind its real client), the mail
 provider (behind this service's real mail client), and the evidence ledger (each service's own; ledger-rust is not part of
-this test). Two joints are glue of this test and not
-the product: ``FinanceGlue``, because the audit job has no Finance client yet, and ``Edge``, the one header that the public
-edge writes for the orchestrator. The clients, Andre and the client of the shop do what they do through the services' routes.
+this test). One joint is glue of this test and not the product: ``Edge``, the one header that the public edge writes for the
+orchestrator. The clients, Andre and the client of the shop do what they do through the services' routes.
 
 The orchestrator binary: ``CHAIN_ORCHESTRATOR``, or built here with ``go build``. Without either the test fails."""
 
@@ -33,13 +32,14 @@ from ledger_program import TOKEN as LEDGER_TOKEN
 from ledger_program import LedgerProgram
 from net_compliance import HttpCompliance
 from net_detection import HttpDetection
+from net_finance import HttpFinance
 from net_ledger import HttpLedger
 from mail_program import KEY, REPLY, SENDER, MailProgram
 from net_legal import HttpLegal
 from net_mail import HttpMail
 from net_orchestrator import HttpOrchestrator
 from plugs import StoreAudit
-from ports import Neighbours, No, Silent
+from ports import Neighbours
 from standins import ANDRE, PRICES, tap
 from worker import sow_number
 
@@ -106,42 +106,17 @@ class Part:
             pipe.close()
 
 
-class FinanceGlue:
-    """What the job needs of Finance, said over Finance's real routes with the job's own caller token. Glue of this test: the
-    real client (its limits, its refusals by name) is still to be built."""
+class Watched(httpx.HTTPTransport):
+    """The real client's own wire; what was said is kept for the test to read."""
 
-    def __init__(self, finance: dict):
-        headers = {"Authorization": f"Bearer {finance['token']}", "X-FIN-Caller-Token": finance["callers"]["audit_desk"]}
-        self._http = httpx.Client(base_url=finance["url"], headers=headers, timeout=60, trust_env=False)
+    def __init__(self):
+        super().__init__()
         self.said: list[tuple] = []
 
-    def _ask(self, method: str, path: str, body: dict | None = None) -> dict:
-        r = self._http.request(method, path, json=body)
-        self.said.append((method, path.split("/")[-1], r.status_code, r.json()))
-        if r.status_code in (400, 404, 409, 422):
-            raise No("FINANCE_REFUSED")
-        if r.status_code >= 300:
-            raise Silent("NO_ANSWER" if r.status_code >= 500 else f"FINANCE_ANSWERS_{r.status_code}")
-        return r.json()
-
-    def draft(self, request_id: str, body: dict) -> dict:
-        return self._ask("POST", "/fin/v1/invoices", {"request_id": request_id, **body})["invoice"]
-
-    def page(self, request_id: str, invoice_id: str) -> dict:
-        return self._ask("POST", f"/fin/v1/invoices/{invoice_id}/stripe-checkout", {"request_id": request_id})["checkout"]
-
-    def replace(self, request_id: str, invoice_id: str) -> dict:
-        body = {"request_id": request_id, "reason": "WRONG_ADDRESS"}
-        return self._ask("POST", f"/fin/v1/invoices/{invoice_id}/stripe-checkout/replace", body)["checkout"]
-
-    def close(self, request_id: str, invoice_id: str) -> dict:
-        return self._ask("POST", f"/fin/v1/invoices/{invoice_id}/stripe-checkout/close", {"request_id": request_id})
-
-    def status(self, invoice_id: str) -> dict:
-        return self._ask("POST", f"/fin/v1/invoices/{invoice_id}/audit-status", {})
-
-    def find(self, request_id: str) -> dict:
-        return self._ask("GET", f"/fin/v1/audit-desk/drafts/{request_id}")
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        r = super().handle_request(request)
+        self.said.append((request.method, request.url.path.split("/")[-1], r.status_code))
+        return r
 
 
 class Edge(httpx.HTTPTransport):
@@ -189,13 +164,14 @@ class House:
         de = self.detection.facts
         operator = secrets.token_urlsafe(48)
         url = self._orchestrator(orchestrator, de, orch_key, operator)
-        self.money, self.mail, self.killed = FinanceGlue(self.finance.facts), MailProgram(self.clock), False
+        self.money, self.mail, self.killed = Watched(), MailProgram(self.clock), False
         portal_origin = "https://accept.example.com"
         mail = HttpMail("https://mail.example", KEY, SENDER, portal_origin, REPLY, transport=self.mail.transport())
+        fi = self.finance.facts
         near = Neighbours(
             HttpLegal(le["url"], le["token"], le["callers"]["audit_desk"]),
             HttpCompliance(co["url"], co["token"], co["callers"]["audit_desk"]),
-            self.money,
+            HttpFinance(fi["url"], fi["token"], fi["callers"]["audit_desk"], self.money),
             mail,
             None,
             {"store_audit": StoreAudit(HttpDetection(de["url"], "chain-a", desk_key), HttpOrchestrator(url, operator, Edge()))},
@@ -248,6 +224,7 @@ class House:
                 "LEDGER_SERVICE_URL": ledger["url"],
                 "LEDGER_SERVICE_TOKEN": ledger["token"],
                 "ORCHESTRATOR_SERVICE_TOKEN": operator,
+                "ORCHESTRATOR_DRY_RUN": "1",
                 "ORCHESTRATOR_BIND_ADDR": "127.0.0.1",
                 "ORCHESTRATOR_PORT": "0",
                 "ORCHESTRATOR_PORT_FILE": str(port),
@@ -299,12 +276,22 @@ class House:
             self.clock.advance(minutes=10)
             self._tell_time()
 
+    def minute(self) -> None:
+        self.desk.tick()
+        self.clock.advance(minutes=1)
+        self._tell_time()
+
     def andre(self, what: str, **more) -> None:
         tap(self.desk, what, self.job, self.desk.book.jobs[self.job].n, **more)
 
     def allowance(self) -> dict:
         """What the job's own client is told by Compliance."""
         return self.desk.near.compliance.read(CLIENT)
+
+    @property
+    def pages(self) -> list[str]:
+        """How each payment page stands at Stripe."""
+        return list(self.finance.pages().values())
 
     @property
     def store_reads(self) -> int:
@@ -401,27 +388,24 @@ def test_refunded_before_the_audit_reads_no_store_and_sends_no_report(house):
 
 
 def test_andre_stops_while_the_payment_page_is_open(house):
-    """Our link is dead at once, no report is made, and the order ends without a void once its page has ended. NOT solved
-    between the two sides, pinned here: the job asks Finance to close the page, and Finance has no such route (403). So
-    Stripe's page stays open for its 23 hours."""
+    """Our link is dead at once, Finance closes the page at Stripe in the same round, no report is made, and the order ends
+    without a void. The invoice stays in Finance's books until Andre voids it there (ADR 0061, not approved yet)."""
     house.to_payment()
     assert house.presses().status_code == 303
     house.andre("stop", reason="CLIENT_WITHDREW")
-    house.until("CLOSING", waits_for="finance")
+    house.until("CLOSING", waits_for="ACCESS_IS_TO_BE_REMOVED")
+    assert ("POST", "close", 200) in house.money.said and house.pages == ["expired"]
     assert house.presses().status_code == 404
-    assert house.money.said[-1][1:3] == ("close", 403) and list(house.finance.pages().values()) == ["open"]
     house.detection.connect(shop="none")
-    house.until("CLOSED_UNPAID", turns=26 * 6)
-    assert list(house.finance.pages().values()) == ["expired"] and house.letters == [PAY]
-    assert "INVOICE_STAYS_ISSUED" in house.desk.view(house.job)["left"]
-    assert house.finance.andre(invoice=house.invoice["invoice_id"], what="void") == 409     # so it stays in Finance's books
+    house.until("CLOSED_UNPAID")
+    assert house.letters == [PAY] and "INVOICE_STAYS_ISSUED" in house.desk.view(house.job)["left"]
+    assert house.finance.andre(invoice=house.invoice["invoice_id"], what="void") == 409
 
 
-def test_a_client_who_pays_on_the_open_page_after_the_stop_is_owed_his_money(house):
+def test_a_client_who_pays_between_the_stop_and_the_close_is_owed_his_money(house):
     house.to_payment()
     address = house.presses().headers["location"]
     house.andre("stop", reason="CLIENT_WITHDREW")
-    house.until("CLOSING")
     house.finance.pay(url=address)
     house.until("REFUND_DUE", waits_for="REFUND_IS_DUE")
     assert house.store_reads == 0
@@ -532,9 +516,10 @@ def test_a_client_who_paid_as_a_rule_ended_waits_and_goes_on_by_himself_after_th
 
 
 @pytest.mark.parametrize("house", ["2026-12-24T20:00:00+00:00"], indirect=True, ids=["late"])
-def test_a_client_who_pays_on_his_open_page_after_the_rule_ended(house):
-    """His page was made while the rule stood. NOT solved, pinned here: Finance holds his money, as for a client whom Compliance
-    refuses, and neither the renewal nor Finance's hourly job lets it go. Andre has to release each such payment by itself."""
+def test_a_client_who_pays_after_the_rule_ended_and_before_his_page_is_closed(house):
+    """His page was made while the rule stood; see the next test for how long that can happen. NOT solved, pinned here:
+    Finance holds his money, as for a client whom Compliance refuses, and neither the renewal nor Finance's hourly job lets it
+    go. Andre has to release each such payment by itself."""
     house.to_payment()
     pressed = house.presses()
     house.passes(hours=3)
@@ -549,3 +534,28 @@ def test_a_client_who_pays_on_his_open_page_after_the_rule_ended(house):
     assert house.desk.view(house.job)["hold"] == "MONEY_HELD" and house.store_reads == 0
     assert house.finance.release(invoice=house.invoice["invoice_id"]) == 200
     house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
+
+
+@pytest.mark.parametrize("house", ["2026-12-24T20:00:00+00:00"], indirect=True, ids=["window"])
+def test_an_open_page_is_closed_within_the_hour_after_a_rule_ended(house):
+    """So long, and no longer, can a client still pay on a page that was made while the rule stood. After the renewal he gets
+    a new page from the same link."""
+    house.to_payment()
+    assert house.presses().status_code == 303
+    while house.clock.now() < parse_iso(f"{OVER}T00:00:00+00:00"):
+        assert house.pages == ["open"]
+        house.minute()
+    open_for = 0
+    while house.pages == ["open"]:
+        house.minute()
+        open_for += 1
+        assert open_for <= 60
+    assert house.desk.view(house.job)["hold"] == "NOT_ALLOWED" and house.presses().status_code == 503  # not now
+    house.compliance.renew()
+    house.passes(hours=2)
+    assert house.desk.view(house.job)["hold"] is None
+    again = house.presses()
+    assert again.status_code == 303 and house.pages == ["expired", "open"]
+    house.finance.pay(url=again.headers["location"])
+    house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
+    assert house.letters == [PAY]
