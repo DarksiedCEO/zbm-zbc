@@ -42,7 +42,7 @@ with open(_SELF_PATH, 'rb') as _self_file:
 # Every stdlib module this runner uses is imported here, at the top, before arguments are parsed (round 4: no lazy
 # import, e.g. zoneinfo, can resolve a module after the code manifest was checked).
 import argparse, copy, datetime as dt, errno, fcntl, hashlib, hmac, json, math, re, shutil  # noqa: E402,F401
-import importlib.abc, importlib.util, secrets, select, signal, stat, subprocess, time, types, unicodedata, uuid  # noqa: E402
+import importlib.abc, importlib.util, secrets, select, signal, stat, subprocess, threading, time, types, unicodedata, uuid  # noqa: E402
 import codecs, contextlib, posixpath, textwrap  # noqa: E402
 from pathlib import Path  # noqa: E402
 from zoneinfo import ZoneInfo  # noqa: E402
@@ -298,18 +298,23 @@ def limited(x, most=MOST_TEXT):
 
 # Round 22 (K29, K5): a run directory is opened once, by the lock, and everything of it is then read and written through that descriptor: what
 # stands at its path meanwhile (a copy, an empty directory, nothing) never gets a record and never answers for it.
-_HELD_DIRS = {}  # the path of a run directory this process has locked -> its descriptors, the newest last
+# Round 25 (GATE5-2E): a lock is of the thread that took it. Another thread's descriptor can be closed (and its number given to another directory) between two calls, and
+# `status` then told of damage in a run that is whole.
+_HELD_DIRS = {}  # lock_of(path) of a run directory this thread has locked -> its descriptors, the newest last
 DIR_FD_WORKS = os.listdir in os.supports_fd and all(f in os.supports_dir_fd for f in (os.open, os.link, os.unlink, os.stat))
 
-_BOUND = {}  # the path of a locked run directory -> the id of the run that is proven to be bound to it (key_store_first)
+_BOUND = {}  # lock_of(path) of a locked run directory -> the id of the run that is proven to be bound to it (key_store_first)
+
+def lock_of(d):
+    return threading.get_ident(), str(d)
 
 def held(d):
-    """The descriptor of a locked run directory, or its path."""
-    return _HELD_DIRS.get(str(d), (d,))[-1]
+    """The descriptor of a run directory this thread has locked, or its path."""
+    return _HELD_DIRS.get(lock_of(d), (d,))[-1]
 
 def inside(p):
     """(name, where) of an entry for the calls below: in a locked run directory its name and that directory's descriptor."""
-    fds = _HELD_DIRS.get(os.path.dirname(os.fspath(p)))
+    fds = _HELD_DIRS.get(lock_of(os.path.dirname(os.fspath(p))))
     return (os.path.basename(os.fspath(p)), {'dir_fd': fds[-1]}) if fds else (p, {})
 
 def link(a, b):
@@ -1098,7 +1103,7 @@ class RunLock:
         while True:
             try:
                 fcntl.flock(self.fd, mode)
-                _HELD_DIRS.setdefault(str(self.d), []).append(self.fd)
+                _HELD_DIRS.setdefault(lock_of(self.d), []).append(self.fd)
                 return self
             except OSError as e:
                 if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
@@ -1109,11 +1114,11 @@ class RunLock:
                     raise Refused('RUN_LOCKED') from None
                 time.sleep(0.05)
     def __exit__(self, *exc):
-        fds = _HELD_DIRS[str(self.d)]
+        fds = _HELD_DIRS[lock_of(self.d)]
         fds.remove(self.fd)
         if not fds:
-            del _HELD_DIRS[str(self.d)]
-            _BOUND.pop(str(self.d), None)
+            del _HELD_DIRS[lock_of(self.d)]
+            _BOUND.pop(lock_of(self.d), None)
         os.close(self.fd)
         return False
 
@@ -1327,8 +1332,8 @@ def stop_sighted(d, where, decided=False, found=(), who=None, of=None):
       - the marker of the path: the run whose place it is (a run whose directory is here for a while is not meant); a marker run-X, and what was found of X: X.
     A word for two runs is one file first, that names both (C1), then each run's own marker."""
     need(decided is False or decided in ENDS, 'CAUSE_WITHOUT_A_ROW')
-    base, who, path = PRIVATE_ROOT.resolve() / STOP_MARKERS, who or _BOUND.get(str(d)) or NOBODY, dir_id(d)
-    files = [_there(Path(d) / STOP_FILE)] + ([_there_by_path(Path(d) / STOP_FILE)] if str(d) in _HELD_DIRS else [])
+    base, who, path = PRIVATE_ROOT.resolve() / STOP_MARKERS, who or _BOUND.get(lock_of(d)) or NOBODY, dir_id(d)
+    files = [_there(Path(d) / STOP_FILE)] + ([_there_by_path(Path(d) / STOP_FILE)] if lock_of(d) in _HELD_DIRS else [])
     here, joint = _there(base / path), marks_of_two()
     single = {x: _there(base / ('run-' + x)) for x in who.runs}
     both = {x for n in joint or () for x in n.split('+')}
@@ -1694,8 +1699,8 @@ def _key_store_first(d, ks):
     main = who.place or who.own
     known = types.SimpleNamespace(anchor=who.anchor, who=who, run_id=main, head=None, key=None, latched=False, seen=None, latches={})
     seen = []
-    if str(d) in _HELD_DIRS:
-        _BOUND[str(d)] = who
+    if lock_of(d) in _HELD_DIRS:
+        _BOUND[lock_of(d)] = who
     names, errors = None, {x: [] for x in who.runs}
     for x in who.runs:  # each for itself: what gives no answer for one hides nothing of the other
         seq, head_sha, key = 0, None, None

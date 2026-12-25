@@ -82,7 +82,7 @@ def disk(**calls):
     from unittest.mock import patch
 
     def whole(p, fd):
-        return p if fd is None else os.path.join(next(d for d, fds in sr._HELD_DIRS.items() if fd in fds), os.fspath(p))
+        return p if fd is None else os.path.join(next(d for (_, d), fds in sr._HELD_DIRS.items() if fd in fds), os.fspath(p))
 
     def one(f):
         return lambda p, *a, dir_fd=None, **k: f(whole(p, dir_fd), *a, **k)
