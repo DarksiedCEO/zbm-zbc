@@ -4,6 +4,7 @@ not read, then a new address whose host is free. What a step learns is committed
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import sqlite3
@@ -21,6 +22,7 @@ from arachne.config import Config
 from arachne.control import Control
 from arachne.outbound import READABLE, Answer, Outbound
 from arachne.readers import ReaderFailed
+from arachne.renderer import Rendered, RenderFailed
 from arachne.sitemaps import read_sitemap
 from arachne.store import Found, LostLease, StorageFull, TenantStore, canonical
 from arachne.urls import BadUrl, Url
@@ -30,6 +32,9 @@ from primitives import Killed, diff
 HARD_MAX = 8                       # refusals in a row before the crawl leaves the host alone
 SOFT_MAX = 100
 READ_TRIES = 2
+SAMPLES = 2                        # pages of a template that are rendered to find out whether it has to be
+THIN = 200                         # characters: less text than this, no link, and scripts: an empty shell
+JS_TEXT_RATIO = 0.5                # the certified threshold (seo-py primitives/render.py)
 RETRY = ("TIMEOUT", "CONNECT_FAILED", "PROTOCOL_ERROR", "DNS_FAILED")
 TRANSIENT_STATUS = (429, 500, 502, 503, 504)
 SITEMAP_TYPES = (*READABLE, "application/gzip", "application/x-gzip", "application/octet-stream")
@@ -81,7 +86,7 @@ class Crawl:
         self.pace = pace["delay_ms"] / 1000 if pace and urls.gate_key(pace["site"]) == self.seed.gate else None
         self.reading: set[str] = set()
         self.lock = threading.Lock()
-        self.probed = False
+        self.probed = self.rendering = False
         self.turn = ""                 # the host asked last: the next look starts behind it
 
     # ---------------------------------------------------------------------------------------------------- start
@@ -113,7 +118,7 @@ class Crawl:
         """0: did something. More: nothing to do for that many seconds. None: this crawl has stopped or is complete."""
         row = self.store.crawl(self.id)
         if row["state"] in ENDED:                      # what is already here is still read; nothing more is asked for
-            return 0.0 if row["state"] in ("BUDGET", "HOST_REFUSING") and self._work_on_stored() else None
+            return 0.0 if row["state"] in ("BUDGET", "HOST_REFUSING") and self._work_on_stored(("FETCHED",)) else None
         try:
             self.door.control.check(tenant=self.store.tenant, crawl=self.id, host=self.seed.gate)
         except Killed as killed:
@@ -124,6 +129,8 @@ class Crawl:
         try:
             if self._work_on_stored():
                 return 0.0
+            if self.store.crawl(self.id)["state"] in ENDED:
+                return None                            # stopped by what was just worked on
             if self.evidence is not None and not self.evidence.may_go_on(self.id):
                 return self._stop("WAITING_LEDGER", "ledger")
             return self._work_on_new()
@@ -143,13 +150,17 @@ class Crawl:
             self.evidence.finish(self.id, state)
         return state
 
-    def _work_on_stored(self) -> bool:
-        for state, work in (("RENDER", self._render), ("FETCHED", self._read)):
+    def _work_on_stored(self, states: tuple[str, ...] = ("RENDER", "FETCHED")) -> bool:
+        for state in states:
+            work = self._render if state == "RENDER" else self._read
             with self.lock:
+                if state == "RENDER" and self.rendering:
+                    continue
                 row = self.store.take_unread(self.id, state, self.reading)
                 if row is None:
                     continue
                 self.reading.add(row["key"])
+                self.rendering = self.rendering or state == "RENDER"
             try:
                 self.fault("before_read")
                 work(row)
@@ -158,6 +169,7 @@ class Crawl:
             finally:
                 with self.lock:
                     self.reading.discard(row["key"])
+                    self.rendering = self.rendering and state != "RENDER"
         return False
 
     def _work_on_new(self) -> float | None:
@@ -391,16 +403,102 @@ class Crawl:
             return self._compare(row, extract)
         if extract is None:
             return self.store.done(row)
-        text = extract["text"]
+        if row["kind"] != "PROBE" and row["status"] == 200 and self._wants_render(row, extract):
+            return None
+        plain = {"render": "NOT_NEEDED"} if self.config.render and row["kind"] == "PAGE" else {}
+        return self._settled(row, extract, {"extract_sha": self.store.put(canonical(extract)), **plain}, "FETCHED")
+
+    def _settled(self, row: sqlite3.Row, extract: dict, facts: dict, frm: str) -> None:
+        """The page as it will be reported: judged, its links queued, the row done."""
+        c, text = self.config, extract["text"]
         sketch = words.sketch(text)
-        facts = {"extract_sha": self.store.put(canonical(extract)), "text_sha": extract["text_sha256"],
-                 "skeleton": words.skeleton(text), "sketch": json.dumps(sketch)}
+        facts |= {"text_sha": extract["text_sha256"], "skeleton": words.skeleton(text), "sketch": json.dumps(sketch)}
         if row["kind"] == "PROBE":
             return self._read_probe(row, extract, sketch, facts)
         facts["soft_404"] = int(self._is_soft_404(row, extract, sketch))
         self._hold_the_sitemap_to_its_word(row, facts["text_sha"])
         found = [] if facts["soft_404"] or not 200 <= row["status"] < 300 else self._links(row, extract, sketch, facts)
-        return self.store.done(row, found=found + self._second_look(row), max_urls=c.max_urls, **facts)
+        return self.store.done(row, frm, found + self._second_look(row), c.max_urls, **facts)
+
+    # ------------------------------------------------------------------------------------------------- rendering
+
+    def _wants_render(self, row: sqlite3.Row, extract: dict) -> bool:
+        """Hands the page to the renderer, or not, by what is known of its template. Without scripts there is nothing
+        a browser could add."""
+        if not self.config.render or extract["scripts"] == 0:
+            return False
+        path = [p for p in urls.parse(row["url"]).path.split("/") if p]
+        name = hashlib.sha256(canonical([path[0] if len(path) > 1 else "", extract["skeleton"]])).hexdigest()[:24]
+        with self.store.tx():
+            if self._template_is_plain(name, extract):
+                return False
+            self.store.to_render(row, extract_sha=self.store.put(canonical(extract)), template=name)
+        return True
+
+    def _template_is_plain(self, name: str, raw: dict) -> bool:
+        """Enough pages of it were rendered, and none showed more than its source did. An empty shell
+        is rendered all the same."""
+        t = self.store.template(self.id, name)
+        return t["needed"] == 0 and t["judged"] >= SAMPLES and not (raw["text_length"] < THIN and not raw["links"])
+
+    def _render(self, row: sqlite3.Row) -> None:
+        """One page at a time: what a sample shows is known before the next page of its template is decided on."""
+        raw = json.loads(self.store.get(row["extract_sha"]))
+        if self._template_is_plain(row["template"], raw):
+            return self._settled(row, raw, {"render": "NOT_NEEDED"}, "RENDER")
+        before = self._before(row)
+        if row["outcome"] == "CARRIED" and before is not None and before["rendered_sha"]:
+            return self._rendered(row, raw, self.store.get(before["rendered_sha"]), None)
+        if row["read_attempts"] > READ_TRIES or self.renderer is None:
+            return self._settled(row, raw, {"render": "FAILED"}, "RENDER")
+        if self.store.crawl(self.id)["renders"] >= self.config.max_renders:
+            return self._stop("BUDGET", "max_renders")
+        self.store.bump(self.id, "renders", 1)
+        try:
+            out = self._ask_browser(row)
+        except Killed as killed:
+            return self._stop("KILLED", killed.code)
+        except RenderFailed as exc:                    # the row stays; after its last try it is settled without
+            return self._stop("BUDGET", "max_requests") if str(exc) == "BUDGET" else None
+        return self._rendered(row, raw, out.html, out.wants_to_go)
+
+    def _ask_browser(self, row: sqlite3.Row) -> Rendered:
+        """Every sub-request goes through the door, under this crawl's budget; a script is fetched once a crawl."""
+        def fetch(url: Url, extra: dict, script: bool, wait_s: float) -> Answer:
+            kept = self.store.asset(self.id, url.key) if script else None
+            if kept is not None:
+                return Answer("OK", kept["status"], json.loads(kept["headers"]), self.store.get(kept["sha"]))
+            got = self.door.get(url, tenant=self.store.tenant, crawl=self.id, count=self._count(), purpose="render",
+                                readable=None, validators=extra, max_bytes=self.config.page_bytes, accept="*/*",
+                                render=True, wait_s=wait_s, delay=self._pace(url.gate))
+            self.store.bump(self.id, "wire_bytes", got.wire_bytes)
+            if got.state == "BUDGET":
+                raise RenderFailed("BUDGET")
+            if script and got.state == "OK" and got.redirect_to is None and got.status == 200:
+                self.store.keep_asset(self.id, url.key, got.status, json.dumps(got.headers), got.body or b"")
+            return got
+
+        def guard() -> None:
+            self.door.control.check(tenant=self.store.tenant, crawl=self.id, host=self.seed.gate, render=True)
+        body, headers = self.store.get(row["raw_sha"]), json.loads(row["headers"])
+        return self.renderer.render(row["url"], body, headers, fetch, guard, self.config.page_bytes,
+                                    self.config.render_seconds)
+
+    def _rendered(self, row: sqlite3.Row, raw: dict, html: bytes, wants_to_go: str | None) -> None:
+        headers = json.loads(row["headers"]) | {"content-type": "text/html; charset=utf-8"}
+        try:
+            seen = self.read(row["url"], html, headers)
+        except ReaderFailed:
+            return None
+        if wants_to_go is not None:
+            seen["links"].append({"url": wants_to_go, "text": "", "alt": "", "rel": "", "nofollow": False,
+                                  "kind": "refresh", "place": "unknown"})
+        needed = _only_rendered(raw, seen)
+        with self.store.tx():
+            self.store.judge(self.id, row["template"], needed)
+            facts = {"render": "NEEDED_OK" if needed else "SAMPLED_SAME", "rendered_sha": self.store.put(html),
+                     "rendered_extract_sha": self.store.put(canonical(seen))}
+            self._settled(row, seen if needed else raw, facts, "RENDER")
 
     # ----------------------------------------------------------------------------------------------- second look
 
@@ -421,9 +519,6 @@ class Crawl:
             result = diff.access_diff(ours, theirs, json.loads(self.store.get(page["extract_sha"])), extract)
             told |= {"state": "DIFFERENT" if result["signals"] else "SAME", "signals": result["signals"]}
         return self.store.done(row, second=json.dumps(told))
-
-    def _render(self, row: sqlite3.Row) -> None:
-        raise NotImplementedError
 
     def _read_probe(self, row: sqlite3.Row, extract: dict, sketch: list[str], facts: dict) -> None:
         with self.store.tx() as con:
@@ -550,6 +645,19 @@ class Crawl:
         if failures:
             raise failures[0]
         return self.end()
+
+
+def _only_rendered(raw: dict, seen: dict) -> bool:
+    """Something a search engine needs is on the page only after its scripts ran."""
+    def h1(e: dict) -> bool:
+        return any(h["level"] == 1 and (h["text"] or h["alt"]) for h in e["headings"])
+
+    def links(e: dict) -> set[str]:
+        return {k["url"] for k in e["links"]}
+    return (bool(seen["title"]) and seen["title"] != raw["title"] or h1(seen) and not h1(raw)
+            or bool(set(seen["canonicals"]) - set(raw["canonicals"])) or bool(links(seen) - links(raw))
+            or seen["jsonld_raw_count"] > raw["jsonld_raw_count"]
+            or raw["text_length"] < JS_TEXT_RATIO * seen["text_length"])
 
 
 def open_stores(data_dir: Path) -> tuple[DataDir, Control]:

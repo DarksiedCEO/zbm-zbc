@@ -24,7 +24,7 @@ from primitives.fetch import ROBOTS_MAX_BYTES, Fetcher, FetchResult, default_pol
 
 HEADERS = ("content-type", "content-length", "content-encoding", "content-language", "location", "x-robots-tag",
            "last-modified", "etag", "link", "cache-control", "vary", "retry-after", "refresh",
-           "strict-transport-security", "server")
+           "strict-transport-security", "server", "access-control-allow-origin", "access-control-allow-credentials")
 READABLE = ("text/", "application/xhtml+xml", "application/xml", "application/rss+xml", "application/atom+xml")
 HARD = ("TIMEOUT", "CONNECT_FAILED", "PROTOCOL_ERROR")
 ROBOTS_HOPS = 5

@@ -45,7 +45,7 @@ Seed with `http://shop.test/`. `--delay 0` is accepted with `--loopback-test` on
 | `depth`, `found_on`, `in_sitemap` | clicks from the seed; URL of the page that led here first; listed in a sitemap (also set when `state` is SKIPPED, so `ROBOTS` + `in_sitemap` = listed but forbidden) |
 | `lastmod` | the date the sitemap gives, as written, else null |
 | `raw_sha256`, `rendered_sha256` | hash of the stored bytes; `r.raw()` / `r.rendered()` return them |
-| `render` | `NOT_NEEDED`, `NEEDED_OK`, `SAMPLED_SAME`, `FAILED`, `NOT_RUN` |
+| `render` | `NOT_NEEDED` (no script, or its template was sampled and shows nothing more), `NEEDED_OK` (something is there only after scripts ran: use `rendered_extract`), `SAMPLED_SAME`, `FAILED` (the source is all we have), `NOT_RUN` (rendering was off) |
 | `soft_404` | the page looks like the site's answer to an address that cannot exist |
 | `duplicate_of` | first URL of this crawl with the same visible text, else null |
 | `extract` | below; null when the answer is not HTML |

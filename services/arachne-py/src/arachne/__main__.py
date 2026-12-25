@@ -16,6 +16,7 @@ from arachne.evidence import Evidence
 from arachne.outbound import Loopback, Outbound
 from arachne.reader import Reader
 from arachne.readers import Reader as PageReader
+from arachne.renderer import Renderer
 from arachne.store import TenantStore
 from ledger import Recorder, UnconfiguredLedgerClient, ledger_from_env
 
@@ -44,8 +45,9 @@ def _crawl(a: argparse.Namespace) -> int:
             config = Config(render=a.render, check_external=a.check_external, check_assets=a.check_assets,
                             **({"max_pages": a.max_pages} if a.max_pages else {}))
             crawl = store.create_crawl(seed, [seed.host, *a.host], config.as_dict(), a.previous)
+        renderer = Renderer() if json.loads(store.crawl(crawl)["config"])["render"] else None
         evidence = Evidence(store, Recorder(client)) if recorded else None
-        state = Crawl(store, door, crawl, read, evidence=evidence).run(a.workers)
+        state = Crawl(store, door, crawl, read, evidence=evidence, renderer=renderer).run(a.workers)
         print(json.dumps({"crawl_id": crawl, "state": state}))
         return 0 if state == "COMPLETE" else 3
     finally:
@@ -110,8 +112,6 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.do == "crawl" and (a.seed is None) == (a.crawl is None):
         p.error("crawl needs --seed or --crawl")
-    if a.do == "crawl" and a.render:
-        p.error("the renderer is not built yet")
     return {"crawl": _crawl, "export": _export, "verify": _verify, "kill": _switch, "lift": _switch}[a.do](a)
 
 

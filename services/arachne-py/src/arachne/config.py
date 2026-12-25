@@ -38,6 +38,7 @@ class Config:
     same_max: int = 200                    # pages with the same words, before links found only there are left alone
     tries: int = 3
     render: bool = False
+    render_seconds: int = 45               # for one page, waiting for the host's turn included
     check_external: bool = False
     check_assets: bool = False
     second_look_pages: int = 200

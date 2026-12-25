@@ -50,7 +50,7 @@ CREATE INDEX IF NOT EXISTS url_text ON url(crawl, text_sha);
 CREATE INDEX IF NOT EXISTS url_skeleton ON url(crawl, skeleton);
 CREATE TABLE IF NOT EXISTS blob(sha TEXT PRIMARY KEY, size INTEGER NOT NULL, z BLOB NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS template(
-  crawl TEXT NOT NULL, id TEXT NOT NULL, sampled INTEGER NOT NULL DEFAULT 0, needed INTEGER NOT NULL DEFAULT 0,
+  crawl TEXT NOT NULL, id TEXT NOT NULL, judged INTEGER NOT NULL DEFAULT 0, needed INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY(crawl, id)) STRICT;
 CREATE TABLE IF NOT EXISTS asset(
   crawl TEXT NOT NULL, key TEXT NOT NULL, status INTEGER NOT NULL, headers TEXT NOT NULL, sha TEXT NOT NULL,
@@ -306,7 +306,26 @@ class TenantStore(Db):
             self._move(row, "FETCHED", fields, "LEASED")
 
     def to_render(self, row: sqlite3.Row, **fields: object) -> None:
-        self._move(row, "RENDER", fields, "FETCHED")
+        with self.tx() as con:
+            con.execute("UPDATE url SET read_attempts=0 WHERE crawl=? AND key=?", (row["crawl"], row["key"]))
+            self._move(row, "RENDER", fields, "FETCHED")
+
+    def template(self, crawl: str, name: str) -> sqlite3.Row:
+        with self.tx() as con:
+            con.execute("INSERT OR IGNORE INTO template(crawl, id) VALUES(?,?)", (crawl, name))
+            return con.execute("SELECT * FROM template WHERE crawl=? AND id=?", (crawl, name)).fetchone()
+
+    def judge(self, crawl: str, name: str, needed: bool) -> None:
+        with self.tx() as con:
+            con.execute("UPDATE template SET judged=judged+1, needed=needed+? WHERE crawl=? AND id=?",
+                        (int(needed), crawl, name))
+
+    def asset(self, crawl: str, key: str) -> sqlite3.Row | None:
+        return self.one("SELECT * FROM asset WHERE crawl=? AND key=?", crawl, key)
+
+    def keep_asset(self, crawl: str, key: str, status: int, headers: str, body: bytes) -> None:
+        with self.tx() as con:
+            con.execute("INSERT OR REPLACE INTO asset VALUES(?,?,?,?,?)", (crawl, key, status, headers, self.put(body)))
 
     def done(self, row: sqlite3.Row, frm: str = "FETCHED", found: Iterable[Found] = (), max_urls: int = 1_000_000,
              **fields: object) -> None:
