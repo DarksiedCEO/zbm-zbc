@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import states as st
 
 HOUR, DAY, SOON = "within the hour", "once a day", "within ten minutes"
+LONG = "within six hours"
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,21 @@ WAITS = {
     "LAST_DAY_NEAR": Way("the last day of keeping", DAY),
     "FILES_NOT_DELETED": Way("the disk lets the files go", HOUR),
     "WIPED_FILES_CAME_BACK": Way("nothing: they are deleted again", HOUR),
+    # detection's words for a store that cannot be read now, and the orchestrator's one
+    "STORE_SYNC_IN_PROGRESS": Way("the other read of this store ends", SOON),
+    "STORE_SYNC_CAPACITY": Way("one of the other reads ends", SOON),
+    "SCAN_IN_PROGRESS": Way("the other scan ends", SOON),
+    "STORE_READS_DISABLED": Way("Andre sets detection's kill switch back", HOUR),
+    "NOT_CONNECTED": Way("Andre registers the store connection again", HOUR),
+    "COMPLIANCE_NOT_ACTIVATED": Way("Compliance activates the client for detection", HOUR),
+    "STORE_CONFIG_INVALID": Way("Andre corrects detection's file of connections", HOUR),
+    "STORE_CREDENTIAL_UNREADABLE": Way("Andre corrects the credential file at detection", HOUR),
+    "STORE_BUDGET_EXHAUSTED": Way("the next UTC day begins", LONG),
+    "STORE_AUTH_REFUSED": Way("the client gives a credential that his shop accepts", LONG),
+    "STORE_SHOP_UNAVAILABLE": Way("the client's shop is open again", LONG),
+    "STORE_SCOPE_MISSING": Way("the client gives the missing read right", LONG),
+    "STORE_TOKEN_HAS_WRITE_SCOPE": Way("the client gives a credential that can only read", LONG),
+    "STORE_TOKEN_EXCESS_SCOPE": Way("the client gives a credential with the named read rights only", LONG),
     "ORDERS_REFUSED": Way("nothing: Andre looks at the orders", DAY),
 }
 OTHER = Way("Andre looks at the service that is named", HOUR)

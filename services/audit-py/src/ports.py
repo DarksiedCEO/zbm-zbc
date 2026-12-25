@@ -4,14 +4,15 @@ A call returns (yes), raises ``No(code)``, ``NotYet(code)`` (somebody has to do 
 (timeout, 5xx, a body that cannot be read: it may or may not have taken effect). Text from outside is data: only the
 named fields are read, and a code that is not a short fixed word becomes ``REFUSED``.
 
-This version has no real neighbour: the shapes are those of notes/rr-audit-path/INTERFACES.md, the tests bring
-stand-ins. No call here has a place for Andre's approval token, and none may get one.
+The real clients are the ``net_`` files; the tests bring stand-ins of the neighbours without one yet. No call here
+has a place for Andre's approval token, and none may get one.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Protocol
 
 _CODE = re.compile(r"[A-Z][A-Z0-9_]{1,48}\Z")
@@ -28,10 +29,10 @@ class No(Exception):
 
 
 class NotYet(Exception):
-    """``until``: an RFC 3339 time before which asking again is of no use."""
+    """``wait``: nothing was begun, and asking again before that is of no use."""
 
-    def __init__(self, why: str, until: str | None = None, alert: bool = True):
-        self.code, self.until, self.alert = code(why), until, alert
+    def __init__(self, why: str, wait: timedelta | None = None, alert: bool = True):
+        self.code, self.wait, self.alert = code(why), wait, alert
         super().__init__(self.code)
 
 

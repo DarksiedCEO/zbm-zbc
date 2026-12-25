@@ -74,10 +74,10 @@ def test_route_refuses_a_malformed_request(raw, over):
     assert post(body(raw, **over)).status_code == 422
 
 
-def test_no_caller_is_named_for_the_route_before_its_call_site_exists():
-    """The allowlist holds what a caller's code calls, no more (ADR 0055). The audit job's real client adds
-    ``audit_desk`` together with its call; until then signed identity refuses everyone here."""
-    assert not any(("POST", PATH) in routes for routes in svc_identity.ROUTE_ALLOWLIST.values())
+def test_only_the_audit_job_is_named_for_the_route():
+    """The allowlist holds what a caller's code calls, no more (ADR 0055): audit-py ``src/net_detection.py``, whose
+    calls test_audit_desk_client.py makes here."""
+    assert [c for c, routes in svc_identity.ROUTE_ALLOWLIST.items() if ("POST", PATH) in routes] == ["audit_desk"]
 
 
 def cli(*args) -> subprocess.CompletedProcess:

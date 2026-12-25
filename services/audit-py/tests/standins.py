@@ -504,8 +504,10 @@ class OrchestratorS(_S):
                 {
                     "client_id": self.w.scan_client or client,
                     "scan_id": f"scan-{k}",
-                    "ledger_ok": self.w.scan_on_ledger,
-                    "snapshot_id": f"snap-{client}-{self.w.snapshots.get(client, 0)}",
+                    "ledger_verify": {"valid": self.w.scan_on_ledger},
+                    "tenant_defaulted": False,
+                    "non_live_data_source": False,
+                    "store_snapshot_id": f"snap-{client}-{self.w.snapshots.get(client, 0)}",
                     "findings": [{"dollars": "12.00", "who": "Marked Name"}],
                 }
             ).encode()

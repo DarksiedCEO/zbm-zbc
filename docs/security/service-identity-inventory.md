@@ -52,6 +52,9 @@ means rotating all.
 Least privilege therefore: onboarding never needs fixtures or `/stores/*`; the orchestrator never needs
 `/stores/sync`, `/stores/{id}/status` or `/fixtures/customers`; the operator needs only the two store routes.
 
+Added Dec 24 2026, caller `audit_desk` (audit-py `src/net_detection.py`): `GET /stores/{client_id}/status`,
+`POST /stores/sync` and `POST /revenue-recovery/report`, nothing else. It never held the shared token.
+
 ## 2. Other shared bearers (inventoried, not changed in this slice)
 
 Each service below has a **service bearer** that several callers share, plus (where noted) a per-caller token that

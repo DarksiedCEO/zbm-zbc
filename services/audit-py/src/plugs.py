@@ -54,12 +54,15 @@ class StoreAudit:
             scan = json.loads(data)
         except (ValueError, TypeError):
             raise Silent("UNREADABLE") from None
-        who, scan_id, snapshot = _text(scan, "client_id", "scan_id", "snapshot_id")
+        who, scan_id, snapshot = _text(scan, "client_id", "scan_id", "store_snapshot_id")
         if who != client:
             raise No("WRONG_CLIENT")
         if snapshot != ours:
             raise Silent("ANOTHER_SNAPSHOT")  # somebody else read the store in between: read it again
-        if scan.get("ledger_ok") is not True:
+        if scan.get("tenant_defaulted") is not False or scan.get("non_live_data_source") is not False:
+            raise No("NOT_A_STORES_DATA")
+        chain = scan.get("ledger_verify")
+        if not isinstance(chain, dict) or chain.get("valid") is not True:
             raise No("SCAN_NOT_ON_LEDGER")
         return Result(who, try_no, {"scan_id": scan_id, "snapshot_id": snapshot}, data)
 

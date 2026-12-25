@@ -645,14 +645,16 @@ class Worker:
             self._again_or(j, No("TOO_MANY_TRIES"))
         if mine and mine[-1][1].answer == "no":
             self._again_or(j, No(mine[-1][1].code))
-        if mine and mine[-1][1].answer == "later" and self.now() < parse_iso(mine[-1][1].facts["until"]):
+        last = mine[-1][1] if mine else None
+        if last and last.answer == "later" and self.now() < parse_iso(last.facts["until"]):
+            self._found.append(last.code)
             return None
         if self._age(j) >= timedelta(days=7):
             self._alert(j, "AUDIT_TAKES_LONG")
         k = len(mine)
         if plug.repeatable and mine and mine[-1][1].answer is None:
             k -= 1
-        elif sum(1 for _, c in mine if _since(self.now(), c.at) < timedelta(days=1)) >= RUNS_A_DAY:
+        elif sum(1 for _, c in mine if _begun(c) and _since(self.now(), c.at) < timedelta(days=1)) >= RUNS_A_DAY:
             self._again_or(j, No("TOO_MANY_TRIES"))
         no = 1000 * t + k  # one number for each try of this job, never used twice
 
@@ -670,8 +672,8 @@ class Worker:
             self._answer(j, j.key(name), "later", "INTERRUPTED", {"until": iso(self.now())})
             return None
         except NotYet as n:
-            if n.until:
-                self._answer(j, j.key(name), "later", n.code, {"until": n.until})
+            if n.wait:
+                self._answer(j, j.key(name), "later", n.code, {"until": iso(self.now() + n.wait)})
             raise
         return st.EV_YES, "RESULT"
 
@@ -1013,6 +1015,11 @@ class Worker:
 def _since(now: datetime, then: datetime | None) -> timedelta:
     """How long ago. Zero when the start has no sure time yet, or lies ahead after a small correction."""
     return timedelta(0) if then is None else max(now - then, timedelta(0))
+
+
+def _begun(c: Call) -> bool:
+    """A neighbour that said "later" began nothing. An interrupted audit was begun."""
+    return c.answer != "later" or c.code == "INTERRUPTED"
 
 
 def _named(s: Silent, who: str) -> Silent:

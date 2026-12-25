@@ -1,0 +1,136 @@
+"""audit-py's real clients (``net_detection.py``) against this service's REAL app, signed identity on: every reason, and
+each answer the job reads. The answers that audit-py's own tests use (``audit-py/tests/store_programs.py``) are
+compared with the real ones here, so they cannot be kinder. Store, ledger and Compliance: the fakes of these tests."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+import svc_identity
+from _report_html_fx import make_scan
+from _store_fakes import (
+    NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, order, write_connections, write_secret)
+from store_connector import reasons
+from store_connector.reasons import StoreError
+from store_connector.service import StoreService
+from test_svc_identity import load_api
+
+AUDIT = Path(__file__).resolve().parents[2] / "audit-py"
+sys.path += [str(AUDIT / "src"), str(AUDIT / "tests")]
+
+import store_programs as sp  # noqa: E402
+from net_detection import NO, SILENT, WAIT, HttpDetection  # noqa: E402
+from ports import No, NotYet, Silent  # noqa: E402
+
+BASE = "http://detection.example"
+ROUTES = {("GET", "/stores/{client_id}/status"), ("POST", "/stores/sync"), ("POST", "/revenue-recovery/report")}
+
+
+@pytest.fixture
+def api(monkeypatch, tmp_path):
+    out = load_api(monkeypatch, "on", {"audit_desk": [{"kid": sp.KID, "key": sp.KEY}]})
+    connections = write_connections(tmp_path, [conn("shop.1-a", "acme-store", write_secret(tmp_path, "t", TOKEN))])
+    out.STORE = StoreService(connections_file=connections, ledger=MemoryLedger(), now=lambda: NOW,
+                             transport=FakeShopify(orders=[order(1)]).transport, monotonic=Clock().monotonic,
+                             sleep=Clock().sleep, compliance=AllowCompliance())
+    return out
+
+
+def real(api, key=sp.KEY, **more):
+    return HttpDetection(BASE, sp.KID, key, TestClient(api.app, raise_server_exceptions=False)._transport, **more)
+
+
+def outcome(fn, *args):
+    try:
+        return "yes", fn(*args)
+    except (No, NotYet, Silent) as e:
+        return type(e).__name__, e.code
+
+
+def shape(body: dict, fields: dict) -> bool:
+    return all(isinstance(body[k], t) for k, t in fields.items())
+
+
+def test_the_job_may_call_these_three_routes_and_no_other():
+    assert svc_identity.ROUTE_ALLOWLIST["audit_desk"] == ROUTES
+
+
+def test_the_reasons_written_down_are_the_real_ones():
+    assert sp.REASONS == {k: v[0] for k, v in reasons.REASONS.items()}
+    assert set(reasons.REASONS) == set(WAIT) | NO | SILENT
+
+
+def test_a_connected_store_is_read(api):
+    d, p = real(api), sp.DetectionProgram()
+    p.stores["shop.1-a"] = None
+    q = HttpDetection(BASE, sp.KID, sp.KEY, p.transport())
+    for client in ("shop.1-a", "shop-9"):
+        got, want = d.status(client), q.status(client)
+        assert shape(got, sp.STATUS_FIELDS) and shape(want, sp.STATUS_FIELDS)
+        assert [got[k] for k in ("client_id", "connected", "reason", "kill_switch")] == [
+            want[k] for k in ("client_id", "connected", "reason", "kill_switch")]
+        assert outcome(d.sync, client)[0] == outcome(q.sync, client)[0]
+    got = d.sync("shop.1-a")
+    assert got["client_id"] == "shop.1-a" and d.status("shop.1-a")["snapshot_id"] == got["snapshot_id"]
+
+
+@pytest.mark.parametrize("reason", reasons.REASONS)
+def test_every_real_refusal_of_a_read_has_the_written_meaning(api, monkeypatch, reason):
+    def refuse(client):
+        raise StoreError(reason)
+
+    monkeypatch.setattr(api.STORE, "sync", refuse)
+    p = sp.DetectionProgram()
+    p.reason = reason
+    got = outcome(real(api).sync, "shop.1-a")
+    assert got == outcome(HttpDetection(BASE, sp.KID, sp.KEY, p.transport()).sync, "shop.1-a") and got[1] == reason
+
+
+def test_the_real_kill_switch_a_used_up_day_and_a_stopped_ledger(api, monkeypatch):
+    d = real(api)
+    for _ in range(4):
+        d.sync("shop.1-a")
+    assert outcome(d.sync, "shop.1-a") == ("NotYet", "STORE_BUDGET_EXHAUSTED")
+    monkeypatch.setattr(api.STORE, "_now", lambda: NOW.replace(day=NOW.day + 1))
+    api.STORE._ledger.fail_types = ("rr_store_read_requested",)
+    assert outcome(d.sync, "shop.1-a") == ("Silent", "LEDGER_UNAVAILABLE")
+    monkeypatch.setattr(api.STORE, "killed", lambda: True)
+    assert outcome(d.sync, "shop.1-a") == ("NotYet", "STORE_READS_DISABLED")
+    assert d.status("shop.1-a")["connected"] is True
+
+
+def test_the_report_of_a_real_scan_result(api, tmp_path, monkeypatch):
+    scan = make_scan(tmp_path, monkeypatch.setattr)
+    raw, client = json.dumps(scan).encode(), scan["client_id"]
+    d = real(api)
+    page = d.report(client, raw)
+    assert page.startswith(b"<!doctype html>") and d.report(client, raw) == page
+    assert outcome(d.report, "shop-9", raw) == ("No", "REPORT_REFUSED")
+    spoilt = json.dumps({**scan, "ledger_verify": {"valid": False}}).encode()
+    assert outcome(d.report, client, spoilt) == ("No", "REPORT_REFUSED")
+    assert outcome(d.report, client, b"\xff") == ("No", "REPORT_REFUSED")
+
+
+def test_a_wrong_key_an_old_clock_and_a_repeated_request_are_refused(api):
+    assert outcome(real(api, key="ab" * 32).status, "shop.1-a") == ("Silent", "DETECTION_ANSWERS_401")
+    assert outcome(real(api, now=lambda: 1_000_000_000).status, "shop.1-a") == ("Silent", "DETECTION_ANSWERS_401")
+    seen = []
+    d = real(api)
+    d._net._client.event_hooks["request"].append(seen.append)
+    assert d.status("shop.1-a")["connected"]
+    again = TestClient(api.app).get(seen[0].url.path, headers=dict(seen[0].headers))
+    assert again.status_code == 401
+    assert hashlib.sha256(sp.KEY.encode()).hexdigest() not in repr(seen) and sp.KEY not in repr(seen[0].headers)
+
+
+def test_another_route_is_refused_for_this_caller(api):
+    d = real(api)
+    for path in ("/stores/snapshot", "/agents/discount-misuse/detect"):
+        with pytest.raises(Silent, match="DETECTION_ANSWERS_403"):
+            d._ask("POST", path, body={"client_id": "shop.1-a"}, limit=5)
