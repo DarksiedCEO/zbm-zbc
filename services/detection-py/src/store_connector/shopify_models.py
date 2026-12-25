@@ -41,8 +41,8 @@ ORDERS_COUNT_QUERY = ("query RrOrdersCount($q: String!, $limit: Int!) { "
 # ---- catalog and navigation (docs/adr/0020-amendment-draft-read-catalog.md, PROPOSED; off unless switched on) ----
 # Read only for a connection with catalog reads switched on (config.catalog_reads_enabled). Needs read_products
 # (products, variants, collections) and read_online_store_navigation (menus). Nothing a caller supplies is
-# interpolated: page sizes are constants, cursors are variables. MenuItem.url is deliberately NOT requested (an
-# HTTP item's URL can be anything; the checks need only the type and the resource id).
+# interpolated: page sizes are constants, cursors are variables. MenuItem.url is asked for one word about
+# where a typed link leads, and dropped before the page is kept (typed_link.py). Shopify may refuse it alone.
 PRODUCTS_PAGE_SIZE = 10
 VARIANTS_PER_PRODUCT = 50
 COLLECTIONS_PAGE_SIZE = 50
@@ -62,15 +62,19 @@ COLLECTIONS_QUERY = (
     "nodes { legacyResourceId handle productsCount { count precision } } } }"
 )
 
-_MENU_ITEM_FIELDS = "id title type resourceId"
-MENUS_QUERY = (
-    "query RrMenus($first: Int!, $after: String) { "
-    "menus(first: $first, after: $after) { pageInfo { hasNextPage endCursor } "
-    f"nodes {{ handle items {{ {_MENU_ITEM_FIELDS} items {{ {_MENU_ITEM_FIELDS} "
-    f"items {{ {_MENU_ITEM_FIELDS} }} }} }} }} }} }}"
-)
 
-CATALOG_QUERIES = (PRODUCTS_QUERY, COLLECTIONS_QUERY, MENUS_QUERY)
+
+def _menus_query(fields: str) -> str:
+    return ("query RrMenus($first: Int!, $after: String) { "
+            "menus(first: $first, after: $after) { pageInfo { hasNextPage endCursor } "
+            f"nodes {{ handle items {{ {fields} items {{ {fields} items {{ {fields} }} }} }} }} }} }}")
+
+
+MENUS_QUERY = _menus_query("id title type resourceId url")
+MENUS_QUERY_NO_ADDRESS = _menus_query("id title type resourceId")
+MENU_ADDRESS = "menu_item_url"                  # its name in the coverage note when Shopify refuses it
+
+CATALOG_QUERIES = (PRODUCTS_QUERY, COLLECTIONS_QUERY, MENUS_QUERY, MENUS_QUERY_NO_ADDRESS)
 
 # The per-lane forms, each now built by the one composer (orders_query.compose) from the groups that are on. The
 # names stay for the code and tests that use them; the bytes are what they were (tests pin each SHA-256).
@@ -475,6 +479,9 @@ class MenuItemLeaf(_Node):
     title: str = Field(max_length=1024)
     type: MenuItemTypeName
     resourceId: Optional[str] = Field(default=None, max_length=255)
+    # ours, in the place of Shopify's ``url`` (typed_link.drop_addresses): this model never sees an address
+    leads_to: Optional[str] = Field(default=None, max_length=16)
+    leads_to_handle: Optional[str] = Field(default=None, max_length=128)
 
 
 class MenuItemMid(MenuItemLeaf):

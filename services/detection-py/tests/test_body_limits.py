@@ -222,7 +222,8 @@ def worst_catalog() -> dict:
                          "products_count": C.MAX_PRODUCTS_COUNT, "products_count_exact": False}
                         for c in range(C.MAX_CATALOG_COLLECTIONS)],
         "menu_items": [{"menu_item_id": f"shopify-menu-item-{big + i}", "menu_handle": handle,
-                        "title": s(C.MENU_ITEM_TITLE_MAX_CHARS), "type": "CUSTOMER_ACCOUNT_PAGE",
+                        "title": s(C.MENU_ITEM_TITLE_MAX_CHARS), "type": "HTTP", "leads_to": "own_collection",
+                        "leads_to_handle": handle,
                         "depth": C.MAX_MENU_DEPTH, "target_id": f"shopify-collection-{big + i}"}
                        for i in range(C.MAX_CATALOG_MENU_ITEMS)],
     }

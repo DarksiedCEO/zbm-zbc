@@ -2,9 +2,9 @@
 
 One request takes 1,000 records of a kind (api.MAX_BATCH_ITEMS, orchestrator-go MaxSnapshotOrders), and a scan writes
 one event for each finding. So a read of over 1,000 orders is judged here first, by the checks' own code: the records
-of the first findings are handed over, and the account of the question says what all the others come to (zbm_schema/account.py
-``kept_back``, ``not_listed``). The check judges what it is handed again and adds the two, so the totals are those of
-the whole store and only the lists are short. Nothing here can end a read."""
+of the first findings are handed over, and the account of the question says what all the others come to
+(zbm_schema/account.py ``kept_back``, ``not_listed``). The check judges what it is handed again and adds the two, so the
+totals are those of the whole store and only the lists are short. Nothing here can end a read."""
 
 from __future__ import annotations
 

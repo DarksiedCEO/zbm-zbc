@@ -828,7 +828,7 @@ class StoreService:
         if catalog is not None:
             accounts[check_accounts.FLOWS] = check_accounts.flows(catalog_counts)
         snap = self._build(conn, now, orders, counts, read, catalog, catalog_counts, refunds, coupons,
-                           revenue, ship_fee, payments, accounts)
+                           revenue, ship_fee, payments, accounts, cread.fields_refused if with_catalog else ())
         extra: dict = {}
         if catalog_counts is not None:
             extra["catalog"] = catalog_counts
@@ -889,7 +889,8 @@ class StoreService:
                coupons: Optional[tuple[list, dict]] = None,
                revenue: Optional[tuple[list, dict, dict]] = None,
                ship_fee: Optional[tuple[list, dict]] = None,
-               payments: Optional[tuple[list, dict]] = None, accounts: Optional[dict] = None) -> Snapshot:
+               payments: Optional[tuple[list, dict]] = None, accounts: Optional[dict] = None,
+               catalog_refused: tuple = ()) -> Snapshot:
         created = [o.placed_at for o in orders]
         window = {
             "requested_start": read.window_start.isoformat(),
@@ -928,6 +929,8 @@ class StoreService:
             complete = catalog.products_complete and catalog.collections_complete and catalog.menus_complete
             agents[CATALOG_AGENT_ID] = {"covered": complete, "why": _catalog_why(catalog, catalog_counts)}
             coverage["catalog"] = catalog_counts
+            if catalog_refused:             # then every typed link leads to "unknown"
+                coverage["catalog_fields_refused"] = list(catalog_refused)
             hashed_extra["catalog"] = catalog.model_dump(mode="json")
         if coupons is not None:
             records, coupon_counts = coupons

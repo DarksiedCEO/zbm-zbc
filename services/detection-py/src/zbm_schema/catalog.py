@@ -25,7 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints, model_serializer, model_validator
 
 from .limits import HANDLE_PATTERN, Id
 from .money import ExactBool, ExactInt, Money
@@ -68,6 +68,9 @@ ProductStatus = Literal["ACTIVE", "ARCHIVED", "DRAFT", "UNLISTED"]
 InventoryPolicy = Literal["CONTINUE", "DENY"]
 MenuItemType = Literal["ARTICLE", "BLOG", "CATALOG", "COLLECTION", "COLLECTIONS", "CUSTOMER_ACCOUNT_PAGE",
                        "FRONTPAGE", "HTTP", "METAOBJECT", "PAGE", "PRODUCT", "SEARCH", "SHOP_POLICY"]
+
+# Where a link typed in as an address leads (store_connector/typed_link.py). The address itself is never kept.
+LeadsTo = Literal["outside", "own_collection", "own_other", "own_product", "unknown"]
 
 # Canonical numeric ids only: a leading zero is refused (R2), so string equality is numeric equality.
 PRODUCT_ID_PATTERN = r"^shopify-product-[1-9][0-9]{0,19}$"
@@ -144,6 +147,22 @@ class CatalogMenuItem(_Strict):
     depth: ExactInt = Field(ge=1, le=MAX_MENU_DEPTH)
     # shopify-product-<n> / shopify-collection-<n> for PRODUCT / COLLECTION items whose resourceId parsed; else None
     target_id: TargetId | None = None
+    # HTTP items only, and never written when there is none: the word, and the handle beside own_product/own_collection
+    leads_to: LeadsTo | None = None
+    leads_to_handle: Handle | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler):
+        out = handler(self)
+        return {k: v for k, v in out.items() if v is not None or k not in ("leads_to", "leads_to_handle")}
+
+    @model_validator(mode="after")
+    def _word_fits(self):
+        if self.leads_to is not None and self.type != "HTTP":
+            raise ValueError("only a typed link leads to a word")
+        if (self.leads_to_handle is not None) != (self.leads_to in ("own_product", "own_collection")):
+            raise ValueError("a handle belongs to a product or a collection of the shop's own")
+        return self
 
     @property
     def target_kind_mismatch(self) -> bool:

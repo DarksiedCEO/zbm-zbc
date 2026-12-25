@@ -32,6 +32,7 @@ Read by the store connector with the query constants in `store_connector/shopify
 | collection size | `Collection.productsCount { count precision }` (`EXACT`, `AT_LEAST`) | count and `products_count_exact` |
 | menu item | `Menu.handle`, `MenuItem { id title type resourceId }`, nested up to the 3 levels Shopify allows | `shopify-menu-item-<id>`, menu handle, title (non-printable characters, including bidi and zero-width, become spaces; first 64 kept), type, depth |
 | menu item target | `MenuItem.resourceId` (`gid://shopify/Product/<n>` or `gid://shopify/Collection/<n>`) | `shopify-product-<n>` / `shopify-collection-<n>`; any other or malformed id: null |
+| typed link | `MenuItem.url` of an `HTTP` item, read and dropped at once (`store_connector/typed_link.py`) | `leads_to`: `outside`, `own_product` or `own_collection` with `leads_to_handle`, `own_other`, `unknown`; both absent on every other item. Refused by Shopify: all `unknown`, `coverage.catalog_fields_refused` |
 | completeness | every connection read to its end, within the caps | `products_complete`, `collections_complete`, `menus_complete` |
 
 Caps (hard, config cannot raise them): 500 products, 50 variants per product, 250 collections, 50 menus, 500 menu
@@ -62,7 +63,7 @@ or `UNLISTED` (Shopify: UNLISTED is "viewable only through a direct link") and i
 - **Why it loses revenue:** a shopper who clicks the store's own navigation lands on a 404 or "product unavailable"
   page; the session ends without a product page, so it cannot end in a cart.
 - **False negatives (stated):** an `HTTP` menu item whose URL is a storefront path such as `/products/<handle>`
-  (LA-04) is not checked: `MenuItem.url` is deliberately not requested (an HTTP item's URL can be anything), so a
+  (LA-04) is not checked by this agent yet. The reader now says where it leads (`leads_to`, `leads_to_handle`), so a
   pasted product URL that now 404s is not found. A link to an **unpublished collection** (LA-01) is not found:
   Shopify's `Collection` has no `onlineStoreUrl`; the publish state needs `read_publications`, which is not
   requested (an open scope question for Andre).
