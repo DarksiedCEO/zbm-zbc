@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pay_link as P
 from links import ReportLinks
+from net_portal import Knock
 from report_desk import PATH, ReportDesk, no
 
 LOOK, START = "/audit/v1/portal/payments/look", "/audit/v1/portal/payments/start"
@@ -28,8 +29,8 @@ AT_ONCE = 8
 class PortalDesk(ReportDesk):
     names = {PATH: "report_open", LOOK: "pay_look", START: "pay_start"}
 
-    def __init__(self, links: ReportLinks, pay: P.PayLinks, portal_token: str):
-        super().__init__(links, portal_token)
+    def __init__(self, links: ReportLinks, pay: P.PayLinks, portal_token: str, knock: Knock | None = None):
+        super().__init__(links, portal_token, knock)
         self._pay, self._pressing = pay, 0  # counted on the server's one loop
         self._threads = ThreadPoolExecutor(AT_ONCE, thread_name_prefix="pay")
 
