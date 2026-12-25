@@ -16,6 +16,7 @@ from book import Book
 from errors import LookAgain, Unavailable
 from journal import Journal
 from ports import Mail, No, Silent
+from worker import sow_number
 
 ONCE = frozenset(
     {
@@ -36,7 +37,9 @@ UNTOLD = 24 * 3600.0  # after so long without a yes ``health`` turns red
 
 
 class Teller:
-    def __init__(self, journal: Journal, book: Book, mail: Mail, to: str | None, stands: Callable[[str, str], bool]):
+    def __init__(
+        self, journal: Journal, book: Book, mail: Mail, to: str | None, stands: Callable[[str, str], tuple | None]
+    ):
         self.journal, self.book, self.mail, self.to, self.stands = journal, book, mail, to, stands
         self._next = 0.0  # ``counted()``
         self._misses = 0
@@ -60,8 +63,9 @@ class Teller:
     def _begin(self) -> bool:
         items = []
         for job, cause in self.book.owed:
-            if cause in ONCE or (job is not None and self.stands(job, cause)):
-                items.append([job, cause, self.book.jobs[job].state if job else None])
+            now = self.stands(job, cause) if job is not None else None
+            if now is not None or cause in ONCE:
+                items.append([job, cause, now[0] if now else None])
         if items:
             self.journal.commit("andre_mail", {"n": self.book.andre_mails + 1, "items": items[:50]})
         return bool(items)
@@ -71,7 +75,8 @@ class Teller:
         assert m is not None
         if m.at is not None and self.journal.time.now() - m.at >= KEY_LIFE:
             return self._answer(m.n, False, "OUTCOME_UNKNOWN", now + RETRY[0])
-        body = {"to": self.to, "kind": "for_andre", **self.mail.compose("for_andre", {"items": m.items})}
+        items = [[sow_number(job) if job else None, cause, detail] for job, cause, detail in m.items]
+        body = {"to": self.to, "kind": "for_andre", **self.mail.compose("for_andre", {"items": items})}
         self._since = self._since if self._since is not None else now
         try:
             self.mail.send(f"andre:{self.journal.log.epoch}:{m.n}", body)

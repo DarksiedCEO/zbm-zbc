@@ -4,7 +4,7 @@ saved with the message: a new version of this file never changes a message that 
 
 from __future__ import annotations
 
-from ways_out import act, way
+from plain_words import IN_STRIPE, NO_BUTTON, NO_STEP, plain
 
 SIGNED = "\n\nQuestions? Answer this mail.\n\nZ Best Media\n"
 PATHS = {"report_is_ready": "/report/", "payment_page": "/pay/", "reminder_payment": "/pay/"}
@@ -32,12 +32,13 @@ CLIENT = {
     ),
     "reminder_access": (
         "Your audit is waiting for access to your store",
-        "We can go on with your audit when we can read your store. We need read access only, and we change nothing "
-        "there. If you do not want the audit any more, there is nothing to do: the order closes by itself.",
+        "We can go on with your audit when we can read your store. We need read access only, with every right on the "
+        "list we sent you, and we change nothing there. If you do not want the audit any more, there is nothing to do: "
+        "the order closes by itself.",
     ),
     "store_cannot_be_audited": (
         "We cannot audit your store",
-        "We looked at how much there is to read in your store, and we cannot audit it the way we do it today. We have "
+        "We looked at your store before sending an invoice, and we cannot audit it the way we work today. We have "
         "closed your order. You have paid nothing, and there is nothing to pay.",
     ),
     "audit_takes_longer": (
@@ -60,19 +61,15 @@ def compose(kind: str, data: dict, origin: str, link_days: int) -> dict[str, str
 
 
 def for_andre(items: list) -> dict[str, str]:
-    """``items``: [job or None, cause, state]. Codes and our own numbers only, as in ``view``."""
-    lines = []
-    for job, cause, state in items:
-        lines.append(f"{job or 'the audit desk'}: {cause}" + (f" (in {state})" if state else ""))
-        lines.append(f"  ends when: {way(cause).needs}")
-        if state and (last := act(state)):
-            lines.append(f"  you can end the job with: {last}")
-    one = len(items) == 1
-    head = "This is new and needs you:" if one else f"These {len(items)} are new and need you:"
-    text = (
-        head + "\n\n" + "\n".join(lines) + "\n\nEach cause is told once. What still waits stands in the desk's view.\n"
-    )
-    return {
-        "subject": f"Audit desk: {items[0][1]}" if one else f"Audit desk: {len(items)} things need you",
-        "text": text,
-    }
+    """``items``: [order number or None, cause, detail]. Words of ``plain_words``; no client, no address, no amount."""
+    parts, words = [], [plain(cause, detail) for _, cause, detail in items]
+    for (number, cause, detail), w in zip(items, words):
+        about = f"Order {number}. " if number else ""
+        code = cause + (f", {detail}" if detail and detail != cause else "")
+        parts.append(f"{w.subject}\n{about}{w.happened}\n{w.do}\nIf you do nothing: {w.otherwise}\n[{code}]")
+    if any(cause not in NO_STEP | IN_STRIPE for _, cause, _ in items):
+        parts.append(NO_BUTTON)
+    parts.append("You get one mail for each thing, not one a day.")
+    more = len(items) - 1
+    subject = words[0].subject + (f" (and {more} more)" if more else "")
+    return {"subject": subject, "text": "\n\n".join(parts) + "\n"}

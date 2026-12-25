@@ -21,6 +21,7 @@ from ports import No, Silent, code
 SEND_S = 20.0
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 _SENDER = re.compile(r"[^<>\r\n]{1,100} <[^<>\s@]+@[^<>\s@]+>\Z")
+_ADDRESS = re.compile(r"[^<>\s@]+@[^<>\s@]+\.[^<>\s@]+\Z")
 
 
 class HttpMail:
@@ -30,25 +31,32 @@ class HttpMail:
         key: str,
         sender: str,
         portal_origin: str,
+        reply_to: str,
         link_days: int = 30,
         transport: httpx.BaseTransport | None = None,
     ):
         if not _SENDER.match(sender):
             raise ValueError("the sender must be: Name <address>")
+        if not _ADDRESS.match(reply_to):  # every message says "Answer this mail": somebody must read the answers
+            raise ValueError("AUDIT_MAIL_REPLY_TO must be the address whose mails somebody reads")
         if not portal_origin.startswith("https://") or portal_origin.count("/") != 2:
             raise ValueError("the portal's origin must be https://<host>, without a path")
         self._net = Net(base_url, {"Authorization": f"Bearer {key}"}, transport)
-        self._sender, self._origin, self._days = sender, portal_origin, link_days
+        self._sender, self._reply, self._origin, self._days = sender, reply_to, portal_origin, link_days
 
     def close(self) -> None:
         self._net.close()
 
     def compose(self, kind: str, data: dict) -> dict[str, str]:
         """What is saved with the message before its first try: the same bytes go out at each later one."""
-        return {"from": self._sender, **mail_texts.compose(kind, data, self._origin, self._days)}
+        return {
+            "from": self._sender,
+            "reply_to": self._reply,
+            **mail_texts.compose(kind, data, self._origin, self._days),
+        }
 
     def send(self, key: str, body: dict) -> dict:
-        mail = {"from": body["from"], "to": [body["to"]], "subject": body["subject"], "text": body["text"]}
+        mail = {k: body[k] for k in ("from", "reply_to", "subject", "text")} | {"to": [body["to"]]}
         a = self._net.ask("POST", "/emails", body=mail, limit=SEND_S, headers={"Idempotency-Key": key})
         if a.status == 200:
             got = a.object().get("id")

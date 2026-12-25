@@ -7,14 +7,17 @@ from datetime import timedelta
 
 import httpx
 import mail_texts
+import plain_words
 import pytest
 import states as st
-from mail_program import KEY, SENDER, MailProgram
+from book import Book
+from mail_program import KEY, REPLY, SENDER, MailProgram
 from net_mail import HttpMail
 from errors import Unavailable
 from ports import No, Silent
 from standins import Killed, World, correct, door, order, tap
 from test_03_walks import STRAIGHT, at
+from worker import sow_number
 
 CLIENT, ANDRE_AT = "client@example.com", "andre@example.com"
 PORTAL = "https://portal.example"
@@ -28,7 +31,7 @@ class MailWorld(World):
         self.post, self.andre = MailProgram(self.clock), andre
 
     def neighbours(self, near):
-        client = HttpMail("https://mail.example", KEY, SENDER, PORTAL, transport=self.post.transport())
+        client = HttpMail("https://mail.example", KEY, SENDER, PORTAL, REPLY, transport=self.post.transport())
         real = client.send
 
         def send(key, body):
@@ -67,10 +70,18 @@ def token_of(mail, path="/report/"):
 
 # ---- the client of the provider
 def client(post):
-    return HttpMail("https://mail.example", KEY, SENDER, PORTAL, transport=post)
+    return HttpMail("https://mail.example", KEY, SENDER, PORTAL, REPLY, transport=post)
 
 
-BODY = {"from": SENDER, "to": CLIENT, "kind": "x", "subject": "s", "text": "t", "token": "never-in-the-mail"}
+BODY = {
+    "from": SENDER,
+    "reply_to": REPLY,
+    "to": CLIENT,
+    "kind": "x",
+    "subject": "s",
+    "text": "t",
+    "token": "never-in-the-mail",
+}
 
 
 def says(status, name="validation_error", **kw):
@@ -106,7 +117,7 @@ def test_a_yes_without_an_id_is_no_yes(content):
         client(says(200, content=content)).send("k", BODY)
 
 
-def test_only_the_four_fields_go_out():
+def test_only_the_five_fields_go_out():
     seen = []
 
     def take(req):
@@ -114,7 +125,13 @@ def test_only_the_four_fields_go_out():
         return httpx.Response(200, json={"id": "msg-1"})
 
     assert client(httpx.MockTransport(take)).send("job:key", BODY) == {"message_id": "msg-1"}
-    assert json.loads(seen[0].content) == {"from": SENDER, "to": [CLIENT], "subject": "s", "text": "t"}
+    assert json.loads(seen[0].content) == {
+        "from": SENDER,
+        "reply_to": REPLY,
+        "to": [CLIENT],
+        "subject": "s",
+        "text": "t",
+    }
     assert seen[0].headers["idempotency-key"] == "job:key" and b"never-in-the-mail" not in seen[0].content
 
 
@@ -124,12 +141,14 @@ def test_only_the_four_fields_go_out():
         {"key": ""},
         {"sender": "audit@example.com"},
         {"sender": "A <a@b.example>\r\nBcc: x"},
+        {"reply_to": ""},
+        {"reply_to": "nobody"},
         {"portal_origin": "http://portal.example"},
         {"portal_origin": PORTAL + "/"},
     ],
 )
 def test_a_wrong_setting_refuses_the_start(more):
-    good = {"key": KEY, "sender": SENDER, "portal_origin": PORTAL}
+    good = {"key": KEY, "sender": SENDER, "portal_origin": PORTAL, "reply_to": REPLY}
     HttpMail("https://mail.example", **good)
     with pytest.raises(ValueError):
         HttpMail("https://mail.example", **{**good, **more})
@@ -354,8 +373,10 @@ def test_andre_hears_of_a_cause_once_with_what_ends_it(a):
     desk, job = at(a, "RELEASE")
     go(a, desk, 20 * 24, 60)
     mine = [m for m in told(a) if "REPORT_NEEDS_ANDRE" in m["text"]]
-    assert len(mine) == 1 and job in mine[0]["text"] and "releases or rejects" in mine[0]["text"]
-    assert "stop" in mine[0]["text"] and desk.view(job)["waits_for"] == ["REPORT_NEEDS_ANDRE"]
+    assert len(mine) == 1 and sow_number(job) in mine[0]["text"] and "release it or reject it" in mine[0]["text"]
+    assert mine[0]["subject"].startswith("A report is ready for you to check") and desk.view(job)["waits_for"] == [
+        "REPORT_NEEDS_ANDRE"
+    ]
 
 
 def test_his_mail_holds_nothing_private(a):
@@ -371,7 +392,11 @@ def test_what_comes_within_the_hour_is_one_mail(a):
     jobs = [desk.take(order(f"order-{i:04}", client=f"shop-{i}")) for i in range(8)]
     go(a, desk, 3)
     mine = [m for m in told(a) if "CONTRACT_IS_AWAITED" in m["text"]]
-    assert len(mine) == 1 and all(job in mine[0]["text"] for job in jobs) and "8 things" in mine[0]["subject"]
+    assert (
+        len(mine) == 1
+        and all(sow_number(job) in mine[0]["text"] for job in jobs)
+        and "(and 7 more)" in mine[0]["subject"]
+    )
 
 
 def test_a_cause_that_is_gone_before_its_mail_is_not_told_and_one_that_happened_once_is(a):
@@ -384,7 +409,7 @@ def test_a_cause_that_is_gone_before_its_mail_is_not_told_and_one_that_happened_
     before = len(told(a))
     a.accept(desk, job)
     a.allow["shop-1"] = a.connected["shop-1"] = True
-    a.size = {"readable": "no", "orders_in_window": 5000, "reason": "STORE_TOO_LARGE"}
+    a.size = {"readable": "no", "orders_in_window": 1001, "reason": "MORE_ORDERS_THAN_LIMIT"}
     desk.nudge(job)
     go(a, desk, 3)
     assert desk.book.jobs[job].state in ("CLOSING", "CLOSED_UNPAID")
@@ -477,9 +502,128 @@ def test_what_his_mails_cost_in_the_ledger(a):
     assert len(desk.log) == n
 
 
-def test_every_text_of_a_state_is_reachable():
-    for state in st.STATES:
-        assert mail_texts.for_andre([["aj-1", "KILL_SWITCH", state]])["text"]
+def causes():
+    """Every word of our own that can become an alert, read from the source and from the tables."""
+    import ast
+    from pathlib import Path
+
+    import net_detection
+    import worker
+
+    found = {o.code for row in st.TABLE.values() for o in row.values() if isinstance(o, st.Hold)}
+    stays = set()
+    for name in ("worker", "pay_link", "desk"):
+        path = Path(worker.__file__).with_name(name + ".py")
+        for node in ast.walk(ast.parse(path.read_text())) if path.exists() else ():
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") in ("_alert", "_desk_alert"):
+                found |= {n.value for a in node.args for n in ast.walk(a) if isinstance(n, ast.Constant)}
+            if isinstance(node, ast.Yield) and isinstance(node.value, (ast.Tuple, ast.IfExp)):
+                stays |= {n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant)}
+    told = {"stop", "reject", "NEW_ADDRESS", "DEADLINE", "MONEY_ARRIVED", "PAID", "ISSUED"}
+    found |= {w for w in stays if isinstance(w, str) and w.isupper()} - told
+    return found | (set(net_detection.WAIT) - net_detection.QUIET) | {net_detection.OUR_FAULT, "COUNT_NOT_EXACT"}
+
+
+def test_every_cause_that_can_be_owed_has_plain_words():
+    known = causes()
+    assert len(known) > 50 and {c for c in known if plain_words.plain(c) is plain_words.UNKNOWN} == set()
+
+
+def test_the_plain_words_are_plain():
+    for key, w in {**plain_words.WORDS, "UNKNOWN": plain_words.UNKNOWN}.items():
+        for text in w:
+            assert text and not re.search(r"[A-Z]{2,}_|[A-Z]{5,}|`", text), (key, text)
+        assert not w.subject.endswith(".") and len(w.subject) <= 90, key
+        assert all(t.endswith(".") for t in w[1:]), key
+        assert w.happened.count(". ") <= 2 and w.do.count(". ") <= 1, key
+
+
+def test_where_there_is_no_button_the_mail_says_so():
+    def text(*items):
+        return mail_texts.for_andre([list(i) for i in items])["text"]
+
+    assert plain_words.NO_BUTTON in text(("AJ-1", "REPORT_NEEDS_ANDRE", None))
+    assert plain_words.NO_BUTTON not in text(("AJ-1", "REFUND_IS_DUE", None))
+    assert plain_words.NO_BUTTON not in text(("AJ-1", "STORE_CANNOT_BE_READ", "STORE_CURRENCY_UNSUPPORTED"))
+    assert plain_words.NO_BUTTON in text(("AJ-1", "REFUND_IS_DUE", None), ("AJ-2", "INVOICE_NEEDS_ANDRE", None))
+
+
+@pytest.mark.parametrize(
+    "size, subject",
+    [
+        ({"reason": "STORE_CURRENCY_UNSUPPORTED", "orders_in_window": None}, "does not sell in US dollars"),
+        ({"reason": "MORE_ORDERS_THAN_LIMIT", "orders_in_window": 1001}, "is too large"),
+    ],
+)
+def test_andre_reads_why_a_store_cannot_be_read(a, size, subject):
+    desk, job = at(a, "ACCESS")
+    a.size, a.connected["shop-1"] = {"readable": "no", **size}, True
+    go(a, desk, 3)
+    (mail,) = [m for m in told(a) if "[STORE_CANNOT_BE_READ" in m["text"]]
+    assert subject in mail["text"] and "nothing was charged" in mail["text"] and size["reason"] + "]" in mail["text"]
+
+
+def test_no_mail_carries_stripes_address_once_our_payment_link_is_there():
+    """Red when the payment link is merged and the old way is still open."""
+    import importlib.util
+
+    if importlib.util.find_spec("pay_link"):
+        with pytest.raises(KeyError):
+            mail_texts.compose("payment_page", {"url": "https://stripe.example/x"}, PORTAL, 30)
+
+
+# ---- what the mutants found untested
+def test_a_cause_that_came_and_went_within_the_hour_is_not_told(a):
+    desk = a.desk()
+    job = desk.take(order())
+    desk.tick()  # the first mail goes out; the next one waits an hour
+    a.accept(desk, job)
+    a.allow["shop-1"] = a.connected["shop-1"] = True
+    for _ in range(3):
+        desk.nudge(job)
+        desk.tick()
+    assert "INVOICE_NEEDS_ANDRE" in desk.book.jobs[job].alerts
+    a.invoice(desk, job)["status"] = "issued"
+    desk.nudge(job)
+    go(a, desk, 5)
+    assert not any("INVOICE_NEEDS_ANDRE" in m["text"] for m in told(a))
+
+
+def test_his_mail_that_was_taken_before_with_other_words_is_told(a, monkeypatch):
+    desk = a.desk()
+    desk.take(order())
+    a.post.faults = ["lost"]
+    desk.tick()
+    monkeypatch.setattr(mail_texts, "NO_BUTTON", "Other words.")
+    go(a, desk, 5)
+    assert len(told(a)) == 1 and desk.book.owed == {} and desk.health()["ok"]
+
+
+def test_after_a_day_his_mail_gets_a_new_number_and_never_an_old_key(a):
+    desk = a.desk()
+    desk.take(order())
+    a.post.faults, a.post.always = ["lost"], "silent"
+    go(a, desk, 26)
+    a.post.always = ""
+    go(a, desk, 3)
+    said = [r["data"]["code"] for r in desk.log.records if r["kind"] == "andre_told"]
+    assert "OUTCOME_UNKNOWN" in said and len({m["key"] for m in told(a)}) == len(told(a)) == 2
+
+
+def test_a_cause_that_comes_again_while_its_mail_is_out_is_owed_again():
+    book = Book()
+
+    def rec(seq, kind, **data):
+        book.apply({"seq": seq, "kind": kind, "at": "2027-01-04T09:00:00Z", "data": data})
+
+    rec(1, "desk_alert", code="ORDERS_REFUSED", day="2027-01-04")
+    rec(2, "andre_mail", n=1, items=[[None, "ORDERS_REFUSED", None]])
+    rec(3, "desk_alert", code="ORDERS_REFUSED", day="2027-01-05")
+    rec(4, "andre_told", n=1, told=True, code="")
+    assert list(book.owed) == [(None, "ORDERS_REFUSED")]
+    rec(5, "andre_mail", n=2, items=[[None, "ORDERS_REFUSED", None]])
+    rec(6, "andre_told", n=2, told=True, code="")
+    assert book.owed == {}
 
 
 def test_a_life_with_every_fault_of_the_mail_ends_straight(w):
@@ -496,7 +640,7 @@ def test_andre_hears_that_a_service_is_silent_and_which_job_waits_for_it(a):
     a.always["legal.accepted"] = "silent"
     go(a, desk, 4)
     (mail,) = told(a)
-    assert "PROVIDER_SILENT" in mail["text"] and job in mail["text"]
+    assert "[PROVIDER_SILENT, LEGAL]" in mail["text"] and sow_number(job) in mail["text"]
 
 
 def test_killed_at_every_write_he_is_told_once(tmp_path):
@@ -523,3 +667,17 @@ def test_killed_at_every_write_he_is_told_once(tmp_path):
         w.kill_at = i
         desk = life(w)
         assert len(told(w)) == 1 and desk.book.owed == {}, plain.points[i - 1]
+
+
+def test_the_page_for_andre_holds_every_text():
+    import sys
+    from pathlib import Path
+
+    sys.path.append(str(Path(mail_texts.__file__).parents[1] / "devtools"))
+    import mail_texts_page
+
+    page = mail_texts_page.page()
+    assert set(mail_texts_page.WHEN) == set(mail_texts.CLIENT) and all(
+        w.happened in page for w in plain_words.WORDS.values()
+    )
+    assert all(subject in page for subject, _ in mail_texts.CLIENT.values()) and "{" not in page

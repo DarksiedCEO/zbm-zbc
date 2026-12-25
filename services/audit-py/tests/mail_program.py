@@ -8,7 +8,7 @@ import json
 import httpx
 
 KEY = "test-mail-key-do-not-use"
-SENDER = "Z Best Media <audit@example.com>"
+SENDER, REPLY = "Z Best Media <audit@example.com>", "answers@example.com"
 DAY = 24 * 3600
 
 
@@ -38,7 +38,7 @@ class MailProgram:
         if req.headers.get("authorization") != f"Bearer {KEY}":
             return self._no(403, "invalid_api_key")
         body, key, now = json.loads(req.content), req.headers["idempotency-key"], self.clock.counted()
-        assert set(body) == {"from", "to", "subject", "text"} and len(key) <= 256
+        assert set(body) == {"from", "to", "reply_to", "subject", "text"} and len(key) <= 256
         known = self.keys.get(key)
         if known and now - known[2] < DAY:
             if known[0] != req.content:

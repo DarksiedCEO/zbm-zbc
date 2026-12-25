@@ -295,7 +295,7 @@ def at_access(tmp_path):
 
 def test_a_store_that_cannot_be_read_ends_before_the_invoice_and_the_client_is_told_once(tmp_path):
     w, desk, job = at_access(tmp_path)
-    w.detection.size = {"readable": "no", "orders_in_window": 5000, "reason": "STORE_TOO_LARGE"}
+    w.detection.size = {"readable": "no", "orders_in_window": 1001, "reason": "MORE_ORDERS_THAN_LIMIT"}
     w.faults["mail.send"] = ["lost"]
     w.walk(desk, job, to="CLOSING")
     del w.detection.stores["shop-1"]  # the client's access is given back
@@ -312,7 +312,7 @@ def test_no_invoice_before_the_word_yes(tmp_path, how):
     if how in ("silent", "refused"):
         d.reason = {"silent": "STORE_UNAVAILABLE", "refused": "STORE_AUTH_REFUSED"}[how]
     else:
-        d.size = {"unknown": {"readable": "unknown"}, "nonsense": {"readable": True}}.get(
+        d.size = {"unknown": {"readable": "unknown", "reason": "COUNT_NOT_EXACT"}, "nonsense": {"readable": True}}.get(
             how, {"orders_in_window": None}
         )
     for _ in range(12):
@@ -356,3 +356,100 @@ def test_a_read_that_never_ends_comes_to_andre(tmp_path, monkeypatch):
         desk.tick()
         w.clock.advance(minutes=2)
     assert desk.book.jobs[job].hold_detail == "TOO_MANY_TRIES" and len(w.detection.seen) == 20
+
+
+# ---- what measure says, and who hears of it
+def measured(w, desk, **size):
+    w.detection.size = size
+    desk.tick()
+
+
+@pytest.mark.parametrize(
+    "reason, orders",
+    [("MORE_ORDERS_THAN_LIMIT", 1001), ("MORE_POINTS_THAN_LIMIT", 900), ("STORE_CURRENCY_UNSUPPORTED", None)],
+)
+def test_a_no_about_the_store_itself_ends_the_order_also_without_a_number(tmp_path, reason, orders):
+    w, desk, job = at_access(tmp_path)
+    measured(w, desk, readable="no", reason=reason, orders_in_window=orders)
+    j = desk.book.jobs[job]
+    assert j.state in ("CLOSING", "CLOSED_UNPAID") and desk.worker.why_not(j) == reason and w.invoices == {}
+    assert len(mails(w, "store_cannot_be_audited")) == 1
+
+
+def test_a_yes_without_a_number_is_no_yes(tmp_path):
+    w, desk, job = at_access(tmp_path)
+    measured(w, desk, readable="yes", orders_in_window=None)
+    assert desk.book.jobs[job].state == "ACCESS" and desk.book.jobs[job].silent == "audit"
+
+
+@pytest.mark.parametrize("readable", ["no", "unknown"])
+def test_a_missing_right_waits_for_the_client_who_is_reminded_and_goes_on_when_it_is_there(tmp_path, readable):
+    w, desk, job = at_access(tmp_path)
+    measured(w, desk, readable=readable, reason="STORE_SCOPE_MISSING", orders_in_window=None)
+    j = desk.book.jobs[job]
+    assert j.state == "ACCESS" and "STORE_SCOPE_MISSING" in j.alerts and w.invoices == {}
+    for _ in range(4 * 24):
+        w.clock.advance(hours=1)
+        desk.tick()
+    assert desk.view(job)["waits_for"] == ["STORE_SCOPE_MISSING"] and len(mails(w, "reminder_access")) == 2
+    w.detection.size = {}
+    w.clock.advance(hours=7)
+    desk.tick()
+    assert j.state != "ACCESS" and mails(w, "store_cannot_be_audited") == []
+
+
+def test_a_key_of_another_shop_is_our_matter_and_the_client_hears_nothing(tmp_path):
+    w, desk, job = at_access(tmp_path)
+    measured(w, desk, readable="no", reason="STORE_SHOP_MISMATCH", orders_in_window=None)
+    for _ in range(20 * 4):
+        w.clock.advance(hours=6)
+        desk.tick()
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold_detail) == ("ACCESS", "STORE_SHOP_MISMATCH")
+    assert mails(w, "store_cannot_be_audited") == mails(w, "reminder_access") == []
+
+
+@pytest.mark.parametrize("reason", ["COUNT_NOT_EXACT", "COMPLIANCE_NOT_ACTIVATED", "STORE_AUTH_REFUSED", "A_NEW_WORD"])
+def test_the_reason_of_an_unknown_stands_in_the_view_and_in_the_alert(tmp_path, reason):
+    w, desk, job = at_access(tmp_path)
+    measured(w, desk, readable="unknown", reason=reason, orders_in_window=None)
+    assert desk.view(job)["waits_for"] == [reason] and reason in desk.book.jobs[job].alerts
+
+
+@pytest.mark.parametrize("where", ["status", "measure"])
+def test_our_own_missing_setup_is_never_the_clients_fault(tmp_path, where):
+    """No reminder, no "connect your store", and his fourteen days do not run."""
+    w, desk, job = at_access(tmp_path)
+    if where == "status":
+        del w.detection.stores["shop-1"]
+        w.detection.because = "CONNECTIONS_NOT_CONFIGURED"
+    else:
+        w.detection.size = {"readable": "unknown", "reason": "NOT_CONNECTED", "because": "CONNECTIONS_NOT_CONFIGURED"}
+    for _ in range(20 * 4):
+        desk.tick()
+        w.clock.advance(hours=6)
+    j = desk.book.jobs[job]
+    assert j.state == "ACCESS" and mails(w, "reminder_access") == []
+    assert "CONNECTIONS_NOT_CONFIGURED" in (j.hold_detail, *desk.view(job)["waits_for"])
+    w.detection.stores["shop-1"], w.detection.because, w.detection.size = None, None, {}
+    w.walk(desk, job, to="DELIVERED")
+    assert j.state == "DELIVERED"
+
+
+def test_a_client_who_is_not_registered_is_reminded_as_before(tmp_path):
+    w, desk, job = at_access(tmp_path)
+    del w.detection.stores["shop-1"]
+    w.detection.because = "CLIENT_NOT_REGISTERED"
+    for _ in range(4 * 4):
+        desk.tick()
+        w.clock.advance(hours=6)
+    assert desk.book.jobs[job].hold is None and len(mails(w, "reminder_access")) == 2
+
+
+def test_our_missing_setup_is_no_sign_that_the_access_is_given_back(d):
+    plug = StoreAudit(*clients(d))
+    d.because = "CONNECTIONS_NOT_CONFIGURED"
+    with pytest.raises(Silent, match="CONNECTIONS_NOT_CONFIGURED"):
+        plug.access_gone("shop-9")
+    with pytest.raises(NotYet, match="CONNECTIONS_NOT_CONFIGURED"):
+        clients(d)[0].sync("shop-9")

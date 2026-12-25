@@ -192,7 +192,7 @@ class Book:
 
     def _on_andre_told(self, d: dict) -> None:
         m, self.andre_mail = self.andre_mail, None
-        for job, cause, _ in m.items if m and m.n == d["n"] and d["told"] else ():
+        for job, cause, *_ in m.items if m and m.n == d["n"] and d["told"] else ():
             if self.owed.get((job, cause), m.seq + 1) < m.seq:  # one that came again since is owed again
                 del self.owed[(job, cause)]
 

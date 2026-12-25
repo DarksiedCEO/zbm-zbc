@@ -295,13 +295,19 @@ class AuditDesk:
             self.teller.tick()
             return looks
 
-    def _stands(self, job: str, cause: str) -> bool:
-        """Does the view still show this cause? A job that was not looked at since the start: nobody knows, so no."""
+    def _stands(self, job: str, cause: str) -> tuple[str | None] | None:
+        """Does the view still show this cause, and its detail? A job that was not looked at since the start: nobody
+        knows, so no."""
         j = self.book.jobs[job]
         if j.at_rest or job not in self.worker.waits:
-            return False
-        silent = cause == "PROVIDER_SILENT" and j.silent is not None
-        return silent or cause == j.hold or cause in self.worker.waits[job]
+            return (self.worker.why_not(j),) if cause == "STORE_CANNOT_BE_READ" else None
+        if cause == "PROVIDER_SILENT" and j.silent is not None:
+            return (j.silent.upper(),)  # which service
+        if cause == j.hold:
+            return (j.hold_detail,)
+        if cause == "STORE_CANNOT_BE_READ":
+            return (self.worker.why_not(j),)
+        return (None,) if cause in self.worker.waits[job] else None
 
     def view(self, job: str) -> dict:
         """What a screen shows: codes and numbers, nothing private."""

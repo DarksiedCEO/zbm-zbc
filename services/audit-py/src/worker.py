@@ -34,6 +34,18 @@ RETRY = (1, 5, 15, 60)  # minutes; then hourly
 WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED, st.CLOSING, st.REFUND_DUE)
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
 LATE_AFTER = timedelta(days=7)  # from the payment: then the client hears once that it takes longer
+OUR_SETUP = "CONNECTIONS_NOT_CONFIGURED"
+# what only the client can do about his store before the invoice: he is reminded as for a store that is not connected
+CLIENTS_PART = frozenset(
+    {
+        "NOT_CONNECTED",
+        "STORE_AUTH_REFUSED",
+        "STORE_SCOPE_MISSING",
+        "STORE_TOKEN_HAS_WRITE_SCOPE",
+        "STORE_TOKEN_EXCESS_SCOPE",
+        "STORE_SHOP_UNAVAILABLE",
+    }
+)
 REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7)}
 PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while Finance says yes
 # found at a gate, not in the step: these holds end before the step begins
@@ -636,12 +648,20 @@ class Worker:
         plug = self.near.audits[j.product]
         mine = [c for k, c in j.calls.items() if k.startswith(j.key("measure"))]
         if self._put_off(mine):
+            if mine[-1].code in CLIENTS_PART:
+                self._remind(j)
+            if mine[-1].code == OUR_SETUP:
+                raise No(OUR_SETUP)
             return None
         name = f"measure{len(mine) - 1 if mine and mine[-1].answer != 'later' else len(mine)}"
         try:
             size = self._call(j, name, "audit", lambda b: plug.measure(j.client), lambda a: a or {}).facts
         except NotYet as n:
             self._wait_for(j, name, n)
+            if n.code in CLIENTS_PART:
+                self._remind(j)
+            if n.code == OUR_SETUP:  # a hold, not a wait: the client's days do not run for our fault
+                raise No(OUR_SETUP) from None
             raise
         if size.get("readable", "yes") == "yes":
             return st.EV_YES, "CONNECTED"
@@ -651,6 +671,11 @@ class Worker:
         except No:
             self._alert(j, "REFUSAL_NOT_SENT")
         return st.EV_NO_AUDIT, "STORE_CANNOT_BE_READ"
+
+    def why_not(self, j: Job) -> str | None:
+        """Why this store cannot be audited, as it was measured."""
+        said = [c.facts.get("reason") for k, c in j.calls.items() if ":measure" in k and c.answer == "yes"]
+        return (said[-1] or None) if said else None
 
     def _put_off(self, mine: list[Call]) -> bool:
         """The last answer was "later", and that time has not come."""

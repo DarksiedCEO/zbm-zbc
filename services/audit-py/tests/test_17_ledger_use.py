@@ -147,3 +147,15 @@ def test_a_disk_that_takes_no_line_turns_health_red_on_an_idle_day_too(w):
     assert desk.health()["why"] == "NOTHING_LANDS"
     with pytest.raises(Unavailable):
         desk.take(order())
+
+
+def test_the_files_go_on_their_minute_also_when_the_daily_look_falls_at_another_hour(w):
+    desk, job = at(w, "DELIVERED")
+    w.connected["shop-1"] = False
+    j = desk.book.jobs[job]
+    pass_time(w, desk, 5.5)
+    desk.nudge(job)  # from now on the daily look falls half a day beside the keeping day
+    pass_time(w, desk, 84.45)
+    assert not j.trimmed
+    pass_time(w, desk, 0.07)
+    assert j.trimmed

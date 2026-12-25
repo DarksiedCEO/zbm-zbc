@@ -519,7 +519,7 @@ class DetectionS(_S):
             return {
                 "orders_in_window": 120,
                 "exact": True,
-                "limit": 600,
+                "limit": 1000,
                 "readable": "yes",
                 "reason": None,
                 **self.w.size,

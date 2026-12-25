@@ -50,6 +50,7 @@ WAIT = {
     "STORE_TOKEN_HAS_WRITE_SCOPE": LONG,
     "STORE_TOKEN_EXCESS_SCOPE": LONG,
 }
+OUR_FAULT = "CONNECTIONS_NOT_CONFIGURED"  # "because" of a NOT_CONNECTED: the client can do nothing about it
 QUIET = frozenset(
     {"STORE_READ_NOT_FINISHED", "STORE_SYNC_IN_PROGRESS", "STORE_SYNC_CAPACITY"}
 )  # they end by themselves: no word to Andre
@@ -134,6 +135,8 @@ class HttpDetection:
         if a.status == 413:
             raise No("RESULT_TOO_LARGE")
         reason = reason_of(a, "detail", "reason")
+        if reason == "NOT_CONNECTED" and reason_of(a, "detail", "because") == OUR_FAULT:
+            raise NotYet(OUR_FAULT, HOUR)
         if reason and a.status not in (401, 403):
             raise meaning(reason)
         raise Silent("NO_ANSWER" if a.status >= 500 else f"DETECTION_ANSWERS_{a.status}")
@@ -146,7 +149,14 @@ class HttpDetection:
 
     def measure(self, client: str) -> dict:
         """How many orders the store has in the window, and whether a read of it can come to an end."""
-        return self._ask("POST", "/stores/measure", body={"client_id": client}, limit=MEASURE_S).object()
+        body = self._ask("POST", "/stores/measure", body={"client_id": client}, limit=MEASURE_S).object()
+        if body.get("readable") != "unknown":
+            return body
+        # not known: the reason says who has to do what, so it is what Andre reads and what the view shows
+        why = OUR_FAULT if body.get("because") == OUR_FAULT else code(body.get("reason"))
+        said = NotYet(why, HOUR) if why == OUR_FAULT or why in NO else meaning(why)
+        known = why == OUR_FAULT or why in WAIT or why in NO or why in SILENT
+        raise said if known else NotYet(why, HOUR)
 
     def report(self, client: str, result: bytes) -> bytes:
         body = {
