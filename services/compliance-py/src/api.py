@@ -412,10 +412,12 @@ def create_app(service: ComplianceService, settings: config_mod.Settings) -> Fas
 
     @app.get("/compliance/v1/audit-desk/clients/{client_id}/activation", dependencies=auth)
     def audit_desk_status(client_id: str, _: str = Depends(caller("audit_desk"))) -> dict:
-        """The client's current activation decision; a refusal reads the same whatever the reason (R9-4)."""
+        """The client's current activation decision; a refusal reads the same whatever the reason (R9-4). Beside it, for
+        every client alike: our own rules that are over, or will be soon (``readiness.rule_dates``)."""
         if not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", client_id):
             raise Invalid("client id format")
-        return generic_activation(svc.activation_status(client_id, "client"))
+        out, rules = svc.audit_desk_status(client_id)
+        return {**generic_activation(out), **rules}
 
     def _native(gate: str, kind: str):
         def handler(who: str = Depends(caller("creative_production")),
