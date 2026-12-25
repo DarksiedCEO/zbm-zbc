@@ -9,7 +9,7 @@ from net_detection import NO, SILENT, WAIT, HttpDetection
 from net_orchestrator import HttpOrchestrator
 from plugs import StoreAudit
 from ports import No, NotYet, Silent
-from standins import World, order, page
+from standins import World, order, page, tap
 from store_programs import KEY, KID, OPERATOR, REASONS, DetectionProgram, OrchestratorProgram
 from test_03_walks import STRAIGHT, mails
 from ways_out import WAITS
@@ -556,3 +556,22 @@ def test_a_draft_that_is_on_its_way_is_not_held_up_by_the_store(tmp_path):
     w.clock.advance(hours=1)
     desk.tick()
     assert desk.book.jobs[job].invoice == "inv-1" and asked(w) == 1
+
+
+@pytest.mark.parametrize("fault", ["STORE_UNAVAILABLE", None])
+def test_a_question_about_the_store_is_never_taken_for_a_draft(tmp_path, fault):
+    """Its key stands beside the draft's. An unanswered one must not keep a stopped order open, and an answered one must
+    not give the draft another request id."""
+    w, desk, job = held_before_the_invoice(tmp_path)
+    w.detection.reason = fault
+    for _ in range(14):
+        w.clock.advance(hours=1)
+        desk.tick()
+    j = desk.book.jobs[job]
+    assert any(k.startswith("INVOICE:0:measure") for k in j.calls)
+    if fault:
+        tap(desk, "stop", job, j.n)
+        desk.tick()
+        assert "INVOICE_NOT_KNOWN" not in j.alerts and w.count.get("finance.find", 0) == 0
+    else:
+        assert list(w.by_request) == [f"{job}:invoice:0"]

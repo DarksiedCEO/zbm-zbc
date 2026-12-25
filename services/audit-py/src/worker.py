@@ -935,7 +935,7 @@ class Worker:
 
     def _drafts_known(self, j: Job) -> bool:
         for k, c in list(j.calls.items()):
-            if k.startswith(st.INVOICE + ":") and (c.answer is None or (c.answer == "no" and c.facts.get("unsure"))):
+            if _is_draft(k) and (c.answer is None or (c.answer == "no" and c.facts.get("unsure"))):
                 if not self._was_drafted(j, k):
                     return False
         return True
@@ -1219,10 +1219,15 @@ def code_free(body: Any, name: str) -> str:
     return v
 
 
+def _is_draft(key: str) -> bool:
+    """Other questions are asked in INVOICE too (is the store still readable?): they make no invoice."""
+    return key.startswith(st.INVOICE + ":") and key.endswith(":invoice")
+
+
 def _draft_id(j: Job, key: str) -> str:
     """The request id at Finance changes only when an invoice was made and voided. After a refusal it stays: if a former
     call did take effect after all, Finance answers with that invoice instead of refusing a second one."""
-    made = sum(1 for k, c in j.calls.items() if k.startswith(st.INVOICE + ":") and c.answer == "yes" and k != key)
+    made = sum(1 for k, c in j.calls.items() if _is_draft(k) and c.answer == "yes" and k != key)
     return f"{j.id}:invoice:{made}"
 
 
