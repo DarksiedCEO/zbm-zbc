@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from arachne import CONTRACT, evidence, urls, watcher
+from arachne.config import Config, permission
 from arachne.store import NotFound, TenantStore
 
 CHAIN_MAX = 20
@@ -29,6 +30,10 @@ def _json(text: str | None) -> object:
     return None if text is None else json.loads(text)
 
 
+class Deleted(NotFound):
+    """The pages of this crawl were deleted when their time was over; its line and its hashes are still here."""
+
+
 class Reader:
     def __init__(self, data_dir: str | Path, tenant: str):
         if not (Path(data_dir) / "tenants" / tenant / "crawl.db").is_file():
@@ -44,6 +49,13 @@ class Reader:
     def crawls(self) -> list[dict]:
         return [self.summary(r["id"]) for r in self.store.all("SELECT id FROM crawl ORDER BY created, id")]
 
+    def _held(self, crawl: str) -> sqlite3.Row:
+        """The crawl, if its pages are here."""
+        row = self.store.crawl(crawl)
+        if row["deleted"] is not None:
+            raise Deleted("the pages of this crawl were deleted")
+        return row
+
     def _by_reason(self, crawl: str, state: str) -> dict:
         return {r[0]: r[1] for r in self.store.all(
             "SELECT reason, count(*) FROM url WHERE crawl=? AND state=? GROUP BY reason", crawl, state)}
@@ -58,11 +70,13 @@ class Reader:
 
     def summary(self, crawl: str) -> dict:
         c = self.store.crawl(crawl)
+        gone = c["deleted"] is not None
         states = self.store.all("SELECT state, count(*) FROM url WHERE crawl=? GROUP BY state", crawl)
         pages = self.store.one("SELECT count(*) FROM url WHERE crawl=? AND kind='PAGE' AND state='DONE'", crawl)[0]
         last = self.store.one("SELECT root FROM batch WHERE crawl=? ORDER BY no DESC LIMIT 1", crawl)
         costs = ("requests", "wire_bytes", "renders", "seconds")
-        return {
+        config, hosts = Config(**json.loads(c["config"])), json.loads(c["hosts"])
+        out = {
             "v": CONTRACT, "crawl_id": crawl, "previous_crawl_id": c["previous"], "seed": c["seed"],
             "tenant": self.store.tenant, "last_root": last["root"] if last else None, "rows": c["last_done"],
             "records": self._records(crawl),
@@ -75,7 +89,13 @@ class Reader:
             "requests_by_purpose": json.loads(c["purposes"]), "wire_bytes": c["wire_bytes"], "renders": c["renders"],
             "repeated_after_crash": c["repeated"], "soft_404_site": bool(c["soft_404"]),
             "lastmod_trusted": None if c["lastmod_trusted"] is None else bool(c["lastmod_trusted"]),
-            "per_1000_pages": {k: round(c[k] * 1000 / pages, 2) if pages else None for k in costs}}
+            "per_1000_pages": {k: round(c[k] * 1000 / pages, 2) if pages else None for k in costs},
+            "second_look": self._looks(crawl), "render_starts": c["browsers"],
+            "basis": permission(config, urls.parse(c["seed"]), hosts),
+            "pages_deleted_at": _time(c["deleted"])}
+        nothing = ("counts", "pages", "skipped", "failed", "closed_patterns", "records", "per_1000_pages",
+                   "second_look")
+        return out | dict.fromkeys(nothing) if gone else out       # "none here" must not read as "none found"
 
     def _records(self, crawl: str) -> dict:
         """How many records each export of this crawl has now: a file with fewer lines was cut."""
@@ -89,7 +109,7 @@ class Reader:
 
     def robots(self, crawl: str) -> Iterator[dict]:
         """Each robots.txt this crawl went by, in the order they were read."""
-        self.store.crawl(crawl)
+        self._held(crawl)
         for r in self.store.all("SELECT * FROM robots WHERE crawl=? ORDER BY fetched_at, origin", crawl):
             text = self.store.get(r["sha"]).decode() if r["sha"] else None
             yield {"v": CONTRACT, "crawl_id": crawl, "origin": r["origin"], "host": urlsplit(r["origin"]).netloc,
@@ -98,6 +118,13 @@ class Reader:
                    "text_length": None if text is None else len(text), "text_sha256": r["sha"],
                    "text_truncated": text is not None and len(text) > ROBOTS_TEXT_MAX}
 
+    def _looks(self, crawl: str) -> dict:
+        """How far a "none found" of the second look reaches: so many pages, of so many of the site's templates."""
+        kinds = self.store.one("SELECT count(*), sum(looks>0) FROM template WHERE crawl=?", crawl)
+        pages = self.store.one("SELECT count(*), sum(state='DONE') FROM url WHERE crawl=? AND kind='LOOK'", crawl)
+        return {"templates": kinds[0], "templates_chosen": kinds[1] or 0, "pages_chosen": pages[0],
+                "pages_looked_at": pages[1] or 0}
+
     @staticmethod
     def _complete(c: sqlite3.Row) -> bool:
         return c["state"] == "COMPLETE" and c["urls_dropped"] == 0
@@ -105,15 +132,15 @@ class Reader:
     # ----------------------------------------------------------------------------------------------------- pages
 
     def pages(self, crawl: str) -> Iterator[dict]:
-        c = self.store.crawl(crawl)
+        c = self._held(crawl)
         for r in self.store.all("SELECT key FROM url WHERE crawl=? AND kind<>'LOOK' ORDER BY seq", crawl):
             yield self._record(c, self.store.row(crawl, r["key"]))
 
     def page(self, crawl: str, url: str) -> dict:
-        return self._record(self.store.crawl(crawl), self._row(crawl, url))
+        return self._record(self._held(crawl), self._row(crawl, url))
 
     def _row(self, crawl: str, url: str) -> sqlite3.Row:
-        self.store.crawl(crawl)
+        self._held(crawl)
         row = self.store.row(crawl, urls.parse(url).key)
         if row is None:
             raise NotFound("this crawl does not know that address")
@@ -131,9 +158,20 @@ class Reader:
             "redirect_loop": loop, "depth": r["depth"], "found_on": r["found_on"], "found_by": r["found_by"],
             "in_sitemap": bool(r["in_sitemap"]), "lastmod": r["lastmod"], "raw_sha256": r["raw_sha"],
             "rendered_sha256": r["rendered_sha"], "render": r["render"] or "NOT_RUN", "soft_404": bool(r["soft_404"]),
+            "render_reach": _json(r["reach"]), "absence_judgeable": self._absence(r, extract),
             "duplicate_of": self._twin(r) if extract and extract["text"] else None, "extract": extract,
             "rendered_extract": self._extract(c, r["rendered_extract_sha"]), "second_look": self._second(c, r),
             "sitemap": _json(r["sitemap"]), "anchored": self.store.one(_ANCHORED, c["id"], r["key"]) is not None}
+
+    @staticmethod
+    def _absence(r: sqlite3.Row, extract: dict | None) -> bool:
+        """May a reader say "this page has no such thing"? Not when scripts it has were not run, or ran without
+        something we refused to load: then the answer is "not judged"."""
+        if extract is None:
+            return False
+        if r["reach"] and json.loads(r["reach"])["content_may_be_missing"]:
+            return False
+        return extract["scripts"] == 0 or r["render"] in ("NOT_NEEDED", "NEEDED_OK", "SAMPLED_SAME")
 
     def _twin(self, r: sqlite3.Row) -> str | None:
         first = self.store.one("SELECT url FROM url WHERE crawl=? AND text_sha=? AND kind='PAGE' AND status=200"
@@ -158,7 +196,8 @@ class Reader:
         if sha is None:
             return None
         extract = json.loads(self.store.get(sha))
-        extract.pop("skeleton")
+        for ours in ("skeleton", "script_shape"):
+            extract.pop(ours)
         for form in extract["forms"]:
             if form["check"]["state"] == "TO_CHECK":
                 form["check"] = self._form(c, form["action"])
@@ -196,7 +235,7 @@ class Reader:
     # ------------------------------------------------------------------------------------ links, changes, evidence
 
     def links(self, crawl: str) -> Iterator[dict]:
-        hosts = json.loads(self.store.crawl(crawl)["hosts"])
+        hosts = json.loads(self._held(crawl)["hosts"])
         for r in self.store.all("SELECT url, extract_sha, rendered_extract_sha AS r FROM url WHERE crawl=? AND"
                                 " kind='PAGE' AND extract_sha IS NOT NULL ORDER BY seq", crawl):
             source = {k["url"] for k in json.loads(self.store.get(r["extract_sha"]))["links"]}
@@ -210,6 +249,7 @@ class Reader:
                        "to_state": row["state"] if row else "NOT_CHECKED"}
 
     def changes(self, crawl: str) -> Iterator[dict]:
+        self._held(crawl)
         for change in watcher.changes(self.store, crawl):
             yield {"v": CONTRACT, **change}
 
@@ -221,7 +261,7 @@ class Reader:
     # ---------------------------------------------------------------------------------------------- Marcus' form
 
     def links_feed(self, crawl: str) -> dict:
-        c = self.store.crawl(crawl)
+        c = self._held(crawl)
         if c["finished"] is None:
             raise NotFound("this crawl has not ended")
         asked = (r for r in self.pages(crawl) if r["kind"] == "PAGE" and r["state"] == "DONE")
@@ -265,9 +305,10 @@ def _feed_page(asked: dict, end: dict) -> dict:
     e = end["rendered_extract"] or end["extract"]
     if e is None:
         return out
+    lacking = end["render_reach"] is not None and end["render_reach"]["content_may_be_missing"]
     kept = len(e["links"]) + e["links_unreadable"] + e["links_other"] + e["mailto_count"] + len(e["tel"])
     return out | {
-        "links_complete": not e["errors"] and end["render"] != "FAILED" and e["links_total"] <= kept,
+        "links_complete": not e["errors"] and end["render"] != "FAILED" and not lacking and e["links_total"] <= kept,
         "links": [{"href": k["url"], "anchor": k["text"] or k["alt"], "rel": k["rel"].split(), "place": k["place"]}
                   for k in e["links"]],
         "title": e["title"], "page_date": e["page_date"], "text": e["text"], "listings": _listings(e),

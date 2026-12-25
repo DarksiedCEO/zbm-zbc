@@ -5,7 +5,8 @@ import pytest
 from arachne import evidence
 from arachne.evidence import Evidence, root_of
 from arachne.reader import Reader
-from ledger import LedgerNotRecorded, Recorder
+from arachne.record import Recorder
+from ledger import LedgerNotRecorded
 from test_engine import small_site
 
 
@@ -18,6 +19,7 @@ class Ledger:
     def record_event(self, event_id, department, event_type, actor, subject_id, payload, summary):
         if self.down:
             raise LedgerNotRecorded("down")
+        assert department == "arachne" and event_id.startswith("arachne-") and actor == "arachne"
         assert self.events.setdefault(event_id, (event_type, payload)) == (event_type, payload)
 
     def of(self, kind):
@@ -109,7 +111,8 @@ def test_what_an_owner_agreed_to_is_told_at_the_start(rig, site, book):
     small_site(site, 2)
     word = {"site": "shop.test", "reference": "consent-0001", "recorded_at": "2026-12-24T00:00:00Z"}
     run(rig, book, rig.new(own_site_consent=word))
-    assert book.of("crawl_started")[0]["agreements"] == {"own_site_consent": word, "agreed_pace": None}
+    assert book.of("crawl_started")[0]["agreements"] == {
+        "own_site_consent": word, "site_basis": None, "agreed_pace": None}
 
 
 def test_roots_tell_order_number_and_predecessor_apart():

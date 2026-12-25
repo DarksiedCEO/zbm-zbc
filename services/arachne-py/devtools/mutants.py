@@ -1,7 +1,9 @@
 """Does a test fail when a rule is broken? Each mutant is one change to a private copy of this service.
 
-    python devtools/mutants.py [urls store outbound ...]      # exit 1 when a mutant survives or no longer applies
+    python devtools/mutants.py [--part 2/8] [urls store outbound ...]    # exit 1: a mutant survives or does not apply
 
+Each set of tests first runs on the unbroken copy. If it does not pass there, or skips anything (no Chrome on this
+machine), its mutants are not judged: exit 2.
 One test process at a time. A mutant counts as killed by a failing test or by running into the time limit."""
 
 from __future__ import annotations
@@ -128,6 +130,8 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ("and fresh", ""),
         ("self._hold_the_sitemap_to_its_word(row, facts[\"text_sha\"])", "pass"),
         ("if not self.own_site or", "if"),
+        ("not (t[\"looks\"] < LOOKS_FIRST or drawn)", "False"),
+        ("if t[\"looks\"] >= LOOKS_MAX or", "if"),
         ('urls.gate_key(consent["site"]) == self.seed.gate', "True"),
         ('urls.gate_key(pace["site"]) == self.seed.gate', "True"),
         ("if self.evidence is not None and not self.evidence.may_go_on(self.id):", "if False:"),
@@ -145,6 +149,11 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ("while len(line) < 4 and", "while len(line) < 1 and"),
         ("bred=page and key in own", "bred=page"),
     ]),
+    "store  ": (["test_retention.py"], [
+        ("PRAGMA secure_delete=ON", "PRAGMA secure_delete=OFF"),
+        ("(pages - free) * size", "pages * size"),
+        ('self.crawl(previous)["deleted"] is not None', "False"),
+    ]),
     "store ": (["test_patterns.py"], [
         (" AND dry>=? AND", " AND ?<0 AND"),
         ('" dry>=9*wet"', '" 1"'),
@@ -155,7 +164,9 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
     "engine  ": (["test_renderer.py"], [
         ('extract["scripts"] == 0', "False"),
         ('t["judged"] >= SAMPLES and', 't["judged"] >= 99 and'),
-        ('and not (raw["text_length"] < THIN and not raw["links"])', ""),
+        ("and not (text < THIN and links < OWN_LINKS)", ""),
+        ("count.get(part, 0) * 2 <= max(t[\"seen\"], 2)", "True"),
+        (', extract["script_shape"]]', "]"),
         ("if script else None", "if None else None"),
         ('if state == "RENDER" and self.rendering:', "if False:"),
         ('["renders"] >= self.config.max_renders:', '["renders"] >= 10 ** 9:'),
@@ -165,14 +176,61 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ('"unshare", "--net", "--pid"', '"unshare", "--pid"'),
         ('if request["method"] != "GET":', "if False:"),
         ('if paused.get("frameId") != self.frame:', "if False:"),
-        ("if any(host == t or", "if None and any(host == t or"),
-        ('if why in ("navigation", "frame"):', "if False:"),
+        ("if _is(url.host, TRACKERS):", "if False:"),
+        ('if kind == "document":                         #', "if False:  #"),
+        ("if url.host not in (self.reach.scripts", "if False and url.host not in (self.reach.scripts"),
+        ('self.reach.scripts if kind == "script" else self.reach.data', "self.reach.scripts | self.reach.data"),
+        ("> FOREIGN_LENGTH:", "> 10 ** 6:"),
+        ("self.out.foreign >= min(FOREIGN_MAX, self.reach.foreign)", "self.out.foreign >= 10 ** 6"),
+        ("self.out.foreign >= min(FOREIGN_MAX, self.reach.foreign)", "self.out.foreign >= FOREIGN_MAX"),
+        ("or (kind in CONTENT and not measured)", ""),
+        ("(kind in CONTENT and not measured)", "(kind in CONTENT)"),
+        ("if got.status == 429 or got.status >= 500:", "if False:"),
+        ("or len(self.out.refused) < NOTES_MAX", "or True"),
         ("if sum(_below(self.pid).values()) > self.memory:", "if False:"),
         ("            self.guard()\n            if sum(", "            if sum("),
         ("if now >= self.end:", "if False:"),
+        ('{"url": "about:blank", "browserContextId": context}', '{"url": "about:blank"}'),
+        ("if not whole or isolation", "if isolation"),
+        ('or isolation == "page"', ""),
+        ("or browser.pages >= PAGES_MAX", ""),
+        ("self.browsers.pop(owner, None)\n        while",
+         "self.browsers.pop(next(iter(self.browsers), None), None)\n        while"),
+        ("len(self.browsers) >= BROWSERS_MAX", "False"),
         ('ask = {"expression": code, "contextId": world,', 'ask = {"expression": code,'),
-        ('"event-stream" in', '"no such thing" in'),
+        ('"event-stream" in {', '"no such thing" in {'),
         ("os.killpg(leader, signal.SIGKILL)", "pass"),
+    ]),
+    "config": (["test_permission.py"], [
+        ("if given is None or gate_key(given", "if given is not None or gate_key(given"),
+        ("gate_key(given[\"site\"]) != seed.gate", "False"),
+        ('or h.endswith("." + seed.gate) for h in hosts)', "or True for h in hosts)"),
+        ('h.endswith("." + seed.gate)', "h.endswith(seed.gate)"),
+        ("all(h.endswith(\".test\") for h in (seed.host, *hosts))", "seed.host.endswith(\".test\")"),
+    ]),
+    "engine   ": (["test_permission.py"], [
+        ('"REFUSED", "NO_BASIS")   #', '"RUNNING", None)   #'),
+        ('"REFUSED", "NO_BASIS")\n', '"RUNNING", None)\n'),
+    ]),
+    "engine    ": (["test_renderer.py"], [
+        ("if not inside and served is not None and url.key not in served:", "if False:"),
+        ('limited = t is not None and t["limited"] > 0', "limited = False"),
+        ('self.config.max_foreign_scripts - spent', "self.config.max_foreign_scripts"),
+    ]),
+    "retention": (["test_retention.py"], [
+        ("< before}", "< before + 10 ** 9}"),
+        ("max(store.one(_LAST, c)[0] for c in crawls)", "min(store.one(_LAST, c)[0] for c in crawls)"),
+        ("not running & set(crawls) and", ""),
+        ("WHERE sha NOT IN ({_USED})", ""),
+        ('hashlib.sha256(leaf["key"].encode()).hexdigest()', 'leaf["key"]'),
+        ("store.one(\"PRAGMA wal_checkpoint(TRUNCATE)\")", "pass"),
+        ("probe_sketch=NULL", "probe_sketch=probe_sketch"),
+    ]),
+    "reader ": (["test_retention.py", "test_renderer.py"], [
+        ('if row["deleted"] is not None:', "if False:"),
+        ("out | dict.fromkeys(nothing) if gone else out", "out"),
+        ('if r["reach"] and json.loads(r["reach"])["content_may_be_missing"]:', "if False:"),
+        ("and not lacking and", "and"),
     ]),
     "coordinator": (["test_coordinator.py"], [
         ("(self.last_turn.get(r.tenant, 0), r.served)", "r.served"),
@@ -213,33 +271,57 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
 }
 
 
-def main(only: list[str]) -> int:
-    work, alive, count = Path(tempfile.mkdtemp(prefix="arachne-mutants-")), 0, 0
+def run_tests(work: Path, tests: list[str]) -> tuple[int, str]:
+    command = [sys.executable, "-B", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"]
     try:
-        for name, (tests, changes) in MUTANTS.items():
-            for old, new in changes if not only or name.strip() in only else []:
-                count += 1
-                shutil.rmtree(work / "arachne-py", ignore_errors=True)
-                shutil.copytree(SERVICE, work / "arachne-py", ignore=shutil.ignore_patterns("__pycache__"))
-                path = work / "arachne-py/src/arachne" / f"{name.strip()}.py"
-                text = path.read_text()
-                if old not in text:
-                    print(f"NOT APPLIED {name}: {old!r}")
-                    alive += 1
-                    continue
+        done = subprocess.run([*command, *(f"tests/{t}" for t in tests)], cwd=work / "arachne-py", capture_output=True,
+                              text=True, timeout=LIMIT_S * len(tests))
+    except subprocess.TimeoutExpired:
+        return 1, "time limit"
+    return done.returncode, done.stdout.strip().rpartition("\n")[2]
+
+
+def fresh(work: Path) -> None:
+    shutil.rmtree(work / "arachne-py", ignore_errors=True)
+    shutil.copytree(SERVICE, work / "arachne-py", ignore=shutil.ignore_patterns("__pycache__"))
+
+
+def main(argv: list[str]) -> int:
+    part, parts = 1, 1
+    if argv[:1] == ["--part"]:
+        part, parts = (int(n) for n in argv[1].split("/"))
+        argv = argv[2:]
+    if not 1 <= part <= parts:
+        raise SystemExit("--part I/N, I from 1 to N")
+    chosen = [(name, tests, old, new) for name, (tests, changes) in MUTANTS.items() for old, new in changes
+              if not argv or name.strip() in argv][part - 1::parts]
+    work, alive, unjudged, sound = Path(tempfile.mkdtemp(prefix="arachne-mutants-")), 0, 0, {}
+    try:
+        for name, tests, old, new in chosen:
+            fresh(work)
+            if tuple(tests) not in sound:
+                code, last = run_tests(work, tests)
+                sound[tuple(tests)] = code == 0 and "skipped" not in last
+                print(f"baseline {' '.join(tests)}: {last}", flush=True)
+                fresh(work)
+            path = work / "arachne-py/src/arachne" / f"{name.strip()}.py"
+            text = path.read_text()
+            if not sound[tuple(tests)]:
+                unjudged += 1
+                print(f"NOT JUDGED {name.strip()}: {old!r}")
+            elif old not in text:
+                alive += 1
+                print(f"NOT APPLIED {name.strip()}: {old!r}")
+            else:
                 path.write_text(text.replace(old, new, 1))
-                run = [sys.executable, "-B", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider"]
-                try:
-                    code = subprocess.run([*run, *(f"tests/{t}" for t in tests)], cwd=work / "arachne-py",
-                                          capture_output=True, timeout=LIMIT_S).returncode
-                except subprocess.TimeoutExpired:
-                    code = 1
+                code, _ = run_tests(work, tests)
                 alive += code != 1
-                print(f"{'killed' if code == 1 else f'SURVIVED ({code})'} {name}: {old!r} -> {new!r}", flush=True)
+                verdict = "killed" if code == 1 else f"SURVIVED ({code})"
+                print(f"{verdict} {name.strip()}: {old!r} -> {new!r}", flush=True)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-    print(f"{count} mutants, {alive} not killed")
-    return 1 if alive else 0
+    print(f"{len(chosen)} mutants, {alive} not killed, {unjudged} not judged")
+    return 2 if unjudged else 1 if alive else 0
 
 
 if __name__ == "__main__":

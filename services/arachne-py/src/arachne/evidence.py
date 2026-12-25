@@ -10,8 +10,9 @@ import sqlite3
 import threading
 import time
 
+from arachne.record import Recorder, event_id
 from arachne.store import TenantStore, leaf_of, robots_key, robots_leaf
-from ledger import LedgerRecordError, Recorder, derived_id
+from ledger import LedgerRecordError
 
 BATCH = 500
 OPEN_MAX = 2                       # batches the ledger does not have yet, before the crawl waits for it
@@ -43,8 +44,9 @@ class Evidence:
         row = self.store.crawl(crawl)
         told = {"crawl_id": crawl, "seed_sha256": hashlib.sha256(row["seed"].encode()).hexdigest(),
                 "config_sha256": hashlib.sha256(row["config"].encode()).hexdigest(), "previous": row["previous"],
-                "agreements": {k: json.loads(row["config"]).get(k) for k in ("own_site_consent", "agreed_pace")}}
-        self.recorder.record(derived_id("crawlstart", told), "crawl_started", ACTOR, crawl, told,
+                "agreements": {k: json.loads(row["config"]).get(k) for k in ("own_site_consent", "site_basis",
+                                                                              "agreed_pace")}}
+        self.recorder.record(event_id("crawlstart", told), "crawl_started", ACTOR, crawl, told,
                              f"crawl {crawl} started")
 
     def may_go_on(self, crawl: str) -> bool:
@@ -69,7 +71,7 @@ class Evidence:
                     "rows": last["last"] if last else 0, "requests": row["requests"]}
             summary = f"crawl {crawl} {state.lower()}: {told['rows']} rows, {row['requests']} requests"
             try:
-                self.recorder.record(derived_id("crawlend", told), "crawl_finished", ACTOR, crawl, told, summary)
+                self.recorder.record(event_id("crawlend", told), "crawl_finished", ACTOR, crawl, told, summary)
             except LedgerRecordError:
                 return False
             return True
@@ -98,7 +100,7 @@ class Evidence:
         for b in self._open(crawl):
             told = {k: b[k] for k in ("crawl", "no", "first", "last", "root", "previous_root")}
             try:
-                self.recorder.record(derived_id("crawlbatch", crawl, b["no"]), "crawl_batch", ACTOR, crawl, told,
+                self.recorder.record(event_id("crawlbatch", crawl, b["no"]), "crawl_batch", ACTOR, crawl, told,
                                      f"crawl {crawl} rows {b['first']} to {b['last']}: root {b['root']}")
             except LedgerRecordError:
                 self.next_try = time.monotonic() + RETRY_S

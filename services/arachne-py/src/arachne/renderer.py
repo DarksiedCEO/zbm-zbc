@@ -3,10 +3,19 @@
 Chrome runs in a network namespace of its own that has no way out: whatever a page tries (sockets, WebRTC, DNS, a hole
 in Chrome), there is no network to reach. What the page needs is asked for through a pipe and answered here, one request
 at a time, by the same door as every other request of Arachne: kill switches, robots.txt, address checks, the host's
-turn, the crawl's budget. Only GET, only scripts and data: no form, no login, no download, no popup, no tracker, and the
-page itself comes from the stored bytes, so rendering never asks for it again.
+turn, the crawl's budget. Only GET: no form, no login, no download, no popup, and the page itself comes from the stored
+bytes, so rendering never asks for it again.
 
-One browser per page, gone with its process namespace afterwards: nothing a page left behind meets the next one."""
+A page is a stranger's program, and must not make us its messenger. ``Reach`` says what it may ask for: scripts from the
+site and from hosts that the HTML the server sent names as the source of a script; data from the site and from hosts an
+operator listed. Pictures, fonts and films are never loaded, style sheets are answered empty: we read nothing in them.
+A redirect is judged by its target. All else is refused and noted.
+
+Each page gets a browser context of its own, empty and thrown away afterwards: no cookie, storage or cache of one page
+meets the next. The Chrome process serves one crawl (so one client and one site) and is replaced after every failure
+and after ``PAGES_MAX`` pages. What that gives up against a browser per page: a page that breaks out of Chrome's page
+process into its main one could falsify the later pages of the same crawl. ``isolation="page"`` starts a new one each
+time."""
 
 from __future__ import annotations
 
@@ -35,11 +44,16 @@ CHROME = "/usr/bin/google-chrome"
 NOBODY = "65534"
 PROFILE = "arachne-chrome-"
 MESSAGE_MAX = 64 * 1024 ** 2
+PAGES_MAX = 50                     # pages one Chrome process renders
+BROWSERS_MAX = 2                   # Chrome processes kept waiting, each for its own crawl
 REQUESTS_MAX = 80                  # sub-requests of one page
+FOREIGN_MAX = 20                   # of these, to hosts that are not the site
+FOREIGN_LENGTH = 300               # characters of path and query in an address on such a host
+NOTES_MAX = 100                    # different refusals written down for one page; the rest is counted
 GONE_S = 20.0                      # for the killed processes to disappear
 SETTLE_S = 0.6                     # quiet time after the last request before the page counts as finished
-FETCHED_TYPES = ("Script", "XHR", "Fetch")
-EMPTY_TYPES = {"Stylesheet": "text/css"}
+CONTENT = ("script", "data", "eventsource", "websocket", "worker", "preflight", "other")      # can bring words
+KINDS = {"xhr": "data", "fetch": "data"}                # Chrome does not tell the two apart reliably
 TRACKERS = ("google-analytics.com", "googletagmanager.com", "doubleclick.net", "googlesyndication.com",
             "connect.facebook.net", "facebook.com", "hotjar.com", "clarity.ms", "segment.io", "segment.com",
             "mixpanel.com", "analytics.tiktok.com", "bat.bing.com", "snap.licdn.com", "sc-static.net", "criteo.com")
@@ -62,12 +76,31 @@ class RendererUnavailable(RuntimeError):
     """This machine cannot give Chrome a namespace without a network, so no page is rendered on it."""
 
 
+@dataclass(frozen=True)
+class Reach:
+    """Where a page's scripts may load from. ``scripts``: hosts the server's own HTML names as the source of a script;
+    ``data``: hosts the operator listed, for fetch and XHR; ``foreign``: requests to either that the crawl has left."""
+
+    site: tuple[str, ...]
+    scripts: frozenset[str] = frozenset()
+    data: frozenset[str] = frozenset()
+    foreign: int = 0
+
+
 @dataclass
 class Rendered:
     html: bytes
     wants_to_go: str | None = None                     # where a script wanted to send the visitor
-    blocked: dict = field(default_factory=dict)        # sub-requests not made, by reason
+    refused: Counter = field(default_factory=Counter)  # (host, kind, reason) -> how often
+    refused_total: int = 0
+    content_missing: bool = False                      # something refused or failed could have brought content
     requests: int = 0
+    foreign: int = 0
+
+    def note(self) -> dict:
+        return {"refused": [{"host": h, "kind": k, "reason": r, "count": n} for (h, k, r), n in
+                            sorted(self.refused.items())],
+                "refused_total": self.refused_total, "content_may_be_missing": self.content_missing, "basis": "PAGE"}
 
 
 class _Pipe:
@@ -115,13 +148,57 @@ def _box() -> list[str]:
     return ["unshare", "--map-current-user", "--net", "--pid", "--fork", "--mount-proc", "--kill-child"]
 
 
+class _Browser:
+    """One Chrome process in its namespace, and the pipe to it."""
+
+    def __init__(self, chrome: str, agent: str):
+        self.profile = tempfile.mkdtemp(prefix=f"{PROFILE}{os.getpid()}-")
+        self.fds: list[int] = []
+        self.pid = self.pages = 0
+        self.ready = False
+        try:
+            if os.geteuid() == 0:
+                os.chown(self.profile, int(NOBODY), int(NOBODY))
+            for end in (*os.pipe(), *os.pipe()):       # moved out of the way of 3 and 4, where Chrome expects its ends
+                self.fds.append(fcntl.fcntl(end, fcntl.F_DUPFD_CLOEXEC, 10))
+                os.close(end)
+            to_chrome, into, out, from_chrome = self.fds
+            self.pid = self._start(chrome, agent, to_chrome, from_chrome)
+            for end in (to_chrome, from_chrome):       # ours are closed, so that its death ends the pipe
+                os.close(end)
+                self.fds.remove(end)
+            os.set_blocking(into, False)
+            self.pipe = _Pipe(into, out)
+        except BaseException:
+            self.end()
+            raise
+
+    def _start(self, chrome: str, agent: str, to_chrome: int, from_chrome: int) -> int:
+        command = [*_box(), chrome, f"--user-data-dir={self.profile}", f"--user-agent={agent}", *FLAGS]
+        null = [(os.POSIX_SPAWN_OPEN, fd, "/dev/null", os.O_RDWR, 0) for fd in (0, 1, 2)]
+        pipes = [(os.POSIX_SPAWN_DUP2, to_chrome, 3), (os.POSIX_SPAWN_DUP2, from_chrome, 4)]
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.profile, "TMPDIR": self.profile, "LANG": "C.UTF-8"}
+        return os.posix_spawnp(command[0], command, env, file_actions=[*null, *pipes], setpgroup=0)
+
+    def end(self) -> None:
+        if self.pid:
+            _end(self.pid)
+            self.pid = 0
+        while self.fds:
+            os.close(self.fds.pop())
+        shutil.rmtree(self.profile, ignore_errors=True)
+
+
 class Renderer:
-    """``fetch(url, headers, wait_s) -> Answer`` is the door, already bound to a crawl."""
+    """``fetch(url, headers, script, wait_s) -> Answer`` is the door, already bound to a crawl. ``owner`` names that
+    crawl: a Chrome process never serves two of them. One page is rendered at a time."""
 
     def __init__(self, chrome: str = CHROME, memory: int = 1536 * 1024 ** 2,
                  agent: str = "Mozilla/5.0 (compatible; ZBM-SEO-Audit/0.1)"):
         self.chrome, self.memory, self.agent = chrome, memory, agent
-        self.one = threading.Lock()                    # one browser at a time, however many crawls want one
+        self.one = threading.Lock()
+        self.browsers: dict[str, _Browser] = {}        # owner -> its Chrome, the one used last at the end
+        self.started = 0
         if not (shutil.which(chrome) and shutil.which("unshare")):
             raise RendererUnavailable("Chrome or unshare is missing")
         test = subprocess.run([*_box(), "true"], capture_output=True, timeout=30)
@@ -130,51 +207,60 @@ class Renderer:
         _sweep()
 
     def render(self, url: str, body: bytes, headers: dict, fetch: Callable[..., Answer], guard: Callable[[], None],
-               max_bytes: int, deadline_s: float = 45.0) -> Rendered:
+               max_bytes: int, deadline_s: float = 45.0, reach: Reach | None = None, owner: str = "",
+               isolation: str = "crawl") -> Rendered:
         with self.one:
-            return self._render(url, body, headers, fetch, guard, max_bytes, deadline_s)
+            guard()
+            end = time.monotonic() + deadline_s
+            browser, whole = self._browser(owner), False
+            try:
+                page = _Page(browser, url, body, headers, fetch, guard, max_bytes, self.memory,
+                             reach or Reach((urls.parse(url).host,)))
+                out = page.run(end)
+                whole = True
+                return out
+            except OSError:
+                raise RenderFailed("BROWSER_DIED") from None
+            finally:                                   # after anything out of the ordinary nobody uses it again
+                browser.pages += 1
+                if not whole or isolation == "page" or browser.pages >= PAGES_MAX:
+                    self._leave(owner)
 
-    def _render(self, url: str, body: bytes, headers: dict, fetch: Callable[..., Answer], guard: Callable[[], None],
-                max_bytes: int, deadline_s: float) -> Rendered:
-        profile = tempfile.mkdtemp(prefix=f"{PROFILE}{os.getpid()}-")
-        if os.geteuid() == 0:
-            os.chown(profile, int(NOBODY), int(NOBODY))
-        fds: list[int] = []
-        child = 0
-        try:
-            for end in (*os.pipe(), *os.pipe()):       # moved out of the way of 3 and 4, where Chrome expects its ends
-                fds.append(fcntl.fcntl(end, fcntl.F_DUPFD_CLOEXEC, 10))
-                os.close(end)
-            to_chrome, into, out, from_chrome = fds
-            child = self._start(profile, to_chrome, from_chrome)
-            for end in (to_chrome, from_chrome):       # ours are closed, so that its death ends the pipe
-                os.close(end)
-                fds.remove(end)
-            os.set_blocking(into, False)
-            page = _Page(_Pipe(into, out), child, url, body, headers, fetch, guard, max_bytes, self.memory)
-            return page.run(time.monotonic() + deadline_s)
-        except OSError:
-            raise RenderFailed("BROWSER_DIED") from None
-        finally:
-            if child:
-                _end(child)
-            for end in fds:
-                os.close(end)
-            shutil.rmtree(profile, ignore_errors=True)
+    def _browser(self, owner: str) -> _Browser:
+        browser = self.browsers.pop(owner, None)
+        while browser is None and len(self.browsers) >= BROWSERS_MAX:
+            self._leave(next(iter(self.browsers)))
+        if browser is None:
+            try:
+                browser = _Browser(self.chrome, self.agent)
+            except OSError:
+                raise RenderFailed("BROWSER_DIED") from None
+            self.started += 1
+        self.browsers[owner] = browser
+        return browser
 
-    def _start(self, profile: str, to_chrome: int, from_chrome: int) -> int:
-        command = [*_box(), self.chrome, f"--user-data-dir={profile}", f"--user-agent={self.agent}", *FLAGS]
-        null = [(os.POSIX_SPAWN_OPEN, fd, "/dev/null", os.O_RDWR, 0) for fd in (0, 1, 2)]
-        pipes = [(os.POSIX_SPAWN_DUP2, to_chrome, 3), (os.POSIX_SPAWN_DUP2, from_chrome, 4)]
-        env = {"PATH": "/usr/bin:/bin", "HOME": profile, "TMPDIR": profile, "LANG": "C.UTF-8"}
-        return os.posix_spawnp(command[0], command, env, file_actions=[*null, *pipes], setpgroup=0)
+    def _leave(self, owner: str) -> None:
+        if (browser := self.browsers.pop(owner, None)) is not None:
+            browser.end()
+
+    def leave(self, owner: str) -> None:
+        """This crawl is over."""
+        with self.one:
+            self._leave(owner)
+
+    def close(self) -> None:
+        with self.one:
+            for owner in list(self.browsers):
+                self._leave(owner)
 
 
 class _Page:
-    def __init__(self, pipe: _Pipe, pid: int, url: str, body: bytes, headers: dict, fetch: Callable[..., Answer],
-                 guard: Callable[[], None], max_bytes: int, memory: int):
-        self.pipe, self.pid, self.url, self.body, self.headers = pipe, pid, url, body, headers
+    def __init__(self, browser: _Browser, url: str, body: bytes, headers: dict, fetch: Callable[..., Answer],
+                 guard: Callable[[], None], max_bytes: int, memory: int, reach: Reach):
+        self.browser, self.pipe, self.pid = browser, browser.pipe, browser.pid
+        self.url, self.body, self.headers = url, body, headers
         self.fetch, self.guard, self.max_bytes, self.memory = fetch, guard, max_bytes, memory
+        self.reach = reach
         self.session = self.frame = ""
         self.given = self.loaded = self.navigating = False
         self.waiting: list[dict] = []
@@ -182,7 +268,6 @@ class _Page:
         self.end = 0.0
         self.next_look = 0.0
         self.out = Rendered(b"")
-        self.blocked: Counter[str] = Counter()
         self.origin = url[:url.index("/", 8)]
 
     # -------------------------------------------------------------------------------------------------- talking
@@ -214,6 +299,8 @@ class _Page:
 
     def hear(self, message: dict) -> None:
         method, p, session = message.get("method"), message.get("params", {}), message.get("sessionId")
+        if session is not None and session != self.session and method != "Page.javascriptDialogOpening":
+            return                                     # a page before this one, still being taken down
         if method == "Fetch.requestPaused":
             self.waiting.append(p)
         elif method == "Page.loadEventFired" or (method == "Page.frameStoppedLoading" and self.given
@@ -223,8 +310,12 @@ class _Page:
         elif method == "Page.javascriptDialogOpening":
             self.pipe.send("Page.handleJavaScriptDialog", {"accept": False}, session)
         elif method == "Target.targetCreated" and self.navigating and p["targetInfo"]["type"] == "page":
-            self.blocked["popup"] += 1
+            self.refuse(p["targetInfo"].get("url", ""), "popup", "not_loaded")
             self.pipe.send("Target.closeTarget", {"targetId": p["targetInfo"]["targetId"]})
+        elif method == "Network.webSocketCreated":     # it finds no network; that it was tried is what counts
+            self.refuse(p["url"], "websocket", "not_loaded")
+        elif method == "Target.attachedToTarget" and "worker" in p["targetInfo"]["type"] and self.navigating:
+            self.refuse(self.url, "worker", "not_loaded")          # its own requests reach nobody
         elif method in ("Inspector.targetCrashed", "Target.targetCrashed"):
             raise RenderFailed("PAGE_CRASHED")
 
@@ -232,12 +323,17 @@ class _Page:
 
     def run(self, end: float) -> Rendered:
         self.end = end
-        self.ask("Browser.setDownloadBehavior", {"behavior": "deny"})
-        self.ask("Target.setDiscoverTargets", {"discover": True})
-        target = self.ask("Target.createTarget", {"url": "about:blank"})["targetId"]
+        if not self.browser.ready:
+            self.ask("Target.setDiscoverTargets", {"discover": True})
+            self.browser.ready = True
+        context = self.ask("Target.createBrowserContext", {"disposeOnDetach": True})["browserContextId"]
+        self.ask("Browser.setDownloadBehavior", {"behavior": "deny", "browserContextId": context})
+        target = self.ask("Target.createTarget", {"url": "about:blank", "browserContextId": context})["targetId"]
         self.session = self.ask("Target.attachToTarget", {"targetId": target, "flatten": True})["sessionId"]
         for method, params in (("Page.enable", {}), ("Network.enable", {}),
                                ("Network.setBypassServiceWorker", {"bypass": True}),
+                               ("Target.setAutoAttach", {"autoAttach": True, "waitForDebuggerOnStart": False,
+                                                         "flatten": True}),
                                ("Fetch.enable", {"patterns": [{"urlPattern": "*"}]})):
             self.ask(method, params, self.session)
         self.frame = self.ask("Page.getFrameTree", {}, self.session)["frameTree"]["frame"]["id"]
@@ -250,7 +346,8 @@ class _Page:
             elif (message := self.next(0.1)) is not None:
                 self.hear(message)
         self.out.html = self.snapshot()
-        self.out.blocked = dict(self.blocked)
+        self.navigating = False
+        self.ask("Target.disposeBrowserContext", {"browserContextId": context})
         return self.out
 
     def snapshot(self) -> bytes:
@@ -267,30 +364,47 @@ class _Page:
     # ------------------------------------------------------------------------------------------------ requests
 
     def answer(self, paused: dict) -> None:
-        request, kind, number = paused["request"], paused.get("resourceType"), paused["requestId"]
+        request, number = paused["request"], paused["requestId"]
+        kind = (paused.get("resourceType") or "Other").lower()
+        kind = KINDS.get(kind, kind)
+        if kind == "other" and request["url"] == self.origin + "/favicon.ico":
+            return self.fulfil(number, 204, {}, b"")   # Chrome's own wish, not the page's
         why = self.refusal(paused, request, kind)
         if why == "the page":
             self.given = True
             kept = {k: v for k, v in self.headers.items() if k == "content-type"}
             return self.fulfil(number, 200, kept or {"content-type": "text/html"}, self.body)
         if why == "empty":
-            return self.fulfil(number, 200, {"content-type": EMPTY_TYPES[kind]}, b"")
+            return self.fulfil(number, 200, {"content-type": "text/css"}, b"")
         if why is None:
             got = self.get(request, kind)
-            if got.state == "OK" and got.redirect_to is None:
-                return self.fulfil(number, got.status, got.headers, got.body or b"")
-            if got.state == "OK":                      # Chrome asks for the target itself; it is judged like any other
-                return self.fulfil(number, got.status, {**got.headers, "location": got.redirect_to}, b"")
+            if got.state == "OK":
+                if got.status == 429 or got.status >= 500:
+                    self.out.content_missing = True    # a visitor may be luckier
+                target = {} if got.redirect_to is None else {"location": got.redirect_to}
+                return self.fulfil(number, got.status, {**got.headers, **target}, got.body or b"")
             why = got.state.lower()
-        self.blocked[why] += 1
-        if why in ("navigation", "frame"):             # "no content" leaves the page standing, an error would not
+        self.refuse(request["url"], kind, why)
+        if kind == "document":                         # "no content" leaves the page standing, an error would not
             return self.fulfil(number, 204, {}, b"")
         self.pipe.send("Fetch.failRequest", {"requestId": number, "errorReason": "BlockedByClient"}, self.session)
         return None
 
-    def refusal(self, paused: dict, request: dict, kind: str | None) -> str | None:
-        """None: may be asked for. "the page": the stored bytes. Otherwise why not."""
-        if kind == "Document":
+    def refuse(self, url: str, kind: str, why: str) -> None:
+        try:
+            host = urls.parse(url.replace("ws", "http", 1) if kind == "websocket" else url).host
+        except urls.BadUrl:
+            host = "?"
+        self.out.refused_total += 1
+        note = (host, kind, why)
+        if note in self.out.refused or len(self.out.refused) < NOTES_MAX:
+            self.out.refused[note] += 1
+        measured = why == "tracker" and not _is(host, ("googletagmanager.com",))       # that one can bring content
+        self.out.content_missing = self.out.content_missing or (kind in CONTENT and not measured)
+
+    def refusal(self, paused: dict, request: dict, kind: str) -> str | None:
+        """None: may be asked for. "the page": the stored bytes. "empty": answered here. Otherwise why not."""
+        if kind == "document":
             if paused.get("frameId") != self.frame:
                 return "frame"
             if not self.given and request["method"] == "GET":
@@ -300,33 +414,42 @@ class _Page:
             return "navigation"
         if request["method"] != "GET":
             return "method"
-        if kind in EMPTY_TYPES:
+        if kind == "stylesheet":
             return "empty"
-        if kind not in FETCHED_TYPES:
-            return "type"
-        if "event-stream" in {k.lower(): v for k, v in request["headers"].items()}.get("accept", ""):
-            return "stream"                            # it would never end
+        if kind not in ("script", "data") or "event-stream" in {
+                k.lower(): v for k, v in request["headers"].items()}.get("accept", ""):
+            return "not_loaded"
         try:
-            host = urls.parse(request["url"]).host
+            url = urls.parse(request["url"])
         except urls.BadUrl:
             return "address"
-        if any(host == t or host.endswith("." + t) for t in TRACKERS):
+        if _is(url.host, TRACKERS):
             return "tracker"
-        return "too many" if self.out.requests >= REQUESTS_MAX else None
+        if self.out.requests >= REQUESTS_MAX:
+            return "too_many"
+        if urls.in_scope(url, list(self.reach.site)):
+            return None
+        if url.host not in (self.reach.scripts if kind == "script" else self.reach.data):
+            return "host"
+        if len(url.url) - url.url.index("/", 8) > FOREIGN_LENGTH:
+            return "address_too_long"
+        return "too_many" if self.out.foreign >= min(FOREIGN_MAX, self.reach.foreign) else None
 
     def get(self, request: dict, kind: str) -> Answer:
         """The door may first have to read robots.txt, or to wait for the host's turn: that time is the page's."""
-        extra = {} if request["url"].startswith(self.origin + "/") else {"Origin": self.origin}
+        url, extra = urls.parse(request["url"]), {} if request["url"].startswith(self.origin + "/") else {
+            "Origin": self.origin}
         while True:
             self.guard()
             left = self.end - time.monotonic()
             if left <= 0:
                 raise RenderFailed("TIMEOUT")
-            got = self.fetch(urls.parse(request["url"]), extra, kind == "Script", left)
+            got = self.fetch(url, extra, kind == "script", left)
             if got.state == "KILLED":
                 raise Killed(got.headers.get("switch", "ALL"))
             if got.state != "WAIT":
                 self.out.requests += 1
+                self.out.foreign += not urls.in_scope(url, list(self.reach.site))
                 return got
             time.sleep(min(max(got.wait, 0.01), 0.25, left))
 
@@ -335,6 +458,10 @@ class _Page:
                   if k in ("content-type", "location") or k.startswith("access-control-")]
         self.pipe.send("Fetch.fulfillRequest", {"requestId": number, "responseCode": status, "responseHeaders": listed,
                                                 "body": base64.b64encode(body).decode()}, self.session)
+
+
+def _is(host: str, names: tuple[str, ...]) -> bool:
+    return any(host == n or host.endswith("." + n) for n in names)
 
 
 def _sweep() -> None:

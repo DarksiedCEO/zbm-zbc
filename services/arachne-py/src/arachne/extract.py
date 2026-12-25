@@ -35,6 +35,8 @@ ROLES = {"navigation": "navigation", "banner": "header", "contentinfo": "footer"
 VOID = frozenset("area base br col embed hr img input link meta source track wbr".split())
 MICRODATA = ("name", "telephone", "streetaddress", "addresslocality", "addressregion", "postalcode", "address")
 UNSAFE = re.compile(r"log-?out|sign-?out|delete|remove|unsubscribe|cancel|destroy|checkout|cart|purchase|order", re.I)
+CODE_MAX = 50_000
+_TEXT_IN_CODE = re.compile(r"\"[^\"\\\n]*(?:\\.[^\"\\\n]*)*\"|'[^'\\\n]*(?:\\.[^'\\\n]*)*'")
 PRICE = ("price", "pricecurrency")
 STATES = ("A[LKZR]|C[AOT]|D[CE]|FL|GA|HI|I[DLNA]|K[SY]|LA|M[EDAINSOT]|N[EVHJMYCD]|O[HKR]|PA|RI|S[CD]|T[NX]|UT|V[TA]|"
           "W[AVIY]")
@@ -85,6 +87,12 @@ def _clean(text: str, limit: int = SHORT) -> str:
     return " ".join(text.split())[:limit]
 
 
+def _code_shape(code: str) -> str:
+    """What a script is, not what it holds: the names in it, without its texts, numbers and how often they come."""
+    bare = _TEXT_IN_CODE.sub(" ", code[:CODE_MAX])
+    return hashlib.sha256(" ".join(sorted(set(re.findall(r"[A-Za-z_$][\w$]*", bare)))).encode()).hexdigest()[:16]
+
+
 class _Page(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -116,6 +124,9 @@ class _Page(HTMLParser):
         self.ld: list[str] | None = None
         self.places: list[list] = []                   # [tag, place, how many of that tag are open inside]
         self.times: list[str] = []
+        self.script_sources: list[str] = []
+        self.code: list[str] | None = None             # the inline script that is open
+        self.code_shapes: set[str] = set()
         self.blocks: list[dict] = []
         self.now: list[str] = []                       # the text of the block that is open
         self.kinds: list[str] = []                     # list item, cell, heading ... that is open, innermost last
@@ -214,6 +225,9 @@ class _Page(HTMLParser):
             self.title = None
         elif tag == "form":
             self.form = None
+        elif tag == "script" and self.code is not None:
+            self.code_shapes.add(_code_shape("".join(self.code)))
+            self.code = None
         elif tag == "script" and self.ld is not None:
             self.jsonld_count += 1
             if len(self.jsonld) < MAX_JSONLD_BLOCKS:
@@ -223,6 +237,8 @@ class _Page(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self.ld is not None:
             self.ld.append(data)
+        elif self.code is not None:
+            self.code.append(data[:CODE_MAX])
         elif self.title is not None:
             self.title.append(data[:2000])
         elif not self.silent:
@@ -301,6 +317,8 @@ class _Page(HTMLParser):
         rel = (a.get("rel") or "").lower().split()
         if len(self.rels) < SMALL_MAX:
             self.rels.append({"rel": rel, "href": a.get("href"), "hreflang": a.get("hreflang"), "body": self.body})
+        if a.get("href") and ("modulepreload" in rel or "preload" in rel and (a.get("as") or "").lower() == "script"):
+            self.script_sources.append(a["href"][:4000])
         if "stylesheet" in rel and a.get("href") and len(self.assets) < SMALL_MAX:
             self.assets.append(a["href"])
 
@@ -342,6 +360,10 @@ class _Page(HTMLParser):
             self.ld = []
         elif kind in ("", "module", "text/javascript", "application/javascript"):
             self.scripts += 1
+            if a.get("src"):
+                self.script_sources.append(a["src"][:4000])
+            else:
+                self.code = []
             if a.get("src") and len(self.assets) < SMALL_MAX:
                 self.assets.append(a["src"])
 
@@ -563,6 +585,7 @@ def extract(body: bytes, url: str, headers: dict) -> dict:
         "tel": tels[:SMALL_MAX], "mailto_count": mails,
         "images": [{"url": u, "alt": i["alt"]} for i in page.images if (u := _web(base, i["href"])) and i["href"]],
         "images_total": page.images_total, "scripts": page.scripts,
+        "script_hosts": sorted({parse(u).host for h in page.script_sources[:SMALL_MAX] if (u := _web(base, h))})[:100],
         "assets": list(dict.fromkeys(u for h in page.assets if (u := _web(base, h)))),
         "forms": [_form(f, base) for f in page.forms], "jsonld": jsonld, "jsonld_raw_count": page.jsonld_count,
         "nap": _nap(page, jsonld, tels, metas.get("og:site_name", [])[:3]), "offers": _offers(page),
@@ -572,5 +595,6 @@ def extract(body: bytes, url: str, headers: dict) -> dict:
         "text_sha256": hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest(), "encoding": encoding,
         "encoding_source": source, "replaced_chars": html.count("\ufffd"), "indexable": not blockers,
         "index_blockers": blockers, "errors": errors, "skeleton": page.skeleton,
+        "script_shape": sorted({re.sub(r"\d+", "0", h.split("?")[0]) for h in page.script_sources} | page.code_shapes),
     }
 

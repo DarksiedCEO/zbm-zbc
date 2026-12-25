@@ -6,6 +6,7 @@ served longest ago comes first, then its site served longest ago, so fifty slow 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import threading
 import time
@@ -13,15 +14,17 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from arachne import urls
-from arachne.config import Config
+from arachne import retention, urls
+from arachne.config import Config, permission
 from arachne.engine import Crawl, open_stores
 from arachne.evidence import Evidence
 from arachne.outbound import Outbound
 from arachne.store import TENANT, NotFound, TenantStore
+from ledger import LedgerRecordError
 
 SITES_MAX = 60                     # per tenant: about fifty competitors and the client's own
 PERIOD_MIN = 3600
+PURGE_EVERY_S = 3600.0
 AGAIN_S = 60.0                     # a crawl held up by the ledger or a switch is looked at again after this long
 HELD = ("KILLED", "WAITING_LEDGER")
 
@@ -48,7 +51,10 @@ class Schedule:
             **config: object) -> str:
         if every_s < PERIOD_MIN:
             raise ValueError("a site is crawled at most once an hour")
-        url, settings = urls.parse(seed), Config(**config).as_dict()
+        url, settings = urls.parse(seed), Config(**config)
+        if permission(settings, url, [url.host, *hosts]) is None:
+            raise ValueError("no consent of its owner and no recorded basis for that site: it is not crawled")
+        settings = settings.as_dict()
         with self.store.tx() as con:
             if con.execute("SELECT count(*) FROM site").fetchone()[0] >= SITES_MAX:
                 raise ValueError(f"a tenant has at most {SITES_MAX} sites")
@@ -99,10 +105,11 @@ class Coordinator:
 
     def __init__(self, data_dir: Path, door: Callable[..., Outbound], read: Callable,
                  evidence: Callable[[TenantStore], Evidence | None], renderer: object | None = None,
-                 crawls_max: int = 20, clock: Callable[[], float] = time.time):
+                 crawls_max: int = 20, retention_days: int = retention.DAYS, clock: Callable[[], float] = time.time):
         self.dir, self.read, self.evidence, self.renderer = Path(data_dir), read, evidence, renderer
         self.lock_file, self.control = open_stores(self.dir)
         self.door, self.crawls_max, self.clock = door(self.control), crawls_max, clock
+        self.retention_days, self.next_purge = retention.checked(retention_days), 0.0
         self.lock, self.stop = threading.RLock(), threading.Event()
         self.schedules: dict[str, Schedule] = {}
         self.running: dict[tuple[str, str], Running] = {}
@@ -126,6 +133,8 @@ class Coordinator:
             return self.schedules[name]
 
     def close(self) -> None:
+        if self.renderer is not None:
+            self.renderer.close()
         for schedule in self.schedules.values():
             schedule.store.close()
         self.control.close()
@@ -205,6 +214,18 @@ class Coordinator:
                 if all(s["id"] != r.site for s in self.schedules[r.tenant].sites()):
                     r.crawl.leave("REMOVED_FROM_SCHEDULE")
 
+    def purge(self) -> None:
+        """Once an hour. Without the ledger nothing is deleted, and it is tried again."""
+        if self.clock() < self.next_purge:
+            return
+        self.next_purge = self.clock() + PURGE_EVERY_S
+        retention.forget_old_robots(self.control, self.retention_days)
+        for schedule in list(self.schedules.values()):
+            evidence = self.evidence(schedule.store)
+            if evidence is not None:
+                with contextlib.suppress(LedgerRecordError):
+                    retention.purge(schedule.store, evidence.recorder, self.retention_days)
+
     # -------------------------------------------------------------------------------------------------- running
 
     def work(self, workers: int = 4, until: Callable[[], bool] = lambda: False) -> None:
@@ -226,6 +247,7 @@ class Coordinator:
         while not self.stop.wait(0.1) and not until():
             self.admit()
             self._drop_removed()
+            self.purge()
             now = time.monotonic()
             with self.lock:
                 for r in self.running.values():

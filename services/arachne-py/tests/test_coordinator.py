@@ -12,7 +12,7 @@ from arachne.coordinator import Coordinator
 from arachne.outbound import Loopback, Outbound
 from arachne.readers import Reader as PageReader
 from arachne.store import NotFound
-from ledger import Recorder
+from arachne.record import Recorder
 from test_engine import link, prose
 from test_evidence import Ledger
 

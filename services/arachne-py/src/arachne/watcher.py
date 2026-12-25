@@ -28,10 +28,15 @@ def _print_of(store: TenantStore, row: sqlite3.Row, column: str) -> dict | None:
     return fingerprint(json.loads(store.get(row[column]))) if row[column] else None
 
 
+def _limited(row: sqlite3.Row) -> bool:
+    return bool(row["reach"]) and json.loads(row["reach"])["content_may_be_missing"]
+
+
 def _compared(store: TenantStore, old: sqlite3.Row, new: sqlite3.Row) -> tuple[str, list[str]]:
-    """Rendered page against rendered page when both crawls have one, otherwise source against source. If one of the
-    two needed its scripts and the other was not rendered, equal sources say nothing about what a visitor sees."""
-    rendered = bool(old["rendered_sha"] and new["rendered_sha"])
+    """Rendered page against rendered page when both crawls have one and neither lacks more than the other, otherwise
+    source against source. If one of them needed its scripts, equal sources then say nothing about what a visitor
+    sees."""
+    rendered = bool(old["rendered_sha"] and new["rendered_sha"]) and _limited(old) == _limited(new)
     body, extract = ("rendered_sha", "rendered_extract_sha") if rendered else ("raw_sha", "extract_sha")
     told = {"state": "UNCHANGED", "changed_fields": []}
     if old[body] != new[body]:
@@ -64,7 +69,8 @@ def _judge(store: TenantStore, old: sqlite3.Row | None, new: sqlite3.Row | None,
 def count(store: TenantStore, crawl: str) -> int:
     """How many records ``changes`` gives."""
     before = store.crawl(crawl)["previous"]
-    return 0 if before is None else store.one(f"SELECT count(*) FROM ({_KEYS})", crawl, before)[0]
+    gone = before is None or store.crawl(before)["deleted"] or store.crawl(crawl)["deleted"]
+    return 0 if gone else store.one(f"SELECT count(*) FROM ({_KEYS})", crawl, before)[0]
 
 
 def changes(store: TenantStore, crawl: str) -> Iterator[dict]:
@@ -72,6 +78,8 @@ def changes(store: TenantStore, crawl: str) -> Iterator[dict]:
     if now["previous"] is None:
         return
     before = store.crawl(now["previous"])
+    if before["deleted"] or now["deleted"]:            # nothing can be said about pages that are no longer here
+        return
     certain, whole = (c["state"] == "COMPLETE" and c["urls_dropped"] == 0 for c in (before, now))
     for key in [r["key"] for r in store.all(_KEYS, crawl, before["id"])]:
         old, new = store.row(before["id"], key), store.row(crawl, key)

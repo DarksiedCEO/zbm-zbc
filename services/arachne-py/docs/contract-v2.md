@@ -37,7 +37,7 @@ Seed with `http://shop.test/`. `--delay 0` is accepted with `--loopback-test` on
 | `kind` | `PAGE`; `CHECK` (status only: the answer's headers are read, its body is not downloaded); `SITEMAP`; `PROBE` |
 | `found_by` | what led here first: `seed`, `link`, `redirect`, `sitemap`, `canonical`, `hreflang`, `form`, `asset`, `probe`. Not `link` = no page read so far links to it; use the `link` records to be sure |
 | `state` | `DONE` (an answer is stored), `FAILED` (no answer after all tries), `SKIPPED` (never requested), `QUEUED` (not reached) |
-| `reason` | for FAILED: a fetch state (`TIMEOUT`, `REFUSED_ADDRESS`, `TOO_LARGE`, ...). For SKIPPED: `ROBOTS`, `DEPTH`, `TRAP_REPEAT`, `TRAP_CHAIN`, `TRAP_SAME`, `TRAP_PATTERN`, `HOPS` |
+| `reason` | for FAILED: a fetch state (`TIMEOUT`, `REFUSED_ADDRESS`, `TOO_LARGE`, ...). For SKIPPED: `ROBOTS`, `DEPTH`, `TRAP_REPEAT`, `TRAP_CHAIN`, `TRAP_SAME`, `TRAP_PATTERN`, `HOPS`, `SCRIPT_ONLY` (another site's address that only a script put on the page: never requested) |
 | `status` | HTTP status of the last answer; can also be set on FAILED |
 | `outcome` | `FETCHED`, `NOT_MODIFIED` (304), `CARRIED` (sitemap says unchanged, no request sent) |
 | `fetched_at`, `checked_at` | when these bytes were received (a 304 or carried page keeps the old time); when we last asked the site or its sitemap |
@@ -49,11 +49,13 @@ Seed with `http://shop.test/`. `--delay 0` is accepted with `--loopback-test` on
 | `lastmod` | the date the sitemap gives, as written, else null |
 | `raw_sha256`, `rendered_sha256` | hash of the stored bytes; `r.raw()` / `r.rendered()` return them |
 | `render` | `NOT_NEEDED` (no script, or its template was sampled and shows nothing more), `NEEDED_OK` (something is there only after scripts ran: use `rendered_extract`), `SAMPLED_SAME`, `FAILED` (the source is all we have), `NOT_RUN` (rendering was off) |
+| `render_reach` | what the page's scripts asked for and did not get: `{refused: [{host, kind, reason, count}], refused_total, content_may_be_missing, basis}`; null when nothing was rendered. `reason`: `host` (not the site, not named in the server's HTML or not on the data list), `tracker`, `method` (not GET), `not_loaded` (pictures, fonts, streams, workers, popups), `address_too_long`, `too_many`, `frame`, `navigation`, `address`, or a fetch state in small letters (`blocked_by_robots`, ...). `basis`: `PAGE`, or `SAMPLES` when this page was not rendered because samples of its template showed nothing more, and one of those lacked something |
+| `absence_judgeable` | false: do not say that something is missing from this page, say **not judged**. It is false when scripts were not run, or ran without something that could have brought content. What **is** there can always be judged |
 | `soft_404` | the page looks like the site's answer to an address that cannot exist |
 | `duplicate_of` | first URL of this crawl with the same visible text, else null |
 | `extract` | below; null when the answer is not HTML |
 | `rendered_extract` | same shape, from the rendered page, or null |
-| `second_look` | the page as a plain browser is served it: `{state, signals, status}`; `state` is `SAME`, `DIFFERENT`, `FAILED` or `NOT_CHECKED` (with `why`) |
+| `second_look` | the page as a plain browser is served it: `{state, signals, status}`; `state` is `SAME`, `DIFFERENT`, `FAILED` or `NOT_CHECKED` (with `why`; `NOT_CHOSEN`: not in the sample). Only a page with `SAME` was found to be the same: "none found" speaks for the pages looked at, `summary.second_look` counts them |
 | `sitemap` | on `SITEMAP` records: `{well_formed, error, type, urls, children, truncated}`; type `urlset`, `index`, `text`, `none` |
 | `anchored` | its batch is on the evidence ledger |
 
@@ -65,7 +67,7 @@ images inside the link; `place` = `content`, `navigation`, `header`, `footer`, `
 landmarks only),
 `links_total` (counted even past the cap of 20,000), `links_unreadable`, `links_other` (javascript:, sms: and
 the like), `tel` [{href, number, text, place}] (`number` = digits with a leading +, "" for an empty `tel:`; `text` = the words shown), `mailto_count`,
-`images` [{url, alt}] (alt null = attribute missing, "" = empty), `images_total`, `scripts`, `assets` [url],
+`images` [{url, alt}] (alt null = attribute missing, "" = empty), `images_total`, `scripts`, `script_hosts` (hosts named as the source of a script), `assets` [url],
 `forms` [{action, action_kind, method, fields:[{name, type}], password, check}] (never sent; `action_kind` is `http`, `same_page`, `javascript`, `mailto` or `other`, and `action` is kept as written when it is not a web address), `jsonld` (certified rule table's result),
 `jsonld_raw_count`, `nap` {phones, addresses, names}, each [{value, source, place}] (`place` as for links, or `structured_data`): every one as it stands on the page, unjudged. Sources
 `jsonld`, `tel`, `microdata`, `text` (North American numbers and US addresses only) and for names also `site_name`
@@ -86,7 +88,9 @@ CHECK), and the bare action address of a GET form on the site (as CHECK). `forms
 longer. On a client's own site a faster pace can be agreed with him (`agreed_pace` in the crawl's configuration, told to
 the evidence ledger); his crawl-delay still holds.
 
-**Second look.** Only on a client's own site, with his consent recorded in the crawl's configuration (and so on the
+**Second look.** A sample: of each template the first two pages met, then one in twenty drawn by the crawl's random
+number (a site cannot know which), at most ten a template and 200 a crawl. `summary.second_look` {templates,
+templates_chosen, pages_chosen, pages_looked_at} says how far it reaches. Only on a client's own site, with his consent recorded in the crawl's configuration (and so on the
 evidence ledger); the identity is a plain browser's, never a search engine's. Everywhere else `NOT_CHECKED`, why
 `NO_CONSENT`. A site that recognises search engines by address cannot be caught this way: `SAME` does not exclude it.
 
@@ -111,8 +115,8 @@ NEW when the crawl before was not complete. `change` is one of
 ## The links feed (Marcus): `Reader.links_feed(crawl_id)`, form `arachne-links/1`
 One object: `contract`, `crawl_id`, `finished_at`, `complete`, `pages`, `target_checks`. Its text is
 services/seo-py/src/marcus/sources.py, with these rulings from this side:
-- `links_complete` is true only if every link was kept, the page was read without error, and a page whose template needs
-  rendering was rendered.
+- `links_complete` is true only if every link was kept, the page was read without error, a page whose template needs
+  rendering was rendered, and nothing that could have brought content was refused to its scripts.
 - `complete` false (budget, stop): a page that is absent says nothing.
 - `final_url` is the end of the redirect chain; a chain that leaves the site, loops or was not finished gives no record.
 - `target_checks` states: `ok` (2xx, also behind a redirect that does not end on a home page), `not_found` (404, 410),
@@ -130,14 +134,36 @@ as UTF-8 without its byte order mark, null unless `READ`, at most 100,000 charac
 `tenant`; `last_root` and `rows`: the values of the ledger's `crawl_finished` event for this crawl (`last_root` null
 when the crawl ran without the ledger); `records` {pages, links, changes, robots}: how many lines each export has, so
 that a cut one is recognised. Before the crawl has ended these still grow.
-`state` (`RUNNING`, `COMPLETE`, `BUDGET` + `stopped_by`, `KILLED`, `HOST_REFUSING`, `WAITING_LEDGER`), `complete`
+`state` (`RUNNING`, `COMPLETE`, `BUDGET` + `stopped_by`, `KILLED`, `HOST_REFUSING`, `WAITING_LEDGER`, `REFUSED`), `complete`
 (true only if nothing is left QUEUED and nothing was dropped), `counts` by state, `skipped` by reason, `failed` by
 reason, `closed_patterns` [{pattern, read, left_out}] (addresses made by one rule that led only to more of the same; a page
 missing from such a pattern says nothing), `urls_dropped`, `requests`, `requests_by_purpose`, `wire_bytes`, `renders`, `repeated_after_crash`,
 `soft_404_site`, `lastmod_trusted`, `per_1000_pages` {requests, wire_bytes, renders, seconds}.
 **Absence is a finding only when `complete` is true.**
 
+## Permission, and how long pages are kept
+A site is crawled only as the client's own (`own_site_consent` {site, reference, recorded_at}) or on a recorded basis
+(`site_basis` {site, reference, recorded_at, listed_by, terms_read_at}); every host of the crawl must be that site or
+part of it. Otherwise the crawl is `REFUSED`, `stopped_by` `NO_BASIS`, and nothing is sent. Names in `.test` need neither.
+`summary.basis` is `OWN_SITE`, `RECORDED_BASIS`, `LOCAL_TEST` or null.
+
+Ninety days (a setting) after the last crawl of a site, all its pages are deleted, in every crawl. Reading them then
+raises `Deleted`; `summary.pages_deleted_at` is set and the counts of pages are null, not 0. `verify` still checks the
+hashes against the roots.
+
+## What a page's scripts may load
+Scripts: from the site, and from hosts that the HTML the server sent names as the source of a script. Data (fetch, XHR):
+from the site, and from `render_data_hosts` (a setting, empty). Nothing else, and a redirect counts by its target. To
+hosts beside the site at most 20 requests a page and 300 a crawl, with at most 300 characters of path and query.
+
+## On the evidence ledger
+Department `arachne`, actor `arachne`, event ids `arachne-...`: `crawl_started`, `crawl_batch`, `crawl_finished` (subject:
+the crawl) and `pages_deleted`. Before Dec 25, 2026 the drafts said `seo`; no real ledger ever got them.
+
 ## Changes
+- `render_reach`, `absence_judgeable`, `script_hosts`, `SCRIPT_ONLY`, `REFUSED`, `summary.basis`, `pages_deleted_at`, `summary.second_look`,
+  `summary.render_starts` (how often Chrome was started): added on
+  Dec 24, 2026. **`links_complete` became stricter** with them; no other field changed its meaning.
 - `links[].place` and `alt`, `links_feed`, `checked_at`, `lastmod`, `page_date`, `links_other`, the pace, `closed_patterns`, `TRAP_PATTERN`, `links[].in_source`, `blocks`, `offers`,
   the `robots` record,
   `tenant`, `last_root`, `rows` and `records` in the summary, `nap[].place` and more name sources, `tel[].place`: added on Dec 24

@@ -150,18 +150,34 @@ def word(name="shop.test", **more):
 
 
 def test_a_page_that_is_different_for_a_browser(rig, site, tmp_path):
-    site["/"] = link("/a", "/b")
+    site["/"] = link("/a", "/x/b")
     site["/a"] = prose(1)
-    site["/b"] = lambda h: "<title>For bots</title>" + prose(2) if "ZBM" in h.headers["User-Agent"] else prose(3)
+    site["/x/b"] = lambda h: "<title>For bots</title>" + prose(2) if "ZBM" in h.headers["User-Agent"] else prose(3)
     crawl, _ = rig.go(own_site_consent=word())
     reader = Reader(tmp_path / "data", "acme")
-    looks = {p: reader.page(crawl, HOME + p)["second_look"] for p in ("/", "/a", "/b")}
-    assert {p: v["state"] for p, v in looks.items()} == {"/": "SAME", "/a": "SAME", "/b": "DIFFERENT"}
-    assert "title" in {s["signal"] for s in looks["/b"]["signals"]}
+    looks = {p: reader.page(crawl, HOME + p)["second_look"] for p in ("/", "/a", "/x/b")}
+    assert {p: v["state"] for p, v in looks.items()} == {"/": "SAME", "/a": "SAME", "/x/b": "DIFFERENT"}
+    assert "title" in {s["signal"] for s in looks["/x/b"]["signals"]}
     agents = {h["User-Agent"] for *_, h, _ in site.seen}
     assert len(agents) == 2 and not any(b in a.lower() for a in agents for b in ("googlebot", "bingbot"))
     assert len([r for r in reader.pages(crawl) if r["kind"] == "PAGE"]) == 3
     reader.close()
+
+
+def test_the_second_look_is_a_sample_of_every_template_and_says_how_far_it_reaches(rig, site, tmp_path):
+    site["/"] = link(*(f"/p/{i}" for i in range(40)), "/about")
+    for i in range(40):
+        site[f"/p/{i}"] = f"<main class=post>{prose(i)}</main>"
+    site["/about"] = f"<div id=about>{prose(99)}</div>"
+    crawl, _ = rig.go(own_site_consent=word())
+    reader = Reader(tmp_path / "data", "acme")
+    states = {p["url"].removeprefix(HOME): p["second_look"] for p in reader.pages(crawl) if p["kind"] == "PAGE"}
+    told = reader.summary(crawl)["second_look"]
+    reader.close()
+    looked = [p for p, s in states.items() if s["state"] == "SAME"]
+    assert {"/", "/about", "/p/0", "/p/1"} <= set(looked) and len(looked) <= 12
+    assert all(s["why"] == "NOT_CHOSEN" for p, s in states.items() if p not in looked)
+    assert told == {"templates": 3, "templates_chosen": 3, "pages_chosen": len(looked), "pages_looked_at": len(looked)}
 
 
 @pytest.mark.parametrize("given", [None, word("other.test")])

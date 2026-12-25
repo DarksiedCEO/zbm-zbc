@@ -29,6 +29,6 @@ def site():
 @pytest.fixture
 def rig(tmp_path, site):
     from rig import Rig
-    r = Rig(tmp_path / "data", {n: site.port for n in ("shop.test", "www.shop.test", "other.test")})
+    r = Rig(tmp_path / "data", {n: site.port for n in ("shop.test", "www.shop.test", "other.test", "evil.test")})
     yield r
     r.close()

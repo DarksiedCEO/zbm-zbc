@@ -1,4 +1,4 @@
-"""python -m arachne crawl | export | verify | kill | lift | site-add | site-remove | sites | run.
+"""python -m arachne crawl | export | verify | kill | lift | site-add | site-remove | sites | run | purge.
 
 What the records mean: docs/contract-v2.md."""
 
@@ -11,8 +11,8 @@ import signal
 import sys
 from pathlib import Path
 
-from arachne import urls
-from arachne.config import Config
+from arachne import retention, urls
+from arachne.config import Config, permission
 from arachne.control import SCOPES, Control
 from arachne.coordinator import Coordinator, Schedule
 from arachne.engine import Crawl, open_stores
@@ -20,9 +20,10 @@ from arachne.evidence import Evidence
 from arachne.outbound import Loopback, Outbound
 from arachne.reader import Reader
 from arachne.readers import Reader as PageReader
+from arachne.record import Recorder
 from arachne.renderer import Renderer
 from arachne.store import TenantStore
-from ledger import Recorder, UnconfiguredLedgerClient, ledger_from_env
+from ledger import UnconfiguredLedgerClient, ledger_from_env
 
 
 def _site(text: str) -> tuple[str, int]:
@@ -37,17 +38,23 @@ def _crawl(a: argparse.Namespace) -> int:
     if local is None and not recorded:
         print("refused: a crawl outside the local test setting needs the evidence ledger", file=sys.stderr)
         return 2
+    if a.crawl is None:
+        seed = urls.parse(a.seed)
+        config = Config(**{"render": a.render, "check_external": a.check_external, "check_assets": a.check_assets,
+                           **({"max_pages": a.max_pages} if a.max_pages else {}), **json.loads(a.config)})
+        if permission(config, seed, [seed.host, *a.host]) is None:
+            print("refused: a site is crawled with its owner's recorded consent (own_site_consent) or on a recorded"
+                  " basis (site_basis)", file=sys.stderr)
+            return 2
     folder = Path(a.data)
     lock, control = open_stores(folder)
     store = TenantStore(folder, a.tenant)
     store.recover()
+    renderer = None
     door, read = Outbound(control, min_delay=a.delay, loopback=local, backoff=0.05 if local else 5.0), PageReader()
     try:
         crawl = a.crawl
         if crawl is None:
-            seed = urls.parse(a.seed)
-            config = Config(**{"render": a.render, "check_external": a.check_external, "check_assets": a.check_assets,
-                               **({"max_pages": a.max_pages} if a.max_pages else {}), **json.loads(a.config)})
             crawl = store.create_crawl(seed, [seed.host, *a.host], config.as_dict(), a.previous)
         renderer = Renderer() if json.loads(store.crawl(crawl)["config"])["render"] else None
         evidence = Evidence(store, Recorder(client)) if recorded else None
@@ -55,6 +62,8 @@ def _crawl(a: argparse.Namespace) -> int:
         print(json.dumps({"crawl_id": crawl, "state": state}))
         return 0 if state == "COMPLETE" else 3
     finally:
+        if renderer is not None:
+            renderer.close()
         read.close()
         store.close()
         control.close()
@@ -111,7 +120,7 @@ def _run(a: argparse.Namespace) -> int:
         return 2
     read = PageReader()
     c = Coordinator(Path(a.data), Outbound, read, lambda store: Evidence(store, Recorder(client)),
-                    Renderer() if a.render else None)
+                    Renderer() if a.render else None, retention_days=a.retention_days)
     for sign in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sign, lambda *_: c.stop.set())
     try:
@@ -119,6 +128,23 @@ def _run(a: argparse.Namespace) -> int:
     finally:
         read.close()
         c.close()
+    return 0
+
+
+def _purge(a: argparse.Namespace) -> int:
+    client = ledger_from_env(dict(os.environ))
+    if isinstance(client, UnconfiguredLedgerClient):
+        print("refused: a deletion is recorded on the evidence ledger", file=sys.stderr)
+        return 2
+    lock, control = open_stores(Path(a.data))
+    store = TenantStore(Path(a.data), a.tenant)
+    try:
+        for told in retention.purge(store, Recorder(client), a.retention_days):
+            print(json.dumps(told))
+    finally:
+        store.close()
+        control.close()
+        lock.close()
     return 0
 
 
@@ -163,11 +189,16 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--data", required=True)
     run.add_argument("--workers", type=int, default=4)
     run.add_argument("--render", action="store_true")
+    purge = sub.add_parser("purge", help="delete the pages of sites not crawled for that many days")
+    purge.add_argument("--data", required=True)
+    purge.add_argument("--tenant", required=True)
+    for s in (run, purge):
+        s.add_argument("--retention-days", type=int, default=retention.DAYS)
     a = p.parse_args(argv)
     if a.do == "crawl" and (a.seed is None) == (a.crawl is None):
         p.error("crawl needs --seed or --crawl")
     return {"crawl": _crawl, "export": _export, "verify": _verify, "kill": _switch, "lift": _switch, "run": _run,
-            "site-add": _sites, "site-remove": _sites, "sites": _sites}[a.do](a)
+            "purge": _purge, "site-add": _sites, "site-remove": _sites, "sites": _sites}[a.do](a)
 
 
 if __name__ == "__main__":

@@ -19,11 +19,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from arachne import urls, words
-from arachne.config import Config
+from arachne.config import Config, permission
 from arachne.control import Control
 from arachne.outbound import READABLE, Answer, Outbound
 from arachne.readers import ReaderFailed
-from arachne.renderer import Rendered, RenderFailed
+from arachne.renderer import Reach, Rendered, RenderFailed
 from arachne.sitemaps import read_sitemap
 from arachne.store import Found, LostLease, StorageFull, TenantStore, canonical
 from arachne.urls import BadUrl, Url
@@ -34,14 +34,16 @@ HARD_MAX = 8                       # refusals in a row before the crawl leaves t
 SOFT_MAX = 100
 READ_TRIES = 2
 SAMPLES = 2                        # pages of a template that are rendered to find out whether it has to be
-THIN = 200                         # characters: less text than this, no link, and scripts: an empty shell
+THIN = 200                         # characters of a page's own text; with less, and hardly a link of its own ...
+OWN_LINKS = 3                      # ... a page with scripts is hollow: it may be waiting for them
+LOOKS_FIRST, LOOKS_MAX, LOOK_ONE_IN = 2, 10, 20        # second looks per template: the first, at most, and the draw
 JS_TEXT_RATIO = 0.5                # the certified threshold (seo-py primitives/render.py)
 RETRY = ("TIMEOUT", "CONNECT_FAILED", "PROTOCOL_ERROR", "DNS_FAILED")
 TRANSIENT_STATUS = (429, 500, 502, 503, 504)
 SITEMAP_TYPES = (*READABLE, "application/gzip", "application/x-gzip", "application/octet-stream")
 CARRY_DAYS = 30                    # a page is fetched at least this often, whatever its sitemap says
 SAMPLE = 10                        # one in this many pages that a sitemap calls unchanged is looked at all the same
-ENDED = ("COMPLETE", "BUDGET", "KILLED", "HOST_REFUSING", "WAITING_LEDGER")
+ENDED = ("REFUSED", "COMPLETE", "BUDGET", "KILLED", "HOST_REFUSING", "WAITING_LEDGER")
 
 
 class Busy(RuntimeError):
@@ -77,10 +79,13 @@ class Crawl:
         self.store, self.door, self.id, self.read = store, door, crawl, read
         self.evidence, self.renderer, self.fault = evidence, renderer, fault
         row = store.crawl(crawl)
+        if row["deleted"] is not None:
+            raise ValueError("the pages of this crawl were deleted; start a new one")
         self.config = Config(**json.loads(row["config"]))
         self.hosts = json.loads(row["hosts"])
         self.seed = urls.parse(row["seed"])
         self.previous = row["previous"]
+        self.permitted = permission(self.config, self.seed, self.hosts) is not None
         consent = self.config.own_site_consent
         self.own_site = consent is not None and urls.gate_key(consent["site"]) == self.seed.gate
         pace = self.config.agreed_pace
@@ -97,7 +102,9 @@ class Crawl:
         """Before the first request; again after a stop, when limits were raised or a switch was lifted."""
         state = self.store.crawl(self.id)["state"]
         if state == "COMPLETE":
-            return
+            return None
+        if not self.permitted:
+            return self._stop("REFUSED", "NO_BASIS")   # neither the owner's consent nor a recorded basis
         if self.evidence is not None:
             try:
                 self.evidence.started(self.id)         # recorded first; if it cannot be, nothing is sent
@@ -119,6 +126,8 @@ class Crawl:
     def step(self) -> float | None:
         """0: did something. More: nothing to do for that many seconds. None: this crawl has stopped or is complete."""
         row = self.store.crawl(self.id)
+        if not self.permitted:
+            return self._stop("REFUSED", "NO_BASIS")
         if row["state"] in ENDED:                      # what is already here is still read; nothing more is asked for
             return 0.0 if row["state"] in ("BUDGET", "HOST_REFUSING") and self._work_on_stored(("FETCHED",)) else None
         try:
@@ -152,6 +161,8 @@ class Crawl:
     def end(self) -> str:
         """After the last step. A crawl that was stopped tells the ledger how far it came; if the ledger is away, those
         rows stay marked as not recorded until the crawl goes on."""
+        if self.renderer is not None:
+            self.renderer.leave(self.id)
         state = self.store.crawl(self.id)["state"]
         if self.evidence is not None and state in ("BUDGET", "HOST_REFUSING", "KILLED"):
             self.evidence.finish(self.id, state)
@@ -419,7 +430,7 @@ class Crawl:
             return self.store.done(row)
         if row["kind"] != "PROBE" and row["status"] == 200 and self._wants_render(row, extract):
             return None
-        plain = {"render": "NOT_NEEDED"} if self.config.render and row["kind"] == "PAGE" else {}
+        plain = self._not_needed(row, extract) if self.config.render and row["kind"] == "PAGE" else {}
         return self._settled(row, extract, {"extract_sha": self.store.put(canonical(extract)), **plain}, "FETCHED")
 
     def _settled(self, row: sqlite3.Row, extract: dict, facts: dict, frm: str) -> None:
@@ -433,7 +444,7 @@ class Crawl:
         facts["soft_404"] = int(self._is_soft_404(row, extract, sketch))
         self._hold_the_sitemap_to_its_word(row, facts["text_sha"])
         found = [] if facts["soft_404"] or not 200 <= row["status"] < 300 else self._links(row, extract, sketch, facts)
-        return self.store.done(row, frm, found + self._second_look(row), c.max_urls, **facts)
+        return self.store.done(row, frm, found + self._second_look(row, extract, facts), c.max_urls, **facts)
 
     # ------------------------------------------------------------------------------------------------- rendering
 
@@ -442,48 +453,85 @@ class Crawl:
         a browser could add."""
         if not self.config.render or extract["scripts"] == 0:
             return False
-        path = [p for p in urls.parse(row["url"]).path.split("/") if p]
-        name = hashlib.sha256(canonical([path[0] if len(path) > 1 else "", extract["skeleton"]])).hexdigest()[:24]
+        name = self._template(row, extract)
         with self.store.tx():
+            texts, links = _parts(extract)
+            self.store.learn(self.id, name, [*texts, *links])
             if self._template_is_plain(name, extract):
                 return False
             self.store.to_render(row, extract_sha=self.store.put(canonical(extract)), template=name)
         return True
 
+    @staticmethod
+    def _template(row: sqlite3.Row, extract: dict) -> str:
+        path = [p for p in urls.parse(row["url"]).path.split("/") if p]
+        # the scripts belong to it: a page with one more than its sisters has to be looked at by itself
+        form = [path[0] if len(path) > 1 else "", extract["skeleton"], extract["script_shape"]]
+        return hashlib.sha256(canonical(form)).hexdigest()[:24]
+
+    def _not_needed(self, row: sqlite3.Row, extract: dict) -> dict:
+        """Not rendered, because its template's samples showed nothing more. If a sample lacked something we refused to
+        load, that verdict is not worth more than the sample, and the page says so."""
+        t = self.store.template(self.id, self._template(row, extract)) if extract["scripts"] else None
+        limited = t is not None and t["limited"] > 0
+        note = {"refused": [], "refused_total": 0, "content_may_be_missing": True, "basis": "SAMPLES"}
+        return {"render": "NOT_NEEDED"} | ({"reach": json.dumps(note, sort_keys=True)} if limited else {})
+
     def _template_is_plain(self, name: str, raw: dict) -> bool:
-        """Enough pages of it were rendered, and none showed more than its source did. An empty shell
-        is rendered all the same."""
+        """Enough pages of it were rendered, and none showed more than its source did. A hollow page is rendered all the
+        same: one with a full menu and an empty middle."""
         t = self.store.template(self.id, name)
-        return t["needed"] == 0 and t["judged"] >= SAMPLES and not (raw["text_length"] < THIN and not raw["links"])
+        text, links = self._own(t, raw)
+        return t["needed"] == 0 and t["judged"] >= SAMPLES and not (text < THIN and links < OWN_LINKS)
+
+    @staticmethod
+    def _own(t: sqlite3.Row, extract: dict) -> tuple[int, int]:
+        """Characters and links of this page that most pages of its template do not have."""
+        count = json.loads(t["parts"])
+
+        def own(part: str) -> bool:
+            return count.get(part, 0) * 2 <= max(t["seen"], 2)
+        texts, links = _parts(extract)
+        return sum(size for part, size in texts.items() if own(part)), sum(map(own, links))
 
     def _render(self, row: sqlite3.Row) -> None:
         """One page at a time: what a sample shows is known before the next page of its template is decided on."""
         raw = json.loads(self.store.get(row["extract_sha"]))
         if self._template_is_plain(row["template"], raw):
-            return self._settled(row, raw, {"render": "NOT_NEEDED"}, "RENDER")
+            return self._settled(row, raw, self._not_needed(row, raw), "RENDER")
         before = self._before(row)
         if row["outcome"] == "CARRIED" and before is not None and before["rendered_sha"]:
-            return self._rendered(row, raw, self.store.get(before["rendered_sha"]), None)
+            return self._rendered(row, raw, self.store.get(before["rendered_sha"]), None,
+                                  json.loads(before["reach"] or "null"))
         if row["read_attempts"] > READ_TRIES or self.renderer is None:
             return self._settled(row, raw, {"render": "FAILED"}, "RENDER")
         if self.store.crawl(self.id)["renders"] >= self.config.max_renders:
             return self._stop("BUDGET", "max_renders")
         self.store.bump(self.id, "renders", 1)
+        started = self.renderer.started
         try:
-            out = self._ask_browser(row)
+            out = self._ask_browser(row, raw["script_hosts"])
         except Killed as killed:
             return self._stop("KILLED", killed.code)
         except RenderFailed as exc:                    # the row stays; after its last try it is settled without
             return self._stop("BUDGET", "max_requests") if str(exc) == "BUDGET" else None
-        return self._rendered(row, raw, out.html, out.wants_to_go)
+        finally:
+            self.store.bump(self.id, "browsers", self.renderer.started - started)
+        return self._rendered(row, raw, out.html, out.wants_to_go, out.note())
 
-    def _ask_browser(self, row: sqlite3.Row) -> Rendered:
-        """Every sub-request goes through the door, under this crawl's budget; a script is fetched once a crawl."""
+    def _ask_browser(self, row: sqlite3.Row, named: list[str]) -> Rendered:
+        """Every sub-request goes through the door, under this crawl's budget; a script is fetched once a crawl.
+        ``named``: hosts that the HTML the server sent names as the source of a script."""
+        spent = json.loads(self.store.crawl(self.id)["purposes"]).get("render_foreign", 0)
+        reach = Reach(tuple(self.hosts), frozenset(named), frozenset(self.config.render_data_hosts),
+                      max(0, self.config.max_foreign_scripts - spent))
+
         def fetch(url: Url, extra: dict, script: bool, wait_s: float) -> Answer:
             kept = self.store.asset(self.id, url.key) if script else None
             if kept is not None:
                 return Answer("OK", kept["status"], json.loads(kept["headers"]), self.store.get(kept["sha"]))
-            got = self.door.get(url, tenant=self.store.tenant, crawl=self.id, count=self._count(), purpose="render",
+            got = self.door.get(url, tenant=self.store.tenant, crawl=self.id, count=self._count(),
+                                purpose="render" if urls.in_scope(url, self.hosts) else "render_foreign",
                                 readable=None, validators=extra, max_bytes=self.config.page_bytes, accept="*/*",
                                 render=True, wait_s=wait_s, delay=self._pace(url.gate))
             self.store.bump(self.id, "wire_bytes", got.wire_bytes)
@@ -498,9 +546,10 @@ class Crawl:
             self.door.control.check(tenant=self.store.tenant, crawl=self.id, host=self.seed.gate, render=True)
         body, headers = self.store.get(row["raw_sha"]), json.loads(row["headers"])
         return self.renderer.render(row["url"], body, headers, fetch, guard, self.config.page_bytes,
-                                    self.config.render_seconds)
+                                    self.config.render_seconds, reach, self.id, self.config.render_isolation)
 
-    def _rendered(self, row: sqlite3.Row, raw: dict, html: bytes, wants_to_go: str | None) -> None:
+    def _rendered(self, row: sqlite3.Row, raw: dict, html: bytes, wants_to_go: str | None,
+                  note: dict | None) -> None:
         headers = json.loads(row["headers"]) | {"content-type": "text/html; charset=utf-8"}
         try:
             seen = self.read(row["url"], html, headers)
@@ -509,20 +558,31 @@ class Crawl:
         if wants_to_go is not None:
             seen["links"].append({"url": wants_to_go, "text": "", "alt": "", "rel": "", "nofollow": False,
                                   "kind": "refresh", "place": "unknown"})
-        needed = _only_rendered(raw, seen)
+        needed = _only_rendered(raw, seen, self._own(self.store.template(self.id, row["template"]), raw)[0])
         with self.store.tx():
-            self.store.judge(self.id, row["template"], needed)
+            self.store.judge(self.id, row["template"], needed, bool(note and note["content_may_be_missing"]))
             facts = {"links": len(seen["links"]), "render": "NEEDED_OK" if needed else "SAMPLED_SAME",
-                     "rendered_sha": self.store.put(html), "rendered_extract_sha": self.store.put(canonical(seen))}
+                     "rendered_sha": self.store.put(html), "rendered_extract_sha": self.store.put(canonical(seen)),
+                     "reach": json.dumps(note, sort_keys=True) if note else None}
             self._settled(row, seen if needed else raw, facts, "RENDER")
 
     # ----------------------------------------------------------------------------------------------- second look
 
-    def _second_look(self, row: sqlite3.Row) -> list[Found]:
-        """The same page as a plain browser is served it: on the client's own site, with his consent on record."""
-        looks = self.store.one("SELECT count(*) FROM url WHERE crawl=? AND kind='LOOK'", self.id)[0]
-        if not self.own_site or row["status"] != 200 or looks >= self.config.second_look_pages:
+    def _second_look(self, row: sqlite3.Row, extract: dict, facts: dict) -> list[Found]:
+        """The same page as a plain browser is served it: on the client's own site, with his consent on record. Not
+        every page: of each template the first two met, then one in twenty, at most ten. Which ones is drawn from the
+        crawl's random number, so a site cannot know."""
+        if row["status"] != 200:
             return []
+        name = facts["template"] = row["template"] or self._template(row, extract)
+        t = self.store.template(self.id, name)
+        looks = self.store.one("SELECT count(*) FROM url WHERE crawl=? AND kind='LOOK'", self.id)[0]
+        if not self.own_site or looks >= self.config.second_look_pages:
+            return []
+        drawn = zlib.crc32((self.id + "look" + row["key"]).encode()) % LOOK_ONE_IN == 0
+        if t["looks"] >= LOOKS_MAX or not (t["looks"] < LOOKS_FIRST or drawn):
+            return []
+        self.store.chosen(self.id, name)
         page = urls.parse(row["url"])
         return [Found(Url(page.url, page.key + "#look", page.host, page.gate), kind="LOOK", found_on=row["url"])]
 
@@ -570,6 +630,7 @@ class Crawl:
     def _links(self, row: sqlite3.Row, extract: dict, sketch: list[str], facts: dict) -> list[Found]:
         """Every address this page gives, with the reason for the ones that will not be asked for."""
         depth, out = (row["depth"] or 0) + 1, {}
+        served = self._addresses_in_source(row, facts)
 
         def add(href: str, by: str, outside: bool, kind: str = "PAGE") -> None:
             try:
@@ -579,8 +640,11 @@ class Crawl:
             inside = urls.in_scope(url, self.hosts)
             if url.key in out or not (inside or outside):
                 return
-            skip = None if not inside else "DEPTH" if depth > self.config.max_depth else \
-                "TRAP_REPEAT" if urls.repeats(url.path) else None
+            if not inside and served is not None and url.key not in served:
+                skip = "SCRIPT_ONLY"                   # a page's script does not send us to other people's sites
+            else:
+                skip = None if not inside else "DEPTH" if depth > self.config.max_depth else \
+                    "TRAP_REPEAT" if urls.repeats(url.path) else None
             out[url.key] = Found(url, kind=kind if inside else "CHECK", found_by=by, skip=skip, found_on=row["url"],
                                  depth=depth)
 
@@ -597,6 +661,15 @@ class Crawl:
             for href in [*extract["assets"], *(i["url"] for i in extract["images"])]:
                 add(href, "asset", self.config.check_external, "CHECK")
         return self._without_traps(row, list(out.values()), sketch, facts["skeleton"])
+
+    def _addresses_in_source(self, row: sqlite3.Row, facts: dict) -> set[str] | None:
+        """Keys of all addresses the server's own HTML gives, when the page is read as rendered; None when it is not."""
+        if facts.get("render") != "NEEDED_OK":
+            return None
+        raw = json.loads(self.store.get(row["extract_sha"]))
+        hrefs = [*(k["url"] for k in raw["links"]), *raw["canonicals"], *(h["href"] for h in raw["hreflang"]),
+                 *raw["assets"], *(i["url"] for i in raw["images"])]
+        return {urls.parse(h).key for h in hrefs}
 
     def _line(self, row: sqlite3.Row) -> list[sqlite3.Row]:
         """This page and the three it was found through."""
@@ -698,8 +771,22 @@ class Crawl:
         return self.end()
 
 
-def _only_rendered(raw: dict, seen: dict) -> bool:
-    """Something a search engine needs is on the page only after its scripts ran."""
+def _parts(extract: dict) -> tuple[dict[str, int], set[str]]:
+    """What a page is made of, for comparing it with its sisters: blocks of text with their length, and links."""
+    def mark(kind: str, text: str) -> str:
+        return kind + hashlib.blake2b(text.encode("utf-8", "surrogatepass"), digest_size=6).hexdigest()
+    return ({mark("t", b["text"]): len(b["text"]) for b in extract["blocks"]},
+            {mark("l", k["url"]) for k in extract["links"]})
+
+
+def _only_rendered(raw: dict, seen: dict, own: int) -> bool:
+    """Something a search engine needs is on the page only after its scripts ran. ``own``: the characters of the source
+    that are not its template's. Text counts when it is much, or more than the page had of its own."""
+    texts = {b["text"] for b in raw["blocks"]}
+    added = sum(len(b["text"]) for b in seen["blocks"] if b["text"] not in texts)
+    if added >= THIN or (added >= 20 and added > own):
+        return True
+
     def h1(e: dict) -> bool:
         return any(h["level"] == 1 and (h["text"] or h["alt"]) for h in e["headings"])
 

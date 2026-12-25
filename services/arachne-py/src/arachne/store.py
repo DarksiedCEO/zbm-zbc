@@ -30,7 +30,8 @@ CREATE TABLE IF NOT EXISTS crawl(
   requests INTEGER NOT NULL DEFAULT 0, purposes TEXT NOT NULL DEFAULT '{}', wire_bytes INTEGER NOT NULL DEFAULT 0,
   renders INTEGER NOT NULL DEFAULT 0, urls_dropped INTEGER NOT NULL DEFAULT 0, repeated INTEGER NOT NULL DEFAULT 0,
   strikes INTEGER NOT NULL DEFAULT 0, probe_sketch TEXT, soft_404 INTEGER NOT NULL DEFAULT 0,
-  lastmod_trusted INTEGER, last_done INTEGER NOT NULL DEFAULT 0) STRICT;
+  lastmod_trusted INTEGER, last_done INTEGER NOT NULL DEFAULT 0,
+  deleted REAL, browsers INTEGER NOT NULL DEFAULT 0) STRICT;
 CREATE TABLE IF NOT EXISTS url(
   crawl TEXT NOT NULL REFERENCES crawl(id), key TEXT NOT NULL, seq INTEGER NOT NULL, url TEXT NOT NULL,
   gate TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, priority INTEGER NOT NULL,
@@ -42,7 +43,7 @@ CREATE TABLE IF NOT EXISTS url(
   status INTEGER, headers TEXT, ms INTEGER, ttfb_ms INTEGER, wire_bytes INTEGER,
   fetched_at REAL, outcome TEXT, redirect_to TEXT,
   raw_sha TEXT, rendered_sha TEXT, extract_sha TEXT, rendered_extract_sha TEXT, text_sha TEXT, skeleton TEXT,
-  sketch TEXT, template TEXT, render TEXT, second TEXT, sitemap TEXT,
+  sketch TEXT, template TEXT, render TEXT, reach TEXT, second TEXT, sitemap TEXT,
   soft_404 INTEGER NOT NULL DEFAULT 0, checked_at REAL, links INTEGER,
   PRIMARY KEY(crawl, key)) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS url_queue ON url(crawl, state, gate, priority, seq);
@@ -51,7 +52,9 @@ CREATE INDEX IF NOT EXISTS url_text ON url(crawl, text_sha);
 CREATE INDEX IF NOT EXISTS url_skeleton ON url(crawl, skeleton);
 CREATE TABLE IF NOT EXISTS blob(sha TEXT PRIMARY KEY, size INTEGER NOT NULL, z BLOB NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS template(
-  crawl TEXT NOT NULL, id TEXT NOT NULL, judged INTEGER NOT NULL DEFAULT 0, needed INTEGER NOT NULL DEFAULT 0,
+  crawl TEXT NOT NULL, id TEXT NOT NULL, judged INTEGER NOT NULL DEFAULT 0, limited INTEGER NOT NULL DEFAULT 0,
+  needed INTEGER NOT NULL DEFAULT 0, looks INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0,
+  parts TEXT NOT NULL DEFAULT '{}',
   PRIMARY KEY(crawl, id)) STRICT;
 CREATE TABLE IF NOT EXISTS pattern(
   crawl TEXT NOT NULL, name TEXT NOT NULL, dry INTEGER NOT NULL DEFAULT 0, wet INTEGER NOT NULL DEFAULT 0,
@@ -59,6 +62,9 @@ CREATE TABLE IF NOT EXISTS pattern(
 CREATE TABLE IF NOT EXISTS robots(
   crawl TEXT NOT NULL, origin TEXT NOT NULL, fetched_at REAL NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL,
   status INTEGER, sha TEXT, PRIMARY KEY(crawl, origin, fetched_at)) STRICT;
+CREATE TABLE IF NOT EXISTS deletion(
+  at REAL NOT NULL, site TEXT NOT NULL, crawls INTEGER NOT NULL, rows INTEGER NOT NULL, bodies INTEGER NOT NULL,
+  bytes INTEGER NOT NULL, digest TEXT NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS site(
   id TEXT PRIMARY KEY, seed TEXT NOT NULL, hosts TEXT NOT NULL, config TEXT NOT NULL, every_s INTEGER NOT NULL,
   next_at REAL NOT NULL, running TEXT, last_complete TEXT) STRICT;
@@ -77,12 +83,13 @@ CREATE TABLE IF NOT EXISTS batch(
 """
 CHECK_PRIORITY = 100_000           # external links and assets wait for the pages
 SITEMAP_ONLY = 50_000              # listed but not (yet) linked: after everything reachable by clicks
+TEMPLATE_PAGES, TEMPLATE_PARTS = 30, 3_000
 BRED = 60_000                      # found only through pages of its own address pattern
 _LEAF = ("url", "kind", "state", "reason", "status", "outcome", "fetched_at", "redirect_to", "raw_sha", "rendered_sha",
-         "extract_sha", "rendered_extract_sha", "checked_at")
+         "extract_sha", "rendered_extract_sha", "checked_at", "reach")
 _RESULT = frozenset("status headers ms ttfb_ms second sitemap wire_bytes fetched_at outcome redirect_to raw_sha "
                     "rendered_sha extract_sha rendered_extract_sha text_sha skeleton sketch template render "
-                    "soft_404 reason checked_at links".split())
+                    "soft_404 reason checked_at links reach".split())
 
 
 class LostLease(RuntimeError):
@@ -147,6 +154,7 @@ def open_db(path: Path, schema: str) -> sqlite3.Connection:
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=FULL")         # a commit is on the disk before the next request goes out
     con.execute("PRAGMA foreign_keys=ON")
+    con.execute("PRAGMA secure_delete=ON")         # from the first write: an updated row leaves its old text behind too
     con.executescript(schema)
     return con
 
@@ -200,8 +208,8 @@ class TenantStore(Db):
     def create_crawl(self, seed: Url, hosts: list[str], config: dict, previous: str | None = None) -> str:
         crawl = "c" + secrets.token_hex(12)
         with self.tx() as con:
-            if previous is not None:
-                self.crawl(previous)
+            if previous is not None and self.crawl(previous)["deleted"] is not None:
+                previous = None                        # its pages are gone: there is nothing to compare with
             con.execute("INSERT INTO crawl(id, seed, hosts, config, previous, state, created) VALUES(?,?,?,?,?,?,?)",
                         (crawl, seed.url, json.dumps(hosts), json.dumps(config, sort_keys=True), previous, "NEW",
                          self.clock()))
@@ -215,7 +223,7 @@ class TenantStore(Db):
         return row
 
     def set_state(self, crawl: str, state: str, stopped_by: str | None = None) -> None:
-        finished = self.clock() if state in ("COMPLETE", "BUDGET", "KILLED", "HOST_REFUSING") else None
+        finished = self.clock() if state in ("COMPLETE", "BUDGET", "KILLED", "HOST_REFUSING", "REFUSED") else None
         with self.tx() as con:
             con.execute("UPDATE crawl SET state=?, stopped_by=?, finished=? WHERE id=?",
                         (state, stopped_by, finished, crawl))
@@ -234,7 +242,7 @@ class TenantStore(Db):
         return True
 
     def bump(self, crawl: str, column: str, by: float) -> None:
-        if column not in ("wire_bytes", "renders", "seconds", "strikes"):
+        if column not in ("wire_bytes", "renders", "browsers", "seconds", "strikes"):
             raise ValueError(column)
         with self.tx() as con:
             con.execute(f"UPDATE crawl SET {column}={column}+? WHERE id=?", (by, crawl))
@@ -382,10 +390,28 @@ class TenantStore(Db):
             con.execute("INSERT OR IGNORE INTO template(crawl, id) VALUES(?,?)", (crawl, name))
             return con.execute("SELECT * FROM template WHERE crawl=? AND id=?", (crawl, name)).fetchone()
 
-    def judge(self, crawl: str, name: str, needed: bool) -> None:
+    def judge(self, crawl: str, name: str, needed: bool, limited: bool) -> None:
         with self.tx() as con:
-            con.execute("UPDATE template SET judged=judged+1, needed=needed+? WHERE crawl=? AND id=?",
-                        (int(needed), crawl, name))
+            con.execute("UPDATE template SET judged=judged+1, needed=needed+?, limited=limited+?"
+                        " WHERE crawl=? AND id=?",
+                        (int(needed), int(limited), crawl, name))
+
+    def learn(self, crawl: str, name: str, parts: list[str]) -> None:
+        """Counts what a page of this template is made of; what most of them have is the template's own."""
+        with self.tx() as con:
+            t = self.template(crawl, name)
+            if t["seen"] >= TEMPLATE_PAGES:
+                return
+            count = json.loads(t["parts"])
+            for part in parts:
+                if part in count or len(count) < TEMPLATE_PARTS:
+                    count[part] = count.get(part, 0) + 1
+            con.execute("UPDATE template SET seen=seen+1, parts=? WHERE crawl=? AND id=?",
+                        (json.dumps(count), crawl, name))
+
+    def chosen(self, crawl: str, name: str) -> None:
+        with self.tx() as con:
+            con.execute("UPDATE template SET looks=looks+1 WHERE crawl=? AND id=?", (crawl, name))
 
     def asset(self, crawl: str, key: str) -> sqlite3.Row | None:
         return self.one("SELECT * FROM asset WHERE crawl=? AND key=?", crawl, key)
@@ -466,8 +492,9 @@ class TenantStore(Db):
         sha = hashlib.sha256(body).hexdigest()
         with self.tx() as con:
             if con.execute("SELECT 1 FROM blob WHERE sha=?", (sha,)).fetchone() is None:
-                pages, size = (con.execute(f"PRAGMA {p}").fetchone()[0] for p in ("page_count", "page_size"))
-                if pages * size > self.max_bytes:
+                pages, free, size = (con.execute(f"PRAGMA {p}").fetchone()[0]
+                                     for p in ("page_count", "freelist_count", "page_size"))
+                if (pages - free) * size > self.max_bytes:
                     raise StorageFull("the tenant's storage cap is reached")
                 con.execute("INSERT INTO blob VALUES(?,?,?)", (sha, len(body), zlib.compress(body, 6)))
         return sha
