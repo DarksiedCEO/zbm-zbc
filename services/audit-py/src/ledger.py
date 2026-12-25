@@ -28,6 +28,10 @@ class Ledger(Protocol):
         """The time the ledger wrote it, when this call made a NEW record. None: it held the same record already."""
         ...
 
+    def time(self) -> datetime | None:
+        """What time it is there, by a read: nothing is recorded. None: it answers, but does not say."""
+        ...
+
     def entries(self) -> list[dict]:
         """Every record of this department: event_id, event_type, subject_id, payload_sha256."""
         ...

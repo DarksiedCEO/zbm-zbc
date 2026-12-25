@@ -236,15 +236,17 @@ def test_10_continue_does_not_replace_a_gate_that_says_no(w, state, gate):
         ("RELEASE", "store_audit", "REPORT_NEEDS_ANDRE"),
     ],
 )
-def test_10_a_gate_that_needs_andre_is_waited_for_and_he_is_alerted_daily(w, state, product, alert):
+def test_10_a_gate_that_needs_andre_is_waited_for_and_it_stands_in_the_view_every_day(w, state, product, alert):
     desk, job = at(w, state, product)
     run(w, desk, minutes=60 * 24, times=40)
     with pytest.raises(Refused, match="ANOTHER_HOLD"):  # there is no hold: nothing to continue
         tap(desk, "continue", job, desk.book.jobs[job].n)
-    run(w, desk, minutes=60 * 24, times=5)
+    for _ in range(5):
+        run(w, desk, minutes=60 * 24)
+        assert alert in desk.view(job)["waits_for"]
     assert desk.book.jobs[job].state == state and w.live == []
     owed = [r for r in desk.log.records if r["kind"] == "alert" and r["data"]["code"] == alert]
-    assert len(owed) >= 44 and len({r["data"]["day"] for r in owed}) == len(owed)
+    assert len(owed) == 1  # one record: a day on which nothing changed writes nothing (finding CAP)
 
 
 def test_10_no_source_line_carries_andres_token_to_another_service():
@@ -880,7 +882,7 @@ def test_an_order_that_is_already_billed_is_final_for_this_draft(w):
     run(w, desk, minutes=60 * 24, times=5)
     j = desk.book.jobs[job]
     assert w.count["finance.draft"] == 1 and j.hold_detail == "ORDER_ALREADY_BILLED"
-    assert len([r for r in desk.log.records if r["kind"] == "alert" and r["data"]["code"] == "INVOICE_REFUSED"]) == 5
+    assert len([r for r in desk.log.records if r["kind"] == "alert" and r["data"]["code"] == "INVOICE_REFUSED"]) == 1
 
 
 @pytest.mark.parametrize(

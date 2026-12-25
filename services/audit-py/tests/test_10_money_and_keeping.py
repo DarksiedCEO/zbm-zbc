@@ -60,7 +60,7 @@ def test_a4_closing_ends_on_no_other_word_than_none(w, word):
 # ---- A11: money that moves after an end reaches Andre
 @pytest.mark.parametrize("day", [1, 80, 89, 120])
 @pytest.mark.parametrize("how", ["REFUNDED", "CHARGED_BACK", "CLOSED_UNPAID", "CLOSED_BY_ANDRE"])
-def test_a11_money_that_comes_back_after_an_end_is_told_each_day_until_andre_has_seen_it(w, how, day):
+def test_a11_money_that_comes_back_after_an_end_is_told_until_andre_has_seen_it(w, how, day):
     desk, job = ended(w, how)
     inv, j = w.invoice(desk, job), desk.book.jobs[job]
     inv["says"] = {"settled": False}
@@ -70,7 +70,8 @@ def test_a11_money_that_comes_back_after_an_end_is_told_each_day_until_andre_has
     inv["says"] = {"settled": True, "state": word, "money_seen": True, "deliver_ok": False}
     run(w, desk, minutes=DAY, times=4)
     told = [r for r in desk.log.records if r["kind"] == "alert" and r["data"]["code"] == "MONEY_MOVED_AFTER_THE_END"]
-    assert len(told) == 3 and j.state == how and desk.view(job)["finding"] == j.finding and not j.at_rest
+    assert len(told) == 1 and "MONEY_MOVED_AFTER_THE_END" in desk.view(job)["waits_for"]
+    assert j.state == how and desk.view(job)["finding"] == j.finding and not j.at_rest
     with pytest.raises(Refused, match="ANOTHER_FINDING"):
         tap(desk, "seen", job, j.n, finding=j.finding - 1)
     tap(desk, "seen", job, j.n)

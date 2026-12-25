@@ -7,7 +7,8 @@ not answer."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 
 import httpx
 
@@ -54,6 +55,22 @@ class HttpLedger:
             return parse_iso(held.get("recorded_at")) if a.status == 201 else None
         except (Silent, ValueError):
             raise LedgerSilent() from None
+
+    def time(self) -> datetime | None:
+        """The ``Date`` of an answer to a question about our own records that finds none. A refused token is silence."""
+        query = f"?department={DEPARTMENT}&event_type=log_anchor&limit=1&after_seq={10**15}"
+        try:
+            a = self._net.ask("GET", "/ledger/entries" + query, limit=WRITE_S)
+        except Silent:
+            raise LedgerSilent() from None
+        if a.status != 200:
+            self.why = f"LEDGER_ANSWERS_{a.status}"
+            raise LedgerSilent()
+        try:
+            at = parsedate_to_datetime(a.headers["Date"])
+            return at.astimezone(timezone.utc) if at.tzinfo else None
+        except (KeyError, ValueError):
+            return None
 
     def entries(self) -> list[dict]:
         """Every log anchor of this department, page by page. A page that does not go on is no answer."""

@@ -2,8 +2,9 @@
 
 import pytest
 from errors import Refused
+from ledger import LedgerSilent
 from standins import ANDRE, World, correct, tap
-from test_03_walks import STRAIGHT, at, run
+from test_03_walks import STRAIGHT, at, mails, run
 
 
 @pytest.fixture
@@ -151,3 +152,35 @@ def test_a28_a_stop_between_the_last_look_and_the_link_stops_the_link(w):
     desk.worker._last_look = last_look
     desk.tick()
     assert desk.book.jobs[job].state == "REFUND_DUE" and w.live == []
+
+
+@pytest.mark.parametrize("change", ["ALLOW", "money", "kill switch", "nothing"])
+def test_a_link_that_went_live_late_on_an_old_yes_is_ended_and_never_sent(w, change):
+    """The ledger is silent while the link is published; the gate changes; a later round completes the line."""
+    desk, job = at(w, "DELIVERY")
+    real = desk.journal.ledger.record
+
+    def silent_for_the_link(event_id, event_type, subject, digest, summary):
+        if summary.startswith("link_published"):
+            w.tried.add(event_id)
+            raise LedgerSilent()
+        return real(event_id, event_type, subject, digest, summary)
+
+    desk.journal.ledger.record = silent_for_the_link
+    desk.tick()
+    desk.journal.ledger.record = real
+    assert b"link_published" in desk.log.read_pending() and w.live == []
+    if change == "ALLOW":
+        w.allow["shop-1"] = False
+    elif change == "money":
+        w.take_back(w.invoice(desk, job))
+    elif change == "kill switch":
+        w.killed_jobs.add(job)
+    w.clock.advance(hours=1)
+    desk.tick()
+    late = desk.book.jobs[job].link
+    assert w.late and w.wrong == [] and (late is None or late.ended or late.token_sha256 not in w.late)
+    if change == "nothing":
+        assert desk.book.jobs[job].state == "DELIVERED"
+    else:
+        assert mails(w, "report_is_ready") == []

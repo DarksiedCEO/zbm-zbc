@@ -11,7 +11,8 @@ from dataclasses import dataclass
 
 import states as st
 
-HOUR, DAY, SOON = "within the hour", "once a day", "within ten minutes"
+HOUR, DAY = "within the hour, after a day within six hours", "once a day"
+SOON = "within ten minutes, later like the others"
 LONG = "within six hours"
 
 

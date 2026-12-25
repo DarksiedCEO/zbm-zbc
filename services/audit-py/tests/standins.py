@@ -19,7 +19,7 @@ from desk import AuditDesk  # noqa: E402
 from errors import Unavailable  # noqa: E402
 from founder import FounderGate  # noqa: E402
 from ledger import LedgerRefused, LedgerSilent, sha  # noqa: E402
-from links import CannotSay, Ended  # noqa: E402
+from links import CannotSay, Ended, token_sha  # noqa: E402
 from plugs import SiteAudit, StoreAudit  # noqa: E402
 from ports import Neighbours, No, NotYet, Silent  # noqa: E402
 from settings import Settings  # noqa: E402
@@ -97,6 +97,9 @@ class World:
         self.other_sync = False
         self.scan_on_ledger = True
         self.size: dict = {}
+        self.tried: set[str] = set()
+        self.late: set[str] = set()
+        self.heard, self.says_time = 0, True  # how often the ledger was asked for the time only
         self.scan_client: str | None = None
         self.ledger_off = timedelta(0)
 
@@ -333,9 +336,16 @@ class LedgerS(_S):
             "summary": summary,
         }
 
+        late = event_id in self.w.tried  # a line set aside in an earlier look, or by a process that died
+        self.w.tried.add(event_id)
+
         def effect():
             new = event_id not in self.w.events
-            if new and summary.startswith("link_published"):
+            if new and summary.startswith("link_published") and late:
+                line = json.loads(Path(self.w.folder, "pending.line").read_bytes())["data"]
+                self.w.late.add(line["token_sha256"])  # its gates were asked long ago: it may never be sent
+                self.w.live.append((line["job"], line["report_sha256"]))
+            elif new and summary.startswith("link_published"):
                 self._judge(json.loads(Path(self.w.folder, "pending.line").read_bytes())["data"])
             if self.w.events.setdefault(event_id, rec) != rec:
                 raise LedgerRefused(event_id)
@@ -358,6 +368,13 @@ class LedgerS(_S):
             self.w.wrong.append(f"live under the kill switch: {job}")
         if self.w.kept and (job, "report", report) not in self.w.kept:
             self.w.wrong.append(f"live without its file: {job}")
+
+    def time(self):
+        self.w.heard += 1
+        self.w.point("before ledger.time")
+        if self.w.always.get("ledger.record") == "silent":
+            raise LedgerSilent()
+        return self.w.clock.true + self.w.ledger_off if self.w.says_time else None
 
     def entries(self):
         if self.w.always.get("ledger.record") == "silent":
@@ -555,6 +572,8 @@ class SeoS(_S):
 class MailS(_S):
     def send(self, key, body):
         def effect():
+            if body["kind"] == "report_is_ready" and token_sha(body["token"]) in self.w.late:
+                self.w.wrong.append("a link was sent that went live on an old yes")
             if self.w.sent.setdefault(key, body) != body:
                 raise No("KEY_USED")
             return {"message_id": "msg-" + hashlib.sha256(key.encode()).hexdigest()[:8]}

@@ -279,7 +279,7 @@ class AuditDesk:
     # ---- running
     def nudge(self, job: str) -> None:
         """An event, a mail, a tap: look sooner. It says nothing about what is true."""
-        self.worker.next_look.pop(job, None)
+        self.worker.stir(job)
 
     def tick(self) -> int:
         with self._one_worker:

@@ -45,7 +45,10 @@ def the_same_end(w, desk, job, product="store_audit"):
     assert w.wrong == [] and len(w.invoices) == 1 and len(set(w.live)) == 1
     assert [i["pages"] for i in w.invoices.values()] == [1]
     assert len(mails(w, "payment_page")) == 1 and len(mails(w, "report_is_ready")) == 1
-    assert desk.book.jobs[job].links == 1 and [door(desk, t) for t in tokens(w)] == ["ended"] and w.kept == {}
+    # a link that this process did not publish in one go is ended unsent, and a new one is made: at most once here
+    late = [r for r in desk.log.records if r["kind"] == "link_ended" and r["data"]["why"] == "LATE"]
+    assert desk.book.jobs[job].links == 1 + len(late) <= 2
+    assert [door(desk, t) for t in tokens(w)] == ["ended"] and w.kept == {}
     assert len([e for e in w.events if e.startswith("aj.")]) == len(STRAIGHT) - 1
     assert len(w.site_runs) == (1 if product == "site_audit" else 0)
 
