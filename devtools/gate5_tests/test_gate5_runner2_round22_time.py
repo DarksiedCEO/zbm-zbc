@@ -62,7 +62,8 @@ INSTANTS = {
     ("staged", "committed_at"): ((">", "begin", "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), ("<=", "every readback", EARLY)),
     ("inventory", "captured_at"): ((">", "last", "INVENTORY_NOT_FRESH"), *FRESH("INVENTORY_NOT_FRESH")),
     ("inventory", "services.*.latestDeployment.at"): EXPORTED,
-    ("compliance_guard", "captured_at"): ((">", "last", "GUARD_NOT_FRESH"), *FRESH("GUARD_NOT_FRESH"), (">", "Compliance's deployment in the export beside it", "(SameInstant)")),
+    ("compliance_guard", "captured_at"): ((">", "last", "GUARD_NOT_FRESH"), *FRESH("GUARD_NOT_FRESH"), (">", "Compliance's deployment in the export beside it", "(SameInstant)"),
+                                          (">=", "every guard file this run doubted or could not judge", "(test_gate5_runner2_round26_guard)")),
     ("writer_export", "captured_at"): ((">", "last, and 60 seconds", "SECRET_COMMIT_EXPORT_NOT_AFTER_LAST_RECORD"), *FRESH("SECRET_COMMIT_EXPORT_NOT_FRESH")),
     ("writer_export", "services.*.latestDeployment.at"): EXPORTED,
     ("secret_commit", "captured_at"): ((">=", "commit", EARLY), *FRESH("READBACK_NOT_FRESH")),
@@ -71,7 +72,8 @@ INSTANTS = {
     ("secret_commit", "services.*.deployment_created_at"): (READ_BACK, (">", "commit, or the one seen last", "DEPLOYMENT_NOT_AFTER_THE_COMMIT:%s")),
     ("secret_commit", "committed_at"): ((">", "begin", "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), ("<=", "every readback", EARLY)),
     ("commission_guard", "captured_at"): ((">", "last", "GUARD_NOT_FRESH"), *FRESH("GUARD_NOT_FRESH"),
-                                          (">", "Compliance's deployment in the export beside it", "(SameInstant)")),
+                                          (">", "Compliance's deployment in the export beside it", "(SameInstant)"),
+                                          (">=", "every guard file this run doubted or could not judge", "(test_gate5_runner2_round26_guard)")),
     ("commission_export", "captured_at"): ((">", "last", "COMMISSION_EXPORT_NOT_FRESH"), *FRESH("COMMISSION_EXPORT_NOT_FRESH")),
     ("commission_export", "services.*.latestDeployment.at"): EXPORTED,
     ("commission", "start_command_captured_at"): ((">=", "commit", EARLY), *FRESH("COMMISSION_NOT_FRESH")),
@@ -216,7 +218,7 @@ COMPARES = {
     "repoint_check": 5, "replaced_rows": 2, "same_compliance": 2, "every_compliance_row": 1, "since_sitting1": 2, "health_read_before": 1,  # two files, or a file and a record
     "_verify_kind": 4,  # the crash: two pairs; schedule-activation: its readback is its commit
     "_baseline_check": 1, "export_for": 2, "converge_values": 2, "verify_facts": 1,  # older limits of single exports; the health instant recorded
-    "clock_goes_on": 1, "six_hour_rule": 1, "last_full_comparison": 1, "_run_writer.on_ready": 2}  # records and the clock
+    "clock_goes_on": 1, "six_hour_rule": 1, "last_full_comparison": 1, "newer_than_doubts": 3, "read_doubt": 1, "unjudged": 1, "keep_doubt": 1, "_run_writer.on_ready": 2}  # records and the clock
 
 
 class NoOtherComparison(unittest.TestCase):

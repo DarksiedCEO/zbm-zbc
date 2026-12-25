@@ -142,10 +142,10 @@ PROGRAMS = {
             "('' if str(e).startswith(('SITTING1_', 'KEYSTORE_')) else 'SITTING1_') + str(e)",
             "LANDED[run.landed] + text",
             "code + '_' + str(e)",
-            "fact",
+            "phrases[answer]",
             "first",
             "str(e)",
-            "unread",
+            "DOUBT_NOT_KEPT + why_not_kept(e)",
             "str(error)",
         ), OURS),
         **dict.fromkeys((

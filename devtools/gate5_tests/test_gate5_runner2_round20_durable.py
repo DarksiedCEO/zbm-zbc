@@ -253,7 +253,7 @@ class FullSync(unittest.TestCase):
 
 SYNCS = {
     "credential_plan.py:to_disk": 1,
-    "sitting_runner.py:fsync_dir": 2, "sitting_runner.py:keep_plan": 1, "sitting_runner.py:write_new": 2, "sitting_runner.py:_tmp_with": 1, "sitting_runner.py:_mark_stop": 3,
+    "sitting_runner.py:fsync_dir": 2, "sitting_runner.py:keep_plan": 1, "sitting_runner.py:write_new": 2, "sitting_runner.py:write_doubt": 1, "sitting_runner.py:_tmp_with": 1, "sitting_runner.py:_mark_stop": 3,
     "sitting_runner.py:create_manifest": 1, "sitting_runner.py:_sync_record": 1, "sitting_runner.py:_commit": 1, "sitting_runner.py:claim_held": 1, "sitting_runner.py:anchor_registry": 1,
     "sitting_runner.py:_stop": 1, "sitting_runner.py:writer_state_to_disk": 2, "sitting_runner.py:_write": 1, "provision_operator.py:checkpoint": 2, "freeze_plan.py:write_once": 2, "converged_values_readback.py:write_private": 2}  # freeze_plan.write_once: the plan and, since round 23 (N19), the binding
 

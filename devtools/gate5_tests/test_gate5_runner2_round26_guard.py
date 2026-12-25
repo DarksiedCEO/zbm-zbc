@@ -17,6 +17,7 @@ TESTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TESTS.parents[1] / "deploy/gate5"), str(TESTS)]
 import credential_plan as cp  # noqa: E402
 import freeze_plan  # noqa: E402
+import runner2_support as rs  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round18b as r18b  # noqa: E402
 import test_gate5_runner2_round19_files as r19f  # noqa: E402
@@ -70,9 +71,7 @@ class Judge(r19f.Files):
 
     def anew(self, step):
         """Another project: a one-time step can be begun once."""
-        self.tearDown()
-        self.doCleanups()
-        self.setUp()
+        rs.restart(self)
         self.at(step)
 
     def of(self, *rows, **more):
