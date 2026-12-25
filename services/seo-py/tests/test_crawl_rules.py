@@ -812,6 +812,8 @@ def test_a_page_that_names_itself_as_its_canonical() -> None:
     assert only(crawl(page("/x", 20, x=hidden | {"canonicals": [SITE + "/x"]})), "canonical_noindex_conflict") == []
     twice = [page(f"/x{i}", 20 + i, x={"canonicals": [SITE + f"/x{i}", SITE + "/lamp-2"]}) for i in range(3)]
     assert only(crawl(*twice), "canonical_multiple") == [("/x0", "/x1", "/x2")], "one foreign address on three pages is one cause"
+    mixed = [page(f"/x{i}", 20 + i, x={"canonicals": [SITE + "/lamp-2", SITE + f"/lamp-{3 + i}"]}) for i in range(2)]
+    assert only(crawl(*mixed), "canonical_multiple") == [("/x0", "/x1")]
 
 
 def test_language_versions_that_give_no_clear_answer() -> None:
@@ -819,6 +821,7 @@ def test_language_versions_that_give_no_clear_answer() -> None:
         lost = page("/x", 20, x=versions(("fr", "/fr"), ("de", "/gone")))
         result = crawl(lost, answer("/fr", status), answer("/gone", 404))
         assert only(result, "hreflang_target_bad") == [("/x",)] and "a language version gave no clear answer" in reasons(result, "hreflang_target_bad")
+    assert (code_fault("es-419") or ("", ""))[1] == "Use es, or es with a country (es-MX, es-US)."
     assert (code_fault("fr-419") or ("", ""))[1] == "Use fr, or fr with a country."
     own = alone(page("/x", 20, x=versions(("en", "/x"))))
     assert next(r.judged for r in own.looked if r.rule == "hreflang_target_bad") == 1
@@ -885,6 +888,31 @@ def test_proof_is_cut_and_names_the_first_heading() -> None:
     assert says == ["2: S"] * 2 and [len(t) for t in first] == [160, 160] and not first[0].endswith("...")
     looks = page("/x", 20, x={"titles": ["First"], "headings": [{"level": 1, "text": "Second", "alt": ""}]}, soft_404=True)
     assert [f.proof[0] for f in crawl(looks).findings if f.rule == "soft_404"] == ["it says: First"]
+
+
+def test_every_finding_carries_its_rules_advice() -> None:
+    (slow,) = crawl(page("/x", 20, ttfb_ms=2400)).findings
+    assert slow.do == RULES["slow_page"][1] != RULES["slow_page"][0]
+
+
+def test_a_page_without_scripts_needs_no_browser_to_be_judged() -> None:
+    bare = page("/x", 20, x={"titles": [], "scripts": 0}, render="NOT_RUN")
+    assert only(crawl(bare), "title_missing") == [("/x",)]
+
+
+def test_the_home_page_is_never_taken_for_a_missing_page() -> None:
+    home = page("/", 1, x=head("Lost and not found: a lamp shop"), body=["Soon."], depth=0)
+    assert only(judge([home, *CLEAN[1:]], LINKS, SUMMARY, OWN, robots=OPEN), "soft_404") == []
+
+
+def test_a_field_missing_anywhere_in_the_records_is_noticed() -> None:
+    lack = "the records lack a field that the rule needs"
+    no_status = [{k: v for k, v in x.items() if k != "to_status"} for x in LINKS]
+    assert reasons(judge(CLEAN, no_status, SUMMARY, OWN, robots=OPEN), "broken_link") == [lack]
+    summary = {k: v for k, v in SUMMARY.items() if k != "soft_404_site"}
+    assert reasons(judge(CLEAN, LINKS, summary, OWN, robots=OPEN), "soft_404") == [lack]
+    drawn = page("/x", 20, render="NEEDED_OK", rendered_extract={k: v for k, v in HOME["extract"].items() if k != "titles"})
+    assert lack in reasons(judge([*CLEAN, drawn], LINKS, SUMMARY, OWN, robots=OPEN), "title_missing")
 
 
 # --- the promises to the service --------------------------------------------------------------------------------------
