@@ -284,8 +284,7 @@ class StripeMixin:
                     self._commit(op)
                 todo = [i for i in asked[request_id] if self._page_state(self.db["stripe_sessions"][i]) == "open"]
             g = Gather(self, f"desk-replace|{request_id}|{iso(self._now())}", ACTOR, invoice_id)
-            paid = False
-            for sid in todo:
+            for sid in todo:                          # (one he paid on is settled, and refused, by the page rules below)
                 a = self._expire_page(g, sid)
                 if not (a.available and a.found and a.status in ("expired", "complete")):
                     raise Unavailable("Stripe did not say that the old page is closed; no new page, ask again",
@@ -296,11 +295,6 @@ class StripeMixin:
                         {"status": "expired", "expired_at": iso(self._now())}
                     op.put("stripe_sessions", sid, {**self.db["stripe_sessions"][sid], **done})
                     self._commit(op)
-                paid = paid or a.status == "complete"
-        if paid:
-            raise Conflict("the client already paid on the page; no new page")
-        with self.lock:
-            self._desk_payable(invoice_id)
         return {**self._checkout_page("audit_desk", request_id, invoice_id, key, h, None), "replaced": asked[request_id]}
 
     def _checkout_last_look(self, principal: str, request_id: str, invoice_id: str, resp: dict) -> None:

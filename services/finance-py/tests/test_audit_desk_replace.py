@@ -9,7 +9,7 @@ import pytest
 
 from helpers import ANDRE_TOKEN, rid
 from test_audit_desk_requests import body, issued, pay_page
-from test_audit_desk_status import completed, dispute_event, refunded_event, status
+from test_audit_desk_status import completed, refunded_event, status
 from test_money_ways_out import BANK, receipt, settle
 from test_redteam_round2 import PRICE, andre_page, bank_return, books_equal_stripe, is_ok, page, paid, pay, st  # noqa: F401
 from test_stripe_incoming import keys  # noqa: F401  (a fixture)
@@ -231,3 +231,12 @@ def test_a_second_report_of_a_bank_return_says_that_it_is_returned_already(st):
     st.ok(bank_return(st, rct, {"andre": ANDRE_TOKEN}))
     r = bank_return(st, rct, {"andre": ANDRE_TOKEN})
     assert r.status_code == 409 and "already booked as returned" in r.text
+
+
+def test_a_bank_debit_still_on_its_way_is_never_settled(st):
+    iid = issued(st)
+    cs = pay_page(st, iid)["checkout"]
+    st.sim.pay(cs["session_id"], method="us_bank_account", settle=False)
+    completed(st, cs)
+    days(st, 300)
+    assert settled(st, iid)[0] is False

@@ -281,6 +281,7 @@ def test_out_of_a_held_bank_payment_that_went_back(st, how):
         assert release(part).status_code == 409                                        # not all of it is back
         eid = st.ok(settle(st, rct, "out", "50.00", bank="c" * 64), 201)["entry_id"]
     st.f["compliance"].activations = {"acme-1": allowed}
+    assert release(receipt(st)["entry_id"]).status_code == 409                         # the payment itself is no way back
     st.ok(release(eid))
     s = is_not_ok(st, iid, "gone")
     assert s["held"] is False and s["status"] == "issued"
@@ -330,3 +331,33 @@ def test_a_dispute_on_money_that_was_not_applied_leaves_the_invoice_alone(st):
     st.ok(dispute_event(st, "created", du, pi))
     s = is_not_ok(st, iid, "disputed")
     assert s["unclear"] == [] and s["status"] == "issued"
+
+
+def test_a_second_refund_booked_by_hand_is_not_posted_again_by_its_event(st):
+    iid, _, pi = paid(st)
+    st.sim.refund(pi, 10000)
+    refunded_event(st, pi)
+    txn = st.sim.refunds[st.sim.refund(pi, 5000)]["_out"]["id"]
+    st.ok(settle(st, receipt(st)["receipt_id"], "out", "50.00", txn=txn), 201)
+    refunded_event(st, pi)
+    s = is_not_ok(st, iid, "part")
+    assert s["here"] == "600.00" and s["refunded"] == "100.00", s
+    books_equal_stripe(st)
+
+
+def test_a_hold_on_money_not_applied_is_released_only_by_the_entry_that_gave_it_back(st):
+    iid = issued(st)
+    refuse = {"acme-1": {"allowed": False, "jurisdiction": "US-CA", "reasons": ["outside"], "sanctions": False}}
+    st.f["compliance"].activations = refuse
+    st.receive("zbm", "1010", "700.00", iid)
+    rc = receipt(st)
+    assert rc["status"] == "unapplied" and rc["held_compliance"]
+    back = st.ok(settle(st, rc["receipt_id"], "out", "700.00", bank=BANK), 201)["entry_id"]
+    st.f["compliance"].activations = {}
+
+    def release(eid):
+        return st.post(f"/fin/v1/receipts/{rc['receipt_id']}/compliance-hold/release", {
+            "request_id": rid(), "basis": "refund", "entry_id": eid}, andre=ANDRE_TOKEN)
+    assert release(rc["entry_id"]).status_code == 409
+    st.ok(release(back))
+    assert is_not_ok(st, iid, "gone")["held"] is False

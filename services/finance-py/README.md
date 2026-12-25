@@ -78,14 +78,18 @@ paid time and whether anything was refunded or charged back — no amounts, line
 reaches no other route but the token-free `GET /health` (403 everywhere else, `tests/test_seo_route_allowlist.py`; ADR 0009 decision 2, ADR 0017
 W3-2 / W3-5).
 
-## The audit job (`audit_desk`): three routes
+## The audit job (`audit_desk`): five routes
 
 - `POST /fin/v1/invoices`: one line for a SOW the client accepted, at the price Legal reads from it. Andre still issues it.
 - `POST /fin/v1/invoices/{id}/stripe-checkout`: the payment page, only for its own invoice, never once money was seen on it.
+- `POST /fin/v1/invoices/{id}/stripe-checkout/replace`: the link went to a wrong address: the old page is closed at Stripe
+  first, then a new one. `GET /fin/v1/audit-desk/drafts/{request_id}`: did this draft request make an invoice.
 - `GET /fin/v1/invoices/{id}/audit-status`: **act only on `deliver_ok`**. True only if exactly the price is here now and
   nothing is open, held, pending, unread or unclear, AND Stripe, asked at that moment, says the same as the journal.
   `state` says why not: `none`, `on_its_way`, `here`, `part`, `extra`, `disputed`, `gone`, `unclear` (causes in `unclear`;
   a break tells Andre). `stripe`: `ok`, `busy`, `failed`, `disagrees`, `not_needed`. 503 means nobody knows yet, never "no".
+  `settled` / `settled_after`: no money can move any more without somebody here acting (days and sources in
+  `src/svc_audit_desk.py`).
 
 What is here is computed only from the journal (`src/money_now.py`, `src/svc_money.py`), each movement under its own Stripe
 or bank identity. The same account decides for every caller whether an invoice is paid and whether a page may exist.
