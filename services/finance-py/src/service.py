@@ -36,6 +36,7 @@ import receipt_compatibility
 import rules as RU
 from clock import Clock, SystemClock, iso, parse_iso
 from config import Settings
+from db_index import KEYS, Indexed
 from errors import Conflict, FinError, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
 from intelligences import i08_treasury as T
@@ -382,7 +383,7 @@ class FinanceService:
         self.versions: list[RU.Version] = []
         self.proposals: dict[str, dict] = {}
         self.quiet_reads = QuietReads()
-        self.db: dict[str, dict[str, dict]] = {c: {} for c in COLLECTIONS}
+        self.db: dict[str, dict[str, dict]] = {c: Indexed(KEYS[c]) if c in KEYS else {} for c in COLLECTIONS}
         self.entries: list[dict] = []
         self.entries_by_id: dict[str, dict] = {}
         self.entry_keys: dict[tuple[str, str], str] = {}

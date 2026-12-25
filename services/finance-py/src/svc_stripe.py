@@ -62,6 +62,7 @@ MAX_PAYLOAD = 256 * 1024
 STRIPE_WAIT_S = 30                                # longest a Stripe request waits for its turn before a 503 (AEGIS N3)
 MAX_CLOSE_SWEEP_ORDER = (1 << 63) - 1             # bounded durable scheduling ordinal, never a success marker
 MAX_JOB_CLOSES = 25                               # pages one job run closes (bounds how long it holds the turn)
+JUDGED_AT_ONCE = 20                                # open pages the job judges under one hold of the service lock (P31)
 # AEGIS r2 N-4: bounds for the activation sweep. A refused checkout closes at most this many of the client's pages in
 # one request (the rest: the next request or the hourly job); a job run reads Compliance for at most this many clients
 # (rotating, so every client with an open page is reached), outside the Stripe turn.
@@ -408,7 +409,7 @@ class StripeMixin:
                 if not self.cfg.stripe_incoming:
                     raise Refused("Stripe is not wired", [R.item(STRIPE_DEP, "FIN_STRIPE_INCOMING is not set: no "
                                                                              "Stripe account is connected")])
-                mine = [dict(s) for s in self.db["stripe_sessions"].values() if s["invoice_id"] == invoice_id]
+                mine = [dict(s) for s in self._invoice_pages(invoice_id)]
                 live = next((s for s in mine if s["status"] == "open" and s["methods"] == list(methods)
                              and s["total"] == inv["total"] and s["expires_at"] > iso(now + timedelta(minutes=30))), None)
                 # a completed page whose payment is not booked yet (a bank debit on its way) counts too: a second page
@@ -679,24 +680,34 @@ class StripeMixin:
         return {**done, "refused_clients": refused_clients, "activation_unknown": unknown,
                 "activation_checked": len(clients), "holds_released": released, "holds_changed": converted + upgraded}
 
+    def _page_is_over(self, session_id: str, refused_ids: set) -> bool:
+        """Must this page be closed: its invoice is not open any more, or not for this sum, these methods, this client, or
+        money or a dispute stands against it. Under the lock."""
+        s = self.db["stripe_sessions"][session_id]
+        inv = self.db["invoices"].get(s["invoice_id"]) or {}
+        methods = self._stripe_methods(inv)[0] if inv.get("status") == "issued" else ()
+        return inv.get("status") != "issued" or inv.get("total") != s["total"] or any(m not in methods for m in s["methods"]) \
+            or session_id in refused_ids or bool(self._page_refusal(s["invoice_id"]))
+
     def _job_close_pages(self, prefix: str, refused_ids: set) -> dict:
         with self._stripe_turn("stripe-sessions job"):
+            # P31: what a page may still do is judged for a few pages at a time, never for all under one hold of the lock
             with self.lock:
-                todo = []
-                last_order = 0
+                live, last_order = [], 0
                 for s in self.db["stripe_sessions"].values():
                     order = s.get("close_sweep_order", 0)
                     if type(order) is not int or not 0 <= order <= MAX_CLOSE_SWEEP_ORDER:
                         raise Unavailable("Stripe close scheduling state is invalid")
                     last_order = max(last_order, order)
-                    if s["status"] not in ("open", "invoice_paid"):
-                        continue
-                    inv = self.db["invoices"].get(s["invoice_id"]) or {}
-                    methods = self._stripe_methods(inv)[0] if inv.get("status") == "issued" else ()
-                    if inv.get("status") != "issued" or inv.get("total") != s["total"] \
-                            or any(m not in methods for m in s["methods"]) or s["session_id"] in refused_ids \
-                            or self._page_refusal(s["invoice_id"]):
-                        todo.append(dict(s))
+                    if s["status"] in ("open", "invoice_paid"):
+                        live.append(s["session_id"])
+            due = []
+            for n in range(0, len(live), JUDGED_AT_ONCE):
+                with self.lock:
+                    due += [sid for sid in live[n:n + JUDGED_AT_ONCE] if self._page_is_over(sid, refused_ids)]
+            with self.lock:
+                todo = [dict(self.db["stripe_sessions"][sid]) for sid in due]
+                todo = [s for s in todo if s["status"] in ("open", "invoice_paid")]       # (none was closed meanwhile)
                 todo = sorted(todo, key=lambda s: (s.get("close_sweep_order", 0), s["created_at"],
                                                    s["session_id"]))[:MAX_JOB_CLOSES]
                 if last_order > MAX_CLOSE_SWEEP_ORDER - len(todo):
@@ -734,8 +745,8 @@ class StripeMixin:
         ev = parse_event(payload)
         if ev["payment_intent"] is None and ev["charge"]:       # it names only our charge: that is a payment we know
             with self.lock:
-                ev["payment_intent"] = next((st["payment_intent"] for st in (rc.get("stripe") or {} for rc in
-                                             self.db["receipts"].values()) if st.get("charge") == ev["charge"]), None)
+                ev["payment_intent"] = next((rc["stripe"]["payment_intent"] for rc in
+                                             self._about("receipts", [("charge", ev["charge"])])), None)
         kind = event_kind(ev["type"]) if ev["livemode"] == self.cfg.stripe_livemode else None
         # before waiting for anything: from here on a status read knows that something is on its way (M11, M12, M17)
         self._mark(ev, kind)
@@ -920,7 +931,7 @@ class StripeMixin:
 
     def _known_payment(self, pi: Optional[str]) -> bool:
         with self.lock:
-            return self._booked(pi) or any(pi and s.get("payment_intent") == pi for s in self.db["stripe_sessions"].values())
+            return self._booked(pi) or bool(self._about("stripe_sessions", [("payment", pi)]))
 
     def _refunds_wanted(self, p: StripePayment, typ: str, claim: dict) -> bool:
         """Refunds are read one by one whenever there is one, was one, or the event is about one."""
@@ -998,7 +1009,7 @@ class StripeMixin:
     def _stripe_invoice_ok(self, op: Op, inv: Optional[dict], p: StripePayment, gross: Decimal) -> bool:
         if inv is None or inv["entity"] != "zbm" or inv["status"] != "issued" or M.D(inv["total"]) != gross:
             return False
-        if not any(s["invoice_id"] == inv["invoice_id"] for s in self.db["stripe_sessions"].values()):
+        if not self._invoice_pages(inv["invoice_id"]):
             return False                                 # Finance never made a checkout for it: not Finance's payment
         if p.method == "us_bank_account":
             return "ach" in inv["payment_methods"]
@@ -1027,7 +1038,7 @@ class StripeMixin:
         with self.lock:
             if self._booked(pi):
                 return p, None
-            page = next((s for s in self.db["stripe_sessions"].values() if s.get("payment_intent") == pi), None)
+            page = next(iter(self._about("stripe_sessions", [("payment", pi)])), None)
             if page is None and said is not None and said.found and said.payment_intent == pi:
                 page = self.db["stripe_sessions"].get(said.session_id)
         if page is None and p.balance_txn is not None:             # money came, whatever became of it since
@@ -1674,8 +1685,7 @@ class StripeMixin:
             op.put("invoices", inv["invoice_id"], {**inv, "status": "paid", "paid_at": iso(self._now())})
             if inv["kind"] == I2.MEDIA_KIND:
                 self._media_prepaid(op, inv, rct, value_date, M.fmt(gross))
-                if any(d.get("payment_intent") == p.payment_intent and M.D(d["held"]) > 0
-                       for d in self.db["stripe_disputes"].values()):
+                if any(M.D(d["held"]) > 0 for d in self._about("stripe_disputes", [("payment", p.payment_intent)])):
                     buy = op.get("media_buys", inv["media_buy_id"])
                     if buy is not None:
                         op.put("media_buys", buy["buy_id"], {**buy, "payment_disputed": True})
@@ -1716,8 +1726,8 @@ class StripeMixin:
             status = self._hold_unapplied(op, rct, inv, op.compliance_check, M.fmt(gross), value_date,
                                           METHOD_LABEL.get(p.method, "Stripe"))
         if ok:
-            for s in self.db["stripe_sessions"].values():
-                if s["invoice_id"] == inv["invoice_id"] and s["status"] == "open":
+            for s in self._invoice_pages(inv["invoice_id"]):
+                if s["status"] == "open":
                     op.put("stripe_sessions", s["session_id"], {**op.get("stripe_sessions", s["session_id"]),
                                                                 "status": "invoice_paid"})
             check = getattr(op, "compliance_check", None)

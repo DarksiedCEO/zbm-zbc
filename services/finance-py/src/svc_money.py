@@ -52,26 +52,31 @@ class MoneyMixin:
 
     # --- which money belongs to an invoice ---------------------------------------------------------------------------
 
-    def _all(self, coll: str, op: Op | None = None) -> list[dict]:
-        if op is None or coll not in op.staged:
-            return list(self.db[coll].values())
-        return list({**self.db[coll], **op.staged[coll]}.values())
+    def _about(self, coll: str, asked: list, op: Op | None = None) -> list[dict]:
+        """The records about these invoices, payments, charges ...: ``[("invoice", id), ...]``. Never a walk through all (P31)."""
+        return self.db[coll].about(asked, op.staged.get(coll) if op else None)
 
     def _invoice_pages(self, invoice_id: str, op: Op | None = None) -> list[dict]:
-        return [s for s in self._all("stripe_sessions", op) if s["invoice_id"] == invoice_id]
+        return self._about("stripe_sessions", [("invoice", invoice_id)], op)
 
-    def _page_of(self, op: Op | None = None) -> dict:
-        return {s["payment_intent"]: s.get("invoice_id") for s in self._all("stripe_sessions", op) if s.get("payment_intent")}
+    def _page_of(self, pi: str | None, op: Op | None = None, unknown: str | None = None) -> str | None:
+        """The invoice whose page this payment was made on; ``unknown`` if no page of ours is known for it."""
+        pages = self._about("stripe_sessions", [("payment", pi)], op)
+        return pages[-1].get("invoice_id") if pages else unknown
+
+    def _receipts_near(self, invoice_id: str, op: Op | None = None) -> list[dict]:
+        """Every payment that can have to do with this invoice: it names it anywhere, or was made on a page of it."""
+        return self._about("receipts", [("invoice", invoice_id), *(
+            ("payment", s.get("payment_intent")) for s in self._invoice_pages(invoice_id, op))], op)
 
     def _named_twice(self, invoice_id: str) -> bool:
         """Is there money here that two of our invoices could claim, this one among them: by the page it was paid on, by where
         it was booked, or by its metadata? Then nobody gets a yes or a page from it until Andre refunded or settled it."""
-        page_of = self._page_of()
-        for rc in self.db["receipts"].values():
+        for rc in self._receipts_near(invoice_id):
             st = rc.get("stripe") or {}
             if not st or rc.get("settled_for") or rc["status"] in ("refunded", "returned", "charged_back"):
                 continue
-            mine = {page_of.get(st.get("payment_intent")), rc.get("invoice_id"), st.get("names_invoice_id")}
+            mine = {self._page_of(st.get("payment_intent")), rc.get("invoice_id"), st.get("names_invoice_id")}
             if invoice_id in mine and len([i for i in mine if i in self.db["invoices"]]) > 1:
                 return True
         return False
@@ -79,9 +84,9 @@ class MoneyMixin:
     def _invoice_receipts(self, invoice_id: str, op: Op | None = None) -> tuple[list[dict], list[dict]]:
         """(payments applied to this invoice, payments that name it but are not applied). The page a payment was made on
         decides whose it is; the payment's own metadata counts only when no page of Finance's is known for it."""
-        page_of, entity = self._page_of(op), (self.db["invoices"].get(invoice_id) or {}).get("entity")
+        entity = (self.db["invoices"].get(invoice_id) or {}).get("entity")
         applied, unapplied = [], []
-        for rc in self._all("receipts", op):
+        for rc in self._receipts_near(invoice_id, op):
             if rc.get("belongs_to"):                 # a bank line Andre gave to another payment: counted there
                 continue
             if rc["entity"] != entity:               # the other company's money: whatever its memo says, not ours (P36)
@@ -90,7 +95,7 @@ class MoneyMixin:
             if rc.get("invoice_id") == invoice_id:
                 applied.append(rc)
             elif rc.get("invoice_id") is None and invoice_id in (
-                    page_of.get(st.get("payment_intent"), st.get("names_invoice_id")), rc.get("reference_token"),
+                    self._page_of(st.get("payment_intent"), op, st.get("names_invoice_id")), rc.get("reference_token"),
                     (rc.get("held_compliance") or {}).get("attributed_invoice_id")):
                 unapplied.append(rc)
         return applied, unapplied
@@ -115,10 +120,8 @@ class MoneyMixin:
     def _payment_ids(self, rc: dict, op: Op | None = None) -> set:
         """What the entries of a payment are about: its receipt, bank lines given to it, disputes on it."""
         pi = (rc.get("stripe") or {}).get("payment_intent")
-        ids = {rc["receipt_id"]} | {x["receipt_id"] for x in self._all("receipts", op) if x.get("belongs_to") == rc["receipt_id"]}
-        ids |= {d["dispute_id"] for d in self._all("stripe_disputes", op)
-                                    if pi and d.get("payment_intent") == pi}
-        return ids
+        ids = {rc["receipt_id"]} | {x["receipt_id"] for x in self._about("receipts", [("belongs_to", rc["receipt_id"])], op)}
+        return ids | {d["dispute_id"] for d in self._about("stripe_disputes", [("payment", pi)], op)}
 
     def _payment_entries(self, rc: dict, op: Op | None = None) -> list[dict]:
         by, ids = self._entries_by_source(), self._payment_ids(rc, op)
@@ -137,7 +140,7 @@ class MoneyMixin:
         st = rc.get("stripe")
         if not st:
             return rc.get("reference_token") == inv["invoice_id"] and rc.get("into_account") == "1010"
-        page = self._page_of(op).get(st.get("payment_intent"))
+        page = self._page_of(st.get("payment_intent"), op)
         return page == inv["invoice_id"] and bool(st.get("allowed")) and not self._named_twice(page)
 
     def _money_now(self, inv: dict, op: Op | None = None) -> MoneyNow:
@@ -160,7 +163,7 @@ class MoneyMixin:
         rc = op.get("receipts", rct) or {}
         st = rc.get("stripe") or {}
         for iid in sorted({rc.get("invoice_id"), rc.get("reference_token"), st.get("names_invoice_id"),
-                           self._page_of(op).get(st.get("payment_intent"))} - {None}):
+                           self._page_of(st.get("payment_intent"), op)} - {None}):
             self._restate(op, iid)
 
     def _restate(self, op: Op, invoice_id: str | None) -> None:
@@ -271,13 +274,12 @@ class MoneyMixin:
             return v["payment_intent"]
         if v["kind"] == "dispute":
             return (self.db["stripe_disputes"].get(v["object_id"]) or {}).get("payment_intent")
-        return next((st["payment_intent"] for st in (rc.get("stripe") or {} for rc in self.db["receipts"].values())
-                     if st.get("charge") == v["object_id"]), None)
+        return next((st["payment_intent"] for st in (rc["stripe"] for rc in self._about("receipts", [("charge", v["object_id"])]))), None)
 
     def _marks_met(self, op: Op, asked_at: int, p: StripePayment, refunds: StripeRefunds | None, disputes: dict) -> list:
         """The marks this answer ends. ``asked_at``: ``_mark_number()`` before its first question. Under the lock."""
         pi = p.payment_intent
-        pages = {s["session_id"] for s in self._all("stripe_sessions", op) if s.get("payment_intent") == pi}
+        pages = {s["session_id"] for s in self._about("stripe_sessions", [("payment", pi)], op)}
         out = []
         for eid, v in self._marks().items():
             if v["n"] > asked_at or not (v["object_id"] in pages or self._mark_pi(v) == pi):
@@ -429,10 +431,10 @@ class MoneyMixin:
         pis = {(rc.get("stripe") or {}).get("payment_intent") for rc in receipts}
         pis |= {s.get("payment_intent") for s in self._invoice_pages(invoice_id)}
         pis.discard(None)
-        states = {dispute_state(d) for d in self.db["stripe_disputes"].values() if d.get("payment_intent") in pis}
+        states = {dispute_state(d) for d in self._about("stripe_disputes", [("payment", x) for x in pis])}
         if any(v["kind"] == "dispute" and self._mark_pi(v) in pis for v in self._marks().values()):
             states.add("open")
-        by_hand = [d for d in self.db["disputes"].values() if d["invoice_id"] == invoice_id]      # opened by Andre
+        by_hand = self._about("disputes", [("invoice", invoice_id)])                        # opened by Andre
         lost = [d for d in by_hand if d["status"] == "lost"]
         states |= {d["status"] if d["status"] == "open" else "lost" if d["status"] in ("lost", "settled") else "won"
                    for d in by_hand}
@@ -698,7 +700,7 @@ class MoneyMixin:
                 about = d.get("receipt_id") or rid("rct", "stripe", d["payment_intent"])
             return {"receipt_id": about, "amount": M.total(line_sum(e, CASH) for e in money), "fee": fee,
                     "entry_id": money[0]["entry_id"]}
-        for rc in self._all("receipts", op):
+        for rc in self._about("receipts", [("ref", ref)], op):
             st, back = rc.get("stripe") or {}, rc.get("returned") or rc.get("return") or {}
             for known, amount in ((rc.get("bank_txn_ref_sha256"), M.D(rc["amount"])), (st.get("balance_txn"), M.D(rc["amount"])),
                                   (back.get("failure_txn"), None), (back.get("return_ref_sha256"), -M.D(rc["amount"]))):
@@ -781,7 +783,7 @@ class MoneyMixin:
             if bool(body["stripe_txn"]) == bool(body["bank_ref_sha256"]) or (body["stripe_txn"] and not pi):
                 raise Invalid("a Stripe payment's movement names stripe_txn, a bank movement bank_ref_sha256")
             ref, by_bank = body["stripe_txn"] or body["bank_ref_sha256"], not body["stripe_txn"]
-            owner = inv or self.db["invoices"].get(self._page_of().get(pi) or (rc.get("stripe") or {}).get("names_invoice_id")
+            owner = inv or self.db["invoices"].get(self._page_of(pi) or (rc.get("stripe") or {}).get("names_invoice_id")
                                                    or rc.get("reference_token") or "")
         check = self._client_check(Gather(self, f"settle|{request_id}|compliance", ACTOR, receipt_id),
                                    owner["client_id"]) if owner is not None and sign > 0 else None
@@ -865,7 +867,7 @@ class MoneyMixin:
         """The identity is in the books. Three honest cases, and a refusal for the rest. No cash moves here."""
         line = self.db["receipts"].get(known["receipt_id"]) or {}
         amt = abs(sign)
-        whose = line is rc and line["status"] == "unapplied" and line.get("stripe") and self._page_of().get(
+        whose = line is rc and line["status"] == "unapplied" and line.get("stripe") and self._page_of(
             line["stripe"].get("payment_intent"))
         loose = line is not rc and line.get("status") == "unapplied" and line.get("bank_txn_ref_sha256") == ref \
             and line["entity"] == "zbm" and self._no_longer_here(line) == 0
