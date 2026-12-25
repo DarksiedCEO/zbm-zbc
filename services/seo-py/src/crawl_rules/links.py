@@ -269,6 +269,8 @@ def redirect_chain(site: Site, desk: Desk) -> None:
             desk.skip(r["url"], "the end of the redirects is not known")
             continue
         desk.saw(r["url"])
+        if r.get("found_by") in ("canonical", "hreflang") and not r["in_sitemap"] and not site.linking.get(r["key"]):
+            continue  # nobody walks this way: the rules on canonicals and language versions speak of the address
         if len(steps) >= 2 and r["key"] not in targets and end["status"] == 200:
             urls = [*(s["url"] for s in steps), end["url"]]
             found.append((("a setting", len(steps)) if _same_place(urls[0], urls[-1]) else r["url"], (r, urls)))

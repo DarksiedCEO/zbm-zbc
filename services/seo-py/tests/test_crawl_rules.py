@@ -281,6 +281,9 @@ def test_redirects_in_a_row() -> None:
     setting = [a for i in range(2, 5) for a in (answer(f"{host}/lamp-{i}/", 301, to=f"/lamp-{i}/"),
                                                 answer(f"/lamp-{i}/", 301, to=f"/lamp-{i}"))]
     assert [len(p) for p in found(crawl(*setting))["redirect_chain"]] == [3]
+    named = [answer("/c1", 301, to="/c2", found_by="canonical"), answer("/c2", 301, to="/lamp-2", found_by="redirect")]
+    assert found(crawl(*named)) == {}, "only a canonical names it: no visitor takes this way"
+    assert set(found(crawl(*named, links=(link("/", "/c1", 301),)))) == {"redirect_chain"}
     circle = [answer("/p", 301, to="/q"), answer("/q", 301, to="/p")]
     assert set(found(crawl(*circle))) == {"redirect_loop"}
     assert state(crawl(answer("/a", 301, to="/nowhere")), "redirect_chain") == State.NOT_JUDGED
