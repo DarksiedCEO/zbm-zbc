@@ -187,10 +187,13 @@ class ConnectionsFile(_Strict):
         return self
 
 
+CATALOG_READS_ENV = "RR_STORE_CATALOG_READS_ENABLED"
+
+
 def catalog_reads_enabled(env) -> bool:
     """The global switch for the PROPOSED catalog-read amendment. On only when the value, with surrounding
     whitespace stripped (as the other RR_STORE_* switches are), is exactly "1"; anything else is off."""
-    return (env.get("RR_STORE_CATALOG_READS_ENABLED") or "").strip() == "1"
+    return (env.get(CATALOG_READS_ENV) or "").strip() == "1"
 
 
 def load_connections(path: Optional[str]) -> dict[str, Connection]:

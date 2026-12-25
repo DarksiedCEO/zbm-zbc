@@ -54,7 +54,8 @@ def a_shop(orders) -> CountingShopify:
 
 @pytest.fixture
 def api(monkeypatch, tmp_path):
-    out = load_api(monkeypatch, "on", {"audit_desk": [{"kid": sp.KID, "key": sp.KEY}]})
+    out = load_api(monkeypatch, "on", {"audit_desk": [{"kid": sp.KID, "key": sp.KEY}],
+                                       "orchestrator": [{"kid": "orch-a", "key": "ef" * 32}]})   # no yes without a scan
     connections = write_connections(tmp_path, [shop_of(tmp_path, "t")])
     out.STORE = StoreService(connections_file=connections, ledger=MemoryLedger(), now=lambda: NOW,
                              transport=a_shop([order(1)]).transport, monotonic=Clock().monotonic,

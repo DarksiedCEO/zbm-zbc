@@ -239,6 +239,17 @@ def payment_customer_matching_enabled(env) -> bool:
     return env.get(PAYMENT_CUSTOMER_MATCHING_ENV) == "1"
 
 
+def sync_deadline(env) -> float:
+    """The seconds one step of a read may take, 10 to 600."""
+    try:
+        deadline = float(env.get("RR_STORE_SYNC_DEADLINE_SECONDS") or DEFAULT_SYNC_DEADLINE_S)
+    except ValueError:
+        deadline = DEFAULT_SYNC_DEADLINE_S
+    if not math.isfinite(deadline):         # Falcon sweep C2-01: nan passes min/max; nan and inf mean the default
+        deadline = DEFAULT_SYNC_DEADLINE_S
+    return min(max(deadline, 10.0), 600.0)
+
+
 @dataclass(frozen=True)
 class Snapshot:
     client_id: str
@@ -363,12 +374,6 @@ class StoreService:
     def from_env(cls, env) -> "StoreService":
         from .ledger import ledger_from_env
         try:
-            deadline = float(env.get("RR_STORE_SYNC_DEADLINE_SECONDS") or DEFAULT_SYNC_DEADLINE_S)
-        except ValueError:
-            deadline = DEFAULT_SYNC_DEADLINE_S
-        if not math.isfinite(deadline):         # Falcon sweep C2-01: nan passes min/max; nan and inf mean the default
-            deadline = DEFAULT_SYNC_DEADLINE_S
-        try:
             cap = int(env.get("RR_STORE_MAX_CONCURRENT_SYNCS") or DEFAULT_MAX_CONCURRENT_SYNCS)
         except ValueError:
             cap = DEFAULT_MAX_CONCURRENT_SYNCS
@@ -377,7 +382,7 @@ class StoreService:
                    connections_file=(env.get("RR_STORE_CONNECTIONS_FILE") or "").strip() or None,
                    kill_file=(env.get("RR_STORE_KILL_SWITCH_FILE") or "").strip() or None,
                    disabled=(env.get("RR_STORE_READS_DISABLED") or "").strip() == "1",
-                   ledger=ledger_from_env(env), sync_deadline_s=min(max(deadline, 10.0), 600.0),
+                   ledger=ledger_from_env(env), sync_deadline_s=sync_deadline(env),
                    catalog_reads_enabled=catalog_reads_enabled(env),
                    refund_checks_enabled=refund_checks_enabled(env),
                    coupon_checks_enabled=coupon_checks_enabled(env),
@@ -535,9 +540,10 @@ class StoreService:
 
     # ---- the size of a store, before anybody pays ----------------------------------------------------------
 
-    def measure(self, client_id: str) -> dict:
+    def measure(self, client_id: str, *, scan_ready: bool = True) -> dict:
         """How many orders the window holds and whether one read can take them all. ``readable``: "yes"; "no", with the
-        limit in the way, or because a check that the audit needs is off here (``checks`` names those that are on);
+        limit in the way, or because a check that the audit needs is off here (``checks`` names those that are on)
+        or the scan after the read could not call the checks (``scan_ready`` False, audit_ready.scan_can_ask);
         "unknown" with the reason, which is never a yes. When the size fits, one order and one record
         of each other list are asked for exactly as the read will ask, and dropped: what Shopify refuses then, it
         refuses before anybody has paid. Every rule before the first call to the store is the sync's: kill switch,
@@ -545,7 +551,7 @@ class StoreService:
         said = {"client_id": client_id, "orders_in_window": None, "exact": False, "limit": None, "readable": "unknown",
                 "reason": None, "read_seconds": None, "steps": None, "checks": []}
         try:
-            return {**said, **self._measured(client_id)}
+            return {**said, **self._measured(client_id, scan_ready)}
         except StoreError as e:
             return {**said, "readable": "no" if e.code in NEVER_READABLE else "unknown", "reason": e.code}
 
@@ -583,14 +589,14 @@ class StoreService:
         return [check_accounts.STACKED, *([check_accounts.UNPAID] if self._payments_enabled else ()),
                 *([check_accounts.FLOWS] if self._reads_catalog(conn) else ())]
 
-    def _measured(self, client_id: str) -> dict:
+    def _measured(self, client_id: str, scan_ready: bool) -> dict:
         if not self.configured:
             raise StoreError("CONNECTIONS_NOT_CONFIGURED")
         if self.killed():
             raise StoreError("STORE_READS_DISABLED")
         conn = self._connection(client_id)
         checks = self.audit_checks(conn)
-        if set(checks) != set(check_accounts.AUDIT_CHECKS):
+        if not scan_ready or set(checks) != set(check_accounts.AUDIT_CHECKS):
             return {"readable": "no", "reason": "AUDIT_CHECKS_OFF", "checks": checks}
         self._require_activation(conn.client_id)
         now = self._now()
@@ -653,13 +659,14 @@ class StoreService:
 
     # ---- the sync --------------------------------------------------------------------------------------------
 
-    def sync(self, client_id: str, *, for_audit: bool = False) -> dict:
+    def sync(self, client_id: str, *, for_audit: bool = False, scan_ready: bool = True) -> dict:
         """One step of a read. ``for_audit``: a client has paid for its report, so a read without all of the audit's
-        checks is refused before it costs anything (AUDIT_CHECKS_OFF); once they are on again it goes on."""
+        checks is refused before it costs anything (AUDIT_CHECKS_OFF), and so is one that no scan could follow
+        (``scan_ready``, see measure); once that is mended it goes on."""
         if self.killed():
             raise StoreError("STORE_READS_DISABLED")
         conn = self._connection(client_id)
-        if for_audit and set(self.audit_checks(conn)) != set(check_accounts.AUDIT_CHECKS):
+        if for_audit and not (scan_ready and set(self.audit_checks(conn)) == set(check_accounts.AUDIT_CHECKS)):
             raise StoreError("AUDIT_CHECKS_OFF")
         self._require_activation(conn.client_id)
         with self._state:

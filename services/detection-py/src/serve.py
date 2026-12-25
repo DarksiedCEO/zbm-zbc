@@ -17,12 +17,15 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+import time
 
 import uvicorn
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
+import audit_ready
 import dual_stack
 import launch_guard
+import svc_identity
 from graceful_close import DRAIN_MAX_BYTES, DRAIN_TIMEOUT_S, GracefulCloseMixin, drains_max_from_env  # noqa: F401
 
 from api import MAX_HEADER_BYTES
@@ -160,6 +163,13 @@ def main() -> None:
     args = parser.parse_args()
     in_force_us = _apply_switch_interval(SWITCH_INTERVAL_S)
     print(f"detection-py: GIL switch interval in force: {in_force_us} us", file=sys.stderr, flush=True)
+    for hint in audit_ready.hints(os.environ):
+        print(f"detection-py: for client audits: {hint}", file=sys.stderr, flush=True)
+    if faults := audit_ready.faults(os.environ, time.time()):
+        for fault in faults:
+            print(f"detection-py: REFUSING TO START: {fault}", file=sys.stderr, flush=True)
+        raise SystemExit(f"detection-py: REFUSING TO START: the audit job is let in here ({svc_identity.KEYS_ENV}), "
+                         "and a client who pays now would get no report. Mend the above, or take the job's key out")
     # Fix wave 26b (scout C5-4): uvicorn re-raises the SIGTERM it captured after its graceful shutdown; with the
     # default disposition the process died of it and no atexit handler ran. Inside sigterm_exits() the stop is a
     # normal exit (status 143) and exit handlers run.

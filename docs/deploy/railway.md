@@ -257,6 +257,14 @@ Its table is the only place that sets what each caller may do:
 - compliance-py writes `compliance`, its rulings, register versions and log anchors (ADR 0024). Its control C-11
   calls `GET /ledger/verify` (open to every caller) and reads `GET /ledger/entries` scoped to `compliance`.
 
+One caller comes later, when its service is deployed: audit-py (the paid store audit) writes `audit_desk`, the anchors of
+its own log. `new` does not ask for it, and a value without it is whole. Give it its token with
+`python3 devtools/ledger_callers.py add audit-py`, with the same `--current`, `--deployed` and `--out` as for detection
+("Changing `LEDGER_CALLERS`", steps 1 to 7); the token is the desk's `AUDIT_LEDGER_TOKEN`. In the per-department
+check the desk's settings have other names, so begin its command there with
+`LEDGER_SERVICE_URL="$AUDIT_LEDGER_URL" LEDGER_SERVICE_TOKEN="$AUDIT_LEDGER_TOKEN" D=audit_desk`; it must print
+`audit_desk 200`.
+
 Each caller reads only its own department: no `read_departments`, no `read_all`. Every command prints one line per
 caller: its name, what it writes and what it reads. It never prints a token, and never a hash outside the value it
 writes.
@@ -539,6 +547,14 @@ otherwise. Examples are never real values.
 | `RR_STORE_MAX_CONCURRENT_SYNCS` | no | no | `2` | store syncs at once across all clients, clamped 1..16 |
 | `RR_STORE_SYNC_DEADLINE_SECONDS` | no | no | `120` | hard deadline per sync, clamped 10..600 (not a finite number, e.g. `nan`, `inf` or text: 120) |
 | `RR_STORE_PAYMENT_CHECKS_ENABLED` | for the client audit | no | unset (**the payment check is OFF**) | exactly `1` is on. The client's audit needs it, `RR_STORE_CATALOG_READS_ENABLED=1` and `"catalog_reads": true` in the client's connection: while one is off, `POST /stores/measure` says no (`AUDIT_CHECKS_OFF`), so nobody is asked to pay for a report we cannot make (`docs/rr/contracts/store-read.md`) |
+| `RR_STORE_PAYMENT_CUSTOMER_MATCHING_ENABLED` | no | no | unset | exactly `1`: the payment check also compares `Order.customer.id` during the read and drops it. Off: unpaid and paid orders are matched by their items only, and the client's page says so |
+| `RR_STORE_REFUND_CHECKS_ENABLED`, `RR_STORE_COUPON_CHECKS_ENABLED`, `RR_STORE_REVENUE_ANOMALY_CHECKS_ENABLED`, `RR_STORE_SHIPPING_FEE_CHECKS_ENABLED` | no | no | unset | exactly `1` is on. Not part of the client's audit; leave them unset for it |
+| `RR_STORE_REFUND_CUSTOMER_MATCH_ENABLED` | no | — | unset | named in the code for a check that is not wired; nothing reads it. Leave it unset |
+| `DETECTION_SERVICE_IDENTITY` | for the client audit | no | unset = `off` | ADR 0055: `off`, `dual` (signed calls and the shared `ZBM_SERVICE_TOKEN`), `on` (signed calls only). The audit desk signs its calls, so with `off` no store can be sold an audit. Anything else refuses the start |
+| `DETECTION_SVCID_KEYS` | with `dual` or `on` | yes | (you) `{"orchestrator": [{"kid": "...", "key": "<64 hex>"}], "audit_desk": [...]}` | one key for each caller (`openssl rand -hex 32`): the orchestrator holds the same one in `DETECTION_SVCID_KEY`, the audit desk its own in `AUDIT_DETECTION_KEY`. **With a key for `audit_desk`, detection refuses to start while a setting would cost a paying client his report**, and says which (below, "Selling the store audit") |
+| `DETECTION_SVCID_KEYS_FILE` | — | — | unset | the same as a file; not mapped on Railway. Both set refuses the start |
+| `DETECTION_SVCID_REVOKED_KIDS` | no | no | unset | key ids refused at once, with commas between |
+| `DETECTION_SVCID_MAX_SKEW_S`, `DETECTION_SVCID_MAX_OVERLAP_S` | no | no | `120`, `604800` | seconds two clocks may differ (5..300); how long an old key may overlap the new one (60..2592000) |
 | `RR_STORE_PROGRESS_DIR`, `RR_STORE_PROGRESS_KEY_FILE` | **do not set** | — | unset | a sealed copy on disk of a store read that is not finished. ADR 0020 says snapshots are never on disk; without them a restart begins the read again (`docs/rr/contracts/store-read.md`) |
 | `RR_STORE_CATALOG_READS_ENABLED` | no | no | unset (**catalog reads are OFF**) | the global switch for catalog reads (products, collections, menus; `docs/adr/0020-amendment-draft-read-catalog.md`, PROPOSED, needs your approval): exactly `1` is on, anything else is off. A client's catalog is read only when this is `1` AND its entry in `RR_STORE_CONNECTIONS` says `"catalog_reads": true`; that store's token must then also hold `read_products` and `read_online_store_navigation` (write scopes are refused either way). Read when detection starts, so changing it needs a redeploy of detection |
 | `DETECTION_COMPLIANCE_URL` | yes for store reads | no | `http://compliance.railway.internal:8380` (IaC) | ADR 0024: every sync and every snapshot handed to the scan path needs Compliance's current ALLOW for the client (`COMPLIANCE_NOT_ACTIVATED` 409 / `COMPLIANCE_UNAVAILABLE` 503, no store call made). Unset or unreadable token files: every client refused |
@@ -561,6 +577,8 @@ otherwise. Examples are never real values.
 | `ORCHESTRATOR_AUTH_FAIL_WINDOW_SECONDS` | no | no | unset = `600` | that window, from the client's first failure. 1..86400 |
 | `DETECTION_SERVICE_URL` | yes | no | `http://detection.railway.internal:8000` (IaC) | → detection |
 | `DETECTION_SERVICE_TOKEN` | yes | yes | ref `detection.ZBM_SERVICE_TOKEN` (IaC) | |
+| `ORCHESTRATOR_SERVICE_IDENTITY` | when detection's is `on` | no | unset = `off` | ADR 0055: `on` signs every call to detection; then the two below are required. Anything but `off` or `on` refuses the start |
+| `DETECTION_SVCID_KEY_ID`, `DETECTION_SVCID_KEY` | with `on` | the key: yes | (you) | the id and the key that detection holds for `orchestrator`. **A wrong key does not show at the start: a client has paid, his store is read, and the scan is refused** |
 | `LEDGER_SERVICE_URL` | yes | no | `http://ledger.railway.internal:8090` (IaC) | → ledger |
 | `LEDGER_SERVICE_TOKEN` | yes | yes | (you) | the orchestrator's own ledger caller token |
 | `ORCHESTRATOR_PORT_FILE` | no | no | unset | test harness only |
@@ -638,7 +656,7 @@ Everything else finance-py reads — leave at the default (services/finance-py/R
 | `FIN_MAX_RATE_PER_1000`, `FIN_MAX_CERTIFIED_VIEWS`, `FIN_WITHHOLDING_BASIS` | `1000.00`, 10^12, `gross` | |
 | `FIN_MAX_INVOICE_TOTAL` | `250000.00` | the largest invoice Finance drafts (RTM-09) |
 | `FIN_MEDIA_DEFAULT_MARKUP_PCT`, `FIN_MEDIA_MAX_MARKUP_PCT`, `FIN_MEDIA_RELEASE_HOLD_BD` | `15.00`, `100.00`, `2` | media buys |
-| `FIN_CARD_PREPAYMENTS`, `FIN_CARD_MAX_INVOICE` | off, `5000.00` | card rule (founder M10) |
+| `FIN_CARD_PREPAYMENTS`, `FIN_CARD_MAX_INVOICE` | off, `5000.00` | card rule (founder M10). The store audit is paid by card: it needs `1`, and a cap at or above its price (at most 5000.00); otherwise its invoice cannot be drafted |
 | `FIN_SEED_PATH`, `FIN_SEED_SHA256`, `FIN_ALLOW_UNPINNED_SEED` | the image's pinned seed, unset, unset | an unpinned seed is non-production only |
 | `FIN_RECONCILE_MODE` | unset | `1` only while reconciling after a refused start (finance README) |
 | `FIN_REQUEST_HEAD_TIMEOUT_SECONDS`, `FIN_KEEP_ALIVE_TIMEOUT_SECONDS`, `FIN_LIMIT_CONCURRENCY`, `FIN_SWITCH_INTERVAL_SECONDS`, `FIN_DRAINS_MAX` | `10`, `5`, `128`, `0.001`, `512` | launcher tuning |
@@ -759,6 +777,9 @@ volume, no ledger, no `RAILWAY_RUN_UID`.
 | `PORTAL_LEGAL_SERVICE_TOKEN` | yes | yes | ref `legal.LEGAL_SERVICE_TOKEN` (IaC) | |
 | `PORTAL_LEGAL_CALLER_TOKEN` | yes | yes | (you) | the `client_portal` caller token at Legal |
 | `PORTAL_LINK_TAG_KEY` | yes | yes | ref `legal.LEGAL_LINK_TAG_KEY` (IaC) | AEGIS r2 N-M1: a link token whose tag does not verify is refused here (the same 404) before any rate-limit budget is spent or Legal is asked |
+| `PORTAL_REPORT_URL` | for the client audit | no | unset; `http://audit.railway.internal:8490` | the audit desk's private address. The three `PORTAL_REPORT_*` are set together or not at all (one or two refuse the start). None: `/pay` and `/report` are 404, so no link in a client's mail leads anywhere |
+| `PORTAL_REPORT_TOKEN` | with it | yes | (you) | equal to the desk's `AUDIT_PORTAL_TOKEN` |
+| `PORTAL_REPORT_LINK_KEY` | with it | yes | (you) | equal to the desk's `AUDIT_LINK_KEY`: another key makes every link a 404 |
 | `PORTAL_EVIDENCE_KEY` | yes | yes | (you) | ≥ 32 printable characters; HMAC key (client IP address and user agent, form signatures). Rotating it invalidates open forms and changes `hmac_key_id` on later acceptances |
 | `PORTAL_PUBLIC_ORIGIN` | yes | no | `https://client-portal-production-xxxx.up.railway.app` (you, after the domain exists) | the page's exact origin; a submission whose `Origin` differs is refused. Unset or not `https://` refuses the start |
 | `PORTAL_CLIENT_IP_HEADER` | no | no | `x-real-ip` (default) | AEGIS M-3: the header Railway's edge sets to the client's address (a Railway moderator states the edge overwrites `X-Real-IP` and `X-Forwarded-For`; **UNVERIFIED**, not a documented contract). `none` = do not read one |
@@ -1681,6 +1702,58 @@ no orders in the window gives few or no findings; the run still proves the path 
 Durable: `RR_STORE_READS_DISABLED=1` on detection (redeploys it). Disconnect: delete `RR_STORE_CONNECTIONS`,
 `RR_STORE_SECRET_1`, `RR_STORE_SECRET_2` (redeploys detection; snapshots are dropped), then uninstall the app in the
 store or rotate its client secret in the Dev Dashboard.
+
+## Selling the store audit: every setting it needs
+
+The audit is a chain of eight services. A client pays in the middle of it, so a setting that is first used **after** the
+payment is the dangerous kind. This table names each one once and what a wrong one does to a client; the variable tables
+above say how to set it. Written Dec 25 2026 against the code. The audit desk (`services/audit-py`) is **not deployed yet**:
+no service in `.railway/railway.ts` and no image. **What `.railway/railway.ts` does not name, a later apply may take away**
+(the reason the kill switches are declared there); the rows marked "no" below are such settings.
+
+**First used after the payment.**
+
+| Setting | In `railway.ts` | What a paying client gets when it is wrong | What notices it before |
+|---|---|---|---|
+| `RR_STORE_PAYMENT_CHECKS_ENABLED=1`, `RR_STORE_CATALOG_READS_ENABLED=1` on detection | no | no report, for good | detection refuses to start once `audit_desk` has a key; `POST /stores/measure` says no (`AUDIT_CHECKS_OFF`), so no invoice goes out; a paid read waits |
+| a key for `orchestrator` in `DETECTION_SVCID_KEYS`, good for another day | no | read, then never scanned | the same three |
+| `RR_STORE_SYNC_DEADLINE_SECONDS` at most `200` | no | a large store is read again and again and never scanned | detection refuses to start |
+| `DETECTION_SVCID_KEY_ID`, `DETECTION_SVCID_KEY` on the orchestrator, **equal** to detection's | no | read, scan refused, on hold until Andre acts | nothing when they differ; only a missing one refuses the start |
+| `LEDGER_SERVICE_TOKEN` of the orchestrator, known to the ledger with its department | yes | as above | nothing at the start; the ledger's per-department check ("Changing `LEDGER_CALLERS`") shows it |
+| `ORCHESTRATOR_SERVICE_TOKEN`, and the same value at the desk (`AUDIT_ORCHESTRATOR_TOKEN`) | first yes, second no | as above | nothing |
+| `AUDIT_ORCHESTRATOR_URL` = the orchestrator's **public** address | no | as above: by the private address there is no `X-Real-IP`, and every call is 403 | nothing |
+| `COMPLIANCE_SCHEDULER_ENABLED=1` | yes | the finished report waits once the control evidence is 24 h old | Compliance's `/health` is 503 after two missed runs (12 h) |
+| `AUDIT_MAIL_KEY` | no | the report is ready and no mail tells him | nothing |
+
+**First used when he pays.**
+
+| Setting | In `railway.ts` | What a client gets when it is wrong | What notices it before |
+|---|---|---|---|
+| `FIN_STRIPE_INCOMING=1` with key and webhook secret | yes | no payment page | Finance refuses half a setting |
+| `FIN_STRIPE_WEBHOOK_SECRET` = the endpoint's own | yes | he has paid and we do not know it for hours | nothing at the start |
+| `FIN_STRIPE_LIVE=1` with live keys | yes, `0` | his real card is refused | live keys with `0`, or test keys with `1`, refuse the start |
+| `FIN_STRIPE_SUCCESS_URL`, `FIN_STRIPE_CANCEL_URL` = `https://<portal>/pay/back` | yes | he has paid and stands on a dead page | only that it is `https` |
+| `PORTAL_REPORT_URL`, `PORTAL_REPORT_TOKEN`, `PORTAL_REPORT_LINK_KEY`, equal to the desk's | no | the links in his mails are 404 | one or two of three refuse the start; none, or another key, says nothing |
+
+**Before any money: the order waits, nobody pays.** `FIN_CARD_PREPAYMENTS=1` and `FIN_CARD_MAX_INVOICE` at or above the
+price (not in `railway.ts`); `audit_desk` with a token of its own in `LEGAL_CALLER_TOKENS`, `COMPLIANCE_CALLER_TOKENS` and
+`FIN_CALLER_TOKENS`; `DETECTION_SERVICE_IDENTITY` = `dual` or `on` with a key for `audit_desk`; `FIN_LEGAL_*`,
+`FIN_COMPLIANCE_*`, `COMPLIANCE_LEGAL_*`, `DETECTION_COMPLIANCE_*`, `DETECTION_LEDGER_*`; `LEGAL_LINK_TAG_KEY` =
+`PORTAL_LINK_TAG_KEY`; the store's own connection in `RR_STORE_CONNECTIONS` with `"catalog_reads": true`, and a credential
+with the **three** read rights `read_orders`, `read_products` and `read_online_store_navigation` (a credential with
+`read_orders` alone is `STORE_SCOPE_MISSING`, and one with all three is `STORE_TOKEN_EXCESS_SCOPE` while the catalog is
+off); no kill switch. Not a setting, but it stops every client: a rule in Compliance's register past its date.
+
+**The audit desk's own settings** (`services/audit-py`; it says every missing or wrong one in a sentence and does not start):
+`AUDIT_DATA_DIR` (on a volume), `AUDIT_BIND_ADDR`, `AUDIT_PORT`; address and token of each service it asks:
+`AUDIT_LEDGER_URL`, `AUDIT_LEDGER_TOKEN`, `AUDIT_LEGAL_URL`, `AUDIT_LEGAL_TOKEN`, `AUDIT_LEGAL_CALLER_TOKEN`,
+`AUDIT_COMPLIANCE_URL`, `AUDIT_COMPLIANCE_TOKEN`, `AUDIT_COMPLIANCE_CALLER_TOKEN`, `AUDIT_FINANCE_URL`,
+`AUDIT_FINANCE_TOKEN`, `AUDIT_FINANCE_CALLER_TOKEN`, `AUDIT_DETECTION_URL`, `AUDIT_DETECTION_KEY_ID`,
+`AUDIT_DETECTION_KEY`, `AUDIT_ORCHESTRATOR_URL`, `AUDIT_ORCHESTRATOR_TOKEN`; the portal's: `AUDIT_PORTAL_ORIGIN`,
+`AUDIT_PORTAL_TOKEN`, `AUDIT_LINK_KEY`; mail: `AUDIT_MAIL_URL`, `AUDIT_MAIL_KEY`, `AUDIT_MAIL_FROM`, `AUDIT_MAIL_REPLY_TO`;
+Andre's: `AUDIT_ANDRE_EMAIL`, `AUDIT_ANDRE_APPROVAL_TOKEN`, `AUDIT_SERVICE_TOKEN`; the price: `AUDIT_PRICE_STORE_AUDIT`
+(`AUDIT_PRICE_SITE_AUDIT` must stay unset); the days, with defaults: `AUDIT_LINK_DAYS` 30, `AUDIT_KEEP_DAYS` 90,
+`AUDIT_LAST_DAYS` 180, `AUDIT_WARN_DAYS` 14; `AUDIT_SWITCH_INTERVAL_SECONDS` for tuning.
 
 ## Smoke-test checklist
 

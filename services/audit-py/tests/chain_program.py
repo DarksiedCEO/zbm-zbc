@@ -263,7 +263,11 @@ def detection() -> tuple[object, dict, Acts]:
         return True
 
     connect("none")
-    acts: Acts = {"connect": connect, "currency": currency, "asked": lambda: len(shop.asked), "measure": lambda: api.STORE.measure(CLIENT)}
+    def asked() -> int:
+        """Pages of a real read. measure asks for a single order, before anybody pays, and drops it."""
+        return sum(1 for _, v in shop.asked if v["first"] > 1)
+
+    acts: Acts = {"connect": connect, "currency": currency, "asked": asked, "measure": lambda: api.STORE.measure(CLIENT)}
     return api.app, {"ledger": {"url": ledger.url, "token": LEDGER_TOKEN}}, acts
 
 
