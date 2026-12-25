@@ -211,7 +211,7 @@ COMPARES = {
     "images_before_check": 1,  # when the file of the repoint's begin was read: recorded for its close (round 23, N27)
     "at_the_commit": 3, "capture_gate": 1,  # every field of EVIDENCE_KINDS: the begin, the last record, the last commit
     "deployment_rule": 5, "not_older": 2, "newest_seen": 1, "made_after": 2,  # the deployments of rows and exports
-    "repoint_check": 5, "replaced_rows": 2, "same_compliance": 2, "since_sitting1": 2, "health_read_before": 1,  # two files, or a file and a record
+    "repoint_check": 5, "replaced_rows": 2, "same_compliance": 2, "every_compliance_row": 1, "since_sitting1": 2, "health_read_before": 1,  # two files, or a file and a record
     "_verify_kind": 4,  # the crash: two pairs; schedule-activation: its readback is its commit
     "_baseline_check": 1, "export_for": 2, "converge_values": 2, "verify_facts": 1,  # older limits of single exports; the health instant recorded
     "clock_goes_on": 1, "six_hour_rule": 1, "last_full_comparison": 1, "_run_writer.on_ready": 2}  # records and the clock

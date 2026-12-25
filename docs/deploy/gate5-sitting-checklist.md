@@ -1896,5 +1896,8 @@ sitting put in, to the real begin and close. The ids and digests in them are num
 
 **The rows of the Compliance guard** (`compliance_deployments`) take exactly `deployment_status` and `stopped_at`, both text. A row as Railway shows it, with
 an id, a time or any other key, is a malformed guard and ends the run (`GUARD_EVIDENCE_MALFORMED`). Write the rows as in `secret-commit.begin.json`.
+[Round 23] One row for EVERY deployment of Compliance, not only the latest: at least as many rows as the freeze, this run's records and the export beside the guard
+show different ones. Fewer refuses `GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:<rows>_OF_<known>`, names them, and nothing is begun. A deployment that was
+replaced has `deployment_status` REMOVED; open its log for `stopped_at`. One that Railway does not list any more: REMOVED, and `stopped_at` as you read it when it was the latest.
 
 **Decision fingerprints.** No decision text changed in Round 20: D01 stays `b50b1a14`, D07 stays `f391adba`.

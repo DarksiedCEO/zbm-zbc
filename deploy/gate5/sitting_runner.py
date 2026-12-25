@@ -5148,6 +5148,19 @@ def same_compliance(guard, export):
                 {'how': 'one of the two files is older than the other, or a row or a name was left out. Nothing is begun. When no deployment of '
                  'Compliance is on its way any more, read the guard and take the export again, one right after the other'}])
 
+def every_compliance_row(guard, export, known):
+    """Round 23 (N15, rt-revenant f2_guard_rows): one row for each deployment of Compliance; that a row was left out cannot be seen in the guard. So it has at least as many as
+    there are different deployments of Compliance that the freeze, the records of this run (known: known_before) and the accepted export beside it show. Plain: nothing is begun."""
+    ld = next(s['latestDeployment'] for s in export['services'] if s['service']['name'] == 'compliance')
+    seen = {i.casefold(): (i, at, step) for i, at, step in [*([(ld['id'], ld['at'], 'the export of this begin')] if ld else []), *reversed(deployments_seen(known).get('compliance', []))]}
+    rows = len(guard['compliance_deployments'])
+    if rows < len(seen):
+        raise refused_with('GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:%d_OF_%d' % (rows, len(seen)), [
+            *[{'compliance_deployment': i, 'created': at, 'first_shown_by': step} for i, at, step in sorted(seen.values(), key=lambda x: canonical_instant(x[1]))],
+            {'how': 'the guard has one row for every deployment of Compliance, at least for these. Nothing is begun. Look at each on Railway: where did it stop? Add its row and read the guard again. One that '
+                    'was replaced is REMOVED: deployment_status REMOVED, stopped_at where its log ends. One that Railway does not list any more: REMOVED, and stopped_at as you read it when it was the '
+                    'latest (the guard of the step before). If nobody knows where it stopped, contact the coordinator'}])
+
 def compliance_guard(ev):
     """Content checks of guard evidence already parsed by guard_fatal_first (these refusals leave the step open)."""
     deps, names = ev['compliance_deployments'], ev['compliance_variable_names']
@@ -5965,6 +5978,7 @@ def _begin(d, name, frozen_path, binding, evidence, seen, export=None):
             need(not names_guard_key(exp), GUARD_IN_EXPORT)
             more, exp_facts = verify_close(s['pre_export'], exp, run, frozen, name, exp_sha)
             same_compliance(pre_ev, exp)
+            every_compliance_row(pre_ev, exp, known_before(frozen, run))
             pre, parts = pre + '; ' + more, [exp_sha]
         if s['pre'] == 'converge':
             # Round 13 (rt-puppeteer): the readable begin screen, one row per difference (current vs target).
@@ -6211,6 +6225,7 @@ class Rehearsal:
     def __init__(self, frozen, run, now):
         self.frozen, self.run, self.now = frozen, run, now
         self.state = expected_after('baseline', frozen, {})
+        self.compliance_ran = {i for i, _, _ in deployments_seen(known_before(frozen, run)).get('compliance', [])}  # round 23: every deployment of Compliance there was
         self.redeploy(self.state['services'])
         self.values = {}
 
@@ -6229,6 +6244,8 @@ class Rehearsal:
             e = self.state['services'][n]
             up = n != 'compliance' or legal
             e['latestDeployment'] = {'id': str(uuid.uuid4()), 'at': stamp(self.now), 'status': 'SUCCESS' if up else 'CRASHED'} if e['source'] else None
+            if n == 'compliance' and e['latestDeployment']:
+                self.compliance_ran.add(e['latestDeployment']['id'])
 
     # ---- the state production is in
     def apply(self, phase, only=None):
@@ -6293,7 +6310,8 @@ class Rehearsal:
         return out
 
     def guard(self):
-        return {'compliance_deployments': [{'deployment_status': self.state['services']['compliance']['latestDeployment']['status'], 'stopped_at': 'config.load'}],
+        now = self.state['services']['compliance']['latestDeployment']  # every other one was replaced, so Railway calls it REMOVED; each stopped at config.load by design
+        return {'compliance_deployments': [{'deployment_status': x, 'stopped_at': 'config.load'} for x in (now['status'], *['REMOVED' for _ in self.compliance_ran - {now['id']}])],
                 'compliance_variable_names': self.names('compliance'),
                 'railway_config_apply_used': False, 'captured_at': self.tick()}
 
@@ -6497,6 +6515,7 @@ class Rehearsal:
                 notes.append(note)
         if export is not None:
             same_compliance(ev, export)
+            every_compliance_row(ev, export, known_before(frozen, run))
         if s['pre'] == 'converge':
             facts = {**facts, 'converge_roles': converge_roles(converge_begin(ev, frozen, run, self.now)[0])}
         if name == CUSTODY_STEP:

@@ -1751,7 +1751,7 @@ CASES = {
         ('sitting_runner.GUARD_KEYS', (), 'set', 3), ('sitting_runner.EVIDENCE_KINDS', (18, 1, 2, 1), 'tuple', 0),]),
     'secret-commit|compliance_guard|step not named': ('ok', [
         ('sitting_runner.STEP_OF_KIND', (), 'dict', 18),]),
-    'secret-commit|compliance_guard|what it says': ('["compliance guard: 1 deployment(s), each stopped at config.load; Legal triple incomplete; no config apply; source: the operator\'s readback; the runner checks its form, names, flags and capture time, it does not read Railway itself", null]', [
+    'secret-commit|compliance_guard|what it says': ('["compliance guard: 2 deployment(s), each stopped at config.load; Legal triple incomplete; no config apply; source: the operator\'s readback; the runner checks its form, names, flags and capture time, it does not read Railway itself", null]', [
         ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 0), ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 1),
         ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 2), ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 3),
         ('sitting_runner.EVIDENCE_KINDS', (18, 1), 'row', 4),]),
