@@ -1322,6 +1322,17 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'DATA_PATH_NAME': {'re': '[A-Z][A-Z0-9_]*(_DATA_DIR|_LOG_PATH)', 'flags': 32},
                     'CONVERGE_SETTINGS': {'tuple': ['startCommand', 'restartPolicyType', 'drainingSeconds', 'overlapSeconds']},
                     'EMPTY_DOMAINS': {'dict': [['serviceDomains', {'list': []}], ['customDomains', {'list': []}]]},
+                    'STAGED_OVER_HOW': 'by this export these names are live with the values the writer set, and a change is '
+                                       'staged over them. Most of those values were generated: nobody knows them, and '
+                                       'committing the staged change would replace them. Do not commit. Look at each on '
+                                       'Railway. It is live: discard its staged change, stage nothing in its place, and make '
+                                       'the export again. It is only staged and not live: variableNames holds the names that '
+                                       'are live, so take it out of variableNames there. If you cannot tell which: commit '
+                                       'nothing and contact the coordinator',
+                    'OWN_CHANGES_WAIT': 'this export was made while changes were still staged. Look at them on Railway: if '
+                                        'they are the changes of this step, they must be committed: note the time just before '
+                                        '(committed_at), commit them, deploy the services, then make the export and the '
+                                        'readbacks again. What does not belong to this step: discard it, never commit it',
                     'EXPECTED_STEPS': {'tuple': ['baseline', 'new-resources', 'closed-configuration', 'secret-provision']},
                     'VOLUME_FIELDS': {'tuple': ['id', 'serviceId', 'mountPath', 'sizeMB', 'region', 'name', 'state']},
                     'FIELD_SPECS': {'tuple': [{'tuple': ['service', 'source', 'source', 'eq']},
@@ -1556,6 +1567,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['crash-notification', {'tuple': ['crash target', 'all', {'tuple': []}]}],
                                               ['schedule-activation', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['portal', {'tuple': ['phase', 'later', {'tuple': []}]}]]},
+                    'FIRST_DUE_ANEW': 'If observer itself has an old number (the day changed after you staged it): note the '
+                                      'time, set BACKUP_FIRST_DUE_UTC_SECONDS=%s on observer, commit, deploy observer, read '
+                                      'its values and make the export again, and close with backup_first_due_utc_seconds the '
+                                      'same number; committed_at can be {service: time}, with the new time for observer and '
+                                      'the old one for the others',
                     'FIRST_DUE_MARGIN': {'seconds': 3600.0},
                     'FIRST_DUE_STEPS': {'tuple': ['control-activation', 'schedule-activation']},
                     'STEP_OF_KIND': {'dict': [['baseline', 'baseline'], ['adopt', 'new-resources'], ['converge', None],
@@ -1988,6 +2004,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                ['QUEUED', {'tuple': ['wait', 'wait', 'wait']}],
                                                ['WAITING', {'tuple': ['wait', 'wait', 'wait']}],
                                                ['REMOVING', {'tuple': ['wait', 'wait', 'wait']}]]},
+                 'STAGED_PARTLY_HOW': 'stage nothing: only the writer has these values. First look whether the export lists '
+                                      'every staged change. If the names under live_already are live on Railway, a part was '
+                                      'committed already: commit the rest of the staged changes, make the export again when '
+                                      'nothing is staged any more, and give the same command with it. If a name is neither '
+                                      'staged nor live: change nothing and contact the coordinator',
                  'ADOPT_PHASE': {'dict': [['name', 'new-resources-adopt'], ['operations', {'list': []}],
                                           ['gate',
                                            'Path A (round 12/13): the 5 services and 3 volumes the first sitting created are '
@@ -2238,6 +2259,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                        ['environment_id', '54e4a004-ab96-441d-9264-ac63d92a5d79'],
                                                        ['project_name', 'zbm-zbc'], ['environment_name', 'production']]},
                         'CLI_OUTPUT_LIMIT': 2000000,
+                        'NOTHING_WRITTEN': 'this writer ended before it was released: it wrote nothing and left no state file. '
+                                           'The lines of the sitting runner below this one say what to do next',
                         'NEW_ENTRY': ' (new)',
                         'ENTRY_TRIES': 3,
                         'COUNT_READ': '%d characters were read. Compare this number with the length of the value in the '
@@ -2260,8 +2283,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                             'the daily backup refuses this store with more than 32 files. Delete nothing. '
                                             'Leave the step open, call the coordinator'],
                                            ['NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP',
-                                            'enlarge the volume of this service in Railway (Andre approves its cost), measure '
-                                            'all five stores again, close again'],
+                                            'do NOT enlarge the volume: it cannot be made smaller again, and every later '
+                                            'export of this plan refuses a volume of another size (VOLUME_FACTS). Delete '
+                                            'nothing. Leave the step open, call the coordinator'],
                                            ['GROWTH_IS_NOT_MEASURED_HERE',
                                             'take one_client_growth_bytes out of the file: there is no client before opening, '
                                             'so nobody can have measured it; close again']]}},

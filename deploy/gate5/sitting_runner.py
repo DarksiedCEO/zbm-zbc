@@ -3207,6 +3207,12 @@ DATA_PATH_NAME = freeze_plan.DATA_PATH_NAME  # round 14: one rule, shared with t
 CONVERGE_SETTINGS = ('startCommand', 'restartPolicyType', 'drainingSeconds', 'overlapSeconds')
 EMPTY_DOMAINS = {'serviceDomains': [], 'customDomains': []}
 
+STAGED_OVER_HOW = ('by this export these names are live with the values the writer set, and a change is staged over them. Most of those values were generated: nobody knows them, and committing the staged '
+                   'change would replace them. Do not commit. Look at each on Railway. It is live: discard its staged change, stage nothing in its place, and make the export again. It is only staged and not '
+                   'live: variableNames holds the names that are live, so take it out of variableNames there. If you cannot tell which: commit nothing and contact the coordinator')
+OWN_CHANGES_WAIT = ('this export was made while changes were still staged. Look at them on Railway: if they are the changes of this step, they must be committed: note the time just before (committed_at), commit '
+                    'them, deploy the services, then make the export and the readbacks again. What does not belong to this step: discard it, never commit it')
+
 def export_for(ev, frozen, after, now, code, skew_after=False, portal_names=(), staged=None, kind='sitting'):
     """Round 12/13: a production export read through the ONE export model (freeze_plan.check_baseline, kind sitting, or
     admission for production after all of sitting 1,
@@ -3219,7 +3225,10 @@ def export_for(ev, frozen, after, now, code, skew_after=False, portal_names=(), 
                                            staged)
     except freeze_plan.Refused as e:
         named = {'BASELINE_PORTAL_NOT_EMPTY': code + '_PORTAL_NOT_EMPTY'}
-        raise Refused('SECRET_COMMIT_' + str(e) if str(e).startswith('STAGED_INCOMPLETE:') else named.get(str(e), str(e))) from None
+        own = code == 'CONVERGED' and str(e) in ('BASELINE_STAGED', 'STAGED_CHANGES_PRESENT')
+        r = Refused('SECRET_COMMIT_' + str(e) if str(e).startswith('STAGED_INCOMPLETE:') else named.get(str(e), str(e)))
+        r.more = [{'how': OWN_CHANGES_WAIT}] if own else list(getattr(e, 'more', ()))
+        raise r from None
     except (KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError):
         raise Refused(code + '_SCHEMA') from None
     t = fresh_capture(ev['captured_at'], after, now, code)
@@ -3752,8 +3761,9 @@ def converge_values(values, frozen, due, after, now):
              'CONVERGE_VALUES_SCHEMA:' + role)
         for name, want in sorted(tt['values'].items()):
             want = fill.get(want, want)
-            need(v[name] == want, ('CONVERGE_FIRST_DUE_NOT_READ_BACK' if name == 'BACKUP_FIRST_DUE_UTC_SECONDS'
-                                   else 'CONVERGE_VALUE:' + role + ':' + name))
+            need(v[name] == want or name != 'BACKUP_FIRST_DUE_UTC_SECONDS', 'CONVERGE_FIRST_DUE_NOT_READ_BACK', lambda: [{
+                'read_back_from_observer': credential_plan.outside(v[name]), 'it_must_be': want, 'how': 'exporting again does not help: observer has another number than this close needs. ' + FIRST_DUE_ANEW % want}])  # noqa: B023
+            need(v[name] == want, 'CONVERGE_VALUE:' + role + ':' + name)
     return plan_target(frozen)
 
 # Round 17 (classes B and C): the ONE table of evidence kinds. verify_facts refuses a kind without a row, applies the
@@ -4006,8 +4016,9 @@ def known_before(frozen, run=None):
 def compliance_place(run, frozen):
     """Where in the run a reading of Compliance stands, for freeze_plan.COMPLIANCE_STATE. An admission run comes after sitting 1: everything is activated."""
     before, commissioned, active = freeze_plan.COMPLIANCE_PLACES
-    begun = {r['step'] for r in run.chain}
-    return active if frozen['kind'] == 'admission' or 'owner-activation:compliance' in begun else commissioned if 'compliance-commission' in begun else before
+    at = max([SITTING_STEPS.index(r['step']) for r in run.chain if r['step'] in SITTING_STEPS], default=-1)  # the furthest step that is begun
+    return (active if frozen['kind'] == 'admission' or at >= SITTING_STEPS.index('owner-activation:compliance') else
+            commissioned if at >= SITTING_STEPS.index('compliance-commission') else before)
 
 def compliance_may_be_known(ld, run, frozen):
     """Round 23 (after N15), round 25: the one table of Compliance's state (freeze_plan.compliance_unfit), at every export."""
@@ -4184,6 +4195,9 @@ def staged_check(ev, step_name, extra=frozenset(), required=None):
         missing = sorted(set(required) - set(staged))
         need(not missing, 'CONVERGE_STAGED_MISSING:' + ','.join(missing))
     return 'staged/committed services: ' + ','.join(sorted(staged))
+
+FIRST_DUE_ANEW = ('If observer itself has an old number (the day changed after you staged it): note the time, set BACKUP_FIRST_DUE_UTC_SECONDS=%s on observer, commit, deploy observer, read its values and make '
+                  'the export again, and close with backup_first_due_utc_seconds the same number; committed_at can be {service: time}, with the new time for observer and the old one for the others')
 
 def first_due_for(now):
     """D12: 11:00 UTC on the calendar day after the America/Los_Angeles date at close time."""
@@ -4450,7 +4464,9 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         note = staged_check({k: v for k, v in ev.items() if k not in extra}, step, required=required)
         if step == 'closed-configuration':
             due = ev['backup_first_due_utc_seconds']
-            need(is_int(due) and due == first_due_for(now), 'FIRST_DUE_INVALID')
+            need(is_int(due) and due == first_due_for(now), 'FIRST_DUE_INVALID', lambda: [{
+                'your_file': credential_plan.outside(due), 'it_must_be': first_due_for(now), 'how': 'the first due time is 11:00 UTC on the day after the close, by the date in Los Angeles. It is ' + str(first_due_for(now))
+                + ' until midnight in Los Angeles. If only the file is wrong, correct it. ' + FIRST_DUE_ANEW % first_due_for(now)}])
             # Round 13 (CONVERGE = full comparison): the export after the commit (not the begin export; captured more
             # than CAPTURE_SKEW after the begin record) equals the FULL expected state of all 12 services and 7
             # volumes; the non-secret values read back equal the plan's, the first due included.
@@ -4558,7 +4574,9 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         # first start); this readback must equal that recorded value, whatever the clock says now.
         recorded = (chain_facts(run_of(d, ctx).chain, 'closed-configuration') or {}).get('first_due_utc_seconds')
         need(is_int(recorded), 'FIRST_DUE_NOT_RECORDED')
-        need(is_int(due) and due == recorded, 'FIRST_DUE_INVALID')
+        need(is_int(due) and due == recorded, 'FIRST_DUE_INVALID', lambda: [{
+            'your_file': credential_plan.outside(due), 'recorded_at_closed_configuration': recorded, 'how': 'read BACKUP_FIRST_DUE_UTC_SECONDS of observer on Railway once more. If it is the recorded number, correct the '
+            'file and give the same command again. If it is another one: change nothing, deploy nothing, and contact the coordinator'}])
         # Round 4: and it must still be ahead (a past first due would make the trigger submit a backup at once).
         # Round 6b: with the same 60-minute margin as control-activation.
         first_due_ahead(run_of(d, ctx), now)
@@ -4599,6 +4617,11 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         written = written_names(chain_facts(run.chain, 'secret-provision'))
         note = proven_export(ev, frozen, 'secret-provision', run, last_record_at(run), now, 'SECRET_COMMIT_EXPORT',
                              'SECRET_COMMIT_DRIFT', skew_after=True, staged=written)
+        # Round 25 (rt-inquisitor INQ-3): a change staged over a value the writer set would replace it, and nobody has the generated ones. A name that was there before the writer
+        # (LEDGER_CALLERS) is live in any case.
+        before = expected_after('closed-configuration', frozen, run_facts(run))['services']
+        over = sorted(n + '.' + x for s in ev['services'] for n in [s['service']['name']] for x in s['stagedChanges'] if x in s['variableNames'] and x not in before[n]['variableNames'])
+        need(not over, 'SECRET_COMMIT_STAGED_OVER_LIVE:' + credential_plan.shortened(','.join(over), 200), lambda: [{'staged_again_although_live': over, 'how': STAGED_OVER_HOW}])
         return ('production against the state after secret-provision (names only: a name does not prove its value): '
                 + note), {'staged_writer_names': sorted(n for s in ev['services'] for n in
                                                         (s['service']['name'] + '.' + x for x in s['stagedChanges']))}
@@ -6293,6 +6316,12 @@ def must_run_first(name):
 STARTS_ONLY_ONCE = ('this step can be begun only once for this project, in this run or any other. Once it is begun, nothing gives a second start: not a new run, not `stop`, not a FAIL. If it goes wrong '
                     'after that, only the coordinator can plan what comes next. If you are not ready to finish it now, do not type the phrase')
 
+def first_due_shown(now):
+    """Round 25 (rt-inquisitor INQ-2): the number to stage, and how long it is the right one."""
+    midnight = dt.datetime.fromtimestamp(first_due_for(now), dt.timezone.utc).astimezone(LA_TZ).replace(hour=0, minute=0, second=0, microsecond=0)
+    return {'BACKUP_FIRST_DUE_UTC_SECONDS_of_observer': first_due_for(now), 'right_if_you_close_before': midnight.isoformat(),
+            'how': 'if the close comes later than that, the number of the next day is needed: then set it on observer anew, commit and deploy observer before you close'}
+
 def begin_screen(name, kind, head, pre):
     """What every begin shows before its typed confirmation: the step's actions and rollback, word for word."""
     s = BY_NAME[name]
@@ -6300,6 +6329,7 @@ def begin_screen(name, kind, head, pre):
             'rollback': s['rollback'], 'pre_check': pre, 'forbidden_during_sitting': list(FORBIDDEN_DURING_SITTING),
             **({'starts_only_once': STARTS_ONLY_ONCE} if name in ONE_TIME_STEPS else {}),
             **({'before_you_commit': note_the_time(name)} if name in COMMITTED_STEPS else {}), **must_run_first(name),
+            **({'first_due': first_due_shown(dt.datetime.now(dt.timezone.utc))} if name == 'closed-configuration' else {}),
             **({'the_close_wants_a_new_deployment_of': sorted(expected_staged(name)), 'about_the_new_deployments': ALL_NEW} if name == 'closed-configuration' else {})}
 
 # Round 23 (N14, rt-revenant f1_old_deployments).

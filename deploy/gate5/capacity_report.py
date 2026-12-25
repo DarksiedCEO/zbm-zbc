@@ -24,7 +24,7 @@ WAYS_OUT = {
     'HALF_OF_THE_BYTE_LIMIT_REACHED': 'do not raise the limit yourself: the daily backup refuses this store at the limit. Leave the step open, call the '
                                       'coordinator; a higher limit needs Andre and new images',
     'HALF_OF_THE_FILE_LIMIT_REACHED': 'the daily backup refuses this store with more than 32 files. Delete nothing. Leave the step open, call the coordinator',
-    'NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP': 'enlarge the volume of this service in Railway (Andre approves its cost), measure all five stores again, close again',
+    'NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP': 'do NOT enlarge the volume: it cannot be made smaller again, and every later export of this plan refuses a volume of another size (VOLUME_FACTS). Delete nothing. Leave the step open, call the coordinator',
     'GROWTH_IS_NOT_MEASURED_HERE': 'take one_client_growth_bytes out of the file: there is no client before opening, so nobody can have measured it; close again'}
 
 

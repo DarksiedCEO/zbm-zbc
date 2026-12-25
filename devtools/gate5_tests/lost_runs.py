@@ -38,6 +38,10 @@ LOST_RUNS = (  # (what happens, the test that shows it)
     ("A command is killed while the keychain waits for an answer, the same command is given again and passes, and only then does the first one's write reach the keychain "
      "(`CHAIN_HEAD_MISMATCH`, \"it names another writing\"). The files are right, the key store is not, and the runner never corrects it. So, after a kill: if macOS still asks for the "
      "keychain password, press Cancel there before you give any command.", "test_gate5_runner2_round23f_old_head.OldWrite.test_it_lands_after_the_next_command"),
+    ("At capacity a store holds: too large, too many files, or not enough free space for a backup (`CAPACITY_HOLD:<store>:<reason>`). Nothing is ended, but the step cannot be closed as long as it is "
+     "so, and there is no way out for you: a volume that was enlarged refuses every later export of the plan (`VOLUME_FACTS`, 5000 MB) and cannot be made smaller again. The freeze cannot see it: an export "
+     "shows the size of a volume, not how full it is. So look at the free space of the five volumes on Railway before the freeze.",
+     "test_gate5_runner2_round25_state.Orders.test_a_volume_is_never_enlarged"),
 )
 
 # Round 22 (audit i): the causes that end a run (sitting_runner.ENDS) that no person asked for -> the rows that name them, and the rows nothing in the code ends:

@@ -1501,6 +1501,8 @@ It must equal the closed-configuration state plus exactly the names the writer r
 `SECRET_COMMIT_DRIFT:<what>` before the commit, and you can begin again with a new export. If Railway shows the writer's
 names as staged changes, list ALL of them as plain names in their services' `stagedChanges` (also a name that existed
 before, such as LEDGER_CALLERS); some but not all, or any other staged change, refuses.
+[Round 25] `variableNames` holds only what is live. A name the writer made that is live and staged again refuses `SECRET_COMMIT_STAGED_OVER_LIVE:<names>`: never stage anything over the
+writer's values, nobody has the generated ones.
 Which of the two Railway shows is a Mac dry-run item.
 
 **The writer's inventory during long typing.** The export must be at most 30 minutes old at begin. While you type it may
@@ -1805,6 +1807,10 @@ it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its action
    one's write reach the keychain (`CHAIN_HEAD_MISMATCH`, "it names another writing"). The files are right, the key store is not, and the
    runner never corrects it. So, after a kill: if macOS still asks for the keychain password, press Cancel there before you give any
    command.
+12. At capacity a store holds: too large, too many files, or not enough free space for a backup (`CAPACITY_HOLD:<store>:<reason>`). Nothing
+   is ended, but the step cannot be closed as long as it is so, and there is no way out for you: a volume that was enlarged refuses every
+   later export of the plan (`VOLUME_FACTS`, 5000 MB) and cannot be made smaller again. The freeze cannot see it: an export shows the size
+   of a volume, not how full it is. So look at the free space of the five volumes on Railway before the freeze.
 <!-- lost runs: end -->
 
 While production-branch-repoint is only begun there is a way back: see "The way back while the repoint is only begun" below.

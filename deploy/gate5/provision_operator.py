@@ -243,6 +243,7 @@ def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd
         asked+=1;os.write(ready_fd,b'HERE %d\n'%asked)
     os.close(ready_fd);os.close(go_fd)
     need(got==b'GO\n')
+    RELEASED[0]=True
     path=Path(state_path)
     try:fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600)
     except OSError:raise Refused('existing or unavailable run record; no retry') from None
@@ -254,6 +255,9 @@ def execute_latched(binding,state_path,read,write,prompt,generate,ready_fd,go_fd
     except BaseException:
         record_the_end(path,state)
         raise Refused('provisioning stopped; inspect names-only record; no automatic retry') from None
+
+RELEASED=[False]  # round 25 (rt-nemesis NEM-4): GO was read: from here on something may be written
+NOTHING_WRITTEN=('this writer ended before it was released: it wrote nothing and left no state file. The lines of the sitting runner below this one say what to do next')
 
 def _line(fd):
     """One line of the runner's, byte by byte (nothing behind it is taken); what there is of it at the end of the pipe or after 16 bytes."""
@@ -524,7 +528,7 @@ if __name__=='__main__':
     except BaseException as exc:
         if isinstance(exc,SystemExit):raise
         why=' ('+str(exc)+')' if isinstance(exc,Refused) and str(exc) in ('BINDING_SHA_MISMATCH',BY_HAND) else ''
-        how=c.how_of(BY_HAND) if BY_HAND in why else 'do not start the writer again. Give `status` on the run: it says what the writer did and what comes next'
+        how=c.how_of(BY_HAND) if BY_HAND in why else NOTHING_WRITTEN if not RELEASED[0] else 'do not start the writer again. Give `status` on the run: it says what the writer did and what comes next'
         say_last(json.dumps({'how':how}),'stderr')
         say_last('STOP: provisioning refused or uncertain'+why+'; rollout HOLD; no automatic retry.','stderr')
         raise SystemExit(2) from None

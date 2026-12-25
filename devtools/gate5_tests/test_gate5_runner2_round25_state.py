@@ -1,16 +1,24 @@
 """Round 25, what `status` says and what a command does come from one rule. Whole sittings by the runner's own commands (honest_operator). Synthetic data only."""
+import copy
+import datetime as dt
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 sys.path[:0] = [str(TESTS.parents[1] / "deploy/gate5"), str(TESTS)]
 import credential_plan as c  # noqa: E402
 import honest_operator  # noqa: E402
+import runner2_support as rs  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round22b_operator as o22  # noqa: E402
 import test_gate5_runner2_round23b_seven as seven  # noqa: E402
 
+
+REAL_WRITER = sr.run_writer_process
 
 
 class TooLate(seven.Base):
@@ -103,6 +111,127 @@ class FromTheList(seven.Base):
         got, more = self.more("close", "capacity", "--result", "PASS", "--evidence", self.ev(self.close_file("capacity")))
         self.assertTrue(got.startswith("NOT_DEPLOYED_SINCE:control-activation:"), got)
         self.assertEqual(more[0]["committed_at_was_the_time_of_the_deployment_itself"]["observer"], step)
+
+
+class Orders(seven.Base):
+    """rt-inquisitor INQ-1, INQ-2, INQ-3 and rt-nemesis NEM-4: what the screen orders is followed to its end."""
+
+    def test_a_volume_is_never_enlarged(self):
+        """On the lost-run list: nothing is ended by it, and the step cannot be closed."""
+        self.up_to("capacity")
+        self.assertIsNone(self.begin("capacity", self.files("capacity")))
+        ev = self.close_file("capacity")
+        ev["stores"]["legal"]["available_bytes"] = 1000
+        got, more = self.more("close", "capacity", "--result", "PASS", "--evidence", self.ev(ev))
+        self.assertEqual(got, "CAPACITY_HOLD:legal:NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP")
+        self.assertIn("do NOT enlarge the volume", str(more))
+        self.assertNotIn("close again", str(more))
+        self.assertIn("call the coordinator", str(more))
+        self.assertIs(self.state()[1], False)
+        self.production.rehearsal.state["volumes"]["legal"]["sizeMB"] = 10000  # why: whoever does it all the same
+        self.assertEqual(self.close("capacity", self.close_file("capacity", again=True)), "VOLUME_FACTS:legal")
+
+    def test_a_close_after_midnight(self):
+        self.enterContext(rs.parsed_once())
+        self.begin_a_sitting(at=dt.datetime(2026, 12, 29, 6, 0, tzinfo=dt.timezone.utc))
+        self.assertIsNone(self.command("init"))
+        step = "closed-configuration"
+        for s in o22.STEPS[:o22.STEPS.index(step)]:
+            self.assertIsNone(self.begin(s, self.files(s)), s)
+            if s != "decisions":
+                self.assertIsNone(self.close(s, self.close_file(s)), s)
+        midnight = dt.datetime(2026, 12, 29, 8, 0, tzinfo=dt.timezone.utc)
+        self.production.wait(seconds=(midnight - self.production.at).total_seconds() - 600)
+        self.assertIsNone(self.begin(step, self.files(step)))
+        self.assertIn('"BACKUP_FIRST_DUE_UTC_SECONDS_of_observer": 1798542000', self.screen)  # 2026-12-29T11:00Z
+        self.assertIn('"right_if_you_close_before": "2026-12-29T00:00:00-08:00"', self.screen)
+        ev = self.close_file(step)
+        self.assertEqual(ev["backup_first_due_utc_seconds"], 1798542000)
+        self.production.wait(minutes=12)
+        got, more = self.more("close", step, "--result", "PASS", "--evidence", self.ev(ev))
+        self.assertEqual((got, more[0]["it_must_be"]), ("FIRST_DUE_INVALID", 1798628400))
+        self.assertIn("set BACKUP_FIRST_DUE_UTC_SECONDS=1798628400 on observer, commit, deploy observer", more[0]["how"])
+        got, more = self.more("close", step, "--result", "PASS", "--evidence", self.ev({**ev, "backup_first_due_utc_seconds": 1798628400}))  # only the file
+        self.assertEqual((got, more[0]["it_must_be"]), ("CONVERGE_FIRST_DUE_NOT_READ_BACK", "1798628400"))
+        self.assertIn("exporting again does not help", more[0]["how"])
+        self.assertIn("set BACKUP_FIRST_DUE_UTC_SECONDS=1798628400 on observer", more[0]["how"])
+        at = sr.stamp(self.production.at)  # as it says
+        self.production.wait(seconds=5)
+        self.production.deploy("observer")
+        new = self.close_file(step, again=True)
+        times = {n: at if n == "observer" else ev["committed_at"] for n in new["staged_services"]}
+        self.assertIsNone(self.close(step, {**new, "committed_at": times}))
+
+    def staged(self, export, names, live):
+        """The export with these names staged; live: also live already."""
+        out = copy.deepcopy(export)
+        for x in names:
+            s = o22.service(out, x.split(".")[0])
+            s["staged"], s["stagedChanges"] = True, sorted({*s["stagedChanges"], x.split(".")[1]})
+            if not live:
+                s["variableNames"] = [v for v in s["variableNames"] if v != x.split(".")[1]]
+        out["environment"]["staged"] = bool(names)
+        return out
+
+    def test_nothing_is_staged_over_what_the_writer_wrote(self):
+        step = "secret-commit"
+        self.up_to(step)
+        written = sorted(sr.chain_facts(self.chain(), "secret-provision")["completed_names"])
+        live, rest = [x for x in written if x.startswith("compliance.")], [x for x in written if not x.startswith("compliance.")]
+        self.assertGreater(len(live), 3)
+        (_, guard), (_, export) = self.files(step)
+
+        def begin(e):
+            return self.more("begin", step, "--evidence", self.ev(guard), "--production-export", self.ev(e))
+        before = self.state()
+        got, more = begin(self.staged(export, rest, False))  # a part was committed
+        self.assertTrue(got.startswith("SECRET_COMMIT_STAGED_INCOMPLETE:"), got)
+        self.assertEqual(({x.split(".")[0] for x in more[0]["live_already"]}, more[0]["neither_staged_nor_live"]), ({"compliance"}, []))
+        self.assertTrue(more[0]["how"].startswith("stage nothing"))
+        self.assertNotIn("Stage the ones that are missing", str(c.with_how(got, more)))
+        got, more = begin(self.staged(self.staged(export, rest, False), written, True))  # he staged over the live ones
+        self.assertTrue(got.startswith("SECRET_COMMIT_STAGED_OVER_LIVE:"), got)
+        self.assertEqual({x.split(".")[0] for x in more[0]["staged_again_although_live"]}, {"compliance"})
+        got, more = begin(self.staged(export, written, True))
+        self.assertTrue(got.startswith("SECRET_COMMIT_STAGED_OVER_LIVE:"), got)
+        self.assertEqual(self.state(), before)
+        files = self.files(step)
+        self.assertIsNone(self.begin(step, files))  # the rest committed, nothing staged
+
+    def test_the_changes_of_the_step_itself_are_still_staged(self):
+        step = "closed-configuration"
+        self.up_to(step)
+        self.assertIsNone(self.begin(step, self.files(step)))
+        ev = self.close_file(step)
+        for change in (lambda b: self.staged(b, ["observer.BACKUP_ALERTS_ENABLED"], True), lambda b: {**b, "environment": {**b["environment"], "staged": True}}):
+            got, more = self.more("close", step, "--result", "PASS", "--evidence", self.ev({**ev, "converged_export": change(copy.deepcopy(ev["converged_export"]))}))
+            self.assertIn(got, ("BASELINE_STAGED", "STAGED_CHANGES_PRESENT"))
+            self.assertIn("if they are the changes of this step, they must be committed", more[0]["how"])
+        self.assertIsNone(self.close(step, ev))
+
+    def test_the_writer_that_ends_before_its_release(self):
+        """The real writer process and a railway that is not signed in: the writer and the runner give the same order."""
+        step = "secret-provision"
+        self.up_to(step)
+        files = self.files(step)
+        with tempfile.TemporaryDirectory() as b, tempfile.TemporaryFile() as err:
+            tool = Path(b, "railway")
+            tool.write_text("#!/bin/sh\nexit 1\n")
+            tool.chmod(0o755)
+            old = os.dup(2)
+            os.dup2(err.fileno(), 2)
+            try:
+                with patch.object(sr, "run_writer_process", REAL_WRITER), patch.dict(os.environ, {"PATH": b + ":" + os.environ["PATH"]}):
+                    got = self.begin(step, files)
+            finally:
+                os.dup2(old, 2)
+                os.close(old)
+            err.seek(0)
+            said = err.read().decode()
+        self.assertTrue(got.startswith("WRITER_PREFLIGHT_NOTHING_BEGUN"), got)
+        self.assertIn("it wrote nothing and left no state file", said)
+        self.assertNotIn("do not start the writer again", said)
+        self.assertEqual([r for r in self.chain() if r["step"] == step], [])
 
 
 if __name__ == "__main__":

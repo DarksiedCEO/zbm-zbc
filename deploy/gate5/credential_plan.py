@@ -552,6 +552,8 @@ HOW=(
  # --- round 25
  ('the time in committed_at is the time of a deployment, which is made after the commit. Do not deploy anything for this. Take the time of the commit from the activity of the production environment on '
   'Railway, correct the file and give the same command again','COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT'),
+ ('a change is staged over a value that the writer set and that is live. Do not commit it: nobody knows the generated values. Discard these staged changes on Railway, make the export again and give the '
+  'same command with it','SECRET_COMMIT_STAGED_OVER_LIVE'),
 )
 # The runner's own words for its insides: no file and no operator makes them. If one is ever seen, the program is wrong.
 HOW_INSIDE=('this must not happen: it is an error in the program, not in what you did. Change nothing, give no further command, and send the whole screen to the coordinator','''CAUSE_WITHOUT_A_ROW UNKNOWN_EVIDENCE_KIND
