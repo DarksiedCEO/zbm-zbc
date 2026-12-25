@@ -42,6 +42,11 @@ def page() -> str:
     ]
     for key, w in {**plain_words.WORDS, "any other word": plain_words.UNKNOWN}.items():
         out += [f"## {w.subject}", f"{w.happened}  \n{w.do}  \nIf you do nothing: {w.otherwise}  \n[{key}]"]
+    out += [
+        "# When the desk refuses something you want to do",
+        "Not a mail: the answer on the screen, once there is one.",
+        *(f"- {sentence} [{code}]" for code, sentence in plain_words.REFUSED.items()),
+    ]
     return "\n\n".join(out) + "\n"
 
 

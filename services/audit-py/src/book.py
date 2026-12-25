@@ -143,6 +143,11 @@ class Book:
         self._seq = 0
         self._waiting: list[tuple[object, str]] = []  # times that the next record with a sure time will fill in
 
+    @property
+    def misses_a_time(self) -> bool:
+        """A record was made without a sure time, and its date comes with the next one that has it."""
+        return bool(self._waiting)
+
     def _when(self, obj: object, name: str, at: datetime | None) -> None:
         """A record made while the time was not sure counts from the next record that has one: never too early."""
         setattr(obj, name, at)

@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+from plain_words import refusal
+
 
 class AuditError(Exception):
     def __init__(self, reason: str):
         super().__init__(reason)
         self.reason = reason
+
+    @property
+    def sentence(self) -> str:
+        """For Andre: he reads no codes."""
+        return refusal(self.reason)
 
 
 class Refused(AuditError):
@@ -15,6 +22,12 @@ class Refused(AuditError):
 
 class FounderRefused(AuditError):
     """Andre's approval token is missing, wrong or not configured."""
+
+    @property
+    def sentence(self) -> str:
+        if self.reason == "ANDRE_NOT_CONFIGURED":
+            return "Your sign-in is not set up on the audit desk yet. Nothing was done."
+        return "Only you can do this, and it did not come with your sign-in. Nothing was done."
 
 
 class LookAgain(Exception):

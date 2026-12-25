@@ -14,7 +14,7 @@ from typing import Any, Callable, Mapping
 
 import states as st
 from book import Book, Job
-from clock import Clock, Timekeeper
+from clock import Clock, ClockUnsure, Timekeeper
 from errors import BrokenLog, Refused, Unavailable
 from founder import FounderGate
 from journal import Journal
@@ -263,6 +263,7 @@ class AuditDesk:
                     raise Refused("ALREADY_STOPPED")
                 if same:
                     raise Refused("SAME_ADDRESS")
+                self._not_over(j)
                 body = {"nonce": secrets.token_hex(16), "body": {"email": email}}
                 kept = self.near.files.put(job, "contact", canonical(body))
             except Silent:
@@ -270,8 +271,19 @@ class AuditDesk:
             except No as n:
                 raise Refused(n.code) from None
             data = {"job": job, "n": move, "number": number, "contact": kept, "reason": reason}
+            self._not_over(j)  # the file took its time: the record is made in time, or not at all
             self.journal.commit("address", data)
             self.nudge(job)
+
+    def _not_over(self, j: Job) -> None:
+        """The moment that ends something counts by the clock, not by the next look, which may be a day away."""
+        try:
+            if self.worker.keeping_is_over(j):
+                raise Refused("FILES_ARE_DELETED")
+            if self.worker.order_is_over(j):
+                raise Refused("ORDER_IS_OVER")
+        except ClockUnsure:
+            raise Unavailable("CLOCK_UNSURE") from None
 
     def _job(self, job: str) -> Job:
         j = self.book.jobs.get(job)

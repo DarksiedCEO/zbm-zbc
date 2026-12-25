@@ -120,6 +120,8 @@ class Worker:
         delivery and after an end once a day: nothing goes out any more, and each look costs Finance a question."""
         if not self.time.sure:
             return DAILY if j.ended else 10.0
+        if j.since is None:  # its date comes with the next record
+            return 10.0
         now = self.now()
         if j.ended or j.state == st.DELIVERED:
             money = j.money_moved or j.since
@@ -232,7 +234,9 @@ class Worker:
 
     def _judge(self, j: Job) -> bool:
         self._end_old_link(j)
-        if j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep:
+        with self.journal.lock:  # a correction of the address taken before the day is still carried out after it
+            over = j.state == st.DELIVERED and self.keeping_is_over(j) and not j.send_again
+        if over:
             self._delete_what_is_over(j)  # before anybody is asked: a silent Finance does not keep a client's address
             if j.wiped:
                 self._move(j, st.DONE, st.EV_YES, "LAST_DAY")
@@ -356,6 +360,14 @@ class Worker:
         steps_own = isinstance(own, st.Hold) and own.code == j.hold and j.hold_detail not in FROM_GATES
         if j.hold and j.hold != "PROVIDER_SILENT" and not steps_own:
             self.write("lifted", j)
+
+    def keeping_is_over(self, j: Job) -> bool:
+        """By the clock, whether or not a look has deleted anything yet."""
+        return j.trimmed or (j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep)
+
+    def order_is_over(self, j: Job) -> bool:
+        """By the clock alone. In PAYMENT Finance has a word too: a payment on its way keeps the order open."""
+        return j.state in (st.CONTRACT, st.ACCESS) and not j.money_seen and self._age(j) >= DEADLINE
 
     def _too_late(self, j: Job) -> bool:
         if not isinstance(st.outcome(j.state, st.EV_DEADLINE), st.Move) or j.money_seen:
@@ -999,7 +1011,10 @@ class Worker:
                 self._alert(j, "MONEY_MOVED_AFTER_THE_END")
             settled = self._drafts_known(j)  # Andre may have closed the job before Finance knew
             if j.invoice:
-                settled = self._status(j).get("settled") is True and settled  # a missing word is not a yes
+                s = self._status(j)
+                settled = s.get("settled") is True and settled  # a missing word is not a yes
+                if j.state == st.CLOSED_BY_ANDRE and s["status"] in ("draft", "issued") and not _seen(s):
+                    self._alert(j, "INVOICE_IS_TO_BE_VOIDED")
             # the files go on the last day; the money is watched until it is settled, a card's for about 18 months
             if over and self._access_gone(j) and settled and not j.finding:
                 self._wipe(j)
@@ -1103,7 +1118,8 @@ class Worker:
             try:
                 wrote, at_work = self.journal.wrote, any(self._at_work(j) for j in list(self.book.jobs.values()))
                 proof = at_work and (wrote is None or self.time.counted() - wrote >= PROOF)
-                if proof or not self.journal.hear():
+                heard = not proof and self.journal.hear()
+                if not heard or (self.book.misses_a_time and self.time.sure):
                     self.journal.commit("beat", {})
                 if not self.time.sure:
                     self._desk_alert("CLOCK_UNSURE")

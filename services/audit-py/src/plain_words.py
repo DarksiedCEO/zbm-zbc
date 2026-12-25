@@ -457,3 +457,36 @@ NO_BUTTON = (
 
 def plain(cause: str, detail: str | None = None) -> Plain:
     return WORDS.get(f"{cause}/{detail}") or WORDS.get(detail or "") or WORDS.get(cause) or UNKNOWN
+
+
+# What Andre reads when the desk refuses what he wants to do. Nothing was changed then.
+REFUSED = {
+    "FILES_ARE_DELETED": (
+        "The files of this order were deleted after 90 days as promised; nothing can be sent any more."
+    ),
+    "ORDER_IS_OVER": "The 14 days of this order are over; it closes by itself, and nothing is sent any more.",
+    "ACT_FORM": "Something was missing or wrong in what was sent. Open the order again and repeat it.",
+    "ADDRESS_FORM": "This is not a mail address. Check it for a typing error.",
+    "ALREADY_STOPPED": "You stopped this order before, so nothing else can be done with it.",
+    "ANOTHER_FINDING": "Something new happened to this order's money since you looked. Open the order again.",
+    "ANOTHER_HOLD": "The order does not wait for this any more, or it waits for something new. Open the order again.",
+    "ANOTHER_REPORT": "The report has changed since you looked at it. Read the present one first.",
+    "CLIENT_HAS_AN_OPEN_JOB": "This client has an open order. A second one can begin when the first is finished.",
+    "CLIENT_STATEMENT_MISSING": "The client left a question unanswered in his order. Ask him.",
+    "NOT_IN_THIS_STATE": "This is not possible at the point where the order is now.",
+    "NOT_THE_FIXED_PRICE": "The price of the order is not our price.",
+    "NO_SUCH_JOB": "There is no order with this number.",
+    "OLD_ACT": "You have done something else with this order since. Open the order again.",
+    "OLD_MOVE_NUMBER": "The order has moved on since you looked. Open the order again.",
+    "ORDER_FORM": "The order is not complete or not readable.",
+    "ORDER_ID_USED": "This order number was used before, for another order.",
+    "PRODUCT_NOT_SOLD": "We do not sell this kind of audit at the moment.",
+    "REASON_NEEDED": "Say why, in a word: this closes the order for good.",
+    "REJECTED_TWICE": "You rejected this report twice. Stop the order and refund the client, or release it.",
+    "SAME_ADDRESS": "This is the address we have already.",
+    "TOO_MANY_OPEN_JOBS": "Too many orders are open at the same time. Finish some first.",
+}
+
+
+def refusal(code: str) -> str:
+    return REFUSED.get(code, "This was not possible, and nothing was changed.")
