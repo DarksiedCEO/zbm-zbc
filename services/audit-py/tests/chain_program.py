@@ -16,7 +16,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -225,7 +225,9 @@ def detection() -> tuple[object, dict, Acts]:
     import api
     from _ledger_standin import TOKEN as LEDGER_TOKEN
     from _ledger_standin import StandinLedger
-    from _metered_shopify import SHOP, Metered, sales
+    import test_page_tells_the_truth as truth
+    from _audit_world import Link, Made, Page, World, catalog, nodes
+    from _metered_shopify import SHOP, Metered, Sale
     from _store_fakes import TOKEN, Clock, conn, write_connections, write_secret
     from joint_audit import with_reads
     from store_connector.compliance import compliance_from_env
@@ -243,13 +245,63 @@ def detection() -> tuple[object, dict, Acts]:
     }
 
     class Shop(Metered):
-        """120 orders of the last 59 days, some with two codes, some unpaid."""
-
         now = property(lambda self: now())
+
+    @dataclasses.dataclass(frozen=True)
+    class Order(Sale):
+        """An order of a ``World`` in a shop that can be read page by page."""
+
+        made: Made | None = None
+        at: datetime | None = None
+
+        def node(self) -> dict:
+            (one,) = nodes(World((self.made,)), self.at)
+            return {"customer": None, **one}
+
+    # What each store is made of. The page of the report is compared with a second count of the same list
+    # (detection-py's tests/_audit_world.py, which imports nothing of the program).
+    plain = tuple(Made(n, 2 + n * 0.6, codes=n % 2) for n in range(1, 81))
+    looks_like_it = (                                   # two codes or no payment, and yet nothing to find
+        Made(201, 12, codes=2, test=True), Made(202, 13, codes=2, cancelled=True), Made(203, 14, "REFUNDED", codes=2),
+        Made(204, 15, codes=1, other="shipping"), Made(205, 1, "AUTHORIZED"), Made(206, 3, "PENDING"),
+        Made(207, 20, "PENDING", item="mug"), Made(208, 18, item="mug"),
+    )
+    good_links = (*(Link(n, "good") for n in range(1, 12)), *(Link(n, "full") for n in range(12, 23)), Link(23, "blog"))
+    worlds = {
+        "planted": World(
+            (*plain, *looks_like_it, *(Made(300 + n, 5 + n, codes=2) for n in range(3)), Made(310, 10, "PENDING"),
+             Made(311, 30, "PENDING"), Made(312, 6, "AUTHORIZED")),
+            (*good_links, Link(30, "gone"), Link(31, "draft"), Link(32, "empty")), sold_out=2, free=1),
+        "look-alikes": World((*plain, *looks_like_it), good_links),
+        "partly": World(
+            (*plain[:20], *(Made(400 + n, 3 + n, codes=2, other="automatic") for n in range(20))),
+            (*good_links, *(Link(500 + n, "typed") for n in range(9)))),
+        "no orders": World((), good_links),
+        "no menus": World(plain),
+    }
+    made: dict[str, World] = {}
+
+    def fill(store: str) -> bool:
+        """The shop holds this from now on."""
+        at, w = now(), worlds.get(store, worlds["look-alikes"])
+        made["now"] = w
+        shop.orders = [Order(o.n, (at - timedelta(days=o.age)).replace(microsecond=0), made=o, at=at) for o in w.orders]
+        shop._sort()
+        shop.catalogs = {SHOP: {**catalog(w), **({"products": []} if store == "no products" else {})}}
+        return True
+
+    def judge(page: str) -> str:
+        """Every line of "What we could judge", its numbers and reasons, and the list of orders, against the second count.
+        Gives the short answer. A difference is an error of this act."""
+        seen = Page(page.encode())
+        truth.page_of = lambda *_: seen
+        truth.check_all(made["now"], None, None)
+        return seen.text.partition("The short answer")[2].partition(" What we ")[0].strip()
 
     seconds = Clock()  # what the reader's waiting costs; nobody really waits
     rights = ("read_orders", "read_products", "read_online_store_navigation")
-    shop = Shop(sales(120, at=now()), seconds, granted=rights)
+    shop = Shop([], seconds, granted=rights)
+    fill("planted")
     shops = {
         "none": write_connections(TMP, [], "none.json"),
         "acme": write_connections(TMP, [{**conn(CLIENT, SHOP, write_secret(TMP, "store.token", TOKEN)), "catalog_reads": True}]),
@@ -276,7 +328,14 @@ def detection() -> tuple[object, dict, Acts]:
         """Pages of a real read. measure asks for a single order, before anybody pays, and drops it."""
         return sum(1 for _, v in shop.asked if v["first"] > 1)
 
-    acts: Acts = {"connect": connect, "currency": currency, "asked": asked, "measure": lambda: api.STORE.measure(CLIENT)}
+    acts: Acts = {
+        "connect": connect,
+        "currency": currency,
+        "asked": asked,
+        "measure": lambda: api.STORE.measure(CLIENT),
+        "fill": fill,
+        "judge": judge,
+    }
     return api.app, {"ledger": {"url": ledger.url, "token": LEDGER_TOKEN}}, acts
 
 

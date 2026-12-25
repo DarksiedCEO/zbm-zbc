@@ -383,7 +383,18 @@ def house(request, tmp_path, orchestrator_binary, _no_network):
         made.close()
 
 
-def test_from_the_order_to_the_opened_report(house):
+SAID = {
+    "planted": "We looked for 6 kinds of problem and found 6 of them.",
+    "look-alikes": "We looked for 6 kinds of problem and found none. That is a real result",
+    "partly": "We found nothing, but this is not an all-clear: some things we could judge only in part",
+}
+
+
+@pytest.mark.parametrize("store", SAID)
+def test_from_the_order_to_the_opened_report(house, store):
+    """What the client reads is true of his shop: every one of the six questions, each with its numbers and what was left out,
+    is compared with a second count of the shop that uses nothing of the program (chain_program.py ``judge``)."""
+    house.detection.fill(store=store)
     house.to_paid()
     house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
     assert house.invoice["status"] == "paid" and house.invoice["total"] == PRICES["store_audit"]
@@ -392,8 +403,36 @@ def test_from_the_order_to_the_opened_report(house):
     house.until("DELIVERED")
     report = house.browser("GET", house.link("report"))
     assert report.status_code == 200 and report.headers["cache-control"] == "no-store"
-    assert "SAVE10" in report.text or "discount" in report.text.lower()
+    assert SAID[store] in house.detection.judge(page=report.text)
     assert house.letters == [PAY, READY]
+
+
+NOTHING = ("no orders", "no products", "no menus")
+
+
+@pytest.mark.parametrize("store", NOTHING)
+def test_a_store_with_nothing_to_judge_is_never_billed(house, store):
+    """Red until the reader's repair of CF-1 is joined: the word of the no is decided, the client's mail is the desk's."""
+    house.until("CONTRACT")
+    house.signs()
+    house.compliance.search()
+    house.until("ACCESS")
+    house.detection.fill(store=store)
+    house.detection.connect()
+    said = house.detection.measure()
+    house.passes(hours=3)
+    assert house.finance.invoices() == [] and PAY not in house.letters
+    assert said["readable"] == "no" and "NOTHING_TO_AUDIT" in said["reason"]
+
+
+@pytest.mark.parametrize("store", NOTHING)
+def test_a_store_that_was_emptied_before_the_press_gets_no_payment_page(house, store):
+    """Red until the reader's repair of CF-1 is joined."""
+    house.to_payment()
+    house.detection.fill(store=store)
+    house.passes(hours=1)                                                                   # an answer counts ten minutes
+    told = house.presses()
+    assert told.status_code == 200 and house.finance.pages() == {} and house.letters[0] == PAY
 
 
 def test_refunded_before_the_audit_reads_no_store_and_sends_no_report(house):
