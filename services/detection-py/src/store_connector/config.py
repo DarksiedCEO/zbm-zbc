@@ -40,9 +40,10 @@ from .shop_domain import ShopDomainError, shop_handle
 MAX_CONNECTIONS_FILE_BYTES = 256 * 1024
 MAX_SECRET_FILE_BYTES = 4096
 # Hard ceilings a connection's budget can never exceed (the scan path's limits, ADR 0020 section 6).
-HARD_MAX_ORDERS = 1000
+HARD_MAX_ORDERS = 10_000
+DEFAULT_MAX_ORDERS = 1000
 HARD_MAX_SYNCS_PER_DAY = 24
-HARD_MAX_COST_POINTS = 200_000
+HARD_MAX_COST_POINTS = 1_000_000
 HARD_MAX_LOOKBACK_DAYS = 365
 HARD_MAX_SNAPSHOT_AGE_HOURS = 168
 
@@ -120,7 +121,7 @@ class Approval(_Strict):
 
 class Budget(_Strict):
     syncs_per_day: int = Field(default=4, ge=1, le=HARD_MAX_SYNCS_PER_DAY)
-    max_orders: int = Field(default=HARD_MAX_ORDERS, ge=1, le=HARD_MAX_ORDERS)
+    max_orders: int = Field(default=DEFAULT_MAX_ORDERS, ge=1, le=HARD_MAX_ORDERS)
     max_cost_points: int = Field(default=50_000, ge=1_000, le=HARD_MAX_COST_POINTS)
     lookback_days: int = Field(default=60, ge=1, le=HARD_MAX_LOOKBACK_DAYS)
     snapshot_max_age_hours: int = Field(default=24, ge=1, le=HARD_MAX_SNAPSHOT_AGE_HOURS)

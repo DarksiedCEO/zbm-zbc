@@ -45,6 +45,11 @@ GO_ROOT = REPO / "services" / "orchestrator-go"
 ONBOARDING_CLIENT = REPO / "services" / "onboarding-py" / "src" / "integrations" / "revenue_recovery.py"
 # onboarding's choke point: the only module that may send to detection-py (tests/test_http_boundary.py there).
 ONBOARDING_CHOKE = REPO / "services" / "onboarding-py" / "src" / "integrations" / "detection_call.py"
+# The audit job's one client of detection-py. Its branch (claude/rr-auditjob-1-20261224) is not merged everywhere yet:
+# where the file is missing, AUDIT_AHEAD stands for its calls, read from it at 55274499 on Dec 24 2026.
+AUDIT_CLIENT = REPO / "services" / "audit-py" / "src" / "net_detection.py"
+AUDIT_AHEAD = frozenset({("GET", "/stores/{client_id}/status"), ("POST", "/stores/sync"), ("POST", "/stores/measure"),
+                         ("POST", "/revenue-recovery/report")})
 RUNBOOK = REPO / "docs" / "deploy" / "railway.md"
 INVENTORY = REPO / "docs" / "security" / "service-identity-routes.json"
 OPERATOR_HEADER_FILE = "det.hdr"
@@ -483,6 +488,42 @@ def onboarding_routes(app_table: dict[Route, bool]) -> set[Route]:
     return authed
 
 
+# --- audit-py ----------------------------------------------------------------------------------------------------
+
+
+def derive_audit_calls(src: str) -> set[Route]:
+    """(METHOD, path) of every ``self._ask("METHOD", "path", ...)``; a name inside an f-string path becomes ``x``. Every
+    route-shaped text of the module must be such a path, and ``_ask`` the only sender."""
+    calls, seen = set(), set()
+    tree = ast.parse(src)
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "_ask"):
+            continue
+        method, path = (node.args + [None, None])[:2]
+        if isinstance(path, ast.JoinedStr):
+            seen |= {p.value for p in path.values if isinstance(p, ast.Constant)}
+            text = "".join(p.value if isinstance(p, ast.Constant) else "x" for p in path.values)
+        else:
+            text = getattr(path, "value", None)
+        if not isinstance(getattr(method, "value", None), str) or not isinstance(text, str):
+            raise Underivable("audit-py net_detection.py: an _ask whose method or path is no literal")
+        seen.add(text)
+        calls.add((method.value, text))
+    consts = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+    stray = {c for c in consts if _ROUTE_SHAPED_RE.match(c)} - seen
+    if stray or len(re.findall(r"self\._net\.ask\(", src)) != 1 or not calls:
+        raise Underivable(f"audit-py net_detection.py: calls outside _ask, or none: {sorted(stray)}")
+    return calls
+
+
+def audit_routes(app_table: dict[Route, bool]) -> set[Route]:
+    calls = derive_audit_calls(AUDIT_CLIENT.read_text(encoding="utf-8")) if AUDIT_CLIENT.exists() else set(AUDIT_AHEAD)
+    authed, public = _split(calls, app_table, "audit-py")
+    if public:
+        raise Underivable(f"audit-py calls public routes {sorted(public)}: list them in the inventory")
+    return authed
+
+
 # --- operator (runbook) ------------------------------------------------------------------------------------------
 
 
@@ -607,7 +648,7 @@ def derive_all(app) -> dict:
     table = app_routes(app)
     orch, public = orchestrator_routes(table)
     return {"orchestrator": orch, "onboarding": onboarding_routes(table), "operator": operator_routes(table),
-            "public": public}
+            "audit_desk": audit_routes(table), "public": public}
 
 
 SOURCES = {
@@ -615,6 +656,7 @@ SOURCES = {
     "onboarding": "services/onboarding-py/src/integrations/revenue_recovery.py (ROUTES, CORRELATION_ROUTE) = "
                   "detection_call.py ROUTES",
     "operator": "docs/deploy/railway.md (devtools/det-call lines)",
+    "audit_desk": "services/audit-py/src/net_detection.py (HttpDetection's calls of _ask)",
 }
 
 
@@ -631,7 +673,7 @@ def _routes_json(routes: set[Route], indent: str) -> str:
 def render(derived: dict) -> str:
     """JSON, one route per line (reviewable diffs); json.loads of it is the plain document."""
     callers = []
-    for c in ("orchestrator", "onboarding", "operator"):
+    for c in SOURCES:
         callers.append(f'  {json.dumps(c)}: {{\n   "derived_from": {json.dumps(SOURCES[c])},\n'
                        f'   "routes": {_routes_json(derived[c], "   ")}\n  }}')
     return ("{\n"

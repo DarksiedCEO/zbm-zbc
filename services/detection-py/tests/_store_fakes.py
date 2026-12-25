@@ -181,8 +181,9 @@ def variant_of(sku: str | None) -> dict | None:
 def only_asked(node: dict, query: str) -> dict:
     """The order with the fields the audit may ask for on top of main's exactly as this query names them: left out
     when not asked for, made up when asked for and the test gave none. Any other odd field of a test gets through."""
-    node = {k: v for k, v in node.items() if k != "updatedAt"} | (
-        {"updatedAt": node.get("updatedAt", node["createdAt"])} if "updatedAt" in query else {})
+    made = {"updatedAt": node["createdAt"], "paymentGatewayNames": ["shopify_payments"]}
+    node = {k: v for k, v in node.items() if k not in made} | {
+        k: node.get(k, v) for k, v in made.items() if k in query}
     lines = node.get("lineItems")
     if isinstance(lines, dict):
         made = {k: f for k, f in (("variant", lambda li: variant_of(li.get("sku"))), ("isGiftCard", lambda li: False))
@@ -193,7 +194,8 @@ def only_asked(node: dict, query: str) -> dict:
     return node
 
 
-PLAIN_OF = {m.compose(g): m.compose(g - frozenset(m.AUDIT_GROUPS)) for g in m._ORDERS_MODELS}
+PLAIN_OF = {m.compose(g): m.compose(g - frozenset(m.AUDIT_GROUPS)) for g in m._ORDERS_MODELS} | {
+    m.PREFLIGHT_ZONE_QUERY: m.PREFLIGHT_QUERY}
 
 
 def plain(query: str) -> str:
@@ -217,6 +219,7 @@ class FakeShopify:
                  tokens=None, version=m.API_VERSION, script=None, cc_scope="read_orders", catalogs=None,
                  any_age: bool = False):
         """``any_age``: a Shopify that ignores the date filter; only for a test about such an answer."""
+        self.zone: str | None = None                # what the shop says its time zone is (None: nothing)
         self.shops = shops or {"acme-store": orders if orders is not None else []}
         self.any_age = any_age
         self.scopes = list(scopes)
@@ -262,9 +265,11 @@ class FakeShopify:
                 return step(request) if callable(step) else step
         if request.headers.get("x-shopify-access-token") != self.tokens.get(handle):
             return httpx.Response(401, content=b'{"errors":"[API] Invalid API key or access token"}')
-        if body["query"] == m.PREFLIGHT_QUERY:
+        if body["query"] in (m.PREFLIGHT_QUERY, m.PREFLIGHT_ZONE_QUERY):
             return self.json({"data": {"shop": {"currencyCode": self.currency,
-                                                "myshopifyDomain": f"{handle}.myshopify.com"},
+                                                "myshopifyDomain": f"{handle}.myshopify.com",
+                                                **({"ianaTimezone": self.zone} if "ianaTimezone" in body["query"]
+                                                   else {})},
                                        "currentAppInstallation": {"accessScopes":
                                                                   [{"handle": s} for s in self.scopes]}},
                               "extensions": cost(requested=2, actual=2)})

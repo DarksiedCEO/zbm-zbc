@@ -76,7 +76,7 @@ def _service(tmp_path, *, ship: bool, payments: bool, customer: bool, refuse: bo
 
 
 def _orders_queries(fake) -> list[str]:
-    return [plain(b["query"]) for b in fake.graphql_bodies if b["query"] != m.PREFLIGHT_QUERY]
+    return [plain(b["query"]) for b in fake.graphql_bodies if plain(b["query"]) != m.PREFLIGHT_QUERY]
 
 
 @pytest.mark.parametrize(("ship", "customer", "want"), [

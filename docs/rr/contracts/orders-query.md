@@ -72,6 +72,8 @@ are UNVERIFIED against Shopify's docs (see "Open items"). Nothing here was check
 | `line_gift_card` | the client's audit (L14) | `RR_STORE_PAYMENT_CHECKS_ENABLED` or `RR_STORE_CATALOG_READS_ENABLED` | `line_gift_card.isGiftCard`: `isGiftCard` on each line item | yes | soft: an order with two or more codes is left out, and counted |
 | `order_changed` | the client's audit (L8) | `RR_STORE_PAYMENT_CHECKS_ENABLED` or `RR_STORE_CATALOG_READS_ENABLED` | `order_changed.updatedAt`: `updatedAt` after `createdAt` | yes | soft: copies of an order that differ are left out of every check |
 
+| `order_gateways` | the client's audit (L19) | `RR_STORE_PAYMENT_CHECKS_ENABLED` or `RR_STORE_CATALOG_READS_ENABLED` | `order_gateways.paymentGatewayNames`: `paymentGatewayNames` after `updatedAt`'s place | yes | soft: we cannot tell an order paid with a gift card from one paid with money; the coverage note names the field |
+
 **Which field did Shopify refuse?** It does not say in a form we may trust, so the client tries: the refused page is asked
 again without one soft group, then without two, and so on (`orders_query.narrower`), and the first form Shopify accepts is
 used from there on. No field is lost for another's sake. There is one such search in a read: once a field was given up,
@@ -79,7 +81,7 @@ a later error is no refusal of a field and fails the read (H5). A refusal costs 
 `customer_form_refused` (with the reason) and `fields_refused`; the coverage note then has `order_fields_refused`.
 
 Lanes O, R and S have no group yet (not built). Lane I's payment checks and Lanes C, E and L read main's fields; with the payment or the catalog checks on, the
-three audit groups come with them.
+four audit groups come with them.
 
 The customer id is used for matching only. It is read-only, never appears in findings, reports, logs or the ledger in
 readable form, and sits behind its own switch, which is off by default (day brief Dec 11). One `customer_id` group
@@ -116,13 +118,13 @@ it against this table, so the numbers cannot drift from the code.
 | `line_variant+refunds+shipping_fee` | no | 1138 | 11362 | 0 |
 | `customer_id+line_variant+refunds+shipping_fee` | no | 1139 | 11372 | 0 |
 
-`line_gift_card` and `order_changed` are one plain field each: the estimator prices them at 0, so they are not in the
+`line_gift_card`, `order_changed` and `order_gateways` are one plain field each: the estimator prices them at 0, so they are not in the
 table.
 
 Rules the tests enforce:
 - every WIRED combination fits 1,000 points at page size 1;
 - a group may be marked wired only if EVERY combination containing it fits at page size 1;
-- adding any group raises the cost, but for the two plain fields, which must add exactly 0 (none can hide in another's
+- adding any group raises the cost, but for the three plain fields, which must add exactly 0 (none can hide in another's
   budget).
 
 What the estimate says, if the rule is right (both need the docs check):
@@ -194,6 +196,7 @@ Merging Lane J (head d8dbb47, owned by another engineer, still changing):
 - **D16**: `LineItem.variant { legacyResourceId }`: name, null for a deleted or custom item, whether it needs
   `read_products`.
 - **D17**: `LineItem.isGiftCard`: name.
+- **D18**: `Order.paymentGatewayNames`: which names a gift card and store credit have there.
 - **OQ-COST**: Shopify's per-field requested-cost rule. The table above is an estimate.
 - **OQ-COST-DA**: the estimator counts the unbounded `LineItem.discountAllocations` list (no `first:`) as ONE object
   (`UNBOUNDED_LIST_FACTOR = 1`). This assumption is load-bearing: if Shopify sizes it as 5 or more objects, main's own

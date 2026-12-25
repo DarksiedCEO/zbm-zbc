@@ -150,10 +150,26 @@ def _order(n: m.OrderNode, oid: str) -> tuple[Optional[Order], Optional[str], in
         return None, "recorded_discount_exceeds_subtotal", zero_lines
     try:
         return Order(order_id=oid, customer_id=CUSTOMER_NOT_COLLECTED, placed_at=n.createdAt,
-                     status=n.displayFinancialStatus.lower(), line_items=lines, discounts=discounts,
+                     status=_status(n), line_items=lines, discounts=discounts,
                      affiliate=None, source_platform=SOURCE_PLATFORM, recovery_attempted=False), None, zero_lines
     except (ValidationError, ValueError):
         return None, "schema_refused", zero_lines
+
+
+# What Order.paymentGatewayNames says when the customer paid, in part at least, with value the shop had given him. From
+# memory (notes/rr-int8/VERIFY-AT-SANDBOX.md); a shop can give a manual payment method any name.
+STORED_VALUE = frozenset({"gift_card", "shopify_store_credit", "store_credit"})
+STORED_VALUE_STATUS = "paid_with_stored_value"
+
+
+def _status(n: m.OrderNode) -> str:
+    """The payment state as the checks get it. A paid order with a gift card or store credit among its payments is
+    ``paid_with_stored_value``: no state that may have a dollar figure (zbm_schema/money_moved.py), because we cannot
+    tell how much of it was money (L19)."""
+    names = {"_".join(g.casefold().replace("-", " ").replace("_", " ").split())
+             for g in getattr(n, "paymentGatewayNames", ())}
+    status = n.displayFinancialStatus.lower()
+    return STORED_VALUE_STATUS if status == "paid" and names & STORED_VALUE else status
 
 
 def _gift_card(n: m.OrderNode) -> Optional[str]:

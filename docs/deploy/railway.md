@@ -1638,7 +1638,8 @@ an app that has any other scope.
 12. Sync (the only call that reaches Shopify): `devtools/det-call POST /stores/sync --json '{"client_id": "pca"}'`
     → 200 with `snapshot_id`, `orders_read`, `orders_analysed`. A reason code instead: `LEDGER_UNAVAILABLE` (step 6/7), `STORE_AUTH_REFUSED`
     (step 4/5; the store is not in the app's organization: the fallback after step 5), `STORE_SCOPE_MISSING` / `STORE_TOKEN_EXCESS_SCOPE` (step 2), `STORE_CONFIG_INVALID` (step 9 JSON),
-    `STORE_CREDENTIAL_UNREADABLE` (step 8).
+    `STORE_CREDENTIAL_UNREADABLE` (step 8). `STORE_READ_NOT_FINISHED` is no fault: a store with more than about 700 orders
+    takes several syncs. Send the same call again until it answers 200; it goes on where it stopped.
 13. Scan, within 24 hours of the sync and with no detection redeploy in between (the snapshot lives in memory):
     with `Authorization: Bearer <ORCHESTRATOR_SERVICE_TOKEN>` in `~/zbm/orch.hdr`,
     `curl -sS -X POST -H @$HOME/zbm/orch.hdr "https://<orchestrator domain>/revenue-recovery/scan?client_id=pca" -o

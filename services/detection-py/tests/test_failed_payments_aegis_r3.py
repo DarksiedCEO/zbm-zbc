@@ -62,8 +62,8 @@ def client() -> TestClient:
 
 def test_f1_a1_retry_at_a_sale_price_without_skus_is_one_observed_figure(client, tmp_path, monkeypatch):
     # p9 A1: two exact authorizations, one line each with no sku, $120 (5 days) then $110 (4 days). Different items
-    # keys (the price differs), so two intents, both capturable; both hold the same variant (L7), so the later one may be the
-    # same cart: 5001 OBSERVED $120, 5002 ESTIMATED $110 (09284a8: both OBSERVED, $230).
+    # keys (the price differs), so two intents, both capturable; both hold one variant (L7), so the later one may be
+    # the same cart: 5001 OBSERVED $120, 5002 ESTIMATED $110 (09284a8: both OBSERVED, $230).
     orders = [order(2, lines=[line("", "110.00", variant="7")], status="AUTHORIZED", created=d(4)),
               order(1, lines=[line("", "120.00", variant="7")], status="AUTHORIZED", created=d(5))]
     snap, findings, row = run(client, tmp_path, monkeypatch, orders)
@@ -95,7 +95,7 @@ def test_f1_a2_retry_that_added_an_item_without_skus_is_one_observed_figure(clie
 
 
 def test_f1_an_item_without_a_variant_id_is_no_other_item(client, tmp_path, monkeypatch):
-    # Replaced on Dec 24 2026 (L7, coordinator: no id = no match). It said that an item without a sku may be any item, so
+    # Replaced on Dec 24 2026 (L7, coordinator: no id = no match). It said: an item without a sku may be any item, so
     # a cart with one was called the same cart as every other. Each of the two orders now stands for itself.
     for k, (early, late) in enumerate([(CT, [line("", "120.00")]), ([line("", "120.00")], CT)]):
         orders = [order(2, lines=late, status="AUTHORIZED", created=d(4)),
@@ -367,7 +367,8 @@ def test_seeded_property_no_observed_figure_with_a_paid_order_sharing_an_item_in
     translate_payments -> detect: no OBSERVED figure has an order in which money moved, sharing an item (or with
     unreadable items), within the window of any attempt of its intent; no two OBSERVED figures may share an item."""
     rng = random.Random(20261209 + 37)
-    carts = [CT, CT_SALE, CT_TOY, [line("", "120.00")], [line("", "60.00"), line("BED", "40.00")], [line("BED", "40.00")]]
+    carts = [CT, CT_SALE, CT_TOY, [line("", "120.00")], [line("", "60.00"), line("BED", "40.00")],
+             [line("BED", "40.00")]]
     statuses = ["AUTHORIZED", "AUTHORIZED", "AUTHORIZED", "PENDING", "PARTIALLY_PAID", "PAID", "PAID", "REFUNDED",
                 "PARTIALLY_REFUNDED", "EXPIRED"]
     window = fp.intent_window(fp.DEFAULT_RULES)

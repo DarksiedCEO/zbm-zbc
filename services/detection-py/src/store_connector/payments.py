@@ -5,8 +5,9 @@ the service's payment-check switch is on (``RR_STORE_PAYMENT_CHECKS_ENABLED=1``,
 
 Kept per order in a checked state: its id, created time, payment state, the merchandise amount after recorded
 discounts (or why there is no exact one), opaque keys of its items (the whole signature, and each variant id: hashes; a
-line without a variant id is matched with nothing, a SKU never counts, L7), when a paid order of the same items created after it was matched to it, that order's created
-time, and the created time of the nearest order in which money moved that may share an item with it (AEGIS r3 F2).
+line without a variant id is matched with nothing, a SKU never counts, L7),
+when a paid order of the same items created after it was matched to it, that order's created time, and the created time
+of the nearest order in which money moved that may share an item with it (AEGIS r3 F2).
 The check groups attempts into purchase intents from those keys at ``as_of`` (agents/failed_payments.py).
 No name, email, phone or address is read or kept. The customer is not read unless the customer-matching switch is on
 (``RR_STORE_PAYMENT_CUSTOMER_MATCHING_ENABLED=1`` with the payment checks on; default off, Andre's approval Dec 9 2026):
@@ -28,7 +29,7 @@ from pydantic import ValidationError
 
 from zbm_schema.money import MAX_MONEY
 from zbm_schema.payments import (MAX_INTENT_WINDOW_DAYS, UNKNOWN_ITEM_KEY, AmountBasis, IntentRole, OrderPaymentState,
-                                 PaymentState, item_key, may_share_an_item)
+                                 PaymentState, item_key)
 
 from . import shopify_models as m
 
@@ -347,7 +348,8 @@ def _complete(records: list[tuple[OrderPaymentState, Signature | None, int | Non
     for k, (rec, sig, who) in enumerate(records):
         if sig is not None:
             attempts[sig].append(_Attempt(rec.placed_at, rec.order_id, k, who))
-    out = [rec.model_copy(update={"shared_item_paid_at": moved.nearest(rec, rec.order_id.removeprefix("shopify-order-"))})
+    out = [rec.model_copy(update={"shared_item_paid_at":
+                                  moved.nearest(rec, rec.order_id.removeprefix("shopify-order-"))})
            for rec, _, _ in records]
     for sig, group in attempts.items():
         for k, at in _match_paid(group, paid.get(sig, []), window, unknown_side).items():
