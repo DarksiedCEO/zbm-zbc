@@ -121,7 +121,8 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_different_instants_are_different_evidence test_identity_normalises_timestamps_by_value
             test_fingerprint_covers_the_whole_row test_andre_sees_it_and_his_fingerprint_covers_it test_a_credential_in_any_string_refuses_on_both_sides""",
         "what the run itself recorded or printed is read back: that is the answer under test, no table of the code (round 26)": """
-            test_through_the_real_begin test_an_admission_run test_their_number_is_bounded_and_a_fact_is_still_kept test_any_other_place_is_unknown_beside_every_word
+            test_the_next_begin_shows_the_doubt_and_its_words test_however_many_doubts_the_orders_stay_with_the_question test_a_doubt_from_a_clock_that_was_ahead
+            test_each_answer_that_is_not_the_phrase test_through_the_real_begin test_an_admission_run test_their_number_is_bounded_and_a_fact_is_still_kept test_any_other_place_is_unknown_beside_every_word
             test_a_file_that_is_no_clean_text test_a_secret_is_never_shown_or_kept asks_what_matters_first test_a_fact_in_a_file_of_another_form_is_not_judged_and_not_lost
             test_a_damaged_file_is_refused_whatever_it_says""",
         "the evidence identity has no literal (it names whatever the test built); its own rules are tested apart": """

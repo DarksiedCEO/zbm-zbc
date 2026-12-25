@@ -182,7 +182,7 @@ class OneQuestion(NoIsFollowed, unittest.TestCase):
     def test_a_replaced_deployment_and_a_decision(self):
         run = types.SimpleNamespace(d=Path("/nowhere"), head_code=lambda: "0a1b2c3d")
         images = {"ledger": "sha256:" + "ab" * 32}
-        for by in ("typed", sr.LOOKED_UP):
+        for by in ("typed", "typed: the last 12 characters of its digest, looked up on Railway"):
             e = self.refused("no", sr.confirm_replaced, run, images, {"ledger": {"deployment_id": "x", "confirmed_by": by, "differs": []}})
             self.assertEqual(str(e), "REPLACEMENT_NOT_CONFIRMED:ledger")
             self.ends_well(str(e), e.more, ["REPLACE ledger 0a1b2c3d"], by)

@@ -1233,8 +1233,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                      '{service: time} for every staged service',
                     'NOTHING_BY_HAND': 'was a service rolled back, or deployed or redeployed by hand, since the commit, '
                                        'without the runner or the checklist asking for it? A rollback brings back the old '
-                                       'image and the old variables as a new deployment, and no file shows that. If so, or if '
-                                       'you do not know: answer no to the question, and call the coordinator',
+                                       'image and the old variables as a new deployment, and no file shows that. This is a '
+                                       'question of its own. If you know that nothing was done by hand, type the words it asks '
+                                       'for. If something was, or if you do not know, type anything else (not Ctrl-C): that is '
+                                       'written down, the step stays open, and you call the coordinator',
+                    'DONE_BY_HAND': 'HAND_DEPLOYMENT:NOT_RULED_OUT:CALL_THE_COORDINATOR',
                     'NO_COMMIT_HERE': 'nothing is staged: the names the writer set are live already. There is no commit in '
                                       'this step: leave committed_at out of the close file; deploy the services after this '
                                       'begin. If you do commit something here: note the time just before, with the seconds, '
@@ -1302,6 +1305,24 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                   'EVIDENCE_MARKER_TOO_MANY_VALUES', 'EVIDENCE_MARKER_BAD_CHARACTER']},
                     'NOTHING_BACK': 'put nothing back and take nothing away, neither this directory nor the keychain nor the '
                                     'run directory. Contact the coordinator',
+                    'DECLINED': {'dict': [['BEGIN',
+                                           'your answer counts as no. If something on the screen is not as it should be, if '
+                                           'the screen says that it is too late, or if you are not sure: leave the step as it '
+                                           'is, change nothing on Railway and contact the coordinator. If everything on the '
+                                           'screen is right and you are ready: the same begin shows it once more'],
+                                          ['CLOSE',
+                                           'your answer counts as no, and the step stays as it is. If a line of the screen '
+                                           'told you to correct the file: correct it and close again. If something else is not '
+                                           'as it should be, or if you are not sure: change nothing on Railway and contact the '
+                                           'coordinator. If everything on the screen is right: the same close shows it once '
+                                           'more'],
+                                          ['FAIL',
+                                           'your answer counts as no. A FAIL ends this run for good, and nothing takes it '
+                                           'back. If the step went wrong, or if you are not sure: change nothing on Railway, '
+                                           'leave the step as it is and contact the coordinator']]},
+                    'BY_HAND': 'NOTHING WAS DONE BY HAND',
+                    'WHAT_ELSE': 'if you know that it is so. If something was done, or you do not know, type anything else '
+                                 '(not Ctrl-C)',
                     'DECISION_FP_HEX': 8,
                     'DECISION_TEXT_WIDTH': 100,
                     'DECISION_TEXT_PREFIX': '  | ',
@@ -1696,11 +1717,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'HARD_TO_SEE': {'re': '[^\\x20-\\x7e]', 'flags': 32},
                     'WAIT_HOW': 'right after a deployment Railway shows such a word for a few minutes, and it changes by '
                                 'itself. Change nothing. Look again in 5 minutes, read the guard and the export again and give '
-                                'the same begin with the new files. If after 15 minutes it is still SUCCESS or SLEEPING, open '
-                                'its log: if that goes further than config.load, write "past config.load" as its stopped_at '
-                                'and contact the coordinator. If it is still another of these words after 15 minutes, contact '
-                                'the coordinator too. Waiting costs nothing',
+                                'the same begin with the new files. If one of these words still stands there after 15 minutes: '
+                                'do not look again, contact the coordinator, whatever its log says. If its log goes further '
+                                'than config.load, write "past config.load" as its stopped_at',
                     'GUARD_ROW': {'set': ['deployment_status', 'stopped_at']},
+                    'MOST_DEPLOYMENTS': 1000,
                     'STOP_DEADLINE_SECONDS': 60.0,
                     'HALT_DEADLINE_SECONDS': 30.0,
                     'CANNOT_PRINT': 'CANNOT_PRINT',
@@ -1750,8 +1771,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'DOUBT_SCHEMA': 'gate5-guard-doubt-v2',
                     'DOUBT_KEYS': {'set': ['at', 'facts', 'file_sha256', 'guard_captured_at', 'hmac', 'kind', 'n', 'run_id',
                                            'schema', 'step', 'the_file_says', 'why']},
-                    'DOUBT_KINDS': {'tuple': ['ASKED', 'UNJUDGED']},
+                    'DOUBT_KINDS': {'tuple': ['ASKED', 'UNJUDGED', 'HAND_DEPLOYMENT']},
                     'MOST_UNJUDGED': 200,
+                    'DOUBTS_ON_SCREEN': 5,
                     'NOT_JUDGED': {'dict': [['judged',
                                              'nothing: no row of this file was looked at, and none of its text is shown or '
                                              'kept. So look on Railway yourself: open the log of every deployment of '

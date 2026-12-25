@@ -18,6 +18,8 @@ import writer_binding as wb  # noqa: E402
 
 CONTRADICT = "GUARD_AND_EXPORT_DISAGREE:place:READ_BOTH_AGAIN"
 ENDED = ("CRASHED", "FAILED", "REMOVED")
+WORDS = ("SUCCESS", "SLEEPING", "BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "WAITING", "REMOVING", *ENDED, "SKIPPED", "NEEDS_APPROVAL")
+PLACES = ("before the commissioning", "before its owner activation", "from its owner activation on")
 LINE = "login failed for app password tiger seven"
 
 
@@ -58,7 +60,7 @@ class TwoFiles(r19f.Files):
     def test_a_pasted_log_line_is_never_printed(self):
         """Every status word, at every place of the run, at the freeze and at an export of a run."""
         n = 0
-        for status, place, freezing in itertools.product(fp.DEPLOYMENT_STATUSES, fp.COMPLIANCE_PLACES, (True, False)):
+        for status, place, freezing in itertools.product(WORDS, PLACES, (True, False)):
             got = fp.compliance_unfit({"id": "x", "at": "2026-12-24T00:00:00Z", "status": status, "log_ends_at": LINE}, place, freezing)
             if got is not None:
                 self.assertNotIn(LINE, json.dumps(got))
