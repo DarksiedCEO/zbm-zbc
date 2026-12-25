@@ -205,17 +205,21 @@ def detection() -> tuple[object, dict, Acts]:
         now = property(lambda self: now())
 
     seconds = Clock()  # what the reader's waiting costs; nobody really waits
-    shop = Shop(sales(120, at=now()), seconds)
+    rights = ("read_orders", "read_products", "read_online_store_navigation")
+    shop = Shop(sales(120, at=now()), seconds, granted=rights)
+    acme = conn(CLIENT, SHOP, write_secret(TMP, "store.token", TOKEN)) | {"catalog_reads": True}
     shops = {
         "none": write_connections(TMP, [], "none.json"),
-        "acme": write_connections(TMP, [conn(CLIENT, SHOP, write_secret(TMP, "store.token", TOKEN))]),
+        "acme": write_connections(TMP, [acme]),
     }
     make = {
         "ledger": ledger_from_env(env),
         "transport": shop.transport,
         "now": now,
         "compliance": compliance_from_env(env),
-        "payment_checks_enabled": True,  # RR_STORE_PAYMENT_CHECKS_ENABLED=1: without it no scan can become a report
+        # RR_STORE_PAYMENT_CHECKS_ENABLED=1, RR_STORE_CATALOG_READS_ENABLED=1: without them measure says no
+        "payment_checks_enabled": True,
+        "catalog_reads_enabled": True,
     }
 
     def connect(shop: str = "acme") -> bool:
@@ -227,7 +231,11 @@ def detection() -> tuple[object, dict, Acts]:
         return True
 
     connect("none")
-    acts: Acts = {"connect": connect, "currency": currency, "asked": lambda: len(shop.asked), "measure": lambda: api.STORE.measure(CLIENT)}
+    def asked() -> int:
+        """Pages of a real read. measure asks for a single order, before anybody pays, and drops it."""
+        return sum(1 for _, v in shop.asked if v["first"] > 1)
+
+    acts: Acts = {"connect": connect, "currency": currency, "asked": asked, "measure": lambda: api.STORE.measure(CLIENT)}
     return api.app, {"ledger": {"url": ledger.url, "token": LEDGER_TOKEN}}, acts
 
 
