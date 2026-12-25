@@ -72,4 +72,5 @@ SAMPLES = {
                                       rows=[{"id": "SKU-ONE", "title": "Fixture Sweater"}]),
     "ai-crawlers": lambda: supplied(domain="acme.test", paths=["/"], crawlers=[{"name": "ClaudeBot", "want": "allow"}]),
     "feed-pages": lambda: supplied(pairs=[feed_pair("p", captured=False)]),
+    "structured-data": lambda: supplied(pages=[{"page_id": "p", "url": "https://acme.test/", "scripts": ["{}"]}]),
 }

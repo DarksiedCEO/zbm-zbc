@@ -28,6 +28,7 @@ Finished modules that need no fetcher, vendor, key or model are reached through 
 | `POST /checks/shopping-feed` | `checks/shopping_feed.py` | `feed_validator` (C1) | the same | the same |
 | `POST /checks/ai-crawlers` | `checks/ai_crawlers.py` | `ai_crawler_gate` (C3) | the same | the same |
 | `POST /checks/feed-pages` | `checks/feed_pages.py` | `feed_page_check` (C2) | the same | the same |
+| `POST /checks/structured-data` | `checks/structured_data.py` | `schema_markup.validate` (X3) | the same | the same |
 
 ## Per check
 
@@ -54,6 +55,10 @@ and part of the input.
 
 **feed-pages.** The feed link and the captured page must both be on a registered site, and the capture must be from the
 day the check names. Page text is kept only as an extract of at most 300 characters where a field differs.
+
+**structured-data.** Reaches the validator only. The generator stays unreachable: it takes the client's facts from its
+caller instead of the canonical record, and there is no reader for what a page shows. Without that, a script that is
+not plainly wrong counts as not judged.
 
 ## Not proven
 
