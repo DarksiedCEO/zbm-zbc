@@ -179,6 +179,8 @@ class Table(run20.Base):
                     code = code if "%s" not in code else code % (("HEALTH" if "activation" in step else "STAGED") if code == "%s_NOT_FRESH" else name)
                     if (kind, name) in (("routing", "ledger"), ("secret_commit", "detection"), ("secret_commit", "orchestrator"), ("secret_commit", "stripe-gateway")) and code.startswith("DEPLOYMENT_NOT_AFTER"):
                         code = ("DEPLOYMENT_NOT_AFTER_BEGIN:" if name == "ledger" else "DEPLOYMENT_OLDER_THAN_THE_ONE_SEEN_LAST:") + name
+                    if relation == ">" and "committed_at" in honest and limit == when(honest["committed_at"]) and path[-1] in ("at", "deployment_created_at"):
+                        code = "COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:" + name  # round 25: the very instant was copied from the list of deployments
                     ok, past = {">": (limit + US, limit), ">=": (limit, limit - US), "<=": (limit, limit + US)}[relation]
                     got = []
                     for at in (ok, past):
@@ -209,7 +211,7 @@ class Table(run20.Base):
 COMPARES = {
     "canonical_instant": 1, "instant_or_none": 2, "typed_instant": 1, "fresh_capture": 3, "second_of": 1, "guard_faults.is_a_time": 1,  # read or spell one instant; the freshness rule
     "images_before_check": 1,  # when the file of the repoint's begin was read: recorded for its close (round 23, N27)
-    "at_the_commit": 3, "capture_gate": 1,  # every field of EVIDENCE_KINDS: the begin, the last record, the last commit
+    "at_the_commit": 4, "shown_ids_of": 1, "runs_the_plan": 1, "capture_gate": 1,  # every field of EVIDENCE_KINDS: the begin, the last record, the last commit
     "deployment_rule": 5, "not_older": 2, "newest_seen": 1, "made_after": 2,  # the deployments of rows and exports
     "repoint_check": 5, "replaced_rows": 2, "same_compliance": 2, "every_compliance_row": 1, "since_sitting1": 2, "health_read_before": 1,  # two files, or a file and a record
     "_verify_kind": 4,  # the crash: two pairs; schedule-activation: its readback is its commit
@@ -274,7 +276,7 @@ class OneCommitPerService(run20.Base):
             for order in (sorted(own), sorted(own, reverse=True)):
                 times = dict(zip(order, sorted(own.values(), key=when)))
                 ev["committed_at"] = times
-                for late, bad in ((US, False), (dt.timedelta(0), True)):
+                for late, bad in ((US, False), (dt.timedelta(0), True), (-US, True)):
                     for n in rows:
                         at = stamp(when(times[n]) + late)
                         if kind == "staged":
@@ -293,7 +295,11 @@ class OneCommitPerService(run20.Base):
                             self.assertEqual(when(facts["committed_at"]), max(map(when, times.values())))
                         except sr.Refused as e:
                             self.assertTrue(bad, (step, order, str(e)))
-                            self.assertEqual(e.more[0]["deploy_once_more"], sorted(rows))  # rule 40: all of them at once
+                            if late:
+                                self.assertEqual(e.more[0]["deploy_once_more"], sorted(rows))  # rule 40: all of them at once
+                                self.assertIn("is committed_at really the time of the commit?", e.more[0]["how"])
+                            else:  # round 25: the times of the deployments themselves
+                                self.assertEqual(e.more[0]["is_when_railway_made_the_deployment_of"], sorted(rows))
                     # the same file with one time for all: the services deployed between the commits refuse
                     self.assertIsNotNone(self.verify(step, kind, {**ev, "committed_at": max(times.values(), key=when)}, run, now))
 

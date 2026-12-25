@@ -861,9 +861,11 @@ COMMITTED_STEPS = ('closed-configuration', 'secret-commit', 'compliance-commissi
 COMMITTED_AT = ('committed_at: the clock time just BEFORE you approved the last commit of this step, with the seconds and the time zone, such as '
                 '2026-12-24T14:05:30-08:00 or 2026-12-24T22:05:30Z')
 COMMITTED_HOW = (COMMITTED_AT + '. If you did not note it: look at the activity of the production environment on Railway for the time of that commit, and give it, or a time '
-                 'a little before it and after this begin. If a service was deployed before the commit, it does not run the change: deploy it once more, then read back again')
+                 'a little before it and after this begin. Never take it from the list of deployments: a deployment is made after its commit. If a service was deployed before the commit, it does not run the change: deploy it once more, then read back again')
 TYPED_INSTANT = re.compile(r'([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ ]?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])')
 
+NOT_FROM_THE_LIST = ('is this the time just before the commit? The time of a deployment is later, and at capacity every service of this step would have to be deployed again. If it is from the list of '
+                     'deployments: answer no to the question (not Ctrl-C), correct the file and close again')
 NOTE_THE_TIME = ('note the time now, before you approve the last commit of this step: the close file needs it. ' + COMMITTED_AT + '. Deploy after the commit, not before it')
 # Round 23 (N26, rt-nemesis time_per_service): the steps whose close file has staged_services. Only there a time for each service says which commit is whose.
 TIME_FOR_EACH_STEPS = tuple(s for s in COMMITTED_STEPS if s not in ('compliance-commission', 'portal'))
@@ -879,7 +881,7 @@ def instant_of(x):
     return instant_or_none(x) if type(x) is str else None
 
 def commit_refused(code):
-    return refused_with(code, [{'committed_at': COMMITTED_HOW}])
+    return refused_with(code, [{'how': COMMITTED_HOW}])
 
 def typed_instant(x):
     """committed_at as a person writes it -> its one spelling: a blank for the T, a comma for the point, UTC for Z are all read. Round 22 (K14): not one
@@ -3138,6 +3140,15 @@ def status(d):
             s = BY_NAME[opened]
             out['open_step'] = {'step': opened, 'actions': s['actions'], 'rollback': s['rollback'], 'next': next_of(opened, writer_word(chain, d)),
                                 **({'before_you_commit': NO_COMMIT_HERE if nothing_to_commit(types.SimpleNamespace(chain=chain), opened) else note_the_time(opened)} if opened in COMMITTED_STEPS else {})}
+        if out['stopped'] is False and known is not None and kind_of[0]:
+            # Round 25 (rt-nemesis NEM-3): the same rule as at begin and close: when it is too late for the step that is open, or for the next one, no action is asked for.
+            at = opened or next((n for n in KIND_STEPS[kind_of[0]] if state.get(n) != 'PASS'), None)
+            late = too_late(types.SimpleNamespace(chain=chain, m=m), at) if at is not None else None
+            if late is not None:
+                out['too_late'] = {'step': at, 'code': late, 'how': credential_plan.how_of(late) or LATE_HOW}
+                if opened is not None:
+                    out['open_step'] = {'step': opened, 'actions': [], 'rollback': BY_NAME[opened]['rollback'],
+                                        'next': 'nothing on Railway: do none of the actions that are not done yet. It is too late for this step (' + late.split(':')[0] + '). ' + out['too_late']['how']}
         # Round 12 (rt-inquisitor claim-falsified:1927): the run line only for a run whose every check READ as valid:
         # the registry VALID and, for an admission run, the sitting-1 binding VALID (never while either is BUSY).
         if (kind_of[0] and out['stopped'] is False and chain_ok == 'VALID' and registry == 'VALID' and sitting1 in (None, 'VALID')
@@ -3907,6 +3918,8 @@ DEPLOY_AGAIN = ('DEPLOYMENT_NOT_AFTER_THE_COMMIT:', 'DEPLOYMENT_NOT_AFTER_BEGIN:
 ONLY_WAIT = 'SERVICE_NOT_RUNNING_YET:'
 OWN_COMMITS = ('. If you committed service by service and deployed each after its own commit, say so in this step\'s close file: committed_at = {service: time} for every staged service')
 
+LOOK_AT_THE_TIME = '. Before you deploy anything: is committed_at really the time of the commit? If it is a later one, correct it and give the same command again; then none has to be deployed'
+
 def for_each(names, judge, closing=None):
     """[judge(name)]; closing: the step whose close file is judged, None where no step with a commit is open.
     What one more deployment of a service clears, or only waiting, is said of all services in one refusal (round 22, K31; round 23, N5: every such code)."""
@@ -3929,7 +3942,7 @@ def for_each(names, judge, closing=None):
         raise refused_with(first, [*([{'deploy_once_more': list(again), 'why': again, 'how': 'first see that your file shows what Railway shows now. Then deploy each of these once more, also one that '
                                        'Railway did not deploy because no value of it changed (no second commit is needed), and read back or export again. why: NOT_DEPLOYED and DEPLOYMENT_GONE: it runs '
                                        'none; SERVICE_NOT_RUNNING: it is down; READBACK_REPLAYED and DEPLOYMENT_NOT_THE_ONE_SEEN_LAST: an earlier step showed this deployment already; the others: it was '
-                                       'made too early' + (OWN_COMMITS if closing in TIME_FOR_EACH_STEPS else '')}] if again else []),
+                                       'made too early' + (LOOK_AT_THE_TIME + OWN_COMMITS if closing in TIME_FOR_EACH_STEPS else '')}] if again else []),
                                    *([{'wait_for': wait, 'how': 'Railway is still starting these. Wait, then export again'}] if wait else [])])
     return said
 
@@ -4104,7 +4117,15 @@ def runs_the_plan(ev, frozen, run):
         ld = made_after(ev, name, *last[name])
         runs_now(ev, name, ld['status'])
         return '%s (%s, %s)' % (name, last[name][0], ld['status'])
-    said = for_each(sorted(last), judge)
+    try:
+        said = for_each(sorted(last), judge)
+    except Refused as e:
+        given = {x for step in {st for st, _ in last.values()} for f in [chain_facts(run.chain, step) or {}] for x in (f.get('committed_at'), *(f.get('committed_at_by_service') or {}).values()) if x}
+        taken = {n: last[n][0] for s in ev['services'] for n in [s['service']['name']] if n in last and s['latestDeployment'] is not None and canonical_instant(s['latestDeployment']['at']) in given}
+        if taken:  # round 25 (NEM-2): the step's own close had no deployment to compare with
+            e.more = [{'committed_at_was_the_time_of_the_deployment_itself': taken, 'what_it_means': 'at the close of these steps committed_at was taken from the list of deployments. It is recorded and cannot be '
+                       'corrected any more, so nothing shows that these deployments run the change'}, *e.more]
+        raise
     for s in ev['services']:  # the frozen plan changes every service (tested); one it did not change must run something all the same
         need(s['latestDeployment'] is not None, 'NOT_DEPLOYED:' + s['service']['name'])
     return '. each service runs a deployment created after the last step that changed it began: ' + ', '.join(said) + health_read_before(ev, run)
@@ -4286,9 +4307,23 @@ def at_the_commit(run, step, kind, ev, now):
             e = commit_refused('COMMITTED_AT_AFTER_THE_READBACK')
             e.more = [{'read_before_the_commit': path.removeprefix('?'), 'at': read, 'last_commit': last, 'how': 'take this readback again, after the last commit'}, *e.more]
             raise e
+    # Round 25 (rt-nemesis NEM-2): a deployment is created after the commit it comes from. A time that IS the creation time of one was copied from the list of deployments.
+    taken = sorted({n for role, n, _, created in shown_ids_of(kind, ev) if role == 'deployment' and canonical_instant(created) == (own.get(n) if own else last)})
+    if taken:
+        raise refused_with('COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:' + taken[0], [{'your_committed_at': last if not own else own, 'is_when_railway_made_the_deployment_of': taken, 'how': TAKEN_HOW}])
     run = copy.copy(run)
     run.committed = (step, last, own)
     return run, (last, own)
+
+TAKEN_HOW = ('the time in the file was taken from the list of deployments. A deployment is made after its commit, so the commit was earlier. Do not deploy anything for this. Look at the activity of the '
+             'production environment on Railway for the time of the commit, or give a time a little before it and after this begin, correct committed_at, and give the same command again')
+
+def shown_ids_of(kind, ev):
+    """shown_ids of a file whose schema is not checked yet: one that cannot be read shows none (its own check refuses it)."""
+    try:
+        return [x for x in shown_ids(kind, ev) if x[0] != 'deployment' or instant_of(x[3]) is not None]
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return []
 
 def nothing_to_commit(run, step):
     """Round 22 (K32): the writer sets its variables without a deployment; when the export at the begin of secret-commit shows them live, with nothing staged, there
@@ -6210,11 +6245,28 @@ def step_in_time(run, name, now):
     """The clock rules of a begin (repeated after the typed confirmation, which has no time limit)."""
     if run is not None:
         clock_goes_on(run, now)
+    in_time(run, name, now)
+
+TOO_LATE = ('BASELINE_STALE', 'ADMISSION_BASELINE_STALE', 'ADMISSION_CAPACITY_STALE', 'FIRST_DUE_IN_PAST', 'FIRST_DUE_TOO_SOON')
+
+LATE_HOW = 'activate, commit and deploy nothing more, and contact the coordinator'
+
+def in_time(run, name, now=None):
+    """Round 25 (rt-nemesis NEM-3): the ONE rule whether it is too late for this step (TOO_LATE): begin and close ask it before and after the typed confirmation, and `status` says its answer."""
+    now = now or dt.datetime.now(dt.timezone.utc)
     if name in SIX_HOUR_STEPS:
         # The no-pause block starts here: the baseline must be fresh (record time is HMAC'd with the chain).
         six_hour_rule(run, name, now)
     if name in FIRST_DUE_STEPS:
-        first_due_ahead(run, now)  # round 6/6b: before and after the confirmation
+        first_due_ahead(run, now)  # round 6/6b
+
+def too_late(run, name):
+    """The refusal begin and close of this step give now because it is too late, or None."""
+    try:
+        in_time(run, name)
+    except Refused as e:
+        return str(e) if str(e).split(':')[0] in TOO_LATE else None
+    return None
 
 # Rule 33 (K30): for every step, the services its action needs running before it, and what else to know. compliance-commission is checked at its begin: only there a
 # service that is down spends something that cannot be repeated. The repoint checks its four by its own file. Elsewhere a failed try is repeated in the same step, so
@@ -7363,10 +7415,10 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
     note, facts, ev_sha, ev, parts = reason, None, None, None, []
     if result == 'PASS':
         clock_goes_on(run, dt.datetime.now(dt.timezone.utc))
-    if result == 'PASS' and name in SIX_HOUR_STEPS:
-        # Round 13 (rt-inquisitor claim-falsified:1069): the 6 h rule FIRST, before any evidence is read, so a stale
+    if result == 'PASS':
+        # Round 13 (rt-inquisitor claim-falsified:1069): the rule of time FIRST, before any evidence is read, so a stale
         # sitting always sees the stop-and-contact refusal (again before and after the confirmation below).
-        six_hour_rule(run, name)
+        in_time(run, name)
     if result == 'PASS' and s['evidence'] == 'decisions':
         need(evidence is None, 'STEP_TAKES_NO_EVIDENCE')
         if typed is None:
@@ -7385,14 +7437,16 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
             evidence_unused(run, [ev_sha, *parts], name)
             if s['evidence'] == 'repoint':
                 confirm_replaced(run, facts['images'], facts.get('images_replaced') or {})  # round 21: before the note, which shows the digests
-    if result == 'PASS' and name in SIX_HOUR_STEPS:
-        six_hour_rule(run, name)
+    if result == 'PASS':
+        in_time(run, name)
     if not confirmed:
         if result == 'PASS':
             # Round 17 (class B): what the PASS will record (what was compared, what was not, the export's own
             # limitations, whose statement it is) is on the screen before it is confirmed.
             say(run.d, run, name, json.dumps({'step': name, 'pass_will_record': note}))
             show_facts(facts)
+            if (facts or {}).get('committed_at') and name in COMMITTED_STEPS and not any([x[0] == 'deployment' for x in shown_ids_of(s['evidence'], ev)]):
+                show(json.dumps({'look_at_committed_at': facts['committed_at'], 'how': NOT_FROM_THE_LIST}))  # round 25 (NEM-2): no deployment is in this file to compare it with
             export = ev if s['evidence'] in ('baseline', 'adopt') else next(
                 (ev[k] for k in NESTED_EXPORTS.get(s['evidence'], ()) if ev and k in ev), None)
             for line in export_words(export) if export else ():
@@ -7405,8 +7459,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
     if result == 'PASS':
         # Round 5 (check-then-confirm): every verifier runs again with the clock at the commit instant (D12 first
         # due, BASELINE_STALE, freshness windows, files on disk); a different outcome refuses and leaves the step open.
-        if name in SIX_HOUR_STEPS:
-            six_hour_rule(run, name)  # round 12: the 6 h rule first (it names the stop-and-contact advice)
+        in_time(run, name)  # round 12: the rule of time first (it names the stop-and-contact advice)
         if s['evidence'] == 'decisions':
             again = verify_facts('decisions', typed, run.d, frozen, step=name, ctx=run)
         elif s['evidence'] == 'writer_state':
@@ -7417,8 +7470,7 @@ def _close_locked(run, frozen, name, result, evidence, confirmed, reason=None, t
         else:
             again = (note, facts)
         need(again[1] == facts, 'EVIDENCE_CHANGED_AT_CONFIRMATION')
-        if name in SIX_HOUR_STEPS:
-            six_hour_rule(run, name)
+        in_time(run, name)
     # A signal held since the confirmation is a signal (FAIL + STOP through the caller), on every PASS path.
     sig = take_pending()
     if sig is not None:

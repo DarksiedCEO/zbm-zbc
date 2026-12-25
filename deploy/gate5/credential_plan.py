@@ -549,6 +549,9 @@ HOW=(
   'coordinator','EVIDENCE_MAY_CONTAIN_SECRET BASELINE_MAY_CONTAIN_SECRET BASELINE_CREDENTIAL'),
  ('the program could not finish because of an error of the disk or the system. Nothing was announced as done. Give `status`, and if it shows nothing new, the same command again','NOT_DONE'),
  ('the window or the program that shows the text is gone. Open a terminal and give `status`: it says how the step stands','CANNOT_PRINT'),
+ # --- round 25
+ ('the time in committed_at is the time of a deployment, which is made after the commit. Do not deploy anything for this. Take the time of the commit from the activity of the production environment on '
+  'Railway, correct the file and give the same command again','COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT'),
 )
 # The runner's own words for its insides: no file and no operator makes them. If one is ever seen, the program is wrong.
 HOW_INSIDE=('this must not happen: it is an error in the program, not in what you did. Change nothing, give no further command, and send the whole screen to the coordinator','''CAUSE_WITHOUT_A_ROW UNKNOWN_EVIDENCE_KIND

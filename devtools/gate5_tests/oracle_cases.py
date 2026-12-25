@@ -2171,5 +2171,6 @@ WITHOUT = {
     'sitting_runner.KEPT_NOWHERE': [((), 'dict', 0)],
     'sitting_runner.OWNER_ORDER': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4)],
     'sitting_runner.STOP_EXIT': [((), 'dict', 0), ((), 'dict', 1)],
+    'sitting_runner.TOO_LATE': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4)],
     'sitting_runner._CORE': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7)],
 }

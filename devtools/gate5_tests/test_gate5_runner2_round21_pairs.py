@@ -158,7 +158,7 @@ class Walked(run20.Base):
                                        ("secret-commit", "secret_commit", ("ledger",), "DEPLOYMENT_NOT_AFTER_THE_COMMIT:"),
                                        ("routing", "routing", ("detection", "orchestrator", "stripe-gateway"), "DEPLOYMENT_NOT_AFTER_THE_COMMIT:")):
             for name in rows:
-                for late, want in ((dt.timedelta(0), code + name), (US, None)):
+                for late, want in ((-US, code + name), (dt.timedelta(0), "COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT:" + name), (US, None)):
                     ev, run, now = self.at(step, kind)
                     at = stamp(when(ev["committed_at"]) + late)
                     if kind == "staged":
@@ -186,7 +186,7 @@ class Walked(run20.Base):
             for at, code in ((begun, "COMMITTED_AT_NOT_AFTER_THE_BEGIN"), (begun + US, None), (read, "any"), (read + US, "COMMITTED_AT_AFTER_THE_READBACK")):
                 got = self.verify(step, kind, {**ev, "committed_at": stamp(at)}, run, now)
                 if code == "any":  # as late as the readback: then nothing was deployed after it, where this close shows deployments
-                    self.assertIn((got or "").split(":")[0], ("", "NOT_DEPLOYED_SINCE", "DEPLOYMENT_NOT_AFTER_THE_COMMIT"), step)
+                    self.assertIn((got or "").split(":")[0], ("", "NOT_DEPLOYED_SINCE", "DEPLOYMENT_NOT_AFTER_THE_COMMIT", "COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT"), step)
                 else:
                     self.assertEqual(got, code, (step, at))
 
@@ -238,7 +238,7 @@ class TheInstantAPersonTypes(landed.Landed):
                 sr.typed_instant(text)
             self.assertEqual(str(c.exception), "COMMITTED_AT_NOT_READ")
             for said in ("just BEFORE you approved the last commit", "the time zone", "activity of the production environment on Railway"):
-                self.assertIn(said, c.exception.more[0]["committed_at"])
+                self.assertIn(said, c.exception.more[0]["how"])
 
     def test_without_the_seconds(self):
         """Round 22 (K14, rt-gremlin): it was read as the first second of the minute, so a deployment 20 seconds before the commit passed."""

@@ -1212,12 +1212,17 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                      'the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
                                      '2026-12-24T22:05:30Z. If you did not note it: look at the activity of the production '
                                      'environment on Railway for the time of that commit, and give it, or a time a little '
-                                     'before it and after this begin. If a service was deployed before the commit, it does not '
-                                     'run the change: deploy it once more, then read back again',
+                                     'before it and after this begin. Never take it from the list of deployments: a deployment '
+                                     'is made after its commit. If a service was deployed before the commit, it does not run '
+                                     'the change: deploy it once more, then read back again',
                     'TYPED_INSTANT': {'re': '([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt '
                                             ']{1,2}([0-9]{1,2}:[0-9]{2})(:[0-9]{2}(?:[.,][0-9]{1,6})?)?[ '
                                             ']?([Zz]|UTC|[+-][0-9]{2}:?[0-5][0-9])',
                                       'flags': 32},
+                    'NOT_FROM_THE_LIST': 'is this the time just before the commit? The time of a deployment is later, and at '
+                                         'capacity every service of this step would have to be deployed again. If it is from '
+                                         'the list of deployments: answer no to the question (not Ctrl-C), correct the file '
+                                         'and close again',
                     'NOTE_THE_TIME': 'note the time now, before you approve the last commit of this step: the close file needs '
                                      'it. committed_at: the clock time just BEFORE you approved the last commit of this step, '
                                      'with the seconds and the time zone, such as 2026-12-24T14:05:30-08:00 or '
@@ -1533,6 +1538,8 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'ONLY_WAIT': 'SERVICE_NOT_RUNNING_YET:',
                     'OWN_COMMITS': '. If you committed service by service and deployed each after its own commit, say so in '
                                    "this step's close file: committed_at = {service: time} for every staged service",
+                    'LOOK_AT_THE_TIME': '. Before you deploy anything: is committed_at really the time of the commit? If it is '
+                                        'a later one, correct it and give the same command again; then none has to be deployed',
                     'STEP_CHANGES': {'dict': [['production-branch-repoint', {'tuple': ['phase', 'later', {'tuple': []}]}],
                                               ['closed-configuration', {'tuple': ['phase', 'all', {'tuple': []}]}],
                                               ['secret-commit', {'tuple': ['writer', 'repo-sourced', {'tuple': []}]}],
@@ -1561,6 +1568,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               ['crash', 'crash-notification'], ['schedule', 'schedule-activation'],
                                               ['capacity', 'capacity'], ['compliance_guard', None], ['writer_export', None],
                                               ['commission_guard', None], ['commission_export', None], ['attest', None]]},
+                    'TAKEN_HOW': 'the time in the file was taken from the list of deployments. A deployment is made after its '
+                                 'commit, so the commit was earlier. Do not deploy anything for this. Look at the activity of '
+                                 'the production environment on Railway for the time of the commit, or give a time a little '
+                                 'before it and after this begin, correct committed_at, and give the same command again',
                     'CRASH_TARGET': 'backup-trigger',
                     'CRASH_KEYS': {'set': ['captured_at', 'crashed_at', 'deployment_created_at', 'deployment_id',
                                            'deployment_status', 'matching_email_received', 'service']},
@@ -1625,6 +1636,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'ONE_TIME_STEPS': {'tuple': ['secret-provision', 'compliance-commission']},
                     'LATCH_LOST': 'ONE_TIME_LATCH_LOST',
                     'RECORD_GONE': 'ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE',
+                    'TOO_LATE': {'tuple': ['BASELINE_STALE', 'ADMISSION_BASELINE_STALE', 'ADMISSION_CAPACITY_STALE',
+                                           'FIRST_DUE_IN_PAST', 'FIRST_DUE_TOO_SOON']},
+                    'LATE_HOW': 'activate, commit and deploy nothing more, and contact the coordinator',
                     '_CORE': {'tuple': ['ledger', 'legal', 'compliance', 'finance', 'seo', 'coordinator', 'observer',
                                         'backup-trigger']},
                     'MUST_RUN_FIRST': {'dict': [['baseline', {'tuple': [{'tuple': []}, '']}],
