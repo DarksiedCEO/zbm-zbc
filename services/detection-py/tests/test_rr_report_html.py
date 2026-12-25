@@ -179,8 +179,13 @@ def test_the_only_amounts_shown_are_the_checks_own_totals_and_figures(scan):
 
 
 def test_failed_payments_show_a_count_and_never_a_dollar(scan):
-    f = next(f for f in scan["findings"] if f["agent_id"] == PAY and f["recoverable_value"])
-    assert f["recoverable_value"]["amount_usd"] == "77.77" and "$77.77" in f["cause_description"]
+    f = next(f for f in scan["findings"] if f["methodology_id"] == "fp_auth_uncaptured")
+    assert f["recoverable_value"] is None and "77.77" not in f["cause_description"]
+    page = H.render_html(scan)
+    assert "3 orders get no dollar figure in any check" in section(page, "What we did not check")
+    # and a scan kept from before Dec 24 2026, when the check still gave the amount
+    f.update(evidence_class="OBSERVED", cause_description=f["cause_description"] + " Amount: $77.77.",
+             recoverable_value={"amount_usd": "77.77", "classification": "observed", "confidence": "medium"})
     page = H.render_html(scan)
     assert "77.77" not in page.decode()
     text = section(page, "What we found")
@@ -205,9 +210,11 @@ def test_kinds_of_figure_are_never_added(scan):
 
 def test_an_order_flagged_twice_says_do_not_add(scan):
     f = finding(scan, DISC)
-    scan["overlapping_claims"] = {f"{CLIENT}|order|{f['entity_id']}": [f]}
+    other = next(f for f in scan["findings"] if f["agent_id"] == PAY)
+    was, other["entity_id"] = other["entity_id"], f["entity_id"]          # both checks shown now claim one order
     assert "Do not add the two amounts." in Page(H.render_html(scan)).text
-    scan["overlapping_claims"] = {}
+    other["entity_id"] = was
+    scan["overlapping_claims"] = {f"{CLIENT}|order|{f['entity_id']}": [f]}  # shared only with a check not shown
     assert "Do not add the two amounts." not in Page(H.render_html(scan)).text
 
 

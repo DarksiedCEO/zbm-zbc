@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 
 import api
 import rr_report
+from _payment_kind import kind, no_figure_in
 from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, money, order,
                           write_connections, write_secret)
 from agents import failed_payments as fp
@@ -87,7 +88,7 @@ def run(client, tmp_path, monkeypatch, orders: list, rules: dict | None = None) 
 
 
 def summary(findings: list) -> list[tuple]:
-    return sorted((f["entity_id"], f["evidence_class"], (f["recoverable_value"] or {}).get("amount_usd"))
+    return sorted((f["entity_id"], kind(f))
                   for f in findings)
 
 
@@ -101,9 +102,9 @@ def test_p3_c1_two_uncaptured_authorizations_of_one_cart_count_once(client, tmp_
     orders = [order(2, lines=CART, status="AUTHORIZED", created=d(4)),
               order(1, lines=CART, status="AUTHORIZED", created=d(5))]
     snap, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5002", "OBSERVED", "120.00")]     # the latest attempt only
-    assert row["observed_usd_in_window"] == "120.00" and row["findings"] == 1
-    assert row["markdown"].count("evidence OBSERVED · labels observed/medium · quotable") == 1
+    assert summary(findings) == [("shopify-order-5002", "open")]     # the latest attempt only
+    assert no_figure_in(row) and row["findings"] == 1
+    assert "evidence OBSERVED" not in row["markdown"]
     # AEGIS r2: roles no longer carry position; the cause names the other attempt and the authorization count.
     assert roles(snap) == {"shopify-order-5002": "open", "shopify-order-5001": "open"}
     assert "2 uncaptured authorizations, possibly different customers" in findings[0]["cause_description"]
@@ -114,25 +115,25 @@ def test_p3_c1_exact_probe_ages_give_one_finding_and_no_double_count(client, tmp
     orders = [order(2, lines=CART, status="AUTHORIZED", created=d(9)),
               order(1, lines=CART, status="AUTHORIZED", created=d(10))]
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5002", "UNKNOWN", None)]          # 9 days: past the 7-day bound
-    assert row["observed_usd_in_window"] is None
+    assert summary(findings) == [("shopify-order-5002", "none")]          # 9 days: past the 7-day bound
+    assert no_figure_in(row)
 
 
 def test_c2_authorized_then_pending_reorder_is_one_finding_without_a_figure(client, tmp_path, monkeypatch):
     orders = [order(2, lines=CART, status="PENDING", created=d(9)),
               order(1, lines=CART, status="AUTHORIZED", created=d(10))]
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5002", "UNKNOWN", None)]
+    assert summary(findings) == [("shopify-order-5002", "none")]
     assert findings[0]["methodology_id"] == "fp_pending_unpaid"
-    assert row["observed_usd_in_window"] is None
+    assert no_figure_in(row)
 
 
 def test_c2_a_pending_original_and_an_authorized_retry_report_the_retry(client, tmp_path, monkeypatch):
     orders = [order(2, lines=CART, status="AUTHORIZED", created=d(4)),
               order(1, lines=CART, status="PENDING", created=d(9))]
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5002", "OBSERVED", "120.00")]
-    assert row["observed_usd_in_window"] == "120.00"
+    assert summary(findings) == [("shopify-order-5002", "open")]
+    assert no_figure_in(row)
 
 
 def test_a_too_young_later_attempt_never_hides_a_capturable_one(client, tmp_path, monkeypatch):
@@ -140,7 +141,7 @@ def test_a_too_young_later_attempt_never_hides_a_capturable_one(client, tmp_path
     orders = [order(2, lines=CART, status="AUTHORIZED", created=d(1)),
               order(1, lines=CART, status="AUTHORIZED", created=d(5))]
     _, findings, _ = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00")]
+    assert summary(findings) == [("shopify-order-5001", "open")]
 
 
 def test_attempts_chain_through_the_window_and_split_past_it(client, tmp_path, monkeypatch):
@@ -148,13 +149,13 @@ def test_attempts_chain_through_the_window_and_split_past_it(client, tmp_path, m
                order(2, lines=CART, status="VOIDED", created=d(13)),           # exactly 7 days later: same intent
                order(3, lines=CART, status="AUTHORIZED", created=d(6))]        # 7 days later again: same intent
     _, findings, _ = run(client, tmp_path, monkeypatch, chained)
-    assert summary(findings) == [("shopify-order-5003", "OBSERVED", "120.00")]
+    assert summary(findings) == [("shopify-order-5003", "open")]
     split = [order(1, lines=CART, status="AUTHORIZED", created=d(6, seconds=1)),
              order(2, lines=CART, status="AUTHORIZED", created=d(13, seconds=2))]   # 7 days + 1 s apart: two
     _, findings, row = run(client, tmp_path, monkeypatch, split)
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00"),
-                                 ("shopify-order-5002", "UNKNOWN", None)]          # older one past 7 days
-    assert row["observed_usd_in_window"] == "120.00"
+    assert summary(findings) == [("shopify-order-5001", "open"),
+                                 ("shopify-order-5002", "none")]          # older one past 7 days
+    assert no_figure_in(row)
 
 
 def test_c3_one_paid_order_completes_one_attempt_not_the_whole_intent(client, tmp_path, monkeypatch):
@@ -163,8 +164,8 @@ def test_c3_one_paid_order_completes_one_attempt_not_the_whole_intent(client, tm
               order(2, lines=CART, status="AUTHORIZED", created=d(9)),
               order(1, lines=CART, status="AUTHORIZED", created=d(10))]
     snap, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5001", "UNKNOWN", None)]      # 10 days: lapsed, no figure
-    assert row["observed_usd_in_window"] is None
+    assert summary(findings) == [("shopify-order-5001", "none")]      # 10 days: lapsed, no figure
+    assert no_figure_in(row)
     assert roles(snap) == {"shopify-order-5002": "completed_by_paid", "shopify-order-5001": "open"}
 
 
@@ -175,7 +176,7 @@ def test_a_paid_order_before_the_failed_one_completes_nothing(client, tmp_path, 
     snap, findings, _ = run(client, tmp_path, monkeypatch, orders)
     # AEGIS r3 F2: still completes nothing (no match: the paid order is before), but PAID 5001 shares CAT-TREE one
     # day before 5002 (|d5 - d4| = 1 <= 7, the grouping window), so 5002's $120 is ESTIMATED "maybe paid".
-    assert summary(findings) == [("shopify-order-5002", "ESTIMATED", "120.00")]
+    assert summary(findings) == [("shopify-order-5002", "lowered")]
     assert findings[0]["methodology_id"] == "fp_auth_maybe_paid"
     assert snap["payments"][0]["same_items_paid_at"] is None
 
@@ -190,7 +191,7 @@ def test_one_paid_order_completes_only_the_attempt_nearest_before_it(client, tmp
     snap, findings, _ = run(client, tmp_path, monkeypatch, orders)
     # AEGIS r3 F2: 5002 completes 5001 (6 days, nearest before it) and not 5003; but PAID 5002 shares CAT-TREE 3 days
     # before 5003 (|d10 - d7| = 3 <= 7), so 5003's $120 (7 days old: capturable, inclusive) is ESTIMATED.
-    assert summary(findings) == [("shopify-order-5003", "ESTIMATED", "120.00")]
+    assert summary(findings) == [("shopify-order-5003", "lowered")]
     assert roles(snap) == {"shopify-order-5001": "completed_by_paid", "shopify-order-5003": "open"}
 
 
@@ -200,8 +201,8 @@ def test_a_tie_goes_to_the_intent_before_the_paid_order(client, tmp_path, monkey
               order(3, lines=CART, status="AUTHORIZED", created=d(5))]
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
     # AEGIS r3 F2: 5002 completes 5001 (5 days); PAID 5002 is 5 days before 5003 (<= 7), so 5003 is ESTIMATED $120.
-    assert summary(findings) == [("shopify-order-5003", "ESTIMATED", "120.00")]
-    assert row["observed_usd_in_window"] is None and row["estimated_usd_in_window"] == "120.00"
+    assert summary(findings) == [("shopify-order-5003", "lowered")]
+    assert no_figure_in(row)
 
 
 def test_two_paid_orders_after_one_attempt_complete_only_that_attempt(client, tmp_path, monkeypatch):
@@ -213,7 +214,7 @@ def test_two_paid_orders_after_one_attempt_complete_only_that_attempt(client, tm
     # AEGIS r2 item 3: both paid orders come after 5001; the second has no unmatched attempt before it, and 5003
     # (created after both) is not completed by either. AEGIS r3 F2: the nearest of them to 5003 (PARTIALLY_REFUNDED
     # 5004, 4 days before; 5002 is 5) shares CAT-TREE inside 7 days, so 5003's $120 is ESTIMATED.
-    assert summary(findings) == [("shopify-order-5003", "ESTIMATED", "120.00")]
+    assert summary(findings) == [("shopify-order-5003", "lowered")]
 
 
 # ---- item 3b: quantities summed per (sku, unit price, currency) -----------------------------------------------
@@ -225,7 +226,7 @@ def test_c4_a_paid_reorder_split_over_two_lines_is_the_same_items(client, tmp_pa
     orders = [order(2, lines=split, status="PAID", created=d(9)), order(1, lines=two, status="AUTHORIZED",
                                                                          created=d(10))]
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert findings == [] and row["observed_usd_in_window"] is None
+    assert findings == [] and no_figure_in(row)
     other_price = [{"sku": "LITTER", "quantity": 1, "originalUnitPriceSet": money("30.00")},
                    {"sku": "LITTER", "quantity": 1, "originalUnitPriceSet": money("29.00")}]
     orders = [order(2, lines=other_price, status="PAID", created=d(4)),
@@ -233,7 +234,7 @@ def test_c4_a_paid_reorder_split_over_two_lines_is_the_same_items(client, tmp_pa
     _, findings, _ = run(client, tmp_path, monkeypatch, orders)
     # Not the same items (a $29 line), so nothing is completed; AEGIS r3 F2: the PAID order shares LITTER one day
     # after 5001 (<= 7), so 5001's $60 (2 x $30) is ESTIMATED "maybe paid" (p9 A4: a re-order at another price).
-    assert summary(findings) == [("shopify-order-5001", "ESTIMATED", "60.00")]
+    assert summary(findings) == [("shopify-order-5001", "lowered")]
 
 
 # ---- item 3c: a fully refunded re-order completes nothing --------------------------------------------------------
@@ -242,13 +243,13 @@ def test_c5_a_fully_refunded_reorder_does_not_suppress(client, tmp_path, monkeyp
     orders = [order(2, lines=CART, status="REFUNDED", created=d(4), refunded="120.00"),
               order(1, lines=CART, status="AUTHORIZED", created=d(5))]
     snap, findings, row = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00")]
-    assert row["observed_usd_in_window"] == "120.00"
+    assert summary(findings) == [("shopify-order-5001", "open")]
+    assert no_figure_in(row)
     assert snap["payments"][0]["same_items_paid_at"] is None
     probe = [order(2, lines=CART, status="REFUNDED", created=d(9), refunded="120.00"),
              order(1, lines=CART, status="AUTHORIZED", created=d(10))]
     _, findings, _ = run(client, tmp_path, monkeypatch, probe)
-    assert summary(findings) == [("shopify-order-5001", "UNKNOWN", None)]           # stands; 10 days: no figure
+    assert summary(findings) == [("shopify-order-5001", "none")]           # stands; 10 days: no figure
 
 
 def test_a_partially_refunded_reorder_still_completes_the_purchase(client, tmp_path, monkeypatch):
@@ -270,8 +271,8 @@ def test_a_partially_refunded_reorder_still_completes_the_purchase(client, tmp_p
 ], ids=["C6a_cad_line", "C6b_cad_discount_total", "C7_three_decimals", "C8_partially_paid"])
 def test_c6_c8_no_figure_unless_the_amount_is_exact_usd(client, tmp_path, monkeypatch, raw):
     _, findings, row = run(client, tmp_path, monkeypatch, [raw])
-    assert summary(findings) == [("shopify-order-5001", "UNKNOWN", None)]
-    assert row["observed_usd_in_window"] is None
+    assert summary(findings) == [("shopify-order-5001", "none")]
+    assert no_figure_in(row)
 
 
 # ---- item 2: an OBSERVED figure only while the authorization is plausibly capturable ---------------------------
@@ -284,22 +285,22 @@ def test_p5_stale_authorization_keeps_the_finding_and_loses_the_figure(client, t
     _, (f,), row = run(client, tmp_path, monkeypatch, [order(1, lines=CART, status="AUTHORIZED",
                                                                  created=NOW - age)])
     if observed:
-        assert (f["evidence_class"], f["recoverable_value"]["amount_usd"]) == ("OBSERVED", "120.00")
+        assert kind(f) == "open"
         assert f["methodology_id"] == "fp_auth_uncaptured" and LAPSED_TEXT not in f["cause_description"]
     else:
-        assert f["evidence_class"] == "UNKNOWN" and f["recoverable_value"] is None
+        assert kind(f) == "none"
         assert f["methodology_id"] == "fp_auth_likely_lapsed" and f["cause_certainty"] == "named"
         assert LAPSED_TEXT in f["cause_description"].lower() and "$" not in f["cause_description"]
-        assert row["observed_usd_in_window"] is None
+        assert no_figure_in(row)
 
 
 def test_the_observed_age_bound_is_a_rule_from_1_to_30_days(client, tmp_path, monkeypatch):
     raw = [order(1, lines=CART, status="AUTHORIZED", created=d(30))]
     _, (f,), _ = run(client, tmp_path, monkeypatch, raw, rules={"authorized_observed_max_age_days": 30})
-    assert f["evidence_class"] == "OBSERVED"
+    assert kind(f) == "open"
     _, (f,), _ = run(client, tmp_path, monkeypatch, [order(1, lines=CART, status="AUTHORIZED", created=d(4))],
                      rules={"authorized_observed_max_age_days": 3})
-    assert f["evidence_class"] == "UNKNOWN"
+    assert kind(f) == "none"
     rec = {"order_id": "shopify-order-1", "placed_at": d(4).isoformat(), "financial_status": "authorized",
            "amount_basis": "exact", "merchandise_net_usd": "1.00"}
     for bad in (0, 31, -1, "7.5"):
@@ -310,12 +311,11 @@ def test_the_observed_age_bound_is_a_rule_from_1_to_30_days(client, tmp_path, mo
 
 # ---- item 4: wording, and the status with the switch off -------------------------------------------------------
 
-def test_cause_states_what_the_figure_is_without_a_tax_claim(client, tmp_path, monkeypatch):
+def test_cause_gives_no_amount_and_makes_no_tax_claim(client, tmp_path, monkeypatch):
     raw = [order(1, lines=CART, status="AUTHORIZED", created=d(4), total_discounts="20.00")]
     _, (f,), _ = run(client, tmp_path, monkeypatch, raw)
     text = f["cause_description"]
-    assert "after recorded order discounts (may include shipping discounts): $100.00" in text
-    assert "at most the authorized amount" in text and "tax" not in text.lower()
+    assert "No amount is claimed: no money has moved." in text and "100.00" not in text and "tax" not in text.lower()
 
 
 def test_status_omits_payment_checks_when_the_switch_is_off(tmp_path):
@@ -355,5 +355,5 @@ def test_intents_do_not_depend_on_the_order_of_the_read(client, tmp_path, monkey
     # AEGIS r2: 5002 (paid) completes 5001 (nearest before it); 5003-5005 are one intent; 5004 and 5005 share an
     # instant and the order id decides which one the figure is reported on. AEGIS r3 F2: PAID 5002 is 3 days before
     # 5003 (a member of that intent; <= 7), so the intent's $120 is ESTIMATED.
-    assert want[0] == [("shopify-order-5005", "ESTIMATED", "120.00")]
+    assert want[0] == [("shopify-order-5005", "lowered")]
     assert want[1]["shopify-order-5001"] == "completed_by_paid" and want[1]["shopify-order-5003"] == "open"

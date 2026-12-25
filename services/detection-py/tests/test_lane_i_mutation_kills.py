@@ -24,7 +24,6 @@ from __future__ import annotations
 import json
 import random
 from datetime import datetime, timedelta
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +32,7 @@ from fastapi.testclient import TestClient
 
 import api
 import rr_report
+from _payment_kind import kind, no_figure_in
 from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, money, order,
                           write_connections, write_secret)
 from agents import failed_payments as fp
@@ -106,7 +106,7 @@ def _report(findings: list[dict], snap: dict, as_of: datetime) -> Row:
 
 
 def summary(findings: list[dict]) -> list[tuple[str, str, str | None, str]]:
-    return sorted((f["entity_id"], f["evidence_class"], (f["recoverable_value"] or {}).get("amount_usd"),
+    return sorted((f["entity_id"], kind(f),
                    f["methodology_id"]) for f in findings)
 
 
@@ -128,13 +128,13 @@ def test_mut_i_01_the_intent_that_started_first_keeps_observed_even_when_it_ende
     assert recs["shopify-order-5001"]["items_key"] == recs["shopify-order-5003"]["items_key"]
     assert recs["shopify-order-5001"]["items_key"] != recs["shopify-order-5002"]["items_key"]
     assert recs["shopify-order-5001"]["sku_keys"] == recs["shopify-order-5002"]["sku_keys"]
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00", "fp_auth_uncaptured"),
-                                 ("shopify-order-5002", "ESTIMATED", "110.00", "fp_auth_maybe_same_cart")]
+    assert summary(findings) == [("shopify-order-5001", "open", "fp_auth_uncaptured"),
+                                 ("shopify-order-5002", "lowered", "fp_auth_maybe_same_cart")]
     b = next(f for f in findings if f["entity_id"] == "shopify-order-5002")
-    assert "May be the same cart as shopify-order-5001 (shares an item): estimated." in b["cause_description"]
+    assert "May be the same cart as shopify-order-5001 (shares an item)." in b["cause_description"]
     a = next(f for f in findings if f["entity_id"] == "shopify-order-5001")
     assert "same cart" not in a["cause_description"]
-    assert row["observed_usd_in_window"] == "120.00" and row["estimated_usd_in_window"] == "110.00"
+    assert no_figure_in(row)
 
 
 @pytest.mark.parametrize("max_age", [7, 30])
@@ -147,8 +147,8 @@ def test_mut_i_02_equivalent_the_widest_figured_gap_is_still_inside_the_window(c
     orders = [order(2, lines=CT_SALE, status="AUTHORIZED", created=d(1)),
               order(1, lines=CT, status="AUTHORIZED", created=d(max_age))]
     _, findings, _ = run(client, tmp_path, monkeypatch, orders, rules=rules)
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00", "fp_auth_uncaptured"),
-                                 ("shopify-order-5002", "ESTIMATED", "110.00", "fp_auth_maybe_same_cart")]
+    assert summary(findings) == [("shopify-order-5001", "open", "fp_auth_uncaptured"),
+                                 ("shopify-order-5002", "lowered", "fp_auth_maybe_same_cart")]
     gap = (max_age - 1)
     assert gap < fp.intent_window(fp.FailedPaymentRules(**rules)).days
 
@@ -163,9 +163,8 @@ def test_mut_i_03_one_uncaptured_authorization_reads_as_one_not_as_possibly_diff
     assert f["cause_description"] == (
         f"Payment authorized but never captured (placed 2026-10-19 UTC, 5 days before the store read); {NO_REORDER}. "
         "An authorization lapses after a period the payment provider sets; capturing it before then collects the "
-        "payment. Uncaptured merchandise amount after recorded order discounts (may include shipping discounts): "
-        "$120.00, at most the authorized amount.")
-    assert row["observed_usd_in_window"] == "120.00"
+        "payment. No amount is claimed: no money has moved.")
+    assert no_figure_in(row)
 
 
 def test_mut_i_03_one_authorization_among_other_attempts_names_them_but_counts_no_authorizations(client, tmp_path,
@@ -176,7 +175,7 @@ def test_mut_i_03_one_authorization_among_other_attempts_names_them_but_counts_n
     (f,) = findings
     assert f["entity_id"] == "shopify-order-5001"
     assert f["cause_description"].endswith(
-        "at most the authorized amount. Other attempts with the same items, not reported separately: "
+        "no money has moved. Other attempts with the same items, not reported separately: "
         "shopify-order-5002.")
     assert "uncaptured authorizations" not in f["cause_description"]
 
@@ -199,9 +198,9 @@ def test_mut_i_04_each_unpaid_state_has_its_own_cause_text(client, tmp_path, mon
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
     (f,) = findings
     assert f["cause_description"] == f"{start}{NO_REORDER}. {end}"
-    assert (f["evidence_class"], f["recoverable_value"], f["methodology_id"]) == ("UNKNOWN", None, method)
+    assert (kind(f), f["methodology_id"]) == ("none", method)
     assert f["cause_certainty"] == ("uncertain" if status == "VOIDED" else "named")
-    assert row["observed_usd_in_window"] is None and row["findings_without_figure"] == 1
+    assert no_figure_in(row) and row["findings_without_figure"] == 1
 
 
 # ---- MUT-I-05 / MUT-I-06 (failed_payments.py:326, :327): the cause-length limit, through the detect route -------
@@ -244,31 +243,40 @@ def _detect(client: TestClient, payments: list[dict]) -> list[dict]:
     return r.json()["findings"]
 
 
-def test_mut_i_05_a_cause_of_exactly_the_limit_keeps_the_long_form_with_the_order_ids(client):
-    findings = _detect(client, _long_intent(earlier_id_len=63))
-    (f,) = [f for f in findings if f["entity_id"] == "rep"]
-    text = f["cause_description"]
-    assert len(text) == CAUSE_DESCRIPTION_MAX_CHARS
-    assert ("Other attempts with the same items, not reported separately: " + "N" + "1" * 63 + ", " + "M" + "2" * 63
-            + " and 994 more.") in text
-    assert f"May be the same cart as A{'0' * 62} (shares an item): estimated." in text
-    assert (f"100 uncaptured authorizations, possibly different customers (no customer is read); one cart is "
-            f"counted: at least ${BIG} for all of them.") in text
-    assert "A paid order of the same items completed 895 attempt(s) of this purchase" in text
-    assert (f["evidence_class"], f["methodology_id"], f["recoverable_value"]["amount_usd"]) == (
-        "ESTIMATED", "fp_auth_maybe_paid", BIG)
-    _check(findings)
+def _limit_at_the_long_form(client, monkeypatch, less: int) -> None:
+    """Without the amounts the longest cause is under the schema's limit, so the check's own limit is set to the long
+    form's length less ``less`` characters: the rule under test is the comparison."""
+    (f,) = [f for f in _detect(client, _long_intent(earlier_id_len=64)) if f["entity_id"] == "rep"]
+    assert len(f["cause_description"]) < CAUSE_DESCRIPTION_MAX_CHARS and "N111" in f["cause_description"]
+    monkeypatch.setattr(fp, "CAUSE_DESCRIPTION_MAX_CHARS", len(f["cause_description"]) - less)
 
 
-def test_mut_i_06_one_character_over_the_limit_gives_the_short_form_with_counts_only(client):
+def test_mut_i_05_a_cause_of_exactly_the_limit_keeps_the_long_form_with_the_order_ids(client, monkeypatch):
+    _limit_at_the_long_form(client, monkeypatch, 0)
     findings = _detect(client, _long_intent(earlier_id_len=64))
     (f,) = [f for f in findings if f["entity_id"] == "rep"]
     text = f["cause_description"]
-    assert len(text) < CAUSE_DESCRIPTION_MAX_CHARS
+    assert len(text) == fp.CAUSE_DESCRIPTION_MAX_CHARS
+    assert ("Other attempts with the same items, not reported separately: " + "N" + "1" * 63 + ", " + "M" + "2" * 63
+            + " and 994 more.") in text
+    assert f"May be the same cart as A{'0' * 63} (shares an item)." in text
+    assert ("100 uncaptured authorizations, possibly different customers (no customer is read); reported "
+            "as one purchase.") in text
+    assert "A paid order of the same items completed 895 attempt(s) of this purchase" in text
+    assert (kind(f), f["methodology_id"]) == ("lowered", "fp_auth_maybe_paid")
+    _check(findings)
+
+
+def test_mut_i_06_one_character_over_the_limit_gives_the_short_form_with_counts_only(client, monkeypatch):
+    _limit_at_the_long_form(client, monkeypatch, 1)
+    findings = _detect(client, _long_intent(earlier_id_len=64))
+    (f,) = [f for f in findings if f["entity_id"] == "rep"]
+    text = f["cause_description"]
+    assert len(text) < fp.CAUSE_DESCRIPTION_MAX_CHARS
     assert " Other attempts with the same items, not reported separately: 996 orders." in text
-    assert "May be the same cart as an earlier purchase (shares an item): estimated." in text
+    assert "May be the same cart as an earlier purchase (shares an item)." in text
     assert "N111" not in text and "M222" not in text and "A000" not in text and "x1" not in text
-    assert f"one cart is counted: at least ${BIG} for all of them." in text
+    assert "; reported as one purchase." in text
     _check(findings)
 
 
@@ -306,8 +314,8 @@ def test_mut_i_08_an_unreadable_refunded_total_gives_no_figure_and_the_read_succ
     assert recs["shopify-order-5002"]["amount_basis"] == "money_format"
     assert recs["shopify-order-5002"]["merchandise_net_usd"] is None
     assert snap["coverage"]["payments"]["without_exact_amount"] == 1
-    assert ("shopify-order-5002", "UNKNOWN", None, "fp_auth_no_exact_amount") in summary(findings)
-    assert ("shopify-order-5001", "OBSERVED", "110.00", "fp_auth_uncaptured") in summary(findings)
+    assert ("shopify-order-5002", "none", "fp_auth_no_exact_amount") in summary(findings)
+    assert ("shopify-order-5001", "open", "fp_auth_uncaptured") in summary(findings)
 
 
 # ---- MUT-I-10 (payments.py:138): attempts at the same instant -----------------------------------------------
@@ -328,7 +336,7 @@ def test_mut_i_10_two_attempts_at_the_same_instant_one_paid_order_matches_the_hi
     recs = by_id(snap)
     assert recs["shopify-order-100000"]["intent_role"] == "completed_by_paid"
     assert recs["shopify-order-99999"]["intent_role"] == "open"
-    assert summary(findings) == [("shopify-order-99999", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    assert summary(findings) == [("shopify-order-99999", "lowered", "fp_auth_maybe_paid")]
 
 
 def test_mut_i_10_two_paid_orders_at_the_same_instant_complete_two_attempts(client, tmp_path, monkeypatch):
@@ -366,11 +374,11 @@ def test_mut_i_11_a_test_cancelled_or_duplicate_paid_order_completes_no_attempt(
     if request.node.callspec.id == "cancelled":
         # Dec 11 2026, Andre-approved Q-I7: a cancelled order Shopify still marks PAID completes nothing (MUT-I-11 still
         # killed) but counts as money moved, so the sharing authorization is ESTIMATED, never OBSERVED.
-        assert summary(findings) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
-        assert row["observed_usd_in_window"] is None
+        assert summary(findings) == [("shopify-order-5001", "lowered", "fp_auth_maybe_paid")]
+        assert no_figure_in(row)
     else:
-        assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00", "fp_auth_uncaptured")]
-        assert row["observed_usd_in_window"] == "120.00"
+        assert summary(findings) == [("shopify-order-5001", "open", "fp_auth_uncaptured")]
+        assert no_figure_in(row)
 
 
 # ---- MUT-I-12 / MUT-I-13 (payments.py:183): the window is measured from the attempt that is matched ----------
@@ -387,7 +395,7 @@ def test_mut_i_12_13_two_unmatched_attempts_the_paid_order_completes_the_newest_
     assert recs["shopify-order-5002"]["same_items_paid_at"] == d(4).isoformat().replace("+00:00", "Z")
     assert recs["shopify-order-5001"]["intent_role"] == "open"
     # 5001 is 12 days old: past the 7-day OBSERVED bound, reported without a figure, naming the completed attempt
-    assert summary(findings) == [("shopify-order-5001", "UNKNOWN", None, "fp_auth_likely_lapsed")]
+    assert summary(findings) == [("shopify-order-5001", "none", "fp_auth_likely_lapsed")]
     assert "completed 1 other attempt(s)" in findings[0]["cause_description"]
 
 
@@ -456,18 +464,17 @@ def test_mut_i_14_orders_after_a_duplicate_are_still_read(client, tmp_path, monk
     assert sorted(by_id(snap)) == ["shopify-order-5001", "shopify-order-5002", "shopify-order-5003"]
     assert snap["coverage"]["payments"]["left_out"] == {"duplicate_in_read": 1}
     assert snap["coverage"]["payments"]["orders_checked"] == 3
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00", "fp_auth_uncaptured"),
-                                 ("shopify-order-5002", "UNKNOWN", None, "fp_pending_unpaid"),
-                                 ("shopify-order-5003", "OBSERVED", "40.00", "fp_auth_uncaptured")]
-    assert row["observed_usd_in_window"] == "160.00"
+    assert summary(findings) == [("shopify-order-5001", "open", "fp_auth_uncaptured"),
+                                 ("shopify-order-5002", "none", "fp_pending_unpaid"),
+                                 ("shopify-order-5003", "open", "fp_auth_uncaptured")]
+    assert no_figure_in(row)
 
 
-def test_money_in_the_report_row_is_the_sum_of_the_observed_figures(client, tmp_path, monkeypatch):
-    """Guard for the tests above: the report's observed column is exactly the Decimal sum of OBSERVED figures."""
+def test_the_report_row_counts_every_open_authorization_and_adds_no_money(client, tmp_path, monkeypatch):
+    """Guard for the tests above: the report counts them all and shows no figure for any."""
     orders = [order(1, lines=CT, status="AUTHORIZED", created=d(5)),
               order(3, lines=[{"sku": "BED", "quantity": 1, "originalUnitPriceSet": money("40.05")}],
                     status="AUTHORIZED", created=d(4))]
     _, findings, row = run(client, tmp_path, monkeypatch, orders)
-    total = sum((Decimal(f["recoverable_value"]["amount_usd"]) for f in findings if f["evidence_class"] == "OBSERVED"),
-                Decimal("0.00"))
-    assert row["observed_usd_in_window"] == str(total) == "160.05"
+    assert [kind(f) for f in findings] == ["open", "open"]
+    assert no_figure_in(row) and row["findings"] == row["findings_without_figure"] == 2

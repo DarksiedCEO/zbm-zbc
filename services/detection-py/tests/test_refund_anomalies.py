@@ -754,7 +754,7 @@ def test_aegis_connector_carries_line_discounts_and_refuses_impossible_ones():
 
 def test_aegis_r1_cause_text_stays_within_its_limit_with_every_reason_and_the_longest_sku():
     """Found running AEGIS's p8 fuzz in round 2: a finding naming several not-attributable reasons went over the
-    1,024-character cause limit and the whole detect call raised. Worst case: a 64-character SKU, all four reasons,
+    1,024-character cause limit and the whole detect call raised. Worst case: a 64-character SKU, all five reasons,
     large counts and a figure."""
     sku = "S" * 64
     recs = []
@@ -774,6 +774,7 @@ def test_aegis_r1_cause_text_stays_within_its_limit_with_every_reason_and_the_lo
             recs.append(_rec(f"o{i}", [(sku, 1, 0, "999.99")], refunded="1500.00", status="refunded"))
         else:
             recs.append(_rec(f"o{i}", [(sku, 1, 0, "0.00")], refunded="5.00", status="partially_refunded"))
+    recs += [_rec(f"p{i}", [(sku, 1, 0, "999.99")], refunded="999.99", status="partially_paid") for i in range(20)]
     recs += [_rec(f"b{i}", [("BASE", 1, 1, "1.00")]) for i in range(1000)]
     (f,) = [f for f in ra.detect(recs, client_id="acme") if f.entity_id == ra.entity_id_for(sku)]
     assert f.recoverable_value is not None and len(f.cause_description) <= 1024

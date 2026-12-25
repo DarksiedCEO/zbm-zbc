@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Run a store scan through the two real programs together: orchestrator-go's binary and this service, over HTTP with
-signed requests (ADR 0055 mode "on"), on a made-up store.
+signed requests (ADR 0055 mode "on"), on a made-up store, down to the HTML page a client would see.
 
 usage: python3 devtools/joint_scan.py --orchestrator BINARY [--out DIR]
 
 Real: the orchestrator process, every route of this service, the store connector, the detectors, the claim book, the
-report. Stand-ins: Shopify (tests/_store_fakes.py), Compliance (always ALLOW) and the evidence ledger (tests/
+report. The page is rendered in this process from the scan's bytes: no caller holds POST /revenue-recovery/report yet
+(the audit job will). Stand-ins: Shopify (tests/_store_fakes.py), Compliance (always ALLOW) and the evidence ledger (tests/
 _ledger_standin.py with /ledger/verify and /ledger/head added; it does not check its
 own chain, and answers an event with the stored entry as ledger-rust does). Everything binds to
 127.0.0.1. Prints one line per check; exit 0 when all hold, 1 when one does not. Not collected by pytest: the test
@@ -26,6 +27,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -40,11 +42,12 @@ import uvicorn  # noqa: E402
 
 import api  # noqa: E402
 import rr_report  # noqa: E402
+import rr_report_html  # noqa: E402
 from _coupon_store import EXPECTED_PLANTED, planted_store  # noqa: E402
 from _ledger_standin import TOKEN as LEDGER_TOKEN  # noqa: E402
 from _ledger_standin import StandinLedger  # noqa: E402
 from _store_fakes import (  # noqa: E402
-    NOW, TOKEN, AllowCompliance, Clock, FakeShopify, allocation, code_app, conn, load_catalog_fixture,
+    NOW, TOKEN, AllowCompliance, Clock, FakeShopify, allocation, code_app, conn, load_catalog_fixture, order,
     write_connections, write_secret)
 from agents.coupon_claims import ClaimBook  # noqa: E402
 from store_connector.ledger import ledger_from_env  # noqa: E402
@@ -53,6 +56,9 @@ from test_lane_m_e2e import planted_plan  # noqa: E402
 
 ORDER_CHECKS = {"discount-misuse-v1", "coupon-leaks-v1", "revenue-anomalies-v1", "failed-payments-v1",
                 "broken-store-flows-v1"}
+
+
+NOT_PAID_IN_FULL = {"PARTIALLY_PAID": 10, "AUTHORIZED": 5, "PENDING": 10}     # state -> days old (each is due)
 
 
 class JointLedger(StandinLedger):
@@ -103,16 +109,23 @@ def store_nodes() -> list[dict]:
             node["discountApplications"] = {**node["discountApplications"], "nodes": [app]}
             node["lineItems"] = {**node["lineItems"], "nodes": [line]}
         extra.append(node)
+    for i, (state, days) in enumerate(NOT_PAID_IN_FULL.items()):   # a stacked discount and a price on money that has not moved
+        extra.append(order(800 + i, status=state, created=NOW - timedelta(days=days),
+                           codes=[code_app("SAVE10", pct=10.0), code_app("VIP20", pct=20.0)]))
     return sorted(planted_store() + extra, key=lambda n: n["createdAt"], reverse=True)
 
 
-def scan(port: int, client: str) -> tuple[int, dict]:
+def scan(port: int, client: str, keep: list | None = None) -> tuple[int, dict]:
+    """(status, answer); ``keep`` receives the answer's exact bytes, as the audit job stores them."""
     req = urllib.request.Request(f"http://127.0.0.1:{port}/revenue-recovery/scan?client_id={client}", method="POST",
                                  # X-Real-IP: what the deployment's edge adds; without it the guard refuses
                                  headers={"Authorization": f"Bearer {OPERATOR}", "X-Real-IP": "203.0.113.7"})
     try:
         with urllib.request.urlopen(req, timeout=90) as r:
-            return r.status, json.loads(r.read())
+            raw = r.read()
+            if keep is not None:
+                keep.append(raw)
+            return r.status, json.loads(raw)
     except urllib.error.HTTPError as e:
         return e.code, json.loads(e.read() or b"{}")
 
@@ -168,7 +181,8 @@ def main(argv: list[str] | None = None) -> int:
                 time.sleep(0.05)
             orch = int(port_file.read_text())
 
-            code, first = scan(orch, "acme")
+            raw: list[bytes] = []
+            code, first = scan(orch, "acme", raw)
             check("a signed scan of the store answers 200", code == 200, (code, str(first)[:400]))
             if code != 200:
                 return 1
@@ -201,12 +215,26 @@ def main(argv: list[str] | None = None) -> int:
             check("a client with no store is refused and nothing is recorded",
                   code == 409 and len(ledger.events()) == before, (code, refusal))
 
+            unpaid = {f"shopify-order-{5800 + i}" for i in range(len(NOT_PAID_IN_FULL))}
+            seen = [f for f in first["findings"] if f["entity_id"] in unpaid]
+            check("orders not paid in full are reported and carry no figure",
+                  {f["entity_id"] for f in seen} == unpaid and all(f["recoverable_value"] is None for f in seen), seen)
+            without = {s.lower(): 1 for s in NOT_PAID_IN_FULL}
+            check("and the scan counts them", first["store_coverage"].get("orders_without_figure") == without | {
+                "voided": 1}, first["store_coverage"].get("orders_without_figure"))
+
+            page = rr_report_html.html_from_bytes(raw[0], client_id="acme", sample=True)
+            check("the client's page is made from the scan's exact bytes, the same each time",
+                  page.startswith(b"<!doctype html>") and page == rr_report_html.html_from_bytes(
+                      raw[0], client_id="acme", sample=True))
+            check("and says how many orders have no figure", b"4 orders get no dollar figure in any check" in page)
             rep = rr_report.first_report(first)
             check("the first report is made from the scan",
                   {r["agent_id"] for r in rep["findings"]} <= set(rr_report.FIRST_REPORT_AGENTS) and rep["findings"])
             if args.out:
                 Path(args.out).mkdir(parents=True, exist_ok=True)
-                (Path(args.out) / "scan.json").write_text(json.dumps(first, indent=1))
+                (Path(args.out) / "scan.json").write_bytes(raw[0])
+                (Path(args.out) / "report.html").write_bytes(page)
                 (Path(args.out) / "first-report.md").write_text(rr_report.render_markdown(rep))
 
             ledger.readable = False

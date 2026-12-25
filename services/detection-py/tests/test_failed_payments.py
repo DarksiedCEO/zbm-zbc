@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 
 import api
 import rr_report
+from _payment_kind import kind, no_figure_in
 from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, money, order,
                           write_connections, write_secret)
 from agents import failed_payments as fp
@@ -80,12 +81,10 @@ def test_a_paid_reorder_of_the_same_items_inside_the_window_suppresses_every_rul
         assert len(fp.detect([outside], client_id="acme", as_of=NOW)) == 1, status
 
 
-def test_uncaptured_authorization_with_an_exact_amount_is_observed_and_states_that_figure():
+def test_uncaptured_authorization_with_an_exact_amount_is_reported_without_a_figure():
     (f,) = fp.detect([_state(PaymentState.AUTHORIZED, days=5, net="1234.50")], client_id="acme", as_of=NOW)
-    assert f.evidence_class == EvidenceClass.OBSERVED
-    assert f.recoverable_value.amount_usd == Decimal("1234.50")
-    assert (f.recoverable_value.classification.value, f.recoverable_value.confidence.value) == ("observed", "medium")
-    assert f.methodology_id == "fp_auth_uncaptured" and "$1234.50" in f.cause_description
+    assert kind(f) == "open" and f.methodology_id == "fp_auth_uncaptured" and "1234.50" not in f.cause_description
+    assert "no money has moved" in f.cause_description
     assert hallucination_check(f) is None
     assert f.customer_id == "not-collected" and f.entity_type.value == "order" and f.period_label is None
 
@@ -285,17 +284,16 @@ def test_planted_store_end_to_end_finds_every_planted_case_with_evidence(client,
     rep = rr_report.build_report(scan)
     row = next(a for a in rep["agents"] if a["agent_id"] == fp.AGENT_ID)
     # Re-pinned (Q-I6 item 4, Andre approved Dec 9 2026; hand derivation in the fixture's "note" field): 6 findings,
-    # $90.00 OBSERVED (5101 only), 5 without a figure.
+    # none with a figure since Dec 24 2026 (zbm_schema/money_moved.py): the $90.00 of 5101 was never captured.
     assert row["covered"] and row["findings"] == 6
-    assert row["observed_usd_in_window"] == "90.00" and row["estimated_usd_in_window"] is None
-    assert row["findings_without_figure"] == 5
+    assert no_figure_in(row) and row["findings_without_figure"] == 6
     assert not [p for p in rep["projections"] if p["agent_id"] == fp.AGENT_ID]
     md = rr_report.render_markdown(rep)
-    assert "| Failed and unpaid payments | yes | 6 | $90.00 | — | — |" in md
+    assert "| Failed and unpaid payments | yes | 6 | — | — | — |" in md
     assert "### Failed and unpaid payments — order `shopify-order-5101`" in md
-    assert "**$90.00** · evidence OBSERVED · labels observed/medium · quotable" in md
+    assert "90.00" not in md and "$" not in md.split("## Findings")[1]
+    assert "orders get no dollar figure in any check" in md
     assert "The failed-payment check read 12 orders whose payment had not completed" in md
-    assert "$150.00" not in md.split("## Findings")[1]          # the column total is never a headline figure
 
 
 def test_clean_store_end_to_end_gives_zero_findings(client, tmp_path, monkeypatch):
@@ -349,8 +347,8 @@ def test_fp_t1_an_amount_beyond_max_money_gets_no_figure_and_the_read_still_succ
     svc.sync("acme")
     snap = json.loads(svc.snapshot("acme"))
     found = fp.detect([OrderPaymentState.model_validate(p) for p in snap["payments"]], client_id="acme", as_of=NOW)
-    assert {f.entity_id: f.evidence_class.value for f in found} == {
-        "shopify-order-5001": "UNKNOWN", "shopify-order-5002": "UNKNOWN", "shopify-order-5003": "OBSERVED"}
+    assert {f.entity_id: kind(f) for f in found} == {
+        "shopify-order-5001": "none", "shopify-order-5002": "none", "shopify-order-5003": "open"}
 
 
 def test_fp_t2_the_first_copy_of_an_order_read_twice_decides_its_status():

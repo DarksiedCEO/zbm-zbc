@@ -24,6 +24,7 @@ from fastapi.testclient import TestClient
 
 import api
 import rr_report
+from _payment_kind import kind, no_figure_in
 from _store_fakes import (NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost, money, order,
                           write_connections, write_secret)
 from agents import failed_payments as fp
@@ -129,7 +130,7 @@ def run(client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ord
 
 
 def summary(findings: list[dict]) -> list[tuple[str, str, str | None, str]]:
-    return sorted((f["entity_id"], f["evidence_class"], (f["recoverable_value"] or {}).get("amount_usd"),
+    return sorted((f["entity_id"], kind(f),
                    f["methodology_id"]) for f in findings)
 
 
@@ -143,7 +144,7 @@ def test_p16_cancelled_order_still_marked_paid_lowers_a_sharing_authorization_to
     orders = [order(2, lines=CT_SALE, status=status, cancelled=True, created=d(6)),
               order(1, lines=CT, status="AUTHORIZED", created=d(5))]
     snap, findings, row, svc, _ = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    assert summary(findings) == [("shopify-order-5001", "lowered", "fp_auth_maybe_paid")]
     (f,) = findings
     assert MAYBE_PAID in f["cause_description"]
     assert "a cancelled one that the store still marks paid counts" in f["methodology"]
@@ -156,14 +157,14 @@ def test_p16_cancelled_order_still_marked_paid_lowers_a_sharing_authorization_to
     assert ("- 1 cancelled order that Shopify still marks paid (not refunded) counted as orders in which money moved: "
             "an authorization sharing an item with one inside the grouping window gets an estimated figure, never an "
             "observed one. They complete no attempt.") in row["markdown"]
-    assert row["observed_usd_in_window"] is None
+    assert no_figure_in(row)
 
 
 def test_p16_control_the_same_order_not_cancelled_is_unchanged(client, tmp_path, monkeypatch):
     orders = [order(2, lines=CT_SALE, status="PAID", created=d(6)),
               order(1, lines=CT, status="AUTHORIZED", created=d(5))]
     snap, findings, row, _, _ = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    assert summary(findings) == [("shopify-order-5001", "lowered", "fp_auth_maybe_paid")]
     assert "cancelled_still_paid" not in snap["coverage"]["payments"]
     assert "still marks paid (not refunded)" not in row["markdown"]
 
@@ -173,7 +174,7 @@ def test_p16_cancelled_paid_order_of_the_same_items_after_the_attempt_completes_
     orders = [order(2, lines=CT, status="PAID", cancelled=True, created=d(4)),
               order(1, lines=CT, status="AUTHORIZED", created=d(5))]
     snap, findings, _, _, _ = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    assert summary(findings) == [("shopify-order-5001", "lowered", "fp_auth_maybe_paid")]
     rec = snap["payments"][0]
     assert rec["intent_role"] == "open" and rec["same_items_paid_at"] is None
     assert snap["coverage"]["payments"]["matched_to_paid"] == {}
@@ -188,9 +189,9 @@ def test_p16_what_does_not_lower_the_class(client, tmp_path, monkeypatch, kind):
     orders = [order(2, lines=CT_SALE, status=status, cancelled=True, test=test, created=created),
               order(1, lines=CT, status="AUTHORIZED", created=d(5))]
     snap, findings, row, _, _ = run(client, tmp_path, monkeypatch, orders)
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00", "fp_auth_uncaptured")]
+    assert summary(findings) == [("shopify-order-5001", "open", "fp_auth_uncaptured")]
     assert snap["coverage"]["payments"].get("cancelled_still_paid") == (1 if kind == "far" else None)
-    assert row["observed_usd_in_window"] == "120.00"
+    assert no_figure_in(row)
 
 
 # ==== 2. p14: an attempt matched to a paid order outside the grouping window ======================================
@@ -223,7 +224,7 @@ def test_p14_matched_outside_the_window_never_says_no_paid_order_was_matched(cli
     cause = f["cause_description"]
     assert cause.startswith(start + MATCHED_OUTSIDE + ". ")
     assert NO_REORDER not in cause
-    assert (f["evidence_class"], f["recoverable_value"]) == ("UNKNOWN", None)
+    assert kind(f) == "none"
     assert "had a later paid order of the same items matched to them" in row["markdown"]
 
 
@@ -338,10 +339,10 @@ def test_a_different_customers_same_price_no_sku_paid_order_does_not_complete_th
                                       customers={"5001": CA, "5002": CB}, **ON)
     (rec,) = snap["payments"]
     assert rec["intent_role"] == "open" and rec["same_items_paid_at"] is None
-    assert summary(findings) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    assert summary(findings) == [("shopify-order-5001", "lowered", "fp_auth_maybe_paid")]
     assert MAYBE_PAID in findings[0]["cause_description"] and NO_REORDER in findings[0]["cause_description"]
     assert snap["coverage"]["payments"]["matched_to_paid"] == {}
-    assert row["observed_usd_in_window"] is None
+    assert no_figure_in(row)
     no_id_anywhere(*everything_kept(svc, snap, findings, row))
 
 
@@ -385,11 +386,11 @@ def test_the_paid_order_completes_its_own_customers_attempt_not_the_nearest_one(
     off_snap, off, _, _, _ = run(client, tmp_path / "off", monkeypatch, orders, customers=customers)
     assert {p["order_id"]: p["intent_role"] for p in off_snap["payments"]} == {
         "shopify-order-5001": "open", "shopify-order-5002": "completed_by_paid"}
-    assert summary(off) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    assert summary(off) == [("shopify-order-5001", "lowered", "fp_auth_maybe_paid")]
     snap, findings, row, svc, _ = run(client, tmp_path / "on", monkeypatch, orders, customers=customers, **ON)
     assert {p["order_id"]: p["intent_role"] for p in snap["payments"]} == {
         "shopify-order-5001": "completed_by_paid", "shopify-order-5002": "open"}
-    assert summary(findings) == [("shopify-order-5002", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    assert summary(findings) == [("shopify-order-5002", "lowered", "fp_auth_maybe_paid")]
     assert snap["coverage"]["payments"]["matched_without_customer"] == {}
     no_id_anywhere(*everything_kept(svc, snap, findings, row))
 
@@ -401,7 +402,7 @@ def test_customer_matching_never_raises_a_class(client, tmp_path, monkeypatch):
               order(1, lines=CT, status="AUTHORIZED", created=d(5))]
     _, off, _, _, _ = run(client, tmp_path / "off", monkeypatch, orders, customers={"5001": CA, "5002": CB})
     _, on, _, _, _ = run(client, tmp_path / "on", monkeypatch, orders, customers={"5001": CA, "5002": CB}, **ON)
-    assert summary(off) == summary(on) == [("shopify-order-5001", "ESTIMATED", "120.00", "fp_auth_maybe_paid")]
+    assert summary(off) == summary(on) == [("shopify-order-5001", "lowered", "fp_auth_maybe_paid")]
 
 
 @pytest.mark.parametrize("node", [{"id": "918273645501"}, {"id": "gid://shopify/Customer/918273645501x"},
@@ -533,6 +534,6 @@ def test_a3_state_variant_swap_by_one_customer_is_still_two_observed_figures(cli
     orders = [order(2, lines=xl, status="AUTHORIZED", created=d(4)),
               order(1, lines=CT, status="AUTHORIZED", created=d(5))]
     _, findings, row, _, _ = run(client, tmp_path, monkeypatch, orders, customers={"5001": CA, "5002": CA}, **ON)
-    assert summary(findings) == [("shopify-order-5001", "OBSERVED", "120.00", "fp_auth_uncaptured"),
-                                 ("shopify-order-5002", "OBSERVED", "120.00", "fp_auth_uncaptured")]
-    assert row["observed_usd_in_window"] == "240.00"
+    assert summary(findings) == [("shopify-order-5001", "open", "fp_auth_uncaptured"),
+                                 ("shopify-order-5002", "open", "fp_auth_uncaptured")]
+    assert no_figure_in(row)

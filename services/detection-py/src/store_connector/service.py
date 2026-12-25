@@ -92,6 +92,7 @@ from typing import Callable, Optional
 import httpx
 
 from zbm_schema import Order
+from zbm_schema.money_moved import orders_without_figure
 from zbm_schema.shipping_fee import ShippingFeeRules
 
 from . import order_view
@@ -689,6 +690,9 @@ class StoreService:
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agents,
                     "customer_data": customer_data}
+        without_figure = orders_without_figure(read.orders)
+        if without_figure:                  # absent when every order may have a figure (the note is then main's)
+            coverage["orders_without_figure"] = without_figure
         hashed_extra: dict = {}
         if catalog is not None:
             complete = catalog.products_complete and catalog.collections_complete and catalog.menus_complete

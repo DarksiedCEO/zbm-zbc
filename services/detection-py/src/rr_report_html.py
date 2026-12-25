@@ -40,7 +40,7 @@ from agents.discount_misuse import ASSUMPTION as ONE_CODE_ASSUMPTION
 from store_connector.translate import AGENT_COVERAGE
 from zbm_schema.catalog import catalog_gaps
 
-HTML_VERSION = "rr-html-1"
+HTML_VERSION = "rr-html-2"
 MAX_HTML_BYTES = 5 * 1024 * 1024        # DESIGN-audit-job.md section 6: the report's limit
 MAX_LIST_ROWS = 2000                    # lines in the full list, all checks together
 SHOWN_ROWS = 5                          # lines per group before the reader is sent to the full list
@@ -487,7 +487,7 @@ def _not_checked(rep: dict, missing: list[dict]) -> str:
                         for a in missing)
         out.append("<p>These checks had no data from your store, or only part of it. Where they found nothing, that is "
                    f'because we could not look, not because all is well.</p><ul class="list">{items}</ul>')
-    notes = []
+    notes = R.without_figure_lines(rep)
     if w.get("truncated_by"):
         notes.append("Your store has more orders than one read takes, so older orders were not read. The dates at the "
                      "top show what was.")
@@ -653,7 +653,7 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
 def render_html(scan: dict, *, sample: bool = False, max_bytes: int = MAX_HTML_BYTES) -> bytes:
     """The report's bytes for one scan result. Raises ``rr_report.ReportInputError`` for a result no client report
     may be made from. ``sample``: marks the page as made-up data (the CLI only; no route sets it)."""
-    rep = R.build_report(scan)
+    rep = R.first_report(scan)
     rep["taken_at"] = scan["store_coverage"].get("taken_at")
     if not all(isinstance(rep[k], str) and rep[k] for k in ("scan_id", "shop", "snapshot_id")):
         raise R.ReportInputError("the scan does not name itself, its store or its store read")

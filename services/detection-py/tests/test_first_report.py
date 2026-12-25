@@ -58,8 +58,13 @@ def scan(tmp_path, monkeypatch) -> dict:
 
 
 def test_failed_payments_are_counted_and_carry_no_dollar_figure_anywhere(scan):
+    # A scan kept from before Dec 24 2026, when the check still gave the uncaptured amount.
+    for f in scan["findings"]:
+        if f["agent_id"] == FAILED:
+            f.update(evidence_class="OBSERVED", cause_description=f["cause_description"] + " Amount: $777.77.",
+                     recoverable_value={"amount_usd": "777.77", "classification": "observed", "confidence": "medium"})
     full = rr_report.build_report(scan)
-    assert any(r["agent_id"] == FAILED and r["amount_usd"] == "777.77" for r in full["findings"])   # it had one
+    assert any(r["agent_id"] == FAILED and r["amount_usd"] == "777.77" for r in full["findings"])
     rep = rr_report.first_report(scan)
     rows = [r for r in rep["findings"] if r["agent_id"] == FAILED]
     assert len(rows) == 3 and all(r["amount_usd"] is None and not r["quotable"] for r in rows)

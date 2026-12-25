@@ -8,6 +8,7 @@ Branch `claude/rr-int8-1-20261224`, from integration-7 `c5ccda52`. Made-up data 
 | 2 | exact numbers `020199b1` (= `f55fe574` + round 6 rule tests) | imports in `api.py`, `rr_report.py` | the round 6 code was missing and is written here: `ExactInt`, `ExactBool` on every request model; the number cap asks the schema (14,000) |
 | 3 | creds-4 `0696dc30` | none | the orchestrator's allowlist, one choke point per caller |
 | 4 | follow-up rule tests `b2370751` | none | the code is written here |
+| 5 | lane D `07e3f710` (HTML report, kept files, private link, portal page) | `devtools/rr_report.py` | both flags kept; the page renders from `first_report` |
 | - | Lane J `527ad3b7` | 5 files, two designs of the orders read (Q-I7-2) | **not merged** |
 
 ## Entry point to ledger
@@ -34,6 +35,21 @@ rr_report.build_report (every check) or rr_report.first_report (the first client
 
 Stacked discounts and broken store flows as found; failed payments as a count, with no dollar figure in any field or
 sentence; every other check listed as "not part of this first audit"; no yearly projection.
+
+## A dollar figure never exceeds money that moved (`zbm_schema/money_moved.py`)
+
+One module holds the rule; every check that prices an order asks it (`tests/test_money_moved.py` fails when one does
+not, and drives them all with every payment state and with random stores).
+
+| Order | Figure |
+|---|---|
+| partly paid, authorized, pending, expired, voided, no state given | none, in any check |
+| paid in full | stacked discounts and coupon uses: at most what the customer paid for the items; shipping: at most the money kept |
+| partly or fully refunded | refunds: at most the money refunded; shipping: at most the money kept; not in the discount check |
+
+The read counts the orders of the first row (`coverage.orders_without_figure`), and the Markdown and HTML reports say how
+many there are and why. The store connector still hands partly paid orders to the discount check (main pins that): the
+finding stays, without a figure.
 
 ## Proof
 

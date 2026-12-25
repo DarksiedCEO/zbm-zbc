@@ -22,21 +22,15 @@ rule is reported, without a figure. A paid order completes ONE attempt
 (the store connector matches it to the attempt nearest before it), and only
 inside the grouping window (AEGIS r3 F3: one window for both).
 
-Evidence (ADR 0001 "Evidence class and methodology"):
-  - FP-1, an uncaptured authorization: OBSERVED, one cart's worth per
-    intent (a lower bound when the intent holds several authorizations,
-    which may be different customers: no customer is read). ESTIMATED
-    instead when a paid order of the same items completed another attempt
-    of the intent, or when any order in which money moved shares an item
-    with an attempt of the intent inside the grouping window (AEGIS r3 F2,
-    Andre's ruling: the authorization may already be paid for), or when an
-    earlier intent with a figure may share an item (it may be the same
-    cart; an item without a sku may be any item, AEGIS r3 F1). The figure is the order's
-    merchandise amount after the discounts Shopify recorded, read off the
-    order with exact Decimal arithmetic; capturing it is a step the merchant
-    controls. No figure (UNKNOWN) when the amount is not exact, or when the
-    authorization is older than ``authorized_observed_max_age_days`` (it has
-    likely lapsed; recapture is not assumed).
+Evidence (ADR 0001 "Evidence class and methodology"): every finding is
+UNKNOWN, with no dollar figure. Andre's standing rule: a figure never
+exceeds money that moved (zbm_schema/money_moved.py), and none of these
+states is one in which the order's money moved and its amount is known.
+  - FP-1, an uncaptured authorization: the method says whether it may
+    already be paid for (an order in which money moved shares an item
+    inside the grouping window, AEGIS r3 F2, or completed another attempt
+    of the intent) or may be the same cart as an earlier one (AEGIS r3 F1).
+    Until Dec 24 2026 it carried the uncaptured amount.
   - FP-2..FP-5: UNKNOWN. What comes back depends on the customer paying
     again, which nothing in the data measures; the order value is a ceiling,
     not a recoverable amount, so no figure is claimed or written.
@@ -50,14 +44,10 @@ from datetime import datetime, timedelta, timezone
 
 from zbm_schema import (
     CauseCertainty,
-    DecisionConfidence,
     EntityType,
     EvidenceClass,
     Finding,
-    LabeledValue,
     LeakCategory,
-    ValueClassification,
-    format_money,
     new_finding,
 )
 from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS
@@ -68,40 +58,37 @@ AGENT_ID = "failed-payments-v1"
 CUSTOMER_NOT_COLLECTED = "not-collected"  # the store connector collects no customer (ADR 0020 section 6)
 DEFAULT_RULES = FailedPaymentRules()
 
+NOT_MOVED = "No dollar figure: the payment was approved and never captured, so no money has moved."
 METHOD_AUTH_NET = (
     "fp_auth_uncaptured",
-    "Observed: the order's line prices times quantities minus the discounts the store recorded (which may include "
-    "shipping discounts), exact Decimal arithmetic on the order's own records. Shipping and any tax added on top are "
-    "not read, so the figure is at most the authorized amount. One figure per purchase intent: the largest "
-    "still-capturable authorization among the attempts with the same items; the others are listed, never added. "
-    "Recoverable by capturing the authorization before the payment provider lets it lapse.",
+    f"{NOT_MOVED} One finding per purchase intent: the largest still-capturable authorization among the attempts with "
+    "the same items; the others are listed. Capturing it before the payment provider lets it lapse collects the "
+    "payment.",
 )
 METHOD_AUTH_MAYBE_PAID = (
     "fp_auth_maybe_paid",
-    "Estimated: the same arithmetic as fp_auth_uncaptured, but a paid or partly paid order (a cancelled one that the "
-    "store still marks paid counts: its money was not refunded) that shares an item with "
-    "this purchase was placed within the grouping window, so this authorization may already be paid for (capturing it "
-    "would charge the customer twice) or may be another customer's order; no customer is read, so it cannot be told. "
-    "Check before capturing.",
+    f"{NOT_MOVED} A paid or partly paid order (a cancelled one that the store still marks paid counts: its money was "
+    "not refunded) that shares an item with this purchase was placed within the grouping window, so this authorization "
+    "may already be paid for (capturing it would charge the customer twice) or may be another customer's order; no "
+    "customer is read, so it cannot be told. Check before capturing.",
 )
 # Q-I8b: the same method when the store read compared customers (records carry customer_compared). The check itself
 # still never sees a customer, and "maybe paid" never looks at customers (they are never used to clear it).
 METHOD_AUTH_MAYBE_PAID_CUSTOMER = (
     METHOD_AUTH_MAYBE_PAID[0],
-    "Estimated: the same arithmetic as fp_auth_uncaptured, but a paid or partly paid order (a cancelled one that the "
-    "store still marks paid counts: its money was not refunded) that shares an item with "
-    "this purchase was placed within the grouping window, so this authorization may already be paid for (capturing it "
-    "would charge the customer twice) or may be another customer's order; the customer's id is compared only to match "
-    "a paid order to the same customer's attempt, never to clear this, so it cannot be told. Check before capturing.",
+    f"{NOT_MOVED} A paid or partly paid order (a cancelled one that the store still marks paid counts: its money was "
+    "not refunded) that shares an item with this purchase was placed within the grouping window, so this authorization "
+    "may already be paid for (capturing it would charge the customer twice) or may be another customer's order; the "
+    "customer's id is compared only to match a paid order to the same customer's attempt, never to clear this, so it "
+    "cannot be told. Check before capturing.",
 )
 # The note on several open authorizations of one purchase, with the read's customer comparison off / on (Q-I8b).
 OPEN_AUTHS_NOTE = "possibly different customers (no customer is read)"
 OPEN_AUTHS_NOTE_CUSTOMER = "possibly different customers (customer ids are compared only to match paid orders)"
 METHOD_AUTH_SAME_CART = (
     "fp_auth_maybe_same_cart",
-    "Estimated: the same arithmetic as fp_auth_uncaptured, but an earlier purchase with a dollar figure shares an item "
-    "with this one within the grouping window, so both may be one customer's cart (a retry with changed items or "
-    "prices). Counted apart from the observed figures so one purchase is never charged twice there.",
+    f"{NOT_MOVED} An earlier uncaptured purchase shares an item with this one within the grouping window, so both may "
+    "be one customer's cart (a retry with changed items or prices).",
 )
 METHOD_AUTH_LAPSED = (
     "fp_auth_likely_lapsed",
@@ -222,7 +209,7 @@ class _Pick:
 
     rep: OrderPaymentState
     members: list[OrderPaymentState]
-    figure: bool                 # rep is a capturable authorization: the intent's figure is its amount
+    capturable: bool              # rep is a capturable authorization with an exact amount (it orders the attempts)
     open_auths: int              # uncaptured authorizations in the intent not completed by a paid order (any age)
     completed: int               # attempts of the intent a paid order completed
     maybe_paid: bool = False     # AEGIS r3 F2: an order in which money moved may share an item, inside the window
@@ -242,7 +229,7 @@ def _pick(members: list[OrderPaymentState], as_of: datetime, rules: FailedPaymen
         if not due:
             return None
         rep = max(due, key=_order_key)
-    return _Pick(rep=rep, members=members, figure=bool(capturable),
+    return _Pick(rep=rep, members=members, capturable=bool(capturable),
                  open_auths=sum(1 for m in open_ if m.financial_status == PaymentState.AUTHORIZED),
                  completed=len(members) - len(open_), maybe_paid=any(_maybe_paid(m, window) for m in members))
 
@@ -261,7 +248,7 @@ def _mark_same_cart(picks: list[_Pick]) -> None:
     The earlier intent named is, as before, the latest-ending one holding the first of this intent's sku keys that an
     earlier one holds; failing that (an item without a sku on one side only), the latest-ending one."""
     latest_end: dict[str, tuple[datetime, str]] = {}    # sku key -> (end of the latest such intent, its order id)
-    for pick in sorted((p for p in picks if p.figure), key=lambda p: _order_key(p.members[0])):
+    for pick in sorted((p for p in picks if p.capturable), key=lambda p: _order_key(p.members[0])):
         end = pick.members[-1].placed_at
         keys = pick.rep.sku_keys
         seen = next((latest_end[k] for k in keys if k in latest_end), None)
@@ -283,7 +270,7 @@ def _ids(ids: list[str], shown: int) -> str:
     return f"{text} and {rest} more" if text and rest else text or f"{rest} orders"
 
 
-def _intent_text(pick: _Pick, amount: str | None, *, shown: int = 2) -> str:
+def _intent_text(pick: _Pick, *, shown: int = 2) -> str:
     """What the finding says about the rest of its purchase intent (the evidence)."""
     others = [m.order_id for m in reversed(pick.members) if m is not pick.rep]
     text = ""
@@ -292,18 +279,18 @@ def _intent_text(pick: _Pick, amount: str | None, *, shown: int = 2) -> str:
     if pick.open_auths > 1:
         note = OPEN_AUTHS_NOTE_CUSTOMER if pick.rep.customer_compared else OPEN_AUTHS_NOTE
         text += f" {pick.open_auths} uncaptured authorizations, {note}"
-        text += f"; one cart is counted: at least ${amount} for all of them." if amount else "."
-    if pick.completed and amount:
+        text += "; reported as one purchase." if pick.capturable else "."
+    if pick.completed and pick.capturable:
         text += (f" A paid order of the same items completed {pick.completed} attempt(s) of this purchase: this "
                  "authorization may be its leftover; check before capturing.")
     elif pick.completed:
         text += f" A paid order of the same items completed {pick.completed} other attempt(s) of this purchase."
-    if pick.maybe_paid and amount and not pick.completed:
+    if pick.maybe_paid and pick.capturable and not pick.completed:
         text += (" A paid or partly paid order sharing an item was placed within the grouping window: this "
                  "authorization may already be paid for; check before capturing.")
-    if pick.same_cart_as is not None and amount:
+    if pick.same_cart_as is not None and pick.capturable:
         same = pick.same_cart_as if shown else "an earlier purchase"
-        text += f" May be the same cart as {same} (shares an item): estimated."
+        text += f" May be the same cart as {same} (shares an item)."
     return text
 
 
@@ -319,7 +306,7 @@ def _paid_match_text(p: OrderPaymentState, window: timedelta) -> str:
             f"{_days(window)}-day grouping window, so it is not counted as completing this purchase")
 
 
-def _cause(p: OrderPaymentState, age_days: int, amount: str | None, *, lapsed: bool, window: timedelta) -> str:
+def _cause(p: OrderPaymentState, age_days: int, *, lapsed: bool, window: timedelta) -> str:
     placed = p.placed_at.astimezone(timezone.utc).date().isoformat()
     when = f"placed {placed} UTC, {age_days} days before the store read"
     no_reorder = _paid_match_text(p, window)
@@ -327,13 +314,9 @@ def _cause(p: OrderPaymentState, age_days: int, amount: str | None, *, lapsed: b
         if lapsed:
             return (f"Payment authorized but never captured ({when}); {no_reorder}. "
                     "Authorization likely expired; recapture not assumed, so no recoverable amount is claimed.")
-        text = (f"Payment authorized but never captured ({when}); {no_reorder}. "
+        return (f"Payment authorized but never captured ({when}); {no_reorder}. "
                 "An authorization lapses after a period the payment provider sets; capturing it before then "
-                "collects the payment.")
-        if amount is not None:
-            text += (f" Uncaptured merchandise amount after recorded order discounts (may include shipping "
-                     f"discounts): ${amount}, at most the authorized amount.")
-        return text
+                "collects the payment. No amount is claimed: no money has moved.")
     if p.financial_status == PaymentState.PENDING:
         return (f"Order still waiting for payment ({when}); {no_reorder}. "
                 "No recoverable amount is claimed.")
@@ -348,38 +331,27 @@ def _cause(p: OrderPaymentState, age_days: int, amount: str | None, *, lapsed: b
             "amount is claimed.")
 
 
-def _value(pick: _Pick) -> tuple[EvidenceClass, LabeledValue | None, tuple[str, str] | None]:
-    """(evidence class, labelled value, methodology) of an intent's finding; no value: the methodology is the
-    no-figure one of the attempt's own state, chosen by the caller."""
+def _method(pick: _Pick, *, lapsed: bool) -> tuple[str, str]:
+    """(methodology id, text) of an intent's finding. None of them carries a dollar figure."""
     p = pick.rep
-    if pick.figure and (pick.completed or pick.maybe_paid or pick.same_cart_as is not None):
-        maybe_paid = METHOD_AUTH_MAYBE_PAID_CUSTOMER if p.customer_compared else METHOD_AUTH_MAYBE_PAID
-        method = maybe_paid if pick.completed or pick.maybe_paid else METHOD_AUTH_SAME_CART
-        return EvidenceClass.ESTIMATED, LabeledValue(amount_usd=p.merchandise_net_usd,
-                                                     classification=ValueClassification.ATTRIBUTED,
-                                                     confidence=DecisionConfidence.LOW), method
-    if pick.figure:
-        return EvidenceClass.OBSERVED, LabeledValue(amount_usd=p.merchandise_net_usd,
-                                                    classification=ValueClassification.OBSERVED,
-                                                    confidence=DecisionConfidence.MEDIUM), METHOD_AUTH_NET
-    return EvidenceClass.UNKNOWN, None, None
+    if pick.capturable and (pick.completed or pick.maybe_paid):
+        return METHOD_AUTH_MAYBE_PAID_CUSTOMER if p.customer_compared else METHOD_AUTH_MAYBE_PAID
+    if pick.capturable:
+        return METHOD_AUTH_SAME_CART if pick.same_cart_as is not None else METHOD_AUTH_NET
+    if p.financial_status == PaymentState.AUTHORIZED:
+        return METHOD_AUTH_LAPSED if lapsed else METHOD_AUTH_NO_FIGURE
+    return METHOD_NO_FIGURE[p.financial_status]
 
 
 def _finding(pick: _Pick, *, client_id: str, as_of: datetime, rules: FailedPaymentRules) -> Finding:
     p = pick.rep
     lapsed = p.financial_status == PaymentState.AUTHORIZED and not _observed_window_open(p, as_of, rules)
-    evidence, value, method = _value(pick)
-    if method is None:
-        if p.financial_status == PaymentState.AUTHORIZED:
-            method = METHOD_AUTH_LAPSED if lapsed else METHOD_AUTH_NO_FIGURE
-        else:
-            method = METHOD_NO_FIGURE[p.financial_status]
-    amount = format_money(value.amount_usd) if value is not None else None
+    method = _method(pick, lapsed=lapsed)
     certainty = CauseCertainty.UNCERTAIN if p.financial_status == PaymentState.VOIDED else CauseCertainty.NAMED
-    cause = _cause(p, _days(as_of - p.placed_at), amount, lapsed=lapsed, window=intent_window(rules))
-    evidence_text = _intent_text(pick, amount)
+    cause = _cause(p, _days(as_of - p.placed_at), lapsed=lapsed, window=intent_window(rules))
+    evidence_text = _intent_text(pick)
     if len(cause) + len(evidence_text) > CAUSE_DESCRIPTION_MAX_CHARS:
-        evidence_text = _intent_text(pick, amount, shown=0)      # counts only: the text always fits its limit
+        evidence_text = _intent_text(pick, shown=0)      # counts only: the text always fits its limit
     cause += evidence_text
     return new_finding(
         client_id=client_id,
@@ -390,8 +362,8 @@ def _finding(pick: _Pick, *, client_id: str, as_of: datetime, rules: FailedPayme
         customer_id=CUSTOMER_NOT_COLLECTED,
         cause_certainty=certainty,
         cause_description=cause,
-        recoverable_value=value,
-        evidence_class=evidence,
+        recoverable_value=None,
+        evidence_class=EvidenceClass.UNKNOWN,
         methodology_id=method[0],
         methodology=method[1],
     )

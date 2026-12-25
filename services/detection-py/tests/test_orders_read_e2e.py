@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 import _shipfee_fixtures as sfx
 import api
 from _order_read_fakes import AnyFormShopify, repeat_on_page_two
+from _payment_kind import kind
 from _store_fakes import NOW, TOKEN, AllowCompliance, Clock, MemoryLedger, conn, money, order
 from _store_fakes import write_connections, write_secret
 from conftest import TEST_SERVICE_TOKEN
@@ -70,8 +71,6 @@ def test_failed_payments_route_gets_no_figure_for_an_order_read_authorized_then_
     r = client.post("/agents/failed-payments/detect", headers=AUTH,
                     json={"client_id": "acme", "as_of": snap["coverage"]["taken_at"], "payments": snap["payments"]})
     assert r.status_code == 200, r.text
-    figures = {f["entity_id"]: f["recoverable_value"]["amount_usd"] for f in r.json()["findings"]
-               if f.get("recoverable_value")}
-    assert "shopify-order-5001" not in figures
-    assert figures.get("shopify-order-5006") == "70.00"          # the consistent attempt is still reported
+    kinds = {f["entity_id"]: kind(f) for f in r.json()["findings"]}
+    assert kinds == {"shopify-order-5006": "open"}               # only the consistent attempt is reported
     assert snap["coverage"]["payments"]["left_out"] == {"order_copies_conflict": 1}

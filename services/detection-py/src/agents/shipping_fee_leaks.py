@@ -46,7 +46,8 @@ from zbm_schema import (
     new_finding,
     quantize_money,
 )
-from zbm_schema.shipping_fee import CAPTURED, OrderFinancialStatus, ShipFeeOrderRecord, ShippingFeeRules
+from zbm_schema.money_moved import no_figure_reason
+from zbm_schema.shipping_fee import CAPTURED, ShipFeeOrderRecord, ShippingFeeRules
 
 AGENT_ID = "shipping-fee-leaks-v1"
 METHOD_FLOOR = "ship_below_floor"
@@ -97,10 +98,9 @@ def _unique(records: list[ShipFeeOrderRecord]) -> list[ShipFeeOrderRecord]:
     return [by_id[k] for k in sorted(by_id)]
 
 
-# Statuses the rules score: money taken, and the amount taken readable from the record. PARTIALLY_PAID is captured but
-# the amount received is not a field the query reads, so no figure can be bounded by it: not checked (counted at
-# translation as ``not_checked``).
-SCORED = CAPTURED - {OrderFinancialStatus.PARTIALLY_PAID}
+# Statuses the rules score: money taken, and a state in which a figure is allowed (zbm_schema/money_moved.py, the one
+# owner of that rule). PARTIALLY_PAID is captured and not allowed: counted at translation as ``not_checked``.
+SCORED = frozenset(s for s in CAPTURED if no_figure_reason(s.value) is None)
 
 
 def money_kept(r: ShipFeeOrderRecord) -> Decimal:

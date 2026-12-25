@@ -28,6 +28,7 @@ import pytest
 
 import _shipfee_fixtures as sfx
 from _order_read_fakes import AnyFormShopify, repeat_on_page_two, run_sync
+from _payment_kind import kind
 from _store_fakes import NOW, code_app, money, order
 from agents import failed_payments as fp
 from agents import shipping_fee_leaks as sf
@@ -65,9 +66,12 @@ def _ship_figures(snap) -> dict:
 
 
 def _pay_figures(snap) -> list:
+    """(order, kind, its record's merchandise amount) of each open or lowered finding. The finding itself carries no
+    figure (tests/_payment_kind.py); the record's amount keeps these comparisons as strong as they were."""
     recs = [OrderPaymentState.model_validate(r) for r in snap["payments"]]
-    return [(f.entity_id, getattr(f.evidence_class, "value", f.evidence_class), Decimal(f.recoverable_value.amount_usd))
-            for f in fp.detect(recs, client_id="acme-fake", as_of=NOW) if f.recoverable_value is not None]
+    net = {r.order_id: r.merchandise_net_usd for r in recs}
+    return [(f.entity_id, kind(f), Decimal(net[f.entity_id]))
+            for f in fp.detect(recs, client_id="acme-fake", as_of=NOW) if kind(f) != "none"]
 
 
 # ---- the view itself -------------------------------------------------------------------------------------------
@@ -170,7 +174,7 @@ def test_a_conflicted_paid_copy_still_completes_or_lowers_an_attempt_of_the_same
     pager = repeat_on_page_two(lambda n: dict(n, displayFinancialStatus="PARTIALLY_REFUNDED"), 0, 1)
     snap = run_sync(AnyFormShopify(ns, pager=pager), rules=True, **ALL_ON)[3]
     assert snap["coverage"]["payments"]["left_out"][CONFLICT] == 1
-    assert ("shopify-order-5002", "OBSERVED") not in {(e, c) for e, c, _ in _pay_figures(snap)}
+    assert ("shopify-order-5002", "open") not in {(e, c) for e, c, _ in _pay_figures(snap)}
 
 
 # ---- randomised: across many reads, a conflicted read never claims more than ANY way of resolving it -------------
@@ -222,7 +226,7 @@ def test_random_ship_fee_reads_never_claim_more_than_any_resolution():
 
 
 def _rank(cls: str) -> int:
-    return {"OBSERVED": 2, "ESTIMATED": 1}.get(cls, 0)
+    return {"open": 2, "lowered": 1}.get(cls, 0)
 
 
 def test_random_payment_reads_never_claim_more_than_any_resolution():
@@ -245,10 +249,10 @@ def test_random_payment_reads_never_claim_more_than_any_resolution():
         conflicted = {"shopify-order-" + oid for oid, r in repeats.items()
                       if r != next(n for n in store if n["legacyResourceId"] == oid)}
         assert not conflicted & {e for e, _, _ in got}, case
-        observed = sum((a for _, c, a in got if c == "OBSERVED"), Decimal("0"))
+        observed = sum((a for _, c, a in got if c == "open"), Decimal("0"))
         for res in _resolutions(store, repeats):
             want = _pay_figures(run_sync(AnyFormShopify(res), **ALL_ON)[3])
-            assert observed <= sum((a for _, c, a in want if c == "OBSERVED"), Decimal("0")), case
+            assert observed <= sum((a for _, c, a in want if c == "open"), Decimal("0")), case
 
 
 # ---- the cross-order checks (baselines over many orders) fail closed on a conflict --------------------------------

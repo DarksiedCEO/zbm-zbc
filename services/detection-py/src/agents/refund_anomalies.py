@@ -51,6 +51,7 @@ from zbm_schema import (
     quantize_money,
 )
 from zbm_schema.limits import ID_MAX_CHARS, ID_PATTERN
+from zbm_schema.money_moved import no_figure_reason
 from zbm_schema.refunds import CAPTURED_STATUSES, OrderRefundRecord, RefundAnomalyRules
 
 AGENT_ID = "refund-anomalies-v1"
@@ -58,6 +59,7 @@ METHOD_SKU = "refund_sku_rate"
 METHOD_OVER = "refund_over_items"
 METHOD_CODE = "refund_code_rate"
 METHOD_NO_UNITS = "refund_no_units"
+METHOD_OVER_NO_FIGURE = "refund_over_not_paid"
 
 METHODOLOGY_SKU = (
     "Units of this SKU refunded (ordered minus current quantity) over units sold, on paid, uncancelled, unedited "
@@ -73,6 +75,10 @@ METHODOLOGY_SKU_NO_FIGURE = (
     "and when the rate is at least the set multiple of, and the set points above, the baseline. No figure: no money "
     "was refunded for these units (an exchange or a removal with nothing refunded), the money refunded cannot be "
     "told apart from other refunds on the same orders, or the value is beyond the money range."
+)
+METHODOLOGY_OVER_NO_FIGURE = (
+    "Order's refunded total above its item value plus the shipping and tax allowance, on an order whose payment did "
+    "not fully arrive. No dollar figure: how much the customer has paid is not read."
 )
 METHODOLOGY_OVER = (
     "Order's refunded total (Shopify totalRefundedSet) minus its item value (each line's quantity x original unit "
@@ -173,6 +179,9 @@ def _order_finding(r: OrderRefundRecord, client_id: str, rules: RefundAnomalyRul
             # Cents toward zero (AEGIS round 2, item 2); refunded and items are whole cents, so the excess shown
             # equals refunded - items - (the allowance rounded up), the text's own arithmetic.
             excess = _cents_down(r.refunded_usd - items - allowance)
+            why = no_figure_reason(r.financial_status.value)
+            if excess > 0 and why is not None:
+                return _over_no_figure_finding(r, client_id, why)
             if excess > 0:
                 shown = quantize_money(allowance.quantize(Decimal("0.01"), rounding=ROUND_UP))
                 return _over_finding(r, client_id, items, shown, excess)
@@ -197,6 +206,16 @@ def _over_finding(r: OrderRefundRecord, client_id: str, items: Decimal, allowanc
         recoverable_value=LabeledValue(amount_usd=excess, classification=ValueClassification.ATTRIBUTED,
                                        confidence=DecisionConfidence.MEDIUM),
         evidence_class=EvidenceClass.ESTIMATED, methodology_id=METHOD_OVER, methodology=METHODOLOGY_OVER)
+
+
+def _over_no_figure_finding(r: OrderRefundRecord, client_id: str, why: str) -> Finding:
+    cause = (f"More was refunded on this order than its items cost plus an allowance for shipping and tax. No dollar "
+             f"figure: {why}.{' The order was cancelled.' if r.cancelled else ''}")
+    return new_finding(
+        client_id=client_id, agent_id=AGENT_ID, leak_category=LeakCategory.REFUND_ANOMALY,
+        entity_type=EntityType.ORDER, entity_id=r.order_id, customer_id="not-collected",
+        cause_certainty=CauseCertainty.NAMED, cause_description=cause, evidence_class=EvidenceClass.UNKNOWN,
+        methodology_id=METHOD_OVER_NO_FIGURE, methodology=METHODOLOGY_OVER_NO_FIGURE)
 
 
 def _no_units_finding(r: OrderRefundRecord, client_id: str) -> Finding:
@@ -224,6 +243,7 @@ NOT_ATTRIBUTABLE = {
     "refund_below_price": "refund below the units' price paid",
     "refund_above_price_and_tax": "refund above their price plus tax",
     "no_paid_units": "free units",
+    "payment_incomplete": "order not fully paid",
 }
 
 
@@ -248,6 +268,8 @@ def _attribute(r: OrderRefundRecord, rules: RefundAnomalyRules) -> _Attribution:
     refunded = Fraction(r.refunded_usd)
     if not off or refunded == 0:
         return _Attribution(skus, Fraction(0), None)
+    if no_figure_reason(r.financial_status.value) is not None:
+        return _Attribution(skus, Fraction(0), "payment_incomplete")
     if len(skus) != 1 or "" in skus:
         return _Attribution(skus, Fraction(0), "several_skus")
     paid = sum((li.net_unit_price_usd * li.units_refunded_or_removed for li in off), Fraction(0))

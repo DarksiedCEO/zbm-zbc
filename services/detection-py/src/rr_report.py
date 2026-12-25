@@ -30,6 +30,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from zbm_schema.catalog import CATALOG_GAP_SPECS, CatalogCountsError, catalog_gaps
 from zbm_schema.payments import MAX_INTENT_WINDOW_DAYS
 from zbm_schema.money import WIRE_PATTERN, money_context, sum_money
+from zbm_schema.money_moved import NO_FIGURE
 
 AGENT_TITLES = {
     "discount-misuse-v1": "Stacked discount codes",
@@ -495,6 +496,7 @@ def _build_scan_report(scan: dict) -> dict:
         "data_source": src, "snapshot_id": scan.get("store_snapshot_id"), "api_version": cov.get("api_version"),
         "window": window, "window_days": window_days, "window_basis": window_basis, "counts": cov.get("counts") or {},
         **{key: cov[lane] for lane, key in LANE_COUNTS.items() if isinstance(cov.get(lane), dict)},
+        **({"orders_without_figure": _without_figure(cov)} if "orders_without_figure" in cov else {}),
         "agents": agents, "findings": rows, "projections": projections,
         "overlapping_entities": sorted(overlap_entities),
         "evidence_counts": {k: sum(1 for r in rows if r["evidence_class"] == k)
@@ -530,7 +532,8 @@ def first_report(scan: dict) -> dict:
         claims[(r.get("entity_type", "order"), r["entity_id"])].add(r["agent_id"])
     for r in rows:
         r["also_claimed_by_another_agent"] = len(claims[(r.get("entity_type", "order"), r["entity_id"])]) > 1
-        if r["agent_id"] in COUNT_ONLY_AGENTS:
+        if r["agent_id"] in COUNT_ONLY_AGENTS and (r["amount_usd"] is not None or "$" in r["cause"] + r["methodology"]):
+            # a scan kept from before the check itself stopped giving the amount
             r.update(evidence_class="UNKNOWN", amount_usd=None, classification=None, confidence=None, quotable=False,
                      cause=COUNT_ONLY_CAUSE, methodology=COUNT_ONLY_METHODOLOGY)
     no_figures = {"observed_usd_in_window": None, "estimated_usd_in_window": None, "modeled_usd_in_window": None}
@@ -549,6 +552,27 @@ def first_report(scan: dict) -> dict:
                overlapping_entities=sorted({r["entity_id"] for r in rows if r["also_claimed_by_another_agent"]}),
                evidence_counts={k: sum(1 for r in rows if r["evidence_class"] == k) for k in rep["evidence_counts"]})
     return out
+
+
+def _without_figure(cov: dict) -> dict[str, int]:
+    """The coverage note's count of orders that get no figure in any check. A state or number this report cannot say
+    refuses the report: the count explains figures that are missing, so it is never dropped."""
+    counts = cov["orders_without_figure"]
+    if not isinstance(counts, dict) or not counts or not all(
+            k in NO_FIGURE and type(v) is int and v > 0 for k, v in counts.items()):
+        raise ReportInputError("the count of orders without a figure is not readable")
+    return dict(sorted(counts.items()))
+
+
+def without_figure_lines(rep: dict) -> list[str]:
+    """How many orders get no dollar figure in any check, and why. The same sentences in every form of the report."""
+    counts = rep.get("orders_without_figure")
+    if not counts:
+        return []
+    n = sum(counts.values())
+    why = "; ".join(f"{v:,} {k.replace('_', ' ')} ({NO_FIGURE[k]})" for k, v in counts.items())
+    return [f"{n:,} order{' gets' if n == 1 else 's get'} no dollar figure in any check, because a figure is never "
+            f"more than the money that moved: {why}."]
 
 
 def _check_catalog_counts(cov: dict) -> None:
@@ -625,7 +649,7 @@ def render_markdown(rep: dict) -> str:
          f"{sum((c.get('orders_excluded') or {}).values())} left out (below).",
          *_catalog_lines(rep.get("catalog_counts")), *_refund_lines(rep.get("refund_counts")),
          *_revenue_lines(rep.get("revenue_counts")), *_shipping_fee_lines(rep.get("shipping_fee_counts")),
-         *_payment_lines(rep.get("payment_counts")), ""]
+         *_payment_lines(rep.get("payment_counts")), *(f"- {line}" for line in without_figure_lines(rep)), ""]
     if c.get("orders_excluded"):
         L += ["| Left out because | Orders |", "|---|---|"]
         L += [f"| {k.replace('_', ' ')} | {v} |" for k, v in c["orders_excluded"].items()]

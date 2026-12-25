@@ -430,7 +430,7 @@ def test_a_refusal_on_page_two_drops_the_ids_already_read_and_compares_no_custom
     full_on, full_on_findings, _, _ = run_fake(client, tmp_path / "full", monkeypatch,
                                                CustomerShopify(orders=orders, customers=customers),
                                                payment_customer_matching_enabled=True)
-    assert off == [] and summary(full_on_findings) == [("shopify-order-5001", "ESTIMATED", "120.00",
+    assert off == [] and summary(full_on_findings) == [("shopify-order-5001", "lowered",
                                                         "fp_auth_maybe_paid")]
     fake = RefusingShopify(orders=orders, customers=customers, answer=gql_error("ACCESS_DENIED"),
                            from_offset=m.ORDERS_PAGE_SIZE)

@@ -17,6 +17,8 @@ from pydantic import ValidationError
 
 from zbm_schema import Order
 from zbm_schema.coupons import CouponUse, code_key
+from zbm_schema.money import money_context, quantize_money
+from zbm_schema.money_moved import capped, no_figure_reason
 
 from . import shopify_models as m
 
@@ -33,11 +35,19 @@ COVERAGE_WHY_OVER_CAP = (f"the read holds more discount-code uses than one check
 
 
 def _sole_code_amounts(orders: list[Order]) -> dict[str, tuple[str, Decimal]]:
-    """{order id: (code, recorded USD)} for analysed orders whose only discount is one code with a positive amount."""
+    """{order id: (code, USD)} for analysed orders whose only discount is one code with a positive amount: what the
+    store recorded for it, at most what the customer paid for the items (zbm_schema/money_moved.py). An order whose
+    payment did not fully arrive has none; its use of the code still counts."""
     out: dict[str, tuple[str, Decimal]] = {}
     for o in orders:
-        if len(o.discounts) == 1 and o.discounts[0].recorded_usd is not None and o.discounts[0].recorded_usd > 0:
-            out[o.order_id] = (o.discounts[0].code, o.discounts[0].recorded_usd)
+        if len(o.discounts) != 1 or o.discounts[0].recorded_usd is None or no_figure_reason(o.status) is not None:
+            continue
+        recorded = o.discounts[0].recorded_usd
+        with money_context():
+            paid = quantize_money(max(o.subtotal_usd - recorded, Decimal(0)))
+        amount = capped(recorded, paid)
+        if amount > 0:
+            out[o.order_id] = (o.discounts[0].code, amount)
     return out
 
 

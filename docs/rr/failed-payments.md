@@ -5,6 +5,13 @@ on). Read-only. No new Shopify scope, no new query field: every input below is a
 fetches under ADR 0020 (`read_orders`, optionally `read_all_orders`), in `ORDERS_QUERY`
 (`services/detection-py/src/store_connector/shopify_models.py`).
 
+> **No dollar figure since Dec 24 2026** (`zbm_schema/money_moved.py`). An authorization that was never captured is
+> money that has not moved, so no finding of this check carries a figure, in any field or sentence. Everything below
+> about *which* attempt stands for a purchase still holds and is read from the methodology id: `fp_auth_uncaptured`
+> (was OBSERVED), `fp_auth_maybe_paid` and `fp_auth_maybe_same_cart` (were ESTIMATED). Where this page speaks of a
+> figure, an OBSERVED or ESTIMATED class or an amount in the text, it describes the check before that date; "Dollar
+> figure method" now only decides which attempt is the largest.
+
 Scope note. `agents/renewal_never_triggered.py` records that "payment/dunning recovery" was once out of scope for
 Revenue Recovery. The Lane A brief (Dec 8 2026) puts "failed payments" in the leak-finder lane, so this check is
 built; whether it ships is Andre's call (question Q-I2 in `/home/claude/briefs/failedpay-questions.md`).
@@ -101,7 +108,7 @@ even when the read was cut short (an order created before the oldest one read is
 
 ## Purchase intents (AEGIS rounds 1-3; Andre's rulings of Dec 9 2026 for round 3)
 
-Guiding rules (Andre's): a dollar figure never exceeds money that actually moved or was authorized; when in doubt the
+Guiding rules (Andre's): a dollar figure never exceeds money that actually moved (this page said "or was authorized" until Dec 24 2026; see the box above); when in doubt the
 evidence class is lowered; and a real failure never vanishes silently from the report (a hidden failure is as bad as
 a double count). Round 1 grouped same-items attempts and reported an intent by its LATEST attempt; AEGIS round 2
 showed that a later pending, voided, expired, too-young or excluded attempt then hid a capturable authorization

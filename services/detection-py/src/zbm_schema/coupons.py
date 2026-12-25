@@ -50,8 +50,10 @@ class CouponUse(BaseModel):
     placed_at: AwareDatetime
     code: CouponCode
     # What Shopify recorded for this code on this order, USD, set only when the code is the order's ONLY discount
-    # and the order's discounts are exactly attributable (the orders store_connector.translate analyses). None
-    # otherwise: a stacked order's dollars belong to discount-misuse-v1's figure and are never counted twice.
+    # and the order's discounts are exactly attributable (the orders store_connector.translate analyses). At most what
+    # the customer paid for the items, and None for an order whose payment did not fully arrive
+    # (zbm_schema/money_moved.py). None otherwise: a stacked order's dollars belong to discount-misuse-v1's figure and
+    # are never counted twice.
     sole_code_discount_usd: PositiveMoney | None = None
 
 
