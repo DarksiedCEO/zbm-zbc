@@ -159,6 +159,8 @@ def test_an_end_that_had_no_sure_time_gets_one_within_the_hour_and_the_files_go(
     desk.tick()
     assert (j.state, j.since) == ("CLOSED_BY_ANDRE", None)
     w.clock.at = w.clock.true
+    desk.nudge(job)  # a look before the date is there
+    desk.tick()
     for _ in range(12):
         w.clock.advance(minutes=10)
         desk.tick()
