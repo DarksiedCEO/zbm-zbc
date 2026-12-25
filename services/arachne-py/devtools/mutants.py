@@ -99,6 +99,7 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
     ]),
     "engine      ": (["test_incremental.py"], [
         ('and row["status"] == page["status"]:', ":"),
+        ("with self.store.tx():                          # looked", "if True:  # looked"),
     ]),
     "extract": (["test_extract.py"], [
         ("self._close_link()                             #", "pass  #"),
@@ -317,6 +318,7 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
 # The one test that should notice (a pytest -k expression), for changes whose files take minutes. If it stays green, the
 # whole files run after all: this only saves time.
 FIRST: dict[str, str] = {
+    'with self.store.tx():                          # looked': 'too_many',
     'if again and row["attempts"] < self.config.tries:': 'tried_again',
     'if row["read_attempts"] > READ_TRIES:': 'kills_its_reader_twice',
     'chain >= self.config.chain_max': 'calendar_without_end',
