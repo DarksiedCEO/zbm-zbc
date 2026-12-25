@@ -39,7 +39,10 @@ def reasons(result: crawl_rules.Result, rule: str) -> list[str]:
 def test_a_clean_complete_crawl_finds_nothing_and_says_so() -> None:
     result = crawl()
     assert found(result) == {} and [r.rule for r in result.looked] == list(RULES)
-    assert {r.state for r in result.looked} == {State.NONE_FOUND} and not result.not_judged
+    # what is made only for Google stays unseen on any site, and the report says so
+    assert {r.rule for r in result.looked if r.state != State.NONE_FOUND} == {"bot_content_differs"}
+    assert [(n.rule, n.count) for n in result.not_judged] == [("bot_content_differs", 1)]
+    assert "only for Google" in result.not_judged[0].reason and state(result, "bot_content_differs") == State.PARTLY
 
 
 def test_an_unfinished_crawl_is_never_none_found() -> None:

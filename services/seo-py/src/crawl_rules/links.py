@@ -181,6 +181,7 @@ SEEN: dict[str, Callable[[Record], str]] = {
 
 def bot_content_differs(site: Site, desk: Desk) -> None:
     site.unread(desk)
+    desk.skip("", "pages made only for Google cannot be seen, because our crawler says who it is")  # so never NONE_FOUND
     found = []
     for p in site.pages:
         look = p.r["second_look"] or {"state": "NOT_CHECKED", "why": "NOT_CHOSEN"}
