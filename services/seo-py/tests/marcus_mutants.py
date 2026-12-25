@@ -1,11 +1,14 @@
 """Mutants of Marcus's rules: each is one rule broken on purpose, and the Marcus tests must notice it. Not collected by
 pytest. Works on a copy in an empty folder of its own, one process at a time:
 
-    python -B tests/marcus_mutants.py <new work folder> [file, e.g. gap.py]
+    python -B tests/marcus_mutants.py <new work folder> [--file gap.py] [--first 0] [--max-load 12]
+
+It stops before a mutant when the machine's one-minute load is over --max-load, and names the number to go on from.
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import subprocess
@@ -167,7 +170,7 @@ MUTANTS = (
      'p.disclosed_on_the_page is True and p.marked_sponsored is True',
      'p.disclosed_on_the_page is True or p.marked_sponsored is True',
      'half-open sponsorship'),
-    ('pacing.py', 'if p.money_or_goods is True and not', 'if False and not', 'bought links'),
+    ('pacing.py', 'if p.money_or_goods is True:', 'if False:', 'bought links'),
     ('pacing.py', 'if p.in_return is True:', 'if False:', 'exchange'),
     ('pacing.py',
      'p.site_in_a_network is True or seller_signs',
@@ -196,43 +199,67 @@ MUTANTS = (
      'a directory that names the client is missing him'),
     ('replace.py', 'or not _said(x):', 'or False:', 'a status nobody read is a voice'),
     ('sources.py', 'cut_short=crawl.get("complete") is False,', '', 'a stopped crawl looks complete'),
+    ('pacing.py', 'hit.add("bought")\n', 'pass\n', 'an open sponsorship is no bought link'),
+    ('gap.py', '== {"sponsorship"}:', '== {"never"}:', 'a sponsor page is an opportunity'),
+    ('replace.py', 'kind(x).name == "sponsorship" or', '', 'a sponsored link is taken over'),
+    ('replace.py',
+     'if x.target.domain != client.domain else None',
+     '',
+     "two directories make the client's pages gone"),
+    ('mentions.py', 'text.clean(x.get("status")).text or None', '"open"', 'a status nobody read is said to be open'),
+    ('report.py', 'for url, p in x.broken.proofs]', 'for url, p in ()]', 'closed or dead without its source'),
+    ('report.py', 'or p.kind == "sponsorship"]', ']', "a competitor's sponsorship is hidden"),
+    ('report.py',
+     'if silent := sum(x.status_said is None for x in c.found):',
+     'if silent := 0:',
+     'an unread status is not named'),
 )
 
 
-def passes(work: Path, first: str) -> bool:
+def outcome(work: Path, first: str) -> str:
     tests = sorted((work / "tests").glob("test_marcus_*.py"), key=lambda t: (first not in t.name, t.name))
     r = subprocess.run([sys.executable, "-B", "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--noconftest",
                         *map(str, tests)], cwd=work, capture_output=True, text=True, timeout=600,
                        env={**os.environ, "PYTHONPATH": f"{work / 'src'}{os.pathsep}{work / 'tests'}"})
-    if r.returncode not in (0, 1):
-        raise SystemExit(f"pytest could not run: {r.stdout[-800:]}{r.stderr[-800:]}")
-    return r.returncode == 0
+    return {0: "SURVIVED", 1: "killed"}.get(r.returncode, "BROKEN RUN")
 
 
-def main(work: Path, only: str) -> int:
-    chosen = [m for m in MUTANTS if only in ("", m[0])]
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("work", type=Path)
+    ap.add_argument("--file", default="")
+    ap.add_argument("--first", type=int, default=0)
+    ap.add_argument("--max-load", type=float, default=float("inf"))
+    a = ap.parse_args()
+    work, chosen = a.work.resolve(), [m for m in MUTANTS if a.file in ("", m[0])]
+    if os.getloadavg()[0] > a.max_load:
+        print(f"load {os.getloadavg()[0]:.1f}: nothing run, go on from --first {a.first}", flush=True)
+        return 3
     shutil.copytree(SERVICE, work, ignore=shutil.ignore_patterns("__pycache__", "golden"))
-    problems = 0
+    count = {"killed": 0, "SURVIVED": 0, "BROKEN RUN": 0, "NO MATCH": 0}
     try:
-        if not passes(work, ""):
+        if outcome(work, "") != "SURVIVED":
             raise SystemExit("the unchanged code does not pass its own tests")
-        for name, old, new, rule in chosen:
+        for n, (name, old, new, rule) in enumerate(chosen[a.first:], a.first):
+            if os.getloadavg()[0] > a.max_load:
+                print(f"load {os.getloadavg()[0]:.1f}: stopped, go on from --first {n}; so far {count}", flush=True)
+                return 3
             path = work / "src" / "marcus" / name
             source = path.read_text(encoding="utf-8")
-            if old not in source:
-                print(f"NO MATCH {name}: {rule}")
-                problems += 1
-                continue
-            path.write_text(source.replace(old, new, 1), encoding="utf-8")
-            if passes(work, TESTED_IN.get(name, name.removesuffix(".py"))):
-                print(f"SURVIVED {name}: {rule}")
-                problems += 1
-            path.write_text(source, encoding="utf-8")
+            got = "NO MATCH"
+            if old in source:
+                path.write_text(source.replace(old, new, 1), encoding="utf-8")
+                got = outcome(work, TESTED_IN.get(name, name.removesuffix(".py")))
+                path.write_text(source, encoding="utf-8")
+            count[got] += 1
+            if got != "killed":
+                print(f"{got} {n} {name}: {rule}", flush=True)
     finally:
         shutil.rmtree(work)
-    print(f"{len(chosen)} mutants, {problems} problems")
-    return 1 if problems else 0
+    print(f"{len(chosen) - a.first} mutants: {count}", flush=True)
+    return 0 if count["killed"] == len(chosen) - a.first else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(Path(sys.argv[1]).resolve(), sys.argv[2] if len(sys.argv) > 2 else ""))
+    raise SystemExit(main())
+
