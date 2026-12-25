@@ -40,7 +40,7 @@ robots.txt (RFC 9309, through Wave 1's parser ``primitives.robots``, which this 
   whitespace but space and tab, is
   longer than 2,000 characters (the parser cuts it), has more than two ``*`` (a fail-closed cap; matching itself is
   linear), or has a percent escape of a reserved or other non-unreserved ASCII character (a fail-closed policy: the
-  gate matches these octet by octet as 2.2.2 says, but Wave 1 decodes "%2F" to "/" and "%2A" to a wildcard, so
+  gate matches these octet by octet as 2.2.2 says, but Wave 1 decodes "%2F" to "/", so
   readers disagree); and for every crawler when a key that is not user-agent, allow or disallow looks like one once
   invisible characters and look-alikes are folded and everything but letters is set aside: its letters equal one
   ("Dis" + soft hyphen + "allow", "User agent", "User_agent"), start with one or with one of Google's typo stems

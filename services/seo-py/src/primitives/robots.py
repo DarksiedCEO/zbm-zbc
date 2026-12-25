@@ -8,7 +8,9 @@ the RFC's longest-match rule or the ``*`` / ``$`` wildcards).
   are merged); if none, the ``*`` group(s); if none, everything is allowed;
 - the most specific (longest) matching rule wins; on equal length ``allow`` wins; an empty ``disallow`` value
   matches nothing; ``/robots.txt`` is always allowed;
-- paths are compared after percent-encoding normalisation of unreserved characters only.
+- paths are compared after percent-encoding normalisation of unreserved characters only;
+- only a ``*`` written as such is a wildcard and only a final ``$`` written as such is the end: ``%2A`` and ``%24`` are
+  the characters themselves (2.2.3), so the rule is split before its escapes are decoded.
 """
 
 from __future__ import annotations
@@ -66,18 +68,23 @@ class Robots:
         return {"allowed": best[1], "group": kind, "rule": ("allow: " if best[1] else "disallow: ") + best[2]}
 
 
-def _norm(path: str) -> str:
+def _norm_all(parts: list) -> list:
+    """Each part normalised, or every part as written when one of them cannot be encoded."""
     try:
-        return quote(unquote(path), safe="/?=&*$%:;@+,!~'()[]-._")
+        return [quote(unquote(p), safe="/?=&*$%:;@+,!~'()[]-._") for p in parts]
     except (UnicodeError, ValueError):
-        return path
+        return parts
+
+
+def _norm(path: str) -> str:
+    return _norm_all([path])[0]
 
 
 def _match_len(pattern: str, path: str):
     """Length of ``pattern`` (its specificity) when it matches ``path`` from the start, else None."""
     anchored = pattern.endswith("$")
-    body = _norm(pattern[:-1] if anchored else pattern)
-    return len(pattern) if _matches(body.split("*"), anchored, path) else None
+    pieces = _norm_all((pattern[:-1] if anchored else pattern).split("*"))
+    return len(pattern) if _matches(pieces, anchored, path) else None
 
 
 def _matches(pieces: list, anchored: bool, path: str) -> bool:

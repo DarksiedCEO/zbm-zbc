@@ -165,9 +165,11 @@ def test_wave1_alone_splits_at_separators_and_cuts_long_rules():
 
 
 def test_wave1_alone_decodes_reserved_escapes():
-    """RFC 9309 2.2.2 keeps "%2F" and "%2A" encoded; Wave 1 decodes them, so it blocks /files/a/b for both."""
+    """RFC 9309 2.2.2 keeps "%2F" encoded; Wave 1 decodes it, so it blocks /files/a/b. An encoded star was read as a
+    wildcard too until Dec 24 2026; it is the character itself."""
     assert not wave1.parse("User-agent: *\nDisallow: /files/a%2Fb\n").allowed("x", "/files/a/b")
-    assert not wave1.parse("User-agent: *\nDisallow: /files/%2A\n").allowed("x", "/files/a/b")
+    star = wave1.parse("User-agent: *\nDisallow: /files/%2A\n")
+    assert star.allowed("x", "/files/a/b") and not star.allowed("x", "/files/*")
 
 
 def test_a_reserved_percent_escape_in_a_path_is_review_for_that_path_only():

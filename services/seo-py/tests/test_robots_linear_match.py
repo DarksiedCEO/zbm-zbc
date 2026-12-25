@@ -8,6 +8,7 @@ from __future__ import annotations
 import itertools
 import random
 import re
+from pathlib import Path
 
 import pytest
 
@@ -97,6 +98,8 @@ def test_random_rules_with_few_wildcards_decide_as_before():
         for _w in range(rng.randint(0, 4)):
             parts.insert(rng.randint(0, len(parts)), "*")
         rule = "/" + "".join(parts) + rng.choice(["", "$"])
+        if "%2A" in rule:                           # the one rule changed on purpose since (below)
+            continue
         for p in (path, robots_mod._norm(path)):
             _agree(rule, p)
             hits += by_regex(rule, p) is not None
@@ -110,3 +113,41 @@ def test_random_rules_with_few_wildcards_decide_as_before():
 ])
 def test_newlines_and_overlaps_decide_as_before(rule, path):
     _agree(rule, path)
+
+
+# ------------------------------------------------------------------------------------------------ RFC 9309 2.2.3
+# Only a "*" written as such is a wildcard and only a final "$" written as such is the end; "%2A" and "%24" are the
+# characters themselves, in a rule and in a path.
+
+@pytest.mark.parametrize(("rule", "path", "matches"), [
+    ("/path/file-with-a-%2A.html", "/path/file-with-a-*.html", True),               # the RFC's own two examples
+    ("/path/foo-%24", "/path/foo-$", True),
+    ("/%2A.html", "/private.html", False), ("/%2a.html", "/private.html", False),
+    ("/%2A.html", "/*.html", True), ("/%2A.html", "/%2A.html", True), ("/%2A.html", "/%2a.html", True),
+    ("/*.html", "/private.html", True), ("/*.html", "/%2A.html", True),
+    ("/a*%2A$", "/ab*", True), ("/a*%2A$", "/ab", False), ("/a%2A*c", "/a*bc", True), ("/a%2A*c", "/abc", False),
+    ("/a%24", "/a", False), ("/a%24", "/a$", True), ("/a%24", "/a%24b", True), ("/a%24$", "/a$b", False),
+    ("/a%24$", "/a%24", True), ("/a$", "/a%24", False), ("/a%252A", "/a*", False),
+])
+def test_an_encoded_star_or_dollar_is_the_character(rule, path, matches):
+    allow = robots_mod.parse(f"User-agent: *\nDisallow: /\nAllow: {rule}\n")
+    disallow = robots_mod.parse(f"User-agent: *\nDisallow: {rule}\n")
+    assert allow.allowed("ZBM-SEO-Audit", path) is matches
+    assert disallow.allowed("ZBM-SEO-Audit", path) is not matches
+
+
+def test_encoded_stars_and_dollars_decide_as_the_rfc_oracle_does(monkeypatch):
+    """The fixture pool's dynamic-programming matcher as an independent reading. It keeps every escaped reserved
+    character apart from the raw one, so a literal star or dollar is given to it encoded on both sides."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[3] / "fixtures" / "mvp_pools"))
+    from poolgen import ai_crawlers_oracle as oracle
+    rng = random.Random(9309)
+    pieces = ["/", "a", "b", "%2A", "%2a", "%24", "%7E", ".html", "%C3%A9"]
+    matches = {True: 0, False: 0}
+    for _ in range(20_000):
+        path = "/" + "".join(rng.choices([*pieces, "*", "$"], k=rng.randint(0, 6)))
+        rule = "/" + "".join(rng.choices([*pieces, "*", "*"], k=rng.randint(0, 5))) + rng.choice(["", "$"])
+        want = oracle.glob(rule, path.replace("*", "%2A").replace("$", "%24"))
+        assert (robots_mod._match_len(rule, robots_mod._norm(path)) is not None) is want, (rule, path)
+        matches[want] += 1
+    assert min(matches.values()) > 2000
