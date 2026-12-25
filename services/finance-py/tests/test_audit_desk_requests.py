@@ -272,8 +272,10 @@ def test_legals_answer_is_read_strictly(change, want):
 
 
 def test_legal_down_or_a_strange_client_id_is_unavailable():
-    for code in (403, 404, 500):
+    for code in (403, 500, 503):
         assert http_legal(GOOD, code).sow_price("acme-1", *REF.values()) == SowPrice(False)
+    # a Legal without this read: still not available (the desk gets no draft), but an answer and no silence
+    assert http_legal(GOOD, 404).sow_price("acme-1", *REF.values()) == SowPrice(False, unreadable=True)
     assert http_legal(GOOD).sow_price("../acme-1", *REF.values()) == SowPrice(False)
 
 
