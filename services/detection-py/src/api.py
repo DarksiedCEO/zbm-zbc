@@ -680,7 +680,7 @@ ROUTE_REQUEST_MODELS: dict[str, type[BaseModel]] = {
 # reads the catalog from the held snapshot), so the 64 KiB default is their limit too.
 FIX_PLAN_ROUTES = frozenset({"/revenue-recovery/fix-plans", "/revenue-recovery/fix-plans/approve",
                              "/revenue-recovery/fix-plans/applied", "/revenue-recovery/fix-plans/undo"})
-SMALL_BODY_ROUTES = frozenset({"/stores/sync", "/stores/snapshot"}) | FIX_PLAN_ROUTES
+SMALL_BODY_ROUTES = frozenset({"/stores/sync", "/stores/snapshot", "/stores/measure"}) | FIX_PLAN_ROUTES
 ROUTE_BODY_LIMITS: dict[str, int] = {path: body_limit_for(model) for path, model in ROUTE_REQUEST_MODELS.items()}
 MAX_BODY_BYTES = max(ROUTE_BODY_LIMITS.values())  # the largest limit of any route
 # MQ-1 bound (money lane round 5): the most JSON numbers with a fraction or exponent a legal body of any route holds,
@@ -1049,8 +1049,8 @@ def correlation_overlaps(req: FindingsRequest = Depends(wire_body(FindingsReques
 
 # --- store connections (ADR 0020) -------------------------------------------
 #
-# The only routes that can lead to an outbound call, and only /stores/sync can: status and snapshot never leave the
-# process. With no RR_STORE_CONNECTIONS_FILE every client is NOT_CONNECTED. Errors carry a closed reason code and a
+# The only routes that can lead to an outbound call, and only /stores/sync and /stores/measure can: status and snapshot
+# never leave the process. With no RR_STORE_CONNECTIONS_FILE every client is NOT_CONNECTED. Errors carry a closed reason code and a
 # fixed message (store_connector/reasons.py), never upstream text.
 
 STORE = StoreService.from_env(os.environ)
@@ -1075,6 +1075,13 @@ def store_sync(req: StoreRequest = Depends(wire_body(StoreRequest))) -> Response
         return JSONResponse(STORE.sync(req.client_id))
     except StoreError as e:
         return _store_error(e)
+
+
+@app.post("/stores/measure", dependencies=[Depends(require_auth)])
+def store_measure(req: StoreRequest = Depends(wire_body(StoreRequest))) -> Response:
+    """How many orders a read would have to take, before anybody pays (docs/rr/contracts/store-read.md). Always 200: a
+    store that cannot be asked is ``readable: unknown`` with the reason, and that is never a yes."""
+    return JSONResponse(STORE.measure(req.client_id))
 
 
 @app.post("/stores/snapshot", dependencies=[Depends(require_auth)])

@@ -157,6 +157,12 @@ GOES_ON = frozenset({"STORE_DEADLINE_EXCEEDED", "STORE_UNAVAILABLE", "STORE_THRO
                      "STORE_AUTH_REFUSED", "STORE_SHOP_UNAVAILABLE", "LEDGER_COMPLETION_UNRECORDED"})
 ENDS = frozenset({"STORE_REGISTRATION_CHANGED", "STORE_SHOP_MISMATCH", "STORE_SNAPSHOT_TOO_LARGE",
                   "STORE_API_VERSION_MISMATCH", "STORE_CURRENCY_UNSUPPORTED"})
+# What a read of an ordinary shop costs, for the answer before anybody pays (measure). Measured with the made-up store
+# of tests/_metered_shopify.py (about 18 points an order of two lines, 30 of five; pages of 2 orders, 0.3 s each), not
+# yet with a real one: rounded up.
+POINTS_PER_ORDER, SECONDS_PER_ORDER, USUAL_RATE = 40, 0.25, 100.0
+MEASURES_PER_DAY = 24
+NEVER_READABLE = frozenset({"STORE_CURRENCY_UNSUPPORTED", "STORE_SHOP_MISMATCH"})
 TOO_MANY_WHY = ("not checked: this check has to see all orders at once and takes at most "
                 f"{MAX_HANDED_OVER:,} of them, and this read holds more")
 CATALOG_AGENT_ID = "broken-store-flows-v1"
@@ -335,6 +341,7 @@ class StoreService:
         self._snapshots: dict[str, Snapshot] = {}
         self._shelf = shelf if shelf is not None else MemoryShelf()      # reads that are not finished (progress.py)
         self._syncs_today: dict[tuple[str, str], int] = {}
+        self._measures_today: dict[tuple[str, str], int] = {}
         # ADR 0024: Compliance's current ALLOW before every sync and every snapshot read; unset = refuse every client
         self._compliance = compliance if compliance is not None else NotConfiguredCompliance()
         # PROPOSED ADR 0020 amendment: the global switch for catalog reads (default off)
@@ -527,6 +534,67 @@ class StoreService:
         if code == "STORE_DEADLINE_EXCEEDED" and read.fresh:
             return StoreError("STORE_READ_NOT_FINISHED", _progress(read))
         return StoreError(code)
+
+    # ---- the size of a store, before anybody pays ----------------------------------------------------------
+
+    def measure(self, client_id: str) -> dict:
+        """How many orders the window holds and whether one read can take them all. ``readable``: "yes"; "no", with the
+        limit in the way; "unknown" with the reason, which is never a yes. No order is read. Every rule before the
+        first call to the store is the sync's: kill switch, registration, Compliance, ledger first."""
+        said = {"client_id": client_id, "orders_in_window": None, "exact": False, "limit": None, "readable": "unknown",
+                "reason": None, "read_seconds": None, "steps": None}
+        try:
+            conn, count, exact, rate = self._count(client_id)
+        except StoreError as e:
+            return {**said, "readable": "no" if e.code in NEVER_READABLE else "unknown", "reason": e.code}
+        limit = conn.budget.max_orders
+        seconds = math.ceil(max(count * POINTS_PER_ORDER / (rate or USUAL_RATE), count * SECONDS_PER_ORDER))
+        why = ("MORE_ORDERS_THAN_LIMIT" if count > limit
+               else "MORE_POINTS_THAN_LIMIT" if count * POINTS_PER_ORDER > conn.budget.max_cost_points
+               else None if exact else "COUNT_NOT_EXACT")
+        return {**said, "orders_in_window": count, "exact": exact, "limit": limit, "reason": why,
+                "readable": "yes" if why is None else "unknown" if why == "COUNT_NOT_EXACT" else "no",
+                "read_seconds": seconds, "steps": max(1, math.ceil(seconds / self._deadline))}
+
+    def _count(self, client_id: str) -> tuple[Connection, int, bool, Optional[float]]:
+        if self.killed():
+            raise StoreError("STORE_READS_DISABLED")
+        conn = self._connection(client_id)
+        self._require_activation(conn.client_id)
+        now = self._now()
+        day = (conn.client_id, now.date().isoformat())
+        if not self._sync_slots.acquire(blocking=False):
+            raise StoreError("STORE_SYNC_CAPACITY")
+        try:
+            secrets_held = self._secrets(conn)
+            with self._state:
+                if self._measures_today.get(day, 0) >= MEASURES_PER_DAY:
+                    raise StoreError("STORE_BUDGET_EXHAUSTED")
+                self._measures_today = {k: n for k, n in self._measures_today.items() if k[1] == day[1]}
+                self._measures_today[day] = self._measures_today.get(day, 0) + 1
+            measure_id = self._new_sync_id()
+            payload = {"measure_id": measure_id, "client_id": conn.client_id, "shop": conn.shop,
+                       "approval_ref": conn.approval.approval_ref, "requested_at": now.isoformat()}
+            try:
+                self._ledger.record(f"rrs.{measure_id}.measured", "rr_store_measure_requested", conn.client_id, payload,
+                                    f"rrs1 measure client={conn.client_id} shop={conn.shop}")
+            except LedgerNotRecorded:
+                raise StoreError("LEDGER_UNAVAILABLE") from None
+            session = self._session(conn, self._reads_catalog(conn), min(self._deadline, 60.0))
+            failure = None
+            try:
+                self._sign_in(session, conn, secrets_held)
+                got = session.count_window(now=now, lookback_days=conn.budget.lookback_days,
+                                           limit=conn.budget.max_orders + 1)
+            except StoreError as e:
+                failure = e.code
+            except Exception:  # noqa: BLE001 - as in a sync: anything else is a malformed answer
+                failure = "STORE_RESPONSE_INVALID"
+            if failure is not None:
+                raise StoreError(failure)      # new, outside the except block: nothing of the answer in it
+            return conn, *got
+        finally:
+            self._sync_slots.release()
 
     @staticmethod
     def _secrets(conn: Connection) -> tuple:

@@ -257,6 +257,7 @@ def table(sizes: list[int]) -> None:
         with tempfile.TemporaryDirectory() as folder:
             shop = Metered(sales(n, stacked=100), Clock())
             desk = Desk(Path(folder), shop, budget={"max_orders": 10_000, "max_cost_points": 400_000})
+            told = desk.service.measure("acme")
             start, points = shop.clock.t, shop.points
             got = desk.read()
             snap = desk.snapshot()
@@ -264,6 +265,7 @@ def table(sizes: list[int]) -> None:
             print(n, len(desk.answers), len(shop.asked), shop.refused, shop.throttled, round(shop.points - points),
                   round((shop.clock.t - start) / 60, 1), len(shop.given) - n,
                   f"{len(snap['orders'])}, {len(snap['payments'])}", sep=" | ")
+            print("   told before:", {k: told[k] for k in ("orders_in_window", "readable", "read_seconds", "steps")})
 
 
 if __name__ == "__main__":

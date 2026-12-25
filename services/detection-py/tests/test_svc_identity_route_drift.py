@@ -255,9 +255,10 @@ def test_allowlist_is_pinned_exactly(caller):
 
 def test_no_route_is_held_by_no_caller_by_accident():
     # Every authed route either has a caller or is listed here as having none (so a new route is a decision).
+    # /stores/measure: the audit job will ask it before it bills; ``audit_desk`` gets it with that call (ADR 0055).
     # /revenue-recovery/recheck: Lane W's orchestrator will call it (open item C6-04), nobody does today.
     no_caller = {("GET", "/fixtures/customers"), ("POST", "/revenue-recovery/recheck"),
-                 ("POST", "/revenue-recovery/report")}
+                 ("POST", "/revenue-recovery/report"), ("POST", "/stores/measure")}
     held = set().union(*(set(si.ROUTE_ALLOWLIST[c]) for c in CALLERS))
     authed = {r for r, a in R.app_routes(api.app).items() if a}
     assert authed - held == no_caller, sorted(authed - held)
