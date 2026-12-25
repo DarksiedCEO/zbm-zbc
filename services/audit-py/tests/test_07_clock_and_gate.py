@@ -365,10 +365,12 @@ def test_a28_health_and_view_answer_while_orders_come_in(w):
     assert wrong == []
 
 
-def test_the_beat_is_hourly_and_lands_in_the_log(w):
+@pytest.mark.parametrize("says_time, most", [(True, 1), (False, 26)])
+def test_the_ledger_is_heard_hourly_and_a_record_is_made_only_when_it_does_not_say_the_time(w, says_time, most):
+    w.says_time = says_time
     desk = w.desk()
     for _ in range(24 * 6):
         desk.tick()
         w.clock.advance(minutes=10)
     beats = [r for r in desk.log.records if r["kind"] == "beat"]
-    assert 23 <= len(beats) <= 26
+    assert 23 <= w.heard <= 26 and desk.health()["ok"] and most - 3 <= len(beats) <= most

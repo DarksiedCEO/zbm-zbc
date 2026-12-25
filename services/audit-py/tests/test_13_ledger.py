@@ -203,3 +203,25 @@ def test_the_connection_has_a_time_limit_of_its_own_and_each_question_sets_its_o
     assert net._client.timeout == httpx.Timeout(10.0)
     net.ask("GET", "/x", limit=3.0)
     assert set(seen[0].values()) == {3.0}
+
+
+def test_no_proxy_of_the_environment_sees_a_neighbours_token(monkeypatch):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.setenv(name, "http://proxy.example:3128")
+    assert Net("http://ledger.example", {})._client._mounts == {}
+
+
+def test_the_time_is_read_without_a_record(program):
+    ledger = client(program)
+    ledger.record(*ARGS)
+    assert abs(ledger.time() - program.now()) < timedelta(seconds=5) and len(program.entries) == 1
+    program.says_time = False
+    assert ledger.time() is None
+
+
+def test_a_refused_token_or_a_date_that_is_none_is_not_a_time(program):
+    with pytest.raises(LedgerSilent):
+        client(program, token="x" * 40).time()
+    for word in ("", "yesterday", "Thu, 99 Dec 2026 00:00:00 GMT", "Thu, 24 Dec 2026 00:00:00"):
+        said = httpx.MockTransport(lambda req, word=word: httpx.Response(200, json=[], headers={"Date": word}))
+        assert HttpLedger("http://ledger.example", TOKEN, said).time() is None

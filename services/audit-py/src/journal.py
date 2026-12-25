@@ -40,7 +40,8 @@ class Journal:
         self.lock = threading.RLock()
         self.broken: str | None = None
         self.checked = False  # against the ledger, since this start
-        self.landed: float | None = None  # ``counted()`` of the last record that is in the log
+        self.landed: float | None = None  # ``counted()``: when a record landed, or could have (``hear``)
+        self.wrote: float | None = None  # ``counted()`` of the last record that is in the log
         with self.lock:
             for i, rec in enumerate(log.records):
                 if i == 0 and (rec["kind"], rec["data"].get("v")) != ("format", FORMAT):
@@ -66,6 +67,29 @@ class Journal:
         except StoreWriteError:
             raise Unavailable("LOG_NOT_WRITABLE") from None
         self._complete(line)
+
+    def hear(self) -> bool:
+        """A fresh time from the ledger without a record there, and a look whether this disk still takes a line. False:
+        the ledger does not say the time. A record that could not land before is completed first, or this raises."""
+        with self.lock:
+            if not self.checked:
+                raise Unavailable("NOT_CHECKED_YET")
+            self.settle()
+            try:  # a crash between the two leaves a beat set aside, and the next start completes it: no harm
+                self.log.write_pending(self.log.prepare("beat", self.time.stamp(), {})[1])
+                self.log.clear_pending()
+            except StoreWriteError:
+                raise Unavailable("LOG_NOT_WRITABLE") from None
+            asked = self.time.counted()
+            try:
+                said = self.ledger.time()
+            except LedgerSilent:
+                raise Unavailable("LEDGER_SILENT") from None
+            if said is None:
+                return False
+            self.time.heard(said, asked)
+            self.landed = self.time.counted()
+            return True
 
     def settle(self) -> bool:
         """Completes a line that was set aside and not finished. True when there was one."""
@@ -109,7 +133,7 @@ class Journal:
             self.log.append_prepared(rec, line)
         except StoreWriteError:
             raise Unavailable("LOG_NOT_WRITABLE") from None
-        self.landed = self.time.counted()
+        self.landed = self.wrote = self.time.counted()
         self._apply(json.loads(line))
         self._forget_pending()
 

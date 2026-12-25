@@ -41,7 +41,13 @@ FROM_GATES = ("MONEY_UNCLEAR", "INVOICE_CHANGED", "ACCEPTANCE_GONE", "ACCEPTANCE
 QUESTION = timedelta(hours=1)  # a new question to Compliance at most this often
 QUESTION_REPEATS = timedelta(minutes=15)  # Compliance knows a request id for so long
 RUNS_A_DAY = 3
-NOTHING_LANDS = 90 * 60  # seconds: the beat is hourly
+WAITS_A_DAY = 300  # questions that were put off: a read that never ends comes to Andre
+NOTHING_LANDS = 90 * 60  # seconds: the ledger is heard hourly
+PROOF = 24 * 3600  # seconds: while a job is at work, one record a day shows that a record can land
+# how often a job is looked at, by the time since something happened in it: hours -> minutes to the next look
+PACE = ((3, 10.0), (24, 60.0))
+SELDOM, DAILY = 360.0, 1440.0
+STIRS = ("moved", "money", "money_seen", "link_published")
 WORKER_STANDS = 10 * 60  # longer than the longest single look
 DRAFT_ON_ITS_WAY = timedelta(hours=1)  # a call whose answer was lost may still arrive there
 DOC_REF = ("doc_id", "version", "doc_sha256", "acceptance_id")
@@ -78,6 +84,9 @@ class Worker:
         self.errors: dict[str, str] = {}  # job -> the class name of an error nobody expected
         self._words, self._answers, self._status_now = 0, [], None
         self._found: list[str] = []
+        self._stirred: dict[str, float] = {}  # ``counted()`` of the last thing that happened in a job
+        self._own_link: dict[str, str] = {}  # job -> the token hash of the link this process published in one go
+        self._refused_at: float | None = None
         self.waits: dict[str, list[str]] = {}  # job -> what the last look found missing; for the view only
 
     # ---- time, records
@@ -87,6 +96,28 @@ class Worker:
 
     def write(self, kind: str, j: Job, *, still: Callable[[], bool] | None = None, **data: Any) -> None:
         self.journal.commit(kind, {"job": j.id, **data}, still)
+        if kind in STIRS:
+            self._stirred[j.id] = self.time.counted()
+
+    def stir(self, job_id: str) -> None:
+        """Something is expected to happen: look now, and often for the next hours."""
+        self._stirred[job_id] = self.time.counted()
+        self.next_look.pop(job_id, None)
+
+    def _pace(self, j: Job) -> float:
+        """Minutes to the next look. A word, a tap or an event is never made to wait for it (``stir``). After the
+        delivery and after an end once a day: nothing goes out any more, and each look costs Finance a question."""
+        if not self.time.sure:
+            return DAILY if j.ended else 10.0
+        now = self.now()
+        if j.ended or j.state == st.DELIVERED:
+            money = j.money_moved or j.since
+            days = (j.since + self.set.keep, money + self.set.warn, money + self.set.last)
+            return min([DAILY, *(max(1.0, (day - now) / timedelta(minutes=1)) for day in days if day > now)])
+        quiet = _since(now, j.since).total_seconds()
+        if j.id in self._stirred:
+            quiet = min(quiet, self.time.counted() - self._stirred[j.id])
+        return next((minutes for hours, minutes in PACE if quiet < hours * 3600), SELDOM)
 
     def _same_words(self, j: Job) -> Callable[[], bool]:
         return lambda: j.words == self._words
@@ -105,10 +136,12 @@ class Worker:
                 self.next_look.pop(job_id, None)
 
     def _alert(self, j: Job, why: str) -> None:
-        """A record, owed to Andre: once per job, cause and day. Sending it is not in this version."""
+        """A record, owed to Andre: once when the cause comes, again only when it was gone in between, at most once a
+        day. What still waits stands in ``view``. Sending it is not in this version."""
         self._found.append(why)
-        day = self.now().date().isoformat()
-        if j.alerts.get(why) != day:
+        day, before = self.now().date().isoformat(), self.waits.get(j.id)
+        came_back = before is not None and why not in before and j.alerts.get(why) != day
+        if why not in j.alerts or came_back:
             self.write("alert", j, code=why, day=day)
 
     def _hold(self, j: Job, why: str, detail: str) -> None:
@@ -129,6 +162,7 @@ class Worker:
         self.journal.settle()
         j = self.book.jobs[job_id]
         self._words, self._answers, self._status_now, self._found = j.words, [], None, []
+        self._look_in = DAILY  # minutes: a shorter wait than the pace says
         again = False
         try:
             if self.time.sure:
@@ -155,7 +189,8 @@ class Worker:
         if again:
             self.next_look.pop(j.id, None)
             return True
-        self._later(j.id, 60 * 24 if j.ended else 60 if j.hold else 1 if "CLOCK_UNSURE" in self._found else 10)
+        pace = 1.0 if "CLOCK_UNSURE" in self._found and not j.ended else self._pace(j)
+        self._later(j.id, min(max(pace, 60.0) if j.hold else pace, self._look_in))
         return j.id not in self.next_look
 
     def _without_time(self, j: Job) -> bool:
@@ -172,7 +207,17 @@ class Worker:
                 return True
         return False
 
+    def _end_late_link(self, j: Job) -> None:
+        """A link whose line was set aside and completed by a later round, or by the next start, went live on gates that
+        were asked long ago. If its message was never begun, nobody has it: it ends, and a new look asks anew."""
+        if not j.link_lives or self._own_link.get(j.id) == j.link.token_sha256:
+            return
+        mail = f":mail-report{j.links}"
+        if not any(k.endswith(mail) or mail + "-to" in k for k in j.calls):
+            self.write("link_ended", j, why="LATE")
+
     def _judge(self, j: Job) -> bool:
+        self._end_late_link(j)
         if j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep:
             self._delete_what_is_over(j)  # before anybody is asked: a silent Finance does not keep a client's address
             if j.wiped:
@@ -562,9 +607,45 @@ class Worker:
 
     def _step_access(self, j: Job) -> Found | None:
         if self._ask(j, "audit", lambda: self.near.audits[j.product].check_access(j.client)):
-            return st.EV_YES, "CONNECTED"
+            return self._measured(j)
         self._remind(j)
         return None
+
+    def _measured(self, j: Job) -> Found | None:
+        """No invoice before it is known that the store can be read. A no is told to the client and ends the order."""
+        plug = self.near.audits[j.product]
+        mine = [c for k, c in j.calls.items() if k.startswith(j.key("measure"))]
+        if self._put_off(mine):
+            return None
+        name = f"measure{len(mine) - 1 if mine and mine[-1].answer != 'later' else len(mine)}"
+        try:
+            size = self._call(j, name, "audit", lambda b: plug.measure(j.client), lambda a: a or {}).facts
+        except NotYet as n:
+            self._wait_for(j, name, n)
+            raise
+        if size.get("readable", "yes") == "yes":
+            return st.EV_YES, "CONNECTED"
+        self._alert(j, "STORE_CANNOT_BE_READ")
+        try:
+            self._mail(j, "no-audit", "store_cannot_be_audited")
+        except No:
+            self._alert(j, "REFUSAL_NOT_SENT")
+        return st.EV_NO_AUDIT, "STORE_CANNOT_BE_READ"
+
+    def _put_off(self, mine: list[Call]) -> bool:
+        """The last answer was "later", and that time has not come."""
+        last = mine[-1] if mine else None
+        if not last or last.answer != "later" or self.now() >= parse_iso(last.facts["until"]):
+            return False
+        self._found.append(last.code)
+        self._look_in = max(1.0, (parse_iso(last.facts["until"]) - self.now()) / timedelta(minutes=1))
+        return True
+
+    def _wait_for(self, j: Job, name: str, n: NotYet) -> None:
+        if n.wait:
+            self._answer(j, j.key(name), "later", n.code, {"until": iso(self.now() + n.wait)})
+            self._found.append(n.code)
+            self._look_in = n.wait / timedelta(minutes=1)
 
     def _draft(self, j: Job) -> None:
         def body() -> dict:
@@ -632,17 +713,17 @@ class Worker:
             self._again_or(j, No("TOO_MANY_TRIES"))
         if mine and mine[-1][1].answer == "no":
             self._again_or(j, No(mine[-1][1].code))
-        last = mine[-1][1] if mine else None
-        if last and last.answer == "later" and self.now() < parse_iso(last.facts["until"]):
-            self._found.append(last.code)
+        if self._put_off([c for _, c in mine]):
             return None
         if self._age(j) >= timedelta(days=7):
             self._alert(j, "AUDIT_TAKES_LONG")
         k = len(mine)
         if plug.repeatable and mine and mine[-1][1].answer is None:
             k -= 1
-        elif sum(1 for _, c in mine if _begun(c) and _since(self.now(), c.at) < timedelta(days=1)) >= RUNS_A_DAY:
-            self._again_or(j, No("TOO_MANY_TRIES"))
+        else:
+            today = [_begun(c) for _, c in mine if _since(self.now(), c.at) < timedelta(days=1)]
+            if sum(today) >= RUNS_A_DAY or len(today) >= WAITS_A_DAY:
+                self._again_or(j, No("TOO_MANY_TRIES"))
         no = 1000 * t + k  # one number for each try of this job, never used twice
 
         def keep(r: Any) -> dict:
@@ -659,8 +740,7 @@ class Worker:
             self._answer(j, j.key(name), "later", "INTERRUPTED", {"until": iso(self.now())})
             return None
         except NotYet as n:
-            if n.wait:
-                self._answer(j, j.key(name), "later", n.code, {"until": iso(self.now() + n.wait)})
+            self._wait_for(j, name, n)
             raise
         return st.EV_YES, "RESULT"
 
@@ -712,6 +792,7 @@ class Worker:
             }
             self._last_look(j)
             self.write("link_published", j, still=self._same_words(j), **link)
+            self._own_link[j.id] = link["token_sha256"]
         token = self._saved(j, j.link.request)["token"]
         self._mail(j, f"report{j.links}", "report_is_ready", lambda b: self._opens(j, b["token"]), token=token)
         return st.EV_YES, "DELIVERED"
@@ -885,6 +966,10 @@ class Worker:
         return "A_LOOK_IS_OVERDUE" if not self.busy and late and max(late) > WORKER_STANDS else None
 
     def _write_refused(self) -> None:
+        """At once, then at most every six hours: whoever sends bad orders does not fill the ledger."""
+        now = self.time.counted()
+        if not self.refused or (self._refused_at is not None and now - self._refused_at < SELDOM * 60):
+            return
         for reason, count in list(self.refused.items()):
             try:
                 self._desk_alert("ORDERS_REFUSED")
@@ -894,6 +979,7 @@ class Worker:
             self.refused[reason] -= count
             if not self.refused[reason]:
                 del self.refused[reason]
+        self._refused_at = now
 
     def _write_openings(self) -> None:
         for job_id in list(self.links.opened):
@@ -943,13 +1029,21 @@ class Worker:
         except Unavailable:
             pass
 
+    @staticmethod
+    def _at_work(j: Job) -> bool:
+        return not j.ended and j.state != st.DELIVERED
+
     def _beat(self) -> bool:
-        """One small record an hour, and every five minutes while the time is not sure: it brings a fresh time from the
-        ledger and shows that a record can land. False: the ledger does not answer."""
+        """Once an hour, and every five minutes while the time is not sure, the ledger is heard: a read. A record is
+        made only when it does not say the time, or when a job is at work and none has landed for a day. False: the
+        ledger does not answer."""
         last = self.journal.landed
         if last is None or self.time.counted() - last >= (3600 if self.time.sure else 300):
             try:
-                self.journal.commit("beat", {})
+                wrote, at_work = self.journal.wrote, any(self._at_work(j) for j in list(self.book.jobs.values()))
+                proof = at_work and (wrote is None or self.time.counted() - wrote >= PROOF)
+                if proof or not self.journal.hear():
+                    self.journal.commit("beat", {})
                 if not self.time.sure:
                     self._desk_alert("CLOCK_UNSURE")
             except Unavailable as no:

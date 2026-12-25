@@ -11,7 +11,7 @@ from plugs import StoreAudit
 from ports import No, NotYet, Silent
 from standins import World, order, page
 from store_programs import KEY, KID, OPERATOR, REASONS, DetectionProgram, OrchestratorProgram
-from test_03_walks import STRAIGHT
+from test_03_walks import STRAIGHT, mails
 from ways_out import WAITS
 
 SHOP = "shop.1-a"
@@ -57,7 +57,7 @@ def test_a_reason_means_the_same_from_both_programs(d, reason, which):
     kind = NotYet if reason in WAIT else No if reason in NO else Silent
     assert type(e.value) is kind and e.value.code == reason
     if kind is NotYet:
-        assert timedelta(minutes=5) <= e.value.wait <= timedelta(hours=6)
+        assert timedelta(minutes=2) <= e.value.wait <= timedelta(hours=6)
 
 
 def test_only_no_connection_means_no_connection(d):
@@ -122,6 +122,13 @@ def test_an_answer_without_a_reason_is_never_a_no(status, why, body):
         with pytest.raises(Silent) as e:
             ask(SHOP)
         assert e.value.code == why
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_key_is_a_wrong_setting_whatever_word_stands_in_it(status):
+    said = answers(status, json={"detail": {"reason": "STORE_CURRENCY_UNSUPPORTED"}})
+    with pytest.raises(Silent, match=f"DETECTION_ANSWERS_{status}"):
+        HttpDetection("http://detection.example", KID, KEY, said).sync(SHOP)
 
 
 def test_an_unknown_reason_is_not_a_no():
@@ -275,3 +282,77 @@ def test_audits_that_were_begun_and_interrupted_are_counted(tmp_path):
         desk.tick()
         w.clock.advance(minutes=61)
     assert desk.book.jobs[job].hold_detail == "TOO_MANY_TRIES" and len(set(asked)) == len(asked) == 3
+
+
+# ---- big stores: measured before the invoice, read in steps
+def at_access(tmp_path):
+    w = StoreWorld(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job, to="ACCESS")
+    return w, desk, job
+
+
+def test_a_store_that_cannot_be_read_ends_before_the_invoice_and_the_client_is_told_once(tmp_path):
+    w, desk, job = at_access(tmp_path)
+    w.detection.size = {"readable": "no", "orders_in_window": 5000, "reason": "STORE_TOO_LARGE"}
+    w.faults["mail.send"] = ["lost"]
+    w.walk(desk, job, to="CLOSING")
+    del w.detection.stores["shop-1"]  # the client's access is given back
+    w.walk(desk, job)
+    j = desk.book.jobs[job]
+    assert j.state == "CLOSED_UNPAID" and w.invoices == {} and "STORE_CANNOT_BE_READ" in j.alerts
+    assert len(mails(w, "store_cannot_be_audited")) == 1
+
+
+@pytest.mark.parametrize("how", ["unknown", "silent", "refused", "nonsense", "no number"])
+def test_no_invoice_before_the_word_yes(tmp_path, how):
+    w, desk, job = at_access(tmp_path)
+    d = w.detection
+    if how in ("silent", "refused"):
+        d.reason = {"silent": "STORE_UNAVAILABLE", "refused": "STORE_AUTH_REFUSED"}[how]
+    else:
+        d.size = {"unknown": {"readable": "unknown"}, "nonsense": {"readable": True}}.get(
+            how, {"orders_in_window": None}
+        )
+    for _ in range(12):
+        desk.tick()
+        w.clock.advance(minutes=30)
+    asked = sum(p == "/stores/measure" for _, p in d.seen)
+    assert desk.book.jobs[job].state == "ACCESS" and w.invoices == {} and 1 <= asked <= 8
+    d.reason, d.size = None, {}
+    w.clock.advance(hours=7)
+    w.walk(desk, job, to="DELIVERED")
+    assert desk.book.jobs[job].state == "DELIVERED"
+
+
+def test_a_big_store_is_read_in_steps_two_minutes_apart_and_no_step_is_a_try(tmp_path):
+    w = StoreWorld(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job, to="AUDIT")
+    w.detection.reason, w.detection.seen = "STORE_READ_NOT_FINISHED", []
+    for _ in range(40):
+        desk.tick()
+        w.clock.advance(minutes=1)
+    j = desk.book.jobs[job]
+    steps = len(w.detection.seen)
+    assert (j.state, j.hold) == ("AUDIT", None) and 18 <= steps <= 21 and "STORE_READ_NOT_FINISHED" not in j.alerts
+    w.detection.reason = None
+    for _ in range(3):
+        desk.tick()
+        w.clock.advance(minutes=1)
+    assert desk.book.jobs[job].result_sha and w.orchestrator.scans == 1
+
+
+def test_a_read_that_never_ends_comes_to_andre(tmp_path, monkeypatch):
+    monkeypatch.setattr("worker.WAITS_A_DAY", 20)
+    w = StoreWorld(tmp_path / "d")
+    desk = w.desk()
+    job = desk.take(order())
+    w.walk(desk, job, to="AUDIT")
+    w.detection.reason, w.detection.seen = "STORE_READ_NOT_FINISHED", []
+    for _ in range(60):
+        desk.tick()
+        w.clock.advance(minutes=2)
+    assert desk.book.jobs[job].hold_detail == "TOO_MANY_TRIES" and len(w.detection.seen) == 20

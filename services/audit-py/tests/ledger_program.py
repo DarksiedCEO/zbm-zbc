@@ -8,6 +8,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
+from email.utils import format_datetime
 
 import httpx
 
@@ -21,6 +22,7 @@ class LedgerProgram:
     def __init__(self, now=lambda: datetime.now(timezone.utc)):
         self.entries: list[dict] = []
         self.now = now
+        self.says_time = True
         self.lose = 0  # so many answers are lost after the record is made
 
     def transport(self) -> httpx.MockTransport:
@@ -31,7 +33,8 @@ class LedgerProgram:
         if self.lose:
             self.lose -= 1
             raise httpx.ReadTimeout("the answer is lost")
-        return httpx.Response(status, json=body)
+        when = {"Date": format_datetime(self.now(), usegmt=True)} if self.says_time else {}
+        return httpx.Response(status, json=body, headers=when)
 
     def answer(self, method, path, query, headers, content):
         if headers.get("authorization") != f"Bearer {TOKEN}":

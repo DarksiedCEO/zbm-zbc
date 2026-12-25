@@ -16,7 +16,10 @@ import httpx
 
 KID, KEY, OPERATOR = "audit-a", "5a" * 32, "test-operator-token-do-not-use-0123456789abcd"
 # every code of detection's store_connector/reasons.py with its status
+# STORE_READ_NOT_FINISHED and POST /stores/measure: the coordinator's text of Dec 24 2026, not built there yet
+AHEAD = {"STORE_READ_NOT_FINISHED"}
 REASONS = {
+    "STORE_READ_NOT_FINISHED": 409,
     "NOT_CONNECTED": 409,
     "STORE_READS_DISABLED": 503,
     "STORE_CONFIG_INVALID": 503,
@@ -76,6 +79,7 @@ class DetectionProgram:
         self.reason: str | None = None  # the trouble it has now
         self.syncs, self.render, self.seen = 0, render, []
         self.nonces: set[str] = set()
+        self.size: dict = {}
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self)
@@ -108,6 +112,11 @@ class DetectionProgram:
         body = json.loads(req.content)
         if (req.method, path) == ("POST", "/stores/sync"):
             return self.sync(body["client_id"])
+        if (req.method, path) == ("POST", "/stores/measure"):
+            if self.reason:
+                return httpx.Response(REASONS[self.reason], json=refusal(self.reason))
+            said = {"orders_in_window": 120, "exact": True, "limit": 600, "readable": "yes", "reason": None}
+            return httpx.Response(200, json={**said, "read_seconds": 9, "steps": 1, **self.size})
         if (req.method, path) == ("POST", "/revenue-recovery/report"):
             return self.report(body)
         return httpx.Response(403, json={"detail": "caller not allowed for this route"})

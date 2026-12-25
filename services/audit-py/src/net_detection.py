@@ -22,13 +22,19 @@ from net import MIB, Answer, Net
 from ports import No, NotYet, Silent, code
 
 SCHEME, AUDIENCE, CALLER = "ZBM-SVCID-HMAC-SHA256-v1", "detection-py", "audit_desk"
-STATUS_S, SYNC_S, REPORT_S = 15.0, 240.0, 120.0  # detection ends a read of the store itself after 120 s
+STATUS_S, SYNC_S, REPORT_S, MEASURE_S = (
+    15.0,
+    240.0,
+    120.0,
+    60.0,
+)  # detection ends a read of the store itself after 120 s
 PAGE_MAX = 20 * MIB
 _KID, _KEY = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}\Z"), re.compile(r"[0-9a-f]{64}\Z")
 
-SOON, HOUR, LONG = timedelta(minutes=10), timedelta(hours=1), timedelta(hours=6)
+NEXT, SOON, HOUR, LONG = timedelta(minutes=2), timedelta(minutes=10), timedelta(hours=1), timedelta(hours=6)
 # somebody has to do something first, or another read has to end: asked again after this time, for as long as it takes
 WAIT = {
+    "STORE_READ_NOT_FINISHED": NEXT,  # a big store: the read goes on where it was at the next question
     "STORE_SYNC_IN_PROGRESS": SOON,
     "STORE_SYNC_CAPACITY": SOON,
     "STORE_READS_DISABLED": HOUR,  # the kill switch
@@ -44,7 +50,9 @@ WAIT = {
     "STORE_TOKEN_HAS_WRITE_SCOPE": LONG,
     "STORE_TOKEN_EXCESS_SCOPE": LONG,
 }
-QUIET = frozenset({"STORE_SYNC_IN_PROGRESS", "STORE_SYNC_CAPACITY"})  # they end by themselves: no word to Andre
+QUIET = frozenset(
+    {"STORE_READ_NOT_FINISHED", "STORE_SYNC_IN_PROGRESS", "STORE_SYNC_CAPACITY"}
+)  # they end by themselves: no word to Andre
 # the same question gets the same answer: Andre decides
 NO = frozenset(
     {
@@ -135,6 +143,10 @@ class HttpDetection:
 
     def sync(self, client: str) -> dict:
         return self._ask("POST", "/stores/sync", body={"client_id": client}, limit=SYNC_S).object()
+
+    def measure(self, client: str) -> dict:
+        """How many orders the store has in the window, and whether a read of it can come to an end."""
+        return self._ask("POST", "/stores/measure", body={"client_id": client}, limit=MEASURE_S).object()
 
     def report(self, client: str, result: bytes) -> bytes:
         body = {

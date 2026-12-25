@@ -116,6 +116,10 @@ def the_job(work: Path, ledger: Ledger) -> None:
     w = LiveWorld(work / "data", ledger)
     desk = w.desk()
     check("a first start writes its format and a beat on the real ledger", desk.health()["ok"], desk.health())
+    said, before = w.ledger().time(), len(w.ledger().entries())
+    close = said is not None and abs((said - w.clock.now()).total_seconds()) < 5
+    check("the real ledger says the time in a read", close, said)
+    check("and that read, and hearing it, record nothing", desk.journal.hear() and len(w.ledger().entries()) == before)
     job = desk.take(order())
     w.allow["shop-1"] = True  # the next question to Compliance would wait an hour
     w.walk(desk, job, to="AUDIT", turns=40)

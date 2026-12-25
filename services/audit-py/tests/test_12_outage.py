@@ -130,9 +130,9 @@ def test_a_silent_ledger_is_asked_once_in_a_round(w):
     desk, jobs = many(w)
     w.always["ledger.record"] = "silent"
     w.clock.advance(hours=1)
-    before = w.count["ledger.record"]
+    before = w.count["ledger.record"], w.heard
     assert desk.tick() == 0  # no job is looked at, and none of the other neighbours is asked
-    assert w.count["ledger.record"] - before == 1
+    assert (w.count["ledger.record"], w.heard) == (before[0], before[1] + 1)
 
 
 def test_only_a_standing_worker_asks_for_a_restart(w):

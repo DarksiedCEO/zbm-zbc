@@ -62,8 +62,9 @@ def test_the_job_may_call_these_three_routes_and_no_other():
 
 
 def test_the_reasons_written_down_are_the_real_ones():
-    assert sp.REASONS == {k: v[0] for k, v in reasons.REASONS.items()}
-    assert set(reasons.REASONS) == set(WAIT) | NO | SILENT
+    ahead = sp.AHEAD - set(reasons.REASONS)            # empty once the engineer of the big stores is merged
+    assert {k: v for k, v in sp.REASONS.items() if k not in ahead} == {k: v[0] for k, v in reasons.REASONS.items()}
+    assert set(reasons.REASONS) | ahead == set(WAIT) | NO | SILENT
 
 
 def test_a_connected_store_is_read(api):

@@ -6,6 +6,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from datetime import timedelta
+
 from ports import NewTry, No, NotYet, Result, Silent, code
 
 
@@ -45,6 +47,18 @@ class StoreAudit:
     def access_gone(self, client: str) -> bool:
         return not self.check_access(client)
 
+    def measure(self, client: str) -> dict | None:
+        """Before there is an invoice: can this store be read at all? Only the words yes and no are an answer."""
+        body = self.detection.measure(client)
+        if "client_id" in body and body["client_id"] != client:
+            raise No("WRONG_CLIENT")
+        (word,), orders = _text(body, "readable"), body.get("orders_in_window")
+        if word == "unknown":
+            raise NotYet("STORE_NOT_MEASURED", timedelta(hours=1))
+        if word not in ("yes", "no") or type(orders) is not int or orders < 0:
+            raise Silent("UNREADABLE")
+        return {"readable": word, "orders": orders, "reason": code(body.get("reason")) if word == "no" else ""}
+
     def run(self, client: str, job: str, try_no: int) -> Result:
         owner, ours = _text(self.detection.sync(client), "client_id", "snapshot_id")
         if owner != client:
@@ -83,6 +97,9 @@ class SiteAudit:
 
     def access_gone(self, client: str) -> bool:
         return True  # a public site is read: there is no access to give back
+
+    def measure(self, client: str) -> dict | None:
+        return None  # Andre starts each site audit himself
 
     def run(self, client: str, job: str, try_no: int) -> Result:
         body = self.seo.audit(f"{job}:site:{try_no}", client)
