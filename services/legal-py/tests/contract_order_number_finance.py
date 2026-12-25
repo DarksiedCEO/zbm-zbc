@@ -24,6 +24,7 @@ import httpx  # noqa: E402
 import test_stripe_incoming as stripe_tests  # noqa: E402
 from clients import HttpLegal  # noqa: E402
 from test_audit_desk_requests import body  # noqa: E402
+from test_one_order import approve  # noqa: E402
 
 
 def main() -> None:
@@ -38,6 +39,8 @@ def main() -> None:
         for moment, sow in given["asks"]:
             now.update(given["answers"][moment])
             r = hr.post("/fin/v1/invoices", body(legal_ref=sow), caller="audit_desk")
+            if r.status_code == 201:                                        # Andre issues each draft: only that bills an order
+                hr.ok(approve(hr, r.json()["invoice"]))
             out.append({"code": r.status_code, "detail": r.json().get("detail"), "invoices": len(hr.svc.db["invoices"])})
     print(json.dumps(out))
 
