@@ -280,7 +280,8 @@ class Order(Base):
 
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
-    "stop_without_the_records": 2,  # what it prints
+    "stop_without_the_records": 2, "whose_stop": 2, "sitting1_is_stopped": 1,  # what is printed
+    "stop_sighted": 1,  # the names of markers, each once
     "_verify_kind": 9, "images_before_check": 4, "held_images": 1,
     "link": 2,  # the names of the two descriptors, from one mapping of this module
     "changes_since": 3, "comparable": 3, "expected_end": 1,  # models that check_baseline returned, for the comparison

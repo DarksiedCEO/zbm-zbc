@@ -1,6 +1,8 @@
 """Round 23, N12: whose stop is it. A directory can stand for two runs: the one whose place it stands at (the key store's anchor of the path) and the one whose very directory it is. A stop
 seen or typed there is held for both, by one function; every other word (a marker, a latch, a record) counts for its own run only; and the screen names the runs.
 Real commands, real files, synthetic data; a run's word is judged after every directory is back at its own place and the key store answers again."""
+import ast
+import collections
 import contextlib
 import io
 import itertools
@@ -19,6 +21,8 @@ sys.path.insert(0, str(TESTS))
 import runner2_support as rs  # noqa: E402
 import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round18_stop as r18  # noqa: E402
+import test_gate5_runner2_round20_ends as ends  # noqa: E402
+import test_gate5_runner2_round22_proof as r22p  # noqa: E402
 
 refused = r18.refused
 EVERY, PART = True, "NOT_FOR_EVERY_RUN"
@@ -31,11 +35,15 @@ class Killed(BaseException):
 class Two(r18.Base):
     """Runs A and B, made once; `again` puts the same directories (the same inodes), files and key-store items back."""
 
+    B_HAS = ("baseline",)  # the steps run B has behind it
+
     def setUp(self):
         super().setUp()
         self.enterContext(patch.object(sr, "open_blockers", lambda n: []))
         self.enterContext(patch.object(sr, "retry_wait", lambda s: False))
-        self.new_run("baseline")
+        self.new_run(*self.B_HAS)
+        if not self.B_HAS:
+            self.assertIsNone(refused(self.call, "init"))
         self.b, self.b_plan = self.run, self.plan
         self.new_run("baseline")
         self.a, self.a_plan = self.run, self.plan
@@ -43,7 +51,9 @@ class Two(r18.Base):
         self.dirs = {"A": os.stat(self.a).st_ino, "B": os.stat(self.b).st_ino}
         self.saved = {d: {f.name: f.read_bytes() for f in d.iterdir()} for d in (self.a, self.b)}
         self.items = {k: dict(v) for k, v in vars(self.ks).items() if type(v) is dict}
-        self.home = {"A": self.a, "B": self.b}
+        self.home, self.registry = {"A": self.a, "B": self.b}, self.root / "registry-kept"
+        if (self.root / sr.REGISTRY_NAME).exists():
+            shutil.copytree(self.root / sr.REGISTRY_NAME, self.registry)
         self.free, self.aside, self.other = self.root / "free", self.root / "aside", self.root / "2027" / "run"
         self.other.parent.mkdir(mode=0o700)
 
@@ -67,13 +77,15 @@ class Two(r18.Base):
                 f.unlink()
             for n, data in files.items():
                 (d / n).write_bytes(data)
-        shutil.rmtree(self.root / sr.STOP_MARKERS, ignore_errors=True)
+        shutil.rmtree(self.root / ".gate5-stops", ignore_errors=True)
         for k, v in self.items.items():
             getattr(self.ks, k).clear()
             getattr(self.ks, k).update(v)
         for k in [k for k, v in vars(self.ks).items() if type(v) is dict and k not in self.items]:
             getattr(self.ks, k).clear()
-        shutil.rmtree(self.root / sr.REGISTRY_NAME, ignore_errors=True)  # as after new_run: none is there yet
+        shutil.rmtree(self.root / sr.REGISTRY_NAME, ignore_errors=True)
+        if self.registry.exists():
+            shutil.copytree(self.registry, self.root / sr.REGISTRY_NAME)
 
     def swap(self):
         self.a.rename(self.root / "third")
@@ -100,6 +112,8 @@ class Two(r18.Base):
 
     # ---- the looks; each gives (what the screen says of stop, the whole text)
     def look(self, how, d):
+        if how == "sitting 1":  # what an admission run asks of the directory it knows as sitting 1
+            return "refused", refused_text(lambda: sr.sitting1_held(str(d), None).__enter__())
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), patch.object(sr, "confirm", lambda phrase: self.typed.append(phrase)):
             self.typed = []
@@ -117,10 +131,10 @@ class Two(r18.Base):
     def named(self, text):
         """The runs a screen says are held, by something that stays."""
         got = set()
-        for line in [text, *text.splitlines()]:
+        for line in [text, *text.splitlines(), text[text.find("["):]]:
             with contextlib.suppress(ValueError):
-                x = json.loads(line)
-                if type(x) is dict:
+                said = json.loads(line)
+                for x in [x for x in (said if type(said) is list else [said]) if type(x) is dict]:
                     got |= {r for r, layers in x.get("stop_held_for", {}).items() if set(layers) - {"STOP_FILE"}}
         return {x for x, i in self.ids.items() if i[:8] in got}
 
@@ -150,6 +164,8 @@ def places(t):
 
 
 class Matrix(Two):
+    ONLY = ()
+
     def prepare(self, word):
         """The word that is there before the look: for A only, in A's own files or items. (The STOP file and the typed stop are given at the place.)"""
         i = self.ids["A"]
@@ -170,15 +186,17 @@ class Matrix(Two):
                 rs.chain_begin(self.run, self.plan, "decisions")
                 self.assertIsNone(refused(self.call, "close", "decisions", "--result", "FAIL"))
                 self.ks.stops.clear()
-            shutil.rmtree(self.root / sr.STOP_MARKERS, ignore_errors=True)
+            shutil.rmtree(self.root / ".gate5-stops", ignore_errors=True)
             (self.a / "STOP").unlink(missing_ok=True)
 
     def test_every_word_at_every_place_by_every_look(self):
         n, wrong = 0, []
         for (what, (move, place, owners)), word, how, quiet in itertools.product(
-                places(self).items(), ("the STOP file", "typed", "a FAIL record", "a latch", "a crash", "nothing"), ("status", "begin", "close", "stop"), ("", "A", "B")):
+                places(self).items(), ("the STOP file", "typed", "a FAIL record", "a latch", "a crash", "nothing"), ("status", "begin", "close", "stop", "sitting 1"), ("", "A", "B")):
             if (word == "typed") != (how == "stop") and (word == "typed" or word == "nothing"):
                 continue  # a typed stop is the look `stop`
+            if self.ONLY and what not in self.ONLY:
+                continue
             if what == "its own place" and word == "nothing" and how != "status":
                 continue  # an ordinary command of an ordinary run
             self.again()
@@ -210,7 +228,7 @@ class Matrix(Two):
             if said is not None and said != "refused" and not all(got[x] for x in by_word) and not any(w in text for w in ("could_not_be_asked", "not_stopped")):
                 wrong.append((*case, "not said", got, text[-300:]))
         self.assertEqual(wrong, [])
-        self.assertEqual(n, 7 * 3 * (4 * 4 + 1 + 3) - 6)
+        self.assertEqual(n, (len(self.ONLY) or 7) * 3 * (4 * 5 + 1 + 4) - (0 if self.ONLY else 9))
 
     def test_a_link_leads_to_the_place(self):
         """A link is refused by every command but `stop`, which stops the run it leads to."""
@@ -237,8 +255,42 @@ class Matrix(Two):
         said, text = self.look("status", self.b)
         st = json.loads(text)
         self.assertEqual((said, st["stop_held_for"], st["not_stopped"]["runs"]), (PART, {b: ["MARKER", "KEY_STORE"]}, [a]))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sr.main(["status", "--run", str(self.b)]), 2)  # the exit status of a stopped run
+        self.assertFalse({"run", "open_step"} & set(st))
         self.swap()
         self.assertEqual((self.ended("A"), self.ended("B")), (False, True))
+
+
+class Question(Two):
+    def held_by_another(self):
+        return sr.RunLock(self.a)
+
+    def test_what_stop_says_before_the_typed_word(self):
+        """N32: the line above the question: the run it is about, or, when nobody can say which one it is, the directory; and why no record can be written."""
+        def asked(phrase):
+            before.append(out.getvalue())
+            raise sr.Refused("NOT_APPROVED")
+        for what, faults, want, why in (
+                ("another command holds it", self.held_by_another, {"run_id": self.ids["A"]}, "RUN_LOCKED"),
+                ("no answer", lambda: self.silent("A"), {"run_directory": str(self.a)}, "KEYSTORE_READ_FAILED"),
+                ("two runs", contextlib.nullcontext, {"the_runs_it_stops": {self.ids["A"][:8]: "the run whose directory this is", self.ids["B"][:8]: "the run whose place this is: its own "
+                                                                            "directory is elsewhere"}}, "RUN_DIR_NOT_BOUND_TO_MANIFEST:PUT_THE_ORIGINAL_DIRECTORY_BACK_A_COPY_CANNOT_GO_ON")):
+            self.again()
+            if what == "two runs":
+                self.swap()
+            out, before = io.StringIO(), []
+            with faults(), patch.object(sr, "confirm", asked), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(refused(sr.main, ["stop", "--run", str(self.b if what == "two runs" else self.a)]), "NOT_APPROVED", what)
+            line = json.loads(before[0])
+            self.assertEqual({k: v for k, v in line.items() if k not in ("why_no_record_can_be_written", "what_it_means")}, want, what)
+            self.assertEqual((line["why_no_record_can_be_written"], len(before)), (why, 1), what)
+
+
+class NeverBegun(Matrix):
+    """The same where run B is initialised and nothing of it was begun."""
+    B_HAS, ONLY = (), ("B's place, swapped", "B's place, B away", "a copy at B's place")
+    test_a_link_leads_to_the_place = test_the_question_and_the_screens_name_the_runs = None
 
 
 class Kills(Two):
@@ -289,7 +341,7 @@ class Kills(Two):
                         note = (how, word, first, n, after)
                         if first == "the place":
                             self.look("status", self.b)
-                        written = {p.name for p in (self.root / sr.STOP_MARKERS).glob("*")}
+                        written = {p.name for p in (self.root / ".gate5-stops").glob("*")}
                         self.swap()
                         got = {x: self.ended(x) for x in "AB"}
                         if written:
@@ -306,7 +358,7 @@ class Kills(Two):
 class Places(Two):
     def test_an_old_marker_of_a_free_path(self):
         """C2: the three orders. A marker of a path is a word about that place: about the run that is anchored there, and about a start there; not about whose directory is put there."""
-        marker = lambda d: (self.root / sr.STOP_MARKERS / sr.dir_id(d))  # noqa: E731
+        marker = lambda d: (self.root / ".gate5-stops" / sr.dir_id(d))  # noqa: E731
         # 1. made while the key store was silent and a run is anchored there: it holds that run
         (self.a / "STOP").touch()
         with self.silent("A"):
@@ -338,7 +390,8 @@ class Places(Two):
         return refused(self.call, *act)
 
     def test_the_directory_after_each_kind_of_move(self):
-        """C3: place, own, copy_of, and who is ended by a STOP file and one look there, after everything is back."""
+        """C3: place, own, copy_of, and who is ended by a STOP file and one look there, after everything is back. (Until round 22: the same place each time; own only where no run was anchored;
+        ended by it: nobody, A, A, B, A, A. So nothing got weaker; the two new ones are A at B's place and B at A's.)"""
         def restored():  # from a backup: the same files, another inode, at its own place
             self.a.rename(self.aside)
             shutil.copytree(self.aside, self.a)
@@ -374,6 +427,96 @@ class Places(Two):
             got[what] = (*row, "".join(x for x in "AB" if self.ended(x) is True))
         self.assertEqual(got, {"copy": (None, None, "A", (), ""), "restore": ("A", None, "A", (), "A"), "away and back": ("A", "A", None, (), "A"), "swap": ("B", "A", None, (), "AB"),
                                "home gone": ("A", None, None, (), "A"), "home taken by B": ("A", "B", None, (), "AB")})
+
+
+class Sitting1(r22p.Two):
+    """C4: the screens of an admission run that say something of sitting 1's stop."""
+
+    def text(self, *argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            return refused_text(sr.main, [*argv]) or out.getvalue()
+
+    def test_what_they_say(self):
+        """A STOP file at sitting 1's place, whatever stands there, looked at by the admission run. Sitting 1 is stopped by it; the screen says so without a word more only if every run it is
+        meant for is held. Judged after everything is back."""
+        def silent(*a):
+            raise sr.Refused("KEYSTORE_READ_FAILED")
+        for what, how in itertools.product(("its own directory", "another run's directory", "a copy"), ("status", "begin", "look", "look, no answer")):
+            one, adm, plan = self.world()
+            aside, other = self.root / "aside", self.root / "other"
+            if what == "another run's directory":
+                self.run = other
+                self.run.mkdir(mode=0o700)
+                self.history("baseline")
+            if what != "its own directory":
+                one.rename(aside)
+                other.rename(one) if other.exists() else shutil.copytree(aside, one)
+            (one / "STOP").touch()
+            quiet = how == "look, no answer"
+            with contextlib.ExitStack() as stack:
+                for n in ("get_dir", "get_key", "get_stop", "set_stop") if quiet else ():
+                    stack.enter_context(patch.object(self.ks, n, silent))
+                text = {"status": lambda: self.text("status", "--run", str(adm)), "begin": lambda: self.text("begin", "baseline", "--run", str(adm), "--plan", str(plan))}.get(  # noqa: B023
+                    how, lambda: refused_text(sr.sitting1_seen_stopped, one))()  # noqa: B023
+            self.assertIn("SITTING1_STOPPED", text, (what, how))
+            self.assertEqual("SITTING1_STOPPED:NOT_FOR_EVERY_RUN" in text, quiet, (what, how, text[:400]))
+            self.assertEqual("could_not_be_asked" in text, quiet, (what, how))
+            (one / "STOP").unlink()
+            if what != "its own directory":
+                one.rename(other)
+                aside.rename(one)
+            self.assertIs(self.stopped(one), True, (what, how))
+            if what == "another run's directory":
+                self.assertIs(self.stopped(other) is True, not quiet, how)
+
+
+class Said(unittest.TestCase):
+    maxDiff = None
+    # every text of the runner that says that something is stopped: function -> (the texts, why it says no more than it holds)
+    SAYS = {
+        "": ({"NOTHING_DURABLE_TREAT_RUN_AS_STOPPED", "SITTING1_STOPPED", "STOPPED", "STOP_FILE_UNREADABLE:NOT_KNOWN_WHETHER_STOPPED_TRY_AGAIN", "the sitting-1 run of an admission run is stopped"},
+             "names and rows; the first and the fourth say that it is not known"),
+        **{f: (texts, "a loaded run: its own directory at its own place, one owner") for f, texts in {
+            "Command.__exit__": {"RUN_STOPPED_DURING_COMMAND", "RUN_STOPPED"}, "Run._commit": {"RUN_STOPPED", "RECORD_LINK_ERROR_RUN_STOPPED:"}, "Run.append": {"RUN_STOPPED_DURING_RECORD"},
+            "_run_writer": {"WRITER_STATE_WITHOUT_LATCH_RUN_STOPPED"}, "_run_writer.on_ready": {"STEP_FAILED_STOPPED:", ":RUN_STOPPED_BEFORE_GO"}, "_stop": {"STOPPED"},
+            "end_or_leave": {"STEP_FAILED_STOPPED:"}, "halt": {"STEP_FAILED_STOPPED:"}, "launch_guard": {"RUN_STOPPED_BEFORE_WRITER"}, "stop_seen": {"RUN_STOPPED"},
+            "_sitting1_read": {"SITTING1_STOPPED"}}.items()},
+        **{f: ({"SITTING1_STOPPED"}, "the admission run ends; what the screen says of sitting 1 is sitting1_is_stopped") for f in ("Command.look_at_sitting1", "sitting1_bound.__enter__", "sitting1_stops")},
+        "sitting1_is_stopped": ({"SITTING1_STOPPED"}, "with NOT_FOR_EVERY_RUN and the lines of whose_stop unless every owner is held: Sitting1"),
+        "stop_seen_unbound": ({"RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY"}, "no run is there yet: it is said of the path"),
+        "stop": ({"INTERRUPTED_NOTHING_STOPPED"}, "nothing"), "main": ({"not needed: a run is stopped whatever became of its plan"}, "help"),
+        "stop_without_the_records": ({"BOTH of these runs are stopped by this. To stop only one of ", "NO_RUN_IS_PROVEN_TO_BE_STOPPED", "STOPPED", "THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED"},
+                                     "STOPPED only if every owner is held: Matrix"),
+        "whose_stop": ({"nobody can say yet whether the run whose directory this is, "}, "that it is not known")}
+
+    def test_no_other_text_says_stopped(self):
+        got = {}
+        for n, where in ends.nodes():
+            if isinstance(n, ast.Constant) and type(n.value) is str and "\n" not in n.value and any(w in n.value for w in ("STOPPED", "is stopped", "are stopped", "was stopped")):
+                got.setdefault(where, set()).add(n.value[:60])
+        self.assertEqual(got, {f: texts for f, (texts, _) in self.SAYS.items()})
+
+    def test_who_reads_stopped(self):
+        """Only `is False` and `is not False`: every other word counts as stopped. No other program of the sitting reads the answer."""
+        got = collections.Counter()
+        for n, where in ends.nodes():
+            if isinstance(n, ast.Compare) and ast.unparse(n.left).endswith("['stopped']"):
+                got[where, ast.unparse(n)] += 1
+        self.assertEqual(got, {("status", "out['stopped'] is False"): 2, ("main", "st['stopped'] is not False"): 1})
+        uses = [ast.unparse(n) for n, where in ends.nodes() if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Load) and ast.unparse(n.slice) == "'stopped'"]
+        self.assertEqual(len(uses), 3, uses)
+        for f in (*sorted((TESTS.parents[1] / "deploy/gate5").glob("*.py")), *sorted((TESTS.parents[1] / "devtools").glob("*.py"))):
+            if f.name != "sitting_runner.py":
+                self.assertNotIn("stopped']", f.read_text().replace('"', "'"), f.name)
+
+
+def refused_text(fn, *a):
+    try:
+        fn(*a)
+    except sr.Refused as e:
+        return str(e) + json.dumps(list(getattr(e, "more", ())))
+    return ""
 
 
 class Walk(Two):

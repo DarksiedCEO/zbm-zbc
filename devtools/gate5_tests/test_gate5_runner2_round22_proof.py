@@ -6,6 +6,7 @@ import contextlib
 import copy
 import errno
 import io
+import itertools
 import json
 import os
 import shutil
@@ -506,13 +507,19 @@ class Proof(r18.Base):
             self.assertTrue(len(listed) == len(opened) == 1 and listed[0] == opened[0] and listed[0] != fd)
 
     def test_status_without_an_answer_of_the_disk(self):
-        """L15 (p3): one EIO at each look of status at the run directory: an answer, never an exception; and UNKNOWN or right."""
+        """L15 (p3): one EIO at each look of status at the run directory: an answer, never an exception; and UNKNOWN or right. Round 23 (N31): what could not be read is UNKNOWN, never false;
+        and a run whose stop only the key store holds is never called not stopped."""
         self.fresh()
-        for call, real in (("listdir", os.listdir), ("stat", os.stat), ("lstat", os.lstat), ("open", os.open)):
+        unread = 0
+        for latched, (call, real) in itertools.product((False, True), (("listdir", os.listdir), ("stat", os.stat), ("lstat", os.lstat), ("open", os.open))):
+            if latched:
+                self.ks.set_stop(self.rid)
             at = 0
             while True:
                 at += 1
                 n = [0]
+                if latched:
+                    shutil.rmtree(self.root / ".gate5-stops", ignore_errors=True)
 
                 def once(*a, n=n, at=at, real=real, **k):
                     frame = sys._getframe(1).f_code.co_filename
@@ -529,9 +536,13 @@ class Proof(r18.Base):
                         continue
                 if n[0] < at:
                     break
-                self.assertIn(st["stopped"], (False, "UNKNOWN"), (call, at))
+                unread += st["chain"].startswith("INVALID:RUN_DIR_UNREADABLE")
+                self.assertIn(st["stopped"], (True, "UNKNOWN") if latched else (False, "UNKNOWN") if st["chain"] == "VALID" else ("UNKNOWN",), (call, at, st["chain"]))
             self.assertGreater(at, 1, call)
-        self.assertNothingHappened("status")
+            if not latched and call == "open":
+                self.assertNothingHappened("status")
+                self.fresh()
+        self.assertGreater(unread, 1)
 
     def test_a_manifest_that_no_key_proves(self):
         """The anchor's item is gone, and the manifest here names this very directory but another run: its HMAC is not that run's. Nothing of the other run is marked."""

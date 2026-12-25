@@ -1633,8 +1633,7 @@ def _key_store_first(d, ks):
     for x in who.runs:  # each for itself: what gives no answer for one hides nothing of the other
         seq, head_sha, key = 0, None, None
         try:
-            if latch_read(d, x, ks, who):
-                known.latches[x] = 'SET'
+            known.latches[x] = 'SET' if latch_read(d, x, ks, who) else 'NOT_SET'  # read once: `latches` below does not ask again
         except Refused as e:
             errors[x].append(e)
             known.latches[x] = unread(e)
@@ -2560,8 +2559,8 @@ def sitting1_is_stopped(d1, sighting, bound=None):
             who = Owners(bound, who.own, who.unproven, who.copy_of, who.anchor, who.error)
         sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', who=who) or sighting
     latched = latches(d1, who, keystore(), sighting)
-    lines, _ = whose_stop(who, sighting, latched)
-    return refused_with('SITTING1_STOPPED' + undurable(sighting, latched.get(who.place or who.own) == 'SET'), [{**lines, 'directory': 'sitting 1'}] if away(who) else ())
+    lines, everyone = whose_stop(who, sighting, latched)
+    return refused_with('SITTING1_STOPPED' + ('' if everyone else ':' + NOT_FOR_EVERY_RUN) + undurable(sighting, latched.get(who.place or who.own) == 'SET'), [{**lines, 'directory': 'sitting 1'}] if away(who) else ())
 
 def _sitting1_read(d1, target):
     ks = keystore()

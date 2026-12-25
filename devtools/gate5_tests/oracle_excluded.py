@@ -7,6 +7,7 @@ EXCLUDED = {
     "sitting_runner._SNAP": "process state: the snapshot", "sitting_runner._HELD": "process state: held signals",
     "sitting_runner._WINDOW": "process state: the interruptible window", "sitting_runner._DEADLINE": "process state: a halt's deadline",
     "provision_operator.STOPPING": "process state: a stop signal was seen", "sitting_runner.KEYSTORE": "the test seam (None)",
+    "sitting_runner.NOBODY": "an Owners object without a run: round23_owners",
     "sitting_runner.LA_TZ": "a time zone object; LA, its name, is pinned", "credential_plan.name": "a loop variable",
     "sitting_runner.ROOT": "a path of this checkout", "sitting_runner.PRIVATE_ROOT": "a path in the home directory",
     "sitting_runner.DECISIONS": "a path of this checkout", "sitting_runner.REPO_ROOT": "a path of this checkout",

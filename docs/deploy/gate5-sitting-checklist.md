@@ -1600,7 +1600,8 @@ record, a crash that left a write half done and, for an admission run, by a sitt
 that is stopped. [Round 22: not by damage.] Not by a file, a key store or a sitting 1 that could not be read. Whoever sees
 it first, `status` and a mistyped `stop` too, writes the markers before answering: one for the directory's path, one for the
 run id, so that renaming the directory loses nothing. Deleting the leftover later changes nothing.
-- `status` answers `stopped`: true, false or "UNKNOWN" (the key store, the registry or the directory gave no answer; ask again).
+- `status` answers `stopped`: true, false or "UNKNOWN" (the key store, the registry or the directory gave no answer; ask again). [Round 23: or "NOT_FOR_EVERY_RUN", see
+  "Whose stop it is" under Round 22.]
   Exit 2 for true and UNKNOWN, also while busy; exit 3 only for busy and not stopped.
 - Not a stop: a locked keychain, a foreign file in the run directory (`.DS_Store`: remove it), a renamed directory (put it back).
 - "perform actions", PASS and INITIALISED are printed only after the command's last look. A STOP that lands before that turns a
@@ -1679,6 +1680,12 @@ yet is the run's own; then the keychain is the older one, and there are two ways
 - **After a stop that says `STOP_NOT_ANCHORED`**: give `stop` or `status` again as soon as the keychain answers, BEFORE anything is restored. **Limit:** a stop the key store never took, and
   that no command looked at afterwards, is lost if the run directory and `.gate5-stops` are BOTH put back to an older state together. **Limit:** a STOP file in a renamed run directory that is
   removed by hand before the key store could say which run it is (`status` then says `MARKER_OF_THIS_PATH`) does not hold the run once the directory is back at its own place.
+- **Whose stop it is** [Round 23]. A directory can stand for two runs: the one whose PLACE it stands at, and the one whose OWN directory it is (you exchanged two run directories, or moved
+  one to the name of another). A STOP file or a `stop` there stops BOTH; the question of `stop` names both first. To stop only one: put each directory back, and give `stop` there.
+  `stop_held_for` names each run (the first 8 characters of its id) with what holds it. `stopped: "NOT_FOR_EVERY_RUN"`, or `stop` with exit status 3, means: a run here is not held.
+  `not_stopped` names it; `could_not_be_asked` says that nobody knows yet: leave the STOP file in the directory, go on with no run in it, and give `stop` again when the key store answers.
+- **A copy of a run directory** (another disk, a backup under another name) is not the run. `stop` there refuses `THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED` and names the run's own
+  directory: give `stop` there, also when that directory is gone.
 - **Before you restore the keychain, or the whole Mac, from a backup: stop, and look on Railway first** whether the credential writer or the one-shot of Compliance ran. Begin nothing before
   the coordinator answered. The runner refuses `ONE_TIME_LATCH_LOST:<step>` when a step that runs once per project was begun and the key store forgot it, and
   `ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE:<step>` when its record is gone: there is no way around either. **Limit:** if the registry of used evidence AND the keychain are both put
@@ -1693,7 +1700,7 @@ yet is the run's own; then the keychain is the older one, and there are two ways
 - **`stop` always works**: without the plan, with damaged files, with items missing from the key store, with another directory in the run's place. When no record can be written it asks for
   `STOP <first 8 characters of the run id>` and says what holds the stop. Also when a file cannot be opened or the directory is away. When the key store gives no answer it asks for
   `STOP <first 8 characters of the path's own code>` and puts the STOP file and the marker of this path. While another command runs in the directory it puts the STOP beside it: that
-  command halts at its next look; then give `stop` again, which writes the records. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but another
+  command halts at its next look; then give `stop` again, which writes the records. Exit status: **0** stopped, nothing left to do. **3** your STOP is in place, but a run could not be asked (`could_not_be_asked` says what to do), or another
   command was running: go to its terminal, wait until it has ended (close nothing, type nothing more there), then give the same `stop` again until it answers 0. **2** refused: this `stop`
   stopped nothing: read the line and give it again.
 - **While a command waits for an answer, leave the run directory where it is.** If it is moved, the command refuses; no record ever goes into another directory.

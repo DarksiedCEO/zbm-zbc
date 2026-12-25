@@ -1273,6 +1273,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'STOP_OF_A_PATH': 'nothing proves which run is here, so this stop holds for this path only. Leave the STOP '
                                       'file where it is, and give status again when the key store answers, or when the '
                                       'directory is back at its own place',
+                    'A_COPY': 'this directory is a copy of the one of run %s. Nothing done here stops that run: give `stop` in '
+                              'its own directory',
+                    'NOT_FOR_EVERY_RUN': 'NOT_FOR_EVERY_RUN',
                     'STAGED_EXTRA': {'dict': [['closed-configuration',
                                                {'set': ['backup_first_due_utc_seconds', 'converged_export',
                                                         'converged_values']}],
