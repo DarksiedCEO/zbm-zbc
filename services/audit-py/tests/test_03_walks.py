@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 import states as st
-from errors import FounderRefused, Refused
+from errors import FounderRefused, Refused, Unavailable
 from standins import ANDRE, FACTS, World, order, private_texts
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -959,3 +959,81 @@ def test_the_price_is_here_but_finance_does_not_say_yes(w):
     del inv["says"]
     w.walk(desk, job)
     assert w.states_of(desk, job) == STRAIGHT
+
+
+def _outside(w):
+    """How often anybody outside was asked for something that changes his world."""
+    reads = ("ledger.record", "finance.status", "finance.find", "compliance.read", "detection.status", "seo.domain")
+    return {k: v for k, v in w.count.items() if k not in reads}
+
+
+def test_a_stop_takes_hold_at_once_while_finance_is_silent(w):
+    desk, job = at(w, "PAYMENT")
+    run(w, desk)
+    w.always["finance.status"] = "silent"
+    run(w, desk, times=30)
+    j = desk.book.jobs[job]
+    assert j.hold == "PROVIDER_SILENT"
+    desk.act(ANDRE, "stop", job, j.n)
+    assert desk.view(job)["stopped"] is True
+    before = _outside(w)
+    desk.tick()
+    assert j.state == "CLOSING" and desk.view(job)["waits_for"] == ["finance"]
+    run(w, desk, minutes=60 * 24, times=5)
+    desk.close()
+    desk = w.desk()
+    desk.tick()
+    seen = desk.view(job)
+    assert (seen["state"], seen["stopped"], seen["waits_for"]) == ("CLOSING", True, ["finance"])
+    assert _outside(w) == before
+    w.always.clear()
+    w.pay(w.invoice(desk, job))  # he had paid meanwhile
+    run(w, desk, times=3)
+    assert desk.book.jobs[job].state == "REFUND_DUE" and w.live == []
+
+
+@pytest.mark.parametrize("state", st.STATES[:10])
+def test_a_stop_takes_hold_in_every_state_while_every_neighbour_is_silent(w, state):
+    desk, job = at(w, state)
+    for name in ("legal.accepted", "compliance.read", "compliance.request", "finance.draft", "finance.page"):
+        w.always[name] = "silent"
+    for name in ("finance.status", "finance.find", "detection.status", "detection.sync", "orchestrator.scan"):
+        w.always[name] = "silent"
+    w.always["detection.report"] = w.always["mail.send"] = "silent"
+    desk.act(ANDRE, "stop", job, desk.book.jobs[job].n)
+    before = _outside(w)
+    run(w, desk, times=5)
+    seen = desk.view(job)
+    assert seen["state"] == ("CLOSING" if state in st.STATES[:6] else "REFUND_DUE") and seen["stopped"]
+    assert {**_outside(w), "links.revoke": 0} == {**before, "links.revoke": 0}
+
+
+def test_a_stop_the_ledger_did_not_answer_still_stops_a_repeated_call(w):
+    """The stop is on the disk, not yet on the ledger. The mail that is tried again must not go out before it."""
+    desk, job = at(w, "DELIVERY")
+    w.faults["mail.send"] = ["silent"]
+    desk.tick()
+    j, real = desk.book.jobs[job], desk.near.compliance.read
+
+    def read(client):
+        desk.near.compliance.read = real
+        w.faults["ledger.record"] = ["silent"]
+        with pytest.raises(Unavailable):
+            desk.act(ANDRE, "stop", job, j.n)
+        return real(client)
+
+    desk.near.compliance.read = read
+    w.clock.advance(hours=1)
+    desk.tick()
+    assert mails(w, "report_is_ready") == [] and j.state == "REFUND_DUE"
+
+
+def test_the_view_shows_who_is_waited_for_and_nothing_private(w):
+    desk, job = at(w, "INVOICE")
+    run(w, desk)
+    seen = desk.view(job)
+    assert (seen["state"], seen["move"], seen["stopped"], seen["hold"]) == ("INVOICE", 4, False, None)
+    assert seen["waits_for"] == ["INVOICE_NEEDS_ANDRE"]
+    assert not [p for p in private_texts(w) if p in repr(seen)]
+    with pytest.raises(Refused):
+        desk.view("aj-none")

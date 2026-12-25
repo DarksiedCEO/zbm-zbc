@@ -62,6 +62,8 @@ class Worker:
         self._misses: dict[str, int] = {}
         self.errors: dict[str, str] = {}  # job -> the class name of an error nobody expected
         self._words, self._answers, self._status_now = 0, [], None
+        self._found: list[str] = []
+        self.waits: dict[str, list[str]] = {}  # job -> what the last look found missing; for the view only
 
     # ---- time, records
     def now(self) -> datetime:
@@ -73,11 +75,13 @@ class Worker:
         self.journal.commit(kind, iso(self.now()), {"job": j.id, **data})
 
     def _fresh(self, j: Job) -> None:
+        self.journal.settle()  # a word that is on the disk and not yet on the ledger counts too
         if j.words != self._words:
             raise LookAgain()
 
     def _alert(self, j: Job, why: str) -> None:
         """A record, owed to Andre: once per job, cause and day. Sending it is not in this version."""
+        self._found.append(why)
         day = self.now().date().isoformat()
         if j.alerts.get(why) != day:
             self.write("alert", j, code=why, day=day)
@@ -101,7 +105,7 @@ class Worker:
         """True when it should be looked at again at once."""
         self.journal.settle()
         j = self.book.jobs[job_id]
-        self._words, self._answers, self._status_now = j.words, [], None
+        self._words, self._answers, self._status_now, self._found = j.words, [], None, []
         try:
             again = self._after_end(j) if j.ended else self._judge(j)
         except LookAgain:
@@ -109,7 +113,9 @@ class Worker:
             return True
         except Silent as s:
             self._nobody_answers(j, s)
+            self.waits[j.id] = [j.silent or "UNKNOWN"]
             return False
+        self.waits[j.id] = list(dict.fromkeys(self._found))
         if j.silent and not again:
             self._heard(j)
         self._misses.pop(j.id, None)
@@ -239,7 +245,7 @@ class Worker:
             return j.money_seen
         try:
             return _seen(self._status(j))
-        except No:
+        except (No, Silent):  # not known: CLOSING finds out, and a stop does not wait for it
             return False
 
     def _status(self, j: Job) -> dict:

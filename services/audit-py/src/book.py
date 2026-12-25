@@ -48,6 +48,7 @@ class Job:
     cancelled: bool = False
     act: Act | None = None  # Andre's word in this state
     asked_again: bool = False
+    stopped: bool = False  # Andre stopped it, for good
     words: int = 0  # acts and wishes so far: the worker sees that a new one came in
     rejects: int = 0
     hold: str | None = None
@@ -158,6 +159,7 @@ class Book:
         if d["act"] == "continue":
             j.asked_again = True
         else:
+            j.stopped = j.stopped or d["act"] == "stop"
             j.act = Act(d["act"], d["sha256"], d["reason"])
 
     def _on_wiped(self, j: Job, d: dict, at: datetime) -> None:

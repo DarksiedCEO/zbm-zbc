@@ -217,6 +217,20 @@ class AuditDesk:
         with self._one_worker:
             return self.worker.tick()
 
+    def view(self, job: str) -> dict:
+        """What a screen shows: codes and numbers, nothing private."""
+        j = self._job(job)
+        return {
+            "job": j.id,
+            "state": j.state,
+            "move": j.n,
+            "stopped": j.stopped,
+            "hold": j.hold,
+            "hold_detail": j.hold_detail,
+            "waits_for": [] if j.wiped else list(self.worker.waits.get(j.id, [])),
+            "report_sha256": j.report_sha,
+        }
+
     def health(self) -> dict:
         ok = self.journal.broken is None and self.log.fault is None and not self.worker.errors
         return {
