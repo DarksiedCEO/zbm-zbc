@@ -17,9 +17,9 @@ sys.path.insert(0, str(TESTS))
 import freeze_plan as fp  # noqa: E402
 import honest_operator as h  # noqa: E402
 import runner2_support as rs  # noqa: E402
-import sitting_runner as sr  # noqa: E402
 import test_gate5_runner2_round22b_operator as op22  # noqa: E402
 import writer_binding as wb  # noqa: E402
+from table_pins import K  # noqa: E402
 from test_gate5_runner2_round22b_operator import in_export, put, raw, service, shifted, without  # noqa: E402
 
 OTHER = op22.OTHER_ID
@@ -225,7 +225,7 @@ class BeforeTheSitting(op22.Sitting):
             bad.write_bytes(x if type(x) is bytes else x.encode())
             got.append((code, (self.command("init", plan=bad) or "ACCEPTED").split(":")[0]))
         self.assertEqual(([x for x in got if x[0] != x[1]], (self.run / "manifest.json").exists()), ([], False))
-        for code, where in (("RUN_DIR_MUST_BE_PRIVATE", Path("/run-of-nobody")), ("RUN_DIR_IS_THE_RUNNERS_OWN", sr.PRIVATE_ROOT / sr.STOP_MARKERS), ("RUN_DIR_MODE_0700", self.root / "not-there")):
+        for code, where in (("RUN_DIR_MUST_BE_PRIVATE", Path("/run-of-nobody")), ("RUN_DIR_IS_THE_RUNNERS_OWN", self.root / ".gate5-stops"), ("RUN_DIR_MODE_0700", self.root / "not-there")):
             got.append((code, (self.command("init", run=where) or "ACCEPTED").split(":")[0]))
         base, out, head = self.ev(self.baseline), private / "p.json", ["--reviewed-head", rs.reviewed_head()]
         with patch.dict(os.environ, {"HOME": str(self.root)}):
@@ -257,7 +257,7 @@ class BeforeTheSitting(op22.Sitting):
 
     def bindings(self):
         b = self.baseline
-        ids = {"services": {n: service(b, n)["service"]["id"] for n in fp.NEW}, "volumes": {n: service(b, n)["volumes"][0]["id"] for n in fp.NEW_VOLUMES}}
+        ids = {"services": {n: service(b, n)["service"]["id"] for n in K.freeze_plan.NEW}, "volumes": {n: service(b, n)["volumes"][0]["id"] for n in K.freeze_plan.NEW_VOLUMES}}
         with_ = lambda change: change(b, self)  # noqa: E731
         return (("INPUT_NOT_READ", [str(self.root / "none.json"), ids, b]), ("INPUT_IS_NO_JSON", [b, self.ev(None, raw="{"), b]), ("INPUT_NOT_AN_OBJECT", [b, [], b]), ("INPUT_IS_NO_EXPORT", [b, ids, {}]),
                 ("NEW_IDS_NOT_ADOPTED", [b, {**ids, "services": {}}, b]), ("TARGET", [b, ids, with_(put("environment", "project", "id", OTHER))]),

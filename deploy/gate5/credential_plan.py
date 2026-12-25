@@ -607,7 +607,7 @@ HOW=(
   'Railway, correct the file and give the same command again','COMMITTED_AT_IS_THE_TIME_OF_A_DEPLOYMENT'),
  ('a change is staged over a value that the writer set and that is live. Do not commit it: nobody knows the generated values. Discard these staged changes on Railway, make the export again and give the '
   'same command with it','SECRET_COMMIT_STAGED_OVER_LIVE'),
- ('the name of the run directory holds a character that nobody sees. Nothing was written. Make a new directory, type its name by hand with plain letters, and give the command with it',
+ ('the name of the run directory holds a character that nobody sees. Make a new directory, type its name by hand with plain letters, and give the command with it',
   'RUN_DIR_NAME_CANNOT_BE_READ_AGAIN'),
 )
 # The runner's own words for its insides: no file and no operator makes them. If one is ever seen, the program is wrong.

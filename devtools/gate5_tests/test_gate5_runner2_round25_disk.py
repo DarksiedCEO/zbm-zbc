@@ -1,4 +1,5 @@
 """Round 25, second part: what a disk or a key store that does not answer may cost, and into which directory `stop` writes. The runner's own commands. Synthetic data only."""
+import ast
 import contextlib
 import errno
 import fcntl
@@ -6,6 +7,7 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -28,7 +30,7 @@ class NoAnswer(r18.Base):
 
         def watched(name, real):
             def call(path, *a, **k):
-                p = os.fspath(path) if not isinstance(path, int) else sr._HELD_DIRS.get(run) and path in sr._HELD_DIRS[run] and run or ""
+                p = os.fspath(path) if not isinstance(path, int) else (run if path in sr._HELD_DIRS.get(sr.lock_of(run), ()) else "")
                 if str(p).startswith(run):
                     seen.append(name)
                     if len(seen) == at:
@@ -120,6 +122,43 @@ class TwoDirectories(r18.Base):
             self.assertEqual([sr.status(d)["stopped"] for d in (a, b)], [True, False], moved)
             self.assertEqual([(d / "STOP").exists() for d in (a, b)], [True, False], moved)
             self.assertEqual((ks.get_stop(ids[0]) is not None, ks.get_stop(ids[1])), (True, None))
+
+
+class TheTwoTables(unittest.TestCase):
+    """The merge of two lanes left `opened` with another key than every reader: the directory it held open was found by nobody."""
+
+    def test_only_these_functions_touch_them_and_with_one_key(self):
+        tree, uses, keys = ast.parse((TESTS.parents[1] / "deploy/gate5/sitting_runner.py").read_text()), {}, []
+
+        def walk(node, where):
+            for n in ast.iter_child_nodes(node):
+                if isinstance(n, ast.Name) and n.id in ("_HELD_DIRS", "_BOUND") and where:
+                    uses.setdefault(where, set()).add(n.id)
+                if isinstance(n, ast.Subscript) and getattr(n.value, "id", "") in ("_HELD_DIRS", "_BOUND"):
+                    keys.append(n.slice)
+                if isinstance(n, ast.Call) and getattr(getattr(n.func, "value", None), "id", "") in ("_HELD_DIRS", "_BOUND"):
+                    keys.append(n.args[0])
+                if isinstance(n, ast.Compare) and getattr(n.comparators[0], "id", "") in ("_HELD_DIRS", "_BOUND"):
+                    keys.append(n.left)
+                walk(n, n.name if isinstance(n, (ast.FunctionDef, ast.ClassDef)) else where)
+        walk(tree, "")
+        self.assertEqual(uses, {"holds": {"_HELD_DIRS"}, "hold": {"_HELD_DIRS"}, "held": {"_HELD_DIRS"}, "inside": {"_HELD_DIRS"}, "let_go": {"_HELD_DIRS", "_BOUND"}, "prove_bound": {"_BOUND"},
+                                "proven_bound": {"_BOUND"}})
+        self.assertGreater(len(keys), 7)
+        self.assertEqual([ast.unparse(k) for k in keys if not (isinstance(k, ast.Call) and getattr(k.func, "id", "") == "lock_of")], [])
+
+    def test_what_is_held_open_is_found(self):
+        with tempfile.TemporaryDirectory() as t:
+            d = Path(t) / "run"
+            d.mkdir()
+            with sr.opened(d):
+                self.assertTrue(sr.holds(d))
+                self.assertIs(type(sr.held(d)), int)
+                d.rename(Path(t) / "moved")
+                d.mkdir()
+                self.assertTrue(sr.write_stop(d, "stop", "x"))
+            self.assertEqual([(Path(t) / n / "STOP").exists() for n in ("moved", "run")], [True, False])
+            self.assertFalse(sr.holds(d))
 
 
 class Name(r18.Base):

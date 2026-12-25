@@ -312,6 +312,30 @@ _BOUND = {}  # lock_of(path) of a locked run directory -> the id of the run that
 def lock_of(d):
     return threading.get_ident(), str(d)
 
+# Round 25 (2e's remark on the merge): no other code touches the two tables; one that asked with another key found nothing, and wrote by path again.
+def holds(d):
+    """Whether this thread holds the directory open."""
+    return lock_of(d) in _HELD_DIRS
+
+def hold(d, fd):
+    _HELD_DIRS.setdefault(lock_of(d), []).append(fd)
+
+def let_go(d, fd):
+    """The descriptor is closed, and nothing is known of the directory any more once it was the last."""
+    fds = _HELD_DIRS[lock_of(d)]
+    fds.remove(fd)
+    if not fds:
+        del _HELD_DIRS[lock_of(d)]
+        _BOUND.pop(lock_of(d), None)
+    os.close(fd)
+
+def prove_bound(d, who):
+    if holds(d):
+        _BOUND[lock_of(d)] = who
+
+def proven_bound(d):
+    return _BOUND.get(lock_of(d))
+
 def held(d):
     """The descriptor of a run directory this thread has locked, or its path."""
     return _HELD_DIRS.get(lock_of(d), (d,))[-1]
@@ -1109,7 +1133,7 @@ class RunLock:
         while True:
             try:
                 fcntl.flock(self.fd, mode)
-                _HELD_DIRS.setdefault(lock_of(self.d), []).append(self.fd)
+                hold(self.d, self.fd)
                 return self
             except OSError as e:
                 if e.errno not in (errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES):
@@ -1120,19 +1144,14 @@ class RunLock:
                     raise Refused('RUN_LOCKED') from None
                 time.sleep(0.05)
     def __exit__(self, *exc):
-        fds = _HELD_DIRS[lock_of(self.d)]
-        fds.remove(self.fd)
-        if not fds:
-            del _HELD_DIRS[lock_of(self.d)]
-            _BOUND.pop(lock_of(self.d), None)
-        os.close(self.fd)
+        let_go(self.d, self.fd)
         return False
 
 @contextlib.contextmanager
 def opened(d):
     """Round 25 (rt-splitsecond S2): the directory `stop` asks about, open from before the question until the last write, without its lock (another command has it): what is moved to its path meanwhile
     gets nothing. One that cannot be opened: nothing is written into any."""
-    if str(d) in _HELD_DIRS:
+    if holds(d):
         yield
         return
     try:
@@ -1140,12 +1159,11 @@ def opened(d):
     except OSError:
         yield
         return
-    _HELD_DIRS[str(d)] = [fd]
+    hold(d, fd)
     try:
         yield
     finally:
-        del _HELD_DIRS[str(d)]
-        os.close(fd)
+        let_go(d, fd)
 
 def still_here(d):
     """The path of a locked run directory still names it: asked right before a record is announced and before the writer gets GO."""
@@ -1357,8 +1375,8 @@ def stop_sighted(d, where, decided=False, found=(), who=None, of=None):
       - the marker of the path: the run whose place it is (a run whose directory is here for a while is not meant); a marker run-X, and what was found of X: X.
     A word for two runs is one file first, that names both (C1), then each run's own marker."""
     need(decided is False or decided in ENDS, 'CAUSE_WITHOUT_A_ROW')
-    base, who, path = PRIVATE_ROOT.resolve() / STOP_MARKERS, who or _BOUND.get(lock_of(d)) or NOBODY, dir_id(d)
-    files = [_there(Path(d) / STOP_FILE)] + ([_there_by_path(Path(d) / STOP_FILE)] if lock_of(d) in _HELD_DIRS else [])
+    base, who, path = PRIVATE_ROOT.resolve() / STOP_MARKERS, who or proven_bound(d) or NOBODY, dir_id(d)
+    files = [_there(Path(d) / STOP_FILE)] + ([_there_by_path(Path(d) / STOP_FILE)] if holds(d) else [])
     here, joint = _there(base / path), marks_of_two()
     single = {x: _there(base / ('run-' + x)) for x in who.runs}
     both = {x for n in joint or () for x in n.split('+')}
@@ -1724,8 +1742,7 @@ def _key_store_first(d, ks):
     main = who.place or who.own
     known = types.SimpleNamespace(anchor=who.anchor, who=who, run_id=main, head=None, key=None, latched=False, seen=None, latches={})
     seen = []
-    if lock_of(d) in _HELD_DIRS:
-        _BOUND[lock_of(d)] = who
+    prove_bound(d, who)
     names, errors = None, {x: [] for x in who.runs}
     for x in who.runs:  # each for itself: what gives no answer for one hides nothing of the other
         seq, head_sha, key = 0, None, None
@@ -1907,7 +1924,7 @@ def create_manifest(d, plan_sha, frozen, code, sitting1=None):
         strict_json(canonical({'run_dir': str(d)}), 'MANIFEST')
     except (Refused, ValueError):
         raise refused_with('RUN_DIR_NAME_CANNOT_BE_READ_AGAIN', [{'run_directory': credential_plan.outside(d), 'how': 'the name of this directory holds a character that nobody sees, or one that no file of the '
-                                                                  'run may hold (it is often pasted from a page or a mail). Nothing was written. Make a new directory, type its name by hand, with plain '
+                                                                  'run may hold (it is often pasted from a page or a mail). Make a new directory, type its name by hand, with plain '
                                                                   'letters, and give the command with it'}]) from None
     kind = frozen.get('kind')
     need(kind in KINDS and (sitting1 is None) == (kind == 'sitting'), 'ADMISSION_RUN_INIT_REQUIRED'
@@ -6269,7 +6286,7 @@ def stop_without_the_records(d, code):
     sighted = stop_sighted(d, 'STOP_COMMAND', decided='STOP_COMMAND', who=who)
     held_by = latches(d, who, ks, sighted)
     # The file goes into the run's own directory at its place, and with one whose run could not be asked: not into a copy, nor into what is proven to stand at a run's place for a while.
-    filed = str(d) in _HELD_DIRS and (who.own == who.place or who.place is None or bool(who.unproven)) and (write_stop(d, 'stop', 'STOP_COMMAND:' + code) or 'STOP_FILE' in sighted.layers)
+    filed = holds(d) and (who.own == who.place or who.place is None or bool(who.unproven)) and (write_stop(d, 'stop', 'STOP_COMMAND:' + code) or 'STOP_FILE' in sighted.layers)
     latched = 'SET' in held_by.values()
     need(sighted.durable or latched or filed, 'STOP_NOT_WRITTEN' + undurable(sighted))
     lines, everyone = whose_stop(who, sighted, held_by)
