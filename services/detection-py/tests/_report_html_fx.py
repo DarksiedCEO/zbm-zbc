@@ -48,8 +48,9 @@ def extra_orders(stacked: int = 14) -> list[dict]:
 
 
 def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: dict | None = None,
-              clean: bool = False) -> dict:
-    """One scan result as orchestrator-go answers it. ``monkey``: setattr(obj, name, value). ``clean``: no leak."""
+              clean: bool = False, max_orders: int = 0, payments: bool = True, catalog_reads: bool = True) -> dict:
+    """One scan result as orchestrator-go answers it. ``monkey``: setattr(obj, name, value). ``clean``: no leak.
+    ``max_orders``: the read stops there; ``payments``, ``catalog_reads``: the switches."""
     if catalog is None and not clean:
         out = work / "store"
         done = subprocess.run([sys.executable, "devtools/sandbox_store.py", "generate", "--seed", "4242", "--out",
@@ -61,14 +62,16 @@ def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: 
     elif clean:
         catalog, orders = {"products": [], "collections": [], "menus": []}, [
             order(i, created=AT - timedelta(days=i)) for i in range(1, 31)]
-    fake = FakeShopify(scopes=CATALOG_SCOPES, shops={SHOP: orders or []}, tokens={SHOP: TOKEN},
-                       catalogs={SHOP: catalog})
+    fake = FakeShopify(scopes=CATALOG_SCOPES if catalog_reads else ("read_orders",), shops={SHOP: orders or []},
+                       tokens={SHOP: TOKEN}, catalogs={SHOP: catalog})
     c = conn(CLIENT, SHOP, write_secret(work, "fake.token", TOKEN))
-    c["catalog_reads"] = True
+    c["catalog_reads"] = catalog_reads
+    if max_orders:
+        c["budget"] = {"max_orders": max_orders}
     service = StoreService(connections_file=write_connections(work, [c]), ledger=MemoryLedger(),
                            transport=fake.transport, monotonic=Clock().monotonic, sleep=Clock().sleep,
-                           now=lambda: AT, compliance=AllowCompliance(), catalog_reads_enabled=True,
-                           payment_checks_enabled=True)
+                           now=lambda: AT, compliance=AllowCompliance(), catalog_reads_enabled=catalog_reads,
+                           payment_checks_enabled=payments)
     monkey(api, "STORE", service)
     http = TestClient(api.app, headers=AUTH)
 
@@ -90,8 +93,10 @@ def make_scan(work: Path, monkey, *, orders: list[dict] | None = None, catalog: 
         run(agent, {"orders": snap["orders"]})
     for agent, field in EMPTY_AGENTS.items():
         run(agent, {field: [], **({"as_of": AT.isoformat()} if field == "subscriptions" else {})})
-    run("broken-store-flows", {"catalog": snap["catalog"]})
-    run("failed-payments", {"as_of": snap["coverage"]["taken_at"], "payments": snap["payments"]})
+    if catalog_reads:
+        run("broken-store-flows", {"catalog": snap["catalog"]})
+    if payments:
+        run("failed-payments", {"as_of": snap["coverage"]["taken_at"], "payments": snap["payments"]})
     overlaps = post("/correlation/overlaps", {"findings": findings}) if findings else {}
     return {"scan_id": "5a" * 16, "client_id": CLIENT, "tenant_defaulted": False,
             "data_source": f"shopify:{snap['snapshot_id']}", "as_of": AT.isoformat(), "findings": findings,

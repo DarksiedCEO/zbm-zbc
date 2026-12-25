@@ -1,0 +1,124 @@
+"""The client's page against a second count of the same store (PLAN-2 step 6; red team round 2, L1 to L10).
+
+The store keeps its own list (_audit_world.py). The page is made by the real program: connector, routes, report. Every
+number in "What we could judge", every reason and every "nothing found" must equal what the list says."""
+
+from __future__ import annotations
+
+import re
+
+import pytest
+
+import rr_report_html
+from _audit_world import (DEAD, STACKED, UNPAID_T, Link, Made, Page, World, catalog, expected_dead, expected_stacked,
+                          expected_unpaid, nodes, random_world)
+from _report_html_fx import AT, make_scan
+
+# Red on purpose until the accounts are on the page (PLAN-2 step 1); strict, so the step that builds them must take this
+# line away.
+pytestmark = pytest.mark.xfail(strict=True, reason="PLAN-2: the page has no accounts yet")
+
+# our words for a reason (test) -> what must stand in the page's sentence for it
+REASON = {
+    "came back twice": "two different versions", "test order": "test order", "cancelled": "cancelled",
+    "refund": "refund", "not paid": "payment", "automatic": "automatic", "shipping": "shipping",
+    "later paid order": "a later paid order has the same items", "too new": "too new to judge",
+    "typed": "typed in as an address", "other page": "another kind of page"}
+
+
+def page_of(w: World, tmp_path, monkeypatch, **kw) -> Page:
+    scan = make_scan(tmp_path, monkeypatch.setattr, orders=nodes(w, AT), catalog=catalog(w), max_orders=w.cut_at, **kw)
+    return Page(rr_report_html.render_html(scan))
+
+
+def check(page: Page, title: str, want, unit: str) -> None:
+    line = page.checks.get(title)
+    assert line is not None, f"{title}: no line on the page"
+    units = unit if want.read == 1 else unit + "s"
+    if not want.looked:
+        assert line.startswith("Could not check."), line
+        assert "othing found" not in line, line
+    elif want.found:
+        assert f"We could judge {want.looked:,} of {want.read:,} {units}." in line, line
+        assert f"Found {want.found:,}" in line and "othing found" not in line, line
+    elif want.cut or want.looked < 0.9 * want.read:
+        assert f"Nothing found in the {want.looked:,} of {want.read:,} {units} we could judge." in line, line
+        assert "This is not an all-clear." in line, line
+    else:
+        assert f"Nothing found in {want.looked:,} of {want.read:,} {units}." in line, line
+        assert "all-clear" not in line, line
+    said: dict = {}
+    for sentence, n in re.findall(r"([^:.]+): ([0-9,]+)\.", line):
+        key = next((k for k, words in REASON.items() if words in sentence.lower()), sentence)
+        said[key] = said.get(key, 0) + int(n.replace(",", ""))
+    assert said == dict(want.left), line
+    assert ("did not read all of them" in line) == want.cut, line
+
+
+def check_all(w: World, tmp_path, monkeypatch) -> Page:
+    page = page_of(w, tmp_path, monkeypatch)
+    check(page, STACKED, expected_stacked(w), "order")
+    check(page, UNPAID_T, expected_unpaid(w), "order")
+    check(page, DEAD, expected_dead(w), "menu link")
+    return page
+
+
+CASES = {
+    "L1 every order has an automatic discount": World(tuple(Made(i, i, other="automatic") for i in range(1, 41))),
+    "L1 one of a hundred could be looked at": World(
+        (Made(1, 1), *(Made(i, i / 2, other="shipping") for i in range(2, 101)))),
+    "L3 the read was cut": World(tuple(Made(i, i, codes=2 * (i > 20)) for i in range(1, 31)), cut_at=20),
+    "L4 links typed as addresses and to pages": World(
+        (Made(1, 1),), (*(Link(i, "typed") for i in range(1, 9)), Link(9, "page"), Link(10, "good"))),
+    "L5 unpaid orders that are too new": World(
+        (*(Made(i, 1, "AUTHORIZED") for i in range(1, 4)), *(Made(i, 5, "PENDING") for i in range(4, 9)))),
+    "L5 no orders at all": World(),
+    "L6 twenty unpaid orders of one product": World(tuple(Made(i, 8 + i, "PENDING", item="mug") for i in range(20))),
+    "L7 a weekly renewal is not hidden without a word": World(
+        tuple(Made(i, 7 * i + 1, "PENDING" if i % 2 else "PAID", item="box") for i in range(1, 7))),
+    "L8 a later copy says refunded": World((Made(1, 10, codes=2, copy="later_refunded"), Made(2, 3))),
+    "L8 copies differ and nothing says which is later": World(
+        (Made(1, 10, codes=2, copy="undated_refunded"), Made(2, 3))),
+    "L8 the same order twice": World((Made(1, 10, codes=2, copy="same"), Made(2, 3))),
+}
+
+
+@pytest.mark.parametrize("name", CASES)
+def test_the_page_says_what_the_store_holds(name, tmp_path, monkeypatch):
+    check_all(CASES[name], tmp_path, monkeypatch)
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_any_made_up_store(seed, tmp_path, monkeypatch):
+    check_all(random_world(seed), tmp_path, monkeypatch)
+
+
+def test_l2_a_promised_check_that_was_switched_off_is_named(tmp_path, monkeypatch):
+    page = page_of(World((Made(1, 1),)), tmp_path, monkeypatch, payments=False, catalog_reads=False)
+    for title in (UNPAID_T, "Dead ends in your store"):
+        assert page.checks[title].startswith("Not checked."), page.checks
+    assert "reads orders, products and menus" not in page.text
+
+
+def test_l6_the_page_names_every_unpaid_order(tmp_path, monkeypatch):
+    w = CASES["L6 twenty unpaid orders of one product"]
+    page = page_of(w, tmp_path, monkeypatch)
+    want = expected_unpaid(w)
+    groups = "1 group" if want.groups == 1 else f"{want.groups} groups"
+    assert f"20 unpaid orders, shown as {groups}" in page.text
+    for o in w.orders:
+        assert re.search(rf"\b{5000 + o.n}\b", page.text), o.n
+
+
+def test_l10_the_amount_names_the_orders_that_have_one(tmp_path, monkeypatch):
+    w = World((Made(1, 2, codes=2), *(Made(i, i, "PARTIALLY_PAID", codes=2) for i in range(2, 11))))
+    page = page_of(w, tmp_path, monkeypatch)
+    assert "on 1 of 10 orders; 9 have no amount" in page.text
+
+
+def test_only_a_page_with_every_question_answered_says_it_is_a_real_result(tmp_path, monkeypatch):
+    clean = World(tuple(Made(i, i) for i in range(1, 31)), (Link(1, "good"), Link(2, "full")))
+    assert "real result" in check_all(clean, tmp_path, monkeypatch).text
+    for i, w in enumerate((CASES["L5 no orders at all"], CASES["L4 links typed as addresses and to pages"])):
+        (tmp_path / str(i)).mkdir()
+        assert "real result" not in page_of(w, tmp_path / str(i), monkeypatch).text

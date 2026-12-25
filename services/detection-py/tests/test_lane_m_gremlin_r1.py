@@ -122,7 +122,7 @@ def _svc(tmp_path, nodes: list, *, enabled: bool, tz: str | None = None, max_ord
     if tz is not None:
         c["store_timezone"] = tz
     return StoreService(connections_file=write_connections(tmp_path, [c]), ledger=MemoryLedger(),
-                        transport=FakeShopify(orders=nodes).transport, monotonic=Clock().monotonic,
+                        transport=FakeShopify(orders=nodes, any_age=True).transport, monotonic=Clock().monotonic,
                         sleep=Clock().sleep, now=lambda: NOW, compliance=AllowCompliance(),
                         revenue_anomaly_checks_enabled=enabled)
 

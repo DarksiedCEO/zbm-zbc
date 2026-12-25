@@ -278,7 +278,7 @@ def test_a_store_read_for_its_orders_only(scan, absent, monkeypatch):
         monkeypatch.setattr(rr_report, "build_report", lambda s: {
             k: v for k, v in real(s).items() if not (k.endswith("_counts") and v is None)})
     short = section(H.render_html(scan), "The short answer")
-    assert "We read 58 orders. The one check we ran found something." in short
+    assert "We read 43 orders. The one check we ran found something." in short
 
 
 def test_a_read_cut_short_is_said(scan):
@@ -298,7 +298,7 @@ def test_a_read_cut_short_is_said(scan):
     assert "2 unpaid orders had a later paid order" in text and "4 unpaid orders could not be checked" in text
     assert "did not let us compare customers" in text
     assert "We saw only part of your store" in section(page, "What we found")
-    assert "Orders from September 3, 2026 to December 1, 2026" in Page(page).text
+    assert "Orders from October 4, 2026 to December 1, 2026" in Page(page).text
 
 
 # ---- refusals and limits ---------------------------------------------------------------------------------------------

@@ -53,7 +53,7 @@ def client() -> TestClient:
 
 def _snapshot(client: TestClient, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, nodes: list[dict]) -> dict:
     """Sync and snapshot a fake Shopify store with the coupon-check switch on; the snapshot JSON."""
-    fake = FakeShopify(orders=nodes)
+    fake = FakeShopify(orders=nodes, any_age=True)
     tok = write_secret(tmp_path, "t", TOKEN)
     svc = StoreService(connections_file=write_connections(tmp_path, [conn("acme", "acme-store", tok)]),
                        ledger=MemoryLedger(), transport=fake.transport, monotonic=Clock().monotonic,

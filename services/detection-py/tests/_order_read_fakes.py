@@ -13,7 +13,7 @@ import tempfile
 
 import _gql_cost as gq
 import _shipfee_fixtures as sfx
-from _store_fakes import NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost
+from _store_fakes import NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, cost, in_window
 from _store_fakes import write_connections, write_secret
 from store_connector.service import StoreService
 
@@ -45,7 +45,7 @@ class AnyFormShopify(FakeShopify):
                 return r
         want = wanted_fields(query)
         nodes = []
-        for i, n in enumerate(self.shops["acme-store"]):
+        for i, n in enumerate(in_window(self.shops["acme-store"], body["variables"]["q"])):
             n = dict(n)
             n.setdefault("customer", self.customer(n, i))
             n.setdefault("presentmentCurrencyCode", "USD")

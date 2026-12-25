@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 
@@ -156,13 +157,40 @@ def cost(requested=100, actual=50, available=900, restore=100, maximum=1000) -> 
                                         "restoreRate": restore}}}
 
 
+MAX_PAGE_SIZE = 250            # Shopify's largest ``first``
+
+
+def in_window(nodes: list, q: str) -> list:
+    """The orders Shopify returns for our one search text, ``created_at:>='<instant>'``. Any other text is a mistake of
+    the caller and stops the test (red team round 2, L18: this fake used to give back orders of any age)."""
+    found = re.fullmatch(r"created_at:>='([0-9T:-]+)Z'", q)
+    assert found, f"unexpected orders filter {q!r}"
+    start = datetime.fromisoformat(found[1]).replace(tzinfo=timezone.utc)
+    return [n for n in nodes if datetime.fromisoformat(n["createdAt"].replace("Z", "+00:00")) >= start]
+
+
+def only_asked(node: dict, query: str) -> dict:
+    """The order without the fields this query does not name, as Shopify answers (only for the fields the audit may ask
+    for on top of main's; a test's own odd field still gets through)."""
+    node = {k: v for k, v in node.items() if k != "updatedAt" or "updatedAt" in query}
+    lines = node.get("lineItems")
+    if isinstance(lines, dict):
+        drop = {k for k in ("variant", "isGiftCard") if k not in query}
+        node["lineItems"] = {**lines, "nodes": [{k: v for k, v in li.items() if k not in drop}
+                                                for li in lines["nodes"]]}
+    return node
+
+
 class FakeShopify:
     """A scripted Shopify. ``script`` (optional) is a list of callables/responses consumed per GraphQL request
     before the default behaviour; each entry is an httpx.Response or a function(request) -> httpx.Response."""
 
     def __init__(self, shops: dict | None = None, *, scopes=("read_orders",), currency="USD", orders=None,
-                 tokens=None, version=m.API_VERSION, script=None, cc_scope="read_orders", catalogs=None):
+                 tokens=None, version=m.API_VERSION, script=None, cc_scope="read_orders", catalogs=None,
+                 any_age: bool = False):
+        """``any_age``: a Shopify that ignores the date filter; only for a test about such an answer."""
         self.shops = shops or {"acme-store": orders if orders is not None else []}
+        self.any_age = any_age
         self.scopes = list(scopes)
         self.currency = currency
         self.tokens = tokens or {"acme-store": TOKEN}
@@ -218,10 +246,11 @@ class FakeShopify:
             return self._page(catalog_field, self.catalogs.get(handle, {}).get(catalog_field, []), body["variables"])
         # Lane N: the shipping-fee form of the orders query is sent only with its switch on (tests check which)
         assert body["query"] in (m.ORDERS_QUERY, m.ORDERS_QUERY_SHIPPING_FEE)
-        nodes = self.shops[handle]
         v = body["variables"]
+        assert 1 <= v["first"] <= MAX_PAGE_SIZE, v
+        nodes = self.shops[handle] if self.any_age else in_window(self.shops[handle], v["q"])
         start = int(v["after"].split(":")[1]) if v["after"] else 0
-        page = nodes[start:start + v["first"]]
+        page = [only_asked(n, body["query"]) for n in nodes[start:start + v["first"]]]
         nxt = start + len(page)
         return self.json({"data": {"orders": {"pageInfo": {"hasNextPage": nxt < len(nodes),
                                                            "endCursor": f"c:{nxt}" if page else None},
@@ -229,6 +258,7 @@ class FakeShopify:
                           "extensions": cost()})
 
     def _page(self, field: str, nodes: list, v: dict) -> httpx.Response:
+        assert 1 <= v["first"] <= MAX_PAGE_SIZE, v
         start = int(v["after"].split(":")[1]) if v["after"] else 0
         page = nodes[start:start + v["first"]]
         nxt = start + len(page)
