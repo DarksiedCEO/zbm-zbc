@@ -39,6 +39,7 @@ cd src && python3 -m api                                # PORTAL_BIND_ADDR (127.
 | `PORTAL_FORM_MAX_AGE_SECONDS` | 14400 | how long a served form can be submitted (300..86400) |
 | `PORTAL_LEGAL_TIMEOUT_SECONDS` | 5 | 1..30 |
 | `PORTAL_DISPLAY_TZ` | `America/Los_Angeles` | the time zone of dates on the page and the confirmation (clickwrap text: Pacific Time) |
+| `PORTAL_REPORT_URL`, `PORTAL_REPORT_TOKEN`, `PORTAL_REPORT_LINK_KEY` | none | the report page: all three, or none (then the page is off). The audit service's private address, this service's token there (`AUDIT_PORTAL_TOKEN`), and the key report links are tagged with (`AUDIT_REPORT_LINK_KEY`; never the acceptance links' key) |
 | `PORTAL_BIND_ADDR`, `PORTAL_PORT` | `127.0.0.1`, 8480 | the Docker entrypoint maps Railway's `PORT` onto `PORTAL_PORT` |
 
 ## Routes
@@ -50,6 +51,7 @@ cd src && python3 -m api                                # PORTAL_BIND_ADDR (127.
 | `POST /accept/{token}` | records the acceptance at Legal; the confirmation page |
 | `GET /accept/{token}/document/{1,2}` and `/download` | the document's exact registered text (its SHA-256 is the fingerprint on the page) |
 | `GET /accept/not-now`, `GET /robots.txt` | static |
+| `GET /report/{token}` | the client's audit report behind its private link (`docs/rr/wiring-lane-reportdoc.md`). The audit service resolves the link and hands over the exact bytes; they are shown only if they match their SHA-256 and hold nothing but our own elements. Ended, revoked, unknown and forged links give one 404 page. The same limits as `/accept/...`, with a ceiling of its own on calls to the audit service (`PORTAL_RATE_LEGAL_PER_MINUTE`) |
 
 Every unusable link (malformed, unknown, expired, revoked, used, a document changed, a page the service does not
 serve) gets the same 404 page.
@@ -105,6 +107,8 @@ invitation id as the provider's idempotency key.
 - `tests/test_header_deadline.py`: real launcher protocol with deterministic timer advancement, initial and reused
   connections, pipelined requests, body handoff and cleanup; bounded loopback launcher controls.
 - `tests/test_launcher.py`: the real launcher (refusals; one live start on 127.0.0.1).
+- `tests/test_report_page.py`: the report page in process, with the committed bytes of a real rendered report. The walk
+  through the real programs is `services/detection-py/tests/test_rr_report_delivery_e2e.py`: its pins cover all three.
 - `tests/test_e2e_real.py` runs `tests/contract_e2e_real.py`: the REAL legal-py and finance-py apps with this page in
   one process (no network): invite -> accept -> Finance issues the invoice, and the negative cases (used, expired,
   wrong client, tampered hash, template changed after the invitation).

@@ -5,6 +5,10 @@ service cannot honor refuses start-up with a plain message naming the variable (
 The service holds three secrets and nothing else: Legal's service token, its own ``client_portal`` caller token at
 Legal (which reaches only Legal's two portal routes), and the evidence key (HMAC of the client's IP address and user
 agent, the form signature and the retry key; never sent anywhere).
+
+The report page (``/report/{token}``) is off unless all three of PORTAL_REPORT_URL, PORTAL_REPORT_TOKEN and
+PORTAL_REPORT_LINK_KEY are set: the audit service's address, this service's token there, and the key report links are
+tagged with (never the acceptance links' key, so neither kind of link opens the other page).
 """
 
 from __future__ import annotations
@@ -41,6 +45,9 @@ class Settings:
     link_tag_key: bytes = field(default=b"", repr=False)       # AEGIS r2 N-M1: = Legal's LEGAL_LINK_TAG_KEY
     form_max_age_s: int = 4 * 3600
     display_tz: str = "America/Los_Angeles"
+    report_url: str = ""                                        # "" = the report page is off
+    report_token: str = field(default="", repr=False)
+    report_link_key: bytes = field(default=b"", repr=False)
 
     @property
     def key_id(self) -> str:
@@ -85,15 +92,16 @@ def _origin(env: dict) -> str:
     return f"{parts.scheme}://{host}" + (f":{port}" if port and port != default else "")
 
 
-def _legal_url(env: dict) -> str:
-    raw = (env.get("PORTAL_LEGAL_URL") or "").strip()
+def _legal_url(env: dict, name: str = "PORTAL_LEGAL_URL", example: str = "http://legal.railway.internal:8420",
+               whose: str = "Legal's") -> str:
+    raw = (env.get(name) or "").strip()
     parts = urlsplit(raw)
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.query or parts.fragment \
             or parts.username or parts.password:
-        raise RuntimeError("PORTAL_LEGAL_URL must be Legal's base URL, e.g. http://legal.railway.internal:8420")
+        raise RuntimeError(f"{name} must be {whose} base URL, e.g. {example}")
     if parts.scheme == "http" and not (parts.hostname.endswith(".railway.internal")
                                        or parts.hostname in ("127.0.0.1", "localhost", "::1")):
-        raise RuntimeError("PORTAL_LEGAL_URL: plain http only on Railway's private network (*.railway.internal) or "
+        raise RuntimeError(f"{name}: plain http only on Railway's private network (*.railway.internal) or "
                            "localhost")
     return raw.rstrip("/")
 
@@ -108,6 +116,22 @@ def _header_name(env: dict) -> str:
     return raw
 
 
+def _report(env: dict, others: set) -> dict:
+    """The report page's three settings: all, or none (then the page is off)."""
+    names = ("PORTAL_REPORT_URL", "PORTAL_REPORT_TOKEN", "PORTAL_REPORT_LINK_KEY")
+    given = [n for n in names if (env.get(n) or "").strip()]
+    if not given:
+        return {}
+    if len(given) != len(names):
+        raise RuntimeError(f"{', '.join(n for n in names if n not in given)} not set: the report page needs all of "
+                           f"{', '.join(names)}, or none")
+    url = _legal_url(env, names[0], "http://audit.railway.internal:8490", "the audit service's")
+    token, key = _secret(env, names[1], TOKEN_MIN), _secret(env, names[2], KEY_MIN)
+    if len({token, key} | others) != 2 + len(others):
+        raise RuntimeError(f"{names[1]} and {names[2]} must differ from each other and from every other secret here")
+    return {"report_url": url, "report_token": token, "report_link_key": key.encode("ascii")}
+
+
 def load(env: Optional[dict] = None) -> Settings:
     env = dict(os.environ) if env is None else env
     service = _secret(env, "PORTAL_LEGAL_SERVICE_TOKEN", TOKEN_MIN)
@@ -117,6 +141,7 @@ def load(env: Optional[dict] = None) -> Settings:
     if len({service, caller, key, tag_key}) != 4:
         raise RuntimeError("PORTAL_LEGAL_SERVICE_TOKEN, PORTAL_LEGAL_CALLER_TOKEN, PORTAL_EVIDENCE_KEY and "
                            "PORTAL_LINK_TAG_KEY must differ")
+    report = _report(env, {service, caller, key, tag_key})
     tz = (env.get("PORTAL_DISPLAY_TZ") or "America/Los_Angeles").strip()
     try:
         from zoneinfo import ZoneInfo
@@ -137,5 +162,5 @@ def load(env: Optional[dict] = None) -> Settings:
         client_ip_header=_header_name(env),
         link_tag_key=tag_key.encode("ascii"),
         form_max_age_s=_int(env, "PORTAL_FORM_MAX_AGE_SECONDS", 4 * 3600, 300, 24 * 3600),
-        display_tz=tz,
+        display_tz=tz, **report,
     )

@@ -218,6 +218,12 @@ RATE_LIMITED = message_page("Too many requests", "Please wait a few minutes, the
 UNAVAILABLE = message_page("We cannot confirm the result right now",
                            "Please wait a minute. If you submitted the form, retry the same submission so we can "
                            "check its receipt. Otherwise, try opening your link again.")
+REPORT_GONE = message_page(
+    "This report link cannot be used",
+    "It may have ended, or been replaced by a newer link. If you need your report again, reply to the email that "
+    "brought you here.")
+REPORT_UNAVAILABLE = message_page("We cannot show your report right now",
+                                  "Nothing is lost. Please wait a few minutes, then open your link again.")
 NOT_NOW = message_page("You can close this page",
                        "This page does not submit an acceptance. An earlier submission may already have been recorded. If you submitted earlier, contact Z Best Media to confirm its status.")
 FORM_REFUSED = message_page("This form could not be accepted",
