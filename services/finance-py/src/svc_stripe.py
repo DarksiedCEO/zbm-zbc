@@ -1650,6 +1650,12 @@ class StripeMixin:
                       {"break_id": bid, "leg": "stripe_currency_mismatch"}, f"Break opened: {note}"[:200])
         return status
 
+    def _refunds_booked(self, rct: str) -> tuple[list, Decimal]:
+        """(the journal's refund entries of a payment, what they moved on the Stripe balance)"""
+        old = [e for e in self._entries_by_source().get(rct, ()) if e["memo_code"] in ("F7r", "FH")]
+        return old, M.total(M.D(ln["debit"]) - M.D(ln["credit"]) for e in old for ln in e["lines"]
+                            if ln["account"] == "1060")
+
     def _refund_moves(self, rct: str, rc: dict, refunds: StripeRefunds, total: Decimal) -> tuple[list, bool, bool]:
         """(movements not posted yet as (transaction id, signed amount), whether a refund is still pending, whether what
         was posted before refunds were read one by one can be matched). Each refund is up to two movements: the money
@@ -1676,9 +1682,7 @@ class StripeMixin:
             known = set(st["refund_txns"])
         else:
             # before this change a refund was posted by its running total: find the oldest movements it covers
-            old = [e for e in self._entries_by_source().get(rct, ()) if e["memo_code"] in ("F7r", "FH")]
-            booked = M.total(M.D(ln["debit"]) - M.D(ln["credit"]) for e in old for ln in e["lines"]
-                             if ln["account"] == "1060")
+            old, booked = self._refunds_booked(rct)
             fits = [n for n in range(len(moves) + 1) if M.total(a for _, a in moves[:n]) == booked]
             if len(moves) in fits or len(old) in fits:
                 fits = [len(moves) if len(moves) in fits else len(old)]
@@ -1703,6 +1707,9 @@ class StripeMixin:
         if not matched:
             op.put("receipts", rct, {**rc, "stripe": {**st, "refund_unmatched": True}})
             return "refund_unmatched"
+        if "refund_txns" not in st and moves:
+            # an old record's running total can say more than was ever posted: the journal is what counts
+            op.put("receipts", rct, {**rc, "stripe": {**st, "refunded": M.fmt(-self._refunds_booked(rct)[1])}})
         said = None
         for txn, amount in moves:
             rc = op.get("receipts", rct)
@@ -2016,8 +2023,9 @@ class StripeMixin:
             return "dispute_anomaly_break"
         # a loss that is overturned gives back money that was already booked as lost (M6)
         loss = next((e for e in reversed(self._entries_by_source().get(did, [])) if e["memo_code"] == "F7l"), None)
+        # (a record from before ``lost`` was kept: what its loss entry says, whatever status it reached since)
         lost = M.D(rec["lost"]) if "lost" in rec else (
-            M.total(M.D(ln["debit"]) for ln in loss["lines"]) if loss and rec["status"] == "lost" else M.ZERO)
+            M.total(M.D(ln["debit"]) for ln in loss["lines"]) if loss else M.ZERO)
         if held + lost - M.total(M.D(t["amount"]) for t in new) < 0:
             raise Invalid("Stripe reinstated more for this dispute than it withdrew")
         for t in new:
