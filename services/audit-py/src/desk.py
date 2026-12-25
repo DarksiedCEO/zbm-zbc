@@ -26,7 +26,7 @@ from settings import Settings
 from tell_andre import Teller
 from store import DataDirLock, RecordLog
 from ways_out import act, way
-from worker import SOW_OF, Worker
+from worker import OUR_SETUP, SOW_OF, Worker
 
 MAX_OPEN = 20
 _CLIENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -369,6 +369,9 @@ class AuditDesk:
         causes = [] if j.at_rest else list(self.worker.waits.get(j.id, []))
         if j.hold:
             causes.insert(0, j.hold)
+        ways = {c: way(c) for c in causes}
+        if j.hold and j.hold_detail in OUR_SETUP:  # "INVOICE_REFUSED" would send Andre to Finance
+            ways[j.hold] = way(j.hold_detail)
         return {
             "job": j.id,
             "state": j.state,
@@ -380,7 +383,7 @@ class AuditDesk:
             "finding": j.finding,
             "next_act": j.acts + 1,
             "waits_for": [] if j.at_rest else list(self.worker.waits.get(j.id, [])),
-            "ways_out": {c: {"needs": way(c).needs, "looks_again": way(c).again} for c in causes},
+            "ways_out": {c: {"needs": w.needs, "looks_again": w.again} for c, w in ways.items()},
             "ends_with": act(j.state, j.finding is not None),
             "report_sha256": j.report_sha,
             "address_corrected": j.addresses,

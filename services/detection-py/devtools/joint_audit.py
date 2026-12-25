@@ -22,6 +22,8 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -177,6 +179,51 @@ def checks(tmp: Path, detection: HttpDetection, orchestrator_url: str, ledger: S
           outcome(orchestrator.scan, "shop-1"))
 
 
+@contextmanager
+def orchestrator_program(binary: str, tmp: Path, url: str, ledger: StandinLedger, **other: str) -> Iterator[str]:
+    """The real program with the settings of a scan that runs through, but for ``other``. Gives its address."""
+    port_file = Path(tempfile.mkdtemp(dir=tmp)) / "port"
+    proc = subprocess.Popen([binary], env={
+        "PATH": "/usr/bin:/bin", "ORCHESTRATOR_SERVICE_IDENTITY": "on", "DETECTION_SVCID_KEY_ID": "joint-a",
+        "DETECTION_SVCID_KEY": ORCH_KEY, "DETECTION_SERVICE_URL": url, "LEDGER_SERVICE_URL": ledger.url,
+        "LEDGER_SERVICE_TOKEN": LEDGER_TOKEN, "ORCHESTRATOR_SERVICE_TOKEN": OPERATOR, "ORCHESTRATOR_DRY_RUN": "1",
+        "ORCHESTRATOR_RATE_PER_MIN": "600", "ORCHESTRATOR_RATE_BURST": "600", "ORCHESTRATOR_BIND_ADDR": "127.0.0.1",
+        "ORCHESTRATOR_PORT": "0", "ORCHESTRATOR_PORT_FILE": str(port_file), **other})
+    try:
+        until = time.monotonic() + 30
+        while not (port_file.exists() and port_file.read_text().strip()):
+            if proc.poll() is not None or time.monotonic() > until:
+                raise SystemExit(f"FAIL the orchestrator did not start (exit {proc.poll()})")
+            time.sleep(0.05)
+        yield f"http://127.0.0.1:{int(port_file.read_text())}"
+    finally:
+        proc.terminate()
+        proc.wait(10)
+
+
+def dry_runs(binary: str, tmp: Path, url: str, ledger: StandinLedger, right: str) -> None:
+    """Each setting that would fail a scan after the client paid, wrong on its own: the dry run names it."""
+    def says(at: str, token: str = OPERATOR, transport: httpx.BaseTransport | None = None) -> tuple:
+        return outcome(HttpOrchestrator(at, token, transport or Edge()).dry_run)
+
+    before = len(ledger.events())
+    check("with the right settings a scan would run through", says(right) == ("yes", []), says(right))
+    check("not through the edge", says(right, transport=httpx.HTTPTransport()) == (
+        "yes", ["ORCHESTRATOR_NOT_BY_THE_EDGE"]))
+    check("the desk's token is wrong", says(right, token="x" * 48) == ("yes", ["ORCHESTRATOR_REFUSED"]))
+    for name, setting, want in (
+            ("the signing key is wrong", {"DETECTION_SVCID_KEY": "7c" * 32}, "DETECTION_REFUSED"),
+            ("the key's name is wrong", {"DETECTION_SVCID_KEY_ID": "joint-z"}, "DETECTION_REFUSED"),
+            ("the ledger token is wrong", {"LEDGER_SERVICE_TOKEN": "y" * 40}, "LEDGER_REFUSED"),
+            ("nobody is at the ledger's address", {"LEDGER_SERVICE_URL": "http://127.0.0.1:9"}, "LEDGER_SILENT"),
+            ("another service is at detection's address", {"DETECTION_SERVICE_URL": ledger.url},
+             "DETECTION_REFUSED"),
+            ("it is not switched on", {"ORCHESTRATOR_DRY_RUN": ""}, "DRY_RUN_OFF")):
+        with orchestrator_program(binary, tmp, url, ledger, **setting) as at:
+            check(name, says(at) == ("yes", [want]), says(at))
+    check("no dry run wrote to the ledger", len(ledger.events()) == before)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--orchestrator", required=True)
@@ -198,23 +245,11 @@ def main(argv: list[str] | None = None) -> int:
         while not server.started:
             time.sleep(0.05)
         url = f"http://127.0.0.1:{server.servers[0].sockets[0].getsockname()[1]}"
-        port_file = tmp / "orchestrator.port"
-        proc = subprocess.Popen([args.orchestrator], env={
-            "PATH": "/usr/bin:/bin", "ORCHESTRATOR_SERVICE_IDENTITY": "on", "DETECTION_SVCID_KEY_ID": "joint-a",
-            "DETECTION_SVCID_KEY": ORCH_KEY, "DETECTION_SERVICE_URL": url, "LEDGER_SERVICE_URL": ledger.url,
-            "LEDGER_SERVICE_TOKEN": LEDGER_TOKEN, "ORCHESTRATOR_SERVICE_TOKEN": OPERATOR,
-            "ORCHESTRATOR_BIND_ADDR": "127.0.0.1", "ORCHESTRATOR_PORT": "0", "ORCHESTRATOR_PORT_FILE": str(port_file)})
         try:
-            until = time.monotonic() + 30
-            while not (port_file.exists() and port_file.read_text().strip()):
-                if proc.poll() is not None or time.monotonic() > until:
-                    print(f"FAIL the orchestrator did not start (exit {proc.poll()})")
-                    return 1
-                time.sleep(0.05)
-            checks(tmp, HttpDetection(url, sp.KID, sp.KEY), f"http://127.0.0.1:{int(port_file.read_text())}", ledger)
+            with orchestrator_program(args.orchestrator, tmp, url, ledger) as at:
+                dry_runs(args.orchestrator, tmp, url, ledger, at)
+                checks(tmp, HttpDetection(url, sp.KID, sp.KEY), at, ledger)
         finally:
-            proc.terminate()
-            proc.wait(10)
             server.should_exit = True
             thread.join(10)
             ledger.stop()

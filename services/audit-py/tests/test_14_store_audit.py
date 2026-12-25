@@ -612,6 +612,10 @@ def test_no_invoice_while_a_scan_could_not_run(tmp_path, word):
     assert (j.state, j.hold, j.hold_detail, w.invoices) == ("INVOICE", "INVOICE_REFUSED", word, {})
     told = [r["data"]["code"] for r in desk.log.records if r["kind"] == "alert"]
     assert told.count(word) == 1 and "INVOICE_REFUSED" not in told
+    desk.nudge(job)
+    desk.tick()
+    ways = desk.view(job)["ways_out"]
+    assert ways["INVOICE_REFUSED"] == ways[word] == {"needs": WAITS[word].needs, "looks_again": WAITS[word].again}
     held = [r["data"]["detail"] for r in desk.log.records if r["kind"] == "held"]
     assert held.count(word) == 1 and held[-1] == word
     assert [b["kind"] for b in w.sent.values() if b["kind"] != "for_andre"] == []
