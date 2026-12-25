@@ -759,6 +759,40 @@ def test_a_rule_reads_only_the_fields_on_its_list(rule: str) -> None:
     assert desk.findings, "the busy site must take the rule through its code"
 
 
+# 20 pages answer; 16 are content (not /e, /i and /k, which ask to be left out, nor /f, which says that it is not there).
+UNREAD = {"the page did not answer": 1, "the crawl did not reach the page": 1, "the server answered with an error": 1}
+LOOKED: dict[str, tuple[int, int, dict[str, int]]] = {  # rule -> judged, found, and what was not judged for which reason
+    **dict.fromkeys(["soft_404", "canonical_noindex_conflict", "canonical_target_bad", "canonical_multiple", "slow_page", "schema_unparsable",
+                     "title_multiple", "hreflang_bad_code", "hreflang_no_return", "hreflang_target_bad", "description_multiple"], (20, 1, UNREAD)),
+    **dict.fromkeys(["js_only_content", "duplicate_page", "title_missing", "title_duplicate", "thin_page", "h1_missing", "description_missing",
+                     "description_duplicate"], (16, 1, UNREAD)),
+    **dict.fromkeys(["tel_dead", "form_dead", "schema_mismatch", "schema_incomplete", "broken_external_link"], (1, 1, UNREAD)),
+    **dict.fromkeys(["crawl_trap", "sitemap_unreadable", "robots_sitemap_dead"], (1, 1, {})),
+    "nap_mismatch": (20, 2, UNREAD), "sitemap_noindex": (20, 3, UNREAD), "orphan_page": (15, 8, UNREAD),
+    "bot_content_differs": (20, 1, UNREAD | {"pages made only for Google cannot be seen, because our crawler says who it is": 1}),
+    "redirect_loop": (3, 1, {}), "redirect_chain": (2, 1, {}),
+    "server_error": (27, 1, {k: v for k, v in UNREAD.items() if "error" not in k}),  # and 7 addresses that gave no page
+    "huge_page": (20, 1, {k: v for k, v in UNREAD.items() if "error" not in k}),
+    "broken_link": (10, 1, UNREAD), "robots_blocks_asset": (2, 1, UNREAD),
+    "broken_asset": (1, 1, UNREAD | {"the file was not asked in this crawl": 1}),
+    "sitemap_bad_url": (21, 1, {"the address gave no clear answer": 1}),  # the pages and /lost; /late is not known
+    "robots_blocks_listed": (23, 1, {})}
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_what_each_rule_looked_at_whatever_the_order_of_the_records(step: int) -> None:
+    pages, links = busy_site()
+    pages += [answer("/hang", 0, state="FAILED", reason="TIMEOUT", status=None), answer("/shy", 429),
+              answer("/late", 0, state="QUEUED", status=None, in_sitemap=True),
+              answer("/kept", 0, state="SKIPPED", reason="ROBOTS", status=None, in_sitemap=True)]
+    result = judge(pages[::step], links[::step], SUMMARY, OWN, robots=[BUSY])
+    assert {r.rule: (r.judged, r.found, {n.reason: n.count for n in result.not_judged if n.rule == r.rule}) for r in result.looked} == LOOKED
+    paths = {(f.rule, f.url.removeprefix(SITE)) for f in result.findings}
+    assert paths >= {("broken_asset", "/a.css"), ("broken_link", "/gone"), ("crawl_trap", "/t/1"), ("huge_page", "/j"), ("soft_404", "/f"),
+                     ("js_only_content", "/g"), ("robots_blocks_asset", "/b.css"), ("robots_blocks_listed", "/lamp-3"), ("slow_page", "/c"),
+                     ("sitemap_bad_url", "/lost"), ("sitemap_unreadable", "/bad.xml"), ("robots_sitemap_dead", "/dead.xml"), ("thin_page", "/c")}
+
+
 @pytest.mark.parametrize("field", sorted({p for own in READS.values() for p in own if p.startswith("page.extract.")} - OPTIONAL))
 def test_a_missing_field_stops_only_the_rules_that_need_it(field: str) -> None:
     pages, links = copy.deepcopy(busy_site())
