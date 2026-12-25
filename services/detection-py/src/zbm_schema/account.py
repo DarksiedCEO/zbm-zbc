@@ -158,7 +158,8 @@ class OpenAccount(BaseModel):
         kept = {**{r.word: r.value for r in self.rules}, **(rules or {})}
         return Account.model_validate({
             **self.model_dump(), "left_out": left, "looked_at": self.read - sum(x["n"] for x in left),
-            "rules": [{"word": w, "value": v} for w, v in sorted(kept.items())], "paid_later": sorted(paid_later, key=lambda i: (len(i), i)),
+            "rules": [{"word": w, "value": v} for w, v in sorted(kept.items())],
+            "paid_later": sorted(paid_later, key=lambda i: (len(i), i)),
             "found": found, "listed": found if listed is None else listed})
 
 

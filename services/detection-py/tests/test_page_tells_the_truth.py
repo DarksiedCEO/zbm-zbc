@@ -220,7 +220,7 @@ def test_a_fact_shopify_refuses_is_named_and_nothing_is_claimed_on_it(field, say
 
 @pytest.mark.parametrize("seed", range(6))
 def test_the_same_store_gives_the_same_page_in_whatever_order_it_is_read(seed, tmp_path, monkeypatch):
-    """Orders placed at one time, or a page of the read that comes in another order (found again by wave 1's held.py)."""
+    """Orders placed at one time, or a page of the read that comes in another order (found by wave 1's held.py)."""
     w = random_world(100 + seed)
     pages = []
     for k in range(3):
