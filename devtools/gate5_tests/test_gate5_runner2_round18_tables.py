@@ -120,8 +120,12 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_run_dir_key_folds_case_and_normalisation test_M82_identity_normalises_values
             test_different_instants_are_different_evidence test_identity_normalises_timestamps_by_value
             test_fingerprint_covers_the_whole_row test_andre_sees_it_and_his_fingerprint_covers_it test_a_credential_in_any_string_refuses_on_both_sides""",
+        "what the run itself recorded or printed is read back: that is the answer under test, no table of the code (round 26)": """
+            test_through_the_real_begin test_an_admission_run test_their_number_is_bounded_and_a_fact_is_still_kept test_any_other_place_is_unknown_beside_every_word
+            test_a_file_that_is_no_clean_text test_a_secret_is_never_shown_or_kept asks_what_matters_first test_a_fact_in_a_file_of_another_form_is_not_judged_and_not_lost
+            test_a_damaged_file_is_refused_whatever_it_says""",
         "the evidence identity has no literal (it names whatever the test built); its own rules are tested apart": """
-            test_every_fault_of_the_export_is_a_plain_refusal test_declared_places_only
+            test_the_file_is_read_once test_every_fault_of_the_export_is_a_plain_refusal test_declared_places_only
             test_an_order_without_meaning_is_no_difference""",
         "searches or prepares what the code wrote or listed; the expectation is a literal": """
             beside_records lay refusal told times test_a_deployment_of_before_the_commit test_no_order_leads_to_a_second_go test_one_look_without_an_answer test_the_older_keychain_is_named
@@ -173,7 +177,7 @@ class TestsDoNotAskTheCode(unittest.TestCase):
             test_a_nested_export_is_claimed_and_cannot_be_used_again""",
         "both expected codes are literals; what the check follows is the command that is run": """
             test_an_object_or_an_odd_flag_never_reads_as_present
-            test_an_ordinary_wrong_file_ends_nothing test_each_kind_of_file""",
+            test_an_ordinary_wrong_file_ends_nothing""",
         "round 20: walks what an honest run recorded or was shown (the subject, not an answer)": """
             test_what_stop_says_about_the_claims evidence_of_every_record_is_taken test_a_claim_without_a_record_harms_nobody test_the_rehearsal_applies_the_limit_of_every_record
             own test_an_honest_sitting_satisfies_it_and_its_text_says_so test_each_digest_is_shown_with_its_service_at_both_ends test_the_ids_of_the_claim_are_not_known test_the_keys_of_the_later_steps

@@ -1,6 +1,7 @@
 """Round 26: one table judges a row of the guard (status word x place), and the file is judged in one order. The real begin of both guarded steps; synthetic data only."""
 import contextlib
 import errno
+import hashlib
 import io
 import itertools
 import json
@@ -96,7 +97,7 @@ class Judge(r19f.Files):
     def one_unjudged(self, step, why, rows):
         """The only record: of its own kind, with nothing of the file but its sha256."""
         said = sr.status(self.run)["guard_doubts"]
-        self.assertEqual([(x["kind"], x["step"], x["why"], x["the_file_says"], x["facts"], x["file_sha256"]) for x in said], [("UNJUDGED", step, why, rows, [], sr.sha(Path(self.path).read_bytes()))])
+        self.assertEqual([(x["kind"], x["step"], x["why"], x["the_file_says"], x["facts"], x["file_sha256"]) for x in said], [("UNJUDGED", step, why, rows, [], hashlib.sha256(Path(self.path).read_bytes()).hexdigest())])
 
     # ---- the table
     def test_every_status_word_at_every_place(self):
@@ -442,8 +443,9 @@ class Judge(r19f.Files):
             self.at(step)
             now = sr.dt.datetime.now(sr.dt.timezone.utc)
             at = lambda s: (now + sr.dt.timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
-            self.assertEqual(self.give(step, self.of(row("CRASHED", PAST), captured_at=at(-1))), ASKED)
-            self.assertEqual(json.loads(self.files_of_doubts()[0].read_text())["guard_captured_at"], sr.canonical_instant(at(-1)))
+            read_at = at(-1)
+            self.assertEqual(self.give(step, self.of(row("CRASHED", PAST), captured_at=read_at)), ASKED)
+            self.assertEqual(json.loads(self.files_of_doubts()[0].read_text())["guard_captured_at"], read_at[:-1] + ".000000Z")
             self.assertEqual(self.give(step, {**self.guard, "captured_at": at(-60)}), "GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN")
             self.assertOpen(step, True, "")
             self.assertNotEqual(self.give(step, {**self.guard, "captured_at": at(-1)}), "GUARD_OLDER_THAN_A_DOUBT:READ_THE_GUARD_AGAIN")

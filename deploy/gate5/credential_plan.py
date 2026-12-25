@@ -618,6 +618,7 @@ HOW=(
  ('the guard file says something that would end this run. Look at Railway again: correct the file, or contact the coordinator','THE_GUARD_SAYS_WHAT_MUST_NOT_BE'),
  # --- round 26
  ('this guard was read before another one that said what must not be, so it proves nothing against that one. Read the guard and the export again now and give the same command with the new files','GUARD_OLDER_THAN_A_DOUBT'),
+ ('this run has recorded so many guard files that no more can be written down. Keep the file and contact the coordinator','NO_NUMBER_IS_LEFT TOO_MANY_FILES_THAT_COULD_NOT_BE_JUDGED'),
  ('a doubt that this run recorded earlier could not be read from the disk just now. Give the same command again; if it stays so, contact the coordinator','GUARD_DOUBT_NOT_READ'),
 )
 # The runner's own words for its insides: no file and no operator makes them. If one is ever seen, the program is wrong.

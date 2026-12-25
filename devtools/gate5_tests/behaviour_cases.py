@@ -272,8 +272,8 @@ def text_cases():
     for n, t in (("apply", '{"railway_config_apply_used": true, '), ("stopped", '{"stopped_at": "past config.load", ')):  # round 26: never judged
         out["cut off text|" + n] = lambda t=t: answer(lambda: str(sr.guard_in_form(t.encode(), "compliance_guard")[1]))
     # round 21: what only the reader by pairs sees: a key behind a word, a key in the other kind of quotes
-    out["read by pairs|double"] = lambda: answer(sr.guard_key_named, '{"a": 1 word "stopped_at": "listener", x')
-    out["read by pairs|single"] = lambda: answer(sr.guard_key_named, "{\"a\": 1 word 'stopped_at': 'listener', x")
+    out["read by pairs|double"] = lambda: answer(lambda t: [k for k, _ in sr.paired_keys(t)], '{"a": 1 word "stopped_at": "listener", x')
+    out["read by pairs|single"] = lambda: answer(lambda t: [k for k, _ in sr.paired_keys(t)], "{\"a\": 1 word 'stopped_at': 'listener', x")
     for status, places in sr.GUARD_TABLE.items():
         for place in places:
             out["guard row|%s|%s" % (status, place)] = lambda s=status, p=place: answer(sr.row_answer, {"deployment_status": s, "stopped_at": p})

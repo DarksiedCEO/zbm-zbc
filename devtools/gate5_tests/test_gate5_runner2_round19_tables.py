@@ -24,6 +24,7 @@ import test_gate5_runner2_round18_tables as r18  # noqa: E402
 WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     **{t: (n, "read only while the module loads, to build " + into + ", whose entries have their cases") for t, n, into in (
         ("sitting_runner.OWNER_ORDER", 5, "STEPS and HEALTH_STEPS"), ("sitting_runner.CONTROL_KEYS", 3, "STAGED_EXTRA"),
+        *[("sitting_runner." + x, 4, "GUARD_TABLE") for x in ("_IN_WORK", "_IT_RUNS", "_IT_ENDED", "_NOT_BEGUN")],
         ("sitting_runner.GUARD_KEY_NAMES", 8, "_GUARD_MARKS"), ("sitting_runner.GUARD_SHARED_KEYS", 3, "_GUARD_MARKS"),
         ("freeze_plan.EXISTING", 4, "ALL_SERVICES (the other three also name the untouched services of a plan)"),
         ("freeze_plan.STEP_NAMES", 25, "BLOCK_NAMES"), ("freeze_plan.DEPLOY_FIELDS", 17, "DEPLOY_KEYS and NULLABLE_FIELDS"),
@@ -34,6 +35,11 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "credential_plan.REQUIRED": (7, "names forbidden on backup-trigger: plan() and names_precheck refuse any name there but its two, before REQUIRED is asked"),
     "capacity_report.BESIDE_THE_MEASUREMENT": (2, "what the close file holds beside the measurement: test_gate5_runner2_round25_screen.TheOtherPrograms"),
     "freeze_plan.BYTE_ORDER_MARK": (2, "one line on a screen: test_gate5_runner2_round25_screen.TheOtherPrograms"),
+    "sitting_runner.GUARD_TABLE": (16, "UNKNOWN is also the answer for what is not in the table, and past config.load is FATAL beside any word: round26_guard has every word at every place through the real begin"),
+    "sitting_runner.GUARD_PLACES": (4, "what each accepted word says, on a screen; that it is accepted: round26_guard"),
+    "sitting_runner.DOUBT_KEYS": (12, "the keys of a doubt file: round26_guard.test_files_that_are_no_doubt"),
+    "sitting_runner.DOUBT_KINDS": (2, "the kinds of a doubt file: round26_guard.test_files_that_are_no_doubt"),
+    "sitting_runner.NOT_JUDGED": (1, "one line on a screen: round26_guard.test_a_file_that_is_no_clean_text"),
     "sitting_runner.CRASH_OF_AN_OLD_ONE": (1, "one line on a screen: test_gate5_runner2_round25_screen.OneCodeTwoMeanings"),
     "sitting_runner.ORDERS": (5, "keys of lines that give an order: runner2_support.on_the_screen refuses an order behind a record, wherever one is printed"),
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
