@@ -405,7 +405,7 @@ class SmallerItems(r4.Base):
 
     def test_empty_capacity_measurement_refuses(self):
         now = real_dt.datetime.now(U)
-        ev = {"measured_at": now.isoformat(), "stores": {m: {"source_bytes": 0, "one_client_growth_bytes": 0}
+        ev = {"measured_at": now.isoformat(), "stores": {m: {"source_bytes": 0, "source_files": 0, "available_bytes": 2 ** 32}
                                                          for m in K.capacity_report.MEMBERS}}
         with self.assertRaises(sr.Refused):
             sr.verify("capacity", ev, self.run, self.frozen)
@@ -696,7 +696,7 @@ class LaneMRound5(r4.Base):
 
     def test_capacity_needs_every_store_non_empty(self):
         now = real_dt.datetime.now(U)
-        stores = {m: {"source_bytes": 10, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}
+        stores = {m: {"source_bytes": 10, "source_files": 1, "available_bytes": 2 ** 32} for m in K.capacity_report.MEMBERS}
         stores["ledger"]["source_bytes"] = 0
         self.assertRefused("CAPACITY_EMPTY_MEASUREMENT", sr.verify, "capacity",
                            {"measured_at": now.isoformat(), "stores": stores}, self.run, self.frozen)

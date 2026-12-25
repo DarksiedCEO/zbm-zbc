@@ -195,12 +195,15 @@ class UnpinnedPlan(Exact, r4.Base):
 
 
 # =========================================================================== 2. capacity per store
+ROOM = {"source_files": 3, "available_bytes": 2 ** 32}
+
+
 class CapacityPerStore(Exact, unittest.TestCase):
     """rt-counterfeit vacuous-success-condition:1751."""
 
     def ev(self, growths, source=1000):
         at = real_dt.datetime.now(U).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
-        return {"measured_at": at, "stores": {m: {"source_bytes": source, "one_client_growth_bytes": g}
+        return {"measured_at": at, "stores": {m: {"source_bytes": source, **g}
                                               for m, g in zip(sorted(K.capacity_report.MEMBERS), growths)}}
 
     def verify(self, ev):
@@ -210,16 +213,17 @@ class CapacityPerStore(Exact, unittest.TestCase):
         ctx = types.SimpleNamespace(chain=[{"step": "capacity", "status": "UNKNOWN", "at": begun}], m={"kind": "admission"})  # round 19: a sitting run also needs end_state_export
         return sr.verify("capacity", ev, None, {}, step="capacity", ctx=ctx)
 
-    def test_any_zero_growth_store_holds(self):
-        for g in ([0, 0, 0, 0, 100], [0, 100, 100, 100, 100], [100, 100, 100, 100, 0]):
-            with self.subTest(g):
-                self.assertExact("CAPACITY_HOLD", self.verify, self.ev(g))
+    def test_a_growth_in_the_file_is_refused_whatever_it_says(self):
+        """N24 (Andre, 2026-12-24): no client is there before opening, so a growth, 0, unknown or any number, is none that was measured."""
+        for g in (0, 100, None, "x"):
+            for who, name in enumerate(("compliance", "finance", "ledger", "legal", "seo")):
+                with self.subTest(g, store=name):
+                    rows = [dict(ROOM, one_client_growth_bytes=g) if i == who else ROOM for i in range(5)]
+                    self.assertExact("CAPACITY_HOLD:" + name + ":GROWTH_IS_NOT_MEASURED_HERE", self.verify, self.ev(rows))
 
-    def test_positive_control_unknown_growth_holds_and_measured_passes(self):
-        """Positive control (passes on 246926d0 too)."""
-        self.assertExact("CAPACITY_HOLD", self.verify, self.ev([None, 100, 100, 100, 100]))
-        self.assertExact("CAPACITY_EMPTY_MEASUREMENT", self.verify, self.ev([0, 0, 0, 0, 0], source=0))
-        self.assertIn("below manual threshold", self.verify(self.ev([100] * 5)))
+    def test_positive_control_todays_sizes_pass_and_the_record_says_what_they_are_not(self):
+        self.assertExact("CAPACITY_EMPTY_MEASUREMENT:compliance,finance,ledger,legal,seo", self.verify, self.ev([ROOM] * 5, source=0))
+        self.assertIn("growth is NOT measured in production", self.verify(self.ev([ROOM] * 5)))
 
 
 # =========================================================================== 3. guard fatal facts in malformed evidence

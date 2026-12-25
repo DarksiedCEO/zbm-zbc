@@ -109,7 +109,7 @@ class Sitting1AtCommit(Admission):
         self.bound(upto="capacity")
         self.adm(self.d, self.adm_plan, "begin", "capacity")
         cap = {"measured_at": now_canonical(),
-               "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
+               "stores": {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32} for m in K.capacity_report.MEMBERS}}
         with self.stop_sitting1_at("CLOSE capacity", how="latch"):
             self.assertExact("SITTING1_STOPPED", self.adm, self.d, self.adm_plan, "close", "capacity", "--result",
                              "PASS", "--evidence", self.ev(cap))
@@ -341,7 +341,7 @@ class SmallItems(Exact, r4.Base):
         d = r10.TwoSittings.adm_dir(self)
         self.call("init", "--sitting1", str(self.run), run=d, plan=plan)
         chain_pass(d, plan, "baseline", "decisions")
-        stores = {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}
+        stores = {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32} for m in K.capacity_report.MEMBERS}
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "capacity", run=d, plan=plan)
             self.assertExact("CAPACITY_FRESH_MEASUREMENT_REQUIRED", self.call, "close", "capacity", "--result", "PASS",
@@ -353,7 +353,7 @@ class SmallItems(Exact, r4.Base):
         """Positive control (holds on 5fde0065 too): the command on its own still refuses a future measurement."""
         now = dt.datetime.now(U)
         obs = {"measured_at": (now + dt.timedelta(seconds=20)).isoformat(),
-               "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
+               "stores": {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32} for m in K.capacity_report.MEMBERS}}
         with self.assertRaises(ValueError):
             capacity_report.report(obs, now)
 

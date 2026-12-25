@@ -873,7 +873,7 @@ class EvidenceFuzzNeverCrashes(Base):
             "schedule": {"cron": "0 11 * * *", "trigger_launch_enabled": "1", "captured_at": __import__("runner2_support").captured_at(), "first_due_utc_seconds": first_due()},
             "attest": att("backup-proof"), "inventory": __import__("runner2_support").inventory_export(self.frozen),
             "capacity": {"end_state_export": __import__("runner2_support").end_export(self.frozen, self.run),
-                         "measured_at": now.isoformat(), "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
+                         "measured_at": now.isoformat(), "stores": {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32}
                                                                     for m in K.capacity_report.MEMBERS}},
             # Round 12 (path A): ADOPT and the CONVERGE pre-evidence are production exports on the plan's target.
             "adopt": __import__("runner2_support").plan_export(self.frozen),
@@ -1900,7 +1900,7 @@ class WholeSittingWiring(Base):
             # Round 10 (B3): measured after capacity's begin, so built at close time.
             "capacity": lambda: {"end_state_export": __import__("runner2_support").end_export(self.frozen, self.run),
                                  "measured_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-                                 "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1}
+                                 "stores": {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32}
                                             for m in K.capacity_report.MEMBERS}},
         }
         close_ev["owner-activation:seo"]["seo_capabilities_by_env"] = ["audit", "fetch", "render", "ai_probe"]

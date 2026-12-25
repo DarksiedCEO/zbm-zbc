@@ -75,7 +75,7 @@ class Table(unittest.TestCase):
         row = next(x for x in E.written().splitlines() if x.startswith("| secret-commit | begin `--evidence` |"))
         self.assertIn("`compliance_deployments` (a list; each row: `deployment_status`, `stopped_at`)", row)
         self.assertIn("`passes` (a list; each row: `existing_store`, `log_records`, `proposal_id`)", E.written())
-        self.assertIn("`stores` (by owner: `one_client_growth_bytes`, `source_bytes`)", E.written())
+        self.assertIn("`stores` (by owner: `available_bytes`, `source_bytes`, `source_files`)", E.written())
         for step in ("secret-commit", "compliance-commission"):
             self.assertIn("exactly deployment_status and stopped_at" if step != "secret-commit" else "exactly the keys deployment_status and stopped_at",
                           " ".join(sr.BY_NAME[step]["actions"]))

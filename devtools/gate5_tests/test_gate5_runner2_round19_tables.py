@@ -108,6 +108,9 @@ class EveryEntryIsEnforced(unittest.TestCase):
 RAISED_ELSEWHERE = {
     **{"capacity|" + c: "refused:CAPACITY_" + c for c in (
         "ALL_FIVE_STORES_REQUIRED", "FRESH_MEASUREMENT_REQUIRED", "MEASUREMENT_SCHEMA", "NONNEGATIVE_BYTE_COUNTS_REQUIRED", "STORE_MEASUREMENT_SCHEMA")},
+    # N24: capacity_report gives the refusal whole; the runner raises it with what to do, without a need() of its own
+    **{"capacity holds|" + r: OC.CASES["capacity holds|" + r][0] for r in ("HALF_OF_THE_BYTE_LIMIT_REACHED", "HALF_OF_THE_FILE_LIMIT_REACHED", "NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP",
+                                                                          "GROWTH_IS_NOT_MEASURED_HERE")},
     **{"decision|bad text in " + k: "refused:DECISIONS_TEXT_CHARACTER:\"D01-a\":NOT_OUR_WORDS" for k in ("decided_by", "question", "resolution")},
     **{"halts on|" + c: "refused:%s|halted:%s" % (c, c) for c in (
         "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_UNDECODABLE", "RAILWAY_CONFIG_APPLY_USED")},

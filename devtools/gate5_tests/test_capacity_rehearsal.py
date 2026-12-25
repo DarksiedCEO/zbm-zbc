@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,6 +86,41 @@ class WhenALimitIsReached(unittest.TestCase):
         r = self.summary(sizes((100, 6), (100, 11), (100, 16), (100, 21)))['scheduler_alone']
         self.assertEqual((r['compliance_store_bytes_per_year'], r['ledger_bytes_per_year']), (1460000, 2920000))
         self.assertEqual(r['days_until_backup_refuses'], {'compliance': 524, 'ledger': 262})
+
+
+PROGRAM = '''#!%s -B
+import http.server, json, os
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def answer(self, body):
+        raw = json.dumps(body).encode()
+        self.send_response(200 if self.headers["Authorization"] == "Bearer " + os.environ["LEDGER_SERVICE_TOKEN"] else 401)
+        self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+    def do_POST(self):
+        with open(os.environ["LEDGER_LOG_PATH"], "ab") as f: f.write(self.rfile.read(int(self.headers["Content-Length"])) + b"\\n")
+        self.answer({})
+    def do_GET(self): self.answer({"valid": VALID, "path": self.path})
+s = http.server.HTTPServer((os.environ["LEDGER_BIND_ADDR"], int(os.environ["LEDGER_PORT"])), H)
+open(os.environ["LEDGER_PORT_FILE"], "w").write(str(s.server_port)); s.serve_forever()
+'''
+
+
+class WithALedgerProgram(unittest.TestCase):
+    """How LEDGER_BIN is driven, with a stand-in program; the real one is not built on every machine."""
+    def drive(self, valid):
+        with tempfile.TemporaryDirectory() as d:
+            program = Path(d, 'server')
+            program.write_text((PROGRAM % sys.executable).replace('VALID', valid))
+            program.chmod(0o700)
+            return c.real_ledger([[event()], [], [event(event_id='e2'), event(event_id='e3')]], Path(d), str(program))
+
+    def test_the_size_after_every_stage_is_the_programs_own_file(self):
+        one = len(json.dumps(event())) + 1
+        self.assertEqual(self.drive('True'), [{'bytes': one, 'files': 1}, {'bytes': one, 'files': 1}, {'bytes': 3 * one, 'files': 1}])
+
+    def test_a_ledger_that_does_not_verify_gives_no_numbers(self):
+        with self.assertRaisesRegex(RuntimeError, 'does not verify'):
+            self.drive('False')
 
 
 class Budget(unittest.TestCase):

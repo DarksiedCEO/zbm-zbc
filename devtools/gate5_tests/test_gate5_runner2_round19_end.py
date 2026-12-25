@@ -25,7 +25,7 @@ import test_gate5_runner2_round13 as r13  # noqa: E402
 from table_pins import K  # noqa: E402
 
 refused, svc = r13.refused, r13.svc
-STORES = {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}
+STORES = {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32} for m in K.capacity_report.MEMBERS}
 SEO_NEW = "ghcr.io/darksiedceo/zbm-gate5-seo@sha256:" + "5" * 64
 
 

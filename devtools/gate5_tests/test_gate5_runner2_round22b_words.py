@@ -130,6 +130,7 @@ PROGRAMS = {
         ), ROLE),
         **dict.fromkeys((
             "'CAPACITY_' + code",
+            "'CAPACITY_' + result['refusal']",
             "'INVENTORY_' + str(e)",
             "'NOT_READY:' + name + ':' + str(e)",
             "'NOT_READY:merge:' + str(e)",
