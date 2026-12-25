@@ -33,6 +33,7 @@ if TYPE_CHECKING:
 DEADLINE = timedelta(days=14)  # of a state that waits for the client
 CLOSED = ("closed", "paid", "being_paid")  # nobody can begin to pay any more; what was paid, the status says
 ASK_AGAIN = timedelta(hours=1)  # after a refusal to close
+NO_PAGE_FOR = timedelta(hours=1)  # a client pressed and got no page: then Andre hears of it
 REMIND = (1, 3, 7)  # days in PAYMENT, after the first mail
 PRESS_WAITS = 20.0  # seconds, for a look or another press at the same job
 LOOK_WAITS = 5.0  # the other way round; then the worker comes back in a minute
@@ -68,6 +69,8 @@ def step(look: Worker, j: Job, s: dict) -> None:
     last = _pages(j)[-1:]
     if last and last[0].answer == "no":  # Finance refused at the last press: that stands until Andre says continue
         look._again_or(j, No(last[0].code))
+    if last and last[0].answer is None and last[0].at and look.now() - last[0].at >= NO_PAGE_FOR:
+        look._alert(j, "PAYMENT_PAGE_NOT_GIVEN")
     look._look_in = min(look._look_in, max((DEADLINE - look._age(j)) / timedelta(minutes=1), 1.0))
     if j.pay is None or j.pay.address != j.addresses:
         if j.pay and s["page"] == "open":  # it shows the client's name and price, and its link went to a wrong address
@@ -133,7 +136,7 @@ def close_if_over(look: Worker, j: Job, *, refused: bool = False) -> dict:
 
 
 def _closed(look: Worker, rid: str, j: Job) -> str:
-    answer = look.near.finance.close(rid, j.invoice)
+    answer = look.near.finance.close_pages(rid, j.invoice)
     word = answer.get("pages") if isinstance(answer, dict) else None
     if word not in CLOSED:
         raise Silent("UNREADABLE")
@@ -287,7 +290,8 @@ class PayLinks:
             return ENDED, None
         may = not look.killed(j.id) and self._allowed(look, j)
         s = look._status(j)
-        if s["page"] == "being_paid" or s["state"] == "on_its_way":
+        whole = s["state"] in ("here", "extra")  # then a second payment may be on its way beside it
+        if not whole and (s["page"] == "being_paid" or s["state"] == "on_its_way"):
             return ON_ITS_WAY, None
         if s["state"] in MONEY:
             return MONEY[s["state"]], None

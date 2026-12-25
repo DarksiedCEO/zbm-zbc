@@ -218,7 +218,7 @@ TABLE: dict[str, dict[str, Outcome]] = {
 
 
 for _state, _row in TABLE.items():
-    _row[EV_NO_AUDIT] = Move(CLOSING) if _state == ACCESS else _NOT_HERE
+    _row[EV_NO_AUDIT] = Move(CLOSING) if _state in (ACCESS, INVOICE) else _NOT_HERE
 
 
 class NoSuchPair(LookupError):

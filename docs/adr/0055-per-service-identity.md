@@ -121,7 +121,7 @@ other network paths.
 Caller side, as built (creds-4 redesigns #2 and round 5):
 - orchestrator-go: `internal/detectioncall` is the choke point. Its exported surface is one typed method per route
   of the orchestrator's entry in `docs/security/service-identity-routes.json` (body exactly `return
-  c.doJSON|exchange(ctx, http.MethodX, "<route>", ...)`), the four ledger-rust methods and a fixed list of
+  c.doJSON|exchange(ctx, http.MethodX, "<route>", ...)`), the five ledger-rust methods and a fixed list of
   constructors, types and test hooks (`TestDetectionCallSurface`). Its base URL is parsed and validated once at
   construction (http/https, host, optional numeric port, empty path, no query, no fragment, no userinfo); a client
   on a bad base sends nothing, and every request URL is the base with its path set as a `url.URL`, never a string

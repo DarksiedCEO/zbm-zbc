@@ -233,7 +233,7 @@ func (c *DetectionClient) requestURL(path string) (string, error) {
 		return "", c.baseErr
 	}
 	u := *c.base
-	u.Path = path
+	u.Path, u.RawQuery, _ = strings.Cut(path, "?") // a route literal may carry a fixed query, never a caller's
 	return u.String(), nil
 }
 

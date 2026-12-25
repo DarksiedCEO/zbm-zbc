@@ -375,3 +375,20 @@ def test_an_entry_andre_reversed_stays_known(st):  # noqa: F811
     is_ok(st, iid)
     n = len(st.svc.entries)
     assert settle(st, rct, "out", "10.00", bank=ref(2)).status_code in (200, 409) and len(st.svc.entries) == n
+
+
+@pytest.mark.parametrize("ends", ["won", "lost then won"])
+def test_a_withdrawal_booked_by_hand_and_the_money_that_comes_back(st, ends):  # noqa: F811
+    """Andre was first with the withdrawal; what Stripe says afterwards is booked beside it, not refused for ever."""
+    iid, _, pi = paid(st)
+    du = st.sim.dispute(pi)
+    st.ok(settle(st, rcts(st)[0], "out", PRICE, txn=st.sim.disputes[du]["_txns"][0]), 201)
+    if ends != "won":
+        st.sim.close_dispute(du, won=False)
+        st.ok(dispute_event(st, "closed", du, pi))
+        is_not_ok(st, iid, "gone")
+    st.sim.close_dispute(du, won=True)
+    st.ok(dispute_event(st, "funds_reinstated", du, pi))
+    is_ok(st, iid)
+    books_equal_stripe(st)
+    assert st.svc.bal("1300", entity="zbm") == 0 == st.svc.bal("1100", "client:acme-1", entity="zbm")

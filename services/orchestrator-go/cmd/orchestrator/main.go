@@ -344,6 +344,25 @@ func newMux(orch *orchestrator.Orchestrator, orchestratorToken string, allowFixt
 	return mux
 }
 
+// mountDryRun adds POST /revenue-recovery/dry-run: could a store scan run through now (orchestrator.DryRun)? Same
+// bearer as the scan, and behind the same guard, so a yes also says that the caller came through the public edge. It
+// reads no store and writes nothing. Closed unless ORCHESTRATOR_DRY_RUN=1: then 403 DRY_RUN_OFF, and no upstream is
+// called. The answer is 200 for a no too; the words are listed at orchestrator.DryRunResult.
+func mountDryRun(mux *http.ServeMux, orch *orchestrator.Orchestrator, orchestratorToken string, on bool) {
+	mux.HandleFunc("POST /revenue-recovery/dry-run", requireAuth(orchestratorToken, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.RawQuery != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a dry run takes no parameters"})
+			return
+		}
+		if !on {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error": "the dry run is switched off on this deployment", "reason": "DRY_RUN_OFF"})
+			return
+		}
+		writeJSON(w, http.StatusOK, orch.DryRun(r.Context()))
+	}))
+}
+
 // findingsAccess is what the credential that mounts findingsHandler may read
 // (ADR 0021; AEGIS tenant review MED-3). It is either the operator's — any
 // client_id, or scope=all — or bound to exactly one tenant, taken from the
@@ -515,6 +534,11 @@ func main() {
 		log.Printf("orchestrator-go: ORCHESTRATOR_ALLOW_FIXTURE_SCANS=1 — fixture scans write fixture findings to the ledger (dev/test only)")
 	}
 
+	dryRun, err := onOffFromEnv(dryRunEnv, os.Getenv(dryRunEnv))
+	if err != nil {
+		log.Fatalf("orchestrator-go: REFUSING TO START — %v", err)
+	}
+
 	guard, err := loadGuard(os.Getenv, orchestratorToken)
 	if err != nil {
 		log.Fatalf("orchestrator-go: REFUSING TO START — %v", err)
@@ -532,7 +556,9 @@ func main() {
 		log.Printf("orchestrator-go: detection calls signed (ADR 0055) caller=%s %v", svcidCallerID, detectionSigner)
 	}
 
-	srv := guardServer(newServer(bindAddr+":"+port, newMux(orch, orchestratorToken, allowFixtureScans)), guard)
+	mux := newMux(orch, orchestratorToken, allowFixtureScans)
+	mountDryRun(mux, orch, orchestratorToken, dryRun)
+	srv := guardServer(newServer(bindAddr+":"+port, mux), guard)
 	// Bind first, then announce: ORCHESTRATOR_PORT=0 lets the kernel pick a free port, and ORCHESTRATOR_PORT_FILE
 	// (optional) receives the port actually bound, so a caller (the tests) never has to guess a free port and race
 	// another process for it (fix wave 25, scout C2-1 — the ledger-rust LEDGER_PORT_FILE pattern, ADR 0003 §11).
@@ -707,17 +733,24 @@ func checkInboundToken(tok string, outbound ...string) error {
 	return nil
 }
 
-// fixtureScansFromEnv reads ORCHESTRATOR_ALLOW_FIXTURE_SCANS: unset, empty or
-// "0" = refused (the production default), "1" = allowed. Anything else stops
-// the start-up, so a typo cannot quietly leave fixture scans on or off.
+// fixtureScansFromEnv reads ORCHESTRATOR_ALLOW_FIXTURE_SCANS (onOffFromEnv): refused is the production default.
 func fixtureScansFromEnv(v string) (bool, error) {
+	return onOffFromEnv("ORCHESTRATOR_ALLOW_FIXTURE_SCANS", v)
+}
+
+// dryRunEnv opens the dry-run route (mountDryRun).
+const dryRunEnv = "ORCHESTRATOR_DRY_RUN"
+
+// onOffFromEnv: unset, empty or "0" = off, "1" = on. Anything else stops the start-up, so a typo cannot quietly
+// leave a switch on or off.
+func onOffFromEnv(name, v string) (bool, error) {
 	switch v {
 	case "", "0":
 		return false, nil
 	case "1":
 		return true, nil
 	}
-	return false, fmt.Errorf("ORCHESTRATOR_ALLOW_FIXTURE_SCANS must be unset, 0 or 1")
+	return false, fmt.Errorf("%s must be unset, 0 or 1", name)
 }
 
 // publishPortFile writes the bound port to path atomically (a temp file in the same directory, then rename), so a

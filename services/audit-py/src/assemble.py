@@ -1,6 +1,8 @@
 """One data folder, one process: the desk with its log and links, the kept files, and the portal's routes.
 
-``open_desk`` is what a server start will call. The seven neighbours over the network and the ledger are given in."""
+``open_desk`` is what a server start will call. The neighbours over the network and the ledger are
+given in, made with the ``net_`` files: ``HttpLegal``, ``HttpCompliance``, ``HttpFinance``, ``HttpDetection`` with
+``HttpOrchestrator`` behind ``StoreAudit``, ``HttpLedger``."""
 
 from __future__ import annotations
 

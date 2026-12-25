@@ -20,6 +20,7 @@ class Plain(NamedTuple):
 ITSELF = "You have nothing to do."
 WAITS = "the order waits. Nothing is lost and nobody is charged."
 PAID_WAITS = "the client has paid and waits for his report. After a week he gets one mail that it takes longer."
+NO_INVOICE = "no store audit gets an invoice. The client hears nothing of it, and his days do not count."
 CLOSES = "the order closes by itself on day 14, and nobody is charged."
 
 WORDS: dict[str, Plain] = {
@@ -60,6 +61,72 @@ WORDS: dict[str, Plain] = {
         "Have the payment check and the catalog reading switched on. The client hears nothing of it.",
         "no store audit gets an invoice.",
     ),
+    "ORCHESTRATOR_REFUSED": Plain(
+        "Our own setup is wrong: the scanner does not know the audit desk",
+        "The token that the desk shows to the scanner is not the right one. This is our fault, not the client's.",
+        "Have the same token set at both.",
+        NO_INVOICE,
+    ),
+    "ORCHESTRATOR_NOT_BY_THE_EDGE": Plain(
+        "Our own setup is wrong: the audit desk calls the scanner at the wrong address",
+        "The scanner only answers at its public address, and the desk calls it at an inner one.",
+        "Have the scanner's public address set at the desk.",
+        NO_INVOICE,
+    ),
+    "DRY_RUN_OFF": Plain(
+        "Our own setup is missing: the scanner's test is switched off",
+        "Before each invoice we test whether a scan would run through. The scanner does not offer that test.",
+        "Have the test switched on at the scanner.",
+        NO_INVOICE,
+    ),
+    "LEDGER_REFUSED": Plain(
+        "Our own setup is wrong: the ledger does not know the scanner",
+        "The scanner's token for the ledger is not the right one. A paid scan would have failed.",
+        "Have the ledger's token set at the scanner.",
+        NO_INVOICE,
+    ),
+    "LEDGER_ROUTE_REFUSED": Plain(
+        "Our own setup is wrong: the scanner has no right to use the ledger",
+        "The ledger knows the scanner and does not let it in. A paid scan would have failed.",
+        "Have the scanner's rights at the ledger set.",
+        NO_INVOICE,
+    ),
+    "LEDGER_BROKEN": Plain(
+        "The ledger says that its own records do not fit together",
+        "The chain of its records is broken, so no scan may write to it.",
+        "Have it looked at today. This is more than a wrong setting.",
+        NO_INVOICE,
+    ),
+    "LEDGER_UNREADABLE": Plain(
+        "Our own setup is wrong: the scanner does not reach the ledger",
+        "What answers at the ledger's address does not answer like the ledger.",
+        "Have the ledger's address at the scanner checked.",
+        NO_INVOICE,
+    ),
+    "DETECTION_REFUSED": Plain(
+        "Our own setup is wrong: the scanner's signature is refused",
+        "The scanner signs with a key that the checks do not accept. A paid scan would have failed.",
+        "Have the same key set at the scanner and at detection.",
+        NO_INVOICE,
+    ),
+    "DETECTION_ROUTE_REFUSED": Plain(
+        "Our own setup is wrong: a check of the audit is closed to the scanner",
+        "The scanner is known, and one of the checks does not let it in. A paid scan would have failed.",
+        "Have it looked at: detection is probably an older version than the scanner.",
+        NO_INVOICE,
+    ),
+    "DETECTION_UNREADABLE": Plain(
+        "Our own setup is wrong: the scanner and the checks do not understand each other",
+        "One of the checks gave an answer that the scanner cannot use. A paid scan would have failed.",
+        "Have it looked at: the two are probably of different versions.",
+        NO_INVOICE,
+    ),
+    "PAYMENT_METHODS_REFUSED": Plain(
+        "A client's key does not let us read how an order was paid",
+        "Without that right we can give no amount in the report.",
+        "Ask the client for a key with all the read rights on our list. He is reminded, too.",
+        CLOSES,
+    ),
     "NOT_CONNECTED": Plain(
         "A client's store is not connected",
         "We have no connection to this client's store.",
@@ -75,6 +142,18 @@ WORDS: dict[str, Plain] = {
     "STORE_CANNOT_BE_READ/MORE_POINTS_THAN_LIMIT": Plain(
         "A client's store is too large for our audit: the order was closed, nothing was charged",
         "We counted the orders before the invoice. Shopify would not let us read so many.",
+        "You have nothing to do. The client got a mail that says so.",
+        "the order stays closed.",
+    ),
+    "STORE_CANNOT_BE_READ/MORE_TIME_THAN_LIMIT": Plain(
+        "A client's store is too large for our audit: the order was closed, nothing was charged",
+        "We counted the orders before the invoice. Reading them would take longer than a report stays true.",
+        "You have nothing to do. The client got a mail that says so.",
+        "the order stays closed.",
+    ),
+    "STORE_CANNOT_BE_READ/STORE_QUERY_TOO_COSTLY": Plain(
+        "A client's store is too large for our audit: the order was closed, nothing was charged",
+        "Shopify does not let us read even one order of this store at a time.",
         "You have nothing to do. The client got a mail that says so.",
         "the order stays closed.",
     ),
@@ -132,6 +211,42 @@ WORDS: dict[str, Plain] = {
         "You corrected the address. The old page is being closed and a new one goes to the right address.",
         ITSELF,
         "it goes on by itself, usually within the hour.",
+    ),
+    "PAGE_NOT_CLOSED": Plain(
+        "The payment page of a stopped order is still open",
+        "The order may not go on, but Finance has not closed its page at Stripe. We ask again every hour.",
+        "Look at Finance if it lasts.",
+        "the client could still pay there for up to 23 hours. Then you get a mail that a refund is due.",
+    ),
+    "PAYMENT_PAGE_NOT_GIVEN": Plain(
+        "A client wants to pay and got no payment page",
+        "He pressed the button, and Finance or Stripe gave us no page. He was told to try again.",
+        "Look at Finance and Stripe.",
+        "he may give up. His link goes on working, and nobody is charged.",
+    ),
+    "SECOND_PAYMENT_ON_ITS_WAY": Plain(
+        "A client is paying twice",
+        "The price is here, and a second payment of his is under way. The audit does not start before that is over.",
+        "Wait. If it arrives, give it back in Stripe.",
+        "the audit starts by itself if the second payment fails.",
+    ),
+    "RULES_NOT_IN_FORCE": Plain(
+        "Our own setup is missing: Finance's rules are not in force",
+        "Finance makes no invoice before you have approved its rules.",
+        "Approve them in Finance. Then the order goes on by itself.",
+        WAITS,
+    ),
+    "CARD_DISABLED": Plain(
+        "Our own setup is missing: Finance does not take cards",
+        "The invoice offers card and bank, and cards are switched off in Finance.",
+        "Have card payments switched on in Finance. Then the order goes on by itself.",
+        WAITS,
+    ),
+    "INVOICE_STAYS_ISSUED": Plain(
+        "The invoice of a closed order stays in the books",
+        "The order is closed and its payment page too, so nobody can pay. Finance still shows the invoice as open.",
+        "Void it in Finance.",
+        "it stays on the list of open invoices. Nobody is charged.",
     ),
     "PAYMENT_NOT_COMPLETE": Plain(
         "A payment has begun and is not complete",
@@ -290,12 +405,6 @@ WORDS: dict[str, Plain] = {
         "The order is closed, but its invoice could still be paid.",
         "Void the invoice in Finance.",
         "the client could still pay for an audit he does not get.",
-    ),
-    "PAGE_NOT_CLOSED": Plain(
-        "The payment page of a closed order is still open",
-        "The order is over, but its payment page at Stripe could not be closed.",
-        "Close the page in Stripe. We also ask again every hour, and Stripe ends the page by itself within 23 hours.",
-        "the client could still pay until then, and you would have to give the money back.",
     ),
     "MONEY_ON_ITS_WAY": Plain(
         "A payment is on its way for a closed order",
@@ -469,3 +578,99 @@ NO_BUTTON = (
 
 def plain(cause: str, detail: str | None = None) -> Plain:
     return WORDS.get(f"{cause}/{detail}") or WORDS.get(detail or "") or WORDS.get(cause) or UNKNOWN
+
+
+# What Andre reads when the desk refuses what he wants to do. Nothing was changed then.
+REFUSED = {
+    "FILES_ARE_DELETED": (
+        "The files of this order were deleted after 90 days as promised; nothing can be sent any more."
+    ),
+    "ORDER_IS_OVER": "The 14 days of this order are over; it closes by itself, and nothing is sent any more.",
+    "ACT_FORM": "Something was missing or wrong in what was sent. Open the order again and repeat it.",
+    "ADDRESS_FORM": "This is not a mail address. Check it for a typing error.",
+    "ALREADY_STOPPED": "You stopped this order before, so nothing else can be done with it.",
+    "ANOTHER_FINDING": "Something new happened to this order's money since you looked. Open the order again.",
+    "ANOTHER_HOLD": "The order does not wait for this any more, or it waits for something new. Open the order again.",
+    "ANOTHER_REPORT": "The report has changed since you looked at it. Read the present one first.",
+    "CLIENT_HAS_AN_OPEN_JOB": "This client has an open order. A second one can begin when the first is finished.",
+    "CLIENT_STATEMENT_MISSING": "The client left a question unanswered in his order. Ask him.",
+    "NOT_IN_THIS_STATE": "This is not possible at the point where the order is now.",
+    "NOT_THE_FIXED_PRICE": "The price of the order is not our price.",
+    "NO_SUCH_JOB": "There is no order with this number.",
+    "OLD_ACT": "You have done something else with this order since. Open the order again.",
+    "OLD_MOVE_NUMBER": "The order has moved on since you looked. Open the order again.",
+    "ORDER_FORM": "The order is not complete or not readable.",
+    "ORDER_ID_USED": "This order number was used before, for another order.",
+    "PRODUCT_NOT_SOLD": "We do not sell this kind of audit at the moment.",
+    "REQUEST_ID_USED": "This was sent before with something else in it. Nothing was done; start again.",
+    "NO_REPORT": "There is no report for this order, or it was deleted on its day.",
+    "REASON_NEEDED": "Say why, in a word: this closes the order for good.",
+    "REJECTED_TWICE": "You rejected this report twice. Stop the order and refund the client, or release it.",
+    "SAME_ADDRESS": "This is the address we have already.",
+    "TOO_MANY_OPEN_JOBS": "Too many orders are open at the same time. Finish some first.",
+}
+
+
+def refusal(code: str) -> str:
+    return REFUSED.get(code, "This was not possible, and nothing was changed.")
+
+
+# Where an order stands
+STATES = {
+    "TAKEN": "just arrived",
+    "CONTRACT": "waits for the client to accept the documents",
+    "CLEARANCE": "waits for Compliance",
+    "ACCESS": "waits for a store or site we can read",
+    "INVOICE": "its invoice is being made",
+    "PAYMENT": "waits for the client's payment",
+    "AUDIT": "paid; the audit is running",
+    "DOCUMENT": "paid; the report is being made",
+    "RELEASE": "paid; the report waits for you",
+    "DELIVERY": "released; on its way to the client",
+    "DELIVERED": "the client has his report",
+    "CLOSING": "is being closed; no money may arrive any more",
+    "REFUND_DUE": "stopped after payment; the client gets his money back",
+    "DONE": "finished",
+    "CLOSED_UNPAID": "closed; nobody was charged",
+    "REFUNDED": "closed; the client has his money back",
+    "CHARGED_BACK": "closed; the bank took the money back",
+    "CLOSED_BY_ANDRE": "closed by you",
+}
+# What he reads when an act is taken
+DONE = {
+    "stop": "The order is stopped. It closes as soon as no payment can arrive any more.",
+    "stop_paid": "The order is stopped, and nothing more goes to the client. You get a mail when his refund is due.",
+    "continue": "The order goes on.",
+    "release": "The report is released. The client gets it within minutes, if his payment still stands.",
+    "reject": "The report is rejected. The audit is made again.",
+    "seen": "It is marked as seen.",
+    "address": (
+        "The address is corrected. From now on every mail goes there; a report that was sent already goes out again."
+    ),
+}
+DONE_BEFORE = "This was done before, and it was not done twice."
+NOT_SURE = "The desk cannot confirm this now. Do the same again in a few minutes: it is never done twice."
+
+# What ``/health`` says
+HEALTH = {
+    None: "The audit desk works.",
+    "NOT_CHECKED_YET": "The desk has not reached the ledger since it started. It does nothing yet and tries again.",
+    "CLOCK_UNSURE": "The server's clock and the ledger's clock do not agree. Nothing that needs a date is done.",
+    "NOTHING_LANDS": "Nothing can be written down: the ledger does not answer, or the disk takes nothing more.",
+    "WORKER_STANDS": "The part that does the work stands still. A restart helps.",
+    "A_LOOK_IS_OVERDUE": "An order was not looked at in time.",
+    "A_JOB_HAS_AN_ERROR": "One order runs into a mistake in the program. The others go on.",
+    "LOG_WRITE_FAULT": "The disk did not take a line of the desk's log. Nothing goes on before it is looked at.",
+    "ANDRE_IS_NOT_TOLD": "Mails to Andre have not gone out for a day.",
+    "THE_LEDGER_KNOWS_MORE_THAN_THIS_DISK": "The ledger knows more than this disk: it is an older copy, or a new disk.",
+    "THE_LEDGER_DOES_NOT_KNOW_THIS_LOG": "The ledger does not know this log: another ledger, or another disk.",
+    "LEDGER_HOLDS_ANOTHER_RECORD": "The ledger holds another record in this place: two desks may have been running.",
+    "PENDING_LINE_DOES_NOT_FIT": "A line that was begun does not fit this log: the folder was mixed with another one.",
+    "LOG_FORMAT_UNKNOWN": "The log was written by another version of this program.",
+    "MOVE_NOT_ALLOWED": "The log holds a step that cannot have happened. Somebody changed it.",
+    "UNKNOWN_RECORD": "The log holds a line that this version does not know.",
+}
+
+
+def health(why: str | None) -> str:
+    return HEALTH.get(why, "Something is wrong with the audit desk.")

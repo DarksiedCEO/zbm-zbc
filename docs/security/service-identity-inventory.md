@@ -53,7 +53,6 @@ means rotating all.
 | `POST /agents/{affiliate-coupon-extension,discount-misuse,abandoned-cart-coverage,renewal-never-triggered}/detect` | yes | yes | - |
 | `POST /agents/{server-side-attribution,cross-channel-attribution,platform-integration,contract-pricing-term-drift}/detect` | yes | yes | - |
 | `POST /agents/{broken-store-flows,coupon-leaks,failed-payments,refund-anomalies,revenue-anomalies,shipping-fee-leaks}/detect` | yes (`client.go`, store snapshot step of `RunFullScan`; Q-I7-1) | - | - |
-| `POST /agents/{coupon-leaks,revenue-anomalies}/detect` | **no caller** | - | - |
 | `POST /correlation/overlaps` | yes | yes | - |
 | `POST /stores/snapshot` | yes (`store.go` `StoreSnapshot`) | - | - |
 | `GET /stores/{client_id}/status` | - | - | yes (runbook step 11) |
@@ -62,9 +61,8 @@ means rotating all.
 | `POST /revenue-recovery/fix-plans/approve`, `.../fix-plans/applied` (also need `X-Andre-Approval-Token`) | - | - | yes (runbook steps 17, 18; Lane B) |
 | `POST /revenue-recovery/recheck` | **no caller yet** (Lane W's orchestrator re-check step will call it, and `GET /revenue-recovery/fix-plans/{plan_id}`: open item C6-04) | - | - |
 
-Least privilege therefore: onboarding never needs fixtures, `/stores/*` or the four store-snapshot agents; the
-orchestrator never needs `/stores/sync`, `/stores/{id}/status`, `/fixtures/customers`, `coupon-leaks` or
-`revenue-anomalies`; the operator needs the two store routes and the five fix-plan routes of the human approval path
+Least privilege therefore: onboarding never needs fixtures, `/stores/*` or the six store-snapshot agents; the
+orchestrator never needs `/stores/sync`, `/stores/{id}/status` or `/fixtures/customers`; the operator needs the two store routes and the five fix-plan routes of the human approval path
 (Sweep C6-03, Dec 11: until then no caller could reach them with identity on). Routes with no caller are on no
 allowlist.
 
@@ -76,9 +74,6 @@ Open item C6-04: Lane W (`internal/client/recheck.go`) adds orchestrator calls t
 /revenue-recovery/fix-plans/{plan_id}` and `POST /revenue-recovery/recheck`. When W merges, the drift test derives both
 from W's code and fails, naming them, until they are added to the orchestrator's allowlist (and the inventory and the
 pins in the test) at that merge. Whether the orchestrator should read fix plans at all is that merge's decision.
-
-Added Dec 24 2026, caller `audit_desk` (audit-py `src/net_detection.py`): `GET /stores/{client_id}/status`,
-`POST /stores/sync` and `POST /revenue-recovery/report`, nothing else. It never held the shared token.
 
 ## 2. Other shared bearers (inventoried, not changed in this slice)
 

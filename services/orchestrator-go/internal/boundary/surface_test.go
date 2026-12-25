@@ -3,7 +3,7 @@ package boundary
 // The choke point's own shape (ADR 0055, creds-4 redesign #2). internal/detectioncall is the only package that may
 // send HTTP, so what it exposes IS the set of requests orchestrator-go can make to detection-py:
 //   - its exported surface is closed: one method per route of the orchestrator's entry (plus public routes) in
-//     docs/security/service-identity-routes.json, named from the route, the four ledger-rust methods, and a fixed
+//     docs/security/service-identity-routes.json, named from the route, the five ledger-rust methods, and a fixed
 //     list of constructors, types and test hooks. A generic "send this path" can not be added without this test
 //     changing;
 //   - every route method is exactly `return <recv>.doJSON|exchange(ctx, http.MethodX, "<its route>", ...)`;
@@ -70,6 +70,7 @@ func inventoryRoutes(t *testing.T) map[string]routeSpec {
 var ledgerRoutes = map[string]routeSpec{
 	"PostLedgerEvents": {"POST", "/ledger/events"}, "GetLedgerVerify": {"GET", "/ledger/verify"},
 	"GetLedgerEntries": {"GET", "/ledger/entries"}, "GetLedgerHead": {"GET", "/ledger/head"},
+	"GetLedgerEntriesOne": {"GET", "/ledger/entries?limit=1&department=revenue_recovery"},
 }
 
 // chokeFixedSurface: every exported identifier of the choke point that is not a route method, with why.

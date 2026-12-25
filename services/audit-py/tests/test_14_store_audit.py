@@ -8,8 +8,8 @@ import pytest
 from net_detection import NO, SILENT, WAIT, HttpDetection
 from net_orchestrator import HttpOrchestrator
 from plugs import StoreAudit
-from ports import No, NotYet, Silent
-from standins import World, order, page
+from ports import SCAN_SETUP, SCAN_SILENT, No, NotYet, Silent
+from standins import World, order, page, tap
 from store_programs import KEY, KID, OPERATOR, REASONS, DetectionProgram, OrchestratorProgram
 from test_03_walks import STRAIGHT, mails
 from ways_out import WAITS
@@ -366,7 +366,13 @@ def measured(w, desk, **size):
 
 @pytest.mark.parametrize(
     "reason, orders",
-    [("MORE_ORDERS_THAN_LIMIT", 1001), ("MORE_POINTS_THAN_LIMIT", 900), ("STORE_CURRENCY_UNSUPPORTED", None)],
+    [
+        ("MORE_ORDERS_THAN_LIMIT", 1001),
+        ("MORE_POINTS_THAN_LIMIT", 900),
+        ("MORE_TIME_THAN_LIMIT", 900),
+        ("STORE_QUERY_TOO_COSTLY", None),
+        ("STORE_CURRENCY_UNSUPPORTED", None),
+    ],
 )
 def test_a_no_about_the_store_itself_ends_the_order_also_without_a_number(tmp_path, reason, orders):
     w, desk, job = at_access(tmp_path)
@@ -382,16 +388,17 @@ def test_a_yes_without_a_number_is_no_yes(tmp_path):
     assert desk.book.jobs[job].state == "ACCESS" and desk.book.jobs[job].silent == "audit"
 
 
+@pytest.mark.parametrize("right", ["STORE_SCOPE_MISSING", "PAYMENT_METHODS_REFUSED"])
 @pytest.mark.parametrize("readable", ["no", "unknown"])
-def test_a_missing_right_waits_for_the_client_who_is_reminded_and_goes_on_when_it_is_there(tmp_path, readable):
+def test_a_missing_right_waits_for_the_client_who_is_reminded_and_goes_on_when_it_is_there(tmp_path, readable, right):
     w, desk, job = at_access(tmp_path)
-    measured(w, desk, readable=readable, reason="STORE_SCOPE_MISSING", orders_in_window=None)
+    measured(w, desk, readable=readable, reason=right, orders_in_window=None)
     j = desk.book.jobs[job]
-    assert j.state == "ACCESS" and "STORE_SCOPE_MISSING" in j.alerts and w.invoices == {}
+    assert j.state == "ACCESS" and right in j.alerts and w.invoices == {}
     for _ in range(4 * 24):
         w.clock.advance(hours=1)
         desk.tick()
-    assert desk.view(job)["waits_for"] == ["STORE_SCOPE_MISSING"] and len(mails(w, "reminder_access")) == 2
+    assert desk.view(job)["waits_for"] == [right] and len(mails(w, "reminder_access")) == 2
     w.detection.size = {}
     w.clock.advance(hours=7)
     desk.tick()
@@ -416,21 +423,32 @@ def test_the_reason_of_an_unknown_stands_in_the_view_and_in_the_alert(tmp_path, 
     assert desk.view(job)["waits_for"] == [reason] and reason in desk.book.jobs[job].alerts
 
 
-@pytest.mark.parametrize("where", ["status", "measure"])
+@pytest.mark.parametrize("where", ["status", "measure", "checks off", "no word about the checks"])
 def test_our_own_missing_setup_is_never_the_clients_fault(tmp_path, where):
     """No reminder, no "connect your store", and his fourteen days do not run."""
     w, desk, job = at_access(tmp_path)
     if where == "status":
         del w.detection.stores["shop-1"]
         w.detection.because = "CONNECTIONS_NOT_CONFIGURED"
-    else:
+    elif where == "measure":
         w.detection.size = {"readable": "unknown", "reason": "NOT_CONNECTED", "because": "CONNECTIONS_NOT_CONFIGURED"}
-    for _ in range(20 * 4):
+    elif where == "checks off":
+        w.detection.size = {"readable": "no", "reason": "AUDIT_CHECKS_OFF", "orders_in_window": None}
+    else:
+        w.detection.size = {"checks_on": None}  # a yes of an older detection
+    word = "AUDIT_CHECKS_OFF" if "checks" in where else "CONNECTIONS_NOT_CONFIGURED"
+    for _ in range(16 * 24 * 3):
         desk.tick()
-        w.clock.advance(hours=6)
+        w.clock.advance(minutes=20)
     j = desk.book.jobs[job]
     assert j.state == "ACCESS" and mails(w, "reminder_access") == []
-    assert "CONNECTIONS_NOT_CONFIGURED" in (j.hold_detail, *desk.view(job)["waits_for"])
+    assert sum(r["kind"] == "held" for r in desk.log.records) <= 2  # one hold that stands, not one an hour
+    desk.tick()
+    w.clock.advance(minutes=5)
+    desk.nudge(job)  # a look before the hour is over changes nothing
+    desk.tick()
+    assert j.hold == "ACCESS_REFUSED"
+    assert word in (j.hold_detail, *desk.view(job)["waits_for"])
     w.detection.stores["shop-1"], w.detection.because, w.detection.size = None, None, {}
     w.walk(desk, job, to="DELIVERED")
     assert j.state == "DELIVERED"
@@ -453,3 +471,225 @@ def test_our_missing_setup_is_no_sign_that_the_access_is_given_back(d):
         plug.access_gone("shop-9")
     with pytest.raises(NotYet, match="CONNECTIONS_NOT_CONFIGURED"):
         clients(d)[0].sync("shop-9")
+
+
+@pytest.mark.parametrize("on", [None, "catalog_reads,payment_checks", [], ["catalog_reads"], ["payment_checks", 5], {}])
+def test_a_yes_that_does_not_name_every_check_of_the_audit_is_no_yes(d, on):
+    d.size = {"checks_on": on}
+    with pytest.raises(NotYet, match="AUDIT_CHECKS_OFF"):
+        StoreAudit(*clients(d)).measure(SHOP)
+    d.size = {"checks_on": ["another", "payment_checks", "catalog_reads"]}
+    assert StoreAudit(*clients(d)).measure(SHOP)["readable"] == "yes"
+
+
+# ---- a yes ages: measured again right before the invoice is asked for
+def held_before_the_invoice(tmp_path):
+    """Measured yes, and then Legal is silent for a day before the draft."""
+    w, desk, job = at_access(tmp_path)
+    look, legal = desk.near.legal.accepted, []
+
+    def later(client):
+        legal.append(1)
+        if len(legal) <= 6:
+            raise Silent()
+        return look(client)
+
+    desk.near.legal.accepted = later
+    desk.tick()
+    assert desk.book.jobs[job].state == "INVOICE" and w.invoices == {}
+    return w, desk, job
+
+
+def asked(w):
+    return sum(p == "/stores/measure" for _, p in w.detection.seen)
+
+
+def test_a_fresh_yes_is_not_asked_again_and_an_old_one_is(tmp_path):
+    w, desk, job = at_access(tmp_path)
+    desk.tick()
+    assert len(w.invoices) == 1 and asked(w) == 1
+    w, desk, job = held_before_the_invoice(tmp_path / "2")
+    for _ in range(30):
+        w.clock.advance(hours=1)
+        desk.tick()
+    assert len(w.invoices) == 1 and asked(w) == 2
+
+
+@pytest.mark.parametrize(
+    "size, state, mail",
+    [
+        (
+            {"readable": "no", "reason": "MORE_ORDERS_THAN_LIMIT", "orders_in_window": 1001},
+            "CLOSED_UNPAID",
+            "store_cannot_be_audited",
+        ),
+        ({"readable": "no", "reason": "PAYMENT_METHODS_REFUSED"}, "INVOICE", "reminder_access"),
+        ({"readable": "no", "reason": "AUDIT_CHECKS_OFF", "orders_in_window": None}, "INVOICE", None),
+        ({"readable": "unknown", "reason": "COUNT_NOT_EXACT"}, "INVOICE", None),
+    ],
+)
+def test_a_store_that_grew_meanwhile_gets_no_invoice(tmp_path, size, state, mail):
+    w, desk, job = held_before_the_invoice(tmp_path)
+    w.detection.size = size
+    for _ in range(40):
+        w.clock.advance(hours=1)
+        desk.tick()
+        if desk.book.jobs[job].state == "CLOSING":
+            w.detection.stores.pop("shop-1", None)
+    assert w.invoices == {} and desk.book.jobs[job].state == state
+    assert {b["kind"] for b in w.sent.values() if b["kind"] in ("store_cannot_be_audited", "reminder_access")} == (
+        {mail} if mail else set()
+    )
+    if state == "INVOICE":
+        w.detection.size = {}
+        w.clock.advance(hours=7)
+        desk.tick()
+        assert len(w.invoices) == 1
+
+
+def test_a_draft_that_is_on_its_way_is_not_held_up_by_the_store(tmp_path):
+    w, desk, job = at_access(tmp_path)
+    w.faults["finance.draft"] = ["lost"]
+    desk.tick()
+    assert len(w.invoices) == 1 and desk.book.jobs[job].invoice is None
+    w.detection.size = {"readable": "no", "reason": "MORE_ORDERS_THAN_LIMIT", "orders_in_window": 1001}
+    w.clock.advance(hours=1)
+    desk.tick()
+    assert desk.book.jobs[job].invoice == "inv-1" and asked(w) == 1
+
+
+@pytest.mark.parametrize("fault", ["STORE_UNAVAILABLE", None])
+def test_a_question_about_the_store_is_never_taken_for_a_draft(tmp_path, fault):
+    """Its key stands beside the draft's. An unanswered one must not keep a stopped order open, and an answered one must
+    not give the draft another request id."""
+    w, desk, job = held_before_the_invoice(tmp_path)
+    w.detection.reason = fault
+    for _ in range(14):
+        w.clock.advance(hours=1)
+        desk.tick()
+    j = desk.book.jobs[job]
+    assert any(k.startswith("INVOICE:0:measure") for k in j.calls)
+    if fault:
+        tap(desk, "stop", job, j.n)
+        desk.tick()
+        assert "INVOICE_NOT_KNOWN" not in j.alerts and w.count.get("finance.find", 0) == 0
+    else:
+        assert list(w.by_request) == [f"{job}:invoice:0"]
+
+
+# ---- the dry run: would a scan run through? Asked before every new invoice
+SILENCES = sorted(SCAN_SILENT)
+
+
+def setup_wrong(w, word):
+    """Each fault as it would come: at the door of the orchestrator, or as its own word."""
+    o = w.orchestrator
+    if word == "ORCHESTRATOR_REFUSED":
+        o.token = "another"
+    elif word == "ORCHESTRATOR_NOT_BY_THE_EDGE":
+        o.by_the_edge = False
+    elif word == "DRY_RUN_OFF":
+        o.dry_run_on = False
+    else:
+        o.wrong = [word]
+
+
+def setup_right(w):
+    o = w.orchestrator
+    o.token, o.by_the_edge, o.dry_run_on, o.wrong = OPERATOR, True, True, []
+
+
+@pytest.mark.parametrize("word", sorted(SCAN_SETUP))
+def test_no_invoice_while_a_scan_could_not_run(tmp_path, word):
+    """Wrong signing key, wrong ledger token, not through the edge ...: found before the money. It is our fault: Andre
+    hears its name once, the client nothing, and his fourteen days do not run."""
+    w, desk, job = at_access(tmp_path)
+    setup_wrong(w, word)
+    for _ in range(16 * 24):
+        desk.tick()
+        w.clock.advance(hours=1)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold, j.hold_detail, w.invoices) == ("INVOICE", "INVOICE_REFUSED", word, {})
+    told = [r["data"]["code"] for r in desk.log.records if r["kind"] == "alert"]
+    assert told.count(word) == 1 and "INVOICE_REFUSED" not in told
+    desk.nudge(job)
+    desk.tick()
+    ways = desk.view(job)["ways_out"]
+    assert ways["INVOICE_REFUSED"] == ways[word] == {"needs": WAITS[word].needs, "looks_again": WAITS[word].again}
+    held = [r["data"]["detail"] for r in desk.log.records if r["kind"] == "held"]
+    assert held.count(word) == 1 and held[-1] == word
+    assert [b["kind"] for b in w.sent.values() if b["kind"] != "for_andre"] == []
+    setup_right(w)
+    w.walk(desk, job, to="DELIVERED")
+    assert j.state == "DELIVERED" and w.orchestrator.scans == 1
+
+
+def test_andre_hears_all_that_is_wrong_at_once_and_a_new_fault_by_its_own_name(tmp_path):
+    w, desk, job = at_access(tmp_path)
+    w.orchestrator.wrong = ["LEDGER_SILENT", "LEDGER_REFUSED", "DETECTION_REFUSED"]
+    desk.tick()
+    j = desk.book.jobs[job]
+    assert {"LEDGER_REFUSED", "DETECTION_REFUSED"} <= set(j.alerts) and j.hold_detail == "LEDGER_REFUSED"
+    w.orchestrator.wrong = ["DETECTION_ROUTE_REFUSED"]
+    w.clock.advance(hours=2)
+    desk.tick()
+    assert "DETECTION_ROUTE_REFUSED" in j.alerts and w.invoices == {}
+
+
+@pytest.mark.parametrize("word", SILENCES)
+def test_a_neighbour_that_gives_the_scanner_no_answer_is_a_silence_with_its_name(tmp_path, word):
+    w, desk, job = at_access(tmp_path)
+    w.orchestrator.wrong = [word]
+    desk.tick()
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold, j.silent, w.invoices) == ("INVOICE", None, SCAN_SILENT[word], {})
+    w.clock.advance(minutes=2)
+    w.orchestrator.wrong = []
+    desk.tick()
+    assert len(w.invoices) == 1
+
+
+def test_the_dry_run_is_asked_before_each_new_invoice_and_never_from_memory(tmp_path):
+    w, desk, job = held_before_the_invoice(tmp_path)
+    assert w.orchestrator.dry_runs == 0
+    w.orchestrator.wrong = ["DETECTION_REFUSED"]
+    for _ in range(9):
+        w.clock.advance(hours=1)
+        desk.tick()
+    asked_before = w.orchestrator.dry_runs
+    assert asked_before >= 2 and w.invoices == {} and asked(w) == 1  # the store is not asked for nothing
+    w.orchestrator.wrong = []
+    w.clock.advance(hours=1)
+    desk.tick()
+    assert len(w.invoices) == 1 and w.orchestrator.dry_runs == asked_before + 1 and asked(w) == 2
+    w.orchestrator.wrong = ["DETECTION_REFUSED"]  # there is an invoice now: nothing here holds the payment up
+    w.walk(desk, job, to="AUDIT")
+    assert desk.book.jobs[job].state == "AUDIT" and w.orchestrator.dry_runs == asked_before + 1
+
+
+@pytest.mark.parametrize(
+    "status, body, why",
+    [
+        (200, {"ready": True, "wrong": ["LEDGER_REFUSED"]}, "UNREADABLE"),
+        (200, {"ready": False, "wrong": []}, "UNREADABLE"),
+        (200, {"ready": 1, "wrong": []}, "UNREADABLE"),
+        (200, {"ready": True}, "UNREADABLE"),
+        (200, {"ready": False, "wrong": ["A_NEW_WORD"]}, "UNREADABLE"),
+        (200, {"ready": False, "wrong": [["LEDGER_REFUSED"]]}, "UNREADABLE"),
+        (200, [], "UNREADABLE"),
+        (400, {}, "ORCHESTRATOR_ANSWERS_400"),
+        (429, {}, "ORCHESTRATOR_ANSWERS_429"),
+        (502, {}, "NO_ANSWER"),
+        (302, {}, "NO_ANSWER"),
+    ],
+)
+def test_only_a_clear_answer_of_the_dry_run_counts(status, body, why):
+    o = HttpOrchestrator("https://orchestrator.example", OPERATOR, answers(status, json=body))
+    with pytest.raises(Silent) as e:
+        o.dry_run()
+    assert e.value.code == why
+
+
+def test_an_orchestrator_from_before_the_dry_run_is_no_yes():
+    o = HttpOrchestrator("https://orchestrator.example", OPERATOR, answers(404))
+    assert o.dry_run() == ["DRY_RUN_OFF"]

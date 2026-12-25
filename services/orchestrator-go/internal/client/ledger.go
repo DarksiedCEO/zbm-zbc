@@ -10,7 +10,7 @@ import (
 	"github.com/DarksiedCEO/zbm-zbc/services/orchestrator-go/internal/detectioncall"
 )
 
-// LedgerClient calls the Rust evidence ledger service. Its four requests are the typed methods of
+// LedgerClient calls the Rust evidence ledger service. Its five requests are the typed methods of
 // detectioncall.LedgerClient (the module's one network choke point, creds-4 redesign #2); the retry policy and
 // every reading of the answers stay here, unchanged.
 type LedgerClient struct {

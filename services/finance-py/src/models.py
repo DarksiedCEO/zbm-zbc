@@ -268,6 +268,7 @@ class InvoiceVoid(Strict):
     request_id: Id
     content_sha256: Sha
     reason: Literal["issued_in_error", "client_cancelled", "duplicate_invoice"]
+    close_pages: bool = False                     # ADR 0061: also an invoice whose pages Stripe says are all expired, unpaid
 
 
 class DocRef(Strict):
@@ -487,8 +488,9 @@ class DisputeOpen(Strict):
 
 class DisputeOutcome(Strict):
     request_id: Id
-    outcome: Literal["won", "lost", "withdrawn"]
+    outcome: Literal["won", "lost", "withdrawn", "settled"]
     notes: Optional[Note] = None
+    reason: Optional[Note] = None                 # only for ``settled``: why a lost dispute is over without the money going back
 
 
 # --- payouts, recon, treasury, controls, close --------------------------------------------------------------------
@@ -605,6 +607,7 @@ class SettleMovement(Strict):
     amount: PositiveMoney
     stripe_txn: Optional[Annotated[str, Field(pattern=r"^txn_[A-Za-z0-9_]{1,120}$")]] = None
     bank_ref_sha256: Optional[Sha] = None
+    value_date: Optional[date] = None             # of a bank movement; without it the day of the booking counts
     evidence_sha256: Sha
 
 

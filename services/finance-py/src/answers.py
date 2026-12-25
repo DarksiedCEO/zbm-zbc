@@ -238,6 +238,7 @@ class GLAnswerM(_S):
 
 # --- Stripe incoming (ADR 0009 amendment, Oct 5 2026) ---
 StripeId = Annotated[str, StringConstraints(pattern=r"^[a-z]{2,8}_[A-Za-z0-9_]{1,120}$")]
+Day = Annotated[str, StringConstraints(pattern=r"^20[0-9]{2}-[0-9]{2}-[0-9]{2}$")]
 PosMoney = Annotated[str, StringConstraints(pattern=r"^(0|[1-9][0-9]{0,14})\.[0-9]{2}$")]
 CheckoutUrl = Annotated[str, StringConstraints(pattern=r"^https://checkout\.stripe\.com/[A-Za-z0-9/_.~%#=+-]{1,2000}$")]
 PI_STATUS = Literal["requires_payment_method", "requires_confirmation", "requires_action", "processing",
@@ -288,6 +289,8 @@ class StripePaymentM(_S):
     failure_txn: Optional[StripeId] = None
     failure_amount: Optional[Money] = None
     failure_fee: Optional[Money] = None
+    on: Optional[Day] = None
+    failure_on: Optional[Day] = None
     amount_refunded: Optional[PosMoney] = None
     disputed: Optional[bool] = None
     livemode: bool = False
@@ -304,6 +307,7 @@ class StripeTxnM(_S):
     txn_id: StripeId
     amount: Money
     fee: Money
+    on: Optional[Day] = None
 
 
 class StripeDisputeM(_S):
@@ -332,6 +336,8 @@ class StripeRefundM(_S):
     txn_amount: Optional[Money]
     failure_txn_id: Optional[StripeId]
     failure_amount: Optional[Money]
+    txn_on: Optional[Day] = None
+    failure_on: Optional[Day] = None
 
 
 class StripeRefundsM(_S):
@@ -436,9 +442,9 @@ def check(ans: Any, fallback: Any, max_views: int = DEFAULT_MAX_VIEWS) -> Any:
                                          for k in ("clawback_id", "certification_id", "views_delta", "cause", "rule_id")}
                                         for x in raw["items"]), raw["next_cursor"])
     if typ is StripeDispute:
-        # the service reads the balance transactions as plain dicts of exactly the three fields
-        return dataclasses.replace(ans, txns=tuple({k: x[k] if isinstance(x, dict) else getattr(x, k)
-                                                    for k in ("txn_id", "amount", "fee")} for x in raw["txns"]))
+        # the service reads the balance transactions as plain dicts of exactly these fields
+        return dataclasses.replace(ans, txns=tuple({k: x.get(k) if isinstance(x, dict) else getattr(x, k, None)
+                                                    for k in ("txn_id", "amount", "fee", "on")} for x in raw["txns"]))
     return ans
 
 

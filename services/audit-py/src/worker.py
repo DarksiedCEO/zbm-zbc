@@ -25,7 +25,7 @@ from errors import BrokenLog, LookAgain, Unavailable
 from journal import Journal
 from ledger import canonical, sha
 from links import CannotSay, ReportLinks, token_sha
-from ports import Neighbours, NewTry, No, NotAskedAgain, NotYet, Silent
+from ports import SCAN_SETUP, SCAN_SILENT, Neighbours, NewTry, No, NotAskedAgain, NotYet, Silent
 from settings import Settings
 
 DEADLINE = pay_link.DEADLINE
@@ -35,19 +35,21 @@ RETRY = (1, 5, 15, 60)  # minutes; then hourly
 WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED, st.CLOSING, st.REFUND_DUE)
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
 LATE_AFTER = timedelta(days=7)  # from the payment: then the client hears once that it takes longer
-OUR_SETUP = "CONNECTIONS_NOT_CONFIGURED"
+OUR_SETUP = frozenset({"CONNECTIONS_NOT_CONFIGURED", "AUDIT_CHECKS_OFF"}) | SCAN_SETUP
+A_YES_IS_FRESH = timedelta(minutes=10)  # an older "the store can be read" is asked for again before the invoice
 # what only the client can do about his store before the invoice: he is reminded as for a store that is not connected
 CLIENTS_PART = frozenset(
     {
         "NOT_CONNECTED",
         "STORE_AUTH_REFUSED",
         "STORE_SCOPE_MISSING",
+        "PAYMENT_METHODS_REFUSED",
         "STORE_TOKEN_HAS_WRITE_SCOPE",
         "STORE_TOKEN_EXCESS_SCOPE",
         "STORE_SHOP_UNAVAILABLE",
     }
 )
-REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7)}
+REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7), st.INVOICE: (1, 3, 7)}  # INVOICE: only when a right is gone
 PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while Finance says yes
 # found at a gate, not in the step: these holds end before the step begins
 FROM_GATES = ("MONEY_UNCLEAR", "INVOICE_CHANGED", "ACCEPTANCE_GONE", "ACCEPTANCE_CHANGED")
@@ -162,7 +164,7 @@ class Worker:
     def _hold(self, j: Job, why: str, detail: str) -> None:
         if (j.hold, j.hold_detail) != (why, detail):
             self.write("held", j, code=why, detail=detail)
-        self._alert(j, why)
+        self._alert(j, detail if detail in OUR_SETUP else why)  # each fault of ours by its name, so each one once
 
     def _move(self, j: Job, to: str, event: str, why: str) -> None:
         with self.journal.lock:
@@ -236,7 +238,9 @@ class Worker:
 
     def _judge(self, j: Job) -> bool:
         self._end_old_link(j)
-        if j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep:
+        with self.journal.lock:  # a correction of the address taken before the day is still carried out after it
+            over = j.state == st.DELIVERED and self.keeping_is_over(j) and not j.send_again
+        if over:
             self._delete_what_is_over(j)  # before anybody is asked: a silent Finance does not keep a client's address
             if j.wiped:
                 self._move(j, st.DONE, st.EV_YES, "LAST_DAY")
@@ -363,6 +367,14 @@ class Worker:
         if j.hold and j.hold != "PROVIDER_SILENT" and not steps_own:
             self.write("lifted", j)
 
+    def keeping_is_over(self, j: Job) -> bool:
+        """By the clock, whether or not a look has deleted anything yet."""
+        return j.trimmed or (j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep)
+
+    def order_is_over(self, j: Job) -> bool:
+        """By the clock alone. In PAYMENT Finance has a word too: a payment on its way keeps the order open."""
+        return j.state in (st.CONTRACT, st.ACCESS) and not j.money_seen and self._age(j) >= DEADLINE
+
     def _too_late(self, j: Job) -> bool:
         if not isinstance(st.outcome(j.state, st.EV_DEADLINE), st.Move) or j.money_seen:
             return False
@@ -404,6 +416,8 @@ class Worker:
     def _money_events(self, j: Job, s: dict) -> Iterator[Found]:
         """Finance's word for the money, as events. Only ``deliver_ok`` is ever a yes; ``state`` says what is wrong."""
         state, wrong = s["state"], False
+        if s["second_payment_on_its_way"]:
+            self._alert(j, "SECOND_PAYMENT_ON_ITS_WAY")
         if state == "unclear":
             self._alert(j, "MONEY_UNCLEAR")
             raise No("MONEY_UNCLEAR")
@@ -542,7 +556,7 @@ class Worker:
         due = [d for d in REMIND[j.state] if self._age(j) >= timedelta(days=d)]
         if due:
             try:
-                self._mail(j, f"day{due[-1]}", "reminder_" + j.state.lower())
+                self._mail(j, f"day{due[-1]}", "reminder_contract" if j.state == st.CONTRACT else "reminder_access")
             except No:
                 self._alert(j, "REMINDER_NOT_SENT")
 
@@ -656,18 +670,19 @@ class Worker:
         if self._put_off(mine):
             if mine[-1].code in CLIENTS_PART:
                 self._remind(j)
-            if mine[-1].code == OUR_SETUP:
-                raise No(OUR_SETUP)
+            if mine[-1].code in OUR_SETUP:
+                raise No(mine[-1].code)
             return None
-        name = f"measure{len(mine) - 1 if mine and mine[-1].answer != 'later' else len(mine)}"
+        again = mine and (mine[-1].answer is None or self._fresh_yes(mine[-1]))
+        name = f"measure{len(mine) - 1 if again else len(mine)}"
         try:
             size = self._call(j, name, "audit", lambda b: plug.measure(j.client), lambda a: a or {}).facts
         except NotYet as n:
             self._wait_for(j, name, n)
             if n.code in CLIENTS_PART:
                 self._remind(j)
-            if n.code == OUR_SETUP:  # a hold, not a wait: the client's days do not run for our fault
-                raise No(OUR_SETUP) from None
+            if n.code in OUR_SETUP:  # a hold, not a wait: the client's days do not run for our fault
+                raise No(n.code) from None
             raise
         if size.get("readable", "yes") == "yes":
             return st.EV_YES, "CONNECTED"
@@ -677,6 +692,30 @@ class Worker:
         except No:
             self._alert(j, "REFUSAL_NOT_SENT")
         return st.EV_NO_AUDIT, "STORE_CANNOT_BE_READ"
+
+    def _fresh_yes(self, c: Call) -> bool:
+        return c.answer == "yes" and _since(self.now(), c.at) < A_YES_IS_FRESH
+
+    def _still_readable(self, j: Job) -> Found | None:
+        """Right before the invoice. ``YES``, or what stands in the way. A yes ages: the store grows, a right goes."""
+        said = [c for k, c in j.calls.items() if ":measure" in k]
+        if j.product == "site_audit" or (
+            said and self._fresh_yes(said[-1]) and said[-1].facts.get("readable") == "yes"
+        ):
+            return st.EV_YES, "CONNECTED"
+        return self._measured(j)
+
+    def _a_scan_would_run(self, j: Job) -> None:
+        """Before each new invoice, and never from memory. What is wrong here is ours: a hold, so the client's days do
+        not run, and he hears nothing."""
+        wrong = self._ask(j, "audit", self.near.audits[j.product].ready)
+        ours = [w for w in wrong if w in SCAN_SETUP]
+        for w in ours:
+            self._alert(j, w)
+        if ours:
+            raise No(ours[0])
+        for w in wrong:
+            raise _named(Silent(w), SCAN_SILENT.get(w, "audit"))
 
     def why_not(self, j: Job) -> str | None:
         """Why this store cannot be audited, as it was measured."""
@@ -729,6 +768,11 @@ class Worker:
             if not msa or not sows:
                 raise No("CONTRACT_GONE")
             self._fits(j, msa, sows)
+        if drafted is None:  # once Finance was asked there may be an invoice: then the store holds nothing up
+            self._a_scan_would_run(j)
+            found = self._still_readable(j)
+            if found is None or found[0] != st.EV_YES:
+                return found
         self._draft(j)
         s = self._status(j)
         order = self._saved(j, j.order_sha, "order")
@@ -743,7 +787,7 @@ class Worker:
 
     def _step_payment(self, j: Job) -> Found | None:
         s = self._status(j)
-        if s["deliver_ok"]:
+        if s["deliver_ok"] and not s["second_payment_on_its_way"]:
             return st.EV_YES, "PAID"
         if _on_its_way(s):
             return None
@@ -894,7 +938,7 @@ class Worker:
 
     def _drafts_known(self, j: Job) -> bool:
         for k, c in list(j.calls.items()):
-            if k.startswith(st.INVOICE + ":") and (c.answer is None or (c.answer == "no" and c.facts.get("unsure"))):
+            if _is_draft(k) and (c.answer is None or (c.answer == "no" and c.facts.get("unsure"))):
                 if not self._was_drafted(j, k):
                     return False
         return True
@@ -989,7 +1033,10 @@ class Worker:
                 self._alert(j, "MONEY_MOVED_AFTER_THE_END")
             settled = self._drafts_known(j)  # Andre may have closed the job before Finance knew
             if j.invoice:
-                settled = pay_link.close_if_over(self, j).get("settled") is True and settled  # a missing word is not a yes
+                s = pay_link.close_if_over(self, j)
+                settled = s.get("settled") is True and settled  # a missing word is not a yes
+                if j.state in (st.CLOSED_BY_ANDRE, st.CLOSED_UNPAID) and s["status"] in ("draft", "issued") and not _seen(s):
+                    self._alert(j, "INVOICE_IS_TO_BE_VOIDED" if s["page"] == "none" else "INVOICE_STAYS_ISSUED")
             # the files go on the last day; the money is watched until it is settled, a card's for about 18 months
             if over and self._access_gone(j) and settled and not j.finding:
                 self._wipe(j)
@@ -1093,7 +1140,8 @@ class Worker:
             try:
                 wrote, at_work = self.journal.wrote, any(self._at_work(j) for j in list(self.book.jobs.values()))
                 proof = at_work and (wrote is None or self.time.counted() - wrote >= PROOF)
-                if proof or not self.journal.hear():
+                heard = not proof and self.journal.hear()
+                if not heard or (self.book.misses_a_time and self.time.sure):
                     self.journal.commit("beat", {})
                 if not self.time.sure:
                     self._desk_alert("CLOCK_UNSURE")
@@ -1175,10 +1223,15 @@ def code_free(body: Any, name: str) -> str:
     return v
 
 
+def _is_draft(key: str) -> bool:
+    """Other questions are asked in INVOICE too (is the store still readable?): they make no invoice."""
+    return key.startswith(st.INVOICE + ":") and key.endswith(":invoice")
+
+
 def _draft_id(j: Job, key: str) -> str:
     """The request id at Finance changes only when an invoice was made and voided. After a refusal it stays: if a former
     call did take effect after all, Finance answers with that invoice instead of refusing a second one."""
-    made = sum(1 for k, c in j.calls.items() if k.startswith(st.INVOICE + ":") and c.answer == "yes" and k != key)
+    made = sum(1 for k, c in j.calls.items() if _is_draft(k) and c.answer == "yes" and k != key)
     return f"{j.id}:invoice:{made}"
 
 
@@ -1219,6 +1272,7 @@ def _status_form(body: Any) -> dict:
         dispute=str,
         held=bool,
         page=str,
+        second_payment_on_its_way=bool,
     )
     for name in ("total", "refunded", "charged_back"):
         _cents(s[name])

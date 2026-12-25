@@ -76,6 +76,7 @@ class Job:
     cancelled: bool = False
     act: Act | None = None  # Andre's word in this state
     again_for: int | None = None  # the hold that his ``continue`` was for
+    requests: dict[str, str] = field(default_factory=dict)  # the ids of acts that were done -> what was in them
     acts: int = 0  # Andre's acts so far; the next one carries acts + 1
     last_act: dict | None = None
     contact_sha: str | None = None  # the corrected address; None: the one in the order
@@ -166,6 +167,11 @@ class Book:
     def lock_of(self, job_id: str) -> threading.Lock:
         """For one look, or one press of the payment button, at a time."""
         return self._locks.setdefault(job_id, threading.Lock())
+
+    @property
+    def misses_a_time(self) -> bool:
+        """A record was made without a sure time, and its date comes with the next one that has it."""
+        return bool(self._waiting)
 
     def _when(self, obj: object, name: str, at: datetime | None) -> None:
         """A record made while the time was not sure counts from the next record that has one: never too early."""
@@ -285,8 +291,15 @@ class Book:
     def _on_cancel(self, j: Job, d: dict, at: datetime | None) -> None:
         j.cancelled, j.words = True, j.words + 1
 
+    @staticmethod
+    def _requested(j: Job, d: dict) -> None:
+        if "request" in d:
+            name, mark = d["request"]
+            j.requests[name] = mark
+
     def _on_act(self, j: Job, d: dict, at: datetime | None) -> None:
         j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
+        self._requested(j, d)
         if d["act"] == "continue":
             j.again_for = d["hold"]
         elif d["act"] == "seen":
@@ -297,6 +310,7 @@ class Book:
 
     def _on_address(self, j: Job, d: dict, at: datetime | None) -> None:
         j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
+        self._requested(j, d)
         j.contact_sha, j.addresses = d["contact"], j.addresses + 1
         if j.state in (DELIVERY, DELIVERED):  # new keys: a new link and a new message
             j.tries[DELIVERY] = j.tries.get(DELIVERY, 0) + 1

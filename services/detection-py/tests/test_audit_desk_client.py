@@ -5,6 +5,7 @@ compared with the real ones here, so they cannot be kinder. Store, ledger and Co
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -28,23 +29,36 @@ sys.path += [str(AUDIT / "src"), str(AUDIT / "tests")]
 
 import store_programs as sp  # noqa: E402
 from net_detection import NO, SILENT, WAIT, HttpDetection  # noqa: E402
-from plugs import StoreAudit  # noqa: E402
+from plugs import AUDIT_CHECKS, StoreAudit  # noqa: E402
 from ports import No, NotYet, Silent  # noqa: E402
 
 BASE = "http://detection.example"
-RIGHTS = ("read_orders", "read_products", "read_online_store_navigation")
 ROUTES = {("GET", "/stores/{client_id}/status"), ("POST", "/stores/sync"), ("POST", "/stores/measure"),
           ("POST", "/revenue-recovery/report")}
+
+
+RIGHTS = ("read_orders", "read_products", "read_online_store_navigation")
+# as an audit needs it: all three checks of the client's report are on
+SWITCHES = {"payment_checks_enabled": True, "catalog_reads_enabled": True}
+# the reader of big stores (claude/rr-read1000-1-20261224): where its file is, every test below must pass, none may skip
+READER = importlib.util.find_spec("store_connector.accounts") is not None
+
+
+def shop_of(folder, secret, **budget) -> dict:
+    return {**conn("shop.1-a", "acme-store", write_secret(folder, secret, TOKEN), **budget), "catalog_reads": True}
+
+
+def a_shop(orders) -> CountingShopify:
+    return CountingShopify(orders=orders, scopes=RIGHTS)
 
 
 @pytest.fixture
 def api(monkeypatch, tmp_path):
     out = load_api(monkeypatch, "on", {"audit_desk": [{"kid": sp.KID, "key": sp.KEY}]})
-    connections = write_connections(tmp_path, [{**conn("shop.1-a", "acme-store", write_secret(tmp_path, "t", TOKEN)), "catalog_reads": True}])
+    connections = write_connections(tmp_path, [shop_of(tmp_path, "t")])
     out.STORE = StoreService(connections_file=connections, ledger=MemoryLedger(), now=lambda: NOW,
-                             transport=CountingShopify(orders=[order(1)], scopes=RIGHTS).transport,
-                             monotonic=Clock().monotonic, sleep=Clock().sleep, compliance=AllowCompliance(),
-                             payment_checks_enabled=True, catalog_reads_enabled=True)
+                             transport=a_shop([order(1)]).transport, monotonic=Clock().monotonic,
+                             sleep=Clock().sleep, compliance=AllowCompliance(), **SWITCHES)
     return out
 
 
@@ -64,7 +78,11 @@ def shape(body: dict, fields: dict) -> bool:
 
 
 def test_the_job_may_call_these_four_routes_and_no_other():
-    assert svc_identity.ROUTE_ALLOWLIST["audit_desk"] == ROUTES
+    """``/stores/measure`` comes with claude/rr-read1000-1-20261224, its place in the list too: an allowed route must
+    exist (test_svc_identity.py)."""
+    there = {(m, r.path) for r in shared.app.routes for m in getattr(r, "methods", ()) or ()}
+    assert svc_identity.ROUTE_ALLOWLIST["audit_desk"] == (
+        ROUTES if READER else ROUTES & there) and len(ROUTES - there) <= (0 if READER else 1)
 
 
 def test_the_reasons_written_down_are_the_real_ones():
@@ -89,7 +107,7 @@ def test_a_connected_store_is_read(api):
 
 @pytest.mark.parametrize("reason", reasons.REASONS)
 def test_every_real_refusal_of_a_read_has_the_written_meaning(api, monkeypatch, reason):
-    def refuse(client, **for_audit):
+    def refuse(client, **how):
         raise StoreError(reason)
 
     monkeypatch.setattr(api.STORE, "sync", refuse)
@@ -143,33 +161,45 @@ def test_another_route_is_refused_for_this_caller(api):
             d._ask("POST", path, body={"client_id": "shop.1-a"}, limit=5)
 
 
+needs_measure = pytest.mark.skipif(not READER,
+                                   reason="the route comes with claude/rr-read1000-1-20261224")
+
+
+@needs_measure
 def test_the_real_measure_says_what_the_job_reads(api):
     plug = StoreAudit(real(api), None)
-    assert plug.measure("shop.1-a") == {"readable": "yes", "orders": 1, "reason": ""}
+    assert set(real(api).measure("shop.1-a")["checks"]) == AUDIT_CHECKS
+    assert outcome(plug.measure, "shop.1-a") == ("yes", {"readable": "yes", "orders": 1, "reason": ""})
     assert outcome(plug.measure, "shop-9") == ("NotYet", "NOT_CONNECTED")
 
 
-def test_a_check_of_the_audit_that_is_off_is_never_a_yes_and_never_a_read(api):
-    api.STORE._payments_enabled = False
-    assert outcome(real(api).sync, "shop.1-a") == ("NotYet", "AUDIT_CHECKS_OFF")
-    assert outcome(StoreAudit(real(api), None).measure, "shop.1-a") == ("No", "AUDIT_CHECKS_OFF")
-
-
+@needs_measure
 @pytest.mark.parametrize("change, want", [
     ({"currency": "EUR"}, ("yes", {"readable": "no", "orders": None, "reason": "STORE_CURRENCY_UNSUPPORTED"})),
     ({"tokens": {"acme-store": "another"}}, ("NotYet", "STORE_AUTH_REFUSED")),
     ({"scopes": []}, ("NotYet", "STORE_SCOPE_MISSING"))])
 def test_the_real_no_and_the_real_unknown(api, change, want):
-    fake = CountingShopify(orders=[order(1)], scopes=RIGHTS)
+    fake = a_shop([order(1)])
     for k, v in change.items():
         setattr(fake, k, v)
     api.STORE._transport = fake.transport
     assert outcome(StoreAudit(real(api), None).measure, "shop.1-a") == want
 
 
+@needs_measure
 def test_a_real_store_above_its_limit_ends_the_order(api, tmp_path):
-    shop = {**conn("shop.1-a", "acme-store", write_secret(tmp_path, "t2", TOKEN), max_orders=2), "catalog_reads": True}
+    shop = shop_of(tmp_path, "t2", max_orders=2)
     api.STORE._connections_file = write_connections(tmp_path, [shop], "small.json")
-    api.STORE._transport = CountingShopify(orders=[order(n) for n in (3, 2, 1)], scopes=RIGHTS).transport
+    api.STORE._transport = a_shop([order(n) for n in (3, 2, 1)]).transport
     got = StoreAudit(real(api), None).measure("shop.1-a")
     assert (got["readable"], got["reason"]) == ("no", "MORE_ORDERS_THAN_LIMIT")
+
+
+@needs_measure
+@pytest.mark.parametrize("switch", ["_payments_enabled", "_catalog_enabled"])
+def test_a_real_switch_that_is_off_is_ours_before_and_after_the_payment(api, switch):
+    setattr(api.STORE, switch, False)
+    assert outcome(StoreAudit(real(api), None).measure, "shop.1-a") == ("NotYet", "AUDIT_CHECKS_OFF")
+    assert outcome(real(api).sync, "shop.1-a") == ("NotYet", "AUDIT_CHECKS_OFF")
+    setattr(api.STORE, switch, True)
+    assert real(api).sync("shop.1-a")["client_id"] == "shop.1-a"

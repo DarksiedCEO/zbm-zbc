@@ -27,8 +27,9 @@ import reasons as R
 NUMBER, NAME, ACTOR = 1, "Journal Keeper", "intel_01_journal"
 FLOWS = ("F1", "F1a", "F1r", "F2", "F3", "F4a", "F4b", "F4c", "F4d", "F4e", "F4f", "F4g", "F5", "F5a", "F5b", "F5c",
          "F6", "F6p", "F7", "F7a", "F7l", "F8", "F9", "F10", "F11", "F11a", "F11v", "F11x", "F12", "F12c", "F12v", "F12r", "F12x",
-         "F13", "F13f", "F13x", "F13p", "F13q", "F7r", "F7o", "FH", "correction")
-# F11x the bank took a service payment back; FH one movement of a client's money that Andre books by hand, with its
+         "F13", "F13f", "F13x", "F13p", "F13q", "F7r", "F7o", "FH", "F14", "correction")
+# F14 puts the client's money of one invoice where its sum says it belongs (owed, unapplied, never our loss): no cash, ZBM
+# only, posted by Finance itself, its cause in the source. F11x the bank took a service payment back; FH one movement of a client's money that Andre books by hand, with its
 # Stripe or bank identity.
 # Media flows (ADR 0009 amendment, Oct 5 2026): F12 prepayment invoice issued, F12c issued invoice cancelled before
 # payment, F12v vendor paid from collected money, F12r media delivered (revenue and cost together), F12x the bank
@@ -177,6 +178,8 @@ def validate(entry: dict, locked: set, entries_by_id: dict) -> list[dict]:
     if ent == "zbm" and STRIPE_ACCOUNT in accounts and memo not in STRIPE_FLOWS + ("correction",) \
             and not exact_reversal:
         out.append(R.item("JOURNAL_INVALID", "the Stripe balance (1060) posts only from a Stripe flow or a correction"))
+    if memo == "F14" and (ent != "zbm" or not accounts <= {"1100", "2070", "5030"}):
+        out.append(R.item("JOURNAL_INVALID", "F14 moves no cash: it stands between 1100, 2070 and 5030 of ZBM only"))
     if memo.startswith("F13") and ent != "zbm":
         out.append(R.item("ENTITY_MIX", "Stripe incoming is ZBM's Stripe account; ZBC has none yet (FIN-CQ-02)"))
     if memo == "correction" and not exact_reversal and accounts & MANUAL_FORBIDDEN:

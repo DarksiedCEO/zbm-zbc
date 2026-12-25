@@ -11,9 +11,10 @@ import httpx
 
 from net import MIB, Net
 from net_detection import SOON, meaning, reason_of
-from ports import No, NotYet, Silent
+from ports import SCAN_SETUP, SCAN_SILENT, No, NotYet, Silent
 
 SCAN_S = 90.0  # it ends a scan itself after 60 s
+DRY_RUN_S = 30.0  # it ends a dry run itself after 20 s
 RESULT_MAX = 20 * MIB  # what detection's report route and the kept files take
 
 
@@ -23,6 +24,25 @@ class HttpOrchestrator:
 
     def close(self) -> None:
         self._net.close()
+
+    def dry_run(self) -> list[str]:
+        """Would a scan run through now, whoever's store it is? It asks its own ledger and detection as in a scan,
+        reads no store and writes nothing. ``[]`` is the only yes."""
+        a = self._net.ask("POST", "/revenue-recovery/dry-run", limit=DRY_RUN_S)
+        if a.status == 401:
+            return ["ORCHESTRATOR_REFUSED"]
+        if a.status == 404 or (a.status == 403 and reason_of(a, "reason") == "DRY_RUN_OFF"):
+            return ["DRY_RUN_OFF"]  # 404: a program from before it
+        if a.status == 403:  # its guard, the only one there that says so without a reason
+            return ["ORCHESTRATOR_NOT_BY_THE_EDGE"]
+        if a.status != 200:
+            raise Silent(f"ORCHESTRATOR_ANSWERS_{a.status}")
+        body = a.object()
+        wrong = body.get("wrong")
+        known = isinstance(wrong, list) and all(isinstance(w, str) and w in {*SCAN_SETUP, *SCAN_SILENT} for w in wrong)
+        if not known or body.get("ready") is not (not wrong):
+            raise Silent("UNREADABLE")
+        return wrong
 
     def scan(self, client: str) -> bytes:
         path = "/revenue-recovery/scan?" + str(httpx.QueryParams({"client_id": client}))

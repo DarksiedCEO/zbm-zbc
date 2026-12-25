@@ -52,8 +52,18 @@ approves, pays, refunds or signs.
     is "not sure", which is asked again and never read as closed. What was paid in the last moment goes to REFUND_DUE, or waits with the
     job under the kill switch. The switch is compared at every tick; the deadline has a look of its own. The link itself stays: when the
     switch is set back, the next press makes a new page. Finance gives every page 23 hours (`CHECKOUT_TTL`) and takes no other time.
-14. **An invoice that had a page and was not paid** cannot be voided at Finance today. The job ends as CLOSED_UNPAID once the page has
+14. **An invoice that had a page and was not paid** is voided at Finance only by Andre and only with `close_pages` (ADR 0061, a draft until
+    he approves it by name). The job does not wait for it: it ends as CLOSED_UNPAID once the page has
     ended; `view` says under `left` that the invoice is still issued and that this is Andre's. Money that arrives later is a finding.
+15. **Finance over the network** (`src/net_finance.py`). Its reason codes are in three groups: it ends by itself, Andre sets something, it
+    stands until his `continue`. A refusal in words only and a code nobody knows are never read as a no about money. A press that got no
+    page for an hour is told to Andre. While a second payment is on its way beside the price (`second_payment_on_its_way`) the audit does
+    not start: it fails, or it arrives and Andre refunds it. `tests/test_19_finance.py` runs the job against finance-py's real app.
+16. **No invoice before a dry run** (`Worker._a_scan_would_run`). Before each new invoice the orchestrator is asked, never from memory,
+    whether a scan would run through (`POST /revenue-recovery/dry-run`, there off by default). It asks its ledger and every check with its
+    own signature, tokens and addresses, reads no store and writes nothing. Each fault is ours: a hold, Andre hears each once by its name,
+    the client hears nothing and his days do not run. A silent ledger or detection is a silence. Not proven by it: that the
+    ledger token may also write, and that `/stores/snapshot` is open to the orchestrator.
 
 ## Wiring in this version
 `open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `PortalDesk` (the portal's

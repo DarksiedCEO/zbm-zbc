@@ -22,6 +22,7 @@ import json
 import secrets
 import threading
 from collections import OrderedDict
+from dataclasses import asdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable, Optional
@@ -35,6 +36,7 @@ import receipt_compatibility
 import rules as RU
 from clock import Clock, SystemClock, iso, parse_iso
 from config import Settings
+from db_index import KEYS, Indexed
 from errors import Conflict, FinError, Invalid, NotFound, Unavailable
 from intelligences import i01_journal as J
 from intelligences import i08_treasury as T
@@ -48,6 +50,7 @@ from textguard import injection_rules_in
 
 IDEMPOTENCY_WINDOW = timedelta(minutes=15)
 IDEMPOTENCY_MAX = 200_000
+QUIET_MAX = 10_000                                # last answers of Stripe kept in memory (one more record each beyond it)
 EVIDENCE = i10.ACTOR
 LA = ZoneInfo("America/Los_Angeles")
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -190,6 +193,71 @@ class Gather:
         return ans
 
 
+# reads at Stripe that change nothing there: the only calls that may go unrecorded, and only while they say nothing new
+QUIET_READS = frozenset({"session", "page_of", "payment", "refunds", "disputes", "dispute"})
+
+
+class QuietReads:
+    """What each read at Stripe said last, by a hash, since when, and how often it was asked in vain (ADR 0009, amendment
+    "a question that learns nothing"). In memory: after a restart every answer is news once. Under the service lock."""
+
+    def __init__(self):
+        self.last: OrderedDict = OrderedDict()       # (action, args hash) -> (answer hash, since)
+        self.days: dict = {}                         # day -> {subject: [asked, failed]}
+
+
+class QuietGather(Gather):
+    """A question that somebody asks again and again. A Stripe read whose answer is the one recorded last leaves no trace; any
+    other answer, a failed one too, is recorded BEFORE anybody can use it. Everything else is recorded before it is asked, as
+    ever. ``since``: the latest moment at which one of the answers changed; None if one of them was no answer."""
+
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.since: Optional[str] = None
+        self.failed = False
+
+    def call(self, port: str, action: str, args: tuple, fn: Callable, fallback: Any) -> Any:
+        if port != "stripe" or action not in QUIET_READS:
+            return super().call(port, action, args, fn, fallback)
+        k = (port, action, canonical(list(args)))
+        if k in self.memo:
+            return self.memo[k]
+        try:
+            ans = fn()
+        except Exception:  # noqa: BLE001 - as in Gather
+            ans = fallback
+        else:
+            # (a malformed answer is refused under one id for this question, however often it comes)
+            ans = self.svc._checked_answer(None, port, action, args, ans, fallback, self.actor, port)
+        quiet, key = self.svc.quiet_reads, (action, sha(list(args)))
+        said, ok = sha([action, asdict(ans)]), bool(getattr(ans, "available", False))
+        with self.svc.lock:
+            before = quiet.last.get(key)
+        since = before[1] if before else None
+        if before is None or before[0] != said:
+            since = iso(self.svc._now())
+            eid = derived_id("xr", self.op_id, action, list(args), said)
+            with self.svc._xlock:
+                self.svc._record(eid, "crossing_stripe_answered", self.actor, self.subject,
+                                 {"port": port, "action": action, "args_sha256": key[1], "answer_sha256": said,
+                                  "answered": ok, "op_sha256": sha_text(self.op_id)},
+                                 f"Stripe asked: {action}, {'an answer not seen before' if ok else 'no usable answer'}")
+            if eid not in self.events:
+                self.events.append(eid)
+        with self.svc.lock:
+            quiet.last[key] = (said, since)
+            quiet.last.move_to_end(key)
+            while len(quiet.last) > QUIET_MAX:
+                quiet.last.popitem(last=False)
+            n = quiet.days.setdefault(self.svc._today_la().isoformat(), {}).setdefault(self.subject, [0, 0])
+            n[0] += 1
+            n[1] += not ok
+        self.failed = self.failed or not ok
+        self.since = max(filter(None, (self.since, since)))
+        self.memo[k] = ans
+        return ans
+
+
 class Op:
     """One operation: its ledger events and its local-log records (journal entries included)."""
 
@@ -314,7 +382,8 @@ class FinanceService:
         # state (event-sourced)
         self.versions: list[RU.Version] = []
         self.proposals: dict[str, dict] = {}
-        self.db: dict[str, dict[str, dict]] = {c: {} for c in COLLECTIONS}
+        self.quiet_reads = QuietReads()
+        self.db: dict[str, dict[str, dict]] = {c: Indexed(KEYS[c]) if c in KEYS else {} for c in COLLECTIONS}
         self.entries: list[dict] = []
         self.entries_by_id: dict[str, dict] = {}
         self.entry_keys: dict[tuple[str, str], str] = {}
@@ -1111,8 +1180,9 @@ from svc_stripe import StripeMixin  # noqa: E402
 from svc_alerts import AlertsMixin  # noqa: E402
 from svc_audit_desk import AuditDeskMixin  # noqa: E402
 from svc_money import MoneyMixin  # noqa: E402
+from svc_orders import OrdersMixin  # noqa: E402
 
 
-class Service(AlertsMixin, AuditDeskMixin, MoneyMixin, BooksMixin, ReceiptDeliveryMixin, MediaMixin, StripeMixin, PayablesMixin, PayeesMixin, PayoutsMixin, ReconMixin,
+class Service(AlertsMixin, AuditDeskMixin, MoneyMixin, OrdersMixin, BooksMixin, ReceiptDeliveryMixin, MediaMixin, StripeMixin, PayablesMixin, PayeesMixin, PayoutsMixin, ReconMixin,
               FinanceService):
     """The assembled Finance service."""

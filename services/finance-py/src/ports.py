@@ -517,6 +517,8 @@ class StripePayment:
     failure_txn: Optional[str] = None           # the charge's failure balance transaction, if it failed after success
     failure_amount: Optional[str] = None        # signed (negative)
     failure_fee: Optional[str] = None           # signed
+    on: Optional[str] = None                    # the day its money moved at Stripe (UTC), None if Stripe did not say
+    failure_on: Optional[str] = None            # ... and the day it went back
     amount_refunded: Optional[str] = None       # the charge's amount_refunded (>= 0; sweep X-6), None = not read
     disputed: Optional[bool] = None             # the charge's own flag; None = no charge read
     livemode: bool = False
@@ -531,7 +533,7 @@ class StripeDispute:
     payment_intent: Optional[str] = None
     status: Optional[str] = None
     amount: Optional[str] = None
-    txns: tuple = ()                            # dicts: txn_id, amount (signed), fee (signed)
+    txns: tuple = ()                            # dicts: txn_id, amount (signed), fee (signed), on (its day)
     livemode: bool = False
     reason: str = ""
 

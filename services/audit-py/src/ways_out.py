@@ -52,8 +52,12 @@ WAITS = {
     "MONEY_UNCLEAR": Way("Andre settles it at Finance", HOUR),
     "ADDRESS_NEEDS_NEW_PAGE": Way("Finance closes the old page and gives a new one", HOUR),
     "PAGE_NOT_CLOSED": Way("Finance closes the open payment page, or Stripe ends it after 23 hours", HOUR),
+    "SECOND_PAYMENT_ON_ITS_WAY": Way("the second payment fails; or it arrives, and Andre refunds it at Stripe", SOON),
+    "PAYMENT_PAGE_NOT_GIVEN": Way("the client pressed and got no page: the next press that gets one; look at Finance", SOON),
+    "RULES_NOT_IN_FORCE": Way("Andre approves Finance's rules", SOON),
+    "CARD_DISABLED": Way("Finance takes cards again (FIN_CARD_PREPAYMENTS)", SOON),
     "INVOICE_STAYS_ISSUED": Way(
-        "the invoice is void at Finance. While Finance voids none that had a payment page, it stays in its books", DAY, "Andre"
+        "Andre voids it at Finance; one that had a payment page only with close_pages (ADR 0061)", DAY, "Andre"
     ),
     "AUDIT_TAKES_LONG": Way("the audit ends", SOON),
     "NEEDS_ANDRE": Way("Andre does his part at the service that is named", SOON),
@@ -67,6 +71,18 @@ WAITS = {
     "FILES_NOT_DELETED": Way("the disk lets the files go", HOUR),
     "WIPED_FILES_CAME_BACK": Way("nothing: they are deleted again", HOUR),
     # detection's words for a store that cannot be read now, and the orchestrator's one
+    "AUDIT_CHECKS_OFF": Way("Andre has the checks of the audit switched on at detection", HOUR),
+    "ORCHESTRATOR_REFUSED": Way("Andre has the desk's token for the scanner set right", HOUR),
+    "ORCHESTRATOR_NOT_BY_THE_EDGE": Way("Andre has the scanner's public address set at the desk", HOUR),
+    "DRY_RUN_OFF": Way("Andre has the scanner's own test switched on (ORCHESTRATOR_DRY_RUN=1)", HOUR),
+    "LEDGER_REFUSED": Way("Andre has the scanner's ledger token set right", HOUR),
+    "LEDGER_ROUTE_REFUSED": Way("Andre has the scanner's rights at the ledger set right", HOUR),
+    "LEDGER_BROKEN": Way("the ledger's records are looked at: its chain does not hold", HOUR),
+    "LEDGER_UNREADABLE": Way("Andre has the scanner's ledger address set right", HOUR),
+    "DETECTION_REFUSED": Way("Andre has the scanner's signing key set as detection has it", HOUR),
+    "DETECTION_ROUTE_REFUSED": Way("a detection that opens every check to the scanner is put in place", HOUR),
+    "DETECTION_UNREADABLE": Way("scanner and detection of the same version are put in place", HOUR),
+    "PAYMENT_METHODS_REFUSED": Way("the client gives the right to read how an order was paid", LONG),
     "COUNT_NOT_EXACT": Way("Shopify gives an exact number of orders", HOUR),
     "CONNECTIONS_NOT_CONFIGURED": Way("Andre has detection's list of connections set up", HOUR),
     "AUDIT_CHECKS_OFF": Way("Andre has the checks of the audit switched on at detection", HOUR),

@@ -17,10 +17,10 @@ from test_stripe_incoming import keys, send  # noqa: F401  (keys: a fixture)
 BANK = "b" * 64
 
 
-def settle(hr, rct, direction, amount, txn=None, bank=None, who=None, request_id=None):
+def settle(hr, rct, direction, amount, txn=None, bank=None, who=None, request_id=None, on=None):
     return hr.post(f"/fin/v1/receipts/{rct}/movements", {
         "request_id": request_id or rid(), "direction": direction, "amount": amount, "stripe_txn": txn,
-        "bank_ref_sha256": bank, "evidence_sha256": "e" * 64}, **(who or {"andre": ANDRE_TOKEN}))
+        "bank_ref_sha256": bank, "evidence_sha256": "e" * 64, **({"value_date": on} if on else {})}, **(who or {"andre": ANDRE_TOKEN}))
 
 
 def correct(hr, entry_id):

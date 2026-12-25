@@ -13,7 +13,8 @@ from decimal import Decimal
 import money as M
 
 CASH = ("1060", "1010")                            # Stripe's balance, the operating account
-WITHHELD, OWED, UNAPPLIED = "1300", "1100", "2070"
+WITHHELD, OWED, UNAPPLIED, LOSS = "1300", "1100", "2070", "5030"
+ALLOCATION = "F14"
 # Stripe's own fees: money, but not the client's payment
 FEE_KEYS = ("F13f|", "F13xf|", "F7f|", "F7af|")
 REFUND_FLOWS, BANK_FLOWS = ("F7r",), ("F13x", "F11x", "F12x")
@@ -22,16 +23,24 @@ REFUND_FLOWS, BANK_FLOWS = ("F7r",), ("F13x", "F11x", "F12x")
 @dataclass
 class MoneyNow:
     total: Decimal
-    here: Decimal = M.ZERO                         # cash of the payments applied to the invoice
-    unapplied: Decimal = M.ZERO                    # cash that names the invoice but could not be applied
+    here: Decimal = M.ZERO                         # cash of the payments that count for the invoice, all together
+    unapplied: Decimal = M.ZERO                    # cash that names the invoice but does not count for it
     withheld: Decimal = M.ZERO                     # in an undecided dispute, whichever payment
-    withheld_applied: Decimal = M.ZERO             # ... of the payments applied to the invoice
+    withheld_applied: Decimal = M.ZERO             # ... of the payments that count
     came_in: Decimal = M.ZERO
     refunded: Decimal = M.ZERO                     # net, over all payments
     charged_back: Decimal = M.ZERO                 # net, without what is only withheld
     failed: Decimal = M.ZERO                       # bank debits and transfers the bank took back
+    billed: Decimal = M.ZERO                       # what the invoice's own entries still say is owed (P11)
     by_hand: bool = False                          # money in that only Andre's own entry says (set by svc_money)
+    off: dict = field(default_factory=dict)        # account -> what the books miss there (debit > 0), without any cash
     problems: list = field(default_factory=list)
+
+    @property
+    def counted(self) -> Decimal:
+        """The client's money for this invoice: here, or only withheld. Everything follows from this sum, never from which
+        payment came first or what a record is called."""
+        return self.here + self.withheld_applied
 
     @property
     def seen(self) -> bool:
@@ -39,60 +48,71 @@ class MoneyNow:
 
     @property
     def nothing(self) -> bool:
-        return self.here == 0 and self.unapplied == 0 and self.withheld == 0
+        return self.here + self.unapplied == 0 and self.withheld == 0
 
     @property
     def extra(self) -> Decimal:
-        return max(M.ZERO, self.here + self.withheld_applied - self.total) + max(M.ZERO, self.unapplied)
+        return max(M.ZERO, self.counted - self.total) + max(M.ZERO, self.unapplied)
 
     @property
     def price_is_here(self) -> bool:
-        return self.here == self.total and self.unapplied == 0 and self.withheld == 0
+        return self.here == self.total == self.billed and self.unapplied == 0 and self.withheld == 0
 
 
 def line_sum(entry: dict, accounts: tuple) -> Decimal:
     return M.total(M.D(ln["debit"]) - M.D(ln["credit"]) for ln in entry["lines"] if ln["account"] in accounts)
 
 
-def compute(total: Decimal, issued: bool, applied: Iterable[tuple], unapplied: Iterable[tuple]) -> MoneyNow:
-    """``applied`` / ``unapplied``: one (journal entries, amount) per payment. ``issued``: the invoice's own receivable
-    is in the books."""
-    out = MoneyNow(total)
-    owed = total if issued else M.ZERO
-    for name, group in (("here", applied), ("unapplied", unapplied)):
-        for entries, amount in group:
-            cash = held = back = M.ZERO
-            for e in entries:
-                if str(e["idempotency_key"]).startswith(FEE_KEYS):
-                    continue
-                moved = line_sum(e, CASH)
-                cash += moved
-                held += line_sum(e, (WITHHELD,))
-                if name == "here":
-                    owed += line_sum(e, (OWED,))
-                else:
-                    back += line_sum(e, (UNAPPLIED,))
-                memo = e["memo_code"]
-                if memo in REFUND_FLOWS:
-                    out.refunded -= moved
-                elif memo in BANK_FLOWS:
-                    out.failed -= moved
-                elif (e.get("source") or {}).get("kind") in ("stripe_dispute", "hand_dispute"):
-                    out.charged_back -= moved
-                elif memo == "FH" and (e.get("source") or {}).get("kind") == "hand_refund":
-                    out.refunded -= moved
-                elif memo == "FH":
-                    out.failed -= moved
-                else:
-                    out.came_in += moved            # the payment itself; less, if Andre reversed its entry
-            out.charged_back -= held
-            out.withheld += held
-            out.withheld_applied += held if name == "here" else M.ZERO
-            setattr(out, name, getattr(out, name) + cash)
-            if name == "unapplied" and cash + held + back != 0:
-                out.problems.append("BOOKS_DISAGREE")
-            if cash < 0 or cash > amount or held < 0:
-                out.problems.append("MORE_WENT_BACK_THAN_CAME" if cash < 0 else "BOOKS_DISAGREE")
-    if issued and owed != total - out.here - out.withheld_applied:
-        out.problems.append("BOOKS_DISAGREE")
+def compute(total: Decimal, issued: bool, own: Iterable[dict], payments: Iterable[tuple]) -> MoneyNow:
+    """``own``: the entries of the invoice itself (its receivable, its reversal, and ``F14``, which moves no cash).
+    ``payments``: one (journal entries, amount, does it count) per payment that names the invoice.
+
+    K1: where the money stands in the books is a function of the sum alone: owed = billed - min(sum, billed), unapplied = the
+    sum beyond the price + what does not count, a loss is owed by the client and never our expense. ``off`` is the difference
+    to what the entries say; one entry without cash settles it, so every order of the same facts ends in the same books."""
+    out, booked = MoneyNow(total), {a: M.ZERO for a in (OWED, UNAPPLIED, LOSS)}
+    for e in own:
+        if e["memo_code"] == ALLOCATION:
+            for a in booked:
+                booked[a] += line_sum(e, (a,))
+        else:
+            out.billed += line_sum(e, (OWED,))
+    booked[OWED] += out.billed
+    aside = M.ZERO
+    for entries, amount, counts in payments:
+        cash = held = M.ZERO
+        for e in entries:
+            if str(e["idempotency_key"]).startswith(FEE_KEYS):
+                continue
+            moved = line_sum(e, CASH)
+            cash += moved
+            held += line_sum(e, (WITHHELD,))
+            for a in booked:
+                booked[a] += line_sum(e, (a,))
+            memo, kind = e["memo_code"], (e.get("source") or {}).get("kind")
+            if memo in REFUND_FLOWS or kind == "hand_refund":
+                out.refunded -= moved
+            elif memo in BANK_FLOWS or memo == "FH" and kind != "hand_dispute":
+                out.failed -= moved
+            elif kind in ("stripe_dispute", "hand_dispute"):
+                out.charged_back -= moved
+            else:
+                out.came_in += moved                # the payment itself; less, if Andre reversed its entry
+        out.charged_back -= held
+        out.withheld += held
+        if counts:
+            out.here += cash
+            out.withheld_applied += held
+        else:
+            out.unapplied += cash
+            aside += cash + held
+        if cash > amount or held < 0:
+            out.problems.append("BOOKS_DISAGREE")
+    want = {OWED: out.billed - min(out.counted, out.billed), LOSS: M.ZERO,
+            UNAPPLIED: -(max(M.ZERO, out.counted - out.billed) + aside)}
+    out.off = {a: want[a] - booked[a] for a in booked if want[a] != booked[a]}
+    if out.here + out.unapplied < 0:
+        out.problems.append("MORE_WENT_BACK_THAN_CAME")
+    if issued and out.billed != total:
+        out.problems.append("INVOICE_NOT_IN_THE_BOOKS")
     return out

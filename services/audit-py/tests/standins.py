@@ -99,6 +99,7 @@ class World:
         self.scan_on_ledger = True
         self.size: dict = {}
         self.tried: set[str] = set()
+        self.wrong_setup: list[str] = []  # what a dry run of the scan finds
         self.andre: str | None = None
         self.late: set[str] = set()
         self.heard, self.says_time = 0, True  # how often the ledger was asked for the time only
@@ -221,7 +222,9 @@ class World:
         yes = state == "here" and not i["held"] and i["status"] == "paid"
         dispute = "open" if i["dispute"] == "open" else "none"
         calm = state in ("none", "here", "part", "gone") and dispute == "none" and i["page"] in ("none", "ended")
-        return {**out, "state": state, "deliver_ok": yes, "dispute": dispute, "settled": calm, **i.get("says", {})}
+        second = i["page"] == "being_paid" and i["money_seen"]
+        words = {"state": state, "deliver_ok": yes, "dispute": dispute, "settled": calm and not second}
+        return {**out, **words, "second_payment_on_its_way": second, **i.get("says", {})}
 
     def take_back(self, inv, how="refunded", amount=None):
         """As Finance does it today: an invoice whose money all went back reads ``issued`` again."""
@@ -498,7 +501,7 @@ class FinanceS(_S):
 
         return self.w.step("finance.replace", effect)
 
-    def close(self, request_id, invoice_id):
+    def close_pages(self, request_id, invoice_id):
         """Closes what is open now, whatever this id closed before. Proposed to Finance, not built there yet."""
 
         def effect():
@@ -542,6 +545,7 @@ class DetectionS(_S):
                 "orders_in_window": 120,
                 "exact": True,
                 "limit": 1000,
+                "checks_on": ["catalog_reads", "payment_checks"],
                 "readable": "yes",
                 "reason": None,
                 **self.w.size,
@@ -556,6 +560,9 @@ class DetectionS(_S):
 
 
 class OrchestratorS(_S):
+    def dry_run(self):
+        return self.w.step("orchestrator.dry_run", lambda: list(self.w.wrong_setup))
+
     def scan(self, client):
         def effect():
             self.w.count["scans made"] = k = self.w.count.get("scans made", 0) + 1

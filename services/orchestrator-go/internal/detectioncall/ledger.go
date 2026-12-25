@@ -8,7 +8,7 @@ import (
 
 // LedgerClient sends to the Rust evidence ledger service (ledger-rust), never to detection-py. It reuses the same
 // transport plumbing (doJSON, exchange: the same request discipline, limits and error type) through its own client
-// pointed at the ledger, with no signer: ledger-rust takes its bearer (LEDGER_SERVICE_TOKEN). Its four methods are
+// pointed at the ledger, with no signer: ledger-rust takes its bearer (LEDGER_SERVICE_TOKEN). Its five methods are
 // the only ledger requests orchestrator-go can send (internal/boundary pins them). The append retry policy, the
 // 201/200/409 reading and the decoding of entries live in internal/client.
 type LedgerClient struct {
@@ -33,6 +33,12 @@ func (l *LedgerClient) GetLedgerVerify(ctx context.Context) (int, []byte, error)
 // GetLedgerEntries sends GET /ledger/entries; the JSON answer is decoded into out.
 func (l *LedgerClient) GetLedgerEntries(ctx context.Context, out any) error {
 	return l.base.doJSON(ctx, http.MethodGet, "/ledger/entries", nil, out)
+}
+
+// GetLedgerEntriesOne sends GET /ledger/entries for one entry of the revenue-recovery department at most (the dry
+// run: may this token read there?); the JSON answer is decoded into out.
+func (l *LedgerClient) GetLedgerEntriesOne(ctx context.Context, out any) error {
+	return l.base.doJSON(ctx, http.MethodGet, "/ledger/entries?limit=1&department=revenue_recovery", nil, out)
 }
 
 // GetLedgerHead sends GET /ledger/head; the JSON answer is decoded into out.

@@ -129,6 +129,7 @@ class DetectionProgram:
                 "orders_in_window": 120,
                 "exact": True,
                 "limit": 1000,
+                "checks_on": ["catalog_reads", "payment_checks"],  # proposed in INTERFACES.md, not built there yet
                 "readable": "yes",
                 "reason": None,
             }
@@ -171,13 +172,22 @@ class DetectionProgram:
 class OrchestratorProgram:
     def __init__(self, detection: DetectionProgram):
         self.detection, self.scans, self.busy, self.more = detection, 0, False, {}
+        self.dry_runs, self.wrong, self.dry_run_on = 0, [], True
+        self.by_the_edge, self.token = True, OPERATOR
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self)
 
     def __call__(self, req: httpx.Request) -> httpx.Response:
-        if req.headers.get("authorization") != f"Bearer {OPERATOR}":
+        if not self.by_the_edge:
+            return httpx.Response(403, json={"error": "client address could not be determined"})
+        if req.headers.get("authorization") != f"Bearer {self.token}":
             return httpx.Response(401, json={"error": "invalid token"})
+        if (req.method, req.url.raw_path) == ("POST", b"/revenue-recovery/dry-run"):
+            if not self.dry_run_on:
+                return httpx.Response(403, json={"error": "the dry run is switched off", "reason": "DRY_RUN_OFF"})
+            self.dry_runs += 1
+            return httpx.Response(200, json={"ready": not self.wrong, "wrong": self.wrong})
         query = dict(urllib.parse.parse_qsl(req.url.query.decode(), strict_parsing=True))
         if (req.method, req.url.path, set(query)) != ("POST", "/revenue-recovery/scan", {"client_id"}):
             return httpx.Response(400, json={"error": "only client_id and as_of may be given, once each"})
