@@ -4,6 +4,7 @@ Stripe's signed events reach us (svc_money_setup.py). Through the real routes an
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 
 import pytest
 
@@ -22,6 +23,15 @@ def setup(hr) -> dict:
 def wrong(hr):
     body = {"id": "cs_test_1", "object": "checkout.session"}
     return send(hr, "checkout.session.completed", body, secret="whsec_other")
+
+
+def second_page(hr, hours: int) -> None:
+    """Another open page, made now."""
+    now, rec = hr.clock.now(), next(iter(hr.svc.db["stripe_sessions"].values()))
+    rec = {k: v for k, v in rec.items() if k != "expired_at"}
+    hr.svc.db["stripe_sessions"]["cs_test_second"] = {
+        **rec, "session_id": "cs_test_second", "status": "open", "created_at": now.isoformat(),
+        "expires_at": (now + timedelta(hours=hours)).isoformat()}
 
 
 def test_it_states_the_two_addresses_and_no_secret(st):  # noqa: F811
@@ -46,17 +56,43 @@ def test_only_the_audit_desk_may_ask(st):  # noqa: F811
 
 
 def test_a_signed_event_is_ok_and_a_wrong_secret_shows_with_the_first_payment(st):  # noqa: F811
-    cs = pay_page(st, issued(st))["checkout"]
+    iid = issued(st)
+    cs = pay_page(st, iid)["checkout"]
     st.sim.pay(cs["session_id"], method="card")
+    st.clock.advance(hours=23, minutes=1)                                   # over; the desk looks, and Stripe says paid
+    st.ok(st.post(f"/fin/v1/invoices/{iid}/audit-status", {}, caller="audit_desk"))
     assert wrong(st).status_code == 409 and setup(st)["events"] == "never"  # one can be a late delivery
     assert wrong(st).status_code == 409 and setup(st)["events"] == "refused"
     completed(st, cs)                                                       # the secret is mended, Stripe repeats
     said = setup(st)
     assert said["events"] == "ok" and said["events_last_at"] is not None
+
+
+def test_a_stranger_with_bad_signatures_stops_nothing(st):  # noqa: F811
+    for _ in range(5):
+        wrong(st)
+    assert setup(st)["events"] == "never"
+    cs = pay_page(st, issued(st))["checkout"]
     wrong(st)
+    assert setup(st)["events"] == "never"                                   # a page is open: no event is due
+    st.sim.pay(cs["session_id"], method="card")
+    completed(st, cs)
+    for _ in range(5):
+        wrong(st)
+    assert setup(st)["events"] == "ok"                                      # its event came
+
+
+def test_a_secret_changed_at_stripe_and_not_here_shows_when_the_next_page_is_over(st):  # noqa: F811
+    first = pay_page(st, issued(st))["checkout"]
+    st.sim.pay(first["session_id"], method="card")
+    completed(st, first)
+    st.clock.advance(hours=1)
+    second_page(st, 23)
+    wrong(st), wrong(st)
+    st.clock.advance(hours=22)
     assert setup(st)["events"] == "ok"
-    wrong(st)
-    assert setup(st)["events"] == "refused"                                 # changed at Stripe and not here
+    st.clock.advance(hours=1, minutes=1)
+    assert setup(st)["events"] == "refused"
 
 
 @pytest.mark.parametrize("closed_by_us", [False, True])
@@ -84,10 +120,7 @@ def test_an_event_from_before_the_page_does_not_speak_for_it(st):  # noqa: F811
     completed(st, first)
     st.clock.advance(hours=30)
     assert setup(st)["events"] == "ok"                                      # its page had its event
-    sid, rec = "cs_test_second", st.svc.db["stripe_sessions"][first["session_id"]]
-    now = st.clock.now()
-    st.svc.db["stripe_sessions"][sid] = {**rec, "session_id": sid, "status": "open", "created_at": now.isoformat(),
-                                         "expires_at": now.isoformat()}
+    second_page(st, 0)
     st.clock.advance(hours=2)
     assert setup(st)["events"] == "silent"
 

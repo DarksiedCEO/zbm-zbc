@@ -5,9 +5,10 @@ is found by us and not by somebody who has just paid.
 Finance cannot judge the two addresses it gives to Stripe (it does not know the portal), so it states them and the desk,
 which does, compares. What Finance can judge is whether Stripe's signed events reach it. ``events``:
 
-- ``refused``  deliveries came and none of the last ones was signed with our secret: FIN_STRIPE_WEBHOOK_SECRET is not
-               that endpoint's. Known soon after the first payment, because Stripe repeats a refused delivery for days;
-               a restart forgets this only until the next one.
+- ``refused``  a page is over, Stripe's word about it never came, and the last deliveries were not signed with our
+               secret: FIN_STRIPE_WEBHOOK_SECRET is not that endpoint's. Bad signatures alone prove nothing: anybody can
+               send them, and a stranger must not be able to stop our sales. Stripe repeats a refused delivery for days,
+               so a restart forgets this only until the next one.
 - ``silent``   a payment page ended more than GRACE ago and since it was made nothing came at all: no endpoint is
                registered, its address is wrong, or the gateway lets nothing through. A page ends when it is paid,
                closed or 23 h old, and Stripe sends an event for each, so no end without an event is ordinary.
@@ -39,23 +40,24 @@ class MoneySetupMixin:
         kept = [v["at"] for v in self.db["stripe_events"].values() if v.get("at")]
         return max([*kept, *filter(None, [self.__dict__.get("_event_heard_at")])], key=parse_iso, default=None)
 
-    def _page_without_event(self, last: str | None) -> bool:
-        """A page whose end is GRACE old, made after the last event that came. Under the lock."""
+    def _page_without_event(self, last: str | None, grace: timedelta | None) -> bool:
+        """A page made after the last event that came, whose end is ``grace`` old; None: that is over, by its own record
+        or by the clock. Under the lock."""
         now = self._now()
         for s in self.db["stripe_sessions"].values():
             if last is not None and parse_iso(last) >= parse_iso(s["created_at"]):
                 continue
             ends = [parse_iso(s[k]) for k in ("expires_at", "expired_at") if s.get(k)]
-            if ends and min(ends) + GRACE < now:
+            if (grace is None and s["status"] != "open") or (ends and min(ends) + (grace or timedelta(0)) < now):
                 return True
         return False
 
     def stripe_events_word(self) -> tuple[str, str | None]:
         with self.lock:
             last = self._last_event_at()
-            if self.__dict__.get("_bad_signatures", 0) >= REFUSED_MANY:
+            if self.__dict__.get("_bad_signatures", 0) >= REFUSED_MANY and self._page_without_event(last, None):
                 return "refused", last
-            if self._page_without_event(last):
+            if self._page_without_event(last, GRACE):
                 return "silent", last
             return ("ok" if last is not None else "never"), last
 
