@@ -14,6 +14,7 @@ from arachne.store import NotFound, TenantStore
 
 CHAIN_MAX = 20
 FEED = "arachne-links/1"
+ROBOTS_TEXT_MAX = 100_000
 _CHECKS = ("SELECT * FROM url WHERE crawl=? AND kind='CHECK' AND found_by IN ('link','redirect')"
            " AND state IN ('DONE','FAILED') ORDER BY seq")
 _ANCHORED = ("SELECT 1 FROM leaf l JOIN batch b ON b.crawl=l.crawl AND l.seq BETWEEN b.first AND b.last WHERE l.crawl=?"
@@ -59,9 +60,12 @@ class Reader:
         c = self.store.crawl(crawl)
         states = self.store.all("SELECT state, count(*) FROM url WHERE crawl=? GROUP BY state", crawl)
         pages = self.store.one("SELECT count(*) FROM url WHERE crawl=? AND kind='PAGE' AND state='DONE'", crawl)[0]
+        last = self.store.one("SELECT root FROM batch WHERE crawl=? ORDER BY no DESC LIMIT 1", crawl)
         costs = ("requests", "wire_bytes", "renders", "seconds")
         return {
             "v": CONTRACT, "crawl_id": crawl, "previous_crawl_id": c["previous"], "seed": c["seed"],
+            "tenant": self.store.tenant, "last_root": last["root"] if last else None, "rows": c["last_done"],
+            "records": self._records(crawl),
             "state": c["state"], "stopped_by": c["stopped_by"],
             "complete": self._complete(c),
             "created_at": _time(c["created"]),
@@ -72,6 +76,27 @@ class Reader:
             "repeated_after_crash": c["repeated"], "soft_404_site": bool(c["soft_404"]),
             "lastmod_trusted": None if c["lastmod_trusted"] is None else bool(c["lastmod_trusted"]),
             "per_1000_pages": {k: round(c[k] * 1000 / pages, 2) if pages else None for k in costs}}
+
+    def _records(self, crawl: str) -> dict:
+        """How many records each export of this crawl has now: a file with fewer lines was cut."""
+        def number(sql: str) -> int:
+            return self.store.one(sql, crawl)[0]
+        return {"pages": number("SELECT count(*) FROM url WHERE crawl=? AND kind<>'LOOK'"),
+                "links": number("SELECT coalesce(sum(links), 0) FROM url WHERE crawl=? AND kind='PAGE'"
+                                " AND extract_sha IS NOT NULL"),
+                "changes": watcher.count(self.store, crawl),
+                "robots": number("SELECT count(*) FROM robots WHERE crawl=?")}
+
+    def robots(self, crawl: str) -> Iterator[dict]:
+        """Each robots.txt this crawl went by, in the order they were read."""
+        self.store.crawl(crawl)
+        for r in self.store.all("SELECT * FROM robots WHERE crawl=? ORDER BY fetched_at, origin", crawl):
+            text = self.store.get(r["sha"]).decode() if r["sha"] else None
+            yield {"v": CONTRACT, "crawl_id": crawl, "origin": r["origin"], "host": urlsplit(r["origin"]).netloc,
+                   "url": r["origin"] + "/robots.txt", "final_url": r["url"], "status": r["status"],
+                   "state": r["state"], "fetched_at": _time(r["fetched_at"]), "text": text and text[:ROBOTS_TEXT_MAX],
+                   "text_length": None if text is None else len(text), "text_sha256": r["sha"],
+                   "text_truncated": text is not None and len(text) > ROBOTS_TEXT_MAX}
 
     @staticmethod
     def _complete(c: sqlite3.Row) -> bool:

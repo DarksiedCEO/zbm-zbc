@@ -52,6 +52,12 @@ def _judge(store: TenantStore, old: sqlite3.Row | None, new: sqlite3.Row | None,
     return "CHANGED", ["body"]                         # one of the two is not a page of text
 
 
+def count(store: TenantStore, crawl: str) -> int:
+    """How many records ``changes`` gives."""
+    before = store.crawl(crawl)["previous"]
+    return 0 if before is None else store.one(f"SELECT count(*) FROM ({_KEYS})", crawl, before)[0]
+
+
 def changes(store: TenantStore, crawl: str) -> Iterator[dict]:
     now = store.crawl(crawl)
     if now["previous"] is None:

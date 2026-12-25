@@ -8,14 +8,14 @@ instruction**. Read through `arachne.reader.Reader`, or the command line; never 
 cd services/arachne-py/src
 python -m arachne crawl  --data DIR --tenant T --seed URL [--loopback-test HOST=PORT ...] [--max-pages N] [--delay S] [--render] [--check-external] [--check-assets] [--previous ID] [--host NAME ...] [--config JSON]
 python -m arachne crawl  --data DIR --tenant T --crawl ID [...]      # go on with a stopped crawl
-python -m arachne export --data DIR --tenant T --crawl ID --what pages|links|changes|summary|links-feed      # JSON lines
+python -m arachne export --data DIR --tenant T --crawl ID --what pages|links|changes|robots|summary|links-feed      # JSON lines
 ```
 
 ```python
 from arachne.reader import Reader
 r = Reader(data_dir, tenant)          # one tenant only; another tenant's crawl id raises NotFound
 r.crawls(); r.summary(crawl_id); r.pages(crawl_id); r.page(crawl_id, url); r.links(crawl_id)
-r.changes(crawl_id); r.raw(crawl_id, url) -> bytes; r.rendered(crawl_id, url) -> bytes | None; r.verify(crawl_id)  # [faults]
+r.changes(crawl_id); r.robots(crawl_id); r.raw(crawl_id, url) -> bytes; r.rendered(crawl_id, url) -> bytes | None; r.verify(crawl_id)  # [faults]
 r.links_feed(crawl_id)
 ```
 
@@ -110,7 +110,17 @@ services/seo-py/src/marcus/sources.py, with these rulings from this side:
   `no_such_host`, `unclear` (everything else). Filled only for a crawl with `check_external`.
 - `listings`: JSON-LD businesses with an address only, `status` always null. An empty list is not "no listings".
 
+## `robots` record: each robots.txt the crawl went by, one per reading (a file read again after its hour is a new record)
+`{v, crawl_id, origin, host, url, final_url, status, state, fetched_at, text, text_length, text_sha256, text_truncated}`.
+`state`: `READ` (rules in `text`), `ABSENT` (a 3xx or 4xx answer: no rules), `REFUSED` (429 or 5xx: nothing on that host
+is crawled), or a fetch state such as `TIMEOUT`, `TOO_LARGE` (over 500 KiB, not read). `text` is what was received, read
+as UTF-8 without its byte order mark, null unless `READ`, at most 100,000 characters; when it is longer,
+`text_truncated` is true, and `text_length` and `text_sha256` are those of the whole text.
+
 ## `summary`
+`tenant`; `last_root` and `rows`: the values of the ledger's `crawl_finished` event for this crawl (`last_root` null
+when the crawl ran without the ledger); `records` {pages, links, changes, robots}: how many lines each export has, so
+that a cut one is recognised. Before the crawl has ended these still grow.
 `state` (`RUNNING`, `COMPLETE`, `BUDGET` + `stopped_by`, `KILLED`, `HOST_REFUSING`, `WAITING_LEDGER`), `complete`
 (true only if nothing is left QUEUED and nothing was dropped), `counts` by state, `skipped` by reason, `failed` by
 reason, `closed_patterns` [{pattern, read, left_out}] (addresses made by one rule that led only to more of the same; a page
@@ -120,7 +130,8 @@ missing from such a pattern says nothing), `urls_dropped`, `requests`, `requests
 
 ## Changes
 - `links[].place` and `alt`, `links_feed`, `checked_at`, `lastmod`, `page_date`, `links_other`, the pace, `closed_patterns`, `TRAP_PATTERN`, `blocks`, `offers`,
-  `nap[].place` and more name sources, `tel[].place`: added on Dec 24
+  the `robots` record,
+  `tenant`, `last_root`, `rows` and `records` in the summary, `nap[].place` and more name sources, `tel[].place`: added on Dec 24
   after v2 was announced; nothing announced was changed or removed.
 - **v2** (Dec 24, 2026, before any code read v1; from the benchmark engineer's eight gaps): records for canonical,
   hreflang and GET-form targets, `found_by`; `forms[].action_kind` and `check`; `tel` is now a list of objects;

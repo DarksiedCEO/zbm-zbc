@@ -39,10 +39,13 @@ def test_a_crawl_is_a_handful_of_records_and_every_page_is_in_one(rig, site, boo
     crawl = rig.new()
     assert run(rig, book, crawl) == "COMPLETE"
     batches = book.of("crawl_batch")
-    assert [(b["first"], b["last"]) for b in batches] == [(1, 5), (6, 10), (11, 15), (16, 16)]
+    assert [(b["first"], b["last"]) for b in batches] == [(1, 5), (6, 10), (11, 15), (16, 17)]
     assert len(book.of("crawl_started")) == len(book.of("crawl_finished")) == 1
-    assert book.of("crawl_finished")[0]["last_root"] == batches[-1]["root"]
+    end = book.of("crawl_finished")[0]
+    assert end["last_root"] == batches[-1]["root"]
     reader = Reader(tmp_path / "data", "acme")
+    told = reader.summary(crawl)
+    assert (told["tenant"], told["last_root"], told["rows"]) == ("acme", end["last_root"], end["rows"])
     assert reader.verify(crawl) == [] and all(p["anchored"] for p in reader.pages(crawl))
     reader.close()
 
@@ -78,7 +81,8 @@ def test_a_ledger_that_goes_away_stops_the_crawl_after_two_batches_and_nothing_i
     "UPDATE url SET status=200 WHERE key LIKE '%missing'", "DELETE FROM leaf WHERE seq=3",
     "UPDATE leaf SET hash=(SELECT hash FROM leaf WHERE seq=4) WHERE seq=3", "DELETE FROM batch WHERE no=2",
     "UPDATE url SET raw_sha=(SELECT raw_sha FROM url WHERE key LIKE '%p1') WHERE key LIKE '%p2'",
-    "DELETE FROM blob WHERE sha=(SELECT raw_sha FROM url WHERE key LIKE '%p2')", "altered body"])
+    "DELETE FROM blob WHERE sha=(SELECT raw_sha FROM url WHERE key LIKE '%p2')", "UPDATE robots SET status=200",
+    "altered body"])
 def test_a_store_that_was_changed_afterwards_is_found_out(rig, site, book, tmp_path, harm):
     small_site(site)
     crawl = rig.new()

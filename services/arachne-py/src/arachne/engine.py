@@ -88,6 +88,7 @@ class Crawl:
         self.reading: set[str] = set()
         self.lock = threading.Lock()
         self.probed = self.rendering = False
+        self.noted: dict[str, float] = {}              # origin -> the reading of its robots.txt that is on record
         self.turn = ""                 # the host asked last: the next look starts behind it
 
     # ---------------------------------------------------------------------------------------------------- start
@@ -283,12 +284,19 @@ class Crawl:
             validators=validators, delay=self._pace(url.gate), ua="human" if kind == "LOOK" else "bot",
             max_bytes=self.config.sitemap_bytes if kind == "SITEMAP" else self.config.page_bytes)
         self.store.bump(self.id, "wire_bytes", got.wire_bytes)
+        self._note_robots(url)
         self.fault("answered")
         if got.state == "OK" and got.status == 304 and validators:
             self._take_over(row, before, "NOT_MODIFIED", ms=got.ms, ttfb_ms=got.ttfb_ms, wire_bytes=got.wire_bytes)
         else:
             self._settle(row, url, got)
         self.fault("stored")
+
+    def _note_robots(self, url: Url) -> None:
+        read = self.door.control.robots(url.url[:url.url.index("/", 8)])
+        if read is not None and self.noted.get(read["origin"]) != read["fetched_at"]:
+            self.store.note_robots(self.id, read)
+            self.noted[read["origin"]] = read["fetched_at"]
 
     # ------------------------------------------------------------------------------------------ what is unchanged
 
@@ -418,6 +426,7 @@ class Crawl:
         """The page as it will be reported: judged, its links queued, the row done."""
         c, text = self.config, extract["text"]
         sketch = words.sketch(text)
+        facts = {"links": len(extract["links"])} | facts
         facts |= {"text_sha": extract["text_sha256"], "skeleton": words.skeleton(text), "sketch": json.dumps(sketch)}
         if row["kind"] == "PROBE":
             return self._read_probe(row, extract, sketch, facts)
@@ -478,6 +487,7 @@ class Crawl:
                                 readable=None, validators=extra, max_bytes=self.config.page_bytes, accept="*/*",
                                 render=True, wait_s=wait_s, delay=self._pace(url.gate))
             self.store.bump(self.id, "wire_bytes", got.wire_bytes)
+            self._note_robots(url)
             if got.state == "BUDGET":
                 raise RenderFailed("BUDGET")
             if script and got.state == "OK" and got.redirect_to is None and got.status == 200:
@@ -502,8 +512,8 @@ class Crawl:
         needed = _only_rendered(raw, seen)
         with self.store.tx():
             self.store.judge(self.id, row["template"], needed)
-            facts = {"render": "NEEDED_OK" if needed else "SAMPLED_SAME", "rendered_sha": self.store.put(html),
-                     "rendered_extract_sha": self.store.put(canonical(seen))}
+            facts = {"links": len(seen["links"]), "render": "NEEDED_OK" if needed else "SAMPLED_SAME",
+                     "rendered_sha": self.store.put(html), "rendered_extract_sha": self.store.put(canonical(seen))}
             self._settled(row, seen if needed else raw, facts, "RENDER")
 
     # ----------------------------------------------------------------------------------------------- second look

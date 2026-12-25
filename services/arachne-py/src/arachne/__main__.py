@@ -63,8 +63,8 @@ def _crawl(a: argparse.Namespace) -> int:
 
 def _export(a: argparse.Namespace) -> int:
     r = Reader(a.data, a.tenant)
-    what = {"pages": r.pages, "links": r.links, "changes": r.changes, "summary": lambda c: [r.summary(c)],
-            "links-feed": lambda c: [r.links_feed(c)]}[a.what]
+    what = {"pages": r.pages, "links": r.links, "changes": r.changes, "robots": r.robots,
+            "summary": lambda c: [r.summary(c)], "links-feed": lambda c: [r.links_feed(c)]}[a.what]
     for record in what(a.crawl):
         print(json.dumps(record))
     r.close()
@@ -140,7 +140,8 @@ def main(argv: list[str] | None = None) -> int:
     crawl.add_argument("--workers", type=int, default=2)
     for flag in ("--render", "--check-external", "--check-assets"):
         crawl.add_argument(flag, action="store_true")
-    export.add_argument("--what", required=True, choices=("pages", "links", "changes", "summary", "links-feed"))
+    export.add_argument("--what", required=True,
+                        choices=("pages", "links", "changes", "robots", "summary", "links-feed"))
     for name in ("kill", "lift"):
         s = sub.add_parser(name)
         s.add_argument("--data", required=True)

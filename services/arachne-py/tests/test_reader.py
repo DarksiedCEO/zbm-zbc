@@ -4,6 +4,7 @@ import io
 import json
 import re
 import sqlite3
+import time
 from contextlib import redirect_stdout
 from pathlib import Path
 
@@ -99,12 +100,76 @@ def test_the_summary_counts_what_was_spent(told):
     assert s["failed"] == {"DNS_FAILED": 1} and s["skipped"] == {"ROBOTS": 1} and s["per_1000_pages"]["requests"] > 1000
 
 
+def test_the_summary_says_how_long_each_export_is(told):
+    reader, crawl = told
+    want = reader.summary(crawl)["records"]
+    assert want == {n: len(list(getattr(reader, n)(crawl))) for n in ("pages", "links", "changes", "robots")}
+    assert want["links"] > 5 and want["robots"] == 3
+
+
+def test_robots_txt_as_the_crawl_went_by_it(rig, site, tmp_path, monkeypatch):
+    from arachne import reader as module
+    monkeypatch.setattr(module, "ROBOTS_TEXT_MAX", 30)
+    text = "\ufeffUser-agent: *\nDisallow: /caf\u00e9\n# " + "x" * 50
+    site["/robots.txt"] = (301, {"Location": "http://www.shop.test/robots.txt"}, "")
+    site["www.shop.test", "/robots.txt"] = text
+    site["other.test", "/robots.txt"] = (503, {}, "busy")
+    site["/"] = link("http://other.test/x", "http://nowhere.test/")
+    crawl, _ = rig.go(check_external=True)
+    reader = Reader(tmp_path / "data", "acme")
+    got = {r["host"]: r for r in reader.robots(crawl)}
+    assert {h: (r["state"], r["status"], r["text"] and len(r["text"])) for h, r in got.items()} == {
+        "shop.test": ("READ", 200, 30), "other.test": ("REFUSED", 503, None),
+        "nowhere.test": ("DNS_FAILED", None, None)}
+    ours = got["shop.test"]
+    assert (ours["url"], ours["final_url"]) == (HOME + "/robots.txt", "http://www.shop.test/robots.txt")
+    assert ours["text_truncated"] and ours["text_length"] == len(text) - 1 and text[1:].startswith(ours["text"])
+    assert ours["fetched_at"].endswith("Z") and not got["other.test"]["text_truncated"]
+    section = CONTRACT.split("## `robots` record")[1].split("## `summary`")[0]
+    assert set(ours) == set(re.findall(r"\w+", section.split("{", 1)[1].split("}")[0]))
+    reader.close()
+
+
+def test_a_robots_txt_that_changes_during_the_crawl_leaves_two_records(rig, site, tmp_path):
+    rig.door.robots_ttl = 0.3
+    site["/robots.txt"] = "User-agent: *\nDisallow: /b\n"
+    site["/"] = link("/a")
+
+    def slow(_):
+        site["/robots.txt"] = "User-agent: *\nDisallow: /c\n"
+        time.sleep(0.4)
+        return link("/b", "/c")
+    site["/a"], site["/b"] = slow, "b"
+    crawl, _ = rig.go()
+    reader = Reader(tmp_path / "data", "acme")
+    versions = ["/c" in r["text"] for r in reader.robots(crawl)]
+    assert versions[0] is False and versions[-1] is True and versions == sorted(versions)
+    assert "/b" in site.paths() and "/c" not in site.paths()
+    reader.close()
+
+
+def test_the_fields_that_were_there_before_are_still_there(told):
+    """What d5a9fe2c gave, by name: readers were written against it."""
+    reader, crawl = told
+    assert OLD_SUMMARY <= set(reader.summary(crawl))
+    assert OLD_PAGE <= set(reader.page(crawl, HOME + "/"))
+
+
+OLD_SUMMARY = set("""v crawl_id previous_crawl_id seed state stopped_by complete created_at finished_at counts pages
+skipped failed closed_patterns urls_dropped requests requests_by_purpose wire_bytes renders repeated_after_crash soft_404_site
+lastmod_trusted per_1000_pages""".split())
+OLD_PAGE = set("""v crawl_id url key kind state reason status outcome fetched_at checked_at ttfb_ms ms wire_bytes
+headers redirect_to redirect_chain redirect_loop depth found_on found_by in_sitemap lastmod raw_sha256 rendered_sha256 render
+soft_404 duplicate_of extract rendered_extract second_look sitemap anchored""".split())
+
+
 def test_a_reader_sees_one_tenant_and_changes_nothing(told, tmp_path):
     reader, crawl = told
     TenantStore(tmp_path / "data", "zeta").close()
     other = Reader(tmp_path / "data", "zeta")
     for ask in (other.summary, other.links_feed, other.verify, lambda c: list(other.pages(c)),
-                lambda c: list(other.links(c)), lambda c: list(other.changes(c)), lambda c: other.raw(c, HOME + "/")):
+                lambda c: list(other.links(c)), lambda c: list(other.changes(c)), lambda c: list(other.robots(c)),
+                lambda c: other.raw(c, HOME + "/")):
         with pytest.raises(NotFound):
             ask(crawl)
     other.close()

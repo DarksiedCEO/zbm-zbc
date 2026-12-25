@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS url(
   fetched_at REAL, outcome TEXT, redirect_to TEXT,
   raw_sha TEXT, rendered_sha TEXT, extract_sha TEXT, rendered_extract_sha TEXT, text_sha TEXT, skeleton TEXT,
   sketch TEXT, template TEXT, render TEXT, second TEXT, sitemap TEXT,
-  soft_404 INTEGER NOT NULL DEFAULT 0, checked_at REAL,
+  soft_404 INTEGER NOT NULL DEFAULT 0, checked_at REAL, links INTEGER,
   PRIMARY KEY(crawl, key)) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS url_queue ON url(crawl, state, gate, priority, seq);
 CREATE INDEX IF NOT EXISTS url_kind ON url(crawl, kind, state);
@@ -56,6 +56,9 @@ CREATE TABLE IF NOT EXISTS template(
 CREATE TABLE IF NOT EXISTS pattern(
   crawl TEXT NOT NULL, name TEXT NOT NULL, dry INTEGER NOT NULL DEFAULT 0, wet INTEGER NOT NULL DEFAULT 0,
   closed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(crawl, name)) STRICT;
+CREATE TABLE IF NOT EXISTS robots(
+  crawl TEXT NOT NULL, origin TEXT NOT NULL, fetched_at REAL NOT NULL, url TEXT NOT NULL, state TEXT NOT NULL,
+  status INTEGER, sha TEXT, PRIMARY KEY(crawl, origin, fetched_at)) STRICT;
 CREATE TABLE IF NOT EXISTS site(
   id TEXT PRIMARY KEY, seed TEXT NOT NULL, hosts TEXT NOT NULL, config TEXT NOT NULL, every_s INTEGER NOT NULL,
   next_at REAL NOT NULL, running TEXT, last_complete TEXT) STRICT;
@@ -79,7 +82,7 @@ _LEAF = ("url", "kind", "state", "reason", "status", "outcome", "fetched_at", "r
          "extract_sha", "rendered_extract_sha", "checked_at")
 _RESULT = frozenset("status headers ms ttfb_ms second sitemap wire_bytes fetched_at outcome redirect_to raw_sha "
                     "rendered_sha extract_sha rendered_extract_sha text_sha skeleton sketch template render "
-                    "soft_404 reason checked_at".split())
+                    "soft_404 reason checked_at links".split())
 
 
 class LostLease(RuntimeError):
@@ -123,6 +126,15 @@ class Found:
 
 def canonical(obj: object) -> bytes:
     return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+
+
+def robots_leaf(row: sqlite3.Row | dict) -> str:
+    names = ("origin", "fetched_at", "url", "state", "status", "sha")
+    return hashlib.sha256(canonical({k: row[k] for k in names})).hexdigest()
+
+
+def robots_key(row: sqlite3.Row | dict) -> str:
+    return f"robots.txt {row['origin']} {row['fetched_at']}"
 
 
 def leaf_of(row: sqlite3.Row | dict) -> str:
@@ -330,10 +342,27 @@ class TenantStore(Db):
             if to in ("DONE", "FAILED"):
                 self._finish(con, row["crawl"], row["key"])
 
-    def _finish(self, con: sqlite3.Connection, crawl: str, key: str) -> None:
+    def note_robots(self, crawl: str, read: sqlite3.Row) -> None:
+        """The robots.txt this crawl is going by, as received; a later reading is a row of its own. It is part of the
+        crawl's evidence like a page."""
+        with self.tx() as con:
+            where = (crawl, read["origin"], read["fetched_at"])
+            if con.execute("SELECT 1 FROM robots WHERE crawl=? AND origin=? AND fetched_at=?", where).fetchone():
+                return
+            sha = self.put(read["text"].encode()) if read["state"] == "READ" else None
+            con.execute("INSERT INTO robots VALUES(?,?,?,?,?,?,?)",
+                        (*where, read["url"], read["state"], read["status"], sha))
+            row = con.execute("SELECT * FROM robots WHERE crawl=? AND origin=? AND fetched_at=?", where).fetchone()
+            self._leaf(con, crawl, robots_key(row), robots_leaf(row))
+
+    @staticmethod
+    def _leaf(con: sqlite3.Connection, crawl: str, key: str, value: str) -> None:
         con.execute("UPDATE crawl SET last_done=last_done+1 WHERE id=?", (crawl,))
+        con.execute("INSERT INTO leaf SELECT id, last_done, ?, ? FROM crawl WHERE id=?", (key, value, crawl))
+
+    def _finish(self, con: sqlite3.Connection, crawl: str, key: str) -> None:
         row = con.execute("SELECT * FROM url WHERE crawl=? AND key=?", (crawl, key)).fetchone()
-        con.execute("INSERT INTO leaf SELECT id, last_done, ?, ? FROM crawl WHERE id=?", (key, leaf_of(row), crawl))
+        self._leaf(con, crawl, key, leaf_of(row))
         con.execute("UPDATE url SET token=NULL WHERE crawl=? AND key=?", (crawl, key))
 
     def fetched(self, row: sqlite3.Row, body: bytes | None, **fields: object) -> None:

@@ -10,7 +10,7 @@ import sqlite3
 import threading
 import time
 
-from arachne.store import TenantStore, leaf_of
+from arachne.store import TenantStore, leaf_of, robots_key, robots_leaf
 from ledger import LedgerRecordError, Recorder, derived_id
 
 BATCH = 500
@@ -122,6 +122,11 @@ def problems(store: TenantStore, crawl: str) -> list[str]:
         shas |= {row[c] for c in ("raw_sha", "rendered_sha", "extract_sha", "rendered_extract_sha")} - {None}
         if row["recorded"] != leaf_of(row):
             out.append(f"{row['key']}: the row was changed")
+    for row in store.all("SELECT * FROM robots WHERE crawl=?", crawl):
+        shas |= {row["sha"]} - {None}
+        told = store.one("SELECT hash FROM leaf WHERE crawl=? AND key=?", crawl, robots_key(row))
+        if told is None or told["hash"] != robots_leaf(row):
+            out.append(f"{robots_key(row)}: the row was changed")
     for sha in sorted(shas):
         try:
             store.get(sha)

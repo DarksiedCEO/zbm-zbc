@@ -18,8 +18,8 @@ CREATE TABLE IF NOT EXISTS host(
   gate TEXT PRIMARY KEY, next_at REAL NOT NULL DEFAULT 0, busy_until REAL NOT NULL DEFAULT 0,
   delay REAL NOT NULL DEFAULT 0, strikes INTEGER NOT NULL DEFAULT 0, hard INTEGER NOT NULL DEFAULT 0) STRICT;
 CREATE TABLE IF NOT EXISTS robots(
-  origin TEXT PRIMARY KEY, state TEXT NOT NULL, status INTEGER, text TEXT NOT NULL, fetched_at REAL NOT NULL,
-  expires REAL NOT NULL, fails INTEGER NOT NULL) STRICT;
+  origin TEXT PRIMARY KEY, state TEXT NOT NULL, status INTEGER, text TEXT NOT NULL, url TEXT NOT NULL,
+  fetched_at REAL NOT NULL, expires REAL NOT NULL, fails INTEGER NOT NULL) STRICT;
 CREATE TABLE IF NOT EXISTS kill(
   scope TEXT NOT NULL, key TEXT NOT NULL, reason TEXT NOT NULL, by TEXT NOT NULL, at REAL NOT NULL,
   PRIMARY KEY(scope, key)) STRICT;
@@ -122,11 +122,12 @@ class Control(Db):
     def robots(self, origin: str) -> sqlite3.Row | None:
         return self.one("SELECT * FROM robots WHERE origin=?", origin)
 
-    def keep_robots(self, origin: str, state: str, status: int | None, text: str, ttl: float, fails: int) -> None:
+    def keep_robots(self, origin: str, state: str, status: int | None, text: str, ttl: float, fails: int,
+                    url: str) -> None:
         now = self.clock()
         with self.tx() as con:
-            con.execute("INSERT OR REPLACE INTO robots VALUES(?,?,?,?,?,?,?)",
-                        (origin, state, status, text, now, now + ttl, fails))
+            con.execute("INSERT OR REPLACE INTO robots VALUES(?,?,?,?,?,?,?,?)",
+                        (origin, state, status, text, url, now, now + ttl, fails))
 
     def forget_robots(self, origin: str) -> None:
         with self.tx() as con:

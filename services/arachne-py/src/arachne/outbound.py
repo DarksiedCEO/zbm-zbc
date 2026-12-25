@@ -278,10 +278,10 @@ class Outbound:
             out = Answer("TOO_MANY_REDIRECTS")
         if out.state == "OK" and out.status < 300:
             text = (out.body or b"").decode("utf-8-sig", errors="replace")
-            self.control.keep_robots(origin, "READ", out.status, text, self.robots_ttl, 0)
+            self.control.keep_robots(origin, "READ", out.status, text, self.robots_ttl, 0, here.url)
             self.control.set_delay(gate, _rules(text).delay)
         elif out.state == "OK" and 300 <= out.status < 500 and out.status != 429:
-            self.control.keep_robots(origin, "ABSENT", out.status, "", self.robots_ttl, 0)
+            self.control.keep_robots(origin, "ABSENT", out.status, "", self.robots_ttl, 0, here.url)
             self.control.set_delay(gate, 0)
         else:
             state = "REFUSED" if out.state == "OK" else out.state
@@ -289,5 +289,5 @@ class Outbound:
             if state not in (*HARD, "REFUSED"):
                 fails = ROBOTS_TRIES                   # a dead name or a private address does not get better
             ttl = self.robots_ttl if fails == ROBOTS_TRIES else min(self.backoff * 2 ** fails, self.robots_ttl)
-            self.control.keep_robots(origin, state, out.status, "", ttl, fails)
+            self.control.keep_robots(origin, state, out.status, "", ttl, fails, here.url)
         return True
