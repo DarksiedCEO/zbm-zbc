@@ -163,6 +163,7 @@ ENDS = frozenset({"STORE_REGISTRATION_CHANGED", "STORE_SHOP_MISMATCH", "STORE_SN
 # yet with a real one: rounded up.
 POINTS_PER_ORDER, SECONDS_PER_ORDER, USUAL_RATE = 40, 0.25, 100.0
 MEASURES_PER_DAY = 24
+MEASURE_S = 30.0                        # for one count; the audit job stops listening after 60
 NEVER_READABLE = frozenset({"STORE_CURRENCY_UNSUPPORTED", "STORE_SHOP_MISMATCH"})
 TOO_MANY_WHY = ("not checked: this check has to see all orders at once and takes at most "
                 f"{MAX_HANDED_OVER:,} of them, and this read holds more")
@@ -585,7 +586,7 @@ class StoreService:
                                     f"rrs1 measure client={conn.client_id} shop={conn.shop}")
             except LedgerNotRecorded:
                 raise StoreError("LEDGER_UNAVAILABLE") from None
-            session = self._session(conn, self._reads_catalog(conn), min(self._deadline, 60.0))
+            session = self._session(conn, self._reads_catalog(conn), min(self._deadline, MEASURE_S))
             failure = None
             try:
                 self._sign_in(session, conn, secrets_held)

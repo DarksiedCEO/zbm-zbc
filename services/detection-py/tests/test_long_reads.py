@@ -104,6 +104,28 @@ def test_more_records_than_a_scan_takes_are_refused_whole_and_never_cut(tmp_path
     assert d.service.status("acme").get("read_open") is None
 
 
+@pytest.mark.parametrize(("free", "sizes"), [(None, {2}), (900, {2}), (700, {1}), (450, {1})])
+def test_a_shop_whose_points_others_use_too_is_read_with_smaller_pages(tmp_path, free, sizes):
+    """A page of two orders must find 862 points free, one of one 431 (and then costs under 40)."""
+    d = desk(tmp_path, sales(120), shared=free, switches={"sync_deadline_s": 120.0})
+    assert d.read()["orders_read"] == 120
+    assert {v["first"] for _, v in d.shopify.asked} == sizes
+    assert d.shopify.throttled <= 3 and d.shopify.clock.t - 1_000 < 60
+
+
+def test_too_few_points_for_one_order_is_still_a_refusal(tmp_path):
+    d = desk(tmp_path, sales(5), shared=300, switches={"sync_deadline_s": 120.0})
+    assert d.step() is None and d.answers == ["STORE_THROTTLED"]
+
+
+def test_pages_grow_again_when_the_points_are_back(tmp_path):
+    d = desk(tmp_path, sales(200), shared=700, switches={"sync_deadline_s": 120.0},
+             events=[(30, lambda s: setattr(s, "shared", None))])
+    assert d.read()["orders_read"] == 200
+    asked = [v["first"] for _, v in d.shopify.asked]
+    assert asked[0] == 1 and asked[-1] == 2
+
+
 # ---- the read goes on where it stopped ------------------------------------------------------------------------------
 
 def test_the_answer_says_how_far_it_is_and_the_status_too(tmp_path):

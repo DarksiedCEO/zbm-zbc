@@ -51,6 +51,7 @@ MIN_THROTTLE_WAIT_S = 1.0               # S7: "The recommended backoff time is o
 MAX_THROTTLE_WAIT_S = 10.0
 MAX_SINGLE_QUERY_COST = 1000.0          # S6: a single query may not exceed 1,000 points
 MIN_CHANGES = 250                       # a long read looks at this many changed orders, or at a quarter of its own
+PATIENCE = 3                            # refusals of one page before a smaller one is tried
 RETRY_STATUSES = frozenset({500, 502, 503, 504})
 
 
@@ -59,9 +60,19 @@ class _Retry(Exception):
 
 
 class _Throttled(Exception):
-    def __init__(self, wait_s: float):
+    def __init__(self, wait_s: float, fits: float = 0.0):
+        """``fits``: the share of the query's price that was free; 0 when Shopify did not say."""
         super().__init__("throttled")
-        self.wait_s = wait_s
+        self.wait_s, self.fits = wait_s, fits
+
+
+class _LessAtOnce(Exception):
+    """Refused for points again and again although some are free: somebody else uses the shop's points, so waiting does
+    not bring enough. ``first`` nodes would have fitted into what was free."""
+
+    def __init__(self, first: int):
+        super().__init__("less at once")
+        self.first = first
 
 
 class _TooCostly(Exception):
@@ -125,6 +136,12 @@ class OrdersRead:
     shop_timezone: Optional[str] = None                 # as Shopify gives it, unchecked; None: not asked, or refused
 
 
+def _free_share(cost: Optional[m.Cost]) -> float:
+    if cost is None or not cost.requestedQueryCost:
+        return 0.0
+    return cost.throttleStatus.currentlyAvailable / cost.requestedQueryCost
+
+
 def _throttle_wait(cost: Optional[m.Cost]) -> float:
     if cost is None or cost.requestedQueryCost is None:
         return MIN_THROTTLE_WAIT_S
@@ -157,6 +174,8 @@ class ShopifySession:
         self._token: Optional[Secret] = None
         self.catalog_reads = catalog_reads
         self._clock = clock
+        self._answer_s = 0.0                                 # how long the last answer took
+        self._short = 0                                      # pages in a row after which the points did not reach
         self.shop_timezone: Optional[str] = None
         self.stats = ReadStats()
 
@@ -191,6 +210,7 @@ class ShopifySession:
                 raise StoreError("STORE_CONFIG_INVALID")        # never read without a hard deadline
             pool._network_backend = DeadlineBackend(self._mono, self._end, resolver=self._resolver)
         self.stats.requests += 1
+        asked_at = self._mono()
         try:
             with httpx.Client(timeout=httpx.Timeout(min(self._timeout, max(self._left(), 0.001))),
                               transport=transport, follow_redirects=False, trust_env=False) as client:
@@ -208,6 +228,7 @@ class ShopifySession:
                         chunks.append(chunk)
                     picked = {"content-type": resp.headers.get("content-type", ""),
                               "x-shopify-api-version": resp.headers.get("x-shopify-api-version")}
+                    self._answer_s = self._mono() - asked_at
                     return resp.status_code, picked, b"".join(chunks)
         except StoreError:
             raise
@@ -218,8 +239,9 @@ class ShopifySession:
         except Exception:                                           # anything else is a malformed exchange
             raise StoreError("STORE_RESPONSE_INVALID") from None
 
-    def _with_retries(self, once: Callable[[], object]):
-        """Run ``once`` with bounded throttle waits and bounded retries of transport failures / 5xx."""
+    def _with_retries(self, once: Callable[[], object], first: int = 1):
+        """Run ``once`` with bounded throttle waits and bounded retries of transport failures / 5xx. ``first``: the
+        nodes it asks for; from the PATIENCE-th refusal on, fewer are asked for when fewer would fit."""
         throttles = unavailable = 0
         while True:
             try:
@@ -227,6 +249,8 @@ class ShopifySession:
             except _Throttled as t:
                 throttles += 1
                 self.stats.throttle_waits += 1
+                if throttles >= PATIENCE and 1 <= int(t.fits * first) < first:
+                    raise _LessAtOnce(int(t.fits * first)) from None
                 if throttles > self._max_throttle:
                     raise StoreError("STORE_THROTTLED") from None
                 self._wait(t.wait_s)
@@ -316,7 +340,7 @@ class ShopifySession:
             if env.errors:
                 codes = {(e.extensions.code if e.extensions else None) for e in env.errors}
                 if "THROTTLED" in codes:
-                    raise _Throttled(_throttle_wait(cost))
+                    raise _Throttled(_throttle_wait(cost), _free_share(cost))
                 if soft and not codes & {"SHOP_INACTIVE", "MAX_COST_EXCEEDED", "INTERNAL_SERVER_ERROR"}:
                     raise _FormRefused("customer_field_access_denied" if "ACCESS_DENIED" in codes
                                        else "customer_field_refused")
@@ -338,7 +362,7 @@ class ShopifySession:
                 raise StoreError("STORE_RESPONSE_INVALID")
             return parsed, cost
 
-        return self._with_retries(once)
+        return self._with_retries(once, variables.get("first", 1))
 
     def preflight(self, *, zone: bool = False) -> m.PreflightData:
         """Scopes, shop identity and currency, before any order is read. ``zone``: the shop's time zone too, into
@@ -506,10 +530,11 @@ class ShopifySession:
         size = known or m.ORDERS_PAGE_SIZE                   # the page size of the form in use
         drop_to: Optional[int] = None                        # plain form on its first, normal size: if refused, here
         old_cursor = part.cursor is not None                 # from an earlier step: Shopify may not know it any more
+        step = size                                          # what the free points allow, at most ``size`` (_pace)
         while not part.done:
             self._check_alive()
             count = len(read.ids) if name == ORDERS else part.nodes
-            want = max(1, min(size, max_orders - count))
+            want = max(1, min(step, size, max_orders - count))
             query, model = m.orders_form(form)
             may_drop = any(oq.GROUPS[g].soft for g in form)
             soft = may_drop and not read.notes.get("given_up")        # one search in a read: later errors are errors
@@ -533,6 +558,7 @@ class ShopifySession:
                     next_forms, refused_why = oq.narrower(form), e.reason
                 form = next_forms.pop(0)
                 size, drop_to = self._plain_start(safe, None)
+                step = size
                 self.stats.page_size_final = size
                 continue
             except _TooCostly as e:
@@ -541,6 +567,7 @@ class ShopifySession:
                         next_forms, refused_why = oq.narrower(form), "customer_query_too_costly"
                     form = next_forms.pop(0)
                     size, drop_to = self._plain_start(safe, e.requested)
+                    step = size
                     self.stats.page_size_final = size
                     continue
                 if drop_to is not None:                       # the plain form's one refusal at its normal size
@@ -554,6 +581,9 @@ class ShopifySession:
                     raise StoreError("STORE_QUERY_TOO_COSTLY") from None
                 size = max(1, size // 2)
                 self.stats.page_size_final = size
+                continue
+            except _LessAtOnce as e:
+                step, self._short = e.first, PATIENCE
                 continue
             old_cursor = False
             self.stats.pages += 1
@@ -573,14 +603,24 @@ class ShopifySession:
             self._keep(read, name, conn.nodes, form=form, cursor=cursor, done=not more or cut is not None, cut=cut,
                        size=size)
             if not part.done:
-                self._pace(cost)
+                step = self._pace(cost, want, size)
 
-    def _pace(self, cost: Optional[m.Cost]) -> None:
-        """Wait before the bucket runs dry, not after."""
-        if cost is not None and cost.requestedQueryCost is not None:
-            deficit = cost.requestedQueryCost - cost.throttleStatus.currentlyAvailable
-            if deficit > 0:
-                self._wait(min(MAX_THROTTLE_WAIT_S, deficit / cost.throttleStatus.restoreRate))
+    def _pace(self, cost: Optional[m.Cost], want: int, size: int) -> int:
+        """The size of the next page, at most ``size``, after waiting for the points it needs: before the bucket runs
+        dry, not after. Shopify wants the price a page could have, twenty times what it then costs, to be free before
+        it answers. When that is short once, we wait; when it is short again, somebody else uses the shop's points and
+        they do not come back by waiting, so the page is the one that brings the most orders a second."""
+        if cost is None or cost.requestedQueryCost is None:
+            return size
+        free, rate = cost.throttleStatus.currentlyAvailable, cost.throttleStatus.restoreRate
+
+        def wait(n: int) -> float:
+            return max(0.0, (cost.requestedQueryCost * n / want - free) / rate)
+        self._short = self._short + 1 if wait(size) else 0
+        step = size if self._short < 2 else min(range(size, 0, -1), key=lambda n: (wait(n) + self._answer_s) / n)
+        if wait(step):
+            self._wait(min(MAX_THROTTLE_WAIT_S, wait(step)))
+        return step
 
     @staticmethod
     def _plain_start(safe: int, refused_cost: Optional[float]) -> tuple[int, Optional[int]]:
@@ -603,18 +643,22 @@ class ShopifySession:
         a cap: a cap reached is ``truncated_by``, so the caller can mark the part incomplete."""
         read = kept if kept is not None else _unkept(self._clock())
         old_cursor = read.part(field_name).cursor is not None
+        step = page_size
         while not (part := read.part(field_name)).done:
             self._check_alive()
             if self.stats.cost_points >= max_cost_points:
                 self._keep(read, field_name, [], cursor=part.cursor, done=True, cut="cost_budget", size=page_size)
                 break
             size = part.size or page_size
-            want = max(1, min(size, max_items - part.nodes))
+            want = max(1, min(step, size, max_items - part.nodes))
             try:
                 data, cost = self._graphql(query, {"first": want, "after": part.cursor}, model, soft=old_cursor)
             except _FormRefused:                             # the cursor of an earlier step: this list again, whole
                 old_cursor = False
                 read.forget(field_name)
+                continue
+            except _LessAtOnce as e:
+                step, self._short = e.first, PATIENCE
                 continue
             except _TooCostly:
                 if size == 1:
@@ -634,7 +678,7 @@ class ShopifySession:
             self._keep(read, field_name, conn.nodes, cursor=cursor, done=not more or cut is not None, cut=cut,
                        size=size)
             if not part.done:
-                self._pace(cost)
+                step = self._pace(cost, want, size)
         return ConnectionRead(nodes=[n for p in read.pages(field_name) for n in _parsed(model, field_name, p)],
                               truncated_by=read.part(field_name).cut)
 

@@ -80,6 +80,7 @@ class Metered(FakeShopify):
     latency: float = 0.3
     events: list = field(default_factory=list)              # (seconds from the start, what happens to the store)
     cursor_life: float | None = None                        # a cursor older than this is refused
+    shared: float | None = None                             # another program leaves at most this many points free
     cheap: bool = False                                     # every query fits: pages of ten, for tests about size only
     before: Callable | None = None                          # (self, query, variables) -> an answer instead, or None
     catalog: dict = field(default_factory=dict)
@@ -167,6 +168,8 @@ class Metered(FakeShopify):
             self.events.pop(0)[1](self)
         self.left = min(self.bucket, self.left + (self.clock.t - self.changed) * self.rate)
         self.changed = self.clock.t
+        if self.shared is not None:
+            self.left = min(self.left, self.shared)
         body = json.loads(request.content)
         query, v = body["query"], body.get("variables") or {}
         if self.before is not None and (instead := self.before(self, query, v)) is not None:
