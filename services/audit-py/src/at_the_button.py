@@ -10,7 +10,8 @@ invoice and the payment, and a store that grew, or a right that went, would make
   not_now       we cannot say it now: no answer, or a read that waits for its turn
 
 The first three close a page that is open from an earlier press (``cannot_run``): nobody pays for an audit that we cannot
-run at that moment. First the scan is tried (``Audit.ready``), then the store is measured, both within ``LIMIT_S``.
+run at that moment. First all that is ours is asked (``before_money.are_we_ready``), then the store is measured, together
+within ``LIMIT_S``.
 
 An answer counts for ten minutes, whatever it was: who presses again and again does not use up the store's questions of
 the day. A question and its answer are one record, because the question changes nothing anywhere.
@@ -26,6 +27,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 
 import states as st
+from before_money import IN_ALL_S, are_we_ready
 from book import Call, Job
 from errors import LookAgain
 from net_detection import HOUR, QUIET, WAIT
@@ -37,6 +39,7 @@ if TYPE_CHECKING:
 STORE_NO, STORE_RIGHT, OUR_SIDE, NOT_NOW = "store_no", "store_right", "our_side", "not_now"
 LIMIT_S = 20.0  # the client is waiting, and the portal gives the whole press one minute
 SILENT = "silent"
+NOTHING_TO_MEASURE = {"readable": "yes"}  # a site audit
 REFUSED = "STORE_REFUSED_AT_PAYMENT"
 WATCH_S = 600.0
 AN_ANSWER_COUNTS = timedelta(minutes=10)
@@ -44,14 +47,12 @@ IS_NEWS = timedelta(days=1)  # so long Andre's list shows a press that got no pa
 
 
 def store_says(look: Worker, j: Job) -> str | None:
-    if j.product == "site_audit":  # nothing to measure
-        return None
     last = [c for k, c in list(j.calls.items()) if ":measure" in k][-1:]
     fresh = last and look.now() - (last[0].at or look.now()) < AN_ANSWER_COUNTS
     if fresh and last[0].answer in ("yes", "no", "later"):
         return _word(last[0])
     silent_before = fresh and last[0].answer == SILENT
-    got = _asked(look, j)
+    got = _asked(look, j, LIMIT_S, portal=False)
     look._fresh(j)
     if got[0] == SILENT and silent_before:  # pressing again and again while nobody answers is one record
         return NOT_NOW
@@ -64,18 +65,18 @@ def _record(look: Worker, j: Job, answer: str, code: str, facts: dict) -> Call:
     return j.calls[key]
 
 
-def _asked(look: Worker, j: Job) -> tuple[str, str, dict]:
-    plug, until = look.near.audits[j.product], time.monotonic() + LIMIT_S
+def _asked(look: Worker, j: Job, limit: float, portal: bool = True) -> tuple[str, str, dict]:
+    plug, until = look.near.audits[j.product], time.monotonic() + limit
     try:
-        wrong = look._ask(j, "audit", lambda: plug.ready(LIMIT_S))
-        if ours := [w for w in wrong if w in SCAN_SETUP]:
-            return "later", ours[0], {"wrong": ours}
-        if wrong:
-            return SILENT, wrong[0], {}
+        ready = are_we_ready(look.near, j.product, lambda who, fn: look._ask(j, who, fn), limit, portal)
+        if ready.faults:
+            return "later", ready.faults[0], {"wrong": ready.faults}
+        if ready.silent:
+            return SILENT, ready.silent.code, {}
         left = until - time.monotonic()
         if left < 1:
             return SILENT, "NO_ANSWER", {}
-        return "yes", "", look._ask(j, "audit", lambda: plug.measure(j.client, left)) or {}
+        return "yes", "", look._ask(j, "audit", lambda: plug.measure(j.client, left)) or NOTHING_TO_MEASURE
     except NotYet as n:
         return "later", n.code, {}
     except No as n:
@@ -115,7 +116,7 @@ def hold_for_us(look: Worker, j: Job) -> None:
     asked = _asked_here(j)[-1].at or look.now()
     wait = WAIT.get(fault, HOUR)
     if j.asked_again or look.now() - asked >= wait:
-        got = _asked(look, j)
+        got = _asked(look, j, IN_ALL_S)
         look._fresh(j)
         _record(look, j, *got)
         if j.asked_again:
@@ -133,7 +134,7 @@ def _fault_of_ours(j: Job) -> str | None:
 
 
 class Watch:
-    """While a payment page is open: would a scan still run? One question in ten minutes for all pages together. A fault
+    """While a payment page is open: are we still ready for his money? One question in ten minutes for all pages together. A fault
     is written down in each of their jobs, as if he had pressed, and the job's own look closes the page. The stores are
     not measured here. ``open`` is Finance's word of the last look, and every page that a press asks for."""
 
@@ -144,17 +145,16 @@ class Watch:
 
     def tick(self, worker: Worker) -> None:
         jobs = worker.book.jobs
-        mine = [i for i in list(self.open) if jobs[i].state == st.PAYMENT and jobs[i].product == "store_audit"]
+        mine = [i for i in list(self.open) if jobs[i].state == st.PAYMENT]
         if not mine or not worker.time.sure or worker.time.counted() < self._next:
             return
         self._next = worker.time.counted() + WATCH_S
         at = worker.now()
-        try:
-            wrong = worker.near.audits["store_audit"].ready(LIMIT_S)
-        except (No, NotYet, Silent):
-            return
-        if ours := [w for w in wrong if w in SCAN_SETUP]:
-            for job_id in mine:
+        scan = any(jobs[i].product == "store_audit" for i in mine)
+        found = are_we_ready(worker.near, "store_audit" if scan else jobs[mine[0]].product).faults
+        for job_id in mine:
+            store = jobs[job_id].product == "store_audit"
+            if ours := [w for w in found if store or w not in SCAN_SETUP]:  # a site audit needs no scanner
                 self._found[job_id] = (at, ours)
                 worker.stir(job_id)
 

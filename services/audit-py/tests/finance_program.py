@@ -35,7 +35,10 @@ class Finance:
     def new(self, now: str, card: str = "1") -> None:
         """Another Finance, empty, behind the same address: a start of the process takes seconds."""
         folder = Path(tempfile.mkdtemp(dir=self.folder))
-        self.x = self.si.make(self.si.keys.__wrapped__(folder), FIN_CARD_PREPAYMENTS=card)
+        back = "https://portal.example.com/pay/back"  # the portal's page, as in production
+        self.si.SUCCESS = self.si.CANCEL = back
+        env = {"FIN_STRIPE_SUCCESS_URL": back, "FIN_STRIPE_CANCEL_URL": back, "FIN_CARD_PREPAYMENTS": card}
+        self.x = self.si.make({**self.si.keys.__wrapped__(folder), **env})
         self.sim, self.legal = self.x.sim, self.x.f["legal"]
         self.legal.sow_prices = {}
         self.time(now)

@@ -80,6 +80,10 @@ class HttpFinance:
             raise meaning(codes(a), conflict)
         raise Silent(f"FINANCE_ANSWERS_{a.status}")
 
+    def setup(self, limit: float | None = None) -> dict:
+        """Read with the portal's address beside it (``before_money.money_wrong``)."""
+        return self._ask("GET", "audit-desk/money-setup", min(limit or READ_S, READ_S))
+
     def draft(self, request_id: str, body: dict) -> dict:
         """The invoice this request made, now or before. Its figures are read in the status, not here."""
         answer = self._ask(

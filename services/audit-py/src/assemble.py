@@ -15,6 +15,7 @@ from founder import FounderGate
 from kept_files import CannotSay, KeptFiles, Refusal
 from ledger import Ledger
 from local_parts import LocalFiles
+from net_portal import Knock
 from pay_desk import PortalDesk
 from ports import Neighbours
 from settings import Settings
@@ -41,6 +42,7 @@ def open_desk(
     *,
     link_key: bytes,
     portal_token: str,
+    knock: Knock | None = None,
     killed: Callable[[str], bool] = lambda job: False,
     settings: Settings = Settings(),
     andre: str | None = None,
@@ -52,7 +54,7 @@ def open_desk(
             data_dir, ledger, local, founder, clock, prices, killed, link_key=link_key, settings=settings, andre=andre
         )
         try:
-            return Office(desk, PortalDesk(desk.links, desk.pay, portal_token), files)
+            return Office(desk, PortalDesk(desk.links, desk.pay, portal_token, knock), files)
         except BaseException:
             desk.close()
             raise

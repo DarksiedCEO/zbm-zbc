@@ -60,6 +60,10 @@ def order(order_id="order-0001", client="shop-1", product="store_audit", **more)
     }
 
 
+ORIGIN = "https://portal.example.com"
+BACK = ORIGIN + "/pay/back"
+
+
 class World:
     """What is true outside. It outlives every restart of the service."""
 
@@ -101,6 +105,8 @@ class World:
         self.size: dict = {}
         self.tried: set[str] = set()
         self.wrong_setup: list[str] = []  # what a dry run of the scan finds
+        self.wrong_portal: list[str] = []
+        self.money_setup = {"stripe_incoming": True, "events": "ok", "success_url": BACK, "cancel_url": BACK}
         self.andre: str | None = None
         self.late: set[str] = set()
         self.heard, self.says_time = 0, True  # how often the ledger was asked for the time only
@@ -148,6 +154,7 @@ class World:
             MailS(self),
             FilesS(self),
             {"store_audit": StoreAudit(DetectionS(self), OrchestratorS(self)), "site_audit": SiteAudit(SeoS(self))},
+            PortalS(self),
         )
         self.neighbours(near)
         desk = AuditDesk(
@@ -442,7 +449,17 @@ class ComplianceS(_S):
         )
 
 
+class PortalS(_S):
+    origin = ORIGIN
+
+    def wrong(self, limit=None):
+        return self.w.step("portal.wrong", lambda: list(self.w.wrong_portal))
+
+
 class FinanceS(_S):
+    def setup(self, limit=None):
+        return self.w.step("finance.setup", lambda: dict(self.w.money_setup))
+
     def draft(self, request_id, body):
         def effect():
             if request_id in self.w.by_request:

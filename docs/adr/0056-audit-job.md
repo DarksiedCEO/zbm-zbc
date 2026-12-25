@@ -73,6 +73,11 @@ approves, pays, refunds or signs.
     hourly (a used-up budget: every six hours) or when Andre says `continue`. While any payment page is open, the worker asks the dry run
     once in ten minutes for all of them together (`at_the_button.Watch`); a known fault is recorded in each of their jobs and closes the
     page. A silence does nothing, and the stores are not measured there.
+19. **One place knows whether we are ready for money** (`src/before_money.py`, `are_we_ready`): the dry run of 16, the two return addresses
+    at Stripe and whether Stripe's events reach Finance (`GET /fin/v1/audit-desk/money-setup`), and whether the portal opens our links. It is
+    asked before each new invoice, at the button (without the portal: he has just come through it), every ten minutes for all open pages,
+    and hourly while an order is held for one of its faults. No event yet (`never`) is no fault; `silent` counts from one hour after a page
+    ended, `refused` from five minutes. A 404 or 503 that the portal or the orchestrator did not write itself is a silence.
 
 ## Wiring in this version
 `open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `PortalDesk` (the portal's

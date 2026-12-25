@@ -91,6 +91,48 @@ WORDS: dict[str, Plain] = {
         "Have the test switched on at the scanner.",
         NO_INVOICE,
     ),
+    "PORTAL_PAGES_OFF": Plain(
+        "Our own setup is missing: the portal has no report page and no payment page",
+        "A client would have got a link to pay and to read his report, and found nothing behind it.",
+        "Have the portal's three settings for the audit desk set.",
+        NO_INVOICE,
+    ),
+    "PORTAL_LINK_KEY_DIFFERS": Plain(
+        "Our own setup is wrong: the portal does not accept our links",
+        "The portal and the audit desk hold different keys. Every link we send would have shown an error page.",
+        "Have the same link key set at both.",
+        NO_INVOICE,
+    ),
+    "PORTAL_CANNOT_ASK_THE_DESK": Plain(
+        "Our own setup is wrong: the portal does not reach the audit desk",
+        "The portal knows our links and cannot ask the desk what is behind them. Its address or token is wrong.",
+        "Have the desk's address and token set at the portal.",
+        NO_INVOICE,
+    ),
+    "STRIPE_IS_OFF": Plain(
+        "Our own setup is missing: Finance has no connection to Stripe",
+        "Without it no client can pay by card or bank on our page.",
+        "Have it switched on at Finance.",
+        NO_INVOICE,
+    ),
+    "STRIPE_RETURN_ADDRESS_WRONG": Plain(
+        "Our own setup is wrong: Stripe would send clients back to the wrong page",
+        "After he has paid, a client would have landed on another page than ours, or on an error.",
+        "Have both return addresses at Finance set to the portal's page.",
+        NO_INVOICE,
+    ),
+    "STRIPE_EVENTS_REFUSED": Plain(
+        "Our own setup is wrong: Finance does not accept what Stripe reports",
+        "Stripe reports each payment to us, signed with a secret. Finance holds another secret and refuses the reports.",
+        "Have the secret of our endpoint at Stripe set at Finance, then send the last report again from Stripe.",
+        NO_INVOICE,
+    ),
+    "STRIPE_EVENTS_SILENT": Plain(
+        "Our own setup is wrong: nothing that Stripe reports reaches us",
+        "A payment page ended more than an hour ago, and Stripe's report about it never came.",
+        "Have our endpoint at Stripe checked, then send the last report again from there.",
+        NO_INVOICE,
+    ),
     "LEDGER_REFUSED": Plain(
         "Our own setup is wrong: the ledger does not know the scanner",
         "The scanner's token for the ledger is not the right one. A paid scan would have failed.",

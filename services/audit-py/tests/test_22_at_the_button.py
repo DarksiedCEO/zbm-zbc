@@ -207,8 +207,7 @@ def test_the_answer_is_known_after_a_restart(w, pays):
 
 def test_a_site_audit_has_nothing_to_measure(w):
     desk, job = at(w, "PAYMENT", product="site_audit")
-    records = len(desk.log.records)
-    assert press(desk, job) is None and len(desk.log.records) == records
+    assert press(desk, job) is None and asked(w) == 0
 
 
 def test_the_client_waits_twenty_seconds_and_no_longer(monkeypatch):

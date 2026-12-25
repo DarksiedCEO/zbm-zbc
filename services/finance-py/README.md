@@ -93,6 +93,13 @@ W3-2 / W3-5).
 - `POST /fin/v1/invoices/{id}/stripe-checkout/close`: the order is over: every open page of the invoice is closed at Stripe,
   nothing else (no void, no refund). `pages` is what Stripe says now, never what was asked: `closed`, `paid`, `being_paid`;
   503: not sure, ask again. The same id asked again closes what is open then. It needs no ALLOW and no SOW in force.
+- `GET /fin/v1/audit-desk/money-setup`: our own payment setup, asked before a client gets an invoice: the two addresses
+  Stripe sends clients back to (the desk knows the portal and compares), and `events`: `ok`, `never` (none yet, none due),
+  `refused` (a page is over for five minutes, no signed event came since it was made, and the last two deliveries or more were not signed
+  with `FIN_STRIPE_WEBHOOK_SECRET`; the count is in memory only) or
+  `silent` (a payment page ended more than an hour ago and no signed event came since it was made). Asks nobody, writes
+  nothing, names no client (`src/svc_money_setup.py`). The hourly job opens a break for Andre (`stripe_events_missing`) at
+  `refused` or `silent`; it ends by itself with the next signed event.
 - `POST /fin/v1/invoices/{id}/audit-status`, body `{}` (anything else: 422): a POST because it asks Stripe and books what
   Finance had not heard of; repeat it freely, every answer is new. **Act only on `deliver_ok`**.
   True only if exactly the price is here now and nothing is open, held, pending, unread or unclear, AND

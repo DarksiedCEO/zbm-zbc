@@ -533,6 +533,7 @@ def causes():
     import ast
     from pathlib import Path
 
+    import before_money
     import net_detection
     import net_finance
     import our_rules
@@ -555,7 +556,7 @@ def causes():
                 stays |= {n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant)}
     told = {"stop", "reject", "NEW_ADDRESS", "DEADLINE", "MONEY_ARRIVED", "PAID", "ISSUED"}
     found |= {w for w in stays if isinstance(w, str) and w.isupper()} - told
-    found = {w for w in found if w.isupper()} | net_finance.ANDRE | ports.SCAN_SETUP  # not a compared word like "none"
+    found = {w for w in found if w.isupper()} | net_finance.ANDRE | ports.SCAN_SETUP | before_money.WRONG  # not a compared word like "none"
     return (
         found
         | (set(net_detection.WAIT) - net_detection.QUIET)

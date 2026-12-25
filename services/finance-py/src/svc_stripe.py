@@ -677,6 +677,7 @@ class StripeMixin:
         done = self._job_close_pages(prefix, refused_ids)
         self.check_stripe_key()
         self._count_quiet_reads()
+        self.check_stripe_events()
         return {**done, "refused_clients": refused_clients, "activation_unknown": unknown,
                 "activation_checked": len(clients), "holds_released": released, "holds_changed": converted + upgraded}
 
@@ -739,6 +740,7 @@ class StripeMixin:
             ok = port.verify_event(payload, signature, int(self._now().timestamp())) is True
         except Exception:  # noqa: BLE001 - an adapter that raises has not verified anything
             ok = False
+        self._signature_seen(ok)
         if not ok:
             raise Refused("Stripe event signature not verified", [R.item(
                 STRIPE_DEP, "the Stripe-Signature did not verify (wrong secret, stale or altered body)")])

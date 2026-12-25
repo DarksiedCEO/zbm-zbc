@@ -33,6 +33,7 @@ from net_ledger import HttpLedger
 from net_legal import HttpLegal
 from net_mail import HttpMail
 from net_orchestrator import HttpOrchestrator
+from net_portal import HttpPortal, Knock
 from plugs import StoreAudit
 from ports import Neighbours
 from store import StoreCorrupt
@@ -65,6 +66,7 @@ def stopped_by_file(folder: str) -> Callable[[str], bool]:
 
 def build(c: config.Config) -> tuple[Office, AndreDesk]:
     s, u = c.secrets, c.urls
+    knock, link_key = Knock(), s["AUDIT_LINK_KEY"].encode()  # one for both: who asks, and who hears the question
     store = StoreAudit(
         HttpDetection(u["AUDIT_DETECTION_URL"], c.detection_key_id, c.detection_key),
         HttpOrchestrator(u["AUDIT_ORCHESTRATOR_URL"], s["AUDIT_ORCHESTRATOR_TOKEN"]),
@@ -78,6 +80,7 @@ def build(c: config.Config) -> tuple[Office, AndreDesk]:
         mail=HttpMail(u["AUDIT_MAIL_URL"], c.mail_key, c.mail_from, c.portal_origin, c.reply_to, c.settings.link_days),
         files=None,  # type: ignore[arg-type]  # ``open_desk`` puts the folder's own in
         audits={"store_audit": store},
+        portal=HttpPortal(c.portal_origin, link_key, knock),
     )
     others = [v for k, v in s.items() if k != "AUDIT_ANDRE_APPROVAL_TOKEN"]
     office = open_desk(
@@ -87,8 +90,9 @@ def build(c: config.Config) -> tuple[Office, AndreDesk]:
         FounderGate.build(s["AUDIT_ANDRE_APPROVAL_TOKEN"], s["AUDIT_SERVICE_TOKEN"], others),
         SystemClock(),
         c.prices,
-        link_key=s["AUDIT_LINK_KEY"].encode(),
+        link_key=link_key,
         portal_token=s["AUDIT_PORTAL_TOKEN"],
+        knock=knock,
         killed=stopped_by_file(c.data_dir),
         settings=c.settings,
         andre=c.andre,

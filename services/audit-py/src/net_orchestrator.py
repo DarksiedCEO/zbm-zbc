@@ -31,8 +31,9 @@ class HttpOrchestrator:
         a = self._net.ask("POST", "/revenue-recovery/dry-run", limit=limit or DRY_RUN_S)
         if a.status == 401:
             return ["ORCHESTRATOR_REFUSED"]
-        if a.status == 404 or (a.status == 403 and reason_of(a, "reason") == "DRY_RUN_OFF"):
-            return ["DRY_RUN_OFF"]  # 404: a program from before it
+        older = a.status == 404 and a.body.strip() == b"404 page not found"  # Go's own; the host in front says it otherwise
+        if older or (a.status == 403 and reason_of(a, "reason") == "DRY_RUN_OFF"):
+            return ["DRY_RUN_OFF"]
         if a.status == 403:  # its guard, the only one there that says so without a reason
             return ["ORCHESTRATOR_NOT_BY_THE_EDGE"]
         if a.status != 200:
