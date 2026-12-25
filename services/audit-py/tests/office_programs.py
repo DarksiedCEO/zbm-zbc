@@ -28,6 +28,8 @@ REFUSED = {
     "seed_pinned": True,
     "sanctions_grounded": None,
     "sanctions_ground": None,
+    "rules_over": [],
+    "rules_soon_over": [],
 }
 ALLOWED = {
     **REFUSED,

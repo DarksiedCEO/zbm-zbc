@@ -302,6 +302,10 @@ class House:
     def andre(self, what: str, **more) -> None:
         tap(self.desk, what, self.job, self.desk.book.jobs[self.job].n, **more)
 
+    def allowance(self) -> dict:
+        """What the job's own client is told by Compliance."""
+        return self.desk.near.compliance.read(CLIENT)
+
     @property
     def store_reads(self) -> int:
         """Questions for orders since the measuring, which was before the invoice."""
@@ -490,8 +494,8 @@ def test_on_todays_date_with_a_renewed_register(house):
 @pytest.mark.parametrize("house", [f"{OVER}T00:00:00+00:00"], indirect=True, ids=["over"])
 def test_a_rule_that_is_over_stops_the_order_before_the_invoice(house):
     """NOT solved between the two sides, pinned here: Andre hears that Compliance does not allow this client, which is not so.
-    It is our own rule that is over, for every client. Neither its name nor the way to renew it reaches the audit job:
-    Compliance says ``andre_review``, as for a sanctions hit."""
+    It is our own rule that is over, for every client. Compliance's read names it (``rules_over``); the job does not look at
+    that yet."""
     house.until("CONTRACT")
     house.signs()
     assert house.compliance.search() == 200
@@ -500,7 +504,9 @@ def test_a_rule_that_is_over_stops_the_order_before_the_invoice(house):
     assert house.finance.invoices() == [] and house.letters == []
     (mail,) = [m for m in house.mail.to(ANDRE_READS) if "[NOT_ALLOWED]" in m["text"]]
     assert house.compliance.expired() == ["US-OFAC-04"] and "US-OFAC-04" not in mail["text"]
+    assert (house.allowance()["rules_over"], house.allowance()["rules_soon_over"]) == (["US-OFAC-04"], [])
     house.compliance.renew()
+    assert house.allowance()["rules_over"] == []
     house.until("ACCESS")                                                                   # by itself, within the hour
 
 
@@ -508,6 +514,7 @@ def test_a_rule_that_is_over_stops_the_order_before_the_invoice(house):
 def test_a_client_who_paid_as_a_rule_ended_waits_and_goes_on_by_himself_after_the_renewal(house):
     house.to_payment()
     pressed = house.presses()
+    assert house.allowance()["rules_soon_over"] == [{"id": "US-OFAC-04", "over_from": OVER}]    # a day ahead
     house.passes(hours=3)
     assert house.compliance.expired() == []
     house.finance.pay(url=pressed.headers["location"])
