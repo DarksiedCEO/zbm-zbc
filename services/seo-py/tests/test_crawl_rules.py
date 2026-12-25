@@ -283,10 +283,13 @@ def test_redirects_in_a_row() -> None:
     host = "http://www.shop.test"
     setting = [a for i in range(2, 5) for a in (answer(f"{host}/lamp-{i}/", 301, to=f"/lamp-{i}/"),
                                                 answer(f"/lamp-{i}/", 301, to=f"/lamp-{i}"))]
-    assert [len(p) for p in found(crawl(*setting))["redirect_chain"]] == [3]
-    named = [answer("/c1", 301, to="/c2", found_by="canonical"), answer("/c2", 301, to="/lamp-2", found_by="redirect")]
-    assert found(crawl(*named)) == {}, "only a canonical names it: no visitor takes this way"
+    ways = tuple(link("/", f"{host}/lamp-{i}/", 301) for i in range(2, 5))
+    assert [len(p) for p in found(crawl(*setting, links=ways))["redirect_chain"]] == [3]
+    named = [answer("/c1", 301, to="/c2"), answer("/c2", 301, to="/lamp-2")]
+    assert found(crawl(*named)) == {}, "no link leads there, so no visitor takes the detour"
     assert set(found(crawl(*named, links=(link("/", "/c1", 301),)))) == {"redirect_chain"}
+    assert set(found(crawl(named[0] | {"in_sitemap": True}, named[1]))) == {"sitemap_bad_url"}
+    assert set(found(crawl(named[0] | {"depth": 0}, named[1]))) == {"redirect_chain"}, "the address the business gave us"
     circle = [answer("/p", 301, to="/q"), answer("/q", 301, to="/p")]
     assert set(found(crawl(*circle))) == {"redirect_loop"}
     assert state(crawl(answer("/a", 301, to="/nowhere")), "redirect_chain") == State.NOT_JUDGED
@@ -703,7 +706,7 @@ def busy_site() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
              sitemap("/bad.xml", well_formed=False), answer("/s1", 301, to="/s2"), answer("/s2", 301, to="/lamp-2"),
              answer("/lost", 404, in_sitemap=True), answer("/t/1", 0, state="SKIPPED", reason="TRAP_SAME", status=None),
              answer("/gone", 404), answer("/r", 301, to="/r"), answer("/a.css", 404, kind="CHECK")]
-    links = [*LINKS, link("/", "/gone", 404), link("/", "/r", 301), link("/", "http://o.test/", 404, internal=False)]
+    links = [*LINKS, link("/", "/gone", 404), link("/", "/r", 301), link("/", "/s1", 301), link("/", "http://o.test/", 404, internal=False)]
     return pages, links
 
 

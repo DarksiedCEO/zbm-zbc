@@ -54,7 +54,7 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
     "h1_missing": (*CONTENT, "page.extract.headings[].alt"),
     "description_missing": (*CONTENT, "page.extract.descriptions"),
     "huge_page": ("page.wire_bytes", "page.headers"),
-    "redirect_chain": ("link.from", "link.to_key", "page.in_sitemap", "page.found_by"),
+    "redirect_chain": ("link.from", "link.to_key"),
     "sitemap_unreadable": ("page.sitemap",),
     "sitemap_bad_url": ("page.in_sitemap",),
     "robots_sitemap_dead": ROBOTS,
@@ -76,7 +76,7 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
 
 
 # Read when it is there; older records do not have it, and the rules then go by ``render`` alone.
-OPTIONAL = frozenset({"page.absence_judgeable", "page.found_by", "page.extract.forms[].submit_buttons",
+OPTIONAL = frozenset({"page.absence_judgeable", "page.extract.forms[].submit_buttons",
                       "page.extract.forms[].submit_buttons_disabled", *ROBOTS})
 Tree = dict[str, tuple[str, bool, "Tree"]]
 
