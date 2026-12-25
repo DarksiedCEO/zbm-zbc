@@ -88,7 +88,12 @@ W3-2 / W3-5).
   order = same order number, whatever its spelling; without a number, the same SOW version or acceptance. So instalments and
   other work (another line code) under one SOW are fine, a second full bill is a 409. An invoice of the audit desk is always
   the whole price and stands alone. No readable price: one invoice. Legal silent: the desk gets no draft, nobody gets an
-  approval where another invoice could be doubled. Monthly invoices (retainer, subscription) are not covered.
+  approval where another invoice could be doubled.
+  **No single invoice is higher than the price its client signed** (Andre, Dec 25, 2026): every caller and kind (service, retainer,
+  subscription, media buy) whose `legal_ref` is a SOW (`sow`, `sow_*`), at the draft and again under the lock at the approval. To
+  bill more the client signs a new SOW. Legal silent: a draft is taken, the approval waits, unless the price was read at the draft.
+  Where Legal can name no price nothing is refused for it; `price_check` on the invoice says what is missing: no price in the SOW,
+  a kind of agreement Legal shows no price for, an MSA or insertion order. ZBC deposits have no such check. Monthly invoices (retainer, subscription) are not covered.
 - `POST /fin/v1/invoices/{id}/stripe-checkout`: the payment page, only for its own invoice, never once money was seen on it.
 - `POST /fin/v1/invoices/{id}/stripe-checkout/replace`: the link went to a wrong address: the old page is closed at Stripe
   first, then a new one. `GET /fin/v1/audit-desk/drafts/{request_id}`: did this draft request make an invoice.

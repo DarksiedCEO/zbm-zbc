@@ -235,7 +235,7 @@ def test_of_two_approvals_at_once_one_issues(st, who, second):  # noqa: F811
     [t.join() for t in ts]
     st.svc._ask_orders = real
     first, = (n for n in codes if codes[n] == 200)
-    assert codes[1 - first] == (409 if who == "audit_desk" and second is REF else 503)      # not asked about the new one: ask again
+    assert codes[1 - first] == (409 if second is REF else 503)      # not asked about the new one: ask again
     assert in_the_way(approve(st, drafts[1 - first]), drafts[first]["invoice_id"])
     assert sum(e["memo_code"] == "F11" for e in st.svc.entries) == 1
 

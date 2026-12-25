@@ -20,7 +20,7 @@ from intelligences import i01_journal as J
 from intelligences import i02_receivables as I2
 from intelligences import i07_reconciliation as I7
 from ledger import derived_id
-from ports import ClientActivation, LegalAnswer, RegisterParameters, StripeSession
+from ports import ClientActivation, LegalAnswer, RegisterParameters, SowPrice, StripeSession
 from service import LA, Gather, InvalidReasons, Op, PostingRefused, Refused, rid, sha, sha_text
 from textguard import banned_words_in
 
@@ -517,6 +517,8 @@ class BooksMixin:
         said = {} if new["invoice_id"] in self.db["invoices"] else self._ask_orders(
             Gather(self, f"draft-orders|{principal}|{request_id}|{iso(self._now())}", "intel_02_receivables",
                    body["client_id"]), new, own=principal != "audit_desk")
+        if principal == "audit_desk":                # ``_desk_draft_check``: exactly the price, asked a moment ago
+            said.setdefault(self._sow_ref(new), SowPrice(True, True, True, M.fmt(I2.lines_total(body["lines"])), sow_number))
         with self.lock:
             if principal == "audit_desk":
                 known = self._desk_known_draft(request_id, body)                 # again, under the lock that drafts
@@ -555,10 +557,11 @@ class BooksMixin:
             now = self._now()
             iid = rid("inv", principal, request_id)
             try:
-                self._order_rule(new, said)
+                check = self._order_rule(new, said)
             except Unavailable:
                 if principal == "audit_desk":
                     raise
+                check = self._signed_price(new, said)
                 # Legal is silent: a draft bills nobody, and Andre's approval asks again and waits for the answer
             inv = {"invoice_id": iid, "entity": body["entity"], "client_id": body["client_id"],
                    "campaign_id": body.get("campaign_id"), "kind": body["kind"],
@@ -578,6 +581,8 @@ class BooksMixin:
             if sow_number:
                 inv["sow_number"] = sow_number
             inv["content_sha256"] = sha({k: v for k, v in inv.items() if k not in ("status", "tax_treatment")})
+            if check:                                # what it was held against, or why not: no part of the invoice's content
+                inv["price_check"] = check
             op = Op(self, f"inv|{iid}", "intel_02_receivables", iid)
             op.record(derived_id("invd", iid), "invoice_drafted", "intel_02_receivables", iid,
                       {"invoice_id": iid, "entity": inv["entity"], "kind": inv["kind"], "total": inv["total"],
@@ -615,9 +620,9 @@ class BooksMixin:
                 reasons += self._counsel_reasons("FIN-CQ-10")
                 reasons += I2.recurring_problems(inv)
         said = self._ask_orders(g, inv) if body["decision"] == "approve" and not reasons else {}
-        if any(not a.available for a in said.values()):
-            reasons.append(R.item("DEPENDENCY_UNAVAILABLE:legal_37", "Legal (37) cannot say for which order this SOW was "
-                                                                     "accepted", rule="FIN-29"))
+        if self._legal_owes(inv, said):
+            reasons.append(R.item("DEPENDENCY_UNAVAILABLE:legal_37", "Legal (37) cannot say for which order and at what "
+                                                                     "price this SOW was accepted", rule="FIN-29"))
         with self.lock:
             inv = self.db["invoices"][invoice_id]
             if inv["status"] != "draft":
@@ -627,7 +632,9 @@ class BooksMixin:
             if reasons:
                 raise Refused("invoice cannot be issued", R.dedupe(reasons), ledger_event_ids=g.events)
             if body["decision"] == "approve":
-                self._order_rule(inv, said)
+                check = self._order_rule(inv, said)
+                if check:
+                    inv = {**inv, "price_check": check}
             now = self._now()
             op = Op(self, f"invdec|{request_id}", "andre", invoice_id, g)
             if body["decision"] == "reject":

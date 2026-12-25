@@ -64,6 +64,10 @@ class MediaMixin:
     def create_media_buy(self, request_id: str, body: dict) -> dict:
         """Andre records a buy (M1, M4, M5); Finance computes the fee and drafts the prepayment invoice from it.
         The invoice is issued only through Andre's normal invoice decision (content hash, Legal, FIN-CQ-11)."""
+        ref = body["legal_ref"]
+        said = self._ask_orders(Gather(self, f"mb-price|{request_id}|{iso(self._now())}", "andre", body["client_id"]), {
+            "invoice_id": "", "entity": "zbm", "kind": I2.MEDIA_KIND, "client_id": body["client_id"], "legal_ref": ref}) \
+            if ("andre", request_id) not in self.idem else {}      # (Legal is asked outside the lock)
         with self.lock:
             key, h, ent = self._idem("andre", request_id, "media-buys", {k: _d(v) for k, v in body.items()})
             if ent:
@@ -104,6 +108,7 @@ class MediaMixin:
                    "status": "draft", "tax_treatment": {"status": "verified" if self.counsel_verified("FIN-CQ-11")
                                                         else "unverified", "basis_row": "FIN-CQ-11"}}
             inv["content_sha256"] = sha({k: v for k, v in inv.items() if k not in ("status", "tax_treatment")})
+            inv["price_check"] = self._order_rule(inv, said)
             op = Op(self, f"mb|{buy_id}", "andre", buy_id)
             op.record(derived_id("mbc", buy_id), "media_buy_created", "andre", buy_id,
                       {"buy_id": buy_id, "client_id": buy["client_id"], "media_type": buy["media_type"],

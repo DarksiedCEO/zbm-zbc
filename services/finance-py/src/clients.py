@@ -390,5 +390,5 @@ class HttpLegal(_Base):
                         return SowPrice(False)
                     return SowPrice(True, True, s["in_force"], s["price"], s["sow_number"])
         except (KeyError, TypeError):
-            return SowPrice(False)
+            return SowPrice(False, unreadable=d is not None)
         return SowPrice(True)

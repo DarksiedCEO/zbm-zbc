@@ -230,6 +230,7 @@ class SowPrice:
     in_force: bool = False
     price: Optional[str] = None                 # the SOW's own price in USD; None = Legal cannot read one
     sow_number: Optional[str] = None            # the order it was accepted for (the acceptance link's number)
+    unreadable: bool = False                    # not available although Legal did answer: nothing in it says what a SOW costs
 
 
 class LegalPort(Protocol):
