@@ -832,6 +832,27 @@ def crash_evidence(**changes):
             "crashed_at": captured_at(15), "matching_email_received": True, "captured_at": captured_at(20), **changes}
 
 
+def own_clock(case):
+    """Round 23 (N29, rt-counterfeit): from here to its end the test has a clock of its own: a millisecond on at each look, and as long as each time.sleep lasts. What the host needs in
+    between does not count, so a file made early in the test does not grow old on a slow host (GUARD_OLDER_THAN_THE_DEPLOYMENT, COMMISSION_NOT_FRESH). Returns [now], which the test may set."""
+    import time
+    from unittest.mock import patch
+    clock, sleep = [_dt.datetime.now(_dt.timezone.utc)], time.sleep
+
+    class Clock(_dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            clock[0] += _dt.timedelta(milliseconds=1)
+            return clock[0].astimezone(tz) if tz else clock[0].replace(tzinfo=None)
+
+    def slept(seconds):
+        clock[0] += _dt.timedelta(seconds=seconds)
+        sleep(seconds)
+    case.enterContext(patch.object(_dt, "datetime", Clock))
+    case.enterContext(patch.object(time, "sleep", slept))
+    return clock
+
+
 def after_record():
     """Round 17: a captured_at more than CAPTURE_SKEW (60 s) after every record written so far and still inside the
     runner's 60 s allowance ahead of now. Both limits are exact, so any wait longer than what the stamp stays below 60 s is enough:

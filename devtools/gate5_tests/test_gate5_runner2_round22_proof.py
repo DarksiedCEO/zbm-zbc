@@ -4,6 +4,7 @@ import ast
 import collections
 import contextlib
 import copy
+import datetime as dt
 import errno
 import io
 import itertools
@@ -654,6 +655,35 @@ class Once(landed.Landed):
     ONE_TIME = ("secret-provision", "compliance-commission")
     status = r18.Base.status
 
+    def setUp(self):
+        """Round 23 (N29): the clock is the test's own, and it is put back with the files of ready() (once). By the host's clock those grew old while the cases ran, and a begin refused for
+        that, not for its case."""
+        super().setUp()
+        self.clock = rs.own_clock(self)
+
+    def once(self, step):
+        """ready(step), then everything as it was then, the clock too."""
+        made, put_back = [], rs.once_made(self, lambda: self.ready(step))
+
+        def again():
+            put_back()
+            made.append(self.clock[0])
+            self.clock[0] = made[0]
+        return again
+
+    def test_the_clock_is_the_tests_own(self):
+        a = sr.dt.datetime.now(dt.timezone.utc)
+        sum(range(10 ** 6))  # the host's time
+        sr.time.sleep(0.05)
+        self.assertEqual(sr.dt.datetime.now(dt.timezone.utc) - a, dt.timedelta(milliseconds=51))
+        again = self.once("secret-provision")
+        again()
+        self.go, made = 0, self.clock[0]
+        self.act("secret-provision", self.files)
+        self.assertGreater(self.clock[0], made)
+        again()
+        self.assertEqual(self.clock[0], made)
+
     def items(self):
         return {k: copy.deepcopy(v) for k, v in vars(self.ks).items() if type(v) is dict}
 
@@ -707,7 +737,7 @@ class Once(landed.Landed):
 
     def test_killed_at_every_call(self):
         for step in self.ONE_TIME:
-            again, at, seen = rs.once_made(self, lambda step=step: self.ready(step)), 0, collections.Counter()
+            again, at, seen = self.once(step), 0, collections.Counter()
             while True:
                 at += 1
 
@@ -741,7 +771,7 @@ class Once(landed.Landed):
     def test_after_go_whatever_is_put_back(self):
         """L17, L18, on the lost-run list: GO given; then what is missing says it: the latch (LOST), or the record (GONE). Railway first; nothing is to be deleted or put back."""
         for step in self.ONE_TIME:
-            again = rs.once_made(self, lambda step=step: self.ready(step))
+            again = self.once(step)
             for only, code in (("heads", GONE), ("onetime", LOST)):
                 again()
                 self.go = 0
