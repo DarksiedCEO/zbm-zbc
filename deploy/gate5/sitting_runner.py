@@ -1349,15 +1349,6 @@ def damaged(name):
              'how': 'put the exact file back into this same directory, from a copy, and give the same command again. Without an exact copy this run is lost: '
                     'give `stop` and contact the coordinator'}]
 
-def another_writing(last):
-    """Round 23 (N23, rt-splitsecond w4_orphan_write): every record in the directory was read and is this run's own (_load_chain judged each before the head), and the head names another
-    writing of the last one: the files are right, the key store is not. (A head behind the files: all_damage says it.) last: the number of the last record."""
-    return [{'the_key_store': 'it names another writing of rec-%04d.json than the one in this directory. The file here is right and this run\'s own, and so is every other one: keep all of them '
-                              'and put nothing back' % last,
-             'what_happened': 'a command was killed while the keychain waited (for its password, say), the same command was given again, and the old write came last',
-             'how': 'nothing was begun, closed or stopped by that, but this run cannot go on: the runner never corrects the key store. Give `stop` and contact the coordinator. If the last step '
-                    'starts once per project: look on Railway first what it did'}]
-
 def no_answer(code):
     """Whether a refusal of the run's own state means that nothing could be read (a locked keychain, a failed read), not that what was read is wrong."""
     word = code.split(':')[0]
@@ -1406,6 +1397,15 @@ def state_read(read, name=None):
 def undurable(sighting, latched=False):
     """The suffix of a refusal when neither the marker nor the key-store latch holds the stop."""
     return '' if sighting is None or sighting.durable or latched else ':' + NOTHING_DURABLE
+
+def another_writing(last):
+    """Round 23 (N23, rt-splitsecond w4_orphan_write): every record in the directory was read and is this run's own (_load_chain judged each before the head), and the head names another
+    writing of the last one: the files are right, the key store is not. (A head behind the files: all_damage says it.) last: the number of the last record."""
+    return [{'the_key_store': 'it names another writing of rec-%04d.json than the one in this directory. The file here is right and this run\'s own, and so is every other one: keep all of them '
+                              'and put nothing back' % last,
+             'what_happened': 'a command was killed while the keychain waited (for its password, say), the same command was given again, and the old write came last',
+             'how': 'Nothing was begun, closed or stopped by that. This run is lost all the same: the runner never corrects the key store. `stop` stops it; contact the coordinator. If the last step '
+                    'starts once per project: look on Railway first what it did'}]
 
 # ------------------------------------------------------------------------------------------------ child processes
 _DEADLINE = [None]

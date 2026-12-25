@@ -1732,11 +1732,9 @@ another word than COMPLETE_HOLD): some values may be written; close FAIL, contac
 receipt before you confirm: compare it with the alert mail. If it happened: redeploy that service (same configuration) and take the export again.
 
 **What counts as a key of the guard in a damaged file** [Round 21]. A quoted name followed by a colon, wherever a key can stand (at the start, behind a brace, a comma,
-another quote, a number, true, false, null). In a JSON file, one quote too many or too few
-outside a key and its value does not hide that key. [Round 23] In a copy from a mail or a chat they can be hidden: by typographic quotation marks, or by one unclosed
-quotation mark in the words before together with something at the start of each line (a sender's initials, line numbers): such a file is only refused
-as a damaged one. So a plain refusal does not say that the guard is good: read the guard again and look at `railway_config_apply_used` and the status yourself. The word inside a
-sentence is no key.
+another quote, a number, true, false, null). A quote too many or too few directly in front of the name hides nothing. The word inside a sentence is no key.
+[Round 23] Words in front of it can still hide it when the file is damaged: a sender's initials (`AL> `), line numbers, `<br>`, `&gt;`, typographic quotes, in a mail
+with an apostrophe before the guard and one after it (`Here's`, `That's`). Then the refusal is plain (`EVIDENCE_MALFORMED`) and nothing is begun. So a plain refusal of a damaged guard does not say that Compliance is well: read it again on Railway.
 
 **A step that is begun, and nothing was shown.** A refusal that starts with `STEP_IS_BEGUN_THEN_` came after the step's record: do not begin
 it again (`STEP_ALREADY_BEGUN_NO_RETRY`). `status` shows `open_step`: its actions, its rollback and what comes next.

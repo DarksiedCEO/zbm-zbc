@@ -66,7 +66,7 @@ class OldWrite(operator.Sitting):
         self.assertEqual((code, len(more)), ("CHAIN_HEAD_MISMATCH", 1))
         self.assertIn("another writing of %s than the one in this directory. The file here is right" % last, more[0]["the_key_store"])
         self.assertIn("keep all of them and put nothing back", more[0]["the_key_store"])
-        self.assertIn("Give `stop` and contact the coordinator", more[0]["how"])
+        self.assertIn("This run is lost all the same: the runner never corrects the key store. `stop` stops it; contact the coordinator", more[0]["how"])
         self.assertNotIn("not what the runner wrote", json.dumps(more))
         st = sr.status(self.run)
         self.assertEqual((st["stopped"], st["chain"], len(st["repair"])), ("UNKNOWN", "INVALID:CHAIN_HEAD_MISMATCH", 1))

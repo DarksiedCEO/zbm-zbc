@@ -71,6 +71,14 @@ class StopWhereNoRunIs(r18.Base):
         self.assertEqual(self.stop(gone), ("RUN_DIR_MODE_0700", [], None))
         self.assertEqual((gone.exists(), rs.stop_marker(self.root, gone).exists()), (False, False))
 
+    def test_an_empty_directory_another_command_holds(self):
+        """The way past the lock asks the owners; nobody owns it, so nothing is asked either."""
+        d = self.root / "held"
+        d.mkdir(mode=0o700)
+        with patch.object(sr, "STATUS_LOCK_WAIT_SECONDS", 0.0), sr.RunLock(d):
+            self.assertEqual(self.stop(d), ("RUN_LOCKED", [], None))
+        self.assertFalse(rs.stop_marker(self.root, d).exists())
+
     def test_a_directory_that_is_gone(self):
         """The marker and the latch hold it; no STOP file is claimed where there is no directory for it."""
         self.new_run("baseline")
