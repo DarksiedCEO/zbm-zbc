@@ -36,9 +36,16 @@ class NotYet(Exception):
 
 
 class Silent(Exception):
+    """``NO_ANSWER`` is for a timeout, no connection or a 5xx: the neighbour itself is in trouble. Any other code is
+    about this one question."""
+
     def __init__(self, why: str = "NO_ANSWER"):
         self.code = code(why)
         super().__init__(self.code)
+
+
+class NotAskedAgain(Silent):
+    """This neighbour did not answer another job a moment ago: in the same round it is not asked again."""
 
 
 class NewTry(Exception):

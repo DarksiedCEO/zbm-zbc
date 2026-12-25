@@ -324,6 +324,7 @@ class AuditDesk:
         return {
             "ok": why is None and not self.worker.errors,
             "why": why,
+            "restart": why == "WORKER_STANDS",  # only then can a new process help; every other red is for a person
             "errors": dict(self.worker.errors),
             "open": sum(j.open for j in list(self.book.jobs.values())),
         }

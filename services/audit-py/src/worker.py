@@ -24,7 +24,7 @@ from errors import BrokenLog, LookAgain, Unavailable
 from journal import Journal
 from ledger import canonical, sha
 from links import CannotSay, ReportLinks, token_sha
-from ports import Neighbours, NewTry, No, NotYet, Silent
+from ports import Neighbours, NewTry, No, NotAskedAgain, NotYet, Silent
 from settings import Settings
 
 DEADLINE = timedelta(days=14)
@@ -41,7 +41,7 @@ QUESTION = timedelta(hours=1)  # a new question to Compliance at most this often
 QUESTION_REPEATS = timedelta(minutes=15)  # Compliance knows a request id for so long
 RUNS_A_DAY = 3
 NOTHING_LANDS = 90 * 60  # seconds: the beat is hourly
-WORKER_STANDS = 10 * 60  # longer than the longest call
+WORKER_STANDS = 10 * 60  # longer than the longest single look
 DRAFT_ON_ITS_WAY = timedelta(hours=1)  # a call whose answer was lost may still arrive there
 DOC_REF = ("doc_id", "version", "doc_sha256", "acceptance_id")
 MAIL_KEY_LIFE = timedelta(hours=23)
@@ -66,8 +66,9 @@ class Worker:
         self.journal, self.book, self.near, self.killed = journal, book, near, killed
         self.time, self.links, self.set = journal.time, links, settings
         self._tidied: float | None = None
-        self.started = self.ticked = self.time.counted()
-        self.busy: float | None = None  # since when a tick is running
+        self.started = self.moved = self.time.counted()  # ``moved``: when the last look, or round, came to its end
+        self.busy = False
+        self._quiet: set[str] = set()  # neighbours that gave no answer in this round
         self.refused: dict[str, int] = {}  # orders refused since the last record, by reason
         self._strange: dict[str, float] = {}  # a folder no job knows -> when it was first seen
         self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
@@ -136,6 +137,10 @@ class Worker:
             return True
         except ClockUnsure:
             self._found.append("CLOCK_UNSURE")
+        except NotAskedAgain as s:
+            self.waits[j.id] = [s.args[1]]
+            self._later(j.id, 1)
+            return j.id not in self.next_look
         except Silent as s:
             self._nobody_answers(j, s)
             self.waits[j.id] = [j.silent or "UNKNOWN"]
@@ -205,9 +210,13 @@ class Worker:
             self.write("lifted", j)
 
     def _ask(self, j: Job, who: str, fn: Callable[[], Any]) -> Any:
+        if who in self._quiet:
+            raise _named(NotAskedAgain(), who)
         try:
             out = fn()
         except Silent as s:
+            if self.busy and len(s.args) < 2 and s.code == "NO_ANSWER" and who not in ("files", "links"):
+                self._quiet.add(who)
             raise _named(s, who) from None
         except (No, NotYet, NewTry):
             if j.hold == "PROVIDER_SILENT" and j.silent == who:
@@ -881,10 +890,10 @@ class Worker:
         landed = self.journal.landed if self.journal.landed is not None else self.started
         if now - landed > NOTHING_LANDS:
             return "NOTHING_LANDS"
-        if now - (self.ticked if self.busy is None else self.busy) > WORKER_STANDS:
+        if now - self.moved > WORKER_STANDS:
             return "WORKER_STANDS"
         late = [now - due for job, due in list(self.next_look.items()) if not self.book.jobs[job].at_rest]
-        return "A_LOOK_IS_OVERDUE" if self.busy is None and late and max(late) > WORKER_STANDS else None
+        return "A_LOOK_IS_OVERDUE" if not self.busy and late and max(late) > WORKER_STANDS else None
 
     def _write_refused(self) -> None:
         for reason, count in list(self.refused.items()):
@@ -945,33 +954,36 @@ class Worker:
         except Unavailable:
             pass
 
-    def _beat(self) -> None:
+    def _beat(self) -> bool:
         """One small record an hour, and every five minutes while the time is not sure: it brings a fresh time from the
-        ledger and shows that a record can land."""
+        ledger and shows that a record can land. False: the ledger does not answer."""
         last = self.journal.landed
         if last is None or self.time.counted() - last >= (3600 if self.time.sure else 300):
             try:
                 self.journal.commit("beat", {})
                 if not self.time.sure:
                     self._desk_alert("CLOCK_UNSURE")
-            except Unavailable:
-                pass
+            except Unavailable as no:
+                return no.reason != "LEDGER_SILENT"
+        return True
 
     def tick(self) -> int:
         """Looks at every job that is due. Returns how many looks were made."""
-        self.busy = self.time.counted()
+        self.busy, self._quiet = True, set()
         try:
             return self._tick()
         finally:
-            self.busy, self.ticked = None, self.time.counted()
+            self.busy, self.moved, self._quiet = False, self.time.counted(), set()
 
     def _tick(self) -> int:
         looks = 0
-        self._beat()
+        if not self._beat():
+            return looks
         self._tidy()
         self._write_refused()
         self._write_openings()
-        for job_id in list(self.book.jobs):
+        # who met a silent neighbour goes last, so that one client's trouble starves nobody
+        for job_id in sorted(self.book.jobs, key=lambda k: self._misses.get(k, 0)):
             for _ in range(40):
                 due = self.next_look.get(job_id)
                 if self.book.jobs[job_id].at_rest or (due is not None and self.time.counted() < due):
@@ -979,8 +991,10 @@ class Worker:
                 looks += 1
                 try:
                     again = self.look(job_id)
-                except Unavailable:
+                except Unavailable as no:
                     self._later(job_id, 1)
+                    if no.reason == "LEDGER_SILENT":  # without the ledger no job can do anything
+                        return looks
                     break
                 except BrokenLog:
                     raise
@@ -988,6 +1002,8 @@ class Worker:
                     self.errors[job_id] = type(exc).__name__
                     self._later(job_id, 60)
                     break
+                finally:
+                    self.moved = self.time.counted()
                 self.errors.pop(job_id, None)
                 if not again:
                     break

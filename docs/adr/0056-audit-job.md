@@ -34,8 +34,9 @@ approves, pays, refunds or signs.
    in both services), the link in the mail opens, the folder is empty.
 10. **One gate before every record** (`Journal.commit`): a line set aside is completed first, then the number of Andre's and the client's
     words is compared with what the look saw.
-11. **No wait without an end that a person sees** (`src/ways_out.py`). `health` is red when nothing lands in the log for 90 minutes or the
-    worker stands for 10.
+11. **No wait without an end that a person sees** (`src/ways_out.py`). `health` is red when nothing lands in the log for 90 minutes when
+    a due look waits for 10, or when no look comes to its end for 10. In an outage a silent neighbour is asked once in a round. Only the
+    standing worker asks for a restart (`restart: true`); every other red is for a person: a new process would find the same outage.
 
 ## Wiring in this version
 `open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `ReportDesk` (the portal's

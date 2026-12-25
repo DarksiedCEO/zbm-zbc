@@ -36,7 +36,7 @@ def test_a17_health_is_red_within_90_minutes_when_nothing_moves(w, how):
 
         desk.log.write_pending = full
     elif how == "a call that never ends":
-        desk.worker.busy = desk.worker.time.counted()
+        desk.worker.busy = True
     red = None
     for minute in range(0, 180, 5):
         if how in ("silent ledger", "full disk"):
@@ -46,7 +46,7 @@ def test_a17_health_is_red_within_90_minutes_when_nothing_moves(w, how):
             break
         w.clock.advance(minutes=5)
     assert red is not None and red <= 95, desk.health()
-    assert desk.health()["why"] in ("NOTHING_LANDS", "WORKER_STANDS")
+    assert desk.health()["why"] in ("NOTHING_LANDS", "WORKER_STANDS", "A_LOOK_IS_OVERDUE")
 
 
 def test_health_is_green_through_a_quiet_month(w):
