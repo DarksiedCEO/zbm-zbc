@@ -103,6 +103,31 @@ class Restores(proof.Once):
                 self.assertIn("put nothing back and take nothing away", text)
                 self.assertFalse([w for w in RESTORES if w in text], text)
 
+    def test_claims_that_the_keychain_does_not_know(self):
+        """Claims of another run that the keychain does not know: the keychain is the older one, so nothing is asked back. One of them missing: only then is the directory asked back."""
+        self.ready(self.ONE_TIME[0])
+        items = self.items()
+        with sr.RegistryLock():
+            _, n, h, _ = sr.registry_state(self.ks)
+            for i in range(n + 1, n + 4):  # one more than the keychain knows is a command that was cut off: repaired
+                e = sr.sha(b"another run's %d" % i)
+                (sr.registry_dir() / e).write_text(json.dumps({"run_id": "11111111-1111-4111-8111-111111111111", "step": "baseline", "n": i, "prev": h}, sort_keys=True) + "\n")
+                os.chmod(sr.registry_dir() / e, 0o600)
+                h = sr.registry_link(h, e)
+            sr.anchor_registry(self.ks, n + 3, h)
+        after = self.items()
+        self.go = 0
+        self.put_items(items)
+        go, screen = self.told(self.files)
+        self.assertFalse(go)
+        self.assertIn("put nothing back and take nothing away", screen)
+        self.assertFalse([w for w in RESTORES if w in screen], screen)
+        self.put_items(after)
+        (sr.registry_dir() / e).unlink()
+        go, screen = self.told(self.files)
+        self.assertFalse(go)
+        self.assertIn("put this one directory back as it was after the last command", screen)
+
 
 class Sentences(unittest.TestCase):
     def test_every_order_has_its_row(self):

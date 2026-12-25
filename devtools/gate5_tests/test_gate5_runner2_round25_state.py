@@ -168,6 +168,28 @@ class FromTheList(seven.Base):
                     self.assertRegex(text, "LOOK at [a-z, ]*observer of control-activation", how)
                 self.assertIn("rolled back", self.screen)
 
+    def test_a_time_for_each_service(self):
+        """Round 26 (rt-mutagen R25-MUT-2, MUT-6): one time for each service. The time of ANOTHER service's deployment is no copy for this one: refused if this one was deployed before it. Its OWN is a copy."""
+        step = "control-activation"
+        for which in ("another's", "its own"):
+            rs.restart(self)
+            self.up_to(step)
+            self.assertIsNone(self.begin(step, self.files(step)))
+            self.close_file(step)  # committed, and both deployed
+            self.production.wait(seconds=30)
+            self.production.deploy("observer")  # Railway deploys the observer once more
+            ev = self.close_file(step, again=True)
+            one, two = self.at("coordinator"), self.at("observer")
+            self.assertLess(one, two)
+            before = sr.stamp(dt.datetime.fromisoformat(two) - dt.timedelta(seconds=1))
+            self.assertIsNone(self.close(step, {**ev, "committed_at": {"coordinator": two if which == "another's" else one, "observer": before}}), which)
+            for s in o22.STEPS[o22.STEPS.index(step) + 1:o22.STEPS.index("capacity")]:
+                self.assertIsNone(self.begin(s, self.files(s)), s)
+                self.assertIsNone(self.close(s, self.close_file(s)), s)
+            self.assertIsNone(self.begin("capacity", self.files("capacity")))
+            self.assertEqual(self.close("capacity", self.close_file("capacity")), "NOT_DEPLOYED_SINCE:control-activation:coordinator" if which == "another's" else None)
+        self.assertRegex(self.screen, "LOOK at coordinator of control-activation")
+
     def test_the_same_second_is_asked_at_the_close(self):
         """CF2: where the close file shows the deployment, an exact copy refuses; the same second may be an honest commit: the services are named before the question."""
         step = "closed-configuration"

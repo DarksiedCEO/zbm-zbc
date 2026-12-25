@@ -61,7 +61,7 @@ class NothingWritten(r18.Base):
             self.assertTrue(tried)
             self.assertNotIn('"run": "STOP', out.getvalue())
             with patch.object(sr.os, "open", full), contextlib.redirect_stdout(out):  # the latch alone is enough
-                self.assertEqual(sr.main(stop), 0)
+                self.assertEqual(sr.main(stop), 3)
             self.assertEqual(json.loads(out.getvalue().splitlines()[-1])["held_by"], ["KEY_STORE"])
 
 

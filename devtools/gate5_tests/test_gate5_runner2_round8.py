@@ -332,7 +332,7 @@ class StopCompletesFail(Exact, r4.Base):
             self.call("begin", "baseline")
         (self.run / (".tmp-" + "c" * 32)).write_text("{")
         self.assertEqual(sr.status(self.run)["chain"], "INVALID:RUN_DIR_UNEXPECTED_ENTRY")  # round 22: whose it is nobody can prove: moved away by the operator
-        self.assertEqual(self.stop_cmd(), 0)
+        self.assertEqual(self.stop_cmd(), 3)  # round 26: its records cannot be written while that file is there
         (self.run / (".tmp-" + "c" * 32)).unlink()
         self.assertEqual(self.stop_cmd(), 0)
         st = sr.status(self.run)

@@ -163,7 +163,7 @@ class RegistryStop(Exact, r4.Base):
         self.assertEqual((st["stopped"], st["chain"]), ("UNKNOWN", "INVALID:RUN_DIR_UNEXPECTED_ENTRY"))
         with contextlib.redirect_stdout(io.StringIO()):
             rc = sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)])
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 3)  # round 26: it holds, and its records cannot be written while that file is there
         m = json.loads((self.run / "manifest.json").read_text())
         self.assertEqual(self.ks.get_stop(m["run_id"]), "STOP")
         self.assertTrue((self.run / "STOP").exists())

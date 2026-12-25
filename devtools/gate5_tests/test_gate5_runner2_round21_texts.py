@@ -140,9 +140,11 @@ class KeyItemGone(r18.Base):
                 self.assertEqual(refused(self.call, "begin", "merge"), "KEYSTORE_ITEM_MISSING")
                 out, typed = io.StringIO(), []
                 with contextlib.redirect_stdout(out), patch.object(sr, "confirm", typed.append):
-                    self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 0)
+                    self.assertEqual(sr.main(["stop", "--run", str(self.run), "--plan", str(self.plan)]), 3)
                 self.assertEqual(typed, ["STOP " + run_id[:8]])
-                self.assertEqual(json.loads(out.getvalue().splitlines()[-1]), {"run": "STOPPED", "anchored": False, "why": "KEYSTORE_ITEM_MISSING", "held_by": ["MARKER", "KEY_STORE", "STOP_FILE"]})
+                last = json.loads(out.getvalue().splitlines()[-1])
+                self.assertIn("changes nothing until then", last.pop("next"))
+                self.assertEqual(last, {"run": "STOPPED", "anchored": False, "why": "KEYSTORE_ITEM_MISSING", "held_by": ["MARKER", "KEY_STORE", "STOP_FILE"]})
                 self.assertIs(self.status()[1]["stopped"], True)
             self.stop_file.unlink()
             self.assertIs(self.status()[1]["stopped"], True)  # the marker holds it, also when the item is back

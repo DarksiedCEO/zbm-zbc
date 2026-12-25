@@ -155,10 +155,11 @@ class EveryFile(Base):
     def test_a_prepared_file_a_crash_left(self):
         """Its removal by the next command is no evidence, so nothing waits for it: only that the command goes on is asked."""
         self.new_run("baseline")
-        (self.run / (".new-" + "a" * 32)).write_text("{")
+        (self.run / (".new-" + "a" * 32)).write_bytes((self.run / "rec-0001.json").read_bytes())  # this run's own, and needed by nobody
+        (self.run / (".new-" + "b" * 32)).write_text("{")  # round 26: not proven to be the runner's: it stays
         log = self.trace(lambda: self.call("begin", "decisions"))
         self.assertEqual(log[0], "remove .new-#")
-        self.assertEqual([p.name for p in self.run.iterdir() if p.name.startswith(".")], [])
+        self.assertEqual([p.name for p in self.run.iterdir() if p.name.startswith(".")], [".new-" + "b" * 32])
 
     def test_the_writers_state_file(self):
         f = self.fresh("writer-state.json")

@@ -6686,7 +6686,7 @@ def stop_without_the_records(d, code):
     if not who.runs and who.copy_of is not None and not who.unproven:  # N28: nothing to stop here, and nothing is written
         raise refused_with('THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED', [{'a_copy': A_COPY % who.copy_of[:8], 'its_own_directory': load_manifest(d)[0]['run_dir']}])
     locked = code.split(':')[0] == 'RUN_LOCKED'
-    silent = no_answer(code)  # round 23 (N11, rt-siphon stop_slow), round 26 (rt-blackout BLACKOUT-3): the key store or the disk: the records can still be written, by another `stop`
+    silent = no_answer(code) and not code.endswith(':FileNotFoundError')  # round 23 (N11, rt-siphon stop_slow), round 26 (rt-blackout BLACKOUT-3): the key store or the disk: the records can still be written, by another `stop`
     ids = [x[:8] for x in who.runs]
     named = {'run_id': who.runs[0]} if len(ids) == 1 else {'run_directory': str(d)} if not ids else {
         'the_runs_it_stops': {who.own[:8]: 'the run whose directory this is', who.place[:8]: 'the run whose place this is: its own directory is elsewhere'}}
@@ -7732,7 +7732,7 @@ class StopWatch:
     """The look for a stop every WRITER_STOP_POLL_SECONDS while the writer runs. Round 20: a look that gets no answer is repeated; no
     answer for STOP_LOOK_PATIENCE_SECONDS ends the writer (a stop could not be seen any more)."""
     def __init__(self, d):
-        self.d, self.blind_since, self.latch = d, None, None
+        self.d, self.blind_since, self.latch, self.told = d, None, None, False
     def ask_the_latch_too(self):
         """From GO on: a stop that only the key store took (LatchWatch)."""
         who = proven_bound(self.d) if self.d is not None else None
@@ -7748,6 +7748,10 @@ class StopWatch:
             with contextlib.suppress(Refused):  # its marker; if the disk gives no answer: the latch itself holds the stop
                 stop_sighted(self.d, STOP_DURING_WRITER, found=('KEY_STORE',), of=self.who.place, who=self.who)
             raise Refused(STOP_DURING_WRITER)
+        if self.latch is not None and self.latch.blind.is_set() and not self.told:
+            self.told = True
+            with contextlib.suppress(Refused):
+                show(json.dumps({'the_key_store_gave_no_answer': 'it is not asked for a stop any more while the writer runs. A `stop` in another terminal still ends the writer if the disk takes it; Ctrl-C here does always'}))
         try:
             seen = stop_sighted(self.d, STOP_DURING_WRITER) is not None
         except Refused:
@@ -7761,19 +7765,22 @@ WRITER_LATCH_POLL_SECONDS = 3.0
 
 class LatchWatch(threading.Thread):
     """Round 26 (coordinator, after rt-splitsecond R25-S1): asks the key store every WRITER_LATCH_POLL_SECONDS whether this run is stopped, while the writer runs after GO. In a thread of its own, so that a key
-    store that hangs or asks for a password delays nobody: the look at the disk and the wait for the writer go on, and no answer is no stop. It only reads, and it ends nothing itself: it says what
+    store that hangs or asks for a password delays nobody: the look at the disk and the wait for the writer go on, and no answer is no stop; after the first one it asks no more (blind). It only reads, and it ends nothing itself: it says what
     it saw (seen), and the runner's own look acts on it. It takes no signal (they are the main thread's), and nobody waits for its end."""
     def __init__(self, ks, run_id):
         super().__init__(daemon=True)
-        self.ks, self.run_id, self.seen, self.over = ks, run_id, threading.Event(), threading.Event()
+        self.ks, self.run_id, self.seen, self.blind, self.over = ks, run_id, threading.Event(), threading.Event(), threading.Event()
         self.start()
     def run(self):
         signal.pthread_sigmask(signal.SIG_BLOCK, TRAP)
         while not self.over.wait(WRITER_LATCH_POLL_SECONDS):
+            held = 'no answer'
             with contextlib.suppress(Exception):
-                if self.ks.get_stop(self.run_id) == 'STOP':
-                    self.seen.set()
-                    return
+                held = self.ks.get_stop(self.run_id)
+            if held == 'STOP':
+                return self.seen.set()
+            if held is not None:  # no answer: a locked keychain may open a window for its password each time it is asked, so it is asked no more, and that is said (StopWatch.look)
+                return self.blind.set()
 
 def _wait_watching_stop(p, timeout, stop_dir):
     """Round 5: while the writer runs, a plain STOP file in the run directory (out of band, unlocked) ends it: the

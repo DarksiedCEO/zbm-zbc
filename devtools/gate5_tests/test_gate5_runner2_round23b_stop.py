@@ -82,9 +82,13 @@ class Answers(r18.Base):
                 self.assertEqual(self.stop()[:2], (0, 0))
 
     def test_a_run_whose_files_are_gone(self):
-        """No record can be written any more: that is no reason to come again."""
+        """No record can be written while they are gone: 3, always the same; with the file back, 0 (round 26)."""
         self.new_run(*BEFORE, begun=STEP)
-        (self.run / "rec-0002.json").unlink()
+        rec = self.run / "rec-0002.json"
+        kept = rec.read_bytes()
+        rec.unlink()
+        self.assertEqual((self.stop()[0], self.stop()[0]), (3, 3))
+        rec.write_bytes(kept)
         self.assertEqual(self.stop()[0], 0)
 
 
