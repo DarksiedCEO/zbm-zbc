@@ -124,6 +124,16 @@ def test_a_supplier_named_in_an_article_is_not_judged() -> None:
     assert found(result) == {} and reasons(result, "nap_mismatch") == ["another phone stands in the text, perhaps of another business"]
 
 
+def test_another_name_where_the_other_pages_have_the_own_one() -> None:
+    def footer(n: int, name: str) -> dict[str, Any]:
+        address = "12 Ferry Street, Port Dunwick, CA 00041"
+        return with_nap(n, [f"{name}, {address}"], "footer", addresses=[(address, "text")], names=[(name, "beside_address")])
+    own = [footer(n, "Harbor Lamp Company") for n in range(20, 34)]
+    assert found(crawl(*own, footer(40, "Dunwick Light Center"))) == {"nap_mismatch": [("/x40",)]}
+    assert found(crawl(*own, footer(40, "Visit our shop"), footer(41, "Our Port Dunwick location"))) == {}
+    assert found(crawl(footer(40, "Free parking behind the house"))) == {}  # nothing to compare with
+
+
 def test_a_number_said_to_be_of_another_firm_is_not_the_own_one_because_the_footer_is_near() -> None:
     lab = with_nap(20, ["The glass works at Dunwick has its own number: (310) 555-0188."], phones=[("(310) 555-0188", "text")])
     lab["extract"]["blocks"] += [block("Visit us", place="footer"), block("Harbor Lamp Company, 12 Ferry Street", place="footer")]
@@ -302,6 +312,13 @@ def test_a_page_with_a_real_body_is_never_thin_however_much_it_shares(count: int
     for site in (pages, everywhere, [*pages, *everywhere]):
         result = judge(site, [], SUMMARY, OWN)
         assert not [f for f in result.findings if f.rule == "thin_page"] and state(result, "thin_page") == State.NONE_FOUND
+
+
+def test_a_search_box_on_every_page_is_not_the_job_of_a_thin_page() -> None:
+    box = {"forms": [form(SITE + "/search") | {"method": "GET", "fields": [{"name": "q", "type": "search"}]}]}
+    pages = [page(f"/x{i}", 20 + i, x=box) for i in range(12)]
+    result = crawl(*pages, page("/thin", 40, x=box, body=["Blanket: text follows."]))
+    assert found(result)["thin_page"] == [("/thin",)]
 
 
 def test_a_menu_without_any_landmark_does_not_fill_a_thin_page() -> None:

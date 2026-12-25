@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from urllib.parse import urlsplit
 
 import nap
@@ -163,6 +164,11 @@ def _is_about_us(p: Page, value: str, own: _Own) -> bool:
     return False
 
 
+def _own_name_at(p: Page, own: _Own) -> set[str]:
+    """The parts of the page where the own name stands beside an address."""
+    return {n["place"] for n in p.x["nap"]["names"] if n["source"] == "beside_address" and own.has_name(n["value"])}
+
+
 def nap_mismatch(site: Site, desk: Desk) -> None:
     own = _Own(site)
     if not (own.phones or own.places or own.names):
@@ -170,6 +176,9 @@ def nap_mismatch(site: Site, desk: Desk) -> None:
             desk.skip(p.url, "the business's own name, address and phone were not given")
         return
     site.unread(desk)
+    named = Counter(place for p in site.pages for place in _own_name_at(p, own))
+    template = {place for place, n in named.items() if n > 4 and 2 * n >= len(site.pages)}
+    towns = {w for c in site.client.places for w in words_of(f"{c.city} {c.street}")}
     found = []
     for p in site.pages:
         desk.saw(p.url)
@@ -197,8 +206,11 @@ def nap_mismatch(site: Site, desk: Desk) -> None:
         if own.names and own.places and at_home:
             for n in details["names"]:
                 words = set(nap.name_key(n["value"]).split())
-                if n["source"] == "beside_address" and words - GENERIC and not own.has_name(n["value"]) \
-                        and any(words & set(name.split()) - GENERIC for name in own.names):
+                if n["source"] != "beside_address" or own.has_name(n["value"]) or not words - GENERIC - towns:
+                    continue
+                # like the own name, or where nearly every other page has the own name and this one has not
+                if any(words & set(name.split()) - GENERIC for name in own.names) \
+                        or n["place"] in template and n["place"] not in _own_name_at(p, own):
                     wrong.append(("name", nap.name_key(n["value"]), n["value"]))
         for what, key, value in wrong:
             if what == "name" or _is_about_us(p, value.split(",")[0] if what == "address" else value, own):
