@@ -34,6 +34,12 @@ SHOWN = (1, 10, 50)
 CONTROL_RUNS = 28  # seven days of Compliance's own scheduler
 CONTROL_INTERVAL_S = 21600  # COMPLIANCE_SCHEDULER_INTERVAL_SECONDS, its default
 YEAR_S = 365 * 86400
+# What one more client, and one day without any new client, may write: measured on 2026-12-24 and rounded up by about 5 %. A change that needs
+# more turns services/client-portal-py/tests/test_capacity_budget.py red: raise a number here only together with the limit of clients in
+# docs/deploy/gate5-cutover.md. A change that writes less lowers it.
+CLIENT_BUDGET = {'ledger': {'bytes': 25000, 'files': 0}, 'legal': {'bytes': 63000, 'files': 5}, 'compliance': {'bytes': 3800, 'files': 0},
+                 'finance': {'bytes': 14000, 'files': 0}, 'seo': {'bytes': 34500, 'files': 0}}
+DAY_BUDGET = {'ledger': 44500, 'compliance': 30500}
 EVENT_FIELDS = ('event_id', 'department', 'event_type', 'actor', 'subject_id', 'payload_sha256', 'summary')
 
 
@@ -449,6 +455,7 @@ def summary(sizes, origin, idle, idle_ledger, caps):
         stores[s] = {'origin': origin[s], 'before_any_client': row[0],
                      'first_client_bytes': row[1]['bytes'] - row[0]['bytes'], 'first_client_files': row[1]['files'] - row[0]['files'],
                      'following_client_bytes': {'least': min(later), 'most': max(later)} if later else None,
+                     'following_client_files': max((b['files'] - a['files'] for a, b in zip(row[1:], row[2:])), default=0),
                      'after': {str(n): row[n] for n in sorted({*(n for n in SHOWN if n <= clients), clients})}, 'reach': reach}
     acts = [(r['act_at_client'], s, w) for s in STORES for w, r in stores[s]['reach'].items() if r['act_at_client'] is not None]
     stops = [(r['backup_refuses_at_client'], s, w) for s in STORES for w, r in stores[s]['reach'].items()
@@ -464,6 +471,19 @@ def summary(sizes, origin, idle, idle_ledger, caps):
             'limit': {'carried_with_margin': max(act[0] - 1, 0), 'act_store': act[1], 'act_reason': act[2],
                       'backup_refuses_at_client': stop[0], 'refuses_store': stop[1], 'refuses_reason': stop[2]},
             'scheduler_alone': {'runs_measured': runs, 'interval_seconds': CONTROL_INTERVAL_S, **entries}}
+
+
+def over_budget(r):
+    """Every number of this run that is above its budget, in words; [] when none is."""
+    out = []
+    for s, v in r['stores'].items():
+        for key, got in (('bytes', v['following_client_bytes']['most']), ('files', v['following_client_files'])):
+            if got > CLIENT_BUDGET[s][key]:
+                out.append(f'{s}: one more client writes {got} {key}, the budget is {CLIENT_BUDGET[s][key]}')
+    for s, year in (('ledger', 'ledger_bytes_per_year'), ('compliance', 'compliance_store_bytes_per_year')):
+        if (day := round(r['scheduler_alone'][year] / 365)) > DAY_BUDGET[s]:
+            out.append(f'{s}: a day without a new client writes {day} bytes, the budget is {DAY_BUDGET[s]}')
+    return out
 
 
 NOT_MEASURED = (
@@ -561,6 +581,7 @@ def main():
     p.add_argument('--sow-bytes', type=int, default=8192, help='size of one statement of work (an assumption, stored per client)')
     p.add_argument('--finance-ref', help='git ref with Finance\'s audit-status; with --desk-ref adds a client\'s life with the audit desk')
     p.add_argument('--desk-ref', help='git ref with services/audit-py')
+    p.add_argument('--check', action='store_true', help='exit 1 when a client or a day writes more than its budget')
     p.add_argument('--json', action='store_true')
     p.add_argument('--worker', choices=[*WORKERS, *LANE_WORKERS], help=argparse.SUPPRESS)
     p.add_argument('--services', type=Path, help=argparse.SUPPRESS)
@@ -568,6 +589,8 @@ def main():
     a = p.parse_args()
     if not 1 <= a.clients <= 500:
         p.error('--clients: 1 to 500')
+    if a.check and a.clients < 3:
+        p.error('--check compares following clients: at least 3')
     if a.worker:
         global SERVICES
         SERVICES = a.services or SERVICES
@@ -578,7 +601,10 @@ def main():
     result = rehearse(a.clients, a.msa_bytes, a.sow_bytes, os.environ.get('LEDGER_BIN'), a.finance_ref, a.desk_ref)
     result['assumed'] = {'msa_bytes': a.msa_bytes, 'sow_bytes': a.sow_bytes, 'measured_at': dt.datetime.now(dt.timezone.utc).isoformat()}
     print(json.dumps(result, indent=1) if a.json else shown(result))
-    return 0
+    over = over_budget(result) if a.check else []
+    for line in over:
+        print('OVER BUDGET ' + line, file=sys.stderr)
+    return 1 if over else 0
 
 
 if __name__ == '__main__':

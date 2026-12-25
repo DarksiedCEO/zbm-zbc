@@ -22,7 +22,7 @@ that runs where it should not, or is missing where it should run, fails the chec
 | `go:orchestrator-go` | 191 | go test -v | — |
 | `node:dashboard-ts` | 55 | node --test | — |
 | `python:bizdev-py` | 358 | pytest collection | — |
-| `python:client-portal-py` | 222 | pytest collection | — |
+| `python:client-portal-py` | 223 | pytest collection | — |
 | `python:clipper-network-py` | 432 | pytest collection | — |
 | `python:cold-ledger-shutdown` | 3 | pytest collection | — |
 | `python:compliance-py` | 816 | pytest collection | — |

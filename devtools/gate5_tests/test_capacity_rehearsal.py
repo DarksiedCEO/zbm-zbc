@@ -63,6 +63,12 @@ class WhenALimitIsReached(unittest.TestCase):
         self.assertEqual(r['limit'], {'carried_with_margin': 2, 'act_store': 'legal', 'act_reason': 'files',
                                       'backup_refuses_at_client': 6, 'refuses_store': 'legal', 'refuses_reason': 'files'})
 
+    def test_of_two_growing_stores_the_nearer_one_is_named(self):
+        grows = {**dict.fromkeys(c.STORES, sizes(*[(100, 2)] * 4)), 'legal': sizes((100, 6), (100, 7), (100, 8), (100, 9)),
+                 'seo': sizes((0, 2), (100000, 2), (200000, 2), (300000, 2))}
+        r = c.summary(grows, dict.fromkeys(c.STORES, 'measured'), sizes((1000, 2), (2000, 2)), sizes((1000, 3), (3000, 3)), CAPS)
+        self.assertEqual((r['limit']['act_store'], r['limit']['carried_with_margin'], r['limit']['refuses_store']), ('seo', 2, 'seo'))
+
     def test_thirty_two_files_are_carried_and_thirty_three_are_not(self):
         r = self.summary(sizes((1, 30), (1, 31), (1, 32), (1, 33)))
         self.assertEqual(r['stores']['legal']['reach']['files']['backup_refuses_at_client'], 3)
@@ -79,6 +85,27 @@ class WhenALimitIsReached(unittest.TestCase):
         r = self.summary(sizes((100, 6), (100, 11), (100, 16), (100, 21)))['scheduler_alone']
         self.assertEqual((r['compliance_store_bytes_per_year'], r['ledger_bytes_per_year']), (1460000, 2920000))
         self.assertEqual(r['days_until_backup_refuses'], {'compliance': 524, 'ledger': 262})
+
+
+class Budget(unittest.TestCase):
+    def result(self, day=0, **over):
+        stores = {s: {'following_client_bytes': {'most': b['bytes']}, 'following_client_files': b['files']} for s, b in c.CLIENT_BUDGET.items()}
+        for s, (more_bytes, more_files) in over.items():
+            stores[s] = {'following_client_bytes': {'most': c.CLIENT_BUDGET[s]['bytes'] + more_bytes},
+                         'following_client_files': c.CLIENT_BUDGET[s]['files'] + more_files}
+        return {'stores': stores, 'scheduler_alone': {k + '_per_year': (c.DAY_BUDGET[s] + day) * 365 for s, k in (
+            ('ledger', 'ledger_bytes'), ('compliance', 'compliance_store_bytes'))}}
+
+    def test_exactly_the_budget_is_in_it(self):
+        self.assertEqual(c.over_budget(self.result()), [])
+
+    def test_one_byte_or_one_file_more_is_named_with_its_store(self):
+        for s in ('ledger', 'legal', 'compliance', 'finance', 'seo'):
+            self.assertEqual([x.split(' ')[0] for x in c.over_budget(self.result(**{s: (1, 0)}))], [s + ':'])
+            self.assertEqual(['files' in x for x in c.over_budget(self.result(**{s: (0, 1)}))], [True])
+
+    def test_one_byte_more_a_day_without_clients(self):
+        self.assertEqual([x.split(':')[0] for x in c.over_budget(self.result(day=1))], ['ledger', 'compliance'])
 
 
 class ALifeWithTheAuditDesk(unittest.TestCase):
