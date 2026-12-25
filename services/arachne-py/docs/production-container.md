@@ -22,7 +22,7 @@ test sites only.
 
 ## What the container must look like
 1. **Its own.** One container for Arachne alone. No other service, no shared process or network space, no Docker socket.
-2. **No secret within Chrome's reach.** Arachne needs one, the ledger token. It belongs to Arachne's user, not to
+2. **No secret within Chrome's reach.** Arachne needs one, the ledger token (with `--send-to` two more, for seo-py). It belongs to Arachne's user, not to
    Chrome's, and is never in an environment Chrome inherits (the code starts Chrome with the four names above). Better:
    the renderer in a second container without any secret, spoken to over a pipe or a private socket. Not built.
 3. **Read-only root.** Writable are only Arachne's data volume (mode 0700, Arachne's user) and a small in-memory `/tmp`
@@ -32,7 +32,7 @@ test sites only.
    No added capability, `no-new-privileges` for everything Chrome starts.
 6. **No sockets in the file system** that Chrome's user can open.
 7. **Limits** on memory, processes and CPU from outside, beside the ones in the code.
-8. **Outgoing network** only to ports 80 and 443 of public addresses, enforced by the platform too, and to the ledger.
+8. **Outgoing network** only to ports 80 and 443 of public addresses, enforced by the platform too, and to the ledger (with `--send-to` also to seo-py).
    Private ranges and the platform's metadata address closed.
 9. **Chrome pinned by digest and updated on a schedule.** The older it is, the more holes in it are known.
 

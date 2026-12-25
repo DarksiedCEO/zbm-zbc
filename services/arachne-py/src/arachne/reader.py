@@ -167,6 +167,7 @@ class Reader:
             "state": r["state"] if r["state"] in ("DONE", "FAILED", "SKIPPED") else "QUEUED",
             "reason": r["reason"], "status": r["status"], "outcome": r["outcome"], "fetched_at": _time(r["fetched_at"]),
             "checked_at": _time(r["checked_at"]), "ttfb_ms": r["ttfb_ms"], "ms": r["ms"], "wire_bytes": r["wire_bytes"],
+            "body_bytes": self._size(r["raw_sha"]),
             "headers": _json(r["headers"]) or {}, "redirect_to": r["redirect_to"], "redirect_chain": chain,
             "redirect_loop": loop, "depth": r["depth"], "found_on": r["found_on"], "found_by": r["found_by"],
             "in_sitemap": bool(r["in_sitemap"]), "lastmod": r["lastmod"], "raw_sha256": r["raw_sha"],
@@ -186,6 +187,10 @@ class Reader:
         if r["reach"] and json.loads(r["reach"])["content_may_be_missing"]:
             return False
         return extract["scripts"] == 0 or r["render"] in ("NOT_NEEDED", "NEEDED_OK", "SAMPLED_SAME")
+
+    def _size(self, sha: str | None) -> int | None:
+        row = None if sha is None else self.store.one("SELECT size FROM blob WHERE sha=?", sha)
+        return row["size"] if row else None
 
     def _twin(self, r: sqlite3.Row) -> str | None:
         first = self.store.one("SELECT url FROM url WHERE crawl=? AND text_sha=? AND kind='PAGE' AND status=200"
@@ -271,6 +276,11 @@ class Reader:
         """Empty when every stored row and body still gives the roots that were told to the ledger."""
         self.store.crawl(crawl)
         return evidence.problems(self.store, crawl)
+
+    def notices(self) -> Iterator[dict]:
+        """What Andre was told about crawls that did not arrive at seo-py."""
+        for n in self.store.all("SELECT * FROM notice ORDER BY at, rowid"):
+            yield {"at": _time(n["at"]), "crawl_id": n["crawl"], "code": n["code"], "text": n["text"]}
 
     # ---------------------------------------------------------------------------------------------- Marcus' form
 

@@ -16,7 +16,7 @@ from arachne.urls import BadUrl, absolute, parse
 from primitives.parse import MAX_JSONLD_BLOCKS, MAX_JSONLD_BYTES, validate_jsonld
 
 BLOCKS_MAX, OFFERS_MAX, NODES_MAX = 4_000, 200, 5_000
-LINKS_MAX, IMAGES_MAX, SMALL_MAX, FORMS_MAX, FIELDS_MAX = 20_000, 5_000, 1_000, 100, 100
+LINKS_MAX, IMAGES_MAX, ASSETS_MAX, SMALL_MAX, FORMS_MAX, FIELDS_MAX = 20_000, 5_000, 5_000, 1_000, 100, 100
 TEXT_MAX, SHORT = 200_000, 500
 BLOCKS = frozenset(
     "address article aside blockquote body br button caption dd details div dl dt fieldset figcaption figure "
@@ -51,6 +51,13 @@ ENCODINGS = frozenset("utf-8 utf-16-le utf-16-be utf-16 cp1250 cp1251 cp1252 cp1
                       "iso8859-13 iso8859-14 iso8859-15 iso8859-16 koi8-r koi8-u mac-roman shift_jis cp932 euc_jp "
                       "iso2022_jp euc_kr cp949 gb2312 gbk gb18030 big5 big5hkscs".split())
 _META_CHARSET = re.compile(rb"<meta[^>]{0,300}?charset\s*=\s*[\"']?\s*([A-Za-z0-9_:.\-]{1,40})", re.I)
+_CSS_TEXT = r""""(?:[^"\\\n]|\\.)*+"?|'(?:[^'\\\n]|\\.)*+'?"""
+_CSS = re.compile(                     # comments, namespaces and texts are read so that nothing inside them counts
+    rf"/\*.*?(?:\*/|\Z)|@namespace[^;]*+;?|@import\s*+(?P<sheet>{_CSS_TEXT})"
+    rf"|(?<![\w-])url\(\s*+(?P<file>{_CSS_TEXT}|(?:[^\s\"'()\\]|\\[0-9a-f]{{1,6}}\s?|\\.)*+)\s*+(?:\)|\Z)"
+    rf"|{_CSS_TEXT}", re.I | re.S)
+_CSS_ESCAPE = re.compile(r"\\(?:([0-9a-f]{1,6})\s?|(.))", re.I | re.S)
+_SRCSET = re.compile(r"[\s,]*+(\S++)((?:[^,(]|\([^)]*+\)?)*+)")
 _LINK_HEADER = re.compile(r"<([^<>]{1,2000})>([^<]{0,500})")
 
 
@@ -93,6 +100,26 @@ def _code_shape(code: str) -> str:
     return hashlib.sha256(" ".join(sorted(set(re.findall(r"[A-Za-z_$][\w$]*", bare)))).encode()).hexdigest()[:16]
 
 
+def _css_files(css: str) -> list[str]:
+    """What a style sheet names by url() or @import, as written. A url(#name) is a part of the page itself."""
+    def plain(m: re.Match) -> str:
+        code = int(m.group(1), 16) if m.group(1) else None
+        return m.group(2) if code is None else chr(code) if 0 < code < 0xD800 or 0xDFFF < code < 0x110000 else "\ufffd"
+    found = (m.group("sheet") or m.group("file") for m in _CSS.finditer(css))
+    texts = (f[1:].removesuffix(f[0]) if f[0] in "\"'" else f for f in found if f)
+    return [_CSS_ESCAPE.sub(plain, t) for t in texts if not t.lstrip().startswith("#")]
+
+
+def _srcset_files(value: str) -> list[str]:
+    """The addresses of a srcset, without their sizes; one that ends with a comma has none."""
+    out, at = [], 0
+    while m := _SRCSET.match(value, at):
+        bare = m.group(1).rstrip(",")
+        out.append(bare)
+        at = m.end() if bare == m.group(1) else m.end(1)
+    return out
+
+
 class _Page(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -104,7 +131,9 @@ class _Page(HTMLParser):
         self.images: list[dict] = []
         self.headings: list[dict] = []
         self.forms: list[dict] = []
-        self.assets: list[str] = []
+        self.assets: dict[str, None] = {}
+        self.assets_total = 0
+        self.style: list[str] | None = None
         self.jsonld: list[str] = []
         self.jsonld_count = 0
         self.props: list[tuple[str, str]] = []
@@ -145,6 +174,12 @@ class _Page(HTMLParser):
         self.body = self.body or tag not in IN_HEAD
         if "template" in self.silent and tag != "template":
             return
+        if a.get("style"):
+            self._files(_css_files(a["style"]))
+        if tag in ("img", "source") and a.get("srcset"):
+            self._files(_srcset_files(a["srcset"]))
+        if tag == "style" and (a.get("type") or "text/css").strip().lower() == "text/css":
+            self.style = []
         if tag in BLOCKS:
             self.handle_data(" ")
             if tag not in INSIDE_A_BLOCK:
@@ -176,6 +211,13 @@ class _Page(HTMLParser):
         self.handle_starttag(tag, attrs)               # <a/> does not close itself in HTML; <svg/> does
         if tag == "svg":
             self.handle_endtag(tag)
+
+    def _files(self, named: list[str]) -> None:
+        for href in named:
+            if href.strip() and not href.lstrip()[:5].lower() == "data:" and href not in self.assets:
+                self.assets_total += 1
+                if len(self.assets) < ASSETS_MAX:
+                    self.assets[href] = None
 
     def _table(self, tag: str) -> None:
         if tag == "table" and len(self.tables) < 20:
@@ -227,6 +269,8 @@ class _Page(HTMLParser):
             self.title = None
         elif tag == "form":
             self.form = None
+        elif tag == "style":
+            self._style_ends()
         elif tag == "script" and self.code is not None:
             self.code_shapes.add(_code_shape("".join(self.code)))
             self.code = None
@@ -239,6 +283,8 @@ class _Page(HTMLParser):
     def handle_data(self, data: str) -> None:
         if self.ld is not None:
             self.ld.append(data)
+        elif self.style is not None and self.silent[-1:] == ["style"]:
+            self.style.append(data)
         elif self.code is not None:
             self.code.append(data[:CODE_MAX])
         elif self.title is not None:
@@ -258,11 +304,17 @@ class _Page(HTMLParser):
         """What was never closed still counts: a browser shows it too."""
         for name, disabled in self.buttons:
             self._count_button(self.form_ids.get(name), disabled)
+        self._style_ends()
         self._block()
         self._close_link()
         self._close_heading()
         if self.title is not None:
             self.titles.append(_clean("".join(self.title), 1000))
+
+    def _style_ends(self) -> None:
+        if self.style is not None:
+            self._files(_css_files("".join(self.style)))
+        self.style = None
 
     def _close_link(self) -> None:
         if self.link is not None and len(self.links) < LINKS_MAX:
@@ -323,8 +375,8 @@ class _Page(HTMLParser):
             self.rels.append({"rel": rel, "href": a.get("href"), "hreflang": a.get("hreflang"), "body": self.body})
         if a.get("href") and ("modulepreload" in rel or "preload" in rel and (a.get("as") or "").lower() == "script"):
             self.script_sources.append(a["href"][:4000])
-        if "stylesheet" in rel and a.get("href") and len(self.assets) < SMALL_MAX:
-            self.assets.append(a["href"])
+        if "stylesheet" in rel and a.get("href"):
+            self._files([a["href"]])
 
     def open_a(self, a: dict) -> None:
         self._close_link()                             # <a href=1>one<a href=2>two: the second closes the first
@@ -368,12 +420,13 @@ class _Page(HTMLParser):
                 self.script_sources.append(a["src"][:4000])
             else:
                 self.code = []
-            if a.get("src") and len(self.assets) < SMALL_MAX:
-                self.assets.append(a["src"])
+            if a.get("src"):
+                self._files([a["src"]])
 
     def open_form(self, a: dict) -> None:
         self.form = {"action": a.get("action"), "method": (a.get("method") or "get").strip().upper()[:10], "fields": [],
-                     "password": False, "submit_buttons": 0, "submit_buttons_disabled": 0}
+                     "password": False, "submit_buttons": 0, "submit_buttons_disabled": 0,
+                     "onsubmit": _clean(a["onsubmit"] or "") if "onsubmit" in a else None}
         if len(self.forms) < FORMS_MAX:
             self.forms.append(self.form)
             if a.get("id"):
@@ -613,6 +666,7 @@ def extract(body: bytes, url: str, headers: dict) -> dict:
         "images_total": page.images_total, "scripts": page.scripts,
         "script_hosts": sorted({parse(u).host for h in page.script_sources[:SMALL_MAX] if (u := _web(base, h))})[:100],
         "assets": list(dict.fromkeys(u for h in page.assets if (u := _web(base, h)))),
+        "assets_total": page.assets_total,
         "forms": [_form(f, base) for f in page.forms], "jsonld": jsonld, "jsonld_raw_count": page.jsonld_count,
         "nap": _nap(page, jsonld, tels, metas.get("og:site_name", [])[:3]), "offers": _offers(page),
         "blocks": page.blocks, "meta_refresh": refresh, "viewport": "viewport" in metas,

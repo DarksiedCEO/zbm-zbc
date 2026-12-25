@@ -33,7 +33,7 @@ Seed with `http://shop.test/`. `--delay 0` is accepted with `--loopback-test` on
 | field | meaning |
 |---|---|
 | `v` | `"arachne.v2"` |
-| `crawl_id`, `url`, `key` | the crawl, the URL as requested, its identity (variants made one) |
+| `crawl_id`, `url`, `key` | the crawl, the URL as requested, its identity (spellings of one address made one; `/x` and `/x/` are two addresses and two records) |
 | `kind` | `PAGE`; `CHECK` (status only: the answer's headers are read, its body is not downloaded); `SITEMAP`; `PROBE` |
 | `found_by` | what led here first: `seed`, `link`, `redirect`, `sitemap`, `canonical`, `hreflang`, `form`, `asset`, `probe`. Not `link` = no page read so far links to it; use the `link` records to be sure |
 | `state` | `DONE` (an answer is stored), `FAILED` (no answer after all tries), `SKIPPED` (never requested), `QUEUED` (not reached) |
@@ -42,6 +42,7 @@ Seed with `http://shop.test/`. `--delay 0` is accepted with `--loopback-test` on
 | `outcome` | `FETCHED`, `NOT_MODIFIED` (304), `CARRIED` (sitemap says unchanged, no request sent) |
 | `fetched_at`, `checked_at` | when these bytes were received (a 304 or carried page keeps the old time); when we last asked the site or its sitemap |
 | `ttfb_ms`, `ms`, `wire_bytes` | milliseconds to the answer's headers (a slow server); milliseconds to its last byte (a slow server or a huge page); body bytes on the wire |
+| `body_bytes` | size of the stored body, unpacked: what a browser has to read; null when no body is stored |
 | `headers` | the kept response headers, lower case |
 | `redirect_to` | absolute target of a 3xx, else null. Each hop is its own record |
 | `redirect_chain`, `redirect_loop` | URLs followed from here; true if they come back |
@@ -68,9 +69,12 @@ images inside the link; `place` = `content`, `navigation`, `header`, `footer`, `
 landmarks only),
 `links_total` (counted even past the cap of 20,000), `links_unreadable`, `links_other` (javascript:, sms: and
 the like), `tel` [{href, number, text, place}] (`number` = digits with a leading +, "" for an empty `tel:`; `text` = the words shown), `mailto_count`,
-`images` [{url, alt}] (alt null = attribute missing, "" = empty), `images_total`, `scripts`, `script_hosts` (hosts named as the source of a script), `assets` [url],
+`images` [{url, alt}] (alt null = attribute missing, "" = empty), `images_total`, `scripts`, `script_hosts` (hosts named as the source of a script), `assets` [url]
+(every file the page's HTML names besides `images`: style sheets, script sources, `srcset` of `img` and `source`, and `url()` and
+`@import` in `style` attributes and `<style>` elements; not what a style sheet file names in its turn; at most 5,000),
+`assets_total` (how many it names, counted past that limit),
 `forms` [{action, action_kind, method, fields:[{name, type}], password,
-submit_buttons, submit_buttons_disabled, check}] (buttons that submit this form, standing in it or naming it by `form=`;
+submit_buttons, submit_buttons_disabled, onsubmit, check}] (`onsubmit` = the attribute's text, at most 500 characters, null when there is none) (buttons that submit this form, standing in it or naming it by `form=`;
 0 is a fact about the markup: a script, or the Enter key in a text field, may still send it) (never sent; `action_kind` is `http`, `same_page`, `javascript`, `mailto` or `other`, and `action` is kept as written when it is not a web address), `jsonld` (certified rule table's result),
 `jsonld_raw_count`, `nap` {phones, addresses, names}, each [{value, source, place}] (`place` as for links, or `structured_data`): every one as it stands on the page, unjudged. Sources
 `jsonld`, `tel`, `microdata`, `text` (North American numbers and US addresses only) and for names also `site_name`
@@ -193,3 +197,22 @@ the crawl) and `pages_deleted`. Before Dec 25, 2026 the drafts said `seo`; no re
 - **v2** (Dec 24, 2026, before any code read v1; from the benchmark engineer's eight gaps): records for canonical,
   hreflang and GET-form targets, `found_by`; `forms[].action_kind` and `check`; `tel` is now a list of objects;
   `second_look`; `sitemap`; `headings[].alt`; `ttfb_ms`; `in_sitemap` stated for skipped pages; `TRAP_SAME`.
+
+## Sending a finished crawl to seo-py
+`python -m arachne run ... --send-to URL` sends every finished crawl by itself; `python -m arachne send --data DIR --tenant T
+--crawl ID --to URL [--again]` sends one. **Off unless a URL is given.** `ARACHNE_SEO_TOKEN` (seo-py's service token) and
+`ARACHNE_SEO_CALLER_TOKEN` (caller `seo_agent`) come from the environment. https only, except on this machine or the private network.
+
+- **What goes:** the summary and all `page`, `link` and `robots` records. Not the pages' own bytes: seo-py has no route for them.
+- **Which crawls:** `COMPLETE`, no address dropped, of a client's own site (`own_site_consent`; or a local `.test` site). An
+  unfinished crawl and a competitor's are never sent. Of a site met for the first time only the newest crawl goes, then every later one, oldest first.
+- **Once:** the crawl is packed first and kept (`parcel`) until it has arrived. Every go asks seo-py what it has of this crawl and
+  goes on from there. An upload that broke off is sent again as a new one, at most 6 times. seo-py takes four a day per client.
+- **For a client** Andre opens the upload (dashboard, with `export --what summary`); the sender finds it and fills it. It never holds his approval.
+- **Waits and tries again:** a busy judge, no answer, 5xx (a minute), the daily limit (an hour). **Waits, and Andre is told once:** seo-py lets no crawl
+  of this client in (tokens, approval, Compliance, stop switch), or a day without a step forward. **Ends, and Andre is told once:** seo-py refuses this crawl.
+- **Told** means: a sentence in plain words, kept (`python -m arachne notices --data DIR --tenant T`), on stderr, and as `crawl_not_sent` on the evidence
+  ledger. Arachne sends no mail.
+
+The command's last line is `{"upload_id", "status": "received"|"refused"|"waiting", "reason", "check_id"}`; exit 0 received, 3 refused
+for good (`--again` tries once more), 4 not now, 2 the address or a token is missing or wrong.

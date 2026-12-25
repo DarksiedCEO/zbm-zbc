@@ -39,7 +39,12 @@ class Rig:
         return {r["key"].removeprefix("http://shop.test"): dict(r) for r in
                 self.store.all("SELECT * FROM url WHERE crawl=? AND kind=?", crawl, kind)}
 
+    closed = False
+
     def close(self):
+        if self.closed:                                    # by a test that lets another process work here
+            return
+        self.closed = True
         self.reader.close()
         self.store.close()
         self.control.close()

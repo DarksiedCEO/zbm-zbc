@@ -1,4 +1,5 @@
-"""python -m arachne crawl | export | verify | kill | lift | site-add | site-remove | sites | run | purge.
+"""python -m arachne crawl | export | verify | kill | lift | site-add | site-remove | sites | run | purge | send |
+notices.
 
 What the records mean: docs/contract-v2.md."""
 
@@ -22,6 +23,8 @@ from arachne.reader import Reader
 from arachne.readers import Reader as PageReader
 from arachne.record import Recorder
 from arachne.renderer import Renderer
+from arachne.sender import Sender, why_not
+from arachne.seo_client import SeoClient
 from arachne.store import TenantStore
 from ledger import UnconfiguredLedgerClient, ledger_from_env
 
@@ -118,10 +121,11 @@ def _run(a: argparse.Namespace) -> int:
     if isinstance(client, UnconfiguredLedgerClient):
         print("refused: the schedule needs the evidence ledger", file=sys.stderr)
         return 2
+    client_of_seo = SeoClient.from_env(a.send_to, dict(os.environ)) if a.send_to else None
     read = PageReader()
     c = Coordinator(Path(a.data), Outbound, read, lambda store: Evidence(store, Recorder(client)),
                     Renderer() if a.render else None, retention_days=a.retention_days,
-                    drop_texts_after=a.drop_texts_after)
+                    drop_texts_after=a.drop_texts_after, send_to=client_of_seo)
     for sign in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sign, lambda *_: c.stop.set())
     try:
@@ -147,6 +151,43 @@ def _purge(a: argparse.Namespace) -> int:
         store.close()
         control.close()
         lock.close()
+    return 0
+
+
+def _send(a: argparse.Namespace) -> int:
+    """One crawl, as far as it goes now. The same command again goes on from there."""
+    client = ledger_from_env(dict(os.environ))
+    recorder = None if isinstance(client, UnconfiguredLedgerClient) else Recorder(client)
+    try:
+        seo = SeoClient.from_env(a.to, dict(os.environ))
+    except ValueError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
+    lock, control = open_stores(Path(a.data))
+    store = TenantStore(Path(a.data), a.tenant)
+    try:
+        sender = Sender(Path(a.data), seo, control, recorder)
+        row = sender.row(store, a.crawl)
+        if row is None or (a.again and row["state"] == "REFUSED"):
+            if (why := why_not(store, a.crawl)) is not None:
+                print(json.dumps({"upload_id": None, "status": "refused", "reason": why, "check_id": None}))
+                return 3
+            sender.pack(store, a.crawl)
+        row = sender.send(store, a.crawl)
+        print(json.dumps({"upload_id": row["upload"], "status": row["state"].lower(), "reason": row["code"],
+                          "check_id": row["check_id"]}))
+        return {"RECEIVED": 0, "REFUSED": 3}.get(row["state"], 4)
+    finally:
+        store.close()
+        control.close()
+        lock.close()
+
+
+def _notices(a: argparse.Namespace) -> int:
+    r = Reader(a.data, a.tenant)
+    for told in r.notices():
+        print(json.dumps(told))
+    r.close()
     return 0
 
 
@@ -191,6 +232,16 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--data", required=True)
     run.add_argument("--workers", type=int, default=4)
     run.add_argument("--render", action="store_true")
+    run.add_argument("--send-to", metavar="URL", help="send each finished crawl of a client's own site to seo-py"
+                                                      " there (default: nothing is sent)")
+    send = sub.add_parser("send", help="send one finished crawl to seo-py")
+    for name in ("--data", "--tenant", "--crawl"):
+        send.add_argument(name, required=True)
+    send.add_argument("--to", required=True, metavar="URL")
+    send.add_argument("--again", action="store_true", help="also when it was refused before")
+    notices = sub.add_parser("notices", help="what Andre was told about crawls that did not arrive")
+    notices.add_argument("--data", required=True)
+    notices.add_argument("--tenant", required=True)
     purge = sub.add_parser("purge", help="delete the pages of sites not crawled for that many days")
     purge.add_argument("--data", required=True)
     purge.add_argument("--tenant", required=True)
@@ -203,7 +254,8 @@ def main(argv: list[str] | None = None) -> int:
     if a.do == "crawl" and (a.seed is None) == (a.crawl is None):
         p.error("crawl needs --seed or --crawl")
     return {"crawl": _crawl, "export": _export, "verify": _verify, "kill": _switch, "lift": _switch, "run": _run,
-            "purge": _purge, "site-add": _sites, "site-remove": _sites, "sites": _sites}[a.do](a)
+            "purge": _purge, "site-add": _sites, "site-remove": _sites, "sites": _sites, "send": _send,
+            "notices": _notices}[a.do](a)
 
 
 if __name__ == "__main__":

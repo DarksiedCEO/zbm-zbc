@@ -40,6 +40,9 @@ def get(door, url, tries=40, **kw):
     return got
 
 
+DOORS = {"outbound.py": "the web", "seo_client.py": "our own seo-py, at the one address the operator gave"}
+
+
 def test_no_other_module_can_open_a_connection():
     network = {"socket", "ssl", "httpx", "httpcore", "http", "urllib.request", "asyncio", "ftplib", "requests"}
     for path in SRC.glob("*.py"):
@@ -50,7 +53,7 @@ def test_no_other_module_can_open_a_connection():
             elif isinstance(node, ast.ImportFrom):
                 found |= {node.module or ""} | {f"{node.module}.{a.name}" for a in node.names}
         opened = {f for f in found if f in network or f.split(".")[0] in network - {"http"} or "Fetcher" in f}
-        assert not opened or path.name == "outbound.py", f"{path.name}: {opened}"
+        assert not opened or path.name in DOORS, f"{path.name}: {opened}"
 
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1/", "http://localhost/", "http://[::1]/", "http://10.0.0.1/",

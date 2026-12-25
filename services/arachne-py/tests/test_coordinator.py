@@ -1,16 +1,19 @@
 import json
 import subprocess
 import sys
+import threading
 import time
 from collections import Counter
 from pathlib import Path
 
 import pytest
 
+import seo_rig
 from arachne import coordinator
 from arachne.coordinator import Coordinator
 from arachne.outbound import Loopback, Outbound
 from arachne.readers import Reader as PageReader
+from arachne.seo_client import SeoClient
 from arachne.store import NotFound
 from arachne.record import Recorder
 from test_engine import link, prose
@@ -207,3 +210,30 @@ def test_a_coordinator_that_is_killed_takes_every_crawl_up_where_it_stood(tmp_pa
     assert all(s["last_complete"] for q in second.schedules.values() for s in q.sites())
     second.close()
     reader.close()
+
+
+def test_a_finished_crawl_goes_to_the_seo_service_and_no_page_waits_for_it(pool, site, tmp_path):
+    seo = seo_rig.StandIn(tmp_path)
+    seo.domains, crawled = NAMES[:2], threading.Event()
+    wire = seo_rig.Wire(seo)
+    wire.broken = lambda step, nth: None if crawled.wait(30) else "lost"
+    c = pool(send_to=SeoClient(wire.url, seo_rig.TOKEN, seo_rig.AGENT))
+    for name in NAMES[:2]:
+        c.tenant("acme").add(f"http://{name}/", HOUR)
+
+    def until():
+        if idle(c)():
+            crawled.set()                                  # seo-py had not answered once until here
+        return sum(u["status"] == "received" for u in seo.uploads.values()) == 2
+    c.work(2, until=until)
+    done = {s["last_complete"] for s in c.schedules["acme"].sites()}
+    assert {u["crawl_id"] for u in seo.uploads.values()} == done and len(seo.uploads) == 2
+    wire.close()
+    seo.close()
+
+
+def test_nothing_is_sent_unless_an_address_is_given(pool, site):
+    c = pool()
+    c.tenant("acme").add(f"http://{NAMES[0]}/", HOUR)
+    c.work(2, until=idle(c))
+    assert c.sender is None and c.schedules["acme"].store.all("SELECT * FROM delivery") == []
