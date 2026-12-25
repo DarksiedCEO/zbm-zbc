@@ -46,6 +46,6 @@
   },
   "manual_warning_percent": 50,
   "measurement_required": "Fresh per-store logical source-file bytes; excludes control and backup directories",
-  "growth_required": "Measured before/after bytes from one representative SEO audit, per store; unknown blocks client admission",
+  "growth": "Not measured in production before opening: there is no client. A rehearsal off production gives the limit; after opening the growth of the real stores is measured. It never keeps a client out",
   "container_resources": "UNAPPROVED: byte caps do not approve CPU, RAM, PID or spending"
 }

@@ -194,7 +194,7 @@ class WalkThroughLiveShape(T.WholeSittingWiring):
         d.mkdir(mode=0o700)
         self.assertEqual(self.call("init", "--sitting1", str(self.run), run=d, plan=adm_plan), 0)
         cap = {"measured_at": r10.now_canonical(),
-               "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
+               "stores": {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32} for m in K.capacity_report.MEMBERS}}
         with patch.object(sr, "open_blockers", lambda n: []):  # D14/D16 resolved by then (simulated)
             self.assertEqual(self.call("begin", "baseline", run=d, plan=adm_plan), 0)
             self.assertEqual(self.call("close", "baseline", "--result", "PASS", "--evidence",

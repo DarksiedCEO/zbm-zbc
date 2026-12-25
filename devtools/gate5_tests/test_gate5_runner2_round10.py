@@ -147,7 +147,7 @@ class TwoSittings(Exact, r4.Base):
             self.assertEqual(rec["facts"]["founder_typed_fp"], {r["id"]: fp_of(r) for r in live()["decisions"]})
             self.assertEqual(self.adm(d, plan, "begin", "capacity"), 0)
             cap = {"measured_at": now_canonical(),
-                   "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
+                   "stores": {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32} for m in K.capacity_report.MEMBERS}}
             self.assertEqual(self.adm(d, plan, "close", "capacity", "--result", "PASS", "--evidence", self.ev(cap)), 0)
             self.assertEqual(self.adm(d, plan, "begin", "admission"), 0)
             self.assertEqual(self.adm(d, plan, "close", "admission", "--result", "PASS", "--evidence",
@@ -324,7 +324,7 @@ class FreshAfterBegin(Exact, r4.Base):
     def test_capacity_measured_before_begin_refuses(self):
         early = (dt.datetime.now(U) - dt.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         ev = {"measured_at": early,
-              "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
+              "stores": {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32} for m in K.capacity_report.MEMBERS}}
         self.history(*before("capacity"), facts=rs.WRITER_FACTS)
         with patch.object(sr, "open_blockers", lambda n: []):
             self.call("begin", "capacity")

@@ -651,9 +651,10 @@ STEPS = [
     step('portal', 'operator', ['schedule-removal'], ['Packages-only session: publish approved portal image; verify digest and anonymous pull; logout',
         'Approved service/domain/cost; settings before first deploy; public health; acceptance flow'],
         'Remove portal domain and service after founder inspection; package deletion only with founder approval.', 'attest'),
-    # Capacity gates only admission: it needs measured one-client growth, which exists only after
-    # the portal is live. A HOLD leaves the step unclosed and admission closed; nothing else waits on it.
-    step('capacity', 'local', ['portal'], ['Run capacity_report on fresh all-five source sizes and measured one-client growth; begin only with that evidence in hand',
+    # Capacity gates only admission. N24: it measures today's stores; growth cannot be measured before there is a client (docs/deploy/gate5-cutover.md:
+    # the rehearsal before opening, the observer after it). A HOLD leaves the step unclosed and admission closed; nothing else waits on it.
+    step('capacity', 'local', ['portal'], ['After this begin measure all five stores: source_bytes, source_files, available_bytes; run capacity_report on the file. No client is needed, and no growth '
+        'is written: the record says that growth is not measured in production',
         'Close evidence: measured_at, stores and (round 19) end_state_export, a full production export taken after this begin: it must '
         'equal what the frozen plan leaves; the admission run later compares production with it',
         'The end state must show, for every service, a deployment created after the begin of the last step that changed it (round 20). '
@@ -4282,22 +4283,18 @@ def _verify_kind(kind, ev, d, frozen, step, ctx, evidence_sha, now):
         need(type(ev.get('measured_at')) is str and ISO_INSTANT.fullmatch(ev['measured_at']) is not None,
              'CAPACITY_MEASURED_AT_NOT_CANONICAL')
         try:
-            result = capacity_report.report({k: v for k, v in ev.items() if k != 'end_state_export'}, now, profile=json.loads(gate5_text('capacity_profile.json')),
-                                            future_skew_seconds=CAPTURE_SKEW.total_seconds())  # round 11
+            result = capacity_report.sitting_report({k: v for k, v in ev.items() if k != 'end_state_export'}, now, profile=json.loads(gate5_text('capacity_profile.json')),
+                                                    future_skew_seconds=CAPTURE_SKEW.total_seconds())  # round 11
         except (ValueError, TypeError, AttributeError, KeyError) as e:
             # Only capacity_report's own codes are shown; any other message (e.g. a fromisoformat error that repeats
             # the evidence value) is never echoed to the operator.
             code = str(e) if isinstance(e, ValueError) and str(e) in CAPACITY_CODES else 'SCHEMA'
             raise Refused('CAPACITY_' + code) from None
-        # Round 5: at this step all five stores hold data; a zero-store measurement is an empty export. Round 8
-        # (rt-counterfeit vacuous-success-condition:1751): growth is measured per store, so ANY store whose
-        # one_client_growth_bytes is 0 or None (unknown) holds admission (CAPACITY_HOLD), not only an all-zero one.
-        stores = ev['stores']
-        need(all(stores[m]['source_bytes'] > 0 for m in stores), 'CAPACITY_EMPTY_MEASUREMENT')
-        need(all(is_int(stores[m]['one_client_growth_bytes']) and stores[m]['one_client_growth_bytes'] > 0
-                 for m in stores), 'CAPACITY_HOLD')
-        need(result['status'] == 'CAPACITY_ONLY_PASS', 'CAPACITY_HOLD')
-        note = 'capacity below manual threshold for all five stores (measured after begin)'
+        # N24: the answer is capacity_report's own, word for word, here and in the operator's command: every store that holds admission and why, or
+        # that today's sizes are below the limits. Growth is not asked for: before opening there is no client who could have caused any.
+        if result['refusal'] is not None:
+            raise refused_with('CAPACITY_' + result['refusal'], result['ways_out'])
+        note = result['note']
         run = run_of(d, ctx)
         if run.m['kind'] != 'sitting':
             need('end_state_export' not in ev, 'CAPACITY_SCHEMA')
@@ -6649,8 +6646,8 @@ class Rehearsal:
                 portal['source'] = {'image': 'rehearsal/portal@sha256:' + sha(b'portal')}
             if portal['domains']['serviceDomains'] == [PORTAL_UNKNOWN['domain']]:
                 portal['domains'] = {'serviceDomains': ['rehearsal.example.com' + PORTAL_DOMAIN_PORT], 'customDomains': []}
-            return {'end_state_export': self.export(), 'measured_at': self.tick(), 'stores': {m: {'source_bytes': 1, 'one_client_growth_bytes': 1}
-                                                          for m in capacity_report.MEMBERS}}
+            return {'end_state_export': self.export(), 'measured_at': self.tick(), 'stores': {
+                m: {'source_bytes': 1, 'source_files': 1, 'available_bytes': 2 ** 32} for m in capacity_report.MEMBERS}}
         need(kind == 'attest', 'REHEARSAL_HAS_NO_EVIDENCE')
         self.apply(name)
         return self.attest(name)

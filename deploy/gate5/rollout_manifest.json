@@ -39,8 +39,8 @@
         "no staged changes",
         "rollback deployment/image/settings captured",
         "preservation repository verified",
-        "fresh source sizes and measured one-client growth",
-        "capacity report passes below projected 50%"
+        "fresh source sizes, file counts and free space of all five stores",
+        "capacity report below 50% of every limit today; growth is not measured in production before opening"
       ]
     },
     {
@@ -122,7 +122,7 @@
         "LOCKED alert proven",
         "operator report procedure ready",
         "live Stripe configuration and SOW price approved",
-        "fresh capacity report below 50% including projected client growth",
+        "fresh capacity report below 50% of every limit today; growth from the rehearsal, never invented",
         "separate founder admission GO"
       ]
     }

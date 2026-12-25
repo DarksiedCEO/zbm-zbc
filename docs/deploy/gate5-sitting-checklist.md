@@ -7,8 +7,8 @@ and unexpected failures; stop on a failed gate, with no automatic retry.
 1. **Read-only baseline / rollback (10–15 min).** Confirm exact project,
    environment and existing service/volume IDs, creation after 2025-10-16,
    no staged changes, current rollback artifacts and preservation restore.
-   Record current source bytes and measured per-client growth; admission stays
-   closed if growth is unknown or projected usage reaches 50%.
+   Record the source bytes, source files and free space of today; admission stays
+   closed if a store has reached 50% of a limit. No growth: there is no client yet.
 2. **Decisions (10–15 min).** Approve exact reviewed commit/CI, digest manifest,
    new-role/volume monthly cost, CPU/RAM, UTC nightly cron and first due.
    PID policy accepted: Railway-managed limits for client #1. Record each
@@ -253,11 +253,11 @@ the connector must be connected, with founder approval, before the sitting.
 ## Capacity step moved (founder decision, 2026-11-07)
 
 The `capacity` runner step now runs after `portal` and gates only `admission`.
-It needs fresh byte counts and measured one-client growth, which exist only after
-the portal is live. A capacity HOLD leaves admission closed. [Round 12: since round 10 capacity is the last step
+[N24, Andre 2026-12-24: no client is needed.] After its begin it needs fresh bytes, files and free space of all five stores, measured as
+`gate5-cutover.md` says ("Pinned rollout inputs and manual capacity check"); its record says that growth is not measured in production. A capacity HOLD leaves admission closed. [Round 12: since round 10 capacity is the last step
 of the sitting run, so a HOLD also keeps sitting 1 from SITTING1_COMPLETE, and every admission run needs that:
-close capacity again with a fresh measurement once it passes.] Begin the step only with that evidence in hand: a
-FAIL close stops the run.
+close capacity again with a fresh measurement once it passes.] Never close it FAIL because of a HOLD: a
+FAIL close stops the run; a refused PASS leaves the step open.
 
 ## Decision update (2026-11-18)
 
@@ -398,7 +398,7 @@ and compared with them by a test. This table explains what they mean.]
 | compliance-commission | begin: commission guard. close: the COMMISSIONED_CLOSED object exactly as `compliance_commission.py` prints it (`passes`: existing_store false then true, same proposal id; `log_sha256`) plus `start_command_readback: null` (D11 restored) and `start_command_captured_at` (round 19) |
 | ledger-switch | staged ledger and compliance, `captured_at`, plus `compliance_variable_names` (after the commit) with its own `compliance_names_captured_at` (round 17): exactly closed-configuration's Compliance variables, the writer's Compliance names (secret-provision record) and the commission URL minus `LEDGER_SERVICE_URL`; every `RAILWAY_*` name is ignored on both sides; an empty or partial readback refuses (round 4) |
 | routing | staged routing services (`captured_at`) plus readback of detection, orchestrator, stripe-gateway as for merge, and the ledger as `{"source": "image", "image_sha256": <owner image digest set at ledger-switch>, "deployment_id": <UUID>, "deployment_created_at": <instant>, "captured_at": <instant>}` (round 19: five fields; every row's `deployment_id` new, see rounds 8 and 9) |
-| capacity | a sitting run also: `end_state_export`, a full export taken after this begin (rounds 19, 20). `measured_at` (one canonical instant) and five stores as `capacity_report.py` reads them; every store's source bytes > 0 and one-client growth > 0; result `CAPACITY_ONLY_PASS`. Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`). Round 11: `capacity_report.py` inside the runner allows the same 60 s ahead (on its own, the command allows none and refuses `FRESH_MEASUREMENT_REQUIRED`); a `measured_at` more than 60 s ahead refuses `CAPACITY_FRESH_MEASUREMENT_REQUIRED` |
+| capacity | a sitting run also: `end_state_export`, a full export taken after this begin (rounds 19, 20). `measured_at` (one canonical instant) and five stores with `source_bytes`, `source_files` and `available_bytes`, all as `capacity_report.py` reads them; nothing 0 in bytes or files; result `TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED` (N24: no growth; a refusal names every store and its reason, and says what to do). Round 10: `measured_at` after capacity's UNKNOWN record, at most 30 minutes old, at most 60 s ahead (`CAPACITY_NOT_FRESH`). Round 11: `capacity_report.py` inside the runner allows the same 60 s ahead (on its own, the command allows none and refuses `FRESH_MEASUREMENT_REQUIRED`); a `measured_at` more than 60 s ahead refuses `CAPACITY_FRESH_MEASUREMENT_REQUIRED` |
 | schedule-activation | cron `0 11 * * *`, launch `1`, first due equal to the value recorded at closed-configuration (D12; the observer arms it at its first start, so the clock at this close is not used); `captured_at` (round 17) |
 | crash-notification | (round 17) `{"service": "backup-trigger", "deployment_id": <UUID, not recorded before in this run>, "deployment_created_at": <instant after begin (round 19)>, "deployment_status": "CRASHED", "crashed_at": <instant after begin>, "matching_email_received": true, "captured_at": <instant>}` |
 | backup-proof, schedule-removal, portal, admission | attestation `result` PASS with exactly the step's named checks, taken from its action text (each action split at `; `, admission's at `, `; order free; a missing, extra or other check refuses `ATTESTATION_CHECKS_NOT_STEP`; R4-Q4, Andre 2026-12-21). The runner still records the operator's typing, not a probe |
@@ -535,7 +535,7 @@ Red team #4 (91ac2a14). What changed (not run against Railway):
   the run even if the rest of the evidence is malformed. (Round 8: also when the evidence is not even strict JSON,
   see the round-8 section.)
 - **Capacity.** An all-zero measurement refuses `CAPACITY_EMPTY_MEASUREMENT`. [Round 8: any store with zero or
-  unknown growth refuses `CAPACITY_HOLD`, see below.]
+  unknown growth refuses `CAPACITY_HOLD`, see below.] [N24: no growth any more; the refusal names the empty stores.]
 - **Governance (Andre 2026-12-21 09:22 PT; decisions confirmed by name 10:45 PT).** rollout_manifest: Claude's review
   is advisory; Andre approves the exact wiring diff and CI. Every RESOLVED entry of `open_decisions.json` carries
   `founder_approval`; freeze_plan and the runner refuse a RESOLVED entry without it
@@ -782,7 +782,8 @@ keychain; the founder ledger was tested with synthetic files only):
   others; the routing PASS records the Ledger's id too. The PASS notes name exactly the services whose new deployment
   ids were checked.
 - **Capacity.** Any store whose `one_client_growth_bytes` is 0 or null refuses `CAPACITY_HOLD` (admission stays
-  closed); a store with `source_bytes` 0 still refuses `CAPACITY_EMPTY_MEASUREMENT`.
+  closed); a store with `source_bytes` 0 still refuses `CAPACITY_EMPTY_MEASUREMENT`. [N24, Andre 2026-12-24: replaced. Before opening there
+  is no client, so growth is not asked for and a growth in the file is refused, `CAPACITY_HOLD:<store>:GROWTH_IS_NOT_MEASURED_HERE`.]
 - **Guard fatal facts in malformed evidence.** At begin of secret-commit and compliance-commission, guard evidence that
   strict JSON parsing refuses (duplicate key, bad character, NaN, invalid UTF-8, truncated) is still scanned for the
   fatal facts: leniently parsed for this check only (every occurrence of a key), or as raw text if even that fails. A
@@ -1906,9 +1907,9 @@ command again. No other step or run can use it. A claim whose step was then clos
 | backup-proof | close `--evidence` | `checked`, `result` |
 | schedule-removal | close `--evidence` | `checked`, `result` |
 | portal | close `--evidence` | `checked`, `committed_at`, `result` |
-| capacity | close `--evidence` | `end_state_export` (a full export), `measured_at`, `stores` (by owner: `one_client_growth_bytes`, `source_bytes`) |
+| capacity | close `--evidence` | `end_state_export` (a full export), `measured_at`, `stores` (by owner: `available_bytes`, `source_bytes`, `source_files`) |
 | baseline (admission run) | close `--evidence` | a full export |
-| capacity (admission run) | close `--evidence` | `measured_at`, `stores` (by owner: `one_client_growth_bytes`, `source_bytes`) |
+| capacity (admission run) | close `--evidence` | `measured_at`, `stores` (by owner: `available_bytes`, `source_bytes`, `source_files`) |
 | admission (admission run) | close `--evidence` | `admission_run_id`, `checked`, `result` |
 <!-- evidence table: end -->
 

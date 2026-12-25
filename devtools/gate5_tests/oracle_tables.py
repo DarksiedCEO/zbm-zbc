@@ -600,8 +600,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                  ['evidence', 'attest'], ['pre', None], ['pre_export', None]]},
                                        {'dict': [['name', 'capacity'], ['kind', 'local'], ['needs', {'tuple': ['portal']}],
                                                  ['actions',
-                                                  {'tuple': ['Run capacity_report on fresh all-five source sizes and measured '
-                                                             'one-client growth; begin only with that evidence in hand',
+                                                  {'tuple': ['After this begin measure all five stores: source_bytes, '
+                                                             'source_files, available_bytes; run capacity_report on the file. '
+                                                             'No client is needed, and no growth is written: the record says '
+                                                             'that growth is not measured in production',
                                                              'Close evidence: measured_at, stores and (round 19) '
                                                              'end_state_export, a full production export taken after this '
                                                              'begin: it must equal what the frozen plan leaves; the admission '
@@ -1133,9 +1135,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                          ['capacity',
                                           {'dict': [['name', 'capacity'], ['kind', 'local'], ['needs', {'tuple': ['portal']}],
                                                     ['actions',
-                                                     {'tuple': ['Run capacity_report on fresh all-five source sizes and '
-                                                                'measured one-client growth; begin only with that evidence in '
-                                                                'hand',
+                                                     {'tuple': ['After this begin measure all five stores: source_bytes, '
+                                                                'source_files, available_bytes; run capacity_report on the '
+                                                                'file. No client is needed, and no growth is written: the '
+                                                                'record says that growth is not measured in production',
                                                                 'Close evidence: measured_at, stores and (round 19) '
                                                                 'end_state_export, a full production export taken after this '
                                                                 'begin: it must equal what the frozen plan leaves; the '
@@ -2193,7 +2196,26 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                         'NEW_ENTRY': ' (new)',
                         'ENTRY_TRIES': 3,
                         'BY_HAND': 'WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY'},
- 'capacity_report': {'MEMBERS': {'set': ['compliance', 'finance', 'ledger', 'legal', 'seo']}},
+ 'capacity_report': {'MEMBERS': {'set': ['compliance', 'finance', 'ledger', 'legal', 'seo']},
+                     'SOURCE_FILES': 32,
+                     'BACKUP_RESERVE': 2097152,
+                     'MOST_BYTES': 9223372036854775807,
+                     'TODAY_ONLY': 'TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED',
+                     'TODAY_NOTE': "today's bytes, files and free space of all five stores are below the limits (measured "
+                                   'after begin); growth is NOT measured in production: there is no client before opening',
+                     'WAYS_OUT': {'dict': [['HALF_OF_THE_BYTE_LIMIT_REACHED',
+                                            'do not raise the limit yourself: the daily backup refuses this store at the '
+                                            'limit. Leave the step open, call the coordinator; a higher limit needs Andre and '
+                                            'new images'],
+                                           ['HALF_OF_THE_FILE_LIMIT_REACHED',
+                                            'the daily backup refuses this store with more than 32 files. Delete nothing. '
+                                            'Leave the step open, call the coordinator'],
+                                           ['NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP',
+                                            'enlarge the volume of this service in Railway (Andre approves its cost), measure '
+                                            'all five stores again, close again'],
+                                           ['GROWTH_IS_NOT_MEASURED_HERE',
+                                            'take one_client_growth_bytes out of the file: there is no client before opening, '
+                                            'so nobody can have measured it; close again']]}},
  'converged_values_readback': {'PLAN_LIMIT': 4000000,
                                'SERVICE_SLOT': {'re': '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',
                                                 'flags': 32}},

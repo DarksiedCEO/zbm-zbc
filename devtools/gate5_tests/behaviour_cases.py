@@ -295,6 +295,8 @@ def text_cases():
     out["writer flags"] = lambda: answer(writer_line)
     for c in ("MEASUREMENT_SCHEMA", "FRESH_MEASUREMENT_REQUIRED", "ALL_FIVE_STORES_REQUIRED", "STORE_MEASUREMENT_SCHEMA", "NONNEGATIVE_BYTE_COUNTS_REQUIRED"):
         out["capacity|" + c] = lambda c=c: capacity(c)
+    for reason, change in HOLDS.items():
+        out["capacity holds|" + reason] = lambda change=change: capacity_hold(change)
     out["the export inside"] = lambda: answer(lambda: [len(sr.nested_exports("staged", {"converged_export": {"a": 1}})),
                                                        len(sr.nested_exports("capacity", {"end_state_export": {"a": 1}}))])
     out["signals trapped"] = lambda: answer(trapped)
@@ -314,12 +316,29 @@ def writer_line():
 
 def capacity(code):
     now = dt.datetime.fromisoformat(AT)
-    good = {"measured_at": "2026-12-23T18:00:00Z", "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in ("ledger", "legal", "compliance", "finance", "seo")}}
+    good = {"measured_at": "2026-12-23T18:00:00Z", "stores": {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32} for m in ("ledger", "legal", "compliance", "finance", "seo")}}
     bad = {"MEASUREMENT_SCHEMA": {**good, "x": 1}, "FRESH_MEASUREMENT_REQUIRED": {**good, "measured_at": "2026-12-22T18:00:00Z"},
            "ALL_FIVE_STORES_REQUIRED": {**good, "stores": {k: v for k, v in good["stores"].items() if k != "seo"}},
            "STORE_MEASUREMENT_SCHEMA": {**good, "stores": {**good["stores"], "seo": {}}},
-           "NONNEGATIVE_BYTE_COUNTS_REQUIRED": {**good, "stores": {**good["stores"], "seo": {"source_bytes": -1, "one_client_growth_bytes": 1}}}}[code]
+           "NONNEGATIVE_BYTE_COUNTS_REQUIRED": {**good, "stores": {**good["stores"], "seo": {"source_bytes": -1, "source_files": 1, "available_bytes": 2 ** 32}}}}[code]
     return told(sr.verify_facts, "capacity", bad, None, {}, step="capacity", ctx=types.SimpleNamespace(chain=[], m={"kind": "admission"}), now=now)
+
+
+HOLDS = {"HALF_OF_THE_BYTE_LIMIT_REACHED": {"source_bytes": 262144}, "HALF_OF_THE_FILE_LIMIT_REACHED": {"source_files": 16},
+         "NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP": {"available_bytes": 1}, "GROWTH_IS_NOT_MEASURED_HERE": {"one_client_growth_bytes": 7}, "nothing": {}}
+
+
+def capacity_hold(change):
+    """The refusal of one store and what it tells the operator."""
+    stores = {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32} for m in ("ledger", "legal", "compliance", "finance", "seo")}
+    ev = {"measured_at": "2026-12-23T18:00:00Z", "stores": {**stores, "legal": {**stores["legal"], **change}}}
+    try:
+        return "ok:" + sr.verify_facts("capacity", ev, None, {}, step="capacity", ctx=types.SimpleNamespace(
+            chain=[{"step": "capacity", "status": "UNKNOWN", "at": "2026-12-23T17:59:59+00:00"}], m={"kind": "admission"}), now=dt.datetime.fromisoformat(AT))[0]
+    except sr.Refused as e:
+        return "refused:" + str(e) + "|" + json.dumps(getattr(e, "more", []), sort_keys=True)
+    except Exception as e:  # noqa: BLE001
+        return "CRASH:" + type(e).__name__
 
 
 def marker(without):

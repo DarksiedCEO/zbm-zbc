@@ -71,24 +71,56 @@ from the approved source-byte caps.
 Andre approved `capacity_profile.json`: Ledger/Compliance 2 MiB each and
 Finance/Legal/SEO 512 KiB each. Its staging/repository envelopes are derived
 from the existing runtime policy. No limit is applied by these files.
-At the sitting record logical source-file bytes for all five stores, excluding
-control/backup directories, and the measured before/after increase from one
-representative SEO audit client. Do not infer growth from today's empty stores.
-If a measurement is unavailable, record `null`; admission remains on HOLD.
-Run the operator capacity report using a private measurement file:
+At the sitting measure what is there TODAY, for all five stores: the bytes and the number of the source files, without the control and backup
+directories, and the free bytes of the volume. No client is needed and no growth is written down: before opening there is no client, so nobody
+can have measured any (Andre, 2026-12-24).
+
+In each of the five owner services (`railway ssh`; it reads only; not yet tried on Railway), with the service's own name for `legal`:
+
+```sh
+python3 -c "import os,pathlib; f=[x for x in pathlib.Path('/data/legal').rglob('*') if x.is_file()]; v=os.statvfs('/data'); print({'source_bytes':sum(x.stat().st_size for x in f),'source_files':len(f),'available_bytes':v.f_bavail*v.f_frsize})"
+```
+
+Write the five answers into a private file: `measured_at` (one time with its zone, of the first of the five) and `stores`, with all five names
+mapped to `source_bytes`, `source_files` and `available_bytes`. Then:
 
 ```sh
 python3 -B deploy/gate5/capacity_report.py /absolute/private/capacity-measurement.json
 ```
 
-Input has `measured_at` (timezone-qualified ISO timestamp) and `stores`, with
-all five names mapped to `source_bytes` and `one_client_growth_bytes`.
-The output shows bytes, cap, percent and estimated increment for every store.
-Measurements older than one hour refuse. Unknown growth, a current size at
-50%, or the next client reaching 50% returns HOLD (exit 2). This is a manual
-operator admission check, not an automatic runtime alarm. Run it before each
-new client and after each audit; qualify and approve a larger limit before
-allowing the threshold to be crossed. Never raise limits automatically.
+The sitting runner asks the same function, so both give the same answer. `TODAY_BELOW_THE_LIMITS_GROWTH_NOT_MEASURED` (exit 0) says what it
+says and no more. `HOLD` (exit 2) names every store and the reason, and `ways_out` says what to do:
+
+| Reason | What it means | What you do |
+|---|---|---|
+| `HALF_OF_THE_BYTE_LIMIT_REACHED` | half of the approved source bytes are in use | leave the step open, call the coordinator; a higher limit needs Andre and new images |
+| `HALF_OF_THE_FILE_LIMIT_REACHED` | 16 or more files; the daily backup refuses a store with more than 32 | delete nothing, leave the step open, call the coordinator |
+| `NOT_ENOUGH_FREE_SPACE_FOR_A_BACKUP` | less free space than one backup needs (stage + repository + control reserve of `capacity_profile.json`, and 2 MiB) | enlarge the volume (Andre approves its cost), measure all five again |
+| `GROWTH_IS_NOT_MEASURED_HERE` | the file has a growth in it | take it out |
+
+`EMPTY_MEASUREMENT` names a store with 0 bytes or 0 files: a store that runs is never empty, so measure it again. A measurement older than one
+hour refuses. Never raise a limit yourself.
+
+### Growth: a rehearsal before opening, off production
+
+```sh
+python3 -B devtools/capacity_rehearsal.py --clients 50
+```
+
+It runs the real Legal, client page, Finance, Compliance and SEO on this computer with made-up clients and says so in its first line. It needs
+the Python requirements of these services. The ledger's row is `CALCULATED` unless `LEDGER_BIN` names the built program. Numbers measured in
+production replace it.
+
+Run of 2026-12-24 (agreement 24 KiB, statement of work 8 KiB, both assumed):
+
+- **2 clients with a clear margin.** Legal writes five files for every client. At client 3 it has half of its 32 files; at client 6 the daily
+  backup refuses it. By bytes Legal is refused at client 8, SEO at 16, Finance at 33, the ledger at 87.
+- **With no client at all** Compliance's own scheduler fills its store to the limit in about two months, and with the audit desk's hourly record
+  the ledger in about 39 days.
+- "Refused" means: the services stay open and serve clients, and there is NO new backup of any of the five stores until it is resolved.
+  Somebody must act at half of a limit.
+
+No client is kept out because growth was not measured. The limits of the backup stay; they are the coordinator's and Andre's to raise in time.
 
 ## Portal sitting step — after backup proof, before client admission
 

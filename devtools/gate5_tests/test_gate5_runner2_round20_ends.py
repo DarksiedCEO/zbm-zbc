@@ -578,7 +578,7 @@ class AdmissionLooks(r11.Admission):
                     if h.endswith(word):
                         (self.run / "STOP").touch()
                     real(r, h)
-                ev = {"measured_at": rs.captured_at(), "stores": {m: {"source_bytes": 1, "one_client_growth_bytes": 1} for m in K.capacity_report.MEMBERS}}
+                ev = {"measured_at": rs.captured_at(), "stores": {m: {"source_bytes": 1, "source_files": 1, "available_bytes": 2 ** 32} for m in K.capacity_report.MEMBERS}}
                 argv = ["begin", "capacity"] if begins else ["close", "capacity", "--result", "PASS", "--evidence", self.ev(ev)]
                 with patch.object(self.ks, "set_head", set_head), contextlib.redirect_stdout(out), NOBLOCK():
                     got = refused(self.adm, self.d, self.adm_plan, *argv)
