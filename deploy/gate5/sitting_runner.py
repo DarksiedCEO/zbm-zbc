@@ -548,7 +548,7 @@ STEPS = [
         '(refusal, a wrong entry three times, Ctrl-C), begin refuses WRITER_PREFLIGHT_NOTHING_BEGUN and the step can be '
         'begun again',
         'Round 13 (option A): when production has none of a backup/alert value, the writer asks for it and creates '
-        'it: coordinator BACKUP_RESTIC_PASSWORD (32-128 characters), BACKUP_B2_KEY_ID, BACKUP_B2_APPLICATION_KEY and '
+        'it: coordinator BACKUP_RESTIC_PASSWORD (32-128 characters), BACKUP_B2_KEY_ID (at least 10), BACKUP_B2_APPLICATION_KEY (at least 20) and '
         'observer BACKUP_RESEND_API_KEY (at least 32 characters); begin lists them under writer_will_ask_for. Type '
         'each from the password manager, twice, hidden; never paste it anywhere else; evidence carries names only'],
         'Reconcile names-only state against fresh remote names; never rerun; prepare separately approved continuation.', 'writer_state',

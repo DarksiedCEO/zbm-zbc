@@ -419,6 +419,8 @@ class CLI:
 
 NEW_ENTRY=' (new)'  # round 13: the label suffix of an operator-entered value the writer creates
 ENTRY_TRIES=3
+COUNT_READ=('%d characters were read. Compare this number with the length of the value in the password manager. If they differ, the copy was cut or carries a character that is not '
+            'shown: press Enter at the next prompt without typing anything; the value is then asked again')
 
 def entry_value(prompt,label,role,check=None):
     """Round 13/14 (no dead end): a hidden entry is asked again, up to ENTRY_TRIES times, when the two entries differ,
@@ -439,7 +441,8 @@ def entry_value(prompt,label,role,check=None):
                              '(try '+str(attempt+1)+' of '+str(ENTRY_TRIES)+').\n');sys.stderr.flush()
 
 def hidden(label):
-    """Two matching hidden entries. Catches typos, not a consistently wrong source."""
+    """Two matching hidden entries. Catches typos, not a consistently wrong source. Round 23 (N21): between the two the screen says how many characters were read: a cut
+    copy, or one with a character nobody sees, is the same twice."""
     need(sys.stdin.isatty())
     with warnings.catch_warnings():
         warnings.simplefilter('error',getpass.GetPassWarning)
@@ -448,6 +451,7 @@ def hidden(label):
         else:
             shown=label+' existing value'
         first=getpass.getpass(shown+' (hidden): ')
+        announce(COUNT_READ % len(first))
         second=getpass.getpass(shown+' repeat (hidden): ')  # round 14: no internal label suffix on screen
     need(hmac.compare_digest(first.encode(),second.encode()))
     return first

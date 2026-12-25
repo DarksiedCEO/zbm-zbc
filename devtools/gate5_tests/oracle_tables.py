@@ -341,12 +341,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                              'step can be begun again',
                                                              'Round 13 (option A): when production has none of a backup/alert '
                                                              'value, the writer asks for it and creates it: coordinator '
-                                                             'BACKUP_RESTIC_PASSWORD (32-128 characters), BACKUP_B2_KEY_ID, '
-                                                             'BACKUP_B2_APPLICATION_KEY and observer BACKUP_RESEND_API_KEY (at '
-                                                             'least 32 characters); begin lists them under '
-                                                             'writer_will_ask_for. Type each from the password manager, twice, '
-                                                             'hidden; never paste it anywhere else; evidence carries names '
-                                                             'only']}],
+                                                             'BACKUP_RESTIC_PASSWORD (32-128 characters), BACKUP_B2_KEY_ID (at '
+                                                             'least 10), BACKUP_B2_APPLICATION_KEY (at least 20) and observer '
+                                                             'BACKUP_RESEND_API_KEY (at least 32 characters); begin lists them '
+                                                             'under writer_will_ask_for. Type each from the password manager, '
+                                                             'twice, hidden; never paste it anywhere else; evidence carries '
+                                                             'names only']}],
                                                  ['rollback',
                                                   'Reconcile names-only state against fresh remote names; never rerun; prepare '
                                                   'separately approved continuation.'],
@@ -850,11 +850,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                                 'Round 13 (option A): when production has none of a '
                                                                 'backup/alert value, the writer asks for it and creates it: '
                                                                 'coordinator BACKUP_RESTIC_PASSWORD (32-128 characters), '
-                                                                'BACKUP_B2_KEY_ID, BACKUP_B2_APPLICATION_KEY and observer '
-                                                                'BACKUP_RESEND_API_KEY (at least 32 characters); begin lists '
-                                                                'them under writer_will_ask_for. Type each from the password '
-                                                                'manager, twice, hidden; never paste it anywhere else; '
-                                                                'evidence carries names only']}],
+                                                                'BACKUP_B2_KEY_ID (at least 10), BACKUP_B2_APPLICATION_KEY (at '
+                                                                'least 20) and observer BACKUP_RESEND_API_KEY (at least 32 '
+                                                                'characters); begin lists them under writer_will_ask_for. Type '
+                                                                'each from the password manager, twice, hidden; never paste it '
+                                                                'anywhere else; evidence carries names only']}],
                                                     ['rollback',
                                                      'Reconcile names-only state against fresh remote names; never rerun; '
                                                      'prepare separately approved continuation.'],
@@ -2193,6 +2193,10 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                         'CLI_OUTPUT_LIMIT': 2000000,
                         'NEW_ENTRY': ' (new)',
                         'ENTRY_TRIES': 3,
+                        'COUNT_READ': '%d characters were read. Compare this number with the length of the value in the '
+                                      'password manager. If they differ, the copy was cut or carries a character that is not '
+                                      'shown: press Enter at the next prompt without typing anything; the value is then asked '
+                                      'again',
                         'BY_HAND': 'WRITER_IS_STARTED_BY_THE_SITTING_RUNNER_ONLY'},
  'capacity_report': {'MEMBERS': {'set': ['compliance', 'finance', 'ledger', 'legal', 'seo']}},
  'converged_values_readback': {'PLAN_LIMIT': 4000000,

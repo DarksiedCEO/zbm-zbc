@@ -1111,7 +1111,7 @@ Path A (built after R12-Q1, approved 01:42 PT, and R12-Q2, approved 01:49 PT, bo
 
 **The four backup and alert secrets: where they are entered (the one place).** At `begin secret-provision`, the
 writer asks for each of these that production does not have, and creates it:
-- coordinator `BACKUP_RESTIC_PASSWORD` (32 to 128 characters), `BACKUP_B2_KEY_ID`, `BACKUP_B2_APPLICATION_KEY`
+- coordinator `BACKUP_RESTIC_PASSWORD` (32 to 128 characters), `BACKUP_B2_KEY_ID` (at least 10), `BACKUP_B2_APPLICATION_KEY` (at least 20)
   (each is also copied to ledger, legal, compliance, finance and seo);
 - observer `BACKUP_RESEND_API_KEY` (at least 32 characters).
 
@@ -1119,6 +1119,9 @@ How to enter them:
 - Type each from the password manager, twice, at the hidden prompt `<service>.<NAME> NEW value from the password
   manager (hidden)`. Do not enter them anywhere else: not in the Railway dashboard before the sitting, and not in a
   chat.
+- [Round 23] After the first of the two entries the screen says how many characters were read. Compare that number with the length of the value in
+  the password manager: a copy can be cut, or carry a character nobody sees, and then both entries are wrong in the same way. If the numbers differ, press
+  Enter at the second prompt without typing anything: the value is asked again. The two lower limits for B2 are no format: the real lengths were not checked with Backblaze.
 - Printable characters only, no spaces. If the two entries differ or the length or a character is wrong, the writer
   says so (naming the variable, never the value) and asks again, up to 3 tries. Nothing is written before every
   value is known. A third failure ends the writer in its preflight, before READY: nothing is recorded, no
