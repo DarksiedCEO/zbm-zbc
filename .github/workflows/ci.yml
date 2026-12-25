@@ -165,6 +165,7 @@ jobs:
           - seo-py
           - ooh-py
           - client-portal-py
+          - audit-py
         # macOS (Apple Silicon): every service once, on Python 3.13
         include:
           - {os: macos-26, python: "3.13", service: detection-py}
@@ -226,6 +227,22 @@ jobs:
       - name: Install the peer services' pins (client-portal-py end-to-end contract)
         if: matrix.service == 'client-portal-py'
         run: python -I -m pip install -r services/legal-py/requirements.txt
+      # ADR 0056: audit-py's tests run the REAL finance-py app (test_19_finance.py), and one order through the real
+      # legal-py, compliance-py, finance-py, detection-py, client-portal-py and orchestrator-go (test_20_whole_chain.py,
+      # which builds the orchestrator with `go build`); without them those tests fail, they never skip
+      - name: Install the peer services' pins (audit-py whole chain)
+        if: matrix.service == 'audit-py'
+        run: |
+          python -I -m pip install -r services/finance-py/requirements.txt
+          python -I -m pip install -r services/legal-py/requirements.txt
+          python -I -m pip install -r services/compliance-py/requirements.txt
+          python -I -m pip install -r services/detection-py/requirements.txt
+          python -I -m pip install -r services/client-portal-py/requirements.txt
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: matrix.service == 'audit-py'
+        with:
+          go-version-file: services/orchestrator-go/go.mod
+          cache: false   # no go.sum (no module dependencies); nothing to key a cache on
       # Annotated (see "Reading a red job" in docs/ci.md): the output is tee'd to $RUNNER_TEMP (outside the checkout,
       # /tmp and the wrapper's private TMPDIR) and devtools/ci_annotate.py turns it into check-run annotations; the step
       # exits with the suite's own code. -rfEs: FAILED/ERROR summary lines as well as the skips. faulthandler_timeout
