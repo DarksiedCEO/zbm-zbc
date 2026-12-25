@@ -14,14 +14,23 @@ disagree. A figure from the stale copy breaks the rule; an under-claim in that d
 1. **One group per Shopify order id** (`legacyResourceId`), across every page of one read.
 2. **Identical copies collapse to one**, at the first copy's position. The number of extra copies is `duplicates`, and
    every RR check's `left_out.duplicate_in_read` counts them (the name each check already used).
-3. **Copies that differ in any field both carry are CONFLICTED.** Any field: money, state, dates, lines, discounts,
-   the customer. A field only one copy carries is a field one form of the query selected and the other did not (the
-   customer form given up between pages), never a difference. A conflicted order is not in `orders`; `conflicted`
-   holds every copy, and every RR check's `left_out.order_copies_conflict` counts the orders.
-4. **Main is untouched.** Main's `translate` keeps main's first-copy rule (`tests/test_store_connector.py` pins it) and
-   never sees the view. With every switch off the view is not even built, so the sync's output is main's byte for byte.
+3. **Copies that differ in any field both carry: the one that changed last is the order** (round 2, Dec 24 2026, L8),
+   when every copy carries `updatedAt` and the latest time belongs to one content. The other copies count as
+   `duplicates`. `updatedAt` is read only with the audit fields on.
+4. **Otherwise the order is CONFLICTED**: a copy without `updatedAt`, or two different copies with the same latest one.
+   The place in the read proves nothing. Any field counts: money, state, dates, lines, discounts, the customer; a field
+   only one copy carries is a field one form of the query selected and the other did not, never a difference. A
+   conflicted order is not in `orders`; `conflicted` holds every copy, and every check's
+   `left_out.order_copies_conflict` counts the orders.
+5. **Every check gets this view, stacked discounts too.** Main's `translate` is unchanged and still keeps the first copy
+   when it is handed raw repeats (`tests/test_store_connector.py` pins that); it is now handed the view. For copies that
+   agree its output and counts are what they were.
+6. **Linear time**: each copy is compared once with the values already seen for its order (L26).
 
 ## What each RR check does with a conflicted order
+
+The stacked discount check (main's, fed by `translate`) looks at each order alone: a conflicted order is left out and
+counted in `counts.orders_excluded`.
 
 | check | per-order or cross-order | conflicted order |
 |---|---|---|
@@ -47,5 +56,3 @@ and keeping either copy may keep the stale one. The coverage reason starts `not 
 - failed-payments-v1: leaving a conflicted attempt out of a retry chain can split one purchase intent into two. The
   later one is then marked "may be the same cart" by the check's existing rule and is ESTIMATED; the OBSERVED total
   never grows (checked by the random test). Each figure stays an amount the store recorded for that attempt.
-- Main's own checks (discount and order agents fed by `translate`) still use main's first-copy rule (open item for a
-  main change; not made here: main is read-only).

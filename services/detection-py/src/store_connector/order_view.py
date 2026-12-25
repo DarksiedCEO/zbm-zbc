@@ -6,23 +6,26 @@ reset partway), and its copies can disagree (AUTHORIZED on page 1, PAID on page 
 
   - copies that agree in every field both copies carry collapse to ONE (the first copy's position); each extra copy is
     counted in ``duplicates``;
-  - copies that differ in ANY such field (money, state, dates, lines, discounts: every field, not a chosen subset) make
-    the order CONFLICTED: it is not in ``orders`` at all, and ``conflicted`` holds every copy, for the checks that must
-    still let it lower someone else's figure (payments: a copy in which money moved). No figure may come from either
-    copy: the money rule is that no figure exceeds money that moved, and either copy may be the stale one.
+  - copies that differ in ANY such field (money, state, dates, lines, discounts: every field, not a chosen subset), and
+    every copy says when the order last changed (``updatedAt``, read only with the audit fields on): the copy that
+    changed LAST is the order, whatever page it came on. The others are counted in ``duplicates`` too;
+  - copies that differ and do not say which is later (no ``updatedAt`` on one of them, or two different copies with the
+    same one): the order is CONFLICTED. It is not in ``orders`` at all, and ``conflicted`` holds every copy, for the
+    checks that must still let it lower someone else's figure (payments: a copy in which money moved). No figure may
+    come from either copy: the money rule is that no figure exceeds money that moved, and either may be the stale one.
+    The place in the read proves nothing about which is later.
 
 A field only one copy carries is not compared: it is a field one form of the query selected and the other did not
 (the customer form given up between the two pages), never a disagreement.
 
-Every RR check of the store sync consumes only this view (store_connector.service). Main's own ``translate`` keeps
-main's rule (the first copy decides; tests/test_store_connector.py pins it) and never sees the view, so with every
-switch off the sync's output is main's, byte for byte.
+Every check of the store sync consumes only this view (store_connector.service), main's ``translate`` too since round 2
+(L8: a PAID copy with a stacked discount kept its figure although a later copy said REFUNDED). ``translate`` itself is
+main's, unchanged, and still keeps the first copy when it is handed raw repeats (tests/test_store_connector.py).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from itertools import combinations
 
 from pydantic import BaseModel
 
@@ -32,8 +35,8 @@ DUPLICATE_REASON = "duplicate_in_read"           # an extra identical copy (the 
 
 @dataclass(frozen=True)
 class OrderView:
-    orders: tuple            # one node per order id whose copies all agree, in first-copy order
-    duplicates: int          # extra copies collapsed (identical to the copy kept)
+    orders: tuple            # one node per order id whose copies agree or name the latest, in first-copy order
+    duplicates: int          # extra copies not used (identical to the copy kept, or older than it)
     conflicted: tuple        # per conflicted order (first-copy order), every copy read, in read order
 
     @property
@@ -51,12 +54,27 @@ class OrderView:
         return {**counts, "left_out": dict(sorted(left.items()))}
 
 
+CHANGED = "updatedAt"
+
+
+def _agree(copies: list) -> bool:
+    """No field has two values over the copies that carry it. One pass over each copy (L26: comparing every pair took
+    quadratic time). ``updatedAt`` alone is no difference."""
+    seen: dict = {}
+    return all(seen.setdefault(k, v) == v for c in copies for k, v in c.items() if k != CHANGED)
+
+
+def _latest(group: list) -> BaseModel | None:
+    """The one copy that changed last, or None when the copies do not say which it is."""
+    stamps = [getattr(n, CHANGED, None) for n in group]
+    if None in stamps:
+        return None
+    last = [n for n, t in zip(group, stamps) if t == max(stamps)]
+    return last[0] if _agree([_fields(n) for n in last]) else None
+
+
 def _fields(node: BaseModel) -> dict:
     return node.model_dump(mode="json")
-
-
-def _agree(a: dict, b: dict) -> bool:
-    return all(a[k] == b[k] for k in a.keys() & b.keys())
 
 
 def build(nodes) -> OrderView:
@@ -71,9 +89,9 @@ def build(nodes) -> OrderView:
         copies.setdefault(n.legacyResourceId, []).append(n)
     orders, conflicted, duplicates = [], [], 0
     for group in copies.values():                       # dicts keep first-insertion order: first-copy order
-        dumped = [_fields(n) for n in group]
-        if all(_agree(a, b) for a, b in combinations(dumped, 2)):
-            orders.append(group[0])
+        keep = group[0] if len(group) == 1 or _agree([_fields(n) for n in group]) else _latest(group)
+        if keep is not None:
+            orders.append(keep)
             duplicates += len(group) - 1
         else:
             conflicted.append(tuple(group))

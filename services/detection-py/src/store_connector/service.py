@@ -572,7 +572,13 @@ class StoreService:
                                    shipping_fee=ship_fee_on,
                                    # the decided bool itself, never a literal (rt-gremlin G3); off: the call is main's
                                    **({"with_customer": self._customer_matching} if self._customer_matching else {}))
-        orders, counts = translate(read.orders)         # main's translate, main's own first-copy rule (untouched)
+        # Every check reads ONLY the order view (docs/rr/contracts/order-identity.md): one node per order id, the latest
+        # copy where copies differ, and an order whose copies do not say which is later left out (for payments kept as a
+        # possible payer only). main's translate is unchanged; what the view took away is added to its counts.
+        view = order_view.build(read.orders)
+        orders, counts = translate(list(view.orders))
+        counts["orders_read"] = len(read.orders)
+        counts["orders_excluded"] = view.disclose({"left_out": counts["orders_excluded"]})["left_out"]
         catalog = catalog_counts = None
         if with_catalog:
             cread = session.read_catalog(max_products=MAX_CATALOG_PRODUCTS, max_collections=MAX_CATALOG_COLLECTIONS,
@@ -581,10 +587,6 @@ class StoreService:
         refunds = coupons = revenue = ship_fee = payments = None
         if self._refunds_enabled or self._coupons_enabled or self._revenue_enabled or ship_fee_on or \
                 self._payments_enabled:
-            # Every RR check reads ONLY the order view (docs/rr/contracts/order-identity.md): one node per order id,
-            # identical copies collapsed, orders whose copies disagree left out (and, for payments, kept only as
-            # possible payers). With every switch off the view is never built: the output is main's.
-            view = order_view.build(read.orders)
             rr = list(view.orders)
             conflict = len(view.conflicted)
             if self._refunds_enabled:
@@ -690,7 +692,7 @@ class StoreService:
         coverage = {"data_source": DATA_SOURCE, "shop": conn.shop, "api_version": m.API_VERSION,
                     "taken_at": now.isoformat(), "window": window, "counts": counts, "agents": agents,
                     "customer_data": customer_data}
-        without_figure = orders_without_figure(read.orders)
+        without_figure = orders_without_figure(order_view.build(read.orders).orders)
         if without_figure:                  # absent when every order may have a figure (the note is then main's)
             coverage["orders_without_figure"] = without_figure
         hashed_extra: dict = {}

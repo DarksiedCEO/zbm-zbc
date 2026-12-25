@@ -9,7 +9,7 @@ The money rule (Andre: airtight) is that no figure exceeds money that moved, so:
   - copies that differ are CONFLICTED: no RR check takes a figure from either copy, and each check says so in its
     counts (``left_out["order_copies_conflict"]``);
   - every RR check consumes only that de-duplicated view, never the raw pages;
-  - main's own translate is untouched: with every switch off the output is main's, byte for byte.
+  - main's own translate is untouched; it is handed the view too (round 2, L8).
 
 These rules were written before the code (Falcon doctrine 1) and fail on 7585e14 (the red-team base).
 """
@@ -25,6 +25,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+from pydantic import AwareDatetime
 
 import _shipfee_fixtures as sfx
 from _order_read_fakes import AnyFormShopify, repeat_on_page_two, run_sync
@@ -335,17 +336,17 @@ def test_the_service_never_hands_the_raw_read_to_an_rr_translator():
 
 # ---- main is untouched (C4) -------------------------------------------------------------------------------------
 
-def test_with_every_switch_off_the_view_is_never_built(monkeypatch):
-    """Main's translate keeps main's own first-copy rule (tests/test_store_connector.py pins it); with every switch
-    off the sync does not even build the view, so its output is main's by construction."""
-    def boom(nodes):
-        raise AssertionError("order view built with every switch off")
-    monkeypatch.setattr(ov, "build", boom)            # 7585e14: fails here (no view module)
+def test_with_every_switch_off_identical_repeats_give_mains_own_output():
+    """Until round 2 the view was not even built with every switch off, so a refunded order kept a figure (L8). Now the
+    view decides; for copies that agree the orders and the counts are what main's translate gives the raw read."""
     planted = sfx.planted()
-    _, result, error, snap = run_sync(AnyFormShopify(planted, pager=repeat_on_page_two(_full_refund_plain)))
-    assert error is None and result is not None
-    assert CONFLICT not in json.dumps(snap)
-    assert snap["coverage"]["counts"]["orders_excluded"].get("duplicate_in_read") == 4
+    fake = AnyFormShopify(planted, pager=repeat_on_page_two(lambda n: n))
+    _, _, error, snap = run_sync(fake)
+    raw = [_node({k: v for k, v in n.items() if k in m.OrderNode.model_fields}) for n in planted]
+    orders, counts = service_mod.translate(raw[:4] + raw[:4] + raw[4:])
+    assert error is None and counts["orders_excluded"]["duplicate_in_read"] == 4
+    assert snap["orders"] == [o.model_dump(mode="json") for o in orders]
+    assert snap["coverage"]["counts"] == counts
 
 
 # ---- the contract (docs/rr/contracts/order-identity.md) names what the code does ----------------------------------
@@ -435,3 +436,64 @@ def test_cancelled_paid_copies_of_a_conflicted_order_are_disclosed_as_conflicted
     view = ov.build([_node(paid), _node(mine), _node(other)])
     _, counts = translate_payments(list(view.orders), conflicted=view.conflicted)
     assert counts["cancelled_still_paid"] == 1
+
+
+# ---- round 2: the copy that changed last (L8), and linear time (L26) ----------------------------------------------
+
+class _Dated(m.OrderNode):
+    updatedAt: AwareDatetime
+
+
+def _dated(raw: dict, at: str, **change) -> _Dated:
+    return _node({**raw, **change, "updatedAt": at}, _Dated)
+
+
+EARLY, LATE = "2026-10-20T10:00:00Z", "2026-10-21T10:00:00Z"
+
+
+@pytest.mark.parametrize("late_first", [True, False])
+def test_of_copies_that_differ_the_one_that_changed_last_is_the_order(late_first):
+    old, new = _dated(order(1), EARLY), _dated(order(1), LATE, displayFinancialStatus="REFUNDED")
+    view = ov.build([new, old, new] if late_first else [old, new, old])
+    assert [n.displayFinancialStatus for n in view.orders] == ["REFUNDED"]
+    assert view.duplicates == 2 and view.conflicted == ()
+
+
+@pytest.mark.parametrize("copies", [
+    lambda a: [_dated(a, LATE), _dated(a, LATE, test=True)],
+    lambda a: [_dated(a, EARLY), _dated(a, LATE), _dated(a, LATE, test=True)],
+    lambda a: [_dated(a, LATE), _node({**a, "test": True})]], ids=["same time", "two latest", "one without a time"])
+def test_copies_that_do_not_say_which_is_later_are_left_out(copies):
+    view = ov.build(copies(order(1)))
+    assert view.orders == () and view.conflicted_ids == ("5001",)
+
+
+def test_a_later_time_alone_is_no_difference():
+    view = ov.build([_dated(order(1), EARLY), _dated(order(1), LATE)])
+    assert view.conflicted == () and view.duplicates == 1 and len(view.orders) == 1
+
+
+def test_three_copies_two_forms_and_a_hidden_difference_is_still_a_conflict():
+    """The middle copy agrees with both others, which differ from each other."""
+    a = order(1)
+    c1, c2 = (_node(dict(a, customer={"id": f"gid://shopify/Customer/55501010{i}"}), m.OrderNodeWithCustomer)
+              for i in (1, 2))
+    assert ov.build([c1, _node(a), c2]).conflicted_ids == ("5001",)
+
+
+def test_many_copies_of_one_order_are_compared_once_each(monkeypatch):
+    calls = []
+    real = ov._fields
+    monkeypatch.setattr(ov, "_fields", lambda n: calls.append(1) or real(n))
+    assert ov.build([_node(order(1))] * 500).duplicates == 499
+    assert len(calls) == 500
+
+
+def test_the_stacked_discount_check_never_sees_an_order_whose_copies_differ():
+    ns = [order(i, codes=[code_app("SAVE10", pct=10.0), code_app("VIP20", pct=20.0)],
+                created=NOW - timedelta(hours=i)) for i in range(1, 9)]
+    for switches in ({}, dict(payment_checks_enabled=True)):
+        snap = run_sync(AnyFormShopify(ns, pager=repeat_on_page_two(_full_refund_plain, 0, 1)), **switches)[3]
+        assert "shopify-order-5001" not in {o["order_id"] for o in snap["orders"]}
+        counts = snap["coverage"]["counts"]
+        assert counts["orders_excluded"] == {CONFLICT: 1} and counts["orders_read"] == 9
