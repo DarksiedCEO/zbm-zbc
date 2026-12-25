@@ -1,0 +1,87 @@
+"""Does the client portal open our links? Asked before an invoice goes out, because a client who has paid would otherwise
+be the first to find a 404.
+
+The desk makes a link that belongs to nothing, signs it with the real key and opens it at the portal's public address, as
+a client would. A portal that is set up right takes the link for one of ours and asks this desk about it; the desk
+knows its own question (``Knock``) and answers that the link has ended. The client side of it shows the ordinary page for a
+link that is over: nothing of anybody. So the proof is not what the portal says but that the question came: it has the
+same key, this desk's address, and the token this desk takes from it. Then the page Stripe sends clients back to must
+be there. No store, no client and no other service is touched."""
+
+from __future__ import annotations
+
+import hashlib
+import threading
+
+import httpx
+
+import link_tag
+from net import Net
+from ports import Silent
+
+BACK = "/pay/back"  # the portal's page for everybody who comes from Stripe (client-portal-py ``pay.py``)
+ASK_S = 20.0  # the portal itself gives this desk less
+PORTAL_WRONG = frozenset({"PORTAL_PAGES_OFF", "PORTAL_LINK_KEY_DIFFERS", "PORTAL_CANNOT_ASK_THE_DESK"})
+
+
+def _digest(token: str) -> bytes:
+    return hashlib.sha256(token.encode("utf-8", "replace")).digest()
+
+
+class Knock:
+    """The links this desk made to test the portal. The worker's thread makes one and waits; the portal's question about it
+    comes in on another. Nothing here takes the desk's own lock, which the worker holds meanwhile."""
+
+    MOST = 8
+
+    def __init__(self) -> None:
+        self._lock, self._out = threading.Lock(), {}
+
+    def made(self, key: bytes) -> str:
+        token = link_tag.mint(key)
+        with self._lock:
+            while len(self._out) >= self.MOST:
+                self._out.pop(next(iter(self._out)))
+            self._out[_digest(token)] = False
+        return token
+
+    def is_ours(self, token: str) -> bool:
+        """The portal asks about this link: true, and remembered, when it is a test of ours."""
+        with self._lock:
+            ours = _digest(token) in self._out
+            if ours:
+                self._out[_digest(token)] = True
+            return ours
+
+    def came(self, token: str) -> bool:
+        with self._lock:
+            return self._out.pop(_digest(token), False)
+
+
+class HttpPortal:
+    def __init__(self, origin: str, link_key: bytes, knock: Knock, transport: httpx.BaseTransport | None = None):
+        self.origin, self._key, self._knock = origin.rstrip("/"), link_key, knock
+        self._net = Net(self.origin, {}, transport)
+
+    def close(self) -> None:
+        self._net.close()
+
+    def wrong(self) -> list[str]:
+        """What a client would find closed: a word of ``PORTAL_WRONG``, or nothing."""
+        back = self._net.ask("GET", BACK, limit=ASK_S, reasons=True).status
+        if back != 200:
+            if back == 404:  # the portal is there and has none of our pages: its three settings are missing
+                return ["PORTAL_PAGES_OFF"]
+            raise Silent(f"PORTAL_ANSWERS_{back}")
+        token = self._knock.made(self._key)
+        try:
+            said = self._net.ask("GET", f"/report/{token}", limit=ASK_S, reasons=True).status
+        finally:
+            came = self._knock.came(token)
+        if came:
+            return []
+        if said == 404:  # refused at its own door, without a question: it holds another key
+            return ["PORTAL_LINK_KEY_DIFFERS"]
+        if said == 503:  # the link was good, and its question did not reach us: address or token
+            return ["PORTAL_CANNOT_ASK_THE_DESK"]
+        raise Silent(f"PORTAL_ANSWERS_{said}")

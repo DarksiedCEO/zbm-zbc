@@ -19,6 +19,7 @@ import logging
 import re
 
 from links import CannotSay, Ended, ReportLinks
+from net_portal import Knock
 
 PATH = "/audit/v1/portal/reports/open"
 MAX_BODY = 1024
@@ -39,10 +40,10 @@ def no(status: int, word: str, **more):
 class ReportDesk:
     names = {PATH: "report_open"}  # for the log
 
-    def __init__(self, links: ReportLinks, portal_token: str):
+    def __init__(self, links: ReportLinks, portal_token: str, knock: Knock | None = None):
         if not _SECRET.match(portal_token):
             raise ValueError("the portal's token must be 32 or more printable characters")
-        self._links, self._token = links, portal_token
+        self._links, self._token, self._knock = links, portal_token, knock
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
@@ -108,6 +109,8 @@ class ReportDesk:
         req, bad = await self._request(receive, token=str, opened=bool)
         if bad:
             return bad
+        if self._knock is not None and self._knock.is_ours(req["token"]):    # our own test of the portal: nobody's link
+            return no(404, "test", final=True)
         try:
             got = await asyncio.to_thread(self._links.open, req["token"], count=req["opened"])
         except CannotSay as exc:
