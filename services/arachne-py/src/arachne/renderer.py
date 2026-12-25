@@ -465,8 +465,8 @@ class _Page:
 
 
 def _short_of(got: Answer, kind: str) -> str | None:
-    """Why this answer may not be what another visitor gets: then nobody can say from it what the page lacks. "Not found"
-    (404, 410) is everybody's answer. A script that comes as a web page is a wall or an error page."""
+    """Why this answer may not be what another visitor gets: then nobody can say from it what the page lacks. "Not
+    found" (404, 410) is everybody's answer. A script that comes as a web page is a wall or an error page."""
     if got.status >= 400 and got.status not in (404, 410):
         return f"status_{got.status}"
     if kind == "script" and got.status < 300 and got.headers.get("content-type", "").lower().startswith(

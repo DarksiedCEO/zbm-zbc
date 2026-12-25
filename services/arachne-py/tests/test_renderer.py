@@ -285,7 +285,8 @@ def test_what_makes_an_absence_unjudgeable(rig, site, tmp_path, script, missing)
     assert pages["/"]["absence_judgeable"] is not missing
     if "denied" in script or "wall" in script:
         refused, = pages["/"]["render_reach"]["refused"]
-        assert (refused["host"], refused["reason"]) == ("shop.test", "not_a_script" if "wall" in script else "status_403")
+        assert refused["host"] == "shop.test"
+        assert refused["reason"] == ("not_a_script" if "wall" in script else "status_403")
 
 
 def test_a_page_cannot_fill_the_disk_with_refusals():

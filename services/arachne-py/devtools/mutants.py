@@ -106,6 +106,13 @@ MUTANTS: dict[str, tuple[list[str], list[tuple[str, str]]]] = {
         ("self.places[-1][2] += 1", "pass"),
         ('{*robots.get("robots", []), *robots.get("googlebot", [])}', "{d for v in robots.values() for d in v}"),
     ]),
+    "extract ": (["test_extract.py"], [
+        ('not in ("button", "reset"):', 'not in ("reset",):'),
+        ('if kind in ("submit", "image"):', 'if kind in ("submit",):'),
+        ('if a.get("form") is None:', "if True:"),
+        ('form["submit_buttons_disabled"] += disabled', "pass"),
+        ("self.form_ids.setdefault(a[\"id\"], self.form)", "self.form_ids[a[\"id\"]] = self.form"),
+    ]),
     "readers": (["test_extract.py"], [
         ("if left <= 0 or not (readable or writable):", "if False:"),
         ("resource.setrlimit(resource.RLIMIT_AS, (limit, limit))", "pass"),

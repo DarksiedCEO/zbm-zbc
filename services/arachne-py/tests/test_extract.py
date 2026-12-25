@@ -272,3 +272,17 @@ def test_structured_data_without_end_is_bounded():
     wide = '{"@graph":[' + ",".join(['{"price":"1"}'] * 6000) + "]}"
     for block in (deep, wide, "[" * 100_000):
         assert len(page(f'<script type="application/ld+json">{block}</script>')["offers"]) <= 200
+
+
+@pytest.mark.parametrize("html, counts", [
+    ("<form><button>Send</button></form>", [(1, 0)]),
+    ("<form><button type=submit>a</button><input type=submit><input type=image src=x></form>", [(3, 0)]),
+    ("<form><button type=button>a</button><button type=RESET>b</button><input type=button></form>", [(0, 0)]),
+    ("<form><button type=nonsense>a</button><button type=''>b</button></form>", [(2, 0)]),
+    ("<form><button disabled>a</button><button>b</button></form>", [(2, 1)]),
+    ("<button>outside</button><form><input name=q></form><button>after</button>", [(0, 0)]),
+    ("<button form=b>x</button><form id=a><button form=b>y</button></form><form id=b></form>", [(0, 0), (2, 0)]),
+    ("<form id=a></form><form id=a></form><button form=a>x</button><button form=none>y</button>", [(1, 0), (0, 0)]),
+    ("<form><template><button>a</button></template><svg><button>b</button></svg></form>", [(0, 0)])])
+def test_whether_a_form_has_a_button_that_submits_it(html, counts):
+    assert [(f["submit_buttons"], f["submit_buttons_disabled"]) for f in page(html)["forms"]] == counts

@@ -120,6 +120,8 @@ class _Page(HTMLParser):
         self.link: dict | None = None
         self.heading: dict | None = None
         self.form: dict | None = None
+        self.form_ids: dict[str, dict] = {}
+        self.buttons: list[tuple[str, bool]] = []      # those that name their form
         self.prop: tuple[str, str, list[str]] | None = None
         self.ld: list[str] | None = None
         self.places: list[list] = []                   # [tag, place, how many of that tag are open inside]
@@ -254,6 +256,8 @@ class _Page(HTMLParser):
 
     def finish(self) -> None:
         """What was never closed still counts: a browser shows it too."""
+        for name, disabled in self.buttons:
+            self._count_button(self.form_ids.get(name), disabled)
         self._block()
         self._close_link()
         self._close_heading()
@@ -369,9 +373,28 @@ class _Page(HTMLParser):
 
     def open_form(self, a: dict) -> None:
         self.form = {"action": a.get("action"), "method": (a.get("method") or "get").strip().upper()[:10], "fields": [],
-                     "password": False}
+                     "password": False, "submit_buttons": 0, "submit_buttons_disabled": 0}
         if len(self.forms) < FORMS_MAX:
             self.forms.append(self.form)
+            if a.get("id"):
+                self.form_ids.setdefault(a["id"], self.form)
+
+    def _submits(self, a: dict) -> None:
+        """A button that submits: of the form it stands in, or of the one it names, wherever that is on the page."""
+        if a.get("form") is None:
+            self._count_button(self.form, "disabled" in a)
+        elif len(self.buttons) < SMALL_MAX:
+            self.buttons.append((a["form"], "disabled" in a))
+
+    @staticmethod
+    def _count_button(form: dict | None, disabled: bool) -> None:
+        if form is not None:
+            form["submit_buttons"] += 1
+            form["submit_buttons_disabled"] += disabled
+
+    def open_button(self, a: dict) -> None:
+        if (a.get("type") or "submit").strip().lower() not in ("button", "reset"):     # anything else means submit
+            self._submits(a)
 
     def _field(self, a: dict, kind: str) -> None:
         if self.form is not None and len(self.form["fields"]) < FIELDS_MAX:
@@ -379,7 +402,10 @@ class _Page(HTMLParser):
             self.form["password"] = self.form["password"] or kind == "password"
 
     def open_input(self, a: dict) -> None:
-        self._field(a, _clean((a.get("type") or "text").lower(), 20))
+        kind = _clean((a.get("type") or "text").lower(), 20)
+        self._field(a, kind)
+        if kind in ("submit", "image"):
+            self._submits(a)
 
     def open_select(self, a: dict) -> None:
         self._field(a, "select")

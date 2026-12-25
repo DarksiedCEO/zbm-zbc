@@ -69,7 +69,9 @@ landmarks only),
 `links_total` (counted even past the cap of 20,000), `links_unreadable`, `links_other` (javascript:, sms: and
 the like), `tel` [{href, number, text, place}] (`number` = digits with a leading +, "" for an empty `tel:`; `text` = the words shown), `mailto_count`,
 `images` [{url, alt}] (alt null = attribute missing, "" = empty), `images_total`, `scripts`, `script_hosts` (hosts named as the source of a script), `assets` [url],
-`forms` [{action, action_kind, method, fields:[{name, type}], password, check}] (never sent; `action_kind` is `http`, `same_page`, `javascript`, `mailto` or `other`, and `action` is kept as written when it is not a web address), `jsonld` (certified rule table's result),
+`forms` [{action, action_kind, method, fields:[{name, type}], password,
+submit_buttons, submit_buttons_disabled, check}] (buttons that submit this form, standing in it or naming it by `form=`;
+0 is a fact about the markup: a script, or the Enter key in a text field, may still send it) (never sent; `action_kind` is `http`, `same_page`, `javascript`, `mailto` or `other`, and `action` is kept as written when it is not a web address), `jsonld` (certified rule table's result),
 `jsonld_raw_count`, `nap` {phones, addresses, names}, each [{value, source, place}] (`place` as for links, or `structured_data`): every one as it stands on the page, unjudged. Sources
 `jsonld`, `tel`, `microdata`, `text` (North American numbers and US addresses only) and for names also `site_name`
 (og:site_name), `copyright`, `beside_address`; a name that only stands in a sentence is not found.
@@ -168,6 +170,7 @@ Department `arachne`, actor `arachne`, event ids `arachne-...`: `crawl_started`,
 the crawl) and `pages_deleted`. Before Dec 25, 2026 the drafts said `seo`; no real ledger ever got them.
 
 ## Changes
+- `forms[].submit_buttons`, `submit_buttons_disabled`: added on Dec 25, 2026 (second branch).
 - `status_...` and `not_a_script` in `render_reach.refused`: added on Dec 25, 2026 (second branch). Pages whose script or
   data request was answered 401, 403 or the like are no longer `absence_judgeable`.
 - `text_dropped`, `summary.texts_dropped`, `render_script_hosts`: added on Dec 25, 2026.
