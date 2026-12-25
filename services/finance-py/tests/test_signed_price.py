@@ -9,6 +9,7 @@ import pytest
 from clients import HttpLegal
 from helpers import ANDRE_TOKEN, rid
 from ports import SowPrice
+from service import sha
 from test_audit_desk_requests import ACC, GOOD, REF, body, draft, http_legal
 from test_media_billing import buy_body, create
 from test_one_order import approve, legal
@@ -148,6 +149,8 @@ def test_what_was_checked_is_no_part_of_the_content_andre_approves(st):  # noqa:
     b = {"request_id": "one-id", "entity": "zbm", "client_id": "acme-1", "kind": "service", "payment_methods": ["ach"],
          "legal_ref": SOW, "lines": [{"line_code": "creative_services", "quantity": 1, "unit_price": "10.00"}]}
     inv = st.ok(st.post("/fin/v1/invoices", b, caller="onboarding"), 201)["invoice"]
+    assert inv["content_sha256"] == sha({k: v for k, v in inv.items() if k not in (
+        "status", "tax_treatment", "price_check", "content_sha256")})
     st.f["legal"].sow_prices[ACC] = SowPrice(True, True, True, None, "AJ-1")
     out = st.ok(approve(st, inv))["invoice"]
     assert out["content_sha256"] == inv["content_sha256"] and out["price_check"]["signed_price"] is None
