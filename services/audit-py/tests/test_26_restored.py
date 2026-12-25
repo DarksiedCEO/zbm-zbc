@@ -354,6 +354,16 @@ def at_own(tmp_path):
     return at(World(tmp_path / "f"), "ACCESS")
 
 
+def test_a_reminder_to_pay_brings_no_new_link():
+    from types import SimpleNamespace
+
+    seen = restored.Lost()
+    seen.calls["aj-1"] = {f"PAYMENT mail-pay{d}": "yes" for d in (0, 3)} | {"PAYMENT mail-pay7": ""}
+    j = SimpleNamespace(id="aj-1", key=lambda name: f"PAYMENT:2:{name}")
+    said = [restored.stands_in_the_way(seen, j, f"mail-pay{d}-to1") for d in (0, 1, 3, 7)]
+    assert said == [restored.MAIL, None, restored.SEEN, restored.MAIL]
+
+
 def test_every_word_has_plain_words_and_every_state_has_one():
     import plain_words
 

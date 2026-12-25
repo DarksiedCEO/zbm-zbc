@@ -254,9 +254,9 @@ def test_10_no_source_line_carries_andres_token_to_another_service():
     his, no outside call has a parameter for one, and no file here reads a setting."""
     allowed = {"founder.py", "desk.py", "errors.py", "assemble.py"}
     # the program's start reads the settings and hands his token to the gate and to nothing else; his own routes read
-    # it out of a request. The three launch files are the same in every service and speak to nobody.
+    # it out of a request. The launch files are the same in every service and speak to nobody.
     allowed |= {"config.py", "serve.py", "andre_desk.py"}
-    launch = {"dual_stack.py", "graceful_close.py", "launch_guard.py", "http_limits.py"}
+    launch = {"startup_profile.py", "dual_stack.py", "graceful_close.py", "launch_guard.py", "http_limits.py"}
     start = (SRC / "serve.py").read_text()
     assert (
         start.count("AUDIT_ANDRE_APPROVAL_TOKEN") == 2 and 'FounderGate.build(s["AUDIT_ANDRE_APPROVAL_TOKEN"]' in start

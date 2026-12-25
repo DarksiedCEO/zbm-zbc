@@ -637,11 +637,11 @@ DONE = {
     "release": "The report is released. The client gets it within minutes, if his payment still stands.",
     "reject": "The report is rejected. The audit is made again.",
     "seen": "It is marked as seen.",
-    "settled": "The lost order is off your list.",
     "address": (
         "The address is corrected. From now on every mail goes there; a report that was sent already goes out again."
     ),
 }
+SETTLED = "The lost order is off your list."
 DONE_BEFORE = "This was done before, and it was not done twice."
 NOT_SURE = "The desk cannot confirm this now. Do the same again in a few minutes: it is never done twice."
 

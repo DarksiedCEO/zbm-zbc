@@ -27,7 +27,9 @@ class Desk:
     def __init__(self, desk):
         self.desk, self.app = desk, AndreDesk(desk, SERVICE)
 
-    def ask(self, method, path, body=None, *, service=SERVICE, token=ANDRE, raw=None, more=(), peer="10.0.0.1"):
+    def ask(
+        self, method, path, body=None, *, service=SERVICE, token=ANDRE, raw=None, more=(), peer="10.0.0.1", whole=False
+    ):
         headers = [(b"authorization", f"Bearer {service}".encode())] if service else []
         headers += [(b"x-andre-approval-token", token.encode())] if token else []
         data = raw if raw is not None else b"" if body is None else json.dumps(body).encode()
@@ -39,7 +41,12 @@ class Desk:
         async def send(message):
             out.append(message)
 
-        scope = {"type": "http", "method": method, "path": "/audit/v1/andre" + path, "headers": headers + list(more)}
+        scope = {
+            "type": "http",
+            "method": method,
+            "path": path if whole else "/audit/v1/andre" + path,
+            "headers": headers + list(more),
+        }
         scope["client"] = (peer, 5) if peer else None
         asyncio.run(self.app(scope, receive, send))
         head = {k.decode(): v.decode() for k, v in out[0]["headers"]}

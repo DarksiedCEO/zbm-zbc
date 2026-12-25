@@ -8,7 +8,8 @@
 # Dependencies: deploy/python/requirements.lock.txt — the shared hash lock (this service's requirements.txt pins are a
 # subset of requirements.in), every transitive dependency pinned and installed with --require-hashes, wheels only.
 # Runs as uid/gid 10001; the code is root-owned and read-only to it. deploy/docker/zbm-entrypoint.sh maps Railway's
-# PORT onto AUDIT_PORT and prepares the data directory; every guard at the start is the service's own (src/serve.py).
+# PORT onto AUDIT_PORT and prepares the data directory; every guard at the start is the service's own (src/serve.py;
+# "-m api" is the name under which the backup's owner starts every service).
 # State: AUDIT_DATA_DIR (the volume; one process per directory). Bind: AUDIT_BIND_ADDR.
 # Without the maintenance package of the other services with a volume: its backup knows exactly five of them
 # (deploy/docker/maintenance/backup_config.py), and this one is not among them.
@@ -39,4 +40,4 @@ COPY services/audit-py/devtools/andre.py /app/services/audit-py/devtools/andre.p
 WORKDIR /app/services/audit-py/src
 ENV AUDIT_DATA_DIR=/data/audit
 USER 10001:10001
-ENTRYPOINT ["/usr/local/bin/zbm-entrypoint", "--port-var", "AUDIT_PORT", "--state-dir-var", "AUDIT_DATA_DIR", "--", "/opt/venv/bin/python", "-m", "serve"]
+ENTRYPOINT ["/usr/local/bin/zbm-entrypoint", "--port-var", "AUDIT_PORT", "--state-dir-var", "AUDIT_DATA_DIR", "--", "/opt/venv/bin/python", "-m", "api"]

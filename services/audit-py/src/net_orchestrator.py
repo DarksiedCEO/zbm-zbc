@@ -7,6 +7,8 @@ public edge writes; this service does not write it itself, so it must be reached
 
 from __future__ import annotations
 
+import threading
+
 import httpx
 
 from net import MIB, Net
@@ -18,8 +20,14 @@ RESULT_MAX = 20 * MIB  # what detection's report route and the kept files take
 
 
 class HttpOrchestrator:
-    def __init__(self, base_url: str, token: str, transport: httpx.BaseTransport | None = None):
-        self._net = Net(base_url, {"Authorization": f"Bearer {token}"}, transport)
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        transport: httpx.BaseTransport | None = None,
+        cut: threading.Event | None = None,
+    ):
+        self._net = Net(base_url, {"Authorization": f"Bearer {token}"}, transport, cut=cut)
 
     def close(self) -> None:
         self._net.close()

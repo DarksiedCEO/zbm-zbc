@@ -1,8 +1,8 @@
 """The desk after its disk came back from a backup (notes: BACKUP.md; ADR 0056).
 
-The ledger holds one line of text for each record of this desk. ``told`` makes that text; for the records that count it
-names the order, the call or the act; never an address, a token or an amount. ``lost`` reads from it what was
-done after the backup. ``Lost`` keeps that for the job, and ``stands_in_the_way`` is asked before anything is done that may have been
+The ledger holds a line of text for each record of this desk. ``told`` makes it; for the records that count it names
+the order, the call or the act; never an address, a token or an amount. ``lost`` reads from it what was done after the
+backup. ``Lost`` keeps that for the job, and ``stands_in_the_way`` is asked before anything is done that may have been
 done already. What Finance and Compliance made is not in here: they are asked again under the same request id."""
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ ACTS = {
 WORDS = (MAIL, RUN, MAYBE_MAIL, MAYBE_RUN, *ACTS.values())
 SEEN = "seen"
 _NAME = re.compile(r"[A-Z_]+:[0-9]+:(mail-[a-z0-9-]+|run[0-9]+)\Z")
+_LINK = re.compile(r"mail-(pay0|page|report)")  # the mail that brings a private link; a reminder only repeats it
 _WORD = re.compile(r"[A-Za-z0-9._:-]{1,100}\Z")
 _JOB = re.compile(r"aj-[0-9a-f]{32}\Z")
 
@@ -138,7 +139,7 @@ def stands_in_the_way(seen: Lost, j: Job, name: str) -> str | None:
         return None
     mail, held = name.startswith("mail-"), seen.calls.get(j.id, {})
     answer = held.get(_plain(j.key(name)))
-    links = name.startswith(("mail-pay", "mail-page", "mail-report"))
+    links = _LINK.match(name) is not None
     if answer is not None and answer not in ("later", "no"):
         return SEEN if mail and not links and answer == "yes" else MAIL if mail else RUN
     if j.id in seen.doubt:

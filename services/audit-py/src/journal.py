@@ -226,7 +226,9 @@ class Journal:
                 raise Unavailable("LEDGER_SILENT") from None
             restored = self._from is not None and self._from not in self._sets
             if wrong and not (restored and len(self.log) and wrong == KNOWS_MORE):
-                self._break(KNOWS_MORE if wrong == BOTH else wrong)
+                if wrong == KNOWS_NOT:
+                    self._break("THE_LEDGER_DOES_NOT_KNOW_THIS_LOG")
+                self._break("THE_LEDGER_KNOWS_MORE_THAN_THIS_DISK")
             if not len(self.log):
                 self._write("format", {"v": FORMAT, "log": secrets.token_hex(16)})
             if restored:  # said by whoever restored it, and done once for each backup

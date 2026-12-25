@@ -18,7 +18,7 @@ from net import MIB, Net
 from ports import Silent
 
 WRITE_S, READ_S = 10.0, 60.0
-PAGE = 5000
+PAGE = 3000  # one page stays under the 4 MiB that the backup's relay lets through
 
 
 class HttpLedger:

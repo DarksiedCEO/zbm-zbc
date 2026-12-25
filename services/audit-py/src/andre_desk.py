@@ -9,6 +9,7 @@ Finance. Paths under ``/audit/v1/andre``; ``{n}`` is the order number, for examp
   POST /orders/{n}/acts     one of ``acts`` with ``request_id``, and ``reason`` or ``email`` where they belong
   POST /orders              a new order; the same one again is the same order
 An order that went with a disk (``restored.py``) is in the list too; its one act is ``settled``.
+  GET  /audit/v1/integrity  beside them, with the same two tokens: is this store whole? (``integrity.py``)
   POST /orders/{n}/cancel   the client's wish, taken down by Andre
 
 The same ``request_id`` with the same content is done once, at any later time (``again: true``); with other content it
@@ -24,6 +25,7 @@ import json
 import logging
 import re
 
+import integrity
 import plain_words as words
 import states as st
 from book import Job
@@ -35,7 +37,7 @@ from report_desk import _SECRET, _same
 from worker import sow_number
 from wrong_tokens import WrongTokens
 
-PREFIX = "/audit/v1/andre"
+PREFIX, INTEGRITY = "/audit/v1/andre", "/audit/v1/integrity"
 MAX_BODY = 64 * 1024
 BODY_TIMEOUT_S = 5.0
 FIELDS = {"request_id", "act", "move", "number", "sha256", "hold", "finding", "reason", "email"}
@@ -133,6 +135,10 @@ class AndreDesk:
             raise _Answer(408, "The request did not arrive whole. Nothing was done.", "SLOW_BODY") from None
 
     def _route(self, method: str, path: str, raw: bytes):
+        if path == INTEGRITY:
+            if method != "GET":
+                raise _Answer(405, "This is not possible here.", "METHOD")
+            return "integrity", lambda: integrity.check(self.desk)
         if path == "/orders":
             if method == "GET":
                 return "list", self._list
@@ -217,7 +223,7 @@ class AndreDesk:
         if set(body) != {"act", "request_id"} or body["act"] != "settled":
             raise Refused("ACT_FORM")
         again = self.desk.settle_lost(self.desk.founder.token, job)
-        said = words.DONE_BEFORE if again else words.DONE["settled"]
+        said = words.DONE_BEFORE if again else words.SETTLED
         return {"ok": True, "again": again, "said": said, "order": sow_number(job)}
 
     def _possible(self, j: Job) -> dict[str, dict]:

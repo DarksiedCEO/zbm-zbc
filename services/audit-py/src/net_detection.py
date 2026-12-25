@@ -11,6 +11,7 @@ import hashlib
 import hmac
 import re
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from datetime import timedelta
@@ -108,6 +109,7 @@ class HttpDetection:
         key: str,
         transport: httpx.BaseTransport | None = None,
         now: Callable[[], float] = time.time,
+        cut: threading.Event | None = None,
     ):
         if not _KID.match(kid) or not _KEY.match(key):
             raise ValueError("detection's key id or key has a wrong form")
@@ -125,7 +127,7 @@ class HttpDetection:
                 "X-ZBM-Signature": "v1=" + hmac.new(secret, text.encode(), hashlib.sha256).hexdigest(),
             }
 
-        self._net = Net(base_url, {}, transport, sign)
+        self._net = Net(base_url, {}, transport, sign, cut)
 
     def close(self) -> None:
         self._net.close()

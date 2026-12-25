@@ -53,6 +53,10 @@ const audit = withoutPlatformBackups(service("audit", {
 
 **40 seconds to end** and not 15 as the others: a look that is running gets 20 seconds, and open requests get 5.
 
+**For the backup, when this service is its sixth store:** `AUDIT_STORE_MB` (whole megabytes, under the store's cap
+there). Only after a restore: `AUDIT_RESTORED_SET`, the name of the backup (`cold-` and 32 hex characters); the desk
+handles each backup once, so it may stay.
+
 **Left out, because the defaults are right:** `AUDIT_LINK_DAYS`, `AUDIT_KEEP_DAYS`, `AUDIT_LAST_DAYS`,
 `AUDIT_WARN_DAYS`, `AUDIT_SWITCH_INTERVAL_SECONDS`. `AUDIT_PORT` is set from `PORT` by the entrypoint.
 `AUDIT_PRICE_SITE_AUDIT` must not be set: this version refuses it.
@@ -71,7 +75,8 @@ const audit = withoutPlatformBackups(service("audit", {
 - `devtools/test_deploy_config.py` and `.github/workflows/ci.yml` (their owner): the service in the tables, the image
   build and the smoke test.
 - **The backup.** `deploy/docker/maintenance/backup_config.py` knows exactly five services. This volume holds the desk's
-  log, and nothing copies it. A lost disk ends the desk: it refuses to start beside a ledger that knows more than it.
+  log and files, and nothing copies them yet. The desk's own side for the backup and for a restore is built; the sixth
+  store there is not.
 
 ## Andre's tool until the console exists
 

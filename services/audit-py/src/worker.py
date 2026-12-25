@@ -104,6 +104,7 @@ class Worker:
         self._stirred: dict[str, float] = {}  # ``counted()`` of the last thing that happened in a job
         self._own_link: dict[str, str] = {}  # job -> the token hash of the link this process published in one go
         self._refused_at: float | None = None
+        self.leaves: Callable[[], bool] = lambda: False  # it shall come to rest: no further look in this round
         self.waits: dict[str, list[str]] = {}  # job -> what the last look found missing; for the view only
 
     # ---- time, records
@@ -1194,6 +1195,8 @@ class Worker:
         for job_id in sorted(self.book.jobs, key=lambda k: self._misses.get(k, 0)):
             for _ in range(40):
                 due = self.next_look.get(job_id)
+                if self.leaves():
+                    return looks
                 if self.book.jobs[job_id].at_rest or (due is not None and self.time.counted() < due):
                     break
                 looks += 1

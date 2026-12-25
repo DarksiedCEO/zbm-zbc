@@ -10,6 +10,7 @@ source)."""
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -49,7 +50,10 @@ class Net:
         headers: Mapping[str, str],
         transport: httpx.BaseTransport | None = None,
         sign: Callable[[str, str, bytes], Mapping[str, str]] | None = None,
+        cut: threading.Event | None = None,
     ):
+        """``cut``: once it is set, no answer is waited for any longer (``rounds.py``). What arrives then is dropped."""
+        self._cut = cut
         if not base_url.startswith(("http://", "https://")):
             raise ValueError("a neighbour's address must begin with http:// or https://")
         if any(v.strip() in ("", "Bearer") for v in headers.values()):
@@ -73,7 +77,42 @@ class Net:
         headers: Mapping[str, str] | None = None,
         reasons: bool = False,
     ) -> Answer:
-        """``reasons``: this neighbour says in a 5xx what is wrong, so that answer is given back too."""
+        how = {"limit": limit, "body": body, "max_bytes": max_bytes, "headers": headers, "reasons": reasons}
+        if self._cut is None:
+            return self._ask(method, path, **how)
+        box: list = []
+        done = threading.Event()
+
+        def ask() -> None:
+            try:
+                box.append(self._ask(method, path, **how))
+            except BaseException as e:  # noqa: BLE001 - handed to who waits
+                box.append(e)
+            finally:
+                done.set()
+
+        if self._cut.is_set():
+            raise Silent("CUT_SHORT")
+        threading.Thread(target=ask, name="long-question", daemon=True).start()
+        while not done.wait(0.1):
+            if self._cut.is_set():
+                raise Silent("CUT_SHORT")
+        if isinstance(box[0], BaseException):
+            raise box[0]
+        return box[0]
+
+    def _ask(
+        self,
+        method: str,
+        path: str,
+        *,
+        limit: float,
+        body: Any,
+        max_bytes: int,
+        headers: Mapping[str, str] | None,
+        reasons: bool,
+    ) -> Answer:
+        """``reasons: this neighbour says in a 5xx what is wrong, so that answer is given back too."""
         until = time.monotonic() + limit
         data = None if body is None else json.dumps(body, separators=(",", ":"), allow_nan=False).encode()
         more = {**(headers or {}), **({} if data is None else {"Content-Type": "application/json"})}

@@ -38,7 +38,7 @@ def test_the_image_starts_the_program_as_the_other_services_do():
     assert [x.split(" ")[0] for x in ours] == ["COPY", "COPY", "WORKDIR", "ENV", "ENTRYPOINT"]
     start = json.loads(ours[-1].removeprefix("ENTRYPOINT "))
     assert start[1:5] == ["--port-var", "AUDIT_PORT", "--state-dir-var", "AUDIT_DATA_DIR"]
-    assert start[5:] == ["--", "/opt/venv/bin/python", "-m", "serve"]
+    assert start[5:] == ["--", "/opt/venv/bin/python", "-m", "api"]
 
 
 def test_every_package_is_in_the_lock_the_image_installs():
