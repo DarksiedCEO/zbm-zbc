@@ -54,8 +54,10 @@ class Reader:
         costs = ("requests", "wire_bytes", "renders", "seconds")
         return {
             "v": CONTRACT, "crawl_id": crawl, "previous_crawl_id": c["previous"], "seed": c["seed"],
-            "state": c["state"], "stopped_by": c["stopped_by"], "complete": self._complete(c),
-            "created_at": _time(c["created"]), "finished_at": _time(c["finished"]), "counts": {r[0]: r[1] for r in states}, "pages": pages,
+            "state": c["state"], "stopped_by": c["stopped_by"],
+            "complete": self._complete(c),
+            "created_at": _time(c["created"]),
+            "finished_at": _time(c["finished"]), "counts": {r[0]: r[1] for r in states}, "pages": pages,
             "skipped": self._by_reason(crawl, "SKIPPED"), "failed": self._by_reason(crawl, "FAILED"),
             "urls_dropped": c["urls_dropped"], "requests": c["requests"],
             "requests_by_purpose": json.loads(c["purposes"]), "wire_bytes": c["wire_bytes"], "renders": c["renders"],

@@ -102,7 +102,7 @@ class Found:
     def priority(self) -> int:
         if self.kind in ("SITEMAP", "PROBE"):
             return -1
-        if self.kind == "CHECK":
+        if self.kind in ("CHECK", "LOOK"):
             return CHECK_PRIORITY
         return SITEMAP_ONLY if self.depth is None else self.depth
 

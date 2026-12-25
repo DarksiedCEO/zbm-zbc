@@ -14,6 +14,7 @@ from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 from arachne import urls, words
 from arachne.config import Config
@@ -24,7 +25,7 @@ from arachne.sitemaps import read_sitemap
 from arachne.store import Found, LostLease, StorageFull, TenantStore, canonical
 from arachne.urls import BadUrl, Url
 from ledger import LedgerRecordError
-from primitives import Killed
+from primitives import Killed, diff
 
 HARD_MAX = 8                       # refusals in a row before the crawl leaves the host alone
 SOFT_MAX = 100
@@ -74,6 +75,8 @@ class Crawl:
         self.hosts = json.loads(row["hosts"])
         self.seed = urls.parse(row["seed"])
         self.previous = row["previous"]
+        consent = self.config.own_site_consent
+        self.own_site = consent is not None and urls.gate_key(consent["site"]) == self.seed.gate
         pace = self.config.agreed_pace
         self.pace = pace["delay_ms"] / 1000 if pace and urls.gate_key(pace["site"]) == self.seed.gate else None
         self.reading: set[str] = set()
@@ -259,7 +262,7 @@ class Crawl:
         got = self.door.get(
             url, tenant=self.store.tenant, crawl=self.id, count=self._count(row), purpose=kind.lower(), reserved=True,
             readable={"CHECK": ("no body is read",), "SITEMAP": SITEMAP_TYPES}.get(kind, READABLE),
-            validators=validators, delay=self._pace(url.gate),
+            validators=validators, delay=self._pace(url.gate), ua="human" if kind == "LOOK" else "bot",
             max_bytes=self.config.sitemap_bytes if kind == "SITEMAP" else self.config.page_bytes)
         self.store.bump(self.id, "wire_bytes", got.wire_bytes)
         self.fault("answered")
@@ -371,6 +374,8 @@ class Crawl:
         c = self.config
         if row["read_attempts"] > READ_TRIES:
             return self.store.failed(row, "READER_FAILED", frm="FETCHED")
+        if row["kind"] == "LOOK" and (row["redirect_to"] is not None or row["raw_sha"] is None):
+            return self._compare(row, None)
         if row["redirect_to"] is not None:
             return self.store.done(row, found=self._from_redirect(row), max_urls=c.max_urls)
         ok = row["status"] == 200 and row["raw_sha"] is not None
@@ -382,6 +387,8 @@ class Crawl:
             extract = self.read(row["url"], self.store.get(row["raw_sha"]), json.loads(row["headers"]))
         except ReaderFailed:
             return None                                # still FETCHED; the try is counted
+        if row["kind"] == "LOOK":
+            return self._compare(row, extract)
         if extract is None:
             return self.store.done(row)
         text = extract["text"]
@@ -393,7 +400,27 @@ class Crawl:
         facts["soft_404"] = int(self._is_soft_404(row, extract, sketch))
         self._hold_the_sitemap_to_its_word(row, facts["text_sha"])
         found = [] if facts["soft_404"] or not 200 <= row["status"] < 300 else self._links(row, extract, sketch, facts)
-        return self.store.done(row, found=found, max_urls=c.max_urls, **facts)
+        return self.store.done(row, found=found + self._second_look(row), max_urls=c.max_urls, **facts)
+
+    # ----------------------------------------------------------------------------------------------- second look
+
+    def _second_look(self, row: sqlite3.Row) -> list[Found]:
+        """The same page as a plain browser is served it: on the client's own site, with his consent on record."""
+        looks = self.store.one("SELECT count(*) FROM url WHERE crawl=? AND kind='LOOK'", self.id)[0]
+        if not self.own_site or row["status"] != 200 or looks >= self.config.second_look_pages:
+            return []
+        page = urls.parse(row["url"])
+        return [Found(Url(page.url, page.key + "#look", page.host, page.gate), kind="LOOK", found_on=row["url"])]
+
+    def _compare(self, row: sqlite3.Row, extract: dict | None) -> None:
+        page = self.store.row(self.id, row["key"].removesuffix("#look"))
+        told = {"state": "FAILED", "signals": [], "status": row["status"]}
+        if page is not None and page["extract_sha"] and row["status"] not in TRANSIENT_STATUS:
+            ours, theirs = (SimpleNamespace(state="OK", status=r["status"], final_url=r["redirect_to"])
+                            for r in (page, row))
+            result = diff.access_diff(ours, theirs, json.loads(self.store.get(page["extract_sha"])), extract)
+            told |= {"state": "DIFFERENT" if result["signals"] else "SAME", "signals": result["signals"]}
+        return self.store.done(row, second=json.dumps(told))
 
     def _render(self, row: sqlite3.Row) -> None:
         raise NotImplementedError
