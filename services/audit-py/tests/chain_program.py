@@ -180,7 +180,22 @@ def finance() -> tuple[object, dict, Acts]:
         sim.close_dispute(dispute, won=won)
         tell(dispute, "closed")
 
+    def hourly() -> int:
+        """Finance's own job over pages, holds and payments."""
+        return x.post("/fin/v1/jobs/stripe-sessions/run", {"request_id": h.rid()}, caller="scheduler").status_code
+
+    def release(invoice: str) -> int:
+        """Andre lets the held money go, on the ground that Compliance allows the client again."""
+        r = x.post(
+            f"/fin/v1/invoices/{invoice}/compliance-hold/release",
+            {"request_id": h.rid(), "basis": "compliance_allow"},
+            andre=h.ANDRE_TOKEN,
+        )
+        return r.status_code
+
     acts: Acts = {
+        "hourly": hourly,
+        "release": release,
         "andre": andre,
         "dispute": dispute,
         "decided": decided,

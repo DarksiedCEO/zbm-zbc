@@ -522,3 +522,23 @@ def test_a_client_who_paid_as_a_rule_ended_waits_and_goes_on_by_himself_after_th
     assert house.letters == [PAY] and house.invoice["status"] == "paid"
     house.compliance.renew()
     house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
+
+
+@pytest.mark.parametrize("house", ["2026-12-24T20:00:00+00:00"], indirect=True, ids=["late"])
+def test_a_client_who_pays_on_his_open_page_after_the_rule_ended(house):
+    """His page was made while the rule stood. NOT solved, pinned here: Finance holds his money, as for a client whom Compliance
+    refuses, and neither the renewal nor Finance's hourly job lets it go. Andre has to release each such payment by itself."""
+    house.to_payment()
+    pressed = house.presses()
+    house.passes(hours=3)
+    house.clock.advance(hours=2)                                                            # midnight, UTC
+    house._tell_time()
+    house.finance.pay(url=pressed.headers["location"])
+    house.until("PAYMENT", waits_for="MONEY_HELD")
+    assert house.letters == [PAY] and "We have received your payment" in house.presses().text
+    house.compliance.renew()
+    assert house.finance.hourly() == 200
+    house.passes(hours=3)
+    assert house.desk.view(house.job)["hold"] == "MONEY_HELD" and house.store_reads == 0
+    assert house.finance.release(invoice=house.invoice["invoice_id"]) == 200
+    house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
