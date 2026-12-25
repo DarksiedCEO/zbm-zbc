@@ -71,12 +71,17 @@ class CrawlsMixin:
         with self.lock:
             if prev := self._crawl_admitted(tid, actor, rk, body):
                 return self.crawl_view(tid, prev[1])
-            client = self._checks_client(self.tenants[tid], andre)
+            order = None if andre else self.order_for_crawl(tid, body["summary"])  # paid: it stands for his approval
+            client = self._checks_client(self.tenants[tid], andre or order is not None)
         activation = None if client is None else self._verify_compliance(client)
+        if order is not None:
+            self._still_paid(order["client_id"], order["invoice_id"])
         with self.lock:
             if prev := self._crawl_admitted(tid, actor, rk, body):
                 return self.crawl_view(tid, prev[1])
             self._same_client(tid, client)
+            if order is not None and order["status"] != "open":
+                raise Conflict(R("CRAWL_NOT_OPEN"))
             if any(c["tenant_id"] == tid and self._crawl_status(c) in ("open", "finishing")
                    for c in self.crawls.values()):
                 raise Conflict(R("CRAWL_OPEN"))
@@ -86,7 +91,8 @@ class CrawlsMixin:
             uid = derived_id("crl", tid, actor, rk)
             data = {"upload_id": uid, "tenant_id": tid, "client_id": client, "crawl_id": s["crawl_id"],
                     "finished_at": s["finished_at"], "complete": s["complete"], "summary_sha256": sha(s),
-                    "record_is_complete": body["record_is_complete"]}
+                    "record_is_complete": body["record_is_complete"],
+                    "site_order": order and order["order_id"]}
             events = [("crawl_opened", f"crawl:{uid}", dict(data), (actor, rk))]
             if activation is not None:
                 events.append(("compliance_activation_confirmed", f"crawl:{uid}", {
@@ -339,7 +345,7 @@ class CrawlsMixin:
     def _a_crawl_opened(self, d, at):
         self.crawls[d["upload_id"]] = {k: d[k] for k in (
             "upload_id", "tenant_id", "client_id", "crawl_id", "finished_at", "complete", "summary_sha256",
-            "record_is_complete")} | {
+            "record_is_complete", "site_order")} | {
             "status": "open", "opened_at": at, "next_seq": 1, "bytes": 0, "received": None, "reason": None}
 
     def _a_crawl_piece(self, d, at):
@@ -348,12 +354,14 @@ class CrawlsMixin:
 
     def _a_crawl_ended(self, d, at):
         self.crawls[d["upload_id"]].update(status="ended", reason=d["reason"])
+        self._order_ended(self.crawls[d["upload_id"]], reason=d["reason"])
 
     def _a_crawl_received(self, d, at):
         self._a_check_recorded(d["check"] | {"actor": d["actor"]}, at)
         self.crawls[d["upload_id"]].update(status="received", received={k: d[k] for k in (
             "records", "pages", "links", "robots", "on_ledger", "oldest_page", "unanchored", "unknown_fields")}
             | {"check_id": d["check"]["check_id"]})
+        self._order_ended(self.crawls[d["upload_id"]], check=d["check"]["check_id"])
 
     def _crawl_status(self, c: dict) -> str:
         if c["status"] != "open" or c["upload_id"] in self.crawl_pieces:

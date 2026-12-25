@@ -47,6 +47,7 @@ from svc_logs import LogsMixin
 from svc_manager import ManagerMixin
 from svc_reports import ReportsMixin
 from svc_schedules import SchedulesMixin
+from svc_site_orders import SiteOrdersMixin
 from svc_tenants import TenantsMixin, OWN_TENANT
 
 INTERNAL = "seo"
@@ -75,7 +76,7 @@ def request_sha(body: dict) -> str:
 
 
 class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixin, SchedulesMixin, ManagerMixin,
-                 GscMixin, EnginesMixin, ReportsMixin, ChecksMixin, CrawlsMixin):
+                 GscMixin, EnginesMixin, ReportsMixin, ChecksMixin, CrawlsMixin, SiteOrdersMixin):
     def __init__(self, settings: Settings, recorder: Recorder, log: RecordLog, ports=None,
                  clock: Optional[Clock] = None, lock_token: Optional[str] = None, *,
                  observe_existing_on_start: bool = False):
@@ -105,6 +106,9 @@ class SeoService(TenantsMixin, EntityMixin, AuditsMixin, InvoicesMixin, LogsMixi
         self.checks: dict[str, dict] = {}               # recorded checks on supplied input (svc_checks.py)
         self.check_reports: dict[str, dict] = {}
         self.crawls: dict[str, dict] = {}               # uploads of a whole crawl (svc_crawls.py)
+        self.sites_proven: set = set()                  # (tenant, client, site): he showed that it is his
+        self.site_orders: dict[str, dict] = {}          # paid site audits of the audit desk (svc_site_orders.py)
+        self.crawler_seen = self.clock.now()            # memory only: when the crawler last asked for work
         self.crawl_pieces: dict[str, object] = {}       # memory only: the nameless files that wait for finish
         self.crawl_summaries: dict[str, dict] = {}      # memory only
         self.crawls_finishing: set = set()              # memory only

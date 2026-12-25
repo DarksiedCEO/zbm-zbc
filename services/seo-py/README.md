@@ -64,7 +64,7 @@ MUST failure or ERROR.
 | Variable | Default | Meaning |
 |---|---|---|
 | `SEO_SERVICE_TOKEN` | — (required) | bearer token for every route except `/health` |
-| `SEO_CALLER_TOKENS` | `{}` | `{caller: token}` for `dashboard`, `seo_agent`, `scheduler`, `hub`, `finance_31`, `compliance_38` (header `X-SEO-Caller-Token`) |
+| `SEO_CALLER_TOKENS` | `{}` | `{caller: token}` for `dashboard`, `seo_agent`, `scheduler`, `hub`, `finance_31`, `compliance_38`, `audit_desk` (header `X-SEO-Caller-Token`) |
 | `SEO_TENANT_TOKENS` | `{}` | `{tenant_id: token}` (header `X-SEO-Tenant-Token`, only with the `hub` caller): read-only, own tenant only |
 | `SEO_ANDRE_APPROVAL_TOKEN` | unset | Andre's approval (`X-Andre-Approval-Token`, only through `dashboard`); equal to any other token = not configured |
 | `SEO_NON_PRODUCTION` | `0` | `1` allows an in-memory run without `SEO_DATA_DIR` (tests only) |
@@ -158,6 +158,8 @@ within the byte cap, and enforces one hard deadline (twice `SEO_FETCH_TIMEOUT_SE
 | `GET /tenants/{tid}/checks[/{cid}]` | dashboard, seo_agent, compliance_38 | recorded checks |
 | `POST /tenants/{tid}/crawls`, `.../{uid}/pieces`, `.../{uid}/finish`, `.../{uid}/stop`; `GET` both | dashboard, seo_agent (+ Andre to open a client's); compliance_38 reads | upload one finished Arachne crawl; behind `capability:checks` |
 | `GET /tenants/{tid}/crawls/{uid}/annex/{n}` | Andre | one numbered CSV file of a judged crawl's annex |
+| `POST /site-orders/ready`, `/proof`, `/look`, `/crawl`, `/document` | audit_desk | a paid site audit for the audit desk: are we ready, is the site his, the free look, one crawl for one paid invoice, its page |
+| `GET /crawl-orders` | seo_agent | the paid orders whose crawl has not come yet, for the crawler |
 | `POST /tenants/{tid}/check-reports` | Andre | the client document of chosen checks; recorded first |
 | `POST /tenants/{tid}/log-ingests`, `.../{iid}/chunks`, `.../{iid}/finish`; `GET` both | dashboard, seo_agent, hub (own tenant) | first-party log upload in line-aligned base64 chunks; Selene's `log_access` report (Wave 2) |
 | `GET /tenants/{tid}/audits/{aid}/drift?against={aid}` | scoped | search-truth drift between two completed audits (Wave 2) |

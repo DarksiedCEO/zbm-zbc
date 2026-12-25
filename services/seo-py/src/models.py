@@ -87,6 +87,28 @@ class CrawlPiece(Strict):
     data_b64: Annotated[StrictStr, Field(min_length=4, max_length=120_000)]
 
 
+SITE = r"^https?://[a-z0-9](?:[a-z0-9.-]{2,251})[a-z0-9]$"
+
+
+class SiteOf(Strict):
+    client_id: Annotated[StrictStr, Field(pattern=FINANCE_CLIENT)]
+    site: Annotated[StrictStr, Field(pattern=SITE)]
+
+
+class SiteCrawl(SiteOf):
+    request_id: Annotated[StrictStr, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$")]    # the desk's own form
+    invoice_id: Annotated[StrictStr, Field(pattern=INVOICE)]
+
+
+class SiteDocument(Strict):
+    client_id: Annotated[StrictStr, Field(pattern=FINANCE_CLIENT)]
+    order_id: Annotated[StrictStr, Field(pattern=r"^seo-sod-[0-9a-f]{40}$")]
+
+
+class Nothing(Strict):
+    pass
+
+
 class CheckReportCreate(Strict):
     request_id: RequestId
     format: Literal["markdown", "html"]

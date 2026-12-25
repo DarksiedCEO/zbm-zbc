@@ -277,6 +277,18 @@ WORDS: dict[str, Plain] = {
         "Nothing now. We try again, and he is reminded.",
         CLOSES,
     ),
+    "SITE_LEADS_ELSEWHERE": Plain(
+        "The address in a site order leads to another site",
+        "Whoever opens the address lands on another site. We audit only the site that was ordered.",
+        "Ask the client which address is right. Then stop this order and enter a new one.",
+        WAITS,
+    ),
+    "SITE_NOT_THIS_CLIENTS": Plain(
+        "A site in an order belongs to another client in our books",
+        "The SEO department has this site under another client.",
+        "Find out whose it is, and correct it there. Then let the order go on.",
+        WAITS,
+    ),
     "SITE_NOT_SET_UP": Plain(
         "A client who ordered a site audit is not set up in the SEO department",
         "The client, the site or his number at Finance is missing there.",

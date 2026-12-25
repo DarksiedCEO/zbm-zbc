@@ -29,7 +29,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Path, Query, Request, status
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
@@ -522,6 +522,36 @@ def create_app(service: SeoService, settings: config_mod.Settings) -> FastAPI:
     def check_report(req: dict = Depends(body(m.CheckReportCreate)), who: str = Depends(andre),
                      scope: tuple = Depends(scoped("dashboard"))) -> dict:
         return svc.render_check_report(scope[1], req)
+
+    # ------------------------------------------------------------------ paid site audits (svc_site_orders.py)
+
+    desk = [*auth, Depends(caller("audit_desk"))]
+
+    @app.post(P + "/site-orders/ready", dependencies=desk)
+    def site_ready(req: dict = Depends(body(m.Nothing))) -> dict:
+        return svc.site_ready()
+
+    @app.post(P + "/site-orders/proof", dependencies=desk)
+    def site_proof(req: dict = Depends(body(m.SiteOf))) -> dict:
+        return svc.site_proof(req)
+
+    @app.post(P + "/site-orders/look", dependencies=desk)
+    def site_look(req: dict = Depends(body(m.SiteOf))) -> dict:
+        return svc.site_look(req)
+
+    @app.post(P + "/site-orders/crawl", dependencies=desk)
+    def site_crawl(req: dict = Depends(body(m.SiteCrawl))) -> dict:
+        return svc.site_crawl(req)
+
+    @app.post(P + "/site-orders/document", dependencies=desk)
+    def site_document(req: dict = Depends(body(m.SiteDocument))) -> Response:
+        page = svc.site_document(req)
+        return Response(page, media_type="text/html; charset=utf-8", headers={
+            "X-Report-SHA256": hashlib.sha256(page).hexdigest(), "Cache-Control": "no-store"})
+
+    @app.get(P + "/crawl-orders", dependencies=[*auth, Depends(caller("seo_agent"))])
+    def crawl_orders() -> list:
+        return svc.crawl_orders()
 
     # ------------------------------------------------------------------ a whole crawl (svc_crawls.py)
 

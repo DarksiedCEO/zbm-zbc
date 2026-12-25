@@ -138,6 +138,22 @@ repository calls these routes yet.
 |---|---|---|---|
 | `POST /crawls/{uid}/finish` | `crawl_judge`, `crawl_contract`, `crawl_rules`, `crawl_today`, `crawl_report` | `crawl_received`, annex files | `GET /checks`, `POST /check-reports`, `GET /crawls/{uid}/annex/{n}` |
 
+## Site audits sold by the audit desk (`svc_site_orders.py`, `site_look.py`, `site_page.py`)
+
+The desk (audit-py) sells the audit, takes the money and lets Andre release the report. This service answers five questions
+for it, with the caller token `audit_desk`; Andre's token is not part of any of them.
+
+1. **Ready:** what of ours would stop a paid audit now. Also when the crawler has not asked for work for an hour.
+2. **Proof:** the client puts one line in `/.well-known/zbm-site-check.txt`. It is made with this service's secret from client and
+   site. An answer from another host after a redirect proves nothing.
+3. **Free look:** robots.txt, home page, sitemap, at most twelve requests: yes, no with a reason about the site, or not known.
+4. **One crawl for one paid invoice.** Finance and Compliance are asked here, before the order is kept, before its crawl is taken
+   and before the page is given. For the crawl of a paid order the upload needs no approval of Andre's: the paid invoice, which he
+   issued, stands for it. **This is a proposal; Andre has not decided it.** A second crawl needs the end of the first, five in all.
+5. **Page:** the document in the form that the client portal shows. The portal's check stays as it is.
+
+`GET /crawl-orders` lists what the crawler has to read. No crawler asks it yet, so `ready` says no and nothing can be sold.
+
 ## Not proven
 
 That a page really said what its record says: the crawl is taken from its supplier. The log says how many records are not

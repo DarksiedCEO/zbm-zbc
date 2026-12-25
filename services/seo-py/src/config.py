@@ -26,7 +26,7 @@ from store import LOCK_NAME, DataDirBusy, DataDirLock, StoreCorrupt
 #   hub            the public site backend: a client's read-only view, always with a tenant token
 #   finance_31     Finance (31): reads audit status for invoices it issued
 #   compliance_38  audit export, evidence and integrity reads
-KNOWN_CALLERS = ("dashboard", "seo_agent", "scheduler", "hub", "finance_31", "compliance_38")
+KNOWN_CALLERS = ("dashboard", "seo_agent", "scheduler", "hub", "finance_31", "compliance_38", "audit_desk")
 _PRINTABLE = re.compile(r"[\x21-\x7e]{32,512}")
 TENANT_ID = re.compile(r"[a-z][a-z0-9-]{1,39}")
 CAPABILITY_SWITCHES = ("fetch", "render", "ai_probe", "audit", "entity_write", "prompt_sets", "logs", "schedules",

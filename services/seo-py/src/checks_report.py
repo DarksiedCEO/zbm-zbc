@@ -46,7 +46,7 @@ def _section(rec: dict, check) -> list[tuple[str, str]]:
     return lines + [("p", f"Limit: {x}") for x in found["limits"]]
 
 
-def _sections(chosen: list[dict], checks: dict) -> list[tuple[str, list[tuple[str, str]]]]:
+def sections_of(chosen: list[dict], checks: dict) -> list[tuple[str, list[tuple[str, str]]]]:
     by_kind = {c["kind"]: c for c in chosen}
     crawl = by_kind.get(crawl_report.KIND)
     out = [(crawl_report.TITLE, crawl_report.lines(crawl["result"]))] if crawl else []
@@ -60,7 +60,7 @@ def _sections(chosen: list[dict], checks: dict) -> list[tuple[str, list[tuple[st
 
 def render(chosen: list[dict], checks: dict, fmt: str, brand: Branding) -> bytes:
     title, by = "SEO checks", f"Prepared by {brand.name}"
-    sections = _sections(chosen, checks)
+    sections = sections_of(chosen, checks)
     if fmt == "markdown":
         out = [f"# {title}", "", md(by)]
         for heading, lines in sections:

@@ -28,7 +28,8 @@ WAIT = {
 NO = frozenset(
     {
         "SITE_NOT_THIS_CLIENTS",
-        "SITE_FORM",
+        "SITE_LEADS_ELSEWHERE",
+        "SITE_NOT_PROVEN",
         "INVOICE_NOT_FOUND",
         "INVOICE_ENTITY_MISMATCH",
         "INVOICE_TENANT_MISMATCH",

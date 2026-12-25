@@ -116,5 +116,16 @@
  {"file":"src/crawl_unseen.py","old":"state = State.PARTLY if row.judged else State.NOT_JUDGED","new":"state = State.PARTLY","tests":"tests/test_crawl_audit.py"},
  {"file":"src/crawl_judge.py","old":"    results = crawl_unseen.told(results, gap)\n","new":"","tests":"tests/test_crawl_audit.py"},
  {"file":"src/crawl_report.py","old":"if not by_state[State.FOUND] and crawl[\"read\"]:","new":"if not by_state[State.FOUND]:","tests":"tests/test_crawl_audit.py"},
- {"file":"src/crawl_report.py","old":"        if by_state[State.FOUND]:\n            cut","new":"        if True:\n            cut","tests":"tests/test_crawl_audit.py"}
+ {"file":"src/crawl_report.py","old":"        if by_state[State.FOUND]:\n            cut","new":"        if True:\n            cut","tests":"tests/test_crawl_audit.py"},
+ {"file":"src/svc_site_orders.py","old":"        self._still_paid(body[\"client_id\"], body[\"invoice_id\"])\n","new":"","tests":"tests/test_site_orders.py"},
+ {"file":"src/svc_site_orders.py","old":"        self._still_paid(o[\"client_id\"], o[\"invoice_id\"])\n","new":"","tests":"tests/test_site_orders.py"},
+ {"file":"src/svc_crawls.py","old":"            self._still_paid(order[\"client_id\"], order[\"invoice_id\"])\n","new":"            pass\n","tests":"tests/test_site_orders.py"},
+ {"file":"src/svc_site_orders.py","old":"if any(o[\"status\"] == \"open\" for o in mine):","new":"if False:","tests":"tests/test_site_orders.py"},
+ {"file":"src/svc_site_orders.py","old":"if len(mine) >= CRAWLS_PER_INVOICE:","new":"if False:","tests":"tests/test_site_orders.py"},
+ {"file":"src/svc_site_orders.py","old":"and when >= parse_iso(o[\"at\"])","new":"","tests":"tests/test_site_orders.py"},
+ {"file":"src/svc_site_orders.py","old":"and site_look.same_site(host, urlsplit(o[\"site\"]).hostname or \"\")","new":"","tests":"tests/test_site_orders.py"},
+ {"file":"src/svc_site_orders.py","old":"if self.now() - self.crawler_seen > CRAWLER_SILENT:","new":"if False:","tests":"tests/test_site_orders.py"},
+ {"file":"src/site_look.py","old":" \\\n            or not same_site(urlsplit(got.final_url).hostname, urlsplit(site).hostname or \"\")","new":"","tests":"tests/test_site_orders.py"},
+ {"file":"src/site_look.py","old":"if home.status >= 400:","new":"if home.status == 403:","tests":"tests/test_site_orders.py"},
+ {"file":"src/site_look.py","old":"pages > pages_max else","new":"False else","tests":"tests/test_site_orders.py"}
 ]

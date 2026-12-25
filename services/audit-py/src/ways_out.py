@@ -107,6 +107,8 @@ WAITS = {
     "SITE_REFUSES_US": Way("the client lets our crawler in; at the latest day 14", LONG),
     "SITE_ROBOTS_KEEPS_US_OUT": Way("the client lets our crawler in; at the latest day 14", LONG),
     "SITE_DOES_NOT_ANSWER": Way("the site answers; at the latest day 14", HOUR),
+    "SITE_LEADS_ELSEWHERE": Way("the address leads to the site itself; then continue", HOUR),
+    "SITE_NOT_THIS_CLIENTS": Way("Andre corrects whose site it is at seo-py; then continue", HOUR),
     "SITE_NOT_SET_UP": Way("Andre sets the client up at seo-py: site, Finance client", HOUR),
     "SITE_AUDITS_OFF": Way("Andre releases the capability checks at seo-py", HOUR),
     "CRAWLER_NOT_SEEN": Way("the crawler asks seo-py for work again", HOUR),
