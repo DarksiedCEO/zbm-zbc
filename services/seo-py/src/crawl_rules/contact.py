@@ -83,6 +83,9 @@ def tel_dead(site: Site, desk: Desk) -> None:
         desk.find(url, wrong, [f"shown: {label or '(no words)'}", f"link: {href}"], [u for u, _ in hits])
 
 
+STOPS = re.compile(r"\s*return\s+false\s*;?\s*")
+
+
 def _cannot_be_sent(form: Record) -> bool:
     """HTML Standard, implicit submission: without a working submit button the Enter key sends a form only when it has a
     single text field, and never out of a text area. A submit button that is switched off stops the Enter key as well."""
@@ -106,6 +109,8 @@ def form_dead(site: Site, desk: Desk) -> None:
                 wrong = f"The form sends to an address that is gone (it answers {check['status']})."
             elif f["action_kind"] == "javascript" and p.x["scripts"] == 0:
                 wrong = "The form has no address, and the page has no script that could send it."
+            elif p.x["scripts"] == 0 and STOPS.fullmatch(f.get("onsubmit") or ""):
+                wrong = "The page itself stops the form when someone sends it, and has no script that could send it instead."
             elif p.x["scripts"] == 0 and _cannot_be_sent(f):
                 wrong = "The form has no button that sends it, and the page has no script that could."
             elif check.get("state") == "CHECKED" and check.get("status", 999) < 400:

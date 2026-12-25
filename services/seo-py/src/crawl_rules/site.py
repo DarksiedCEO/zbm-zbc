@@ -25,8 +25,11 @@ MENU_WORDS = 15  # a line that many pages share is a menu or a slogan up to this
 SAME_TEXT = 0.8  # share of all groups of four words that two pages have in common when one is a copy of the other
 SHELF_MAX = 50
 # Addresses and first words of pages that do a job for one visitor and are not content.
-SERVICE_PATH = re.compile(r"(?:^|[/_-])(?:log-?in|sign-?in|log-?out|register|sign-?up|(?:my-?)?account|cart|basket|checkout|"
-                          r"thank-?you|thanks|gracias|confirmation|order-received|search|wishlist|password)(?:[/_.-]|$)", re.I)
+# A whole step of the address, or with a word that goes with it: /item/walnut-basket and /golf-cart-repair are goods and services.
+SERVICE_PATH = re.compile(r"(?:^|/)(?:(?:my|your|shopping|customer|client|member|patient|user|view|order|booking|forgot|reset|lost)[-_]?)*"
+                          r"(?:log[-_]?in|sign[-_]?in|log[-_]?out|register|sign[-_]?up|account|cart|basket|checkout|thank[-_]?you|thanks|"
+                          r"gracias|confirmation|order[-_]received|search|wishlist|password)"
+                          r"(?:[-_](?:page|results?|form|complete|success))?(?:\.\w+)?(?:/|$)", re.I)
 SERVICE_QUERY = re.compile(r"(?:^|&)(?:s|q|query|search)=", re.I)
 SERVICE_WORDS = re.compile(r"^(?:thank you|thanks|log ?in|sign in|your cart|shopping cart|checkout|search results|gracias|"
                            r"iniciar sesi[oó]n)\b", re.I)

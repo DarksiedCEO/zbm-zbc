@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from statistics import median
 from urllib.parse import urlsplit
@@ -12,6 +13,7 @@ from crawl_rules.types import Record
 
 SLOW_MS = 1800
 UNCLEAR = "the address gave no clear answer"
+PICTURE = re.compile(r"\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp)$", re.I)  # a page works without it
 BACKSTAGE = ("cart", "checkout", "admin", "analytics", "tracking", "stats", "pixel")
 
 
@@ -79,8 +81,15 @@ def redirect_loop(site: Site, desk: Desk) -> None:
                   [p for r in entries for p in site.linking.get(r["key"], ())])
 
 
+def _all_files(site: Site, desk: Desk) -> None:
+    for p in site.pages:
+        if p.x.get("assets_total", 0) > len(p.x["assets"]):
+            desk.skip(p.url, "the page names more files than were kept")
+
+
 def broken_asset(site: Site, desk: Desk) -> None:
     site.unread(desk)
+    _all_files(site, desk)
     used = grouped((u, p.url) for p in site.pages for u in dict.fromkeys([*p.x["assets"], *(i["url"] for i in p.x["images"])]))
     for url, pages in used.items():
         r = site.at.get(url)
@@ -101,7 +110,8 @@ def broken_asset(site: Site, desk: Desk) -> None:
 
 def robots_blocks_asset(site: Site, desk: Desk) -> None:
     site.unread(desk)
-    used = grouped((u, p.url) for p in site.pages for u in p.x["assets"])
+    _all_files(site, desk)
+    used = grouped((u, p.url) for p in site.pages for u in p.x["assets"] if not PICTURE.search(urlsplit(u).path))
     for url, pages in used.items():
         r, parts = site.at.get(url), urlsplit(url)
         if r is None or r["state"] == "QUEUED":
@@ -308,7 +318,9 @@ def huge_page(site: Site, desk: Desk) -> None:
             desk.saw(r["url"])
             hits.append((r["url"], "more than our crawler reads of one page"))
         elif r["state"] == "DONE" and r["extract"]:
-            size, packed = r["wire_bytes"] or 0, r["headers"].get("content-encoding", "identity") != "identity"
+            whole = r.get("body_bytes")  # unpacked; older records have the size on the wire alone
+            packed = whole is None and r["headers"].get("content-encoding", "identity") != "identity"
+            size = r["wire_bytes"] or 0 if whole is None else whole
             if packed and size <= HUGE_BYTES < size * PACKED_MOST:
                 desk.skip(r["url"], "the page came packed, and its full size was not kept")
                 continue

@@ -24,7 +24,7 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
     "tel_dead": ("page.extract.tel[].href", "page.extract.tel[].text"),
     "form_dead": ("page.extract.forms[].action", "page.extract.forms[].action_kind", "page.extract.forms[].check",
                   "page.extract.scripts", "page.extract.forms[].fields[].type", "page.extract.forms[].submit_buttons",
-                  "page.extract.forms[].submit_buttons_disabled"),
+                  "page.extract.forms[].submit_buttons_disabled", "page.extract.forms[].onsubmit"),
     "server_error": ("link.from", "link.to_key"),
     "redirect_loop": ("page.headers", *LINKS),
     "broken_link": LINKS,
@@ -33,14 +33,14 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
                      "page.extract.nap.addresses[].value", "page.extract.nap.addresses[].source",
                      "page.extract.nap.addresses[].place", "page.extract.nap.names[].value",
                      "page.extract.nap.names[].source", "page.extract.nap.names[].place", *TEXT),
-    "broken_asset": ("page.extract.assets", "page.extract.images[].url"),
+    "broken_asset": ("page.extract.assets", "page.extract.assets_total", "page.extract.images[].url"),
     "canonical_noindex_conflict": ("page.extract.canonicals", "page.extract.index_blockers"),
     "canonical_target_bad": ("page.extract.canonicals",),
     "canonical_multiple": ("page.extract.canonicals",),
     "sitemap_noindex": ("page.in_sitemap", "page.extract.index_blockers"),
     "robots_blocks_listed": ("page.in_sitemap", *ROBOTS),
     "js_only_content": CONTENT,
-    "robots_blocks_asset": ("page.extract.assets", *ROBOTS),
+    "robots_blocks_asset": ("page.extract.assets", "page.extract.assets_total", *ROBOTS),
     "crawl_trap": ("link.from", "link.to_key"),
     "bot_content_differs": ("page.second_look",),
     "orphan_page": (*CONTENT, *LINKS, "page.in_sitemap", "page.extract.links_total", "page.extract.links", "page.extract.tel",
@@ -53,7 +53,7 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
     "title_missing": CONTENT,
     "h1_missing": (*CONTENT, "page.extract.headings[].alt"),
     "description_missing": (*CONTENT, "page.extract.descriptions"),
-    "huge_page": ("page.wire_bytes", "page.headers"),
+    "huge_page": ("page.wire_bytes", "page.body_bytes", "page.headers"),
     "redirect_chain": ("link.from", "link.to_key"),
     "sitemap_unreadable": ("page.sitemap",),
     "sitemap_bad_url": ("page.in_sitemap",),
@@ -75,8 +75,9 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
 }.items()}
 
 
-# Read when it is there; older records do not have it, and the rules then go by ``render`` alone.
-OPTIONAL = frozenset({"page.absence_judgeable", "page.extract.forms[].submit_buttons",
+# Read when they are there: records of older crawls lack them, and the rules then go by the rest.
+OPTIONAL = frozenset({"page.body_bytes", "page.extract.assets_total", "page.extract.forms[].onsubmit",
+                      "page.absence_judgeable", "page.extract.forms[].submit_buttons",
                       "page.extract.forms[].submit_buttons_disabled", *ROBOTS})
 Tree = dict[str, tuple[str, bool, "Tree"]]
 

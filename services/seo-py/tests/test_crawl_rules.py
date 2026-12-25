@@ -111,6 +111,29 @@ def test_a_form_without_a_button_that_sends_it(fields: list[str], buttons: int |
     assert ("form_dead" in found(result)) is dead
 
 
+@pytest.mark.parametrize(("handler", "scripts", "expected"), [
+    ("return false", 0, "FOUND"), (" return false; ", 0, "FOUND"), ("return false", 2, "NOT_JUDGED"),
+    ("send(this); return false", 0, "NOT_JUDGED"), ("", 0, "NOT_JUDGED"), (None, 0, "NOT_JUDGED"),
+])
+def test_a_form_that_its_own_page_stops(handler: str | None, scripts: int, expected: str) -> None:
+    f = form(SITE + "/send") | {"onsubmit": handler, "submit_buttons": 1, "submit_buttons_disabled": 0}
+    assert state(crawl(page("/x", 20, x={"forms": [f], "scripts": scripts})), "form_dead") == State(expected)
+
+
+def test_files_that_the_record_had_no_room_for() -> None:
+    many = page("/x", 20, x={"assets": [SITE + "/a.css"], "assets_total": 6000})
+    result = crawl(many, answer("/a.css", 200, kind="CHECK"))
+    assert state(result, "broken_asset") == State.PARTLY
+    assert reasons(result, "broken_asset") == ["the page names more files than were kept"] == reasons(result, "robots_blocks_asset")
+
+
+def test_a_picture_kept_from_crawlers_is_no_file_the_page_works_with() -> None:
+    uses = {"assets": [SITE + "/files/wall.JPG", SITE + "/files/a.css"]}
+    shut = robots("User-agent: *\nDisallow: /files\n")
+    kept = [answer(u, 0, kind="CHECK", state="SKIPPED", reason="ROBOTS", status=None) for u in uses["assets"]]
+    assert found(crawl(page("/x", 20, x=uses), *kept, rules=(shut,))) == {"robots_blocks_asset": [("/files/a.css", "/x")]}
+
+
 def with_nap(n: int, texts: list[str], place: str = "content", **nap: list[tuple[str, str]]) -> dict[str, Any]:
     entries = {k: [{"value": v, "source": s, "place": place} for v, s in nap.get(k, [])] for k in ("phones", "addresses", "names")}
     head = f"Lamp number {n}"
@@ -310,6 +333,10 @@ def test_large_pages() -> None:
                    answer("/cut", 0, state="FAILED", reason="TOO_LARGE", status=200))
     assert found(result) == {"huge_page": [("/big",), ("/zipped",), ("/cut",)]}
     assert reasons(result, "huge_page") == ["the page came packed, and its full size was not kept"]
+    known = crawl(page("/zipped", 20, wire_bytes=300_000, body_bytes=2_000_001, headers=packed),
+                  page("/fine", 21, wire_bytes=300_000, body_bytes=2_000_000, headers=packed))
+    assert found(known) == {"huge_page": [("/zipped",)]} and state(known, "huge_page") == State.FOUND
+    assert not reasons(known, "huge_page") and "2.0 million bytes" in known.findings[0].proof[0]
 
 
 def test_the_sitemap_lists_what_is_no_page() -> None:
@@ -538,7 +565,13 @@ def test_a_short_page_without_a_job_is_thin(x: dict[str, Any], body: list[str]) 
     assert found(crawl(page("/x", 20, x=x, body=body))) == {"thin_page": [("/x",)]}
 
 
-@pytest.mark.parametrize("path", ["/login", "/account/login/", "/cart", "/thank-you.html", "/search?q=x", "/my-account", "/?s=lamp"])
+@pytest.mark.parametrize("path", ["/item/walnut-basket", "/golf-cart-repair", "/blog/how-to-search-for-a-lamp", "/thanks-giving-hours"])
+def test_goods_and_articles_named_like_a_service_page_are_judged(path: str) -> None:
+    assert found(crawl(page(path, 20, body=["Short."])))["thin_page"] == [(path,)]
+
+
+@pytest.mark.parametrize("path", ["/login", "/account/login/", "/cart", "/thank-you.html", "/search?q=x", "/my-account", "/?s=lamp",
+                                  "/shop/your-basket", "/order-confirmation/12", "/forgot_password.php", "/search-results/"])
 def test_service_pages_raise_no_content_finding(path: str) -> None:
     assert found(crawl(page(path, 20, x={"titles": ["Lamp number 2"]}, body=["Hello."]), linked=False)) == {}
     guarded = page("/members", 20, x={"forms": [form(SITE + "/in") | {"password": True}]}, body=["Hello."])
