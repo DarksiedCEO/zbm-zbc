@@ -720,7 +720,7 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                f'{_n(rep["ledger"]["scan_events"], "entry", "entries")} on our tamper-evident record, checked and '
                "unbroken.</p></section>")
 
-    later = rep["paid_later"]
+    later = rep.get("paid_later", ())                       # render_html sets it, from the accounts and the note
     if found or later:
         out.append("<section><h2>Full list</h2><p>With Shopify's own number and in the check's own words.</p>")
         for g, share in zip(groups, shares):
