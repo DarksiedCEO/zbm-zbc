@@ -481,6 +481,8 @@ class AuditDesk:
                 return STATES[self.book.lost.orders[job][2]]
             if cause == "CLOCK_UNSURE":
                 return "OVER" if self.journal.time.sure else None
+            if cause == "RESTORED":
+                return "SAME_NIGHT" if self.book.lost.same_night else None
             return our_rules.which(self.book, cause)
         if cause == "PROVIDER_SILENT":
             return j.silent.upper() if j.silent else None  # which service

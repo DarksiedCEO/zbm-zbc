@@ -77,7 +77,21 @@ handles each backup once, so it may stay.
   build and the smoke test.
 - **The backup.** `deploy/docker/maintenance/backup_config.py` knows exactly five services. This volume holds the desk's
   log and files, and nothing copies them yet. The desk's own side for the backup and for a restore is built; the sixth
-  store there is not.
+  store there is not. The image has the dormant package; `application-prerequisites.json` needs a list `audit`.
+
+## After a loss: orders that may be missing
+
+When all services came back from the same night, an order that came after that night is gone everywhere, also at the
+ledger. The desk cannot know it. Its mail says so: `[RESTORED, SAME_NIGHT]`. Before Andre's "recovery yes":
+
+1. In Stripe, list the payments since the time of the backup. In the mailbox, look for orders since then.
+2. Compare them with `andre.py list`. Is a client missing, he goes to step 3.
+3. Enter his order again, with the same order id if it is known: `andre.py new FILE.json`. The same order id gives the
+   same order number, so his documents at Legal fit when they are still there.
+4. **Did he pay already? Do not approve the new invoice in Finance: he would be asked to pay twice.** Stop there and
+   settle it by hand: either the audit is made for the payment that is in Stripe, or he gets it back.
+
+Not automatic yet: Finance could tell the desk of a payment that belongs to no invoice it knows.
 
 ## Andre's tool until the console exists
 

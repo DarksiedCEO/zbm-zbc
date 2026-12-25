@@ -18,10 +18,10 @@ approves, pays, refunds or signs.
 3. **The gate is read in the same look as the effect.** Money and ALLOW are read before every step. An event only causes a look.
 4. **Three answers.** yes, no (`No`), no answer (`Silent`), and `NotYet` when a person must act first (`src/ports.py`). No answer is
    retried with the same key and the same saved bytes. A no stands until Andre says `continue`.
-5. **Andre's six acts:** `continue`, `stop`, `release`, `reject`, `correct_address`, `seen`, each with his own token for this service.
+5. **Andre's seven acts:** `continue`, `stop`, `close`, `release`, `reject`, `correct_address`, `seen`, each with his own token for this service.
    Each names the move, its own number from the screen, and its object: the report's sha256, the hold, or the finding. The last act sent
    again is already recorded; an act that was overtaken is dead. `continue` asks again and does not replace a gate. His token is never
-   sent anywhere. `stop` takes hold at once, whoever is silent; in CLOSING and REFUND_DUE it closes the job on his word, with a reason.
+   sent anywhere. `stop` takes hold at once, whoever is silent; a second one changes nothing (point 21).
 6. **Money seen is for ever**, and Finance's `deliver_ok` is the only yes. An ended job is asked once a day until the money is settled;
    what moved after the end is told to Andre each day until he has seen it.
 7. **Private data is in files that can be deleted.** The log and the ledger carry ids, codes, hashes and times. On the keeping day
@@ -78,6 +78,27 @@ approves, pays, refunds or signs.
     asked before each new invoice, at the button (without the portal: he has just come through it), every ten minutes for all open pages,
     and hourly while an order is held for one of its faults. No event yet (`never`) is no fault; `silent` counts from one hour after a page
     ended, `refused` from five minutes. A 404 or 503 that the portal or the orchestrator did not write itself is a silence.
+20. **A sentence about money comes from Finance, at the moment it is said** (`src/money_line.py`). One function turns Finance's status of now
+    into one word, and one table has the sentence for it. The same word decides `REFUND_IS_DUE`. "Refund him" is said only when the order
+    is over without a report, Compliance allows the client and the money is here, free and at rest. No text of a cause, an act or a
+    state speaks of money; a test forbids the words there. Finance silent: "nothing is certain".
+21. **A stop is one stop.** On a stopped order it says so and changes nothing. `close` is its own act and event, only in CLOSING and
+    REFUND_DUE: with a reason, and with the price typed while something of the client is here, on its way, or not known.
+22. **A mail to Andre is true when it goes** (`src/tell_andre.py`). Before every try each order in it is looked at again. Its facts are in
+    its record. The same facts go under the same key; other facts end that number, and the next mail has its own key.
+23. **A cause stands in the log** (`alert`, `cleared`, `lifted`, `heard`, `moved`), not in memory and not by the day. One unbroken cause is
+    one mail. When it comes back, or is about another thing (another report, another movement of money), it is a new one. Whatever money
+    events do to an order is told. A cause nobody has words for is mailed by its bare name.
+24. **What was written down first counts first:** a client's cancel recorded before any money was seen sends the money back, whichever of
+    the two a look finds first.
+25. **The client who paid hears what concerns him:** what to do when only he can end the wait (after 1, 3, 7, 14, 30 days), and that his
+    audit is stopped once his refund is due. "Nothing you need to do" is said only when that is so.
+26. **The report's own word** (`X-Report-Complete`: yes, partly, no) is kept and shown before the release. A report that could judge
+    nothing goes out only by an act of its own. The tool releases only the report that was saved with it.
+27. **The link once more:** when it has ended and the report is still kept, Andre can give a new one. It lives 30 days, and not longer than
+    the report is kept; the 90 days are not counted anew.
+28. **After a restore with a ledger of the same night** an audit that may have been run is asked about before it runs again, however late the
+    payment settles. It ends with Andre's word, or with a payment page that this log gave.
 
 ## Wiring in this version
 `open_desk` (`src/assemble.py`) opens one data folder in one process: `KeptFiles` (real), `PortalDesk` (the portal's

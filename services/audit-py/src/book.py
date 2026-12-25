@@ -6,6 +6,7 @@ kept files, which can be deleted; a log line is for ever."""
 
 from __future__ import annotations
 
+import re
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -330,6 +331,8 @@ class Book:
     def _on_answered(self, j: Job, d: dict, at: datetime | None) -> None:
         c = j.calls[d["key"]]
         c.answer, c.code, c.facts = d["answer"], d["code"], d["facts"]
+        if d["answer"] == "yes" and re.match(PAYMENT + r":\d+:(page|replace)\d", d["key"]):
+            self.lost.maybe_run.discard(j.id)
         for name in ("invoice", "invoice_sha", "result_sha", "report_sha", "complete"):
             if name in d["facts"]:
                 setattr(j, name, d["facts"][name])

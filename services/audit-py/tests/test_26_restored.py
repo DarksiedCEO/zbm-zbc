@@ -327,6 +327,47 @@ def test_when_the_ledger_is_as_old_a_mail_that_is_due_is_andres(w):
     assert len(mails(w, "payment_page")) == 1 and desk.book.jobs[job].hold_detail == restored.MAYBE_MAIL
 
 
+def test_a_payment_of_before_the_restore_that_settles_later_brings_no_second_audit(w):
+    """The capacity engineer's whole loss in rooms: Finance hears of the payment again only after the desk's
+    first look."""
+    desk, job = at(w, "PAYMENT")
+    desk.tick()
+    saved, events, invoices = night(w), copy.deepcopy(w.events), copy.deepcopy(w.invoices)
+    w.walk(desk, job, to="RELEASE")
+    before = w.count["detection.sync"]
+    paid = copy.deepcopy(w.invoices)
+    w.events.clear()
+    w.events.update(events)
+    w.invoices.clear()
+    w.invoices.update(invoices)
+    desk = lose_the_disk(w, desk, saved)
+    w.sent.clear()  # so that the mail in doubt is not what holds it
+    desk.book.lost.doubt.clear()
+    run(w, desk, times=3)
+    assert desk.book.jobs[job].state == "PAYMENT" and desk.book.lost.maybe_run == {job}
+    w.invoices.update(paid)  # the bank debit settles
+    run(w, desk, times=30)
+    j = desk.book.jobs[job]
+    assert w.count["detection.sync"] == before and (j.state, j.hold_detail) == ("AUDIT", restored.MAYBE_RUN)
+    tap(desk, "continue", job, j.n)
+    run(w, desk, times=3)
+    assert w.count["detection.sync"] == before + 1 and desk.book.lost.maybe_run == set()
+
+
+def test_when_the_ledger_is_of_the_same_night_he_is_told_that_orders_may_be_missing(tmp_path):
+    a = MailWorld(tmp_path / "d", ANDRE_AT)
+    desk, job = at(a, "PAYMENT")
+    saved, events = night(a), copy.deepcopy(a.events)
+    desk.take(order("order-0002", client="shop-2"))
+    a.events.clear()
+    a.events.update(events)
+    desk = lose_the_disk(a, desk, saved)
+    run(a, desk, times=3)
+    assert desk.book.lost.orders == {}  # nobody here knows of it
+    text = " ".join(m["text"] for m in told(a))
+    assert "[RESTORED, SAME_NIGHT]" in text and "Compare Stripe and your mails" in text
+
+
 def test_an_order_with_nothing_due_is_not_in_doubt_for_ever(w):
     desk, job = at(w, "ACCESS")
     w.connected["shop-1"] = False

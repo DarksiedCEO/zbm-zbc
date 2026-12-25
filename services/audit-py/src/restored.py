@@ -94,6 +94,11 @@ class Lost:
         self.acts: dict[str, list[str]] = {}
         self.orders: dict[str, list[str]] = {}  # job -> [order id, client, the state it had come to]
         self.doubt: set[str] = set()  # jobs of which nobody knows what was done
+        # of these an audit may have been run. A payment of before the restore can settle days later, so this doubt ends only
+      
+        # with Andre's word, or with a payment page that this log gave: then the payment is a new one
+        self.maybe_run: set[str] = set()
+        self.same_night = False  # the newest restore: the ledger was as old, so an order can be gone without a trace
 
     def restored(self, d: dict, open_jobs: list[str]) -> None:
         self.sets.add(d["set"])
@@ -103,13 +108,17 @@ class Lost:
         for job, what in d["acts"].items():
             self.acts[job] = what
         self.orders.update(d["orders"])
+        self.same_night = d["doubt"]
         if d["doubt"]:
             self.doubt |= set(open_jobs)
+            self.maybe_run |= set(open_jobs)
 
     def decided(self, job: str, state: str) -> None:
         """Andre said continue: what this state holds back may be done once more."""
         self.acts.pop(job, None)
         self.doubt.discard(job)
+        if state == "AUDIT":
+            self.maybe_run.discard(job)
         self.forget(job, state)
 
     def forget(self, job: str, state: str) -> None:
@@ -142,9 +151,9 @@ def stands_in_the_way(seen: Lost, j: Job, name: str) -> str | None:
     links = _LINK.match(name) is not None
     if answer is not None and answer not in ("later", "no"):
         return SEEN if mail and not links and answer == "yes" else MAIL if mail else RUN
-    if j.id in seen.doubt:
-        return MAYBE_MAIL if mail else MAYBE_RUN
-    return None
+    if mail:
+        return MAYBE_MAIL if j.id in seen.doubt else None
+    return MAYBE_RUN if j.id in seen.doubt | seen.maybe_run else None
 
 
 def act_lost(seen: Lost, j: Job) -> str | None:

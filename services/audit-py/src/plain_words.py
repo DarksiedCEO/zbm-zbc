@@ -587,6 +587,13 @@ WORDS: dict[str, Plain] = {
         "every order goes on by itself.",
     ),
     # ---- the desk after its disk came back from a backup
+    "RESTORED/SAME_NIGHT": Plain(
+        "The audit desk was restored from a backup, and orders may be missing",
+        "The ledger came back from the same night, so nobody knows which orders came after it.",
+        "Compare Stripe and your mails since that night with your list. The runbook says what to do "
+        "with a missing order.",
+        "a client whose order is missing hears nothing from us.",
+    ),
     "RESTORED": Plain(
         "The audit desk was restored from a backup",
         "Its disk came back as it was in the night of the backup. What was done since then was read again if possible.",
