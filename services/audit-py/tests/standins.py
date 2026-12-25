@@ -520,7 +520,7 @@ class DetectionS(_S):
                 "orders_in_window": 120,
                 "exact": True,
                 "limit": 1000,
-                "checks_on": ["catalog_reads", "payment_checks"],
+                "checks": ["discount-misuse-v1", "failed-payments-v1", "broken-store-flows-v1"],
                 "readable": "yes",
                 "reason": None,
                 **self.w.size,

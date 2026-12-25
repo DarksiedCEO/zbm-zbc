@@ -23,8 +23,8 @@ TOO_MUCH = frozenset(
 )
 # the client can give the right: he is reminded, and has his 14 days
 RIGHT_IS_MISSING = frozenset({"STORE_SCOPE_MISSING", "PAYMENT_METHODS_REFUSED"})
-# detection's switches (the names of its status) without which a paid scan becomes no report
-AUDIT_CHECKS = frozenset({"payment_checks", "catalog_reads"})
+# the checks a client buys, by detection's names: without one of them a paid scan becomes no report
+AUDIT_CHECKS = frozenset({"discount-misuse-v1", "failed-payments-v1", "broken-store-flows-v1"})
 
 
 def _text(body: Any, *names: str) -> list[str]:
@@ -84,7 +84,7 @@ class StoreAudit:
             raise Silent("UNREADABLE")
         if word == "no" and why in RIGHT_IS_MISSING:
             raise NotYet(why, timedelta(hours=6))
-        on = body.get("checks_on")
+        on = body.get("checks")
         named = isinstance(on, list) and all(isinstance(c, str) for c in on) and AUDIT_CHECKS <= set(on)
         if why == "AUDIT_CHECKS_OFF" or (word == "yes" and not named):
             raise NotYet("AUDIT_CHECKS_OFF", timedelta(hours=1))

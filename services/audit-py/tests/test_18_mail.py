@@ -12,9 +12,10 @@ import pytest
 import states as st
 from book import Book
 from mail_program import KEY, REPLY, SENDER, MailProgram
+from net_detection import WAIT
 from net_mail import HttpMail
 from errors import Refused, Unavailable
-from ports import No, Silent
+from ports import No, NotYet, Silent
 from standins import Killed, World, correct, door, order, tap
 from test_03_walks import STRAIGHT, at
 from worker import sow_number
@@ -377,6 +378,28 @@ def test_andre_hears_of_a_cause_once_with_what_ends_it(a):
     assert mine[0]["subject"].startswith("A report is ready for you to check") and desk.view(job)["waits_for"] == [
         "REPORT_NEEDS_ANDRE"
     ]
+
+
+def test_checks_switched_off_after_the_payment_are_told_to_andre_once_and_to_the_client_never(a):
+    desk, job = at(a, "AUDIT")
+    read, asked = desk.near.audits["store_audit"].detection, []
+    real = read.sync
+
+    def off(client):
+        asked.append(1)
+        raise NotYet("AUDIT_CHECKS_OFF", WAIT["AUDIT_CHECKS_OFF"])
+
+    read.sync, before = off, len(a.post.to(CLIENT))
+    go(a, desk, 3 * 24)
+    j = desk.book.jobs[job]
+    assert (j.state, j.hold) == ("AUDIT", None) and 70 <= len(asked) <= 73  # once an hour
+    mine = [m for m in told(a) if "AUDIT_CHECKS_OFF" in m["text"]]
+    assert len(mine) == 1 and "who has paid waits for his report" in mine[0]["text"]
+    assert len(a.post.to(CLIENT)) == before
+    read.sync = real
+    a.clock.advance(hours=1)
+    a.walk(desk, job, to="DELIVERED")
+    assert j.state == "DELIVERED"
 
 
 def test_his_mail_holds_nothing_private(a):

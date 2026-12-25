@@ -56,9 +56,9 @@ WORDS: dict[str, Plain] = {
     ),
     "AUDIT_CHECKS_OFF": Plain(
         "Our own setup is missing: checks of the audit are switched off",
-        "Without them a client would pay and get no report. This is our fault, not the client's.",
+        "Without them there is no report, so we do not begin to read. This is our fault, not the client's.",
         "Have the payment check and the catalog reading switched on. The client hears nothing of it.",
-        "no store audit gets an invoice.",
+        "no client can pay for a store audit, and who has paid waits for his report.",
     ),
     "PAYMENT_METHODS_REFUSED": Plain(
         "A client's key does not let us read how an order was paid",
@@ -116,7 +116,7 @@ WORDS: dict[str, Plain] = {
     ),
     "COUNT_NOT_EXACT": Plain(
         "We cannot say yet how large a client's store is",
-        "Shopify gave no exact number of orders, so no invoice is made.",
+        "Shopify gave no exact number of orders, so no invoice or payment page is made.",
         "You have nothing to do now: we ask again every hour.",
         WAITS,
     ),
