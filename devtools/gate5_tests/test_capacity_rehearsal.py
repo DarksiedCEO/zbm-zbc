@@ -150,7 +150,7 @@ class ALifeWithTheAuditDesk(unittest.TestCase):
         asks = {'stages': {'draft': {'times': 1, 'events': [event()]}, 'ask: page open, not paid': {'times': 2, 'events': []},
                            'ask: paid': {'times': 2, 'events': [event()] * 6}}}
         beat = event(summary='beat #1')
-        desk = {'days': [{'events': [beat, event()]}, {'events': [beat]}], 'asked': {'0': {'PAYMENT': 5, 'AUDIT': 1}, '1': {'DELIVERED': 10}}}
+        desk = {'idle_days': 2, 'idle_events': [beat, beat], 'days': [{'events': [beat, event()]}, {'events': [beat]}], 'asked': {'0': {'PAYMENT': 5, 'AUDIT': 1}, '1': {'DELIVERED': 10}}}
         return line, c.life(asks, desk, 100.0, 50, 1000, cap, quiet)
 
     def test_questions_cost_by_state_and_only_while_they_write(self):

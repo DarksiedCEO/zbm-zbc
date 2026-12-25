@@ -32,6 +32,7 @@ STORES = ('ledger', 'legal', 'compliance', 'finance', 'seo')
 FILE_LIMIT = 32  # cold_capture.source_inventory refuses a store with more files; pinned to it by test_capacity_rehearsal.py
 SHOWN = (1, 10, 50)
 CONTROL_RUNS = 28  # seven days of Compliance's own scheduler
+IDLE_DESK_DAYS = 7
 CONTROL_INTERVAL_S = 21600  # COMPLIANCE_SCHEDULER_INTERVAL_SECONDS, its default
 YEAR_S = 365 * 86400
 # What one more client, and one day without any new client, may write: measured on 2026-12-24 and rounded up by about 5 %. A change that needs
@@ -277,6 +278,10 @@ def asks(work, _clients):
     return {'stages': out}
 
 
+def ledger_form(e):
+    return {'department': 'audit_desk', 'actor': 'audit_desk', **{k: e[k] for k in ('event_id', 'event_type', 'subject_id', 'payload_sha256', 'summary')}}
+
+
 def desk(work, _clients):
     """The audit desk of the lane under test: one paid store audit from the order to the day it is at rest, looked at every ten
     minutes as the program does. The client pays after three days. Its neighbours are the desk's own test doubles."""
@@ -294,9 +299,7 @@ def desk(work, _clients):
         nonlocal seen
         new = list(w.events.values())[seen:]
         seen += len(new)
-        days.append({'state': service.book.jobs[job].state, 'folder': measure(w.folder), 'events': [
-            {'event_id': e['event_id'], 'department': 'audit_desk', 'event_type': e['event_type'], 'actor': 'audit_desk',
-             'subject_id': e['subject_id'], 'payload_sha256': e['payload_sha256'], 'summary': e['summary']} for e in new]})
+        days.append({'state': service.book.jobs[job].state, 'folder': measure(w.folder), 'events': [ledger_form(e) for e in new]})
     while not service.book.jobs[job].at_rest and len(days) < 400:
         service.tick()
         state = service.book.jobs[job].state
@@ -316,7 +319,15 @@ def desk(work, _clients):
         raise RuntimeError('the desk did not finish the job: %s %s' % (service.book.jobs[job].state, w.wrong))
     close_day()
     service.close()
-    return {'days': days, 'asked': asked}
+    empty = World(work / 'idle-desk')
+    service = empty.desk()
+    service.tick()  # its first line is no beat
+    before = len(empty.events)
+    for _ in range(IDLE_DESK_DAYS * 144):
+        empty.clock.advance(minutes=10)
+        service.tick()
+    service.close()
+    return {'days': days, 'asked': asked, 'idle_days': IDLE_DESK_DAYS, 'idle_events': [ledger_form(e) for e in list(empty.events.values())[before:]]}
 
 
 WORKERS = {'contract': contract, 'compliance': compliance, 'seo': seo}
@@ -379,14 +390,20 @@ def real_ledger(stages, work, binary):
 
 
 # --------------------------------------------------------------------------- a client's life with the audit desk (two lanes)
-def tree(work, name, ref, path):
-    """The committed state of a lane, taken out of git into the work folder; nobody's worktree is touched."""
-    folder = work / ('lane-' + name)
+def composed(work, take):
+    """services/ of this checkout with some services taken from other commits, out of git, in the work folder; no worktree is touched."""
+    def unpack(commit, path):
+        packed = subprocess.run(['git', '-C', str(ROOT), 'archive', commit, path], check=True, capture_output=True).stdout
+        subprocess.run(['tar', 'x', '-C', str(folder)], input=packed, check=True)
+    folder, shas = work / 'taken', {}
     folder.mkdir()
-    sha = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', '--verify', ref + '^{commit}'], check=True, capture_output=True, text=True).stdout.strip()
-    packed = subprocess.run(['git', '-C', str(ROOT), 'archive', sha, path], check=True, capture_output=True).stdout
-    subprocess.run(['tar', 'x', '-C', str(folder)], input=packed, check=True)
-    return folder / 'services', sha
+    for name in ('legal-py', 'finance-py', 'client-portal-py', 'compliance-py', 'seo-py', 'audit-py'):
+        if name in take:
+            shas[name] = subprocess.run(['git', '-C', str(ROOT), 'rev-parse', '--verify', take[name] + '^{commit}'], check=True, capture_output=True,
+                                        text=True).stdout.strip()
+        if name in take or name != 'audit-py':
+            unpack(shas.get(name, 'HEAD'), 'services/' + name)
+    return folder / 'services', shas
 
 
 def weight(events):
@@ -397,9 +414,8 @@ def life(asks_, desk_, idle_per_day, stage_bytes, start, cap, quiet):
     """Ledger bytes day by day. quiet: a question that learns nothing writes nothing (the change asked of the Finance lane)."""
     per_ask = {k: weight(v['events']) / v['times'] for k, v in asks_['stages'].items() if k.startswith('ask')}
     cost = {'PAYMENT': per_ask['ask: page open, not paid'], 'default': per_ask['ask: paid']}
-    beat = [e for d in desk_['days'] for e in d['events'] if e['summary'].startswith('beat ')]
-    beats = weight(beat) / len(desk_['days'])
-    job = [weight([e for e in d['events'] if not e['summary'].startswith('beat ')]) for d in desk_['days']]
+    beats = weight(desk_['idle_events']) / desk_['idle_days']  # what the desk writes with no job at all
+    job = [max(0, weight(d['events']) - beats) for d in desk_['days']]
     questions = [0 if quiet else sum(n * cost.get(s, cost['default']) for s, n in desk_['asked'].get(str(d), {}).items())
                  for d in range(len(job))]
     client = [a + b for a, b in zip(job, questions)]
@@ -496,6 +512,7 @@ NOT_MEASURED = (
 
 def shown(r):
     out = ['REHEARSAL with made-up clients on this computer. Not production; numbers measured in production replace these.', '',
+           *([f'services taken from other commits: {", ".join(f"{k} {v[:8]}" for k, v in r["taken"].items())}', ''] if r.get('taken') else []),
            'store       origin      no client yet      first client    each following client       ' +
            ''.join(f'after {n}'.ljust(20) for n in r['stores']['legal']['after'])]
     for s, v in r['stores'].items():
@@ -523,7 +540,7 @@ def shown(r):
                    f"counted from the {r['clients']} clients of this run.")
     if 'audit_desk' in r:
         a = r['audit_desk']
-        out += ['', f"WITH THE AUDIT DESK (finance {a['finance'][:8]}, desk {a['desk'][:8]}; ledger bytes CALCULATED). Ledger events per question to Finance: "
+        out += ['', 'WITH THE AUDIT DESK (ledger bytes CALCULATED). Ledger events per question to Finance: '
                 + ', '.join(f"{k.removeprefix('ask: ')} {v:g}" for k, v in a['ledger_events_per_question'].items())]
         for name, x in (('as written today', a['ledger_as_written_today']),
                         ('if a question that learns nothing writes nothing', a['ledger_if_a_question_that_learns_nothing_writes_nothing'])):
@@ -545,10 +562,11 @@ def worker(name, work, services, *more):
     return json.loads((work / (name + '.json')).read_text())
 
 
-def rehearse(clients, msa_bytes, sow_bytes, ledger_bin=None, finance_ref=None, desk_ref=None):
+def rehearse(clients, msa_bytes, sow_bytes, ledger_bin=None, take=None):
     work = Path(tempfile.mkdtemp(prefix='capacity-rehearsal-'))
     try:
-        parts = {name: worker(name, work, SERVICES, '--clients', str(clients), '--msa-bytes', str(msa_bytes), '--sow-bytes', str(sow_bytes))
+        services, shas = composed(work, take) if take else (SERVICES, {})
+        parts = {name: worker(name, work, services, '--clients', str(clients), '--msa-bytes', str(msa_bytes), '--sow-bytes', str(sow_bytes))
                  for name in WORKERS}
         idle = parts['compliance']['idle']
         stages = [[e for p in parts.values() for e in p['events'][n]] for n in range(clients + 1)]
@@ -559,13 +577,13 @@ def rehearse(clients, msa_bytes, sow_bytes, ledger_bin=None, finance_ref=None, d
         origin = {**dict.fromkeys(STORES, 'measured'), 'ledger': 'measured' if ledger_bin else 'CALCULATED'}
         caps = json.loads(PROFILE.read_text())['policy']['sources']
         result = summary(sizes, origin, idle['sizes']['compliance'], ledger[clients:], caps)
-        if finance_ref and desk_ref:
-            (finance, finance_sha), (desk_, desk_sha) = tree(work, 'finance', finance_ref, 'services/finance-py'), tree(work, 'desk', desk_ref, 'services/audit-py')
-            a, d = worker('asks', work, finance), worker('desk', work, desk_)
+        result['taken'] = shas
+        if {'finance-py', 'audit-py'} <= set(shas):
+            a, d = worker('asks', work, services), worker('desk', work, services)
             per_day = result['scheduler_alone']['ledger_bytes_per_year'] / 365
             row = [x['bytes'] for x in sizes['ledger']]
             more = (a, d, per_day, (row[-1] - row[0]) / clients, row[0], caps['ledger'])
-            result['audit_desk'] = {'finance': finance_sha, 'desk': desk_sha, 'ledger_as_written_today': life(*more, quiet=False),
+            result['audit_desk'] = {'ledger_as_written_today': life(*more, quiet=False),
                                     'ledger_if_a_question_that_learns_nothing_writes_nothing': life(*more, quiet=True),
                                     'ledger_events_per_question': {k: len(v['events']) / v['times'] for k, v in a['stages'].items() if k.startswith('ask')},
                                     'desk_store_in_no_backup_bytes': d['days'][-1]['folder']['bytes'], 'life_days': len(d['days'])}
@@ -579,8 +597,8 @@ def main():
     p.add_argument('--clients', type=int, default=50)
     p.add_argument('--msa-bytes', type=int, default=24576, help='size of the master agreement (an assumption, stored once)')
     p.add_argument('--sow-bytes', type=int, default=8192, help='size of one statement of work (an assumption, stored per client)')
-    p.add_argument('--finance-ref', help='git ref with Finance\'s audit-status; with --desk-ref adds a client\'s life with the audit desk')
-    p.add_argument('--desk-ref', help='git ref with services/audit-py')
+    p.add_argument('--take', action='append', default=[], metavar='SERVICE=REF', help='run this service as it is at that commit (legal-py=<sha>); with '
+                   'finance-py and audit-py both taken, a client\'s life with the audit desk is added')
     p.add_argument('--check', action='store_true', help='exit 1 when a client or a day writes more than its budget')
     p.add_argument('--json', action='store_true')
     p.add_argument('--worker', choices=[*WORKERS, *LANE_WORKERS], help=argparse.SUPPRESS)
@@ -598,7 +616,7 @@ def main():
         more = (a.msa_bytes, a.sow_bytes) if a.worker == 'contract' else ()
         (a.work / (a.worker + '.json')).write_text(json.dumps({**WORKERS, **LANE_WORKERS}[a.worker](a.work, a.clients, *more)))
         return 0
-    result = rehearse(a.clients, a.msa_bytes, a.sow_bytes, os.environ.get('LEDGER_BIN'), a.finance_ref, a.desk_ref)
+    result = rehearse(a.clients, a.msa_bytes, a.sow_bytes, os.environ.get('LEDGER_BIN'), dict(x.split('=', 1) for x in a.take))
     result['assumed'] = {'msa_bytes': a.msa_bytes, 'sow_bytes': a.sow_bytes, 'measured_at': dt.datetime.now(dt.timezone.utc).isoformat()}
     print(json.dumps(result, indent=1) if a.json else shown(result))
     over = over_budget(result) if a.check else []
