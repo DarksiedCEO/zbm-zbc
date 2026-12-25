@@ -1,8 +1,9 @@
 """One order through the whole house, each service its own real program over HTTP: Legal, Compliance, Finance, detection,
 orchestrator-go and the client portal as processes, this service's real desk, files, links and portal routes here.
 
-Stand-ins: Stripe (Finance's simulator behind its real adapter), Shopify (detection's fake behind its real client), the mail,
-and the evidence ledger (each service's own; ledger-rust is not part of this test). Two joints are glue of this test and not
+Stand-ins: Stripe (Finance's simulator behind its real adapter), Shopify (detection's fake behind its real client), the mail
+provider (behind this service's real mail client), and the evidence ledger (each service's own; ledger-rust is not part of
+this test). Two joints are glue of this test and not
 the product: ``FinanceGlue``, because the audit job has no Finance client yet, and ``Edge``, the one header that the public
 edge writes for the orchestrator. The clients, Andre and the client of the shop do what they do through the services' routes.
 
@@ -32,7 +33,9 @@ from ledger_program import LedgerProgram
 from net_compliance import HttpCompliance
 from net_detection import HttpDetection
 from net_ledger import HttpLedger
+from mail_program import KEY, REPLY, SENDER, MailProgram
 from net_legal import HttpLegal
+from net_mail import HttpMail
 from net_orchestrator import HttpOrchestrator
 from plugs import StoreAudit
 from ports import Neighbours, No, Silent
@@ -43,6 +46,7 @@ HERE = Path(__file__).resolve().parent
 CLIENT, EMAIL = "acme-1", "owner@acme.example"
 START = "2026-10-30T17:00:00+00:00"
 PORTAL, LINK_KEY = "test-audit-portal-token-do-not-use-01234567", "test-report-link-key-do-not-use-0123456789"
+PAY, READY = "Your audit: payment", "Your audit report is ready"
 BROWSER = {"X-Real-IP": "203.0.113.7", "User-Agent": "Mozilla/5.0 (TestBrowser)"}
 
 
@@ -115,7 +119,7 @@ class FinanceGlue:
         if r.status_code in (400, 404, 409, 422):
             raise No("FINANCE_REFUSED")
         if r.status_code >= 300:
-            raise Silent()
+            raise Silent("NO_ANSWER" if r.status_code >= 500 else f"FINANCE_ANSWERS_{r.status_code}")
         return r.json()
 
     def draft(self, request_id: str, body: dict) -> dict:
@@ -128,24 +132,14 @@ class FinanceGlue:
         body = {"request_id": request_id, "reason": "WRONG_ADDRESS"}
         return self._ask("POST", f"/fin/v1/invoices/{invoice_id}/stripe-checkout/replace", body)["checkout"]
 
+    def close(self, request_id: str, invoice_id: str) -> dict:
+        return self._ask("POST", f"/fin/v1/invoices/{invoice_id}/stripe-checkout/close", {"request_id": request_id})
+
     def status(self, invoice_id: str) -> dict:
         return self._ask("POST", f"/fin/v1/invoices/{invoice_id}/audit-status", {})
 
     def find(self, request_id: str) -> dict:
         return self._ask("GET", f"/fin/v1/audit-desk/drafts/{request_id}")
-
-
-class Mail:
-    def __init__(self):
-        self.sent: dict[str, dict] = {}
-
-    def send(self, key: str, body: dict) -> dict:
-        assert self.sent.setdefault(key, body) == body
-        return {"message_id": f"msg-{len(self.sent)}"}
-
-    def token(self, kind: str) -> str:
-        """Of the newest mail of this kind."""
-        return [b["token"] for b in self.sent.values() if b["kind"] == kind][-1]
 
 
 class Edge(httpx.HTTPTransport):
@@ -192,12 +186,14 @@ class House:
         de = self.detection.facts
         operator = secrets.token_urlsafe(48)
         url = self._orchestrator(orchestrator, de, orch_key, operator)
-        self.money, self.mail = FinanceGlue(self.finance.facts), Mail()
+        self.money, self.mail, self.killed = FinanceGlue(self.finance.facts), MailProgram(self.clock), False
+        portal_origin = "https://accept.example.com"
+        mail = HttpMail("https://mail.example", KEY, SENDER, portal_origin, REPLY, transport=self.mail.transport())
         near = Neighbours(
             HttpLegal(le["url"], le["token"], le["callers"]["audit_desk"]),
             HttpCompliance(co["url"], co["token"], co["callers"]["audit_desk"]),
             self.money,
-            self.mail,
+            mail,
             None,
             {"store_audit": StoreAudit(HttpDetection(de["url"], "chain-a", desk_key), HttpOrchestrator(url, operator, Edge()))},
         )
@@ -211,6 +207,8 @@ class House:
             PRICES,
             link_key=LINK_KEY.encode(),
             portal_token=PORTAL,
+            killed=lambda job: self.killed,
+            andre="andre@example.com",
         )
         self.stops.append(office.close)
         server, desk_url = serve(office.portal)
@@ -278,7 +276,7 @@ class House:
         (one,) = self.finance.invoices()
         return one
 
-    def until(self, state: str, waits_for: str | None = None, turns: int = 40) -> None:
+    def until(self, state: str, waits_for: str | None = None, turns: int = 60) -> None:
         """Time passes, ten minutes a turn, until the job is in this state (and waits for this)."""
         for _ in range(turns):
             self.desk.tick()
@@ -298,7 +296,17 @@ class House:
     def andre(self, what: str, **more) -> None:
         tap(self.desk, what, self.job, self.desk.book.jobs[self.job].n, **more)
 
-    # ---- the shop owner in his browser
+    # ---- the shop owner in his mailbox and his browser
+    @property
+    def letters(self) -> list[str]:
+        """The subjects of what he got, in order."""
+        return [m["subject"] for m in self.mail.to(EMAIL)]
+
+    def link(self, kind: str) -> str:
+        """The path in the newest mail with a link of this kind (pay, report)."""
+        found = [m for mail in self.mail.to(EMAIL) for m in re.findall(rf"https://\S+(/{kind}/\S+)", mail["text"])]
+        return found[-1]
+
     def browser(self, method: str, path: str, **kw) -> httpx.Response:
         return httpx.request(method, self.portal.facts["url"] + path, headers=BROWSER | kw.pop("headers", {}), timeout=60, **kw)
 
@@ -317,7 +325,7 @@ class House:
         assert done.status_code == 200, done.text[:500]
 
     def presses(self) -> httpx.Response:
-        return self.browser("POST", f"/pay/{self.mail.token('payment_page')}")
+        return self.browser("POST", self.link("pay"))
 
     # ---- the way to a stop on it
     def to_payment(self) -> None:
@@ -334,7 +342,7 @@ class House:
     def to_paid(self) -> str:
         """Returns Stripe's id of the payment."""
         self.to_payment()
-        opened = self.browser("GET", f"/pay/{self.mail.token('payment_page')}")
+        opened = self.browser("GET", self.link("pay"))
         assert opened.status_code == 200 and self.finance.pages() == {}             # opening makes no page
         pressed = self.presses()
         assert pressed.status_code == 303, pressed.text[:300]
@@ -359,11 +367,10 @@ def test_from_the_order_to_the_opened_report(house):
     shown = house.desk.view(house.job)
     house.andre("release", sha256=shown["report_sha256"])
     house.until("DELIVERED")
-    report = house.browser("GET", f"/report/{house.mail.token('report_is_ready')}")
+    report = house.browser("GET", house.link("report"))
     assert report.status_code == 200 and report.headers["cache-control"] == "no-store"
     assert "SAVE10" in report.text or "discount" in report.text.lower()
-    assert [b["kind"] for b in house.mail.sent.values()] == ["payment_page", "report_is_ready"]
-    assert {b["to"] for b in house.mail.sent.values()} == {EMAIL}
+    assert house.letters == [PAY, READY]
 
 
 def test_refunded_before_the_audit_reads_no_store_and_sends_no_report(house):
@@ -373,25 +380,25 @@ def test_refunded_before_the_audit_reads_no_store_and_sends_no_report(house):
     house.until("REFUNDED")
     house.passes(hours=3)
     assert house.state == "REFUNDED" and house.detection.asked() == asked
-    assert [b["kind"] for b in house.mail.sent.values()] == ["payment_page"]
+    assert house.letters == [PAY]
     assert house.presses().status_code == 404
 
 
 def test_andre_stops_while_the_payment_page_is_open(house):
-    """The job makes no report and its link is dead at once. NOT solved between the two sides, pinned here so that the fix is
-    noticed: Stripe's page stays open for its 23 hours, and Finance never lets Andre void an invoice that had a page, so the
-    job stays in CLOSING and asks him for an act that is refused."""
+    """Our link is dead at once, no report is made, and the order ends without a void once its page has ended. NOT solved
+    between the two sides, pinned here: the job asks Finance to close the page, and Finance has no such route (403). So
+    Stripe's page stays open for its 23 hours."""
     house.to_payment()
-    address = house.presses().headers["location"]
+    assert house.presses().status_code == 303
     house.andre("stop", reason="CLIENT_WITHDREW")
-    house.until("CLOSING", waits_for="INVOICE_IS_TO_BE_VOIDED")
+    house.until("CLOSING", waits_for="finance")
     assert house.presses().status_code == 404
-    assert list(house.finance.pages().values()) == ["open"]
-    void = {"invoice": house.invoice["invoice_id"], "what": "void"}
-    assert house.finance.andre(**void) == 409
-    house.passes(hours=25)
-    assert house.finance.andre(**void) == 409 and house.state == "CLOSING"
-    assert "report_is_ready" not in [b["kind"] for b in house.mail.sent.values()] and address
+    assert house.money.said[-1][1:3] == ("close", 403) and list(house.finance.pages().values()) == ["open"]
+    house.detection.connect(shop="none")
+    house.until("CLOSED_UNPAID", turns=26 * 6)
+    assert list(house.finance.pages().values()) == ["expired"] and house.letters == [PAY]
+    assert "INVOICE_STAYS_ISSUED" in house.desk.view(house.job)["left"]
+    assert house.finance.andre(invoice=house.invoice["invoice_id"], what="void") == 409     # so it stays in Finance's books
 
 
 def test_a_client_who_pays_on_the_open_page_after_the_stop_is_owed_his_money(house):
@@ -405,8 +412,7 @@ def test_a_client_who_pays_on_the_open_page_after_the_stop_is_owed_his_money(hou
 
 
 def test_a_store_that_cannot_be_read_is_never_billed(house):
-    """A shop that does not sell in US dollars. NOT solved between the two sides, pinned here: detection says ``no`` without a
-    number of orders, the job does not take that for an answer, so it waits for ever and the client is told nothing."""
+    """A shop that does not sell in US dollars: a no without a number of orders. He is told, and the order ends."""
     house.until("CONTRACT")
     house.signs()
     house.compliance.search()
@@ -415,6 +421,43 @@ def test_a_store_that_cannot_be_read_is_never_billed(house):
     house.detection.connect()
     said = house.detection.measure()
     assert (said["readable"], said["reason"], said["orders_in_window"]) == ("no", "STORE_CURRENCY_UNSUPPORTED", None)
-    house.until("ACCESS", waits_for="audit")
-    house.passes(hours=5)
-    assert house.state == "ACCESS" and house.finance.invoices() == [] and house.mail.sent == {}
+    house.until("CLOSING", waits_for="ACCESS_IS_TO_BE_REMOVED")
+    house.detection.connect(shop="none")
+    house.until("CLOSED_UNPAID", turns=26 * 6)
+    assert house.finance.invoices() == [] and house.letters == ["We cannot audit your store"]
+
+
+@pytest.mark.parametrize("won", [True, False])
+def test_the_client_pays_and_then_disputes(house, won):
+    payment = house.to_paid()
+    dispute = house.finance.dispute(payment=payment)
+    house.passes(hours=2)
+    assert house.desk.view(house.job)["hold"] == "DISPUTE_OPEN" and house.detection.asked() == 0
+    house.finance.decided(dispute=dispute, won=won)
+    if won:
+        house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
+    else:
+        house.until("CHARGED_BACK")
+        assert house.detection.asked() == 0 and house.presses().status_code == 404
+    assert house.letters == [PAY]
+
+
+def test_andre_sets_the_kill_switch_in_the_middle_and_takes_it_back(house):
+    house.to_payment()
+    house.killed = True
+    house.passes(hours=1)
+    assert house.desk.view(house.job)["hold"] == "KILL_SWITCH"
+    assert house.presses().status_code == 503 and house.finance.pages() == {}               # not now, and no page was made
+    house.killed = False
+    house.passes(hours=1)
+    pressed = house.presses()
+    assert pressed.status_code == 303
+    house.killed = True                                                                     # while he is paying
+    house.finance.pay(url=pressed.headers["location"])
+    house.passes(hours=2)
+    assert house.desk.view(house.job)["hold"] == "KILL_SWITCH" and house.detection.asked() == 0
+    house.killed = False
+    house.until("RELEASE", waits_for="REPORT_NEEDS_ANDRE")
+    house.andre("release", sha256=house.desk.view(house.job)["report_sha256"])
+    house.until("DELIVERED")
+    assert house.browser("GET", house.link("report")).status_code == 200 and house.letters == [PAY, READY]

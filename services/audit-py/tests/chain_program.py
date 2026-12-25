@@ -148,8 +148,23 @@ def finance() -> tuple[object, dict, Acts]:
         si.sent(x, "charge.refunded", {"id": charge, "object": "charge", "payment_intent": payment})
         return re
 
+    def tell(du: str, what: str) -> None:
+        payment = sim.disputes[du]["payment_intent"]
+        si.sent(x, f"charge.dispute.{what}", {"id": du, "object": "dispute", "payment_intent": payment})
+
+    def dispute(payment: str) -> str:
+        du = sim.dispute(payment)
+        tell(du, "created")
+        return du
+
+    def decided(dispute: str, won: bool) -> None:
+        sim.close_dispute(dispute, won=won)
+        tell(dispute, "closed")
+
     acts: Acts = {
         "andre": andre,
+        "dispute": dispute,
+        "decided": decided,
         "pay": pay,
         "refund": refund,
         "invoices": lambda: list(x.svc.db["invoices"].values()),
