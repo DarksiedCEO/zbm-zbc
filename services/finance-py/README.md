@@ -89,7 +89,8 @@ W3-2 / W3-5).
   `refused` (a page is over, no signed event came since it was made, and the last two deliveries or more were not signed
   with `FIN_STRIPE_WEBHOOK_SECRET`; the count is in memory only) or
   `silent` (a payment page ended more than an hour ago and no signed event came since it was made). Asks nobody, writes
-  nothing, names no client (`src/svc_money_setup.py`).
+  nothing, names no client (`src/svc_money_setup.py`). The hourly job opens a break for Andre (`stripe_events_missing`) at
+  `refused` or `silent`; it ends by itself with the next signed event.
 - `POST /fin/v1/invoices/{id}/audit-status`, body `{}` (anything else: 422): a POST because it asks Stripe and books what
   Finance had not heard of; repeat it freely, every answer is new. **Act only on `deliver_ok`**.
   True only if exactly the price is here now and nothing is open, held, pending, unread or unclear, AND

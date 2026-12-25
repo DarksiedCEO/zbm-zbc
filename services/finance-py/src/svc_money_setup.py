@@ -21,8 +21,15 @@ from __future__ import annotations
 from datetime import timedelta
 
 from clock import iso, parse_iso
+from service import Op, derived_id, rid
 
 GRACE = timedelta(hours=1)          # Stripe sends an event at once; its first repeats come within the hour
+ACTOR = "intel_02_receivables"
+LEG = "stripe_events_missing"
+SAYS = {"refused": "Stripe's events come, but none is signed with our secret: FIN_STRIPE_WEBHOOK_SECRET is not that of "
+                   "the endpoint at Stripe",
+        "silent": "a payment page ended and Stripe's event about it never came: the webhook endpoint at Stripe is "
+                  "missing or has another address, or the gateway lets nothing through"}
 REFUSED_MANY = 2                    # one can be a delivery that was too old; two in a row are a wrong secret
 
 
@@ -60,6 +67,31 @@ class MoneySetupMixin:
             if self._page_without_event(last, GRACE):
                 return "silent", last
             return ("ok" if last is not None else "never"), last
+
+    def check_stripe_events(self) -> None:
+        """Once an hour, whatever the desk does: a break tells Andre when Stripe's events do not reach us, and ends by
+        itself when one came."""
+        if not self.cfg.stripe_incoming:
+            return
+        with self.lock:
+            word, _ = self.stripe_events_word()
+            bid = rid("brk", LEG)
+            b, now = self.db["breaks"].get(bid), iso(self._now())
+            is_open = b is not None and b["status"] == "open"
+            op = Op(self, f"stripe-events|{now}", ACTOR, "stripe-events")
+            if word in SAYS and not (is_open and b["word"] == word):
+                op.put("breaks", bid, {
+                    "break_id": bid, "leg": LEG, "subject": "zbm:stripe:events", "difference": "0.00", "opened_at": now,
+                    "opened_on": self._today_la().isoformat(), "owner": "andre", "explanation_code": "unknown",
+                    "status": "open", "receipt_id": None, "resolution": None, "word": word, "note": SAYS[word]
+                    + ". Until then a payment is only seen when its page is asked about, and no new client gets an "
+                      "invoice for an audit (README, Stripe settings)"})
+                op.record(derived_id("brk", bid, word, now), "break_opened", "intel_07_reconciliation", bid,
+                          {"break_id": bid, "leg": LEG}, "Break opened: Stripe's events do not reach us")
+            elif word == "ok" and is_open:
+                op.put("breaks", bid, {**b, "status": "resolved", "resolution": {
+                    "basis": "a signed event of Stripe came", "at": now}})
+            self._commit(op)
 
     def money_setup(self) -> dict:
         """No secret, no client, no amount."""

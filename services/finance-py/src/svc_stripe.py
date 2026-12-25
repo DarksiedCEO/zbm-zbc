@@ -634,6 +634,7 @@ class StripeMixin:
         self._job_marks(prefix)
         done = self._job_close_pages(prefix, refused_ids)
         self.check_stripe_key()
+        self.check_stripe_events()
         return {**done, "refused_clients": refused_clients, "activation_unknown": unknown,
                 "activation_checked": len(clients), "holds_released": released, "holds_changed": converted + upgraded}
 

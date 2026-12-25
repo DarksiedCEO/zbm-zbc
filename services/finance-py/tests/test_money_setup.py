@@ -11,6 +11,7 @@ import pytest
 from helpers import Harness
 from test_audit_desk_requests import issued, pay_page, st  # noqa: F401  (st: a fixture)
 from test_audit_desk_status import completed
+from test_marks_and_claims import job
 from test_stripe_incoming import CANCEL, SUCCESS, keys, make, send  # noqa: F401  (keys: a fixture)
 
 PATH = "/fin/v1/audit-desk/money-setup"
@@ -141,3 +142,35 @@ def test_an_event_that_waits_for_stripe_counts_as_heard(st):  # noqa: F811
     st.sim.fail_next = [500] * 9
     r = send(st, "checkout.session.completed", {"id": cs["session_id"], "object": "checkout.session"})
     assert r.status_code == 503 and setup(st)["events"] == "ok"
+
+
+def told(hr, status="open"):
+    return [b for b in hr.svc.db["breaks"].values() if b["leg"] == "stripe_events_missing" and b["status"] == status]
+
+
+def test_andre_hears_of_it_from_the_hourly_job_once_and_it_ends_by_itself(st):  # noqa: F811
+    iid = issued(st)
+    pay_page(st, iid)
+    job(st)
+    assert not told(st)
+    st.clock.advance(hours=24, minutes=1)
+    job(st)
+    b, = told(st)
+    assert b["owner"] == "andre" and b["word"] == "silent" and "webhook endpoint" in b["note"]
+    lines = len(st.svc.log)
+    st.svc.check_stripe_events()
+    assert len(st.svc.log) == lines                                         # once
+    wrong(st), wrong(st)
+    st.svc.check_stripe_events()
+    assert [b["word"] for b in told(st)] == ["refused"] and "FIN_STRIPE_WEBHOOK_SECRET" in told(st)[0]["note"]
+    assert not any(w in json.dumps(told(st)) for w in ("whsec", iid, "acme"))
+    sid = next(iter(st.svc.db["stripe_sessions"]))
+    st.ok(send(st, "checkout.session.expired", {"id": sid, "object": "checkout.session"}))
+    job(st)
+    assert not told(st) and len(told(st, "resolved")) == 1
+
+
+def test_no_break_where_stripe_is_not_wired():
+    hr = Harness().ready()
+    hr.svc.check_stripe_events()
+    assert not told(hr)
