@@ -53,6 +53,25 @@ def test_p48_a_status_between_the_event_and_stripes_own_answer_is_no_yes(st, sai
     assert not [b for b in st.svc.db["breaks"].values() if b["leg"] == "stripe_event_unread" and b["status"] == "open"]
 
 
+def test_p48_an_earlier_refund_in_the_list_is_not_the_one_the_event_names(st):  # noqa: F811
+    """Two refunds; Stripe lists the first, which failed since, and not yet the second: the price seems to be here."""
+    iid, _, pi = paid(st)
+    first = st.sim.refund(pi)
+    st.ok(signed(st, "charge.refunded", refund_said(st, pi))())
+    st.sim.bounce(first)
+    st.ok(signed(st, "refund.failed", refund_object(st, pi, first, status="failed"))())
+    is_ok(st, iid)
+    second = st.sim.refund(pi)
+    deliver = signed(st, "refund.created", refund_object(st, pi, second, status="pending"))
+    bend(st, "/v1/", lambda d: (200, {**d, "data": [x for x in d["data"] if x["id"] != second]}) if d.get("object") == "list" else (
+        200, {**d, "latest_charge": {**d["latest_charge"], "amount_refunded": 0}} if d.get("object") == "payment_intent" else d))
+    assert deliver().status_code == 503
+    is_not_ok(st, iid, "unclear")
+    bend(st, None, None)
+    st.ok(deliver())
+    is_not_ok(st, iid, "gone")
+
+
 def test_p48_the_mark_outlives_a_restart_and_stripes_retry_ends_it(st):  # noqa: F811
     iid, _, pi = paid(st)
     st.sim.refund(pi)

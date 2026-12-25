@@ -31,7 +31,9 @@ def claim_of(typ: str, obj: dict) -> dict:
         txns = [t for t in (_text(obj.get("balance_transaction")), _text(obj.get("failure_balance_transaction"))) if t]
         if typ == "refund.failed" or obj.get("status") in ("failed", "canceled"):
             return {"refund_txns": txns} if txns else {}         # no money went by it: an answer without it hides no loss
-        return {"refund": obj["id"], "refund_txns": txns}        # also one without a transaction yet: Stripe must list it (P48)
+        # one without a transaction yet claims something too: Stripe must list it (P48). Stripe's refunds always carry their
+        # amount; an object without one is not trusted for its id either: then some refund must be listed at all
+        return {"refund": obj["id"] if type(obj.get("amount")) is int else "any", "refund_txns": txns}
     if typ == "charge.failed":
         return {"failed": obj["id"]}
     if typ == "payment_intent.payment_failed":
@@ -58,7 +60,8 @@ def claim_met(claim: dict, p: StripePayment | None, refunds: StripeRefunds | Non
     if "failed" in claim:                            # an earlier try that failed says nothing about the charge that counts
         return p.charge != claim["failed"] or p.charge_status == "failed"
     if "refund_txns" in claim:
-        return listed and claim.get("refund") in {None, *(r["refund_id"] for r in refunds.items)} \
+        ids = {r["refund_id"] for r in refunds.items} if listed else set()
+        return listed and (claim.get("refund") in {None, *ids} or claim["refund"] == "any" and bool(ids)) \
             and set(claim["refund_txns"]) <= {r[k] for r in refunds.items for k in ("txn_id", "failure_txn_id")}
     if "refunded" in claim:
         # every refund ever made counts: one that bounced since was made all the same
