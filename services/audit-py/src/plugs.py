@@ -11,6 +11,22 @@ from datetime import timedelta
 from ports import NewTry, No, NotYet, Result, Silent, code
 
 
+# the store itself cannot be audited, and nobody can change that: the order ends before the invoice
+TOO_MUCH = frozenset(
+    {
+        "MORE_ORDERS_THAN_LIMIT",
+        "MORE_POINTS_THAN_LIMIT",
+        "MORE_TIME_THAN_LIMIT",
+        "STORE_QUERY_TOO_COSTLY",
+        "STORE_CURRENCY_UNSUPPORTED",
+    }
+)
+# the client can give the right: he is reminded, and has his 14 days
+RIGHT_IS_MISSING = frozenset({"STORE_SCOPE_MISSING", "PAYMENT_METHODS_REFUSED"})
+# detection's switches (the names of its status) without which a paid scan becomes no report
+AUDIT_CHECKS = frozenset({"payment_checks", "catalog_reads"})
+
+
 def _text(body: Any, *names: str) -> list[str]:
     if not isinstance(body, dict):
         raise Silent("UNREADABLE")
@@ -28,6 +44,8 @@ def _connected(body: Any, client: str) -> bool:
         raise No("WRONG_CLIENT")
     if not isinstance(body.get("connected"), bool):
         raise Silent("UNREADABLE")
+    if not body["connected"] and body.get("because") == "CONNECTIONS_NOT_CONFIGURED":
+        raise Silent("CONNECTIONS_NOT_CONFIGURED")  # our own setup is missing: it says nothing about this client
     if not body["connected"] and body.get("reason") != "NOT_CONNECTED":
         raise Silent(code(body.get("reason")))
     return body["connected"]
@@ -42,10 +60,15 @@ class StoreAudit:
         self.detection, self.orchestrator = detection, orchestrator
 
     def check_access(self, client: str) -> bool:
-        return _connected(self.detection.status(client), client)
+        try:
+            return _connected(self.detection.status(client), client)
+        except Silent as s:
+            if s.code == "CONNECTIONS_NOT_CONFIGURED":
+                raise No(s.code) from None  # a hold: his days do not run, he is not reminded, and Andre is told
+            raise
 
     def access_gone(self, client: str) -> bool:
-        return not self.check_access(client)
+        return not _connected(self.detection.status(client), client)
 
     def measure(self, client: str) -> dict | None:
         """Before there is an invoice: can this store be read at all? Only the words yes and no are an answer."""
@@ -53,11 +76,21 @@ class StoreAudit:
         if "client_id" in body and body["client_id"] != client:
             raise No("WRONG_CLIENT")
         (word,), orders = _text(body, "readable"), body.get("orders_in_window")
+        why = code(body.get("reason"))
         if word == "unknown":
-            raise NotYet("STORE_NOT_MEASURED", timedelta(hours=1))
-        if word not in ("yes", "no") or type(orders) is not int or orders < 0:
+            raise NotYet(why, timedelta(hours=1))
+        counted = type(orders) is int and orders >= 0
+        if word not in ("yes", "no") or not (counted or (word == "no" and orders is None)):
             raise Silent("UNREADABLE")
-        return {"readable": word, "orders": orders, "reason": code(body.get("reason")) if word == "no" else ""}
+        if word == "no" and why in RIGHT_IS_MISSING:
+            raise NotYet(why, timedelta(hours=6))
+        on = body.get("checks_on")
+        named = isinstance(on, list) and all(isinstance(c, str) for c in on) and AUDIT_CHECKS <= set(on)
+        if why == "AUDIT_CHECKS_OFF" or (word == "yes" and not named):
+            raise NotYet("AUDIT_CHECKS_OFF", timedelta(hours=1))
+        if word == "no" and why not in TOO_MUCH:
+            raise No(why)  # not about the store itself: Andre decides, and nobody tells the client that it is his store
+        return {"readable": word, "orders": orders, "reason": why if word == "no" else ""}
 
     def run(self, client: str, job: str, try_no: int) -> Result:
         owner, ours = _text(self.detection.sync(client), "client_id", "snapshot_id")

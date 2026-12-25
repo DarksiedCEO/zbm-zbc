@@ -225,3 +225,9 @@ def test_a_refused_token_or_a_date_that_is_none_is_not_a_time(program):
     for word in ("", "yesterday", "Thu, 99 Dec 2026 00:00:00 GMT", "Thu, 24 Dec 2026 00:00:00"):
         said = httpx.MockTransport(lambda req, word=word: httpx.Response(200, json=[], headers={"Date": word}))
         assert HttpLedger("http://ledger.example", TOKEN, said).time() is None
+
+
+@pytest.mark.parametrize("token", ["", " "])
+def test_an_empty_token_refuses_the_start(token):
+    with pytest.raises(ValueError, match="empty"):
+        HttpLedger("http://ledger.example", token)

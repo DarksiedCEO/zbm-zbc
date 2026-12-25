@@ -14,7 +14,7 @@ from typing import Any, Callable, Mapping
 
 import states as st
 from book import Book, Job
-from clock import Clock, Timekeeper
+from clock import Clock, ClockUnsure, Timekeeper
 from errors import BrokenLog, Refused, Unavailable
 from founder import FounderGate
 from journal import Journal
@@ -23,6 +23,7 @@ from links import ReportLinks
 from pay_link import PayLinks, left, seen
 from ports import Neighbours, No, Silent
 from settings import Settings
+from tell_andre import Teller
 from store import DataDirLock, RecordLog
 from ways_out import act, way
 from worker import SOW_OF, Worker
@@ -49,6 +50,7 @@ class AuditDesk:
         *,
         link_key: bytes,
         settings: Settings = Settings(),
+        andre: str | None = None,  # his address: without it he is told nothing, and ``health`` says so
     ):
         self.founder, self.near, self.prices = founder, near, dict(prices)
         self._dir_lock = DataDirLock(data_dir)
@@ -70,6 +72,7 @@ class AuditDesk:
 
         self.worker = worker()
         self.pay = PayLinks(self.worker, worker)
+        self.teller = Teller(self.journal, self.book, near.mail, andre, self._stands)
         self._one_worker = threading.Lock()
 
     def close(self) -> None:
@@ -190,19 +193,23 @@ class AuditDesk:
         hold: int | None = None,
         finding: int | None = None,
         reason: str = "NO_REASON_GIVEN",
-    ) -> None:
+        request: str | None = None,
+    ) -> bool:
         """Every act says what it is for: the ``move`` and its own ``number`` from the screen (``view``), the report
         he looked at (``sha256``) for release and reject, the ``hold`` for continue, the ``finding`` for
         seen (money that moved after the end). The last act sent again is
-        already recorded; one that was overtaken by a later act is dead."""
+        already recorded; one that was overtaken by a later act is dead. True: it was done before."""
         self.founder.verify(token)
         if what not in ACTS or not isinstance(reason, str) or not _REASON.match(reason):
             raise Refused("ACT_FORM")
         data = {"act": what, "sha256": sha256, "hold": hold, "finding": finding, "reason": reason}
         with self.journal.lock:
+            done, mark = self._request(job, request, {**data, "move": move, "number": number})
+            if done:
+                return True
             j = self._numbered(job, move, number, data)
             if j is None:
-                return
+                return True
             if (finding is not None) != (what == "seen"):
                 raise Refused("ACT_FORM")
             if what == "seen" and (type(finding) is not int or finding != j.finding):
@@ -226,8 +233,26 @@ class AuditDesk:
                 raise Refused("REASON_NEEDED")
             if what != "continue" and j.act and j.act.what == "stop":
                 raise Refused("ALREADY_STOPPED")
-            self.journal.commit("act", {"job": job, "n": move, "number": number, **data})
+            self.journal.commit("act", {"job": job, "n": move, "number": number, **data, **mark})
             self.nudge(job)
+        return False
+
+    def _request(self, job: str, request: str | None, body: dict) -> tuple[bool, dict]:
+        """(was it done before?, what its record keeps). The same id with other content is refused. The content is kept
+        as a sealed mark: it can hold an address."""
+        if request is None:
+            return False, {}
+        if not isinstance(request, str) or not _ID.match(request):
+            raise Refused("ACT_FORM")
+        try:
+            mark = self.links.seal(canonical(body).decode())
+        except (TypeError, ValueError):
+            raise Refused("ACT_FORM") from None
+        self.journal.settle()
+        known = self._job(job).requests.get(request)
+        if known is not None and known != mark:
+            raise Refused("REQUEST_ID_USED")
+        return known is not None, {"request": [request, mark]}
 
     def _numbered(self, job: str, move: int, number: int, data: dict) -> Job | None:
         """The job, when this is a new act on the present screen. None: it is the last act once more."""
@@ -246,7 +271,17 @@ class AuditDesk:
             raise Refused("NOT_IN_THIS_STATE")
         return j
 
-    def correct_address(self, token: str | None, job: str, move: int, email: str, reason: str, *, number: int) -> None:
+    def correct_address(
+        self,
+        token: str | None,
+        job: str,
+        move: int,
+        email: str,
+        reason: str,
+        *,
+        number: int,
+        request: str | None = None,
+    ) -> bool:
         """Andre's fifth act. From now on every message goes to ``email``. If the report was already sent, its link ends
         and a new one goes out, after all gates were asked again. The address is kept in a file, never in the log."""
         self.founder.verify(token)
@@ -255,26 +290,42 @@ class AuditDesk:
         if not isinstance(email, str) or not _EMAIL.match(email):
             raise Refused("ADDRESS_FORM")
         with self.journal.lock:
+            done, mark = self._request(job, request, {"email": email, "reason": reason, "move": move, "number": number})
+            if done:
+                return True
             try:
                 same = self.worker._address(self._job(job)) == email
                 j = self._numbered(job, move, number, {"act": None, "reason": reason} if same else {"another": True})
                 if j is None:
-                    return
+                    return True
                 if isinstance(st.outcome(j.state, st.EV_ADDRESS), st.Refuse):
                     raise Refused("NOT_IN_THIS_STATE")
                 if j.stopped:
                     raise Refused("ALREADY_STOPPED")
                 if same:
                     raise Refused("SAME_ADDRESS")
+                self.not_over(j)
                 body = {"nonce": secrets.token_hex(16), "body": {"email": email}}
                 kept = self.near.files.put(job, "contact", canonical(body))
             except Silent:
                 raise Unavailable("FILES_SILENT") from None
             except No as n:
                 raise Refused(n.code) from None
-            data = {"job": job, "n": move, "number": number, "contact": kept, "reason": reason}
+            data = {"job": job, "n": move, "number": number, "contact": kept, "reason": reason, **mark}
+            self.not_over(j)  # the file took its time: the record is made in time, or not at all
             self.journal.commit("address", data)
             self.nudge(job)
+        return False
+
+    def not_over(self, j: Job) -> None:
+        """The moment that ends something counts by the clock, not by the next look, which may be a day away."""
+        try:
+            if self.worker.keeping_is_over(j):
+                raise Refused("FILES_ARE_DELETED")
+            if self.worker.order_is_over(j):
+                raise Refused("ORDER_IS_OVER")
+        except ClockUnsure:
+            raise Unavailable("CLOCK_UNSURE") from None
 
     def _job(self, job: str) -> Job:
         j = self.book.jobs.get(job)
@@ -294,7 +345,23 @@ class AuditDesk:
                     self.journal.check()
                 except Unavailable:
                     return 0
-            return self.worker.tick()
+            looks = self.worker.tick()
+            self.teller.tick()
+            return looks
+
+    def _stands(self, job: str, cause: str) -> tuple[str | None] | None:
+        """Does the view still show this cause, and its detail? A job that was not looked at since the start: nobody
+        knows, so no."""
+        j = self.book.jobs[job]
+        if j.at_rest or job not in self.worker.waits:
+            return (self.worker.why_not(j),) if cause == "STORE_CANNOT_BE_READ" else None
+        if cause == "PROVIDER_SILENT" and j.silent is not None:
+            return (j.silent.upper(),)  # which service
+        if cause == j.hold:
+            return (j.hold_detail,)
+        if cause == "STORE_CANNOT_BE_READ":
+            return (self.worker.why_not(j),)
+        return (None,) if cause in self.worker.waits[job] else None
 
     def view(self, job: str) -> dict:
         """What a screen shows: codes and numbers, nothing private."""
@@ -328,12 +395,14 @@ class AuditDesk:
             or ("NOT_CHECKED_YET" if not self.journal.checked else None)
             or ("CLOCK_UNSURE" if not self.worker.time.sure else None)
             or self.worker.standing()
+            or self.teller.trouble()
         )
         return {
             "ok": why is None and not self.worker.errors,
             "why": why,
             "restart": why == "WORKER_STANDS",  # only then can a new process help; every other red is for a person
             "ledger": getattr(self.journal.ledger, "why", "") or None,
+            "tells_andre": self.teller.to is not None,
             "errors": dict(self.worker.errors),
             "open": sum(j.open for j in list(self.book.jobs.values())),
         }

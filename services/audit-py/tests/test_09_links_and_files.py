@@ -107,7 +107,7 @@ def test_at_its_time_a_link_is_not_served_and_then_ends_by_a_record(w):
     assert door(desk, token) == "not now"
     w.connected["shop-1"] = False
     run(w, desk, times=30)
-    assert door(desk, token) == "ended" and desk.book.jobs[job].state == "DONE"
+    assert door(desk, token) == "ended" and desk.book.jobs[job].state == "DELIVERED"  # the files stay longer
 
 
 def test_the_first_opening_is_recorded_once_and_a_silent_ledger_does_not_close_the_door(w):
@@ -383,3 +383,20 @@ def test_a_delete_that_only_says_it_is_done_is_not_believed(w, name, state):
     setattr(desk.near.files, name, real)
     run(w, desk, minutes=60 * 24, times=5)
     assert j.wiped and w.kept == {}
+
+
+def test_a_link_lives_thirty_days_ends_on_its_minute_and_the_files_stay(real):
+    desk, job = at(real, "DELIVERED")
+    (token,) = tokens(real)
+    end = desk.book.jobs[job].link.expires_at
+    assert timedelta(days=29, hours=23) < end - real.clock.now() <= timedelta(days=30)
+    while real.clock.now() < end - timedelta(minutes=10):
+        real.clock.advance(minutes=10)
+        desk.tick()
+    assert real.open(token)[0] == 200
+    real.clock.advance(minutes=20)
+    desk.tick()
+    assert real.open(token) == (404, b'{"final": true}')
+    j = desk.book.jobs[job]
+    assert j.state == "DELIVERED" and not j.trimmed and len(tokens(real)) == 1
+    assert desk.near.files.get(job, "report", j.report_sha)

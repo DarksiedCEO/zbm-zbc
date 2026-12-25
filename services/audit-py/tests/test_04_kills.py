@@ -284,6 +284,9 @@ def check(w, desk, since=None):
     open_ = [j.client for j in desk.book.jobs.values() if j.open]
     assert len(open_) == len(set(open_))
     delivered = {job for job, _ in w.live}
+    aside = json.loads(desk.log.read_pending() or b"{}")
+    if since is not None and aside.get("kind") == "moved" and aside["data"]["to"] in (st.DELIVERED, *st.ENDS):
+        since.setdefault(aside["data"]["job"], w.clock.true)  # it ends now, though its line may land days later
     for j in desk.book.jobs.values():
         inv = w.invoices.get(j.invoice or "")
         if j.ended and inv and inv["money_seen"] and inv["taken_back"] != "full" and j.id not in delivered:
@@ -329,7 +332,7 @@ def test_6_random_lives_that_were_red_once(tmp_path, seed):
 def test_6_every_open_job_of_a_random_life_can_still_be_ended_by_people(tmp_path):
     """No programmer needed: when the faults stop, everybody does his part and Andre says continue or stop, every job
     ends."""
-    for seed in range(1000, 1030):
+    for seed in (*range(1000, 1030), 3244):  # 3244: an address corrected between the keeping day and the next look
         w, desk = random_life(tmp_path, seed)
         w.killed_jobs.clear()
         w.allow = {"shop-1": True, "shop-2": True}
@@ -343,6 +346,8 @@ def test_6_every_open_job_of_a_random_life_can_still_be_ended_by_people(tmp_path
                     tap(desk, "seen", j.id, j.n)
                 if j.state == st.REFUND_DUE and inv["taken_back"] != "full":
                     w.take_back(inv)
+                elif j.ended and "INVOICE_IS_TO_BE_VOIDED" in desk.view(j.id)["waits_for"]:
+                    inv.update(status="void", page="ended")
                 elif j.hold == "PARTLY_TAKEN_BACK":
                     tap(desk, "stop", j.id, j.n, reason="PARTLY_BACK")
                 elif j.hold:

@@ -132,8 +132,10 @@ def test_g3_on_the_keeping_day_all_goes_but_the_report_and_later_the_report_too(
     j, inv = desk.book.jobs[job], w.invoice(desk, job)
     inv["dispute"] = "open"
     w.connected["shop-1"] = False
-    run(w, desk, minutes=DAY, times=89)
-    assert "order" in kinds(w, job) and door(desk, tokens(w)[0]) == "live"
+    run(w, desk, minutes=DAY, times=29)
+    assert door(desk, tokens(w)[0]) == "live"
+    run(w, desk, minutes=DAY, times=60)
+    assert "order" in kinds(w, job) and "report" in kinds(w, job) and door(desk, tokens(w)[0]) == "ended"
     run(w, desk, minutes=DAY, times=3)
     assert kinds(w, job) == ["report"] and j.state == "DELIVERED" and door(desk, tokens(w)[0]) != "live"
     run(w, desk, minutes=DAY, times=60)
@@ -188,14 +190,16 @@ def test_nothing_private_about_the_money_is_in_the_log(w):
 
 
 def test_the_settings_have_limits():
-    assert (Settings().keep_days, Settings().last_days) == (90, 180)
+    assert (Settings().link_days, Settings().keep_days, Settings().last_days) == (30, 90, 180)
+    with pytest.raises(ValueError, match="link_days"):
+        Settings(link_days=31, keep_days=30)
     for bad in ({"keep_days": 0}, {"keep_days": 91}, {"last_days": 30}, {"last_days": 9999}, {"keep_days": "90"}):
         with pytest.raises(ValueError):
             Settings(**bad)
 
 
 def test_a_shorter_keeping_time_is_kept_to(tmp_path):
-    w = World(tmp_path / "data", Settings(keep_days=10))
+    w = World(tmp_path / "data", Settings(link_days=10, keep_days=10))
     desk, job = at(w, "DELIVERED")
     w.connected["shop-1"] = False
     assert (desk.book.jobs[job].link.expires_at - w.clock.now()).days <= 10

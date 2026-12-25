@@ -48,6 +48,14 @@ class PayLink:
 
 
 @dataclass
+class AndreMail:
+    n: int
+    seq: int
+    items: list
+    at: datetime | None = None
+
+
+@dataclass
 class Act:
     what: str
     sha256: str | None
@@ -68,6 +76,7 @@ class Job:
     cancelled: bool = False
     act: Act | None = None  # Andre's word in this state
     again_for: int | None = None  # the hold that his ``continue`` was for
+    requests: dict[str, str] = field(default_factory=dict)  # the ids of acts that were done -> what was in them
     acts: int = 0  # Andre's acts so far; the next one carries acts + 1
     last_act: dict | None = None
     contact_sha: str | None = None  # the corrected address; None: the one in the order
@@ -76,6 +85,8 @@ class Job:
     links: int = 0
     pay: PayLink | None = None  # the newest payment link
     send_again: bool = False
+    was_paid: bool = False
+    paid_at: datetime | None = None  # when the audit began, for the first time
     stopped: bool = False  # Andre stopped it, for good
     words: int = 0  # acts and wishes so far: the worker sees that a new one came in
     rejects: int = 0
@@ -147,12 +158,20 @@ class Book:
         self.pay_tokens: dict[str, tuple[str, PayLink]] = {}  # the same for payment links; neither opens the other's page
         self._locks: dict[str, threading.Lock] = {}
         self.desk_alerts: dict[str, str | None] = {}
+        self.owed: dict[tuple[str | None, str], int] = {}  # (job, cause) Andre was not told yet -> its record's number
+        self.andre_mail: AndreMail | None = None  # begun, and its answer is not known
+        self.andre_mails = 0
         self._seq = 0
         self._waiting: list[tuple[object, str]] = []  # times that the next record with a sure time will fill in
 
     def lock_of(self, job_id: str) -> threading.Lock:
         """For one look, or one press of the payment button, at a time."""
         return self._locks.setdefault(job_id, threading.Lock())
+
+    @property
+    def misses_a_time(self) -> bool:
+        """A record was made without a sure time, and its date comes with the next one that has it."""
+        return bool(self._waiting)
 
     def _when(self, obj: object, name: str, at: datetime | None) -> None:
         """A record made while the time was not sure counts from the next record that has one: never too early."""
@@ -172,8 +191,10 @@ class Book:
         handler = getattr(self, f"_on_{rec['kind']}", None)
         if handler is None:
             raise BrokenLog("UNKNOWN_RECORD")
-        if rec["kind"] in ("format", "beat", "desk_alert", "orders_refused"):
+        if rec["kind"] in ("format", "beat", "desk_alert", "orders_refused", "andre_told"):
             handler(d)
+        elif rec["kind"] == "andre_mail":
+            handler(d, at)
         elif rec["kind"] == "job_taken":
             j = Job(d["job"], d["order_id"], d["client"], d["product"], d["order_sha256"], at)
             self._when(j, "since", at)
@@ -193,6 +214,17 @@ class Book:
 
     def _on_desk_alert(self, d: dict) -> None:
         self.desk_alerts[d["code"]] = d["day"]
+        self.owed[(None, d["code"])] = self._seq
+
+    def _on_andre_mail(self, d: dict, at: datetime | None) -> None:
+        self.andre_mails, self.andre_mail = d["n"], AndreMail(d["n"], self._seq, d["items"])
+        self._when(self.andre_mail, "at", at)
+
+    def _on_andre_told(self, d: dict) -> None:
+        m, self.andre_mail = self.andre_mail, None
+        for job, cause, *_ in m.items if m and m.n == d["n"] and d["told"] else ():
+            if self.owed.get((job, cause), m.seq + 1) < m.seq:  # one that came again since is owed again
+                del self.owed[(job, cause)]
 
     def _on_moved(self, j: Job, d: dict, at: datetime | None) -> None:
         if (j.state, d["to"]) not in _MOVES or d["from"] != j.state or d["n"] != j.n + 1:
@@ -205,6 +237,9 @@ class Book:
         j._lift(at)
         j.state, j.n, j.held = d["to"], d["n"], timedelta(0)
         self._when(j, "since", at)
+        if j.state == AUDIT and not j.was_paid:
+            j.was_paid = True
+            self._when(j, "paid_at", at)
         j.act, j.again_for, j.silent, j.silent_since = None, None, None, None
         j.send_again = False
         j.delivered = j.delivered or j.state == DELIVERED
@@ -251,12 +286,20 @@ class Book:
 
     def _on_alert(self, j: Job, d: dict, at: datetime | None) -> None:
         j.alerts[d["code"]] = d["day"]
+        self.owed[(j.id, d["code"])] = self._seq
 
     def _on_cancel(self, j: Job, d: dict, at: datetime | None) -> None:
         j.cancelled, j.words = True, j.words + 1
 
+    @staticmethod
+    def _requested(j: Job, d: dict) -> None:
+        if "request" in d:
+            name, mark = d["request"]
+            j.requests[name] = mark
+
     def _on_act(self, j: Job, d: dict, at: datetime | None) -> None:
         j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
+        self._requested(j, d)
         if d["act"] == "continue":
             j.again_for = d["hold"]
         elif d["act"] == "seen":
@@ -267,6 +310,7 @@ class Book:
 
     def _on_address(self, j: Job, d: dict, at: datetime | None) -> None:
         j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
+        self._requested(j, d)
         j.contact_sha, j.addresses = d["contact"], j.addresses + 1
         if j.state in (DELIVERY, DELIVERED):  # new keys: a new link and a new message
             j.tries[DELIVERY] = j.tries.get(DELIVERY, 0) + 1
@@ -315,6 +359,7 @@ class Book:
 
     def _on_at_rest(self, j: Job, d: dict, at: datetime | None) -> None:
         j.at_rest = True
+        self.owed = {(job, cause): seq for (job, cause), seq in self.owed.items() if job != j.id}
 
     def _on_wipe_due(self, j: Job, d: dict, at: datetime | None) -> None:
         j.wipe_due = True

@@ -34,7 +34,22 @@ LINE_OF = {"store_audit": "revenue_recovery_services", "site_audit": "seo_audit_
 RETRY = (1, 5, 15, 60)  # minutes; then hourly
 WITH_INVOICE = (st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.DELIVERED, st.CLOSING, st.REFUND_DUE)
 ASKS_ALLOW = (st.ACCESS, st.INVOICE, st.PAYMENT, st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY, st.REFUND_DUE)
-REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7)}
+LATE_AFTER = timedelta(days=7)  # from the payment: then the client hears once that it takes longer
+OUR_SETUP = frozenset({"CONNECTIONS_NOT_CONFIGURED", "AUDIT_CHECKS_OFF"})
+A_YES_IS_FRESH = timedelta(minutes=10)  # an older "the store can be read" is asked for again before the invoice
+# what only the client can do about his store before the invoice: he is reminded as for a store that is not connected
+CLIENTS_PART = frozenset(
+    {
+        "NOT_CONNECTED",
+        "STORE_AUTH_REFUSED",
+        "STORE_SCOPE_MISSING",
+        "PAYMENT_METHODS_REFUSED",
+        "STORE_TOKEN_HAS_WRITE_SCOPE",
+        "STORE_TOKEN_EXCESS_SCOPE",
+        "STORE_SHOP_UNAVAILABLE",
+    }
+)
+REMIND = {st.CONTRACT: (3, 7), st.ACCESS: (1, 3, 7), st.INVOICE: (1, 3, 7)}  # INVOICE: only when a right is gone
 PAID_FOR = (st.AUDIT, st.DOCUMENT, st.RELEASE, st.DELIVERY)  # these go on only while Finance says yes
 # found at a gate, not in the step: these holds end before the step begins
 FROM_GATES = ("MONEY_UNCLEAR", "INVOICE_CHANGED", "ACCEPTANCE_GONE", "ACCEPTANCE_CHANGED")
@@ -113,7 +128,8 @@ class Worker:
         now = self.now()
         if j.ended or j.state == st.DELIVERED:
             money = j.money_moved or j.since
-            days = (j.since + self.set.keep, money + self.set.warn, money + self.set.last)
+            days = [j.since + self.set.keep, money + self.set.warn, money + self.set.last]
+            days += [j.link.expires_at] if j.link_lives else []
             return min([DAILY, *(max(1.0, (day - now) / timedelta(minutes=1)) for day in days if day > now)])
         quiet = _since(now, j.since).total_seconds()
         if j.id in self._stirred:
@@ -208,9 +224,12 @@ class Worker:
                 return True
         return False
 
-    def _end_late_link(self, j: Job) -> None:
-        """A link whose line was set aside and completed by a later round, or by the next start, went live on gates that
-        were asked long ago. If its message was never begun, nobody has it: it ends, and a new look asks anew."""
+    def _end_old_link(self, j: Job) -> None:
+        """A link whose time is over ends by a record: until then the portal says "not now", never "ended". And a link
+        whose line was set aside and completed by a later round, or by the next start, went live on gates asked long
+        ago. If its message was never begun, nobody has it: it ends, and a new look asks anew."""
+        if j.link_lives and self.now() >= j.link.expires_at:
+            self.write("link_ended", j, why="EXPIRED")
         if not j.link_lives or self._own_link.get(j.id) == j.link.token_sha256:
             return
         mail = f":mail-report{j.links}"
@@ -218,8 +237,10 @@ class Worker:
             self.write("link_ended", j, why="LATE")
 
     def _judge(self, j: Job) -> bool:
-        self._end_late_link(j)
-        if j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep:
+        self._end_old_link(j)
+        with self.journal.lock:  # a correction of the address taken before the day is still carried out after it
+            over = j.state == st.DELIVERED and self.keeping_is_over(j) and not j.send_again
+        if over:
             self._delete_what_is_over(j)  # before anybody is asked: a silent Finance does not keep a client's address
             if j.wiped:
                 self._move(j, st.DONE, st.EV_YES, "LAST_DAY")
@@ -317,6 +338,7 @@ class Worker:
         if self._too_late(j):
             yield st.EV_DEADLINE, "DEADLINE"
         self._lift_before_step(j)
+        self._notice(j)
         try:
             found = getattr(self, "_step_" + j.state.lower())(j)
         except No as n:
@@ -344,6 +366,14 @@ class Worker:
         steps_own = isinstance(own, st.Hold) and own.code == j.hold and j.hold_detail not in FROM_GATES
         if j.hold and j.hold != "PROVIDER_SILENT" and not steps_own:
             self.write("lifted", j)
+
+    def keeping_is_over(self, j: Job) -> bool:
+        """By the clock, whether or not a look has deleted anything yet."""
+        return j.trimmed or (j.state == st.DELIVERED and _since(self.now(), j.since) >= self.set.keep)
+
+    def order_is_over(self, j: Job) -> bool:
+        """By the clock alone. In PAYMENT Finance has a word too: a payment on its way keeps the order open."""
+        return j.state in (st.CONTRACT, st.ACCESS) and not j.money_seen and self._age(j) >= DEADLINE
 
     def _too_late(self, j: Job) -> bool:
         if not isinstance(st.outcome(j.state, st.EV_DEADLINE), st.Move) or j.money_seen:
@@ -499,7 +529,7 @@ class Worker:
         """``before`` looks at the saved message right before each try, the first and every repeated one."""
 
         def body() -> dict:
-            return {"to": self._address(j), "kind": kind, **more}
+            return {"to": self._address(j), "kind": kind, **more, **self.near.mail.compose(kind, more)}
 
         def send(b: dict) -> Any:
             before(b)
@@ -526,9 +556,26 @@ class Worker:
         due = [d for d in REMIND[j.state] if self._age(j) >= timedelta(days=d)]
         if due:
             try:
-                self._mail(j, f"day{due[-1]}", "reminder_" + j.state.lower())
+                self._mail(j, f"day{due[-1]}", "reminder_contract" if j.state == st.CONTRACT else "reminder_access")
             except No:
                 self._alert(j, "REMINDER_NOT_SENT")
+
+    def _notice(self, j: Job) -> None:
+        """Paid a week ago and no report: the client hears it, once in the life of the job. All gates said yes in this
+        look; a trouble with this mail never keeps the audit waiting."""
+        waits = j.state in (st.AUDIT, st.DOCUMENT, st.RELEASE) or (j.state == st.DELIVERY and j.hold is not None)
+        if not waits or j.cancelled or j.stopped or _since(self.now(), j.paid_at) < LATE_AFTER:
+            return
+        mine = [(k, c.answer) for k, c in j.calls.items() if ":mail-late" in k]
+        again = j.key("mail-late" + (f"-to{j.addresses}" if j.addresses else ""))
+        if mine and mine[-1] != (again, None):  # answered; or lost in a former step or address: one is enough
+            return
+        try:
+            self._mail(j, "late", "audit_takes_longer")
+        except No:
+            self._alert(j, "NOTICE_NOT_SENT")
+        except Silent:
+            self._found.append("NOTICE_WAITS")
 
     # ---- the ten steps, the keeping time, the closing
     def _step_taken(self, j: Job) -> Found:
@@ -621,12 +668,21 @@ class Worker:
         plug = self.near.audits[j.product]
         mine = [c for k, c in j.calls.items() if k.startswith(j.key("measure"))]
         if self._put_off(mine):
+            if mine[-1].code in CLIENTS_PART:
+                self._remind(j)
+            if mine[-1].code in OUR_SETUP:
+                raise No(mine[-1].code)
             return None
-        name = f"measure{len(mine) - 1 if mine and mine[-1].answer != 'later' else len(mine)}"
+        again = mine and (mine[-1].answer is None or self._fresh_yes(mine[-1]))
+        name = f"measure{len(mine) - 1 if again else len(mine)}"
         try:
             size = self._call(j, name, "audit", lambda b: plug.measure(j.client), lambda a: a or {}).facts
         except NotYet as n:
             self._wait_for(j, name, n)
+            if n.code in CLIENTS_PART:
+                self._remind(j)
+            if n.code in OUR_SETUP:  # a hold, not a wait: the client's days do not run for our fault
+                raise No(n.code) from None
             raise
         if size.get("readable", "yes") == "yes":
             return st.EV_YES, "CONNECTED"
@@ -636,6 +692,23 @@ class Worker:
         except No:
             self._alert(j, "REFUSAL_NOT_SENT")
         return st.EV_NO_AUDIT, "STORE_CANNOT_BE_READ"
+
+    def _fresh_yes(self, c: Call) -> bool:
+        return c.answer == "yes" and _since(self.now(), c.at) < A_YES_IS_FRESH
+
+    def _still_readable(self, j: Job) -> Found | None:
+        """Right before the invoice. ``YES``, or what stands in the way. A yes ages: the store grows, a right goes."""
+        said = [c for k, c in j.calls.items() if ":measure" in k]
+        if j.product == "site_audit" or (
+            said and self._fresh_yes(said[-1]) and said[-1].facts.get("readable") == "yes"
+        ):
+            return st.EV_YES, "CONNECTED"
+        return self._measured(j)
+
+    def why_not(self, j: Job) -> str | None:
+        """Why this store cannot be audited, as it was measured."""
+        said = [c.facts.get("reason") for k, c in j.calls.items() if ":measure" in k and c.answer == "yes"]
+        return (said[-1] or None) if said else None
 
     def _put_off(self, mine: list[Call]) -> bool:
         """The last answer was "later", and that time has not come."""
@@ -683,6 +756,10 @@ class Worker:
             if not msa or not sows:
                 raise No("CONTRACT_GONE")
             self._fits(j, msa, sows)
+        if drafted is None:  # once Finance was asked there may be an invoice: then the store holds nothing up
+            found = self._still_readable(j)
+            if found is None or found[0] != st.EV_YES:
+                return found
         self._draft(j)
         s = self._status(j)
         order = self._saved(j, j.order_sha, "order")
@@ -785,7 +862,7 @@ class Worker:
             raise No("PAGE_NOT_SHOWABLE") from None
 
     def _step_delivery(self, j: Job) -> Found:
-        if not j.link_lives or j.link.expires_at - self.now() < min(timedelta(days=1), self.set.keep / 2):
+        if not j.link_lives or j.link.expires_at - self.now() < min(timedelta(days=1), self.set.link / 2):
             if j.link and not j.link.ended:
                 self.write("link_ended", j, why="EXPIRED")
             token = self.links.mint()
@@ -793,7 +870,7 @@ class Worker:
                 "token_sha256": token_sha(token),
                 "report_sha256": j.report_sha,
                 "request": self._save(j, {"token": token}),
-                "expires_at": iso(self.now() + self.set.keep),
+                "expires_at": iso(self.now() + self.set.link),
             }
             self._last_look(j)
             self.write("link_published", j, still=self._same_words(j), **link)
@@ -848,7 +925,7 @@ class Worker:
 
     def _drafts_known(self, j: Job) -> bool:
         for k, c in list(j.calls.items()):
-            if k.startswith(st.INVOICE + ":") and (c.answer is None or (c.answer == "no" and c.facts.get("unsure"))):
+            if _is_draft(k) and (c.answer is None or (c.answer == "no" and c.facts.get("unsure"))):
                 if not self._was_drafted(j, k):
                     return False
         return True
@@ -943,7 +1020,10 @@ class Worker:
                 self._alert(j, "MONEY_MOVED_AFTER_THE_END")
             settled = self._drafts_known(j)  # Andre may have closed the job before Finance knew
             if j.invoice:
-                settled = pay_link.close_if_over(self, j).get("settled") is True and settled  # a missing word is not a yes
+                s = pay_link.close_if_over(self, j)
+                settled = s.get("settled") is True and settled  # a missing word is not a yes
+                if j.state in (st.CLOSED_BY_ANDRE, st.CLOSED_UNPAID) and s["status"] in ("draft", "issued") and not _seen(s):
+                    self._alert(j, "INVOICE_IS_TO_BE_VOIDED" if s["page"] == "none" else "INVOICE_STAYS_ISSUED")
             # the files go on the last day; the money is watched until it is settled, a card's for about 18 months
             if over and self._access_gone(j) and settled and not j.finding:
                 self._wipe(j)
@@ -1047,7 +1127,8 @@ class Worker:
             try:
                 wrote, at_work = self.journal.wrote, any(self._at_work(j) for j in list(self.book.jobs.values()))
                 proof = at_work and (wrote is None or self.time.counted() - wrote >= PROOF)
-                if proof or not self.journal.hear():
+                heard = not proof and self.journal.hear()
+                if not heard or (self.book.misses_a_time and self.time.sure):
                     self.journal.commit("beat", {})
                 if not self.time.sure:
                     self._desk_alert("CLOCK_UNSURE")
@@ -1129,10 +1210,15 @@ def code_free(body: Any, name: str) -> str:
     return v
 
 
+def _is_draft(key: str) -> bool:
+    """Other questions are asked in INVOICE too (is the store still readable?): they make no invoice."""
+    return key.startswith(st.INVOICE + ":") and key.endswith(":invoice")
+
+
 def _draft_id(j: Job, key: str) -> str:
     """The request id at Finance changes only when an invoice was made and voided. After a refusal it stays: if a former
     call did take effect after all, Finance answers with that invoice instead of refusing a second one."""
-    made = sum(1 for k, c in j.calls.items() if k.startswith(st.INVOICE + ":") and c.answer == "yes" and k != key)
+    made = sum(1 for k, c in j.calls.items() if _is_draft(k) and c.answer == "yes" and k != key)
     return f"{j.id}:invoice:{made}"
 
 

@@ -41,13 +41,14 @@ import httpx  # noqa: E402
 import uvicorn  # noqa: E402
 
 import api  # noqa: E402
+from _counting_shopify import CountingShopify  # noqa: E402
 from _ledger_standin import TOKEN as LEDGER_TOKEN  # noqa: E402
 from _ledger_standin import StandinLedger  # noqa: E402
 from _store_fakes import (  # noqa: E402
-    NOW, TOKEN, AllowCompliance, Clock, FakeShopify, code_app, conn, order, write_connections, write_secret)
+    NOW, TOKEN, AllowCompliance, Clock, code_app, conn, order, write_connections, write_secret)
 from net_detection import HttpDetection  # noqa: E402
 from net_orchestrator import HttpOrchestrator  # noqa: E402
-from plugs import StoreAudit  # noqa: E402
+from plugs import AUDIT_CHECKS, StoreAudit  # noqa: E402
 from ports import No, NotYet, Silent  # noqa: E402
 from standins import World  # noqa: E402
 from standins import order as an_order  # noqa: E402
@@ -117,8 +118,22 @@ def outcome(fn, *args) -> tuple:
         return type(e).__name__, e.code
 
 
+def measured(detection: HttpDetection) -> None:
+    """``POST /stores/measure`` is not built yet: until this app has it, its answer is written in here, and said."""
+    if any(getattr(r, "path", "") == "/stores/measure" for r in api.app.routes):
+        ask = detection.measure
+        if ask("shop-1").get("readable") == "yes" and "checks_on" not in ask("shop-1"):
+            print("STAND-IN: /stores/measure does not name the checks yet; they are written in", flush=True)
+            detection.measure = lambda client: {"checks_on": sorted(AUDIT_CHECKS), **ask(client)}
+        return
+    print("STAND-IN: /stores/measure is not in this service yet; its answer is made up", flush=True)
+    detection.measure = lambda client: {"orders_in_window": 3, "exact": True, "limit": 1000, "readable": "yes",
+                                        "checks_on": sorted(AUDIT_CHECKS)}
+
+
 def checks(tmp: Path, detection: HttpDetection, orchestrator_url: str, ledger: StandinLedger) -> None:
     orchestrator = HttpOrchestrator(orchestrator_url, OPERATOR, Edge())
+    measured(detection)
     plug = StoreAudit(detection, orchestrator)
     check("a store without a connection is refused by both", (outcome(detection.sync, "shop-9"), outcome(
         orchestrator.scan, "shop-9")) == (("NotYet", "NOT_CONNECTED"),) * 2, outcome(orchestrator.scan, "shop-9"))
@@ -173,8 +188,10 @@ def main(argv: list[str] | None = None) -> int:
         shop = conn("shop-1", "acme-store", write_secret(tmp, "store.token", TOKEN))
         nodes = [order(n, codes=[code_app("SAVE10", pct=10.0), code_app("VIP20", pct=20.0)]) for n in (3, 2, 1)]
         api.STORE = StoreService(connections_file=write_connections(tmp, [shop]), ledger=ledger_from_env(env),
-                                 transport=FakeShopify(orders=nodes).transport, monotonic=Clock().monotonic,
-                                 sleep=Clock().sleep, now=lambda: NOW, compliance=AllowCompliance())
+                                 transport=CountingShopify(orders=nodes).transport, monotonic=Clock().monotonic,
+                                 sleep=Clock().sleep, now=lambda: NOW, compliance=AllowCompliance(),
+                                 payment_checks_enabled=hasattr(StoreService, "measure"))
+        # The newer report needs the accounts that the payment check gives; the same branches bring /stores/measure.
         server = uvicorn.Server(uvicorn.Config(api.app, host="127.0.0.1", port=0, log_level="warning"))
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()

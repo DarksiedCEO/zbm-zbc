@@ -71,7 +71,10 @@ WAITS = {
     "FILES_NOT_DELETED": Way("the disk lets the files go", HOUR),
     "WIPED_FILES_CAME_BACK": Way("nothing: they are deleted again", HOUR),
     # detection's words for a store that cannot be read now, and the orchestrator's one
-    "STORE_NOT_MEASURED": Way("detection can say how large the store is", HOUR),
+    "AUDIT_CHECKS_OFF": Way("Andre has the checks of the audit switched on at detection", HOUR),
+    "PAYMENT_METHODS_REFUSED": Way("the client gives the right to read how an order was paid", LONG),
+    "COUNT_NOT_EXACT": Way("Shopify gives an exact number of orders", HOUR),
+    "CONNECTIONS_NOT_CONFIGURED": Way("Andre has detection's list of connections set up", HOUR),
     "STORE_CANNOT_BE_READ": Way("nothing: the order is closed before any money, and the client is told", SOON),
     "REFUSAL_NOT_SENT": Way("nothing: Andre tells the client that his store cannot be audited", SOON),
     "STORE_READ_NOT_FINISHED": Way("the read of a big store goes on by itself", SOON),
@@ -89,6 +92,8 @@ WAITS = {
     "STORE_SCOPE_MISSING": Way("the client gives the missing read right", LONG),
     "STORE_TOKEN_HAS_WRITE_SCOPE": Way("the client gives a credential that can only read", LONG),
     "STORE_TOKEN_EXCESS_SCOPE": Way("the client gives a credential with the named read rights only", LONG),
+    "NOTICE_WAITS": Way("the mail provider answers", SOON),
+    "NOTICE_NOT_SENT": Way("nothing: Andre tells the client that his audit takes longer", SOON),
     "ORDERS_REFUSED": Way("nothing: Andre looks at the orders", DAY),
 }
 OTHER = Way("Andre looks at the service that is named", HOUR)

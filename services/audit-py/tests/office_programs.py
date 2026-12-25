@@ -45,7 +45,8 @@ JUDGED = {"allowed": bool, "ruling_id": str, "superseded": bool}
 class Office:
     """Both services over HTTP; what is true comes from the world's stand-ins (``legal``, ``compliance``)."""
 
-    def __init__(self, legal, compliance):
+    def __init__(self, legal, compliance, service=SERVICE, caller=CALLER):
+        self.service, self.caller = service, caller
         self.legal, self.compliance, self.seen = legal, compliance, []
 
     def transport(self) -> httpx.MockTransport:
@@ -55,9 +56,9 @@ class Office:
         self.seen.append((req.method, req.url.path))
         parts = [urllib.parse.unquote(p) for p in req.url.path.split("/")[1:]]
         header = "x-legal-caller-token" if parts[0] == "legal" else "x-compliance-caller-token"
-        if req.headers.get("authorization") != f"Bearer {SERVICE}":
+        if req.headers.get("authorization") != f"Bearer {self.service}":
             return httpx.Response(401, json={"detail": "invalid token"})
-        if req.headers.get(header) != CALLER:
+        if req.headers.get(header) != self.caller:
             return httpx.Response(403, json={"detail": "caller token missing or not recognised"})
         try:
             return httpx.Response(200, json=self._answer(req, parts))
