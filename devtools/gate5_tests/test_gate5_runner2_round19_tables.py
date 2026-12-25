@@ -24,7 +24,7 @@ import test_gate5_runner2_round18_tables as r18  # noqa: E402
 WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     **{t: (n, "read only while the module loads, to build " + into + ", whose entries have their cases") for t, n, into in (
         ("sitting_runner.OWNER_ORDER", 5, "STEPS and HEALTH_STEPS"), ("sitting_runner.CONTROL_KEYS", 3, "STAGED_EXTRA"),
-        ("sitting_runner.GUARD_KEY_NAMES", 8, "_GUARD_MARKS"), ("sitting_runner.GUARD_SHARED_KEYS", 2, "_GUARD_MARKS"),
+        ("sitting_runner.GUARD_KEY_NAMES", 8, "_GUARD_MARKS"), ("sitting_runner.GUARD_SHARED_KEYS", 3, "_GUARD_MARKS"),
         ("freeze_plan.EXISTING", 4, "ALL_SERVICES (the other three also name the untouched services of a plan)"),
         ("freeze_plan.STEP_NAMES", 25, "BLOCK_NAMES"), ("freeze_plan.DEPLOY_FIELDS", 17, "DEPLOY_KEYS and NULLABLE_FIELDS"),
         ("freeze_plan.BUILD_FIELDS", 8, "BUILD_KEYS and NULLABLE_FIELDS"))},
@@ -33,7 +33,8 @@ WHY_NOT = {  # table -> (how many of its entries no case notices, why)
     "freeze_plan.LATEST_DEPLOYMENT_KEYS": (1, "the empty set of optional keys: there is nothing in it to enforce"),
     "credential_plan.REQUIRED": (7, "names forbidden on backup-trigger: plan() and names_precheck refuse any name there but its two, before REQUIRED is asked"),
     "sitting_runner.HEALTH_STEPS": (1, "owner-activation:seo: its evidence kind has the same refusal code of its own"),
-    "sitting_runner.ENDS": (22, "the class and the text of each of the 11 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
+    "sitting_runner.ENDS": (20, "the class and the text of each of the 10 causes, for the reader (round20_ends compares them); that a name is in the table has its case"),
+    "sitting_runner.KEPT_NOWHERE": (1, "one line on a screen: test_gate5_runner2_round23_kept_nowhere"),
     "sitting_runner._CORE": (8, "names on a screen: the row of backup-proof in MUST_RUN_FIRST"),
     "sitting_runner.STOP_EXIT": (2, "the exit status of the real `stop`: test_gate5_runner2_round22_state.StopAlwaysWorks"),
     "sitting_runner.DEPLOY_AGAIN": (9, "which refusals name every service at once: test_gate5_runner2_round22_time.OneCommitPerService, test_gate5_runner2_round23b_all"),
@@ -109,7 +110,9 @@ RAISED_ELSEWHERE = {
         "ALL_FIVE_STORES_REQUIRED", "FRESH_MEASUREMENT_REQUIRED", "MEASUREMENT_SCHEMA", "NONNEGATIVE_BYTE_COUNTS_REQUIRED", "STORE_MEASUREMENT_SCHEMA")},
     **{"decision|bad text in " + k: "refused:DECISIONS_TEXT_CHARACTER:\"D01-a\":NOT_OUR_WORDS" for k in ("decided_by", "question", "resolution")},
     **{"halts on|" + c: "refused:%s|halted:%s" % (c, c) for c in (
-        "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_MALFORMED", "GUARD_EVIDENCE_UNDECODABLE", "RAILWAY_CONFIG_APPLY_USED")},
+        "COMPLIANCE_STARTED_PAST_CONFIG_LOAD", "GUARD_EVIDENCE_UNDECODABLE", "RAILWAY_CONFIG_APPLY_USED")},
+    # round 22 (Q-b): guard_faults names every fault itself
+    **{"compliance-commission|commission_guard||without " + k: "refused:GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN" for k in ("staged_on_compliance", "unrelated_staged_changes")},
     # round 22: the case itself says whether the refusal told what to do
     **{"registry says|" + c: "refused:%s|says what to do:True" % c for c in ("EVIDENCE_REGISTRY", "EVIDENCE_REGISTRY_BROKEN", "EVIDENCE_REGISTRY_MISSING", "EVIDENCE_REGISTRY_UNANCHORED",
         "EVIDENCE_REGISTRY_ANCHOR_INVALID", "JSON_TOO_DEEP", *("EVIDENCE_MARKER_" + x for x in ("NOT_A_REGULAR_FILE", "TOO_LARGE", "NOT_UTF8", "MALFORMED", "DUPLICATE_KEY",

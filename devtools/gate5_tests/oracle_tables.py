@@ -53,8 +53,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                               'settings_changed', 'variable_names', 'volume_id', 'volume_mount_path']},
                     'STOPPED_STATUSES': {'set': ['CRASHED', 'FAILED', 'REMOVED']},
                     'STILL_STARTING': {'set': ['BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING']},
-                    'GUARD_FATAL': {'set': ['COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'GUARD_EVIDENCE_MALFORMED',
-                                            'GUARD_EVIDENCE_UNDECODABLE', 'RAILWAY_CONFIG_APPLY_USED']},
+                    'GUARD_FATAL': {'set': ['COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'GUARD_EVIDENCE_UNDECODABLE',
+                                            'RAILWAY_CONFIG_APPLY_USED']},
+                    'GUARD_MALFORMED': 'GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN',
                     'IMAGE_SOURCE_FILES': {'tuple': ['services/compliance-py/Dockerfile', 'deploy/python/requirements.lock.txt',
                                                      'deploy/docker/zbm-entrypoint.sh', 'deploy/docker/maintenance/launcher.py',
                                                      'deploy/docker/maintenance/backup_config.py',
@@ -355,15 +356,16 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                  ['actions',
                                                   {'tuple': ['Begin needs Compliance guard evidence: every Compliance '
                                                              'deployment stopped at config.load, one row each with exactly the '
-                                                             'keys deployment_status and stopped_at (a row with any other key '
-                                                             'ends the run); COMPLIANCE_LEGAL_URL absent and both Legal tokens '
-                                                             'present; no railway config apply. And, as its own file '
-                                                             '(--production-export, round 18), a fresh full production export, '
-                                                             'more than 60 s after the writer PASS and right before or after '
-                                                             'the guard (round 21: both must show the same status and names of '
-                                                             'Compliance), equal to the closed-configuration state plus '
-                                                             "exactly the writer's names (all in variableNames, or all listed "
-                                                             'as plain names in stagedChanges if Railway shows them staged)',
+                                                             'keys deployment_status and stopped_at (a file of another shape '
+                                                             'is refused: correct it and begin again); COMPLIANCE_LEGAL_URL '
+                                                             'absent and both Legal tokens present; no railway config apply. '
+                                                             'And, as its own file (--production-export, round 18), a fresh '
+                                                             'full production export, more than 60 s after the writer PASS and '
+                                                             'right before or after the guard (round 21: both must show the '
+                                                             'same status and names of Compliance), equal to the '
+                                                             "closed-configuration state plus exactly the writer's names (all "
+                                                             'in variableNames, or all listed as plain names in stagedChanges '
+                                                             'if Railway shows them staged)',
                                                              'Staged diff contains exactly the writer names from '
                                                              'writer-state.json and nothing else (D04); approve; commit; close '
                                                              'evidence lists those staged names (compared with '
@@ -864,16 +866,17 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                     ['actions',
                                                      {'tuple': ['Begin needs Compliance guard evidence: every Compliance '
                                                                 'deployment stopped at config.load, one row each with exactly '
-                                                                'the keys deployment_status and stopped_at (a row with any '
-                                                                'other key ends the run); COMPLIANCE_LEGAL_URL absent and both '
-                                                                'Legal tokens present; no railway config apply. And, as its '
-                                                                'own file (--production-export, round 18), a fresh full '
-                                                                'production export, more than 60 s after the writer PASS and '
-                                                                'right before or after the guard (round 21: both must show the '
-                                                                'same status and names of Compliance), equal to the '
-                                                                "closed-configuration state plus exactly the writer's names "
-                                                                '(all in variableNames, or all listed as plain names in '
-                                                                'stagedChanges if Railway shows them staged)',
+                                                                'the keys deployment_status and stopped_at (a file of another '
+                                                                'shape is refused: correct it and begin again); '
+                                                                'COMPLIANCE_LEGAL_URL absent and both Legal tokens present; no '
+                                                                'railway config apply. And, as its own file '
+                                                                '(--production-export, round 18), a fresh full production '
+                                                                'export, more than 60 s after the writer PASS and right before '
+                                                                'or after the guard (round 21: both must show the same status '
+                                                                'and names of Compliance), equal to the closed-configuration '
+                                                                "state plus exactly the writer's names (all in variableNames, "
+                                                                'or all listed as plain names in stagedChanges if Railway '
+                                                                'shows them staged)',
                                                                 'Staged diff contains exactly the writer names from '
                                                                 'writer-state.json and nothing else (D04); approve; commit; '
                                                                 'close evidence lists those staged names (compared with '
@@ -1225,6 +1228,11 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'STOP_FILE': 'STOP',
                     'STOP_MARKERS': '.gate5-stops',
                     'NOTHING_DURABLE': 'NOTHING_DURABLE_TREAT_RUN_AS_STOPPED',
+                    'KEPT_NOWHERE': {'dict': [['this_run_is_stopped_but_no_place_kept_it',
+                                               'neither the disk nor the key store took this stop, so a later command may not '
+                                               'know of it. Give no further command on this run, whatever else this refusal '
+                                               'says: not now, not after a restart, and not when the disk or the keychain '
+                                               'works again. Call the coordinator']]},
                     'ENDS': {'dict': [['STOP_SEEN',
                                        {'tuple': ['operator', 'a STOP file, a marker, the key-store latch or a STOP record']}],
                                       ['STOP_COMMAND', {'tuple': ['operator', 'the typed `stop`']}],
@@ -1234,9 +1242,6 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                        {'tuple': ['operator', 'the sitting-1 run of an admission run is stopped']}],
                                       ['RAILWAY_CONFIG_APPLY_USED', {'tuple': ['fact', 'the guard says so']}],
                                       ['COMPLIANCE_STARTED_PAST_CONFIG_LOAD', {'tuple': ['fact', 'the guard says so']}],
-                                      ['GUARD_EVIDENCE_MALFORMED',
-                                       {'tuple': ['fact',
-                                                  "a file with a key of the guard's own that is no well-formed guard"]}],
                                       ['GUARD_EVIDENCE_UNDECODABLE',
                                        {'tuple': ['fact', 'the guard file is no text in any encoding (approved, round 6)']}],
                                       ['RECORD_UNCERTAIN',
@@ -1277,6 +1282,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'STOP_OF_A_PATH': 'nothing proves which run is here, so this stop holds for this path only. Leave the STOP '
                                       'file where it is, and give status again when the key store answers, or when the '
                                       'directory is back at its own place',
+                    'A_COPY': 'this directory is a copy of the one of run %s. Nothing done here stops that run: give `stop` in '
+                              'its own directory',
+                    'NOT_FOR_EVERY_RUN': 'NOT_FOR_EVERY_RUN',
                     'STAGED_EXTRA': {'dict': [['closed-configuration',
                                                {'set': ['backup_first_due_utc_seconds', 'converged_export',
                                                         'converged_values']}],
@@ -1560,6 +1568,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'KNOWN_MARK': {'re': '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{64}|[0-9a-f]{40}', 'flags': 32},
                     'STATE_MISSING': 'WRITER_STATE_MISSING',
                     'COMMISSION_GUARD_EXTRA': {'set': ['staged_on_compliance', 'unrelated_staged_changes']},
+                    'GUARD_ROW': {'set': ['deployment_status', 'stopped_at']},
                     'STOP_DEADLINE_SECONDS': 60.0,
                     'HALT_DEADLINE_SECONDS': 30.0,
                     'CANNOT_PRINT': 'CANNOT_PRINT',
@@ -1570,21 +1579,12 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                     'GUARD_KINDS': {'dict': [['compliance_guard', {'set': []}],
                                              ['commission_guard',
                                               {'set': ['staged_on_compliance', 'unrelated_staged_changes']}]]},
-                    'GUARD_FATAL_RAW': {'tuple': [{'tuple': [{'re': '"railway_config_apply_used"\\s*:(?!\\s*(?:false\\s*(?:[,}\\]]|\\Z)|(?:false|fals|fal|fa|f)?\\Z))',
-                                                              'flags': 32},
-                                                             'RAILWAY_CONFIG_APPLY_USED']},
-                                                  {'tuple': [{'re': '"stopped_at"\\s*:(?!\\s*(?:"config\\.load"\\s*(?:[,}\\]]|\\Z)|(?:"(?:config\\.load|config\\.loa|config\\.lo|config\\.l|config\\.|config|confi|conf|con|co|c)?)?\\Z))',
-                                                              'flags': 32},
-                                                             'COMPLIANCE_STARTED_PAST_CONFIG_LOAD']},
-                                                  {'tuple': [{'re': '"deployment_status"\\s*:(?!\\s*(?:"(?:CRASHED|FAILED|REMOVED)"\\s*(?:[,}\\]]|\\Z)|(?:"(?:CRASHED|REMOVED|CRASHE|FAILED|REMOVE|CRASH|FAILE|REMOV|CRAS|FAIL|REMO|CRA|FAI|REM|CR|FA|RE|C|F|R)?)?\\Z))',
-                                                              'flags': 32},
-                                                             'COMPLIANCE_STARTED_PAST_CONFIG_LOAD']}]},
                     'GUARD_KEY_NAMES': {'tuple': ['captured_at', 'compliance_deployments', 'compliance_variable_names',
                                                   'deployment_status', 'railway_config_apply_used', 'staged_on_compliance',
                                                   'stopped_at', 'unrelated_staged_changes']},
-                    'GUARD_SHARED_KEYS': {'set': ['captured_at', 'unrelated_staged_changes']},
-                    '_GUARD_MARKS': {'set': ['compliancedeployments', 'compliancevariablenames', 'deploymentstatus',
-                                             'railwayconfigapplyused', 'stagedoncompliance', 'stoppedat']},
+                    'GUARD_SHARED_KEYS': {'set': ['captured_at', 'deployment_status', 'unrelated_staged_changes']},
+                    '_GUARD_MARKS': {'set': ['compliancedeployments', 'compliancevariablenames', 'railwayconfigapplyused',
+                                             'stagedoncompliance', 'stoppedat']},
                     '_JSON_ESCAPE': {'re': '\\\\(u[0-9A-Fa-f]{4}|.)', 'flags': 48},
                     '_JSON_SIMPLE_ESCAPES': {'dict': [['b', '\x08'], ['f', '\x0c'], ['n', '\n'], ['r', '\r'], ['t', '\t']]},
                     'QUOTED': {'dict': [['"', {'re': '"((?:[^"\\\\]|\\\\.)*)"', 'flags': 48}],
@@ -1597,6 +1597,9 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                          {'re': '(?<!\\\\)(?=\'((?:[^"\\\'\\\\\\r\\n]|\\\\.){1,200})\'\\s{0,64}:)',
                                           'flags': 32}]]},
                     'KEY_PLACE': {'re': '(?:^|[\\r\\n{}\\[\\],"\\x27]|[0-9]|true|false|null)[ \\t]{0,64}\\Z', 'flags': 32},
+                    'NEAR_KEY': {'re': '(["\\x27])([^"\\x27\\\\\\r\\n]{1,200})\\1\\s{0,64}:', 'flags': 32},
+                    'GUARD_VALUE': {'re': '[\\s\\[]{0,64}(?:([Tt]rue|[0-9]{1,30})(?![\\w.])|"((?:[^"\\\\\\r\\n]|\\\\.){0,200})("|\\Z)|\\x27((?:[^\\x27\\\\\\r\\n]|\\\\.){0,200})(\\x27|\\Z)|([Tt]ru)\\Z)',
+                                    'flags': 32},
                     'STATED': {'re': '(?:\\A|(?<=[\\r\\n]))[^\\w\\\\\\r\\n]*"(railway_config_apply_used|stopped_at|deployment_status)"\\s{0,64}:\\s{0,64}(?:(true|1)\\b|"([^"\\\\\\r\\n]{1,200})")',
                                'flags': 32},
                     'NOT_A_GUARD': 'THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence',

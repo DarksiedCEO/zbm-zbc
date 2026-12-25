@@ -371,14 +371,19 @@ class GuardKeyNamesHalt(Exact, r4.Base):
         text = str({"compliance_deployments": [{"deployment_status": "RUNNING", "stopped_at": "listener"}],
                     "compliance_variable_names": ["COMPLIANCE_LEGAL_TOKEN"], "railway_config_apply_used": True,
                     "captured_at": captured_at()})
-        self.assertExact("GUARD_EVIDENCE_MALFORMED", self.begin_raw, text)
+        self.assertExact("RAILWAY_CONFIG_APPLY_USED", self.begin_raw, text)
         self.assertTrue(self.stopped())
 
-    def test_any_quoting_or_case_of_a_key_is_fatal(self):
-        for text in ("{'Railway-Config-Apply-Used': no", "{'STOPPED_AT': 'config.load'", '"deployment status" : CRASHED',
+    def test_any_quoting_or_case_of_a_key_is_seen(self):
+        """Round 22 (Q-b): a key alone ends nothing; what is stated behind it does."""
+        for text in ("{'Railway-Config-Apply-Used': no", "{'STOPPED_AT': 'config.load'", '"Compliance Deployments" : CRASHED',
                      '"captured_at" 2026-12-21, "stopped\\u0041t":'):
             with self.subTest(text):
-                self.assertEqual(sr.guard_fatal_scan(text.encode()), "GUARD_EVIDENCE_MALFORMED")
+                self.assertEqual(sr._guard_fatal_text(text), (None, True))
+        for text, code in (("{'Railway-Config-Apply-Used': True", "RAILWAY_CONFIG_APPLY_USED"), ("{'STOPPED_AT': 'listener'", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+                           ('"Compliance deployments": ["deployment status" : "RUNNING"', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"), ('"captured_at" 2026-12-21, "stopped\\u0041t": "api"', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD")):
+            with self.subTest(text):
+                self.assertEqual(sr.guard_fatal_scan(text.encode()), code)
         # round 20: a KEY is a quoted name with a colon after it. A name in a value or in running text is no key: refused, not ended
         for text in ("Railway-Config-Apply-Used: no", "deployment status = CRASHED", '{"note": "stopped_at and deployment_status were read"',
                      '["railway_config_apply_used", 1'):

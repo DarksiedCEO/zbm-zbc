@@ -155,7 +155,7 @@ class GuardText(r19f.Files):
                                  *[("deployment_status", '"%s"' % w, None) for w in ("CRASHED", "FAILED", "REMOVED", "BUILDING", "DEPLOYING", "INITIALIZING", "QUEUED", "WAITING")],
                                  *[("deployment_status", '"%s"' % w, PAST) for w in ("SUCCESS", "SLEEPING", "REMOVING", "NEW_WORD")], ("deployment_status", "1", None)):
             for start in ('a "word\n> ', 'a "word\r> ', 'a "word\n\u00a0'):
-                self.assertEqual(sr.guard_fatal_scan(('%s"%s": %s\n' % (start, key, value)).encode()), code, (start, key, value))
+                self.assertEqual(sr.guard_fatal_scan(('%s"%s": %s\n> "compliance_deployments": [\n' % (start, key, value)).encode()), code, (start, key, value))
         for text in ('"\n> \\ "stopped_at": "listener"', '"\nhe wrote "railway_config_apply_used": true', '"\n> he wrote: "stopped_at": "listener"', '"\n> \\"stopped_at\\": "listener"', '"\n> 7 "stopped_at" "listener"'):
             self.assertIsNone(sr.guard_fatal_scan(text.encode()), text)
 

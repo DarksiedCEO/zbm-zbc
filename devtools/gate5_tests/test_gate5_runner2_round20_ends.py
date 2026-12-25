@@ -39,7 +39,7 @@ NOBLOCK = lambda: patch.object(sr, "open_blockers", lambda n: [])  # noqa: E731
 # cause -> class. operator: a person said stop. fact: evidence that was read says something fatal. begun: a change that cannot be
 # taken back was started and its outcome is unknown. Round 22: damage is no cause.
 CAUSES = {"STOP_SEEN": "operator", "STOP_COMMAND": "operator", "OPERATOR_FAIL": "operator", "SIGNAL": "operator", "SITTING1_STOPPED": "operator",
-          "RAILWAY_CONFIG_APPLY_USED": "fact", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": "fact", "GUARD_EVIDENCE_MALFORMED": "fact",
+          "RAILWAY_CONFIG_APPLY_USED": "fact", "COMPLIANCE_STARTED_PAST_CONFIG_LOAD": "fact",
           "GUARD_EVIDENCE_UNDECODABLE": "fact", "RECORD_UNCERTAIN": "begun", "WRITER_UNFINISHED": "begun"}
 # every call that ends a run, and every one that makes a stop durable for a cause or a computed source: (function, as written)
 HALTS = {("Command.look_at_sitting1", "'SITTING1_STOPPED'"), ("Run._commit", "'RECORD_UNCERTAIN'"), ("Run._commit", "'STOP_SEEN'"), ("Run.append", "'STOP_SEEN'"),
@@ -47,9 +47,11 @@ HALTS = {("Command.look_at_sitting1", "'SITTING1_STOPPED'"), ("Run._commit", "'R
          ("_run_writer", "'WRITER_UNFINISHED'"), ("end_or_leave", "*ends"), ("guard_first", "fatal"), ("guard_first", "str(e)"),
          ("sitting1_bound.__enter__", "'SITTING1_STOPPED'"),
          ("_stop", "'STOP_COMMAND'"), ("stop_seen", "'STOP_SEEN'"), ("verify_pre", "str(e)")}
-SEEN = {("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"), ("latch_read", "found=('KEY_STORE',)"), ("load_chain", "found=('CHAIN',)"),
-        ("_key_store_first", "found=('CHAIN',)"), ("_key_store_first", "found=('KEY_STORE',)"), ("status.look", "found=tuple(found)"), ("_stop", "decided='STOP_COMMAND'"),
-        ("stop_without_the_records", "decided='STOP_COMMAND'")}  # round 21 (J6): the same typed stop; no record can be written
+SEEN = {("_close_locked", "decided='OPERATOR_FAIL'"), ("halt", "decided=cause"), ("latch_read", "found=('KEY_STORE',),of=run_id,who=who"), ("load_chain", "found=('CHAIN',)"),
+        ("_key_store_first", "found=('CHAIN',),of=x,who=who"), ("_key_store_first", "found=('KEY_STORE',),of=x,who=who"), ("_key_store_first", "who=who"),
+        ("status.look", "found=tuple(found),of=here[0].place or here[0].own,who=here[0]"), ("sitting1_is_stopped", "who=who"), ("Command.look_at_sitting1", "who=Owners(bound)"),
+        ("Run.sighted", "who=None if self.m is None else Owners(self.m['run_id'], self.m['run_id'])"), ("_stop", "decided='STOP_COMMAND'"),
+        ("stop_without_the_records", "decided='STOP_COMMAND',who=who")}  # round 21 (J6): the same typed stop; no record can be written
 
 
 def nodes(tree=TREE, where=()):
@@ -88,7 +90,7 @@ class OneFunctionEnds(unittest.TestCase):
                 if f in ("write_stop", "latch_stop", "_mark_stop", "set_stop") or (f == "append" and len(n.args) > 1 and getattr(n.args[1], "value", "") in ("STOP", "FAIL")):
                     writers[f].add(where)
         self.assertEqual(writers, {"write_stop": {"halt", "stop_without_the_records"}, "latch_stop": {"halt"}, "_mark_stop": {"stop_sighted"}, "append": {"halt"},
-                                   "set_stop": {"_key_store_first", "latch_stop", "stop_latched_read_only", "stop_without_the_records"}})  # a stop that is already seen gets its latch
+                                   "set_stop": {"latches", "latch_stop"}})  # a stop that is already seen gets its latch
 
     def test_every_except_clause(self):
         """Function -> what it catches and whether the exception goes on (raise) or is answered. A new one fails here."""
@@ -124,7 +126,7 @@ CLAUSES = {
     "Run.append": ["Refused answer"], "RunLock.__enter__": ["OSError raise"], "StopWatch.look": ["Refused answer"],
     "WriterQuestion.ask": ["BrokenPipeError raise"], "_begin": ["BaseException raise"], "_close": ["BaseException answer"],
     "_drop": ["FileNotFoundError answer", "OSError answer"], "_git": ["UnicodeDecodeError raise"],
-    "_guard_fatal_text": ["(ValueError, RecursionError) answer"], "_key_store_first": ["Refused answer", "Refused answer"],
+    "_guard_fatal_text": ["(ValueError, RecursionError) answer"], "_key_store_first": ["Refused answer", "Refused answer", "Refused answer"],
     "_kill_group": ["(ProcessLookupError, PermissionError) answer", "subprocess.TimeoutExpired answer"],
     "_mark_stop": ["FileExistsError answer", "OSError answer", "OSError answer"], "_run_writer": ["Refused raise", "Refused answer"],
     "_stop": ["Refused raise", "(Refused, OSError) answer"], "_there": ["OSError answer"],
@@ -141,12 +143,13 @@ CLAUSES = {
     "decisions_obj": ["freeze_plan.Refused raise"], "exists": ["FileNotFoundError answer"],
     "export_for": ["freeze_plan.Refused raise", "(KeyError, TypeError, AttributeError, ValueError, IndexError, OverflowError, RecursionError) raise"],
     "for_each": ["Refused raise"], "group_gone": ["ProcessLookupError answer", "PermissionError answer"],
-    "guard_first": ["Refused raise", "Refused raise"], "guard_shaped": ["Refused answer"], "guard_text": ["UnicodeDecodeError answer"],
+    "guard_faults.is_a_time": ["Refused answer"], "guard_first": ["Refused answer", "Refused raise"], "guard_text": ["UnicodeDecodeError answer"],
     "halt": ["(Refused, OSError) raise"], "instant_or_none": ["(ValueError, OverflowError) answer"],
     "interruptible.__enter__": ["BaseException raise"], "is_kind": ["(FileNotFoundError, NotADirectoryError) answer"],
-    "keep_plan": ["(Refused, OSError) answer"], "latch_stop": ["(Refused, OSError) answer"],
-    "load_evidence_full": ["Refused raise", "Exception raise"], "look_patiently": ["Refused raise"], "open_run": ["Refused raise"],
-    "plan_of": ["Refused raise"],
+    "keep_plan": ["(Refused, OSError) answer"], "latch_stop": ["(Refused, OSError) answer"], "latches": ["(Refused, OSError) answer"],
+    "load_evidence_full": ["Refused raise", "Exception raise"], "look_patiently": ["Refused raise"],
+    "marks_of_two": ["FileNotFoundError answer", "OSError answer"], "open_run": ["Refused raise"], "own_run": ["Refused answer", "Refused answer"],
+    "owners": ["Refused answer", "FileNotFoundError answer", "OSError answer"], "plan_of": ["Refused raise"],
     "read_fingerprint": ["(EOFError, UnicodeError) raise", "Refused raise", "(OSError, ValueError, AttributeError) raise"],
     "registry_check": ["Refused raise"], "registry_guard": ["OSError raise", "Refused raise"], "registry_is_sound": ["Refused raise"],
     "registry_locked": ["BlockingIOError raise"], "registry_state": ["(Refused, OSError) answer"],
@@ -158,11 +161,10 @@ CLAUSES = {
     "same_file": ["OSError answer"], "show": ["(OSError, ValueError) raise"], "signals_trapped.__enter__": ["ValueError answer"],
     "sitting1_bound.__enter__": ["Refused raise", "Refused raise"],
     "sitting1_held.__enter__": ["Refused raise", "OSError raise", "Refused raise", "OSError raise", "Refused raise", "BaseException raise"],
-    "sitting1_seen_stopped": ["(Refused, OSError) answer"], "state_is_here": ["Refused raise"], "state_read": ["OSError raise", "Refused raise"],
+    "state_is_here": ["Refused raise"], "state_read": ["OSError raise", "Refused raise"],
     "status": ["OSError answer", "Refused answer", "Refused answer", "Refused answer", "Refused answer", "OSError answer", "(Refused, OSError) answer", "Refused answer", "Refused answer"],
     "status.latch_of": ["(Refused, OSError) answer"], "status.look": ["Refused answer"], "still_here": ["FileNotFoundError answer", "OSError raise"],
     "stop": ["Refused raise", "Interrupted raise"], "stop_claims": ["(Refused, OSError, ValueError) answer"],
-    "stop_without_the_records": ["Refused answer", "OSError answer"],
     "strict_json": ["UnicodeDecodeError raise", "Refused raise", "(ValueError, RecursionError, MemoryError) raise"],
     "typed_instant": ["Refused raise"], "verify_close": ["Refused raise", "Exception raise"], "verify_pre": ["Refused raise", "Exception raise"],
     "write_stop": ["OSError answer"], "writer_state_check": ["OSError raise"], "writer_state_to_disk": ["OSError raise"],
@@ -516,6 +518,10 @@ class SmallTexts(r18.Base):
         self.assertEqual(sr.capacity_report.strict('{"a": [1]}'), {"a": [1]})
 
 
+def first_of(pairs):
+    return [k for k, _ in pairs]
+
+
 class GuardText(r13.LiveBase):
     """Correction 1: a byte-order mark is text; bytes that are no text in any encoding end the run (Andre, round 6)."""
 
@@ -528,7 +534,7 @@ class GuardText(r13.LiveBase):
             return refused(sr.main, ["begin", "secret-commit", "--run", str(self.run), "--plan", str(self.plan), "--evidence", str(f)]), sr.status(self.run)["stopped"]
 
     def test_each_kind_of_file(self):
-        """On the lost-run list: the guard's fatal facts, its wrong shape, and bytes that are no text."""
+        """On the lost-run list: the guard's fatal facts, and bytes that are no text. Not on it (Q-b): a wrong shape or damage alone."""
         good = json.dumps(T.guard()).encode()
         fatal, bom = good.replace(b'"railway_config_apply_used": false', b'"railway_config_apply_used": true'), b"\xef\xbb\xbf"
         self.assertNotEqual(good, fatal)
@@ -536,7 +542,9 @@ class GuardText(r13.LiveBase):
                 ("a mark and a fatal fact", bom + fatal, ("RAILWAY_CONFIG_APPLY_USED", True)),
                 ("a fatal fact", fatal, ("RAILWAY_CONFIG_APPLY_USED", True)),
                 ("no text", b"\xff\xfe\xfd" + b"\x80" * 20, ("GUARD_EVIDENCE_UNDECODABLE", True)),
-                ("cut off, one of its own keys", b'{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"', ("GUARD_EVIDENCE_MALFORMED", True)),
+                ("cut off, one of its own keys", b'{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.load"', ("EVIDENCE_MALFORMED", False)),
+                ("cut off, and a fact in it", b'{"compliance_deployments": [{"deployment_status": "SUCCESS", "stopped_at": "config.load"', ("COMPLIANCE_STARTED_PAST_CONFIG_LOAD", True)),
+                ("a wrong shape", json.dumps({**T.guard(), "note": 1}).encode(), ("GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN", False)),
                 ("cut off before any of its own", b'{"captured_at": "2026-12-2', ("EVIDENCE_MALFORMED", False)),
                 ("words of a guard, no key", b'{"note": "railway_config_apply_used was read', ("EVIDENCE_MALFORMED", False))):
             with self.subTest(name):
@@ -548,7 +556,7 @@ class GuardText(r13.LiveBase):
         for text, keys in (('{"a": 1, "b" : [2', ["a", "b"]), ("{'a': \"b: c\", 'd':", ["a", "d"]), ('"a\\u0062": 1', ["ab"]), ('"a" "b": 1', ["b"]),
                            ('"x: y', []), ("a: 1", []), ("", []), ('"' * 50001, [])):
             began = time.monotonic()
-            self.assertEqual(list(sr.paired_keys(text)), keys, text[:40])
+            self.assertEqual(first_of(sr.paired_keys(text)), keys, text[:40])
             self.assertLess(time.monotonic() - began, 1)
 
 

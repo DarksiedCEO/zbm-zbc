@@ -341,7 +341,7 @@ class StopAlwaysWorks(r18.Base):
         self.new_run("baseline")
         (self.run / "manifest.json").unlink()  # nor does the directory
         with patch.object(self.ks, "get_dir", side_effect=sr.Refused("KEYSTORE_READ_FAILED")):
-            self.assertEqual(self.typed_stop()[0], 3)  # round 23 (N11): give it again
+            self.assertEqual(self.typed_stop()[0], 3)  # round 23 (C4, N11): give it again
         self.assertIs(self.status()[1]["stopped"], True)
 
     def test_another_command_holds_the_run(self):

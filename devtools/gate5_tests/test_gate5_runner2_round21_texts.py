@@ -28,6 +28,7 @@ import test_gate5_runner2 as T  # noqa: E402
 import test_gate5_runner2_round18_rehearsal as r18r  # noqa: E402
 import test_gate5_runner2_round18_stop as r18  # noqa: E402
 import test_gate5_runner2_round19_files as r19f  # noqa: E402
+from test_gate5_runner2_round20_ends import first_of  # noqa: E402
 import test_gate5_runner2_round20_landed as landed  # noqa: E402
 import test_gate5_runner2_round20_running as run20  # noqa: E402
 import test_gate5_runner2_round21_claim as claim  # noqa: E402
@@ -201,9 +202,11 @@ class GuardReader(r19f.Files):
         self.assertLess(work('"\\') / work('"a": 1, '), 3)
 
     def test_one_character_less_or_more_anywhere(self):
+        """The fact is read unless the change stands in its own key or value, or between them (round 22, Q-b: such a file is refused, corrected and given again)."""
         self.at("secret-commit")
         text = json.dumps({**self.guard, "railway_config_apply_used": True})
-        for i in range(len(text)):
+        own = range(text.index('"railway_config_apply_used"') - 1, text.index("true") + 5)
+        for i in [i for i in range(len(text)) if i not in own]:
             self.assertIsNotNone(sr.guard_fatal_scan((text[:i] + text[i + 1:]).encode()), text[max(0, i - 9):i + 9])
             for more in ('"', "'", ",", "\\"):
                 self.assertIsNotNone(sr.guard_fatal_scan((text[:i] + more + text[i:]).encode()), (more, text[max(0, i - 9):i + 9]))
@@ -213,15 +216,15 @@ class GuardReader(r19f.Files):
                       '{"railway_config_apply_used": true}', 'he read "stopped_at": "listener"', ", 'deployment_status': 'SUCCESS'"):
             text = json.dumps({"limitations": [value], "x": 1})[:-1] + ",,}"
             self.assertIsNone(sr.guard_fatal_scan(text.encode()), value)
-        self.assertEqual(sr.guard_fatal_scan(repr({"a": 1, "railway_config_apply_used": True}).encode()), "GUARD_EVIDENCE_MALFORMED")
+        self.assertEqual(sr.guard_fatal_scan(repr({"a": 1, "railway_config_apply_used": True}).encode()), "RAILWAY_CONFIG_APPLY_USED")
         text = "say 'a': 1, 'b': 2 \"c\": 3 \"d\" \"e\": 4\n\"f\" : 5 true \"g\": 6 word \"h\": 7"
-        self.assertEqual(list(sr.placed_keys(text)), ["c", "e", "f", "g", "b"])
+        self.assertEqual(first_of(sr.placed_keys(text)), ["c", "e", "f", "g", "b"])
 
     def test_where_a_key_can_stand(self):
         for before, yes in (("", True), ("{", True), ("[1, ", True), ("}", True), ("] ", True), ("7 ", True), ("true ", True), ("null\t", True), ("x\n", True), ('"x" ', True),
                             ("word ", False), ("a: ", False), ("\\", False), ("(", False)):
             text = before + '"stopped_at" : 1'
-            self.assertEqual(list(sr.placed_keys(text)), ["stopped_at"] if yes else [], before)
+            self.assertEqual(first_of(sr.placed_keys(text)), ["stopped_at"] if yes else [], before)
 
     def test_the_work_grows_with_the_text_only(self):
         """Counted: how far the reader looks, not how long it takes. One kind of quote alone was looked for to the end of the text, each time."""
@@ -263,7 +266,7 @@ LAST_WORD = {
         EVIDENCE_REGISTRY_UNREADABLE:* RUN_DIR_UNREADABLE:* RUN_STATE_UNREADABLE:*""",
     "the class of an error, an exit status, or NOTHING_DURABLE": """
         CANNOT_PRINT:* EVIDENCE_MALFORMED:* NOT_READY:*:REHEARSAL_FAILED:* RECORD_LINK_ERROR_RUN_STOPPED:* TERMINAL_UNAVAILABLE:* WRITER_PREFLIGHT_NOTHING_BEGUN:* INIT_HALF_DONE_USE_A_NEW_RUN_DIRECTORY:*
-        RUN_STOPPED* RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY* SITTING1_STOPPED* STEP_FAILED_STOPPED:*:STOP_NOT_LATCHED:RUN_STOP_COMMAND_FIRST*""",
+        RUN_STOPPED* RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY* SITTING1_STOPPED* SITTING1_STOPPED:NOT_FOR_EVERY_RUN* STEP_FAILED_STOPPED:*:STOP_NOT_LATCHED:RUN_STOP_COMMAND_FIRST*""",
 }
 
 

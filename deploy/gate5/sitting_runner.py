@@ -155,8 +155,9 @@ STOPPED_STATUSES = frozenset({'CRASHED', 'FAILED', 'REMOVED'})
 # NEEDS_APPROVAL or REMOVING: these stay fatal, like a word of a running service.
 STILL_STARTING = frozenset({'BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING'})
 # A pre-check finding that the store may already be dirty, or that the IaC was applied, ends the run.
-GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED', 'GUARD_EVIDENCE_MALFORMED',
-                         'GUARD_EVIDENCE_UNDECODABLE'})
+# Round 22 (Q-b, Andre 2026-12-24 13:51 PT): a guard of a wrong shape is not among them: it is refused, corrected and given again.
+GUARD_FATAL = frozenset({'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', 'RAILWAY_CONFIG_APPLY_USED', 'GUARD_EVIDENCE_UNDECODABLE'})
+GUARD_MALFORMED = 'GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN'
 # Sitting-start image source check, enforced at baseline close: these files in the checkout the runner runs from
 # must be byte-identical to their f5fa44b6 versions (the pinned Compliance image's source commit). The image
 # filesystem itself is not inspected offline.
@@ -254,7 +255,17 @@ WRITER_BOOTSTRAP = (
 WRITER_FLAGS = ('exclusive-sitting', 'production-branch-pinned', 'manual-sealing', 'presence-manifest-current')
 
 class Refused(ValueError):
-    pass
+    """A refusal: its code, and `more`, the lines for the person who reads it. Round 23 (p5): a refusal that says NOTHING_DURABLE always brings the line that says what that means,
+    whoever raises it and whatever is wrapped around it: it is added here and nowhere else."""
+    lines = ()
+
+    @property
+    def more(self):
+        return [*self.lines, KEPT_NOWHERE] if NOTHING_DURABLE in str(self) and KEPT_NOWHERE not in self.lines else self.lines
+
+    @more.setter
+    def more(self, lines):
+        self.lines = lines
 
 def need(ok, code):
     if not ok:
@@ -544,8 +555,9 @@ STEPS = [
         'inventory'),
     step('secret-commit', 'operator', ['secret-provision'], ['Begin needs Compliance guard evidence: every Compliance '
                                                              'deployment stopped at config.load, one row each with '
-                                                             'exactly the keys deployment_status and stopped_at (a row '
-                                                             'with any other key ends the run); COMPLIANCE_LEGAL_URL '
+                                                             'exactly the keys deployment_status and stopped_at (a file '
+                                                             'of another shape is refused: correct it and begin '
+                                                             'again); COMPLIANCE_LEGAL_URL '
                                                              'absent and both Legal tokens present; no railway config '
                                                              'apply. And, as its own file (--production-export, '
                                                              'round 18), a fresh full production export, more than 60 s '
@@ -1178,6 +1190,8 @@ def entries(d):
 STOP_FILE = 'STOP'
 STOP_MARKERS = '.gate5-stops'
 NOTHING_DURABLE = 'NOTHING_DURABLE_TREAT_RUN_AS_STOPPED'
+KEPT_NOWHERE = {'this_run_is_stopped_but_no_place_kept_it': 'neither the disk nor the key store took this stop, so a later command may not know of it. Give no further command on this run, whatever '
+                'else this refusal says: not now, not after a restart, and not when the disk or the keychain works again. Call the coordinator'}
 
 
 # Round 20 (REDESIGN; H2, H3): the closed table of what may END a run. Everything else that goes wrong is a refusal that leaves
@@ -1196,7 +1210,6 @@ ENDS = {
     'SITTING1_STOPPED': ('operator', 'the sitting-1 run of an admission run is stopped'),
     'RAILWAY_CONFIG_APPLY_USED': ('fact', 'the guard says so'),
     'COMPLIANCE_STARTED_PAST_CONFIG_LOAD': ('fact', 'the guard says so'),
-    'GUARD_EVIDENCE_MALFORMED': ('fact', "a file with a key of the guard's own that is no well-formed guard"),
     'GUARD_EVIDENCE_UNDECODABLE': ('fact', 'the guard file is no text in any encoding (approved, round 6)'),
     'RECORD_UNCERTAIN': ('begun', 'a record announced in the key store that did not land, or a write a crash left half done'),
     'WRITER_UNFINISHED': ('begun', 'the writer was released, or left a state file, and did not finish'),
@@ -1255,9 +1268,10 @@ def _mark_stop(marker, where):
         return False
 
 class Sighting:
-    """A stop that was seen (or decided). durable: every marker is on disk. layers: what holds it, by name."""
-    def __init__(self, durable, layers=()):
-        self.durable, self.layers = durable, tuple(layers)
+    """A stop that was seen (or decided). durable: every marker is on disk. layers: what holds it, by name. held: the same for each run it counts for (none: only the path).
+    unsure: a marker could not be looked at, so that a run that is not in `held` may be stopped too."""
+    def __init__(self, durable, layers=(), held=None, unsure=False):
+        self.durable, self.layers, self.held, self.unsure = durable, tuple(layers), held or {}, unsure
 
 def _there_by_path(p):
     """_there, whatever directory is locked: what stands at the path now."""
@@ -1269,25 +1283,60 @@ def _there_by_path(p):
     except OSError:
         return None
 
-def stop_sighted(d, where, decided=False, found=(), run_id=None):
-    """None if the run directory `d` has no STOP file and no marker (looked at in that order); otherwise a Sighting, with the
-    markers already on disk (or .durable False: every caller then says NOTHING_DURABLE). decided: this command itself
-    stops the run, for this cause (halt, a typed FAIL or STOP; a row of ENDS). found: the computed sources that say the run is stopped
-    (round 19). Round 20: a place that cannot be looked at is neither: STOP_UNREADABLE refuses, unless another place says yes. Round 22: run_id: of the run that is PROVEN
-    to be this path's (else the one key_store_first proved under this lock, else only the path's own marker is looked at and written: an id read from a manifest
-    nobody verified is another run's as easily, L5, L6). The operator's STOP file counts in the run's own directory and in what stands at its path (L2)."""
+class Owners:
+    """Round 23 (N12): the runs for which a stop counts that is seen or said at one directory. place: the run the key store's anchor of this path names, whatever stands there.
+    own: the run whose very directory this is. unproven: what could not be asked, or proves nothing: nobody may be told that everybody is stopped. copy_of: the run of which this
+    directory is a copy (its key proves the manifest, the inode is another): no owner, and said to be none."""
+    def __init__(self, place=None, own=None, unproven=(), copy_of=None, anchor=None, error=None):
+        self.place, self.own, self.unproven, self.copy_of, self.anchor, self.error = place, own, tuple(unproven), copy_of, anchor, error
+        self.runs = tuple(dict.fromkeys(x for x in (own, place) if x is not None))
+
+NOBODY = Owners()  # before the key store is asked: only the path itself
+
+def marks_of_two():
+    """The names of the markers that hold one stop for two runs at once (a single file: no crash can come between the two). None: no answer."""
+    try:
+        return [n for n in os.listdir(PRIVATE_ROOT.resolve() / STOP_MARKERS) if '+' in n]
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+
+def together(seen):
+    """Several sightings of one look as one, or None."""
+    seen, held = [x for x in seen if x is not None], {}
+    for x in seen:
+        for run, layers in x.held.items():
+            held[run] = held.get(run, []) + [n for n in layers if n not in held.get(run, [])]
+    return Sighting(all([x.durable for x in seen]), dict.fromkeys([n for x in seen for n in x.layers]), held, any([x.unsure for x in seen])) if seen else None
+
+def stop_sighted(d, where, decided=False, found=(), who=None, of=None):
+    """None if nothing here says that a run is stopped; otherwise a Sighting, with the markers already on disk (or .durable False: every caller then says NOTHING_DURABLE).
+    decided: this command itself stops the run, for this cause (halt, a typed FAIL or STOP; a row of ENDS). found: the computed sources that say so (round 19), of the run `of`
+    (else of every owner). Round 20: a place that cannot be looked at is neither: STOP_UNREADABLE refuses, unless another place says yes.
+    Round 23 (N12): who: the owners (else the ones key_store_first proved under this lock, else NOBODY: only the path). Whose stop it is, is decided here and nowhere else:
+      - a STOP file in the directory (or in what stands at its path, L2) and a word this command decided: every owner;
+      - the marker of the path: the run whose place it is (a run whose directory is here for a while is not meant); a marker run-X, and what was found of X: X.
+    A word for two runs is one file first, that names both (C1), then each run's own marker."""
     need(decided is False or decided in ENDS, 'CAUSE_WITHOUT_A_ROW')
-    base, run_id = PRIVATE_ROOT.resolve() / STOP_MARKERS, run_id or _BOUND.get(str(d))
-    markers = [base / dir_id(d)] + ([] if run_id is None else [base / ('run-' + run_id)])
+    base, who, path = PRIVATE_ROOT.resolve() / STOP_MARKERS, who or _BOUND.get(str(d)) or NOBODY, dir_id(d)
     files = [_there(Path(d) / STOP_FILE)] + ([_there_by_path(Path(d) / STOP_FILE)] if str(d) in _HELD_DIRS else [])
-    looks = files + [_there(m) for m in markers]
-    filed = any(files)
-    if not (any(looks) or decided or found):
-        if None in looks:
+    here, joint = _there(base / path), marks_of_two()
+    single = {x: _there(base / ('run-' + x)) for x in who.runs}
+    both = {x for n in joint or () for x in n.split('+')}
+    word, at_path = any(files) or bool(decided), here is True or path in both
+    held = {x for x in who.runs if word or single[x] or 'run-' + x in both or (x == who.place and at_path) or (found and of in (None, x))}
+    if not (held or word or at_path or (found and not who.runs)):
+        if None in (*files, here, joint, *single.values()):
             raise Refused(STOP_UNREADABLE)
         return None
-    durable = all([_mark_stop(m, where) for m in markers])
-    return Sighting(durable, (['STOP_FILE'] if filed else []) + (['MARKER'] if durable else []) + sorted(found))
+    first = [base / '+'.join([path, *('run-' + x for x in who.runs)])] if word and len(who.runs) == 2 else []
+    marks = {x: ([base / path] if x == who.place else []) + [base / ('run-' + x)] for x in who.runs if x in held}
+    alone = [base / path] if word or not held else []
+    done = {m: _mark_stop(m, where) for m in dict.fromkeys([*first, *alone, *[m for ms in marks.values() for m in ms]])}
+    layers = lambda ok, found=found: (['STOP_FILE'] if any(files) else []) + (['MARKER'] if ok else []) + sorted(found)  # noqa: E731
+    return Sighting(all(done.values()), layers(all(done.values())), {x: layers(all([done[m] for m in ms]), found if of in (None, x) else ()) for x, ms in marks.items()},
+                    None in (joint, *single.values()))
 
 def damaged(name):
     """What the operator does about a file of the run that is not what the runner wrote (round 22). The commands say it of ALL files at once (all_damage)."""
@@ -1598,57 +1647,111 @@ def key_store_first(d, ks):
     return state_read(lambda: _key_store_first(d, ks))
 
 def _key_store_first(d, ks):
-    known = types.SimpleNamespace(anchor=ks.get_dir(dir_id(d)), run_id=None, head=None, key=None, latched=False, seen=None)
-    bound = None if known.anchor is None else DIR_ANCHOR.fullmatch(known.anchor)
-    unanswered, seq, head_sha = [Refused('RUN_DIR_ANCHOR_INVALID')] if known.anchor is not None and bound is None else [], 0, None
-    known.run_id = run_id = proven_here(d, ks) if bound is None else bound.group(1)
-    if run_id is None:
-        if unanswered:
-            raise unanswered[0]
-        return known
+    who = owners(d, ks)
+    main = who.place or who.own
+    known = types.SimpleNamespace(anchor=who.anchor, who=who, run_id=main, head=None, key=None, latched=False, seen=None, latches={})
+    seen = []
     if str(d) in _HELD_DIRS:
-        _BOUND[str(d)] = run_id
-    known.latched = latch_read(d, run_id, ks)
-    try:
-        known.head = ks.get_head(run_id)
-        seq, head_sha, status = parse_head(known.head)
-        if status in ('STOP', 'FAIL'):
-            known.seen = stop_sighted(d, 'KEY_STORE_HEAD:' + status, found=('KEY_STORE',), run_id=run_id)
-    except Refused as e:  # said below: an item that is gone hides no stop a file of the run proves (L12)
-        unanswered.append(e)
-    need(bound is None or int(bound.group(3)) == os.stat(held(d)).st_ino, NOT_THE_RUNS_DIRECTORY)
-    try:
-        known.key = ks.get_key(run_id)
-    except Refused as e:
-        unanswered.append(e)
-    names = names_in(d)
-    if own_end(d, names, known.key, run_id) or (seq and unlanded(d, names, seq, head_sha)):
-        known.seen = stop_sighted(d, 'CHAIN', found=('CHAIN',), run_id=run_id)
-    if not known.latched:  # also a STOP file or a marker alone: with the latch nothing that happens to the files can erase it (L1)
-        with contextlib.suppress(Refused, OSError):
-            if known.seen or stop_sighted(d, 'STOP_SEEN', run_id=run_id):
-                ks.set_stop(run_id)
-                known.latched = True
-    if unanswered:
-        raise unanswered[0]
+        _BOUND[str(d)] = who
+    names, errors = None, {x: [] for x in who.runs}
+    for x in who.runs:  # each for itself: what gives no answer for one hides nothing of the other
+        seq, head_sha, key = 0, None, None
+        try:
+            known.latches[x] = 'SET' if latch_read(d, x, ks, who) else 'NOT_SET'  # read once: `latches` below does not ask again
+        except Refused as e:
+            errors[x].append(e)
+            known.latches[x] = unread(e)
+            continue
+        try:
+            head = ks.get_head(x)
+            seq, head_sha, status = parse_head(head)
+            if status in ('STOP', 'FAIL'):
+                seen.append(stop_sighted(d, 'KEY_STORE_HEAD:' + status, found=('KEY_STORE',), of=x, who=who))
+            known.head = head if x == main else known.head
+        except Refused as e:  # said below: an item that is gone hides no stop a file of the run proves (L12)
+            errors[x].append(e)
+        if x != who.own:
+            continue
+        try:
+            key = ks.get_key(x)
+            known.key = key if x == main else known.key
+        except Refused as e:
+            errors[x].append(e)
+        names = names_in(d) if names is None else names
+        if own_end(d, names, key, x) or (seq and unlanded(d, names, seq, head_sha)):
+            seen.append(stop_sighted(d, 'CHAIN', found=('CHAIN',), of=x, who=who))
+    known.seen = together(seen)
+    with contextlib.suppress(Refused, OSError):  # also a STOP file or a marker alone: with the latch nothing that happens to the files can erase it (L1)
+        seen.append(stop_sighted(d, 'STOP_SEEN', who=who))
+        known.latches = latches(d, who, ks, together(seen), known.latches)
+    known.latched = known.latches.get(main) == 'SET'
+    need(who.place is None or who.place == who.own, NOT_THE_RUNS_DIRECTORY)
+    for e in ([who.error] if who.error is not None else []) + errors.get(main, []):
+        raise e
     return known
 
-def named_run(d, ks):
-    """The id of the run the key store's anchor of this path names, or None: for a caller without the lock."""
-    bound = DIR_ANCHOR.fullmatch(ks.get_dir(dir_id(d)) or '')
-    return None if bound is None else bound.group(1)
+def owners(d, ks):
+    """Round 23 (N12): the ONE answer to whose stop a stop at this directory is. A file claims nothing by itself (L5, L6): the run of the manifest here is an owner only if that run's
+    key proves the manifest and the anchor of its own home names this very directory (its inode); before that anchor is written, path and inode of the proven manifest."""
+    place = anchor = error = None
+    unproven = []
+    try:
+        anchor = ks.get_dir(dir_id(d))
+        bound = DIR_ANCHOR.fullmatch(anchor or '')
+        need(anchor is None or bound is not None, 'RUN_DIR_ANCHOR_INVALID')
+    except Refused as e:
+        error, bound = e, None
+        unproven.append(str(e))
+    try:
+        ino = os.stat(held(d)).st_ino
+    except FileNotFoundError:
+        ino = None
+    except OSError as e:
+        ino = None
+        unproven.append('RUN_DIR_UNREADABLE:' + type(e).__name__)
+    if bound is not None:
+        place = bound.group(1)
+        if ino is not None and int(bound.group(3)) == ino:
+            return Owners(place, place, (), None, anchor)
+    if ino is None:
+        return Owners(place, None, unproven, None, anchor, error)
+    own, copy_of, why, at_home = own_run(d, ks)
+    return Owners(place, own, () if own is not None and (error is None or at_home) else unproven + why, copy_of, anchor, error)
 
-def proven_here(d, ks):
-    """The run id of the manifest here, if this run's key proves the manifest and this is the run's very directory; else None. Under another name too (rt-labyrinth r_stop of round
-    19): the key store's anchor of the manifest's own path then names this run and this inode. A copy has another inode."""
-    with contextlib.suppress(Refused):
+def own_run(d, ks):
+    """(the run whose very directory this is, or None; the run it is a copy of, or None; why nothing is proven; whether this is that run's own place)."""
+    try:
         m, _ = _load_manifest(d)
-        if m is not None and mac_ok(ks.get_key(m['run_id']), m):
-            own = DIR_ANCHOR.fullmatch(ks.get_dir(path_key(m['run_dir'])) or '')
-            if own is None or (own.group(1), int(own.group(3))) != (m['run_id'], os.stat(held(d)).st_ino):
-                bound_here(d, m)
-            return m['run_id']
-    return None
+        if m is None:
+            return None, None, ['MANIFEST_MISSING'] if any([RECORD_FILE.fullmatch(n) for n in names_in(d)]) else [], False
+        need(mac_ok(ks.get_key(m['run_id']), m), 'MANIFEST_HMAC_INVALID')
+        home = DIR_ANCHOR.fullmatch(ks.get_dir(path_key(m['run_dir'])) or '')
+    except Refused as e:
+        return None, None, [str(e)], False
+    if home is not None and (home.group(1), int(home.group(3))) == (m['run_id'], os.stat(held(d)).st_ino):
+        return m['run_id'], None, [], path_key(m['run_dir']) == dir_id(d)
+    try:
+        bound_here(d, m)
+    except Refused:
+        return None, m['run_id'], [], False
+    return m['run_id'], None, [], True
+
+def unread(e):
+    return 'UNREADABLE:' + credential_plan.shortened(safe_text(e if isinstance(e, Refused) else type(e).__name__), 80)
+
+def latches(d, who, ks, sighting, known=()):
+    """The key-store latch of every owner: 'SET', 'NOT_SET', or 'UNREADABLE:<why>'. The ONE place where a stop that was seen or typed gets its latches (halt: latch_stop)."""
+    out = dict(known)
+    for x in who.runs:
+        try:
+            if x not in out:
+                out[x] = 'SET' if latch_read(d, x, ks, who) else 'NOT_SET'
+            if out[x] == 'NOT_SET' and sighting is not None and x in sighting.held:
+                ks.set_stop(x)
+                out[x] = 'SET'
+        except (Refused, OSError) as e:
+            out[x] = unread(e)
+    return out
 
 def own_record(d, name, key, run_id):
     """The record in this file if this run's key proves it, else None: a file of another run, an empty one, one that cannot be read."""
@@ -1932,8 +2035,8 @@ class Run:
     def stopped(self):
         return self.chain.stopped or self.latched or self.sighted('STOP_SIGHTED') is not None
     def sighted(self, where, **more):
-        """stop_sighted for this run: its id is proven (the manifest's HMAC)."""
-        return stop_sighted(self.d, where, run_id=self.m['run_id'] if self.m is not None else None, **more)
+        """stop_sighted for this run: loaded, so this is its own directory at its own place (bound_here, the manifest's HMAC)."""
+        return stop_sighted(self.d, where, who=None if self.m is None else Owners(self.m['run_id'], self.m['run_id']), **more)
     def head_code(self):
         return (self.chain.head_sha if self.m is not None else ZERO)[:8]
     def status(self, name):
@@ -2489,17 +2592,22 @@ class sitting1_held:
 
 def sitting1_seen_stopped(d1):
     """Round 19 (rt-inquisitor p5): a STOP file or marker of sitting 1, seen without its lock and without the key store: durable
-    first, its latch as far as the key store answers, then the refusal."""
+    first, then for every run it counts for (N12), then the refusal."""
     sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN')
-    if sighting is None:
-        return
-    latched = False
-    try:
-        run_id = named_run(d1, keystore())  # round 22 (L5): the run the anchor of this path names, not the one a file here names
-        latched = run_id is not None and stop_latched_read_only(d1, run_id, keystore(), sighting)
-    except (Refused, OSError):
-        pass  # the marker holds it; the next command of sitting 1 writes the latch and the records
-    raise Refused('SITTING1_STOPPED' + undurable(sighting, latched))
+    if sighting is not None:
+        raise sitting1_is_stopped(d1, sighting)
+
+def sitting1_is_stopped(d1, sighting, bound=None):
+    """The refusal. bound: the id this admission run's manifest names, for when the key store does not answer. It says which other run this stop reaches, or may not reach."""
+    who = NOBODY
+    with contextlib.suppress(Refused, OSError):
+        who = owners(d1, keystore())
+        if who.place is None and bound is not None:
+            who = Owners(bound, who.own, who.unproven, who.copy_of, who.anchor, who.error)
+        sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', who=who) or sighting
+    latched = latches(d1, who, keystore(), sighting)
+    lines, everyone = whose_stop(who, sighting, latched)
+    return refused_with('SITTING1_STOPPED' + ('' if everyone else ':' + NOT_FOR_EVERY_RUN) + undurable(sighting, latched.get(who.place or who.own) == 'SET'), [{**lines, 'directory': 'sitting 1'}] if away(who) else ())
 
 def _sitting1_read(d1, target):
     ks = keystore()
@@ -2512,8 +2620,9 @@ def _sitting1_read(d1, target):
     chain = load_chain(d1, m1, m1_sha, key, ks.get_head(m1['run_id']), ks)
     # Round 17/18/19: a stop seen in sitting 1, whatever its source, stops sitting 1 durably too (marker and latch).
     need(known.run_id == m1['run_id'], 'RUN_DIR_ANCHOR_MISMATCH')
-    stop_latched_read_only(d1, m1['run_id'], ks, stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', run_id=m1['run_id']))
-    need(stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', run_id=m1['run_id']) is None, 'SITTING1_STOPPED')
+    sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN')
+    held_by = latches(d1, known.who, ks, sighting)[m1['run_id']]
+    need(sighting is None and held_by == 'NOT_SET', 'SITTING1_STOPPED' if sighting is not None or held_by == 'SET' else 'KEYSTORE_READ_FAILED')
     state = chain_state(chain)
     need(all(state.get(n) == 'PASS' for n in SITTING_STEPS), 'SITTING1_NOT_COMPLETE')
     t1, t = m1['target'], target
@@ -2809,6 +2918,31 @@ def next_of(name, writer):
 
 STOP_OF_A_PATH = ('nothing proves which run is here, so this stop holds for this path only. Leave the STOP file where it is, and give status again when the key store answers, or when the '
                   'directory is back at its own place')
+A_COPY = 'this directory is a copy of the one of run %s. Nothing done here stops that run: give `stop` in its own directory'
+NOT_FOR_EVERY_RUN = 'NOT_FOR_EVERY_RUN'  # status "stopped": a stop is here, and a run it is meant for is not held by it, or could not be asked
+
+def away(who):
+    """Whether this is anything but one proven run in its own directory at its own place (or a directory without a run)."""
+    return bool(who.unproven) or who.place != who.own or who.copy_of is not None
+
+def whose_stop(who, sighting, latched):
+    """Round 23 (N12): what a screen says about WHOM a stop holds: every run by the first characters of its id, and what is missing. `everyone`: whether nothing is missing."""
+    held = {x: [n for n in sighting.held.get(x, ()) if n != 'KEY_STORE'] + (['KEY_STORE'] if latched.get(x) == 'SET' else []) for x in who.runs} if sighting is not None else {}
+    held = {x: names for x, names in held.items() if names}
+    durable = [x for x, names in held.items() if set(names) - {'STOP_FILE'} or not away(who)]  # at home the file alone counts too: NOTHING_DURABLE says it
+    missing = [x for x in who.runs if x not in durable]
+    out = {'stop_held_for': {x[:8]: names for x, names in held.items()}}
+    if not who.runs:
+        out['this_path_only'] = STOP_OF_A_PATH
+    if missing:
+        out['not_stopped'] = {'runs': [x[:8] for x in missing], 'how': 'this stop does not hold these runs. A stop of one of them is given in its own directory at its own place'}
+    if who.copy_of is not None:
+        out['a_copy'] = A_COPY % who.copy_of[:8]
+    if who.unproven:
+        out['could_not_be_asked'] = {'why': [credential_plan.shortened(safe_text(x), 80) for x in who.unproven], 'how':
+                                     'nobody can say yet whether the run whose directory this is, is stopped. Leave the STOP file in it, do not go on with any run in it, and give '
+                                     '`stop` again when the key store answers, or when the directory is back at its own place'}
+    return out, not missing and not who.unproven and (bool(who.runs) or who.copy_of is None)
 
 def status(d):
     """Round 4: taken under a SHARED lock, so it never reads a transition half written (no false INVALID while a
@@ -2817,7 +2951,7 @@ def status(d):
     Round 19: stopped is true, false, or "UNKNOWN" (the key store, the registry or the directory gave no answer): exit 2 for
     true and UNKNOWN, BUSY too. Every source that says "stopped" is durable before this returns; the last act is a look.
     stop_held_by names every layer that holds the stop."""
-    where, kind_of, found, unknown, proven = 'STOP_SEEN_BY_STATUS', [None], set(), [], []
+    where, kind_of, found, unknown, here = 'STOP_SEEN_BY_STATUS', [None], set(), [], [NOBODY]
     steps = lambda state: [{'step': n, 'status': state.get(n, 'NOT_STARTED')}
                            for n in (KIND_STEPS[kind_of[0]] if kind_of[0] else [s['name'] for s in STEPS])]
     named = lambda e: safe_text(e if isinstance(e, Refused) else type(e).__name__)  # noqa: E731
@@ -2825,37 +2959,42 @@ def status(d):
     def look():
         """A stop seen, or None; a STOP file that cannot be looked at makes the answer UNKNOWN (round 20)."""
         try:
-            return stop_sighted(d, where, found=tuple(found))
+            return stop_sighted(d, where, found=tuple(found), of=here[0].place or here[0].own, who=here[0])
         except Refused:
             unknown.append('stop')
             return None
     look()  # round 18: before the lock, durable whatever follows
 
     def latch_of(which):
-        """The latch, always asked for when a run is proven to be here (which(): its id): a key store that does not answer is UNREADABLE, never NOT_READ."""
+        """The latch, always asked for when a run is proven to be here (which(): the owners): a key store that does not answer is UNREADABLE, never NOT_READ. Every owner's latch
+        is asked and, for a stop seen here, set; the answer is the one of the run of this place (else of this directory)."""
         try:
-            run_id = which()
-            if run_id is None:
-                return 'NOT_READ'  # no run yet, or nothing says which one: there is no latch to ask for
-            proven.append(run_id)
-            if not stop_latched_read_only(d, run_id, keystore(), look()):
-                return 'NOT_SET'
-            found.add('KEY_STORE')
-            return 'SET'
+            here[0] = which()
+            held_by.update(latches(d, here[0], keystore(), look()))
+            if any([x.startswith('UNREADABLE') for x in held_by.values()]) or here[0].error is not None:
+                unknown.append('latch')
+            main = here[0].place or here[0].own
+            if held_by.get(main) == 'SET':
+                found.add('KEY_STORE')
+            return unread(here[0].error) if here[0].error is not None else held_by.get(main, 'NOT_READ')  # no run yet, or nothing says which one: there is no latch to ask for
         except (Refused, OSError) as e:
             unknown.append('latch')
-            return 'UNREADABLE:' + credential_plan.shortened(named(e), 80)
+            return unread(e)
 
     def answered(out, latch):
-        sighting = look()
-        out['stopped'] = True if sighting is not None else 'UNKNOWN' if unknown else False
+        sighting, who = look(), here[0]
+        lines, everyone = whose_stop(who, sighting, held_by)
+        out['stopped'] = ('UNKNOWN' if unknown else False) if sighting is None else True if everyone else NOT_FOR_EVERY_RUN
         # Round 22: with no run proven the marker is of this path alone; it does not go with a directory that is moved.
-        layers = [] if sighting is None else [x if proven or x != 'MARKER' else 'MARKER_OF_THIS_PATH' for x in sighting.layers]
-        if 'MARKER_OF_THIS_PATH' in layers:
-            out['this_path_only'] = STOP_OF_A_PATH
+        layers = [] if sighting is None else [x if who.runs or x != 'MARKER' else 'MARKER_OF_THIS_PATH' for x in sighting.layers]
+        if 'SET' in held_by.values() and sighting is not None and 'KEY_STORE' not in layers:
+            layers.append('KEY_STORE')
+        if sighting is not None and (away(who) or not who.runs):
+            out.update(lines)
         out['stop_held_by'] = [] if sighting is None else layers + (
-            [] if sighting.durable or latch == 'SET' else [NOTHING_DURABLE])
+            [] if sighting.durable or 'SET' in held_by.values() else [NOTHING_DURABLE])
         return out
+    held_by = {}
     try:
         lock = RunLock(d, shared=True)
         lock.__enter__()
@@ -2866,9 +3005,9 @@ def status(d):
         try:  # the wait took up to STATUS_LOCK_WAIT_SECONDS: latch_of and answered look again
             m, _ = load_manifest(d)
             kind_of[0] = m['kind'] if m is not None else None
-            latch = latch_of(lambda: named_run(d, keystore()))
+            latch = latch_of(lambda: owners(d, keystore()))
         except Refused as e:
-            latch = 'UNREADABLE:' + credential_plan.shortened(named(e), 80)
+            latch = unread(e)
             unknown.append('manifest')
         return answered({'stopped': None, 'chain': 'BUSY', 'tail': None, 'steps': steps({}), 'stop_latch': latch}, latch)
     try:
@@ -2932,7 +3071,7 @@ def status(d):
                     unknown.append('sitting1')
             if sitting1 == 'BINDING_BROKEN:SITTING1_CHANGED':
                 unknown.append('sitting1')
-        latch = latch_of(lambda: known.run_id if known is not None else named_run(d, keystore()))
+        latch = latch_of(lambda: known.who if known is not None else owners(d, keystore()))
         out = {'stopped': None, 'chain': chain_ok, 'tail': tail, 'kind': kind_of[0], 'steps': steps(state),
                'registry': registry, 'stop_latch': latch}
         if repair:
@@ -5149,38 +5288,52 @@ def ledger_unchanged(led, frozen):
 COMMISSION_GUARD_EXTRA = frozenset({'staged_on_compliance', 'unrelated_staged_changes'})
 
 def guard_fatal_first(ev, extra=frozenset()):
-    """Round 6: the guard evidence of secret-commit and compliance-commission is parsed strictly FIRST, and any
-    schema or type failure is itself fatal (GUARD_EVIDENCE_MALFORMED: STOP), like the fatal facts that follow
-    (railway_config_apply_used must be the JSON boolean false; every deployment row stopped at config.load with a
-    stopped status). A truthy non-boolean config-apply value is malformed, hence fatal. Round 22 (Q-f): when the ONLY fault is a deployment that is still
+    """Round 6: the guard evidence of secret-commit and compliance-commission is judged FIRST. Round 22 (Q-b): a wrong shape is a plain refusal that names each fault (a fatal
+    fact in such a file ends the run all the same: guard_first). In a well-formed guard railway_config_apply_used must be false, and every deployment row
+    stopped at config.load with a stopped status. Q-f: when the ONLY fault is a deployment that is still
     starting (it stopped nowhere yet), the refusal is plain (it is not in GUARD_FATAL): nothing begun, the run goes on."""
-    need(guard_shaped(ev, extra), 'GUARD_EVIDENCE_MALFORMED')
+    faults = guard_faults(ev, extra)
+    if faults:
+        raise refused_with(GUARD_MALFORMED, faults)
     need(ev['railway_config_apply_used'] is False, 'RAILWAY_CONFIG_APPLY_USED')
     starting = [x for x in ev['compliance_deployments'] if x['deployment_status'] in STILL_STARTING and x['stopped_at'] in ('', 'config.load')]
     need(all(x in starting or x['stopped_at'] == 'config.load' and x['deployment_status'] in STOPPED_STATUSES
              for x in ev['compliance_deployments']), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD')
     need(not starting, 'COMPLIANCE_IS_STILL_STARTING:WAIT_AND_READ_THE_GUARD_AGAIN')
 
-def guard_shaped(ev, extra):
-    """Whether ev is a well-formed guard: exactly its keys, each with its type."""
-    ok = type(ev) is dict and set(ev) == GUARD_KEYS | extra
-    if ok:
-        deps, names, applied = ev['compliance_deployments'], ev['compliance_variable_names'], ev['railway_config_apply_used']
-        ok = (type(applied) is bool and type(deps) is list and type(names) is list
-              and all(type(x) is dict and set(x) == {'deployment_status', 'stopped_at'}
-                      and all(type(v) is str for v in x.values()) for x in deps)
-              and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in names) and len(names) == len(set(names)))
-    if ok:
-        # Round 8 (rt-inquisitor claim-falsified checklist:669): the right shape is not enough; an impossible
-        # instant (2026-02-30T...) is malformed guard evidence too, hence fatal.
-        ok = type(ev['captured_at']) is str and ISO_INSTANT.fullmatch(ev['captured_at']) is not None
+GUARD_ROW = frozenset({'deployment_status', 'stopped_at'})
+
+def guard_faults(ev, extra):
+    """What is wrong with the shape of a guard, one line each; empty: exactly its keys, each with its type."""
+    if type(ev) is not dict:
+        return [{'wrong': 'the file is no JSON object'}]
+    quoted = lambda names: [credential_plan.outside(n) for n in sorted(names)][:8]  # noqa: E731
+    keys, out = GUARD_KEYS | extra, []
+    if set(ev) != keys:
+        out.append({'wrong': 'the keys of the file', 'missing': sorted(keys - set(ev)), 'not_a_key_of_this_guard': quoted(set(ev) - keys)})
+
+    def is_a_time(v):
         try:
-            ok = ok and canonical_instant(ev['captured_at']) is not None
+            return canonical_instant(v) is not None
         except Refused:
-            ok = False
-    if ok and extra:
-        ok = is_int(ev['unrelated_staged_changes']) and type(ev['staged_on_compliance']) is dict
-    return ok
+            return False
+
+    def asks(key, ok, what):
+        if key in ev and key in keys and not ok(ev[key]):
+            out.append({'wrong': key, 'it_must_be': what})
+    asks('railway_config_apply_used', lambda v: type(v) is bool, 'true or false, without quotes')
+    asks('compliance_deployments', lambda v: type(v) is list, 'a list with one row for each deployment')
+    for n, x in enumerate(ev['compliance_deployments'] if type(ev.get('compliance_deployments')) is list else ()):
+        if not (type(x) is dict and set(x) == GUARD_ROW and all(type(v) is str for v in x.values())) and len(out) < 8:
+            out.append({'wrong': 'row %d of compliance_deployments' % (n + 1), 'it_must_be': 'exactly deployment_status and stopped_at, both text in quotes',
+                        'not_a_key_of_a_row': quoted(set(x) - GUARD_ROW) if type(x) is dict else []})
+    asks('compliance_variable_names', lambda v: type(v) is list and all(type(n) is str and VARIABLE_NAME.fullmatch(n) for n in v) and len(v) == len(set(v)),
+         'a list of the names of variables, each once, names only')
+    # Round 8 (rt-inquisitor claim-falsified checklist:669): an impossible instant (2026-02-30T...) is a wrong shape too.
+    asks('captured_at', lambda v: type(v) is str and ISO_INSTANT.fullmatch(v) is not None and is_a_time(v), 'the time you read it, such as 2026-12-28T17:05:00Z')
+    asks('unrelated_staged_changes', is_int, 'a whole number')
+    asks('staged_on_compliance', lambda v: type(v) is dict, 'an object with LEDGER_SERVICE_URL and start_command')
+    return out
 
 def names_guard_key(obj):
     """Round 19 (class C): whether strictly parsed JSON has a key of the guard, at any depth, in any letter case or with other
@@ -5189,7 +5342,7 @@ def names_guard_key(obj):
     while todo:
         o = todo.pop()
         if type(o) is dict:
-            if any([re.sub('[^a-z0-9]', '', k.lower()) in _GUARD_MARKS for k in o]):
+            if any([_mark(k) in _GUARD_MARKS for k in o]):
                 return True
             todo.extend(o.values())
         elif type(o) is list:
@@ -5315,25 +5468,14 @@ def stop_seen_unbound(d):
     if sighting is not None:
         raise Refused('RUN_STOPPED:USE_A_NEW_RUN_DIRECTORY' + undurable(sighting))
 
-def latch_read(d, run_id, ks):
-    """The key-store STOP latch of the run proven here; one that is set is a stop like any other (round 19: its marker is written)."""
+def latch_read(d, run_id, ks, who=None):
+    """The key-store STOP latch of a run that is an owner here; one that is set is a stop like any other (round 19: its marker is written)."""
     held = ks.get_stop(run_id)
     if held is None:
         return False
     need(held == 'STOP', 'KEYSTORE_READ_FAILED')  # round 21 (rt-blackout p3): an empty or cut answer is no answer, and no stop
-    stop_sighted(d, 'KEY_STORE_LATCH', found=('KEY_STORE',), run_id=run_id)
+    stop_sighted(d, 'KEY_STORE_LATCH', found=('KEY_STORE',), of=run_id, who=who)
     return True
-
-def stop_latched_read_only(d, run_id, ks, sighting):
-    """Round 17: the second layer for a reader that holds only the shared lock (status; an admission run reading sitting
-    1): a stop seen there also sets the run's key-store latch (one idempotent item). Returns whether the latch is set; a
-    key-store refusal is raised to the caller (the marker is on disk already)."""
-    if latch_read(d, run_id, ks):
-        return True
-    if sighting is not None:
-        ks.set_stop(run_id)
-        return True
-    return False
 
 CANNOT_PRINT = 'CANNOT_PRINT'
 
@@ -5447,9 +5589,11 @@ class Command:
         """Round 20 (rt-splitsecond p16): the last look of an admission run covers sitting 1's STOP file and markers too."""
         if run is None or run.m['kind'] != 'admission' or run.halted:
             return
-        if stop_sighted(Path(run.m['sitting1']['run_dir']), 'STOP_SEEN_BY_ADMISSION_RUN', run_id=run.m['sitting1']['run_id']) is not None:
+        d1, bound = Path(run.m['sitting1']['run_dir']), run.m['sitting1']['run_id']
+        sighting = stop_sighted(d1, 'STOP_SEEN_BY_ADMISSION_RUN', who=Owners(bound))
+        if sighting is not None:
             halt(run, self.name, 'SITTING1_STOPPED', 'STOP_SEEN_AT_END_OF_COMMAND', revoke_steps=self.passed(run))
-            raise Refused('SITTING1_STOPPED')
+            raise sitting1_is_stopped(d1, sighting, bound)
 
 def ends_for(run, name, error):
     """Round 20: the ONE decision about an exception that leaves a begin or close once the run is loaded: (cause, detail) of ENDS, or
@@ -5476,25 +5620,6 @@ def end_or_leave(run, name, error):
 
 GUARD_KINDS = {'compliance_guard': frozenset(), 'commission_guard': COMMISSION_GUARD_EXTRA}
 
-def _prefixes(*words):
-    """Every non-empty prefix of each word, longest first, regex-escaped (an alternation of exact prefixes)."""
-    return '|'.join(sorted({re.escape(w[:i]) for w in words for i in range(1, len(w) + 1)},
-                           key=lambda p: (-len(p), p)))  # round 18: one order in every process
-
-# Round 8: the raw-text form of the fatal facts, for guard evidence that does not even parse leniently. Round 9
-# (rt-counterfeit fail-open-check:2361, rt-gremlin info:2361): a value cut off by the END of the text (\Z, never '$',
-# which also matches before a final newline) is spared only if it is an exact prefix of an allowed value: false;
-# "config.load"; "CRASHED", "FAILED" or "REMOVED". Anything else after the key is fatal.
-GUARD_FATAL_RAW = (
-    # Each key, then anything but an allowed value. The whitespace sits INSIDE the lookahead (no backtracking around
-    # it).
-    (re.compile(r'"railway_config_apply_used"\s*:(?!\s*(?:false\s*(?:[,}\]]|\Z)|(?:' + _prefixes('false') + r')?\Z))'),
-     'RAILWAY_CONFIG_APPLY_USED'),
-    (re.compile(r'"stopped_at"\s*:(?!\s*(?:"config\.load"\s*(?:[,}\]]|\Z)|(?:"(?:' + _prefixes('config.load')
-                + r')?)?\Z))'), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'),
-    (re.compile(r'"deployment_status"\s*:(?!\s*(?:"(?:CRASHED|FAILED|REMOVED)"\s*(?:[,}\]]|\Z)|(?:"(?:'
-                + _prefixes('CRASHED', 'FAILED', 'REMOVED') + r')?)?\Z))'), 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'))
-
 def guard_text(data):
     """Round 9 (rt-gremlin validation-inconsistent:2372): the text of guard evidence for the fatal scan: UTF-8, else
     UTF-32 or UTF-16 with a byte-order mark. None if it decodes under none of them, or holds a NUL character (a
@@ -5511,16 +5636,17 @@ def guard_text(data):
         return None if '\x00' in text else text.lstrip('\ufeff')
     return None
 
-# Round 10 (rt-inquisitor C6 guard_single_quoted, coordinator 2026-12-21): evidence that strict_json refused and whose
-# text names ANY guard key (in any quoting, letter case or separator: the text is compared lower-cased with everything
-# but letters and digits removed) could carry a guard fact in a form no pattern above reads (Python repr with single
-# quotes, YAML, an escaped key...): fatal (GUARD_EVIDENCE_MALFORMED). Only text that names no guard key can leave the
-# run open.
+# Round 22 (Q-b): a key of the guard's own in text that is no JSON says which file this is; it ends nothing by itself (it did from round 10 on).
 GUARD_KEY_NAMES = tuple(sorted(GUARD_KEYS | COMMISSION_GUARD_EXTRA | {'deployment_status', 'stopped_at'}))
 # Round 19: the keys that make a strictly parsed file guard evidence. captured_at (every export and readback has it) and
-# unrelated_staged_changes (every staged readback has it) do not: they say nothing a guard is asked for.
-GUARD_SHARED_KEYS = frozenset({'captured_at', 'unrelated_staged_changes'})
-_GUARD_MARKS = frozenset(re.sub('[^a-z0-9]', '', k) for k in GUARD_KEY_NAMES if k not in GUARD_SHARED_KEYS)
+# unrelated_staged_changes (every staged readback has it) do not: they say nothing a guard is asked for. Round 23 (N1): nor does deployment_status: a readback has it for four other services.
+GUARD_SHARED_KEYS = frozenset({'captured_at', 'unrelated_staged_changes', 'deployment_status'})
+
+def _mark(key):
+    """A key in any letter case and with any separators."""
+    return re.sub('[^a-z0-9]', '', key.lower())
+
+_GUARD_MARKS = frozenset(_mark(k) for k in GUARD_KEY_NAMES if k not in GUARD_SHARED_KEYS)
 
 _JSON_ESCAPE = re.compile(r'\\(u[0-9A-Fa-f]{4}|.)', re.S)
 _JSON_SIMPLE_ESCAPES = {'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t'}
@@ -5548,83 +5674,97 @@ PLACED = {q: re.compile(r'(?<!\\)(?=' + q + r'((?:[^"\'\\\r\n]|\\.){1,200})' + q
 KEY_PLACE = re.compile(r'(?:^|[\r\n{}\[\],"\x27]|[0-9]|true|false|null)[ \t]{0,64}\Z')
 
 def paired_keys(text):
-    """Every quoted token followed by a colon, escapes decoded. Linear: a quote that never closes is not tried again."""
+    """[(key, where its value begins)]: every quoted token followed by a colon, escapes decoded. Linear: a quote that never closes is not tried again."""
     kinds, mo = dict(QUOTED), ANY_QUOTE.search(text)
     while mo is not None and kinds:
         token = kinds[mo.group()].match(text, mo.start()) if mo.group() in kinds else None
         if token is None:
             kinds.pop(mo.group(), None)
         elif KEY_COLON.match(text, token.end()):
-            yield json_unescaped(token.group(1))
+            yield json_unescaped(token.group(1)), KEY_COLON.match(text, token.end()).end()
         mo = ANY_QUOTE.search(text, mo.end() if token is None else token.end())
 
 def placed_keys(text):
-    """Linear: a token ends at the next quote no backslash stands before, and only such a quote starts one. Keys in double quotes; in single ones only where the text's first quote is one (a Python
+    """[(key, where its value begins)]. Linear: a token ends at the next quote no backslash stands before, and only such a quote starts one. Keys in double quotes; in single ones only where the text's first quote is one (a Python
     print), so that such a print inside a string of a damaged export stays a value."""
     first = ANY_QUOTE.search(text)
     for q in ('"',) if first is None or first.group() == '"' else ('"', "'"):
         for mo in PLACED[q].finditer(text):
             if KEY_PLACE.search(text[max(0, mo.start() - 70):mo.start()]):
-                yield json_unescaped(mo.group(1))
+                yield json_unescaped(mo.group(1)), KEY_COLON.match(text, mo.end(1) + 1).end()
+
+NEAR_KEY = re.compile(r'(["\x27])([^"\x27\\\r\n]{1,200})\1\s{0,64}:')
+
+def text_marks(text):
+    """The keys text shows to any reader; also one wherever it stands, in quotes and before a colon (behind the sign of a mail, after an apostrophe): it says whose file this is, no fact."""
+    return {_mark(k) for read in (paired_keys, placed_keys) for k, _ in read(text)} | {_mark(mo.group(2)) for mo in NEAR_KEY.finditer(text)}
 
 def guard_key_named(text):
     """Whether the text has a key of the guard's own (GUARD_SHARED_KEYS are not), in any letter case or with other separators."""
-    return any(re.sub('[^a-z0-9]', '', k.lower()) in _GUARD_MARKS for read in (paired_keys, placed_keys) for k in read(text))
+    return not _GUARD_MARKS.isdisjoint(text_marks(text))
 
-# Round 22, rule 37 (K19): text whose keys stand where no reader above looks: behind the > or + of a mail or a diff or a no-break space, after a quote too
-# many. It ends the run for one thing only: a guard fact it STATES, whole, on a line with nothing but signs before the key. What it hides or cuts short is refused, plainly.
+# Round 22 (rule 37, and Q-b): what a guard file STATES, whatever else is wrong with it. Damage is no fact: a value that is missing, of another type or cut short says nothing, and the
+# corrected file is judged again before anything is begun.
+def guard_fact(key, v, cut=False, ours=True):
+    """The fatal fact that a key with this value states, or None. cut: the text ended inside the value: it may still have become a harmless one. In a list: what its items state.
+    ours: compliance_deployments stands in the same text. Without it a deployment_status may be that of any service (N1: a readback given by mistake)."""
+    if type(v) is list:
+        return next((x for x in (guard_fact(key, i, ours=ours) for i in v if type(i) is not list) if x), None)
+    if _mark(key) == 'railwayconfigapplyused':
+        return 'RAILWAY_CONFIG_APPLY_USED' if v is True or is_int(v) and v != 0 or type(v) is str and v.strip().casefold() in ('true', 'yes', '1') else None
+    harmless = {'stoppedat': ('', 'config.load'), 'deploymentstatus': ('', *STOPPED_STATUSES, *STILL_STARTING)}.get(_mark(key))
+    if harmless is None or not ours and _mark(key) == 'deploymentstatus' or type(v) is not str or v in harmless or cut and any([x.startswith(v) for x in harmless]):
+        return None
+    return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
+
+def row_facts(pairs, ours):
+    """The facts one JSON object states, every occurrence of a key looked at; also a deployment that stopped, and not at config.load."""
+    said = lambda key: [v for k, v in pairs if _mark(k) == key]  # noqa: E731
+    nowhere = ours and any([type(v) is str and v in STOPPED_STATUSES for v in said('deploymentstatus')]) and '' in said('stoppedat')
+    return [guard_fact(k, v, ours=ours) for k, v in pairs] + (['COMPLIANCE_STARTED_PAST_CONFIG_LOAD'] if nowhere else [])
+
+GUARD_VALUE = re.compile(r'[\s\[]{0,64}(?:([Tt]rue|[0-9]{1,30})(?![\w.])|"((?:[^"\\\r\n]|\\.){0,200})("|\Z)|\x27((?:[^\x27\\\r\n]|\\.){0,200})(\x27|\Z)|([Tt]ru)\Z)')
+
+def text_facts(text, ours):
+    """The facts stated in text that is no JSON, behind every key that a reader sees."""
+    for read in (paired_keys, placed_keys):
+        for key, at in read(text):
+            mo = GUARD_VALUE.match(text, at)
+            if mo is not None:
+                bare, two, end2, one, end1, _ = mo.groups()
+                quoted = two if two is not None else one
+                yield guard_fact(key, json_unescaped(quoted), cut=not (end2 or end1), ours=ours) if quoted is not None else guard_fact(key, True if bare is None or not bare.isdigit() else int(bare))
+
+# K19: text whose keys stand where no reader above looks: behind the > or + of a mail or a diff or a no-break space, after a quote too many: a whole value on a line with nothing but
+# signs before the key.
 STATED = re.compile(r'(?:\A|(?<=[\r\n]))[^\w\\\r\n]*"(railway_config_apply_used|stopped_at|deployment_status)"\s{0,64}:\s{0,64}(?:(true|1)\b|"([^"\\\r\n]{1,200})")')
 
-def stated_fatal(text):
+def stated_fatal(text, ours=True):
     """The first fatal fact such a line states, or None. A status Railway gives a deployment that never ran, or that is still starting, is none."""
-    for mo in STATED.finditer(text):
-        key, bare, quoted = mo.groups()
-        if key == 'railway_config_apply_used' and (bare or quoted == 'true'):
-            return 'RAILWAY_CONFIG_APPLY_USED'
-        if quoted and (key == 'stopped_at' and quoted != 'config.load'
-                       or key == 'deployment_status' and quoted not in STOPPED_STATUSES and quoted not in STILL_STARTING):
-            return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD'
-    return None
+    return next((x for x in (guard_fact(mo.group(1), mo.group(3) or True, ours=ours) for mo in STATED.finditer(text)) if x), None)
 
 def guard_fatal_scan(data):
-    """The guard facts looked for in evidence bytes that strict_json refused (duplicate key, bad character, NaN, byte-order mark, broken
-    encoding, cut short...). Bytes that are no text are fatal. Text (round 20): None, whatever else is wrong with it, unless one of
-    the guard's own keys is there as a key (the approved rule for a damaged guard: it ends the run). Then the fatal fact it shows, or GUARD_EVIDENCE_MALFORMED:
-      - text that parses leniently (NaN, bad characters and duplicate keys accepted, EVERY occurrence of a key looked at):
-        railway_config_apply_used anything but the JSON false -> RAILWAY_CONFIG_APPLY_USED; stopped_at anything but
-        the string "config.load", or deployment_status anything but one of the strings CRASHED/FAILED/REMOVED (any
-        type: a list or object is not a stopped status) -> COMPLIANCE_STARTED_PAST_CONFIG_LOAD;
-      - text that does not: GUARD_FATAL_RAW; without such a key, stated_fatal."""
+    """The fatal fact stated in evidence bytes, or None (Q-b: whatever else is wrong with them: a plain refusal). Bytes that are no text at all are fatal (Andre, round 6:
+    "guard evidence unreadable => fatal"; kept by Q-b): looked at with invalid bytes replaced and NULs dropped, so that the refusal can name a fact they show."""
     text = guard_text(data)
     if text is None:
-        # Bytes that are no text at all (Andre, round 6: "guard evidence unreadable => fatal"): looked at with invalid bytes replaced
-        # and NULs dropped so that the refusal can name a fact they show; fatal either way.
         return _guard_fatal_text(data.decode('utf-8', 'replace').replace('\x00', ''))[0] or 'GUARD_EVIDENCE_UNDECODABLE'
-    fact, named = _guard_fatal_text(text)
-    return fact or ('GUARD_EVIDENCE_MALFORMED' if named else None)
+    return _guard_fatal_text(text)[0]
 
 def _guard_fatal_text(text):
-    """(the fatal fact shown or None, whether a key of the guard's own is there)."""
-    pairs = []
+    """(the fatal fact stated or None, whether a key of the guard's own is there)."""
+    rows = []
     def hook(ps):
-        pairs.extend(ps)
+        rows.append(ps)
         return dict(ps)
     try:
         json.loads(text, object_pairs_hook=hook)
+        named, ours = names_guard_key([{k: None} for ps in rows for k, _ in ps]), any([_mark(k) == 'compliancedeployments' for ps in rows for k, _ in ps])
+        facts = [x for ps in rows for x in row_facts(ps, ours)]
     except (ValueError, RecursionError):
-        named = guard_key_named(text)
-        if not named:
-            return stated_fatal(text), named
-        return next((code for pattern, code in GUARD_FATAL_RAW if pattern.search(text) is not None), None), named
-    named = names_guard_key([{k: None} for k, _ in pairs])
-    for k, v in pairs:
-        if k == 'railway_config_apply_used' and v is not False:
-            return 'RAILWAY_CONFIG_APPLY_USED', named
-    for k, v in pairs:
-        if (k == 'stopped_at' and not (type(v) is str and v == 'config.load')) or (
-                k == 'deployment_status' and not (type(v) is str and v in STOPPED_STATUSES)):
-            return 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD', named
-    return None, named
+        named, ours = guard_key_named(text), 'compliancedeployments' in text_marks(text)
+        facts = [*text_facts(text, ours), stated_fatal(text, ours)]
+    return next((x for x in ('RAILWAY_CONFIG_APPLY_USED', 'COMPLIANCE_STARTED_PAST_CONFIG_LOAD') if x in facts), None), named
 
 NOT_A_GUARD = 'THE_GUARD_FILE_IS_NOT_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_GUARD_WITH_--evidence'
 GUARD_IN_EXPORT = 'THE_EXPORT_FILE_IS_GUARD_EVIDENCE:NOTHING_BEGUN_GIVE_THE_EXPORT_WITH_--production-export'
@@ -5634,21 +5774,30 @@ def guard_first(run, name, evidence, kind):
     timestamps). Round 19 (class C), by content, with no exemption for a word in it:
       - it parses strictly and has no guard key (names_guard_key): another file was given by mistake (the export, a readback, any
         JSON): a plain refusal, nothing begun; after the one-time writer such a mistake must not end the run;
-      - it parses strictly and has one: the guard's own rules; a fatal fact and a wrong shape halt;
-      - it does not parse strictly: guard_fatal_scan decides: bytes that are no text, or a key of the guard's own, halt; anything else is a plain refusal.
+      - it parses strictly and has one: a fatal fact halts, in a guard of a wrong shape too; a wrong shape alone is a plain refusal that names each fault (Q-b); the guard of the
+        other step is named as that;
+      - it does not parse strictly: guard_fatal_scan: a stated fact halts, and bytes that are no text; anything else is a plain refusal.
     Round 20: an unexpected error in here is no fact: a plain refusal (load_evidence, verify_pre). File-level refusals before anything
     is read (missing, unreadable, not a regular file, too large) leave the run open."""
     data = bounded_read(evidence, EVIDENCE_LIMIT, 'EVIDENCE')
     marked = data.startswith(codecs.BOM_UTF8)
+    obj = unread = None
     try:
         _, obj = strict_json(data[3:] if marked else data, 'EVIDENCE')
-    except Refused:
+    except Refused as e:
+        unread = str(e)
+    need(unread or names_guard_key(obj), NOT_A_GUARD)
+    if unread or guard_faults(obj, GUARD_KINDS[kind]):
         fatal = guard_fatal_scan(data)
-        if fatal is None:
-            raise
-        halt(run, name, fatal, 'MALFORMED_EVIDENCE')
-        raise Refused(fatal) from None
-    need(names_guard_key(obj), NOT_A_GUARD)
+        if fatal is not None:
+            halt(run, name, fatal, 'MALFORMED_EVIDENCE')
+            raise Refused(fatal)
+        if unread:
+            raise refused_with(unread, [{'how': 'this file cannot be read as it stands. Nothing was begun. Correct it (a comma, a quote, a line cut off, a key that stands there twice) and '
+                                         'give the same begin again'}] + ([] if _guard_fatal_text(guard_text(data))[1] else [
+                                             {'which_file': 'it shows no key of the Compliance guard. The guard belongs behind --evidence: what you read of the deployments and variables of Compliance'}]))
+        other = next(k for k in GUARD_KINDS if k != kind)
+        need(guard_faults(obj, GUARD_KINDS[other]), 'THIS_IS_THE_GUARD_OF_' + next(x['name'] for x in STEPS if x['pre'] == other) + ':NOTHING_BEGUN_GIVE_THE_GUARD_OF_THIS_STEP')
     try:
         guard_fatal_first(obj, GUARD_KINDS[kind])
     except Refused as e:
@@ -5828,38 +5977,38 @@ def _stop(d):
 def stop_without_the_records(d, code):
     """Round 21/22 (J6, K10, L4, L8, L13): no record can be written now: the run's files or key-store items are gone, damaged or cannot be read, another directory stands at
     its path or none, or another command holds it. A person can stop the run all the same: the markers, the key-store latch and, in the run's own directory, the
-    STOP file. The run is the one the anchor of this path names (else one this directory's own manifest proves). If neither says one (the key store does not
-    answer, or was reset), the stop is of this PATH: its marker and the STOP file; no id a file claims is marked."""
-    ks, run_id, bound, silent = keystore(), None, None, False
-    try:
-        bound = DIR_ANCHOR.fullmatch(ks.get_dir(dir_id(d)) or '')
-        run_id = proven_here(d, ks) if bound is None else bound.group(1)
-    except Refused:
-        silent = True
-    need(run_id is not None or silent or _there(d / MANIFEST) is True, code)  # nothing says that a run was ever here
+    STOP file. Round 23 (N12): the runs are the owners (owners); the question names each of them. If none is proven (the key store does not
+    answer, or was reset), the stop is of this PATH: its marker and the STOP file; no id a file claims is marked. While a run could not be asked, this is not the end of it (exit 3)."""
+    ks = keystore()
+    who = owners(d, ks)
+    need(who.runs or who.error is not None or _there(d / MANIFEST) is True, code)  # nothing says that a run was ever here
+    if not who.runs and who.copy_of is not None and not who.unproven:  # N28: nothing to stop here, and nothing is written
+        raise refused_with('THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED', [{'a_copy': A_COPY % who.copy_of[:8], 'its_own_directory': load_manifest(d)[0]['run_dir']}])
     locked = code.split(':')[0] == 'RUN_LOCKED'
-    show(json.dumps({'why_no_record_can_be_written': code, **({'run_id': run_id} if run_id is not None else {'run_directory': str(d)}), 'what_it_means':
+    ids = [x[:8] for x in who.runs]
+    named = {'run_id': who.runs[0]} if len(ids) == 1 else {'run_directory': str(d)} if not ids else {
+        'the_runs_it_stops': {who.own[:8]: 'the run whose directory this is', who.place[:8]: 'the run whose place this is: its own directory is elsewhere'}}
+    show(json.dumps({'why_no_record_can_be_written': code, **named, 'what_it_means':
                      'another command is running in this run directory. Your STOP is put beside it, and that command ends the run at its next look (within a second while the writer runs, else before '
                      'it records or prints anything more)' if locked else
+                     'BOTH of these runs are stopped by this. To stop only one of them: do not answer, put each directory back at its own place, and give `stop` there' if len(ids) == 2 else
                      'this run cannot go on as it is. If this is not the Mac and the user it was begun with, or if you have the missing files: go back to them. Otherwise stop it '
                      'here and contact the coordinator'}))
     with interruptible():
-        confirm('STOP ' + (run_id or dir_id(d))[:8])
-    sighted, latched = stop_sighted(d, 'STOP_COMMAND', decided='STOP_COMMAND', run_id=run_id), False
-    if run_id is not None:
-        with contextlib.suppress(Refused, OSError):
-            ks.set_stop(run_id)
-            latched = True
-    try:
-        own = bound is None or int(bound.group(3)) == os.stat(held(d)).st_ino
-    except OSError:
-        own = False  # no directory there, or one that gives no answer
-    filed = own and (write_stop(d, 'stop', 'STOP_COMMAND:' + code) or 'STOP_FILE' in sighted.layers)
+        confirm('STOP ' + (' '.join(ids) or dir_id(d)[:8]))
+    sighted = stop_sighted(d, 'STOP_COMMAND', decided='STOP_COMMAND', who=who)
+    held_by = latches(d, who, ks, sighted)
+    # The file goes into the run's own directory at its place, and with one whose run could not be asked: not into a copy, nor into what is proven to stand at a run's place for a while.
+    filed = _there(d) is True and (who.own == who.place or who.place is None or bool(who.unproven)) and (write_stop(d, 'stop', 'STOP_COMMAND:' + code) or 'STOP_FILE' in sighted.layers)
+    latched = 'SET' in held_by.values()
     need(sighted.durable or latched or filed, 'STOP_NOT_WRITTEN' + undurable(sighted))
-    show(json.dumps({'run': 'STOPPING' if locked else 'STOPPED', 'anchored': False, 'why': code,
-                     'held_by': (['MARKER_OF_THIS_PATH' if run_id is None else 'MARKER'] if sighted.durable else []) + (['KEY_STORE'] if latched else []) + (['STOP_FILE'] if filed else []),
+    lines, everyone = whose_stop(who, sighted, held_by)
+    done = everyone and not locked
+    show(json.dumps({'run': 'STOPPED' if done else 'STOPPING' if who.runs else 'NO_RUN_IS_PROVEN_TO_BE_STOPPED', 'anchored': False, 'why': code,
+                     'held_by': (['MARKER' if who.runs else 'MARKER_OF_THIS_PATH'] if sighted.durable else []) + (['KEY_STORE'] if latched else []) + (['STOP_FILE'] if filed else []),
+                     **(lines if away(who) or not who.runs or not everyone else {}),
                      **({'next': 'when the other command has ended: give `stop` again, it writes the records'} if locked else {})}))
-    return 'STOPPING' if locked else 'STOPPED'
+    return 'STOPPED' if done else 'STOPPING'
 
 def stop_claims(run):
     """Round 19: the ONE registry load of `stop` (registry_claims), or (None, 0) when the registry cannot be read."""

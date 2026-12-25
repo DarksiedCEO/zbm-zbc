@@ -6,6 +6,7 @@ import contextlib
 import copy
 import errno
 import io
+import itertools
 import json
 import os
 import shutil
@@ -32,16 +33,15 @@ LOST, GONE = "ONE_TIME_LATCH_LOST:", "ONE_TIME_STEP_WAS_BEGUN_ITS_RECORD_IS_GONE
 # Every call that writes a stop down (a marker, the latch), and its proof. a: a person said it, for the run the anchor of this path names. b: the key store says it of that run.
 # c: a file this run's key or its head proves. d: this very process did or read it, for a run it loaded and verified. look: it writes only when a marker or a STOP file is there (a).
 PROOF = {
-    ("stop_sighted", "_key_store_first"): ["b: the head is a STOP or FAIL", "c: own_end, unlanded", "look"], ("stop_sighted", "latch_read"): ["b: the latch"],
+    ("stop_sighted", "_key_store_first"): ["b: the head is a STOP or FAIL", "c: own_end, unlanded", "look"], ("stop_sighted", "sitting1_is_stopped"): ["look, for every owner"], ("stop_sighted", "latch_read"): ["b: the latch"],
     ("stop_sighted", "load_chain"): ["c: every record by its HMAC, the head"], ("stop_sighted", "status.look"): ["look; found: what the callers above proved"],
     ("stop_sighted", "stop_without_the_records"): ["a: the typed stop"], ("stop_sighted", "Run.sighted"): ["its callers, below"],
-    ("stop_sighted", "sitting1_seen_stopped"): ["look"], ("stop_sighted", "_sitting1_read"): ["look", "look"], ("stop_sighted", "stop_seen_unbound"): ["look"],
+    ("stop_sighted", "sitting1_seen_stopped"): ["look"], ("stop_sighted", "_sitting1_read"): ["look"], ("stop_sighted", "stop_seen_unbound"): ["look"],
     ("stop_sighted", "Command.__enter__"): ["look", "look", "look"], ("stop_sighted", "Command.__exit__"): ["look"], ("stop_sighted", "Command.look_at_sitting1"): ["look"],
     ("stop_sighted", "StopWatch.look"): ["look"],
     ("sighted", "Run.stopped"): ["look"], ("sighted", "Run.append"): ["look"], ("sighted", "Run._commit"): ["look"], ("sighted", "stop_seen"): ["look"],
     ("sighted", "_stop"): ["look", "a: the typed stop"], ("sighted", "_close_locked"): ["a: the typed FAIL"], ("sighted", "halt"): ["its callers, below"],
-    ("set_stop", "_key_store_first"): ["after a proof or a look above"], ("set_stop", "stop_latched_read_only"): ["after a look"], ("set_stop", "latch_stop"): ["halt"],
-    ("set_stop", "stop_without_the_records"): ["a: the typed stop"], ("_mark_stop", "stop_sighted"): ["the one place"],
+    ("set_stop", "latches"): ["what stop_sighted held it for"], ("set_stop", "latch_stop"): ["halt"], ("_mark_stop", "stop_sighted"): ["the one place"],
     ("halt", "Run.append"): ["a: STOP seen"], ("halt", "Run._commit"): ["a: STOP seen", "d: the link reported an error after it was made"], ("halt", "stop_seen"): ["a, b or c: seen"],
     ("halt", "sitting1_bound.__enter__"): ["a, b or c of sitting 1, which this run's manifest binds"], ("halt", "Command.look_at_sitting1"): ["a: STOP seen in sitting 1"],
     ("halt", "end_or_leave"): ["d: a signal, a record announced and not in place, a writer released and not finished"], ("halt", "guard_first"): ["d: the guard it read", "d: the guard it read"],
@@ -61,12 +61,18 @@ class WhoWritesAStop(unittest.TestCase):
                     got[f, where] += 1
         self.assertEqual({k: v for k, v in got.items() if k[1] != "MacKeychain.set_stop"}, {k: len(v) for k, v in PROOF.items()})
 
-    def test_no_id_comes_from_an_unverified_manifest(self):
-        """The run id of a marker or latch: from the anchor (known, named_run), a manifest whose HMAC was verified, or the binding in one."""
-        got = {(where, ast.unparse(k.value)) for n, where in ends.nodes() if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "stop_sighted" for k in n.keywords
-               if k.arg == "run_id"}
-        self.assertEqual(got, {("_key_store_first", "run_id"), ("latch_read", "run_id"), ("Run.sighted", "self.m['run_id'] if self.m is not None else None"), ("_sitting1_read", "m1['run_id']"),
-                               ("Command.look_at_sitting1", "run.m['sitting1']['run_id']"), ("stop_without_the_records", "run_id")})
+    def test_who_the_owners_are_comes_from_one_function(self):
+        """Round 23 (N12): `who` is what owners() answered, a loaded run at its own place, or the run an admission run's verified manifest binds; `of` picks one of them."""
+        who, made = set(), set()
+        for n, where in ends.nodes():
+            name = getattr(n.func, "id", "") if isinstance(n, ast.Call) else ""
+            who |= {(where, ast.unparse(k.value)) for k in n.keywords if k.arg == "who"} if name == "stop_sighted" else set()
+            if name in ("Owners", "owners", "own_run"):
+                made.add((where, name))
+        self.assertEqual(who, {("_key_store_first", "who"), ("latch_read", "who"), ("Run.sighted", "None if self.m is None else Owners(self.m['run_id'], self.m['run_id'])"), ("status.look", "here[0]"),
+                               ("sitting1_is_stopped", "who"), ("Command.look_at_sitting1", "Owners(bound)"), ("stop_without_the_records", "who")})
+        self.assertEqual(made, {("", "Owners"), ("owners", "Owners"), ("owners", "own_run"), ("Run.sighted", "Owners"), ("Command.look_at_sitting1", "Owners"), ("sitting1_is_stopped", "Owners"),
+                                ("sitting1_is_stopped", "owners"), ("_key_store_first", "owners"), ("status", "owners"), ("stop_without_the_records", "owners")})
 
 
 class UnderAnotherName(r18.Base):
@@ -98,7 +104,10 @@ class UnderAnotherName(r18.Base):
     @staticmethod
     def typed_stop(d):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), patch.object(sr, "confirm", lambda phrase: None):
-            return sr.stop(d)
+            try:
+                return sr.stop(d)
+            except sr.Refused as e:
+                return str(e)
 
     def marks(self):
         d = self.root / ".gate5-stops"
@@ -159,7 +168,7 @@ class UnderAnotherName(r18.Base):
         """(c): another inode, at another path, and at the run's own path."""
         for act in (self.what_status_says, self.typed_stop):
             said, stopped, _ = self.looked_at(shutil.copytree, act)
-            self.assertIn(said if type(said) is str else said[0], ("STOPPED", True))
+            self.assertEqual(said if type(said) is str else said[0], "NOT_FOR_EVERY_RUN" if act == self.what_status_says else "THIS_IS_A_COPY_OF_A_RUN_DIRECTORY:NO_RUN_WAS_STOPPED")  # round 23 (N28)
             self.assertIs(stopped, False)
             self.assertNotIn("run-" + self.rid(), self.marks())
         self.new_run("baseline", begun="decisions")
@@ -202,7 +211,7 @@ class UnderAnotherName(r18.Base):
                 with patch.object(self.ks, what, silent):
                     return self.what_status_says(d)
             said, stopped, _ = self.looked_at(self.renamed, look)
-            self.assertEqual((said[0], said[2], stopped), (True, held, after), what)
+            self.assertEqual((said[0], said[2], stopped), ("NOT_FOR_EVERY_RUN", held, after), what)  # round 23 (C4): whose directory this is could not be asked
             self.assertIn("this stop holds for this path only. Leave the STOP file where it is", self.advice)
             self.new_run("baseline")  # in place the path's marker is enough
             self.stop_file.touch()
@@ -498,13 +507,19 @@ class Proof(r18.Base):
             self.assertTrue(len(listed) == len(opened) == 1 and listed[0] == opened[0] and listed[0] != fd)
 
     def test_status_without_an_answer_of_the_disk(self):
-        """L15 (p3): one EIO at each look of status at the run directory: an answer, never an exception; and UNKNOWN or right."""
+        """L15 (p3): one EIO at each look of status at the run directory: an answer, never an exception; and UNKNOWN or right. Round 23 (N31): what could not be read is UNKNOWN, never false;
+        and a run whose stop only the key store holds is never called not stopped."""
         self.fresh()
-        for call, real in (("listdir", os.listdir), ("stat", os.stat), ("lstat", os.lstat), ("open", os.open)):
+        unread = 0
+        for latched, (call, real) in itertools.product((False, True), (("listdir", os.listdir), ("stat", os.stat), ("lstat", os.lstat), ("open", os.open))):
+            if latched:
+                self.ks.set_stop(self.rid)
             at = 0
             while True:
                 at += 1
                 n = [0]
+                if latched:
+                    shutil.rmtree(self.root / ".gate5-stops", ignore_errors=True)
 
                 def once(*a, n=n, at=at, real=real, **k):
                     frame = sys._getframe(1).f_code.co_filename
@@ -521,9 +536,13 @@ class Proof(r18.Base):
                         continue
                 if n[0] < at:
                     break
-                self.assertIn(st["stopped"], (False, "UNKNOWN"), (call, at))
+                unread += st["chain"].startswith("INVALID:RUN_DIR_UNREADABLE")
+                self.assertIn(st["stopped"], (True, "UNKNOWN") if latched else (False, "UNKNOWN") if st["chain"] == "VALID" else ("UNKNOWN",), (call, at, st["chain"]))
             self.assertGreater(at, 1, call)
-        self.assertNothingHappened("status")
+            if not latched and call == "open":
+                self.assertNothingHappened("status")
+                self.fresh()
+        self.assertGreater(unread, 1)
 
     def test_a_manifest_that_no_key_proves(self):
         """The anchor's item is gone, and the manifest here names this very directory but another run: its HMAC is not that run's. Nothing of the other run is marked."""

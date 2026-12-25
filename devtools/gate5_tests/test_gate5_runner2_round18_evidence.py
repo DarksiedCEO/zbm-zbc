@@ -99,21 +99,21 @@ class ExportIsItsOwnFile(Base):
 
     def test_the_guard_keeps_its_fatal_rule(self):
         g, e = self.files()
-        for bad in ({**g, "railway_config_apply_used": True}, {**g, "extra": 1}, {**g, "captured_at": "x"}):
-            with self.subTest(bad=bad):
+        for bad, ends in (({**g, "railway_config_apply_used": True}, True), ({**g, "railway_config_apply_used": True, "extra": 1}, True), ({**g, "extra": 1}, False), ({**g, "captured_at": "x"}, False)):
+            with self.subTest(bad=bad):  # round 22 (Q-b): a wrong shape alone is refused
                 self.fresh_run()
                 self.ready()
                 self.assertIsNotNone(self.begin(self.ev(bad), self.ev(e)))
-                self.assertTrue(sr.status(self.run)["stopped"])
+                self.assertEqual(sr.status(self.run)["stopped"], ends)
 
-    def test_one_file_with_both_halts(self):
-        """Round 19 (class C): it has guard keys and not the guard's shape (round 18 refused it plainly, by a word search)."""
+    def test_one_file_with_both(self):
+        """It has guard keys and not the guard's shape: refused (round 22, Q-b); with a fact of the guard in it, the run ends."""
         g, e = self.files()
         both = json.dumps({**g, "production_export": e})
-        for raw, code in ((both, "GUARD_EVIDENCE_MALFORMED"), (both.replace("5000", "NaN", 1), "GUARD_EVIDENCE_MALFORMED"),
+        for raw, code in ((both, "GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN"), (both.replace("5000", "NaN", 1), "EVIDENCE_NON_FINITE_NUMBER"),
                           (both.replace('"railway_config_apply_used": false', '"railway_config_apply_used": true,,'), "RAILWAY_CONFIG_APPLY_USED")):
             self.assertEqual(self.begin(self.text(raw)), code)
-            self.assertTrue(sr.status(self.run)["stopped"])
+            self.assertEqual(sr.status(self.run)["stopped"], code == "RAILWAY_CONFIG_APPLY_USED")
             self.fresh_run()
             self.ready()
 
@@ -280,7 +280,9 @@ class Order(Base):
 
 COPIES = {
     # evidence: the parts of an object whose closed schema was checked just before, each handed to the check of that part
-    "stop_without_the_records": 2,  # what it prints
+    "stop_without_the_records": 2, "whose_stop": 2, "sitting1_is_stopped": 1,  # what is printed
+    "onetime_not_lost": 1,  # the claims of one run, less those its prepared bytes account for
+    "stop_sighted": 1,  # the names of markers, each once
     "_verify_kind": 9, "images_before_check": 4, "held_images": 1,
     "link": 2,  # the names of the two descriptors, from one mapping of this module
     "changes_since": 3, "comparable": 3, "expected_end": 1,  # models that check_baseline returned, for the comparison

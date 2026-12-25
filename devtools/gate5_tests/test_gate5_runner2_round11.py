@@ -372,7 +372,7 @@ class SmallItems(Exact, r4.Base):
 
     def test_escaped_guard_key_names_the_key(self):
         data = b'{"compliance\\u005fdeployments": 3, "x": NaN}'
-        self.assertEqual(sr.guard_fatal_scan(data), "GUARD_EVIDENCE_MALFORMED")
+        self.assertEqual(sr._guard_fatal_text(data.decode()), (None, True))
         self.assertTrue(sr.guard_key_named('{"railway\\u005Fconfig\\u005fapply\\u005fused": 1}'))
         self.assertTrue(sr.guard_key_named('{"\\u0073topped_at": 1}'))
 

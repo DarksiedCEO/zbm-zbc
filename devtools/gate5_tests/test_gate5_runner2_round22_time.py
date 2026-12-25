@@ -207,7 +207,7 @@ class Table(run20.Base):
 
 # What reads an instant out of a file or a record: function -> how often. A comparison elsewhere is looked at here, and gets its row above.
 COMPARES = {
-    "canonical_instant": 1, "instant_or_none": 2, "typed_instant": 1, "fresh_capture": 3, "second_of": 1, "guard_shaped": 1,  # read or spell one instant; the freshness rule
+    "canonical_instant": 1, "instant_or_none": 2, "typed_instant": 1, "fresh_capture": 3, "second_of": 1, "guard_faults.is_a_time": 1,  # read or spell one instant; the freshness rule
     "images_before_check": 1,  # when the file of the repoint's begin was read: recorded for its close (round 23, N27)
     "at_the_commit": 3, "capture_gate": 1,  # every field of EVIDENCE_KINDS: the begin, the last record, the last commit
     "deployment_rule": 5, "not_older": 2, "newest_seen": 1, "made_after": 2,  # the deployments of rows and exports

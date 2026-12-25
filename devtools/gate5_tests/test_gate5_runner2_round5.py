@@ -394,8 +394,7 @@ class FatalGuardFactFirst(r4.Base):
         g["compliance_deployments"][0]["extra"] = "x"
         with patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", self.ev(g))
-        # Round 6 (A3): parsed strictly first, so the malformed row is itself the fatal finding; either way STOP.
-        self.assertRegex(str(r), "GUARD_EVIDENCE_MALFORMED|RAILWAY_CONFIG_APPLY_USED")
+        self.assertEqual(str(r), "RAILWAY_CONFIG_APPLY_USED")  # round 22 (Q-b): the fact, not the row, ends the run
         self.assertTrue(self.stopped())
 
 
@@ -673,7 +672,7 @@ class LaneMRound5(r4.Base):
                     {"stopped_at": "config.load", "deployment_status": "SUCCESS", "x": 1}):
             with self.subTest(row=row):
                 g = {**T.guard(), "compliance_deployments": [row]}
-                # Round 6 (A3): a row with an unknown key is malformed guard evidence, itself fatal.
+                # A row with an unknown key is malformed guard evidence.
                 self.assertRefused("GUARD_EVIDENCE_MALFORMED", sr.verify, "compliance_guard", g, self.run,
                                    self.frozen)
 

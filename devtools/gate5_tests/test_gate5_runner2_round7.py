@@ -409,8 +409,8 @@ class ReadbackReplay(Exact, r4.Base):
         del g["captured_at"]
         with patch.object(sr, "open_blockers", lambda n: []):
             r = self.try_call("begin", "secret-commit", "--evidence", self.ev(g))
-        self.assertIn("GUARD_EVIDENCE_MALFORMED", str(r))
-        self.assertTrue(self.stopped())
+        self.assertIn("GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN", str(r))
+        self.assertFalse(self.stopped())  # round 22 (Q-b)
 
 
 class ZeroStagedFresh(Exact, r4.Base):

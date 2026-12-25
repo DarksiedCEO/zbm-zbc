@@ -274,25 +274,23 @@ class GuardFatalAlways(Exact, r4.Base):
         for text, code in (('{"railway_config_apply_used": true', "RAILWAY_CONFIG_APPLY_USED"),
                            ('{"railway_config_apply_used": false, "x": [', None),
                            ('{"railway_config_apply_used": fal', None),
-                           ('{"c": [{"deployment_status": "CRASHED", "stopped_at": "config.lo', None),
-                           ('{"c": [{"deployment_status": "CRASHED", "stopped_at": "listener"', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
-                           ('{"c": [{"deployment_status": "RUNNING", "stopped_at": "con', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD")):
+                           ('{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "config.lo', None),
+                           ('{"compliance_deployments": [{"deployment_status": "CRASHED", "stopped_at": "listener"', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD"),
+                           ('{"compliance_deployments": [{"deployment_status": "RUNNING", "stopped_at": "con', "COMPLIANCE_STARTED_PAST_CONFIG_LOAD")):
             with self.subTest(text):
-                if code is None and hasattr(sr, "guard_key_named"):
-                    code = "GUARD_EVIDENCE_MALFORMED"  # round 10: names a guard key, does not parse strictly
                 self.assertEqual(sr.guard_fatal_scan(text.encode()), code)
 
-    def test_impossible_captured_at_is_malformed_and_fatal(self):
+    def test_impossible_captured_at_is_malformed(self):
         self.at_secret_commit()
-        self.assertExact("GUARD_EVIDENCE_MALFORMED", self.begin_raw,
+        self.assertExact("GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN", self.begin_raw,
                          json.dumps({**T.guard(), "captured_at": "2026-02-30T10:00:00Z"}))
-        self.assertTrue(self.stopped())
+        self.assertFalse(self.stopped())  # round 22 (Q-b)
 
     def test_m37_captured_at_check_is_pinned(self):
-        """rt-mutagen M37: the captured_at check in guard_fatal_first is the fatal one, for any bad value."""
+        """rt-mutagen M37: the captured_at check in guard_fatal_first refuses any bad value."""
         for bad in ("yesterday", 1734800000, "2026-W51-1T10:00:00Z", "2026-02-30T10:00:00Z"):
             with self.subTest(bad):
-                self.assertExact("GUARD_EVIDENCE_MALFORMED", sr.guard_fatal_first, {**T.guard(), "captured_at": bad})
+                self.assertExact("GUARD_EVIDENCE_MALFORMED:NOTHING_BEGUN_CORRECT_THE_FILE_AND_GIVE_IT_AGAIN", sr.guard_fatal_first, {**T.guard(), "captured_at": bad})
 
 
 # =========================================================================== 4. stop completes a half-written halt

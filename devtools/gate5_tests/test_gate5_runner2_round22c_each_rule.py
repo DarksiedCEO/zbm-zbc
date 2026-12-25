@@ -217,7 +217,7 @@ class Walks(o22.Sitting):
         self.walk()
         self.assertEqual([self.status_command()[0], self.status_command()[1].get("run")], [0, "SITTING1_COMPLETE"])
         for what, answer, code, stopped in (("registry_check", "EVIDENCE_REGISTRY_BUSY", 3, False), ("registry_check", "EVIDENCE_REGISTRY_UNREADABLE", 2, "UNKNOWN"),
-                                            ("stop_latched_read_only", "KEYSTORE_READ_FAILED", 2, "UNKNOWN")):
+                                            ("latches", "KEYSTORE_READ_FAILED", 2, "UNKNOWN")):
             with patch.object(sr, what, side_effect=sr.Refused(answer)):
                 got, said = self.status_command()
             self.assertEqual((got, said["stopped"], said["chain"], "run" in said), (code, stopped, "VALID", False), answer)
