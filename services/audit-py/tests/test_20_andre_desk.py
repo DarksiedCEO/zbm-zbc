@@ -451,6 +451,7 @@ def test_old_wrong_tokens_do_not_add_up(d):
         assert guess(d, 9) == [403] * 9
         d.now += 900
     assert d.ask("GET", "/orders")[0] == 200
+    assert guess(d, 12)[-2:] == [429, 429]  # and a new row of them counts from its own beginning
 
 
 def test_the_list_of_addresses_does_not_grow_without_end(d):

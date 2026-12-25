@@ -54,7 +54,7 @@ def test_andre_hears_once_for_all_orders_and_again_only_for_a_new_end(a):
     a.rules = {"rules_over": [OFAC]}
     go(a, desk, 48, 60)
     assert {j.hold_detail for j in desk.book.jobs.values()} == {"OUR_RULE_IS_OVER"}
-    assert len(about(a, "OUR_RULE_IS_OVER")) == 1
+    assert len(about(a, "OUR_RULE_IS_OVER")) == 1 and alerts(desk, "OUR_RULE_IS_OVER") == 0
     desk.close()
     desk = a.desk()
     go(a, desk, 24, 60)
@@ -152,3 +152,10 @@ def test_a_rule_renewed_before_the_mail_went_out_is_not_told():
     assert our_rules.which(b, our_rules.IS_OVER) == OFAC
     b._on_our_rules({"over": [], "soon": []})
     assert our_rules.which(b, our_rules.IS_OVER) is None
+
+
+def test_a_rule_that_is_over_meanwhile_does_not_end_soon():
+    b = Book()
+    b._on_our_rules({"over": [], "soon": [[OFAC, "2026-12-25"], [FTC, "2027-03-25"]]})
+    b._on_our_rules({"over": [OFAC], "soon": []})
+    assert our_rules.which(b, our_rules.ENDS_SOON) == f"{FTC} (last day 2027-03-24)"

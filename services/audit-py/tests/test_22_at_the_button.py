@@ -119,6 +119,13 @@ def test_every_answer_counts_ten_minutes_and_a_silence_does_not(w, pays):
     assert press(desk, job) is None
 
 
+@pytest.mark.parametrize("reason", ["STORE_SHOP_MISMATCH", "PAYMENT_METHODS_REFUSED"])
+def test_a_no_of_any_kind_is_not_asked_again_at_each_press(w, pays, reason):
+    desk, job = pays
+    w.size, before = {**NO, "reason": reason}, asked(w)
+    assert len({press(desk, job) for _ in range(5)}) == 1 and asked(w) == before + 1
+
+
 def test_after_a_clear_no_nobody_asks_him_for_money_until_a_press_finds_a_yes(w, pays):
     desk, job = pays
     w.size = NO
@@ -169,7 +176,8 @@ def test_a_passing_trouble_leaves_andres_list_after_a_day(w, pays):
     assert desk.view(job)["waits_for"] == []
 
 
-def test_a_stop_that_comes_during_the_question_wins(w, pays):
+@pytest.mark.parametrize("silent", [False, True])
+def test_a_stop_that_comes_during_the_question_wins(w, pays, silent):
     desk, job = pays
     look = desk.near.audits["store_audit"].measure
 
@@ -177,11 +185,12 @@ def test_a_stop_that_comes_during_the_question_wins(w, pays):
         tap(desk, "stop", job, desk.book.jobs[job].n)
         return look(client, limit)
 
-    desk.near.audits["store_audit"].measure = meanwhile
-    try:
+    if silent:  # the second silence writes nothing, so nothing but the look itself can notice the stop
+        w.always["detection.measure"] = "silent"
         press(desk, job)
-    except LookAgain:
-        pass
+    desk.near.audits["store_audit"].measure = meanwhile
+    with pytest.raises(LookAgain):
+        press(desk, job)
     desk.tick()
     assert desk.book.jobs[job].state != "PAYMENT"
 
