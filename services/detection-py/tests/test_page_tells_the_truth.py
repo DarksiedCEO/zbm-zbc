@@ -162,8 +162,8 @@ EVENING = 20 + 11 / 24          # days before AT (12:00 UTC): 01:00 UTC on Novem
 
 @pytest.mark.parametrize("zone, day, says", [
     ("America/Los_Angeles", "November 10, 2026", "All dates are in your store's time zone (America/Los_Angeles)."),
-    (None, "November 11, 2026", "All dates are in UTC, because we did not read your store's time zone."),
-    ("Mars/Base", "November 11, 2026", "All dates are in UTC, because we did not read your store's time zone.")])
+    (None, "November 11, 2026 (UTC)", "All dates are in UTC, because we did not read your store's time zone."),
+    ("Mars/Base", "November 11, 2026 (UTC)", "All dates are in UTC, because we did not read your store's time zone.")])
 def test_l11_a_date_is_the_stores_day_or_the_page_says_it_is_not(zone, day, says, tmp_path, monkeypatch):
     w = World((Made(1, EVENING, "PENDING", item="mug"), Made(2, EVENING - 8, item="mug"), Made(3, 1)))
     scan = make_scan(tmp_path, monkeypatch.setattr, orders=nodes(w, AT), catalog=catalog(w))
