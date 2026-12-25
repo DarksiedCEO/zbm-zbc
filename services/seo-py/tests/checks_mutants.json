@@ -28,5 +28,8 @@
  {"file":"src/checks/shopping_feed.py","old":"if not body[\"as_of\"].startswith(body[\"observed_on\"] + \"T\"):","new":"if False:","tests":"tests/test_checks_feed.py"},
  {"file":"src/checks/shopping_feed.py","old":"elif catalog is None:","new":"elif False:","tests":"tests/test_checks_feed.py"},
  {"file":"src/checks/shopping_feed.py","old":"{\"status\": \"unavailable\"} if catalog is None","new":"{\"status\": \"unavailable\"} if not catalog","tests":"tests/test_checks_feed.py"},
- {"file":"src/checks/shopping_feed.py","old":"None if issues is None else","new":"None if issues else","tests":"tests/test_checks_feed.py"}
+ {"file":"src/checks/shopping_feed.py","old":"None if issues is None else","new":"None if issues else","tests":"tests/test_checks_feed.py"},
+ {"file":"src/checks/ai_crawlers.py","old":"if body[\"domain\"] not in ctx.domains:","new":"if False:","tests":"tests/test_checks_ai_crawlers.py"},
+ {"file":"src/checks/ai_crawlers.py","old":"if v.finding == \"person_checks\":","new":"if False:","tests":"tests/test_checks_ai_crawlers.py"},
+ {"file":"src/checks/ai_crawlers.py","old":"distinct([c[\"name\"] for c in body[\"crawlers\"]])","new":"pass","tests":"tests/test_checks_ai_crawlers.py"}
 ]

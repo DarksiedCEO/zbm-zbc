@@ -59,4 +59,5 @@ SAMPLES = {
          "same_day_new_accounts": 0}]),
     "shopping-feed": lambda: supplied(as_of="2026-10-08T08:00:00Z", target_country="US", currency="USD",
                                       rows=[{"id": "SKU-ONE", "title": "Fixture Sweater"}]),
+    "ai-crawlers": lambda: supplied(domain="acme.test", paths=["/"], crawlers=[{"name": "ClaudeBot", "want": "allow"}]),
 }

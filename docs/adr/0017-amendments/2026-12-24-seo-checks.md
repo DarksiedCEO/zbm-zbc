@@ -26,6 +26,7 @@ Finished modules that need no fetcher, vendor, key or model are reached through 
 | `POST /checks/redirects` | `checks/redirects.py` | `redirect_planner` (X4) | the same | the same |
 | `POST /checks/review-replies` | `checks/review_replies.py` | `review_responder` (L7) | the same | the same |
 | `POST /checks/shopping-feed` | `checks/shopping_feed.py` | `feed_validator` (C1) | the same | the same |
+| `POST /checks/ai-crawlers` | `checks/ai_crawlers.py` | `ai_crawler_gate` (C3) | the same | the same |
 
 ## Per check
 
@@ -45,6 +46,10 @@ no word of a review is kept. Every reply waits for the owner; nothing is posted 
 
 **shopping-feed.** At most 400 rows, and no more than the service's request limit of 128 KiB: a large feed has to be
 checked in parts, and a double id across parts is not seen. Without the store's catalog no row reads as clean.
+
+**ai-crawlers.** Judges supplied observations of one registered site, at most 8 paths. A crawler for which robots.txt,
+the page itself or the crawler's own answer is missing is not judged. Which crawlers are wanted is the owner's choice
+and part of the input.
 
 ## Not proven
 
