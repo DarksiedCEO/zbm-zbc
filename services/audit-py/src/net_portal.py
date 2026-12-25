@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
+from collections.abc import Callable
 
 import httpx
 
@@ -66,9 +67,17 @@ class Knock:
 
 
 class HttpPortal:
-    def __init__(self, origin: str, link_key: bytes, knock: Knock, transport: httpx.BaseTransport | None = None):
+    def __init__(
+        self,
+        origin: str,
+        link_key: bytes,
+        knock: Knock,
+        transport: httpx.BaseTransport | None = None,
+        cut: threading.Event | None = None,
+    ):
         self.origin, self._key, self._knock = origin.rstrip("/"), link_key, knock
-        self._net = Net(self.origin, {}, transport)
+        self._net = Net(self.origin, {}, transport, cut=cut)
+        self.heard: Callable[[], bool] = lambda: True  # ``rounds.py``: False while the way in may be closed
 
     def close(self) -> None:
         self._net.close()
@@ -92,5 +101,7 @@ class HttpPortal:
         if a.status == 404 and _by_the_portal(a):  # refused at its own door, without a question: it holds another key
             return ["PORTAL_LINK_KEY_DIFFERS"]
         if a.status == 503 and _by_the_portal(a):  # the link was good, and its question did not reach us: address or token
+            if not self.heard():  # a backup, or a start: our own door was shut
+                raise Silent("PORTAL_ANSWERS_503")
             return ["PORTAL_CANNOT_ASK_THE_DESK"]
         raise Silent(f"PORTAL_ANSWERS_{a.status}")

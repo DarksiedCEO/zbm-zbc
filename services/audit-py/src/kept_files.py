@@ -23,6 +23,7 @@ MIB = 1024 * 1024
 MAX_BYTES = {"result": 20 * MIB, "report": 5 * MIB, "order": 64 * 1024, "request": 64 * 1024, "contact": 64 * 1024,
              "link_token": 1024}
 MAX_TOTAL_BYTES = 4096 * MIB
+MAX_FILES = 480                 # the nightly backup takes a store of at most 512 files, the log and its helpers too
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 JOB = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
 _GONE, _TMP = ".gone-", ".tmp-"
@@ -97,9 +98,10 @@ def read_private(path: Path, limit: int) -> bytes | None:
 class KeptFiles:
     """One instance per data folder: a second one, in this process or another, is refused at the start."""
 
-    def __init__(self, root: str | os.PathLike, max_total_bytes: int = MAX_TOTAL_BYTES):
+    def __init__(self, root: str | os.PathLike, max_total_bytes: int = MAX_TOTAL_BYTES,
+                 max_files: int | None = None):
         self._mutex = threading.RLock()
-        self._max_total = max_total_bytes
+        self._max_total, self._max_files = max_total_bytes, max_files
         self._lock_fd: int | None = None
         try:
             self.root = private_dir(Path(root))
@@ -168,6 +170,9 @@ class KeptFiles:
                 raise CannotSay(f"a kept file could not be read ({type(exc).__name__})") from None
             if self._total - old + len(data) > self._max_total:
                 raise CannotSay("the data folder is at its limit; delete finished jobs first")
+            if self._max_files is not None and not old:
+                if sum(1 for p in self._files.rglob("*") if not p.is_dir()) >= self._max_files:
+                    raise CannotSay("the data folder holds as many files as it may; delete finished jobs first")
             try:
                 private_dir(path.parent.parent)
                 private_dir(path.parent)

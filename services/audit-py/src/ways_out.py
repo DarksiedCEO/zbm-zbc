@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import states as st
+from restored import WORDS as ALL_LOST
 
 HOUR, DAY = "within the hour, after a day within six hours", "once a day"
 SOON = "within ten minutes, later like the others"
@@ -72,6 +73,9 @@ WAITS = {
     "WIPED_FILES_CAME_BACK": Way("nothing: they are deleted again", HOUR),
     # detection's words for a store that cannot be read now, and the orchestrator's one
     "OUR_RULE_IS_OVER": Way("Andre renews the rule at Compliance (runbook, step H)", HOUR),
+    "RESTORED": Way("nothing: Andre looks at his list", DAY),
+    "ORDER_LOST": Way("the same order is entered again, or Andre takes it off his list", DAY),
+    **dict.fromkeys(ALL_LOST, Way("Andre lets the order go on, or does his act again", HOUR)),
     "AUDIT_CHECKS_OFF": Way("Andre has the checks of the audit switched on at detection", HOUR),
     "ORCHESTRATOR_REFUSED": Way("Andre has the desk's token for the scanner set right", HOUR),
     "ORCHESTRATOR_NOT_BY_THE_EDGE": Way("Andre has the scanner's public address set at the desk", HOUR),

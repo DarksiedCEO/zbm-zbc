@@ -21,6 +21,7 @@ import before_money
 import our_rules
 import pay_link
 import report_page
+import restored
 import states as st
 from book import Book, Call, Job
 from clock import ClockUnsure, iso, parse_iso
@@ -110,6 +111,7 @@ class Worker:
         self._stirred: dict[str, float] = {}  # ``counted()`` of the last thing that happened in a job
         self._own_link: dict[str, str] = {}  # job -> the token hash of the link this process published in one go
         self._refused_at: float | None = None
+        self.leaves: Callable[[], bool] = lambda: False  # it shall come to rest: no further look in this round
         self.waits: dict[str, list[str]] = {}  # job -> what the last look found missing; for the view only
 
     # ---- time, records
@@ -267,6 +269,8 @@ class Worker:
         else:
             if j.hold:
                 self.write("lifted", j)
+            elif j.id in self.book.lost.doubt:  # nothing was due that may have been done before the restore
+                self.write("doubt_over", j)
         return False
 
     def _nobody_answers(self, j: Job, s: Silent) -> None:
@@ -344,6 +348,13 @@ class Worker:
             except No as n:
                 yield st.EV_CANNOT, n.code
                 return
+        gone = restored.act_lost(self.book.lost, j)
+        if gone:
+            if j.asked_again:
+                self._again_or(j, No(gone))
+            if j.state == st.PAYMENT:  # nobody pays for an order that was perhaps stopped
+                pay_link.close_if_over(self, j, refused=True)
+            yield st.EV_CANNOT, gone
         if self._too_late(j):
             yield st.EV_DEADLINE, "DEADLINE"
         self._lift_before_step(j)
@@ -500,6 +511,12 @@ class Worker:
         if c and c.answer == "no":
             self._again_or(j, No(c.code))
         repeat = c is not None
+        done = restored.stands_in_the_way(self.book.lost, j, name) if c is None else None
+        if done == restored.SEEN:
+            self.write("known_sent", j, key=key, answer="yes", code="", facts={})
+            return j.calls[key]
+        if done:
+            self._again_or(j, No(done))
         if c is None:
             saved = self._save(j, body()) if body else None
             self.write("intended", j, still=self._same_words(j), key=key, request=saved)
@@ -550,7 +567,8 @@ class Worker:
 
         def send(b: dict) -> Any:
             before(b)
-            return self.near.mail.send(f"{j.id}:{j.key(name)}", b)
+            key = j.key("mail-" + name)
+            return self.near.mail.send(f"{j.id}:{j.key(name)}{j.calls[key].mark}", b)
 
         if j.addresses:  # another address is another message, with its own key
             name = f"{name}-to{j.addresses}"
@@ -1052,7 +1070,11 @@ class Worker:
             if j.invoice:
                 s = pay_link.close_if_over(self, j)
                 settled = s.get("settled") is True and settled  # a missing word is not a yes
-                if j.state in (st.CLOSED_BY_ANDRE, st.CLOSED_UNPAID) and s["status"] in ("draft", "issued") and not _seen(s):
+                if (
+                    j.state in (st.CLOSED_BY_ANDRE, st.CLOSED_UNPAID)
+                    and s["status"] in ("draft", "issued")
+                    and not _seen(s)
+                ):
                     self._alert(j, "INVOICE_IS_TO_BE_VOIDED" if s["page"] == "none" else "INVOICE_STAYS_ISSUED")
             # the files go on the last day; the money is watched until it is settled, a card's for about 18 months
             if over and self._access_gone(j) and settled and not j.finding:
@@ -1181,11 +1203,15 @@ class Worker:
         self._tidy()
         self._write_refused()
         self._write_openings()
+        if self.leaves():
+            return looks
         pay_link.before_the_looks(self)
         # who met a silent neighbour goes last, so that one client's trouble starves nobody
         for job_id in sorted(self.book.jobs, key=lambda k: self._misses.get(k, 0)):
             for _ in range(40):
                 due = self.next_look.get(job_id)
+                if self.leaves():
+                    return looks
                 if self.book.jobs[job_id].at_rest or (due is not None and self.time.counted() < due):
                     break
                 looks += 1

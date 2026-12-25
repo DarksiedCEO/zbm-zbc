@@ -12,6 +12,8 @@ from datetime import datetime, timedelta
 
 from clock import parse_iso
 from errors import BrokenLog
+from restored import WORDS as FROM_BEFORE
+from restored import Lost
 from states import AUDIT, DELIVERED, DELIVERY, DOCUMENT, ENDS, PAYMENT, RELEASE, TAKEN, allowed_moves
 
 _MOVES = allowed_moves()
@@ -26,6 +28,7 @@ class Call:
     answer: str | None = None
     code: str = ""
     facts: dict = field(default_factory=dict)
+    mark: str = ""  # intended after a restore: its name at the mail provider may be taken by a lost one
 
 
 @dataclass
@@ -155,16 +158,21 @@ class Book:
     def __init__(self) -> None:
         self.jobs: dict[str, Job] = {}
         self.tokens: dict[str, str] = {}  # sha256 of every token ever published -> its job
-        self.pay_tokens: dict[str, tuple[str, PayLink]] = {}  # the same for payment links; neither opens the other's page
+        self.pay_tokens: dict[
+            str, tuple[str, PayLink]
+        ] = {}  # the same for payment links; neither opens the other's page
         self._locks: dict[str, threading.Lock] = {}
         self.desk_alerts: dict[str, str | None] = {}
         self.rules_over: list[str] = []  # our own rules at Compliance whose date is over, as last read
         self.rules_soon: list[list[str]] = []  # [rule, the day from which it is over]: the newest ones told
         self.rules_ending: set[tuple[str, str]] = set()  # every one of them that was ever told
+        self.lost = Lost()  # what a restored disk does not know any more
         self.owed: dict[tuple[str | None, str], int] = {}  # (job, cause) Andre was not told yet -> its record's number
         self.andre_mail: AndreMail | None = None  # begun, and its answer is not known
         self.andre_mails = 0
         self._seq = 0
+        self._last: datetime | None = None  # the newest time in the log
+        self._gap: tuple[datetime, list[Job]] | None = None  # a restore: from when on, and whose days stand still
         self._waiting: list[tuple[object, str]] = []  # times that the next record with a sure time will fill in
 
     def lock_of(self, job_id: str) -> threading.Lock:
@@ -194,7 +202,7 @@ class Book:
         handler = getattr(self, f"_on_{rec['kind']}", None)
         if handler is None:
             raise BrokenLog("UNKNOWN_RECORD")
-        if rec["kind"] in ("format", "beat", "desk_alert", "our_rules", "orders_refused", "andre_told"):
+        if rec["kind"] in ("format", "beat", "desk_alert", "our_rules", "restored", "orders_refused", "andre_told"):
             handler(d)
         elif rec["kind"] == "andre_mail":
             handler(d, at)
@@ -202,10 +210,28 @@ class Book:
             j = Job(d["job"], d["order_id"], d["client"], d["product"], d["order_sha256"], at)
             self._when(j, "since", at)
             self.jobs[j.id] = j
+            self.lost.orders.pop(j.id, None)
+            self.owed.pop((j.id, "ORDER_LOST"), None)
+        elif rec["kind"] == "lost_settled":
+            self.lost.orders.pop(d["job"], None)
+            self.owed.pop((d["job"], "ORDER_LOST"), None)
         elif d["job"] not in self.jobs:
             raise BrokenLog("UNKNOWN_RECORD")
         else:
             handler(self.jobs[d["job"]], d, at)
+        if at is not None:
+            if self._gap:
+                self._stand_still(at)
+            self._last = at
+
+    def _stand_still(self, at: datetime) -> None:
+        """Between the backup and the restore no order's days ran: what stood still there, and for how long, went with the
+        disk. So a client can have a day too many, and never one too few. An order that is held stands still anyway."""
+        since, jobs = self._gap
+        self._gap = None
+        for j in jobs:
+            if j.hold is None:
+                j.held += max(at - since, timedelta(0))
 
     def _on_format(self, d: dict) -> None: ...
 
@@ -214,6 +240,8 @@ class Book:
     def _on_orders_refused(self, d: dict) -> None: ...
 
     def _on_job_taken(self) -> None: ...
+
+    def _on_lost_settled(self) -> None: ...
 
     def _on_desk_alert(self, d: dict) -> None:
         self.desk_alerts[d["code"]] = d["day"]
@@ -258,8 +286,18 @@ class Book:
         if j.state not in (DELIVERY, DELIVERED):
             self._end_link(j)
 
+    def _on_restored(self, d: dict) -> None:
+        self.lost.restored(d, [j.id for j in self.jobs.values() if not j.ended])
+        self.owed[(None, "RESTORED")] = self._seq
+        if self._last is not None:
+            self._gap = (self._last, [j for j in self.jobs.values() if not j.ended])
+        self.owed |= {(job, "ORDER_LOST"): self._seq for job in d["orders"]}
+
+    def _on_doubt_over(self, j: Job, d: dict, at: datetime | None) -> None:
+        self.lost.doubt.discard(j.id)
+
     def _on_intended(self, j: Job, d: dict, at: datetime | None) -> None:
-        c = j.calls[d["key"]] = Call(at, d["request"])
+        c = j.calls[d["key"]] = Call(at, d["request"], mark=self.lost.mark)
         self._when(c, "at", at)
 
     def _on_answered(self, j: Job, d: dict, at: datetime | None) -> None:
@@ -275,7 +313,11 @@ class Book:
         self._when(c, "at", at)
         c.answer, c.code, c.facts = d["answer"], d["code"], d["facts"]
 
+    _on_known_sent = _on_measured  # before a restore: one record holds the mail and that it went out
+
     def _on_again(self, j: Job, d: dict, at: datetime | None) -> None:
+        if j.hold_detail in FROM_BEFORE:  # his word was about that, and not about another hold
+            self.lost.decided(j.id, j.state)
         j.tries[j.state] = j.tries.get(j.state, 0) + 1
         self._end_link(j)
         j._lift(at)
@@ -308,6 +350,7 @@ class Book:
 
     def _on_cancel(self, j: Job, d: dict, at: datetime | None) -> None:
         j.cancelled, j.words = True, j.words + 1
+        self.lost.acted(j.id, "cancel")
 
     @staticmethod
     def _requested(j: Job, d: dict) -> None:
@@ -318,6 +361,8 @@ class Book:
     def _on_act(self, j: Job, d: dict, at: datetime | None) -> None:
         j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
         self._requested(j, d)
+        if d["act"] != "continue":  # that one counts when the worker takes it up
+            self.lost.acted(j.id, d["act"])
         if d["act"] == "continue":
             j.again_for = d["hold"]
         elif d["act"] == "seen":
@@ -329,6 +374,7 @@ class Book:
     def _on_address(self, j: Job, d: dict, at: datetime | None) -> None:
         j.words, j.acts, j.last_act = j.words + 1, j.acts + 1, d
         self._requested(j, d)
+        self.lost.acted(j.id, "address")
         j.contact_sha, j.addresses = d["contact"], j.addresses + 1
         if j.state in (DELIVERY, DELIVERED):  # new keys: a new link and a new message
             j.tries[DELIVERY] = j.tries.get(DELIVERY, 0) + 1

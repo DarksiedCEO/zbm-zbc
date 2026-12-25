@@ -133,6 +133,14 @@ def test_the_real_program_from_a_failed_start_to_a_clean_stop(tmp_path):
     assert seen["guesses"] == [401] * 10 + [429] * 2
     assert seen["stop"][0] == 0 and "The order is stopped" in seen["stop"][1] and seen["closing"], seen["stop"]
     assert any("agreement" in s for s in seen["mails_to_andre"])
+    night = seen["owner"]
+    assert night["at_first"]["resting"] and night["at_first"]["ok"] and night["quiet"], night
+    assert night["proved"][0] == 200 and night["proved"][1]["status"] == "green", night
+    assert "resting" not in night["open"] and night["resumed"]["ready_for_backup"] is False
+    assert night["paused"]["ready_for_backup"] and night["still_whole"] == "green"
+    assert night["code"] == 143 and night["receipt"].get("service_closed") is True, night
+    assert seen["empty_under_the_owner"][0] == 2 and "Restore it first" in seen["empty_under_the_owner"][1]
+    assert "AUDIT_RESTORED_SET" in seen["new_disk"][1]
     assert seen["new_disk"][0] == 3 and "older copy, or a new disk" in seen["new_disk"][1]
     assert seen["secrets_shown"] == []
 

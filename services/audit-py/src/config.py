@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from restored import SET
 from settings import Settings
 
 _SECRET, _ADDRESS = (
@@ -69,6 +70,8 @@ class Config:
     portal_origin: str
     andre: str
     settings: Settings
+    restored_from: str | None  # the backup that this folder came from, said by whoever restored it
+    store_mb: int | None  # the ceiling of the kept files; needed where the nightly backup takes this folder
     secrets: dict[str, str] = field(repr=False)
     detection_key: str = field(repr=False)
     mail_key: str = field(repr=False)
@@ -130,6 +133,10 @@ def load(env: Mapping[str, str] | None = None) -> Config:
     if (env.get("AUDIT_PRICE_SITE_AUDIT") or "").strip():
         wrong.append("AUDIT_PRICE_SITE_AUDIT is set, but this version cannot do site audits yet. Take it away.")
 
+    came_from = (env.get("AUDIT_RESTORED_SET") or "").strip() or None
+    if came_from and not SET.match(came_from):
+        wrong.append("AUDIT_RESTORED_SET is wrong: it must be the name of a backup, cold- and 32 small hex characters.")
+    store_mb = _whole(env, "AUDIT_STORE_MB", 0, 1, 4096, wrong) or None
     folder = text("AUDIT_DATA_DIR", "the folder on the lasting disk where the desk keeps its log and files")
     if folder and not (os.path.isabs(folder) and Path(folder).is_dir() and os.access(folder, os.W_OK | os.X_OK)):
         wrong.append("AUDIT_DATA_DIR is wrong: it must be the full path of a folder that is there and can be written.")
@@ -158,6 +165,8 @@ def load(env: Mapping[str, str] | None = None) -> Config:
         portal_origin=origin,
         andre=andre,
         settings=settings,
+        restored_from=came_from,
+        store_mb=store_mb,
         secrets=secrets,
         detection_key=key,
         mail_key=mail_key,

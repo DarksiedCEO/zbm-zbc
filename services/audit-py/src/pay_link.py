@@ -26,9 +26,11 @@ from clock import ClockUnsure
 from errors import BrokenLog, LookAgain, Unavailable
 from links import CannotSay, token_sha
 from ports import No, NotYet, Silent
+from restored import act_lost
 from ways_out import way
 
 if TYPE_CHECKING:
+    from rounds import Rounds
     from worker import Worker
 
 DEADLINE = timedelta(days=14)  # of a state that waits for the client
@@ -248,6 +250,7 @@ class PayLinks:
     def __init__(self, worker: Worker, fresh: Callable[[], Worker]):
         """``fresh`` gives a worker for one press: it shares the log and the neighbours, not what the other one found."""
         self._worker, self._fresh = worker, fresh
+        self.gate: Rounds | None = None  # ``rounds.py``: at rest for the backup no press begins
         self._journal, self._book, self._links = worker.journal, worker.book, worker.links
 
     def _find(self, token: str) -> tuple[Job, PayLink] | None:
@@ -277,6 +280,16 @@ class PayLinks:
 
     def start(self, token: str) -> tuple[Word, str | None]:
         """The button. A page's address comes only with ``PAGE``."""
+        if self.gate is None:
+            return self._start(token)
+        if not self.gate.enter():
+            return NOT_NOW, None
+        try:
+            return self._start(token)
+        finally:
+            self.gate.leave()
+
+    def _start(self, token: str) -> tuple[Word, str | None]:
         try:
             with self._journal.lock:
                 found = self._find(token)
@@ -316,6 +329,8 @@ class PayLinks:
             return money, None
         if not j.pay_lives:  # cancelled, or money was seen once: also when it has gone back since
             return ENDED, None
+        if act_lost(look.book.lost, j):  # he may have stopped it before the disk was lost: Andre says so first
+            return NOT_NOW, None
         clean = s["state"] == "none" and s["dispute"] == "none" and not s["held"] and s["status"] == "issued"
         if not clean or look._too_late(j):
             return NOT_NOW, None

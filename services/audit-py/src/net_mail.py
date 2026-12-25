@@ -10,6 +10,7 @@ silence with a word, never a no. Its words are written down from the provider's 
 from __future__ import annotations
 
 import re
+import threading
 
 import httpx
 
@@ -34,6 +35,7 @@ class HttpMail:
         reply_to: str,
         link_days: int = 30,
         transport: httpx.BaseTransport | None = None,
+        cut: threading.Event | None = None,
     ):
         if not _SENDER.match(sender):
             raise ValueError("the sender must be: Name <address>")
@@ -41,7 +43,7 @@ class HttpMail:
             raise ValueError("AUDIT_MAIL_REPLY_TO must be the address whose mails somebody reads")
         if not portal_origin.startswith("https://") or portal_origin.count("/") != 2:
             raise ValueError("the portal's origin must be https://<host>, without a path")
-        self._net = Net(base_url, {"Authorization": f"Bearer {key}"}, transport)
+        self._net = Net(base_url, {"Authorization": f"Bearer {key}"}, transport, cut=cut)
         self._sender, self._reply, self._origin, self._days = sender, reply_to, portal_origin, link_days
 
     def close(self) -> None:

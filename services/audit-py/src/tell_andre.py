@@ -25,6 +25,7 @@ ONCE = frozenset(
         "REMINDER_NOT_SENT",
         "NOTICE_NOT_SENT",
         "ORDERS_REFUSED",
+        "RESTORED",
         "WIPED_FILES_CAME_BACK",
         "CLOCK_UNSURE",
     }
@@ -84,7 +85,7 @@ class Teller:
         body = {"to": self.to, "kind": "for_andre", **self.mail.compose("for_andre", {"items": items})}
         self._since = self._since if self._since is not None else now
         try:
-            self.mail.send(f"andre:{self.journal.log.epoch}:{m.n}", body)
+            self.mail.send(f"andre:{self.journal.branch}:{m.n}", body)
         except Silent:
             self._next = now + RETRY[min(self._misses, len(RETRY) - 1)]
             self._misses += 1

@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from clock import Clock
 from desk import AuditDesk
 from founder import FounderGate
-from kept_files import CannotSay, KeptFiles, Refusal
+from kept_files import MAX_FILES, MIB, CannotSay, KeptFiles, Refusal
 from ledger import Ledger
 from local_parts import LocalFiles
 from net_portal import Knock
@@ -46,12 +46,26 @@ def open_desk(
     killed: Callable[[str], bool] = lambda job: False,
     settings: Settings = Settings(),
     andre: str | None = None,
+    restored_from: str | None = None,
+    store_mb: int | None = None,
 ) -> Office:
-    files = KeptFiles(data_dir)
+    """``store_mb``: what the kept files may be together, so that the nightly backup can take the folder."""
+    limits = {} if store_mb is None else {"max_total_bytes": store_mb * MIB, "max_files": MAX_FILES}
+    files = KeptFiles(data_dir, **limits)
     try:
         local = replace(near, files=LocalFiles(files, CannotSay, Refusal))
         desk = AuditDesk(
-            data_dir, ledger, local, founder, clock, prices, killed, link_key=link_key, settings=settings, andre=andre
+            data_dir,
+            ledger,
+            local,
+            founder,
+            clock,
+            prices,
+            killed,
+            link_key=link_key,
+            settings=settings,
+            andre=andre,
+            restored_from=restored_from,
         )
         try:
             return Office(desk, PortalDesk(desk.links, desk.pay, portal_token, knock), files)

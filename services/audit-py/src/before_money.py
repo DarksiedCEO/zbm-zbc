@@ -12,7 +12,7 @@ from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from net_portal import BACK, PORTAL_WRONG
-from ports import SCAN_SETUP, SCAN_SILENT, Neighbours, No, NotYet, Portal, Silent
+from ports import SCAN_SETUP, SCAN_SILENT, Neighbours, No, NotYet, Silent
 
 MONEY_WRONG = frozenset({"STRIPE_IS_OFF", "STRIPE_RETURN_ADDRESS_WRONG", "STRIPE_EVENTS_REFUSED", "STRIPE_EVENTS_SILENT"})
 WRONG = PORTAL_WRONG | MONEY_WRONG

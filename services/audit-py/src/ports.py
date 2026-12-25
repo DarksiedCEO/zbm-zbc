@@ -11,6 +11,7 @@ has a place for Andre's approval token, and none may get one.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, Protocol
@@ -88,13 +89,19 @@ class Finance(Protocol):
     def close_pages(self, request_id: str, invoice_id: str) -> dict: ...  # {"pages": closed | paid | being_paid}
     def status(self, invoice_id: str) -> dict: ...
     def find(self, request_id: str) -> dict: ...  # a read: is there an invoice for this request id?
-    def setup(self, limit: float | None = None) -> dict: ...  # its own payment setup: Stripe's return addresses, and whether Stripe's events come
+    def setup(
+        self, limit: float | None = None
+    ) -> dict: ...  # its own payment setup: Stripe's return addresses, and whether Stripe's events come
 
 
 class Portal(Protocol):
     origin: str  # where clients open their links
 
-    def wrong(self, limit: float | None = None) -> list[str]: ...  # what a client would find closed: words of net_portal.PORTAL_WRONG
+    heard: Callable[[], bool]  # can its question reach this desk now?
+
+    def wrong(
+        self, limit: float | None = None
+    ) -> list[str]: ...  # what a client would find closed: words of net_portal.PORTAL_WRONG
 
 
 class Mail(Protocol):

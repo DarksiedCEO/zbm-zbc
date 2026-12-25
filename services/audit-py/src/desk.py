@@ -23,6 +23,7 @@ from journal import Journal
 from ledger import Ledger, canonical
 from links import ReportLinks
 from pay_link import PayLinks, left, seen
+from plain_words import STATES
 from ports import Neighbours, No, Silent
 from settings import Settings
 from tell_andre import Teller
@@ -52,6 +53,7 @@ class AuditDesk:
         *,
         link_key: bytes,
         settings: Settings = Settings(),
+        restored_from: str | None = None,  # the backup this folder was restored from (``restored.py``)
         andre: str | None = None,  # his address: without it he is told nothing, and ``health`` says so
     ):
         self.founder, self.near, self.prices = founder, near, dict(prices)
@@ -59,7 +61,7 @@ class AuditDesk:
         try:
             self.log = RecordLog(data_dir)
             self.book = Book()
-            self.journal = Journal(self.log, ledger, self.book.apply, Timekeeper(clock))
+            self.journal = Journal(self.log, ledger, self.book.apply, Timekeeper(clock), restored_from)
             self.links = ReportLinks(self.book, self.journal, near.files, link_key)
             try:
                 self.journal.check()
@@ -106,6 +108,8 @@ class AuditDesk:
                 if not same or (kept is not None and kept != clean):
                     raise Refused("ORDER_ID_USED")
                 return job
+            if any(c == clean["client_id"] and i != job for i, (_, c, _) in self.book.lost.orders.items()):
+                raise Refused("CLIENT_HAS_A_LOST_ORDER")
             open_ = [j for j in list(self.book.jobs.values()) if j.open]
             if any(j.client == clean["client_id"] for j in open_):
                 raise Refused("CLIENT_HAS_AN_OPEN_JOB")
@@ -319,6 +323,29 @@ class AuditDesk:
             self.nudge(job)
         return False
 
+    def settle_lost(self, token: str | None, job: str) -> bool:
+        """An order that went with the disk, and that nobody will enter again. Not while Finance has an invoice for it
+        that can be paid, or was. True: it is off the list already."""
+        self.founder.verify(token)
+        with self.journal.lock:
+            self.journal.settle()
+            if job not in self.book.lost.orders:
+                return True
+        try:
+            for k in range(10):
+                found = self.near.finance.find(f"{job}:invoice:{k}")
+                if found.get("found") is False:
+                    break
+                s = self.near.finance.status(found["invoice_id"])
+                if s.get("status") != "void" or s.get("money_seen") is not False:
+                    raise Refused("LOST_ORDER_HAS_AN_INVOICE")
+        except No:
+            raise Refused("LOST_ORDER_HAS_AN_INVOICE") from None
+        except (Silent, KeyError):
+            raise Unavailable("FINANCE_SILENT") from None
+        self.journal.commit("lost_settled", {"job": job}, lambda: job in self.book.lost.orders)
+        return False
+
     def not_over(self, j: Job) -> None:
         """The moment that ends something counts by the clock, not by the next look, which may be a day away."""
         try:
@@ -357,6 +384,10 @@ class AuditDesk:
         if job is None:  # of the desk, not of an order
             rules = our_rules.which(self.book, cause)
             return (rules,) if rules else None
+        if job in self.book.lost.orders:
+            return (STATES[self.book.lost.orders[job][2]],) if cause == "ORDER_LOST" else None
+        if job not in self.book.jobs:
+            return None
         j = self.book.jobs[job]
         if j.at_rest or job not in self.worker.waits:
             return (self.worker.why_not(j),) if cause == "STORE_CANNOT_BE_READ" else None

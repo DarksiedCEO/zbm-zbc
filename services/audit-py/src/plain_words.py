@@ -515,6 +515,61 @@ WORDS: dict[str, Plain] = {
         "Have the server's disk looked at.",
         "we try again every hour, and keep what we promised to delete.",
     ),
+    # ---- the desk after its disk came back from a backup
+    "RESTORED": Plain(
+        "The audit desk was restored from a backup",
+        "Its disk came back as it was in the night of the backup. What was done since then was read again if possible.",
+        "Look at your list of orders. An order stops by itself where something might be sent or run a second time.",
+        "every other order goes on by itself.",
+    ),
+    "ORDER_LOST": Plain(
+        "An order went with the audit desk's disk",
+        "It was taken after the last backup, and its content is gone. It had come to this point: not known.",
+        "Enter the same order again: it goes on where it was. Or settle it in Finance and take it off your list.",
+        "nothing goes on for this client, and if he has paid, he waits.",
+    ),
+    "MAIL_BEFORE_THE_RESTORE": Plain(
+        "A client's link went with the audit desk's disk",
+        "Before the restore he got a mail with a private link, or may have got it. That link does not work any more.",
+        "Let the order go on: then he gets a new link.",
+        "he cannot pay, or cannot read his report.",
+    ),
+    "RUN_BEFORE_THE_RESTORE": Plain(
+        "A finished audit went with the audit desk's disk",
+        "The audit was run before the restore, and its result is gone.",
+        "Let the order go on: then the store is read once more.",
+        PAID_WAITS,
+    ),
+    "MAIL_IN_DOUBT": Plain(
+        "Nobody knows whether a client got a mail before the restore",
+        "The desk and the ledger came back from the same backup, so nothing says what was sent since.",
+        "Let the order go on: then he gets the mail now, perhaps a second time.",
+        WAITS,
+    ),
+    "RUN_IN_DOUBT": Plain(
+        "Nobody knows whether an audit was run before the restore",
+        "The desk and the ledger came back from the same backup, so nothing says what was run since.",
+        "Let the order go on: then the store is read, perhaps a second time.",
+        PAID_WAITS,
+    ),
+    "STOP_BEFORE_THE_RESTORE": Plain(
+        "You had stopped an order, and the restore does not know why",
+        "The ledger says that you stopped this order after the backup. Your reason went with the disk.",
+        "Stop it again. If it shall go on after all, let it go on.",
+        "nothing more happens in this order.",
+    ),
+    "CANCEL_BEFORE_THE_RESTORE": Plain(
+        "A client had cancelled an order before the restore",
+        "The ledger says that his wish to cancel was written down after the backup.",
+        "Stop the order. If it shall go on after all, let it go on.",
+        "nothing more happens in this order.",
+    ),
+    "ADDRESS_BEFORE_THE_RESTORE": Plain(
+        "You had corrected a client's address before the restore",
+        "The right address went with the disk. The desk has only the old one.",
+        "Correct the address again. If the old one is right after all, let the order go on.",
+        "nothing goes to this client.",
+    ),
     # ---- the desk and its neighbours
     "KILL_SWITCH": Plain(
         "An order is stopped by the emergency switch",
@@ -646,6 +701,8 @@ def plain(cause: str, detail: str | None = None) -> Plain:
     w = WORDS.get(f"{cause}/{detail}") or WORDS.get(detail or "") or WORDS.get(cause) or UNKNOWN
     if detail and detail != cause and cause.startswith("OUR_RULE_"):  # which one it is
         w = w._replace(happened=w.happened.replace("one of our rules", detail))
+    if detail and cause == "ORDER_LOST":
+        w = w._replace(happened=w.happened.replace("not known", detail))
     return w
 
 
@@ -662,6 +719,12 @@ REFUSED = {
     "ANOTHER_HOLD": "The order does not wait for this any more, or it waits for something new. Open the order again.",
     "ANOTHER_REPORT": "The report has changed since you looked at it. Read the present one first.",
     "CLIENT_HAS_AN_OPEN_JOB": "This client has an open order. A second one can begin when the first is finished.",
+    "CLIENT_HAS_A_LOST_ORDER": (
+        "An order of this client went with the disk. Enter that one again, or take it off your list first."
+    ),
+    "LOST_ORDER_HAS_AN_INVOICE": (
+        "Finance has an invoice for this order that is not void, or money for it. Settle that in Finance first."
+    ),
     "CLIENT_STATEMENT_MISSING": "The client left a question unanswered in his order. Ask him.",
     "NOT_IN_THIS_STATE": "This is not possible at the point where the order is now.",
     "NOT_THE_FIXED_PRICE": "The price of the order is not our price.",
@@ -717,6 +780,7 @@ DONE = {
         "The address is corrected. From now on every mail goes there; a report that was sent already goes out again."
     ),
 }
+SETTLED = "The lost order is off your list."
 DONE_BEFORE = "This was done before, and it was not done twice."
 NOT_SURE = "The desk cannot confirm this now. Do the same again in a few minutes: it is never done twice."
 
