@@ -1,0 +1,78 @@
+# Contract: reading a store of real size
+
+Owner: `services/detection-py/src/store_connector/` (`progress.py`, `shopify_client.py`, `service.py`). Tests:
+`tests/test_long_reads.py`, `tests/test_store_measure.py`, in front of a store that costs points and time
+(`tests/_metered_shopify.py`). Written Dec 24 2026 after red team round 2, L21: a store with about 1,000 ordinary orders
+in 60 days could never be read, because everything fetched was dropped at the deadline and every try began at page one.
+
+## What the caller sees
+
+`POST /stores/sync {client_id}` is one **step** of a read. Path, body and the 200 are what they were.
+
+| answer | meaning | what to do |
+|---|---|---|
+| 200 | the read is complete, the snapshot stands | scan |
+| 409 `STORE_READ_NOT_FINISHED`, `progress: {orders_read, orders_expected}` | the step's time was up; every page is kept | ask again at once; it costs no read of the day. `orders_expected` is null until the second step has counted |
+| `STORE_UNAVAILABLE`, `STORE_THROTTLED`, `STORE_AUTH_REFUSED`, `STORE_SHOP_UNAVAILABLE`, `STORE_READS_DISABLED`, `LEDGER_COMPLETION_UNRECORDED` | as before; pages already read are kept | as before; the next sync goes on from there |
+| `STORE_DEADLINE_EXCEEDED` | a whole step brought no page | as before |
+
+`GET /stores/{client_id}/status` has `read_open: {orders_read, orders_expected, opened_at, steps}` while a read is open.
+
+A step is free when the step before it brought pages. Otherwise it is one of the day's reads. So a read that gets
+nowhere ends at the daily limit, and one that goes on ends at its limits (`max_orders`, `max_cost_points`, both for the
+whole read, both settings of the connection: at most 10,000 and 1,000,000).
+
+## What a read is
+
+- It speaks for the moment it was **opened** (`taken_at`). Orders placed later are not in it.
+- Pages come newest first, after the last kept cursor. If Shopify does not take an old cursor any more, the read goes on
+  by date; the second of the last order is included, so that none beside it is lost, and exact repeats are taken out.
+- An order's state is the one on the day its page came. A read of several steps therefore ends with one look at every order
+  that **changed since it was opened** (`updated_at`). The changed order is a second copy: `order-identity.md` decides
+  which counts, or leaves the order out. `coverage.window.over_time` says it: `{steps, opened_at, finished_at,
+  changes: all | part | not_seen, changes_looked_at}`; absent for a read in one step.
+- `read_orders` alone sees 60 days back from **now**. The oldest hours of the window leave while a long read goes on, so
+  `requested_start` moves with them.
+
+## What is kept, and for how long
+
+Only the fields the queries name. No customer id: a digest under a random key of this read stands for it. A read belongs to
+its registration (shop, credential reference, approval, switches, query text); under another one it is deleted, never
+taken up. Deleted: when the snapshot stands, when the client is no longer registered, when it is older than half of
+`snapshot_max_age_hours` (12 h by default).
+
+It lives in process memory; a restart loses it, and the next sync begins again. With `RR_STORE_PROGRESS_DIR` (a private
+folder) **and** `RR_STORE_PROGRESS_KEY_FILE` (64 hex characters) a sealed copy of each page is on disk too and a restart
+loses nothing. ADR 0020 says snapshots are never on disk, so this is off until Andre says yes; it also needs a volume.
+
+## What the scan gets
+
+One scan request takes 1,000 records of a kind. Of more than 1,000 analysed orders only those with two or more codes are
+in `orders`; the account says `kept_back: [{word: "under_two_codes", n}]` (`check-account.md`). More than 1,000 such orders,
+or more than 1,000 unpaid ones: `STORE_SNAPSHOT_TOO_LARGE`, nothing is cut off in silence. The refund, revenue and shipping
+checks need every order at once and are NOT COVERED above 1,000 records.
+
+## Before anybody pays
+
+`POST /stores/measure {client_id}` -> 200 `{client_id, orders_in_window, exact, limit, readable: yes | no | unknown,
+reason, read_seconds, steps}`. One small count; no order is read. The rules before the call are the sync's (kill switch,
+registration, Compliance's ALLOW, ledger first), 24 a day for a client. **`unknown` is never a yes**; its reason is one of
+the sync's words, or `COUNT_NOT_EXACT`. `no`: `MORE_ORDERS_THAN_LIMIT`, `MORE_POINTS_THAN_LIMIT`,
+`STORE_CURRENCY_UNSUPPORTED`, `STORE_SHOP_MISMATCH`. A yes says that the read fits the limits; it cannot see how many
+orders are unpaid or carry two codes (previous section). Time and points are estimates from the made-up store.
+
+## Why pages and not bulk operations
+
+A bulk query is started by a mutation, and we promise to refuse everything but reading; its result lies on another host
+under a signed address; it is finished some time later; nested lists are limited. The points it saves are not our
+bottleneck: 10,000 orders take about half an hour, at one page after another.
+
+## To be checked against Shopify's docs or a real shop
+
+- `updated_at:>=` and `created_at:<=` in the orders search, two terms side by side meaning both. If the first is not
+  known, Shopify may answer with every order: the look then stops at a quarter of the read and says `part`.
+- That a cursor still works minutes or hours later, and which error an old one gives (any error that is not about points,
+  access or the shop counts as "not known any more").
+- `ordersCount(query:, limit:)`: fields, price, and that `read_orders` is enough.
+- That orders with the same second keep one order in the list.
+- The price of a field, the bucket size, the time of one answer.

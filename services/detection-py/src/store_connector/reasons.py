@@ -24,6 +24,8 @@ REASONS: dict[str, tuple[int, str]] = {
     "COMPLIANCE_UNAVAILABLE": (503, "Compliance could not confirm this client's activation; nothing was read"),
     # an outbound read was attempted and stopped
     "STORE_UNAVAILABLE": (502, "the store could not be reached"),
+    "STORE_READ_NOT_FINISHED": (409, ("the store read is not finished; what was read is kept, and the next sync "
+                                      "goes on from there")),
     "STORE_DEADLINE_EXCEEDED": (502, "the store read did not finish within its deadline"),
     "STORE_AUTH_REFUSED": (502, "the store refused the credential"),
     "STORE_SHOP_UNAVAILABLE": (502, "the shop is frozen, inactive or unavailable"),
@@ -41,7 +43,7 @@ REASONS: dict[str, tuple[int, str]] = {
     "STORE_REGISTRATION_CHANGED": (409, ("the client's store registration changed during the sync; the read was "
                                          "discarded, sync again")),
     "LEDGER_COMPLETION_UNRECORDED": (503, ("the store was read but the evidence ledger did not record the completion; "
-                                           "the read was discarded, sync again")),
+                                           "there is no snapshot, sync again")),
 }
 
 NO_OUTBOUND = frozenset({"NOT_CONNECTED", "STORE_READS_DISABLED", "STORE_CONFIG_INVALID",
@@ -53,18 +55,21 @@ NO_OUTBOUND = frozenset({"NOT_CONNECTED", "STORE_READS_DISABLED", "STORE_CONFIG_
 class StoreError(Exception):
     """A store operation stopped. ``code`` is one of REASONS; ``str()`` is the fixed message, never upstream text."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, progress: dict[str, int | None] | None = None):
+        """``progress``: how far a read that goes on has come, in numbers only."""
         if code not in REASONS:
             raise AssertionError(f"not a store reason code: {code}")
         super().__init__(REASONS[code][1])
         self.code = code
+        self.progress = progress
 
     @property
     def http_status(self) -> int:
         return REASONS[self.code][0]
 
     def detail(self) -> dict:
-        return {"reason": self.code, "message": REASONS[self.code][1]}
+        return {"reason": self.code, "message": REASONS[self.code][1]} | (
+            {"progress": self.progress} if self.progress is not None else {})
 
     def __repr__(self) -> str:
         return f"StoreError({self.code})"

@@ -292,7 +292,7 @@ def test_no_orders_is_said_not_called_clean(clean):
 def test_a_store_read_for_its_orders_only(scan):
     page = H.render_html(_without(_without(scan, BSF), PAY))
     short = section(page, "The short answer")
-    assert "We read 43 orders. We looked for 6 kinds of problem and found 1 of them." in short
+    assert "We read 44 orders. We looked for 6 kinds of problem and found 1 of them." in short
     assert "This audit read your orders. It does not test" in section(page, "What we did not check")
 
 

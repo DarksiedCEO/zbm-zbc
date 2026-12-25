@@ -564,6 +564,8 @@ REFUSED_FIELDS = {
                     "and we could not see whether a later paid order has the same items.",
     "line_gift_card": "Shopify did not tell us which order lines are gift cards. So orders with two or more discount "
                       "codes were left out.",
+    "order_gateways": "Shopify did not tell us how the orders were paid. So an amount can be about an order that was "
+                      "paid with a gift card or store credit.",
     "order_changed": "Shopify did not tell us when each order last changed. So an order that came twice with different "
                      "content was left out.",
 }
@@ -668,11 +670,12 @@ def _render(rep: dict, methods: dict[str, str], methodologies: dict[str, list[st
                "right if that assumption is.</p>"
                "<p>We never add up amounts from different checks, and we do not stretch them to a year. Where the "
                "data cannot support an amount, we give none.</p>"
-               "<p>Shopify calls an order paid also when it was paid with a gift card or store credit, and when "
-               "somebody "
-               "marked it as paid by hand. We cannot tell these from money that came in, so an amount here can be "
-               "about "
-               "such an order.</p>")
+               + ("<p>Shopify calls an order paid also when somebody marked it as paid by hand. We cannot tell that from "
+                  "money that came in, so an amount here can be about such an order.</p>"
+                  if rep.get("gateways_read") else
+                  "<p>Shopify calls an order paid also when it was paid with a gift card or store credit, and when "
+                  "somebody marked it as paid by hand. We cannot tell these from money that came in, so an amount here "
+                  "can be about such an order.</p>"))
     notes = [f"<li><strong>{_t(_name(a['agent_id']))}.</strong> {' '.join(_t(m) for m in methodologies[a['agent_id']])}"
              "</li>" for a in found if _totals(a)]
     if notes:
@@ -731,6 +734,7 @@ def render_html(scan: dict, *, sample: bool = False, max_bytes: int = MAX_HTML_B
     if not isinstance(refused, list) or not all(isinstance(g, str) for g in refused):
         raise R.ReportInputError("the list of refused order fields is not readable")
     rep["refused"] = sorted(set(refused))
+    rep["gateways_read"] = "order_gateways" not in refused      # an audit always asks for them (orders_query.AUDIT_GROUPS)
     rep["taken_at"] = scan["store_coverage"].get("taken_at")
     if not all(isinstance(rep[k], str) and rep[k] for k in ("scan_id", "shop", "snapshot_id")):
         raise R.ReportInputError("the scan does not name itself, its store or its store read")

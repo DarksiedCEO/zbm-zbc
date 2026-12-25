@@ -866,8 +866,12 @@ def test_connections_file_is_strict(tmp_path, bad):
 
 
 def test_budget_ceilings_cannot_be_raised(tmp_path):
-    p = write_connections(tmp_path, [conn("acme", "acme", "/x", max_orders=5000)])
-    assert _err(load_connections, p) == "STORE_CONFIG_INVALID"
+    # the ceiling on orders went from 1,000 to 10,000 on Dec 24 2026 (long reads, docs/rr/contracts/store-read.md)
+    for budget in ({"max_orders": 10_001}, {"max_cost_points": 1_000_001}):
+        p = write_connections(tmp_path, [conn("acme", "acme", "/x", **budget)])
+        assert _err(load_connections, p) == "STORE_CONFIG_INVALID"
+    p = write_connections(tmp_path, [conn("acme", "acme", "/x")])
+    assert load_connections(p)["acme"].budget.max_orders == 1_000           # what a connection gets that says nothing
 
 
 # ---- cross-tenant isolation --------------------------------------------------------------------------------------
