@@ -1785,7 +1785,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                                'environment.workspaceName', 'environment.isEphemeral']},
                  'SOURCE_KEYS': {'tuple': [{'set': []}, {'set': ['branch', 'image', 'repo']}]},
                  'OPEN_OBJECTS': {'tuple': ['environment', 'tracing']},
-                 'LATEST_DEPLOYMENT_KEYS': {'tuple': [{'set': ['at', 'id', 'status']}, {'set': []}]},
+                 'LATEST_DEPLOYMENT_KEYS': {'tuple': [{'set': ['at', 'id', 'status']}, {'set': ['log_ends_at']}]},
                  'DEPLOYMENT_STATUS': {'re': '[A-Z][A-Z_]{1,31}', 'flags': 32},
                  'DEPLOYMENT_STATUSES': {'dict': [['SUCCESS', 'running'], ['SLEEPING', 'asleep'], ['BUILDING', 'passing'],
                                                   ['DEPLOYING', 'passing'], ['INITIALIZING', 'passing'], ['QUEUED', 'passing'],

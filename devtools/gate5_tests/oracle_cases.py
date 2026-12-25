@@ -2139,7 +2139,7 @@ WITHOUT = {
     'freeze_plan.DEPLOY_FIELDS': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16)],
     'freeze_plan.DEPLOY_OBSERVED': [((), 'tuple', 0), ((), 'tuple', 1)],
     'freeze_plan.EXISTING': [((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 5)],
-    'freeze_plan.LATEST_DEPLOYMENT_KEYS': [((), 'tuple', 1)],
+    'freeze_plan.LATEST_DEPLOYMENT_KEYS': [((), 'tuple', 1), ((1,), 'set', 0)],
     'freeze_plan.STEP_NAMES': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8), ((), 'tuple', 9), ((), 'tuple', 10), ((), 'tuple', 11), ((), 'tuple', 12), ((), 'tuple', 13), ((), 'tuple', 14), ((), 'tuple', 15), ((), 'tuple', 16), ((), 'tuple', 17), ((), 'tuple', 18), ((), 'tuple', 19), ((), 'tuple', 20), ((), 'tuple', 21), ((), 'tuple', 22), ((), 'tuple', 23), ((), 'tuple', 24)],
     'sitting_runner.CONTROL_KEYS': [((), 'set', 0), ((), 'set', 1), ((), 'set', 2)],
     'sitting_runner.DEPLOY_AGAIN': [((), 'tuple', 0), ((), 'tuple', 1), ((), 'tuple', 2), ((), 'tuple', 3), ((), 'tuple', 4), ((), 'tuple', 5), ((), 'tuple', 6), ((), 'tuple', 7), ((), 'tuple', 8)],

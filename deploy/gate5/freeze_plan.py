@@ -215,7 +215,7 @@ OPEN_OBJECTS = ('environment', 'tracing')  # closed to no keys (round 6)
 # {id, at}; accepted exactly so (or absent, or {}), typed, and never compared (it changes with every deploy).
 # Round 20 (H5): and status, the word Railway shows. The end of the sitting needs it, so the baseline must show it already: a format
 # that a later step needs is never first demanded after the repoint.
-LATEST_DEPLOYMENT_KEYS = ({'id', 'at', 'status'}, set())
+LATEST_DEPLOYMENT_KEYS = ({'id', 'at', 'status'}, {'log_ends_at'})  # log_ends_at (round 23): only on compliance, read by the operator in its log: compliance_unfit
 DEPLOYMENT_STATUS = re.compile('[A-Z][A-Z_]{1,31}')
 # Round 20: every status this runner knows (Railway's list), and what it means for a service that has to run at the end. Any other word
 # refuses by name in every export, so already at the freeze and the baseline. asleep: running only where sleepApplication is on.
@@ -744,8 +744,8 @@ def check_baseline_shape(b, expect, staged=None):
         # Round 16: latestDeployment is null (no deployment) or exactly {id, at, status}; {} and any other value refuse.
         ld = s['latestDeployment']
         need(type(ld) is not dict or set(ld) != {'id', 'at'}, 'BASELINE_FIELD_MISSING:service.latestDeployment.status')
-        need(ld is None or (type(ld) is dict and set(ld) == LATEST_DEPLOYMENT_KEYS[0]),
-             'BASELINE_VALUE:latestDeployment')
+        need(ld is None or (type(ld) is dict and set(ld) - (LATEST_DEPLOYMENT_KEYS[1] if s['service'].get('name') == 'compliance' else set()) == LATEST_DEPLOYMENT_KEYS[0]
+                            and _str(ld.get('log_ends_at', 'x'), LABEL)), 'BASELINE_VALUE:latestDeployment')
         closed(cfg['build'], BUILD_KEYS)
         closed(cfg['deploy'], DEPLOY_KEYS)
         need(type(s['variableNames']) is list
@@ -931,6 +931,14 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting', sittin
     b = decode_baseline(baseline_raw)
     check_plan_values(b, 'BASELINE')
     model = check_baseline(b, kind, json.loads(inputs['topology_plan.json'].decode('utf-8')))
+    if kind == 'sitting':  # round 23: what this export shows, the run knows from its first step on
+        ld = next(s['latestDeployment'] for s in b['services'] if s['service']['name'] == 'compliance')
+        no = compliance_unfit(ld, freezing=True)
+        if no is not None:
+            e = Refused('COMPLIANCE_HAS_NOT_ENDED_ITS_START:' + ld['status'] + ':WAIT_AND_EXPORT_AGAIN' if no[0] == 'starting' else
+                        'COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:' + ld['status'] + ':LOOK_AT_ITS_LOG')
+            e.more = no[1]
+            raise e
     env = model
     ids = {n: s['id'] for n, s in model['services'].items()}
     # Round 4: each owner volume is attached to that owner's service id (mountedOn.serviceId), not only by name
@@ -996,6 +1004,27 @@ def freeze(baseline_raw, reviewed_head=None, inputs=None, kind='sitting', sittin
         production_branch=plan['production_branch'], reviewed_head_commit=reviewed_head,
         phases=retire_phases(adopt_phases(plan['phases']), model), prerequisites=plan['prerequisites'], commit_rule=plan['commit_rule'],
         preservation=plan['preservation'], approved_decisions=plan['approved_decisions'])
+
+def compliance_unfit(ld, commissioned=False, freezing=False):
+    """Round 23 (after N15): None, or ('starting' or 'place', lines): why this latest deployment of Compliance is not to be made known. The guard needs a row for every deployment of Compliance the run
+    knows, and the only one it takes says that it stopped at config.load. One that is still starting stopped nowhere yet. CRASHED: a process of ours ran and ended. Every other word of one that
+    is down (FAILED, REMOVED, SKIPPED, NEEDS_APPROVAL) does not say whether it ever started, nor where it stopped: the operator says where its log ends (log_ends_at)."""
+    if ld is None:
+        return None
+    if DEPLOYMENT_STATUSES[ld['status']] == 'passing':
+        return 'starting', [
+            {'wait_for': ['compliance'], 'how': 'nothing is recorded and nothing changes. Do not deploy Compliance again while it starts. Look at this deployment on Railway until its status '
+             'changes no more: before routing it ends at config.load (CRASHED, by Railway\'s documents); from its owner activation on it stays SUCCESS. Then export again. It runs a ready image: '
+             'that takes minutes, not hours (not measured for this project). Still the same status after 30 minutes: contact the coordinator'}]
+    ends = ld.get('log_ends_at')
+    if commissioned or ends == 'config.load' or (ends is None and (ld['status'] == 'CRASHED' or DEPLOYMENT_STATUSES[ld['status']] != 'down')):
+        return None
+    return 'place', [
+        {'compliance_deployment': ld['id'], 'your_file_says_its_log_ends_at': ends, 'how': 'nothing is recorded and nothing changes. Open the log of this deployment on Railway. It ends at config.load: '
+         'write "log_ends_at": "config.load" beside its status in latestDeployment, and give the file again. ' + (
+         'It does not, or Railway shows its log no more: deploy Compliance once more before you freeze; it must end at config.load. The checklist says what to look at before that ("Days before the '
+         'freeze: Compliance")' if freezing else 'There is no log of ours (its image was not pulled, it never started): deploy Compliance once more, wait until it has ended at config.load, and '
+         'export again. Its log ends anywhere else, or it fails again: contact the coordinator')}]
 
 def seen_at_freeze(b):
     """Round 22 (K4): {service: [deployment id, creation time]} the export showed: the run does not accept an older one later."""

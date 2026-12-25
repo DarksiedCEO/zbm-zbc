@@ -3931,14 +3931,14 @@ def known_before(frozen, run=None):
                  {'step': 'sitting 1', 'facts': {'ids': {'deployment': {n: [x['id'], x['at']] for n, x in end.items() if x is not None}}}}, *chain]
     return types.SimpleNamespace(m=m, chain=chain)
 
-def compliance_has_ended(ld):
-    """Round 23 (after N15): the guard needs a row with the place where each deployment of Compliance this run knows stopped. One that is still starting stopped nowhere yet; if it is
-    replaced before it does, no row can be written for it. So no file makes it known: wait. Plain: nothing is recorded."""
-    if ld is not None and freeze_plan.DEPLOYMENT_STATUSES[ld['status']] == 'passing':
-        raise refused_with('COMPLIANCE_HAS_NOT_ENDED_ITS_START:' + ld['status'] + ':WAIT_AND_EXPORT_AGAIN', [
-            {'wait_for': ['compliance'], 'how': 'nothing is recorded and the step stays as it is. Do not deploy Compliance again while it starts. Look at this deployment on Railway until its status '
-             'changes no more: before routing it ends CRASHED, its log at config.load; from its owner activation on it stays SUCCESS. Then export again. A build and a start take minutes, not hours (not '
-             'measured for this project). Still the same status after 30 minutes: contact the coordinator'}])
+def compliance_may_be_known(ld, run):
+    """Round 23 (after N15): a deployment of Compliance no true row of the guard could be written for is made known by no file (freeze_plan.compliance_unfit). From the begin of
+    compliance-commission on no guard is asked for any more: there only one that is still starting waits."""
+    no = freeze_plan.compliance_unfit(ld, any(r['step'] == 'compliance-commission' for r in run.chain))
+    if no is not None and no[0] == 'starting':
+        raise refused_with('COMPLIANCE_HAS_NOT_ENDED_ITS_START:' + ld['status'] + ':WAIT_AND_EXPORT_AGAIN', no[1])
+    if no is not None:
+        raise refused_with('COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:' + ld['status'] + ':LOOK_AT_ITS_LOG', no[1])
 
 def judge_deployments(ev, run, frozen):
     """The ONE judgement of the deployments an export shows (round 21): every export of a sitting run, the freeze of an admission plan and the
@@ -3961,7 +3961,7 @@ def judge_deployments(ev, run, frozen):
         if ld['status'] != 'SUCCESS':
             words.append(name + ' ' + ld['status'])
     for_each(shown, judge)
-    compliance_has_ended(shown['compliance'])
+    compliance_may_be_known(shown['compliance'], run)
     out = ''.join(['; redeployed since ' + st + ': ' + ', '.join(sorted(names)) for st, names in since.items()])
     out += '; same deployment as last seen: ' + ', '.join(sorted(same)) if same else ''
     out += '; deployment status not SUCCESS: ' + ', '.join(sorted(words)) if words else ''
@@ -5381,7 +5381,7 @@ def every_compliance_row(guard, export, known):
             *[{'compliance_deployment': i, 'created': at, 'first_shown_by': step} for i, at, step in sorted(seen.values(), key=lambda x: canonical_instant(x[1]))],
             {'how': 'the guard has one row for every deployment of Compliance, at least for these. Nothing is begun. Look at each on Railway: where did it stop? Add its row and read the guard again. One that '
                     'was replaced is REMOVED: deployment_status REMOVED, stopped_at config.load if its log ends there. One that Railway does not list any more: REMOVED, and stopped_at as you read it when it '
-                    'was the latest (the guard of the step before). If the log of one ends in the build, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact '
+                    'was the latest (the guard of the step before). If one has no log of ours (its image never started), its log ends elsewhere, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact '
                     'the coordinator. Nothing is lost by waiting; a row with any other stopped_at ends the run'}])
 
 def compliance_guard(ev):

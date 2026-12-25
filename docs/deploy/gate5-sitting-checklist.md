@@ -455,6 +455,19 @@ Red team #3 (c006fc94) broke the round-3 chain end and the launch. Exactly what 
   confirmation `STOP <head>`), chains a STOP record if missing and closes any begun step FAIL; it exits 2 (stopped).
   Only then is the halt key-store backed. `stop` also chains a plain STOP file that has no STOP record.
 
+### Days before the freeze: Compliance [Round 23]
+
+The freeze records the latest deployment of Compliance, and from then on the guard needs a row for it that says `config.load`. So settle it before you freeze, not in the sitting:
+1. On Railway, look at the latest deployment of Compliance: its status and the last lines of its log. CRASHED: nothing to do. FAILED, REMOVED, SKIPPED or NEEDS_APPROVAL: if its log ends at
+   config.load, write `"log_ends_at": "config.load"` beside `status` in Compliance's `latestDeployment`, in the export you freeze from and in every later one that still shows this deployment.
+2. If its log ends anywhere else, or Railway shows it no more: deploy Compliance once more, before you freeze. First see that nothing is staged on it, that `COMPLIANCE_LEGAL_URL` and
+   `COMPLIANCE_SERVICE_TOKEN` are not among its variables, that `RAILWAY_RUN_UID` is 0 and `BACKUP_LAUNCH_ENABLED` is 0 or not there, that its image is the one the plan names, and that its
+   restart policy is NEVER. Change none of these: deploy what is there. If one of them is not so, do not deploy: contact the coordinator.
+3. The new deployment must end at config.load: without its service token Compliance ends there, before it opens its store (the last line of its log says that `COMPLIANCE_SERVICE_TOKEN` is not set).
+   A last line of `zbm-entrypoint: REFUSING TO START` or `maintenance launcher:` is another place: it ended before config.load. If it ends elsewhere or stays up, stop it and contact the coordinator.
+4. Then take the export and freeze. A deployment of the same image with the same variables changes nothing else in the plan: only the id and the time of the deployment. After a freeze, look
+   again: a newer deployment is no fault, but the same question is asked of it.
+
 ### Dry run on the sitting Mac (R4-Q3, mandatory, before the first real begin)
 
 About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a throwaway frozen plan:
@@ -478,6 +491,8 @@ About 5 minutes, with a throwaway run directory under `~/.codex/private/` and a 
    `BASELINE_FIELD_MISSING:service.latestDeployment.status`, and nothing later can do without it. Write down the word shown for: a
    service that runs; the cron service backup-trigger between two runs; a deployment that crashed; one that is building; a removed
    one; a sleeping one. Every word must be in the list "Deployment status" of Round 20; another one refuses by name.
+   (Round 23) The word for a Compliance that stops at config.load cannot be learned here: it is known only at its first real deployment, in closed-configuration (CRASHED or FAILED; see "What you
+   will see at Compliance").
    Find for one deployment of each of the four repo services its full 40-character commit and its image digest: the begin of the
    repoint needs both.
    (Round 22) Check the clock of the Mac against the network (System Settings, "Set time and date automatically" is on; then compare it with
@@ -1573,6 +1588,11 @@ after secret-commit. At the close of closed-configuration a Compliance that Rail
 coordinator: a guard that shows it running ends the run. [Round 23] Every export the runner takes refuses a Compliance that is still BUILDING, DEPLOYING, INITIALIZING, QUEUED, WAITING or
 REMOVING, `COMPLIANCE_HAS_NOT_ENDED_ITS_START:<status>:WAIT_AND_EXPORT_AGAIN`: nothing is recorded. Do not deploy it again meanwhile. Look at it on Railway until the status changes no more (before
 routing: CRASHED, its log ends at config.load), then export again. That takes minutes, not hours (not measured yet); after 30 minutes with the same status contact the coordinator.
+**What you will see at Compliance** [Round 23]: it runs a ready image, nothing is built; it has no health check and is not restarted (restart policy NEVER). It starts, its log ends at config.load, the
+process ends: by Railway's documents that is CRASHED. If the image cannot be pulled it never starts: FAILED, and there is no log of ours. Until the begin of compliance-commission every full export (the
+one the plan is frozen from too) with a Compliance that is FAILED, REMOVED, SKIPPED or NEEDS_APPROVAL refuses `COMPLIANCE_DID_NOT_STOP_AT_CONFIG_LOAD:<status>:LOOK_AT_ITS_LOG`; nothing is recorded. Open its log. It ends at config.load: write
+`"log_ends_at": "config.load"` beside `status` in Compliance's `latestDeployment` (optional, only there) and give the file again. No log of ours: deploy it once more and export again. Any other
+place refuses too, whatever the status: contact the coordinator. Nobody has seen yet which word Railway shows for a stop at config.load: write it down at the first deployment.
 
 **Text that looks like a credential** (`Bearer` or `Basic` and a value of 8 or more characters with a digit, a capital or a sign in it, a JSON web token,
 `--password X`, `-p X`, `-pX` when X has a digit or a capital, `curl -u name:X`, `ghp_...`,
@@ -1930,7 +1950,7 @@ exactly `deployment_status` and `stopped_at`, both text, as in `secret-commit.be
 - [Round 23] One row for EVERY deployment of Compliance, not only the latest: at least as many rows as the freeze, this run's records and the export beside the guard
   show different ones. Fewer refuses `GUARD_HAS_FEWER_ROWS_THAN_COMPLIANCE_HAS_DEPLOYMENTS:<rows>_OF_<known>`, names them, and nothing is begun. A deployment that was
   replaced has `deployment_status` REMOVED, and `stopped_at` `config.load` if its log ends there. One that Railway does not list any more: REMOVED, and `stopped_at` as you read it when it was
-  the latest. **If the log of any deployment of Compliance ends in the build, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact the
+  the latest. **If a deployment of Compliance has no log of ours (its image never started), its log ends elsewhere, or nobody knows where it stopped: give no guard, type nothing, leave the step as it is and contact the
   coordinator.** Nothing is lost by waiting; a row with any other `stopped_at` ends the run.
 
 **Decision fingerprints.** No decision text changed in Round 20: D01 stays `b50b1a14`, D07 stays `f391adba`.
