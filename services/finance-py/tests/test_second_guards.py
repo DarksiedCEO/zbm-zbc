@@ -3,6 +3,7 @@ its own small story, or, where another guard stands before it, is asked directly
 
 from __future__ import annotations
 
+import dataclasses
 from decimal import Decimal
 
 import pytest
@@ -113,6 +114,19 @@ def test_andres_hand_on_a_dispute_too_large_covers_only_what_he_booked(st):  # n
     is_not_ok(st, iid)
 
 
+def test_a_closed_dispute_that_stripe_opens_again_is_open(st):  # noqa: F811
+    iid, _, pi = paid(st)
+    du = st.sim.dispute(pi)
+    st.sim.disputes[du]["_txns"].clear()
+    st.sim.disputes[du]["status"] = "warning_closed"
+    st.ok(dispute_event(st, "closed", du, pi))
+    is_ok(st, iid)
+    st.sim.disputes[du]["status"] = "needs_response"                            # and still no money withheld
+    st.ok(dispute_event(st, "updated", du, pi))
+    d = st.svc.db["stripe_disputes"][du]
+    assert (d["finalized"], d["final_status"]) == (False, None) and is_not_ok(st, iid)["dispute"] == "open"
+
+
 def test_a_loss_that_is_overturned_is_no_longer_charged_back_on_the_payment(st):  # noqa: F811
     iid, _, pi = paid(st)
     du = st.sim.dispute(pi)
@@ -153,8 +167,9 @@ def test_a_dispute_answer_of_the_other_mode_or_another_payment_is_no_answer(st, 
 
 def test_a_refund_above_the_payment_is_not_booked(st):  # noqa: F811
     iid, _, pi = paid(st)
+    st.sim.keeps_refunded = True                                                # (a charge that says so itself is no answer already)
     st.sim._new_refund(pi, 80000)
-    charge(st, pi)["amount_refunded"] = 80000
+    charge(st, pi)["amount_refunded"] = 75000
     n = len(st.svc.entries)
     assert is_not_ok(st, iid)["stripe"] == "failed" and len(st.svc.entries) == n
 
@@ -222,6 +237,21 @@ def test_a_mark_is_about_whom_it_names_by_payment_page_or_charge(st):  # noqa: F
     svc._stripe_marks.clear()
     mark(st, "payment", "pi_of_somebody")                                       # it has a name, and that is not this one
     assert not svc._invoice_marked(iid, rcs)
+
+
+def test_a_dispute_on_a_payment_known_only_by_its_page_is_open(st):  # noqa: F811
+    iid = issued(st)
+    sid = pay_page(st, iid)["checkout"]["session_id"]
+    st.svc.db["stripe_sessions"][sid] = {**st.svc.db["stripe_sessions"][sid], "status": "complete", "payment_intent": "pi_x"}
+    st.svc.db["stripe_disputes"]["du_x"] = st.svc._new_dispute("du_x", "pi_x")
+    assert st.svc._invoice_dispute(iid, []) == "open"
+
+
+def test_a_dispute_event_that_is_not_read_yet_is_an_open_dispute(st):  # noqa: F811
+    iid, _, pi = paid(st)
+    mark(st, "dispute", "du_new", pi, "charge.dispute.created")
+    assert st.svc._invoice_dispute(iid, [receipt(st)]) == "open" and not st.svc.db["stripe_disputes"]
+    assert st.svc._desk_view(iid)["dispute"] == "open"
 
 
 @pytest.mark.parametrize("kind", ["session", "payment"])
@@ -362,6 +392,17 @@ def test_a_page_answer_with_another_id_or_without_the_payment_changes_no_record(
         assert st.svc.db["stripe_sessions"][sid] == before
 
 
+def test_an_answer_about_another_page_is_no_answer(st):  # noqa: F811
+    """The adapter compares the id already; asked here without it."""
+    iid = issued(st)
+    pay_page(st, iid)
+    st.clock.advance(hours=25)
+    port = st.svc.ports.stripe_in
+    real = port.session
+    port.session = lambda sid: dataclasses.replace(real(sid), session_id="cs_test_other", status="expired")
+    assert st.post(f"/fin/v1/invoices/{iid}/audit-status", {}, caller="audit_desk").status_code == 503
+
+
 def test_a_page_only_stripe_can_judge_is_never_shown_as_none(st):  # noqa: F811
     from errors import Unavailable
     iid = issued(st)
@@ -400,6 +441,14 @@ def test_nothing_ever_paid_waits_from_the_last_of_draft_and_approval(st):  # noq
     st.clock.advance(days=10)
     issue(st, inv)
     assert (st.svc._settled_after(inv["invoice_id"]) - drafted).days == 80
+
+
+def test_the_longest_wait_of_all_movements_counts(st):  # noqa: F811
+    iid, _, pi = paid(st)
+    alone = st.svc._settled_after(iid)
+    st.sim.refund(pi, 10000)
+    refunded_event(st, pi)
+    assert st.svc._settled_after(iid) == alone and (alone - st.clock.now().date()).days >= 539
 
 
 # ------------------------------------------------------------------------------- Andre's hand, holds, corrections
@@ -474,6 +523,35 @@ def test_only_an_entry_by_which_this_money_left_us_releases_its_hold(st):  # noq
         assert said == [True, False, False]
 
 
+def test_held_unapplied_money_is_not_released_by_the_way_out_of_another_payment(st):  # noqa: F811
+    iid = issued(st)
+    st.f["compliance"].activations = REFUSE
+    st.receive("zbm", "1010", "700.00", iid)
+    st.receive("zbm", "1010", "700.00", iid)
+    mine, theirs = (receipt(st, n)["receipt_id"] for n in (0, 1))
+    out = {r: st.ok(settle(st, r, "out", "700.00", bank=b * 64), 201)["entry_id"] for r, b in ((mine, "c"), (theirs, "d"))}
+    st.f["compliance"].activations = ALLOW
+
+    def release(eid):
+        return st.post(f"/fin/v1/receipts/{mine}/compliance-hold/release", {"request_id": rid(), "basis": "refund", "entry_id": eid},
+                       andre=ANDRE_TOKEN).status_code
+    assert (release(out[theirs]), release(out[mine])) == (409, 200)
+
+
+def test_a_held_invoice_is_not_released_by_the_way_out_of_another_payment(st):  # noqa: F811
+    iid = issued(st)
+    st.f["compliance"].activations = REFUSE
+    st.receive("zbm", "1010", PRICE, iid)
+    st.receive("zbm", "1010", PRICE)
+    out = [st.ok(settle(st, receipt(st, n)["receipt_id"], "out", PRICE, bank=b * 64), 201)["entry_id"] for n, b in ((0, "c"), (1, "d"))]
+    st.f["compliance"].activations = ALLOW
+
+    def release(eid):
+        return st.post(f"/fin/v1/invoices/{iid}/compliance-hold/release", {"request_id": rid(), "basis": "refund", "entry_id": eid},
+                       andre=ANDRE_TOKEN).status_code
+    assert (release(out[1]), release(out[0])) == (409, 200)
+
+
 def test_money_released_by_an_allow_pays_its_invoice_at_once(st):  # noqa: F811
     iid = issued(st)
     st.f["compliance"].activations = REFUSE
@@ -484,6 +562,20 @@ def test_money_released_by_an_allow_pays_its_invoice_at_once(st):  # noqa: F811
                   andre=ANDRE_TOKEN))
     assert hold and st.svc.db["invoices"][iid]["status"] == "paid"
     is_ok(st, iid)
+
+
+def test_unapplied_money_released_by_an_allow_pays_its_invoice_at_once(st):  # noqa: F811
+    inv = draft(st, body())["invoice"]
+    st.f["compliance"].activations = REFUSE
+    st.receive("zbm", "1010", PRICE, inv["invoice_id"])                         # before the approval
+    rc = receipt(st)
+    st.f["compliance"].activations = ALLOW
+    issue(st, inv)
+    assert rc["held_compliance"] and st.svc.db["invoices"][inv["invoice_id"]]["status"] == "issued"
+    st.ok(st.post(f"/fin/v1/receipts/{rc['receipt_id']}/compliance-hold/release", {
+        "request_id": rid(), "basis": "compliance_allow"}, andre=ANDRE_TOKEN))
+    assert st.svc.db["invoices"][inv["invoice_id"]]["status"] == "paid"
+    is_ok(st, inv["invoice_id"])
 
 
 def test_held_money_is_found_by_the_invoice_its_hold_names(st):  # noqa: F811
