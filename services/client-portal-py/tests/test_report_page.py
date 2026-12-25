@@ -21,7 +21,7 @@ PORTAL_TOKEN = "test-audit-portal-token-do-not-use-01234567"
 ON = {"PORTAL_REPORT_URL": "http://audit.railway.internal:8490", "PORTAL_REPORT_TOKEN": PORTAL_TOKEN,
       "PORTAL_REPORT_LINK_KEY": KEY}
 LINK = tok("the report", KEY)
-REAL_REPORT_SHA256 = "28bbdb9d7987b7d6f76bb3f4a6ba0b29f289ce4a927ad627d5ca7b291f870eb8"
+REAL_REPORT_SHA256 = "9a1e724c446bfbbf3c281111a68fc2eaca6061d2b4d568b85cc30fe6b6b20a4d"
 CSS = "p{color:#17242e}"
 HTML = ('<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>Store audit</title>'
         f"<style>{CSS}</style></head><body><main><p>Two findings.</p></main></body></html>\n").encode()

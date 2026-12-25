@@ -9,7 +9,8 @@ Rules of this file:
   - Self-contained: one inline stylesheet, no script, no link out, no picture, no font. The page's own
     Content-Security-Policy says the same, for the copy a client saves.
   - Store text (codes, titles, handles) is data: control, invisible and direction-changing characters are shown as
-    U+FFFD, everything is escaped, and it only ever appears inside an element's text.
+    their codes (zbm_schema/shown_text.py), it stands in quotes and in its own box,
+    everything is escaped, and it only ever appears inside an element's text.
   - Money: figures of different kinds are never added, and there is no grand total. No yearly projection: a year's
     figure is more than the money that moved in the window. A check in ``NO_DOLLAR_AGENTS`` shows a count only:
     money that was never captured has not moved.
@@ -32,12 +33,12 @@ import hashlib
 import html
 import json
 import re
-import unicodedata
 from dataclasses import dataclass
 from decimal import Decimal
 
 import rr_report as R
 from agents.discount_misuse import ASSUMPTION as ONE_CODE_ASSUMPTION
+from zbm_schema.shown_text import shown
 from zbm_schema.account import CUTS, QUESTIONS, Account, questions_of
 
 HTML_VERSION = "rr-html-3"
@@ -152,6 +153,8 @@ CSS = (
     "color:var(--soft);display:inline-block}"
     ".weight{font-weight:600;color:var(--deep);margin:0 0 .375rem}.sum .weight{flex:1 1 100%}"
     ".list li{padding:.5rem 0;border-top:1px solid var(--rule);overflow-wrap:anywhere}"
+    ".store{display:inline-block;max-width:100%;overflow:hidden;vertical-align:bottom;overflow-wrap:anywhere;"
+    "background:var(--wash);padding:0 .25rem}"
     ".check ul{margin:.25rem 0 0;font-size:.9375rem;color:var(--soft)}.check ul li{border:0;padding:.125rem 0}"
     ".small{font-size:.9375rem;color:var(--soft);overflow-wrap:anywhere}"
     "@media (max-width:34rem){.sum .amt{text-align:left}}"
@@ -162,10 +165,7 @@ CSS = (
 )
 CSS_HASH = "sha256-" + base64.b64encode(hashlib.sha256(CSS.encode("utf-8")).digest()).decode("ascii")
 
-_ZWJ = "\u200d"
-_MARKS = "[\u0300-\u036f\u0483-\u0489\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]"
-_MARK_RUN = re.compile(f"({_MARKS}{{4}}){_MARKS}+")        # at most four marks on one letter: text stays on its line
-_HIDDEN = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
+_STORE_TEXT = re.compile(r'"[^"]*"')         # zbm_schema.shown_text.quoted: every quote in a cause is ours
 
 
 def _order_numbers(ids: list[str]) -> str:
@@ -174,10 +174,16 @@ def _order_numbers(ids: list[str]) -> str:
 
 def _t(value: object, limit: int = MAX_TEXT_CHARS) -> str:
     """Text for the inside of an element: made visible, bounded, escaped."""
-    s = _MARK_RUN.sub(r"\1", str(value))
-    cut = len(s) > limit
-    s = "".join("\ufffd" if ch != _ZWJ and unicodedata.category(ch) in _HIDDEN else ch for ch in s[:limit])
-    return html.escape(s, quote=True) + (" [shortened]" if cut else "")
+    return html.escape(shown(value, limit), quote=True)
+
+
+def _rich(text: str) -> str:
+    """Our sentence, with every quoted piece of the store's own text in a box of its own that it cannot paint out of."""
+    out, pos = [], 0
+    for m in _STORE_TEXT.finditer(text):
+        out += [_t(text[pos:m.start()]), f'<bdi class="store">{_t(m[0])}</bdi>']
+        pos = m.end()
+    return "".join([*out, _t(text[pos:])])
 
 
 def _count(v: object) -> int:
@@ -209,12 +215,13 @@ def _plain(md_line: str) -> str:
 
 # --- one finding -----------------------------------------------------------------------------------------------------
 
-_STACKED = re.compile(r"[0-9]+ discount codes on one order \((.*)\)\. The store recorded (\$[0-9,.]+) of discount from "
+_STACKED = re.compile(r'[0-9]+ discount codes on one order \(("[^"]*"(?:, "[^"]*")*)\)\. '
+                      r"The store recorded (\$[0-9,.]+) of discount from "
                       r"them; the most valuable code alone would have given at most (\$[0-9,.]+), so \$[^$]*",
                       re.DOTALL)
 # broken_store_flows.py's sentences. The link's text is the store's own and may hold anything, so it is taken up to
 # the LAST place our own words can start: what follows it is only handles, ids and our words.
-_LINK = re.compile(r'The navigation link "(.*)" \(menu [^"]*, level [0-9]\) points to (product|collection) '
+_LINK = re.compile(r'The navigation link "([^"]*)" \(menu [^"]*, level [0-9]\) points to (product|collection) '
                    r"([A-Za-z0-9-]+), which ([^\"]*)", re.DOTALL)
 _UNBUYABLE = re.compile(r"Product ([a-z0-9-]+) is (live on the Online Store|linked from the store navigation) but "
                         r"cannot be added to a cart: (.*) \(([0-9]+) variant\(s\)\)\.")
@@ -302,7 +309,8 @@ def _tell(row: dict, method: str) -> Told:
         m = _LINK.fullmatch(cause)
         if not m:
             return own
-        name, kind, rest = m[1].strip() or "A link without text", m[2], m[4]
+        name = f'"{m[1]}"' if m[1].strip() else "A link without text"
+        kind, rest = m[2], m[4]
         state = next((v for k, v in _LINK_STATE if rest.startswith(k)), None)
         if method == "bsf_empty_collection":
             text = "This menu link points to a collection with no products in it."
@@ -343,9 +351,9 @@ def _row_html(row: dict, told: Told) -> str:
     amount = _amount(row)
     both = " Another check also gives an amount for this one. Do not add the two amounts." if row["two_amounts"] else ""
     small = f" <small>{_t(told.ident, 300)}</small>" if told.ident else ""
-    return (f'<li><bdi class="id">{_t(told.name, 300)}{small}</bdi>'
+    return (f'<li><bdi class="id">{_rich(told.name)}{small}</bdi>'
             + (f'<span class="amt">{_t(amount)}</span>' if amount else "")
-            + f'<span class="what" dir="ltr">{_t(told.text)}{both}</span></li>')
+            + f'<span class="what" dir="ltr">{_rich(told.text)}{both}</span></li>')
 
 
 def _sort_key(row: dict) -> tuple:
