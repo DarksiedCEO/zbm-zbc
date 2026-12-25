@@ -1943,6 +1943,7 @@ TABLES = {'sitting_runner': {'OWNER_ORDER': {'tuple': ['ledger', 'legal', 'compl
                                            'empty, D01)']]},
                  'DATA_PATH_NAME': {'re': '[A-Z][A-Z0-9_]*(_DATA_DIR|_LOG_PATH)', 'flags': 32}},
  'credential_plan': {'NO_FULL_SYNC': {'tuple': ['ENOTSUP', 'EOPNOTSUPP', 'ENOTTY', 'EINVAL', 'ENOSYS']},
+                     'QUOTED': {'re': '"[^"]*"(?:\\[CUT:[0-9]+\\])?(?::[A-Z_]+)?', 'flags': 32},
                      'GENERATED': {'set': [{'tuple': ['client-portal', 'PORTAL_EVIDENCE_KEY']},
                                            {'tuple': ['client-portal', 'PORTAL_LEGAL_CALLER_TOKEN']},
                                            {'tuple': ['compliance', 'COMPLIANCE_ANDRE_APPROVAL_TOKEN']},
