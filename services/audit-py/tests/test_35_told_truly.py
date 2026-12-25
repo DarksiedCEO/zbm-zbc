@@ -698,6 +698,8 @@ def test_health_says_who_is_silent_while_an_order_waits_for_it(a):
     desk, job = at(a, "PAYMENT")
     server = Server(SimpleNamespace(desk=desk, portal=None, close=lambda: None), None)
     server.scheduler.alive = lambda: True
+    desk._main = desk.worker  # one thread does everything here
+    desk.worker.lanes.clear()
     a.always["finance.status"] = "silent"
     go(a, desk, 0.8)
     assert server.health()[1]["ok"]
@@ -860,7 +862,7 @@ def test_a_wait_that_goes_on_by_itself_is_no_cause(a):
 
     desk.near.audits["store_audit"].detection.sync = busy
     before = len(desk.log.records)
-    go(a, desk, 2)
+    go(a, desk, 0.8)  # for an hour: then it has lasted too long, and is told
     assert not [r for r in desk.log.records[before:] if r["kind"] in ("alert", "cleared")]
 
 

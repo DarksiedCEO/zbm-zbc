@@ -163,7 +163,9 @@ def test_every_kind_the_job_sends_has_its_words_and_no_other():
     import worker
 
     source = inspect.getsource(worker) + inspect.getsource(pay_link)
-    sent = {"payment_page", "reminder_payment"} & set(re.findall(r'_mail\(look, j, [^,]+(?:\[-1\])?, "([a-z_]+)"', source))
+    sent = {"payment_page", "reminder_payment"} & set(
+        re.findall(r'_mail\(look, j, [^,]+(?:\[-1\])?, "([a-z_]+)"', source)
+    )
     assert sent == {"payment_page", "reminder_payment"}
     sent |= set(re.findall(r'self\._mail\(\s*j,\s*[^,]+,\s*"([a-z_]+)"', source)) - {"reminder_"}
     sent |= set(re.findall(r'"(reminder_[a-z]+)"', source))
@@ -539,6 +541,8 @@ def causes():
     import net_finance
     import our_rules
     import ports
+    import stop_switch
+    import without_ledger
     import worker
 
     found = {o.code for row in st.TABLE.values() for o in row.values() if isinstance(o, st.Hold)}
@@ -557,7 +561,9 @@ def causes():
                 stays |= {n.value for n in ast.walk(node.value) if isinstance(n, ast.Constant)}
     told = {"stop", "reject", "NEW_ADDRESS", "DEADLINE", "MONEY_ARRIVED", "PAID", "ISSUED"}
     found |= {w for w in stays if isinstance(w, str) and w.isupper()} - told
-    found = {w for w in found if w.isupper()} | net_finance.ANDRE | ports.SCAN_SETUP | before_money.WRONG  # not a compared word like "none"
+    found = (
+        {w for w in found if w.isupper()} | net_finance.ANDRE | ports.SCAN_SETUP | before_money.WRONG
+    )  # not a compared word like "none"
     return (
         found
         | (set(net_detection.WAIT) - net_detection.QUIET)
@@ -567,6 +573,10 @@ def causes():
             our_rules.IS_OVER,
             our_rules.ENDS_SOON,
         }
+        | {worker.LOOK_FAILS, worker.BACK, worker.QUEUE_IS_LONG, worker.NOT_YET_HIS_TURN, stop_switch.UNREADABLE}
+        | worker.BUSY
+        | set(without_ledger.CAUSES)
+        | set(without_ledger.OVER.values())
     )
 
 

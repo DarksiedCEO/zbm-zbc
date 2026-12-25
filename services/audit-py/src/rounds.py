@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 
 from errors import AuditError, BrokenLog
 
@@ -24,18 +24,28 @@ SURE_TO_BE_HEARD_S = 60.0  # after a start or a rest: by then the way in from ou
 
 
 class Rounds:
-    def __init__(self, tick: Callable[[], object], every_s: float, cut: threading.Event, *, resting: bool = False):
-        self._tick, self._every_s, self._cut = tick, every_s, cut
+    def __init__(
+        self,
+        tick: Callable[[], object],
+        every_s: float,
+        cut: threading.Event,
+        *,
+        resting: bool = False,
+        beside: Iterable[Callable[[], object]] = (),
+    ):
+        """``beside``: work that goes on at the same time, each in a thread of its own, and rests and ends with this."""
+        self._every_s, self._cut = every_s, cut
         self._change = threading.Condition()
         self._resting, self._running, self._ending = resting, 0, False
         self._since: float | None = None  # when the work began, or began again
         self.broken: str | None = None  # why it gave up
-        self._thread = threading.Thread(target=self._work, name="worker", daemon=True)
+        self._thread = threading.Thread(target=self._work, args=(tick,), name="worker", daemon=True)
+        self._beside = [threading.Thread(target=self._work, args=(t,), name="worker-beside", daemon=True) for t in beside]
         if resting:
             cut.set()
 
     # ---- the work
-    def _work(self) -> None:
+    def _work(self, tick: Callable[[], object]) -> None:
         while True:
             with self._change:
                 while self._resting and not self._ending:
@@ -44,7 +54,7 @@ class Rounds:
                     return
                 self._running += 1
             try:
-                self._tick()
+                tick()
             except BrokenLog as e:
                 self.broken = e.reason
                 log.error("the worker has stopped: %s", e.reason)
@@ -87,7 +97,8 @@ class Rounds:
     # ---- rest
     def start(self) -> None:
         self._since = time.monotonic()
-        self._thread.start()
+        for t in (self._thread, *self._beside):
+            t.start()
 
     @property
     def resting(self) -> bool:
@@ -139,8 +150,10 @@ class Rounds:
             while self._running and (left := end - time.monotonic()) > 0:
                 self._change.wait(left)
             running = self._running
-        self._thread.join(max(0.0, end - time.monotonic()))
-        return not running and not self.alive()
+        for t in (self._thread, *self._beside):
+            if t.ident is not None:
+                t.join(max(0.0, end - time.monotonic()))
+        return not running and not any(t.is_alive() for t in (self._thread, *self._beside))
 
     def alive(self) -> bool:
-        return self._thread.is_alive()
+        return self._thread.is_alive() and all(t.is_alive() for t in self._beside if t.ident is not None)

@@ -284,8 +284,8 @@ WORDS: dict[str, Plain] = {
     ),
     "PAYMENT_PAGE_NOT_GIVEN": Plain(
         "A client wants to pay and got no payment page",
-        "He pressed the button, and Finance or Stripe gave us no page. He was told to try again.",
-        "Look at Finance and Stripe.",
+        "For an hour his presses gave him no page: Finance, Stripe or another of our services did not answer.",
+        "Look at Finance and Stripe, and at the services that your list names as silent.",
         "he may give up. His link goes on working.",
     ),
     "SECOND_PAYMENT_ON_ITS_WAY": Plain(
@@ -649,6 +649,96 @@ WORDS: dict[str, Plain] = {
         "nothing goes to this client.",
     ),
     # ---- the desk and its neighbours
+    "PROVIDER_IS_BACK": Plain(
+        "A service that was silent answers again",
+        "An order had waited for it for an hour or more.",
+        ITSELF,
+        "the order goes on by itself.",
+    ),
+    "LEDGER_SILENT": Plain(
+        "The audit desk stands still: the ledger does not answer",
+        "For an hour nothing could be written down, and nothing is done without that. No order goes on.",
+        "Have the ledger looked at today.",
+        "every order waits, and goes on by itself when the ledger answers.",
+    ),
+    "LOG_NOT_WRITABLE": Plain(
+        "The audit desk stands still: its disk takes nothing more",
+        "For an hour nothing could be written down, and nothing is done without that. No order goes on.",
+        "Have the server's disk looked at today.",
+        "every order waits, and goes on by itself when the disk works.",
+    ),
+    "LEDGER_IS_BACK": Plain(
+        "The ledger answers again, and the audit desk works",
+        "Nothing could be written down for more than an hour. That is over.",
+        ITSELF,
+        "every order goes on by itself.",
+    ),
+    "DISK_IS_BACK": Plain(
+        "The audit desk's disk works again",
+        "Nothing could be written down for more than an hour. That is over.",
+        "Have the disk looked at all the same.",
+        "every order goes on by itself.",
+    ),
+    "STOP_FILE_NOT_UNDERSTOOD": Plain(
+        "Every order is stopped: the emergency switch names something that is no order",
+        "The file of the switch holds a word that is no order number of ours, or cannot be read. So everything stands still.",
+        "Correct the number in it. Take the file away when nothing shall be stopped.",
+        "no order goes on, for any client.",
+    ),
+    "LOOK_FAILS": Plain(
+        "An order runs into a mistake in our program",
+        "The desk tried three times or more to go on with it and failed in the same way.",
+        "Tell your build team the order number and the code word below.",
+        "the order waits. It goes on by itself when the program is mended.",
+    ),
+    "ORDER_FILE_GONE": Plain(
+        "The content of an order is gone",
+        "The order is in the desk's log, and its file is not on the disk. So it cannot go on.",
+        "Stop it, and enter it again with a new order id.",
+        "the order waits, and the client hears nothing.",
+    ),
+    "STRIPE_TEST_KEYS": Plain(
+        "Our own setup is wrong: Finance works with Stripe's test keys",
+        "No real card or bank can be used with them, so no client gets a payment page.",
+        "Have Stripe's live keys set at Finance. For a sandbox, set the audit desk's own switch for test keys.",
+        NO_INVOICE,
+    ),
+    "PORTAL_BACK_PAGE_BROKEN": Plain(
+        "Our own setup is wrong: the page after Stripe is broken",
+        "After Stripe a client would have landed on an error instead of our page.",
+        "Have the portal looked at.",
+        NO_INVOICE,
+    ),
+    "AUDIT_QUEUE_IS_LONG": Plain(
+        "An audit will take more than a day: large stores are before it",
+        "Stores are read one after the other, and by what we know now this one is not done within a day.",
+        "You have nothing to do. If it matters, tell the client that it takes a little longer.",
+        "it goes on by itself, in the order in which the audits began.",
+    ),
+    "EARLIER_READS_FIRST": Plain(
+        "An audit waits for its turn",
+        "Two stores are read at a time, and those that began earlier come first.",
+        ITSELF,
+        "it goes on by itself.",
+    ),
+    "STORE_SYNC_IN_PROGRESS": Plain(
+        "A store is being read by something else for more than an hour",
+        "Only one read of a store can run at a time, and another one does not end.",
+        "Have the service that reads stores looked at.",
+        "the order waits, and goes on by itself when the other read ends.",
+    ),
+    "STORE_SYNC_CAPACITY": Plain(
+        "The service that reads stores has had no place left for more than an hour",
+        "Other reads take all places, so this store waits for its turn.",
+        "If it goes on, have that service looked at.",
+        "the order waits, and goes on by itself when it gets a place.",
+    ),
+    "SCAN_IN_PROGRESS": Plain(
+        "The scanner has been busy for more than an hour",
+        "Another scan runs, so this one waits for its turn.",
+        "If it goes on, have the scanner looked at.",
+        "the order waits, and goes on by itself when the other scan ends.",
+    ),
     "KILL_SWITCH": Plain(
         "An order is stopped by the emergency switch",
         "The switch is on for this order, so nothing goes out.",
@@ -766,6 +856,10 @@ NO_STEP = frozenset(
         "NO_REFUND_NOW",
         "STORE_BUDGET_EXHAUSTED",
         "PROVIDER_SILENT",
+        "PROVIDER_IS_BACK",
+        "LEDGER_IS_BACK",
+        "AUDIT_QUEUE_IS_LONG",
+        "EARLIER_READS_FIRST",
     }
 )
 IN_STRIPE = frozenset({"DISPUTE_OPEN", "REFUND_IS_DUE", "EXTRA_MONEY_IS_WITH_US", "ALL_MONEY_BACK"})
@@ -904,6 +998,9 @@ HEALTH = {
     "NOTHING_LANDS": "Nothing can be written down: the ledger does not answer, or the disk takes nothing more.",
     "WORKER_STANDS": "The part that does the work stands still. A restart helps.",
     "A_LOOK_IS_OVERDUE": "An order was not looked at in time.",
+    "STOP_FILE_NOT_UNDERSTOOD": (
+        "The emergency switch names something that is no order, or cannot be read. So every order is stopped."
+    ),
     "A_SERVICE_IS_SILENT": "A service has not answered for an hour or more, and an order waits for it.",
     "A_JOB_HAS_AN_ERROR": "One order runs into a mistake in the program. The others go on.",
     "LOG_WRITE_FAULT": "The disk did not take a line of the desk's log. Nothing goes on before it is looked at.",

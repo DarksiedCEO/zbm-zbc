@@ -14,6 +14,7 @@ from ways_out import WAITS
 
 WORDS = {
     "STRIPE_IS_OFF": {"stripe_incoming": False},
+    "STRIPE_TEST_KEYS": {"livemode": False},
     "STRIPE_RETURN_ADDRESS_WRONG": {"success_url": "https://elsewhere.example/thanks"},
     "STRIPE_EVENTS_REFUSED": {"events": "refused"},
     "STRIPE_EVENTS_SILENT": {"events": "silent"},
@@ -33,7 +34,7 @@ def make_wrong(w, word):
 
 
 def make_right(w):
-    w.money_setup |= {"stripe_incoming": True, "events": "ok", "success_url": BACK, "cancel_url": BACK}
+    w.money_setup |= {"stripe_incoming": True, "livemode": True, "events": "ok", "success_url": BACK, "cancel_url": BACK}
     w.wrong_portal = []
 
 

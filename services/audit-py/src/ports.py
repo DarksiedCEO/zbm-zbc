@@ -49,10 +49,10 @@ class No(Exception):
 
 
 class NotYet(Exception):
-    """``wait``: nothing was begun, and asking again before that is of no use."""
+    """``wait``: nothing was begun, and asking again before that is of no use. ``seconds_left``: of a read that goes on."""
 
-    def __init__(self, why: str, wait: timedelta | None = None, alert: bool = True):
-        self.code, self.wait, self.alert = code(why), wait, alert
+    def __init__(self, why: str, wait: timedelta | None = None, alert: bool = True, seconds_left: int | None = None):
+        self.code, self.wait, self.alert, self.seconds_left = code(why), wait, alert, seconds_left
         super().__init__(self.code)
 
 
@@ -160,3 +160,4 @@ class Neighbours:
     files: Files
     audits: dict[str, Audit]  # by product
     portal: Portal
+    stripe_test: bool = False  # a sandbox: Stripe's test keys at Finance are no fault

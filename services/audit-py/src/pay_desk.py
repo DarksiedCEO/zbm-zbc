@@ -45,6 +45,8 @@ class PortalDesk(ReportDesk):
         req, bad = await self._request(receive, **fields)
         if bad:
             return bad
+        if self._knock is not None and self._knock.is_ours(req["token"]):  # our own test of the portal: nobody's link
+            return no(404, "test", final=True)
         if path == LOOK:
             word, url = await asyncio.to_thread(self._pay.look, req["token"], count=req["opened"]), None
         else:

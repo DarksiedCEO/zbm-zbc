@@ -226,10 +226,14 @@ def test_the_emergency_switch_is_a_file(tmp_path):
     assert not killed(job)
     f.write_text("")
     assert killed(job)
-    f.write_text("AJ-000000000000\n")
+    other = "aj-" + "1" * 32
+    killed.orders = lambda: [job, other]
+    f.write_text(sow_number(other) + "\n")
     assert not killed(job)
-    f.write_text(f"AJ-000000000000\n{sow_number(job)}\n")
-    assert killed(job) and not killed("aj-" + "1" * 32)
+    f.write_text(f"{sow_number(job)}\n")
+    assert killed(job) and not killed(other)
+    f.write_text(f"AJ-000000000000\n{sow_number(job)}\n")  # nobody has the first one: then nobody knows what was meant
+    assert killed(job) and killed(other)
     f.unlink()
     f.mkdir()  # it is there and cannot be read: then it counts
     assert killed(job)

@@ -26,6 +26,7 @@ class Way:
 
 HOLDS = {
     "KILL_SWITCH": Way("the switch is set back", HOUR),
+    "ORDER_FILE_GONE": Way("nothing: Andre stops it and has the order entered again under a new number", HOUR),
     "PROVIDER_SILENT": Way("the service that is named answers", HOUR),
     "NOT_ALLOWED": Way("Compliance says ALLOW", HOUR),
     "CONTRACT_DOES_NOT_FIT": Way("Legal holds an acceptance that fits the order", HOUR),
@@ -43,6 +44,7 @@ HOLDS = {
     "CLOSING_REFUSED": Way("Finance is clear again", HOUR),
 }
 WAITS = {
+    "LOOK_FAILS": Way("the program is mended; Andre tells the build team the order number", HOUR),
     "CLOCK_UNSURE": Way("the clock of this machine and the ledger agree again", SOON),
     "PAPER_NAMES_NO_ORDER": Way("the client accepts the documents under the right order number", SOON),
     "CONTRACT_IS_AWAITED": Way("the client accepts; at the latest day 14", SOON),
@@ -92,9 +94,11 @@ WAITS = {
     "DETECTION_UNREADABLE": Way("scanner and detection of the same version are put in place", HOUR),
     "PORTAL_PAGES_OFF": Way("Andre has the portal's three report settings set (PORTAL_REPORT_*)", HOUR),
     "PORTAL_LINK_KEY_DIFFERS": Way("Andre has the portal's link key set as the desk has it", HOUR),
+    "PORTAL_BACK_PAGE_BROKEN": Way("the portal shows the page that Stripe sends clients back to", HOUR),
     "PORTAL_CANNOT_ASK_THE_DESK": Way("Andre has the desk's address and token set right at the portal", HOUR),
     "STRIPE_IS_OFF": Way("Andre has Stripe switched on at Finance", HOUR),
     "STRIPE_RETURN_ADDRESS_WRONG": Way("Andre has Finance's two return addresses set to the portal's page", HOUR),
+    "STRIPE_TEST_KEYS": Way("Andre has Stripe's live keys set at Finance; or this desk is a sandbox (AUDIT_STRIPE_TEST=1)", HOUR),
     "STRIPE_EVENTS_REFUSED": Way("the endpoint's own secret is set at Finance, and Stripe's next event comes", HOUR),
     "STRIPE_EVENTS_SILENT": Way("the endpoint at Stripe is set right, and Stripe's next event comes", HOUR),
     "PAYMENT_METHODS_REFUSED": Way("the client gives the right to read how an order was paid", LONG),
@@ -109,6 +113,8 @@ WAITS = {
     "STORE_READ_NOT_FINISHED": Way("the read of a big store goes on by itself", SOON),
     "STORE_SYNC_IN_PROGRESS": Way("the other read of this store ends", SOON),
     "STORE_SYNC_CAPACITY": Way("one of the other reads ends", SOON),
+    "AUDIT_QUEUE_IS_LONG": Way("the stores before it are read to their end", SOON),
+    "EARLIER_READS_FIRST": Way("the stores of those who paid earlier are read to their end", SOON),
     "SCAN_IN_PROGRESS": Way("the other scan ends", SOON),
     "STORE_READS_DISABLED": Way("Andre sets detection's kill switch back", HOUR),
     "NOT_CONNECTED": Way("Andre registers the store connection again", HOUR),

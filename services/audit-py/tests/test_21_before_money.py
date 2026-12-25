@@ -5,6 +5,7 @@ import asyncio
 import importlib
 import json
 import sys
+import threading
 from pathlib import Path
 
 import before_money as B
@@ -77,9 +78,12 @@ def portal_py(monkeypatch):
 def world(portal_py):
     """``ask(portal settings, desk's address answers)``: the desk's check through a real portal and a real desk."""
 
-    def build(*, on=True, key=KEY, token=TOKEN, reach=True):
+    def build(*, on=True, key=KEY, token=TOKEN, reach=True, between=None, front=None):
         knock, links = Knock(), NoLinks()
         desk = through(PortalDesk(links, None, TOKEN, knock))
+        if between:
+            real = desk
+            desk = httpx.MockTransport(lambda req: between(req, real))
         if not reach:
             desk = httpx.MockTransport(lambda req: (_ for _ in ()).throw(httpx.ConnectError("no such host")))
         env = {
@@ -95,7 +99,11 @@ def world(portal_py):
                 "pay": portal_py["pay"].PayClient(url, token, transport=desk),
             }
         app = portal_py["app"].PortalApp(portal_py["config"].load(env), None, **more)
-        return HttpPortal(ORIGIN, KEY, knock, transport=through(app)), links, knock
+        there = through(app)
+        if front:
+            shown = there
+            there = httpx.MockTransport(lambda req: front(req, shown))
+        return HttpPortal(ORIGIN, KEY, knock, transport=there), links, knock
 
     return build
 
@@ -187,6 +195,7 @@ RIGHT = {"stripe_incoming": True, "livemode": True, "events": "ok", "success_url
         ({"success_url": "https://zbm.example/thanks"}, ["STRIPE_RETURN_ADDRESS_WRONG"]),
         ({"cancel_url": BACK + "/"}, ["STRIPE_RETURN_ADDRESS_WRONG"]),
         ({"cancel_url": None, "events": "silent"}, ["STRIPE_RETURN_ADDRESS_WRONG", "STRIPE_EVENTS_SILENT"]),
+        ({"livemode": False}, ["STRIPE_TEST_KEYS"]),
         ({"stripe_incoming": False, "events": None, "success_url": None, "cancel_url": None}, ["STRIPE_IS_OFF"]),
     ],
 )
@@ -194,7 +203,7 @@ def test_finances_answer_is_judged_against_the_portals_address(change, words):
     assert B.money_wrong({**RIGHT, **change}, ORIGIN + "/") == words and set(words) <= B.MONEY_WRONG
 
 
-@pytest.mark.parametrize("bad", [None, [], {}, {**RIGHT, "events": "fine"}, {**RIGHT, "events": []}, {**RIGHT, "stripe_incoming": "yes"},
+@pytest.mark.parametrize("bad", [None, [], {}, {**RIGHT, "events": "fine"}, {**RIGHT, "events": []}, {**RIGHT, "stripe_incoming": "yes"}, {**RIGHT, "livemode": None},
                                  {k: v for k, v in RIGHT.items() if k != "events"}])  # fmt: skip
 def test_an_answer_that_is_not_understood_is_never_a_yes(bad):
     with pytest.raises(Silent):
@@ -203,6 +212,8 @@ def test_an_answer_that_is_not_understood_is_never_a_yes(bad):
 
 class Near:
     """Ready but for what the test says; it writes down how long each may take."""
+
+    stripe_test = False
 
     def __init__(self, portal, setup=RIGHT, scan=()):
         self.portal, self.finance, self.audits, self.limits = portal, self, {"store_audit": self}, []
@@ -271,3 +282,69 @@ def test_the_host_in_front_of_the_portal_says_nothing_about_our_settings(status)
 
 def test_the_page_stripe_sends_clients_to_is_the_portals_own(portal_py):
     assert portal_py["pay"].BACK == N.BACK
+
+
+# ---- the whole round (red team, CF-6)
+def lost(req, desk):
+    desk.handle_request(req)
+    raise httpx.ReadTimeout("the answer did not come")
+
+
+def only_reports(req, desk):
+    return httpx.Response(403) if "/payments/" in req.url.path else desk.handle_request(req)
+
+
+def only_looks(req, desk):
+    return httpx.Response(502) if req.url.path.endswith("/start") else desk.handle_request(req)
+
+
+@pytest.mark.parametrize("between", [lost, only_reports, only_looks])
+def test_the_answer_must_come_back_and_the_payment_routes_must_answer_too(world, between):
+    portal, links, knock = world(between=between)
+    assert portal.wrong() == ["PORTAL_CANNOT_ASK_THE_DESK"] and links.asked == 0 and knock._out == {}
+
+
+def test_a_sandbox_says_so_itself(world):
+    portal, _, _ = world()
+    near = Near(portal, {**RIGHT, "livemode": False})
+    assert B.are_we_ready(near, "store_audit").faults == ["STRIPE_TEST_KEYS"]
+    near.stripe_test = True
+    assert B.are_we_ready(near, "store_audit") == ([], None)
+
+
+# ---- the page Stripe sends clients back to (red team, MUT-1)
+def only_the_way_back(status, times=99):
+    left = [times]
+
+    def front(req, portal):
+        if req.url.path == N.BACK and left[0]:
+            left[0] -= 1
+            return httpx.Response(status)
+        return portal.handle_request(req)
+
+    return front
+
+
+@pytest.mark.parametrize("status", [302, 403, 404, 429, 500, 503])
+def test_only_the_way_back_is_broken_and_that_is_a_fault(world, status):
+    portal, links, knock = world(front=only_the_way_back(status))
+    assert portal.wrong() == ["PORTAL_BACK_PAGE_BROKEN"] and "PORTAL_BACK_PAGE_BROKEN" in B.FAULTS
+    assert links.asked == 0 and knock._out == {}
+
+
+def test_a_way_back_without_an_answer_is_a_fault_but_not_while_we_cut_the_question_short(world):
+    def hangs(req, portal):
+        if req.url.path == N.BACK:
+            raise httpx.ReadTimeout("nothing came")
+        return portal.handle_request(req)
+
+    portal, *_ = world(front=hangs)
+    assert portal.wrong() == ["PORTAL_BACK_PAGE_BROKEN"]
+    portal._cut = threading.Event()
+    portal._cut.set()
+    with pytest.raises(Silent):
+        portal.wrong()
+
+
+def test_one_bad_answer_while_the_portal_starts_is_no_fault(world):
+    assert world(front=only_the_way_back(502, times=1))[0].wrong() == []

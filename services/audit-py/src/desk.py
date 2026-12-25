@@ -32,9 +32,12 @@ from plain_words import STATES
 from ports import Neighbours, No, Silent
 from settings import Settings
 from tell_andre import Teller
+from stop_switch import THIS
 from store import DataDirLock, RecordLog
 from ways_out import act, way
-from worker import BY_NAME, SOW_OF, Worker
+from without_ledger import WithoutLedger
+from worker import BACK as PROVIDER_IS_BACK
+from worker import BY_NAME, LONG, QUICK, SOW_OF, Worker
 
 MAX_OPEN = 20
 _PRICE = re.compile(r"[1-9][0-9]{0,6}\.[0-9]{2}\Z")
@@ -88,8 +91,13 @@ class AuditDesk:
         self.worker = worker()
         self._new_worker = worker  # for a read on another thread: it shares the log and the neighbours, and no memory
         self.pay = PayLinks(self.worker, worker)
-        self.teller = Teller(self.journal, self.book, near.mail, andre, self._stands, self._facts, self.worker.look_now)
+        self.teller = Teller(
+            self.journal, self.book, near.mail, andre, self._is_so, self._facts, lambda job: self._main.look_now(job)
+        )
+        self.without_ledger = WithoutLedger(near.mail, andre)
+        self._killed = killed
         self._one_worker = threading.Lock()
+        self._main = self.worker
 
     def close(self) -> None:
         # a record that is being written is finished first: afterwards the folder may have a new owner
@@ -130,6 +138,7 @@ class AuditDesk:
                 raise Refused("CLIENT_HAS_AN_OPEN_JOB")
             if len(open_) >= MAX_OPEN:
                 raise Refused("TOO_MANY_OPEN_JOBS")
+            self.worker._strange.pop(job, None)  # what the tidying saw of it before is not this intake
             try:
                 kept = self.near.files.put(job, "order", canonical({"nonce": secrets.token_hex(16), "body": clean}))
             except Silent:
@@ -433,18 +442,58 @@ class AuditDesk:
         """An event, a mail, a tap: look sooner. It says nothing about what is true."""
         self.worker.stir(job)
 
-    def tick(self) -> int:
-        with self._one_worker:
-            if not self.journal.checked:
-                try:
-                    self.journal.check()
-                except Unavailable:
-                    return 0
-            looks = self.worker.tick()
-            self.teller.tick()
-            return looks
+    def beside(self) -> list[Callable[[], None]]:
+        """From now on the work is done in three lanes, each in a thread of its own, so that what protects money never
+        waits behind a store read. ``tick`` is then the quick one: every gate, stop, cancel, switch, last day, the closing
+        of pages, all mails. The two others are given back here: the long questions (stores, scans, reports), and the one
+        of every ten minutes whether we are ready. An order is looked at by one lane at a time (``Book.lock_of``)."""
+        self._main, long, watch = (self.worker.for_lane(n) for n in (QUICK, LONG, "watch"))
 
-    def _stands(self, job: str | None, cause: str) -> bool:
+        def ask_long() -> None:
+            if self.journal.checked and not long.leaves():
+                long.long_looks()
+            long.moved = self.journal.time.counted()
+
+        def keep_watch() -> None:
+            if self.journal.checked and not watch.leaves():
+                watch.watch.tick(watch)
+            watch.moved = self.journal.time.counted()
+
+        return [ask_long, keep_watch]
+
+    def tick(self) -> int:
+        """Everything, one thing after the other; or the quick lane (``beside``)."""
+        with self._one_worker:
+            return self._tick(self._main)
+
+    def _tick(self, worker: Worker) -> int:
+        if not self.journal.checked:
+            try:
+                self.journal.check()
+            except Unavailable as no:
+                self.worker.no_record(no.reason)
+                self._without_ledger()
+                return 0
+        looks = worker.tick()
+        self.teller.tick()
+        self._without_ledger()
+        return looks
+
+    def _without_ledger(self) -> None:
+        """The one mail to Andre that needs no record, and the record of it when one can land again."""
+        now = self.journal.time.counted()
+        why = self.worker.nothing_lands()
+        due = self.without_ledger.tick(why, now, f"{self.journal.branch}:{len(self.log)}")
+        if why is None:
+            try:
+                if due:
+                    day = self.journal.time.now().date().isoformat()
+                    self.journal.commit("desk_alert", {**due, "day": day})
+                self.without_ledger.is_over()
+            except (Unavailable, ClockUnsure):
+                pass  # the next round
+
+    def _is_so(self, job: str | None, cause: str) -> bool:
         """Is it to be told? From the last look, without asking anybody. An order that was not looked at
         since the start:
         nobody knows, so not yet. Every cause of the desk is, also one that nobody has written words for."""
@@ -467,6 +516,10 @@ class AuditDesk:
             cause == j.hold or cause in self.worker.waits[job] or (cause == "PROVIDER_SILENT" and j.silent is not None)
         )
 
+    def _stands(self, job: str | None, cause: str) -> tuple[str | None] | None:
+        """The detail of a cause that stands; None: it does not."""
+        return (self._detail(self.book.jobs.get(job or ""), cause, job),) if self._is_so(job, cause) else None
+
     def _facts(self, job: str | None, cause: str) -> list:
         """For a mail that goes out now: the cause, its detail, the word about the money, and whether the days run."""
         if job is None or job not in self.book.jobs:
@@ -484,6 +537,8 @@ class AuditDesk:
             if cause == "RESTORED":
                 return "SAME_NIGHT" if self.book.lost.same_night else None
             return our_rules.which(self.book, cause)
+        if cause == PROVIDER_IS_BACK:
+            return (j.was_silent or "").upper() or None
         if cause == "PROVIDER_SILENT":
             return j.silent.upper() if j.silent else None  # which service
         if cause == "CLIENT_CANCELS":
@@ -525,6 +580,7 @@ class AuditDesk:
             "stopped": j.stopped,
             "hold": j.hold,
             "hold_detail": j.hold_detail,
+            "stop_switch": self._stop_switch(j.id),
             "hold_number": j.hold_no if j.hold else None,
             "finding": j.finding,
             "next_act": j.acts + 1,
@@ -546,12 +602,21 @@ class AuditDesk:
         waits = [j for j in list(self.book.jobs.values()) if j.silent and not j.ended]
         return sorted({j.silent for j in waits if j.silent_since and now - j.silent_since >= SILENT_FOR})
 
+    def _stop_switch(self, job: str) -> str | None:
+        """Which emergency switch holds this order: its own, the one for every order, or one that nobody can read."""
+        holds = getattr(self._killed, "holds", None)
+        return holds(job) if holds else THIS if self._killed(job) else None
+
+    def _stop_trouble(self) -> str | None:
+        return getattr(self._killed, "trouble", lambda: None)()
+
     def health(self) -> dict:
         why = (
             self.journal.broken
             or ("LOG_WRITE_FAULT" if self.log.fault else None)
             or ("NOT_CHECKED_YET" if not self.journal.checked else None)
             or ("CLOCK_UNSURE" if not self.worker.time.sure else None)
+            or self._stop_trouble()
             or self.worker.standing()
             or self.teller.trouble()
         )

@@ -91,6 +91,9 @@ class Job:
     links: int = 0
     pay: PayLink | None = None  # the newest payment link
     send_again: bool = False
+    turned_away: datetime | None = None  # since when his presses get no payment page
+    was_silent: str | None = None  # the last one that did not answer
+    silences: int = 0  # how many times one of them fell silent
     was_paid: bool = False
     paid_at: datetime | None = None  # when the audit began, for the first time
     stopped: bool = False  # Andre stopped it, for good
@@ -205,7 +208,9 @@ class Book:
         d, at = rec["data"], parse_iso(rec["at"]) if rec["at"] is not None else None
         if at is not None and self._waiting:
             for obj, name in self._waiting:
-                over = {"hold_since": "hold", "silent_since": "silent"}.get(name)  # it ended before it had a time
+                over = {"hold_since": "hold", "silent_since": "silent", "turned_away": "pay"}.get(
+                    name
+                )  # it ended before it had a time
                 if getattr(obj, name) is None and (over is None or getattr(obj, over) is not None):
                     setattr(obj, name, at)
             self._waiting = []
@@ -306,7 +311,9 @@ class Book:
         if j.state == AUDIT and not j.was_paid:
             j.was_paid = True
             self._when(j, "paid_at", at)
-        j.act, j.again_for, j.silent, j.silent_since = None, None, None, None
+        j.was_silent = j.silent or j.was_silent
+        j.act, j.again_for, j.silent, j.silent_since, j.turned_away = None, None, None, None, None
+        j.stands.pop("PROVIDER_SILENT", None)
         j.send_again = False
         j.delivered = j.delivered or j.state == DELIVERED
         if j.state == DELIVERED and j.kept_since is None:
@@ -366,11 +373,18 @@ class Book:
     def _on_silent(self, j: Job, d: dict, at: datetime | None) -> None:
         if j.silent is None:
             self._when(j, "silent_since", at)
+            j.silences += 1
         j.silent = d["who"]
 
     def _on_heard(self, j: Job, d: dict, at: datetime | None) -> None:
-        j.silent = j.silent_since = None
+        j.was_silent, j.silent, j.silent_since = j.silent or j.was_silent, None, None
         j.stands.pop("PROVIDER_SILENT", None)
+
+    def _on_turned_away(self, j: Job, d: dict, at: datetime | None) -> None:
+        self._when(j, "turned_away", at)
+
+    def _on_page_again(self, j: Job, d: dict, at: datetime | None) -> None:
+        j.turned_away = None
 
     def _on_money_seen(self, j: Job, d: dict, at: datetime | None) -> None:
         j.money_seen = True

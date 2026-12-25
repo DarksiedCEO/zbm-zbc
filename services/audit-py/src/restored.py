@@ -95,7 +95,7 @@ class Lost:
         self.orders: dict[str, list[str]] = {}  # job -> [order id, client, the state it had come to]
         self.doubt: set[str] = set()  # jobs of which nobody knows what was done
         # of these an audit may have been run. A payment of before the restore can settle days later, so this doubt ends only
-      
+
         # with Andre's word, or with a payment page that this log gave: then the payment is a new one
         self.maybe_run: set[str] = set()
         self.same_night = False  # the newest restore: the ledger was as old, so an order can be gone without a trace

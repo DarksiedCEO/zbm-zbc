@@ -244,14 +244,16 @@ def test_a_read_that_runs_already_is_waited_for_without_a_word_to_andre(tmp_path
     job = desk.take(order())
     w.walk(desk, job, to="AUDIT")
     w.detection.reason = "STORE_SYNC_IN_PROGRESS"
-    for _ in range(9):
+    for _ in range(5):  # within the hour; what comes after it: test_30
         desk.tick()
         w.clock.advance(minutes=11)
     j = desk.book.jobs[job]
     assert (j.state, j.hold) == ("AUDIT", None) and not j.alerts.get("STORE_SYNC_IN_PROGRESS")
 
 
-def test_a_trouble_of_the_store_that_stays_holds_after_three_reads(tmp_path):
+def test_a_trouble_of_the_store_that_stays_is_asked_again_and_the_order_goes_on_by_itself(tmp_path):
+    """It held after three reads until Andre said ``continue`` (red team, BLK-2). Nobody refused anything: his shop, or
+    detection, gave no answer. So it is asked for as long as that lasts, at most hourly, and Andre hears which one."""
     w = StoreWorld(tmp_path / "d")
     desk = w.desk()
     job = desk.take(order())
@@ -261,7 +263,11 @@ def test_a_trouble_of_the_store_that_stays_holds_after_three_reads(tmp_path):
         w.clock.advance(minutes=61)
         desk.tick()
     asked = [s for s in w.detection.seen if s[1] == "/stores/sync"]
-    assert desk.book.jobs[job].hold_detail == "TOO_MANY_TRIES" and len(asked) == 3
+    j = desk.book.jobs[job]
+    assert 15 <= len(asked) <= 20 and j.silent == "detection" and "PROVIDER_SILENT" in j.alerts and j.hold is None
+    w.detection.reason = None
+    w.walk(desk, job, to="DELIVERED")
+    assert j.state == "DELIVERED" and w.orchestrator.scans == 1
 
 
 def test_every_wait_has_a_way_out():
