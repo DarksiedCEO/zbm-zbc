@@ -20,7 +20,7 @@ from test_03_walks import STRAIGHT, at, mails, run
 from test_06_real_parts import PORTAL, RealWorld
 
 SERVICES = Path(__file__).resolve().parents[2]
-PIN = "4f44522df101ce01866179f906e661023cb3488740fc2a09096272a5f5a44d06"
+PIN = "5bef16093d15fbc9274baa59ce26ad9bbfc3ca625886e99a4767eb5bd4da004a"
 
 
 @pytest.fixture
@@ -245,6 +245,10 @@ BAD = {
     "image": page("x").replace(b"<main>", b'<main><img src="https://example.com/x">'),
     "two styles": page("x").replace(b"</head>", b"<style>p{}</style></head>"),
     "refresh": page("x").replace(b"</head>", b'<meta http-equiv="refresh" content="0"></head>'),
+    "refresh behind a name": page("x").replace(
+        b"</head>", b'<meta http-equiv="refresh" content="0" name=\'http-equiv="Content-Security-Policy"\'></head>'
+    ),
+    "refresh behind a bracket": page("x").replace(b"</head>", b'<meta name=">" http-equiv="refresh" content="0"></head>'),
     "no page": b"%PDF-1.7",
     "empty": b"",
     "too large": page("x" * report_page.MAX_REPORT),

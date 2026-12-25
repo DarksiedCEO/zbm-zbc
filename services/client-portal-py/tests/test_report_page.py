@@ -144,6 +144,18 @@ def test_a_revoked_link_closes_at_the_next_request():
     HTML.replace(b"<p>", b"<style>p{}</style><p>"), HTML.replace(b"<p>", b'<STYLE media="x">p{}</STYLE><p>'),
     HTML.replace(b"<p>", b'<a href="https://x.example">'), HTML.replace(b"<p>", b"<svg/onload=x>"),
     HTML.replace(b"<title>", b'<meta http-equiv="refresh" content="0;url=https://x.example"><title>'),
+    # L17: the words the old check looked for, put into another attribute, or the tag's end hidden in one
+    HTML.replace(b"<title>", b'<meta http-equiv="refresh" content="0;url=https://x.example" '
+                             b"name='http-equiv=\"Content-Security-Policy\"'><title>"),
+    HTML.replace(b"<title>", b'<meta name=">" http-equiv="refresh" content="0;url=https://x.example"><title>'),
+    HTML.replace(b"<title>", b'<META HTTP-EQUIV=refresh CONTENT="0;url=https://x.example"><title>'),
+    HTML.replace(b"<title>", b'<meta name="referrer" content="unsafe-url"><title>'),
+    HTML.replace(b"<p>", b'<p onclick="x()">'), HTML.replace(b"<p>", b'<p style="position:fixed">'),
+    HTML.replace(b"<p>", b'<p class="soft" id="x">'), HTML.replace(b"<p>", b"<p >"), HTML.replace(b"<p>", b"<P>"),
+    HTML.replace(b"<p>", b"<!-- x --><p>"), HTML.replace(b"<p>", b"<p"), HTML.replace(b"<p>", b"<p><![CDATA["),
+    HTML.replace(b"</html>", b'</html><p class="other">'), HTML.replace(b"</style>", b"</style ><p>"),
+    HTML.replace(b"</title>", b'</title><base href="https://x.example">'),
+    HTML.replace(b'lang="en"', b'lang="en" manifest="x"'),
     b"hello", b"", HTML + b" " * MAX_REPORT, (200, b"{}"), (500, b""), (401, b""), (302, b""),
     httpx.ConnectError("down"), httpx.ReadTimeout("slow")])
 def test_anything_that_is_not_our_report_is_never_shown(bad):
@@ -222,7 +234,7 @@ def test_the_page_check_is_the_file_the_audit_service_holds():
     """The same pin stands in audit-py's test_09_links_and_files.py: a change in one service alone fails in both."""
     services = Path(__file__).resolve().parents[2]
     bodies = [(services / s / "src" / "report_page.py").read_bytes() for s in ("client-portal-py", "audit-py")]
-    pin = "4f44522df101ce01866179f906e661023cb3488740fc2a09096272a5f5a44d06"
+    pin = "5bef16093d15fbc9274baa59ce26ad9bbfc3ca625886e99a4767eb5bd4da004a"
     assert [hashlib.sha256(b).hexdigest() for b in bodies] == [pin, pin]
 
 
