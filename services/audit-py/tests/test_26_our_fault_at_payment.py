@@ -161,3 +161,25 @@ def test_a_site_audit_asks_nothing(w):
     assert w.press(desk, job)[0] == "page"
     ticks(w, desk, 30, minutes=1)
     assert asked(w) == 0
+
+
+def test_every_fault_that_the_press_found_is_told_also_when_no_page_was_open(w):
+    desk, job, _ = ready(w)
+    fault(w, {}, ["DETECTION_REFUSED", "LEDGER_REFUSED"])
+    w.clock.advance(minutes=11)
+    assert w.press(desk, job) == ("our_side", None)
+    desk.tick()
+    assert {"DETECTION_REFUSED", "LEDGER_REFUSED"} <= set(desk.book.jobs[job].alerts)
+
+
+def test_a_fault_of_the_scanner_does_not_close_the_page_of_a_site_audit(w):
+    desk, store, _ = ready(w)
+    site = desk.take(order(order_id="order-0002", client_id="shop-2", product="site_audit"))
+    w.walk(desk, site, to="PAYMENT")
+    desk.tick()
+    for job in (store, site):
+        assert w.press(desk, job)[0] == "page"
+    fault(w, {}, ["DETECTION_REFUSED"])
+    ticks(w, desk, 14, minutes=1)
+    assert [w.invoice(desk, job)["page"] for job in (store, site)] == ["ended", "open"]
+    assert desk.book.jobs[site].hold is None
