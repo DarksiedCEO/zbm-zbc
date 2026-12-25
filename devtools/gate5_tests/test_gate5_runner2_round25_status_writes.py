@@ -96,13 +96,6 @@ class Base(r4.Base):
         self.history("baseline", "decisions")
         self.assertEqual(answer(sr.status(self.run)), ("VALID", "VALID", "NOT_SET", False))
 
-    def points_of(self, f):
-        p = Points(self.ks, lambda n, name: None)
-        with p.on():
-            f()
-        self.assertGreater(p.n, 20)
-        return p.n
-
 
 class ThreadsOfOneProcess(Base):
     def at_every_point(self, shared, reuse):
@@ -175,9 +168,9 @@ class ThreadsOfOneProcess(Base):
             with self.subTest(code):
                 how()
                 try:
-                    quiet = answer(sr.status(self.run))
-                    self.assertEqual(quiet[0], "INVALID:" + code)
-                    self.assertEqual({answer(st) for reuse in (False, True) for st in self.at_every_point(True, reuse).values()}, {quiet})
+                    damaged = ("INVALID:" + code, "VALID", "NOT_SET", "UNKNOWN")
+                    self.assertEqual(answer(sr.status(self.run)), damaged)
+                    self.assertEqual({answer(st) for reuse in (False, True) for st in self.at_every_point(True, reuse).values()}, {damaged})
                 finally:
                     rec.unlink(missing_ok=True)
                     rec.write_bytes(whole)
@@ -187,12 +180,12 @@ class ThreadsOfOneProcess(Base):
         with ThreadPoolExecutor(1) as other:
             theirs, ours = sr.RunLock(self.run, shared=True), sr.RunLock(self.run, shared=True)
             other.submit(theirs.__enter__).result()
-            self.assertEqual(sr.held(self.run), self.run)
+            self.assertIs(sr.held(self.run) == self.run, True)
             with ours:
-                self.assertEqual(sr.held(self.run), ours.fd)
-                self.assertEqual(other.submit(sr.held, self.run).result(), theirs.fd)
+                self.assertIs(sr.held(self.run) == ours.fd, True)
+                self.assertIs(other.submit(sr.held, self.run).result() == theirs.fd, True)
                 other.submit(theirs.__exit__).result()
-                self.assertEqual(sr.held(self.run), ours.fd)
+                self.assertIs(sr.held(self.run) == ours.fd, True)
         self.assertEqual(sr._HELD_DIRS, {})
 
 
@@ -248,9 +241,9 @@ class ProcessesOfTheirOwn(Base):
 
     def test_a_writer_at_every_point_of_status(self):
         """A record at every point where the lock lets it through; everywhere else it is refused, and status never sees half of one."""
-        steps = [(n, s) for n in r4.ORDER[2:] if n not in sr.ONE_TIME_STEPS for s in ("UNKNOWN", "PASS")]
-        done, refused = [], []
-        for at in range(self.points_of(lambda: sr.status(self.run))):
+        steps = [(n, s) for n in r4.ORDER[2:] if n not in ("secret-provision", "compliance-commission") for s in ("UNKNOWN", "PASS")]
+        done, refused, at, last = [], [], 0, 1
+        while at < last:
             def act(n, name, at=at):
                 if n != at:
                     return
@@ -260,9 +253,11 @@ class ProcessesOfTheirOwn(Base):
                         done.append(at)
                     except sr.Refused as e:
                         refused.append(str(e))
-            with Points(self.ks, act).on():
+            with Points(self.ks, act).on() as p:
                 st = sr.status(self.run)
             self.assertTrue(healthy(st), (at, answer(st)))
+            at, last = at + 1, p.n
+        self.assertGreater(last, 20)
         self.assertEqual((set(refused), len(done) > 0), ({"RUN_LOCKED"}, True))
 
 
