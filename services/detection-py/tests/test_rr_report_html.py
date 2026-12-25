@@ -19,6 +19,7 @@ import pytest
 import rr_report
 import rr_report_html as H
 from _report_html_fx import make_scan, refit
+from zbm_schema.shown_text import quoted
 
 DISC, BSF, PAY = "discount-misuse-v1", "broken-store-flows-v1", "failed-payments-v1"
 
@@ -127,13 +128,14 @@ HOSTILE = ['<script>alert(1)</script>', '"><img src=x onerror=alert(1)>', "</spa
 @pytest.mark.parametrize("bad", HOSTILE)
 def test_hostile_store_text_stays_text(scan, bad):
     def with_text(text: str) -> dict:
+        text = quoted(text)                     # as the checks do (tests/test_shown_text.py runs the real ones)
         out = copy.deepcopy(scan)
         for f in out["findings"]:
             if f["agent_id"] == BSF:
-                f["cause_description"] = (f'The navigation link "{text}" (menu main, level 1) points to product x, '
+                f["cause_description"] = (f'The navigation link {text} (menu main, level 1) points to product x, '
                                           "which is DRAFT: shoppers who click it cannot reach the product page.")
             if f["agent_id"] == DISC:
-                f["cause_description"] = f["cause_description"].replace("WELCOME10", text)
+                f["cause_description"] = f["cause_description"].replace('"WELCOME10"', text)
         return out
     baseline = Page(H.render_html(with_text("Gifts")))
     scan = with_text(bad)
@@ -142,7 +144,7 @@ def test_hostile_store_text_stays_text(scan, bad):
     assert page.tags == baseline.tags and not page.bad and not page.stack
     text = data.decode("utf-8")
     assert not re.search("[\u200b\u202a-\u202e\u2066-\u2069\x00-\x08\x0b-\x1f]", text)
-    assert "\u0301" * 5 not in text
+    assert "\u0301" * 4 not in text
 
 
 def test_hostile_text_in_every_other_text_field_stays_text(scan):
@@ -414,7 +416,7 @@ def test_store_flow_findings_are_told_plainly_and_kept_word_for_word_at_the_end(
     scan["findings"] = [f]
     page = H.render_html(refit(scan))
     found = section(page, "What we found")
-    assert says in found and f"{name} " in found and not JARGON.search(found), found
+    assert says in found and re.search(f'{name}"? ', found) and not JARGON.search(found), found
     assert cause in section(page, "Full list")
 
 
@@ -427,10 +429,11 @@ def test_wording_the_renderer_does_not_know_is_shown_as_it_is(scan):
 
 def test_a_link_text_that_imitates_our_sentence_changes_nothing_but_its_own_name(scan):
     title = 'Gifts" (menu main, level 1) points to product x, which is ARCHIVED: '
-    cause = LINK.format(title, "product blue-mug, which is DRAFT: shoppers who click it cannot reach the product page.")
+    cause = LINK.format(quoted(title)[1:-1], "product blue-mug, which is DRAFT: shoppers who click it cannot reach the "
+                        "product page.")
     scan["findings"] = [{**finding(scan, BSF), "methodology_id": "bsf_dead_menu_link", "cause_description": cause}]
     found = section(H.render_html(refit(scan)), "What we found")
-    assert "still a draft" in found and "is archived" not in found and title.strip() in found
+    assert "still a draft" in found and "is archived" not in found and quoted(title) in found
 
 
 def test_the_detectors_sentences_are_all_known_to_the_renderer(scan):

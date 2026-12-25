@@ -21,7 +21,7 @@ PORTAL_TOKEN = "test-audit-portal-token-do-not-use-01234567"
 ON = {"PORTAL_REPORT_URL": "http://audit.railway.internal:8490", "PORTAL_REPORT_TOKEN": PORTAL_TOKEN,
       "PORTAL_REPORT_LINK_KEY": KEY}
 LINK = tok("the report", KEY)
-REAL_REPORT_SHA256 = "28bbdb9d7987b7d6f76bb3f4a6ba0b29f289ce4a927ad627d5ca7b291f870eb8"
+REAL_REPORT_SHA256 = "9a1e724c446bfbbf3c281111a68fc2eaca6061d2b4d568b85cc30fe6b6b20a4d"
 CSS = "p{color:#17242e}"
 HTML = ('<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><title>Store audit</title>'
         f"<style>{CSS}</style></head><body><main><p>Two findings.</p></main></body></html>\n").encode()
@@ -143,6 +143,18 @@ def test_a_revoked_link_closes_at_the_next_request():
     HTML.replace(b"<p>", b"<style>p{}</style><p>"), HTML.replace(b"<p>", b'<STYLE media="x">p{}</STYLE><p>'),
     HTML.replace(b"<p>", b'<a href="https://x.example">'), HTML.replace(b"<p>", b"<svg/onload=x>"),
     HTML.replace(b"<title>", b'<meta http-equiv="refresh" content="0;url=https://x.example"><title>'),
+    # L17: the words the old check looked for, put into another attribute, or the tag's end hidden in one
+    HTML.replace(b"<title>", b'<meta http-equiv="refresh" content="0;url=https://x.example" '
+                             b"name='http-equiv=\"Content-Security-Policy\"'><title>"),
+    HTML.replace(b"<title>", b'<meta name=">" http-equiv="refresh" content="0;url=https://x.example"><title>'),
+    HTML.replace(b"<title>", b'<META HTTP-EQUIV=refresh CONTENT="0;url=https://x.example"><title>'),
+    HTML.replace(b"<title>", b'<meta name="referrer" content="unsafe-url"><title>'),
+    HTML.replace(b"<p>", b'<p onclick="x()">'), HTML.replace(b"<p>", b'<p style="position:fixed">'),
+    HTML.replace(b"<p>", b'<p class="soft" id="x">'), HTML.replace(b"<p>", b"<p >"), HTML.replace(b"<p>", b"<P>"),
+    HTML.replace(b"<p>", b"<!-- x --><p>"), HTML.replace(b"<p>", b"<p"), HTML.replace(b"<p>", b"<p><![CDATA["),
+    HTML.replace(b"</html>", b'</html><p class="other">'), HTML.replace(b"</style>", b"</style ><p>"),
+    HTML.replace(b"</title>", b'</title><base href="https://x.example">'),
+    HTML.replace(b'lang="en"', b'lang="en" manifest="x"'),
     b"hello", b"", HTML + b" " * MAX_REPORT, (200, b"{}"), (500, b""), (401, b""), (302, b""),
     httpx.ConnectError("down"), httpx.ReadTimeout("slow")])
 def test_anything_that_is_not_our_report_is_never_shown(bad):

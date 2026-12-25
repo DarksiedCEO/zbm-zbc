@@ -56,6 +56,7 @@ from zbm_schema import (
 from zbm_schema.account import Account, OpenAccount
 from zbm_schema.limits import CAUSE_DESCRIPTION_MAX_CHARS
 from zbm_schema.money_moved import capped, no_figure_reason
+from zbm_schema.shown_text import quoted
 
 AGENT_ID = "discount-misuse-v1"
 METHODOLOGY_ID = "disc_excess_best_code"
@@ -124,7 +125,7 @@ def _paid_for_items(order: Order, given_away: Decimal) -> Decimal:
 
 
 def _no_figure_finding(order: Order, client_id: str, why: str) -> Finding:
-    codes = ", ".join(d.code for d in order.discounts)
+    codes = ", ".join(quoted(d.code) for d in order.discounts)
     text = f"{len(order.discounts)} discount codes on one order ({codes}). No dollar figure: {why}. {ASSUMPTION}"
     if len(text) > CAUSE_DESCRIPTION_MAX_CHARS:
         text = f"{len(order.discounts)} discount codes on one order. No dollar figure: {why}. {ASSUMPTION}"
@@ -145,7 +146,7 @@ def _cause(order: Order, given_away: Decimal, best_single: Decimal, excess: Deci
               f"customer paid for the items")
     rest = (f"; the most valuable code alone would have given at most ${format_money(best_single)}, {beyond}. "
             f"{ASSUMPTION}")
-    codes = ", ".join(d.code for d in order.discounts)
+    codes = ", ".join(quoted(d.code) for d in order.discounts)
     text = f"{len(order.discounts)} discount codes on one order ({codes}). {given}{rest}"
     if len(text) > CAUSE_DESCRIPTION_MAX_CHARS:
         text = f"{len(order.discounts)} discount codes on one order. {given}{rest}"
@@ -224,7 +225,8 @@ def detect(orders: list[Order], *, client_id: str) -> list[Finding]:
 
 
 def close_account(account: OpenAccount, orders: list[Order], findings: list[Finding]) -> Account:
-    """The check's account, closed: it judges every order it is handed (docs/rr/contracts/check-account.md)."""
-    if account.looked_at != len(orders):
+    """The check's account, closed (docs/rr/contracts/check-account.md). It judges every order it is handed, and the
+    reader says how many it kept back and why: handed + kept back = looked at, exactly, or the account is refused."""
+    if account.handed_over != len(orders):
         raise ValueError("the account does not belong to these orders")
     return account.close(found=len(findings))

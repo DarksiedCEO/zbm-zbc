@@ -24,6 +24,7 @@ from collections import Counter
 from zbm_schema import CauseCertainty, EntityType, EvidenceClass, Finding, LeakCategory, new_finding
 from zbm_schema.account import Account, OpenAccount, by_question
 from zbm_schema.catalog import CatalogMenuItem, CatalogProduct, StoreCatalog
+from zbm_schema.shown_text import quoted
 
 AGENT_ID = "broken-store-flows-v1"
 M_DEAD_LINK = "bsf_dead_menu_link"
@@ -66,7 +67,7 @@ def _finding(client_id: str, entity_type: EntityType, entity_id: str, methodolog
 
 def _where(item: CatalogMenuItem) -> str:
     menu = item.menu_handle or "(unnamed menu)"
-    return f'The navigation link "{item.title}" (menu {menu}, level {item.depth})'
+    return f'The navigation link {quoted(item.title)} (menu {menu}, level {item.depth})'
 
 
 def _product_label(p: CatalogProduct) -> str:

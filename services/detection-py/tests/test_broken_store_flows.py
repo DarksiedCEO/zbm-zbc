@@ -151,7 +151,7 @@ def test_report_refuses_broken_flow_findings_without_a_catalog_coverage_entry(cl
 
 def test_store_text_in_a_finding_cannot_inject_markdown(client, tmp_path, monkeypatch):
     fx = load_catalog_fixture("planted")
-    fx["menus"][0]["items"][2]["title"] = "[click](https://evil.example.com) <script>|x|"
+    fx["menus"][0]["items"][2]["title"] = "[a](https://evil.example.com) <script>|"
     fake = FakeShopify(orders=[order(1)], scopes=CATALOG_SCOPES,
                        catalogs={"acme-store": {k: fx[k] for k in ("products", "collections", "menus")}})
     c = conn("acme", "acme-store", write_secret(tmp_path, "acme.token", TOKEN))
@@ -164,8 +164,8 @@ def test_store_text_in_a_finding_cannot_inject_markdown(client, tmp_path, monkey
     md = rr_report.render_markdown(rr_report.build_report(scan_like_orchestrator(client, "acme")))
     # the existing report escaping applies: HTML escaped, the link-shaped token inside a code span
     assert "\\<script\\>" in md and "<script>" not in md.replace("\\<script\\>", "")
-    assert '` "[click](https://evil.example.com) `' in md
-    assert md.count("https://evil") == md.count('` "[click](https://evil.example.com) `')
+    assert '` "[a](https://evil.example.com) `' in md
+    assert md.count("https://evil") == md.count('` "[a](https://evil.example.com) `')
 
 
 # ---- the route -------------------------------------------------------------------------------------------------
