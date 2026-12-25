@@ -13,7 +13,6 @@ the RFC's longest-match rule or the ``*`` / ``$`` wildcards).
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from urllib.parse import quote, unquote
 
@@ -78,9 +77,35 @@ def _match_len(pattern: str, path: str):
     """Length of ``pattern`` (its specificity) when it matches ``path`` from the start, else None."""
     anchored = pattern.endswith("$")
     body = _norm(pattern[:-1] if anchored else pattern)
-    rx = "".join(".*" if c == "*" else re.escape(c) for c in body)
-    m = re.match(rx + ("$" if anchored else ""), path)
-    return len(pattern) if m else None
+    return len(pattern) if _matches(body.split("*"), anchored, path) else None
+
+
+def _matches(pieces: list, anchored: bool, path: str) -> bool:
+    """Do the literal ``pieces`` between the rule's ``*`` wildcards appear in ``path`` in order, the first at its start
+    and, when ``anchored``, the last at its end? No regular expression: a robots.txt is a stranger's text, and one
+    ``.*`` per wildcard backtracks exponentially. Taking each piece at its leftmost place is exact, and the search
+    never goes back. A path ``_norm`` could not encode may still hold a newline: a wildcard does not cross
+    it, and an end anchor also matches just before a final one (what the regular expression decided)."""
+    if not path.startswith(pieces[0]):
+        return False
+    pos = len(pieces[0])
+    wildcard_end = path.find("\n", pos)            # a wildcard starting at ``pos`` stops here (-1: never)
+    middle = pieces[1:-1] if anchored else pieces[1:]
+    for piece in middle:
+        at = path.find(piece, pos)
+        if at < 0 or 0 <= wildcard_end < at:
+            return False
+        pos = at + len(piece)
+        if 0 <= wildcard_end < pos:                # the newline was in the piece itself: look for the next one
+            wildcard_end = path.find("\n", pos)
+    if not anchored:
+        return True
+    ends = (len(path), len(path) - 1) if path.endswith("\n") else (len(path),)
+    if len(pieces) == 1:
+        return pos in ends
+    last = pieces[-1]
+    return any(path.endswith(last, pos, end) and not 0 <= wildcard_end < end - len(last)
+               for end in ends)
 
 
 def parse(text: str) -> Robots:
