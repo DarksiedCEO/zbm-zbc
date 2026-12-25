@@ -11,7 +11,9 @@ import argparse
 import datetime as dt
 import importlib.util
 import json
+import os
 import re
+import stat
 from pathlib import Path
 
 PROFILE = Path(__file__).with_name('capacity_profile.json')
@@ -147,11 +149,18 @@ def credentials():
 def measurement(path):
     """The measurement of a file that holds it alone or is the close file of the step (round 25: the step says "run capacity_report on the file"). A refusal has a word."""
     try:
-        with open(path, 'rb') as f:
-            raw = f.read(LARGEST_FILE + 1)
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))  # round 25 (rt-siphon R24-SI2): a pipe never waits, and nothing is read before its kind and size are known
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ValueError('EVIDENCE_NOT_A_REGULAR_FILE')
+            with open(fd, 'rb', closefd=False) as f:
+                raw = f.read(LARGEST_FILE + 1) if st.st_size <= LARGEST_FILE else None
+        finally:
+            os.close(fd)
     except OSError:
         raise ValueError('EVIDENCE_UNREADABLE') from None
-    if len(raw) > LARGEST_FILE:
+    if raw is None or len(raw) > LARGEST_FILE:
         raise ValueError('EVIDENCE_TOO_LARGE')
     try:
         file = strict(raw)

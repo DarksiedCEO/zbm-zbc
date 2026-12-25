@@ -1125,29 +1125,34 @@ def out_place(out):
     need(out.parent.is_dir(), 'OUT_FOLDER_IS_NOT_THERE')
     need(len(os.fsencode(out.name)) <= 200, 'OUT_NAME_TOO_LONG')
 
-def read_baseline(path):
-    """Regular file only; size checked before reading; UTF-8."""
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
-    except OSError:
-        raise Refused('BASELINE_UNREADABLE') from None
+def read_ordinary(path, limit):
+    """The bytes of an ordinary file. Its kind and size are looked at BEFORE anything is read. Refused('NOT_A_REGULAR_FILE' or 'TOO_LARGE'), or the OSError as it came."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, 'O_NONBLOCK', 0))
     try:
         st = os.fstat(fd)
-        need(stat.S_ISREG(st.st_mode) and st.st_size <= BASELINE_LIMIT, 'BASELINE_TOO_LARGE')
-        chunks, left = [], BASELINE_LIMIT + 1
+        need(stat.S_ISREG(st.st_mode), 'NOT_A_REGULAR_FILE')
+        need(st.st_size <= limit, 'TOO_LARGE')
+        chunks, left = [], limit + 1
         while left > 0:
             chunk = os.read(fd, min(left, 1 << 20))
             if not chunk:
                 break
             chunks.append(chunk); left -= len(chunk)
-        data = b''.join(chunks)
-        need(len(data) <= BASELINE_LIMIT, 'BASELINE_TOO_LARGE')
+        need(left > 0, 'TOO_LARGE')
+        return b''.join(chunks)
     finally:
         os.close(fd)
+
+def read_baseline(path):
+    """Regular file only; size checked before reading; UTF-8."""
     try:
-        return data.decode('utf-8')
+        return read_ordinary(path, BASELINE_LIMIT).decode('utf-8')
+    except OSError:
+        raise Refused('BASELINE_UNREADABLE') from None
     except UnicodeDecodeError:
         raise Refused('BASELINE_NOT_UTF8') from None
+    except Refused as e:
+        raise Refused('BASELINE_' + str(e)) from None
 
 def rehearsed(frozen):
     """Round 18 (class A): a sitting plan is written only if every step of the sitting passes the runner's own rehearsal
