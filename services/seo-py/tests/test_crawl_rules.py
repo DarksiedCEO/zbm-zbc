@@ -911,6 +911,8 @@ def test_a_field_missing_anywhere_in_the_records_is_noticed() -> None:
     assert reasons(judge(CLEAN, no_status, SUMMARY, OWN, robots=OPEN), "broken_link") == [lack]
     summary = {k: v for k, v in SUMMARY.items() if k != "soft_404_site"}
     assert reasons(judge(CLEAN, LINKS, summary, OWN, robots=OPEN), "soft_404") == [lack]
+    two = [p | {"extract": {k: v for k, v in p["extract"].items() if k not in ("descriptions", "titles", "images")}} for p in CLEAN]
+    assert all(reasons(judge(two, LINKS, SUMMARY, OWN, robots=OPEN), r)[0] == lack for r in ("title_missing", "description_missing", "broken_asset"))
     drawn = page("/x", 20, render="NEEDED_OK", rendered_extract={k: v for k, v in HOME["extract"].items() if k != "titles"})
     assert lack in reasons(judge([*CLEAN, drawn], LINKS, SUMMARY, OWN, robots=OPEN), "title_missing")
 
