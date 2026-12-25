@@ -100,7 +100,9 @@ class StoreAudit:
             raise NotYet("AUDIT_CHECKS_OFF", timedelta(hours=1))
         if word == "no" and why not in TOO_MUCH:
             raise No(why)  # not about the store itself: Andre decides, and nobody tells the client that it is his store
-        return {"readable": word, "orders": orders, "reason": why if word == "no" else ""}
+        takes = body.get("read_seconds")
+        known = {"read_seconds": takes} if type(takes) is int and takes >= 0 else {}
+        return {"readable": word, "orders": orders, "reason": why if word == "no" else "", **known}
 
     def ready(self, limit: float | None = None) -> list[str]:
         return _by("orchestrator", self.orchestrator.dry_run, limit)

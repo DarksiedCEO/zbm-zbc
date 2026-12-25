@@ -33,7 +33,7 @@ from store import DataDirLock, RecordLog
 from ways_out import act, way
 from without_ledger import OVER, WithoutLedger
 from worker import BACK as PROVIDER_IS_BACK
-from worker import BY_NAME, SOW_OF, Worker
+from worker import BY_NAME, LONG, QUICK, SOW_OF, Worker
 
 MAX_OPEN = 20
 _CLIENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z")
@@ -84,6 +84,7 @@ class AuditDesk:
         self.without_ledger = WithoutLedger(near.mail, andre)
         self._killed = killed
         self._one_worker = threading.Lock()
+        self._main = self.worker
 
     def close(self) -> None:
         # a record that is being written is finished first: afterwards the folder may have a new owner
@@ -374,19 +375,42 @@ class AuditDesk:
         """An event, a mail, a tap: look sooner. It says nothing about what is true."""
         self.worker.stir(job)
 
+    def beside(self) -> list[Callable[[], None]]:
+        """From now on the work is done in three lanes, each in a thread of its own, so that what protects money never
+        waits behind a store read. ``tick`` is then the quick one: every gate, stop, cancel, switch, last day, the closing
+        of pages, all mails. The two others are given back here: the long questions (stores, scans, reports), and the one
+        of every ten minutes whether we are ready. An order is looked at by one lane at a time (``Book.lock_of``)."""
+        self._main, long, watch = (self.worker.for_lane(n) for n in (QUICK, LONG, "watch"))
+
+        def ask_long() -> None:
+            if self.journal.checked and not long.leaves():
+                long.long_looks()
+            long.moved = self.journal.time.counted()
+
+        def keep_watch() -> None:
+            if self.journal.checked and not watch.leaves():
+                watch.watch.tick(watch)
+            watch.moved = self.journal.time.counted()
+
+        return [ask_long, keep_watch]
+
     def tick(self) -> int:
+        """Everything, one thing after the other; or the quick lane (``beside``)."""
         with self._one_worker:
-            if not self.journal.checked:
-                try:
-                    self.journal.check()
-                except Unavailable as no:
-                    self.worker.no_record(no.reason)
-                    self._without_ledger()
-                    return 0
-            looks = self.worker.tick()
-            self.teller.tick()
-            self._without_ledger()
-            return looks
+            return self._tick(self._main)
+
+    def _tick(self, worker: Worker) -> int:
+        if not self.journal.checked:
+            try:
+                self.journal.check()
+            except Unavailable as no:
+                self.worker.no_record(no.reason)
+                self._without_ledger()
+                return 0
+        looks = worker.tick()
+        self.teller.tick()
+        self._without_ledger()
+        return looks
 
     def _without_ledger(self) -> None:
         """The one mail to Andre that needs no record, and the record of it when one can land again."""

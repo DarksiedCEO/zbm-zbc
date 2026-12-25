@@ -59,7 +59,9 @@ def alone(look: Callable[..., bool]) -> Callable[..., bool]:
     @functools.wraps(look)
     def one_at_a_time(self: Worker, job_id: str) -> bool:
         lock = self.book.lock_of(job_id)
-        if not lock.acquire(timeout=LOOK_WAITS):
+        if not lock.acquire(timeout=0 if self.lane == "quick" else LOOK_WAITS):
+            if self.lane == "quick":  # a press or a long question has it: at the next round, in seconds
+                return False
             self.next_look[job_id] = self.time.counted() + 60
             return False
         try:
@@ -164,7 +166,8 @@ def before_the_looks(worker: Worker) -> None:
     """At each tick. A kill switch that was set or set back brings the look at once: it tells nobody by itself."""
     write_openings(worker)
     write_presses(worker)
-    worker.watch.tick(worker)
+    if worker.lane is None:  # otherwise a lane of its own asks, so that no store read keeps it waiting
+        worker.watch.tick(worker)
     jobs = [j.id for j in list(worker.book.jobs.values()) if j.state == st.PAYMENT]
     now = {job_id for job_id in jobs if worker.killed(job_id)}
     for job_id in now ^ worker.pay_killed:
@@ -341,6 +344,7 @@ class PayLinks:
 
     def _press(self, look: Worker, j: Job, link: PayLink) -> tuple[Word, str | None]:
         self._journal.settle()
+        look.store_asked = self._worker.store_asked
         look._words = j.words  # before anything is read: whatever comes in from here on is noticed
         if j.pay is not link or link.address != j.addresses or j.stopped or j.state not in (st.PAYMENT, *AFTER_PAYMENT):
             return ENDED, None

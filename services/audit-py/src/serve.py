@@ -114,7 +114,13 @@ class Server:
         resting: bool = False,
     ):
         self.office, self.andre = office, andre
-        self.scheduler = Rounds(lambda: self.office.desk.tick(), tick_s, cut or threading.Event(), resting=resting)
+        self.scheduler = Rounds(
+            lambda: self.office.desk.tick(),
+            tick_s,
+            cut or threading.Event(),
+            resting=resting,
+            beside=office.desk.beside(),
+        )
         office.desk.worker.leaves = self.scheduler.leaves
         office.desk.pay.gate = self.scheduler
         office.desk.near.portal.heard = self.scheduler.heard

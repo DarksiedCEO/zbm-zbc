@@ -109,6 +109,8 @@ WAITS = {
     "STORE_READ_NOT_FINISHED": Way("the read of a big store goes on by itself", SOON),
     "STORE_SYNC_IN_PROGRESS": Way("the other read of this store ends", SOON),
     "STORE_SYNC_CAPACITY": Way("one of the other reads ends", SOON),
+    "AUDIT_QUEUE_IS_LONG": Way("the stores before it are read to their end", SOON),
+    "EARLIER_READS_FIRST": Way("the stores of those who paid earlier are read to their end", SOON),
     "SCAN_IN_PROGRESS": Way("the other scan ends", SOON),
     "STORE_READS_DISABLED": Way("Andre sets detection's kill switch back", HOUR),
     "NOT_CONNECTED": Way("Andre registers the store connection again", HOUR),

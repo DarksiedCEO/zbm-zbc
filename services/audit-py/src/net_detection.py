@@ -101,6 +101,14 @@ def reason_of(a: Answer, *path: str, any_word: bool = False) -> str | None:
     return got if isinstance(got, str) and (any_word or code(got) == got) else None
 
 
+def _seconds_left(a: Answer) -> int | None:
+    """What detection says that is left of a read that goes on; None: it does not know, or says nothing of the kind."""
+    got: Any = a.json()
+    for name in ("detail", "progress", "seconds_left"):
+        got = got.get(name) if isinstance(got, dict) else None
+    return got if type(got) is int and got >= 0 else None
+
+
 class HttpDetection:
     def __init__(
         self,
@@ -142,7 +150,10 @@ class HttpDetection:
         if reason == "NOT_CONNECTED" and reason_of(a, "detail", "because") == OUR_FAULT:
             raise NotYet(OUR_FAULT, HOUR)
         if reason and a.status not in (401, 403):
-            raise meaning(reason)
+            said = meaning(reason)
+            if isinstance(said, NotYet):
+                said.seconds_left = _seconds_left(a)
+            raise said
         raise Silent("NO_ANSWER" if a.status >= 500 else f"DETECTION_ANSWERS_{a.status}")
 
     def status(self, client: str) -> dict:

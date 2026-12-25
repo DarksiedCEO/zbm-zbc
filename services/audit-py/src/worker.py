@@ -68,6 +68,14 @@ UNUSABLE = frozenset({"ANOTHER_SNAPSHOT", "LATE_ANSWER", "REFUSED", "TOO_LONG", 
 SERVICES = frozenset({"detection", "orchestrator"})  # both are "audit" here, and Andre hears which of them it is
 BACK = "PROVIDER_IS_BACK"
 LOOK_FAILS, FAILS = "LOOK_FAILS", 3  # an error that nobody expected, in so many looks of one order one after the other
+# Two lanes in the running service (``desk.lanes``): what protects money never waits behind a store read. In these states the
+# next step is a long question; the quick lane goes there only for a word of Andre's or the client's, or the switch
+LONG_STATES = (st.ACCESS, st.INVOICE, st.AUDIT, st.DOCUMENT)
+LONG_QUESTIONS = ("audit", "portal")
+QUICK, LONG = "quick", "long"
+FEW = 2  # paid stores that are read at the same time, one step each in turn: more, and none of them comes to its end
+NOT_FINISHED, NOT_YET_HIS_TURN = "STORE_READ_NOT_FINISHED", "EARLIER_READS_FIRST"
+QUEUE_IS_LONG, A_READ_SHOULD_END = "AUDIT_QUEUE_IS_LONG", timedelta(days=1)  # Andre hears before that it will not
 BUSY = at_the_button.BUSY  # "wait your turn": for an hour nobody hears of it, then it is told like a silence
 TOLD_AFTER = timedelta(hours=1)  # a silence, and a "busy" without an end
 WAITS_A_DAY = 300  # questions that were put off: a read that never ends comes to Andre
@@ -109,9 +117,14 @@ class Worker:
         self.refused: dict[str, int] = {}  # orders refused since the last record, by reason
         self.pay_opened: set[str] = set()  # jobs whose payment link was opened for the first time: not in the log yet
         self.turned_away: dict[str, bool] = {}  # a press without a page (True), or with one again: not in the log yet
-        self._no_record: tuple[str, float] | None = None  # why the last record could not land, and when
+        self._no_record: dict[str, tuple[str, float]] = {}  # "last": why the last record could not land, and when
+        self.lane: str | None = None  # None: one thread does everything, one thing after the other
+        self.lanes: list[Worker] = []
+        self.long_due: dict[str, tuple[int, bool]] = {}  # job -> its words and switch when it was left to the long lane
+        self.first: set[str] = set()  # jobs in which something happened: looked at before the others
         self.pay_killed: set[str] = set()  # jobs in PAYMENT under the kill switch at the last tick
         self.watch = at_the_button.Watch()
+        self.store_asked: dict[str, list[datetime]] = {}  # job -> questions about its store that are in no record
         self._strange: dict[str, float] = {}  # a folder no job knows -> when it was first seen
         self.next_look: dict[str, float] = {}  # ``counted()`` seconds, not a time of day
         self._misses: dict[str, int] = {}
@@ -124,6 +137,16 @@ class Worker:
         self._refused_at: float | None = None
         self.leaves: Callable[[], bool] = lambda: False  # it shall come to rest: no further look in this round
         self.waits: dict[str, list[str]] = {}  # job -> what the last look found missing; for the view only
+
+    def for_lane(self, lane: str) -> Worker:
+        """Another worker over the same log and the same memory, with a look of its own."""
+        other = Worker(self.journal, self.book, self.near, self.links, self.killed, self.set)
+        for name in SHARED:
+            setattr(other, name, getattr(self, name))
+        other.leaves = lambda: self.leaves()
+        other.lane = lane
+        self.lanes.append(other)
+        return other
 
     # ---- time, records
     def now(self) -> datetime:
@@ -138,6 +161,8 @@ class Worker:
     def stir(self, job_id: str) -> None:
         """Something is expected to happen: look now, and often for the next hours."""
         self._stirred[job_id] = self.time.counted()
+        self.first.add(job_id)
+        self.long_due.pop(job_id, None)
         self.next_look.pop(job_id, None)
 
     def _pace(self, j: Job) -> float:
@@ -205,6 +230,7 @@ class Worker:
         j = self.book.jobs[job_id]
         self._words, self._answers, self._status_now, self._found = j.words, [], None, []
         self._look_in = DAILY  # minutes: a shorter wait than the pace says
+        self.first.discard(job_id)
         again = False
         try:
             if self.time.sure:
@@ -214,6 +240,9 @@ class Worker:
         except LookAgain:
             self.next_look.pop(j.id, None)
             return True
+        except _ForTheLongLane:
+            self.long_due[j.id] = (j.words, self.killed(j.id))
+            return False
         except ClockUnsure:
             self._found.append("CLOCK_UNSURE")
         except NotAskedAgain as s:
@@ -315,6 +344,8 @@ class Worker:
 
     def _ask(self, j: Job, who: str, fn: Callable[[], Any], ends_silence: bool = True) -> Any:
         """``ends_silence=False``: an answer to this question does not mean that the one before it is answered."""
+        if self.lane == QUICK and who in LONG_QUESTIONS:
+            raise _ForTheLongLane()
         if who in self._quiet:
             raise _named(NotAskedAgain(), self._quiet[who])
         try:
@@ -533,6 +564,8 @@ class Worker:
             return c
         if c and c.answer == "no":
             self._again_or(j, No(c.code))
+        if self.lane == QUICK and who in LONG_QUESTIONS:
+            raise _ForTheLongLane()  # before anything is written down
         repeat = c is not None
         done = restored.stands_in_the_way(self.book.lost, j, name) if c is None else None
         if done == restored.SEEN:
@@ -799,7 +832,8 @@ class Worker:
 
     def _wait_for(self, j: Job, name: str, n: NotYet) -> None:
         if n.wait:
-            self._answer(j, j.key(name), "later", n.code, {"until": iso(self.now() + n.wait)})
+            left = {} if n.seconds_left is None else {"seconds_left": n.seconds_left}
+            self._answer(j, j.key(name), "later", n.code, {"until": iso(self.now() + n.wait), **left})
             self._found.append(n.code)
             self._look_in = n.wait / timedelta(minutes=1)
 
@@ -881,10 +915,16 @@ class Worker:
         if self._busy_too_long([c for _, c in mine]):
             busy = [c.code for _, c in mine].pop()
             self._alert(j, busy)
-        if self._put_off([c for _, c in mine]):
-            return None
         if self._age(j) >= timedelta(days=7):
             self._alert(j, "AUDIT_TAKES_LONG")
+        elif self._ends_in(j) > A_READ_SHOULD_END:
+            self._alert(j, QUEUE_IS_LONG)
+        if self._put_off([c for _, c in mine]):
+            return None
+        if not self._is_his_turn(j):
+            self._found.append(NOT_YET_HIS_TURN)
+            self._look_in = 2.0
+            return None
         k = len(mine)
         if plug.repeatable and mine and mine[-1][1].answer is None:
             k -= 1
@@ -915,6 +955,37 @@ class Worker:
             self._wait_for(j, name, n)
             raise
         return st.EV_YES, "RESULT"
+
+    def _ends_in(self, j: Job) -> timedelta:
+        """How long until this store is read, by what detection says of it and of those that come before it: what a read
+        that was begun still needs, or what the store was measured to need. Nothing is known of the others, so it can only
+        be longer. One store alone has a pause after each step as long as the step."""
+
+        def left(o: Job) -> int:
+            said = [c.facts for k, c in list(o.calls.items()) if ":measure" in k or k.startswith(o.key("run"))]
+            return next((f[n] for f in reversed(said) for n in ("seconds_left", "read_seconds") if n in f), 0)
+
+        audits = [o for o in list(self.book.jobs.values()) if o.state == st.AUDIT and not o.hold]
+        before = sum(left(o) for o in audits if o.id != j.id and _paid_first(o) < _paid_first(j))
+        return timedelta(seconds=max(before + left(j), 2 * left(j)))
+
+    def _is_his_turn(self, j: Job) -> bool:
+        """A store that is being read is read to its end before another one begins: with one step for each of many in turn
+        none came to its end, because detection drops a read that grows old. At most ``FEW`` at a time, who paid first
+        before the others. An order that waits for something else keeps nobody waiting."""
+
+        def last(o: Job) -> Call | None:
+            mine = [c for k, c in list(o.calls.items()) if k.startswith(o.key("run"))]
+            return mine[-1] if mine else None
+
+        at_it, waiting = [], []
+        for o in sorted((o for o in list(self.book.jobs.values()) if o.state == st.AUDIT), key=_paid_first):
+            c = last(o)
+            if c is not None and c.code == NOT_FINISHED:
+                at_it.append(o.id)
+            elif o.id == j.id or (c is None and o.hold is None):
+                waiting.append(o.id)
+        return j.id in at_it[:FEW] or j.id in waiting[: max(0, FEW - len(at_it))]
 
     def _step_document(self, j: Job) -> Found:
         plug = self.near.audits[j.product]
@@ -1143,10 +1214,14 @@ class Worker:
         landed = self.journal.landed if self.journal.landed is not None else self.started
         if now - landed > NOTHING_LANDS:
             return "NOTHING_LANDS"
-        if now - self.moved > WORKER_STANDS:
+        if any(now - w.moved > WORKER_STANDS for w in self.lanes or [self]):
             return "WORKER_STANDS"
-        late = [now - due for job, due in list(self.next_look.items()) if not self.book.jobs[job].at_rest]
-        return "A_LOOK_IS_OVERDUE" if not self.busy and late and max(late) > WORKER_STANDS else None
+        late = [
+            now - due
+            for job, due in list(self.next_look.items())
+            if not self.book.jobs[job].at_rest and job not in self.long_due
+        ]
+        return "A_LOOK_IS_OVERDUE" if not any(w.busy for w in self.lanes or [self]) and late and max(late) > WORKER_STANDS else None
 
     def _write_refused(self) -> None:
         """At once, then at most every six hours: whoever sends bad orders does not fill the ledger."""
@@ -1247,12 +1322,13 @@ class Worker:
         return True
 
     def no_record(self, why: str) -> None:
-        self._no_record = (why, self.time.counted())
+        self._no_record["last"] = (why, self.time.counted())
 
     def nothing_lands(self) -> str | None:
         """What keeps records from landing, as far as this service knows now."""
-        if self._no_record and (self.journal.landed is None or self.journal.landed <= self._no_record[1]):
-            return self._no_record[0]
+        why, at = self._no_record.get("last", (None, 0.0))
+        if why and (self.journal.landed is None or self.journal.landed <= at):
+            return why
         return None if self.time.sure else "CLOCK_UNSURE"
 
     def _hold_for_an_error(self, j: Job, what: str) -> None:
@@ -1288,39 +1364,126 @@ class Worker:
         if self.leaves():
             return looks
         pay_link.before_the_looks(self)
-        # who met a silent neighbour goes last, so that one client's trouble starves nobody
-        for job_id in sorted(self.book.jobs, key=lambda k: self._misses.get(k, 0)):
+        for job_id in self._in_order():
             for _ in range(40):
                 due = self.next_look.get(job_id)
                 if self.leaves():
                     return looks
                 if self.book.jobs[job_id].at_rest or (due is not None and self.time.counted() < due):
                     break
+                if self.lane == QUICK and self._left_to_the_long_lane(self.book.jobs[job_id]):
+                    break
                 looks += 1
-                try:
-                    again = self.look(job_id)
-                except Unavailable as no:
-                    self.no_record(no.reason)
-                    self._later(job_id, 1)
-                    if no.reason == "LEDGER_SILENT":  # without the ledger no job can do anything
-                        return looks
-                    break
-                except BrokenLog:
-                    raise
-                except Exception as exc:  # one job's programming error must not stop the others: health turns red
-                    self.errors[job_id] = type(exc).__name__
-                    self._failed[job_id] = self._failed.get(job_id, 0) + 1
-                    self._later(job_id, 60)
-                    if self._failed[job_id] >= FAILS:
-                        self._hold_for_an_error(self.book.jobs[job_id], type(exc).__name__)
-                    break
-                finally:
-                    self.moved = self.time.counted()
-                self.errors.pop(job_id, None)
-                self._failed.pop(job_id, None)
+                again = self._one_look(job_id)
+                if again is None:  # without the ledger no job can do anything
+                    return looks
                 if not again:
                     break
         return looks
+
+    def _in_order(self) -> Iterator[str]:
+        """Who met a silent neighbour goes last, so that one client's trouble starves nobody. A job in which something
+        happened meanwhile (a stop, a press, a fault that was found) goes before all that are left."""
+        left = sorted(list(self.book.jobs), key=lambda k: self._misses.get(k, 0))
+        came: set[str] = set()
+        while left:
+            now = next((k for k in list(self.first) if k in self.book.jobs and k not in came), None)
+            if now is None:
+                now = left[0]
+            else:
+                came.add(now)
+            if now in left:
+                left.remove(now)
+            yield now
+
+    def _left_to_the_long_lane(self, j: Job) -> bool:
+        """True: the long lane looks at it next. A word or the switch that came since then is looked at here first."""
+        killed = self.killed(j.id)
+        if j.id in self.long_due:
+            return self.long_due[j.id] == (j.words, killed)
+        if j.state in LONG_STATES and not (j.act or j.send_again or j.cancelled or killed):
+            self.long_due[j.id] = (j.words, killed)
+            return True
+        return False
+
+    def long_looks(self) -> int:
+        """The long lane's round: whole looks at the orders that were left to it. Who paid comes first, also when he is due
+        again before the round ends; between two of those at most one other order has its turn, so nobody is forgotten."""
+        looks, paid = 0, False
+        left = set(self.long_due)
+        self.busy, self._quiet = True, {}
+        try:
+            while left and not self.leaves():
+                due = sorted(list(self.long_due), key=lambda k: (self._misses.get(k, 0), _paid_first(self.book.jobs[k])))
+                others = [k for k in due if self.book.jobs[k].state not in PAID_FOR and k in left]
+                job_id = next(iter(others if paid and others else due), None)
+                if job_id is None:
+                    break
+                left.discard(job_id)
+                paid = self.book.jobs[job_id].state in PAID_FOR
+                again: bool | None = True
+                while again and not self.leaves() and self.long_due.pop(job_id, None) is not None:
+                    looks += 1
+                    again = self._one_look(job_id)
+                    if again and self.book.jobs[job_id].state in LONG_STATES:
+                        self.long_due[job_id] = (self.book.jobs[job_id].words, False)
+                if again is None:
+                    break
+                left &= set(self.long_due)
+            return looks
+        finally:
+            self.busy, self.moved, self._quiet = False, self.time.counted(), {}
+
+    def _one_look(self, job_id: str) -> bool | None:
+        """True: look again at once. None: the ledger does not answer."""
+        try:
+            again = self.look(job_id)
+        except Unavailable as no:
+            self.no_record(no.reason)
+            self._later(job_id, 1)
+            return None if no.reason == "LEDGER_SILENT" else False
+        except BrokenLog:
+            raise
+        except Exception as exc:  # one job's programming error must not stop the others: health turns red
+            self.errors[job_id] = type(exc).__name__
+            self._failed[job_id] = self._failed.get(job_id, 0) + 1
+            self._later(job_id, 60)
+            if self._failed[job_id] >= FAILS:
+                self._hold_for_an_error(self.book.jobs[job_id], type(exc).__name__)
+            return False
+        finally:
+            self.moved = self.time.counted()
+        self.errors.pop(job_id, None)
+        self._failed.pop(job_id, None)
+        return again
+
+
+class _ForTheLongLane(Exception):
+    """The next question of this look may take minutes: the other lane asks it."""
+
+
+SHARED = (
+    "refused",
+    "pay_opened",
+    "turned_away",
+    "_no_record",
+    "watch",
+    "store_asked",
+    "_strange",
+    "next_look",
+    "_misses",
+    "_failed",
+    "errors",
+    "_stirred",
+    "_own_link",
+    "waits",
+    "long_due",
+    "first",
+)
+
+
+def _paid_first(j: Job) -> tuple[bool, str, str]:
+    return j.paid_at is None, iso(j.paid_at) if j.paid_at else "", j.id
 
 
 def _since(now: datetime, then: datetime | None) -> timedelta:
