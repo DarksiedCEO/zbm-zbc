@@ -117,8 +117,17 @@ def outcome(fn, *args) -> tuple:
         return type(e).__name__, e.code
 
 
+def measured(detection: HttpDetection) -> None:
+    """``POST /stores/measure`` is not built yet: until this app has it, its answer is written in here, and said."""
+    if any(getattr(r, "path", "") == "/stores/measure" for r in api.app.routes):
+        return
+    print("STAND-IN: /stores/measure is not in this service yet; its answer is made up", flush=True)
+    detection.measure = lambda client: {"orders_in_window": 3, "exact": True, "limit": 600, "readable": "yes"}
+
+
 def checks(tmp: Path, detection: HttpDetection, orchestrator_url: str, ledger: StandinLedger) -> None:
     orchestrator = HttpOrchestrator(orchestrator_url, OPERATOR, Edge())
+    measured(detection)
     plug = StoreAudit(detection, orchestrator)
     check("a store without a connection is refused by both", (outcome(detection.sync, "shop-9"), outcome(
         orchestrator.scan, "shop-9")) == (("NotYet", "NOT_CONNECTED"),) * 2, outcome(orchestrator.scan, "shop-9"))
