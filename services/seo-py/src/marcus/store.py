@@ -84,7 +84,7 @@ class Batch:
     pages_read: Mapping[str, date] = field(default_factory=dict)      # page key -> the day it was read in full
     domains_read: frozenset[str] = frozenset()                       # linking domains this look covered
     profile_of: str | None = None      # an export about the links to this one domain
-    cut_short: bool = False            # the source stopped at its own row limit: an absence means nothing
+    cut_short: bool = False            # the source stopped at a limit of its own: an absence means nothing
     checks: tuple[TargetCheck, ...] = ()
     texts: tuple[PageText, ...] = ()
     refused: Mapping[str, int] = field(default_factory=dict)          # reason -> records not taken

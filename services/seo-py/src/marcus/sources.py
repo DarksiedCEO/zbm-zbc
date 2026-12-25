@@ -3,17 +3,19 @@ The link sources, each turned into a ``store.Batch``. Nothing is fetched here: t
 disk. A record that cannot be read is counted under its reason in ``Batch.refused`` and never guessed at; an input whose
 overall shape is wrong raises ValueError.
 
-ARACHNE, input contract ``arachne-links/1`` (one JSON object per finished crawl):
+ARACHNE, input contract ``arachne-links/1``, confirmed by its engineer on Dec 24, 2026 (one JSON object per crawl):
   contract      "arachne-links/1"
   crawl_id      printable ASCII, at most 100 characters
   finished_at   time with an offset
+  complete      false when the crawl stopped at a limit: a page that is absent then says nothing
   pages         list of {url, final_url, status, fetched_at, links_complete, links: [...]} and optionally
                 snapshot_sha256, snapshot_ref, title, page_date, robots_meta (list of words), text, listings
                 - url / final_url: absolute addresses, asked for and read after redirects
                 - links_complete: true only when every link of the page is in the list
                 - links: {href (absolute, already resolved), anchor, rel (list of words), place (store.PLACES)}
                 - page_date: what the page says about itself, never the crawl's own date
-                - listings: {name, street, city, state, zip, phone, website, status} blocks as read
+                - listings: {name, street, city, state, zip, phone, website, status} blocks as read; status null means
+                  that nobody read one, and an empty list does not mean that the page lists nobody
   target_checks list of {url, state, checked_at}; state: ok | not_found (404, 410) | no_such_host (the name does not
                 resolve) | unclear (everything else: 403, 429, 5xx, timeouts, a redirect to a home page, robots)
 
@@ -43,7 +45,7 @@ ARACHNE_CONTRACT = "arachne-links/1"
 ARACHNE, COMMON_CRAWL, WEB_GRAPH, SEARCH_CONSOLE = ("Arachne crawl", "Common Crawl pages", "Common Crawl web graph",
                                                     "Google Search Console export")
 MAX_PAGES = 200_000
-MAX_LINKS_A_PAGE = 5_000
+MAX_LINKS_A_PAGE = 20_000
 MAX_LISTINGS_A_PAGE = 200
 MAX_BODY = 200_000
 MAX_GRAPH_LINES = 20_000_000
@@ -127,7 +129,7 @@ def arachne(crawl: object, as_of: date) -> Batch:
         domains.add(page.domain)
         listings = row.get("listings")
         listings = listings[:MAX_LISTINGS_A_PAGE] if isinstance(listings, list) else []
-        if isinstance(row.get("text"), str) or listings:
+        if title is not None or isinstance(row.get("text"), str) or listings:
             texts.append(PageText(page, title or text.Clean(""), text.clean(row.get("text") or "", MAX_BODY), proof,
                                   frozenset(targets), tuple({k: _listing_value(x.get(k)) for k in _LISTING_FIELDS}
                                                             for x in listings if isinstance(x, dict))))
@@ -140,7 +142,8 @@ def arachne(crawl: object, as_of: date) -> Batch:
             continue
         checks.append(TargetCheck(target, row["state"], Proof(ARACHNE, dataset, on)))
     return Batch(ARACHNE, dataset, finished, tuple(seen), pages_read=read, domains_read=frozenset(domains),
-                 checks=tuple(checks), texts=tuple(texts), refused=dict(refused))
+                 cut_short=crawl.get("complete") is False, checks=tuple(checks), texts=tuple(texts),
+                 refused=dict(refused))
 
 
 def _listing_value(value: object) -> object:

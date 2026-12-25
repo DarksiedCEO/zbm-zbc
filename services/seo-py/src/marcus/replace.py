@@ -4,7 +4,7 @@ Dead links and closed businesses on other people's pages for which the client ha
 Dead: the target answered 404 or 410, or its name did not resolve, on two different days, and never answered well since.
 One failed look, a timeout, a refusal or a server error is not dead. Closed: two sites that are not the client's, a
 competitor's or a seller's list the business, by the same name and website, as permanently closed, and none of them has
-listed it open since; "temporarily closed" is not closed.
+listed it open since; "temporarily closed" is not closed, and an entry whose status nobody read says neither.
 
 Fit: the words of the link itself (its anchor and the address it points to) must hold a service the client confirmed,
 and a page of his that we read must speak of that service. What the page around the link is about is not enough: a page
@@ -81,6 +81,11 @@ def _closed_word(status: object) -> bool:
                                                     status.strip().casefold()) is not None
 
 
+def _said(listing: dict) -> bool:
+    status = listing.get("status")
+    return isinstance(status, str) and bool(status.strip())
+
+
 def closed_businesses(sites: Sites, not_from: frozenset[str]) -> dict[str, Broken]:
     """Website domain -> why it counts as closed. A listing that gives a page on a larger site (a social profile) as
     its website says nothing about that site."""
@@ -91,7 +96,7 @@ def closed_businesses(sites: Sites, not_from: frozenset[str]) -> dict[str, Broke
         for x in t.listings:
             site = text.address(x.get("website"))
             name = nap.name_key(x.get("name"))
-            if site is None or site.path != "/" or not name or site.domain == t.page.domain:
+            if site is None or site.path != "/" or not name or site.domain == t.page.domain or not _said(x):
                 continue
             by = said.setdefault((site.domain, name), {})
             now = (t.proof.seen_on, _closed_word(x.get("status")), t)

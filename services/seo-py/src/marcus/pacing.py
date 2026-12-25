@@ -8,13 +8,13 @@ it is counted apart and never as growth. The weekly rate is the median over the 
 old spike does not become the norm. Under four weeks of looks the rate is not known.
 
 RAMP. The first week allows the client's own rate, at least one. Each week may grow by a quarter, up to the higher of
-his own rate and the median of his competitors' (two at least must be known), and never above ten a week. When nothing is
-known it stays at one a week. The allowance is for ALL new domains of the week, those that came by themselves included.
+his own rate and the median of his competitors' (two at least must be known), and never above ten a week. When nothing
+is known it stays at one a week. The allowance is for ALL new domains of the week, those that came by themselves too.
 
 ANCHORS. The client's name, his address and plain words ("their website") are always natural. A phrase about his trade
 is allowed only while such anchors stay under a tenth of the domains we know the anchor of (ten at least), and under
 the competitors' median. An anchor that is a service or a trade word with nothing but places and selling words around it
-is exact-match, and refused. A trade word the client's record does not hold is not recognised: his topics must name them.
+is exact-match, and refused. A trade word the client's record does not hold is not recognised: his topics must name it.
 
 REFUSALS are constants of this file. No parameter, setting, environment variable or client option reaches them: what
 is refused is refused for everybody, and a question nobody has answered counts as a no.
@@ -121,8 +121,8 @@ def _velocity(domain: str, source: str, looks: list[Batch]) -> Velocity:
         return Velocity(domain, None, "", new_all, newly_read, source, first, last)
     rate = _median(rates)
     return Velocity(domain, rate, f"New domains a week for {domain}: {rate:.1f} (median), {new_all} new ones seen by "
-                                  f"{source} between {first.isoformat()} and {last.isoformat()}; {newly_read} more were "
-                                  "read for the first time and are not counted as new.",
+                                  f"{source} between {first.isoformat()} and {last.isoformat()}; {newly_read} more "
+                                  "were read for the first time and are not counted as new.",
                     new_all, newly_read, source, first, last)
 
 
@@ -256,8 +256,8 @@ class AnchorRule:
 def anchor_rule(store: LinkStore, client: Client, competitors: Iterable[str]) -> AnchorRule:
     own, base = mix(store, client, client.domain), ("brand", "address", "plain")
     if own.known < MIN_KNOWN_ANCHORS:
-        return AnchorRule(base, 0, f"We know the anchors of {own.known} linking sites, too few to judge a mix: only your "
-                                   "name, your address or plain words.")
+        return AnchorRule(base, 0, f"We know the anchors of {own.known} linking sites, too few to judge a mix: only "
+                                   "your name, your address or plain words.")
     theirs = [m.share("topic", "exact") for d in _rivals(client, competitors)
               if (m := mix(store, client, d)).known >= MIN_KNOWN_ANCHORS]
     most = min([TOPIC_SHARE, *([_middle(theirs)] if len(theirs) >= MIN_RIVALS else [])])

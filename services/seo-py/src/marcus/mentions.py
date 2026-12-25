@@ -8,7 +8,8 @@ city (not that city in another state), and ``name_only`` otherwise: another busi
 Listings. A block of name, address and phone on somebody's page is his when the phone or the website is his, or the name
 is. It is judged by the service's own citation audit (formatting is never a fault), against the record the owner
 confirmed. A block that shares only the name, with another address and another phone, is taken for another business.
-A site that lists two or more competitors and on whose pages we found no entry of his is a missing citation.
+A site that lists two or more competitors, and on whose pages we read neither an entry nor the name of the client, is a
+missing citation: to be checked by a person, since a page can hold entries we cannot read.
 """
 
 from __future__ import annotations
@@ -118,6 +119,8 @@ def citations(sites: Sites, client: Client, record: dict, competitors: Iterable[
                 continue
             his[t.page.domain] = his.get(t.page.domain, 0) + 1
             found.append(Citation(t.page, v.verdict, tuple(v.differences), dict(v.proposed), t.proof))
+    named = {t.page.domain for t in sites.store.texts() if any(
+        _name_line(n) in _name_line(f"{t.title.text} | {t.body.text}") for n in client.names)}
     missing = tuple((d, tuple(sorted(by)), proof) for d, (by, proof) in sorted(listed.items())
-                    if len(by) >= MIN_COMPETITORS and d not in his)
+                    if len(by) >= MIN_COMPETITORS and d not in his and d not in named)
     return Citations(tuple(found), tuple(sorted(d for d, n in his.items() if n > 1)), missing, other)

@@ -115,9 +115,14 @@ def test_a_business_two_sites_list_as_closed_can_be_replaced():
     (listing("one.test"), listing(mh.A)), (listing("one.test"), listing(mh.CLIENT)),
     (listing("one.test"), listing("two.test", name="Another Joe")),
     (listing("one.test"), listing("two.test"), listing("three.test", "open")),
-    (listing("one.test", on="2026-12-01"), listing("two.test"), listing("three.test", None, on="2026-12-10"))])
+    (listing("one.test", on="2026-12-01"), listing("two.test"), listing("three.test", "open", on="2026-12-10"))])
 def test_one_voice_a_rivals_voice_or_an_open_listing_does_not_close_a_business(listings):
     assert closed(*listings).fits == ()
+
+
+def test_an_entry_whose_status_nobody_read_says_neither():
+    assert closed(listing("one.test"), listing("two.test"), listing("three.test", None)).fits
+    assert closed(listing("one.test"), listing("two.test", None), listing("three.test", " ")).fits == ()
 
 
 def test_an_older_open_listing_gives_way_and_a_profile_page_closes_no_network():

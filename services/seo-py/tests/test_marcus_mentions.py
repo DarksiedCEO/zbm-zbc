@@ -94,6 +94,11 @@ def test_a_directory_of_two_rivals_without_the_client_is_a_missing_citation():
     assert [(d, by) for d, by, _ in c.missing] == [("one.test", (mh.A, mh.B))]
 
 
+def test_a_directory_whose_text_names_the_client_is_not_missing_him():
+    page = mh.page("https://one.test/d", listings=[rival(mh.A), rival(mh.B)], text="Also: Desert Sky Plumbing")
+    assert cited(page).missing == ()
+
+
 def test_a_record_the_owner_has_not_completed_refuses():
     with pytest.raises(ValueError):
         cited(record={**RECORD, "phone": None})

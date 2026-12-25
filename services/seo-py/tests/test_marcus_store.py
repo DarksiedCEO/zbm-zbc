@@ -176,6 +176,15 @@ def test_records_of_wrong_types_are_counted_and_never_stop_a_look():
         sources.arachne({"contract": "arachne-links/2"}, mh.DAY)
 
 
+def test_a_crawl_that_stopped_early_is_marked_and_its_read_pages_still_count():
+    b = sources.arachne({**mh.crawl(mh.page(NEWS)), "complete": False}, mh.DAY)
+    assert b.cut_short and list(b.pages_read) == ["daily.example.org/story"] and not mh.look(mh.page(NEWS)).cut_short
+
+
+def test_a_page_with_only_a_title_is_kept_as_read():
+    assert [t.title.text for t in mh.look(mh.page(NEWS, title="Only a title")).texts] == ["Only a title"]
+
+
 def test_the_same_look_is_not_counted_twice():
     s = mh.store(mh.look(mh.page(NEWS)))
     with pytest.raises(ValueError):
