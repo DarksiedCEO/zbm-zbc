@@ -1,5 +1,6 @@
 """The contract, field by field, and that one tenant cannot read another's."""
 
+import gzip
 import io
 import json
 import re
@@ -220,3 +221,48 @@ def test_a_real_crawl_without_the_ledger_is_refused_before_anything_is_opened(tm
     monkeypatch.delenv("LEDGER_SERVICE_URL", raising=False)
     code, _ = say("crawl", "--data", tmp_path / "d", "--tenant", "acme", "--seed", "http://example.com/")
     assert code == 2 and "ledger" in capsys.readouterr().err and not (tmp_path / "d").exists()
+
+
+def test_files_named_in_styles_and_srcset_are_asked_for_like_any_other_file(rig, site, tmp_path):
+    site["/robots.txt"] = (200, {"Content-Type": "text/plain"}, "User-agent: *\nDisallow: /private/\n")
+    site["/"] = ("<style>@import '/gone.css'; p{background:url(/private/x.png)}</style>"
+                 "<img src=/a.png srcset='/b.png 2x'><p style='background:url(http://other.test/c.png)'>x")
+    site["/a.png"] = site["/b.png"] = (200, {"Content-Type": "image/png"}, "x")
+    crawl, _ = rig.go(check_assets=True)
+    rows = rig.rows(crawl, "CHECK")
+    assert {k: (r["state"], r["status"], r["reason"]) for k, r in rows.items()} == {
+        "/gone.css": ("DONE", 404, None), "/private/x.png": ("SKIPPED", None, "ROBOTS"),
+        "/a.png": ("DONE", 200, None), "/b.png": ("DONE", 200, None)}
+    assert site.paths("other.test") == [] and "/private/x.png" not in site.paths()
+    crawl, _ = rig.go()
+    assert rig.rows(crawl, "CHECK") == {}, "only when it is asked for"
+    crawl, _ = rig.go(check_assets=True, max_requests=4)
+    assert rig.store.crawl(crawl)["requests"] <= 4
+
+
+def test_an_address_with_and_without_its_last_slash_is_two_records(rig, site, tmp_path):
+    site["/"] = '<a href="/x">1</a><a href="/x/">2</a><a href="/y">3</a><a href="/y/">4</a>'
+    site["/x"] = site["/x/"] = "<title>One</title><p>The same words on both of them.</p>"
+    site["/y"] = (301, {"Location": "/y/"}, "")
+    site["/y/"] = "<title>Two</title><p>Something else.</p>"
+    crawl, _ = rig.go()
+    reader = Reader(tmp_path / "data", "acme")
+    pages = {p["url"].removeprefix("http://shop.test"): p for p in reader.pages(crawl) if p["kind"] == "PAGE"}
+    assert [(u, pages[u]["status"]) for u in ("/x", "/x/", "/y", "/y/")] == [
+        ("/x", 200), ("/x/", 200), ("/y", 301), ("/y/", 200)]
+    first, second = pages["/x"], pages["/x/"]
+    assert first["key"] != second["key"] and (first["duplicate_of"], second["duplicate_of"]) == (None, first["url"])
+    reader.close()
+
+
+def test_the_size_of_a_page_is_told_unpacked(rig, site, tmp_path):
+    big = "<title>Big</title>" + "<p>the same words again and again</p>" * 20_000
+    site["/"] = (200, {"Content-Encoding": "gzip"}, gzip.compress(big.encode()))
+    crawl, _ = rig.go()
+    reader = Reader(tmp_path / "data", "acme")
+    page = reader.page(crawl, "http://shop.test/")
+    assert page["body_bytes"] == len(big) and page["wire_bytes"] < len(big) / 50
+    site["/"] = (301, {"Location": "/gone"}, "")
+    crawl, _ = rig.go()
+    assert [p["body_bytes"] for p in reader.pages(crawl) if p["url"].endswith((".test/"))] == [None]
+    reader.close()

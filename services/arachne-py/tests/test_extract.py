@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from arachne.extract import LINKS_MAX, decode, extract
+from arachne.extract import ASSETS_MAX, LINKS_MAX, decode, extract
 from arachne.readers import Reader, ReaderFailed
 
 URL = "http://shop.test/a/b"
@@ -286,3 +286,57 @@ def test_structured_data_without_end_is_bounded():
     ("<form><template><button>a</button></template><svg><button>b</button></svg></form>", [(0, 0)])])
 def test_whether_a_form_has_a_button_that_submits_it(html, counts):
     assert [(f["submit_buttons"], f["submit_buttons_disabled"]) for f in page(html)["forms"]] == counts
+
+
+@pytest.mark.parametrize("html, expected", [
+    ("<img src=/a srcset='/b.jpg 1x, /c.jpg 2x'>", ["/b.jpg", "/c.jpg"]),
+    ("<picture><source srcset='b.webp 480w,\n /c,d.webp 800w'></picture>", ["/a/b.webp", "/c,d.webp"]),
+    ("<img srcset='/one.jpg'><img srcset=' , /two.jpg, /three.jpg 2x'><img srcset=''><img srcset>", ["/one.jpg", "/two.jpg", "/three.jpg"]),
+    ("<img srcset='/a.jpg (x, y) 1x, data:image/png;base64,AA,BB 2x'>", ["/a.jpg"]),
+    ("<base href=/z/><p style='background: url(b.png)'>", ["/z/b.png"]),
+    ("<p style='background:URL( \"/a b.png\" ), url(&#39;/c.png&#39;)'>", ["/a b.png", "/c.png"]),
+    ("<p style='fill:url(#g);background:url()'><p style='background:url(data:image/png;base64,AA)'>", []),
+    ("<style>@import 'a.css'; @import url(/b.css) print; @IMPORT url('/c.css');</style>",
+     ["/a/a.css", "/b.css", "/c.css"]),
+    ("<style>/* url(/no.png) @import '/no.css' */ p{content:'url(/no.png)'} a{background:url(/yes.png)}</style>",
+     ["/yes.png"]),
+    ("<style>@namespace svg url(http://www.w3.org/2000/svg); @charset 'x'; p{cursor:url(/c.cur)}</style>",
+     ["/c.cur"]),
+    ("<style>p{background:url(/a\\)b\\20 c.png)} b{background:url(/open.png</style><img srcset=/after.png>",
+     ["/a)b c.png", "/open.png", "/after.png"]),
+    ("<style type=text/less>p{background:url(/no.png)}</style><style type='text/CSS'>p{src:url(/f.woff)}</style>",
+     ["/f.woff"]),
+    ("<svg><style>p{fill:url(/in-svg.png)}</style></svg><script>'<p style=\"x:url(/no.png)\">'</script>",
+     ["/in-svg.png"]),
+    ("<svg><style/></svg><p style='x:url(/a.png)'>", ["/a.png"]),
+    ("<template><p style='x:url(/no.png)'><img srcset=/no.png></template><noscript><img srcset=/ns.png></noscript>",
+     ["/ns.png"]),
+    ("<link rel=stylesheet href=/s.css><script src=/s.js></script><p style='x:url(/s.css)'>", ["/s.css", "/s.js"]),
+])
+def test_every_file_a_page_names_is_an_asset(html, expected):
+    e = page(html)
+    assert e["assets"] == ["http://shop.test" + x for x in expected] and e["assets_total"] == len(expected)
+
+
+def test_assets_have_a_limit_and_say_how_many_there_were():
+    e = page("<style>" + "".join(f"a{{background:url(/{i}.png)}}" for i in range(ASSETS_MAX + 5)) + "</style>")
+    assert (len(e["assets"]), e["assets_total"]) == (ASSETS_MAX, ASSETS_MAX + 5)
+    assert page("<p>x")["assets_total"] == 0
+
+
+@pytest.mark.parametrize("css", ["url(" * 300_000, "url('" * 300_000, "@import " * 200_000, "/*" * 500_000,
+                                 "'" * 500_001, "url( " + " " * 500_000, "\\" * 500_001, "@namespace " * 100_000])
+def test_a_hostile_style_costs_no_time(css):
+    began = time.process_time()
+    page(f"<style>{css}</style><p style=\"{css.replace(chr(34), '')}\">")
+    assert time.process_time() - began < 5
+
+
+def test_a_form_says_what_it_does_when_it_is_sent():
+    forms = page("<form onsubmit=' return  false '></form><form></form><form onsubmit></form>"
+                 f"<form onsubmit='{'x' * 900}'></form>")["forms"]
+    assert [f["onsubmit"] for f in forms] == ["return false", None, "", "x" * 500]
+
+
+def test_a_style_that_closes_itself_in_a_drawing_swallows_no_text():
+    assert page("<svg><style/></svg><p>The shop is open.</p>")["text"] == "The shop is open."
