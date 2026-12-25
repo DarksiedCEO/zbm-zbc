@@ -196,6 +196,7 @@ class ShopifySession:
         self._token: Optional[Secret] = None
         self.catalog_reads = catalog_reads
         self._clock = clock
+        self._rate: Optional[float] = None                   # points a second this shop gives back, once counted
         self._refused: list = []                             # records of the last answer that could not be read
         self._answer_s = 0.0                                 # how long the last answer took
         self._short = 0                                      # pages in a row after which the points did not reach
@@ -456,8 +457,9 @@ class ShopifySession:
             raise StoreError("STORE_COST_BUDGET_EXHAUSTED")
         limits = {"max_orders": max_orders, "max_cost_points": max_cost_points,
                   "max_pages": 2 * max_orders + 100 if max_pages is None else max_pages}
-        if read.steps > 1 and "expected" not in read.notes:
-            read.note(expected=self._expected(q, max_orders))
+        if (read.steps > 1 or kept is not None and audit_fields) and "expected" not in read.notes:
+            # the client's audit says how long it will take when it begins; any other read when it turns out to be long
+            read.note(expected=self._expected(q, max_orders), rate=self._rate)
         self._read_order_pages(read, ORDERS, q, asked, **limits)
         main, over_time = read.part(ORDERS), None
         if read.steps > 1:
@@ -528,7 +530,9 @@ class ShopifySession:
     def _expected(self, q: str, max_orders: int) -> Optional[int]:
         """How many orders a long read will bring, for the people who wait; None when Shopify does not say."""
         try:
-            return min(self._count(q, max_orders + 1)[0].count, max_orders)
+            node, cost = self._count(q, max_orders + 1)
+            self._rate = cost.throttleStatus.restoreRate if cost is not None else None
+            return min(node.count, max_orders)
         except _TooCostly:
             return None
         except StoreError as e:

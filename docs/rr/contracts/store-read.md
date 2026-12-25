@@ -12,11 +12,11 @@ in 60 days could never be read, because everything fetched was dropped at the de
 | answer | meaning | what to do |
 |---|---|---|
 | 200 | the read is complete, the snapshot stands | scan |
-| 409 `STORE_READ_NOT_FINISHED`, `progress: {orders_read, orders_expected}` | the step's time was up; every page is kept | ask again at once; it costs no read of the day. `orders_expected` is null until the second step has counted |
+| 409 `STORE_READ_NOT_FINISHED`, `progress: {orders_read, orders_expected, seconds_left}` | the step's time was up; every page is kept | ask again at once; it costs no read of the day. `seconds_left`: what is left of asking, by what this store's orders cost so far, without the pauses between steps. For the audit both are there from the first step; both are null while Shopify does not say how many orders there are (without the audit's switches: until the second step) |
 | `STORE_UNAVAILABLE`, `STORE_THROTTLED`, `STORE_AUTH_REFUSED`, `STORE_SHOP_UNAVAILABLE`, `STORE_READS_DISABLED`, `LEDGER_COMPLETION_UNRECORDED` | as before; pages already read are kept | as before; the next sync goes on from there |
 | `STORE_DEADLINE_EXCEEDED` | a whole step brought no page | as before |
 
-`GET /stores/{client_id}/status` has `read_open: {orders_read, orders_expected, opened_at, steps}` while a read is open.
+`GET /stores/{client_id}/status` has `read_open: {orders_read, orders_expected, seconds_left, opened_at, steps}` while a read is open.
 
 A step is free when the step before it brought pages. Otherwise it is one of the day's reads. So a read that gets
 nowhere ends at the daily limit, and one that goes on ends at its limits (`max_orders`, `max_cost_points`, both for the
@@ -38,8 +38,12 @@ whole read, both settings of the connection: at most 10,000 and 1,000,000).
 
 Only the fields the queries name. No customer id: a digest under a random key of this read stands for it. A read belongs to
 its registration (shop, credential reference, approval, switches, query text); under another one it is deleted, never
-taken up. Deleted: when the snapshot stands, when the client is no longer registered, when it is older than half of
-`snapshot_max_age_hours` (12 h by default).
+taken up. Deleted: when the snapshot stands, when the client is no longer registered, when it brought no page for half of
+`snapshot_max_age_hours` (12 h by default). **A read that goes on is never thrown away for its age** (Dec 25 2026, red team
+SIP-2: with many big stores read in turn, each step came too late and none ever ended). It ends at its limits of orders and
+points. A snapshot of several steps may be kept for `snapshot_max_age_hours` from the moment the read ended, because it may
+take longer than that; `taken_at` stays the moment it was opened. Whoever asks for many reads should finish few at a time:
+the steps of one store are what `seconds_left` counts, the wait behind the others is not in it.
 
 It lives in process memory; a restart loses it, and the next sync begins again. With `RR_STORE_PROGRESS_DIR` (a private
 folder) **and** `RR_STORE_PROGRESS_KEY_FILE` (64 hex characters) a sealed copy of each page is on disk too and a restart

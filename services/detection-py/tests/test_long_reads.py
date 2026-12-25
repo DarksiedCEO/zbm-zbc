@@ -150,7 +150,8 @@ def test_the_answer_says_how_far_it_is_and_the_status_too(tmp_path):
         d.service.sync("acme")
     assert e.value.code == NOT_YET and e.value.http_status == 409
     first = e.value.detail()["progress"]
-    assert first["orders_expected"] is None and 50 < first["orders_read"] < 200
+    assert first["orders_expected"] == 200 and 50 < first["orders_read"] < 200        # already after the first step
+    assert 0.25 * (200 - first["orders_read"]) <= first["seconds_left"] <= 60
     open_ = d.service.status("acme")["read_open"]
     assert open_ == {**first, "opened_at": NOW.isoformat(), "steps": 1}
     d.read()
@@ -341,6 +342,44 @@ def test_a_read_belongs_to_its_registration(tmp_path):
     assert "read_open" not in d.service.status("acme")
     d.read()
     assert sum(v["after"] is None for _, v in d.shopify.asked if "updated_at" not in v["q"]) == 2
+
+
+@pytest.mark.parametrize("pause_h", [0.4, 11.9])
+def test_a_read_that_brings_pages_is_never_thrown_away_for_its_age(tmp_path, pause_h):
+    """Red team SIP-2: many clients paid at once, so each store waits long for its next step."""
+    hours = 1 if pause_h < 1 else 24
+    d = desk(tmp_path, sales(700, days=50), budget={"snapshot_max_age_hours": hours}, wait=pause_h * 3600)
+    assert d.read()["orders_read"] == 700
+    assert len(d.answers) * pause_h > hours                             # it took longer than a snapshot is kept
+    firsts = [v for _, v in d.shopify.asked if v["after"] is None and "updated_at" not in v["q"]]
+    assert len([v for v in firsts if "created_at:<=" not in v["q"]]) == 1
+    assert d.snapshot()["coverage"]["window"]["over_time"]["steps"] == len(d.answers)
+    d.shopify.clock.t += (hours - 0.1) * 3600                           # its life begins when it is there
+    d.snapshot()
+    d.shopify.clock.t += 0.2 * 3600
+    with pytest.raises(Exception) as e:
+        d.snapshot()
+    assert e.value.code == "SNAPSHOT_STALE"
+
+
+def test_a_read_of_one_step_is_kept_from_the_moment_it_speaks_for(tmp_path):
+    d = desk(tmp_path, sales(100), switches={"sync_deadline_s": 120.0}, budget={"snapshot_max_age_hours": 1})
+    began = d.shopify.clock.t
+    d.read()
+    d.shopify.clock.t = began + 3601
+    with pytest.raises(Exception):
+        d.snapshot()
+
+
+def test_a_read_that_stands_still_goes(tmp_path):
+    """Tries that bring no page do not keep it alive."""
+    d = desk(tmp_path, sales(300), budget={"snapshot_max_age_hours": 1, "syncs_per_day": 24})
+    d.step()
+    d.shopify.before = lambda *_: httpx.Response(503)
+    for _ in range(3):
+        d.shopify.clock.t += 700
+        d.step()
+    assert "read_open" not in d.service.status("acme")
 
 
 def test_raising_a_limit_does_not_start_the_read_again(tmp_path):

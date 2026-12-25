@@ -13,9 +13,9 @@
   the store WAS called, and the read is discarded.
 - ``snapshot``: the held snapshot for orchestrator-go's scan. Never makes an outbound call. Refused when the kill
   switch is on, when the client is no longer registered (its snapshot is dropped), or when it is older than the
-  client's ``snapshot_max_age_hours`` (dropped: that is the retention rule), and dropped (NOT_SYNCED) when the
-  client's current registration names another shop, credential reference or approval than the snapshot was read
-  under (``status`` drops it the same way).
+  client's ``snapshot_max_age_hours`` (from the end of a read of many steps; dropped: that is the retention rule),
+  and dropped (NOT_SYNCED) when the client's current registration names another shop, credential reference or approval
+  than the snapshot was read under (``status`` drops it the same way).
 
 Catalog reads (docs/adr/0020-amendment-draft-read-catalog.md): only when the service was built with
 ``catalog_reads_enabled`` (environment ``RR_STORE_CATALOG_READS_ENABLED=1``) AND the connection says
@@ -271,6 +271,9 @@ class Snapshot:
     # Lane N: the shipping-fee rules the snapshot's records were built for, when the switch was on (None otherwise:
     # the rules are then not part of the registration).
     shipping_fee_rules: Optional[tuple] = None
+    # When the read ended: from then on it may be kept for ``snapshot_max_age_hours``. A read of many steps speaks for
+    # the moment it was opened, and may take longer than that. None: ``taken_at``.
+    ready_at: Optional[datetime] = None
 
 
 def _registration(conn: Connection, with_rules: bool = False) -> tuple:
@@ -289,7 +292,14 @@ def _canonical(obj) -> bytes:
 
 
 def _progress(read: OpenRead) -> dict[str, int | None]:
-    return {"orders_read": len(read.ids), "orders_expected": read.notes.get("expected")}
+    """How far a read is, and how many seconds of asking are left by what its own orders cost so far (without the caller's
+    pauses between steps); None while Shopify has not said how many orders there are."""
+    done, expected = len(read.ids), read.notes.get("expected")
+    left = None
+    if expected is not None:
+        each = max(read.spent["cost_points"] / done if done else POINTS_PER_ORDER, 1.0)
+        left = math.ceil(max(0, expected - done) * max(each / (read.notes.get("rate") or USUAL_RATE), SECONDS_PER_ORDER))
+    return {"orders_read": done, "orders_expected": expected, "seconds_left": left}
 
 
 def _known_zone(name: Optional[str]) -> bool:
@@ -479,7 +489,7 @@ class StoreService:
             snap = self._current(client_id, conn)
             if snap is None:
                 raise StoreError("NOT_SYNCED")
-            age_h = (self._now() - snap.taken_at).total_seconds() / 3600.0
+            age_h = (self._now() - (snap.ready_at or snap.taken_at)).total_seconds() / 3600.0
             if age_h > conn.budget.snapshot_max_age_hours or age_h < -0.02:
                 self._snapshots.pop(client_id, None)
                 raise StoreError("SNAPSHOT_STALE")
@@ -518,12 +528,13 @@ class StoreService:
                                     m.CATALOG_QUERIES)).encode()).hexdigest()
 
     def _open_read(self, conn: Connection, now: datetime) -> Optional[OpenRead]:
-        """The client's unfinished read, if it is still of use: under this registration, and young enough that its
-        snapshot will have half of its allowed life left. Otherwise it is deleted."""
+        """The client's unfinished read, if it is still of use: under this registration, and going on. One that brings
+        pages is never thrown away for its age (red team SIP-2): it ends at its limits of orders and points. One that
+        brought none for half of ``snapshot_max_age_hours`` is deleted."""
         read = self._shelf.get(conn.client_id)
         if read is None:
             return None
-        age_h = (now - read.opened_at).total_seconds() / 3600.0
+        age_h = (now - read.moved_at).total_seconds() / 3600.0
         if read.head["binding"] != self._binding(conn) or not -0.02 <= age_h <= conn.budget.snapshot_max_age_hours / 2:
             self._shelf.drop(conn.client_id)
             return None
@@ -569,7 +580,7 @@ class StoreService:
         steps = max(1, math.ceil(seconds / self._deadline))
         why = ("MORE_ORDERS_THAN_LIMIT" if count > limit
                else "MORE_POINTS_THAN_LIMIT" if points > conn.budget.max_cost_points
-               # a read older than half of the snapshot's life begins again (_open_read), so this one would never end
+               # by its own time alone, without the wait behind other stores: nobody is sold a read of half a day
                else "MORE_TIME_THAN_LIMIT"
                if seconds + (steps - 1) * STEP_PAUSE_S > conn.budget.snapshot_max_age_hours * 1800
                else None if exact else "COUNT_NOT_EXACT")
@@ -1046,7 +1057,7 @@ class StoreService:
         return Snapshot(client_id=conn.client_id, snapshot_id=snapshot_id, taken_at=now, body=body, shop=conn.shop,
                         credential=conn.credential, approval_ref=conn.approval.approval_ref,
                         catalog_reads=conn.catalog_reads, refund_counts=refund_counts,
-                        shipping_fee_rules=rules_key)
+                        shipping_fee_rules=rules_key, ready_at=self._now() if read.over_time is not None else None)
 
     def _fitting(self, conn: Connection, now: datetime, orders: list[Order], records_of: dict, accounts: dict,
                  coverage: dict, extra: dict) -> tuple[list, str, bytes]:
