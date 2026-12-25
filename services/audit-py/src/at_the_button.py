@@ -80,7 +80,7 @@ def _record(look: Worker, j: Job, answer: str, code: str, facts: dict) -> Call:
 def _asked(look: Worker, j: Job, limit: float, portal: bool = True) -> tuple[str, str, dict]:
     plug, until = look.near.audits[j.product], time.monotonic() + limit
     try:
-        ready = are_we_ready(look.near, j.product, lambda who, fn: look._ask(j, who, fn), limit, portal)
+        ready = are_we_ready(look.near, j.product, lambda who, fn: look._ask(j, who, fn, False), limit, portal)
         if ready.faults:
             return "later", ready.faults[0], {"wrong": ready.faults}
         if ready.silent:

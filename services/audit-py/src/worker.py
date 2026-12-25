@@ -313,7 +313,8 @@ class Worker:
         if j.hold == "PROVIDER_SILENT":
             self.write("lifted", j)
 
-    def _ask(self, j: Job, who: str, fn: Callable[[], Any]) -> Any:
+    def _ask(self, j: Job, who: str, fn: Callable[[], Any], ends_silence: bool = True) -> Any:
+        """``ends_silence=False``: an answer to this question does not mean that the one before it is answered."""
         if who in self._quiet:
             raise _named(NotAskedAgain(), self._quiet[who])
         try:
@@ -327,7 +328,7 @@ class Worker:
             if j.hold == "PROVIDER_SILENT" and _same(j.silent, who):
                 self._heard(j)
             raise
-        if j.hold == "PROVIDER_SILENT" and _same(j.silent, who):
+        if ends_silence and j.hold == "PROVIDER_SILENT" and _same(j.silent, who):
             self._heard(j)
         return out
 
@@ -771,7 +772,7 @@ class Worker:
         """Before each new invoice, and never from memory: would a scan run, does the portal open our links, does Stripe
         send him back to it, and do Stripe's events come? What is wrong here is ours: a hold, so the client's days do not
         run, and he hears nothing. Andre hears all of it at once, also when one of those asked says nothing."""
-        got = before_money.are_we_ready(self.near, j.product, lambda who, fn: self._ask(j, who, fn))
+        got = before_money.are_we_ready(self.near, j.product, lambda who, fn: self._ask(j, who, fn, False))
         for w in got.faults:
             self._alert(j, w)
         if got.faults:
@@ -1042,7 +1043,7 @@ class Worker:
                 raise Silent("UNREADABLE")
             return _invoice_facts(a) if a["found"] else None
 
-        return self._ask(j, "finance", find)
+        return self._ask(j, "finance", find, ends_silence=False)
 
     def _step_refund_due(self, j: Job) -> None:
         raise AssertionError("REFUND_DUE has no step: the money and Andre decide")

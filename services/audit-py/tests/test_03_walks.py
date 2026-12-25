@@ -808,6 +808,13 @@ def test_11_a_stop_during_the_look_that_would_release_is_not_lost(w):
 def test_an_invoice_made_by_a_call_that_later_looked_refused_is_found_again(w, then):
     desk, job = at(w, "INVOICE")
     w.faults["finance.draft"] = ["lost", "no REFUSED_THERE"]
+    real = desk.near.finance.find
+
+    def not_there_yet(request_id):  # it is asked before each new try; the first call arrives only after that
+        desk.near.finance.find = real
+        return {**real(request_id), "found": False}
+
+    desk.near.finance.find = not_there_yet
     run(w, desk, times=3)
     j = desk.book.jobs[job]
     assert j.hold_detail == "REFUSED_THERE" and j.invoice is None and len(w.invoices) == 1

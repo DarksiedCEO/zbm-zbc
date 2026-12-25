@@ -27,7 +27,6 @@ class Way:
 HOLDS = {
     "KILL_SWITCH": Way("the switch is set back", HOUR),
     "ORDER_FILE_GONE": Way("nothing: Andre stops it and has the order entered again under a new number", HOUR),
-    "LOOK_FAILS": Way("the program is mended; Andre tells the build team the order number", HOUR),
     "PROVIDER_SILENT": Way("the service that is named answers", HOUR),
     "NOT_ALLOWED": Way("Compliance says ALLOW", HOUR),
     "CONTRACT_DOES_NOT_FIT": Way("Legal holds an acceptance that fits the order", HOUR),
@@ -45,6 +44,7 @@ HOLDS = {
     "CLOSING_REFUSED": Way("Finance is clear again", HOUR),
 }
 WAITS = {
+    "LOOK_FAILS": Way("the program is mended; Andre tells the build team the order number", HOUR),
     "CLOCK_UNSURE": Way("the clock of this machine and the ledger agree again", SOON),
     "CONTRACT_IS_AWAITED": Way("the client accepts; at the latest day 14", SOON),
     "INVOICE_NEEDS_ANDRE": Way("Andre approves or voids the draft at Finance", SOON),

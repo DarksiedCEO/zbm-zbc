@@ -172,6 +172,7 @@ def test_a_word_that_is_no_order_of_ours_stops_everything_and_is_told(w, switch,
     assert desk._stands(None, "STOP_FILE_NOT_UNDERSTOOD") == (None,)
     Path(w.folder, serve.STOP_FILE).unlink()
     ticks(w, desk, 1, minutes=61)
+    desk.tick()
     assert desk.health()["ok"] and w.press(desk, job)[0] == "page"
 
 
