@@ -23,6 +23,7 @@ from links import ReportLinks
 from pay_link import PayLinks, left, seen
 from ports import Neighbours, No, Silent
 from settings import Settings
+from tell_andre import Teller
 from store import DataDirLock, RecordLog
 from ways_out import act, way
 from worker import SOW_OF, Worker
@@ -49,6 +50,7 @@ class AuditDesk:
         *,
         link_key: bytes,
         settings: Settings = Settings(),
+        andre: str | None = None,  # his address: without it he is told nothing, and ``health`` says so
     ):
         self.founder, self.near, self.prices = founder, near, dict(prices)
         self._dir_lock = DataDirLock(data_dir)
@@ -70,6 +72,7 @@ class AuditDesk:
 
         self.worker = worker()
         self.pay = PayLinks(self.worker, worker)
+        self.teller = Teller(self.journal, self.book, near.mail, andre, self._stands)
         self._one_worker = threading.Lock()
 
     def close(self) -> None:
@@ -294,7 +297,23 @@ class AuditDesk:
                     self.journal.check()
                 except Unavailable:
                     return 0
-            return self.worker.tick()
+            looks = self.worker.tick()
+            self.teller.tick()
+            return looks
+
+    def _stands(self, job: str, cause: str) -> tuple[str | None] | None:
+        """Does the view still show this cause, and its detail? A job that was not looked at since the start: nobody
+        knows, so no."""
+        j = self.book.jobs[job]
+        if j.at_rest or job not in self.worker.waits:
+            return (self.worker.why_not(j),) if cause == "STORE_CANNOT_BE_READ" else None
+        if cause == "PROVIDER_SILENT" and j.silent is not None:
+            return (j.silent.upper(),)  # which service
+        if cause == j.hold:
+            return (j.hold_detail,)
+        if cause == "STORE_CANNOT_BE_READ":
+            return (self.worker.why_not(j),)
+        return (None,) if cause in self.worker.waits[job] else None
 
     def view(self, job: str) -> dict:
         """What a screen shows: codes and numbers, nothing private."""
@@ -328,12 +347,14 @@ class AuditDesk:
             or ("NOT_CHECKED_YET" if not self.journal.checked else None)
             or ("CLOCK_UNSURE" if not self.worker.time.sure else None)
             or self.worker.standing()
+            or self.teller.trouble()
         )
         return {
             "ok": why is None and not self.worker.errors,
             "why": why,
             "restart": why == "WORKER_STANDS",  # only then can a new process help; every other red is for a person
             "ledger": getattr(self.journal.ledger, "why", "") or None,
+            "tells_andre": self.teller.to is not None,
             "errors": dict(self.worker.errors),
             "open": sum(j.open for j in list(self.book.jobs.values())),
         }

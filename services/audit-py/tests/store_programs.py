@@ -80,6 +80,7 @@ class DetectionProgram:
         self.syncs, self.render, self.seen = 0, render, []
         self.nonces: set[str] = set()
         self.size: dict = {}
+        self.because: str | None = None  # beside NOT_CONNECTED
 
     def transport(self) -> httpx.MockTransport:
         return httpx.MockTransport(self)
@@ -113,9 +114,22 @@ class DetectionProgram:
         if (req.method, path) == ("POST", "/stores/sync"):
             return self.sync(body["client_id"])
         if (req.method, path) == ("POST", "/stores/measure"):
-            if self.reason:
-                return httpx.Response(REASONS[self.reason], json=refusal(self.reason))
-            said = {"orders_in_window": 120, "exact": True, "limit": 600, "readable": "yes", "reason": None}
+            none = {"orders_in_window": None, "exact": False, "limit": None, "read_seconds": None, "steps": None}
+            why = self.reason or (None if body["client_id"] in self.stores else "NOT_CONNECTED")
+            if why:  # always 200: a store that cannot be asked is "unknown", with the reason
+                word = "no" if why in ("STORE_CURRENCY_UNSUPPORTED", "STORE_SHOP_MISMATCH") else "unknown"
+                more = {"because": self.because} if self.because else {}
+                return httpx.Response(
+                    200, json={"client_id": body["client_id"], **none, "readable": word, "reason": why, **more}
+                )
+            said = {
+                "client_id": body["client_id"],
+                "orders_in_window": 120,
+                "exact": True,
+                "limit": 1000,
+                "readable": "yes",
+                "reason": None,
+            }
             return httpx.Response(200, json={**said, "read_seconds": 9, "steps": 1, **self.size})
         if (req.method, path) == ("POST", "/revenue-recovery/report"):
             return self.report(body)
@@ -125,13 +139,17 @@ class DetectionProgram:
         out = {"client_id": client, "data_source": "shopify", "kill_switch": self.reason == "STORE_READS_DISABLED"}
         why = "STORE_CONFIG_INVALID" if self.reason == "STORE_CONFIG_INVALID" else None
         if why or client not in self.stores:
-            return {**out, "connected": False, "reason": why or "NOT_CONNECTED"}
+            more = {"because": self.because} if self.because and not why else {}
+            return {**out, "connected": False, "reason": why or "NOT_CONNECTED", **more}
         return {**out, "connected": True, "reason": None, "snapshot_id": self.stores[client]}
 
     def sync(self, client: str) -> httpx.Response:
         why = self.reason or (None if client in self.stores else "NOT_CONNECTED")
         if why:
-            return httpx.Response(REASONS[why], json=refusal(why))
+            said = refusal(why)
+            if self.because and why == "NOT_CONNECTED":
+                said["detail"]["because"] = self.because
+            return httpx.Response(REASONS[why], json=said)
         self.syncs += 1
         self.stores[client] = f"snap-{self.syncs}"
         return httpx.Response(200, json={"client_id": client, "sync_id": "s", "snapshot_id": self.stores[client]})

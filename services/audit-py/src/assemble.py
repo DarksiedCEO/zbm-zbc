@@ -41,11 +41,14 @@ def open_desk(
     portal_token: str,
     killed: Callable[[str], bool] = lambda job: False,
     settings: Settings = Settings(),
+    andre: str | None = None,
 ) -> Office:
     files = KeptFiles(data_dir)
     try:
         local = replace(near, files=LocalFiles(files, CannotSay, Refusal))
-        desk = AuditDesk(data_dir, ledger, local, founder, clock, prices, killed, link_key=link_key, settings=settings)
+        desk = AuditDesk(
+            data_dir, ledger, local, founder, clock, prices, killed, link_key=link_key, settings=settings, andre=andre
+        )
         try:
             return Office(desk, PortalDesk(desk.links, desk.pay, portal_token), files)
         except BaseException:

@@ -12,10 +12,12 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+import api as shared
 import svc_identity
+from _counting_shopify import CountingShopify
 from _report_html_fx import make_scan
 from _store_fakes import (
-    NOW, TOKEN, AllowCompliance, Clock, FakeShopify, MemoryLedger, conn, order, write_connections, write_secret)
+    NOW, TOKEN, AllowCompliance, Clock, MemoryLedger, conn, order, write_connections, write_secret)
 from store_connector import reasons
 from store_connector.reasons import StoreError
 from store_connector.service import StoreService
@@ -26,6 +28,7 @@ sys.path += [str(AUDIT / "src"), str(AUDIT / "tests")]
 
 import store_programs as sp  # noqa: E402
 from net_detection import NO, SILENT, WAIT, HttpDetection  # noqa: E402
+from plugs import StoreAudit  # noqa: E402
 from ports import No, NotYet, Silent  # noqa: E402
 
 BASE = "http://detection.example"
@@ -38,7 +41,7 @@ def api(monkeypatch, tmp_path):
     out = load_api(monkeypatch, "on", {"audit_desk": [{"kid": sp.KID, "key": sp.KEY}]})
     connections = write_connections(tmp_path, [conn("shop.1-a", "acme-store", write_secret(tmp_path, "t", TOKEN))])
     out.STORE = StoreService(connections_file=connections, ledger=MemoryLedger(), now=lambda: NOW,
-                             transport=FakeShopify(orders=[order(1)]).transport, monotonic=Clock().monotonic,
+                             transport=CountingShopify(orders=[order(1)]).transport, monotonic=Clock().monotonic,
                              sleep=Clock().sleep, compliance=AllowCompliance())
     return out
 
@@ -136,3 +139,36 @@ def test_another_route_is_refused_for_this_caller(api):
     for path in ("/stores/snapshot", "/agents/discount-misuse/detect"):
         with pytest.raises(Silent, match="DETECTION_ANSWERS_403"):
             d._ask("POST", path, body={"client_id": "shop.1-a"}, limit=5)
+
+
+needs_measure = pytest.mark.skipif(not hasattr(StoreService, "measure"),
+                                   reason="the route comes with claude/rr-read1000-1-20261224")
+
+
+@needs_measure
+def test_the_real_measure_says_what_the_job_reads(api):
+    plug = StoreAudit(real(api), None)
+    assert plug.measure("shop.1-a") == {"readable": "yes", "orders": 1, "reason": ""}
+    assert outcome(plug.measure, "shop-9") == ("NotYet", "NOT_CONNECTED")
+
+
+@needs_measure
+@pytest.mark.parametrize("change, want", [
+    ({"currency": "EUR"}, ("yes", {"readable": "no", "orders": None, "reason": "STORE_CURRENCY_UNSUPPORTED"})),
+    ({"tokens": {"acme-store": "another"}}, ("NotYet", "STORE_AUTH_REFUSED")),
+    ({"scopes": []}, ("NotYet", "STORE_SCOPE_MISSING"))])
+def test_the_real_no_and_the_real_unknown(api, change, want):
+    fake = CountingShopify(orders=[order(1)])
+    for k, v in change.items():
+        setattr(fake, k, v)
+    api.STORE._transport = fake.transport
+    assert outcome(StoreAudit(real(api), None).measure, "shop.1-a") == want
+
+
+@needs_measure
+def test_a_real_store_above_its_limit_ends_the_order(api, tmp_path):
+    shop = conn("shop.1-a", "acme-store", write_secret(tmp_path, "t2", TOKEN), max_orders=2)
+    api.STORE._connections_file = write_connections(tmp_path, [shop], "small.json")
+    api.STORE._transport = CountingShopify(orders=[order(n) for n in (3, 2, 1)]).transport
+    got = StoreAudit(real(api), None).measure("shop.1-a")
+    assert (got["readable"], got["reason"]) == ("no", "MORE_ORDERS_THAN_LIMIT")
