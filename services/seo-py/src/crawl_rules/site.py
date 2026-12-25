@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+import zlib
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Sequence
 from functools import cached_property
@@ -19,6 +20,9 @@ FEW_WORDS = 50
 SHORT_NOTICE = 80  # words: a page that only says that something is gone is shorter than this
 AROUND = ("navigation", "header", "footer", "sidebar")
 QUOTE = 160
+MENU_WORDS = 15  # a line that many pages share is a menu or a slogan up to this length, and text beyond it
+SAME_TEXT = 0.8  # share of all groups of four words that two pages have in common when one is a copy of the other
+SHELF_MAX = 50
 # Addresses and first words of pages that do a job for one visitor and are not content.
 SERVICE_PATH = re.compile(r"(?:^|[/_-])(?:log-?in|sign-?in|log-?out|register|sign-?up|(?:my-?)?account|cart|basket|checkout|"
                           r"thank-?you|thanks|gracias|confirmation|order-received|search|wishlist|password)(?:[/_.-]|$)", re.I)
@@ -42,6 +46,25 @@ def fold(text: str) -> str:
 
 def words_of(text: str) -> list[str]:
     return re.findall(r"[^\W_]+", fold(text))
+
+
+def _word_groups(texts: list[str]) -> set[tuple[str, ...]]:
+    """Every four words in a row."""
+    out: set[tuple[str, ...]] = set()
+    for text in texts:
+        words = words_of(text)
+        out |= {tuple(words[i:i + 4]) for i in range(max(1, len(words) - 3))} if words else set()
+    return out
+
+
+def _shelves(groups: Iterable[tuple[str, ...]]) -> list[tuple[int, ...]]:
+    """Places to look for texts that are nearly the same: of 32 bins of hashes each keeps its smallest, two bins make a
+    shelf, and texts with four fifths in common meet on some shelf almost surely (Broder's minhash, in one pass)."""
+    bins = [2 ** 32] * 32
+    for g in groups:
+        h = zlib.crc32(" ".join(g).encode())
+        bins[h & 31] = min(bins[h & 31], h >> 5)
+    return [(i, bins[i], bins[i + 1]) for i in range(0, 32, 2)]
 
 
 class Desk:
@@ -111,7 +134,8 @@ class Page:
     @cached_property
     def scripts_unread(self) -> bool:
         """The page has scripts and nobody knows what they add."""
-        return self.r["render"] in ("FAILED", "NOT_RUN") and self.source["scripts"] > 0
+        return self.r.get("absence_judgeable") is False or (
+            self.r["render"] in ("FAILED", "NOT_RUN") and self.source["scripts"] > 0)
 
     @cached_property
     def main(self) -> list[str]:
@@ -195,18 +219,13 @@ class Site:
         return [p for p in self.pages if not p.x["index_blockers"] and not p.service and p.url not in self.notices]
 
     @cached_property
-    def own(self) -> dict[str, set[tuple[str, ...]]]:
-        """Address -> the groups of four words of its main text that few other pages share."""
-        groups = {}
-        for p in self.content:
-            out: set[tuple[str, ...]] = set()
-            for text in p.main:
-                words = words_of(text)
-                out |= {tuple(words[i:i + 4]) for i in range(max(1, len(words) - 3))} if words else set()
-            groups[p.url] = out
-        held = Counter(g for own in groups.values() for g in own)
-        usual = {g for g, n in held.items() if n > max(4, len(groups) / 10)}
-        return {url: own - usual for url, own in groups.items()}
+    def body(self) -> dict[str, list[str]]:
+        """Address -> the texts of the page itself. What is left out are menus that carry no landmark: short lines that stand
+        on at least half of the pages. A paragraph always counts, however many pages share it."""
+        texts = {p.url: [(t, fold(t)) for t in p.main] for p in self.content}
+        held = Counter(line for own in texts.values() for line in {f for _, f in own})
+        usual = {line for line, n in held.items() if n > 4 and 2 * n >= len(texts) and len(words_of(line)) <= MENU_WORDS}
+        return {url: [t for t, f in own if f not in usual] for url, own in texts.items()}
 
     @cached_property
     def alternates(self) -> dict[str, set[str]]:
@@ -227,25 +246,21 @@ class Site:
             if b not in self.alternates[a] and a not in self.alternates[b]:
                 parent[root(b)] = root(a)
         same: dict[frozenset[tuple[str, ...]], list[str]] = defaultdict(list)
-        for url, own in self.own.items():
-            if len(own) >= FEW_WORDS:
+        for url, texts in self.body.items():
+            if len(own := _word_groups(texts)) >= FEW_WORDS:
                 same[frozenset(own)].append(url)
-        firsts = []
         for urls in same.values():
-            firsts.append(urls[0])
             for other in urls[1:]:
                 join(urls[0], other)
-        holders: dict[tuple[str, ...], list[str]] = defaultdict(list)
-        for url in firsts:
-            for group in self.own[url]:
-                holders[group].append(url)
-        shared: Counter[tuple[str, str]] = Counter()
-        for urls in holders.values():
-            if len(urls) <= 20:
-                shared.update((a, b) for i, a in enumerate(urls) for b in urls[i + 1:])
-        for (a, b), n in shared.items():
-            if n >= 0.7 * len(self.own[a] | self.own[b]):
-                join(a, b)
+        shelves: dict[tuple[int, ...], list[tuple[frozenset[tuple[str, ...]], str]]] = defaultdict(list)
+        for own, urls in same.items():
+            met: set[str] = set()
+            for shelf in _shelves(own):
+                for other, url in shelves[shelf][:SHELF_MAX]:
+                    if url not in met and len(own & other) >= SAME_TEXT * len(own | other):
+                        join(url, urls[0])
+                    met.add(url)
+                shelves[shelf].append((own, urls[0]))
         groups: dict[str, list[Page]] = defaultdict(list)
         for p in self.content:
             groups[root(p.url)].append(p)

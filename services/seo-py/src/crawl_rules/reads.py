@@ -2,7 +2,7 @@
 
 A path starts with ``page``, ``link`` or ``summary``; ``[]`` stands for every entry of a list. ``extract`` paths hold for
 ``rendered_extract`` as well. When a listed field is missing from the records, the rules that name it are not judged;
-fields that nobody names, and records of a kind these rules do not know, are ignored.
+fields that nobody names, and records of a kind these rules do not know, are ignored. ``OPTIONAL`` fields may be missing.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ from typing import Any
 
 BASE = ("page.url", "page.key", "page.kind", "page.state", "page.status", "page.outcome", "page.reason", "page.soft_404",
         "page.depth", "page.render", "page.redirect_to", "page.extract", "page.rendered_extract", "summary.complete",
-        "summary.seed")
+        "summary.seed", "page.absence_judgeable")
 KIND_OF_PAGE = ("page.extract.forms[].password", "page.extract.titles", "page.extract.headings[].level",
                 "page.extract.headings[].text", "page.extract.index_blockers", "page.extract.scripts")
 TEXT = ("page.extract.blocks[].kind", "page.extract.blocks[].place", "page.extract.blocks[].text")
@@ -58,34 +58,52 @@ READS: dict[str, tuple[str, ...]] = {rule: (*BASE, *own) for rule, own in {
 }.items()}
 
 
-def _lacks(value: Any, path: list[str]) -> bool:
-    if not path or value is None:
-        return False
-    step, rest = path[0], path[1:]
-    name = step.removesuffix("[]")
-    if not isinstance(value, Mapping) or name not in value:
-        return True
-    inner = value[name]
-    if not step.endswith("[]"):
-        return _lacks(inner, rest)
-    return not isinstance(inner, list) or any(_lacks(x, rest) for x in inner[:1])  # entries of a list have one form
+# Read when it is there; older records do not have it, and the rules then go by ``render`` alone.
+OPTIONAL = frozenset({"page.absence_judgeable"})
+Tree = dict[str, tuple[str, bool, "Tree"]]
+
+
+def _tree(paths: Iterable[str]) -> Tree:
+    """Field -> (its full path, whether it is a list, the fields below it)."""
+    out: Tree = {}
+    for path in sorted(paths):
+        level, done = out, path.partition(".")[0]
+        for step in path.split(".")[1:]:
+            done = f"{done}.{step}"
+            name = step.removesuffix("[]")
+            known = level.get(name)
+            if known is None or (step.endswith("[]") and not known[1]):
+                level[name] = (done, step.endswith("[]"), known[2] if known else {})
+            level = level[name][2]
+    return out
+
+
+def _lacking(value: Mapping[str, Any], tree: Tree, out: set[str]) -> None:
+    for name, (path, many, below) in tree.items():
+        if name not in value:
+            out.add(path)
+            continue
+        inner = value[name]
+        if not below or not inner:
+            continue
+        first = inner[0] if many and isinstance(inner, list) else inner  # entries of a list have one form
+        if isinstance(first, Mapping):
+            _lacking(first, below, out)
+        else:
+            out |= {p for p, _, _ in below.values()}
 
 
 def missing(pages: Iterable[Mapping[str, Any]], links: Iterable[Mapping[str, Any]], summary: Mapping[str, Any]) -> set[str]:
-    """The listed fields that some record does not have."""
-    paths = {p for own in READS.values() for p in own}
-    groups: dict[str, list[tuple[str, list[str]]]] = {"page": [], "link": [], "summary": []}
-    for p in sorted(paths):
-        root, _, rest = p.partition(".")
-        groups[root].append((p, rest.split(".")))
-    out = {p for p, path in groups["summary"] if _lacks(summary, path)}
-    for name, records in (("page", pages), ("link", links)):
-        todo = list(groups[name])
-        for record in records:
-            for item in list(todo):
-                p, path = item
-                twin = ["rendered_extract", *path[1:]] if path[0] == "extract" and len(path) > 1 else None
-                if _lacks(record, path) or (twin and record.get("rendered_extract") and _lacks(record, twin)):
-                    out.add(p)
-                    todo.remove(item)
-    return out
+    """The listed fields that some record does not have, with all that would lie below them."""
+    paths = {p for own in READS.values() for p in own} - OPTIONAL
+    page, link, whole = (_tree(p for p in paths if p.startswith(root + ".")) for root in ("page", "link", "summary"))
+    out: set[str] = set()
+    _lacking(summary, whole, out)
+    for record in pages:
+        _lacking(record, page, out)
+        if record.get("rendered_extract"):
+            _lacking(record["rendered_extract"], page["extract"][2], out)
+    for record in links:
+        _lacking(record, link, out)
+    bare = {o.removesuffix("[]") for o in out}
+    return {p for p in paths if any(p == o or p.startswith((o + ".", o + "[]")) for o in bare)}

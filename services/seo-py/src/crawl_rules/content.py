@@ -67,13 +67,13 @@ def duplicate_page(site: Site, desk: Desk) -> None:
             desk.skip(p.url, "too few pages to tell a page's own text from what all pages share")
         return
     for p in site.content:
-        if p.scripts_unread and len(site.own[p.url]) < FEW_WORDS:
+        if p.scripts_unread and count_words(site.body[p.url]) < FEW_WORDS:
             desk.skip(p.url, MAYBE_SCRIPTS)
         else:
             desk.saw(p.url)
     for group in site.twins:
         first = min(group, key=lambda p: (p.r["depth"] if p.r["depth"] is not None else 99, len(p.url), p.url))
-        text = max(first.main, key=len, default="")
+        text = max(site.body[first.url], key=len, default="")
         desk.find(first.url, f"{len(group)} pages carry the same main text, and none says which one counts.",
                   [f"the text begins: {text}"], [p.url for p in group])
 
@@ -163,14 +163,13 @@ def thin_page(site: Site, desk: Desk) -> None:
         pictures.update({i["url"] for i in p.x["images"]})
     usual_links, usual_pictures = ({u for u, n in seen.items() if n > often} for seen in (links, pictures))
     for p in pages:
-        own = len(site.own[p.url])
-        if own >= FEW_WORDS or _does_a_job(p, usual_links, usual_pictures):
+        words = count_words(site.body[p.url])
+        if words >= FEW_WORDS or _does_a_job(p, usual_links, usual_pictures):
             desk.saw(p.url)
         elif p.scripts_unread:
             desk.skip(p.url, MAYBE_SCRIPTS)
         else:
             desk.saw(p.url)
-            words = count_words(p.main)
             desk.find(p.url, "The page has next to no text of its own, and nothing else a visitor could use: no way to reach "
                              "you, no form, price, list or pictures.",
-                      [f"{words} words of main text", " ".join(p.main) or "(no text)"])
+                      [f"{words} words of main text", " ".join(site.body[p.url]) or "(no text)"])
