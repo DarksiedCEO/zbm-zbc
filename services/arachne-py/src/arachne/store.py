@@ -177,7 +177,7 @@ class TenantStore(Db):
             con.execute("INSERT INTO crawl(id, seed, hosts, config, previous, state, created) VALUES(?,?,?,?,?,?,?)",
                         (crawl, seed.url, json.dumps(hosts), json.dumps(config, sort_keys=True), previous, "NEW",
                          self.clock()))
-            self.add(crawl, [Found(seed, depth=0)])
+            self.add(crawl, [Found(seed, depth=0, found_by="seed")])
         return crawl
 
     def crawl(self, crawl: str) -> sqlite3.Row:
@@ -263,10 +263,11 @@ class TenantStore(Db):
     def claim(self, crawl: str, gate: str, max_pages: int) -> sqlite3.Row | None:
         now, token = self.clock(), secrets.token_hex(16)
         with self.tx() as con:
-            row = con.execute("SELECT key, kind FROM url INDEXED BY url_queue WHERE crawl=? AND state='QUEUED'"
-                              " AND gate=? AND not_before<=? ORDER BY priority, seq LIMIT 1",
-                              (crawl, gate, now)).fetchone()
-            if row is None or (row["kind"] == "PAGE" and self.pages(crawl) >= max_pages):
+            full = self.pages(crawl) >= max_pages
+            row = con.execute("SELECT key FROM url INDEXED BY url_queue WHERE crawl=? AND state='QUEUED' AND gate=?"
+                              " AND not_before<=? AND (kind<>'PAGE' OR ?=0) ORDER BY priority, seq LIMIT 1",
+                              (crawl, gate, now, full)).fetchone()
+            if row is None:
                 return None
             con.execute("UPDATE url SET state='LEASED', token=?, sent=0, attempts=attempts+1 WHERE crawl=? AND key=?",
                         (token, crawl, row["key"]))
@@ -350,6 +351,12 @@ class TenantStore(Db):
 
     def next_due(self, crawl: str) -> float | None:
         return self.one("SELECT min(not_before) FROM url WHERE crawl=? AND state='QUEUED'", crawl)[0]
+
+    def unfinished(self, crawl: str) -> dict[str, int]:
+        """Rows by state, in one reading: counted one state after another, a row on the move would be missed."""
+        return {r["state"]: r["n"] for r in self.all(
+            "SELECT state, count(*) AS n FROM url WHERE crawl=? AND state IN ('QUEUED','LEASED','FETCHED','RENDER')"
+            " GROUP BY state", crawl)}
 
     def count(self, crawl: str, state: str) -> int:
         return self.one("SELECT count(*) FROM url WHERE crawl=? AND state=?", crawl, state)[0]

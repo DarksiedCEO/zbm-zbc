@@ -34,6 +34,7 @@ class Control(Db):
     def __init__(self, data_dir: Path, clock: Callable[[], float] = time.time):
         Path(data_dir).mkdir(parents=True, exist_ok=True, mode=0o700)
         super().__init__(Path(data_dir) / "control.db", SCHEMA)
+        self.con.execute("PRAGMA synchronous=NORMAL")  # a killed process loses nothing by it
         self.clock, self.kill_file = clock, Path(data_dir) / "KILL"
 
     # ------------------------------------------------------------------------------------------- kill switches
@@ -43,6 +44,7 @@ class Control(Db):
             raise ValueError("scope")
         with self.tx() as con:
             con.execute("INSERT OR REPLACE INTO kill VALUES(?,?,?,?,?)", (scope, key, reason, by, self.clock()))
+        self.one("PRAGMA wal_checkpoint(FULL)")
 
     def lift(self, scope: str, key: str = "") -> None:
         with self.tx() as con:

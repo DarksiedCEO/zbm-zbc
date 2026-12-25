@@ -52,14 +52,16 @@ Seed with `http://shop.test/`. `--delay 0` is accepted with `--loopback-test` on
 
 ## `extract`
 `title`, `titles` (all), `description`, `descriptions` (all), `lang`, `robots_meta` {name: [directives]},
-`x_robots` [directives], `canonicals` [absolute], `canonicals_invalid`, `hreflang` [{hreflang, href}],
-`headings` [{level, text, alt}] (`text` = words only; `alt` = alt text of images inside it, so an h1 that is only a logo has `text` "" and an `alt`), `links` [{url, text, rel, nofollow, kind}] (kind `a`, `area`, `iframe`; http(s) only),
+`x_robots` [directives], `canonicals` [absolute] (tag and Link header), `canonicals_invalid`, `canonicals_in_body`, `hreflang` [{hreflang, href}],
+`headings` [{level, text, alt}] (`text` = words only; `alt` = alt text of images inside it, so an h1 that is only a logo has `text` "" and an `alt`), `links` [{url, text, alt, rel, nofollow, kind}] (kind `a`, `area`, `iframe`, `refresh`; http(s) only; `alt` = alt text of
+images inside the link),
 `links_total` (counted even past the cap of 20,000), `links_unreadable`, `tel` [{href, number, text}] (`number` = digits with a leading +, "" for an empty `tel:`; `text` = the words shown), `mailto_count`,
 `images` [{url, alt}] (alt null = attribute missing, "" = empty), `images_total`, `scripts`, `assets` [url],
 `forms` [{action, action_kind, method, fields:[{name, type}], password, check}] (never sent; `action_kind` is `http`, `same_page`, `javascript`, `mailto` or `other`, and `action` is kept as written when it is not a web address), `jsonld` (certified rule table's result),
-`jsonld_raw_count`, `nap` {phones, addresses, names} (from JSON-LD, tel links and microdata), `meta_refresh`,
+`jsonld_raw_count`, `nap` {phones, addresses, names}, each [{value, source}] (source `jsonld`, `tel`, `microdata`, `text`; `text` finds
+North American numbers only), `meta_refresh` {seconds, url},
 `viewport`, `text` (visible, at most 200,000 characters), `text_length`, `words`, `text_sha256`, `encoding`,
-`encoding_source` (`bom`, `header`, `meta`, `default`), `replaced_chars`, `indexable`, `index_blockers`, `errors`.
+`encoding_source` (`bom`, `header`, `meta`, `default`), `replaced_chars`, `indexable`, `index_blockers` (`NOINDEX_META`, `NOINDEX_HEADER`, `CANONICAL_ELSEWHERE`; from the page alone, not its status), `errors`.
 Mail addresses are counted, not kept.
 
 **Targets that get a status record of their own:** canonical and hreflang targets (on the site as PAGE, elsewhere as

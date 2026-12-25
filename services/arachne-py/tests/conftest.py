@@ -24,3 +24,11 @@ def site():
     s = Site()
     yield s
     s.close()
+
+
+@pytest.fixture
+def rig(tmp_path, site):
+    from rig import Rig
+    r = Rig(tmp_path / "data", {n: site.port for n in ("shop.test", "www.shop.test", "other.test")})
+    yield r
+    r.close()

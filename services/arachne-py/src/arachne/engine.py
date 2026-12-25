@@ -1,0 +1,419 @@
+"""One step of a crawl, and the loop that takes steps. The step picks work in this order: an answer that is stored but
+not read, then a new address whose host is free. What a step learns is committed before the next request goes out."""
+
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+from arachne import urls, words
+from arachne.config import Config
+from arachne.control import Control
+from arachne.outbound import READABLE, Answer, Outbound
+from arachne.readers import ReaderFailed
+from arachne.sitemaps import read_sitemap
+from arachne.store import Found, LostLease, StorageFull, TenantStore, canonical
+from arachne.urls import BadUrl, Url
+from primitives import Killed
+
+HARD_MAX = 8                       # refusals in a row before the crawl leaves the host alone
+SOFT_MAX = 100
+READ_TRIES = 2
+RETRY = ("TIMEOUT", "CONNECT_FAILED", "PROTOCOL_ERROR", "DNS_FAILED")
+TRANSIENT_STATUS = (429, 500, 502, 503, 504)
+SITEMAP_TYPES = (*READABLE, "application/gzip", "application/x-gzip", "application/octet-stream")
+ENDED = ("COMPLETE", "BUDGET", "KILLED", "HOST_REFUSING", "WAITING_LEDGER")
+
+
+class Busy(RuntimeError):
+    """Another process works in this data directory."""
+
+
+class DataDir:
+    """One crawling process per directory; everything found leased at the start then belonged to a dead one."""
+
+    def __init__(self, path: Path):
+        path.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.fd = os.open(path / ".lock", os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            os.close(self.fd)
+            raise Busy(f"{path} is in use by another Arachne process") from None
+
+    def close(self) -> None:
+        os.close(self.fd)
+
+
+def nothing(_: str) -> None:
+    """The fault points of the crash tests do nothing in real use."""
+
+
+class Crawl:
+    """One crawl being worked on. ``read(url, body, headers)`` gives a stored page's extract, or None."""
+
+    def __init__(self, store: TenantStore, door: Outbound, crawl: str, read: Callable, *,
+                 evidence: object | None = None, renderer: object | None = None,
+                 fault: Callable[[str], None] = nothing):
+        self.store, self.door, self.id, self.read = store, door, crawl, read
+        self.evidence, self.renderer, self.fault = evidence, renderer, fault
+        row = store.crawl(crawl)
+        self.config = Config(**json.loads(row["config"]))
+        self.hosts = json.loads(row["hosts"])
+        self.seed = urls.parse(row["seed"])
+        self.previous = row["previous"]
+        self.reading: set[str] = set()
+        self.lock = threading.Lock()
+        self.probed = False
+        self.turn = ""                 # the host asked last: the next look starts behind it
+
+    # ---------------------------------------------------------------------------------------------------- start
+
+    def start(self) -> None:
+        """Before the first request; again after a stop, when limits were raised or a switch was lifted."""
+        state = self.store.crawl(self.id)["state"]
+        if state == "COMPLETE":
+            return
+        if self.evidence is not None:
+            self.evidence.started(self.id)             # recorded first; if it cannot be, nothing is sent
+        if state == "NEW":
+            root = self.seed.url[:self.seed.url.index("/", 8)]
+            self.door.control.forget_robots(root)      # each crawl reads the rules as they are now
+            check = urls.parse(f"{root}/arachne-check-{self.id[1:17]}")
+            with self.store.tx():
+                self.store.add(self.id, [Found(check, kind="PROBE", found_by="probe"),
+                                         Found(urls.parse(root + "/sitemap.xml"), kind="SITEMAP", found_by="sitemap")])
+                self.store.set_state(self.id, "RUNNING")
+        else:
+            self.store.set_state(self.id, "RUNNING")
+
+    # ----------------------------------------------------------------------------------------------------- step
+
+    def step(self) -> float | None:
+        """0: did something. More: nothing to do for that many seconds. None: this crawl has stopped or is complete."""
+        row = self.store.crawl(self.id)
+        if row["state"] in ENDED:                      # what is already here is still read; nothing more is asked for
+            return 0.0 if row["state"] in ("BUDGET", "HOST_REFUSING") and self._work_on_stored() else None
+        try:
+            self.door.control.check(tenant=self.store.tenant, crawl=self.id, host=self.seed.gate)
+        except Killed as killed:
+            return self._stop("KILLED", killed.code)
+        for limit, used in (("max_seconds", row["seconds"]), ("max_wire_bytes", row["wire_bytes"])):
+            if used >= getattr(self.config, limit):
+                return self._stop("BUDGET", limit)
+        try:
+            if self._work_on_stored():
+                return 0.0
+            if self.evidence is not None and not self.evidence.may_go_on(self.id):
+                return self._stop("WAITING_LEDGER", "ledger")
+            return self._work_on_new()
+        except LostLease:
+            return 0.0
+        except StorageFull:
+            return self._stop("BUDGET", "storage")
+
+    def _stop(self, state: str, why: str | None) -> None:
+        self.store.set_state(self.id, state, why)
+
+    def _work_on_stored(self) -> bool:
+        for state, work in (("RENDER", self._render), ("FETCHED", self._read)):
+            with self.lock:
+                row = self.store.take_unread(self.id, state, self.reading)
+                if row is None:
+                    continue
+                self.reading.add(row["key"])
+            try:
+                self.fault("before_read")
+                work(row)
+                self.fault("after_read")
+                return True
+            finally:
+                with self.lock:
+                    self.reading.discard(row["key"])
+        return False
+
+    def _work_on_new(self) -> float | None:
+        wait = 0.5
+        for gate in [*self.store.gates(self.id, self.turn), *self.store.gates(self.id)]:
+            if (ahead := self.door.reserve(gate)) > 0:
+                wait = min(wait, ahead)
+                continue
+            row = self.store.claim(self.id, gate, self.config.max_pages if self._probed() else 0)
+            if row is None:
+                self.door.control.give_back(gate)
+                continue
+            self.turn = gate
+            self.fault("claimed")
+            self._fetch(row)
+            return 0.0
+        return self._nothing_to_take(wait)
+
+    def _probed(self) -> bool:
+        """Pages wait for the probe: what the site answers to an address that cannot exist is known before they are
+        judged."""
+        self.probed = self.probed or self.store.one(
+            "SELECT 1 FROM url WHERE crawl=? AND kind='PROBE' AND state IN ('QUEUED','LEASED','FETCHED') LIMIT 1",
+            self.id) is None
+        return self.probed
+
+    def _nothing_to_take(self, wait: float) -> float | None:
+        left = self.store.unfinished(self.id)
+        if not left:
+            return self._complete()
+        if set(left) != {"QUEUED"}:
+            return 0.05
+        due = self.store.next_due(self.id) or 0.0
+        if self.store.pages(self.id) >= self.config.max_pages and not self._other_than_pages():
+            return self._stop("BUDGET", "max_pages")
+        return max(0.005, min(wait, 0.5, max(0.0, due - self.store.clock()) or wait))
+
+    def _other_than_pages(self) -> bool:
+        return self.store.one("SELECT 1 FROM url WHERE crawl=? AND state='QUEUED' AND kind<>'PAGE' LIMIT 1",
+                              self.id) is not None
+
+    def _complete(self) -> None:
+        if self.evidence is not None and not self.evidence.finish(self.id):
+            return self._stop("WAITING_LEDGER", "ledger")
+        return self._stop("COMPLETE", None)
+
+    # ---------------------------------------------------------------------------------------------------- fetch
+
+    def _count(self, row: sqlite3.Row | None = None) -> Callable[[str], bool]:
+        def count(purpose: str) -> bool:
+            key = row["key"] if row is not None and purpose != "robots" else None
+            return self.store.count_request(self.id, purpose, self.config.max_requests, key)
+        return count
+
+    def _fetch(self, row: sqlite3.Row) -> None:
+        kind, url = row["kind"], urls.parse(row["url"])
+        got = self.door.get(
+            url, tenant=self.store.tenant, crawl=self.id, count=self._count(row), purpose=kind.lower(), reserved=True,
+            readable={"CHECK": ("no body is read",), "SITEMAP": SITEMAP_TYPES}.get(kind, READABLE),
+            validators=self._validators(row),
+            max_bytes=self.config.sitemap_bytes if kind == "SITEMAP" else self.config.page_bytes)
+        self.store.bump(self.id, "wire_bytes", got.wire_bytes)
+        self.fault("answered")
+        self._settle(row, url, got)
+        self.fault("stored")
+
+    def _validators(self, row: sqlite3.Row) -> dict | None:
+        return None
+
+    def _settle(self, row: sqlite3.Row, url: Url, got: Answer) -> None:
+        """What this answer, or the lack of one, does to the row."""
+        if got.state in ("WAIT", "KILLED"):
+            sent = got.state == "KILLED" and got.ttfb_ms is not None
+            return self.store.release(row, got.wait, counted=sent)
+        if got.state == "BUDGET":
+            self.store.release(row, counted=False)
+            return self._stop("BUDGET", "max_requests")
+        if got.state == "BLOCKED_BY_ROBOTS":
+            return self.store.skipped(row, "ROBOTS")
+        facts = {"status": got.status, "headers": json.dumps(got.headers, sort_keys=True), "ms": got.ms,
+                 "ttfb_ms": got.ttfb_ms, "wire_bytes": got.wire_bytes, "fetched_at": self.store.clock()}
+        if got.state.startswith("ROBOTS_"):
+            if self._host_is_ours(url):
+                self.store.release(row, counted=False)
+                return self._stop("HOST_REFUSING", got.state)
+            return self.store.failed(row, got.state.removeprefix("ROBOTS_"))
+        again = got.state in RETRY or got.status in TRANSIENT_STATUS
+        if again and row["attempts"] < self.config.tries:
+            self.store.release(row)
+            return self._refusing(url)
+        if got.state != "OK":
+            self.store.failed(row, got.state, **facts)
+            return self._refusing(url)
+        target = self._target(url, got)
+        if target is not None and target.key == row["key"] and target.url != row["url"] \
+                and row["attempts"] < self.config.tries:
+            return self.store.release(row, url=target.url)         # another spelling of itself: that one is asked for
+        self.store.fetched(row, got.body if got.status != 304 else None, outcome="FETCHED",
+                           redirect_to=target.url if target else got.redirect_to, **facts)
+
+    def _host_is_ours(self, url: Url) -> bool:
+        return url.gate == self.seed.gate
+
+    def _refusing(self, url: Url) -> None:
+        host = self.door.control.host(url.gate)
+        if self._host_is_ours(url) and host and (host["hard"] >= HARD_MAX or host["strikes"] >= SOFT_MAX):
+            self._stop("HOST_REFUSING", "back-off")
+
+    @staticmethod
+    def _target(url: Url, got: Answer) -> Url | None:
+        if got.redirect_to is None:
+            return None
+        try:
+            return urls.parse(got.redirect_to, url.url)
+        except BadUrl:
+            return None
+
+    # ----------------------------------------------------------------------------------------------------- read
+
+    def _read(self, row: sqlite3.Row) -> None:
+        c = self.config
+        if row["read_attempts"] > READ_TRIES:
+            return self.store.failed(row, "READER_FAILED", frm="FETCHED")
+        if row["redirect_to"] is not None:
+            return self.store.done(row, found=self._from_redirect(row), max_urls=c.max_urls)
+        ok = row["status"] == 200 and row["raw_sha"] is not None
+        if row["kind"] == "SITEMAP":
+            return self._read_sitemap(row, self.store.get(row["raw_sha"]) if ok else None)
+        if row["kind"] == "CHECK" or row["raw_sha"] is None:
+            return self.store.done(row)
+        try:
+            extract = self.read(row["url"], self.store.get(row["raw_sha"]), json.loads(row["headers"]))
+        except ReaderFailed:
+            return None                                # still FETCHED; the try is counted
+        if extract is None:
+            return self.store.done(row)
+        text = extract["text"]
+        sketch = words.sketch(text)
+        facts = {"extract_sha": self.store.put(canonical(extract)), "text_sha": extract["text_sha256"],
+                 "skeleton": words.skeleton(text), "sketch": json.dumps(sketch)}
+        if row["kind"] == "PROBE":
+            return self._read_probe(row, extract, sketch, facts)
+        facts["soft_404"] = int(self._is_soft_404(row, extract, sketch))
+        found = [] if facts["soft_404"] or not 200 <= row["status"] < 300 else self._links(row, extract, sketch, facts)
+        return self.store.done(row, found=found, max_urls=c.max_urls, **facts)
+
+    def _render(self, row: sqlite3.Row) -> None:
+        raise NotImplementedError
+
+    def _read_probe(self, row: sqlite3.Row, extract: dict, sketch: list[str], facts: dict) -> None:
+        with self.store.tx() as con:
+            if row["status"] == 200:
+                con.execute("UPDATE crawl SET soft_404=1, probe_sketch=? WHERE id=?",
+                            (json.dumps({"title": extract["title"], "sketch": sketch}), self.id))
+            self.store.done(row, **facts)
+
+    def _is_soft_404(self, row: sqlite3.Row, extract: dict, sketch: list[str]) -> bool:
+        """The page is what this site answers to an address that cannot exist."""
+        probe = self.store.crawl(self.id)["probe_sketch"]
+        if row["status"] != 200 or probe is None or row["key"] == self.seed.key:
+            return False
+        probe = json.loads(probe)
+        return extract["title"] == probe["title"] and words.alike(sketch, probe["sketch"])
+
+    def _from_redirect(self, row: sqlite3.Row) -> list[Found]:
+        if row["kind"] == "PROBE":
+            return []
+        try:
+            target = urls.parse(row["redirect_to"])
+        except BadUrl:
+            return []
+        inside = urls.in_scope(target, self.hosts)
+        if not inside and row["kind"] != "CHECK" and not self.config.check_external:
+            return []
+        return [Found(target, kind=row["kind"] if inside else "CHECK", depth=row["depth"], chain=row["chain"],
+                      hops=row["hops"] + 1, found_on=row["url"], found_by="redirect",
+                      skip="HOPS" if row["hops"] >= self.config.max_hops else None)]
+
+    # ---------------------------------------------------------------------------------------------------- links
+
+    def _links(self, row: sqlite3.Row, extract: dict, sketch: list[str], facts: dict) -> list[Found]:
+        """Every address this page gives, with the reason for the ones that will not be asked for."""
+        parent = self.store.row(self.id, urls.parse(row["found_on"]).key) if row["found_on"] else None
+        copy = parent is not None and parent["sketch"] is not None and words.alike(sketch, json.loads(parent["sketch"]))
+        chain = row["chain"] + 1 if copy else 0
+        same = self.store.one("SELECT count(*) FROM url WHERE crawl=? AND skeleton=?", self.id, facts["skeleton"])[0]
+        depth = (row["depth"] or 0) + 1
+        trap = "DEPTH" if depth > self.config.max_depth else "TRAP_CHAIN" if chain >= self.config.chain_max \
+            else "TRAP_SAME" if same >= self.config.same_max else None
+        base = {"found_on": row["url"], "chain": chain, "depth": depth}
+        out: dict[str, Found] = {}
+
+        def add(href: str, by: str, outside: bool, kind: str = "PAGE") -> None:
+            try:
+                url = urls.parse(href)
+            except BadUrl:
+                return
+            inside = urls.in_scope(url, self.hosts)
+            if url.key in out or not (inside or outside):
+                return
+            skip = "TRAP_REPEAT" if inside and urls.repeats(url.path) else trap if inside else None
+            out[url.key] = Found(url, kind=kind if inside else "CHECK", found_by=by, skip=skip, **base)
+
+        for link in extract["links"]:
+            add(link["url"], "link", self.config.check_external)
+        for href in extract["canonicals"]:
+            add(href, "canonical", True)
+        for alternate in extract["hreflang"]:
+            add(alternate["href"], "hreflang", True)
+        for form in extract["forms"]:
+            if form["check"]["state"] == "TO_CHECK":
+                add(form["action"], "form", False, "CHECK")
+        if self.config.check_assets:
+            for href in [*extract["assets"], *(i["url"] for i in extract["images"])]:
+                add(href, "asset", self.config.check_external, "CHECK")
+        return list(out.values())
+
+    # ------------------------------------------------------------------------------------------------- sitemaps
+
+    def _read_sitemap(self, row: sqlite3.Row, body: bytes | None) -> None:
+        found = self._declared_sitemaps(row)
+        if body is None:
+            return self.store.done(row, found=found)
+        result = read_sitemap(body, self.config.sitemap_bytes)
+        room = self.config.max_sitemaps - self.store.one(
+            "SELECT count(*) FROM url WHERE crawl=? AND kind='SITEMAP'", self.id)[0]
+        for href in result.children[:max(0, room)]:
+            found += self._one(href, row["url"], kind="SITEMAP", hops=row["hops"] + 1)
+        for href, lastmod in result.pages:
+            found += self._one(href, row["url"], in_sitemap=True, lastmod=lastmod)
+        with self.store.tx():
+            self.store.done(row, found=found, max_urls=self.config.max_urls, sitemap=json.dumps(result.facts()))
+
+    def _declared_sitemaps(self, row: sqlite3.Row) -> list[Found]:
+        rules = self.door.rules(self.seed.url[:self.seed.url.index("/", 8)])
+        names = rules.sitemaps[:self.config.max_sitemaps] if rules and row["hops"] == 0 else ()
+        return [f for href in names for f in self._one(href, None, kind="SITEMAP", hops=0, anywhere=True)]
+
+    def _one(self, href: str, on: str | None, *, anywhere: bool = False, **kw: object) -> list[Found]:
+        try:
+            url = urls.parse(href, on)
+        except BadUrl:
+            return []
+        if not anywhere and not urls.in_scope(url, self.hosts):
+            return []
+        return [Found(url, found_on=on, found_by="sitemap", **kw)]
+
+    # ------------------------------------------------------------------------------------------------------ run
+
+    def run(self, workers: int = 2) -> str:
+        """Work until this crawl stops, with this many threads. The coordinator uses ``step`` instead."""
+        self.start()
+        failures: list[BaseException] = []
+
+        def loop() -> None:
+            try:
+                while not failures and (wait := self.step()) is not None:
+                    if wait:
+                        time.sleep(wait)
+            except BaseException as exc:               # one worker's defect ends the run, loudly
+                failures.append(exc)
+
+        threads = [threading.Thread(target=loop, name=f"arachne-{i}") for i in range(workers)]
+        for t in threads:
+            t.start()
+        last = time.monotonic()
+        while any(t.is_alive() for t in threads):
+            threads[0].join(0.2) if threads[0].is_alive() else time.sleep(0.05)
+            now = time.monotonic()
+            self.store.bump(self.id, "seconds", now - last)
+            last = now
+        if failures:
+            raise failures[0]
+        return self.store.crawl(self.id)["state"]
+
+
+def open_stores(data_dir: Path) -> tuple[DataDir, Control]:
+    lock = DataDir(data_dir)
+    control = Control(data_dir)
+    control.recover()
+    return lock, control
