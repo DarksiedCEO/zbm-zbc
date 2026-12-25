@@ -1344,6 +1344,28 @@ def damaged(name):
              'how': 'put the exact file back into this same directory, from a copy, and give the same command again. Without an exact copy this run is lost: '
                     'give `stop` and contact the coordinator'}]
 
+def not_read(name):
+    """The same for a file that could not be read (round 23, N8): the disk gave no answer, or a link stands there."""
+    return [{'could_not_be_read': name, 'how': 'the disk gave no answer, or this is a link and not the file itself. Nothing was begun, closed or stopped by that. Give the same command again. If it '
+             'stays so, move what stands there out of this directory, do not delete it, and give the command again; if the run then misses the file, put the exact file back, from a copy'}]
+
+def items_gone(d):
+    """Which of the run's three items the key store does not have (round 23, N8). The run is the one the anchor of this path names, else the one the manifest claims: asked for, never judged."""
+    ks, gone, run_id = keystore(), [], None
+    with contextlib.suppress(Refused):
+        bound = DIR_ANCHOR.fullmatch(ks.get_dir(dir_id(d)) or '')
+        if bound is None:
+            gone.append('the anchor of this directory')
+        run_id = bound.group(1) if bound is not None else (_load_manifest(d)[0] or {}).get('run_id')
+    for what, ask in (('the key of this run', ks.get_key), ('the chain head of this run', ks.get_head)) if run_id else ():
+        try:
+            ask(run_id)
+        except Refused as e:
+            if str(e) == 'KEYSTORE_ITEM_MISSING':
+                gone.append(what)
+    return [{'not_in_the_key_store': gone, 'how': 'the keychain was reset or put back from an older copy, or this is another Mac or another user than the run was begun with: go back to that one. Nothing '
+             'was begun, closed or stopped by that. If it is gone for good this run is lost: `stop` stops it; contact the coordinator'}] if gone else []
+
 def no_answer(code):
     """Whether a refusal of the run's own state means that nothing could be read (a locked keychain, a failed read), not that what was read is wrong."""
     word = code.split(':')[0]
@@ -1351,7 +1373,10 @@ def no_answer(code):
 
 def all_damage(error, d, known):
     """Round 22 (L3): a refusal over ONE damaged file, with every file of the run that is missing or not what the runner wrote, and one way out: all of them back
-    before any command. A refusal that names no file is returned as it is."""
+    before any command. A refusal that names no file is returned as it is, but one over an item of the key store names the item (round 23, N8)."""
+    if str(error) == 'KEYSTORE_ITEM_MISSING' and not getattr(error, 'more', ()):
+        error.more = items_gone(d)
+        return error
     if known is None or known.run_id is None or not any(['file' in x for x in getattr(error, 'more', ())]):
         return error
     names = names_in(d)
@@ -1384,9 +1409,9 @@ def state_read(read, name=None):
     except OSError as e:
         raise Refused('RUN_STATE_UNREADABLE:' + type(e).__name__) from None
     except Refused as e:
-        if name is None or no_answer(str(e)) or getattr(e, 'more', ()):
+        if name is None or getattr(e, 'more', ()) or no_answer(str(e)) and not str(e).endswith('_UNREADABLE'):
             raise
-        raise refused_with(str(e), damaged(name)) from None
+        raise refused_with(str(e), not_read(name) if no_answer(str(e)) else damaged(name)) from None
 
 def undurable(sighting, latched=False):
     """The suffix of a refusal when neither the marker nor the key-store latch holds the stop."""
@@ -1945,7 +1970,7 @@ def _load_chain(d, m, m_sha, key=None, head=None, ks=None):
     chain, prev, used, state, stopped, shas = [], m_sha, set(), {}, False, [m_sha]
     for i, n in enumerate(recs, 1):
         state_read(lambda i=i, n=n: need(n == 'rec-%04d.json' % i, 'CHAIN_GAP'), 'rec-%04d.json' % i)
-        data = bounded_read(d / n, RECORD_LIMIT, 'RECORD')
+        data = state_read(lambda n=n: bounded_read(d / n, RECORD_LIMIT, 'RECORD'), n)
         r = state_read(lambda i=i, data=data, prev=prev, stopped=stopped: read_record(data, m, key, i, prev, state, stopped, used), n)
         if r['status'] == 'STOP':
             stopped = True
@@ -2491,7 +2516,10 @@ def open_run(d, plan_path, create=False, stopping=False):
     no code and no registry (round 22: a person can stop a run whose plan file is gone)."""
     frozen, plan_sha, code = (None, None, None) if stopping else (*plan_of(d, plan_path), code_manifest())
     ks = keystore()
-    known = key_store_first(d, ks)
+    try:
+        known = key_store_first(d, ks)
+    except Refused as e:
+        raise all_damage(e, d, None) from None
     try:
         run = _open_run(d, ks, frozen, plan_sha, code, create, stopping, known)
     except Refused as e:

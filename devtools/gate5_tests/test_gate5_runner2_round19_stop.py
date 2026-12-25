@@ -203,7 +203,7 @@ class Table(r18.Base):
                     self.assertEqual(got, code, note)
                 rc, st = self.status()
                 self.assertEqual((rc, st["stopped"], st["chain"]), (2, True if command == "stop" else "UNKNOWN", "INVALID:" + code), note)
-                self.assertEqual("repair" in st, code != "KEYSTORE_ITEM_MISSING", note)
+                self.assertIn("repair", st, note)  # round 23 (N8): also when an item of the key store is gone
                 undo()
                 rc, st = self.status()
                 if command == "stop":
@@ -306,7 +306,9 @@ class EveryState(unittest.TestCase):
                     sr.state_read(lambda: sr.need(False, code), "rec-0001.json")  # noqa: B023
                 self.assertEqual(str(c.exception), code)
                 silent = code.split(":")[0] in ("KEYSTORE_READ_FAILED", "MANIFEST_UNREADABLE", "RECORD_UNREADABLE", "RUN_STATE_UNREADABLE", "KEYSTORE_UNAVAILABLE")
-                self.assertEqual([m["file"] for m in getattr(c.exception, "more", ())], [] if silent else ["rec-0001.json"], code)
+                more = getattr(c.exception, "more", ())
+                self.assertEqual([m.get("file") or m["could_not_be_read"] for m in more], [] if silent and not code.endswith("_UNREADABLE") else ["rec-0001.json"], code)  # round 23 (N8): one that cannot be read is named too
+                self.assertEqual(any("could_not_be_read" in m for m in more), code.endswith("_UNREADABLE"), code)
             self.assertEqual(refused(sr.state_read, lambda: os.open("/nowhere/at/all", os.O_RDONLY)), "RUN_STATE_UNREADABLE:FileNotFoundError")
 
     def test_only_these_ask_a_computed_source(self):
